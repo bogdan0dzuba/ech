@@ -352,8 +352,9 @@ def _operation(op, currency: str) -> Optional[Operation]:
 def _moment(value) -> Moment:
     try:
         at = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
+        at = at if at.tzinfo else at.replace(tzinfo=UTC)
+        both = at.astimezone(UTC), at.astimezone(MSK)
+    except (TypeError, ValueError, OverflowError):  # OverflowError: 0001 или 9999 год
         return None, False
-    at = at if at.tzinfo else at.replace(tzinfo=UTC)
     midnight = (0, 0, 0)  # полночь UTC или Москвы: банк прислал только дату
-    return at, midnight not in ((x.hour, x.minute, x.second) for x in (at.astimezone(UTC), at.astimezone(MSK)))
+    return at, midnight not in ((x.hour, x.minute, x.second) for x in both)

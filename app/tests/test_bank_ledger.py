@@ -1,4 +1,5 @@
 """Операции счетов из банка в «Финансы» (Issue #1613). Поддельный банк, без сети."""
+import ssl
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -177,6 +178,148 @@ def test_vanished_operation_is_hidden_and_comes_back_with_its_label(db, bank):
     assert account(db).bank_error is None and feed(db).ledger_error is None
 
 
+def test_only_operation_of_the_window_cancelled_by_the_bank(db, bank):
+    if (reports.today() - bank_sync.REREAD - timedelta(days=5)) < bank_sync.LEDGER_FROM:
+        pytest.skip("окно чтения еще начинается с начала учета")
+    bank.ops[RS] = [came("early", operationDate=day(15)), came("wrong", "500")]
+    go(db, bank)
+    go(db, bank)
+    early, bank.ops[RS] = bank.ops[RS][0], []
+    bank.on_statement = lambda: bank.ops.update({RS: [early] if bank.calls[-1][0] == bank_api.STATEMENT_PATH else []})
+    bank.calls.clear()
+    assert go(db, bank)["removed"] == 1  # окно пусто, с начала года операции есть: это отмена, а не сбой
+    assert bank.since(RS)[1] == "2025-12-31T21:00:00Z"
+    assert [t.bank_ref for t in live(db)] == ["early"] and account(db).bank_error is None
+
+
+def test_empty_statement_is_believed_only_with_the_opening_balance(db, bank):
+    bank.ops[RS], bank.balance[RS] = [came("wrong", "500")], 700
+    go(db, bank)
+    assert account(db).opening_balance_minor == 20000
+    bank.ops[RS] = []
+    go(db, bank)
+    assert len(live(db)) == 1 and account(db).bank_error == "bad_answer"
+    bank.balance[RS], bank.ops[RS] = 200, [came("odd", typeOfOperation="?")]
+    go(db, bank)
+    assert len(live(db)) == 1 and account(db).bank_error == "bad_answer"
+    bank.ops[RS] = []
+    account(db).opening_date = bank_sync.LEDGER_FROM + timedelta(days=1)  # остаток на другой день ничего не доказывает
+    db.commit()
+    go(db, bank)
+    assert len(live(db)) == 1
+    account(db).opening_date = bank_sync.LEDGER_FROM
+    db.commit()
+    assert go(db, bank)["removed"] == 1
+    assert live(db) == [] and account(db).bank_error is None
+    [rub] = reports.dds(db, reports.parse_period(day(1)[:4]))["currencies"]
+    assert (rub["in_minor"], rub["complete"]) == (0, True)
+    bank.balance[RS] = 999
+    go(db, bank)
+    assert account(db).bank_error is None  # известных операций уже нет: пустая выписка обычна
+
+
+def test_operation_back_under_a_new_number_keeps_its_label(db, bank):
+    bank.ops[RS] = [spent("a"), spent("old", "2000")]
+    go(db, bank)
+    row = next(t for t in live(db) if t.bank_ref == "old")
+    row.note, first = "реклама", row.id
+    db.commit()
+    bank.ops[RS] = [spent("a")]
+    go(db, bank)
+    bank.ops[RS] = [spent("a"), spent("new", "2000")]
+    counts = go(db, bank)
+    assert (counts["added"], counts["removed"]) == (0, 0)
+    [row] = [t for t in live(db) if t.amount_minor == 200000]
+    assert (row.id, row.bank_ref, row.note) == (first, "new", "реклама")
+
+
+@pytest.mark.parametrize("kind", ["Credit", "?"])
+@pytest.mark.parametrize("when", ["9999-12-31T23:00:00Z", "0001-01-01T00:00:00+03:00", "2099-05-05T12:00:00+03:00"])
+def test_impossible_date_is_unclear_and_does_not_stop_the_other_account(db, bank, when, kind):
+    bank.ops[RS], bank.balance[RS] = [came("ok"), came("odd", operationDate=when, typeOfOperation=kind)], 100
+    bank.ops[BOX] = [came("box", "7")]
+    assert go(db, bank)["unclear"] == 1
+    assert sorted(t.bank_ref for t in live(db)) == ["box", "ok"]
+    assert account(db).bank_error == "bad_answer" and account(db).opening_date is None
+    [rub] = reports.dds(db, reports.parse_period(day(1)[:7]))["currencies"]
+    assert rub["complete"] is False
+
+
+def test_one_number_with_two_sums_is_unclear(db, bank):
+    bank.ops[RS] = [came("x", "10"), came("x", "20"), spent("y", "5"), came("y", "6"), spent("z", "7"), came("z", "7")]
+    assert go(db, bank)["unclear"] == 1  # приход и расход с одним номером это возврат, оба понятны
+    assert len(live(db)) == 6 and account(db).bank_error == "bad_answer"
+
+
+def test_new_number_goes_to_the_row_still_in_the_report(db, bank):
+    bank.ops[RS] = [spent("k", "1"), spent("a"), spent("b")]
+    go(db, bank)
+    kept = next(t.id for t in live(db) if t.bank_ref == "b")
+    bank.ops[RS] = [spent("k", "1"), spent("b")]
+    go(db, bank)
+    bank.ops[RS] = [spent("k", "1"), spent("c")]
+    counts = go(db, bank)
+    assert (counts["added"], counts["removed"]) == (0, 0)
+    assert [t.bank_ref for t in live(db)] == ["k", "c"] and live(db)[1].id == kept
+
+
+def test_quiet_account_is_read_from_its_window_only(db, bank):
+    if reports.today() - timedelta(days=15) < bank_sync.LEDGER_FROM:
+        pytest.skip("окно чтения еще начинается с начала учета")
+    bank.ops[RS] = [came("early", operationDate=day(15))]
+    go(db, bank)
+    bank.ops[RS] = []
+    bank.calls.clear()
+    go(db, bank)
+    assert len(bank.since(RS)) == 1 and len(live(db)) == 1 and account(db).bank_error is None
+
+
+def test_operation_typed_by_a_person_is_not_touched(db, bank):
+    bank.ops[RS] = [came("in")]
+    go(db, bank)
+    acc = account(db)
+    db.add(FinTransaction(account_id=acc.id, direction="out", amount_minor=5, currency="RUB", is_manual=True,
+                          dedup_key="руками", occurred_on=reports.today(), status="new"))
+    db.commit()
+    assert go(db, bank)["removed"] == 0
+    assert len(live(db)) == 2
+
+
+def test_vanished_operation_of_the_first_day_of_the_books(db, bank):
+    first = bank_sync.LEDGER_FROM.isoformat() + "T12:00:00+03:00"
+    bank.ops[RS] = [came("in"), spent("first", operationDate=first)]
+    go(db, bank)
+    account(db).bank_read_from = None
+    db.commit()
+    bank.ops[RS] = [came("in")]
+    assert go(db, bank)["removed"] == 1  # раньше начала учета операция сдвинуться не могла
+
+
+def test_operation_moved_to_the_next_month_changes_its_import(db, bank):
+    turn = reports.today().replace(day=1)
+    before = turn - timedelta(days=1)
+    if before < bank_sync.LEDGER_FROM:
+        pytest.skip("прошлого месяца в учете нет")
+    bank.ops[RS] = [spent("night", operationDate=before.isoformat() + "T23:00:00+03:00")]
+    go(db, bank)
+    account(db).bank_read_from = None
+    db.commit()
+    bank.ops[RS] = [spent("morning", operationDate=turn.isoformat() + "T01:00:00+03:00")]
+    go(db, bank)
+    [row] = live(db)
+    assert row.occurred_on == turn and db.get(FinImport, row.import_id).period_from == turn
+
+
+def test_operation_fields_have_second_places(db, bank):
+    long = "n" * 200
+    bank.ops[RS] = [spent(long, receiver={}, payPurpose="", description="Комиссия",
+                          counterParty={"name": "Банк", "inn": "7710140679", "account": BOX})]
+    go(db, bank)
+    [row] = live(db)
+    assert (row.counterparty_name, row.counterparty_inn, row.purpose) == ("Банк", "7710140679", "Комиссия")
+    assert row.bank_ref == long[:120] and row.status == "categorized"  # счет получателя свой
+
+
 def test_identical_payments_are_all_counted(db, bank):
     bank.ops[RS] = [spent("a"), spent("b"), spent("a")]  # третья: та же операция во второй порции
     go(db, bank)
@@ -239,6 +382,15 @@ def test_operation_without_what_the_report_needs_is_not_guessed(db, bank, over):
     assert [t.bank_ref for t in live(db)] == ["ok"]
 
 
+def test_window_is_held_by_the_earliest_unclear_operation(db, bank):
+    today = reports.today()
+    first, last = (max(today - timedelta(days=n), bank_sync.LEDGER_FROM) for n in (40, 1))
+    bank.ops[RS] = [came(d.isoformat(), typeOfOperation="?", operationDate=d.isoformat() + "T12:00:00+03:00")
+                    for d in (last, first)]
+    go(db, bank)
+    assert account(db).bank_read_from == first
+
+
 def test_operation_of_unknown_day_makes_every_read_month_incomplete(db, bank):
     bank.ops[RS] = [spent("odd", operationDate=None)]
     go(db, bank)
@@ -278,6 +430,9 @@ def test_reads_hourly_and_retries_silence_sooner(db, bank):
     bank.error = None
     assert not later(minutes=9)
     assert later(minutes=11) and feed(db).ledger_error is None
+    bank.error = ssl.SSLCertVerificationError()
+    later(minutes=61)
+    assert feed(db).ledger_error == "tls" and not later(minutes=9) and later(minutes=11)
 
 
 def test_second_read_starts_ten_days_back(db, bank):
@@ -296,7 +451,7 @@ def test_one_refused_account_does_not_stop_the_other(db, bank):
     assert (account(db).bank_error, account(db, BOX).bank_error, feed(db).ledger_error) == ("refused", None, "account")
     bank.accounts = bank.accounts[1:]
     go(db, bank)
-    assert account(db).bank_error == "missing"
+    assert (account(db).bank_error, feed(db).ledger_error) == ("missing", "account")
 
 
 @pytest.mark.parametrize("trouble", ["refused", "bad_answer", "currency", "number", "silence"])
@@ -468,10 +623,13 @@ def test_account_read_longest_ago_goes_first(db, bank):
 def test_new_token_is_read_on_the_next_pass(db, bank):
     from echo_api.models import AppUser
 
+    bank.status[BOX] = 403
     go(db, bank)
+    assert feed(db).ledger_error == "account"
+    bank.status.clear()
     boss = db.scalar(select(AppUser))
     bank_income.set_token(db, boss, BANK_TOKEN, bank)
-    assert feed(db).ledger_at is None
+    assert (feed(db).ledger_at, feed(db).ledger_error) == (None, None)
 
     def replace():
         bank.on_statement = None

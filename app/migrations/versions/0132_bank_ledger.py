@@ -4,7 +4,7 @@
 операции прочитались бы вторыми счетами, поэтому откатывать только код.
 
 Revision ID: 0132
-Revises: 0130
+Revises: 0131
 Create Date: 2026-12-24
 """
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0132'
-down_revision: Union[str, Sequence[str], None] = '0130'
+down_revision: Union[str, Sequence[str], None] = '0131'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

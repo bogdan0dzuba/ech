@@ -294,6 +294,11 @@ def test_place_the_plugin_refused_is_not_offered_again(w):
     assert offer(w).link["at"] != edit.link["at"]
 
 
+def test_rejected_title_does_not_disturb_the_link(w):
+    w.act(se.reject, w.propose(field="title", value="Новый заголовок"))
+    assert offer(w).status == "proposed"
+
+
 def test_refusal_concerns_only_this_post_and_only_a_human_decision(db, fake, w):
     first = offer(w)
     w.act(se.reject, first)

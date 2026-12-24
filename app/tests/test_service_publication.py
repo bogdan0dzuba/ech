@@ -49,7 +49,8 @@ def activate(db, monkeypatch, cid):
     )
 
 
-@pytest.mark.parametrize("start_hour,delay,service", [(20, 90, True), (9, 480, True), (20, 90, False)])
+@pytest.mark.parametrize("start_hour,delay,service", [(20, 90, True), (9, 780, True), (20, 90, False)])
+@pytest.mark.send_hours
 def test_article_every_day_without_drift(db, monkeypatch, start_hour, delay, service):
     """Статья доходит до сайта через delay минут (PR, сборка): все равно ровно одна в каждый день по Москве."""
     cid = make_client(db, site_daily_limit=1)
@@ -70,6 +71,7 @@ def test_article_every_day_without_drift(db, monkeypatch, start_hour, delay, ser
     days = [r.published_at.astimezone(publish_pace.MSK).date() for r in rows]
     assert len(days) >= 6 and days == [days[0] + timedelta(days=i) for i in range(len(days))]
     starts = [r.attempt_started_at for r in rows]
+    assert all(10 <= t.astimezone(publish_pace.MSK).hour < 21 for t in starts)
     assert all(b - a >= publish_pace.MIN_GAP for a, b in zip(starts, starts[1:], strict=False))
 
 

@@ -6,6 +6,7 @@ import { useAlive } from "../ui/useAlive";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime } from "./aiKeysModel";
 import { botLink, botState, isAdminOnly, isReauth, isSectionClosed, notifyBotErrorText, REAUTH_TEXT, validateToken } from "./notifyBotModel";
+import BankIncome from "./BankIncome";
 import TeamAlert from "./TeamAlert";
 import { TotpReauth } from "./Totp";
 
@@ -297,6 +298,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
         </section>
       )}
       {b.configured && <TeamAlert canEdit={canEdit} onReauth={() => setReauth(true)} />}
+      {canEdit && b.configured && <BankIncome onReauth={() => setReauth(true)} />}
       {!canEdit && !b.configured && <Banner kind="info">Токен вводит суперадмин. Пока бот не настроен, клиенты не смогут привязать чат.</Banner>}
     </div>
   );

@@ -236,6 +236,7 @@ import {
   type Me,
   type NotifyBot,
   type NotifyBotWebhook,
+  type BankIncome,
   type TeamAlertChat,
   type TeamAlertCode,
   type NotifyChat,
@@ -1940,6 +1941,33 @@ export function normalizeTeamAlertChat(raw: unknown): TeamAlertChat {
 }
 
 /** Ссылки привязки: только адреса Telegram (t.me), любой другой адрес считается ошибкой ответа. */
+export function normalizeBankIncome(raw: unknown): BankIncome {
+  const r = asObj(raw);
+  if (typeof r.configured !== "boolean") throw new ApiRequestError("bad_response", 502);
+  return {
+    configured: r.configured,
+    key_hint: strOrNull(r.key_hint) ?? "",
+    linked: r.linked === true,
+    code_pending: r.code_pending === true,
+    show_payer: r.show_payer === true,
+    started: r.started === true,
+    error: strOrNull(r.error),
+    ok_at: strOrNull(r.ok_at),
+    accounts: (Array.isArray(r.accounts) ? r.accounts : []).map((x) => {
+      const a = asObj(x);
+      return { name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error) };
+    }),
+  };
+}
+
+export function normalizeBankCode(raw: unknown): { link: string; expires_at: string } {
+  const r = asObj(raw);
+  const expires = strOrNull(r.expires_at);
+  if (typeof r.link !== "string" || !/^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=bank-[A-Za-z0-9_-]+$/.test(r.link) || !expires)
+    throw new ApiRequestError("bad_response", 502);
+  return { link: r.link, expires_at: expires };
+}
+
 export function normalizeTeamAlertCode(raw: unknown): TeamAlertCode {
   const r = asObj(raw);
   const ok = (v: unknown) => typeof v === "string" && /^https:\/\/t\.me\/[A-Za-z0-9_]+\?(start|startgroup)=[A-Za-z0-9_-]+$/.test(v);
@@ -4347,6 +4375,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     testTeamAlertChat: async () => ({ sent: asObj(await must<unknown>("POST", "/api/admin/telegram-bot/team-chat/test")).sent === true }),
     unlinkTeamAlertChat: async () => {
       await call("DELETE", "/api/admin/telegram-bot/team-chat");
+    },
+    getBankIncome: async () => normalizeBankIncome(await must<unknown>("GET", "/api/admin/bank-income")),
+    setBankToken: async (token: string) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/token", { token })),
+    setBankShowPayer: async (on: boolean) => normalizeBankIncome(await must<unknown>("PATCH", "/api/admin/bank-income", { show_payer: on })),
+    issueBankCode: async () => normalizeBankCode(await must<unknown>("POST", "/api/admin/bank-income/code")),
+    testBankChat: async () => ({ sent: asObj(await must<unknown>("POST", "/api/admin/bank-income/test")).sent === true }),
+    removeBankIncome: async () => {
+      await call("DELETE", "/api/admin/bank-income");
     },
     getMailNotify: async () => normalizeMailNotify(await must<unknown>("GET", "/api/notify/mail")),
     setMailNotify: async (input) => normalizeMailNotify(await must<unknown>("PUT", "/api/notify/mail", input)),

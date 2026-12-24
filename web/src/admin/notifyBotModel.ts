@@ -53,6 +53,16 @@ export function notifyBotErrorText(e: unknown): string {
         return "Бот уже удален. Обновите страницу.";
       case "not_linked":
         return "Чат оповещений еще не привязан.";
+      case "bank_not_configured":
+        return "Сначала вставьте токен банка.";
+      case "bank_rejected":
+        return "Банк не принял токен. Проверьте, что он скопирован целиком, открывает просмотр счетов и выписки и не ограничен чужим адресом.";
+      case "bank_unavailable":
+        return "Банк сейчас не отвечает. Токен не сохранен: повторите через несколько минут.";
+      case "bank_tls":
+      case "bank_bad_answer":
+      case "bank_refused":
+        return "Банк ответил не так, как мы ждем. Токен не сохранен. Напишите разработчику.";
       case "invalid_request":
         return "Проверьте токен: он заполнен неверно.";
       case "storage_unavailable":

@@ -110,6 +110,7 @@ import {
   type Me,
   type Project,
   type NotifyBot,
+  type BankIncome,
   type TeamAlertChat,
   type TeamAlertCode,
   type NotifyChat,
@@ -384,6 +385,7 @@ interface State {
   notifyBot: { bot: string; key_hint: string; status: NotifyBot["status"]; updated_at: string } | null;
   /** Чат оповещений команды (демо): привязан ли и сколько раз после выдачи кода опрошено состояние (после двух «привязался»). */
   teamAlert?: { linked_at: string | null; polls: number | null };
+  bankIncome?: BankIncome;
   notifyChats: NotifyChat[];
   /** Отправленные из списка отчеты по сайтам. */
   siteReports?: Record<string, { weekly: boolean; sent: string }>;
@@ -453,6 +455,9 @@ const signupInitial = (): State["signup"] => ({
 });
 /** Как на сервере: без регистра, без @yandex.ru и @ya.ru; пустой результат или лишние знаки = неверный логин. */
 /** Ключ для сравнения, как на сервере: регистр не важен, точка равна дефису, @yandex.ru и @ya.ru сводятся к логину. */
+const bankOff = (): BankIncome => ({
+  configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, started: false, error: null, ok_at: null, accounts: [],
+});
 function canon(raw: string): string {
   const v = raw.trim().toLowerCase();
   if (/^[^@\s]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(v) && !/@(yandex\.ru|ya\.ru)$/.test(v)) return `email:${v}`;
@@ -4922,6 +4927,60 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needFresh();
       await delay(200);
       state.teamAlert = { linked_at: null, polls: null };
+      save();
+    },
+    async getBankIncome() {
+      needAdmin();
+      await delay(150);
+      const b = (state.bankIncome ??= bankOff());
+      if (b.code_pending) Object.assign(b, { code_pending: false, linked: true, started: true, ok_at: new Date().toISOString() });
+      save();
+      return { ...b };
+    },
+    async setBankToken(token: string) {
+      needFresh();
+      await delay(300);
+      if (token.includes("bad")) throw new ApiRequestError("bank_rejected", 400);
+      state.bankIncome = {
+        ...(state.bankIncome ?? bankOff()),
+        configured: true,
+        key_hint: `…${token.slice(-4)}`,
+        error: null,
+        accounts: [
+          { name: "Расчетный счет", last4: "1111", error: null },
+          { name: "Копилка проекта", last4: "2222", error: null },
+        ],
+      };
+      save();
+      return { ...state.bankIncome };
+    },
+    async setBankShowPayer(on: boolean) {
+      needFresh();
+      await delay(150);
+      if (!state.bankIncome?.configured) throw new ApiRequestError("bank_not_configured", 409);
+      state.bankIncome = { ...state.bankIncome, show_payer: on };
+      save();
+      return { ...state.bankIncome };
+    },
+    async issueBankCode() {
+      needFresh();
+      await delay(200);
+      if (!state.notifyBot) throw new ApiRequestError("not_configured", 409);
+      if (!state.bankIncome?.configured) throw new ApiRequestError("bank_not_configured", 409);
+      state.bankIncome = { ...state.bankIncome, code_pending: true };
+      save();
+      return { link: "https://t.me/echo_demo_bot?start=bank-demo", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
+    },
+    async testBankChat() {
+      needFresh();
+      await delay(200);
+      if (!state.bankIncome?.linked) throw new ApiRequestError("not_linked", 409);
+      return { sent: true };
+    },
+    async removeBankIncome() {
+      needFresh();
+      await delay(200);
+      state.bankIncome = bankOff();
       save();
     },
     async getMailNotify() {

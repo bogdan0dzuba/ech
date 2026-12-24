@@ -12,6 +12,7 @@ from echo_api import (
     ai_keys,
     audit_service,
     backup_check,
+    bank_income,
     connections,
     mfa,
     passwords,
@@ -25,7 +26,7 @@ from echo_api.notify import bot as notify_bot
 
 # Поля, которые код больше не читает и не пишет: остаток решения 810, столбец удалит отдельная миграция (0106).
 ABANDONED = {("tg_channel", "token_enc")}
-REWRAP_MODULES = (ai_keys, audit_service, connections, mfa, notify_bot, passwords, repo_access, vk_access,
+REWRAP_MODULES = (ai_keys, audit_service, bank_income, connections, mfa, notify_bot, passwords, repo_access, vk_access,
                   wp_credentials)
 
 

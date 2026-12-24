@@ -21,7 +21,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, tg_channel
+from echo_api import bank_income, crypto, tg_channel
 from echo_api.database import get_db
 from echo_api.models import Client, NotifyChat, NotifyTgUpdate, TeamAlertChat, now
 from echo_api.notify import bot as bot_mod
@@ -185,6 +185,7 @@ def on_member(db: Session, member: dict) -> None:
         return
     reason = "user_blocked" if chat_type == "private" else "bot_removed"
     block(db, chat_id, reason, since=since)
+    bank_income.unlink(db, chat_id, since)
     team.drop_blocked(db, chat_id, since)  # чат оповещений команды тоже перестал принимать (решение 1228)
 
 
@@ -302,6 +303,8 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
             return TEXT_TEAM_OK + TEXT_HELP
         # тему мы не храним (Issue #1239): подтверждение отвечает в ней, а оповещения идут в общий чат группы
         return TEXT_TEAM_OK + (TEXT_TEAM_TOPIC if thread is not None else "")
+    if bank_income.is_code(code):  # приходы на счет компании, только личный чат суперадмина (Issue #1595)
+        return bank_income.TEXT_OK if bank_income.redeem(db, code, chat_id, chat_type) else bank_income.TEXT_BAD
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "ok":
         return (TEXT_LINKED % digest.clean(result.client_name, 100)) + (TEXT_TOPIC if thread is not None else "")

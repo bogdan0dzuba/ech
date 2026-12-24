@@ -1101,6 +1101,20 @@ export interface TeamAlertCode {
   expires_at: string;
 }
 
+/** Админка: сообщения о приходах на счет компании (Issue #1595). Сумм, токена и полных номеров счетов в ответах нет. */
+export interface BankIncome {
+  configured: boolean;
+  key_hint: string;
+  linked: boolean;
+  code_pending: boolean;
+  show_payer: boolean;
+  /** Был первый полный проход: дальше новые приходы приходят в чат. */
+  started: boolean;
+  error: string | null;
+  ok_at: string | null;
+  accounts: { name: string; last4: string; error: string | null }[];
+}
+
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
 export type NotifyFrequency = "daily1" | "daily2" | "daily3" | "weekly";
 export type NotifyKind = "published" | "awaiting" | "connections" | "weekly_report" | "positions";
@@ -4609,6 +4623,13 @@ export interface Api {
   testTeamAlertChat(): Promise<{ sent: boolean }>;
   /** DELETE /api/admin/telegram-bot/team-chat: отвязать чат. */
   unlinkTeamAlertChat(): Promise<void>;
+  /** /api/admin/bank-income: только super_admin (Issue #1595). */
+  getBankIncome(): Promise<BankIncome>;
+  setBankToken(token: string): Promise<BankIncome>;
+  setBankShowPayer(on: boolean): Promise<BankIncome>;
+  issueBankCode(): Promise<{ link: string; expires_at: string }>;
+  testBankChat(): Promise<{ sent: boolean }>;
+  removeBankIncome(): Promise<void>;
   /** GET /api/notify/telegram (владелец клиента). */
   getMailNotify(): Promise<MailNotify>;
   /** Меняется только названное: письма о действии (on) или об отчете (reports_on). */

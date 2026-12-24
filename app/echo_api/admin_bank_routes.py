@@ -1,0 +1,93 @@
+"""Админка: сообщения о приходах на счет компании (решение __PR__, Issue #1595). Все маршруты только для super_admin.
+
+Токена, кода привязки в открытом виде (кроме ссылки сразу после выдачи), id чата, сумм и полных номеров счетов в
+ответах нет.
+"""
+from fastapi import APIRouter, Depends, Response
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
+from sqlalchemy.orm import Session
+
+from echo_api import bank_income
+from echo_api.admin_routes import (
+    Admin,
+    _error,
+    get_notify_transport,
+    require_admin,
+    require_super,
+    require_super_fresh,
+)
+from echo_api.database import get_db
+from echo_api.notify import bot as notify_bot
+from echo_api.telegram_publisher import OK
+
+router = APIRouter(prefix="/api/admin/bank-income", dependencies=[Depends(require_admin)])
+
+
+class TokenIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: SecretStr = Field(max_length=4000)
+
+
+class SettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    show_payer: StrictBool
+
+
+def get_bank_transport():
+    """Подменяется в тестах. None: настоящий банк."""
+    return None
+
+
+@router.get("")
+def bank_view(admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
+    return bank_income.view(db)
+
+
+@router.put("/token")
+def bank_token(body: TokenIn, response: Response, admin: Admin = Depends(require_super_fresh),
+               db: Session = Depends(get_db), transport=Depends(get_bank_transport)):
+    try:
+        return bank_income.set_token(db, admin.user, body.token.get_secret_value(), transport)
+    except bank_income.FeedError as e:
+        db.rollback()
+        return _error(response, e.code, 502 if e.code in ("bank_unavailable", "bank_tls", "bank_bad_answer") else 400)
+
+
+@router.patch("")
+def bank_settings(body: SettingsIn, response: Response, admin: Admin = Depends(require_super_fresh),
+                  db: Session = Depends(get_db)):
+    try:
+        return bank_income.set_show_payer(db, admin.user, body.show_payer)
+    except bank_income.FeedError as e:
+        db.rollback()
+        return _error(response, e.code, 409)
+
+
+@router.post("/code")
+def bank_code(response: Response, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
+    """Одноразовая ссылка на 30 минут в личный чат с ботом."""
+    username = notify_bot.bot_username(db)
+    if username is None:
+        return _error(response, "not_configured", 409)
+    try:
+        code, expires = bank_income.issue(db, admin.user)
+    except bank_income.FeedError as e:
+        db.rollback()
+        return _error(response, e.code, 409)
+    return {"link": "https://t.me/%s?start=%s" % (username.lstrip("@"), code), "expires_at": expires.isoformat()}
+
+
+@router.post("/test")
+def bank_test(response: Response, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
+              transport=Depends(get_notify_transport)):
+    row, chat = notify_bot.get_row(db), bank_income.chat_id(db)
+    if row is None or chat is None:
+        return _error(response, "not_configured" if row is None else "not_linked", 409)
+    reply = notify_bot.api_for(row, transport).send_message(str(chat), bank_income.TEXT_TEST)
+    return {"sent": reply.kind == OK}
+
+
+@router.delete("")
+def bank_remove(admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
+    bank_income.remove(db, admin.user)
+    return {"configured": False}

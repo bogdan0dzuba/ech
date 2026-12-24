@@ -2259,6 +2259,46 @@ class TeamAlertChat(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class BankFeed(Base):
+    """Сообщения о приходах на счет компании (Issue #1595, миграция 0126, echo_api.bank_income). Одна строка `bank`.
+
+    Токен банка только зашифрованным. accounts: названия счетов, последние 4 цифры и код отказа по счету. Сумм,
+    плательщиков и полных номеров счетов нет.
+    """
+
+    __tablename__ = "bank_feed"
+    __table_args__ = (
+        CheckConstraint("name = 'bank'", name="ck_bank_feed_name"),
+        CheckConstraint("(tg_chat_id IS NULL) = (linked_at IS NULL)", name="ck_bank_feed_linked"),
+        CheckConstraint("(code_sha256 IS NULL) = (code_expires_at IS NULL)", name="ck_bank_feed_code"),
+    )
+    name: Mapped[str] = mapped_column(String(16), primary_key=True)
+    token_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    token_hint: Mapped[str] = mapped_column(String(8))
+    show_payer: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa.false())
+    code_sha256: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    code_expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    tg_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    linked_at: Mapped[datetime | None] = _ts(nullable=True)
+    started_at: Mapped[datetime | None] = _ts(nullable=True)  # первый полный проход: раньше ничего не шлем
+    ok_at: Mapped[datetime | None] = _ts(nullable=True)  # последний проход, в котором прочитано и отправлено все
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    alerted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa.false())
+    accounts: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
+                                           server_default=sa.text("'[]'"))
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now, server_default=sa.func.now())
+
+
+class BankIncomeSeen(Base):
+    """Показанные поступления: только sha256 от номера счета и номера операции (bank_income), хранится 60 дней."""
+
+    __tablename__ = "bank_income_seen"
+    op_sha256: Mapped[bytes] = mapped_column(LargeBinary, primary_key=True)
+    seen_at: Mapped[datetime] = _ts()
+
+
 class AccessGrant(Base):
     """Допуск по логину Яндекса или e-mail до того, как человек вошел (решение 52, миграция 0010).
 

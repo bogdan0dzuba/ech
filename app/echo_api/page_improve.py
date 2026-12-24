@@ -341,9 +341,10 @@ def _follow(db: Session, site_id) -> None:
             PageImprove.site_id == site_id, PageImprove.status == "stopped", PageImprove.reason.in_(LATE),
             PageImprove.ended_at > now() - AGAIN_EDITED, PageEdit.status == "verified")).all():
         if _claim(db, row, "stopped"):
-            edit = db.get(PageEdit, row.edit_id, populate_existing=True)
-            row.applied_at = edit.verified_at or now()
-            if edit.merged_at is None or edit.approved_at is None or edit.merged_at - edit.approved_at > RECENT:
+            verified, merged, approved = db.execute(select(PageEdit.verified_at, PageEdit.merged_at, PageEdit.approved_at)
+                                                    .where(PageEdit.id == row.edit_id)).one()
+            row.applied_at = verified or now()
+            if merged is None or approved is None or merged - approved > RECENT:
                 _done(row, "unknown", "late")  # числа «до» собраны за месяц с лишним до правки
             else:
                 row.status, row.reason, row.ended_at = "watching", None, None

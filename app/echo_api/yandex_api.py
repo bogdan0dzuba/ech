@@ -1214,7 +1214,9 @@ class YandexApi:
         не входят). Порядок строк Яндекс не обещает, поэтому читаются все страницы (предел QA_MAX_PAGES), и только потом
         берутся POPULAR_LIMIT лучших по показам. Ответ той же формы, что у webmaster_popular_queries: listed это число
         разных запросов до отбора, строка без показов и строка с неверными числами отбрасываются, date_from и date_to
-        это первый и последний день, которые прислал Яндекс (None, если дней нет)."""
+        это первый и последний день, которые прислал Яндекс (None, если дней нет). partial: разных запросов прочитано
+        не столько, сколько назвал Яндекс (предел страниц, повторы, нет count), лучшие могли не попасть. Ни одной
+        строки с показами при неверных числах или недочитанном списке это bad_response, а не «запросов нет»."""
         got = self._query_analytics(token, host_id, "QUERY", check)
         rows, dates = [], set()
         for text_, days in got["found"].items():
@@ -1227,8 +1229,11 @@ class YandexApi:
             rows.append({"query": text_, "shows": shows, "clicks": sum(d["clicks"] for d in days.values()),
                          "position": round(sum(d["position"] * d["impressions"] for d in placed) / weight, 2)
                          if weight else None})
+        if not rows and (got["bad"] or got["count"] is not None and got["count"] > got["unique"]):
+            raise ApiError("bad_response")
         rows.sort(key=lambda row: (-row["shows"], row["query"]))
         return {"rows": rows[:POPULAR_LIMIT], "listed": got["unique"], "total": got["count"],
+                "partial": not got["complete"],
                 "date_from": min(dates, default=None), "date_to": max(dates, default=None)}
 
     def _query_analytics(self, token, host_id, kind, check):

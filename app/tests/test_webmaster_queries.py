@@ -15,6 +15,7 @@ from test_strategy_api import admin_import, setup_site, sign_boss, t, topics_bod
 from test_webmaster_collect import HOST, FakeWm, collect, setup_client
 from test_webmaster_sitemap_api import BASE, api_with
 
+from echo_api import article_results as ar
 from echo_api import collect_budget
 from echo_api import connections as conn_svc
 from echo_api import queries_export as qe
@@ -124,7 +125,7 @@ def test_analytics_queries_request_and_days_are_summed():
     assert body["text_indicator"] == "QUERY" and body["search_location"] == "WEB_LOCATION"
     assert got == {"rows": [{"query": "ремонт котла", "shows": 100, "clicks": 3, "position": 5.0},
                             {"query": "котел цена", "shows": 5, "clicks": 1, "position": 9.0}],
-                   "listed": 4, "total": 4, "date_from": "2026-12-08", "date_to": "2026-12-20"}
+                   "listed": 4, "total": 4, "partial": False, "date_from": "2026-12-08", "date_to": "2026-12-20"}
 
 
 def test_analytics_queries_best_by_shows_are_taken_from_all_pages():
@@ -141,11 +142,29 @@ def test_analytics_queries_best_by_shows_are_taken_from_all_pages():
 def test_analytics_queries_empty_answer_and_foreign_kind():
     api, _ = api_with(qa_answer())
     assert api.webmaster_query_analytics_queries("T", HOST) == {
-        "rows": [], "listed": 0, "total": 0, "date_from": None, "date_to": None}
+        "rows": [], "listed": 0, "total": 0, "partial": False, "date_from": None, "date_to": None}
     api, _ = api_with(qa_answer(qa_row("https://example.ru/a", ("2026-12-10", 5.0, 1.0, 9.0), kind="URL")))
     with pytest.raises(ApiError) as e:
         api.webmaster_query_analytics_queries("T", HOST)
     assert e.value.code == "bad_response"  # адрес страницы не должен стать «запросом»
+
+
+@pytest.mark.parametrize("replies", [
+    [qa_answer(qa_row("дробные показы", ("2026-12-10", 1.5, 0.0, 5.0)))],  # все строки с неверными числами
+    [qa_answer(count=700)],  # запросы есть, строк не прислали
+])
+def test_analytics_queries_unreadable_list_is_not_empty(replies):
+    api, _ = api_with(*replies)
+    with pytest.raises(ApiError) as e:
+        api.webmaster_query_analytics_queries("T", HOST)
+    assert e.value.code == "bad_response"
+
+
+def test_analytics_queries_repeated_page_is_partial():
+    page = [qa_row("запрос %d" % i, ("2026-12-10", 3.0, 0.0, 5.0)) for i in range(QA_PAGE)]
+    api, _ = api_with(qa_answer(*page, count=700), qa_answer(*page, count=700))
+    got = api.webmaster_query_analytics_queries("T", HOST)
+    assert got["partial"] and got["listed"] == QA_PAGE and got["total"] == 700
 
 
 # ---- сбор ---------------------------------------------------------------------------------------------------------
@@ -155,7 +174,7 @@ class QWm(FakeWm):
     def __init__(self, rows=None):
         super().__init__()
         self.week, self.listed = None, 0  # ответ без дат; строк в ответе Яндекса до отбора
-        self.qa, self.qa_listed = [], 0  # мониторинг запросов по запросам
+        self.qa, self.qa_listed, self.qa_partial = [], 0, False  # мониторинг запросов по запросам
         self.week_listed, self.week_dates = 0, ("2026-12-14", "2026-12-20")
         self.rows = [{"query": "ремонт газового котла", "shows": 120, "clicks": 9, "position": 2.5},
                      {"query": "котел купить", "shows": 300, "clicks": None, "position": 5.0}] if rows is None else rows
@@ -174,6 +193,7 @@ class QWm(FakeWm):
             check()
         self._hit("qa_queries", token, host_id)
         return {"rows": [dict(r) for r in self.qa], "listed": self.qa_listed, "total": len(self.qa),
+                "partial": self.qa_partial,
                 "date_from": "2026-12-09" if self.qa else None, "date_to": "2026-12-22" if self.qa else None}
 
 
@@ -284,10 +304,19 @@ def test_empty_popular_list_is_replaced_by_query_analytics(web, db, gw, on):
     api.qa = QA_ROWS
     counts = collect(gw, api)
     assert (counts["queries_qa"], counts["queries_ok"], counts["queries_empty"]) == (1, 1, 0)
+    assert counts["queries_qa_partial"] == 0
     assert api.names().count("popular") == 2 and [c[1:3] for c in api.calls if c[0] == "qa_queries"] == [(token, HOST)]
     row = snap(db, cid)
     assert [r["query"] for r in row.rows] == ["котел купить"] and row.dropped_pii == 1  # тот же фильтр ПДн
     assert (row.period_from, row.period_to) == (date(2026, 12, 9), date(2026, 12, 22))  # период из ответа Яндекса
+
+
+def test_partial_query_analytics_is_counted(web, db, gw, on):
+    setup_client(web, db, gw)
+    api = QWm([])
+    api.qa, api.qa_partial = QA_ROWS, True
+    counts = collect(gw, api)
+    assert (counts["queries_ok"], counts["queries_qa_partial"]) == (1, 1)
 
 
 @pytest.mark.parametrize("month, week", [(True, False), (False, True)])
@@ -331,6 +360,17 @@ def test_query_analytics_rate_limit_stops_client(web, db, gw, on):
     counts = collect(gw, api)
     assert counts["stopped_rate_limited"] == 1 and "submit" not in api.names()
     assert snap(db, cid).error == "rate_limited"
+
+
+def test_article_days_are_read_before_queries(web, db, gw, on, monkeypatch):
+    """429 на запросах останавливает клиента, а пропущенный день статьи через две недели уже не прочитать."""
+    setup_client(web, db, gw)
+    monkeypatch.setenv(ar.QA_FLAG, "1")
+    asked = []
+    monkeypatch.setattr(wmc.ClientRun, "article_search", lambda self: asked.append(1))
+    api = QWm()
+    api.fail["popular"] = ApiError("rate_limited", 120)
+    assert collect(gw, api)["stopped_rate_limited"] == 1 and asked == [1]
 
 
 def test_query_analytics_has_own_time_limit(web, db, gw, on, monkeypatch):

@@ -2001,7 +2001,8 @@ GA4: текущий день;
   Все, кроме read и links, отвечают одним видом: `available`, `reason`, `enabled`, `staff` (действует нынешний текст: согласует и сотрудник, решение 1404), `renew` (включали с прежним текстом разрешения), `version`, `repo` и `site_url` (к чему относится разрешение;
   null без доступа), `url_pattern`, `reach`, `limits`, `edits[]`.
   `reach` (Issue #1584, docs/SITE-REPO.md, раздел 3б): дойдет ли правка до сайта.
-  `edits` ok, one (очередь идет по одной) или stopped, `merges` ok или stopped, состояния `sources`, `match`, `updates`, `removals` (yes, part, no, unknown), `pages`, `missing`, `checked_at`; до первой проверки состояния и `checked_at` null.
+  `edits` ok, one (очередь идет по одной) или stopped, `merges` ok или stopped, состояния `sources`, `match`, `updates`, `removals` (yes, part, no, unknown), `pages`, `missing`, `checked_at`;
+  до первой проверки состояния и `checked_at` null.
   Отказы `{"error": код}`: 404 `not_found`;
   409 `permission_off`, `no_access`, `needs_action`, `no_format`, `site_not_updated`, `stale`, `already_open`, `preview_changed`, `expired`, `title_not_used`, `already_linked`, `trial_control`, `bad_place`, `text_not_used`, `source_closed`, `source_not_read`, `target_closed` и другие причины;
   422 `not_in_format`, `bad_target`, `same_page`, `bad_value`;

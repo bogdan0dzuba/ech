@@ -156,8 +156,12 @@ def empty_staff_ids(db: Session) -> set[uuid.UUID]:
 
 
 def not_client_ids(db: Session) -> set[uuid.UUID]:
-    """Проекты, по которым команде нечего делать: пустые проекты сотрудников и тестовые."""
-    return empty_staff_ids(db) | set(db.scalars(select(Client.id).where(Client.test.is_(True))))
+    """Проекты, по которым команде нечего делать: пустые проекты сотрудников и тестовые. С заполненным брифом проект
+    сотрудника не пустой, как и в «Команде» (`team_routes._projects`): очередь о нем напоминает."""
+    empty = empty_staff_ids(db)
+    briefs = db.execute(select(Brief.client_id, Brief.data).where(Brief.client_id.in_(empty)))
+    started = {cid for cid, data in briefs if data}
+    return (empty - started) | set(db.scalars(select(Client.id).where(Client.test.is_(True))))
 
 
 NEW_DAYS = 7

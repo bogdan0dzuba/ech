@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../../api/context";
+import { emitProjectChanged } from "../../api/events";
 import type { AdminClient } from "../../api/types";
 import { Badge, Banner } from "../../ui/kit";
 import { aiKeyErrorText, isReauth } from "../aiKeysModel";
@@ -55,6 +56,7 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
     setError(null);
     try {
       await api.setClientTest(c.id, test);
+      emitProjectChanged(); // метки в переключателе сайтов берутся из данных входа
       onChanged();
     } catch (e) {
       setError(aiKeyErrorText(e));

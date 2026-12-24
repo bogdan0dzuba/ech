@@ -59,10 +59,11 @@ function ClientsHome() {
     setParams(next, { replace: true });
   };
   const urgent = deletions ? deletions.counts.new : 0;
+  const late = deletions ? deletions.items.filter((d) => d.status === "approved" && d.overdue).length : 0;
   return (
     <div className="stack-lg">
       <PageHead title="Клиенты" />
-      {urgent > 0 && <Banner kind="warn">Новых заявок на удаление данных: {urgent}. <Link to={{ search: params.toString(), hash: "#deletion" }}>Разобрать</Link></Banner>}
+      {urgent + late > 0 && <Banner kind="warn">{[urgent > 0 && `Новых заявок на удаление данных: ${urgent}.`, late > 0 && `Одобренных с прошедшим сроком удаления: ${late}.`].filter(Boolean).join(" ")} <Link to={{ search: params.toString(), hash: "#deletion" }}>Разобрать</Link></Banner>}
       {me && <>
         <Attention onLoaded={setAttention} />
         <Segmented<Tab> label="Какой список показать" value={tab} onChange={pick} options={[

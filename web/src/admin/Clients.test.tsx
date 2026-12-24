@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeAdminClients, normalizeClientCard } from "../api/client";
+import { onProjectChanged } from "../api/events";
 import { ApiRequestError, type Api } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import Clients from "./Clients";
@@ -739,9 +740,13 @@ describe("Клиенты: действия в карточке", () => {
   it("метка «Тест»: ставится одной кнопкой, видна в карточке и так же снимается", async () => {
     const setClientTest = vi.fn().mockResolvedValue(undefined);
     const getClientOverview = vi.fn().mockResolvedValueOnce(card(row())).mockResolvedValue(card(row({ test: true })));
+    const reread = vi.fn();
+    const off = onProjectChanged(reread);
     mount({ getClientOverview, setClientTest }, "/admin/clients/7");
     fireEvent.click(await screen.findByRole("button", { name: "Отметить тестовым" }));
     fireEvent.click(await screen.findByRole("button", { name: "Снять метку" }));
+    await waitFor(() => expect(reread).toHaveBeenCalledTimes(2)); // переключатель сайтов перечитывает метки
+    off();
     expect(setClientTest.mock.calls).toEqual([["7", true], ["7", false]]);
     expect(screen.getByText("Тест")).toBeTruthy();
   });
@@ -995,17 +1000,20 @@ describe("Клиенты: один список вместо четырех по
     expect(await tags("three.example")).toEqual([]);
   });
 
-  it("новая заявка на удаление видна сверху ссылкой, одобренная сверху не стоит", async () => {
-    const deletions = (over: Record<string, number>) => vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0, ...over }, response_working_days: 10, can_decide: false,
-      items: [{ id: "d", client_id: "1", client_name: "К", status: over.new ? "new" : "approved", created_at: "2026-12-19T10:00:00Z", due_on: "2027-01-01", overdue: false, decided_at: null, note: null, client_ref: null, brief_copies: 0, overdue_from: null, decision_due_on: null, hold: null }] });
+  it("новая заявка на удаление видна сверху ссылкой, одобренная только при прошедшем сроке", async () => {
+    const deletions = (over: Record<string, number>, overdue = false) => vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0, ...over }, response_working_days: 10, can_decide: false,
+      items: [{ id: "d", client_id: "1", client_name: "К", status: over.new ? "new" : "approved", created_at: "2026-12-19T10:00:00Z", due_on: "2027-01-01", overdue, decided_at: null, note: null, client_ref: null, brief_copies: 0, overdue_from: null, decision_due_on: null, hold: null }] });
     const { unmount } = open("/admin/clients", { listDeletionRequests: deletions({ new: 1 }) });
     expect(await screen.findByText(/Новых заявок на удаление данных: 1/)).toBeTruthy();
     fireEvent.click(screen.getByRole("link", { name: "Разобрать" }));
     await waitFor(() => expect(document.querySelector<HTMLDetailsElement>("#deletion")!.open).toBe(true));
     unmount();
-    open("/admin/clients", { listDeletionRequests: deletions({ approved: 1 }) });
+    const plain = open("/admin/clients", { listDeletionRequests: deletions({ approved: 1 }) });
     expect(await screen.findByText("Одобрено: 1")).toBeTruthy();
-    expect(screen.queryByText(/Новых/)).toBeNull();
+    expect(screen.queryByText(/Новых|прошедшим сроком/)).toBeNull();
+    plain.unmount();
+    open("/admin/clients", { listDeletionRequests: deletions({ approved: 1 }, true) });
+    expect(await screen.findByText(/^Одобренных с прошедшим сроком удаления: 1\./)).toBeTruthy();
   });
 });
 

@@ -224,9 +224,8 @@ function SitesForAccount() {
     }
   }
 
-  // Пункт, которого у человека в «Подключениях» нет, не предлагаем: ВКонтакте пока подключает команда, Google включает сервер.
+  // Пункт, которого у человека в «Подключениях» нет, не предлагаем: Google включает сервер.
   function shownService(key: string, site: SiteSummary) {
-    if (key === "vk") return me.platform_role !== "client" || site.services.vk !== "off";
     return key !== "google" || googleVisible(me) || site.services.google !== "off";
   }
 

@@ -3827,6 +3827,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!a) throw new ApiRequestError("not_found", 404);
       return withAnnouncements(a);
     },
+    async repostAnnouncement(id) { // в демо вышедших анонсов нет
+      need();
+      await delay();
+      throw new ApiRequestError(state.articles.some((x) => x.id === id) ? "not_repostable" : "not_found", 409);
+    },
     async declineAnnouncement(id, channel) {
       need();
       await delay();

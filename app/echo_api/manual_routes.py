@@ -19,6 +19,7 @@ from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Article, AuditLog, Publication, Site, now
 from echo_api.publishing import content as c
+from echo_api.publishing import crosspost
 from echo_api.publishing.marker import MarkerSecretMissing, marker_secret_from_env
 
 router = APIRouter()
@@ -104,8 +105,11 @@ def manual_state(article_id: str, cur: Current = Depends(current), db: Session =
         Publication.article_id == art.id, Publication.client_id == cur.client.id,
         Publication.channel.in_(c.MANUAL_ROW_CHANNELS)).execution_options(populate_existing=True)).all()
     pubs = sorted(pubs, key=lambda p: c.MANUAL_ROW_CHANNELS.index(p.channel))
+    # анонс уйдет сам: рядом с ним строка «публикуете вы» звала бы выложить его второй раз
+    planned = {a["channel"] for a in crosspost.for_article(db, art, now())
+               if a["state"] == "planned" and not a["waits_channel"]}
     return {"paused": c.client_paused(db, cur.client.id),
-            "rows": [_row(db, cur.client.id, art, p, secret) for p in pubs]}
+            "rows": [_row(db, cur.client.id, art, p, secret) for p in pubs if p.channel not in planned]}
 
 
 class UrlIn(BaseModel):

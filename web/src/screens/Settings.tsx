@@ -259,7 +259,7 @@ function VkRow() {
   const api = useApi();
   const me = useMe();
   const q = useAsync(() => api.getVkAccess(), [api, me.client.id]);
-  if (q.status === "loading" || vkHidden(me, q.status === "ready" ? q.data : null)) return null;
+  if (q.status === "loading" || vkHidden(q.status === "ready" ? q.data : null)) return null;
   const value = q.status === "error" ? "Нет данных"
     : q.data.status === "active" ? q.data.group ?? "Подключено"
     : q.data.status === "needs_action" ? <Badge tone="warn">Нужно действие</Badge> : "Не подключено";

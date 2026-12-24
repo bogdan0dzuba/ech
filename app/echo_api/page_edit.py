@@ -7,9 +7,11 @@ Echo AI сам меняет `title` и `description` в файле уже выш
 Правила:
 - Разрешение владельца на сайт (page_edit_setting) отдельное от подключения и автослияния статей, по умолчанию
   выключено; действуют только версии OWNER_VERSIONS. Отключение доступа, другой репозиторий и смена сайта его снимают.
-- Каждую правку согласует человек: владелец проекта или, если владелец разрешил это нынешним текстом, сотрудник Echo AI
-  из админки (staff_allowed). Согласие привязано к предпросмотру (preview_sha) и к версии файла (before_blob):
-  файл изменился до согласия, до PR или до слияния: ничего не сливается, нужен новый предпросмотр.
+- Правку согласует человек: владелец проекта или, если владелец это разрешил (staff_allowed), сотрудник Echo AI из
+  админки. Согласие привязано к предпросмотру (preview_sha) и к версии файла (before_blob): файл изменился до согласия,
+  до PR или до слияния: ничего не сливается, нужен новый предпросмотр.
+- Без согласия на каждую правку Echo AI меняет только заголовок и описание слабых страниц и только при нынешнем тексте
+  разрешения (auto_allowed, признак auto): что и когда менять, решает page_improve, а все проверки здесь те же.
 - Править можно только страницу по адресу формата статей (`format.url`), файл которой есть в каталоге формата. Главная,
   другие страницы, чужой хост и другие файлы невозможны. Живая страница должна показывать то же, что в файле: иначе
   правка файла не изменила бы то, что видит поиск.
@@ -83,10 +85,13 @@ from echo_api.publishing.repo_format import RepoFormat
 
 log = logging.getLogger("echo_api.page_edit")
 
-# версия текста разрешения (блок page-edit-text в web/src/pageEdit.ts): меняется вместе с текстом
-PERMISSION_VERSION = "2026-12-23.1"
-# прежний текст: каждую правку согласует сам владелец. Его согласия действуют, сотруднику он прав не дает
-OWNER_VERSIONS = ("2026-12-22.2", PERMISSION_VERSION)
+# версия текста разрешения (блок page-edit-text в web/src/pageEdit.ts): меняется вместе с текстом. Нынешний разрешает
+# еще и правки без согласия на каждую (auto_allowed)
+PERMISSION_VERSION = "2026-12-24.1"
+# прежние тексты действуют в своем объеме: по 2026-12-23.1 каждую правку согласует сотрудник или владелец, по
+# 2026-12-22.2 только владелец
+STAFF_VERSIONS = ("2026-12-23.1", PERMISSION_VERSION)
+OWNER_VERSIONS = ("2026-12-22.2", *STAFF_VERSIONS)
 PROPOSAL_TTL = timedelta(hours=72)
 MAX_PER_DAY = 10  # согласованных правок на сайт за 24 часа
 MAX_PER_HOUR = 30  # предпросмотров на сайт в час: каждый читает репозиторий и страницу
@@ -283,13 +288,22 @@ def enabled(db: Session, site_id) -> bool:
     return row is not None and row.enabled and row.version in OWNER_VERSIONS
 
 
-def staff_allowed(db: Session, site_id) -> bool:
-    """Правки согласует сотрудник Echo AI: владелец принял нынешний текст и до сих пор владеет проектом. Проект передали
-    другому человеку: новый владелец разрешает сам."""
+def _owner_accepted(db: Session, site_id, versions: tuple[str, ...]) -> bool:
+    """Один из этих текстов принял нынешний владелец проекта. Проект передали другому человеку: он разрешает сам."""
     row = db.get(PageEditSetting, site_id, populate_existing=True)
-    return (row is not None and row.enabled and row.version == PERMISSION_VERSION and row.changed_by is not None
+    return (row is not None and row.enabled and row.version in versions and row.changed_by is not None
             and db.scalar(select(Membership.role).where(Membership.client_id == row.client_id,
                                                         Membership.user_id == row.changed_by)) == "owner")
+
+
+def staff_allowed(db: Session, site_id) -> bool:
+    """Правки согласует сотрудник Echo AI."""
+    return _owner_accepted(db, site_id, STAFF_VERSIONS)
+
+
+def auto_allowed(db: Session, site_id) -> bool:
+    """Заголовки и описания слабых страниц Echo AI меняет сам, без согласия на каждую правку (page_improve)."""
+    return _owner_accepted(db, site_id, (PERMISSION_VERSION,))
 
 
 def _still_allowed(db: Session, edit: PageEdit) -> bool:
@@ -297,7 +311,8 @@ def _still_allowed(db: Session, edit: PageEdit) -> bool:
     согласия не возвращает (так обещает текст разрешения)."""
     row = db.get(PageEditSetting, edit.site_id, populate_existing=True)
     return (row is not None and row.enabled and row.version in OWNER_VERSIONS
-            and edit.approved_at is not None and row.changed_at <= edit.approved_at)
+            and edit.approved_at is not None and row.changed_at <= edit.approved_at
+            and (not edit.auto or auto_allowed(db, edit.site_id)))
 
 
 def _access(db: Session, client_id):
@@ -415,8 +430,8 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
         check_place(db, client_id, repo, site_url, _access(db, client_id)[0].repo)
     row = db.get(PageEditSetting, site.id, populate_existing=True)
     if on and row is not None and row.enabled and row.version in OWNER_VERSIONS:
-        # уже включено: дату не двигаем, по ней решается, какие согласия действуют. Новый текст только добавляет
-        # согласие сотрудника, поэтому согласованное раньше идет дальше
+        # уже включено: дату не двигаем, по ней решается, какие согласия действуют. Новый текст только добавляет права
+        # (согласие сотрудника, правки без согласия на каждую), поэтому согласованное раньше идет дальше
         if row.version != PERMISSION_VERSION or row.changed_by != user_id:
             row.version, row.changed_by = PERMISSION_VERSION, user_id
             _audit(db, client_id, user_id, "permission", enabled=True, version=row.version)
@@ -430,6 +445,9 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
     _audit(db, client_id, user_id, "permission", enabled=on, version=row.version)
     if not on:
         _drop_proposed(db, site.id, "permission_off")
+        from echo_api import page_improve  # page_improve -> page_edit: импорт на месте, без цикла
+
+        page_improve.drop(db, client_id, site.id)
     db.commit()
 
 
@@ -450,6 +468,9 @@ def on_access_lost(db: Session, client_id, user_id, reason: str) -> None:
         row.enabled, row.version, row.changed_by, row.changed_at = False, None, user_id, now()
         _audit(db, client_id, user_id, "permission", enabled=False, reason=reason)
     _drop_proposed(db, site.id, reason)
+    from echo_api import page_improve  # page_improve -> page_edit: импорт на месте, без цикла
+
+    page_improve.drop(db, client_id, site.id)
     db.execute(update(PageEdit).where(PageEdit.site_id == site.id, PageEdit.status.in_(ACTIVE))
                .values(status="failed", error=reason, next_at=None))
 
@@ -488,9 +509,9 @@ def _reading_place(db: Session, client_id):
         yield
 
 
-def _read(db: Session, client_id, url: str, deps):
+def _read(db: Session, client_id, url: str, deps, auto: bool = False):
     slug_of(_access(db, client_id)[1], url)  # чужой адрес отклоняем до обращения к GitHub и расхода лимита
-    with _reading(db, client_id):
+    with (_reading_on if auto else _reading)(db, client_id):  # пауза между чтениями нужна кнопкам человека
         return _read_now(db, client_id, url, deps)
 
 
@@ -534,7 +555,7 @@ def _description_works(fields, head, keys) -> bool:
             and live_page.norm_text(fields["description"].value) == live_page.norm_text(head.description))
 
 
-def _require_on(db: Session, client_id, staff: bool = False) -> Site:
+def _require_on(db: Session, client_id, staff: bool = False, auto: bool = False) -> Site:
     site = site_of(db, client_id)
     if site is None:
         raise Refused("no_site")
@@ -545,6 +566,8 @@ def _require_on(db: Session, client_id, staff: bool = False) -> Site:
         raise Refused("permission_off")
     if staff and not staff_allowed(db, site.id):
         raise Refused("staff_not_allowed")
+    if auto and not auto_allowed(db, site.id):
+        raise Refused("auto_not_allowed")
     if repo_reach.edits_stopped(db, client_id):
         raise Refused("site_not_updated")
     return site
@@ -560,22 +583,36 @@ def ready(db: Session, client_id) -> bool:
     return True
 
 
-def read_page(db: Session, *, client_id, url: str, deps, staff: bool = False) -> dict:
-    """Нынешние заголовок и описание страницы для формы. Ничего не пишет."""
-    _require_on(db, client_id, staff)
-    fmt, _, address, _, page, fields, names, head = _read(db, client_id, url, deps)
+def read_page(db: Session, *, client_id, url: str, deps, staff: bool = False, auto: bool = False) -> dict:
+    """Нынешние заголовок и описание страницы для формы. Ничего не пишет. auto: еще и текст статьи (text), по которому
+    пишут новый заголовок."""
+    _require_on(db, client_id, staff, auto)
+    fmt, _, address, _, page, fields, names, head = _read(db, client_id, url, deps, auto)
     works = _description_works(fields, head, _keys(fmt))
-    return {"url": address, "file_sha": page.blob, "title": fields["title"].value, "page_title": head.title[:500],
+    return {**({"text": _article_text(page, head)} if auto else {}),
+            "url": address, "file_sha": page.blob, "title": fields["title"].value, "page_title": head.title[:500],
             "description": fields["description"].value if "description" in fields else None,
             "description_editable": works, "search_title": "title" not in names,
             "other_titles": list(dict.fromkeys(fields[key].value for key in names
                                                if fields[key].value != fields["title"].value))}
 
 
+def _article_text(page, head: live_page.Head) -> str:
+    """Текст статьи без меню и подвала: абзацы файла, которые страница показывает. Чего на странице нет, то не
+    опубликовано и дальше не идет. Разметку файла не разобрать (.mdx, блочные теги): весь видимый текст страницы."""
+    try:
+        paras = page_links.paragraphs(page_links.decode(page.data)) if page.path.endswith(".md") else []
+    except PageFileError:
+        paras = []
+    seen = [page_links.shown(p.text) for p in paras if _on_page(p.text, head, whole=True)]
+    return "\n\n".join(seen) if seen else head.text
+
+
 def propose(db: Session, *, client_id, user_id, url: str, title: str | None, description: str | None, file_sha: str,
-            deps, staff: bool = False) -> PageEdit:
-    """Предпросмотр «было / станет». file_sha: версия файла, которую человек видел в форме."""
-    site = _require_on(db, client_id, staff)
+            deps, staff: bool = False, auto: bool = False) -> PageEdit:
+    """Предпросмотр «было / станет». file_sha: версия файла, которую человек видел в форме. auto: предлагает
+    page_improve, человек правку не видел."""
+    site = _require_on(db, client_id, staff, auto)
     site_id = site.id
     _not_control(db, client_id, url)
     _limits(db, site_id)
@@ -584,7 +621,7 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
                 for name, raw in (("title", title), ("description", description)) if raw is not None}
     except PageFileError as e:
         raise Refused(e.code, 422) from None
-    fmt, repo, address, slug, page, fields, names, head = _read(db, client_id, url, deps)
+    fmt, repo, address, slug, page, fields, names, head = _read(db, client_id, url, deps, auto)
     if page.blob != file_sha:
         raise Refused("stale")
     same = live_page.norm_text
@@ -611,7 +648,7 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
         after_description=want.get("description", before.get("description")),
         before_tokens={name: fields[name].token if name in fields else None for name in tokens},
         after_tokens=tokens, before_blob=page.blob, after_blob=blob_sha(after), mark=uuid.uuid4().hex,
-        status="proposed", proposed_by=user_id, preview_sha="",
+        status="proposed", auto=auto, proposed_by=user_id, preview_sha="",
         expires_at=now() + PROPOSAL_TTL)
     return _save(db, edit, user_id, staff=staff, fields=sorted(want))
 
@@ -622,7 +659,7 @@ def _save(db: Session, edit: PageEdit, user_id, check=None, staff: bool = False,
     edit.preview_sha = preview_sha(edit)
     _lock(db, site_id)
     try:
-        _require_on(db, client_id, staff)  # выключили или остановили, пока читали
+        _require_on(db, client_id, staff, edit.auto)  # выключили или остановили, пока читали
         _limits(db, site_id)
         _sweep_expired(db, site_id)
         if (_access(db, client_id)[0].repo or "").lower() != edit.repo.lower():
@@ -637,6 +674,8 @@ def _save(db: Session, edit: PageEdit, user_id, check=None, staff: bool = False,
     except Refused:
         db.rollback()
         raise
+    if edit.auto:
+        detail["auto"] = True
     _audit(db, client_id, user_id, "proposed", edit, staff, **detail)
     db.commit()
     return edit
@@ -695,7 +734,7 @@ def _source_file(repo: PageRepo, slug: str):
 
 @contextmanager
 def _reading_on(db: Session, client_id):
-    """Второе чтение того же запроса: паузу он уже выдержал."""
+    """Чтение без паузы: второе в том же запросе или обход page_improve, который считает чтения сам."""
     db.rollback()
     with _slot():
         yield
@@ -820,9 +859,9 @@ def _place_works(data: bytes, place: page_links.Place, target: str) -> str | Non
     return para
 
 
-def _on_page(para: str, head: live_page.Head) -> bool:
-    """Живая страница показывает этот абзац файла."""
-    return live_page.norm_text(page_links.shown(para))[:live_page.MAX_FRAGMENT] in head.text
+def _on_page(para: str, head: live_page.Head, whole: bool = False) -> bool:
+    """Живая страница показывает этот абзац файла: его начало, whole: весь."""
+    return live_page.norm_text(page_links.shown(para))[:None if whole else live_page.MAX_FRAGMENT] in head.text
 
 
 def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file_sha: str, mode: str, at: int,
@@ -966,11 +1005,14 @@ def reject(db: Session, *, client_id, user_id, edit_id, staff: bool = False) -> 
     return edit
 
 
-def approve(db: Session, *, client_id, user_id, edit_id, sha: str, deps, runner, staff: bool = False) -> PageEdit:
+def approve(db: Session, *, client_id, user_id, edit_id, sha: str, deps, runner, staff: bool = False,
+            auto: bool = False) -> PageEdit:
     """Согласие владельца или сотрудника на именно этот предпросмотр. PR открывает поток, файл перед этим
-    читается заново."""
+    читается заново. auto: свою же правку отправляет page_improve, согласием служит разрешение владельца."""
     edit = _own(db, client_id, edit_id)
     try:
+        if edit.auto != auto:
+            raise Refused("not_proposed")  # правку page_improve человек не согласует, а он не согласует чужую
         _agreeable(db, client_id, edit, sha, staff)
         _require_slot(db, edit.site_id)
         if _used_today(db, edit.site_id) >= MAX_PER_DAY:
@@ -994,7 +1036,7 @@ def _agreeable(db: Session, client_id, edit: PageEdit, sha: str, staff: bool) ->
         raise Refused("not_proposed")
     if sha != edit.preview_sha:
         raise Refused("preview_changed")
-    _require_on(db, client_id, staff)
+    _require_on(db, client_id, staff, edit.auto)
     _require_repo(db, client_id, edit)
     for page in (edit.url, _queue_item(edit)[1]):
         _not_control(db, client_id, page)  # проверка могла начаться после предложения
@@ -1053,9 +1095,10 @@ def _require_slot(db: Session, site_id) -> None:
         raise Refused("in_progress")
 
 
-def start_rollback(db: Session, *, client_id, user_id, edit_id, deps, runner, staff: bool = False) -> PageEdit:
+def start_rollback(db: Session, *, client_id, user_id, edit_id, deps, runner, staff: bool = False,
+                   auto: bool = False) -> PageEdit:
     """Вернуть прежние заголовок и описание или убрать ссылку вторым PR. Само нажатие и есть согласие. Владельцу
-    разрешение для этого не нужно, сотруднику нужно: без него он на сайт клиента не пишет."""
+    разрешение для этого не нужно, сотруднику и page_improve (auto: свою правку, после которой стало хуже) нужно."""
     edit = _own(db, client_id, edit_id)
     try:
         if edit.kind != "edit" or edit.status not in ("merged", "verified"):
@@ -1065,6 +1108,8 @@ def start_rollback(db: Session, *, client_id, user_id, edit_id, deps, runner, st
             raise Refused(stopped)
         if staff and not staff_allowed(db, edit.site_id):
             raise Refused("staff_not_allowed")
+        if auto and not (edit.auto and auto_allowed(db, edit.site_id)):
+            raise Refused("auto_not_allowed")
         _require_repo(db, client_id, edit)
         _require_slot(db, edit.site_id)
         back = PageEdit(
@@ -1074,7 +1119,7 @@ def start_rollback(db: Session, *, client_id, user_id, edit_id, deps, runner, st
             after_description=edit.before_description, before_tokens=edit.after_tokens, after_tokens=edit.before_tokens,
             links=edit.links,
             before_blob=edit.after_blob, after_blob=edit.before_blob, mark=uuid.uuid4().hex, status="opening",
-            proposed_by=user_id, approved_by=user_id, approved_at=now(), next_at=now(), preview_sha="",
+            auto=auto, proposed_by=user_id, approved_by=user_id, approved_at=now(), next_at=now(), preview_sha="",
             expires_at=now() + PROPOSAL_TTL)
         back.preview_sha = preview_sha(back)
         db.add(back)
@@ -1394,8 +1439,8 @@ class _Pass:
             Publication.repo_blob_sha == e.before_blob, Publication.article_id.in_(
                 select(Article.id).where(Article.client_id == e.client_id, Article.slug == e.slug)))
             .values(repo_blob_sha=e.after_blob))
-        # блог, который выкладываем сами (решение 895): этот переход «было -> стало» согласовал человек, поэтому
-        # выкладка его не держит. Отклоненное человеком не меняется
+        # блог, который выкладываем сами (решение 895): этот переход «было -> стало» согласовал человек или, для правок
+        # page_improve, разрешил владелец проекта, поэтому выкладка его не держит. Отклоненное человеком не меняется
         row = repo_access.get(self.db, e.client_id)
         if row is None or row.repository_id != site_blog.REPO_ID or not site_blog.blog_path(e.path):
             return
@@ -1459,6 +1504,9 @@ def shows(e: PageEdit, head: live_page.Head) -> bool:
 
 
 AGREED = "Правку проверил и согласовал человек: владелец проекта или, с его разрешения, сотрудник Echo AI."
+# про заголовок одна фраза для правок человека и page_improve: репозиторий может быть открытым, а правка без согласия
+# значит, что страница слабая по числам Google, эти выводы наружу не идут (решение 110)
+ALLOWED = "Правка сделана с разрешения владельца проекта."
 
 
 def _pull_text(e: PageEdit) -> tuple[str, str]:
@@ -1466,7 +1514,7 @@ def _pull_text(e: PageEdit) -> tuple[str, str]:
     if e.links:
         return _link_pull_text(e, back)
     lines = ["Echo AI возвращает прежние заголовок и описание страницы." if back else
-             "Echo AI меняет заголовок и описание вышедшей страницы. " + AGREED,
+             "Echo AI меняет заголовок и описание вышедшей страницы. " + ALLOWED,
              "", "Страница: %s" % e.url, "Файл: `%s`" % e.path, ""]
     heading = "Заголовок для поиска" if _search_only(e.after_tokens) else "Заголовок"
     others = [("Заголовок для поиска", o["before"], o["after"]) for o in _other_titles(e)]
@@ -1602,7 +1650,7 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
     status = "expired" if e.status == "proposed" and e.expires_at < now() else e.status
     if _in_queue(e):
         status = QUEUED
-    return {"id": str(e.id), "kind": e.kind, "url": e.url, "status": status,
+    return {"id": str(e.id), "kind": e.kind, "auto": e.auto, "url": e.url, "status": status,
             "error": None if status == QUEUED else e.error,
             "before_title": e.before_title, "after_title": e.after_title,
             "before_description": e.before_description, "after_description": e.after_description,
@@ -1612,15 +1660,16 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
             "pr_url": "https://github.com/%s/pull/%d" % (e.repo, e.pr_number) if e.pr_number else None,
             "created_at": _iso(e.created_at), "expires_at": _iso(e.expires_at), "approved_at": _iso(e.approved_at),
             "merged_at": _iso(e.merged_at), "verified_at": _iso(e.verified_at), "checked_at": _iso(e.checked_at),
-            "can_approve": status == "proposed" and here, "can_reject": status in ("proposed", QUEUED),
+            "can_approve": status == "proposed" and here and not e.auto, "can_reject": status in ("proposed", QUEUED),
             "can_check": status in MOVING,
             "can_rollback": e.kind == "edit" and e.status in ("merged", "verified") and here}
 
 
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-edit. Ни сайт, ни GitHub не вызываются."""
-    out: dict[str, Any] = {"available": False, "reason": None, "enabled": False, "staff": False, "renew": False,
-                           "version": PERMISSION_VERSION, "repo": None, "site_url": None, "url_pattern": None,
+    out: dict[str, Any] = {"available": False, "reason": None, "enabled": False, "staff": False, "auto": False,
+                           "renew": False, "version": PERMISSION_VERSION, "repo": None, "site_url": None,
+                           "url_pattern": None,
                            "limits": {"per_day": MAX_PER_DAY, **{k + "_max": v for k, v in page_file.LIMITS.items()}},
                            "reach": None, "edits": []}
     site, repo = site_of(db, client_id), None
@@ -1634,6 +1683,7 @@ def view(db: Session, client_id) -> dict:
     if site is None:
         return out
     out["enabled"], out["staff"] = enabled(db, site.id), staff_allowed(db, site.id)
+    out["auto"] = auto_allowed(db, site.id)
     row_on = db.get(PageEditSetting, site.id)
     out["renew"] = not out["enabled"] and row_on is not None and row_on.enabled  # включали с прежним текстом
     # незаконченное первым: оно ждет человека или держит место на странице

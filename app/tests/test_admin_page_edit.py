@@ -76,6 +76,19 @@ def test_previous_consent_still_works_for_the_owner_only(st):
     assert fresh(st, edit).status == "verified"
 
 
+def test_consent_to_staff_edits_still_works_and_allows_nothing_new(st):
+    accepted(st, "2026-12-23.1")
+    v = pe.view(st.db, st.cid)
+    assert (v["enabled"], v["staff"], v["auto"], v["renew"]) == (True, True, False, False)
+    edit = propose(st)
+    pe.approve(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id, sha=edit.preview_sha, deps=st.deps,
+               runner=st.runner, staff=True)
+    assert fresh(st, edit).status == "verified"
+    before = st.db.scalar(select(PageEditSetting.changed_at))
+    allow(st)
+    assert pe.view(st.db, st.cid)["auto"] is True and st.db.scalar(select(PageEditSetting.changed_at)) == before
+
+
 def test_new_consent_does_not_stop_what_was_agreed_before(st):
     accepted(st, OLD)
     edit = propose(st)
@@ -248,7 +261,7 @@ def test_staff_edits_the_page_after_one_consent_of_the_client(team, db):
     r = staff.post(base + "/%s/approve" % edit["id"], json={"preview_sha": edit["preview_sha"]}, headers=H)
     assert r.json()["edits"][0]["status"] == "verified" and r.headers["Cache-Control"] == "no-store"
     assert [e["status"] for e in petr.get("/api/site/page-edit").json()["edits"]] == ["verified"]
-    assert "сотрудник Echo AI" in gh.prs[1]["body"] and "Владелец согласовал" not in gh.prs[1]["body"]
+    assert "с разрешения владельца" in gh.prs[1]["body"] and "согласовал" not in gh.prs[1]["body"]
     v = staff.post(base + "/%s/rollback" % edit["id"], headers=H).json()
     assert [e["status"] for e in v["edits"]] == ["verified", "rolled_back"]
     assert gh.branches["main"]["files"][PATH] == FILE

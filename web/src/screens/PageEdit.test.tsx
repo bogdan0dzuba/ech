@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizePageEdit, normalizePageLinks } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { demoEdit, demoLinks, demoPageEdit, demoReadPage } from "../api/mockPageEdit";
+import { demoEdit, demoLinks, demoPageEdit, demoPageImprove, demoReadPage } from "../api/mockPageEdit";
 import { demoPageMerge } from "../api/mockPageMerge";
 import { demoPageWatch } from "../api/mockPageWatch";
 import { ApiRequestError, type Api, type Me, type PageEditState, type SiteReach } from "../api/types";
@@ -22,6 +22,7 @@ function makeApi(first: PageEditState, role: string, over: Record<string, unknow
     me: vi.fn(async () => ({ user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true }, client: { id: "p", name: "Сайт", slug: "site" }, membership_role: role, platform_role: platform, admin_sections: [], connections: [], site: null }) as unknown as Me),
     getPageEdit: vi.fn(async () => first),
     getPageMerge: vi.fn(async () => demoPageMerge({ available: false, items: [] })),
+    getPageImprove: vi.fn(async () => demoPageImprove()),
     setPageEditPermission: vi.fn(async (enabled: boolean) => demoPageEdit({ enabled })),
     readPageForEdit: vi.fn(async (url: string) => demoReadPage(url)),
     proposePageEdit: vi.fn(async () => demoPageEdit({ edits: [proposed] })),

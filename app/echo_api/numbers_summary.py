@@ -96,6 +96,7 @@ from echo_api.models import (
     GoogleSite,
     Membership,
     MonthlyReportPart,
+    PageImprove,
     PageTrial,
     PageWatch,
     PageWatchDay,
@@ -567,6 +568,9 @@ def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
                 count(WeeklySignal, WeeklySignal.google),
                 # проверка страниц (page_watch_gate.forget): сама строка page_watch остается, считаются ее итоги
                 count(PageWatchPage), count(PageWatchDay), count(PageTrial),
+                # улучшение страниц: строка остается, стираются числа и итог
+                count(PageImprove, or_(PageImprove.base.is_not(None), PageImprove.after.is_not(None),
+                                       PageImprove.result.is_not(None))),
                 count(PageWatch, or_(*(column.is_not(None) for column in (
                     PageWatch.subject, PageWatch.run_at, PageWatch.total, PageWatch.checked, PageWatch.indexed,
                     PageWatch.gate_at, PageWatch.numbers_at)))),

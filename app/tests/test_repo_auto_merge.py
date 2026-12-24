@@ -297,6 +297,19 @@ def test_changed_article_in_main_stops_merging(db):
     assert puts(gh) == 0 and row(db, aid).last_reason == "auto_merge_stopped"
 
 
+def test_article_that_is_no_longer_the_approved_one_is_not_merged(db):
+    """Последняя сверка перед выпуском: текст в базе уже не тот, что согласован, а остановку никто не поставил."""
+    cid, aid, gh, env = opened(db)
+    db.execute(text("UPDATE article SET approved_sha256 = :h WHERE id = :a"), {"h": "0" * 64, "a": aid})
+    db.commit()
+    env.run(hours=2)
+    assert puts(gh) == 0 and row(db, aid).status == "awaiting"
+    db.execute(text("UPDATE article SET approved_sha256 = content_sha256 WHERE id = :a"), {"a": aid})
+    db.commit()
+    env.run(hours=2)
+    assert puts(gh) == 1  # держала именно сверка
+
+
 def test_stop_between_check_and_merge_is_honoured(db, monkeypatch):
     """С2 и Н1: строку перечитываем перед самим PUT: снятие во время проверок PR тоже останавливает слияние."""
     cid, aid, gh, env = opened(db)

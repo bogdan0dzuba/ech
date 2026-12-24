@@ -50,8 +50,8 @@ async function fetched<T>(load: () => Promise<T>): Promise<T> {
   return got;
 }
 
-/** Файл экрана, который человек открыл. */
-export async function open<T>(load: () => Promise<T>): Promise<T> {
+/** Файл, который нужен на экране сейчас. Каждый lazy грузи через needed: иначе сбой примем за сбой запаса. */
+export async function needed<T>(load: () => Promise<T>): Promise<T> {
   opening += 1;
   try {
     return await fetched(load);
@@ -62,7 +62,7 @@ export async function open<T>(load: () => Promise<T>): Promise<T> {
 
 /** Экран для маршрута. Файл уже здесь: рисуется сразу, иначе место экрана занимает заглушка (Suspense в Layout). */
 export function screen<M>(load: () => Promise<M>, pick: (m: M) => ComponentType): ComponentType {
-  const Late = lazy(() => open(load).then((m) => ({ default: pick(m) })));
+  const Late = lazy(() => needed(load).then((m) => ({ default: pick(m) })));
   return function Screen() {
     const [Shown] = useState<ComponentType>(() => (ready.has(load) ? pick(ready.get(load) as M) : Late));
     return createElement(Shown);
@@ -85,7 +85,7 @@ let first: Promise<unknown> = Promise.resolve();
 /** Экран открытого адреса сразу. О сбое скажет сам экран, когда дойдет до отрисовки. */
 export function loadFirst(pathname: string): void {
   const now = screenOf(pathname);
-  first = now === null ? Promise.resolve() : open<unknown>(LOAD[now]).catch(() => undefined);
+  first = now === null ? Promise.resolve() : needed<unknown>(LOAD[now]).catch(() => undefined);
 }
 
 /**

@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
 /** Не пришел файл экрана (экраны грузятся отдельно): слова Chrome, Firefox и Safari. */
-const NOT_LOADED = /dynamically imported module|Importing a module script failed/i;
+const NOT_LOADED = /dynamically imported module|Importing a module script failed|is not a valid JavaScript MIME type/i;
 
 interface Props {
   children: ReactNode;

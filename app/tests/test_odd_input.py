@@ -111,6 +111,7 @@ def offline(monkeypatch):
 
 @pytest.mark.parametrize("uid, admin", [("1001", True), ("2002", False)], ids=["суперадмин", "клиент"])
 def test_no_route_breaks_on_odd_input(web, gw, db, offline, monkeypatch, uid, admin):
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "all")  # выключенный экран отвечал бы 404 до разбора ввода
     if admin:
         monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
     gw.info = yandex_oauth.YandexUser(uid, "ivan" if admin else "petr", "Имя")

@@ -4,7 +4,7 @@ import { IS_MOCK } from "../api";
 import { adminStartPath, isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
 import { beginConnect, beginGoogleConnect } from "../auth/login";
 import { hasSection } from "../roles";
-import { loadRest } from "../screenLoad";
+import { loadRest, needed } from "../screenLoad";
 import { ScreenApi, useApi } from "../api/context";
 import { onLeftUnsaved } from "../api/events";
 import type { Me } from "../api/types";
@@ -369,7 +369,7 @@ function SupportBanner() {
 }
 
 // Экран кода админа живет в чанке админки: клиент его не скачивает (грузится, только если сервер просит код)
-const TotpGate = lazy(() => import("../admin/Totp").then((m) => ({ default: m.TotpGate })));
+const TotpGate = lazy(() => needed(() => import("../admin/Totp")).then((m) => ({ default: m.TotpGate })));
 
 export default function Layout() {
   const me = useMe();

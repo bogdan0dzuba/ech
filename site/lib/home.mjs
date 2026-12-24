@@ -287,7 +287,7 @@ ${crossBlock()}
 <section id="kontent" class="sec sec-alt"><div class="wrap">
 <div class="sec-intro"><p class="eyebrow eyebrow-2">Контент</p><h2>Знайте, что делать дальше</h2><p class="lead">Статьи по спросу и анонсы в каналы по плану месяца, лишние темы можно убрать. Каждая публикация привязана к плану и замеру.</p></div>
 ${featureSwitch('kontent', 'Возможности контента', CONTENT, { reverse: true })}
-<div class="chan-strip"><p>Куда уходят статьи и анонсы. Автоматически: сайт, блог на поддомене и Telegram. Другие площадки по договоренности</p><ul><li>Ваш сайт</li><li>Блог на поддомене</li><li>Telegram</li><li>Другие площадки</li></ul></div>
+<div class="chan-strip"><p>Куда уходят статьи и анонсы. Автоматически: сайт, блог на поддомене, Telegram и ВКонтакте. Другие площадки по договоренности</p><ul><li>Ваш сайт</li><li>Блог на поддомене</li><li>Telegram</li><li>ВКонтакте</li><li>Другие площадки</li></ul></div>
 </div></section>
 
 <section id="kak-rabotaet" class="sec sec-how"><div class="wrap">
@@ -320,7 +320,7 @@ ${resultsBlock()}
 <header class="sec-head"><p class="eyebrow">Цены</p><h2>Цену называем после аудита</h2><p class="muted">Стоимость зависит от сайта и каналов. Сначала бесплатный аудит, потом предложение.</p></header>
 <div class="plans">
 <div class="plan"><p class="plan-k">Аудит</p><p class="plan-p">Бесплатно</p><ul class="ticks"><li>Проверка сайта снаружи, без доступов</li><li>Что мешает поиску и роботам</li><li>Как подключить публикацию</li></ul><a class="btn btn-ghost" href="#audit">Получить аудит</a></div>
-<div class="plan plan-main"><p class="plan-k">Статьи и каналы</p><p class="plan-p">После аудита</p><ul class="ticks"><li>Статьи на сайте, число в месяц по тарифу</li><li>Анонсы в вашем Telegram-канале, другие площадки по договоренности</li><li>Правки и отказ до выхода, согласование каждой статьи по желанию</li><li>Отчет с источником у каждого числа</li></ul><a class="btn btn-accent" href="#audit">Начать с бесплатного аудита</a></div>
+<div class="plan plan-main"><p class="plan-k">Статьи и каналы</p><p class="plan-p">После аудита</p><ul class="ticks"><li>Статьи на сайте, число в месяц по тарифу</li><li>Анонсы в вашем Telegram-канале и сообществе ВКонтакте, другие площадки по договоренности</li><li>Правки и отказ до выхода, согласование каждой статьи по желанию</li><li>Отчет с источником у каждого числа</li></ul><a class="btn btn-accent" href="#audit">Начать с бесплатного аудита</a></div>
 </div>
 </div></section>
 

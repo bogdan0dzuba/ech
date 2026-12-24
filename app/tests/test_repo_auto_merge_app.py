@@ -287,3 +287,71 @@ def test_full_rules_page_means_protected(count, merged):
     ch, it, blob = opened(gh, app_rules=False)
     res = ch.merge(it, "1", blob)
     assert res.merged is merged and (merged or res.code == "protected")
+
+
+# ---------- закрытый репозиторий на бесплатном тарифе (docs/SITE-REPO.md, раздел 4а) ----------
+
+# ответы настоящего GitHub (24.12.2026, только чтение): наборов правил на этом тарифе нет, при protected false поле
+# protection.enabled при этом true
+FREE_BRANCH = {"name": "main", "protected": False,
+               "protection": {"enabled": True, "required_status_checks": {"checks": [], "contexts": [],
+                                                                          "enforcement_level": "off"}}}
+FREE_TEXT = "Upgrade to GitHub Pro or make this repository public to enable this feature."
+FREE_RULES = {"message": FREE_TEXT, "status": "403",
+              "documentation_url": "https://docs.github.com/rest/repos/rules#get-rules-for-a-branch"}
+
+
+def free_plan(branch=FREE_BRANCH, status=403, body=FREE_RULES):
+    gh = FakeGitHub()
+    gh.branch_json = branch
+    gh.rules_refuse = (status, body)
+    return gh
+
+
+@pytest.mark.parametrize("app_rules", [True, False])
+def test_private_repo_on_free_plan_is_merged(app_rules):
+    gh = free_plan()
+    ch, it, blob = opened(gh, app_rules)
+    assert ch.merge(it, "1", blob).merged and len(gh.merges) == 1
+
+
+def test_free_plan_still_needs_clean_state():
+    gh = free_plan()
+    ch, it, blob = opened(gh)
+    gh.mergeable_state = "unstable"
+    assert ch.merge(it, "1", blob).code == "refused" and gh.merges == []
+
+
+@pytest.mark.parametrize("status,body", [
+    (403, {**FREE_RULES, "message": "Resource not accessible by integration"}),
+    (403, {**FREE_RULES, "message": FREE_TEXT + " Contact your administrator."}),
+    (403, {**FREE_RULES, "message": "Upgrade to GitHub Pro"}),
+    (403, {**FREE_RULES, "message": None}),
+    (403, {**FREE_RULES, "message": [FREE_TEXT]}),
+    (403, {"error": FREE_TEXT}),
+    (403, [FREE_RULES]),
+    (403, FREE_TEXT),
+    (403, None),
+    (401, FREE_RULES),
+    (402, FREE_RULES),
+    (404, FREE_RULES),
+    (200, FREE_RULES),
+])
+def test_any_other_refusal_to_read_rules_is_protected(status, body):
+    gh = free_plan(status=status, body=body)
+    ch, it, blob = opened(gh)
+    assert ch.merge(it, "1", blob).code == "protected" and gh.merges == []
+
+
+@pytest.mark.parametrize("branch", [
+    {**FREE_BRANCH, "protected": True},
+    {**FREE_BRANCH, "protected": True, "protection": {"enabled": False}},  # «только наборы», а прочитать их нельзя
+    {"name": "main", "protection": {"enabled": False}},  # поля protected нет
+    {**FREE_BRANCH, "protected": None, "protection": {"enabled": False}},
+    {**FREE_BRANCH, "protected": 0, "protection": {"enabled": False}},
+    {**FREE_BRANCH, "protected": "false", "protection": {"enabled": False}},
+])
+def test_plan_refusal_is_not_trusted_unless_protected_is_exactly_false(branch):
+    gh = free_plan(branch=branch)
+    ch, it, blob = opened(gh)
+    assert ch.merge(it, "1", blob).code == "protected" and gh.merges == []

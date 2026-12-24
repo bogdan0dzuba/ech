@@ -295,6 +295,8 @@ def revoke_token(token: str, *, transport=None) -> bool:
 
 
 RULES_PAGE = 100  # правил ветки на одной странице GET rules/branches (максимум GitHub)
+# тело 403 на GET rules/branches у закрытого репозитория на бесплатном тарифе (Issue #755): наборов правил там нет вовсе
+NO_RULES_PLAN = "Upgrade to GitHub Pro or make this repository public to enable this feature."
 
 class RepoChannel:
     """Канал `site` для сайта из репозитория (контракт ChannelAdapter, решение 47). Состояние не хранит."""
@@ -543,7 +545,9 @@ class RepoChannel:
         всегда: ее подробности и список обхода без права Administration не прочитать. GitHub ставит `protected: true` и
         ветке только с наборами правил (описание API: «branch protections or rulesets»), классическую защиту отличает
         `protection.enabled`: `protected: true` при `protection.enabled: false` значит «только наборы», читаем правила
-        (решение 1024 (1)); нет поля `protection` или оно не false: защита."""
+        (решение 1024 (1)); нет поля `protection` или оно не false: защита. Один отказ в чтении правил не защита: у
+        закрытого репозитория на бесплатном тарифе GitHub отвечает 403 NO_RULES_PLAN, наборы там не действуют. Верим ему
+        только при точном тексте и `protected` ровно false (docs/SITE-REPO.md, раздел 4а)."""
         self._rule_methods = None
         r = self._gh.call("GET", self._gh.repo_path("/branches/" + _segments(branch)))
         if r.status >= 500:
@@ -560,6 +564,9 @@ class RepoChannel:
                               params={"per_page": RULES_PAGE})
         if rules.status >= 500:
             raise _Transport(sent=True)
+        if (rules.status == 403 and r.data.get("protected") is False and isinstance(rules.data, dict)
+                and rules.data.get("message") == NO_RULES_PLAN):
+            return False
         if (rules.status != 200 or not isinstance(rules.data, list) or len(rules.data) >= RULES_PAGE
                 or 'rel="next"' in (rules.headers.get("link") or "")):
             return True

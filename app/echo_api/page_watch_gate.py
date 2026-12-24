@@ -10,10 +10,10 @@ auto_state: ставит и снимает сама проверка (decide_aut
 Ручную публикацию и уже вышедшие статьи запрет не трогает."""
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import and_, case, delete, or_, select, update
 from sqlalchemy.orm import Session
 
-from echo_api.models import PageTrial, PageWatch, PageWatchDay, PageWatchPage
+from echo_api.models import PageImprove, PageTrial, PageWatch, PageWatchDay, PageWatchPage
 
 HOLD_REASON = "index_share_hold"  # publication.last_reason: PR статьи ждет доли страниц, а не человека
 AUTO_MIN_STUCK = 50  # столько страниц карты Google не прочитал или не взял: меньше это обычная жизнь сайта, а не затор
@@ -23,7 +23,7 @@ GATE_FRESH = timedelta(days=3)  # проход суточный; три дня �
 
 def forget(db: Session, client_id, **values) -> None:
     """Стереть собранное проверкой страниц (без commit): адреса, историю, числа, проверки приемов
-    (page_trials) и итог запрета. Зовут при отключении
+    (page_trials), числа и выводы улучшения страниц (page_improve) и итог запрета. Зовут при отключении
     Google, выключении проверки, смене адреса сайта и сайта Search Console: доля прежнего сайта не открывает выпуск
     новому. Согласие (enabled) и запреты (hold_new, auto_state) меняет только вызывающий через values.
     Строка клиента блокируется первой, как у сборщиков (page_watch._write, record_yandex): иначе они держат ее и ждут
@@ -32,6 +32,11 @@ def forget(db: Session, client_id, **values) -> None:
     db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == client_id))
     db.execute(delete(PageWatchDay).where(PageWatchDay.client_id == client_id))
     db.execute(delete(PageTrial).where(PageTrial.client_id == client_id))
+    db.execute(update(PageImprove).where(PageImprove.client_id == client_id).values(
+        base=None, after=None, result=None,
+        # причина итога это тоже вывод по числам; то, что прежнее вернули, видно и по самой странице
+        reason=case((and_(PageImprove.result.is_not(None), PageImprove.reason.not_in(("returned", "not_returned"))),
+                     "numbers_erased"), else_=PageImprove.reason)))
     db.execute(update(PageWatch).where(PageWatch.client_id == client_id).values(
         subject=None, run_at=None, run_status=None, run_error=None, total=None, checked=None, indexed=None,
         gate_state=None, gate_reason=None, gate_at=None, numbers_from=None, numbers_to=None, numbers_at=None, **values))

@@ -2918,6 +2918,8 @@ export interface PageEditItem {
   id: string;
   /** rollback: возврат прежнего текста отдельным запросом. */
   kind: "edit" | "rollback";
+  /** Правка без согласия человека, по разрешению владельца (docs/PAGE-IMPROVE.md). */
+  auto: boolean;
   url: string;
   status: PageEditStatus;
   /** Код причины; текст строит экран (pageEdit.ts). */
@@ -2964,8 +2966,10 @@ export interface PageEditState {
   available: boolean;
   reason: string | null;
   enabled: boolean;
-  /** Владелец принял нынешний текст: правки согласует сотрудник Echo AI. false при enabled: согласует только владелец. */
+  /** Правки согласует сотрудник Echo AI. false при enabled: согласует только владелец. */
   staff: boolean;
+  /** Владелец принял нынешний текст: заголовки слабых страниц Echo AI меняет сам. */
+  auto: boolean;
   /** Включали с прежним текстом разрешения: нужно прочитать новый и включить заново. */
   renew: boolean;
   version: string | null;
@@ -2976,6 +2980,38 @@ export interface PageEditState {
   reach?: SiteReach | null;
   limits: { per_day: number; title_max: number; description_max: number };
   edits: PageEditItem[];
+}
+/** Показы и клики страницы в Google за 28 дней (from и to: первый и последний день). */
+export interface ImproveNumbers { shows: number; clicks: number; position: number | null; from: string | null; to: string | null }
+/** applying: правка идет на сайт; watching: ждем чисел; returning: возвращаем прежнее; done: итог есть; stopped: не дошла. */
+export type ImproveStatus = "applying" | "watching" | "returning" | "done" | "stopped";
+/** Страница, которую Echo AI улучшил сам (GET /api/site/page-improve, docs/PAGE-IMPROVE.md). */
+export interface ImprovedPage {
+  id: string;
+  url: string;
+  status: ImproveStatus;
+  before_title: string;
+  after_title: string;
+  before_description: string | null;
+  after_description: string | null;
+  applied_at: string | null;
+  /** Когда ждем числа для сравнения, только у watching. */
+  due_at: string | null;
+  result: "better" | "worse" | "same" | "unknown" | null;
+  /** Код причины; текст строит экран (ImprovedPages.tsx). */
+  reason: string | null;
+  returned: boolean;
+  before: ImproveNumbers | null;
+  after: ImproveNumbers | null;
+}
+export interface PageImprove {
+  /** Владелец разрешил улучшать без согласия на каждую правку. */
+  enabled: boolean;
+  /** Проверка страниц включена: без ее чисел слабых страниц не найти. */
+  numbers: boolean;
+  /** Страниц, для которых текст готовится или ждет очереди. */
+  preparing: number;
+  items: ImprovedPage[];
 }
 export type PageEditApi = Pick<Api, "getPageEdit" | "setPageEditPermission" | "readPageForEdit" | "proposePageEdit" | "findPageLinks" | "proposePageLink" | "autoPageLink" | "approvePageLinks" | "approvePageEdit" | "actPageEdit">;
 /** Слабая страница в списке объединения (Issue #1359, этап 3). moving и returning: ее пачка в работе. */
@@ -4471,6 +4507,8 @@ export interface Api {
   setPageTrial(on: boolean): Promise<PageWatch>;
   /** GET /api/site/page-edit: разрешение и правки вышедших страниц (Issue #1359). */
   getPageEdit(): Promise<PageEditState>;
+  /** GET /api/site/page-improve: что улучшено без человека и что показали числа. В режиме поддержки 403. */
+  getPageImprove(): Promise<PageImprove>;
   /** PUT /api/site/page-edit/permission: только владелец. Включение с версией прочитанного текста, репозиторием и сайтом с экрана; 409 consent_outdated, place_changed. */
   setPageEditPermission(enabled: boolean, seen?: SeenPermission): Promise<PageEditState>;
   /** POST /api/site/page-edit/read: файл и живая страница сейчас, ничего не меняет. 429 rate_limited. */

@@ -3,7 +3,7 @@ import { Link, MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../../api/context";
 import { createMockApi } from "../../api/mock";
-import { demoPageEdit } from "../../api/mockPageEdit";
+import { demoPageEdit, demoPageImprove } from "../../api/mockPageEdit";
 import { demoPageWatch } from "../../api/mockPageWatch";
 import type { Api, Me, PageEditItem, PageTaskDone, PageWatch } from "../../api/types";
 import { SessionProvider, useSession } from "../../auth/session";
@@ -214,6 +214,23 @@ describe("Страницы и статьи: клиент и команда", () 
     const box = await outcome();
     expect(within(box).getByRole("button", { name: "Выключить правку страниц" })).toBeTruthy();
     expect(within(box).queryByRole("button", { name: "Выключить проверку" })).toBeNull();
+  });
+
+  it.each([
+    [{ staff: true, auto: false }, "Сейчас каждую правку согласует сотрудник Echo AI."],
+    [{ staff: false, auto: false }, "Сейчас без согласия владельца на каждую правку мы ничего не меняем."],
+  ])("прежнее разрешение действует, но улучшать сами просим разрешить: %j", async (over, said) => {
+    show(on(), {}, { getPageEdit: vi.fn(async () => demoPageEdit({ edits: [], ...over })) });
+    const offer = await waitFor(() => { const el = document.querySelector('[data-role="page-edit-offer"]'); if (!el) throw new Error("нет"); return el; });
+    expect(offer.textContent).toContain(said);
+    expect(offer.textContent).toContain("заголовки слабых страниц мы будем улучшать сами");
+  });
+
+  it("клиент видит, что мы улучшили сами и что это дало; поддержка этого не запрашивает", async () => {
+    const api = show(on(), {}, { getPageImprove: vi.fn(async () => demoPageImprove()) });
+    await waitFor(() => expect(document.querySelector('[data-role="improved"]')?.textContent).toContain("Заголовки улучшили сами: 3 страницы"));
+    expect(api.getPageImprove).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-role="permissions"]')?.textContent).toContain("заголовки слабых страниц меняем сами");
   });
 
   it("клиента один раз просим разрешить правку страниц; участника и команду не просим", async () => {

@@ -34,14 +34,15 @@ export function PageEditConsent({ state, onState }: { state: PageEditState; onSt
   );
 }
 
-/** Просьба к клиенту-владельцу: видна, пока сотрудник Echo AI не может согласовывать правки сам. */
+/** Просьба к владельцу: видна, пока Echo AI не может улучшать слабые страницы сам (нынешний текст разрешения не принят). */
 export function PageEditOffer({ state, onState }: { state: PageEditState; onState: (s: PageEditState) => void }) {
-  if (!state.available || state.staff) return null;
+  if (!state.available || state.auto) return null;
   return (
     <div className="stack" data-role="page-edit-offer">
       <p className="small">
         <b>Разрешите нам улучшать страницы сайта.</b>{" "}
-        {state.enabled ? "Сейчас без согласия владельца на каждую правку мы ничего не меняем. Разрешите один раз, и правки будет проверять и согласовывать сотрудник Echo AI." : "Достаточно одного раза: дальше каждую правку проверяет и согласует сотрудник Echo AI."}
+        {state.staff ? "Сейчас каждую правку согласует сотрудник Echo AI." : state.enabled ? "Сейчас без согласия владельца на каждую правку мы ничего не меняем." : "Достаточно одного раза."}{" "}
+        Разрешите, и заголовки слабых страниц мы будем улучшать сами, а если станет хуже, вернем прежние. Ссылки проверяет и согласует сотрудник Echo AI.
       </p>
       <details><summary className="small">Прочитать и разрешить</summary><div style={{ marginTop: 8 }}><PageEditConsent state={state} onState={onState} /></div></details>
     </div>
@@ -58,7 +59,7 @@ export function PageEditAsk() {
     api.getPageEdit().then((s) => { if (alive) setState(s); }, () => undefined);
     return () => { alive = false; };
   }, [api]);
-  const allowed = useCallback((s: PageEditState) => { setState(s); setDone(s.staff); }, []);
+  const allowed = useCallback((s: PageEditState) => { setState(s); setDone(s.auto); }, []);
   if (done) return <p className="small" role="status">Правка страниц разрешена. Выключить ее можно в «Аналитике», «Страницы и статьи», «Ваши разрешения».</p>;
   return state && <PageEditOffer state={state} onState={allowed} />;
 }

@@ -1,18 +1,18 @@
-import { ApiRequestError, type PageEditItem, type PageEditPage, type PageEditState, type PageLinkOptions } from "./types";
+import { ApiRequestError, type PageEditItem, type PageEditPage, type PageEditState, type PageImprove, type PageLinkOptions } from "./types";
 
 /** Правка страниц в демо: сайт в репозитории, одна правка уже на сайте. Сервер не вызывается. */
 const SITE = "https://example.ru/blog/";
 const at = "2026-12-20T09:00:00+00:00";
 
 export const demoEdit = (over: Partial<PageEditItem> = {}): PageEditItem => ({
-  id: "e1", kind: "edit", url: `${SITE}kak-vybrat-kuhnyu/`, status: "verified", error: null, before_title: "Кухни", after_title: "Как выбрать кухню: таблица размеров", search_title: false, other_titles: [],
+  id: "e1", kind: "edit", auto: false, url: `${SITE}kak-vybrat-kuhnyu/`, status: "verified", error: null, before_title: "Кухни", after_title: "Как выбрать кухню: таблица размеров", search_title: false, other_titles: [],
   before_description: "Статья о кухнях", after_description: "Размеры шкафов и техники на одном листе", link: null, preview_sha: "a".repeat(64), pr_url: "https://github.com/example/site/pull/12",
   created_at: at, expires_at: "2026-12-23T09:00:00+00:00", approved_at: at, merged_at: at, verified_at: at, checked_at: at,
   can_approve: false, can_reject: false, can_check: false, can_rollback: true, ...over,
 });
 
 export const demoPageEdit = (over: Partial<PageEditState> = {}): PageEditState => ({
-  available: true, reason: null, enabled: true, staff: over.enabled !== false, renew: false, version: "2026-12-23.1", repo: "example/site", site_url: "https://example.ru", url_pattern: `${SITE}{slug}/`,
+  available: true, reason: null, enabled: true, staff: over.enabled !== false, auto: over.enabled !== false && over.staff !== false, renew: false, version: "2026-12-24.1", repo: "example/site", site_url: "https://example.ru", url_pattern: `${SITE}{slug}/`,
   limits: { per_day: 10, title_max: 200, description_max: 500 }, edits: [demoEdit()], ...over,
 });
 
@@ -32,6 +32,19 @@ export const demoLinks = (url: string, source: string | null): PageLinkOptions =
   }],
 });
 
+/** Что Echo AI улучшил сам: одна страница собрала больше кликов, у второй вернули прежнее, третья ждет чисел. */
+export const demoPageImprove = (over: Partial<PageImprove> = {}): PageImprove => {
+  const page = { before_description: null, after_description: null, applied_at: "2026-11-10T09:00:00+00:00", due_at: null, returned: false, reason: null };
+  return {
+    enabled: true, numbers: true, preparing: 3,
+    items: [
+      { ...page, id: "i3", url: `${SITE}razmery-tehniki/`, status: "watching", before_title: "Техника", after_title: "Размеры встроенной техники для кухни", applied_at: at, due_at: "2027-01-27T09:00:00+00:00", result: null, before: { shows: 640, clicks: 4, position: 7.1, from: "2026-11-20", to: "2026-12-17" }, after: null },
+      { ...page, id: "i1", url: `${SITE}kak-vybrat-kuhnyu/`, status: "done", before_title: "Кухни", after_title: "Как выбрать кухню: таблица размеров", result: "better", before: { shows: 1200, clicks: 7, position: 6.2, from: "2026-10-10", to: "2026-11-06" }, after: { shows: 1340, clicks: 41, position: 5.9, from: "2026-11-24", to: "2026-12-21" } },
+      { ...page, id: "i2", url: `${SITE}fasady/`, status: "done", before_title: "Фасады для кухни", after_title: "Виды фасадов и чем они отличаются", result: "worse", reason: "returned", returned: true, before: { shows: 900, clicks: 9, position: 8.4, from: "2026-10-10", to: "2026-11-06" }, after: { shows: 310, clicks: 2, position: 12.3, from: "2026-11-24", to: "2026-12-21" } },
+    ], ...over,
+  };
+};
+
 /** Состояние демо и действия над ним. */
 export function demoPageEditApi(connected: () => boolean, enabled = false) {
   let s = demoPageEdit({ enabled });
@@ -44,7 +57,7 @@ export function demoPageEditApi(connected: () => boolean, enabled = false) {
   };
   return {
     getPageEdit: async () => view(),
-    setPageEditPermission: async (enabled: boolean) => { s = { ...s, enabled, staff: enabled }; return view(); },
+    setPageEditPermission: async (enabled: boolean) => { s = { ...s, enabled, staff: enabled, auto: enabled }; return view(); },
     readPageForEdit: async (url: string) => demoReadPage(url),
     proposePageEdit: async (i: { url: string; title: string | null; description: string | null }) => {
       const was = demoReadPage(i.url);

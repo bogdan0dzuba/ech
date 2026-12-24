@@ -1260,7 +1260,8 @@ PAGE_EDIT_STATUSES = ("proposed", "opening", "open", "merged", "verified", "dive
 class PageEditSetting(Base):
     """Разрешение владельца на правку вышедших страниц через репозиторий сайта (Issue #1359, docs/PAGE-EDIT.md): одна
     строка на сайт. Нет строки, enabled = false или версия вне page_edit.OWNER_VERSIONS: ни предложений, ни
-    PR. changed_by: кто разрешил; сотрудник согласует, пока этот человек владеет проектом (page_edit.staff_allowed).
+    PR. changed_by: кто разрешил; сотрудник согласует, а Echo AI правит сам, пока этот человек владеет проектом
+    (page_edit.staff_allowed, page_edit.auto_allowed).
     Отдельное от согласий на подключение и автослияние (решения 131, 784): те давались на новые статьи."""
 
     __tablename__ = "page_edit_setting"
@@ -1326,6 +1327,8 @@ class PageEdit(Base):
     status: Mapped[str] = mapped_column(String(16), default="proposed")
     error: Mapped[str | None] = mapped_column(String(40), nullable=True)
     tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    # правку или возврат начал page_improve: согласием служит разрешение владельца (page_edit.auto_allowed)
+    auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     proposed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
@@ -1336,6 +1339,58 @@ class PageEdit(Base):
     checked_at: Mapped[datetime | None] = _ts(nullable=True)
     next_at: Mapped[datetime | None] = _ts(nullable=True)  # когда проверить снова; пусто: сами не проверяем
     lease_until: Mapped[datetime | None] = _ts(nullable=True)  # один проход по правке за раз
+
+
+PAGE_IMPROVE_STATUSES = ("asked", "ready", "applying", "watching", "returning", "done", "stopped")
+PAGE_IMPROVE_RESULTS = ("better", "worse", "same", "unknown")
+
+
+class PageImprove(Base):
+    """Улучшение вышедшей страницы без человека (Issue #1605, docs/PAGE-IMPROVE.md): новый заголовок и описание от
+    запроса текста до итога по числам поиска. Состояния: asked ждем текст, ready текст есть, applying правка идет на
+    сайт (edit_id), watching ждем чисел, returning возвращаем прежнее (back_id), done итог есть, stopped снято
+    с причиной (reason). page_text: видимый текст страницы, по которому пишут; стирается, как только
+    текст пришел или снят. base: числа Google до правки и страницы сравнения, after: после; вместе с result стираются
+    при отключении Google (page_watch_gate.forget)."""
+
+    __tablename__ = "page_improve"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_page_improve_site"),
+        CheckConstraint("status IN %s" % (PAGE_IMPROVE_STATUSES,), name="ck_page_improve_status"),
+        CheckConstraint("result IS NULL OR result IN %s" % (PAGE_IMPROVE_RESULTS,), name="ck_page_improve_result"),
+        CheckConstraint("status NOT IN ('ready', 'applying', 'watching', 'returning', 'done') OR title IS NOT NULL",
+                        name="ck_page_improve_title"),
+        Index("ux_page_improve_active", "site_id", "url", unique=True,
+              postgresql_where=text("status NOT IN ('done', 'stopped')")),
+        Index("ix_page_improve_site", "site_id", "asked_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    url: Mapped[str] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(16), default="asked")
+    reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    file_sha: Mapped[str] = mapped_column(String(40))  # версия файла, для которой пишут текст
+    before_title: Mapped[str] = mapped_column(Text)
+    before_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # описание страница берет из файла: его можно менять (page_edit._description_works)
+    with_description: Mapped[bool] = mapped_column(Boolean)
+    page_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    base: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    after: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    result: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    edit_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("page_edit.id", ondelete="SET NULL"), nullable=True)
+    back_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("page_edit.id", ondelete="SET NULL"), nullable=True)
+    asked_at: Mapped[datetime] = _ts(default=now)
+    ready_at: Mapped[datetime | None] = _ts(nullable=True)
+    applied_at: Mapped[datetime | None] = _ts(nullable=True)  # страница показала новый заголовок
+    ended_at: Mapped[datetime | None] = _ts(nullable=True)
+    next_at: Mapped[datetime | None] = _ts(nullable=True)  # раньше этого времени шаг не повторяем
 
 
 MERGE_ITEM_STATUSES = ("proposed", "queued", "moving", "verified", "returning", "rolled_back", "rejected", "expired",

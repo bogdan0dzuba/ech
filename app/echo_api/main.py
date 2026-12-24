@@ -19,6 +19,7 @@ from echo_api import (
     crypto,
     own_sites,
     page_edit,
+    page_improve,
     page_merge,
     site_plan_service,
     site_setup,
@@ -49,6 +50,8 @@ async def lifespan(_app):
     blog_sweep.start_sweeper()
     # правка вышедших страниц (Issue #1359): слияние согласованного и проверка живой страницы
     page_edit.start_sweeper()
+    # улучшение страниц без человека (Issue #1605): что и когда править, вернуть ли прежнее
+    page_improve.start_sweeper()
     # объединение слабых страниц (этап 3): очередь пачек
     page_merge.start_sweeper()
     yield

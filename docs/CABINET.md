@@ -820,11 +820,16 @@ GA4 дополнительный: доступ к нему просится вм
   запрет auto_state снимает только смена адреса сайта.
   При слиянии аккаунтов BLOCK, при удалении данных клиента удаляются
 - **page_edit_setting, page_edit (Issue #1359, миграции 0113, 0114; docs/PAGE-EDIT.md)**
-  Правка вышедших страниц через репозиторий сайта. page_edit_setting: строка на сайт (enabled, version текста разрешения: действуют две, docs/PAGE-EDIT.md, раздел 4;
+  Правка вышедших страниц через репозиторий сайта. page_edit_setting: строка на сайт (enabled, version текста разрешения: действуют три, docs/PAGE-EDIT.md, раздел 4;
   кто и когда: сотрудник согласует правки, пока разрешивший владеет проектом). page_edit: одна правка (kind `edit` или `rollback`, rollback_of, url, slug, repo, path, заголовок и описание до и после, прежняя и новая запись значений в файле, links: поставленная ссылка (адрес, слова, вставки и до 120 знаков абзаца с каждой стороны), blob SHA файла до и после, preview_sha, метка ветки, pr_number, status, error, tries, кто предложил и согласовал, сроки, next_at и lease_until прохода).
   Текста файла нет.
   Отключение доступа к репозиторию, другой репозиторий и смена сайта снимают разрешение и предложения.
   При слиянии аккаунтов BLOCK, при удалении данных клиента удаляются
+- **page_improve (Issue #1605, миграция 0130; docs/PAGE-IMPROVE.md)**
+  Улучшение страницы без человека: адрес, состояние (`asked`, `ready`, `applying`, `watching`, `returning`, `done`, `stopped`), причина, версия файла, прежние и новые заголовок и описание, видимый текст страницы (стирается, как только текст пришел), числа Google до и после, итог, ссылки на правку и возврат в page_edit. У page_edit признак `auto`: правка без согласия человека.
+  Пишет обход `echo_api.page_improve` в процессе API.
+  Отключение Google, выключение проверки страниц и смена адреса стирают числа и итог, отключение репозитория снимает незаконченные тексты.
+  При слиянии аккаунтов BLOCK, при удалении данных клиента удаляется
 - **page_merge_batch, page_merge_item (Issue #1359, миграция 0121; docs/PAGE-MERGE.md)**
   Объединение слабых страниц через репозиторий сайта. page_merge_item: одна убираемая страница (url, slug, repo, path, blob версии файла, заголовок, target_url или пусто, раздел для сильной страницы и вставленный кусок, состояние, причина, кто предложил и согласовал). page_merge_batch: один PR (kind `merge` или `rollback`, файлы с версиями до и после, файл переадресаций, номер PR, состояние, аренда).
   Разрешение владельца: столбцы `merge_*` в page_edit_setting.
@@ -1990,6 +1995,12 @@ GA4: текущий день;
   Нет данных = null.
   Google и Яндекс не вызываются
   PR: Issue #355
+- GET /api/site/page-improve
+  Что делает: страницы, которые Echo AI улучшил без человека, и что показали числа Google (docs/PAGE-IMPROVE.md).
+  Читают участники проекта, режим поддержки нет.
+  Ответ: `enabled` (владелец разрешил), `numbers` (проверка страниц включена), `preparing` (страниц без готовой правки), `items[]` (`url`, `status`, заголовок и описание до и после, `applied_at`, `due_at`, `result`, `reason`, `returned`, `before` и `after` с `shows`, `clicks`, `position`, `from`, `to`).
+  Google и GitHub не вызываются
+  PR: Issue #1605
 - GET /api/site/page-edit, PUT /api/site/page-edit/permission, POST /api/site/page-edit/read, POST /api/site/page-edit/proposals, POST /api/site/page-edit/links, POST /api/site/page-edit/links/proposals, POST /api/site/page-edit/links/auto, POST /api/site/page-edit/links/approve, POST /api/site/page-edit/{id}/approve, /reject, /rollback, /check
   Что делает: правка заголовка, описания и внутренних ссылок вышедших страниц (решения 1367 и 1373, docs/PAGE-EDIT.md).
   GET читают участники проекта и поддержка, сайт и GitHub не вызываются.

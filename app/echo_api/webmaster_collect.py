@@ -86,7 +86,8 @@ SEVERITY_KEYS = {"FATAL": "problems_fatal", "CRITICAL": "problems_critical", "PO
 RIGHTS_REFUSAL = {"forbidden": "forbidden", "host_not_found": "not_found", "unavailable": "yandex_unavailable",
                   "bad_response": "bad_response"}
 CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", "forbidden": "forbidden",
-            "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable"}
+            "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable",
+            "not_loaded": "wm_not_loaded", "not_indexed": "wm_not_indexed"}
 
 
 def sitemap_write_consent(client_id) -> bool:
@@ -595,7 +596,7 @@ class ClientRun:
                                 else "queries_qa_no_rows"] += 1
                     self.counts["queries_qa_partial"] += int(bool(got_rows["partial"]))  # прочитан не весь список
             except ApiError as e:
-                code = "not_indexed" if e.code == "not_indexed" else CODE_MAP.get(e.code, "error")
+                code = e.code if e.code in ("not_indexed", "not_loaded") else CODE_MAP.get(e.code, "error")
                 if asked_qa:
                     self.counts["queries_qa_" + ("bad_request" if e.code == "bad_request" else "failed")] += 1
                 self._queries_error(code, started)

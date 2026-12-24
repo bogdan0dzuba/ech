@@ -308,7 +308,7 @@ describe("шаг «Блог»: экран «Подключение блога»"
       expect(screen.getByText("Автопубликация доступна")).toBeTruthy();
     });
 
-    it.each([[{ ran: false, error: "rate_limited", problem: null }, /не чаще раза в 10 секунд/], [{ ran: true, error: null, problem: "timeout" }, /временной ошибкой/]])("проверка не удалась, а статус уже новее: говорим о проверке %o", async (result, want) => {
+    it.each([[{ ran: false, error: "rate_limited", problem: null }, /не чаще раза в 10 секунд/], [{ ran: true, error: null, problem: "timeout" }, /временной ошибки/]])("проверка не удалась, а статус уже новее: говорим о проверке %o", async (result, want) => {
       const { late, get } = await slow(waits, site);
       await press("Проверить подключение");
       await press("Подтвердить");
@@ -316,6 +316,15 @@ describe("шаг «Блог»: экран «Подключение блога»"
       await act(async () => late.checked({ ...waits, check: { kind: "repo", ...result } }));
       expect(screen.getByText(want)).toBeTruthy();
       expect(screen.queryByText(/Проверили только что/)).toBeNull();
+    });
+
+    it("проверка не шла, а статус уже новее: нажатие не молчит и не говорит «проверили»", async () => {
+      const { late, get } = await slow(waits, site);
+      await press("Проверить подключение");
+      await press("Подтвердить");
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      await act(async () => late.checked({ ...waits, check: { ran: false, kind: null, error: null, problem: null } }));
+      expect(screen.getByText(/^Данные за это время изменились/)).toBeTruthy();
     });
 
     it("адрес раздела сменился во время проверки: статус нового адреса показан", async () => {

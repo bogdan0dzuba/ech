@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { activityText, nextActionText, publishLabel, READY_LABEL, whenText } from "./view";
+import { activityText, nextActionText, publishLabel, READY_LABEL, sourceAdvice, sourceLook, whenText } from "./view";
 
 // 18.12.2026 12:00 по Москве = 09:00 UTC
 const NOW = Date.parse("2026-12-18T09:00:00Z");
@@ -29,6 +29,13 @@ describe("следующий шаг: настройка сайта", () => {
     expect(nextActionText({ code: "publish_action_required", who: "team", reason: "place_unknown" }).hint).toMatch(/^Выберите за клиента/);
     expect(nextActionText({ code: "publish_action_required", who: "client", reason: "place_unknown" }).hint).toMatch(/^Клиент не ответил/);
     expect(nextActionText({ code: "setup_running", who: "team" }).title).toBe("Настройка сайта идет");
+    // Вебмастер без данных (№1206, замечание 50): совет про поиск только там, где сайта нет в поиске
+    const next = (reason: string) => nextActionText({ code: "wait_first_data", who: "team", reason }).hint;
+    const advice = (state: "waiting" | "error", reason: string) => sourceAdvice("webmaster", state, { reason, fresh_visits: null, grace: false });
+    for (const t of [next("wm_not_indexed"), advice("waiting", "wm_not_indexed"), advice("error", "wm_not_indexed")]) expect(t).toMatch(/не закрыт ли/);
+    for (const t of [next("wm_not_loaded"), advice("waiting", "wm_not_loaded")]) expect(t).not.toMatch(/не закрыт ли/);
+    expect(sourceLook("webmaster", "error", { grace: false, reason: "wm_not_indexed" }).label).toBe("Сайта нет в поиске Яндекса");
+    expect(sourceLook("webmaster", "error", { grace: false, reason: "yandex_unavailable" }).label).toBe("Техническая ошибка");
   });
 });
 

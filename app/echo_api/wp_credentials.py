@@ -545,10 +545,10 @@ def mark_lost(db: Session, client_id, used: bytes, problem: str) -> bool:
     return done
 
 
-def recheck(db: Session, checker: Checker, client_id, user_id) -> WpCredential:
+def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[WpCredential, str | None]:
     """Повторная проверка сохраненного доступа (кнопка «Проверить»; та же логика у единого статуса подключения).
     ConnectError: not_connected 409, rate_limited 429, reconnect_needed 409 (пароль не читается), busy 503;
-    KeyUnavailable идет наружу."""
+    KeyUnavailable идет наружу. Второе значение: код временного сбоя (доступ не проверен, статус прежний) или None."""
     row = get(db, client_id)
     if row is None or row.status == "revoked":
         raise ConnectError("not_connected", 409)
@@ -569,7 +569,8 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> WpCredential:
         result = checker.check(creds)
     except Busy:
         raise ConnectError("busy", 503) from None
-    return record_check(db, row, used, result, user_id, attempt)
+    transient = result.problem if result.problem not in PERMANENT else None
+    return record_check(db, row, used, result, user_id, attempt), transient
 
 
 def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None):

@@ -1055,7 +1055,7 @@ unit-файлы и ops/ не менялись;
   Тексты простыми словами: `app/echo_api/wm_texts.py` (каждый код проблемы из перечня T1 и каждая причина исключения;
   `NOT_CANONICAL`, `REDIRECT_NOTSEARCHABLE`, `NO_INDEX` и `CLEAN_PARAMS` ошибкой не называются: это может быть намеренная настройка).
   Что пишется в `site_metric`: `wm_snapshot`, не `site_metric`;
-  в итог только счетчики из `[a-z_]` без цифр: `details_ok`, `details_recent`, `details_foreign`, `details_truncated`, `details_forbidden`, `details_not_found`, `details_rate_limited`, `details_token_rejected`, `details_bad_response`, `details_yandex_unavailable`, `details_timeout`, `details_error`, `details_older`, `details_store_error`, `details_forbidden_<метка>`, без адресов и текстов;
+  в итог только счетчики из `[a-z_]` без цифр: `details_ok`, `details_recent`, `details_foreign`, `details_truncated`, `details_forbidden`, `details_not_found`, `details_rate_limited`, `details_token_rejected`, `details_bad_response`, `details_yandex_unavailable`, `details_wm_not_loaded`, `details_wm_not_indexed`, `details_timeout`, `details_error`, `details_older`, `details_store_error`, `details_forbidden_<метка>`, без адресов и текстов;
   `details_error` и `details_store_error` (снимок не записался в базу) делают прогон сбоем (код выхода 1 и оповещение);
   `count` Яндекса вне 0..10^12 хранится как «нет данных»
 - **мониторинг запросов по адресам (только при `ECHO_YANDEX_ARTICLE_SEARCH=on`, по умолчанию выключен; Issue #608, решение 154)**
@@ -1114,6 +1114,9 @@ unit-файлы и ops/ не менялись;
 миграции нет, прежние числа и их дата остаются, клиент уходит в конец очереди).
 Состояние прав в кабинете (абзац ниже) меняют только `forbidden`, `not_found` и `yandex_unavailable`;
 `bad_response` (непонятный ответ Яндекса) виден только на «Здоровье сайта» и в `echo-ctl numbers`, состояние строки не меняет.
+Ответ 404 `HOST_NOT_LOADED` (сайт недавно добавлен в Вебмастер) или `HOST_NOT_INDEXED` (сайта нет в поиске) при чтении чисел это не сбой: коды `wm_not_loaded` и `wm_not_indexed`, кабинет показывает «нет данных» с этой причиной.
+Прежние числа, если были, остаются с датой и той же причиной (`stale`);
+в админке пропавший из поиска сайт с прежними числами требует внимания через 36 часов.
 «Нет данных» (`rights_unknown`) ничего не пишет.
 429 и отвергнутый токен останавливают клиента, как у источников;
 чтение под пределом времени клиента.
@@ -1874,7 +1877,8 @@ GA4: текущий день;
   у Google в режиме «поддержка» скрыто);
   кабинет советует 28 дней только у периода 90, если с `data_from` до конца периода не меньше 28 дней, иначе пишет, с какой даты есть числа;
   плитки «Обзора» и «Аналитики» при `history_short` показывают сумму дней с `data_from` с подписью «с <дата>» и без сравнения (`sinceTotal`, решение [1553](decisions/1553.md)): это не итог периода, в ответе сервера он по-прежнему null.
-  Дней нет вовсе: если последний сбор источника отказал (`error`, `action_required`) или у Яндекса иная причина закрытия, ответ несет статус и причину сбора (например `error/forbidden`), если сервис ответил без строк (`metrika_no_visits` у Метрики, `google_no_rows` у Google, поддержке `support_hidden`), та же причина, что у «Здоровья сайта» (решение 876), если числа источника есть, а дней еще нет, `days_not_collected_yet`, без всякого сбора `not_collected_yet`;
+  Дней нет вовсе: если последний сбор источника отказал (`error`, `action_required`) или у Яндекса иная причина закрытия, ответ несет статус и причину сбора (например `error/forbidden`), если сервис ответил без строк (`metrika_no_visits` у Метрики, `google_no_rows` у Google, поддержке `support_hidden`;
+  `wm_not_loaded` и `wm_not_indexed` у Вебмастера), та же причина, что у «Здоровья сайта» (решение 876), если числа источника есть, а дней еще нет, `days_not_collected_yet`, без всякого сбора `not_collected_yet`;
   пока идет первый сбор клиента (решение 840) и дней нет, статус `pending` с причиной `first_collect`, в том числе когда итоги источника уже есть (`ok`, `stale`).
   CTR из сумм, позиция взвешена показами, пользователи GA4 у периода null, заявки только по нынешнему набору целей.
   `start`: средний месяц (30 дней) с даты начала, `scale: month`, сравнение с исходным срезом (решение 85) `no_control: true`, нет среза `compare_reason: no_baseline`;
@@ -2608,7 +2612,7 @@ GA4: текущий день;
   Что делает: доступ к сайту на WordPress (решение 76): GET статус `{status, site_url, username, can_reconcile, app_password_confirmed, reason, checked_at, updated_at}` без пароля (любой участник, режим «поддержка»);
   PUT `{username, app_password, path}` проверяет на сайте и сохраняет (только владелец;
   422 код проблемы, 409 no_site, site_changed или superseded (пока шла проверка, доступ заменили, отключили или меняли адрес сайта, решение 1432), 429 rate_limited, 503 busy);
-  check повторная проверка, более поздний итог более ранняя не затирает;
+  check повторная проверка, более поздний итог более ранняя не затирает, временный сбой сайта статус не меняет и назван в поле `problem`;
   сохранение и удачная проверка ставят сайту движок `wordpress`, если он был `unknown` (решение 1487);
   DELETE стирает у нас и отзывает на сайте, `{remote_revoked}`, версия уже другая: 409 `connection_changed`.
   Статус отдает еще `section` `{source, id, name}` и `sections` (решение 1486)

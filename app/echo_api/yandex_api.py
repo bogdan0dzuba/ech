@@ -353,6 +353,10 @@ def _error_code(data):
     return raw if isinstance(raw, str) and _ERROR_CODE_RE.fullmatch(raw) else None
 
 
+# 404 Вебмастера «данных по сайту еще нет» -> код ApiError
+_WM_NOT_READY = {"HOST_NOT_LOADED": "not_loaded", "HOST_NOT_INDEXED": "not_indexed"}
+
+
 def _write_error(status, code):
     """Общие ошибки записи по справке Вебмастера (errors): 403 ACCESS_FORBIDDEN (нет права) и INVALID_OAUTH_TOKEN
     (токен неверный), 400 INVALID_URL и ENTITY_VALIDATION_ERROR (адрес не принят). Прочее решает вызывающий."""
@@ -954,12 +958,16 @@ class YandexApi:
 
     @staticmethod
     def _wm_data(status, data):
-        """Тело успешного ответа или ApiError: общие коды записи, 404 HOST_NOT_FOUND (сайт убран из Вебмастера)."""
+        """Тело успешного ответа или ApiError: общие коды записи, 404 HOST_NOT_FOUND (сайт убран из Вебмастера),
+        404 HOST_NOT_LOADED (сайт недавно добавлен, данных у Яндекса еще нет) и HOST_NOT_INDEXED (сайт еще не в
+        поиске): последние два не сбой, а «данных еще нет» (Issue #1206, замечание 50). Коды по справочнику Яндекса."""
         if 200 <= status < 300:
             return data
         code = _error_code(data)
         if status == 404 and code == "HOST_NOT_FOUND":
             raise ApiError("host_not_found")
+        if status == 404 and code in _WM_NOT_READY:
+            raise ApiError(_WM_NOT_READY[code])
         raise ApiError(_write_error(status, code) or "unavailable", detail=_forbidden_detail(status, code))
 
     def _wm_get(self, token, host_id, tail, query=None):
@@ -1101,8 +1109,6 @@ class YandexApi:
             query += [("date_from", date_from.isoformat()), ("date_to", date_to.isoformat())]
         url = self._wm_url(token, host_id, "search-queries/popular") + "?" + urllib.parse.urlencode(query)
         status, data = self._write_call("GET", url, token)
-        if status == 404 and _error_code(data) == "HOST_NOT_INDEXED":
-            raise ApiError("not_indexed")
         data = self._wm_data(status, data)
         items = data.get("queries") if isinstance(data, dict) else None
         if not isinstance(items, list):

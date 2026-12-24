@@ -148,13 +148,16 @@ LEADS_NO_DATA = ("Нет данных по выбранным целям. Есл
                  "если цель удалили в Метрике, выберите цели заново в «Настройках»")
 # Закрытый список кодов сбоя сбора: сборщик передает только эти константы, любая другая строка (текст исключения,
 # кусок токена, кода подтверждения, секрета приложения) превращается в «error».
+# Вебмастер ответил, что данных по сайту нет, и это не сбой (№1206, замечание 50): сайт недавно добавлен, Яндекс его еще
+# не прочитал; сайта нет в поиске (у нового это обычно, у старого повод проверить, не закрыт ли он от поиска)
+WM_NOT_READY = frozenset({"wm_not_loaded", "wm_not_indexed"})
 ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_limited", "bad_response", "timeout",
                          "quota_exceeded", "not_found", "forbidden",
                          # Google (google_metrics): код ApiError.code, без текста ответа
                          "unavailable", "scope_missing", "app_unavailable",
                          # Google ответил, но строк нет (новый сайт, ресурс без сеансов), или Метрика за окно не
                          # насчитала ни одного визита (решение 876): проверка была, числа нет
-                         "no_rows"})
+                         "no_rows", *WM_NOT_READY})
 GOOGLE_KEYS = ("google_search", "google_genai", "google_traffic")
 GENAI_NOTE = ("Отдельный замер генеративного поиска Google: с показами и кликами поиска выше он не складывается. "
               "Средней позиции и разреза по запросам Google в этом режиме не дает.")
@@ -744,6 +747,19 @@ def _no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, common: dict
     return _source(key, title, origin, "stale" if old else "ok", **over)
 
 
+def _not_ready(key: str, spec: dict, row: SiteMetric, has_data: bool, common: dict) -> dict:
+    """Яндекс ответил, что данных по сайту в Вебмастере еще нет (сайт недавно добавлен или не попал в поиск): это «нет
+    данных» с причиной, а не сбой. Прежние числа, если были, показаны со своей датой, причина остается: сайт с числами,
+    которого больше нет в поиске, не «все в порядке»."""
+    title, origin = spec["title"], spec["origin"]
+    checked = _aware(row.attempted_at).astimezone(UTC).strftime("%d.%m.%Y")
+    if not has_data:
+        return _source(key, title, origin, "no_data", reason=row.error, note="Проверено: " + checked)
+    own = "При последней проверке %s Яндекс новых данных по сайту не дал: показаны прежние числа." % checked
+    over = dict(common, note=own if not common.get("note") else "%s %s" % (own, common["note"]))
+    return _source(key, title, origin, "stale", reason=row.error, **over)
+
+
 def goals_for_capture(site: Site, data: dict) -> dict:
     """Числа источника goals для исходного среза (решение 85): без прежнего goal_reaches и без заявок, которых кабинет
     не показывает (цели не выбраны или число посчитано по другому набору). Заявки вместе с отпечатком набора целей
@@ -873,6 +889,8 @@ def _stored_source(db: Session, client_id, key: str, site: Site | None, conn, gc
         return _source(key, title, origin, "action_required", reason=conn.reason or "unknown", **common)
     if row.status == "error" and row.error == "no_rows" and key in NO_ROWS_REASON:
         return _no_rows(key, spec, row, has_data, common)
+    if row.status == "error" and row.error in WM_NOT_READY:
+        return _not_ready(key, spec, row, has_data, common)
     if row.status == "error":
         code = row.error if row.error in ERROR_CODES else "error"  # в базе мог оказаться текст: наружу только код
         return _source(key, title, origin, "error", reason=code, **common)

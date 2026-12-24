@@ -13,7 +13,7 @@ from test_work_access import pay
 from echo_api import client_progress, manual_routes
 from echo_api import site_baseline as sb
 from echo_api import site_health as sh
-from echo_api.models import AuditLog, Client, Site, SiteBaseline, SiteBaselineItem
+from echo_api.models import AuditLog, Client, Site, SiteBaseline, SiteBaselineItem, SiteMetric
 
 
 def collect(db, cid, *sources, hours=7):
@@ -94,6 +94,24 @@ def test_connected_source_is_awaited_then_recorded_as_not_collected(db):
     assert platform.count() == 1
     assert got["search"] == ("unavailable", "not_collected", None)
     assert got["goals"] == ("unavailable", "no_access", None)
+
+
+def test_new_site_in_webmaster_is_awaited_then_recorded_as_new(db):
+    cid, _ = ready(db)
+    collect(db, cid, "speed", "indexing")
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    sh.record_error(db, cid, "search", sh.subject_of("search", site), "wm_not_loaded")
+    db.commit()
+    assert queue(db, cid) == "baseline_wait"
+    platform = Platform()
+    assert run(platform)["baseline_wait"] == 1 and sb.baseline_of(db, cid) is None  # число еще может прийти
+    row = db.get(SiteMetric, (cid, "search"))
+    assert sb._absence(site, "search", row) == ("site_new", True)
+    row.data = {"impressions": 1}  # числа были: сайт не новый, срез неизменяемый
+    assert sb._absence(site, "search", row) == ("not_collected", True)
+    db.rollback()
+    run(platform, T0 + sb.WAIT)
+    assert items(db, cid)["search"] == ("unavailable", "site_new", None)
 
 
 def test_numbers_that_arrive_during_wait_open_publication(db):

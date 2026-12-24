@@ -41,7 +41,8 @@ REASONS = frozenset({
     "no_site", "service_held", "site_pending", "plan_queued", "plan_running", "plan_failed", "plan_interrupted",
     "crawl_partial", "index_reading", "index_none",
     "brief_empty", "brief_partial", "brief_review", "brief_pii", "deletion_pending", "company_draft_pending",
-    "wm_queries_off", "wm_not_connected", "wm_waiting", "wm_empty", "wm_error", "wordstat_manual",
+    "wm_queries_off", "wm_not_connected", "wm_waiting", "wm_empty", "wm_error", "wm_not_loaded", "wm_not_indexed",
+    "wordstat_manual",
     "sources_none", "sources_partial", "sources_no_numbers", "sources_waiting",
     "competitors_none", "competitors_candidates", "ai_probe_off",
     "topic_set_missing", "strategy_not_built", "strategy_stale",
@@ -157,12 +158,18 @@ def _demand_stage(site: Site | None, src: dict, wq: WmQuery | None) -> dict:
         return _s("done", None, mine.fetched_at, queries=len(mine.rows or []), wordstat="manual")
     if mine is not None and mine.status == "empty":
         return _s("partial", "wm_empty", mine.attempted_at, wordstat="manual")
+    failed = mine if mine is not None and mine.status == "error" else None
+    absent = failed if failed is not None and failed.error in ("not_loaded", "not_indexed") else None
+    if absent is not None and absent.rows:  # данных нет у Яндекса, это не сбой: прежние запросы остаются
+        return _s("partial", "wm_%s" % absent.error, absent.fetched_at, queries=len(absent.rows), wordstat="manual")
     if mine is not None and mine.status == "error" and mine.rows:  # прежний снимок того же сайта остался
         return _s("partial", "wm_error", mine.fetched_at, queries=len(mine.rows), code=mine.error, wordstat="manual")
     if not webmaster_queries.enabled():
         return _s("off", "wm_queries_off", wordstat="manual")
     if src["webmaster"]["state"] in ("off", "todo", "problem"):
         return _s("action", "wm_not_connected", wordstat="manual")
+    if absent is not None:
+        return _s("queued", "wm_%s" % absent.error, absent.attempted_at, wordstat="manual")
     if mine is not None and mine.status == "error":
         return _s("failed", "wm_error", mine.attempted_at, code=mine.error, wordstat="manual")
     return _s("queued", "wm_waiting", wordstat="manual")

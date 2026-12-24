@@ -130,6 +130,13 @@ def _yandex(stage: str, sources: dict, setup: dict | None) -> dict:
     return _step("yandex", False, code, action["who"], text)
 
 
+_WM_WAIT_TEXT = {
+    "wm_not_loaded": "Сайт недавно добавлен в Вебмастер, Яндекс еще собирает по нему данные. Проверяем раз в сутки.",
+    "wm_not_indexed": "Сайта пока нет в поиске Яндекса: у нового это обычно, у давно работающего проверить, не закрыт "
+                      "ли он от поиска.",
+}
+
+
 def _data(stage: str, sources: dict, setup: dict | None = None) -> dict:
     """Данные Метрики и Вебмастера. Правило и исполнитель те же, что у `client_stage.next_action` карточки (решение
     926): ждем первые данные и данные давние за командой (сбор на нашей стороне), остальное шаг «Яндекс подключен»."""
@@ -141,6 +148,8 @@ def _data(stage: str, sources: dict, setup: dict | None = None) -> dict:
         return _step("data", False, "%s.%s" % (code, action["reason"]), action["who"], _YANDEX_TEXT[code])
     if code == "site_setup":  # данные это не держит
         code = stage_mod.next_action(stage, sources)["code"]
+    if code == "wait_first_data" and action.get("reason") in _WM_WAIT_TEXT:
+        return _step("data", False, "%s.%s" % (code, action["reason"]), "team", _WM_WAIT_TEXT[action["reason"]])
     if code == "wait_first_data":
         return _step("data", False, code, "team", "Ждем первые данные Метрики или Вебмастера: сбор идет раз в сутки. "
                                                  "Если данных нет больше суток, причина в «Что подключено».")

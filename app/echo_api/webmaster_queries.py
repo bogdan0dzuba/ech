@@ -33,7 +33,7 @@ from echo_api.models import Connection, Site, Strategy, WeeklySignal, WmQuery, n
 MAX_ROWS = 500
 MAX_QUERY = 200  # как запрос темы в наборе (strategy.LIMITS)
 ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_limited", "bad_response", "timeout",
-                         "not_found", "forbidden", "not_indexed"})
+                         "not_found", "forbidden", "not_indexed", "not_loaded"})
 STALE_DAYS = 7  # снимок старше: в админке помечен «устарел» (сбор остановлен или флаг выключен)
 
 
@@ -297,6 +297,7 @@ REASONS = {
     "not_found": "сайт удален из Вебмастера",
     "forbidden": "Яндекс отказал в правах на сайт: подтвердите права в Вебмастере",
     "not_indexed": "сайт еще не в поиске Яндекса",
+    "not_loaded": "сайт недавно добавлен в Вебмастер, Яндекс еще собирает по нему данные",
 }
 
 

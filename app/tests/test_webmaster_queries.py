@@ -81,6 +81,9 @@ def test_popular_queries_unexpected_shape_is_bad_response(data):
 
 @pytest.mark.parametrize("reply, code", [
     ((404, {"error_code": "HOST_NOT_INDEXED"}), "not_indexed"),
+    ((404, {"error_code": "HOST_NOT_LOADED"}), "not_loaded"),
+    ((404, {"error_code": "SOMETHING_ELSE"}), "unavailable"),
+    ((500, {"error_code": "HOST_NOT_LOADED"}), "unavailable"),
     ((404, {"error_code": "HOST_NOT_FOUND"}), "host_not_found"),
     ((403, {"error_code": "ACCESS_FORBIDDEN"}), "forbidden"),
     ((401, {}), "token_rejected"),
@@ -438,6 +441,16 @@ def test_failure_keeps_previous_snapshot_and_is_from_closed_list(web, db, gw, on
     assert row.fetched_at < row.attempted_at
     view = wq.view(db, cid)
     assert view["reason"] == "not_indexed" and len(view["rows"]) == 2  # прежние строки с их датой
+
+
+def test_queries_of_a_new_site_name_the_reason(web, db, gw, on):
+    cid, _ = setup_client(web, db, gw)
+    api = QWm()
+    api.fail["popular"] = ApiError("not_loaded")
+    assert collect(gw, api)["queries_not_loaded"] == 1
+    db.expire_all()
+    view = wq.view(db, cid)
+    assert view["reason"] == "not_loaded" and "недавно добавлен" in view["reason_text"]
 
 
 def test_rate_limit_stops_client_and_holds(web, db, gw, on):

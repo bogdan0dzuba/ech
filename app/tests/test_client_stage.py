@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import event, select, text, update
 
-from echo_api import client_overview, client_rows, publish_connection, site_setup
+from echo_api import client_overview, client_progress, client_rows, publish_connection, site_setup
 from echo_api import client_stage as cs
 from echo_api import fresh_numbers as fn
 from echo_api import google_oauth as go
@@ -324,6 +324,16 @@ def test_next_action_order():
     assert cs.next_action("analytics_connected", src(metrika="error")) == {"code": "tech_error_metrika", "who": "team",
                                                                             "reason": None}
     assert cs.next_action("analytics_connected", src(ga4="error"))["code"] == "tech_error_google"
+    # данных нет у самого Яндекса (№1206, замечание 50): ждем с причиной, но счетчик без визитов важнее
+    late = src(webmaster="waiting")
+    late["webmaster"]["reason"] = "wm_not_loaded"
+    assert cs.next_action("analytics_connected", late) == {"code": "wait_first_data", "who": "team",
+                                                           "reason": "wm_not_loaded"}
+    assert client_progress._data("analytics_connected", late)["text"].startswith("Сайт недавно добавлен")
+    late["metrika"]["state"] = "no_visits"
+    assert cs.next_action("analytics_connected", late)["code"] == "check_counter"
+    late["metrika"]["state"] = "waiting"
+    assert cs.next_action("analytics_connected", late) == {"code": "wait_first_data", "who": "team"}
     assert cs.next_action("analytics_connected", src(ga4="todo"))["code"] == "none"  # GA4 не выбран: не шаг
     assert cs.next_action("connecting", src(metrika="todo"))["code"] == "pick_counter"
     assert cs.next_action("connecting", src(webmaster="todo"))["code"] == "pick_host"

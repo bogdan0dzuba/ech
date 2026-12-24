@@ -1,13 +1,13 @@
 """Дойдет ли правка до сайта (Issue #1584): когда проверяем, что храним и что останавливаем. Настоящий PostgreSQL,
 поддельные GitHub и сайт."""
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
 from fake_github import REPO
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from test_page_edit import SEEN, URL, approve, again, make_env, propose, refused
 from test_page_merge import Env as MergeEnv
 from test_repo_reach import NOW, Repo, article, deleted, edited
@@ -19,6 +19,7 @@ from echo_api import repo_access, repo_reach, site_blog
 from echo_api import webmaster_sitemap as sm
 from echo_api.models import Client, PageEdit, PageMergeItem, RepoAccess, Site, now
 from echo_api.publishing import live_page
+from echo_api.publishing.repo_reach import NOBODY
 
 H = {"Origin": ORIGIN}
 
@@ -29,7 +30,7 @@ def verdict(db, cid, *, days=0, **parts):
     key = repo_reach._key(row, repo_access.site_of(db, cid).url)
     at = now() - timedelta(days=days)
     row.reach = {**dict.fromkeys(repo_reach.PARTS, "unknown"), "pages": None, "missing": None, "texts": True, "told": [],
-                 "key": key, "checked_at": at.isoformat(), **parts}
+                 "key": key, "checked_at": at.isoformat(), "seen": dict.fromkeys(parts, at.isoformat()), **parts}
     row.reach_at = at
     db.commit()
 
@@ -53,7 +54,7 @@ class Deps(repo_reach.Deps):
         return live_page.Head(live_page.OK if title else live_page.NOT_READY, title or "")
 
     def moved(self, url, target):
-        return self.gone
+        return live_page.OK if NOBODY in url else self.gone
 
     def sitemap(self, origin):
         assert origin == SITE
@@ -167,6 +168,31 @@ def test_failure_keeps_the_previous_answer(st):
     assert repo_reach.run_one(st.cid, deps, Notes()) == "later" and repo_reach.edits_stopped(st.db, st.cid)
 
 
+@pytest.mark.parametrize("state", ["no", "yes", "part"])
+def test_silence_does_not_erase_the_answer(st, state):
+    """Сайт молчит или изменение ушло из истории: прежний ответ держится KEEP со дня, когда его видели."""
+    for days, kept in ((29, state), (31, "unknown")):
+        verdict(st.db, st.cid, days=days, updates=state, removals=state)
+        quiet = Deps(Repo({}))
+        assert repo_reach.run_one(st.cid, quiet, Notes()) in ("saved", "bad")
+        found = repo_reach.current(st.db, st.cid)
+        assert (found["updates"], found["removals"], found["match"]) == (kept, kept, "unknown")
+        if kept == state:  # повтор без ответа срок не продлевает
+            assert timedelta(days=28) < now() - datetime.fromisoformat(found["seen"]["updates"])
+
+
+def test_access_row_is_free_while_github_answers(st, monkeypatch):
+    token = repo_access.token_for
+
+    def slow(row, **kw):
+        with repo_reach.Deps().factory()() as other:
+            other.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            repo_access.get(other, st.cid, lock=True)
+        return token(row, **kw)
+    monkeypatch.setattr(repo_access, "token_for", slow)
+    assert repo_reach.run_one(st.cid, healthy(), Notes()) == "saved"
+
+
 def test_slow_site_stops_at_its_limit(st, monkeypatch):
     monkeypatch.setattr(repo_reach, "SITE_BUDGET", 0.0)
     deps = lida()
@@ -258,6 +284,7 @@ def test_daily_run_checks_when_it_is_time(st):
     assert run() == {"saved": 1} and run() == {}
     for parts, days, due in (({"updates": "no"}, 0.8, False), ({"updates": "no"}, 0.9, True),
                              ({}, 6.9, False), ({}, 7.1, True),
+                             ({**dict.fromkeys(repo_reach.PARTS, "yes"), "updates": "part"}, 7.1, True),
                              (dict.fromkeys(repo_reach.PARTS, "yes"), 29, False),
                              (dict.fromkeys(repo_reach.PARTS, "yes"), 31, True),
                              ({"texts": False, "sources": "yes"}, 0, True)):
@@ -286,7 +313,7 @@ def test_queue_stands_and_rollback_does_not(st):
     approve(st, edit)
     second = propose(st, title="Совсем другой заголовок страницы")
     st.db.execute(update(PageEdit).where(PageEdit.id == edit.id).values(
-        verified_at=now() - repo_reach.AGAIN_PROVEN - timedelta(days=1)))
+        verified_at=now() - repo_reach.SHOWN - timedelta(hours=1)))
     verdict(st.db, st.cid, updates="no")
     refused("site_not_updated", approve, st, second)
     pe.reject(st.db, client_id=st.cid, user_id=st.uid, edit_id=second.id)
@@ -313,6 +340,31 @@ def test_our_edit_shown_by_the_site_beats_the_check(st):
     st.db.execute(update(PageEdit).values(repo="acme-web/drugoy"))
     st.db.commit()
     assert repo_reach.edits_stopped(st.db, st.cid)
+
+
+def test_edit_of_another_section_proves_nothing(st):
+    approve(st, propose(st))
+    repo_access.set_format(st.db, st.cid, {**FORMAT, "url": SITE + "/stati/{slug}/"}, None)
+    st.db.expire_all()
+    verdict(st.db, st.cid, updates="no")
+    assert repo_reach.edits_stopped(st.db, st.cid)
+
+
+def test_opened_edit_is_not_merged_when_the_answer_turns_bad(st, monkeypatch):
+    st.gh.mergeable = None
+    edit = propose(st)
+    approve(st, edit)
+    assert again(st, edit).status == "open" and st.gh.merges == []
+    st.gh.mergeable = True
+    verdict(st.db, st.cid, updates="no")
+    assert (again(st, edit).status, edit.error) == ("open", "site_not_updated") and st.gh.merges == []
+    verdict(st.db, st.cid, updates="part")
+    assert repo_reach.one_by_one(st.db, st.cid)  # показывает не все правки: очередь идет по одной
+    said = [False, True]
+    with monkeypatch.context() as m:  # отказ записан, пока GitHub готовил слияние
+        m.setattr(repo_reach, "edits_stopped", lambda *a: said.pop(0))
+        assert again(st, edit).status == "open" and st.gh.merges == [] and said == []
+    assert again(st, edit).status == "verified"
 
 
 def test_edit_of_another_client_proves_nothing(st):
@@ -348,6 +400,29 @@ def test_merge_waits_until_the_site_removes_pages(db):
     e.back("a")
     e.sweep()
     assert e.status("a") == ["rolled_back"]  # возврат не держим
+
+
+def test_opened_merge_waits_and_lets_a_return_pass(db):
+    """Запрос на удаление уже открыт, а сайт, как выяснилось, страниц не снимает: не сливаем, возврату не мешаем."""
+    e = MergeEnv(db)
+    e.go(("a", "silnaya"))
+    assert e.propose(("b", "silnaya")) == [None]
+    e.gh.mergeable = None
+    e.approve()
+    e.sweep()
+    db.execute(update(PageMergeItem).values(verified_at=now() - timedelta(days=31)))
+    verdict(db, e.cid, removals="no")
+    e.gh.mergeable, merged = True, len(e.gh.merges)
+    e.sweep()
+    assert e.status("a", "b") == ["verified", "moving"] and len(e.gh.merges) == merged
+    assert e.view()["batches"][0]["error"] == "site_keeps_pages"
+    e.back("a")
+    e.sweep()
+    e.sweep()
+    assert e.status("a", "b") == ["rolled_back", "queued"]
+    verdict(db, e.cid, removals="yes")
+    e.sweep()
+    assert e.status("b") == ["verified"]
 
 
 # ---------- кто запускает ----------

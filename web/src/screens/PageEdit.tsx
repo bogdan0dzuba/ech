@@ -182,7 +182,7 @@ function Body({ first, request, batch, staff, onReady }: { staff: boolean; first
     <>
       <p className="small">Echo AI меняет заголовок и описание вышедших страниц и ставит в тексте ссылки на другие страницы сайта через его репозиторий. Каждую правку согласует {s.staff ? "сотрудник Echo AI или владелец проекта" : "владелец проекта"}.</p>
       {blocked && <p className="small" role="status">{blocked} {!s.available && !staff && <Link to="/connect">Открыть «Подключения»</Link>}</p>}
-      <SiteReachNote reach={s.reach} what="edits" />
+      <SiteReachNote reach={s.reach?.edits === "one" && !on ? { ...s.reach, edits: "ok" } : s.reach} what="edits" />
       {staff && s.available && !s.staff && (
         <p className="small" role="status" data-role="ask-client">
           {s.enabled ? "Правка страниц включена, но согласует ее только владелец проекта." : "Клиент еще не разрешил правку страниц."} Попросите его один раз нажать «Разрешить правку страниц»: в «Подключениях», «Доступ к репозиторию сайта», или в «Аналитике», «Страницы и статьи».

@@ -367,6 +367,13 @@ def slug_of(fmt: RepoFormat, url: str) -> str:
     return slug
 
 
+def in_format(fmt: RepoFormat, url: str) -> bool:
+    try:
+        return bool(slug_of(fmt, url))
+    except Refused:
+        return False
+
+
 def _netloc(parts) -> str:
     """Хост для сравнения: кириллица и punycode это один сайт. Порт и логин остаются и дают несовпадение."""
     return parts.netloc.encode("idna").decode().lower() if len(parts.netloc) <= 253 else ""
@@ -1183,6 +1190,14 @@ class _Pass:
         self.db.rollback()
         return stopped
 
+    def _merge_stop(self) -> str | None:
+        """Почему сейчас нельзя сливать: еще и сайт не показывает правок (repo_reach). Возврат прежнего не ждет."""
+        stop = self._write_stop()
+        if stop is None and self.edit.kind == "edit":
+            stop = "site_not_updated" if repo_reach.edits_stopped(self.db, self.edit.client_id) else None
+            self.db.rollback()
+        return stop
+
     def run(self) -> str:
         if self.edit.status == "opening" and self._opening() != "open":
             return self.edit.status
@@ -1320,12 +1335,12 @@ class _Pass:
             if seen.state == "open":
                 if now() - (e.approved_at or e.created_at) > PR_MAX_AGE:
                     return self._to("open", "pr_old")
-                stop = self._write_stop()
+                stop = self._merge_stop()
                 if stop is not None:
                     return self._wait(stop)
                 res = repo.merge_edit(number, mark=e.mark, path=e.path, before_blob=e.before_blob,
                                       after_blob=e.after_blob, title=_pull_text(e)[0],
-                                      allowed=lambda: self._write_stop() is None)
+                                      allowed=lambda: self._merge_stop() is None)
                 if res.code == "base_changed":  # согласие было для прежней версии файла
                     return self._outdated(repo)
                 if not res.merged:

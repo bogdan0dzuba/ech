@@ -34,9 +34,11 @@ log = logging.getLogger("echo_api.repo_reach")
 SITEMAP_BUDGET, GITHUB_BUDGET, SITE_BUDGET = 60.0, 60.0, 60.0  # секунд на одного клиента
 PARTS = ("sources", "match", "updates", "removals")
 # как часто проверять снова: отказ каждый день (его чинят), неизвестное раз в неделю, доказанное раз в месяц
-AGAIN = {rules.NO: timedelta(hours=20), rules.UNKNOWN: timedelta(days=7)}
+AGAIN = {rules.NO: timedelta(hours=20), rules.UNKNOWN: timedelta(days=7), rules.PART: timedelta(days=7)}
 AGAIN_PROVEN = timedelta(days=30)
-WORDS = {"sources": "у большинства страниц сайта нет исходников в основной ветке",
+KEEP = timedelta(days=30)  # столько помним ответ, который новая проверка не подтвердила и не опровергла
+SHOWN = timedelta(days=7)  # столько наша показанная сайтом правка сильнее отказа
+WORDS = {"sources": "у большинства страниц сайта нет файлов в основной ветке",
          "match": "страницы сайта не совпадают с исходниками",
          "updates": "выкладка не меняет вышедшие страницы",
          "removals": "выкладка не снимает удаленные страницы"}
@@ -83,14 +85,20 @@ def current(db: Session, client_id) -> dict | None:
 
 
 def _shown(db: Session, model, client_id, row: RepoAccess | None) -> bool:
-    """Наше изменение в этом репозитории сайт показал не позже AGAIN_PROVEN назад: это надежнее проверки со стороны."""
-    return row is not None and db.scalar(select(model.id).where(
+    """Наше изменение в этом репозитории и разделе сайт показал не позже SHOWN назад: это надежнее проверки со стороны."""
+    from echo_api import page_edit  # page_edit -> repo_reach: импорт на месте, без цикла
+
+    site = repo_access.site_of(db, client_id)
+    if row is None or site is None or not row.format:
+        return False
+    fmt = RepoFormat.parse(row.format, site.url)
+    return any(page_edit.in_format(fmt, url) for url in db.scalars(select(model.url).where(
         model.client_id == client_id, func.lower(model.repo) == (row.repo or "").lower(),
-        model.verified_at > now() - AGAIN_PROVEN).limit(1)) is not None
+        model.verified_at > now() - SHOWN).order_by(model.verified_at.desc()).limit(20)))
 
 
 def _state(db: Session, client_id, part: str, model) -> str:
-    """Состояние части проверки для решений: yes, no или unknown (проверки не было, ответа не нашли)."""
+    """Состояние части проверки для решений. unknown: проверки не было или ответа не нашли."""
     row = repo_access.get(db, client_id)
     if row is not None and row.repository_id == site_blog.REPO_ID:
         return rules.YES
@@ -105,8 +113,8 @@ def edits_stopped(db: Session, client_id) -> bool:
 
 
 def one_by_one(db: Session, client_id) -> bool:
-    """Меняет ли выкладка страницы, неизвестно: из очереди уходит одна правка, пока сайт ее не покажет."""
-    return _state(db, client_id, "updates", PageEdit) == rules.UNKNOWN
+    """Меняет ли выкладка страницы, неизвестно или меняет не все: из очереди уходит одна, пока сайт ее не покажет."""
+    return _state(db, client_id, "updates", PageEdit) in (rules.UNKNOWN, rules.PART)
 
 
 def merges_stopped(db: Session, client_id) -> bool:
@@ -156,7 +164,7 @@ def run_one(client_id, deps: Deps, notify=alerts.send) -> str:
         slug = db.scalar(select(Client.slug).where(Client.id == client_id))
         # время попытки: при сбое очередь суточного обхода все равно идет дальше
         db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(reach_at=now()))
-        db.flush()
+        db.commit()  # до обращения к GitHub: строку доступа не держим
         try:
             token = repo_access.token_for(row, write=False, gateway=deps.gateway())
         except crypto.KeyUnavailable:
@@ -185,6 +193,8 @@ def run_one(client_id, deps: Deps, notify=alerts.send) -> str:
         return "later"
     finally:
         client.close()
+    at = now()
+    found = _remember(found, before, at)
     bad = [p for p in PARTS if found[p] == rules.NO]
     # о новом отказе говорим один раз; не ушло: скажет следующая проверка
     told = [p for p in before.get("told") or [] if p in bad]
@@ -192,7 +202,6 @@ def run_one(client_id, deps: Deps, notify=alerts.send) -> str:
     sent = not fresh or notify(
         "Echo AI, репозиторий сайта клиента %s: %s. Правки страниц могут не дойти до сайта. Что делать: "
         "docs/SITE-REPO.md, раздел 3б." % (slug, "; ".join(WORDS[p] for p in fresh)))
-    at = now()
     with deps.factory()() as db:
         row, site = repo_access.get(db, client_id, lock=True), repo_access.site_of(db, client_id)
         if row is None or site is None or row.status == "revoked" or _key(row, site.url) != key:
@@ -201,6 +210,15 @@ def run_one(client_id, deps: Deps, notify=alerts.send) -> str:
         row.reach = {**found, "key": key, "told": bad if sent else told, "checked_at": at.isoformat()}
         db.commit()
     return "alert_failed" if not sent else "bad" if bad else "saved"
+
+
+def _remember(found: dict, before: dict, at: datetime) -> dict:
+    """Не узнали (сайт молчал, подходящее изменение ушло из истории): прежний ответ части действует еще KEEP."""
+    seen = {p: at.isoformat() for p in PARTS if found[p] != rules.UNKNOWN}
+    for part, when in (before.get("seen") or {}).items():
+        if part not in seen and at - datetime.fromisoformat(when) < KEEP:
+            found, seen[part] = {**found, part: before[part]}, when
+    return {**found, "seen": seen}
 
 
 def _pages(deps: Deps, fmt: RepoFormat, site_url: str) -> set[str] | None:

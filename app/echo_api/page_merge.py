@@ -1035,6 +1035,8 @@ class _Pass:
                 trial = _Trial(self.db, self.batch.client_id)
                 if any(trial.holds(i.url, i.target_url) for i in self.items):
                     return "trial_running"
+                if repo_reach.merges_stopped(self.db, self.batch.client_id):
+                    return "site_keeps_pages"
         except Refused as e:
             return e.code
         finally:
@@ -1252,6 +1254,9 @@ class _Pass:
                 if old or stop in ("permission_off", "trial_running"):  # согласия больше нет: открытым PR не держим
                     repo.withdraw(number, batch.mark)
                     return self._close("closed", "pr_old" if old else stop)
+                if stop == "site_keeps_pages" and self._return_waits():  # возврат страниц остановка не держит
+                    repo.withdraw(number, batch.mark)
+                    return self._undo("return_first")
                 if stop is not None:
                     return self._wait(stop)
                 res = repo.merge_batch(number, mark=batch.mark, changes=changes, title=_pull_text(batch, self.items)[0],

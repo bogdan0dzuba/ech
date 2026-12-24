@@ -52,6 +52,12 @@ describe("Правка страниц", () => {
     expect(screen.getByText("Вернуть прежний текст")).toBeTruthy();
   });
 
+  it("правка выключена: про очередь по одной не говорим", async () => {
+    show(normalizePageEdit(demoPageEdit({ enabled: false, reach: reach({ edits: "one", pages: 4, missing: 1 }) })));
+    const note = (await screen.findByText(/1 из 4 страниц/)).textContent;
+    expect(note).not.toContain("Пока не доказано");
+  });
+
   it("ответа проверки нет или все хорошо: лишнего не показываем; неизвестно: очередь по одной", () => {
     expect(reachNotes(null, "edits")).toEqual([]);
     expect(reachNotes(reach(), "edits")).toEqual([]);

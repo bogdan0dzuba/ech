@@ -26,7 +26,7 @@ export function demoPageMergeApi(connected: () => boolean, enabled = false) {
       const results = rows.map((r) => ({ url: r.url, error: r.url.startsWith(SITE) && r.url.length > SITE.length ? null : "not_in_format" }));
       const items = rows.filter((_, n) => !results[n].error).map((r, n) => demoMerge({
         id: `m${s.items.length + n + 1}`, batch: null, url: r.url, title: "Короткая статья", target: r.target, target_title: r.target && "Сильная страница", section: r.section, has_section: !!r.section,
-        status: "proposed", info: { words: 420, heads: ["Что это", "Кому подойдет"], visited: false }, approved_at: null, verified_at: null, can_rollback: false,
+        status: "proposed", info: { words: 420, heads: ["Что это", "Кому подойдет"], visited: false, old_redirects: r.target ? null : "no" }, approved_at: null, verified_at: null, can_rollback: false,
       }));
       s = { ...s, items: [...items, ...s.items] };
       return { state: view(), results };

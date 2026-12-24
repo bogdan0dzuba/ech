@@ -143,7 +143,7 @@ def get(db: Session, client_id) -> ClientBlog | None:
     return client_rows.one(db, ClientBlog, client_id)
 
 
-def _verified_elsewhere(db: Session, host: str, client_id) -> bool:
+def verified_elsewhere(db: Session, host: str, client_id) -> bool:
     return db.scalar(
         select(ClientBlog.id).where(ClientBlog.host == host, ClientBlog.client_id != client_id,
                                     ClientBlog.verified_at.is_not(None))
@@ -181,7 +181,7 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
     counter = clean_metrika(metrika_id)
     if not isinstance(indexable, bool):
         raise BlogError("bad_indexable")
-    if _verified_elsewhere(db, host, client.id):
+    if verified_elsewhere(db, host, client.id):
         raise BlogError("host_taken")
     blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
                      .execution_options(populate_existing=True))
@@ -283,7 +283,7 @@ def run_check(db: Session, blog: ClientBlog, resolver, user_id, started: datetim
     blog.dns_problems = res.problems
     blog.dns_checked_at = now()
     if res.ownership and blog.enabled and blog.verified_at is None:
-        if _verified_elsewhere(db, blog.host, blog.client_id):
+        if verified_elsewhere(db, blog.host, blog.client_id):
             raise BlogError("host_taken")
         blog.verified_at = now()
         blog.verify_method = res.method

@@ -18,7 +18,7 @@ from test_site_setup import EMPTY, UIN, begin, codes, go, repo_row, with_counter
 from test_wp_authorize import wp  # noqa: F401
 from test_wp_credentials import PASSWORD, PLAIN, UUID, row, unlimit
 
-from echo_api import access_site, blog_sweep, service_hold, site_setup
+from echo_api import access_site, blog, blog_sweep, service_hold, site_setup
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api.database import session_factory
@@ -959,9 +959,68 @@ def test_name_confirmed_by_another_project_does_not_break_the_link(web, tilda, d
     db.add(ClientBlog(client_id=cid(other), host=BLOG, verify_token="t" * 32, enabled=True,
                       verified_at=datetime.now(timezone.utc)))
     db.commit()
+    assert status(web, tilda)["blog"] is None  # кнопка, которая всегда отказывает, не нужна
     got = ask(web, tilda, BLOG)
-    assert got["active"] is True and got["blog"]["status"] == "offer"
+    assert got["active"] is True and got["blog"] is None
     assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) is None
+    change(db, text("UPDATE client_blog SET verified_at = NULL"))  # чужая заявка без подтверждения имя не держит
+    assert status(web, tilda)["blog"]["status"] == "offer"
+
+
+def test_link_starts_only_the_offered_name(web, tilda, db):  # noqa: F811
+    """Другое имя своего же сайта: показывали не его."""
+    assert ask(web, tilda, "news." + WP_HOST)["blog"]["status"] == "offer"
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+
+
+def test_database_refusal_takes_back_only_the_blog(web, tilda, db, monkeypatch):  # noqa: F811
+    """Ограничение базы сработало внутри точки сохранения: ссылка выпущена, следов блога нет."""
+    real = blog.save
+
+    def broken(session, *args, **kw):
+        real(session, *args, **kw).host = "UPPER." + WP_HOST
+        session.flush()
+
+    monkeypatch.setattr(blog, "save", broken)
+    assert ask(web, tilda, BLOG)["active"] is True
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+    assert db.scalar(text("SELECT count(*) FROM audit_log WHERE action = 'blog_created'")) == 0
+    assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) is None
+
+
+def test_answer_saved_while_the_link_waits_wins(web, tilda, db):  # noqa: F811
+    """Ответ «блога нет» пишут одновременно с выпуском ссылки: выпуск ждет строку сайта и видит ответ."""
+    db.rollback()
+    db.execute(update(Site).where(Site.client_id == cid(tilda)).values(blog_place="none"))
+    got = []
+    worker = threading.Thread(target=lambda: got.append(ask(web, tilda, BLOG)))
+    worker.start()
+    try:
+        with session_factory()() as watch:
+            for _ in range(100):
+                if watch.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                     "AND wait_event_type = 'Lock'")):
+                    break
+                watch.rollback()
+                time.sleep(0.05)
+            else:
+                pytest.fail("выпуск не дождался строки сайта")
+    finally:
+        db.commit()
+        worker.join(30)
+    assert got[0]["active"] is True and got[0]["blog"] is None
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+
+
+def test_stopped_client_has_no_blog_line(web, tilda, db):  # noqa: F811
+    change(db, update(Client).where(Client.id == cid(tilda)).values(status="closed"))
+    assert status(web, tilda)["blog"] is None
+
+
+def test_blog_starts_together_with_a_new_account(web, tilda, db):  # noqa: F811
+    """«Прежнего аккаунта больше нет» и отметка блога в одном нажатии."""
+    resp = web.post("/api/access-link", headers=tilda, json={"domain": WP_HOST, "blog": BLOG, "forget": True})
+    assert resp.status_code == 200 and resp.json()["blog"]["status"] == "pending"
 
 
 @pytest.mark.parametrize("case", [

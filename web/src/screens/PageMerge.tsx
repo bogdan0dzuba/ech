@@ -89,7 +89,9 @@ function Lost({ item }: { item: PageMergeItem }) {
   return (
     <p className="small muted">
       Слов: {fmtValue(info.words)}. {info.visited === true ? <b>За 28 дней на нее заходили из поиска. </b> : info.visited === false ? "За 28 дней из поиска не заходили. " : "О переходах из поиска данных нет. "}
-      {info.heads.length > 0 && <>Разделы: {info.heads.join("; ")}.</>}
+      {info.heads.length > 0 && <>Разделы: {info.heads.join("; ")}. </>}
+      {info.old_redirects === "yes" && <b>На нее ведут прежние переадресации сайта: их старые адреса ответят 404.</b>}
+      {info.old_redirects === "unknown" && <b>Прежние переадресации сайта прочитать не удалось: проверьте, не ведут ли они на эту страницу.</b>}
     </p>
   );
 }

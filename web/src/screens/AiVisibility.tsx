@@ -40,7 +40,7 @@ function GoogleGenai() {
   const genai = res.status === "ready" ? res.data.sources.find((s) => s.key === "google_genai") : undefined;
   const quiet = genai && setupReason(genai) === "google_not_connected";
   return (
-    <section className="stack" aria-labelledby="ai-search">
+    <section className="card stack" aria-labelledby="ai-search">
       <h2 id="ai-search">Ответы ИИ в поиске</h2>
       {res.status === "loading" && <LoadingBlock rows={2} />}
       {res.status === "error" && <ErrorState title="Не удалось загрузить" hint={errorText(res.error)} onRetry={res.retry} />}
@@ -48,7 +48,7 @@ function GoogleGenai() {
         <>
           {genai && !quiet && <SourceCard s={genai} />}
           {/* пустое место без чисел занимает строку, а не карточку */}
-          <ul className="card ai-lines">
+          <ul className="ai-lines">
             {genai && quiet && (
               <li data-source="google_genai">
                 <b>Google, генеративный поиск</b>
@@ -69,7 +69,7 @@ function GoogleGenai() {
 
 function Probes({ support }: { support: boolean }) {
   return (
-    <section className="stack" aria-labelledby="ai-probes">
+    <section className="card stack" aria-labelledby="ai-probes">
       <div className="hint-h"><h2 id="ai-probes">Что отвечают нейросети</h2><Hint label="Как спрашиваем">Задаем нейросетям контрольные вопросы через их сервис для разработчиков. В приложении у человека ответ может быть другим.</Hint></div>
       {support ? <p className="small muted">В режиме поддержки не показываются.</p> : <ProbeResults />}
     </section>
@@ -118,7 +118,7 @@ function ProbeResults() {
 function ProbeTable({ systems, current, next }: { systems: AiSystemRow[]; current: number | null; next: string | null }) {
   const past = systems.filter((s) => s.history.length > 1);
   return (
-    <div className="card stack">
+    <div className="stack">
       <div className="table-wrap">
         <table className="t ai-probes">
           <thead>
@@ -199,7 +199,7 @@ function PastProbes({ s }: { s: AiSystemRow }) {
 function QuestionList({ title, questions }: { title: string; questions: AiQuestionRow[] }) {
   if (questions.length === 0) return null;
   return (
-    <details className="card v10-questions">
+    <details className="v10-questions">
       <summary><h3>{title}</h3> <span className="muted small">{questions.length}</span></summary>
       <div className="stack">
         {questions.map((q) => (
@@ -277,7 +277,7 @@ const nf = new Intl.NumberFormat("ru-RU");
 
 function People({ support }: { support: boolean }) {
   return (
-    <section className="stack" aria-labelledby="ai-people">
+    <section className="card stack" aria-labelledby="ai-people">
       <div className="hint-h"><h2 id="ai-people">Люди из нейросетей</h2><Hint>Переходы по ссылке из ответа нейросети. Яндекс Метрика, без роботов. Считаются только переходы, у которых видно, с какого сайта пришел человек. Сравнение двух периодов не доказывает, что изменение вызвала наша работа.</Hint></div>
       {support ? <p className="small muted">В режиме поддержки не показываются.</p> : <PeopleData />}
     </section>
@@ -293,7 +293,7 @@ function PeopleData() {
   const st = HEALTH_STATUS[d.status];
   const why = trafficReasonText(d);
   return (
-    <div className="card stack" data-block="people" data-status={d.status}>
+    <div className="stack" data-block="people" data-status={d.status}>
       {d.status !== "ok" && <Badge tone={st.tone}>{st.label}</Badge>}
       {why && <p className="small">{why}</p>}
       {!d.total && !why && <p className="small muted">Нет данных: чисел за период пока нет.</p>}
@@ -396,7 +396,7 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
 
 function Robots({ support, blogPlace, blogUrl }: { support: boolean; blogPlace: string | null; blogUrl: string | null }) {
   return (
-    <section className="stack" aria-labelledby="ai-robots">
+    <section className="card stack" aria-labelledby="ai-robots">
       <div className="hint-h"><h2 id="ai-robots">Роботы на ваших статьях</h2><Hint>Заходы роботов на статьи блога на нашем поддомене. Считаем по журналу сервера, поэтому только там.</Hint></div>
       {support ? <p className="small muted">В режиме поддержки не показываются.</p> : <RobotsData blogPlace={blogPlace} blogUrl={blogUrl} />}
     </section>
@@ -410,7 +410,7 @@ function RobotsData({ blogPlace, blogUrl }: { blogPlace: string | null; blogUrl:
   if (res.status === "error") return <ErrorState title="Не удалось загрузить" hint={errorText(res.error)} onRetry={res.retry} />;
   const b = res.data;
   return (
-    <div className="card stack" data-block="robots" data-state={b.state}>
+    <div className="stack" data-block="robots" data-state={b.state}>
       {b.state === "ok" ? <RobotsNumbers b={b} /> : <p className="small">{botsEmptyText(b.state, blogPlace, blogUrl)}</p>}
     </div>
   );

@@ -737,7 +737,8 @@ describe("«Подключения» глазами сотрудника (Issue 
       await show({ ...mine, platform_role: "client" }, "/connect", { ...days, siteSummary });
       expect(order()[0]).toMatch(/^Подключено/);
       expect(siteSummary).not.toHaveBeenCalled();
-      expect(document.querySelector('[data-service="telegram"]')).toBeNull();
+      // каналы отдельным блоком строк: в счет «Подключено N из M» они не входят
+      expect(card("telegram").closest("section")!.querySelector("h2")!.textContent).toBe("Анонсы и отчет");
     });
 
     it("Telegram и ВКонтакте строками того же списка: состояние видно свернутым, карточка раскрывается на месте и по ссылке", async () => {
@@ -747,7 +748,6 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(tg.querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(true);
       await userEvent.click(within(tg).getByRole("button", { name: "Telegram-канал: открыть" }));
       expect(tg.querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(false);
-      expect(document.querySelector(".cx-social")).toBeNull();
       cleanup();
       await show(mine, "/connect#vk", { ...days, siteSummary: vi.fn(async () => row("ok", "run")) });
       await waitFor(() => expect(card("vk").querySelector<HTMLElement>("#b-vk")!.hidden).toBe(false));
@@ -804,9 +804,11 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(reportGroupShown({ ...mine, site: null })).toBe(false);
     });
 
-    it("клиент-владелец подключает группу карточкой рядом с каналом", async () => {
-      await show({ ...mine, platform_role: "client" }, "/connect", { ...days, siteReport: groups(chat({})) });
-      const box = document.querySelector<HTMLElement>(".cx-social #report-group")!;
+    it("клиент-владелец подключает группу строкой рядом с каналом, ссылка на канал раскрывает строку", async () => {
+      await show({ ...mine, platform_role: "client" }, "/connect#report-group", { ...days, siteReport: groups(chat({})) });
+      expect([...card("telegram").parentElement!.children].map((e) => e.getAttribute("data-service"))).toEqual(["telegram", "report-group", "vk"]);
+      expect(card("telegram").querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(true);
+      const box = card("report-group").querySelector<HTMLElement>("#b-report-group:not([hidden])")!;
       expect(await within(box).findByText("Группа «Кухни»")).toBeTruthy();
       expect(within(box).getByRole("button", { name: "Подключить группу" })).toBeTruthy();
     });

@@ -260,13 +260,30 @@ export function Connections() {
   const telegramKey = `${me.client.id}:${me.membership_role}:${Boolean(me.support)}`;
   const vkKey = `vk:${telegramKey}`;
   const reportKey = `report:${telegramKey}:${me.site?.url ?? ""}`;
+  const channelRows = (
+    <>
+      <ChannelRow id="telegram" title="Telegram-канал" state={tg}>
+        <TelegramAccess key={telegramKey} onState={setTg} />
+      </ChannelRow>
+      {reportGroupShown(me) && (
+        <ChannelRow id="report-group" title="Группа Telegram для отчета" note={staff ? "Недельный отчет клиенту, по желанию" : "Недельный отчет, по желанию"} state={group}>
+          <ReportGroup key={reportKey} onState={setGroup} />
+        </ChannelRow>
+      )}
+      <ChannelRow id="vk" title="Сообщество ВКонтакте" state={vk}>
+        <VkAccess key={vkKey} onState={setVk} />
+      </ChannelRow>
+    </>
+  );
   const channels = [
+    // клиенту отдельным блоком: в счет «Подключено N из M» каналы не входят
     !staff && (
-      <div key="social" className="cx-social">
-        <TelegramAccess key={telegramKey} />
-        <ReportGroup key={reportKey} />
-        <VkAccess key={vkKey} />
-      </div>
+      <section key="social" className="card stack" aria-labelledby="c-social">
+        <div className="cx-sum">
+          <h2 id="c-social">Анонсы и отчет</h2>
+        </div>
+        <ul className="list cx-list">{channelRows}</ul>
+      </section>
     ),
     // каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5)
     <BriefPartIfMoved key="channels" section="channels" />,
@@ -312,21 +329,7 @@ export function Connections() {
             onDisconnect={() => r.v && void disconnect(r.v.id as "metrika" | "webmaster")}
           />
         ))}
-        {staff && (
-          <>
-            <ChannelRow id="telegram" title="Telegram-канал" state={tg}>
-              <TelegramAccess key={telegramKey} onState={setTg} />
-            </ChannelRow>
-            {reportGroupShown(me) && (
-              <ChannelRow id="report-group" title="Группа Telegram для отчета" note="Недельный отчет клиенту, по желанию" state={group}>
-                <ReportGroup key={reportKey} onState={setGroup} />
-              </ChannelRow>
-            )}
-            <ChannelRow id="vk" title="Сообщество ВКонтакте" state={vk}>
-              <VkAccess key={vkKey} onState={setVk} />
-            </ChannelRow>
-          </>
-        )}
+        {staff && channelRows}
       </ol>
     </section>
   );

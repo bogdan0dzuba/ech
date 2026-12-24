@@ -388,7 +388,7 @@ export function RepoAccess({ hideWhenNone = false, onChange }: { hideWhenNone?: 
   return (
     <section className="card stack" aria-labelledby="repo-h">
       <div className="panel-title">
-        <h2 id="repo-h" style={{ fontSize: 18 }}>
+        <h2 id="repo-h">
           Доступ к репозиторию сайта
         </h2>
         {data?.status === "active" && <Badge tone="ok">Подключено</Badge>}

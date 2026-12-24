@@ -180,8 +180,10 @@ def _account(db: Session, api: BankApi, sealed: bytes, account: Account, own: fr
     added, removed = _reconcile(db, fin, ops, start, transfer, own, moment)
     _imports(db, fin, min([start, *(op.day for op in ops.values())]), unclear, moment)
     today = moment.astimezone(MSK).date()
-    # день непонятной операции неизвестен или пустой выписке поверили: перечитать все, вдруг старые операции вернутся
-    if None in unclear or known and not ops:
+    # с начала учета пусто, а операции (пусть удаленные) у счета были: читаем все заново, пока банк их не вернет
+    unsure = not ops and start == LEDGER_FROM and db.scalar(select(FinTransaction.id).where(
+        FinTransaction.account_id == fin.id, FinTransaction.is_manual.is_(False)).limit(1))
+    if None in unclear or unsure:  # или день непонятной операции неизвестен
         fin.bank_read_from = start
     else:
         fin.bank_read_from = max(LEDGER_FROM, min([today - REREAD, *(d for d in unclear if d)]))

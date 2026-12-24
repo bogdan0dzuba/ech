@@ -229,15 +229,33 @@ def test_empty_statement_of_an_account_with_zero_total_proves_nothing(db, bank):
     assert len(live(db)) == 2 and account(db).bank_error is None
 
 
-def test_believed_empty_statement_is_checked_again_from_the_start(db, bank):
-    bank.ops[RS], bank.balance[RS] = [came("in", "10", operationDate=day(60))], 10
+@pytest.mark.parametrize("passes", [1, 2, 5])
+def test_old_operations_return_after_a_long_failure_of_the_bank(db, bank, passes):
+    full = [came("in", "10", operationDate=day(60)), spent("out", "3", operationDate=day(59)), came("new", "5")]
+    bank.ops[RS], bank.balance[RS] = full, 12
     go(db, bank)
-    acc = account(db)
-    acc.bank_read_from = None
+    go(db, bank)
+    bank.ops[RS], bank.balance[RS] = [], 0  # остаток вернулся к начальному, выписка пуста: похоже на отмену
+    for _ in range(passes):
+        go(db, bank)
+    assert live(db) == []
+    since = account(db).bank_read_from
+    bank.ops[RS], bank.balance[RS] = [o for o in full if o["operationDate"][:10] >= since.isoformat()], 12
+    go(db, bank)
+    assert {t.bank_ref for t in live(db)} == {"in", "out", "new"}
+    assert account(db).bank_read_from > bank_sync.LEDGER_FROM
+
+
+def test_quiet_new_account_does_not_hold_the_window(db, bank):
+    bank.ops[BOX] = [came("other")]
+    go(db, bank)
+    db.add(FinTransaction(account_id=account(db).id, direction="out", amount_minor=5, currency="RUB", is_manual=True,
+                          dedup_key="руками", occurred_on=reports.today(), status="new"))
     db.commit()
-    bank.ops[RS], bank.balance[RS] = [], 0
-    assert go(db, bank)["removed"] == 1
-    assert account(db).bank_read_from == bank_sync.LEDGER_FROM
+    account(db).bank_read_from = None
+    db.commit()
+    go(db, bank)
+    assert account(db).bank_read_from == max(reports.today() - bank_sync.REREAD, bank_sync.LEDGER_FROM)
 
 
 def test_tomorrow_is_possible_and_the_day_after_is_not(db, bank):
@@ -306,10 +324,13 @@ def test_quiet_account_is_read_from_its_window_only(db, bank):
         pytest.skip("окно чтения еще начинается с начала учета")
     bank.ops[RS] = [came("early", operationDate=day(15))]
     go(db, bank)
+    account(db).bank_read_from = max(reports.today() - timedelta(days=12), bank_sync.LEDGER_FROM + timedelta(days=1))
+    db.commit()
     bank.ops[RS] = []
     bank.calls.clear()
     go(db, bank)
     assert len(bank.since(RS)) == 1 and len(live(db)) == 1 and account(db).bank_error is None
+    assert account(db).bank_read_from == reports.today() - bank_sync.REREAD
 
 
 def test_operation_typed_by_a_person_is_not_touched(db, bank):

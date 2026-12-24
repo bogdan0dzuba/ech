@@ -20,6 +20,28 @@ function mount(api: Partial<Api>, owner = true) {
 }
 
 describe("отчет сайта в списке", () => {
+  it("только группы: до отправки видны неделя и прежний адрес, числа по нажатию, новая неделя заменяет прежнюю", async () => {
+    const old = report({ lines: ["Echo AI: отчет за неделю", "Сайт: staryi.ru", "Визиты: 5"], chats: [chat({ type: "supergroup" }), chat({ id: "c2", type: "private", title: null })] });
+    const siteReport = vi.fn().mockResolvedValueOnce(old).mockResolvedValue({ ...old, week_start: "2026-12-21", week_end: "2026-12-27" });
+    const sendSiteReport = vi.fn(async () => { throw new ApiRequestError("report_changed", 409); });
+    render(<ApiProvider api={{ siteReport, sendSiteReport } as unknown as Api}><SiteReport projectId="p2" host="example.ru" owner groupsOnly /></ApiProvider>);
+    const summary = await screen.findByText("Неделя 14.12.2026 - 20.12.2026");
+    expect(screen.getByText("Числа прежнего адреса: staryi.ru")).toBeTruthy();
+    expect(summary.closest("details")!.textContent).toContain("Визиты: 5");
+    expect(screen.queryByText("Личный чат с ботом")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Отправить в Telegram" }));
+    expect(await screen.findByText("Неделя 21.12.2026 - 27.12.2026")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /^Отвязать/ }));
+    expect(screen.getByText(/выключается в «Уведомлениях» сайта/)).toBeTruthy();
+  });
+
+  it("отчет не загрузился: можно повторить", async () => {
+    mount({ siteReport: vi.fn().mockRejectedValueOnce(new Error("сбой")).mockResolvedValue(report()) });
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    expect(await screen.findByText(/1 240/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("показывает неделю, скачивает файл и отправляет в чат этого сайта", async () => {
     const save = vi.spyOn(files, "saveBlob").mockImplementation(() => {});
     const siteReport = vi.fn().mockResolvedValueOnce(report()).mockResolvedValue(report({ chats: [chat({ weekly: true, sent: "pending" })] }));

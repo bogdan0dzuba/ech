@@ -189,7 +189,7 @@ export function ManualPublishing({ articleId, onPublished }: { articleId: string
   if (!state || state.rows.length === 0) return null;
   return (
     <section className="card stack" aria-labelledby="man-h">
-      <h2 id="man-h" style={{ fontSize: 16 }}>Публикация статьи</h2>
+      <h2 id="man-h">Публикация статьи</h2>
       {state.paused && <Banner kind="warn">Публикации клиента на паузе. Пока пауза не снята, текст не выдается и публикация не отмечается.</Banner>}
       <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: 16 }}>
         {state.rows.map((r) => <Row key={r.channel} articleId={articleId} row={r} paused={state.paused} owner={owner} reload={reload} />)}

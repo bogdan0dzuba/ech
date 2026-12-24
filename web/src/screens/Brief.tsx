@@ -150,7 +150,7 @@ export function Section({ def, saved, owner, onSaved, onDirty, row = false, read
   const badge = dirty ? <Badge tone="warn">Есть несохраненные правки</Badge> : row && missing ? <Badge tone="warn">Нужно заполнить</Badge> : row ? state : <Badge plain>{state}</Badge>;
   const card = (
     <section className="card brief-part" aria-labelledby={`b-${def.id}`}>
-      <div className="panel-title" style={{ marginBottom: 0 }}>
+      <div className="panel-title">
         <h2 id={`b-${def.id}`}>{def.title}</h2>
         {!row && badge}
       </div>

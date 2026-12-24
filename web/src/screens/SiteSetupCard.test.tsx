@@ -332,7 +332,7 @@ describe("Настройка сайта: что нужно от человека
 
   it("пояснение стоит только у текущего шага: у сделанных и следующих его нет (№1206)", async () => {
     show(active({ steps: { counter: true, webmaster: false, code: false, data: false } }));
-    const steps = within(await screen.findByRole("list", { name: "Ход настройки" })).getAllByRole("listitem").map((x) => x.textContent!.includes(":"));
+    const steps = within(await screen.findByRole("list", { name: "Ход настройки" })).getAllByRole("listitem").map((x) => x.querySelector(".cx-note") !== null);
     expect(steps).toEqual([false, true, false, false]);
   });
 
@@ -347,7 +347,7 @@ describe("Настройка сайта: что нужно от человека
     show(active({ ...closed, yandex: false, steps: { ...closed.steps, data: false }, needs: [need("connect_yandex")] }));
     expect(await screen.findByRole("button", { name: "Подключить Яндекс" })).toBeTruthy();
     expect(screen.getByText("Нужен ваш шаг")).toBeTruthy();
-    expect(screen.getByText(": без доступа к Яндексу мы их не получаем")).toBeTruthy();
+    expect(screen.getByText("без доступа к Яндексу мы их не получаем")).toBeTruthy();
     expect(screen.queryByText(/Все готово/)).toBeNull();
     expect(screen.queryByText("Готово")).toBeNull();
     expect(screen.queryByRole("button", { name: "Проверить сейчас" })).toBeNull();
@@ -361,7 +361,7 @@ describe("Настройка сайта: что нужно от человека
 
   it("идущая настройка без доступа не обещает, что данные придут в течение суток", async () => {
     show(active({ yandex: false, needs: [need("connect_yandex")] }));
-    expect(await screen.findByText(": без доступа к Яндексу мы их не получаем")).toBeTruthy();
+    expect(await screen.findByText("без доступа к Яндексу мы их не получаем")).toBeTruthy();
   });
 
   const BLOG = { code: "install_blog", text: "Поставить счетчик на ваш блог.", separate: false };

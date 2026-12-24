@@ -33,7 +33,7 @@ const TELEGRAM: Record<NonNullable<AccessLink["telegram"]>, string> = {
   waiting: "ждем код в канале или подтверждение",
   connected: "подключен",
   missing: "не подключен",
-  lost: "доступ к каналу потерян, причина в карточке «Telegram-канал»",
+  lost: "доступ к каналу потерян, причина в строке «Telegram-канал»",
 };
 
 const WORDPRESS: Record<NonNullable<AccessLink["wordpress"]>, string> = {
@@ -288,7 +288,7 @@ function InviteCard({ onlyActive, main, project, domain, site, sender, team, eng
           stale.current = false;
           void refreshQuiet().then((done) => { if (!done) stale.current = true; });
         }
-        // карточка «Telegram-канал» стоит на том же экране и сама не опрашивает сервер
+        // строка «Telegram-канал» стоит на том же экране и сама не опрашивает сервер
         if (telegram.current !== undefined && telegram.current !== result.telegram) window.dispatchEvent(new Event(TELEGRAM_CHANGED));
         telegram.current = result.telegram;
         setData(result);

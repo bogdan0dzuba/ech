@@ -320,8 +320,10 @@ def build_month(factory, client_id, month: date, today: date, late: bool = False
                 {"client_id": client_id, "month_start": month, "part": name, "google": name.endswith("_google"),
                  "status": p["status"], "body": p["body"], "rules_version": RULES_VERSION, "built_at": ctx.built_at,
                  "data_as_of": as_of[name.endswith("_google")], "late": late} for name, p in parts.items()]))
+            if not late:
+                wr._enqueue_report(db, client_id, month, parts, ctx.built_at, Counter(), as_of[False], period="month")
         except DBAPIError as e:
-            if getattr(e.orig, "sqlstate", None) in ("40001", "23505"):  # месяц успел собрать параллельный запуск
+            if getattr(e.orig, "sqlstate", None) in ("40001", "23505"):  # собрал другой запуск или чат изменился
                 return "exists"
             raise
         db.execute(delete(MonthlyReportPart).where(

@@ -318,7 +318,7 @@ export function Connections() {
               <TelegramAccess key={telegramKey} onState={setTg} />
             </ChannelRow>
             {reportGroupShown(me) && (
-              <ChannelRow id="report-group" title="Группа Telegram для отчета" note="Недельный отчет клиенту, по желанию" state={group}>
+              <ChannelRow id="report-group" title="Группа Telegram для отчета" note="Отчеты клиенту за неделю и месяц, по желанию" state={group}>
                 <ReportGroup key={reportKey} onState={setGroup} />
               </ChannelRow>
             )}

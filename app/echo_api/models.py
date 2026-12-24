@@ -2405,8 +2405,8 @@ NOTIFY_CHAT_TYPES = "('private', 'group', 'supergroup', 'channel')"
 NOTIFY_CHAT_STATUSES = "('active', 'stopped', 'blocked', 'unlinked')"
 NOTIFY_REASONS = "('user_blocked', 'bot_removed', 'chat_not_found', 'no_rights', 'stop_command', 'unlinked')"
 NOTIFY_FREQUENCIES = "('daily1', 'daily2', 'daily3', 'weekly')"
-# weekly_report: текст недельного отчета (Issue #722, миграция 0072); остальные виды дают сводки (notify_message)
-NOTIFY_KINDS_SQL = "ARRAY['published', 'awaiting', 'connections', 'weekly_report']::varchar[]"
+# weekly_report и monthly_report: отчет за неделю и за месяц (миграции 0072, 0131); остальные виды это сводки
+NOTIFY_KINDS_SQL = "ARRAY['published', 'awaiting', 'connections', 'weekly_report', 'monthly_report']::varchar[]"
 NOTIFY_MESSAGE_STATUSES = "('pending', 'sending', 'sent', 'skipped', 'cancelled', 'failed', 'unknown')"
 
 
@@ -2493,7 +2493,10 @@ class NotifyMessage(Base):
 
 
 class NotifyReportMessage(Base):
-    """Очередь текстов недельного отчета в Telegram (Issue #722, B5.9, docs/WEEKLY-REPORT.md, 7.2, миграция 0072).
+    """Очередь отчетов в Telegram (Issue #722, B5.9, docs/WEEKLY-REPORT.md, 7.2, миграции 0072 и 0131).
+
+    period: week, month или пример (week_sample, month_sample); week_start это первый день периода, у примера день
+    нажатия. rich: тот же отчет таблицей (HTML сообщений Bot API); text уходит, если Telegram таблицу не принял.
 
     Отдельно от notify_message: у сводок ключ (chat_id, slot_at), отчет в слот 10:00 вытеснил бы сводку, а его window_to
     сдвинул бы окно следующей сводки. Ключ (chat_id, week_start): одно сообщение на неделю проекта в чат, пересборка
@@ -2505,17 +2508,20 @@ class NotifyReportMessage(Base):
 
     __tablename__ = "notify_report_message"
     __table_args__ = (
-        UniqueConstraint("chat_id", "week_start", name="uq_notify_report_week"),
+        UniqueConstraint("chat_id", "period", "week_start", name="uq_notify_report_week"),
         CheckConstraint("status IN %s" % NOTIFY_MESSAGE_STATUSES, name="ck_notify_report_status"),
-        CheckConstraint("EXTRACT(ISODOW FROM week_start) = 1", name="ck_notify_report_monday"),
+        CheckConstraint("period <> 'week' OR EXTRACT(ISODOW FROM week_start) = 1", name="ck_notify_report_monday"),
+        CheckConstraint("period IN ('week', 'month', 'week_sample', 'month_sample')", name="ck_notify_report_period"),
         Index("ix_notify_report_status", "status"),
         Index("ix_notify_report_client_week", "client_id", "week_start"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("notify_chat.id", ondelete="CASCADE"))
+    period: Mapped[str] = mapped_column(String(16), default="week", server_default="week")
     week_start: Mapped[date] = mapped_column(Date)
     text: Mapped[str] = mapped_column(Text)
+    rich: Mapped[str | None] = mapped_column(Text, nullable=True)
     text_sha256: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")

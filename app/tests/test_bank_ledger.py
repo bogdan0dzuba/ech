@@ -447,6 +447,14 @@ def test_new_token_is_read_on_the_next_pass(db, bank):
     go(db, bank, again=False)
     assert feed(db).ledger_at is None
 
+    def replace_and_fail():
+        replace()
+        raise TimeoutError
+
+    bank.on_statement = replace_and_fail
+    go(db, bank, again=False)
+    assert (feed(db).ledger_at, feed(db).ledger_error) == (None, None)
+
 
 def test_day_is_counted_by_moscow(db, bank):
     bank.ops[RS] = [came("night", operationDate="2026-05-31T22:30:00Z"), came("date", operationDate="2026-06-02")]

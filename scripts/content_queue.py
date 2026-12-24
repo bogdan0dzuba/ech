@@ -19,7 +19,7 @@
 
 Действия (`action`, по порядку важности): `cleanup` (поле `code`: `merged` слитая ветка, только удалить; `abandoned`
 ветка без PR старше ABANDON_H часов и `duplicate` лишний захват: перенести в rejected/, закрыть PR, удалить;
-`moved` перенос уже сделан: только закрыть PR и удалить), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
+`moved` вершина ветки, а у PR с убранными статьями ее родитель, уже в rejected/: только закрыть PR и удалить), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
 (PR набора тем ждет сверки и слияния), `topics` (вход есть, набора по sha256 текущего брифа нет, либо план написан, а
 сервер не соберет следующий из старого набора: `need_next_set`), `articles`
 (согласованный план не старше брифа, есть темы без статьи). Внутри одного вида первым идет клиент, у которого дольше
@@ -31,7 +31,7 @@ REJECT_DAYS дней уже не удался, важнее статей не с
 TASKS заданий, из них наборов тем не больше TOPIC_TASKS. Клиенты в `tasks` не повторяются. `skip_topics` у `articles`:
 slug тем, которые за REJECT_DAYS дней отклонены MAX_REJECTS раз. Автор их пропускает, остальные темы плана пишутся.
 Ветка `rejected/gen/<slug>/<время>-partial-<N>-<имя>`: из PR N приняты не все статьи, отказом клиента это не считается. Список `hard_topics`: клиенты с такими темами
-(кроме `stuck`, и при открытой ветке). Захват статей, прерванный без единого файла, считается
+(кроме `stuck`). Захват статей, прерванный без единого файла, считается
 отдельно, предел MAX_BREAKS: обрыв запуска задевает сразу всех клиентов и о статьях не говорит.
 
 Коды без работы (`reason`): `no_input` (нет брифа или site-pages.tsv, бриф пуст или не UTF-8), `in_progress` (ветка автора без
@@ -44,7 +44,7 @@ PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос вхо�
 столько же), `index_hold` (Google не читает накопленные страницы сайта, сервер остановил новые статьи и темы:
 docs/PAGE-WATCH.md, раздел 3; начатая работа доводится), `delete_failed` (ветку не удалось удалить, `--skip`: клиент ждет, остальные работают), `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
 брифе), `plan_done` (все статьи уже есть, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist`, `plan_error` и `no_services`
-названы отдельными списками; три последних считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
+названы отдельными списками; три последних и `hard_topics` считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
 
 Вывод только служебный: slug клиентов и пропущенных тем, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
 показывать только в сессии запуска: в нем имена папок клиентов (slug), а Issue «Очередь: нужен человек» лежит в публичном
@@ -276,6 +276,11 @@ def is_empty_claim(repo: Path, sha: str) -> bool:
     return bool(base) and _git(repo, "log", "-m", "--format=", "--name-only", f"{base}..{sha}") == ""
 
 
+def only_removes(repo: Path, old: str, new: str) -> bool:
+    changes = (_git(repo, "diff", "--no-renames", "--name-status", old, new) or "").splitlines()
+    return bool(changes) and all(line.startswith("D\t") for line in changes)
+
+
 def branch_topics(repo: Path, slug: str, sha: str) -> set:
     """Темы (slug статей клиента), которые писала ветка."""
     base = (_git(repo, "merge-base", "HEAD", sha) or "").strip()
@@ -321,7 +326,8 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
         if kind == "plan" and not pr:
             continue  # перенос входа человеком без открытого PR (слит или брошен): очередь его не касается
         # PR закрыт после приема части статей, а ветка осталась: ее проверенная вершина уже в partial
-        cut = not pr and (kind, slug, (_git(repo, "rev-parse", "--verify", "-q", f"{sha}^") or "").strip()) in trimmed
+        parent = "" if pr else (_git(repo, "rev-parse", "--verify", "-q", f"{sha}^") or "").strip()
+        cut = (kind, slug, parent) in trimmed and only_removes(repo, parent, sha)
         merged = not pr and kind != "plan" and is_merged(repo, f"refs/remotes/origin/{name}")
         rec["work"].setdefault(kind, []).append({"branch": name, "age_h": (now - ts) / 3600, "pr": pr,
                                                  "merged": merged, "moved": cut or (kind, slug, sha) in moved})
@@ -381,7 +387,10 @@ def human_marks(repo: Path, cdir: Path, info: dict) -> dict:
     plan = safe_plan_state(repo, cdir)
     if plan["state"] == "error":
         return {"plan": "error"}
-    marks = {"needs_specialist": plan["needs_specialist"], "hard": hard_topics(plan["ready"], info)} if plan["state"] == "ok" else {}
+    if plan["state"] != "ok":
+        return {}
+    hard = hard_topics(plan["ready"], info)
+    marks = {"needs_specialist": plan["needs_specialist"], "hard": hard if len(hard) < plan["pending"] else []}
     return {k: v for k, v in marks.items() if v}
 
 

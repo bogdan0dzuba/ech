@@ -756,6 +756,9 @@ class Queue(Base):
         self.branch("gen/kuhni/2026-12-18-1", age_h=1)
         res = self.run_queue(["gen/kuhni/2026-12-18-1"])
         self.assertEqual((self.one(res)["action"], res["hard_topics"]), ("review", ["kuhni"]))
+        self.plan("kuhni", [ROW])  # других тем не осталось: это будущий stuck, а не «остальные пишутся»
+        self.commit()
+        self.assertEqual(self.run_queue(["gen/kuhni/2026-12-18-1"])["hard_topics"], [])
 
     def test_old_topic_rejections_do_not_count(self):
         self.client()
@@ -826,10 +829,17 @@ class Queue(Base):
         self.plan("kuhni", [ROW, ROW2])
         self.commit()
         ref = "gen/kuhni/2026-12-18-1"
-        self.work_branch(ref, {"content/kuhni/2027-01/07-kuhnya-razmery.md": ARTICLE}, age_h=1)
+        files = {f"content/kuhni/2027-01/0{n}-x{n}.md": ARTICLE for n in (7, 8)}
+        self.work_branch(ref, files, age_h=1)
         tip = f"refs/remotes/origin/{ref}"
         self.git("update-ref", f"refs/remotes/origin/rejected/gen/kuhni/{self.stamp(1)}-partial-5-2026-12-18-1", tip)
-        self.work_branch(ref, {"content/kuhni/2027-01/08-x.md": ARTICLE}, age_h=1, parent=tip)
+        reviewed = f"refs/remotes/origin/rejected/gen/kuhni/{self.stamp(1)}-partial-5-2026-12-18-1"
+        self.work_branch(ref, {"content/kuhni/2027-01/09-x9.md": ARTICLE}, age_h=1, parent=tip)
+        self.assertEqual(self.one(self.run_queue())["reason"], "in_progress")  # новое поверх проверенного не терять
+        self.work_branch("tmp", dict([next(iter(files.items()))]), age_h=1)
+        tree = subprocess.run(["git", "-C", str(self.repo), "commit-tree", "refs/remotes/origin/tmp^{tree}", "-p", reviewed,
+                               "-m", "Убраны"], check=True, env=GIT_ENV, capture_output=True, text=True).stdout.strip()
+        self.git("update-ref", tip, tree)
         self.assertEqual(self.one(self.run_queue([ref]))["action"], "review")
         i = self.one(self.run_queue())
         self.assertEqual((i["action"], i["code"]), ("cleanup", "moved"))

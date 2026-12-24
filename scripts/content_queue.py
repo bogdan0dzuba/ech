@@ -30,7 +30,8 @@ REJECT_DAYS дней уже не удался, важнее статей не с
 иначе первые
 TASKS заданий, из них наборов тем не больше TOPIC_TASKS. Клиенты в `tasks` не повторяются. `skip_topics` у `articles`:
 slug тем, которые за REJECT_DAYS дней отклонены MAX_REJECTS раз. Автор их пропускает, остальные темы плана пишутся.
-Ветка `rejected/gen/<slug>/<время>-partial-<N>-<имя>`: из PR N приняты не все статьи, отказом клиента это не считается. Список `hard_topics`: клиенты с такими темами. Захват статей, прерванный без единого файла, считается
+Ветка `rejected/gen/<slug>/<время>-partial-<N>-<имя>`: из PR N приняты не все статьи, отказом клиента это не считается. Список `hard_topics`: клиенты с такими темами
+(кроме `stuck`, и при открытой ветке). Захват статей, прерванный без единого файла, считается
 отдельно, предел MAX_BREAKS: обрыв запуска задевает сразу всех клиентов и о статьях не говорит.
 
 Коды без работы (`reason`): `no_input` (нет брифа или site-pages.tsv, бриф пуст или не UTF-8), `in_progress` (ветка автора без
@@ -290,6 +291,8 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
     expired = []
     moved = {(m.group(1), m.group(2), sha) for name, _ts, sha in heads
              if (m := REJECTED_RE.match(name)) and not m.group(4).startswith(PARTIAL)}
+    trimmed = {(m.group(1), m.group(2), sha) for name, _ts, sha in heads
+               if (m := REJECTED_RE.match(name)) and m.group(4).startswith(PARTIAL)}
     for name, ts, sha in heads:
         m = WORK_RE.match(name) or REJECTED_RE.match(name)
         if not m:
@@ -317,9 +320,11 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
         pr = name in prs
         if kind == "plan" and not pr:
             continue  # перенос входа человеком без открытого PR (слит или брошен): очередь его не касается
+        # PR закрыт после приема части статей, а ветка осталась: ее проверенная вершина уже в partial
+        cut = not pr and (kind, slug, (_git(repo, "rev-parse", "--verify", "-q", f"{sha}^") or "").strip()) in trimmed
         merged = not pr and kind != "plan" and is_merged(repo, f"refs/remotes/origin/{name}")
         rec["work"].setdefault(kind, []).append({"branch": name, "age_h": (now - ts) / 3600, "pr": pr,
-                                                 "merged": merged, "moved": (kind, slug, sha) in moved})
+                                                 "merged": merged, "moved": cut or (kind, slug, sha) in moved})
     for rec in by.values():
         for lst in rec["work"].values():
             lst.sort(key=lambda w: w["branch"])
@@ -363,7 +368,11 @@ def safe_plan_state(repo: Path, cdir: Path) -> dict:
         return {"state": "error", "detail": "не удалось прочитать файлы для проверки плана"}
 
 
-def human_marks(repo: Path, cdir: Path) -> dict:
+def hard_topics(ready: list, info: dict) -> list:
+    return [t for t in ready if info.get("topic_rejects", {}).get(t, 0) >= MAX_REJECTS]
+
+
+def human_marks(repo: Path, cdir: Path, info: dict) -> dict:
     """Чего ждет от человека план клиента, у которого открыта ветка работы. На выбор работы не влияет: без этого отметка
     в Issue «Очередь: нужен человек» снималась бы на время каждой проверки PR."""
     brief, pages = _file(cdir, "brief-public.md"), _file(cdir, "site-pages.tsv")
@@ -372,7 +381,8 @@ def human_marks(repo: Path, cdir: Path) -> dict:
     plan = safe_plan_state(repo, cdir)
     if plan["state"] == "error":
         return {"plan": "error"}
-    return {"needs_specialist": plan["needs_specialist"]} if plan.get("needs_specialist") else {}
+    marks = {"needs_specialist": plan["needs_specialist"], "hard": hard_topics(plan["ready"], info)} if plan["state"] == "ok" else {}
+    return {k: v for k, v in marks.items() if v}
 
 
 def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = frozenset()) -> dict:
@@ -417,8 +427,7 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
         return item
     # 2. Новая работа: предел попыток держит вне очереди клиента, у которого вид работы не получается
     if plan["state"] == "ok" and plan["pending"]:
-        tries = info.get("topic_rejects", {})
-        hard = [t for t in plan["ready"] if tries.get(t, 0) >= MAX_REJECTS]
+        hard = hard_topics(plan["ready"], info)
         if rejected.get("gen", 0) >= MAX_REJECTS or info.get("breaks", 0) >= MAX_BREAKS or len(hard) == plan["pending"]:
             item.update(reason="stuck", skip_topics=hard)
         else:
@@ -476,14 +485,15 @@ def build(repo: Path, prs: list, now: int | None = None, skip: tuple = (), clean
         info = idx.get(cdir.name, {})
         item = client_item(repo, cdir, info, now, frozenset(skip))
         if item["branch"]:
-            item.update(human_marks(repo, cdir))
+            item.update(human_marks(repo, cdir, info))
         items.append(item)
         last[cdir.name] = max(info.get("last", 0), last_commit_time(repo, f"content/{cdir.name}") or 0)
     work = sorted((i for i in items if i["action"]), key=lambda i: (rank(i), last[i["slug"]], i["slug"]))
     drop = {*expired, *(w["branch"] for w in work if w["action"] == "cleanup")}
     return {"clients": items, "next": work[0] if work else None, "tasks": pick_tasks(work, cleanup),
             "needs_specialist": [i["slug"] for i in items if i.get("needs_specialist")],
-            "hard_topics": [i["slug"] for i in items if i.get("skip_topics")],
+            "hard_topics": [i["slug"] for i in items
+                            if i["reason"] != "stuck" and (i.get("skip_topics") or i.get("hard"))],
             "plan_error": [i["slug"] for i in items if i.get("plan") == "error"],
             "no_services": [i["slug"] for i in items if idx.get(i["slug"], {}).get("no_services")
                             and (i["reason"] == "no_services" or not has_current_set(content / i["slug"]))],

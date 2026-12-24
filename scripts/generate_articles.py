@@ -658,7 +658,7 @@ def prepare(repo: Path, client: str, max_articles: int, cfg_path: Path | None, s
             skip: tuple = ()) -> dict:
     """Задание треду-автору: темы, пути файлов, даты, карточки, brief_sha и текст задания (messages_for, как у run).
     updates: каталог записей справочника обновлений поиска новее того, что лежит рядом со скриптом (ech.sha отстает).
-    skip: slug тем, которые не брать (очередь: много отказов подряд)."""
+    skip: slug тем, которые не брать (очередь: 3 отказа за 7 дней)."""
     sel = select_topics(repo, client, max_articles, cfg_path, start, per_day_limit, today, skip)
     if sel.todo and (stale := search_rules(sel.today, updates).stale(sel.today)):
         sel.notes.append(stale)

@@ -157,6 +157,8 @@ def test_only_finance_package_touches_finance_tables():
     exceptions = {"auth_service.py": {"echo_api.finance.finance_db", "client_has_finance_records"},
                   # Сервис получает только признак покрытия своего периода без платежных реквизитов.
                   "work_access.py": {"echo_api.finance.finance_db"},
+                      # проход echo-notify только запускает чтение операций из банка (Issue #1613)
+                      "sender.py": {"echo_api.finance"},
                   # исполнение удаления данных клиента (Issue #627): правила таблиц finance, число строк, удаление
                   # правил сопоставления плательщика; только через finance_db, без сумм и содержимого
                   "deletion_rules.py": {"echo_api.finance.finance_db", "DELETION_RULES_FINANCE"},

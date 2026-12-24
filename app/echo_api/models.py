@@ -2305,6 +2305,9 @@ class BankFeed(Base):
     told: Mapped[str | None] = mapped_column(String(16), nullable=True)  # о какой причине уже сказали в чат
     accounts: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
                                            server_default=sa.text("'[]'"))
+    # «Финансы» (finance.bank_sync, миграция 0132): когда последний раз читали выписку и чем кончилось
+    ledger_at: Mapped[datetime | None] = _ts(nullable=True)
+    ledger_error: Mapped[str | None] = mapped_column(String(32), nullable=True)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
                                                          nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now, server_default=sa.func.now())

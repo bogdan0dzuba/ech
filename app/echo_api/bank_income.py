@@ -4,8 +4,9 @@
 чат, который суперадмин привязал кодом `bank-…`. Чат отдельный от оповещений команды: суммы видит только владелец.
 
 Правила:
-- в базе нет сумм, плательщиков, назначений и полных номеров счетов: только хеши уже показанных операций, названия
-  счетов и последние 4 цифры. В журнал идут только счетчики и коды;
+- в таблицах этого модуля нет сумм, плательщиков, назначений и полных номеров счетов: только хеши уже показанных
+  операций, названия счетов и последние 4 цифры. В журнал идут только счетчики и коды. Операции для «Финансов» тем же
+  токеном пишет finance.bank_sync;
 - банк может сменить номер операции, проведенной ночью (22:00-03:00 по Москве), поэтому показанное узнаем и по
   содержанию (_plan);
 - приходы, которые были до подключения чата (since_at), не шлем, только запоминаем;
@@ -22,7 +23,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Optional, cast
+from typing import Any, Callable, Optional, cast
 
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -129,7 +130,8 @@ def view(db: Session) -> dict:
             "accounts": [{k: a[k] for k in ("name", "last4", "error")} for a in row.accounts]}
 
 
-def _key(account: Account) -> str:
+def account_key(account: Account) -> str:
+    """Чем узнаем счет, не храня его номер. Тот же ключ у счета в «Финансах» (fin_account.bank_key)."""
     return _sha(account.number or "без номера " + account.name).hex()[:16]
 
 
@@ -137,7 +139,7 @@ def _brief(account: Account, error: Optional[str] = None, read_at: Optional[str]
     """read_at: когда выписка этого счета последний раз прочитана и все приходы из нее ушли."""
     from echo_api.notify.digest import clean
 
-    return {"key": _key(account), "name": clean(account.name, 60) or "Счет", "last4": account.number[-4:],
+    return {"key": account_key(account), "name": clean(account.name, 60) or "Счет", "last4": account.number[-4:],
             "error": error, "read_at": read_at}
 
 
@@ -190,9 +192,10 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
         db.add(row)
     row.token_enc, row.token_hint = crypto.encrypt(token, *AAD), token[-4:]
     read = {a["key"]: a for a in row.accounts or [] if a.get("read_at")}
-    briefs = [_brief(a, error, read.pop(_key(a), {}).get("read_at")) for a, error in errors]
+    briefs = [_brief(a, error, read.pop(account_key(a), {}).get("read_at")) for a, error in errors]
     row.accounts = briefs + _missing(read)  # счет забыли отметить при выпуске токена: проход скажет об этом в чат
     row.error, row.told = None, None
+    row.ledger_at, row.ledger_error = None, None  # «Финансы» прочитают выписку на ближайшем проходе (Issue #1613)
     _touch(row, actor)
     _audit(db, actor, "bank_feed.token", accounts=len(errors))
     db.commit()
@@ -306,14 +309,18 @@ def message(account: Account, income: Income, show_payer: bool) -> str:
 
 def run(factory, transport=None, telegram: Optional[TelegramApi] = None) -> Counter:
     """Один проход. Второй одновременный выходит сразу. Наружу только счетчики."""
+    return exclusive(factory, RUN_LOCK, lambda db: _run(db, transport, telegram))
+
+
+def exclusive(factory, key: tuple[int, int], work: Callable[[Session], Counter]) -> Counter:
     with factory() as lock_db:
         conn = lock_db.connection(execution_options={"isolation_level": "AUTOCOMMIT"})
-        args = {"a": RUN_LOCK[0], "b": RUN_LOCK[1]}
+        args = {"a": key[0], "b": key[1]}
         if not conn.execute(text("SELECT pg_try_advisory_lock(:a, :b)"), args).scalar():
             return Counter(busy=1)
         try:
             with factory() as db:
-                return _run(db, transport, telegram)
+                return work(db)
         finally:
             conn.execute(text("SELECT pg_advisory_unlock(:a, :b)"), args)
 
@@ -367,7 +374,7 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
         briefs: list[dict] = []
         incomes: list[tuple[Account, Income]] = []
         for account in accounts:
-            last = before.pop(_key(account), {}).get("read_at")
+            last = before.pop(account_key(account), {}).get("read_at")
             since = _since(moment, datetime.fromisoformat(last) if last else since_at)
             try:
                 found, unclear = api.incomes(account, since, own)

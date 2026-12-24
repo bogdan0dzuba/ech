@@ -2,7 +2,7 @@
 import { mkdirSync, rmSync, writeFileSync, cpSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SITE, requireForIndexing, requireForAudit } from './config.mjs';
+import { SITE, requireForAudit } from './config.mjs';
 import { layout, abs } from './lib/layout.mjs';
 import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
 import { loadTextPages } from './lib/text-pages.mjs';
@@ -18,7 +18,6 @@ const updatesDir = resolve(process.env.UPDATES_DIR || join(root, '..', 'content'
 // Текстовые страницы: свои или свежие из main (scripts/site-live/build.sh, быстрый путь docs/REVIEW-TIERS.md, раздел 1в)
 const pagesDir = resolve(process.env.PAGES_DIR || join(root, 'pages'));
 
-requireForIndexing();
 requireForAudit();
 const posts = loadPosts(blogDir, { today: process.env.BUILD_DATE });
 const updates = loadUpdates(updatesDir, { today: process.env.BUILD_DATE });
@@ -48,19 +47,19 @@ for (const p of pages) {
 }
 
 // sitemap.xml: только индексируемые страницы
-const lastmod = { '/': SITE.updated, '/kejs/lida/': '2026-12-04', '/blog/': posts.map((x) => x.updated).sort().pop() || SITE.updated };
+const lastmod = { '/': SITE.updated, '/kejs/lida/': '2026-12-24', '/blog/': posts.map((x) => x.updated).sort().pop() || SITE.updated };
 const urls = pages.filter((p) => !p.noindex).map((p) => {
   const post = posts.find((x) => p.path === `/blog/${x.slug}/`);
   return `  <url><loc>${abs(p.path)}</loc><lastmod>${post ? post.updated : p.lastmod || lastmod[p.path] || SITE.updated}</lastmod></url>`;
 });
 writeFileSync(join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
 
-writeFileSync(join(out, 'robots.txt'), `User-agent: *\nAllow: /\n\n# Роботам нейросетей читать публичные страницы можно.\nUser-agent: GPTBot\nAllow: /\nUser-agent: OAI-SearchBot\nAllow: /\nUser-agent: ChatGPT-User\nAllow: /\nUser-agent: PerplexityBot\nAllow: /\nUser-agent: YandexAdditional\nAllow: /\n${SITE.indexable ? `Sitemap: ${abs('/sitemap.xml')}\n` : '# Sitemap подключается при открытии индексации (SITE_INDEX=1)\n'}`);
+writeFileSync(join(out, 'robots.txt'), `User-agent: *\nAllow: /\n\n# Роботам нейросетей читать публичные страницы можно.\nUser-agent: GPTBot\nAllow: /\nUser-agent: OAI-SearchBot\nAllow: /\nUser-agent: ChatGPT-User\nAllow: /\nUser-agent: PerplexityBot\nAllow: /\nUser-agent: YandexAdditional\nAllow: /\n${SITE.indexable ? `Sitemap: ${abs('/sitemap.xml')}\n` : '# Индексация закрыта (SITE_INDEX=0), карта сайта не указана\n'}`);
 
 const postLines = posts.length ? posts.map((p) => `- [${p.title}](${abs(`/blog/${p.slug}/`)}): ${p.description}`).join('\n') : '- Первые статьи готовятся.';
 writeFileSync(join(out, 'llms.txt'), `# Echo AI
 
-> Сервис SEO и GEO для малого и среднего бизнеса: готовит и публикует экспертные статьи на сайте и в каналах клиента, затем измеряет результат в поиске и в ответах нейросетей. Позиции, трафик и упоминания в нейросетях не обещаем. Статус на ${SITE.updated}: сервис запускается, личный кабинет открыт, платящих клиентов нет.
+> Сервис SEO и GEO для малого и среднего бизнеса: готовит и публикует экспертные статьи на сайте и в каналах клиента, затем измеряет результат в поиске и переходы из ответов нейросетей. Позиции, трафик и упоминания в нейросетях не обещаем. Статус на ${SITE.updated}: сервис на стадии запуска, личный кабинет открыт, набираем первых клиентов.
 
 Правила, которыми мы пользуемся: у каждого числа есть источник и дата; нет данных значит «нет данных», не ноль; визит робота нейросети не считается цитированием; эффект без контрольного сравнения не заявляется.
 

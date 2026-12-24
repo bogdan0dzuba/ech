@@ -514,7 +514,7 @@ docs/PROJECTS.md, раздел 2).
 
 | Таблица | Поля | Смысл |
 |---|---|---|
-| fin_account | id, name, kind (bank, cash, payment_system), currency, opening_balance_minor, opening_date, is_active, bank_key, bank_last4, bank_read_at, bank_read_from, bank_error, bank_balance_minor, hidden_at (миграция 0132, раздел 5а) | счета; начальный остаток нужен для сверки |
+| fin_account | id, name, kind (bank, cash, payment_system), currency, opening_balance_minor, opening_date, is_active, bank_key, bank_last4, bank_read_at, bank_read_from, bank_error, bank_balance_minor (миграция 0132, раздел 5а), hidden_at (миграция 0136) | счета; начальный остаток нужен для сверки |
 | fin_category | id, name, direction (in, out, transfer), dds_section (operating, investing, financing), sort, is_active | статьи ДДС; перевод между своими счетами не попадает в итоги |
 | fin_import | id, account_id, uploaded_by, uploaded_at, filename, sha256 (UNIQUE), format_profile, period_from, period_to, rows_total, rows_new, rows_duplicate, rows_error, status (parsed, confirmed, rejected), stored_path, source (file, api) | загруженный файл или месяц счета, прочитанный из банка (`api`, раздел 5а) |
 | fin_transaction | id, account_id, import_id (null для ручных), occurred_on, direction (in, out), amount_minor (> 0), currency, counterparty_name, counterparty_inn, purpose, bank_ref, category_id, client_id (null), status (new, categorized, confirmed), note, is_manual, dedup_key, deleted_at, created_at | операция; UNIQUE (account_id, dedup_key) |
@@ -1080,6 +1080,7 @@ Slug клиента это имя его папки статей `content/<slug>
 - Ведутся счета с галочкой на экране «Telegram-бот», «Приходы на счет» (`bank_feed.only`, решение 1630); пока выбора нет, все.
   Галочку сняли: ближайший проход (до 5 минут) скрывает счет (`fin_account.hidden_at`) из отчетов и списков, а его операции помечает удаленными.
   Поставили снова: выписка читается с 01.01.2026, операции возвращаются с прежней разметкой.
+  Оплата клиента, привязанная к операции снятого счета, пока счет снят, ждет выписки в «Сверке»; счет вернули, связь восстанавливается сама.
   Перевод между выбранным и невыбранным счетом остается переводом: в приходы и расходы он не входит.
   Пока выбор не «все», новый счет в банке сам в учет не попадает.
 - Счет заводится сам, как только банк его назвал: название из банка и последние 4 цифры.

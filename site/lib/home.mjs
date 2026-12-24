@@ -11,6 +11,7 @@ function blogTeaser(posts) {
 }
 
 // Форма бесплатного аудита по адресу сайта. Поле без name: без скрипта браузер ничего не отправит, кнопка ведет в «Контакты».
+// Сервер проверки не подключен (SITE.auditApi пуст): скрипт открывает письмо с адресом сайта, подписи говорят об этом.
 // Скрипт /site.js запускает проверку на SITE.auditApi, показывает треть отчета и PDF; остальное после телефона
 // (окно #lead), и только если на сайте есть согласие (SITE.auditConsentVersion) и сервер принимает заявки.
 function auditForm(id) {
@@ -18,9 +19,9 @@ function auditForm(id) {
 <div class="audit-row">
 <label class="sr" for="${id}-url">Адрес вашего сайта</label>
 <input id="${id}-url" data-f="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" required placeholder="Адрес вашего сайта, например vash-sait.ru">
-<button class="btn btn-accent btn-lg" type="submit">Проверить сайт бесплатно</button>
+<button class="btn btn-accent btn-lg" type="submit">${SITE.auditApi ? 'Проверить сайт бесплатно' : 'Заказать бесплатный аудит'}</button>
 </div>
-<p class="audit-note small">Диагностика SEO и GEO: сводка за 5-10 секунд, страницы сайта до полутора минут. Регистрация не нужна.</p>
+<p class="audit-note small">${SITE.auditApi ? 'Диагностика SEO и GEO: сводка за 5-10 секунд, страницы сайта до полутора минут. Регистрация не нужна.' : 'Откроется письмо с адресом сайта. Отправьте его: проверим сайт и ответим письмом. Регистрация не нужна.'}</p>
 <p class="audit-msg" role="status" aria-live="polite"></p>
 <div class="audit-out" hidden></div>
 </form>`;
@@ -68,8 +69,8 @@ function featureSwitch(group, label, items, { reverse = false } = {}) {
 // Потоки рисуются при появлении на экране (site.js добавляет .in), потоки «вашего сайта» переливаются.
 function sankey() {
   const left = [
-    { name: 'ваш-сайт.ru', you: true }, { name: 'konkurent.ru', comp: true }, { name: 'spravochnik.ru' },
-    { name: 'dzen.ru' }, { name: 'konkurent-2.ru', comp: true }, { name: 'otzyvy.ru' }, { name: 'vc.ru' }, { name: 'forum.ru' },
+    { name: 'ваш-сайт.ru', you: true }, { name: 'Конкурент 1', comp: true }, { name: 'Справочник' },
+    { name: 'Блог-платформа' }, { name: 'Конкурент 2', comp: true }, { name: 'Сайт отзывов' }, { name: 'Деловое СМИ' }, { name: 'Форум' },
   ];
   const right = ['Алиса', 'ГигаЧат', 'ChatGPT', 'Claude', 'DeepSeek', 'Perplexity'];
   // [источник, нейросеть, толщина]
@@ -94,11 +95,11 @@ function crossBlock() {
 <div class="cross-art"><div class="glow" aria-hidden="true"></div>
 <div class="mock cross-table"><div class="mock-h"><b>Источники</b><span>вопросы ниши · 14 дней</span></div>
 <table class="mt"><thead><tr><th>#</th><th>Сайт</th><th>Кто</th><th>Доля</th></tr></thead><tbody>
-<tr><td>1</td><td>spravochnik.ru</td><td><i class="tag">сторонний</i></td><td>31%</td></tr>
-<tr><td>2</td><td>konkurent.ru</td><td><i class="tag tag-c">конкурент</i></td><td>24%</td></tr>
-<tr><td>3</td><td>dzen.ru</td><td><i class="tag">сторонний</i></td><td>17%</td></tr>
+<tr><td>1</td><td>Справочник</td><td><i class="tag">сторонний</i></td><td>31%</td></tr>
+<tr><td>2</td><td>Конкурент 1</td><td><i class="tag tag-c">конкурент</i></td><td>24%</td></tr>
+<tr><td>3</td><td>Блог-платформа</td><td><i class="tag">сторонний</i></td><td>17%</td></tr>
 <tr class="you"><td>4</td><td>ваш-сайт.ru</td><td><i class="tag tag-y">вы</i></td><td>9%</td></tr>
-<tr><td>5</td><td>konkurent-2.ru</td><td><i class="tag tag-c">конкурент</i></td><td>8%</td></tr>
+<tr><td>5</td><td>Конкурент 2</td><td><i class="tag tag-c">конкурент</i></td><td>8%</td></tr>
 </tbody></table></div>
 <div class="callout callout-cross">Вас цитируют 2 нейросети из 6</div>
 <div class="mock cross-map">${sankey()}<p class="mock-cap">Пример экрана, данные условные. Раздел в разработке.</p></div>
@@ -122,8 +123,8 @@ const PLATFORM = [
     screen: html`<div class="mock"><div class="mock-h"><b>Конкуренты</b><span>ваш-сайт.ru</span></div>
 <ul class="ml">
 <li><span>ваш-сайт.ru <i class="tag tag-y">вы</i></span><span class="mbar mbar-y" style="--w:22%"></span></li>
-<li><span>konkurent.ru <i class="tag tag-c">конкурент</i></span><span class="mbar" style="--w:61%"></span></li>
-<li><span>konkurent-2.ru <i class="tag tag-c">конкурент</i></span><span class="mbar" style="--w:35%"></span></li>
+<li><span>Конкурент 1 <i class="tag tag-c">конкурент</i></span><span class="mbar" style="--w:61%"></span></li>
+<li><span>Конкурент 2 <i class="tag tag-c">конкурент</i></span><span class="mbar" style="--w:35%"></span></li>
 <li class="ml-add"><span>+ Добавить конкурента</span><em class="st">адрес сайта</em></li>
 </ul>
 <p class="mock-cap">Пример экрана, данные условные. Раздел в разработке.</p></div>`,
@@ -163,15 +164,15 @@ const CONTENT = [
   },
   {
     id: 'kanaly', icon: 'channel', title: 'Анонсы в каналы',
-    text: 'После выхода статьи анонс со ссылкой уходит в ваши каналы. Telegram уже автоматически, ВКонтакте, MAX и Одноклассники подключаем, в Дзен, VC.ru и на другие площадки пока публикуем вручную.',
+    text: 'После выхода статьи анонс со ссылкой сам уходит в ваш Telegram-канал. ВКонтакте готовим, другие площадки по договоренности.',
     screen: html`<div class="mock mock-doc"><span class="ready">Вышла на сайте</span>
 <div class="tg"><p class="tg-h">Telegram · канал компании</p><p>Сколько воздуха нужно складу на 1 200 м³? Собрали таблицу кратности и пример расчета, чтобы прикинуть мощность до звонка инженеру.</p><p class="tg-l">ваш-сайт.ru/blog/vozduhoobmen-sklad</p></div>
-<ul class="chans"><li><b>Telegram</b><em class="st st-ok">автоматически</em></li><li><b>ВКонтакте</b><em class="st st-wait">подключаем</em></li><li><b>MAX</b><em class="st st-wait">подключаем</em></li><li><b>Одноклассники</b><em class="st st-wait">подключаем</em></li><li><b>Дзен</b><em class="st">вручную</em></li><li><b>VC.ru</b><em class="st">вручную</em></li><li><b>Другие площадки</b><em class="st">по договоренности</em></li></ul>
+<ul class="chans"><li><b>Telegram</b><em class="st st-ok">автоматически</em></li><li><b>ВКонтакте</b><em class="st st-wait">готовим</em></li><li><b>Другие площадки</b><em class="st">по договоренности</em></li></ul>
 <p class="mock-cap">Пример экрана, текст условный</p></div>`,
   },
   {
     id: 'plan', icon: 'check', title: 'План и согласование',
-    text: 'Число статей в месяц задает ваш тариф. Если полезных тем меньше, статей будет меньше. По действующему тарифу статьи выходят сами, до выхода любую можно вернуть на правки или отклонить.',
+    text: 'Число статей в месяц задает ваш тариф. Вышло меньше: остаток переносится на следующий месяц. По действующему тарифу статьи выходят сами, до выхода любую можно вернуть на правки или отклонить.',
     screen: html`<div class="mock"><div class="mock-h"><b>Декабрь</b><span>12 из 20 по тарифу</span></div><div class="pbar"><i style="--w:60%"></i></div>
 <ul class="ml">
 <li><span>Как выбрать вентиляцию для склада</span><em class="st st-ok">вышла · Telegram</em></li>
@@ -192,9 +193,9 @@ const ROLES = [
   },
   {
     id: 'marketolog', tab: 'Маркетолог', title: 'Блог и каналы по плану, а не урывками',
-    text: 'Статья выходит на сайте, анонс уходит в каналы. Вы проверяете, а не пишете с нуля.',
-    points: ['Темы по спросу аудитории', 'Анонс со ссылкой для каждого канала', 'Факты только из вашего брифа'],
-    before: 'Статьи неделями, Telegram молчит, Дзен заброшен',
+    text: 'Статья выходит на сайте, анонс уходит в Telegram-канал. Вы проверяете, а не пишете с нуля.',
+    points: ['Темы по спросу аудитории', 'Анонс со ссылкой в Telegram-канале', 'Факты только из вашего брифа'],
+    before: 'Статьи неделями, Telegram молчит',
     after: 'Календарь на месяц, статьи и анонсы выходят сами',
   },
   {
@@ -235,12 +236,14 @@ ${r.bars !== false ? html`<div class="r-bars" aria-hidden="true"><span style="--
 
 const FAQ = [
   ['Что такое GEO и чем оно отличается от SEO?', 'SEO помогает странице попасть в поисковую выдачу. GEO помогает сайту попасть в ответ нейросети: Алисы, ГигаЧата, ChatGPT, Claude. Нейросети отвечают по страницам, которые могут прочитать и которым доверяют, поэтому основа одна: полезные статьи с фактами, источниками и понятной структурой.'],
-  ['Что входит в бесплатный аудит?', 'Проверяем доступность сайта, HTTPS, правила для поисковых роботов, карту сайта и страницы. Часть отчета открывается после проверки. Когда прием заявок открыт, для полного отчета в PDF можно оставить номер телефона и дать согласие на обработку данных.'],
+  ['Что входит в бесплатный аудит?', 'Проверяем доступность сайта, HTTPS, правила для поисковых роботов, карту сайта и страницы. ' + (SITE.auditApi
+    ? 'Часть отчета открывается после проверки. Когда прием заявок открыт, для полного отчета в PDF можно оставить номер телефона и дать согласие на обработку данных.'
+    : 'Укажите адрес сайта в форме и отправьте письмо, которое откроется: проверим сайт и ответим письмом.')],
   ['Нужна ли регистрация?', 'Для бесплатного аудита достаточно адреса сайта. Кабинет доступен клиентам Echo AI с оплаченным доступом.'],
   ['Сколько это стоит?', 'Аудит и полный отчет бесплатны. Стоимость услуг для сайта обсуждается отдельно.'],
-  ['Сколько статей в месяц?', 'Столько, сколько в вашем тарифе. В план входят только темы, которые прошли проверку: слабую статью ради числа не публикуем.'],
+  ['Сколько статей в месяц?', 'Столько, сколько в вашем тарифе. На сайте выходит не больше одной в день. В план входят только темы, которые прошли проверку: слабую статью ради числа не публикуем, а остаток переносим на следующий месяц.'],
   ['Кто пишет статьи?', 'Черновик готовит нейросеть по вашему брифу, затем статья проходит проверки на пользу, факты, цены и повторы. Факты берем только из брифа, цены только из вашего файла цен. Темы плана видны заранее, лишние можно отклонить. По действующему тарифу статья после проверок выходит сама, до выхода ее можно вернуть на правки или отклонить. Согласовывать каждую статью можно включить в кабинете. Статьи о медицине, праве, финансах и безопасности выходят только после вашего согласования.'],
-  ['Куда публикуются статьи?', 'На ваш сайт: WordPress напрямую, для Тильды и сайтов без такой возможности на блог на поддомене. Анонсы идут в Telegram, ВКонтакте, MAX, Одноклассники, Дзен, VC.ru и на другие площадки. Telegram уже работает автоматически, ВКонтакте, MAX и Одноклассники подключаем, в Дзен и VC.ru пока публикуем вручную.'],
+  ['Куда публикуются статьи?', 'На ваш сайт: в WordPress и на сайты, которые лежат на GitHub, для Тильды и сайтов без такой возможности в блог на поддомене. Анонс со ссылкой автоматически уходит в ваш Telegram-канал. ВКонтакте готовим, другие площадки по договоренности.'],
   ['Видно ли, как я выгляжу в нейросетях против конкурентов?', 'Это разделы «Ваши конкуренты», «Доля упоминаний по нейросетям» и «Пересечение», они в разработке. Мы покажем, какие сайты нейросети цитируют по вопросам вашей ниши. Трафик конкурентов мы не видим и не обещаем.'],
   ['Вы гарантируете рост позиций или трафика?', 'Нет. Позиции, трафик и упоминания в нейросетях зависят не только от нас. Мы обещаем понятный процесс и честный замер.'],
   ['Где хранятся мои данные и доступы?', 'На сервере в России. Доступы к площадкам хранятся зашифрованными, отозвать их можно в любой момент.'],
@@ -252,7 +255,7 @@ function heroVisual() {
 <div class="answer-q"><span class="answer-dot" aria-hidden="true"></span>Где заказать вентиляцию для склада в Подмосковье?</div>
 <div class="answer-a" aria-hidden="true"><i style="--w:92%"></i><i style="--w:78%"></i><i style="--w:85%"></i><i style="--w:54%"></i></div>
 <div class="answer-src"><span class="answer-src-h">Источники</span>
-<span class="src src-you">ваш-сайт.ru<b>Вы</b></span><span class="src">konkurent.ru</span><span class="src">spravochnik.ru</span></div>
+<span class="src src-you">ваш-сайт.ru<b>Вы</b></span><span class="src">Конкурент 1</span><span class="src">Справочник</span></div>
 <figcaption>Иллюстрация. Цель работы: чтобы ваш сайт был среди источников ответа.</figcaption>
 </figure></div>`;
 }
@@ -261,8 +264,8 @@ export function homePage(posts) {
   const body = html`
 <section class="hero-home"><div class="wrap hero-grid">
 <p class="pill">SEO и GEO для бизнеса · сервис запускается, набираем первых клиентов</p>
-<h1>Станьте брендом, которому <span class="grad">доверяет ИИ</span></h1>
-<p class="lead">Покупатели все чаще спрашивают Алису, ГигаЧат, ChatGPT и Claude. Echo AI готовит экспертные статьи для вашего сайта и каналов, публикует их и показывает, видят ли вас поиск и нейросети.</p>
+<h1>Продвижение сайта в поиске и <span class="grad">ответах нейросетей</span></h1>
+<p class="lead">Покупатели все чаще спрашивают Алису, ГигаЧат, ChatGPT и Claude. Echo AI готовит экспертные статьи для вашего сайта и Telegram-канала, публикует их и показывает, что меняется в поиске и приходят ли люди из ответов нейросетей.</p>
 ${auditForm('audit')}
 ${heroVisual()}
 </div></section>
@@ -284,7 +287,7 @@ ${crossBlock()}
 <section id="kontent" class="sec sec-alt"><div class="wrap">
 <div class="sec-intro"><p class="eyebrow eyebrow-2">Контент</p><h2>Знайте, что делать дальше</h2><p class="lead">Статьи по спросу и анонсы в каналы по плану месяца, лишние темы можно убрать. Каждая публикация привязана к плану и замеру.</p></div>
 ${featureSwitch('kontent', 'Возможности контента', CONTENT, { reverse: true })}
-<div class="chan-strip"><p>Куда уходят статьи и анонсы. Автоматически сейчас: сайт и Telegram, остальные по готовности или вручную</p><ul><li>Ваш сайт</li><li>Блог на поддомене</li><li>Telegram</li><li>ВКонтакте</li><li>MAX</li><li>Одноклассники</li><li>Дзен</li><li>VC.ru</li><li>Другие площадки</li></ul></div>
+<div class="chan-strip"><p>Куда уходят статьи и анонсы. Автоматически: сайт, блог на поддомене и Telegram. Другие площадки по договоренности</p><ul><li>Ваш сайт</li><li>Блог на поддомене</li><li>Telegram</li><li>Другие площадки</li></ul></div>
 </div></section>
 
 <section id="kak-rabotaet" class="sec sec-how"><div class="wrap">
@@ -317,7 +320,7 @@ ${resultsBlock()}
 <header class="sec-head"><p class="eyebrow">Цены</p><h2>Цену называем после аудита</h2><p class="muted">Стоимость зависит от сайта и каналов. Сначала бесплатный аудит, потом предложение.</p></header>
 <div class="plans">
 <div class="plan"><p class="plan-k">Аудит</p><p class="plan-p">Бесплатно</p><ul class="ticks"><li>Проверка сайта снаружи, без доступов</li><li>Что мешает поиску и роботам</li><li>Как подключить публикацию</li></ul><a class="btn btn-ghost" href="#audit">Получить аудит</a></div>
-<div class="plan plan-main"><p class="plan-k">Статьи и каналы</p><p class="plan-p">После аудита</p><ul class="ticks"><li>Статьи на сайте, число в месяц по тарифу</li><li>Анонсы в каналы: Telegram сейчас, ВКонтакте, MAX, Одноклассники по готовности, Дзен и VC.ru вручную</li><li>Правки и отказ до выхода, согласование каждой статьи по желанию</li><li>Отчет с источником у каждого числа</li></ul><a class="btn btn-accent" href="#audit">Начать с бесплатного аудита</a></div>
+<div class="plan plan-main"><p class="plan-k">Статьи и каналы</p><p class="plan-p">После аудита</p><ul class="ticks"><li>Статьи на сайте, число в месяц по тарифу</li><li>Анонсы в вашем Telegram-канале, другие площадки по договоренности</li><li>Правки и отказ до выхода, согласование каждой статьи по желанию</li><li>Отчет с источником у каждого числа</li></ul><a class="btn btn-accent" href="#audit">Начать с бесплатного аудита</a></div>
 </div>
 </div></section>
 
@@ -345,21 +348,22 @@ ${blogTeaser(posts)}
 
 <section class="sec cta-final"><div class="glow glow-cta" aria-hidden="true"></div><div class="wrap narrow center">
 <h2>Узнайте, видят ли ваш сайт поиск и нейросети</h2>
-<p class="lead">Введите адрес сайта: часть отчета увидите сразу.</p>
+<p class="lead">${SITE.auditApi ? 'Введите адрес сайта: часть отчета увидите сразу.' : 'Укажите адрес сайта: проверим и ответим письмом.'}</p>
 ${auditForm('audit-2')}
 </div></section>
 ${leadDialog()}`;
   return {
     path: '/',
-    title: 'Станьте брендом, который видит даже ИИ: SEO и GEO | Echo AI',
+    title: 'SEO и продвижение в нейросетях для бизнеса | Echo AI',
     // Превью ссылки в мессенджерах без SEO-терминов (формулировка владельца 09.12).
     ogTitle: 'Станьте брендом, который видит даже ИИ',
-    description: 'Echo AI готовит и публикует экспертные статьи для сайта и каналов бизнеса и показывает, видят ли вас поиск и нейросети. Бесплатный аудит сайта.',
+    description: 'Продвижение сайта в Яндексе, Google и ответах нейросетей: готовим и публикуем статьи, показываем результат с источниками. Бесплатный аудит сайта.',
     body,
     nav: '',
     scripts: ['/site.js'],
     ld: [
       { '@type': 'WebPage', '@id': abs('/#page'), url: abs('/'), name: 'Echo AI', isPartOf: { '@id': abs('/#site') }, inLanguage: 'ru' },
+      { '@type': 'Service', '@id': abs('/#service'), name: 'SEO и продвижение сайта в ответах нейросетей', serviceType: 'SEO и GEO', provider: { '@id': abs('/#org') }, areaServed: 'RU', url: abs('/') },
       { '@type': 'FAQPage', '@id': abs('/#voprosy'), mainEntity: FAQ.map(([q, a]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a } })) },
     ],
   };

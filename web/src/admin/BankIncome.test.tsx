@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { normalizeBankCode, normalizeBankIncome } from "../api/client";
+import { createHttpApi, normalizeBankCode, normalizeBankIncome } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type BankIncome as Feed } from "../api/types";
 import BankIncome, { bankProblem } from "./BankIncome";
@@ -106,6 +106,18 @@ describe("админка: приходы на счет", () => {
     await userEvent.click(screen.getByRole("button", { name: "Отключить" }));
     expect(api.removeBankIncome).not.toHaveBeenCalled();
     expect(screen.getByText(/Токен банка будет стерт/)).toBeTruthy();
+  });
+
+  it("экран открывается с настоящим ответом сервера: checked в нем есть только после сохранения токена", async () => {
+    // тела ответов bank_income.view и set_token, без демо-API: он этот разбор обходит
+    const empty = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
+    const filled = { ...empty, configured: true, key_hint: "…6789", accounts: [{ name: "Копилка", last4: "2222", error: null }] };
+    const checked = { incomes: 4, unclear: 0, shape: "" };
+    const answers = [empty, filled, { ...filled, checked }];
+    const api = createHttpApi("https://api.example", (async () => new Response(JSON.stringify(answers.shift()), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch);
+    expect(await api.getBankIncome()).toEqual(empty);
+    expect(await api.getBankIncome()).toEqual(filled);
+    expect(await api.setBankToken("t.token-0123456789-abc")).toEqual({ ...filled, checked });
   });
 
   it("чужой вид ответа сервера не принимается", () => {

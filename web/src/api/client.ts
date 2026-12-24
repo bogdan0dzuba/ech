@@ -1994,7 +1994,7 @@ export function normalizeTeamAlertChat(raw: unknown): TeamAlertChat {
 /** Ссылки привязки: только адреса Telegram (t.me), любой другой адрес считается ошибкой ответа. */
 export function normalizeBankIncome(raw: unknown): BankIncome {
   const r = asObj(raw);
-  const checked = asObj(r.checked);
+  const checked = r.checked ? asObj(r.checked) : null; // есть только в ответе на сохранение токена
   if (typeof r.configured !== "boolean") throw new ApiRequestError("bad_response", 502);
   return {
     server_ip: strOrNull(r.server_ip) ?? "",
@@ -2009,7 +2009,7 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
       const a = asObj(x);
       return { name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error) };
     }),
-    ...(r.checked ? { checked: { incomes: Number(checked.incomes) || 0, unclear: Number(checked.unclear) || 0, shape: strOrNull(checked.shape) ?? "" } } : {}),
+    ...(checked ? { checked: { incomes: Number(checked.incomes) || 0, unclear: Number(checked.unclear) || 0, shape: strOrNull(checked.shape) ?? "" } } : {}),
   };
 }
 

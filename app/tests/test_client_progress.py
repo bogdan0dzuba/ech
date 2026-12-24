@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from datetime import UTC, date, datetime
 
+import pytest
 from helpers import sign_in
 from notify_support import make_article, make_published
 from sqlalchemy import create_engine, update
@@ -12,7 +13,7 @@ from test_content_input import item_of, manifest_of, run
 from test_strategy_api import client_of, sign_boss
 from test_strategy_generation_input import H, ready
 
-from echo_api import client_overview, client_progress, numbers_summary
+from echo_api import client_overview, client_progress, numbers_summary, work_access
 from echo_api.models import AppUser, Client, Membership, Publication, ServicePackage
 
 KEYS = ["service", "site", "yandex", "data", "site_study", "company", "package", "strategy", "plan", "handoff",
@@ -366,6 +367,24 @@ def test_numbers_cycle_lines_are_codes_only(web, db, gw, monkeypatch):
     assert "  cycle blocked: yandex/client,handoff/system,publish_channel/client" in got
     # клиент без сайта (сотрудник из ready): сайт, анкета и пакет
     assert "  cycle blocked: site/client,company/team,package/team" in got
+
+
+@pytest.mark.parametrize("handed", [False, True])
+def test_numbers_cycle_does_not_show_paid_access(web, db, gw, monkeypatch, handed):
+    """Issue 1380: при строгой оплате строки cycle внешнего клиента одинаковы с допуском и без него."""
+    boss, cid = ready(web, db, gw, monkeypatch)
+    if handed:
+        run(db, manifest_of(item_of(run(db))))
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    seen = []
+    for reason in (None, "payment_required"):
+        monkeypatch.setattr(work_access, "_result", lambda *a, _reason=reason, **kw: _reason)
+        card_code = client_progress.build(db, db.get(Client, cid))["codes"]["handoff"]
+        seen.append([x for x in cycle_lines(numbers(db)) if "cycle:" in x or "blocked:" in x])
+        assert "work_unavailable" not in card_code and "work_unavailable" not in "\n".join(seen[-1])
+    assert seen[0] == seen[1]
+    assert any(" handoff=%s" % ("ok" if handed else "waiting") in x for x in seen[0])
+    assert any("articles/team" in x for x in seen[0]) is handed
 
 
 # Самые длинные коды, которые бывают у каждого поля (решение 950), и шестизначные числа: строки сводки не подходят

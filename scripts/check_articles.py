@@ -1159,10 +1159,10 @@ def check_orphan_media(c: Client, changed: set | None, repo: Path | None, out: l
 
 
 def query_count(query: str, text: str) -> tuple:
-    """Сколько раз запрос целиком стоит в тексте и сколько в тексте значимых слов. Окончания и порядок слов запроса не важны,
-    служебные слова пропускаются: «цена на кухню», «кухни цены» и «цена кухни» это одно и то же. Соседние вхождения не пересекаются."""
+    """Сколько раз запрос целиком стоит в тексте и сколько в тексте значимых слов. Порядок слов, дефис и почти все
+    окончания не важны (беглую гласную стеммер не сводит: «окна» и «окон» для него разные), служебные слова пропускаются: «цена на кухню», «кухни цены» и «цена кухни» это одно и то же. Соседние вхождения не пересекаются."""
     def content(s):
-        return stems(t for t in tokens(flat(s)) if t not in STOP_WORDS)
+        return stems(t for t in tokens(flat(s).replace("-", " ")) if t not in STOP_WORDS)
     want, have = sorted(content(query)), content(text)
     n = i = 0
     while want and i + len(want) <= len(have):

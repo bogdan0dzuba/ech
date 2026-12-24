@@ -1029,6 +1029,9 @@ class KeywordSpam(Base):
         forms = ["SEO продвижение сайта цена", "цены на SEO продвижение сайтов", "цену SEO продвижения сайта"]
         self.assertEqual(self._codes("\n\n".join(f"{forms[i % 3]} {words(i + 10, 6)}." for i in range(8))), ["keyword-density"])
 
+    def test_hyphen_is_a_space(self):
+        self.assertEqual(self._codes(" ".join(["SEO-продвижение сайта цена"] * 6)), ["keyword-density"])
+
     def test_four_repeats_are_below_minimum(self):
         self.assertEqual(self._codes(" ".join([self.QUERY] * 4)), [])
         self.assertEqual(self._codes(" ".join([self.QUERY] * 5)), ["keyword-density"])

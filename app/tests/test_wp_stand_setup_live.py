@@ -382,6 +382,13 @@ def test_title_edit_keeps_the_video_and_scripts_of_the_post(plugin, pw):  # noqa
         assert before.content_sha256 == hashlib.sha256(text.encode()).hexdigest()
         a.update_post(post, "excerpt", "Описание")
         assert a.read_post(post).content_sha256 == before.content_sha256
+    # клиент стер текст и вернулся к версии, которую WordPress сохранил после нашей правки: видео на месте
+    php("wp_update_post(array('ID'=>%d,'post_content'=>'стерто'));wp_restore_post_revision("
+        "array_values(wp_get_post_revisions(%d))[1]->ID);" % (post, post))
+    assert php("echo base64_encode(get_post(%d)->post_content);" % post) == base64.b64encode(text.encode()).decode()
+    # чужое автосохранением не протащить: измененный текст WordPress чистит как прежде
+    draft = rest(creds, "POST", "/posts/%d/autosaves" % post, json={"content": text + "<script>evil()</script>"})
+    assert draft.status_code == 200 and "<script" not in draft.json()["content"]["raw"]
 
 
 def xmlrpc(creds, post, field, value):

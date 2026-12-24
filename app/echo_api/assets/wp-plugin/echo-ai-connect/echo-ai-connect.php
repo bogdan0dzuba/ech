@@ -174,10 +174,15 @@ function echo_ai_connect_no_trash($empty, $sent) {
 
 /**
  * WordPress при любом сохранении заново чистит всю запись: правка одного заголовка вырезала бы из текста iframe, script,
- * form и часть оформления. Поэтому текстовое поле, которое наш пользователь не менял, остается таким, как в базе.
+ * form и часть оформления. Поэтому текстовое поле, которое наш пользователь не менял, остается таким, как в базе. То же с
+ * прежней версией (revision), которую WordPress сохраняет следом за правкой: по ней клиент возвращается назад.
  */
 function echo_ai_connect_unchanged($data, $raw) {
-    $was = empty($raw['ID']) || !echo_ai_connect_is_marked(get_current_user_id()) ? null : get_post((int) $raw['ID'], ARRAY_A);
+    $id = empty($raw['ID']) ? 0 : (int) $raw['ID'];
+    if (!$id && $data['post_type'] === 'revision' && !empty($raw['post_parent'])) {
+        $id = (int) $raw['post_parent'];
+    }
+    $was = $id && echo_ai_connect_is_marked(get_current_user_id()) ? get_post($id, ARRAY_A) : null;
     if ($was && $was['post_type'] === 'post') {
         foreach (array('post_title', 'post_excerpt', 'post_content', 'post_content_filtered') as $key) {
             if (isset($raw[$key]) && wp_unslash($raw[$key]) === $was[$key]) {

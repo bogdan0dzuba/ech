@@ -347,6 +347,11 @@ def test_untouched_fields_survive_the_cleaning_of_wordpress():
         assert got({"ID": 2, "post_content": slashed + "<script>"})["post_content"] == " A &amp; B"
         assert got({"ID": 0, "post_content": slashed})["post_content"] == " A &amp; B"
         assert got({"ID": 2, "post_content": slashed}, me=4)["post_content"] == " A &amp; B"
+        # новая прежняя версия (revision) хранит тот же текст: по ней клиент возвращается назад
+        version = {**cleaned, "post_type": "revision"}
+        copy = php(caps=OLD, save=version, sent={}, was={"2": was}, raw={"post_parent": 2, "post_content": slashed})
+        assert copy["out"][0]["post_content"] == slashed
+        assert got({"post_parent": 2, "post_content": slashed})["post_content"] == " A &amp; B"  # это не версия
         page = {**was, "post_type": "page"}
         assert got({"ID": 2, "post_content": slashed}, was=page)["post_content"] == " A &amp; B"
 

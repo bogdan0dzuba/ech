@@ -237,6 +237,7 @@ def test_unlinked_chat_gets_no_file(linked, tg):
     linked.finish()
     assert tg.files() == [] and linked.statuses() == ["cancelled"]
     assert linked.say("lead-site.ru") is None
+    assert linked.staff.delete(URL, headers=HEADERS).status_code == 200  # повтор безопасен
 
 
 # ---------------------------------------------------------------- привязка
@@ -283,6 +284,18 @@ def test_one_telegram_belongs_to_one_employee(linked, db):
     assert linked.staff.get(URL).json() == {"linked": False, "code_pending": False}
 
 
+def test_two_employees_get_their_own_files(linked, db, tg):
+    mate = make_user(db, "mate", role="super_admin")
+    db.commit()
+    assert linked.text("/start " + site_bot.issue(db, mate)[0], chat_id=777) == site_bot.TEXT_OK
+    linked.say("a-shop.ru")
+    linked.say("b-shop.ru", chat_id=777)
+    linked.finish()
+    assert {(f["chat_id"], f["filename"]) for f in tg.files()} == {(str(CHAT), "audit-a-shop.ru.pdf"),
+                                                                 ("777", "audit-b-shop.ru.pdf")}
+    assert len(tg.files()) == 2 and linked.statuses() == ["sent", "sent"]
+
+
 def test_screen_needs_bot_section_and_hides_ids(bot, db, tg):
     stored = json.dumps(bot.staff.get(URL).json()) + json.dumps(bot.staff.post(URL + "/code", headers=HEADERS).json())
     assert TOKEN not in stored and str(CHAT) not in stored
@@ -317,6 +330,21 @@ def test_changed_removed_or_blocked_bot_unlinks(linked, db, tg):
         else:
             bot_mod.remove(db, boss, tg.transport)
         assert linked.staff.get(URL).json() == off
+    code_for_nobody = site_bot.issue(db, boss)[0]
+    site_bot.unlink_chat(db)  # только выданный код: чата не было, в журнале отвязки нет
+    db.commit()
+    assert not site_bot.redeem(db, code_for_nobody, CHAT, "private")
+    actions = [x.action for x in db.scalars(select(PlatformAuditLog))]
+    assert actions.count("staff_chat.unlinked") == actions.count("staff_chat.linked") == 3
+
+
+def test_without_a_bot_the_request_waits(linked, db, tg):
+    boss = make_user(db, "boss", role="super_admin")
+    db.commit()
+    linked.say("lead-site.ru")
+    bot_mod.remove(db, boss, tg.transport)
+    linked.finish()
+    assert site_bot.deliver() == {} and linked.statuses() == ["pending"]
 
 
 def test_same_bot_with_a_new_token_keeps_the_chat(linked, db, tg):
@@ -493,6 +521,29 @@ def test_interrupted_sending_is_taken_again(linked, db, tg, monkeypatch):
                     "claimed_at = now() - interval '11 minutes'"))
     db.commit()
     assert linked.deliver() == {} and linked.statuses() == ["failed"] and len(tg.files()) == 1
+
+
+def test_sent_long_ago_is_not_sent_again(linked, db, tg):
+    linked.say("lead-site.ru")
+    linked.finish()
+    db.execute(text("UPDATE staff_audit_send SET claimed_at = now() - interval '1 day'"))
+    db.commit()
+    linked.say("other-site.ru")
+    linked.finish()
+    assert [f["filename"] for f in tg.files()] == ["audit-lead-site.ru.pdf", "audit-other-site.ru.pdf"]
+
+
+def test_late_result_does_not_touch_the_next_attempt_or_a_neighbour(linked, db):
+    linked.say("a-shop.ru")
+    linked.say("b-shop.ru")
+    first, second = db.scalars(select(StaffAuditSend.id).order_by(StaffAuditSend.created_at))
+    db.execute(text("UPDATE staff_audit_send SET status = 'sending', attempts = 2"))
+    db.commit()
+    site_bot._finish(session_factory(), first, 1, "failed")
+    assert linked.statuses() == ["sending", "sending"]
+    site_bot._finish(session_factory(), first, 2, "sent")
+    site_bot._finish(session_factory(), first, 2, "failed")
+    assert linked.statuses() == ["sending", "sent"] and db.get(StaffAuditSend, second).status == "sending"
 
 
 def test_no_database_lock_while_telegram_is_answering(linked, tg):

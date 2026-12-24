@@ -165,6 +165,7 @@ SHIM
   # Issue #410: настоящая запись last-ok проходит status -> фильтр журнала -> оценку backup-watch, и сумма манифеста остается в журнале GitHub
   sum1=$(sha256sum "$m1" | cut -d' ' -f1)
   st410=$(sed -n '/^    echo "== копии"$/,/^    done$/p' "$here/echo-ctl"); [[ "$st410" == *'last-ok remote-ok'*done ]] || fail "раздел «копии» в echo-ctl status изменился"
+  # shellcheck disable=SC2034  # ETC и BKDIR читает строка echo-ctl внутри eval
   status410() { ( ETC=$T/etc410 BKDIR=$1; eval "$st410" ) | "$here/redact-status.sh"; }
   status410 "$T/dir" > "$T/st410"
   grep -qE "^last-ok: [0-9]+ db=db-$set1\.dump\.age files=files-$set1\.tar\.age set=$set1 manifest_sha256=$sum1\$" "$T/st410" || fail "status не показал метку и сумму манифеста: $(cat "$T/st410")"

@@ -2575,6 +2575,8 @@ class AuditReport(Base):
         # одноразовый токен привязки: поиск по sha256, строк с токеном единицы (миграция 0029)
         Index("uq_audit_report_claim_token", "claim_token_sha256", unique=True,
               postgresql_where=text("claim_token_sha256 IS NOT NULL")),
+        # проверки, которые запустил сотрудник для продажи: список в админке (миграция 0132)
+        Index("ix_audit_report_staff", "staff_at", postgresql_where=text("staff_at IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     key_sha256: Mapped[str] = mapped_column(String(64))
@@ -2600,6 +2602,9 @@ class AuditReport(Base):
     # одноразовый токен привязки к кабинету (решение 81): в базе только sha256, сам токен знает посетитель
     claim_token_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     claim_token_expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    # проверку сайта потенциального клиента запустил сотрудник из админки (sales_audit): заявки и ключа у нее нет
+    staff_at: Mapped[datetime | None] = _ts(nullable=True)
+    staff_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
 
 
 class AuditHit(Base):

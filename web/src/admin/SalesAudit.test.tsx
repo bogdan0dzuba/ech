@@ -1,0 +1,112 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHttpApi, normalizeSiteAudits } from "../api/client";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type Api, type SiteAudit } from "../api/types";
+import { saveBlob } from "./ledgerModel";
+import SalesAudit, { salesAuditErrorText } from "./SalesAudit";
+
+vi.mock("./ledgerModel", () => ({ saveBlob: vi.fn() }));
+
+const row = (over: Partial<SiteAudit> = {}): SiteAudit => ({
+  id: "r1", domain: "company.example", status: "done", site_status: "ok", by: "Дарина", created_at: "2026-12-24T15:00:00Z",
+  checked_at: "2026-12-24T15:01:00Z", pages_checked: null, pages_total: null, error: null, pdf: true, ...over,
+});
+
+function open(api: Partial<Api>) {
+  return render(<ApiProvider api={api as Api}><MemoryRouter><SalesAudit /></MemoryRouter></ApiProvider>);
+}
+
+afterEach(() => { vi.useRealTimers(); vi.mocked(saveBlob).mockClear(); });
+
+describe("Аудит для продаж", () => {
+  it("запускает проверку, показывает ход и перестает опрашивать, когда готово", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const listSiteAudits = vi.fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([row({ status: "running", site_status: null, pdf: false, pages_checked: 5, pages_total: 40 })])
+      .mockRejectedValueOnce(new ApiRequestError("network", 0))
+      .mockResolvedValue([row()]);
+    const startSiteAudit = vi.fn().mockResolvedValue(undefined);
+    open({ listSiteAudits, startSiteAudit });
+    await screen.findByText("Проверок пока нет");
+    const button = screen.getByRole("button", { name: "Проверить сайт" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Сайт"), { target: { value: " company.example " } });
+    fireEvent.click(button);
+    await screen.findByText("Страниц: 5 из 40");
+    expect(startSiteAudit).toHaveBeenCalledWith("company.example");
+    expect((screen.getByLabelText("Сайт") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("button", { name: /Скачать PDF/ })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    screen.getByText(/Список не обновился/);
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    screen.getByRole("button", { name: "Скачать PDF: company.example" });
+    expect(screen.queryByText(/Список не обновился/)).toBeNull();
+    const calls = listSiteAudits.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(listSiteAudits.mock.calls.length).toBe(calls);
+  });
+
+  it("сохраняет PDF под именем сайта, ошибку показывает словами", async () => {
+    const file = new Blob(["%PDF-"]);
+    const getSiteAuditPdf = vi.fn().mockResolvedValueOnce(file).mockRejectedValueOnce(new ApiRequestError("rate_limited", 429));
+    open({ listSiteAudits: vi.fn().mockResolvedValue([row()]), getSiteAuditPdf });
+    const button = await screen.findByRole("button", { name: "Скачать PDF: company.example" });
+    fireEvent.click(button);
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(file, "audit-company.example.pdf"));
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    await screen.findByText(/Слишком много проверок подряд/);
+    expect(saveBlob).toHaveBeenCalledTimes(1);
+  });
+
+  it("при отказе в запуске адрес остается в поле", async () => {
+    open({ listSiteAudits: vi.fn().mockResolvedValue([]), startSiteAudit: vi.fn().mockRejectedValue(new ApiRequestError("bad_url", 422)) });
+    const input = await screen.findByLabelText("Сайт") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "localhost" } });
+    fireEvent.submit(input.form!);
+    await screen.findByText(/Нужен адрес сайта/);
+    expect(input.value).toBe("localhost");
+  });
+
+  it.each([
+    [{ status: "queued" }, "В очереди"], [{ status: "failed", error: "timeout" }, "Сайт не уложился во время. Проверьте его еще раз."],
+    [{ status: "failed", error: "internal" }, "Сбой на нашей стороне. Проверьте сайт еще раз."],
+    [{ site_status: "unavailable" }, "Сайт не открылся."], [{ site_status: "bad_response" }, "Сайт ответил ошибкой."],
+    [{ site_status: "bot_check" }, "Сайт показал проверку «вы не робот»."],
+  ] as [Partial<SiteAudit>, string][])("без отчета объясняет причину: %j", async (over, text) => {
+    open({ listSiteAudits: vi.fn().mockResolvedValue([row({ pdf: false, ...over })]) });
+    await screen.findByText(text);
+    expect(screen.queryByRole("button", { name: /Скачать PDF/ })).toBeNull();
+  });
+
+  it("закрытый раздел и сбой загрузки", async () => {
+    open({ listSiteAudits: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
+    await screen.findByText("Раздел закрыт");
+    const listSiteAudits = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue([row()]);
+    open({ listSiteAudits });
+    await screen.findByText("Не удалось загрузить проверки");
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    await screen.findByText("company.example");
+  });
+});
+
+describe("разбор ответа сервера", () => {
+  it("поля доходят до экрана, неполный ответ это ошибка, а не пустой список", () => {
+    expect(normalizeSiteAudits({ items: [row({ status: "running", pages_checked: 5, pages_total: 40 })] }))
+      .toEqual([row({ status: "running", pages_checked: 5, pages_total: 40 })]);
+    expect(normalizeSiteAudits({ items: [{ id: "x", domain: "a.example", status: "новое", pdf: "да" }] })[0])
+      .toMatchObject({ status: "failed", pdf: false, by: null, pages_checked: null });
+    expect(() => normalizeSiteAudits({})).toThrow();
+  });
+
+  it("вместо PDF пришло другое: файл не сохраняется", async () => {
+    const send = vi.fn(async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } }));
+    const api = createHttpApi("https://api.example", send as unknown as typeof fetch);
+    await expect(api.getSiteAuditPdf("r/1")).rejects.toMatchObject({ code: "not_ready" });
+    expect(String((send.mock.calls as unknown[][])[0][0])).toContain("/api/admin/site-audits/r%2F1/pdf");
+    expect(salesAuditErrorText(new ApiRequestError("site_unavailable", 409))).toContain("не открылся");
+  });
+});

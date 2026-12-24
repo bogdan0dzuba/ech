@@ -107,6 +107,7 @@ export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
   { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
+  { to: "/admin/site-audit", label: "Аудит для продаж", icon: ICONS.diag, section: "clients" },
   { to: "/admin/leads", label: "Заявки аудита", icon: ICONS.users, section: "leads" },
   { to: "/admin/audit", label: "Журнал", icon: ICONS.log, section: "audit" },
   // Один пункт с вкладками «Ключи ИИ» | «Telegram-бот» (оба в разделе ai_keys, решение 52). Старые адреса открываются.
@@ -145,7 +146,7 @@ function ClientNav({ onNavigate }: { onNavigate?: () => void }) {
 
 const ADMIN_GROUPS = [
   { name: "Управление", paths: ["/admin/clients", "/admin/finance"] },
-  { name: "Продажи", paths: ["/admin/leads"] },
+  { name: "Продажи", paths: ["/admin/site-audit", "/admin/leads"] },
   { name: "Система", paths: ["/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
 ];
 

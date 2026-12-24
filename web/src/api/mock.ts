@@ -5011,7 +5011,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         ],
       };
       save();
-      return { ...state.bankIncome };
+      return { ...state.bankIncome, checked: { incomes: 3, unclear: 0, shape: "" } };
     },
     async setBankShowPayer(on: boolean) {
       needFresh();

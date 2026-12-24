@@ -22,8 +22,16 @@ export function bankProblem(f: Feed): string | null {
   const unclear = "Банк прислал операцию или ответ, которые мы не смогли разобрать: часть приходов может не прийти. Проверьте выписку в Т-Бизнесе и напишите разработчику.";
   if (f.error === "bad_answer") return unclear;
   if (f.error === "account_unclear") return `${lost} ${unclear}`;
+  if (f.error === "tls") return "Не удалось проверить сертификат банка: приходы не читаются. Повторяем каждые 5 минут. Если не пройдет за час, напишите разработчику.";
   if (f.error) return "Банк ответил не так, как мы ждем: приходы могут не прийти. Напишите разработчику.";
   return null;
+}
+
+function accountProblem(a: Feed["accounts"][number]): string {
+  if (a.error === "missing") return "счета больше нет в ответе банка";
+  if (!a.last4) return "банк не назвал номер счета, приходы на него не видны";
+  if (a.error === "bad_answer") return "не смогли разобрать выписку, приходы на него не видны";
+  return "банк не дает выписку по этому счету";
 }
 
 /** Приходы на счет компании в личный Telegram (Issue #1595). Токен живет только в поле формы, обратно сервер его не отдает. */
@@ -38,6 +46,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   const [token, setToken] = useState("");
   const [code, setCode] = useState<{ link: string; expires_at: string } | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
+  const [checked, setChecked] = useState<Feed["checked"] | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -97,6 +106,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
       setToken("");
       setEditing(false);
       setFeed(f);
+      setChecked(f.checked ?? null);
       toast("Токен банка сохранен");
     });
   };
@@ -125,11 +135,17 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
           <ul className="small">
             {feed.accounts.map((a, i) => (
               <li key={i}>
-                {a.name}, …{a.last4}
-                {a.error && (a.error === "missing" ? " (счета больше нет в ответе банка)" : " (банк не дает выписку по этому счету)")}
+                {a.name}{a.last4 && `, …${a.last4}`}
+                {a.error && ` (${accountProblem(a)})`}
               </li>
             ))}
           </ul>
+          {checked && (
+            <Banner kind={checked.shape ? "warn" : "info"}>
+              Проверка чтения: приходов за последние 7 дней {checked.incomes}. Сверьте с Т-Бизнесом, свои переводы не считаются.
+              {checked.shape && ` ${checked.unclear ? `Операций, которые не смогли разобрать: ${checked.unclear}.` : "Выписку по одному из счетов не смогли разобрать."} Пришлите разработчику снимок этой строки, сумм и номеров в ней нет: ${checked.shape}`}
+            </Banner>
+          )}
           {on && <p className="small muted">{feed.ok_at ? `Проверено ${fmtDateTime(feed.ok_at)}.` : "Первая проверка пройдет в течение 5 минут. Придут приходы с этой минуты. Если банк не указывает время, то все сегодняшние."}</p>}
           <label className="check-row">
             <input type="checkbox" checked={feed.show_payer} disabled={busy} onChange={(e) => {

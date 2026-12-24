@@ -152,6 +152,9 @@ class SalesTests(unittest.TestCase):
     def test_answer_is_on_disk_before_parsing(self):
         with mock.patch.object(s.gen_search, 'parse', side_effect=RecursionError):
             self.assertIn('RecursionError', self.run_order()['stop'])
+        with mock.patch.object(s.gen_search, 'parse', side_effect=[RecursionError, g.parse(json.dumps(ANSWER))]):
+            data = self.run_order()
+        self.assertEqual(([e['state'] for e in data['gen']], data['stop']), (['unparsed', 'done'], ['RecursionError']))
         data = self.run_order()
         self.assertEqual(([e['text'] for e in data['gen']], len(self.asked)), (['Советуем Shop B [1]'] * 2, 2))
 
@@ -228,6 +231,38 @@ class SalesTests(unittest.TestCase):
         self.top, self.submit = (lambda params: {}), (lambda body: {'id': f'op{len(self.sent)}'})
         self.assertEqual({e['state'] for e in self.run_order()['serp']}, {'done'})
 
+    def test_rate_limit_skips_the_line_and_second_one_stops(self):
+        refuse = [1]
+
+        def submit(body):
+            if len(self.sent) in refuse:
+                raise y.SearchError('Search API HTTP 429', 429)
+            return {'id': f'op{len(self.sent)}'}
+
+        self.submit = submit
+        with mock.patch.object(s.time, 'sleep', wraps=s.time.sleep) as sleep:
+            data = self.run_order()
+        self.assertIn(mock.call(60), sleep.mock_calls)
+        self.assertEqual([e['state'] for e in data['serp']], ['missing', 'done'])
+        self.assertIn('ограничил частоту', data['stop'][0])
+        self.assertEqual([e['state'] for e in self.run_order()['serp']], ['done', 'done'])
+        self.assertEqual(len(self.sent), 3)
+
+    def test_two_rate_limits_stop_the_run(self):
+        def submit(body):
+            raise y.SearchError('Search API HTTP 429', 429)
+
+        self.submit = submit
+        data = self.run_order(serp=[{'query': q, 'region': '39'} for q in ('а б', 'в г', 'д е')])
+        self.assertEqual((data['stop'], len(self.sent), {e['state'] for e in data['serp']}), (['Search API HTTP 429'], 2, {'missing'}))
+
+    def test_searches_keep_a_pause(self):
+        sleeps = []
+        with mock.patch.object(s.time, 'sleep', sleeps.append):
+            self.run_order()
+        self.assertEqual(sleeps.count(s.SERP_PAUSE), 2)
+        self.assertGreaterEqual(s.SERP_PAUSE, 20)
+
     def test_denied_key_is_not_paid_and_may_be_retried(self):
         def deny(*_):
             raise g.GenError('Нейросеть Яндекса: HTTP 403', unpaid=True)
@@ -300,6 +335,16 @@ class SalesTests(unittest.TestCase):
         self.fetch = lambda op: FULL
         self.assertEqual([e['state'] for e in self.run_order()['serp']], ['done', 'done'])
         self.assertEqual(self.calls(), (2, 2, 2))
+
+    def test_rate_limit_does_not_hide_waiting_search(self):
+        def submit(body):
+            if len(self.sent) == 1:
+                raise y.SearchError('Search API HTTP 429', 429)
+            return {'id': 'op2'}
+
+        self.submit, self.fetch = submit, lambda op: {'done': False}
+        stop = self.run_order()['stop'][0]
+        self.assertTrue('ограничил частоту' in stop and '12 часов' in stop, stop)
 
     def test_missing_site_differs_from_unknown_place(self):
         self.fetch = lambda op: xml(*(f's{i}.example' for i in range(20 if op == 'op1' else 7)))

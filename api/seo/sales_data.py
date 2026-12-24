@@ -30,6 +30,8 @@ UNPAID = gen_search.UNPAID  # отказ авторизации бесплатн
 TOP = 10  # сколько первых мест сохраняется по каждому запросу
 KEEP = dt.timedelta(days=45)
 SERP_WAIT = 25 * 60
+SERP_PAUSE = 20  # квота выдачи: один отложенный запрос в секунду, но 24.12.2026 второй запрос через 2 с получил 429
+QUOTA_PAUSE = 60
 MAX_INPUT = 50_000
 ORDER_RE = re.compile(r'\d{4}-\d{2}-\d{2}-[1-9]\d?')
 DOMAIN_RE = re.compile(r'(?=.{4,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}')
@@ -149,6 +151,7 @@ def serp_key(query):
 
 
 def serp_send(order, store, client):
+    crowded = False
     for query in order['serp']:
         key = serp_key(query)
         if key in store.data['serp']:
@@ -156,7 +159,7 @@ def serp_send(order, store, client):
         used = client.ledger.conn.execute('SELECT count(*) FROM serp_ledger WHERE client_id = ?', (CLIENT,)).fetchone()[0]
         if used >= MAX_SERP:
             return 'Исчерпан предел запросов выдачи для отчетов'
-        time.sleep(2)  # квота сервиса: один запрос в секунду
+        time.sleep(SERP_PAUSE)
         store.put('serp', key, state='sent')
         try:
             op = client.submit(CLIENT, 'manual', query['query'], query['region'])
@@ -166,13 +169,18 @@ def serp_send(order, store, client):
         except yandex_search.SearchUnknown as error:
             return str(error)  # остается sent: повтор был бы второй оплатой
         except yandex_search.SearchError as error:
-            if error.code in UNPAID:
+            if error.code == 429 and not crowded:  # отказ по частоте: строку спросит следующий запуск, предел ее учел
+                crowded = True
+                store.put('serp', key)
+                time.sleep(QUOTA_PAUSE)
+                continue
+            if error.code in (*UNPAID, 429):
                 store.put('serp', key)
             else:
                 store.put('serp', key, state='failed')
             return str(error)
         store.put('serp', key, state='wait', op=op)
-    return None
+    return 'Часть выдачи не спрошена: сервис ограничил частоту, следующий запуск спросит, если предел не исчерпан' if crowded else None
 
 
 def serp_take(order, store, client):
@@ -208,7 +216,7 @@ def positions(order, store):
         deadline = time.monotonic() + SERP_WAIT
         while serp_take(order, store, client):
             if time.monotonic() > deadline:
-                return stop or 'Часть выдачи еще не готова: запустите сбор снова в течение 12 часов'
+                return '; '.join(filter(None, (stop, 'Часть выдачи еще не готова: запустите сбор снова в течение 12 часов')))
             time.sleep(ic.SERP_POLL)
         return stop
 
@@ -227,8 +235,8 @@ def answers(order, store):
                 if entry and 'raw' in entry:  # деньги уже отданы: читаем сохраненное, вдруг разбор с тех пор исправлен
                     try:
                         answer = gen_search.parse(entry['raw'])
-                    except gen_search.GenError as error:
-                        old = str(error)
+                    except Exception as error:  # сбой разбора старого ответа не держит остальные вопросы
+                        old = str(error) if isinstance(error, gen_search.GenError) else reason_of(error)
                         continue
                 elif entry:
                     continue

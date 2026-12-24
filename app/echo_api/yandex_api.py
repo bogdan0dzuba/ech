@@ -1213,8 +1213,7 @@ class YandexApi:
 
     def webmaster_query_analytics_queries(self, token, host_id, check=None):
         """Тот же метод с text_indicator=QUERY (Issue #679): запросы сайта за последние две недели. Запасной источник,
-        когда search-queries/popular пуст. Метод только читает; строки QUERY есть в справочнике, на нашем приложении
-        живьем до выката не проверены.
+        когда search-queries/popular пуст. Метод только читает; живьем строки QUERY пришли 24.12.2026.
 
         Дни запроса складываются: показы и клики суммой, позиция средняя по дням, взвешенная показами (дни без позиции
         не входят). Порядок строк Яндекс не обещает, поэтому читаются все страницы (предел QA_MAX_PAGES), и только потом
@@ -1222,7 +1221,7 @@ class YandexApi:
         разных запросов до отбора, строка без показов и строка с неверными числами отбрасываются, date_from и date_to
         это первый и последний день, которые прислал Яндекс (None, если дней нет). partial: разных запросов прочитано
         не столько, сколько назвал Яндекс (предел страниц, повторы, нет count), лучшие могли не попасть. Ни одной
-        строки с показами при неверных числах или недочитанном списке это bad_response, а не «запросов нет»."""
+        строки с показами при неверных числах, недочитанном списке или без count это bad_response, не «запросов нет»."""
         got = self._query_analytics(token, host_id, "QUERY", check)
         rows, dates = [], set()
         for text_, days in got["found"].items():
@@ -1235,7 +1234,7 @@ class YandexApi:
             rows.append({"query": text_, "shows": shows, "clicks": sum(d["clicks"] for d in days.values()),
                          "position": round(sum(d["position"] * d["impressions"] for d in placed) / weight, 2)
                          if weight else None})
-        if not rows and (got["bad"] or got["count"] is not None and got["count"] > got["unique"]):
+        if not rows and (got["bad"] or not got["complete"]):
             raise ApiError("bad_response")
         rows.sort(key=lambda row: (-row["shows"], row["query"]))
         return {"rows": rows[:POPULAR_LIMIT], "listed": got["unique"], "total": got["count"],

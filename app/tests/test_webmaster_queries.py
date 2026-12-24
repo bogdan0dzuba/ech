@@ -155,6 +155,7 @@ def test_analytics_queries_empty_answer_and_foreign_kind():
 @pytest.mark.parametrize("replies", [
     [qa_answer(qa_row("дробные показы", ("2026-12-10", 1.5, 0.0, 5.0)))],  # все строки с неверными числами
     [qa_answer(count=700)],  # запросы есть, строк не прислали
+    [(200, {"text_indicator_to_statistics": []})],  # сколько всего запросов, Яндекс не сказал
 ])
 def test_analytics_queries_unreadable_list_is_not_empty(replies):
     api, _ = api_with(*replies)

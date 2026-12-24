@@ -100,14 +100,16 @@ class Timings(unittest.TestCase):
 class Main(unittest.TestCase):
     """Поддельный GitHub: сутки до недельной границы считаются прошлой неделей."""
 
-    def run_main(self, *args, now=170, before=170, logs=9, broken=False, empty=False, garbled=False):
+    def run_main(self, *args, now=170, before=170, logs=9, broken=False, empty=False, garbled=None, main_broken=False):
         start = datetime.now(timezone.utc)
 
         def gh(path):
             if broken:
                 raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
             if garbled:
-                return "<html>502</html>"
+                return garbled
+            if main_broken and "branch=main" in path:
+                raise subprocess.TimeoutExpired("gh", 60)
             if empty and "event=pull_request" in path:
                 return json.dumps({"workflow_runs": []})
             if "/logs" in path:
@@ -143,8 +145,16 @@ class Main(unittest.TestCase):
             self.assertEqual((code, "Сравнивать рано" in text), (2, True))
 
     def test_unreadable_answer_is_not_a_slowdown(self):
-        code, text, _ = self.run_main(garbled=True)
-        self.assertEqual((code, "не измерена" in text), (2, True))
+        for answer in ("<html>502</html>", "[]", "null", '{"workflow_runs": null}', "{}"):
+            code, text, _ = self.run_main(garbled=answer)
+            self.assertEqual((code, "не измерена" in text), (2, True), answer)
+
+    def test_slowdown_is_kept_when_the_logs_fail(self):
+        for args in ((), ("--weights",)):
+            code, text, _ = self.run_main(*args, now=230, main_broken=True)
+            self.assertEqual((code, "МЕДЛЕННЕЕ" in text), (1, True))
+        self.assertEqual(self.run_main(main_broken=True)[0], 0)
+        self.assertEqual(self.run_main("--weights", main_broken=True)[0], 2)
 
     def test_weights_are_written_only_when_asked(self):
         self.assertIsNone(self.run_main()[2])

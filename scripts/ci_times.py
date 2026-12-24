@@ -27,6 +27,8 @@ PART = re.compile(r"^backend: часть \d+ из \d+$")
 SLOWER = 1.2   # порог: колебания машин GitHub между неделями меньше
 ENOUGH = 5     # меньше прогонов за неделю: сравнивать не с чем
 PER_DAY = 5    # полных прогонов на сутки
+# нет ответа GitHub или ответ не разобрать
+BROKEN = (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError, AttributeError)
 LOGS = 3       # прогонов main на веса файлов
 
 
@@ -105,20 +107,25 @@ def main(argv=None):
     today = datetime.now(timezone.utc)
     try:
         lines, slower = verdict(now=week(today), before=week(today - timedelta(days=7)))
-        print("\n".join(lines))
-        result = fresh_weights()
-    except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:  # нет ответа или ответ не разобрать
+    except BROKEN as e:
         print(f"GitHub не ответил, скорость не измерена: {getattr(e, 'stderr', None) or e}")
         return 2
+    print("\n".join(lines))
+    try:
+        result = fresh_weights()
+    except BROKEN as e:  # вывод о скорости уже есть, терять его нельзя
+        print(f"Журналы main не прочитаны: {getattr(e, 'stderr', None) or e}")
+        result = None
+    code = 2 if slower is None else int(slower)
     if result is None:
-        print(f"В журналах main меньше {LOGS} замеров файлов: веса не пересчитаны")
-        return 2 if args.weights or slower is None else int(slower)
+        print(f"Замеров файлов по main меньше {LOGS}: веса не пересчитаны")
+        return code or (2 if args.weights else 0)
     longest = sorted(result["seconds"].items(), key=lambda x: -x[1])[:5]
     print("Самые долгие файлы тестов: " + ", ".join(f"{Path(f).name} {s:.0f} с" for f, s in longest))
     if args.weights:
         WEIGHTS.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"Записано: {WEIGHTS}, проверить python3 scripts/dev_check.py")
-    return 2 if slower is None else int(slower)
+    return code
 
 
 if __name__ == "__main__":

@@ -91,3 +91,5 @@ button.cl-chip:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .cl-stalls .row { gap: 4px 8px; }
 .cl-stalls .cl-tight { align-content: start; }
 @media (max-width: 640px) { .cl-stalls > li { grid-template-columns: minmax(0, 1fr); } }
+.btn.cl-group { color: var(--accent); justify-self: start; align-self: flex-start; margin-left: -0.5rem; }
+.t-cards .cl-group-row td::before { content: none; }

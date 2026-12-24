@@ -4,6 +4,7 @@ import { useApi } from "../../api/context";
 import type { AdminClient, AdminClientList, AdminClientsQuery, ClientStage } from "../../api/types";
 import { useSessionOptional } from "../../auth/session";
 import { hasSection } from "../../roles";
+import { SiteReport } from "../../screens/SiteReport";
 import { Segmented } from "../../ui/Segmented";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
@@ -172,7 +173,7 @@ export default function ClientsList({ onLoaded }: { onLoaded?: (data: AdminClien
               </thead>
               <tbody>
                 {data.items.map((c) => (
-                  <Row key={c.id} c={c} mine={me?.projects?.some((p) => p.id === c.id && p.role === "owner") ?? false} payments={payments} tariffs={tariffs} />
+                  <Row key={c.id} c={c} payments={payments} tariffs={tariffs} mine={me?.projects?.some((p) => p.id === c.id && p.role === "owner") ?? false} />
                 ))}
               </tbody>
             </table>
@@ -191,14 +192,16 @@ export default function ClientsList({ onLoaded }: { onLoaded?: (data: AdminClien
   );
 }
 
-function Row({ c, mine, payments, tariffs }: { c: AdminClient; mine: boolean; payments: ReturnType<typeof useClientPayments>; tariffs: ReturnType<typeof useTariffs> }) {
+/** mine: сайт ведет сам сотрудник. Группу для отчета подключает только владелец сайта, чужому сервер откажет. */
+function Row({ c, payments, tariffs, mine }: { c: AdminClient; mine: boolean; payments: ReturnType<typeof useClientPayments>; tariffs: ReturnType<typeof useTariffs> }) {
+  const [group, setGroup] = useState(false);
   const domain = domainOf(c.site_url);
   const o = c.owner;
   const ownerState = ownerStateOf(c);
   // показываем подтвержденную почту, иначе адрес из Яндекс ID с пометкой; «ждет кода» и «нет» словами, без адреса
   const shown = o?.email ?? (ownerState === "yandex_only" ? o?.yandex_email ?? null : null);
   const state = OWNER_STATE[ownerState];
-  return (
+  return <>
     <tr>
       <td className="card-title" data-label="Клиент">
         <span className="stack cl-tight">
@@ -242,6 +245,7 @@ function Row({ c, mine, payments, tariffs }: { c: AdminClient; mine: boolean; pa
         <span className="stack cl-tight">
           <Sources c={c} />
           <span className="xs"><span className="muted">Публикация: </span><PublishBadge state={c.publish} noSite={!c.site_url} /></span>
+          {mine && c.site_url && <button type="button" className="btn ghost sm cl-group" aria-expanded={group} aria-label={`Группа Telegram для отчета ${domain ?? c.name}`} onClick={() => setGroup((x) => !x)}>Группа для отчета</button>}
         </span>
       </td>
       <td data-label="Тариф и оплата"><PlanCell c={c} payments={payments} tariffs={tariffs} /></td>
@@ -253,5 +257,6 @@ function Row({ c, mine, payments, tariffs }: { c: AdminClient; mine: boolean; pa
         </span>
       </td>
     </tr>
-  );
+    {group && c.site_url && <tr className="cl-group-row"><td colSpan={6}><SiteReport projectId={c.id} host={c.site_url} owner groupsOnly onClose={() => setGroup(false)} /></td></tr>}
+  </>;
 }

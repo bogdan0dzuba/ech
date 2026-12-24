@@ -25,6 +25,7 @@ import { onSetupChanged } from "../siteSetup";
 import type { ChannelState } from "./channelState";
 import { isStaff, useNextStep } from "./nextStep";
 import { NowStep } from "./NowStep";
+import { ReportGroup, reportGroupShown } from "./ReportGroup";
 import { TelegramAccess } from "./TelegramAccess";
 import { VkAccess } from "./VkAccess";
 import "./connections-screen.css";
@@ -182,6 +183,7 @@ export function Connections() {
   const staff = isStaff(me);
   const [tg, setTg] = useState<ChannelState>(CHANNEL_LOADING);
   const [vk, setVk] = useState<ChannelState>(CHANNEL_LOADING);
+  const [group, setGroup] = useState<ChannelState>(CHANNEL_LOADING);
   // Ссылку создали или отозвали, настройку запустили: дело на сейчас могло смениться.
   const [asks, setAsks] = useState(0);
   useEffect(() => {
@@ -257,10 +259,12 @@ export function Connections() {
   // ключ: при смене проекта код и найденный канал сбрасываются
   const telegramKey = `${me.client.id}:${me.membership_role}:${Boolean(me.support)}`;
   const vkKey = `vk:${telegramKey}`;
+  const reportKey = `report:${telegramKey}:${me.site?.url ?? ""}`;
   const channels = [
     !staff && (
       <div key="social" className="cx-social">
         <TelegramAccess key={telegramKey} />
+        <ReportGroup key={reportKey} />
         <VkAccess key={vkKey} />
       </div>
     ),
@@ -313,6 +317,11 @@ export function Connections() {
             <ChannelRow id="telegram" title="Telegram-канал" state={tg}>
               <TelegramAccess key={telegramKey} onState={setTg} />
             </ChannelRow>
+            {reportGroupShown(me) && (
+              <ChannelRow id="report-group" title="Группа Telegram для отчета" note="Недельный отчет клиенту, по желанию" state={group}>
+                <ReportGroup key={reportKey} onState={setGroup} />
+              </ChannelRow>
+            )}
             <ChannelRow id="vk" title="Сообщество ВКонтакте" state={vk}>
               <VkAccess key={vkKey} onState={setVk} />
             </ChannelRow>
@@ -355,7 +364,7 @@ const CHANNEL_BADGE: Record<ChannelState["status"], { label: string; tone?: Tone
 };
 
 /** Канал для анонсов строкой того же списка: карточка раскрывается здесь же и по ссылке `/connect#telegram`. Свернутая остается на странице и знает состояние. */
-function ChannelRow({ id, title, state, children }: { id: "telegram" | "vk"; title: string; state: ChannelState; children: React.ReactNode }) {
+function ChannelRow({ id, title, note = "Анонсы статей, по желанию", state, children }: { id: "telegram" | "vk" | "report-group"; title: string; note?: string; state: ChannelState; children: React.ReactNode }) {
   const { hash, key } = useLocation();
   const [open, setOpen] = useState(hash === `#${id}`);
   useEffect(() => {
@@ -369,7 +378,7 @@ function ChannelRow({ id, title, state, children }: { id: "telegram" | "vk"; tit
         {state.status === "active" ? CHECK : warn ? BANG : null}
       </span>
       <h3 className="cx-name">{title}</h3>
-      <p className="cx-note">{state.name ?? "Анонсы статей, по желанию"}</p>
+      <p className="cx-note">{state.name ?? note}</p>
       <span className={`badge ${badge.tone ?? ""} st-${badge.state}`}>{badge.label}</span>
       <span className="cx-act">
         <button className="cx-link" aria-expanded={open} aria-controls={`b-${id}`} aria-label={`${title}: ${open ? "свернуть" : "открыть"}`} onClick={() => setOpen((x) => !x)}>

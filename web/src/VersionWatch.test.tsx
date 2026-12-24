@@ -2,6 +2,7 @@ import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkVersion, createVersionState, reloadOnce } from "./appVersion";
+import * as screenLoad from "./screenLoad";
 import VersionWatch from "./VersionWatch";
 
 const A = "a".repeat(40);
@@ -166,5 +167,30 @@ describe("VersionWatch", () => {
     expect(reload).toHaveBeenCalledTimes(1);
     expect(first.defaultPrevented).toBe(true);
     expect(second.defaultPrevented).toBe(false);
+  });
+
+  it("сбой запаса экранов и работа без интернета страницу не перезагружают", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => reply(A)));
+    const reload = vi.fn();
+    render(
+      <MemoryRouter>
+        <VersionWatch st={createVersionState(A)} reload={reload} />
+      </MemoryRouter>,
+    );
+    await act(async () => undefined);
+    const fail = () => {
+      const e = new Event("vite:preloadError", { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const ahead = vi.spyOn(screenLoad, "onlyAhead").mockReturnValue(true);
+    expect(fail()).toBe(false);
+    ahead.mockRestore();
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    expect(fail()).toBe(false);
+    online.mockRestore();
+    expect(reload).not.toHaveBeenCalled();
+    expect(fail()).toBe(true); // попытка не потрачена
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 });

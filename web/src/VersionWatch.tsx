@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
+import { onlyAhead } from "./screenLoad";
 import { checkVersion, reloadOnce, versionState, type VersionState } from "./appVersion";
 
 function session(): Storage | null {
@@ -48,7 +49,9 @@ export default function VersionWatch({ st = versionState, reload = reloadPage }:
     // чанк прежней версии удален выкатом (например, админка): страница загружается заново один раз
     // исходную ошибку глушим, только если перезагрузка началась: иначе lazy упал бы с непонятной ошибкой (приемка, С2);
     // отметка по своей версии, чтобы сбой чанка следующей версии в той же вкладке тоже перезагружал
+    // без интернета перезагрузка заменила бы кабинет страницей ошибки браузера: о связи скажет CrashGuard
     const onChunk = (e: Event) => {
+      if (onlyAhead() || !navigator.onLine) return;
       if (reloadOnce(st.newer ?? `chunk-${st.mine}`, session(), () => reloadRef.current())) e.preventDefault();
     };
     document.addEventListener("visibilitychange", onShow);

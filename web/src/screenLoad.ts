@@ -1,0 +1,98 @@
+import { type ComponentType, createElement, lazy, useState } from "react";
+
+/**
+ * Экраны кабинета отдельными файлами: первый вход качает каркас и один нужный экран, а не все сразу.
+ * Ключ это первый сегмент адреса (App.tsx), поэтому код экрана запрашивается сразу, не дожидаясь ответа о сеансе.
+ */
+const home = () => import("./screens/Home");
+const profile = () => import("./screens/CompanyProfile");
+
+export const LOAD = {
+  "": home,
+  overview: home,
+  sites: () => import("./screens/MySites"),
+  analytics: () => import("./screens/Analytics"),
+  month: () => import("./screens/MonthlyReport"),
+  ai: () => import("./screens/AiVisibility"),
+  articles: () => import("./screens/Articles"),
+  article: () => import("./screens/ArticleView"),
+  strategy: () => import("./screens/Strategy"),
+  published: () => import("./screens/Published"),
+  settings: () => import("./screens/Settings"),
+  brief: profile,
+  notifications: () => import("./screens/Notify"),
+  connect: () => import("./screens/Connect"),
+  health: () => import("./screens/SiteHealth"),
+  plan: () => import("./screens/SitePlan"),
+  edit: () => import("./screens/SiteEdit"),
+  guides: () => import("./screens/Guide"),
+  help: () => import("./screens/Help"),
+};
+
+/** Какой файл нужен адресу; null: адрес без экрана (вход, админка со своей загрузкой, чужой адрес). */
+export function screenOf(pathname: string): keyof typeof LOAD | null {
+  const [first = "", second] = pathname.split("/").filter(Boolean);
+  if (first === "analytics" && second === "months") return "month";
+  if (first === "articles" && second) return "article";
+  return Object.hasOwn(LOAD, first) && first !== "month" && first !== "article" ? (first as keyof typeof LOAD) : null;
+}
+
+let ahead = 0;
+let opening = 0;
+/** Грузится только запас: его сбой не повод перезагружать страницу (VersionWatch), человек этот экран не открывал. */
+export const onlyAhead = () => ahead > 0 && opening === 0;
+
+const ready = new Map<unknown, unknown>();
+
+async function fetched<T>(load: () => Promise<T>): Promise<T> {
+  const got = await load();
+  ready.set(load, got);
+  return got;
+}
+
+/** Файл экрана, который человек открыл. */
+export async function open<T>(load: () => Promise<T>): Promise<T> {
+  opening += 1;
+  try {
+    return await fetched(load);
+  } finally {
+    opening -= 1;
+  }
+}
+
+/** Экран для маршрута. Файл уже здесь: рисуется сразу, иначе место экрана занимает заглушка (Suspense в Layout). */
+export function screen<M>(load: () => Promise<M>, pick: (m: M) => ComponentType): ComponentType {
+  const Late = lazy(() => open(load).then((m) => ({ default: pick(m) })));
+  return function Screen() {
+    const [Shown] = useState<ComponentType>(() => (ready.has(load) ? pick(ready.get(load) as M) : Late));
+    return createElement(Shown);
+  };
+}
+
+async function loadAhead(load: () => Promise<unknown>): Promise<void> {
+  ahead += 1;
+  try {
+    await fetched(load);
+  } catch {
+    // понадобится экран: загрузим снова и тогда скажем о сбое
+  } finally {
+    ahead -= 1;
+  }
+}
+
+/** Экран открытого адреса сразу, остальные после него и по одному: переход по меню потом не ждет сети. */
+export function loadScreens(pathname: string, later: (run: () => void) => void = whenQuiet): void {
+  const now = screenOf(pathname);
+  // о сбое скажет сам экран, когда дойдет до отрисовки
+  const first = now === null ? Promise.resolve() : open<unknown>(LOAD[now]).catch(() => undefined);
+  if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+  void first.then(() => later(async () => {
+    for (const load of new Set(Object.values(LOAD))) await loadAhead(load);
+  }));
+}
+
+function whenQuiet(run: () => void): void {
+  const wait = () => setTimeout(run, 3000);
+  if (document.readyState === "complete") wait();
+  else window.addEventListener("load", wait, { once: true });
+}

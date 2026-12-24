@@ -1078,7 +1078,11 @@ export const scenarios = {
     await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).waitFor();
     check(await page.locator(".badge", { hasText: "Отозвано" }).isVisible(), "статус «Отозвано»");
     await go("/");
-    await page.getByText(/Доступ к Яндексу отозван/).first().waitFor();
+    // причина живет в сложенном блоке; снаружи она мелькала только до загрузки чисел, и ожидание зависело от скорости
+    await page.getByText(/Яндекс не подключен/).first().waitFor();
+    const more = page.locator("details.v10-more");
+    await more.locator("> summary").click();
+    await more.getByText(/Доступ к Яндексу отозван/).first().waitFor();
   },
 
   async member({ page, check, go, noOverflow, noYo, shot, start }) {

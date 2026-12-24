@@ -551,7 +551,7 @@ def _paused(db: Session, site_id, by_wp: bool) -> bool:
         .order_by(PageImprove.ended_at.desc()).limit(20)).all()
     # возврат без итога: сайт так и не показал новый заголовок (improve_wp.progress, hidden)
     if any((status == "stopped" or result is None and reason in ("returned", "not_returned"))
-           and at > now() - PAUSE_FAILED for status, result, at, reason in ended):
+           and at is not None and at > now() - PAUSE_FAILED for status, result, at, reason in ended):
         return True
     known = [(result, at) for _, result, at, _ in ended if result in ("better", "worse", "same")][:2]
     return len(known) == 2 and all(r == "worse" for r, _ in known) \

@@ -46,10 +46,10 @@ describe("Разрешение на старые записи", () => {
     expect(screen.getByRole("button", { name: "Выключить правку старых записей" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("улучшаем сами");
     fireEvent.click(screen.getByRole("checkbox", { hidden: true }));
-    fireEvent.click(screen.getByText("Разрешить правку старых записей"));
+    fireEvent.click(screen.getByText("Разрешить менять заголовки самим"));
     await waitFor(() => expect(setOldPosts).toHaveBeenCalledWith(true, { version: OLD_POSTS_VERSION, site: "https://example.ru" }));
     expect(await screen.findByText(/заголовки слабых записей мы улучшаем сами/)).toBeTruthy();
-    expect(screen.queryByText("Разрешить правку старых записей")).toBeNull();
+    expect(screen.queryByText("Разрешить менять заголовки самим")).toBeNull();
   });
 
   it("отказ сервера виден рядом с кнопкой", async () => {

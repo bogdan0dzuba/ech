@@ -2157,7 +2157,7 @@ GA4: текущий день;
 - **GET /api/site/edit, PUT /api/site/edit/permission, POST /api/site/edit/proposals, POST /api/site/edit/{id}/approve, /reject, /rollback, /check**
   Что делает: безопасная правка сайта клиента на WordPress (Issue #365, решение 109).
   GET: читают все участники клиента и админ в режиме «поддержка»;
-  ответ `{available, reason (no_site, not_wordpress, no_access), enabled, site_url (сайт, к которому относится разрешение), note, limits {per_day, used_today, proposals_per_hour, open, title_max, excerpt_max}, posts (опубликованные нами записи: publication_id, post_id, url, article_title), edits (последние 30: id, post_url, field, before, after, basis, status, status_text, error, before_sha, сроки, can_approve, can_reject, can_rollback, can_check), journal (последние 50 событий)}`;
+  ответ `{available, reason (no_site, not_wordpress, no_access), enabled, site_url (сайт, к которому относится разрешение), note, limits {per_day, used_today, proposals_per_hour, open, title_max, excerpt_max}, posts (опубликованные нами записи: publication_id, post_id, url, article_title), edits (последние 200: id, post_url, field, before, after, basis, status, status_text, error, before_sha, сроки, can_approve, can_reject, can_rollback, can_check), journal (последние 50 событий)}`;
   сайт при GET не вызывается.
   Остальное только владелец клиента.
   PUT permission `{enabled, confirm, site}`: включение требует `confirm: true` (иначе 422 `confirm_required`) и адрес сайта, который человек видел рядом с условиями (`site_url` из GET;

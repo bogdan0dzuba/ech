@@ -45,7 +45,7 @@ export function OldPostsConsent() {
             <ul className="small stack" style={{ margin: 0, paddingLeft: 18 }}>{OLD_POSTS_TERMS.map((t) => <li key={t}>{t}</li>)}</ul>
             {site && <p className="small" style={{ overflowWrap: "anywhere" }}>Разрешение для сайта <b>{readableSite(site) ?? site}</b>.</p>}
             <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgreed(e.target.checked ? site : null)} />{OLD_POSTS_LABEL}</label>
-            <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => void change(true)}>Разрешить правку старых записей</button></div>
+            <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => void change(true)}>{allowed ? "Разрешить менять заголовки самим" : "Разрешить правку старых записей"}</button></div>
           </div>
         </details>
       )}

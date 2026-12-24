@@ -1359,3 +1359,31 @@ def test_new_title_differs_but_keeps_the_topic(title, code):
     with pytest.raises(pe.Refused) as r:
         pi.check_text(row, title, None)
     assert r.value.code == code
+
+
+# ---- общий выключатель на сервере (Issue #1635) --------------------------------------------------------------------
+
+@pytest.mark.parametrize("name,off", [("ECHO_PAGE_IMPROVE", (False, True, True)),
+                                      ("ECHO_PAGE_EDIT_SWEEP", (False, False, False))])
+def test_server_switch_stops_the_sweeps(monkeypatch, name, off):
+    from echo_api import page_merge
+
+    class Quiet:
+        def __init__(self, **kw):
+            pass
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return False
+
+    modules = (pi, pe, page_merge)
+    for m in modules:
+        monkeypatch.setattr(m, "_sweeper", None)
+        monkeypatch.setattr(m.threading, "Thread", Quiet)
+    for n in ("ECHO_PAGE_IMPROVE", "ECHO_PAGE_EDIT_SWEEP"):
+        monkeypatch.delenv(n, raising=False)
+    assert tuple(m.start_sweeper() for m in modules) == (True, True, True)
+    monkeypatch.setenv(name, "off")
+    assert tuple(m.start_sweeper() for m in modules) == off

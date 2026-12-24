@@ -57,7 +57,7 @@ class Verdict(unittest.TestCase):
     def test_too_few_runs_give_no_verdict(self):
         for now, before in ((4, 9), (9, 4)):
             lines, slower = ci_times.verdict(runs(now, machine=9000), runs(before))
-            self.assertFalse(slower)
+            self.assertIsNone(slower)
             self.assertIn("рано", lines[0])
 
 
@@ -100,12 +100,16 @@ class Timings(unittest.TestCase):
 class Main(unittest.TestCase):
     """Поддельный GitHub: сутки до недельной границы считаются прошлой неделей."""
 
-    def run_main(self, *args, now=170, before=170, logs=9, broken=False):
+    def run_main(self, *args, now=170, before=170, logs=9, broken=False, empty=False, garbled=False):
         start = datetime.now(timezone.utc)
 
         def gh(path):
             if broken:
                 raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+            if garbled:
+                return "<html>502</html>"
+            if empty and "event=pull_request" in path:
+                return json.dumps({"workflow_runs": []})
             if "/logs" in path:
                 n = int(path.split("/jobs/")[1].split("/")[0])
                 return log({**DATA, "run_id": str(n)}) if n <= logs else "без замеров"
@@ -132,6 +136,15 @@ class Main(unittest.TestCase):
         self.assertEqual(self.run_main(before=230)[0], 0)  # стало быстрее
         code, text, _ = self.run_main(broken=True)
         self.assertEqual((code, "HTTP 502" in text), (2, True))  # сбой GitHub это не замедление
+
+    def test_nothing_to_compare_is_not_a_good_result(self):
+        for logs in (9, 0):
+            code, text, _ = self.run_main(empty=True, logs=logs)
+            self.assertEqual((code, "Сравнивать рано" in text), (2, True))
+
+    def test_unreadable_answer_is_not_a_slowdown(self):
+        code, text, _ = self.run_main(garbled=True)
+        self.assertEqual((code, "не измерена" in text), (2, True))
 
     def test_weights_are_written_only_when_asked(self):
         self.assertIsNone(self.run_main()[2])

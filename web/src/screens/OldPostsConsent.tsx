@@ -33,7 +33,7 @@ export function OldPostsConsent() {
     <div className="stack" data-role="old-posts">
       {state.old.allowed ? (
         <>
-          <p className="small">Правка старых записей разрешена: заголовок и краткое описание меняет сотрудник Echo AI. <Link to="/edit">Что изменено</Link></p>
+          <p className="small">Правка старых записей разрешена: заголовок, краткое описание и внутренние ссылки меняет сотрудник Echo AI. <Link to="/edit">Что изменено</Link></p>
           <div><button type="button" className="btn sm" disabled={busy} onClick={() => void change(false)}>Выключить правку старых записей</button></div>
         </>
       ) : (

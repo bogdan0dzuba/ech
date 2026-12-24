@@ -2934,12 +2934,14 @@ const SITE_EDIT_STATUSES: SiteEditStatus[] = ["proposed", "applying", "verified"
 /** Одна правка. Неизвестное состояние читается как «unknown» (нужна проверка), кнопки без явного true выключены. */
 export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
   const o = asObj(raw);
+  const link = o.link && typeof o.link === "object" ? asObj(o.link) : null;
   return {
     id: str(o.id),
     publication_id: str(o.publication_id),
     old: o.old === true,
     post_url: str(o.post_url),
-    field: o.field === "excerpt" ? ("excerpt" as SiteEditField) : "title",
+    field: o.field === "excerpt" || o.field === "link" ? (o.field as SiteEditField) : "title",
+    link: link && { url: str(link.url), title: str(link.title), words: str(link.words), before: str(link.before), after: str(link.after), line: link.line === true },
     before: str(o.before),
     after: str(o.after),
     basis: str(o.basis),

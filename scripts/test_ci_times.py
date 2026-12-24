@@ -41,23 +41,23 @@ class Verdict(unittest.TestCase):
     def test_growth_over_the_limit_is_named(self):
         for key in ("machine", "part"):
             base = runs(1)[0][key]
-            lines, slower = ci_times.verdict(runs(5, **{key: base * 1.21}), runs(5))
+            lines, slower = ci_times.verdict(runs(15, **{key: base * 1.21}), runs(15))
             self.assertTrue(slower)
             self.assertEqual(sum("МЕДЛЕННЕЕ" in line for line in lines), 1)
-            self.assertFalse(ci_times.verdict(runs(5, **{key: base * 1.19}), runs(5))[1])
+            self.assertFalse(ci_times.verdict(runs(15, **{key: base * 1.19}), runs(15))[1])
 
     def test_queue_is_not_our_slowdown(self):
-        lines, slower = ci_times.verdict(runs(5, wall=900), runs(5))
+        lines, slower = ci_times.verdict(runs(15, wall=900), runs(15))
         self.assertFalse(slower)
         self.assertIn("весь прогон с очередью: 900 с, было 250 с (+260%)", lines)
 
     def test_one_odd_run_does_not_decide(self):
-        self.assertFalse(ci_times.verdict(runs(4) + runs(1, machine=9000), runs(5))[1])
+        self.assertFalse(ci_times.verdict(runs(14) + runs(1, machine=9000), runs(15))[1])
 
     def test_too_few_runs_give_no_verdict(self):
-        for now, before in ((4, 9), (9, 4)):
+        for now, before in ((14, 19), (19, 14)):
             lines, slower = ci_times.verdict(runs(now, machine=9000), runs(before))
-            self.assertFalse(slower)
+            self.assertIsNone(slower)
             self.assertIn("рано", lines[0])
 
 
@@ -100,12 +100,18 @@ class Timings(unittest.TestCase):
 class Main(unittest.TestCase):
     """Поддельный GitHub: сутки до недельной границы считаются прошлой неделей."""
 
-    def run_main(self, *args, now=170, before=170, logs=9, broken=False):
+    def run_main(self, *args, now=170, before=170, logs=9, broken=False, empty=False, garbled=None, main_broken=False):
         start = datetime.now(timezone.utc)
 
         def gh(path):
             if broken:
                 raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+            if garbled:
+                return garbled
+            if main_broken and "branch=main" in path:
+                raise subprocess.TimeoutExpired("gh", 60)
+            if empty and "event=pull_request" in path:
+                return json.dumps({"workflow_runs": []})
             if "/logs" in path:
                 n = int(path.split("/jobs/")[1].split("/")[0])
                 return log({**DATA, "run_id": str(n)}) if n <= logs else "без замеров"
@@ -117,7 +123,7 @@ class Main(unittest.TestCase):
                 return json.dumps({"workflow_runs": [{**RUN, "id": n} for n in range(1, 10)]})
             until = datetime.fromisoformat(path.split("..")[1].split("&")[0])
             old = (start - until).total_seconds() > 6.5 * 86400
-            return json.dumps({"workflow_runs": [{**RUN, "id": 100 if old else 1}]})
+            return json.dumps({"workflow_runs": [{**RUN, "id": 100 if old else 1}] * 3})
 
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as d, mock.patch.object(ci_times, "gh", gh), contextlib.redirect_stdout(out):
@@ -132,6 +138,23 @@ class Main(unittest.TestCase):
         self.assertEqual(self.run_main(before=230)[0], 0)  # стало быстрее
         code, text, _ = self.run_main(broken=True)
         self.assertEqual((code, "HTTP 502" in text), (2, True))  # сбой GitHub это не замедление
+
+    def test_nothing_to_compare_is_not_a_good_result(self):
+        for logs in (9, 0):
+            code, text, _ = self.run_main(empty=True, logs=logs)
+            self.assertEqual((code, "Сравнивать рано" in text), (2, True))
+
+    def test_unreadable_answer_is_not_a_slowdown(self):
+        for answer in ("<html>502</html>", "[]", "null", '{"workflow_runs": null}', "{}"):
+            code, text, _ = self.run_main(garbled=answer)
+            self.assertEqual((code, "не измерена" in text), (2, True), answer)
+
+    def test_slowdown_is_kept_when_the_logs_fail(self):
+        for args in ((), ("--weights",)):
+            code, text, _ = self.run_main(*args, now=230, main_broken=True)
+            self.assertEqual((code, "МЕДЛЕННЕЕ" in text), (1, True))
+        self.assertEqual(self.run_main(main_broken=True)[0], 0)
+        self.assertEqual(self.run_main("--weights", main_broken=True)[0], 2)
 
     def test_weights_are_written_only_when_asked(self):
         self.assertIsNone(self.run_main()[2])

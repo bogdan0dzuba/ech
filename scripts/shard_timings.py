@@ -46,7 +46,7 @@ def weights(runs):
             samples.setdefault(f, []).append(sum(phases.values()))
     if not samples:
         raise ValueError("Нет замеров")
-    return {"source": "Медиана суммы setup, call и teardown по запускам",
+    return {"source": "Медиана суммы setup, call и teardown по запускам из runs. Обновить: python3 scripts/ci_times.py --weights",
             "runs": sorted(seen),
             "seconds": {f: round(median(v), 4) for f, v in sorted(samples.items())}}
 

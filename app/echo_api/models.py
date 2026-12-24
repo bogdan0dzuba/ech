@@ -2280,6 +2280,8 @@ class BankFeed(Base):
     code_expires_at: Mapped[datetime | None] = _ts(nullable=True)
     tg_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     linked_at: Mapped[datetime | None] = _ts(nullable=True)
+    # чей это чат: перестал быть суперадмином, приходы туда больше не идут
+    linked_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     started_at: Mapped[datetime | None] = _ts(nullable=True)  # первый полный проход: раньше ничего не шлем
     ok_at: Mapped[datetime | None] = _ts(nullable=True)  # последний проход, в котором прочитано и отправлено все
     error: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -2292,7 +2294,7 @@ class BankFeed(Base):
 
 
 class BankIncomeSeen(Base):
-    """Показанные поступления: только sha256 от номера счета и номера операции (bank_income), хранится 60 дней."""
+    """Показанные поступления, 60 дней: sha256 номера счета и операции и HMAC содержания (bank_income._plan)."""
 
     __tablename__ = "bank_income_seen"
     op_sha256: Mapped[bytes] = mapped_column(LargeBinary, primary_key=True)

@@ -59,6 +59,12 @@ export const ACTION_LABEL: Record<string, string> = {
   "team_alert.linked": "Подключен чат оповещений",
   "team_alert.unlink": "Чат оповещений отключен",
   "team_alert.blocked": "Бот удален из чата оповещений",
+  "bank_feed.token": "Сохранен токен банка",
+  "bank_feed.show_payer": "Изменен показ плательщика в приходах",
+  "bank_feed.code": "Выдан код для чата приходов",
+  "bank_feed.linked": "Подключен чат приходов",
+  "bank_feed.unlinked": "Чат приходов отключен",
+  "bank_feed.remove": "Приходы на счет отключены, токен банка стерт",
 };
 
 const GROUPS = [
@@ -68,6 +74,7 @@ const GROUPS = [
   { id: "ai_key", label: "Ключи ИИ" },
   { id: "notify_bot", label: "Telegram-бот" },
   { id: "team_alert", label: "Чат оповещений команды" },
+  { id: "bank_feed", label: "Приходы на счет" },
   { id: "audit_lead", label: "Заявки аудита" },
   { id: "audit_consent", label: "Согласие на сбор контактов" },
   { id: "ai_probe", label: "Замеры нейросетей" },

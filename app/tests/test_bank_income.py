@@ -146,6 +146,96 @@ def test_same_operation_id_on_two_accounts_and_pages(db, tg, bank, feed):
     assert go(db, tg, bank)["sent"] == 6
 
 
+@pytest.mark.parametrize("when", ["%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT00:00:00Z"])  # время или только дата
+def test_changed_operation_id_is_not_a_second_income(db, tg, bank, feed, when):
+    go(db, tg, bank)
+    at = {"operationDate": now().strftime(when)}
+    bank.ops[RS] = [op("evening", **at)]
+    assert go(db, tg, bank)["sent"] == 1
+    bank.ops[RS] = [op("morning", **at)]
+    assert go(db, tg, bank)["sent"] == 0
+    bank.ops[RS].append(op("twin", **at))  # второй настоящий такой же платеж
+    assert go(db, tg, bank)["sent"] == 1
+    bank.ops[RS] = [op("x", **at), op("y", **at)]  # сменились оба номера
+    assert go(db, tg, bank)["sent"] == 0
+    bank.ops[RS].append(op("other", **{**at, "payPurpose": "Оплата по счету 8"}))
+    bank.ops[BOX] = [op("box", **at)]  # другой счет это другой приход
+    assert go(db, tg, bank)["sent"] == 2
+
+
+def test_changed_id_of_income_from_before_the_link(db, tg, bank, feed):
+    at = {"operationDate": ago(minutes=5)}
+    bank.ops[RS] = [op("evening", **at)]
+    assert go(db, tg, bank)["baseline"] == 1
+    bank.ops[RS] = [op("morning", **at)]
+    assert go(db, tg, bank)["sent"] == 0
+
+
+def test_without_date_only_the_id_counts(db, tg, bank, feed):
+    go(db, tg, bank)
+    for name in ("a", "b"):  # такой же платеж через неделю не должен пропасть
+        bank.ops[RS] = [op(name, operationDate=None)]
+        assert go(db, tg, bank)["sent"] == 1
+
+
+def test_new_encryption_key_does_not_repeat_or_forget(db, tg, bank, feed, monkeypatch):
+    go(db, tg, bank)
+    at = {"operationDate": ago(seconds=0)}
+    bank.ops[RS] = [op("evening", **at)]
+    assert go(db, tg, bank)["sent"] == 1
+    bank.ops[RS] = [op("midnight", **at)]
+    assert go(db, tg, bank)["sent"] == 0
+    monkeypatch.setattr(bank_income.crypto, "derive", lambda _label: b"n" * 32)
+    assert go(db, tg, bank)["sent"] == 0
+    bank.ops[RS] = [op("morning", **at)]
+    assert go(db, tg, bank)["sent"] == 0
+
+
+@pytest.mark.parametrize("spoil", ["role", "disabled"])
+def test_former_owner_gets_nothing(db, tg, bank, feed, spoil):
+    go(db, tg, bank)
+    if spoil == "role":
+        feed.platform_role = "admin"
+    else:
+        feed.disabled_at = now()
+    db.commit()
+    bank.ops[RS] = [op("a")]
+    assert go(db, tg, bank) == {"owner_changed": 1}
+    assert texts(tg) == [] and bank_income.chat_id(db) is None
+
+
+def test_unreadable_token_is_not_blamed_on_the_bank(db, tg, bank, feed):
+    db.execute(update(BankFeed).values(token_enc=b"broken"))
+    db.commit()
+    go(db, tg, bank)
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_KEY]
+
+
+def test_bank_is_asked_over_ipv4_only(monkeypatch):
+    server = socket.create_server(("127.0.0.1", 0))
+    v6 = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", server.getsockname()[1], 0, 0))
+    v4 = (socket.AF_INET, socket.SOCK_STREAM, 6, "", server.getsockname())
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [v6, v4])
+    peers = []
+
+    class Seen(Exception):
+        pass
+
+    def wrap(_self, sock, **_k):
+        peers.append(sock.family)
+        raise Seen
+
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap)
+    with pytest.raises(Seen):
+        bank_api.https_transport("/", {})
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [v6])
+    with pytest.raises(OSError):
+        bank_api.https_transport("/", {})
+    server.close()
+    assert peers == [socket.AF_INET]
+
+
 def test_unsent_income_is_repeated(db, tg, bank, feed):
     go(db, tg, bank)
     before = db.get(BankFeed, "bank").ok_at
@@ -328,7 +418,7 @@ def test_new_link_starts_over(db, tg, bank, feed):
     assert (counts["baseline"], counts["sent"]) == (1, 1)
 
 
-@pytest.mark.parametrize("spoil", ["expired", "demoted", "bot_changed", "wrong"])
+@pytest.mark.parametrize("spoil", ["expired", "demoted", "new_owner", "bot_changed", "wrong"])
 def test_code_that_must_not_work(db, tg, bank, feed, spoil):
     code, _ = bank_income.issue(db, feed)
     if spoil == "expired":
@@ -336,6 +426,10 @@ def test_code_that_must_not_work(db, tg, bank, feed, spoil):
     elif spoil == "demoted":
         feed.platform_role = "admin"
         db.flush()
+    elif spoil == "new_owner":
+        feed.platform_role = "admin"
+        db.flush()
+        bank_income.set_show_payer(db, make_user(db, "next", role="super_admin"), True)
     elif spoil == "bot_changed":
         bank_income.unlink(db)
     else:
@@ -425,7 +519,7 @@ def put_token(client, token=BANK_TOKEN):
 
 
 def test_screen_flow(admin, db, tg):
-    assert admin.get(URL).json()["configured"] is False
+    assert admin.get(URL).json()["configured"] is False and admin.get(URL).json()["server_ip"] == "159.194.252.11"
     assert admin.post(URL + "/code", headers=HEADERS).json() == {"error": "bank_not_configured"}
     r = put_token(admin)
     assert r.status_code == 200 and [a["last4"] for a in r.json()["accounts"]] == ["1111", "2222"]

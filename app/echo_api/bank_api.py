@@ -62,7 +62,9 @@ class Income:
 
 
 def https_transport(path: str, headers: dict) -> "tuple[int, bytes]":
-    conn = http.client.HTTPSConnection(HOST, 443, timeout=TIMEOUT, context=ssl.create_default_context())
+    # source_address: только IPv4, токен у банка ограничен IPv4-адресом нашего сервера
+    conn = http.client.HTTPSConnection(HOST, 443, timeout=TIMEOUT, context=ssl.create_default_context(),
+                                       source_address=("0.0.0.0", 0))
     try:
         conn.connect()
         return _exchange(conn, path, headers, TIMEOUT)

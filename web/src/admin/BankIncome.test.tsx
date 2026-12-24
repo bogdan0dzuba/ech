@@ -6,7 +6,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type BankIncome as Feed } from "../api/types";
 import BankIncome from "./BankIncome";
 
-const off: Feed = { configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, started: false, error: null, ok_at: null, accounts: [] };
+const off: Feed = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, started: false, error: null, ok_at: null, accounts: [] };
 const saved: Feed = { ...off, configured: true, key_hint: "…6789", accounts: [{ name: "Копилка", last4: "2222", error: null }] };
 const on: Feed = { ...saved, linked: true, started: true, ok_at: "2026-12-24T10:00:00Z" };
 const CODE = { link: "https://t.me/echo_bot?start=bank-AbCdEfGhIjKlMnOpQrStUv", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
@@ -29,6 +29,8 @@ async function show(over: Record<string, unknown>, onReauth = vi.fn()) {
 describe("админка: приходы на счет", () => {
   it("токен сохраняется, поле исчезает, дальше предлагают чат", async () => {
     const api = await show({});
+    expect(screen.getByLabelText("Токен Т-Банка").getAttribute("aria-describedby")).toBe("bi-token-h");
+    expect(document.getElementById("bi-token-h")!.textContent).toContain("адрес сервера Echo AI 192.0.2.7");
     await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "  t.secret-token-0123456789 ");
     await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
     expect(api.setBankToken).toHaveBeenCalledWith("t.secret-token-0123456789");

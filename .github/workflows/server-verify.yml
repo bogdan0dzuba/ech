@@ -163,6 +163,8 @@ jobs:
           else
             echo "echo-ctl еще нет: запуск кабинета не выполнялся"
           fi
+          # этот адрес владелец вписывает в банке при выпуске токена (решение 1599); он же в docs/dns-beget.md
+          echo "исходящий IPv4 сервера: $(ip -4 route get 1.1.1.1 2>&1 | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)"
           echo "== таймеры приложения (только сведения, не провал: включение решает решение 57 и root-apply.sh)"
           for t in echo-token-health echo-publisher echo-notify echo-audit-retention echo-backup echo-watch; do
             e=$(systemctl is-enabled $t.timer 2>&1); a=$(systemctl is-active $t.timer 2>&1)

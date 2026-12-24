@@ -1945,6 +1945,7 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
   const r = asObj(raw);
   if (typeof r.configured !== "boolean") throw new ApiRequestError("bad_response", 502);
   return {
+    server_ip: strOrNull(r.server_ip) ?? "",
     configured: r.configured,
     key_hint: strOrNull(r.key_hint) ?? "",
     linked: r.linked === true,

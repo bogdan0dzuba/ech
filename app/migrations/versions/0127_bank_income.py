@@ -30,6 +30,7 @@ def upgrade() -> None:
         sa.Column('code_expires_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('tg_chat_id', sa.BigInteger(), nullable=True),
         sa.Column('linked_at', sa.DateTime(timezone=True), nullable=True),
+        sa.Column('linked_by', sa.Uuid(), sa.ForeignKey('app_user.id', ondelete='SET NULL'), nullable=True),
         sa.Column('started_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('ok_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('error', sa.String(32), nullable=True),

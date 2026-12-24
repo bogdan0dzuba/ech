@@ -106,7 +106,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
         <h2 id="bi-h">Приходы на счет</h2>
         {feed && <Badge tone={problem ? "crit" : on ? "ok" : undefined}>{problem ? "Есть ошибка" : on ? "Включены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Когда клиент оплатил счет в Т-Банке, бот пишет вам в личные сообщения. Свои переводы не считаются.</p>
+      <p className="small muted">Когда на счет компании в Т-Банке приходят деньги, бот пишет вам в личные сообщения. Свои переводы не считаются.</p>
       {loadError && (
         <Banner kind="warn">
           {loadError} <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button>
@@ -126,7 +126,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
               </li>
             ))}
           </ul>
-          {on && <p className="small muted">{feed.ok_at ? `Проверено ${fmtDateTime(feed.ok_at)}.` : "Первая проверка пройдет в течение 5 минут. Придут только новые приходы, прежние нет."}</p>}
+          {on && <p className="small muted">{feed.ok_at ? `Проверено ${fmtDateTime(feed.ok_at)}.` : "Первая проверка пройдет в течение 5 минут. Придут приходы с этой минуты. Если банк не указывает время, то все сегодняшние."}</p>}
           <label className="check-row">
             <input type="checkbox" checked={feed.show_payer} disabled={busy} onChange={(e) => {
               const next = e.target.checked;
@@ -147,7 +147,8 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
             <input id="bi-token" type="password" className="input" value={token} onChange={(e) => setToken(e.target.value)}
               autoComplete="new-password" spellCheck={false} data-lpignore="true" data-1p-ignore="true" aria-describedby="bi-token-h" />
             <span id="bi-token-h" className="hint">
-              Т-Бизнес, «Интеграции», T-API, «Выпустить токен». Отметьте только просмотр счетов и выписки, платежи не разрешайте. Токен никому не пересылайте: вставьте только сюда.
+              Т-Бизнес, «Интеграции», T-API, «Выпустить токен». Отметьте только просмотр счетов и выписки, платежи не разрешайте.
+              {feed.server_ip && <> Банк спросит IP-адрес: впишите адрес сервера Echo AI <b>{feed.server_ip}</b>, а не свой.</>} Токен никому не пересылайте: вставьте только сюда.
             </span>
           </div>
           <div className="row">

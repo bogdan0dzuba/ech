@@ -1103,6 +1103,8 @@ export interface TeamAlertCode {
 
 /** Админка: сообщения о приходах на счет компании (Issue #1595). Сумм, токена и полных номеров счетов в ответах нет. */
 export interface BankIncome {
+  /** Адрес нашего сервера: банк просит его при выпуске токена. */
+  server_ip: string;
   configured: boolean;
   key_hint: string;
   linked: boolean;

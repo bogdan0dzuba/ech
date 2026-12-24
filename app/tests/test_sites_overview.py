@@ -125,7 +125,8 @@ def test_next_step(over, group, code, who):
 def test_waiting_step_names_yandex_reason_only_while_waiting():
     """Причину Вебмастера несет только ожидание первых данных: у прочих шагов сервиса ее нет (№1206, замечание 50)."""
     def reason(code):
-        return so._next(facts(analytics={"code": code, "who": "team", "reason": "wm_not_indexed"}), True)[1]["reason"]
+        analytics = {"code": code, "who": "team", "reason": "wm_not_indexed"}
+        return so._next(facts(analytics=analytics), True)[1].get("reason")
 
     assert reason("wait_first_data") == "wm_not_indexed"
     assert [reason(code) for code in ("data_stale", "tech_error_webmaster")] == [None, None]

@@ -11,7 +11,7 @@ describe("home.ts", () => {
   it("причины без чисел и ссылка в «Подключения»", () => {
     expect(periodReason({ status: "no_data", reason: "google_not_connected", source: "google_search" })).toEqual({ text: "Google не подключен", link: "/connect?step=google" });
     // новый сайт в Вебмастере: ожидание, а не «Источник не ответил» (№1206, замечание 50)
-    expect(periodReason({ status: "no_data", reason: "wm_not_loaded", source: "search" })).toEqual({ text: "Яндекс еще собирает данные по новому сайту, от вас ничего не нужно", link: null });
+    expect(periodReason({ status: "no_data", reason: "wm_not_loaded", source: "search" })).toEqual({ text: "Яндекс еще собирает данные по сайту, от вас ничего не нужно", link: null });
     expect(neverCollected({ status: "no_data", reason: "wm_not_indexed" })).toBe(true);
     expect(periodReason({ status: "error", reason: "internal", source: "goals" })).toEqual({ text: "Источник не ответил", link: null });
     expect(periodReason({ status: "error", reason: "forbidden", source: "search" })).toEqual({ text: "Нет доступа к данным", link: "/connect" });

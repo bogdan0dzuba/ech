@@ -11,6 +11,8 @@
 """
 import contextlib
 import datetime as dt
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +26,7 @@ from seo import gen_search, integrations_check as ic, serp_guard, spend_guard, w
 CLIENT = 'sales'  # метка в журналах расходов: не клиент кабинета, домен сюда не пишется
 APPROVED = ('2026-12-24-1',)
 MAX_SEEDS, MAX_SERP = 30, 19
+UNPAID = gen_search.UNPAID  # отказ авторизации бесплатный: запрос можно повторить
 TOP = 10  # сколько первых мест сохраняется по каждому запросу
 KEEP = dt.timedelta(days=45)
 SERP_WAIT = 25 * 60
@@ -59,11 +62,22 @@ def read_order(raw):
 
 class Store:
     """Ход одного заказа на диске. Каждая запись это {'state', ...}: sent (отправлен, исход неизвестен), wait (ждем
-    операцию), done, failed, unparsed (оплаченный ответ сохранен как есть и разбирается при следующем запуске)."""
+    операцию), done, failed, unparsed (оплаченный ответ не разобран и лежит как есть: его прочтет исправленный код)."""
 
     def __init__(self, order):
-        self.path = ic.state_dir('sales') / (order + '.json')
-        self.data = json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {'wordstat': {}, 'serp': {}, 'gen': {}}
+        self.path = ic.state_dir('sales') / (order['order'] + '.json')
+        # Полученное относится к этому сайту и регионам: под тем же номером их менять нельзя, фразы и вопросы можно.
+        about = hashlib.sha256(json.dumps([order['domain'], order['regions']]).encode()).hexdigest()
+        if not self.path.exists():
+            self.data = {'about': about, 'wordstat': {}, 'serp': {}, 'gen': {}}
+            return
+        try:
+            self.data = json.loads(self.path.read_text(encoding='utf-8'))
+            same = self.data['about'] == about
+        except (ValueError, KeyError, TypeError):
+            raise ic.CheckError('Файл хода заказа поврежден, платных запросов не было') from None
+        if not same:
+            raise ic.CheckError('Сайт или регионы заказа изменились: нужен новый номер')
 
     def put(self, part, key, **entry):
         """entry без state убирает запись: запрос не был оплачен."""
@@ -79,10 +93,21 @@ class Store:
         os.replace(tmp, self.path)
 
 
-def drop_old():
+@contextlib.contextmanager
+def alone():
+    """Один сбор на сервере: отмененная работа GitHub могла оставить прежний процесс живым, и вопросы оплатились бы дважды."""
+    with open(ic.state_dir() / 'sales.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ic.CheckError('Прошлый сбор еще идет, повторите через час') from None
+        yield
+
+
+def drop_old(order):
     now = time.time()
     for path in ic.state_dir('sales').iterdir():
-        if now - path.stat().st_mtime > KEEP.total_seconds():
+        if path.stem != order and now - path.stat().st_mtime > KEEP.total_seconds():
             path.unlink()
 
 
@@ -106,7 +131,10 @@ def demand(order, store):
                 store.put('wordstat', seed)
                 return str(error)
             except wordstat.WordstatError as error:
-                store.put('wordstat', seed, state='failed')
+                if error.status in UNPAID:
+                    store.put('wordstat', seed)
+                else:
+                    store.put('wordstat', seed, state='failed')
                 if error.status != 400:  # 400: не принята сама фраза, остальные спросить можно
                     return str(error)
                 continue
@@ -138,7 +166,10 @@ def serp_send(order, store, client):
         except yandex_search.SearchUnknown as error:
             return str(error)  # остается sent: повтор был бы второй оплатой
         except yandex_search.SearchError as error:
-            store.put('serp', key, state='failed')
+            if error.code in UNPAID:
+                store.put('serp', key)
+            else:
+                store.put('serp', key, state='failed')
             return str(error)
         store.put('serp', key, state='wait', op=op)
     return None
@@ -159,7 +190,8 @@ def serp_take(order, store, client):
         if result['state'] == 'pending':
             left += 1
             continue
-        client.ledger.mark(rows[entry['op']], result['state'])
+        if entry['op'] in rows:
+            client.ledger.mark(rows[entry['op']], result['state'])
         if result['state'] != 'done':
             store.put('serp', key, state='failed')
             continue
@@ -182,7 +214,9 @@ def positions(order, store):
 
 
 def answers(order, store):
-    """Вопросы по одному. Первый же сбой останавливает остальные: метод дорогой, а нашим ключом раньше не вызывался."""
+    """Вопросы по одному. Первый же сбой останавливает остальные: метод дорогой, а нашим ключом раньше не вызывался.
+    Старый неразобранный ответ новых вопросов не держит: деньги за него уже отданы."""
+    old = None
     ledger = gen_search.Ledger(ic.state_dir() / 'gen.sqlite')
     os.chmod(ic.state_dir() / 'gen.sqlite', 0o600)
     with contextlib.closing(ledger.conn):
@@ -191,7 +225,11 @@ def answers(order, store):
             entry = store.data['gen'].get(question)
             try:
                 if entry and entry['state'] == 'unparsed':
-                    answer = gen_search.parse(entry['raw'])
+                    try:
+                        answer = gen_search.parse(entry['raw'])
+                    except gen_search.GenError as error:
+                        old = str(error)
+                        continue
                 elif entry:
                     continue
                 else:
@@ -205,7 +243,7 @@ def answers(order, store):
                     store.put('gen', question)
                 return str(error)
             store.put('gen', question, state='done', **answer)
-    return None
+    return old
 
 
 def result(order, store, stop):
@@ -220,22 +258,32 @@ def result(order, store, stop):
             'serp': part('serp', [serp_key(q) for q in order['serp']]), 'gen': part('gen', order['questions'])}
 
 
-def main():
-    try:
-        order = read_order(sys.stdin.buffer.read(MAX_INPUT))
-        drop_old()
-        store = Store(order['order'])
+def reason_of(error):
+    """Свои слова печатаем, у чужого исключения только имя: текст и трассировка ушли бы в публичный журнал."""
+    return str(error) if isinstance(error, (ic.CheckError, ic.set_secret.SecretError)) else type(error).__name__
+
+
+def collect():
+    order = read_order(sys.stdin.buffer.read(MAX_INPUT))
+    with alone():
+        drop_old(order['order'])
+        store = Store(order)
         stop = []
         for step in (demand, answers, positions):  # сбой одного источника не мешает остальным
             try:
                 reason = step(order, store)
-            except (ic.CheckError, ic.set_secret.SecretError, OSError) as error:
-                reason = type(error).__name__ if isinstance(error, OSError) else str(error)
+            except Exception as error:
+                reason = reason_of(error)
             if reason:
                 stop.append(reason)
-        print(json.dumps(result(order, store, stop), ensure_ascii=False))
-    except (ic.CheckError, OSError, ValueError) as error:
-        print('ОШИБКА:', error if isinstance(error, ic.CheckError) else type(error).__name__, file=sys.stderr)
+        return result(order, store, stop)
+
+
+def main():
+    try:
+        print(json.dumps(collect(), ensure_ascii=False))
+    except Exception as error:
+        print('ОШИБКА:', reason_of(error), file=sys.stderr)
         return 1
     return 0
 

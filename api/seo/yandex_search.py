@@ -18,6 +18,7 @@ issuecomment-7854244529): POST https://searchapi.api.cloud.yandex.net/v2/web/sea
 """
 import base64
 import binascii
+import http.client
 import json
 import os
 import re
@@ -74,7 +75,7 @@ def _http(method, url, key, body=None):
         code = error.code
         error.close()
         raise SearchError('Search API HTTP %d' % code, code) from None
-    except OSError:
+    except (OSError, http.client.HTTPException):  # второе: ответ оборван посреди чтения
         raise SearchUnknown('Search API: нет ответа') from None
     if len(raw) > MAX_REPLY:
         raise SearchUnknown('Search API: ответ слишком большой')

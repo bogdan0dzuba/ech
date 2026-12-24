@@ -149,6 +149,62 @@ class SalesTests(unittest.TestCase):
             data = self.run_order()
         self.assertEqual((data['gen'][0]['text'], len(self.asked)), ('<html>', 2))
 
+    def test_broken_answer_does_not_hold_other_questions(self):
+        self.gen = lambda q: '[{' if q == ORDER['questions'][0] else json.dumps(ANSWER)
+        self.run_order()
+        data = self.run_order()
+        self.assertEqual(([e['state'] for e in data['gen']], len(self.asked)), (['unparsed', 'done'], 2))
+        self.assertEqual(data['stop'], ['Нейросеть Яндекса: ответ не разобран'])
+
+    def test_second_process_is_refused(self):
+        with s.alone():
+            self.assertIn('Прошлый сбор еще идет', self.run_order())
+        self.assertEqual(self.calls(), (0, 0, 0))
+        self.assertEqual(self.run_order()['stop'], [])
+
+    def test_order_keeps_its_site(self):
+        self.run_order()
+        for change in ({'domain': 'shop-b.example'}, {'regions': ['39']}):
+            self.assertIn('нужен новый номер', self.run_order(**change))
+        more = self.run_order(questions=['Где купить стол?', 'Новый вопрос?'])
+        self.assertEqual(([e['state'] for e in more['gen']], self.calls()), (['done', 'done'], (3, 2, 2)))
+
+    def test_broken_progress_file_pays_nothing(self):
+        s.ic.state_dir('sales').joinpath(ORDER['order'] + '.json').write_text('{"gen"')
+        self.assertIn('Файл хода заказа поврежден', self.run_order())
+        self.assertEqual(self.calls(), (0, 0, 0))
+
+    def test_foreign_error_shows_only_its_name(self):
+        s.ic.state_dir().joinpath('gen.sqlite').write_text('не база' * 200)
+        data = self.run_order()
+        self.assertIn('DatabaseError', data['stop'])
+        self.assertEqual([e['state'] for e in data['serp']], ['done', 'done'])
+        with mock.patch.object(s, 'read_order', side_effect=RuntimeError('купить стол')):
+            self.assertEqual(self.run_order(), 'ОШИБКА: RuntimeError\n')
+
+    def test_lost_search_ledger_still_gives_result(self):
+        self.fetch = lambda op: {'done': False}
+        self.run_order()
+        (self.state / 'serp.sqlite').unlink()
+        self.fetch = lambda op: FULL
+        data = self.run_order()
+        self.assertEqual((data['stop'], [e['state'] for e in data['serp']]), ([], ['done', 'done']))
+
+    def test_denied_phrase_and_search_may_be_retried(self):
+        def deny_phrase(params):
+            error = wordstat.WordstatError('Wordstat HTTP 403')
+            error.status = 403
+            raise error
+
+        def deny_search(body):
+            raise y.SearchError('Search API HTTP 403', 403)
+
+        self.top, self.submit = deny_phrase, deny_search
+        data = self.run_order()
+        self.assertEqual({e['state'] for e in data['wordstat'] + data['serp']}, {'missing'})
+        self.top, self.submit = (lambda params: {}), (lambda body: {'id': f'op{len(self.sent)}'})
+        self.assertEqual({e['state'] for e in self.run_order()['serp']}, {'done'})
+
     def test_denied_key_is_not_paid_and_may_be_retried(self):
         def deny(*_):
             raise g.GenError('Нейросеть Яндекса: HTTP 403', unpaid=True)
@@ -253,8 +309,10 @@ class SalesTests(unittest.TestCase):
         old = self.state / 'sales' / '2026-01-01-1.json'
         old.write_text('{}')
         s.os.utime(old, (0, 0))
+        s.os.utime(paths[-1], (0, 0))
         self.run_order()
         self.assertFalse(old.exists())
+        self.assertEqual(self.calls(), (2, 2, 2))  # свой старый заказ не забыт и не оплачен снова
 
 
 class ParseTests(unittest.TestCase):
@@ -275,6 +333,21 @@ class ParseTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(g.GenError) as caught:
                 g.parse(text)
             self.assertEqual(caught.exception.raw, text)
+
+    def test_half_symbol_does_not_break_saving(self):
+        self.assertEqual(g.parse('[{"message": {"content": "да \\ud83d"}}]')['text'], 'да ?')
+
+    def test_cut_stream(self):
+        reply = mock.MagicMock()
+        reply.__enter__.return_value.read.side_effect = g.http.client.IncompleteRead(b'[')
+        opener = mock.Mock()
+        opener.open.return_value = reply
+        with mock.patch.object(g.urllib.request, 'build_opener', return_value=opener):
+            with self.assertRaises(g.GenError) as caught:
+                g._http({}, 'key')
+            self.assertFalse(caught.exception.unpaid)
+            with self.assertRaises(y.SearchUnknown):
+                y._http('GET', y.OPERATION_URL + 'x', 'key')
 
     def test_http_errors(self):
         for code, unpaid in ((401, True), (403, True), (429, False), (500, False)):

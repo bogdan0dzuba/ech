@@ -11,6 +11,7 @@ POST https://searchapi.api.cloud.yandex.net/v2/gen/search, тело {messages: [
 """
 import contextlib
 import datetime as dt
+import http.client
 import json
 import re
 import sqlite3
@@ -81,7 +82,7 @@ def _http(body, key):
     except urllib.error.HTTPError as error:
         with contextlib.closing(error):
             raise GenError('Нейросеть Яндекса: HTTP %d' % error.code, unpaid=error.code in UNPAID) from None
-    except OSError:
+    except (OSError, http.client.HTTPException):  # второе: ответ оборван посреди потока
         raise GenError('Нейросеть Яндекса: нет ответа') from None
     if len(raw) > MAX_REPLY:
         raise GenError('Нейросеть Яндекса: ответ слишком большой')
@@ -119,7 +120,8 @@ def parse(text):
         message = item.get('message')
         content = message.get('content') if isinstance(message, dict) else None
         if isinstance(content, str) and content.strip():
-            answer['text'] = CONTROL.sub('', content).strip()[:MAX_TEXT]
+            clean = CONTROL.sub('', content).encode('utf-8', 'replace').decode()  # половина символа не должна сорвать запись
+            answer['text'] = clean.strip()[:MAX_TEXT]
         sources = item.get('sources')
         if isinstance(sources, list) and sources:
             answer['sources'] = [[host_of(s['url']) if isinstance(s.get('url'), str) else None, s.get('used') is True]

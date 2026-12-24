@@ -1268,10 +1268,11 @@ PAGE_EDIT_STATUSES = ("proposed", "opening", "open", "merged", "verified", "dive
 
 class PageEditSetting(Base):
     """Разрешение владельца на правку вышедших страниц через репозиторий сайта (Issue #1359, docs/PAGE-EDIT.md): одна
-    строка на сайт. Нет строки, enabled = false или версия вне page_edit.OWNER_VERSIONS: ни предложений, ни
-    PR. changed_by: кто разрешил; сотрудник согласует, а Echo AI правит сам, пока этот человек владеет проектом
-    (page_edit.staff_allowed, page_edit.auto_allowed).
-    Отдельное от согласий на подключение и автослияние (решения 131, 784): те давались на новые статьи."""
+    строка на сайт. Нет строки или версия page_edit.NO_CHOICE: человек не решал, правка включена, если о ней сказано в
+    согласии на подключение (repo_access.PAGE_EDIT_CONSENTS) или проект внутренний. enabled = false с пустой версией:
+    выключил человек, само не включится. Версия вне page_edit.OWNER_VERSIONS: ни предложений, ни PR. changed_by: кто
+    разрешил; принятое кнопкой действует для сотрудника и правок без человека, пока он владеет проектом
+    (page_edit.staff_allowed, page_edit.auto_allowed)."""
 
     __tablename__ = "page_edit_setting"
     __table_args__ = (

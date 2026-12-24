@@ -21,7 +21,7 @@ from echo_api import webmaster_sitemap as sm
 from echo_api.collect_budget import Budget, ClientTimeout
 from echo_api.collect_run import each_client
 from echo_api.database import session_factory
-from echo_api.models import Client, PageEdit, PageEditSetting, PageMergeItem, RepoAccess, now
+from echo_api.models import Client, PageEdit, PageMergeItem, RepoAccess, now
 from echo_api.publishing import github_repo as gh
 from echo_api.publishing import live_page
 from echo_api.publishing import repo_reach as rules
@@ -133,12 +133,12 @@ def view(db: Session, client_id) -> dict:
 # ---------- проверка ----------
 
 def _texts_allowed(db: Session, client_id) -> bool:
-    """Тексты статей и историю коммитов читаем, только когда владелец разрешил править или объединять страницы: по
-    согласию на подключение мы берем список файлов, а из образцов одни названия полей."""
+    """Тексты статей и историю коммитов читаем, только когда можно править или объединять страницы (page_edit.enabled):
+    по прежнему согласию на подключение мы берем список файлов, а из образцов одни названия полей."""
     from echo_api import page_edit, page_merge  # page_edit -> repo_reach: импорт на месте, без цикла
 
-    site = db.scalar(select(PageEditSetting.site_id).where(PageEditSetting.client_id == client_id))
-    return site is not None and (page_edit.enabled(db, site) or page_merge.enabled(db, site))
+    site = repo_access.site_of(db, client_id)
+    return site is not None and (page_edit.enabled(db, site.id) or page_merge.enabled(db, site.id))
 
 
 def _due(db: Session, client_id) -> bool:

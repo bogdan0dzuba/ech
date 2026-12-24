@@ -5,13 +5,15 @@ Echo AI сам меняет `title` и `description` в файле уже выш
 репозиторий сайта, слияние, проверка живой страницы, откат.
 
 Правила:
-- Разрешение владельца на сайт (page_edit_setting) отдельное от подключения и автослияния статей, по умолчанию
-  выключено; действуют только версии OWNER_VERSIONS. Отключение доступа, другой репозиторий и смена сайта его снимают.
+- Включена вместе с подключением репозитория, если о ней сказано в согласии на него или проект внутренний
+  (_by_connection, решение 1638). Подключенные раньше разрешают ее кнопкой (page_edit_setting, версии OWNER_VERSIONS);
+  отключение доступа, другой репозиторий и смена сайта это разрешение снимают. Выключенное человеком само не включается.
 - Правку согласует человек: владелец проекта или, если владелец это разрешил (staff_allowed), сотрудник Echo AI из
   админки. Согласие привязано к предпросмотру (preview_sha) и к версии файла (before_blob): файл изменился до согласия,
   до PR или до слияния: ничего не сливается, нужен новый предпросмотр.
-- Без согласия на каждую правку Echo AI меняет только заголовок и описание слабых страниц и только при нынешнем тексте
-  разрешения (auto_allowed, признак auto): что и когда менять, решает page_improve, а все проверки здесь те же.
+- Без согласия на каждую правку Echo AI меняет только заголовок и описание слабых страниц и только при включении
+  с подключением или нынешнем тексте разрешения (auto_allowed, признак auto): что и когда менять, решает page_improve,
+  а все проверки здесь те же.
 - Править можно только страницу по адресу формата статей (`format.url`), файл которой есть в каталоге формата. Главная,
   другие страницы, чужой хост и другие файлы невозможны. Живая страница должна показывать то же, что в файле: иначе
   правка файла не изменила бы то, что видит поиск.
@@ -92,6 +94,7 @@ PERMISSION_VERSION = "2026-12-24.1"
 # 2026-12-22.2 только владелец
 STAFF_VERSIONS = ("2026-12-23.1", PERMISSION_VERSION)
 OWNER_VERSIONS = ("2026-12-22.2", *STAFF_VERSIONS)
+NO_CHOICE = "none"  # строка есть, а о правке страниц человек не решал: действует то, что принято при подключении
 PROPOSAL_TTL = timedelta(hours=72)
 MAX_PER_DAY = 10  # согласованных правок на сайт за 24 часа
 MAX_PER_HOUR = 30  # предпросмотров на сайт в час: каждый читает репозиторий и страницу
@@ -283,35 +286,54 @@ def _title_names(fields: dict, extra: dict, page_title: str) -> tuple[str, ...]:
     return ("title", *both) if title in page else ()
 
 
+def _choice(db: Session, site_id) -> PageEditSetting | None:
+    """Что человек сам решил о правке страниц. None: не решал."""
+    row = db.get(PageEditSetting, site_id, populate_existing=True)
+    return None if row is None or row.version == NO_CHOICE else row
+
+
+def _by_connection(db: Session, site_id) -> bool:
+    """Правка включена вместе с подключением репозитория (решение 1638): о ней сказано в тексте, с которым его
+    подключили, или это внутренний проект. Подключенным раньше прежний текст обещал сливать только статьи."""
+    client = db.scalar(select(Client).join(Site, Site.client_id == Client.id).where(Site.id == site_id))
+    row = repo_access.get(db, client.id) if client is not None else None
+    return client is not None and row is not None and row.status != "revoked" and (
+        client.internal or repo_access.consent_version(db, client.id) in repo_access.PAGE_EDIT_CONSENTS)
+
+
 def enabled(db: Session, site_id) -> bool:
-    row = db.get(PageEditSetting, site_id, populate_existing=True)
-    return row is not None and row.enabled and row.version in OWNER_VERSIONS
+    row = _choice(db, site_id)
+    return _by_connection(db, site_id) if row is None else row.enabled and row.version in OWNER_VERSIONS
 
 
-def _owner_accepted(db: Session, site_id, versions: tuple[str, ...]) -> bool:
-    """Один из этих текстов принял нынешний владелец проекта. Проект передали другому человеку: он разрешает сам."""
-    row = db.get(PageEditSetting, site_id, populate_existing=True)
-    return (row is not None and row.enabled and row.version in versions and row.changed_by is not None
-            and db.scalar(select(Membership.role).where(Membership.client_id == row.client_id,
-                                                        Membership.user_id == row.changed_by)) == "owner")
+def _allowed(db: Session, site_id, versions: tuple[str, ...]) -> bool:
+    """Выключил человек: нет. Иначе хватает подключения или одного из этих текстов, который принял нынешний владелец
+    проекта. Проект передали другому человеку: принятое кнопкой он принимает сам."""
+    row = _choice(db, site_id)
+    if row is not None and not row.enabled:
+        return False
+    return _by_connection(db, site_id) or (
+        row is not None and row.version in versions and row.changed_by is not None
+        and db.scalar(select(Membership.role).where(Membership.client_id == row.client_id,
+                                                    Membership.user_id == row.changed_by)) == "owner")
 
 
 def staff_allowed(db: Session, site_id) -> bool:
     """Правки согласует сотрудник Echo AI."""
-    return _owner_accepted(db, site_id, STAFF_VERSIONS)
+    return _allowed(db, site_id, STAFF_VERSIONS)
 
 
 def auto_allowed(db: Session, site_id) -> bool:
     """Заголовки и описания слабых страниц Echo AI меняет сам, без согласия на каждую правку (page_improve)."""
-    return _owner_accepted(db, site_id, (PERMISSION_VERSION,))
+    return _allowed(db, site_id, (PERMISSION_VERSION,))
 
 
 def _still_allowed(db: Session, edit: PageEdit) -> bool:
     """Разрешение, при котором правку согласовали, действует без перерыва: выключенное и включенное заново прежние
     согласия не возвращает (так обещает текст разрешения)."""
     row = db.get(PageEditSetting, edit.site_id, populate_existing=True)
-    return (row is not None and row.enabled and row.version in OWNER_VERSIONS
-            and edit.approved_at is not None and row.changed_at <= edit.approved_at
+    return (enabled(db, edit.site_id) and edit.approved_at is not None
+            and (row is None or row.changed_at <= edit.approved_at)
             and (not edit.auto or auto_allowed(db, edit.site_id)))
 
 
@@ -464,8 +486,8 @@ def on_access_lost(db: Session, client_id, user_id, reason: str) -> None:
         return
     _lock(db, site.id)
     row = db.get(PageEditSetting, site.id, populate_existing=True)
-    if row is not None and row.enabled:
-        row.enabled, row.version, row.changed_by, row.changed_at = False, None, user_id, now()
+    if row is not None and row.enabled:  # не выбор человека: новое подключение включит правку само
+        row.enabled, row.version, row.changed_by, row.changed_at = False, NO_CHOICE, user_id, now()
         _audit(db, client_id, user_id, "permission", enabled=False, reason=reason)
     _drop_proposed(db, site.id, reason)
     from echo_api import page_improve  # page_improve -> page_edit: импорт на месте, без цикла

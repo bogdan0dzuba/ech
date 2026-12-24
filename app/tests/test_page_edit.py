@@ -81,6 +81,13 @@ def st(db):
     return make_env(db)
 
 
+@pytest.fixture(autouse=True)
+def told_only_about_articles(monkeypatch):
+    """Подключились с прежним текстом: он обещал сливать только статьи, поэтому здесь все решает кнопка. Правка,
+    которая включается вместе с подключением: test_page_edit_default."""
+    monkeypatch.setattr(repo_access, "PAGE_EDIT_CONSENTS", frozenset())
+
+
 class Env:
     pass
 

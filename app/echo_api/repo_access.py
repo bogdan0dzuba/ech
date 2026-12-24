@@ -44,25 +44,28 @@ PROVIDER = "github"
 METHOD_TOKEN, METHOD_APP = "token", "app"
 # версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
 # вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
-CONSENT_VERSION = "2026-12-24.1"
+CONSENT_VERSION = "2026-12-25.1"
 # версия отдельного текста согласия на автослияние (блок auto-merge-text в web/src/repoAccess.ts, Issue #755):
 # согласие с другой версией не действует (публикатор не сливает, пока клиент не подтвердит новый текст), кроме
 # EARLIER_AUTO_MERGE
 AUTO_MERGE_VERSION = "2026-12-24.1"
 # версия текста согласия для подключения через GitHub App (блок app-consent-text в web/src/repoAccess.ts, Issue #757)
-APP_CONSENT_VERSION = "2026-12-24.2"
+APP_CONSENT_VERSION = "2026-12-25.2"
 # версия того же согласия на странице клиента по ссылке (access_github.CONSENT_RISKS): другие пункты о чтении файлов и
 # о выключении слияния, остальные дословно те же (сверяет test_access_github)
-LINK_CONSENT_VERSION = "2026-12-24.link1"
+LINK_CONSENT_VERSION = "2026-12-25.link1"
 # версия текста согласия на автослияние для доступа через приложение (блок app-auto-merge-text в web/src/repoAccess.ts)
 APP_AUTO_MERGE_VERSION = "2026-12-24.2"
 # с этими текстами по ссылке подключенный доступ действует
-LINK_CONSENTS = frozenset({LINK_CONSENT_VERSION, "2026-12-23.link1"})
+LINK_CONSENTS = frozenset({LINK_CONSENT_VERSION, "2026-12-23.link1", "2026-12-24.link1"})
+# эти тексты говорят, что вместе с подключением включается и правка вышедших страниц (page_edit, решение 1638)
+PAGE_EDIT_CONSENTS = frozenset({CONSENT_VERSION, APP_CONSENT_VERSION, LINK_CONSENT_VERSION})
 # прежние тексты, которые для уже подключенных остаются в силе: новый текст добавил к ним только автослияние, а его у
 # подключенных включает сам клиент (выбор Кати 23.12.2026). Подключиться с прежним текстом нельзя
-# (с 24.12.2026 текст еще говорит о защите ветки, которую GitHub не применяет, Issue #1591)
-EARLIER_CONSENTS = {"token": frozenset({"2026-12-16.5", "2026-12-23.1"}),
-                    "app": frozenset({"2026-12-17.1", "2026-12-23.2"})}
+# (с 24.12.2026 текст еще говорит о защите ветки, которую GitHub не применяет, Issue #1591; с 25.12.2026 о правке
+# вышедших страниц, PAGE_EDIT_CONSENTS)
+EARLIER_CONSENTS = {"token": frozenset({"2026-12-16.5", "2026-12-23.1", "2026-12-24.1"}),
+                    "app": frozenset({"2026-12-17.1", "2026-12-23.2", "2026-12-24.2"})}
 # прежние согласия на автослияние действуют, но по своему обещанию: при настроенной защите ветки не сливаем вовсе, даже
 # если GitHub ее не применяет (merge_unenforced)
 EARLIER_AUTO_MERGE = {"token": frozenset({"2026-12-16.2"}), "app": frozenset({"2026-12-18.1"})}

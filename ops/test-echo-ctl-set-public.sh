@@ -303,10 +303,12 @@ blk() { sed -n '/^# BEGIN PUBLIC_SWITCHES$/,/^# END PUBLIC_SWITCHES$/p' "$1"; }
 [[ -n "$(blk "$here/redact-status.sh")" && "$(blk "$here/echo-ctl")" == "$(blk "$here/redact-status.sh")" ]] ||
   fail "перечень PUBLIC_SWITCHES в redact-status.sh отличается от echo-ctl"
 # каждый выключатель, который читает код (getenv и значение on, off, 1 или 0 в одной строке), есть в перечне: иначе в
-# документах он назван откатом, а поставить его на сервере нечем (Issue 1635). Исключения разобраны в перечне и в echo-ctl.
+# документах он назван откатом, а поставить его на сервере нечем (Issue 1635). Исключения разобраны в
+# echo-ctl; ECHO_COOKIE_SECURE не выключатель функции: 0 нужен только на стенде без https, на сервере его не ставят. Имя,
+# прочитанное через константу (ECHO_YANDEX_ARTICLE_SEARCH), сверка не видит.
 app=$here/../app/echo_api
 if [[ -d $app ]]; then
-  code=$(grep -rhE --include='*.py' '(getenv|environ\.get)\("ECHO_[A-Z0-9_]+".*"(on|off|1|0)"' "$app" | grep -oE 'ECHO_[A-Z0-9_]+' | sort -u)
+  code=$(grep -rhE --include='*.py' '(getenv|environ\.get)\(["'"'"']ECHO_[A-Z0-9_]+["'"'"'].*["'"'"'](on|off|1|0)["'"'"']' "$app" | grep -oE 'ECHO_[A-Z0-9_]+' | sort -u)
   grep -qxF ECHO_PAGE_IMPROVE <<< "$code" || fail "выключатели в коде не найдены"
   for n in $code; do
     case $n in ECHO_SALES_WORKSPACE|ECHO_COMPANY_PROFILE|ECHO_COOKIE_SECURE|ECHO_YANDEX_EMAIL|ECHO_TILDA_SERVER) continue ;; esac

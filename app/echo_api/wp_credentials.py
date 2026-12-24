@@ -374,6 +374,7 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     if attempt is None:
         attempt = row.attempt_seq = (row.attempt_seq or 0) + 1
     replaced = row.status != "revoked"
+    same_access = replaced and row.site_url == site_url and row.username == username
     for name, value in _section_values(row, result.sections, not replaced or row.site_url != site_url).items():
         setattr(row, name, value)
     row.site_url, row.username = site_url, username
@@ -388,8 +389,10 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     _audit(db, client_id, user_id, "wordpress.connect", replaced=replaced, can_reconcile=result.can_reconcile,
            confirmed=result.app_password_uuid is not None, **({"by_link": True} if link_valid is not None else {}),
            **learn_engine(site))
-    from echo_api import site_setup  # site_setup -> wp_credentials: импорт на месте, без цикла
+    from echo_api import site_edit, site_setup  # они импортируют wp_credentials: импорт на месте, без цикла
 
+    if not same_access:  # разрешение на старые записи давали прежнему доступу (Issue #1590)
+        site_edit.on_access_changed(db, client_id, user_id, "access_changed")
     if link_valid is not None:
         site_setup.allow_plugin(db, client_id, user_id)
     site_setup.nudge(db, client_id)  # настройка сайта могла ждать доступа к WordPress (Issue #1207)
@@ -579,7 +582,11 @@ def revoke(db: Session, client_id, user_id, reason: str = "client", expected: st
     """Стереть доступ у нас. Возвращает (доступ до стирания, uuid) для отзыва на сайте или None, если стирать нечего.
     Один условный UPDATE ... RETURNING по строке в базе, не по объекту в памяти.
     expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
+    from echo_api import site_edit  # site_edit -> wp_credentials: импорт на месте, без цикла
+
     _lock_client(db, client_id, user_id)
+    # сайт до доступа: порядок как в save
+    db.execute(select(Site.id).where(Site.client_id == client_id).with_for_update(read=True, key_share=True))
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)
     if row is None or row.status == "revoked":
@@ -598,6 +605,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client", expected: st
         app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now(), **NO_SECTION,
         **attempts.changed(WpCredential)))
     _audit(db, client_id, user_id, "wordpress.disconnect", reason=reason)
+    site_edit.on_access_changed(db, client_id, user_id, "access_changed")
     db.commit()
     return creds, uuid
 

@@ -25,6 +25,7 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoPageEditApi } from "./mockPageEdit";
+import { demoOldPostsApi } from "./mockOldPosts";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
@@ -262,6 +263,7 @@ const DEMO_POSTS = [
   { publication_id: "pub-1", post_id: 10, url: "https://echo-ai.tech/kak-vybrat-kuhnyu/", article_title: "Как выбрать кухню" },
 ];
 let editEnabled = false;
+let oldPosts = false;
 let editItems: SiteEditItem[] = [];
 let editJournal: SiteEditState["journal"] = [];
 const editNote = "Безопасная правка меняет только заголовок и краткое описание записей, опубликованных Echo AI, и только после вашего согласия на каждую правку.";
@@ -275,6 +277,7 @@ const editView = (): SiteEditState => ({
   posts: DEMO_POSTS,
   edits: editItems,
   journal: editJournal,
+  old: { open: true, enabled: oldPosts, allowed: oldPosts },
 });
 const editLog = (edit_id: string | null, action: string, outcome = "ok") => {
   editJournal = [{ at: "2026-12-08T12:00:00Z", edit_id, actor: "client", action, outcome }, ...editJournal];
@@ -2101,6 +2104,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
 
   const clientPages = demoPageEditApi(() => true, true);
   const clientMerge = demoPageMergeApi(() => true, true);
+  const clientOld = demoOldPostsApi();
   return {
     ...ledger,
     startLogin: async () => `${location.origin}/?mock_login=1`,
@@ -3391,6 +3395,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const item: SiteEditItem = {
         id: `edit-${editItems.length + 1}`,
         publication_id: input.publication_id,
+        old: false,
         post_url: DEMO_POSTS[0].url,
         field: input.field,
         before: input.field === "title" ? "Кухни" : "",
@@ -3412,6 +3417,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       editLog(item.id, "proposed");
       return item;
     },
+    async setOldPosts(enabled) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(150);
+      oldPosts = enabled;
+      editLog(null, enabled ? "old_on" : "old_off");
+      return editView();
+    },
+    clientOldPosts: () => clientOld,
     async approveSiteEdit(id: string, beforeSha: string): Promise<SiteEditItem> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);

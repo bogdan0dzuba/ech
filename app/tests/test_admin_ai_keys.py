@@ -155,6 +155,10 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               *(("/api/admin/clients/{client_id}/page-edit" + p, "POST") for p in (
                   "/read", "/proposals", "/links", "/links/proposals", "/links/auto", "/links/approve",
                   "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
+              # правка старых записей WordPress сотрудником (Issue #1590): раздел «clients»
+              ("/api/admin/clients/{client_id}/site-edit", "GET"),
+              *(("/api/admin/clients/{client_id}/site-edit" + p, "POST") for p in (
+                  "/proposals", "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
               # подключение Тильды у клиента (Issue #807): раздел «clients»
               ("/api/admin/clients/{client_id}/tilda", "GET"), ("/api/admin/clients/{client_id}/tilda", "PUT"),
               ("/api/admin/clients/{client_id}/tilda", "DELETE"),

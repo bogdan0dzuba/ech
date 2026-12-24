@@ -64,6 +64,7 @@ async function show(ui: React.ReactNode, me: Me, path = "/connect", over: Record
     getAccessLink: vi.fn(async () => ({ active: false, domain: "", yandex: "missing", google: "missing", expires_at: null })),
     getProbe: vi.fn().mockResolvedValue(null),
     getPublishConnection: vi.fn().mockResolvedValue(pc()),
+    getSiteEdit: vi.fn().mockResolvedValue({ old: { open: false } }),
     getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
     getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }),
     getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }),

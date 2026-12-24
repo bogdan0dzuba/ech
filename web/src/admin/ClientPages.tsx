@@ -2,8 +2,9 @@ import { useMemo } from "react";
 import { ApiProvider, useApi } from "../api/context";
 import { PageEditPanel } from "../screens/PageEdit";
 import { PageMergePanel } from "../screens/PageMerge";
+import OldPostsPanel from "./OldPosts";
 
-/** Правка и объединение вышедших страниц клиента сотрудником: тот же экран, что у владельца, на маршрутах админки (раздел «Клиенты»). */
+/** Правка и объединение вышедших страниц клиента сотрудником: тот же экран, что у владельца, на маршрутах админки (раздел «Клиенты»). Для WordPress здесь же старые записи. */
 export default function ClientPagesPanel({ clientId, name, onClose }: { clientId: string; name: string; onClose: () => void }) {
   const api = useApi();
   const own = useMemo(() => ({ ...api, ...api.clientPageEdit(clientId), ...api.clientPageMerge(clientId) }), [api, clientId]);
@@ -13,6 +14,7 @@ export default function ClientPagesPanel({ clientId, name, onClose }: { clientId
         <h2 id="client-pages-title">Страницы сайта: {name}</h2>
         <button className="btn ghost sm" onClick={onClose}>Закрыть</button>
       </div>
+      <OldPostsPanel clientId={clientId} />
       <ApiProvider api={own}><PageEditPanel staff /><PageMergePanel staff /></ApiProvider>
     </section>
   );

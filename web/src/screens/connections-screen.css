@@ -12,10 +12,6 @@
 .tg-steps .row { margin-top: 8px; }
 .tg-code code { font-size: 15px; overflow-wrap: anywhere; user-select: all; }
 
-/* Соцсети рядом: пока канал не подключен, в карточке только название, строка и кнопка */
-.cx-social { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 16px; align-items: stretch; }
-.cx-social > .card { min-width: 0; align-content: start; }
-
 /* Одно дело на сейчас над списком (сотрудник) */
 .cx-now { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }
 .cx-now h2, .cx-now-text { margin: 0; }

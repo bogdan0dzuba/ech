@@ -52,7 +52,7 @@ describe("куда выходят статьи на обзоре сайта", ()
   it("видно, чего не хватает и что анонсы в канал выключены", async () => {
     show(vi.fn().mockResolvedValue([link("metrika", "off"), link("telegram", "on", { name: "Новости", autopost: false }), link("vk", "on", { name: "Окна", url: "https://vk.com/club7", autopost: true }), link("notify", "off", { optional: true })]));
     const row = (await screen.findByText("Telegram-канал")).closest("li")!;
-    expect(row.textContent).toBe("!Telegram-каналНовостианонсы выключеныОткрыть");
+    expect(row.textContent).toBe("!Telegram-каналНовостиАнонсы выключеныОткрыть");
     expect(row.querySelector("a")).toBeNull(); // у закрытого канала адреса для всех нет
     expect(screen.getByRole("link", { name: /Окна/ })).toBeTruthy(); // подключенное сообщество клиент видит
     expect(screen.queryByText("Все подключено")).toBeNull();
@@ -68,8 +68,8 @@ describe("куда выходят статьи на обзоре сайта", ()
 
   it("ручная публикация и молчащий чат не выдаются за работающие, кириллица читается", async () => {
     show(vi.fn().mockResolvedValue([link("site", "on", { kind: "manual", url: "https://xn--80atjc.xn--p1ai/%D0%B1%D0%BB%D0%BE%D0%B3/" }), link("notify", "act", { name: "Сводки", note: "silent" })]));
-    expect((await screen.findByText("Публикация статей")).closest("li")!.textContent).toBe("·Публикация статейокна.рф/блог, статьи ставит человекнастроеноОткрыть");
-    expect(screen.getByText("Уведомления в Telegram").closest("li")!.textContent).toBe("!Уведомления в TelegramСводкисообщения не приходятИсправить");
+    expect((await screen.findByText("Публикация статей")).closest("li")!.textContent).toBe("Публикация статейокна.рф/блог, статьи ставит человекНастроеноОткрыть");
+    expect(screen.getByText("Уведомления в Telegram").closest("li")!.textContent).toBe("!Уведомления в TelegramСводки, сообщения не приходятНужно действиеИсправить");
   });
 
   it("ни одной площадки: раздела нет; первая же, даже с неполадкой, его открывает (Issue #1206)", async () => {
@@ -84,7 +84,7 @@ describe("куда выходят статьи на обзоре сайта", ()
     expect(screen.getByText("Публикация статей")).toBeTruthy();
     cleanup();
     show(vi.fn().mockResolvedValue([link("site", "off"), link("notify", "act", { name: "Сводки", note: "silent" })]));
-    expect(await screen.findByText("сообщения не приходят")).toBeTruthy();
+    expect(await screen.findByText("Сводки, сообщения не приходят")).toBeTruthy();
   });
 
   it("участник видит ссылки без кнопок", async () => {

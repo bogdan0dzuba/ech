@@ -191,9 +191,10 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
     if (alive.current) setNotice("Канал отключен. Уберите бота из администраторов канала.");
   });
 
-  useChannelState(onState, data?.status ?? null, loading, false, data && data.status !== "none" ? channelName(data) : null);
   const live = data?.status === "active" || data?.status === "needs_action";
   const pending = owner && !hidden ? data?.pending ?? null : null;
+  useChannelState(onState, data?.status ?? null, loading, false, data && data.status !== "none" ? channelName(data) : null,
+    { reason: data?.reason, muted: data?.autopost === false, asks: pending?.state === "found" });
   // право вернули: хватит проверки; бота убирали: канал подключают заново (сервер вернет reconnect_needed)
   const checkable = data?.status === "active" || data?.reason === "no_post_right";
   const outdated = data !== null && data.consent_version !== TELEGRAM_CONSENT_VERSION;

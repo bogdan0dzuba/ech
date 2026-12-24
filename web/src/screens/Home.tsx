@@ -414,7 +414,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
       <div className={`stack-lg home${v10 ? " v10-home" : ""}`}>
         {firstSite && (
           <section className="card stack" aria-label="Подключение сайта">
-            <h2 style={{ fontSize: 18, margin: 0 }}>Подключите сайт</h2>
+            <h2>Подключите сайт</h2>
             <p className="small muted" style={{ margin: 0 }}>Введите адрес, чтобы начать настройку.</p>
             <div><Link className="btn primary" to="/connect?step=site&guided=1">Подключить сайт</Link></div>
           </section>

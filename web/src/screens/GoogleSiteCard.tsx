@@ -140,8 +140,8 @@ function Card({ inside, quiet, onShown, onDone, onState }: { inside: boolean; qu
   const manual = data.tag !== null;
   return (
     <section className={inside ? "stack" : "card stack"} aria-labelledby="gs-title" data-google-site={data.need ?? data.status}>
-      <div className="panel-title" style={{ marginBottom: 0 }}>
-        <h2 id="gs-title" style={{ fontSize: 18 }}>Сайт в Google</h2>
+      <div className="panel-title">
+        <h2 id="gs-title">Сайт в Google</h2>
         <Badge tone={say.you ? "warn" : undefined}>{say.you ? "Нужны вы" : "Работаем сами"}</Badge>
       </div>
       {error && <Banner kind="crit">{error}</Banner>}

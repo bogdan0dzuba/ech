@@ -150,7 +150,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
     const r = await api.chooseReportTopic(projectId, chat.id, link);
     setTopic(null);
     setReport((x) => x && { ...x, chats: x.chats.map((c) => (c.id === chat.id ? { ...c, ...r } : c)) });
-    setDone(r.thread_id === null ? "Бот будет писать в общий чат группы." : "Тема сохранена, бот написал в нее.");
+    setDone(r.thread_id === null ? "Бот будет писать в общий чат группы." : r.thread_id === chat.thread_id ? "Бот уже пишет в эту тему." : "Тема сохранена, бот написал в нее.");
   });
 
   const connect = () => act(async () => {
@@ -194,7 +194,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
             ? <form className="site-report-topic" onSubmit={(e) => { e.preventDefault(); void toTopic(c, topic.link.trim()); }}>
               <label>Ссылка на тему
                 <input className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} autoFocus maxLength={300} placeholder="https://t.me/c/1234567890/77" value={topic.link} disabled={busy} onChange={(e) => setTopic({ chat: c.id, link: e.target.value })} /></label>
-              <small>Откройте тему в Telegram, нажмите на любое сообщение в ней и выберите «Копировать ссылку».</small>
+              <small>Откройте тему в Telegram, нажмите на любое сообщение в ней и скопируйте ссылку на него.</small>
               <span className="row">
                 <button type="submit" className="btn sm" disabled={busy || !topic.link.trim()}>Сохранить тему</button>
                 {c.thread_id != null && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void toTopic(c, "")}>Писать в общий чат</button>}

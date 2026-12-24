@@ -8,14 +8,14 @@
 import re
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service, tg_channel
-from echo_api.models import AppUser, Site
+from echo_api.models import AppUser, NotifyChat, Site
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import sender
 from echo_api.notify.report import site_host
@@ -64,7 +64,8 @@ def _refused(reply) -> str:
     return "topic_refused"
 
 
-def _check(api: TelegramApi, tg_chat_id: int, link: tuple, host: str) -> Optional[int]:
+def _check(api: TelegramApi, tg_chat_id: int, link: tuple, host: str,
+           confirm: Callable[[], None]) -> Optional[int]:
     """Номер темы, которую принял Telegram, или None для общего чата. Иначе SendError."""
     link_chat, name, thread = link
     if link_chat is not None and link_chat != tg_chat_id:
@@ -79,6 +80,7 @@ def _check(api: TelegramApi, tg_chat_id: int, link: tuple, host: str) -> Optiona
         raise SendError("no_topics")
     if thread == GENERAL:
         return None
+    confirm()  # группу могли отдать другому сайту, пока Telegram отвечал: имя этого сайта туда уже не пишем
     reply = api.call("sendMessage", {"chat_id": tg_chat_id, "message_thread_id": thread, "text": SAID % host,
                                      "link_preview_options": {"is_disabled": True}})
     if reply.kind != OK:
@@ -114,16 +116,26 @@ def choose(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, raw: str, 
             raise SendError("too_often")
         if not tg_channel._SLOTS.acquire(blocking=False):
             raise SendError("telegram_unavailable")
+
+        def same_chat() -> NotifyChat:
+            """Тот же чат, та же группа и прежняя тема, сайт еще у этого владельца; иначе SendError."""
+            db.expire_all()  # сессия помнит чат, каким он был до запроса
+            if not auth_service.lock_owner(db, user_id, client_id):  # сайт передали, пока Telegram отвечал
+                raise SendError("not_found")
+            again = _chat_to_write(db, client_id, chat_id, moment)
+            if again.tg_chat_id != tg_chat_id or again.tg_thread_id != was:  # перенесли или привязали заново
+                raise SendError("chat_moved")
+            return again
+
+        def confirm() -> None:
+            same_chat()
+            db.rollback()  # на время отправки блокировок нет
+
         try:
-            thread = _check(TelegramApi(TelegramConfig(token), transport), tg_chat_id, link, host)
+            thread = _check(TelegramApi(TelegramConfig(token), transport), tg_chat_id, link, host, confirm)
         finally:
             tg_channel._SLOTS.release()
-        db.expire_all()  # сессия помнит чат, каким он был до запроса
-        if not auth_service.lock_owner(db, user_id, client_id):  # сайт передали, пока Telegram отвечал
-            raise SendError("not_found")
-        chat = _chat_to_write(db, client_id, chat_id, moment)
-        if chat.tg_chat_id != tg_chat_id or chat.tg_thread_id != was:  # перенесли или привязали заново
-            raise SendError("chat_moved")
+        chat = same_chat()
     if chat.tg_thread_id != thread:
         chat.tg_thread_id = thread
         audit(db, client_id, "notify.topic", role="client", user_id=user.id, object_id=chat.id, now=moment,

@@ -1,5 +1,6 @@
 import { ApiRequestError, type PageEditItem, type PageEditStatus } from "./api/types";
 import { errorText } from "./errors";
+import { REACH_EDITS_STOPPED } from "./siteReach";
 import type { Tone } from "./ui/kit";
 
 /* Правка вышедших страниц через репозиторий сайта (Issue #1359, docs/PAGE-EDIT.md): тексты экрана. */
@@ -54,6 +55,7 @@ const REASON: Record<string, string> = {
   restore_hold: "Мы восстанавливаем базу и пока ничего не пишем на сайты. Повторите позже.",
   permission_off: "Разрешение на правку страниц выключено.",
   staff_not_allowed: "Владелец проекта не разрешил сотруднику Echo AI согласовывать правки. Он дает это разрешение в «Подключениях» или в «Аналитике».",
+  site_not_updated: REACH_EDITS_STOPPED,
   consent_outdated: "Текст разрешения обновился. Обновите страницу и прочитайте его заново.",
   not_in_format: "Так можно править только страницы раздела статей этого сайта. Проверьте адрес.",
   file_not_found: "Файла этой страницы в разделе статей репозитория нет.",

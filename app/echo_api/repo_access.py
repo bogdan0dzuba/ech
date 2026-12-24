@@ -768,7 +768,7 @@ def _erase(db: Session, row: RepoAccess, reason: str) -> None:
         status="revoked", reason=reason, repo=None, token_enc=None, token_last4=None, token_expires_at=None,
         installation_id=None, repository_id=None,
         base_branch=None, auto_merge_at=None, auto_merge_version=None, format_proposal=None, format_proposed_at=None,
-        revoked_at=now(), updated_at=now(), **attempts.changed(RepoAccess)))
+        reach=None, reach_at=None, revoked_at=now(), updated_at=now(), **attempts.changed(RepoAccess)))
 
 
 def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:

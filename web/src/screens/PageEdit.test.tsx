@@ -6,9 +6,10 @@ import { ApiProvider } from "../api/context";
 import { demoEdit, demoLinks, demoPageEdit, demoReadPage } from "../api/mockPageEdit";
 import { demoPageMerge } from "../api/mockPageMerge";
 import { demoPageWatch } from "../api/mockPageWatch";
-import { ApiRequestError, type Api, type Me, type PageEditState } from "../api/types";
+import { ApiRequestError, type Api, type Me, type PageEditState, type SiteReach } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import { PAGE_EDIT_LABEL, PAGE_EDIT_VERSION, pageEditReason } from "../pageEdit";
+import { reachNotes } from "../siteReach";
 import { Pages } from "./analytics/Pages";
 import { PageEditPanel } from "./PageEdit";
 
@@ -36,7 +37,36 @@ function show(first: PageEditState, role = "owner", over: Record<string, unknown
 }
 afterEach(() => vi.useRealTimers());
 
+const reach = (over: Partial<SiteReach> = {}): SiteReach => ({ edits: "ok", merges: "ok", match: "yes", pages: 10, missing: 0, checked_at: "2026-12-24T06:00:00+00:00", ...over });
+
 describe("Правка страниц", () => {
+  it("сайт не меняет страницы (Issue #1584): предложить и согласовать нельзя, причина названа, вернуть и отклонить можно", async () => {
+    show(normalizePageEdit(demoPageEdit({ reach: reach({ edits: "stopped", match: "no", pages: 12, missing: 9 }), edits: [proposed, demoEdit()] })));
+    const note = (await screen.findByText(/Правки остановлены/)).textContent;
+    expect(note).toContain("9 из 12 страниц");
+    expect(note).toContain("клиента ни о чем не просим");
+    expect(note).toContain("Проверено 24");
+    expect(screen.queryByRole("form", { name: "Новая правка" })).toBeNull();
+    expect(screen.queryByText("Согласовать и внести на сайт")).toBeNull();
+    expect(screen.getByText("Отклонить")).toBeTruthy();
+    expect(screen.getByText("Вернуть прежний текст")).toBeTruthy();
+  });
+
+  it("правка выключена: про очередь по одной не говорим", async () => {
+    show(normalizePageEdit(demoPageEdit({ enabled: false, reach: reach({ edits: "one", pages: 4, missing: 1 }) })));
+    const note = (await screen.findByText(/1 из 4 страниц/)).textContent;
+    expect(note).not.toContain("Пока не доказано");
+  });
+
+  it("ответа проверки нет или все хорошо: лишнего не показываем; неизвестно: очередь по одной", () => {
+    expect(reachNotes(null, "edits")).toEqual([]);
+    expect(reachNotes(reach(), "edits")).toEqual([]);
+    expect(reachNotes(reach({ edits: "one", checked_at: null, pages: null, missing: null, match: "unknown" }), "edits")).toHaveLength(1);
+    expect(reachNotes(reach({ edits: "stopped" }), "merges")).toEqual([]);
+    expect(normalizePageEdit({ ...demoPageEdit(), reach: { edits: "?", merges: "ok" } }).reach).toBeNull();
+    expect(normalizePageEdit({ ...demoPageEdit(), reach: reach({ missing: 3 }) }).reach).toEqual(reach({ missing: 3 }));
+  });
+
   it("выключено: включается только после галочки, с версией прочитанного текста", async () => {
     const api = show(demoPageEdit({ enabled: false, edits: [] }));
     const button = (await screen.findByRole("button", { name: "Разрешить правку страниц" })) as HTMLButtonElement;

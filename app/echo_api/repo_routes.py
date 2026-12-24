@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import repo_access as ra
-from echo_api import repo_suggest, service_hold, shown_version
+from echo_api import repo_reach, repo_suggest, service_hold, shown_version
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Site
@@ -159,6 +159,7 @@ def confirm_format(body: ConfirmFormatBody, cur: Current = Depends(owner), db: S
     except FormatError as e:
         db.rollback()
         return reply({"error": "format", "code": e.code}, 422)
+    repo_reach.check_later(cur.client.id)
     return reply(_view(db, cur.client.id))
 
 

@@ -1,4 +1,5 @@
 """Упаковка статей ech-content для сервера и workflow доставки (решение 83, Issue 348)."""
+import contextlib
 import io
 import json
 import os
@@ -622,6 +623,32 @@ class Boundary(unittest.TestCase):
         self.assertEqual(sum("CT_TOPICS=1" in l and "=~" not in l for l in code), 1)
         self.assertIn("CT_MAX_BYTES=$EXT_MAX_BYTES CT_TOPICS=1", ctl)
 
+    def test_same_improve_pattern_as_server(self):
+        """Новые заголовки (docs/PAGE-IMPROVE.md): тот же шаблон у сервера, упаковки и проверки перед слиянием."""
+        ctl = ECHO_CTL.read_text(encoding="utf-8")
+        m = re.search(r'elif \[\[ \$\{CT_TOPICS:-\} == 1 && "\$rel" =~ \^(\[a-z0-9\]\[a-z0-9-\]\{0,63\}/improve/.+?)\$ \]\]; then :', ctl)
+        self.assertIsNotNone(m)
+        self.assertEqual("^content/" + m.group(1).replace("[a-z0-9][a-z0-9-]{0,63}", "([a-z0-9][a-z0-9-]{0,63})", 1) + "$",
+                         pack.IMPROVE_RE.pattern)
+        self.assertIn('elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/improve$ ]]; then :', ctl)
+
+    def test_improve_goes_only_to_a_server_that_knows_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ("content/kuhni/improve/2026-12-24.json", "content/kuhni/improve/2026-12-24-2.json",
+                        "content/kuhni/improve/2026-12-24-0.json", "content/kuhni/improve/notes.json",
+                        "content/kuhni/improve/x/2026-12-24.json", "content/kuhni/improve-tasks.json"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("{}", encoding="utf-8")
+            self.assertEqual(pack.select(root), ([], 0))
+            self.assertEqual(pack.select(root, improve=True)[0], ["content/kuhni/improve/2026-12-24-2.json",
+                                                                  "content/kuhni/improve/2026-12-24.json"])
+            for flags, n in (([], 0), (["--demand"], 0), (["--improve"], 2), (["--demand", "--improve"], 2)):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(pack.main(["x", tmp, str(root / "a.tgz"), "1798000000", *flags]), 0)
+                self.assertIn("файлов: %d," % n, out.getvalue())
+
 
 class ServerMedia(unittest.TestCase):
     """Картинки (решение 888): шаблон файла и каталога у сервера только при CT_MEDIA=1 и тот же, что у упаковки."""
@@ -704,7 +731,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("/opt/echo/content-ext/$TIP", self.code)
         self.assertIn("python3 -I scripts/content_ext_pack.py", self.code)
         # stderr упаковки (трассировка с путем) в публичный журнал не идет
-        self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" "\$have" "\$\{demand\[@\]\}" 2>/dev/null\)')
+        self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" "\$have" "\$\{demand\[@\]\}" "\$\{improve\[@\]\}" 2>/dev/null\)')
 
     def test_reimport_packs_again(self):
         """reimport собирает каталог вершины заново: без файлов из нее самой, прежний каталог убирается перед сборкой."""

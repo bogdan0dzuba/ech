@@ -65,6 +65,17 @@ class Apply(unittest.TestCase):
         f.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         return self.run_cli("apply", "--repo", str(self.repo), "--json", str(f))
 
+    def test_file_the_server_cannot_take_back_is_not_put(self):
+        """Прежний echo-ctl не знает имени: задания отдаются релизом, но отозвать их было бы нечем."""
+        f = Path(self.tmp.name) / "resp.json"
+        f.write_text(json.dumps({"schema": 1, "counts": {}, "items": [{"slug": "shop-ru", "files": {
+            "site-pages.tsv": "# нет\n", "improve-tasks.json": "{}\n"}}]}), encoding="utf-8")
+        args = ("apply", "--repo", str(self.repo), "--json", str(f))
+        self.assertEqual(self.run_cli(*args, "--without", "improve-tasks.json")[0], 0)
+        self.assertEqual([p.name for p in (self.repo / "content/shop-ru").iterdir()], ["site-pages.tsv"])
+        self.assertEqual(self.run_cli(*args)[0], 0)
+        self.assertTrue((self.repo / "content/shop-ru/improve-tasks.json").is_file())
+
     # ---------- манифест ----------
 
     def test_manifest_lists_known_files_with_hash_and_plan_mark(self):
@@ -253,11 +264,13 @@ class Apply(unittest.TestCase):
     def test_files_equal_server_constants(self):
         """Имена, отметка и пределы совпадают с серверным модулем (тот же тест в app/tests/test_content_input.py)."""
         src = (HERE.parent / "app" / "echo_api" / "content_input.py").read_text(encoding="utf-8")
-        self.assertIn('FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME)', src)
+        self.assertIn('FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME, IMPROVE)', src)
+        self.assertIn('IMPROVE = "improve-tasks.json"', src)
         self.assertIn('MARK_PREFIX = "# plan_sha="', src)
         self.assertIn("MAX_LINES = %d" % cia.MAX_MANIFEST_LINES, src)
         self.assertIn('SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")', src)
-        self.assertEqual(cia.FILES, ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv"))
+        self.assertEqual(cia.FILES, ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv",
+                                     "improve-tasks.json"))
 
 
 import test_check_articles as tca  # noqa: E402  фикстуры настоящих правил статей

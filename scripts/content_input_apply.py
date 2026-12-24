@@ -2,11 +2,11 @@
 """Сторона раннера канала входа в ech-content (PR 829, З6, решение 829, docs/CONTENT-REPO.md, раздел 6а).
 
 Работа `content-input.yml` вызывает два действия над рабочей копией закрытого репозитория содержимого:
-  manifest --repo R --out F   что УЖЕ лежит в `content/<slug>/` (brief-public.md, site-pages.tsv, plan.tsv, queries-yandex.tsv): строки
+  manifest --repo R --out F   что УЖЕ лежит в `content/<slug>/` (имена в FILES): строки
                               `slug<TAB>файл<TAB>признак` для `echo-ctl content-input` (sha256 файла; у plan.tsv значение
                               отметки `# plan_sha=` или `manual`, если отметки нет: файл положил человек)
   apply --repo R --json F     разложить ответ сервера по файлам и закоммитить КАЖДОГО клиента отдельным коммитом (граница
-                              клиента, scripts/check_content_range.py): только четыре имени файла в `content/<slug>/`, пути и
+                              клиента, scripts/check_content_range.py): только имена из FILES в `content/<slug>/`, пути и
                               размеры проверяются здесь, а не только на сервере (ответ пришел по каналу, это не доверенный ввод)
   publish --repo R --ech E --base B
                               проверить КАЖДОГО клиента отдельно правилами статей и границей клиента (скрипты текущего main
@@ -33,9 +33,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_public_content import PUBLIC_CLIENTS  # noqa: E402  публичные клиенты в ech-content не лежат
 
-FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv")  # те же имена и порядок, что app/echo_api/content_input.py
+FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv", "improve-tasks.json")  # те же имена и порядок, что app/echo_api/content_input.py
 # Запросы Вебмастера коммитятся отдельно и первыми: их отзыв не должен ждать, пока исправят бриф, отклоненный правилами.
-GROUPS = (("queries-yandex.tsv",), tuple(name for name in FILES if name != "queries-yandex.tsv"))
+# Задания на заголовки тоже отдельно: они не зависят от брифа, а снятое разрешение должно убрать их сразу.
+ALONE = ("queries-yandex.tsv", "improve-tasks.json")
+GROUPS = (*((name,) for name in ALONE), tuple(name for name in FILES if name not in ALONE))
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MARK_PREFIX = "# plan_sha="
 MARK_RE = re.compile(r"# plan_sha=([0-9a-f]{64})")
@@ -163,8 +165,9 @@ def _write(repo: Path, slug: str, name: str, text: str) -> bool:
     return True
 
 
-def apply(repo: Path, data) -> dict:
-    """Разложить ответ и закоммитить: один клиент на коммит, запросы Вебмастера отдельным коммитом (GROUPS). Возвращает счетчики для журнала."""
+def apply(repo: Path, data, without: frozenset = frozenset()) -> dict:
+    """Разложить ответ и закоммитить: один клиент на коммит, запросы Вебмастера и задания на заголовки отдельными коммитами (GROUPS). Возвращает счетчики для журнала.
+    without: файлы, которых сервер не сможет потом отозвать (прежний echo-ctl не знает имени), их не кладем."""
     skipped: list = []
     items = check_response(data, skipped)
     if git(repo, "status", "--porcelain").stdout.strip():
@@ -174,7 +177,7 @@ def apply(repo: Path, data) -> dict:
         for group in GROUPS:  # порядок фиксирован: одинаковый ответ дает одинаковые коммиты
             paths = []
             for name in group:
-                if name in files:
+                if name in files and name not in without:
                     if _write(repo, slug, name, files[name]):
                         res["files_written"] += 1
                         paths.append("content/%s/%s" % (slug, name))
@@ -318,6 +321,7 @@ def main(argv=None) -> int:
     a = sub.add_parser("apply")
     a.add_argument("--repo", required=True)
     a.add_argument("--json", required=True)
+    a.add_argument("--without", action="append", default=[], choices=FILES, help="файл, который не класть")
     p = sub.add_parser("publish")
     p.add_argument("--repo", required=True)
     p.add_argument("--ech", required=True, help="рабочая копия ech (скрипты правил и content/quality.toml)")
@@ -345,7 +349,7 @@ def main(argv=None) -> int:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             raise Refuse("ответ сервера не разбирается как JSON") from None
-        res = apply(Path(args.repo), data)
+        res = apply(Path(args.repo), data, frozenset(args.without))
         print("клиентов в ответе: %d; файлов записано: %d; без изменений: %d; коммитов: %d; пропущено по размеру: %d" % (
             len(data["items"]), res["files_written"], res["files_same"], res["commits"], res["skipped_size"]))
         print("счетчики сервера: " + ", ".join("%s=%d" % kv for kv in sorted(data["counts"].items())))

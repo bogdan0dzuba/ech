@@ -11,9 +11,10 @@
      scripts/content_ext_pack.py: `<имя>.(webp|jpg|jpeg|png)`, строчные латиница, цифры, дефис), иначе он молча не
      доставляется и статья на сервере выходит без картинки (Issue 806, решение 888);
   3. имя каталога клиента: латиница в нижнем регистре, цифры, дефис; файл в `content/<клиент>/topics/` (наборы тем, З5,
-     решение 828) называется `ГГГГ-ММ-ДД.json` (как scripts/content_ext_pack.py), иначе он молча не доставляется;
-  4. один коммит main (первый родитель, то есть слитый PR или прямой пуш целиком) добавляет или меняет статьи и наборы
-     тем не больше чем одного клиента (удаления не считаются): слитый PR генерации и ручная правка не смешивают клиентов. Это защита от
+     решение 828) называется `ГГГГ-ММ-ДД.json` (как scripts/content_ext_pack.py), иначе он молча не доставляется; так же файл в
+     `content/<клиент>/improve/` (новые заголовки, docs/PAGE-IMPROVE.md): `ГГГГ-ММ-ДД.json` или `ГГГГ-ММ-ДД-<n>.json`;
+  4. один коммит main (первый родитель, то есть слитый PR или прямой пуш целиком) добавляет или меняет статьи, наборы
+     тем и заголовки не больше чем одного клиента (удаления не считаются): слитый PR генерации и ручная правка не смешивают клиентов. Это защита от
      ошибки, а не от умысла: два коммита подряд пункт обходят. Коммит-нарушитель остается в диапазоне, пока отметка
      сервера не сдвинется, а она не сдвинется, пока доставка красная: новый коммит в main не помогает, выход один:
      проверить коммит и запустить доставку вручную с reimport (проверка всего дерева, пункт 4 пропускается).
@@ -35,7 +36,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from content_ext_pack import FILE_RE, MEDIA_RE, TOPICS_RE  # noqa: E402  то же правило имени, что у упаковки статей и наборов тем для сервера
+from content_ext_pack import FILE_RE, IMPROVE_RE, MEDIA_RE, TOPICS_RE  # noqa: E402  то же правило имени, что у упаковки для сервера
 
 CLIENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MONTH_PART = re.compile(r"^[0-9]{4}-[0-9]{2}$")
@@ -90,6 +91,11 @@ def is_topics_path(path: str) -> bool:
     return len(parts) >= 4 and parts[0] == "content" and parts[2] == "topics"
 
 
+def is_improve_path(path: str) -> bool:
+    parts = path.split("/")
+    return len(parts) >= 4 and parts[0] == "content" and parts[2] == "improve"
+
+
 def check_entry(status: str, mode: str, path: str) -> list[str]:
     """Нарушения одного изменения пути (удаление нарушением не бывает)."""
     if status == "D" or not path.startswith("content/"):
@@ -106,12 +112,15 @@ def check_entry(status: str, mode: str, path: str) -> list[str]:
         bad.append("%s: имя файла картинки статьи, которое сервер не примет (нужно <основа>.media/<имя>.webp|jpg|jpeg|png)" % path)
     elif is_topics_path(path) and not TOPICS_RE.fullmatch(path):
         bad.append("%s: имя файла набора тем, которое сервер не примет (нужно topics/ГГГГ-ММ-ДД.json)" % path)
+    elif is_improve_path(path) and not IMPROVE_RE.fullmatch(path):
+        bad.append("%s: имя файла заголовков, которое сервер не примет (нужно improve/ГГГГ-ММ-ДД[-n].json)" % path)
     return bad
 
 
 def article_client(path: str) -> str | None:
-    """Клиент статьи или набора тем (наборы считаются в правиле «один коммит, один клиент»)."""
-    return path.split("/")[1] if (is_article_path(path) or is_topics_path(path)) and CLIENT_RE.match(path.split("/")[1]) else None
+    """Клиент статьи, набора тем или заголовков (все они считаются в правиле «один коммит, один клиент»)."""
+    ours = is_article_path(path) or is_topics_path(path) or is_improve_path(path)
+    return path.split("/")[1] if ours and CLIENT_RE.match(path.split("/")[1]) else None
 
 
 def check(repo: Path, base: str, head: str) -> tuple[list[str], int]:

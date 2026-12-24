@@ -1,4 +1,5 @@
 """Аудит для продаж (раздел «Клиенты» админки): права, запуск, повтор, срок хранения и сам PDF."""
+import pathlib
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -281,7 +282,8 @@ def issue(n=0, **kw):
 
 def test_pdf_says_what_was_not_measured_and_promises_nothing(draw):
     out = draw(pages=None)
-    assert "24.12.2026" in out and "Чего этот отчет не показывает" in out and "Мы не обещаем позиций" in out
+    assert "24.12.2026" in out and "Чего этот отчет не показывает" in out
+    assert "Мест, трафика и упоминаний не обещаем" in out
     assert out.count("Нет данных") == 3 and "0 из 100" not in out  # обе оценки и страницы: пропуск не выдаем за ноль
     assert "СТРАНИЦЫ САЙТА" not in out and "Проверить удалось не все" in out and "в порядке." not in out
     assert "ё" not in out
@@ -308,6 +310,32 @@ def test_pdf_without_geo_data_does_not_praise(draw):
     out = draw([check(), *[check("g%d" % n, "geo", "no_data") for n in range(5)]], pages=CLEAN)
     assert "Проверить готовность к нейросетям не удалось" in out and "могут прочитать" not in out
     assert "Проверка g3 и другое." in out and "Техническая основа в порядке" not in out
+
+
+@pytest.mark.parametrize("cid", audit_sales_pdf.KEY_GEO)
+def test_pdf_without_main_geo_check_does_not_praise(draw, cid):
+    out = draw([check(), check("geo_text", "geo"), check(cid, "geo", "no_data")], pages=CLEAN, scores=GEO)
+    assert "Готовность к нейросетям проверена не полностью" in out and "могут прочитать" not in out
+
+
+@pytest.mark.parametrize("topics", [None, [("Какой выбрать?", "Руководство")]])
+def test_pdf_leads_to_a_talk(draw, topics):
+    """Просьба Кати 24.12.2026: отчет предлагает помощь по шагам и ведет к тому, кто его прислал."""
+    out = draw(topics=topics)
+    order = [out.index(s) for s in ("Что предлагает Echo AI", "Как мы поможем, шаг за шагом", "1. Выбираем главное",
+                                    "5. Замеряем", "Напишите тому, кто прислал")]
+    assert order == sorted(order)
+    for part in ("Алиса и ГигаЧат", "ChatGPT", "Профессиональное SEO", "не утверждаем, что рост вызван ею"):
+        assert part in out
+    assert out.count("Источник: проверка") == 3  # только под разделами с данными, не под предложением
+
+
+def test_pdf_case_numbers_match_the_site():
+    page = (pathlib.Path(__file__).parents[2] / "site/lib/home.mjs").read_text(encoding="utf-8")
+    assert "'1 → 32'" in page and "07.10 и 02.12.2026" in page and "2 806 → 4 109" in page and "'+46'" in page
+    case = (pathlib.Path(__file__).parents[2] / "site/lib/pages.mjs").read_text(encoding="utf-8")
+    assert "394 статьи" in case and "05.11 по 02.12" in case
+    assert [c[0] for c in audit_sales_pdf.CASE] == ["1 → 32", "2 806 → 4 109"]
 
 
 def test_pdf_stopped_crawl_is_not_a_clean_site(draw):

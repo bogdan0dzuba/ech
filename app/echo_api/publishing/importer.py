@@ -701,7 +701,8 @@ def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool
     """Импорт всех клиентов из каталога `content/` релиза (сервер без git: происхождение гарантирует релиз, собранный
     из коммита main, и вызов только для текущего релиза сервера, см. echo-ctl content-import). Каталог клиента, которого
     нет в базе, пропускается с отчетом `skipped client_missing`, остальные клиенты импортируются независимо.
-    topic_sets: после статей клиента загрузить его набор тем из `topics/` (только ech-content, topic_sets.py).
+    topic_sets: после статей клиента загрузить его набор тем из `topics/` (только ech-content, topic_sets.py)
+    и новые заголовки из `improve/` (improve_answers.py).
 
     `source` (`release` или `ext`, его знает echo-ctl): снимок полный для всех клиентов этого источника, поэтому клиент
     источника со статьями из импорта, каталога которого в снимке нет (удалили последний файл: пустых каталогов в снимке
@@ -730,4 +731,8 @@ def import_release(sessions, content_dir: Path, *, merge_sha: str, dry_run: bool
             from .topic_sets import import_client_topics
 
             result[d.name] += import_client_topics(sessions, d.name, d, merge_sha=merge_sha, dry_run=dry_run)
+            if not dry_run:
+                from .improve_answers import import_client_answers
+
+                result[d.name] += import_client_answers(sessions, d.name, d)
     return result

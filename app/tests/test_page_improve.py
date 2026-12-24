@@ -756,10 +756,9 @@ def test_page_that_does_not_open_does_not_hold_the_others(st):
     assert len(pi.tasks(st.db, st.cid)) == len(OTHERS)
 
 
-def test_byte_the_database_does_not_keep(st):
+def test_byte_the_database_does_not_keep(st, monkeypatch):
     """Байт NUL в тексте страницы не роняет обход: база его не хранит."""
-    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание",
-                                      text="Другой\0 текст " + "слово " * 100)
+    monkeypatch.setattr(pe, "_article_text", lambda page, head: "Другой\0 текст " + "слово " * 100)
     step(st)
     got = pi.tasks(st.db, st.cid)
     assert len(got) == len(OTHERS) + 1 and all("\0" not in t["text"] for t in got)
@@ -918,6 +917,8 @@ def test_page_a_person_returned_after_the_verdict_is_not_touched_again(st, resul
     edit = st.db.scalar(select(PageEdit))
     pe.start_rollback(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id, deps=st.deps, runner=st.runner)
     assert main_file(st) == FILE
+    # возвращенная страница не считается удачной, даже если ее итог был «нажимают чаще»
+    assert pi.view(st.db, st.cid)["counts"] == {"total": 1, "better": 0, "returned": 1, "waiting": 0}
     ago(st, 400)
     numbers(st, URL, 1000, 5, since=31)
     step(st)

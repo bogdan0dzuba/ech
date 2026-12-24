@@ -209,6 +209,20 @@ PRE=$T1'; ln -s /etc/hostname "$t/2026-12-19.json"' mkext "$C"; run "$C" "$now"
 [[ $rc != 0 && ! -s $T/py-calls ]] || fail "ссылка вместо набора тем принята"
 PRE=$T1'; head -c 1100000 /dev/zero > "$t/2026-12-19.json"' mkext "$C"; run "$C" "$now"
 [[ $rc != 0 && ! -s $T/py-calls ]] || fail "набор тем больше 1 МБ принят"
+# новые заголовки вышедших страниц (docs/PAGE-IMPROVE.md): content/<клиент>/improve/<ГГГГ-ММ-ДД>[-n].json, тоже только в снимке ech-content
+I1='i=$t/../improve; mkdir -p "$i"; printf "{}\n" > "$i/2026-12-24.json"; printf "{}\n" > "$i/2026-12-24-2.json"'
+PRE=$I1 mkext "$C"; run "$C" "$now"
+[[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "новые заголовки в каталоге коммита отвергнуты"; }
+grep -q 'kuhni/improve/2026-12-24-2.json' "$T/py-calls" || fail "новые заголовки не попали в снимок для импорта"
+noleak "новые заголовки"
+for bad in 2026-12-24-0.json 2026-12-24-123.json 2026-12-24.json.bak notes.json; do
+  PRE='i=$t/../improve; mkdir -p "$i"; printf "{}\n" > "$i/'"$bad"'"' mkext "$C"; : > "$LOG"; run "$C" "$now"
+  [[ $rc != 0 && ! -s $T/py-calls ]] || fail "недопустимое имя файла заголовков принято: $bad"
+done
+PRE=$I1'; mkdir "$i/sub"' mkext "$C"; run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "вложенный каталог в improve принят"
+mkdir -p "$T/rel2/kuhni/improve"; printf '{}\n' > "$T/rel2/kuhni/improve/2026-12-24.json"
+( set -e; check_content_tree "$T/rel2" ) >/dev/null 2>&1 && fail "релиз кода принял новые заголовки (CT_TOPICS не задан)"
 [[ "$(grep -c '^CT_TOPICS=0' "$here/echo-ctl")" == 1 ]] || fail "в echo-ctl нет глобального CT_TOPICS=0 (значение из окружения вызова не должно расширять проверку релиза)"
 mkdir -p "$T/rel/kuhni/topics"; printf '{}\n' > "$T/rel/kuhni/topics/2026-12-17.json"
 ( set -e; check_content_tree "$T/rel" ) >/dev/null 2>&1 && fail "релиз кода принял набор тем (CT_TOPICS не задан)"

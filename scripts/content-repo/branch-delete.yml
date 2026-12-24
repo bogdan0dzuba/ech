@@ -1,14 +1,14 @@
 # ШАБЛОН для закрытого репозитория содержимого клиентов (Issue #625, docs/CONTENT-QUEUE-RUN.md, раздел 3).
 # В ech этот файл не исполняется: он копируется в закрытый репозиторий как .github/workflows/branch-delete.yml.
 # Зачем: запуск очереди работает в облачной сессии, а ее доступ к GitHub не дает удалять ветки. Удаляется только ветка
-# очереди (gen/, topics/, rejected/) и только на названной вершине: коммит, пришедший после решения, ветку сохраняет.
+# очереди (gen/, topics/, improve/, rejected/) и только на названной вершине: коммит, пришедший после решения, ветку сохраняет.
 name: Удаление ветки очереди
 
 on:
   workflow_dispatch:
     inputs:
       branch:
-        description: "ветка gen, topics или seeds/<slug>/<имя> либо rejected/<gen|topics|seeds>/<slug>/<имя>"
+        description: "ветка gen, topics, improve или seeds/<slug>/<имя> либо rejected/<gen|topics|improve|seeds>/<slug>/<имя>"
         required: true
       sha:
         description: "полный SHA вершины, на которой решено удалить ветку"
@@ -32,7 +32,7 @@ jobs:
           BRANCH: ${{ inputs.branch }}
           SHA: ${{ inputs.sha }}
         run: |
-          [[ "$BRANCH" =~ ^(rejected/)?(gen|topics|seeds)/[a-z0-9][a-z0-9-]{0,62}/[A-Za-z0-9][A-Za-z0-9._-]{0,100}$ ]] || { echo "::error::не ветка очереди"; exit 1; }
+          [[ "$BRANCH" =~ ^(rejected/)?(gen|topics|seeds|improve)/[a-z0-9][a-z0-9-]{0,62}/[A-Za-z0-9][A-Za-z0-9._-]{0,100}$ ]] || { echo "::error::не ветка очереди"; exit 1; }
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::нужен полный SHA вершины"; exit 1; }
           ref="refs/heads/$BRANCH"; url="$GITHUB_SERVER_URL/$REPO"
           git init -q "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"

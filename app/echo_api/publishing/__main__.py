@@ -1,7 +1,8 @@
 """Запуск публикатора: `python -m echo_api.publishing status|run|import` (таймер echo-publisher, ARCHITECTURE.md).
 
 `import-release <content> --merge-sha SHA [--dry-run] [--topic-sets]`: все клиенты каталога; `--topic-sets` (только ech-content,
-echo-ctl content-import-ext) после статей клиента загружает его набор тем из `topics/` (topic_sets.py, З5).
+echo-ctl content-import-ext) после статей клиента загружает его набор тем из `topics/` (topic_sets.py, З5)
+и новые заголовки вышедших страниц из `improve/` (improve_answers.py).
 
 `import <клиент> <путь> [--merge-sha SHA] [--pr N] [--main-ref REF] [--dry-run [--no-git-check]]`: читает content/<клиент>/<ГГГГ-ММ>/NN-slug.md и
 импортирует статьи в базу (Issue #226, importer.py). Коды выхода: 0 всё в порядке, 1 ошибка файла или базы,
@@ -263,7 +264,7 @@ def _print_reports(reports_by_client: dict, dry_run: bool) -> int:
             every.append(r)
             print("%s\t%s\t%s\t%s\t%s" % (r.status, client, r.path, r.slug, r.reason))
     print("итого: " + _totals(counts, every) + (" (проба, база не менялась)" if dry_run else ""))
-    if counts["error"] or counts["topics_error"]:
+    if counts["error"] or counts["topics_error"] or counts["improve_error"]:
         return 1
     return 3 if counts["refused"] or counts["capped"] or counts["topics_refused"] else 0
 

@@ -768,8 +768,8 @@ describe("«Обзор» с Google, пока счетчик заводит на�
     it("новый счетчик: визиты с даты начала важнее полного итога Google", async () => {
       const periods = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? started(s, p, { visits_no_robots: 3 }) : s === "search" ? partly(s, p, null) : google(s, p)));
       await show(counted, { ...over(periods as unknown as typeof getMetricPeriods), getSiteSetup: vi.fn().mockResolvedValue(null) });
-      await waitFor(() => expect(labels()[0]).toBe("Визиты людей"));
-      expect(tile("site_visits")?.textContent).toContain("с 10.12.2026");
+      await waitFor(() => expect(tile("site_visits")?.textContent).toContain("с 10.12.2026"));
+      expect(labels()[0]).toBe("Визиты людей");
     });
     it("новый сайт в Google: на плитке один период, с даты начала", async () => {
       const periods = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "google_search" ? started(s, p, { impressions: 9, clicks: 2 }) : partly(s, p, null)));

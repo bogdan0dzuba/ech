@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { BlogView, Connection, Me, WordPressAccess } from "./api/types";
+import type { BlogView, Connection, GoogleSiteAdd, Me, WordPressAccess } from "./api/types";
 import { badgeOf, blogState, connectionsSummary, firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
 import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE } from "./google";
 
@@ -383,6 +383,17 @@ describe("состояния сервисов на экране «Подключ
     const gscOnly = gv(me({ site: site(), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
     expect(gscOnly.state).toBe("in_progress");
     expect(gscOnly.note).toContain("осталось выбрать сайт Search Console");
+    // сайт ведет карточка «Сайт в Google»: строка повторяет ее шаг (№1206, замечание 53)
+    const wait: GoogleSiteAdd = { status: "active", need: "install_code", busy: false, can_start: false, tag: null, site: null, channel: "other", by_link: true, version: "v1", checked_at: null };
+    const row = (m: Me, googleSite: GoogleSiteAdd) => serviceViews(m, new Set(), { googleSite }).find((v) => v.id === "google")!.note;
+    const waits = me({ site: site(), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] });
+    expect(row(waits, wait)).toBe("Google подключен. Поставьте код Google на сайт");
+    expect(row(waits, { ...wait, status: "off" })).toContain("осталось выбрать сайт Search Console");
+    // ход карточки экрану неизвестен («Помощь», Главная): выбирать не зовем, сайта в списке может и не быть
+    expect(serviceViews({ ...waits, google_site_add: true }, new Set()).find((v) => v.id === "google")!.note).toBe("Google подключен, сайт в Search Console не выбран");
+    const withGa4 = me({ site: site({ ga4_property_id: "5" }), google_available: true, connections: [g({ scopes: [GSC_SCOPE, GA4_SCOPE] })] });
+    expect(row(withGa4, wait)).toMatch(/Поставьте код Google на сайт/);
+    expect(row(withGa4, wait)).not.toContain("выберите сайт");
     expect(gscOnly.note).not.toMatch(/GA4|оба права|заново/);
     // не предлагается, но GA4 выдан раньше (решение 103, п. 2): GA4 читается, зовем выбрать сайт, GA4 назван «по желанию», «только Search Console» не пишем
     const gscKeptGa4 = gv(me({ site: site(), google_available: true, google_offered: ["gsc"], connections: [g()] }));

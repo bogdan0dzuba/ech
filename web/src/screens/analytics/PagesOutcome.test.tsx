@@ -225,7 +225,7 @@ describe("Страницы и статьи: клиент и команда", () 
     expect(allow.disabled).toBe(true);
     fireEvent.click(within(box).getByRole("checkbox", { hidden: true }));
     fireEvent.click(allow);
-    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(true, PAGE_EDIT_VERSION));
+    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(true, { version: PAGE_EDIT_VERSION, repo: "example/site", site_url: "https://example.ru" }));
     await waitFor(() => expect(document.querySelector('[data-role="page-edit-offer"]')).toBeNull());
     expect(screen.getByRole("button", { name: "Выключить правку страниц" })).toBeTruthy();
     for (const who of [{ membership_role: "member" }, { platform_role: "admin" }] as Partial<Me>[]) {

@@ -459,6 +459,9 @@ def test_held_client_is_left_alone(db, world, monkeypatch):
     google_site.arm(db, client, user)
     monkeypatch.setattr(google_site.service_hold, "is_held", lambda db, cid: True)
     assert google_site.run(client, world) == "skipped" and world.log == []
+    with pytest.raises(google_site.Refused) as e:  # кнопка говорит об остановке, а не обещает итог
+        google_site.check_now(db, client, user)
+    assert e.value.code == "service_hold"
 
 
 def test_address_change_and_disconnect_erase_the_code(db, world):
@@ -788,6 +791,13 @@ def test_link_asks_write_rights_only_with_the_words(web, staff, goo, monkeypatch
     assert set(press(phone, token)["scope"][0].split()) == {g.GSC_SCOPE, g.GA4_SCOPE}
 
 
+def _link_google(web, staff, db, **values):
+    db.execute(update(GoogleSite).where(GoogleSite.client_id == cid(staff)).values(**values))
+    db.commit()
+    link = web.get("/api/access-link", headers=staff).json()
+    return link["reasons"]["google"], link["google_notes"]["gsc"]
+
+
 def test_link_client_with_empty_google_waits_for_staff_then_pastes_the_code(web, staff, goo, db):
     """У клиента пустой аккаунт Google и Тильда: доступ сохранен, сотрудник подтверждает аккаунт, клиент видит код."""
     goo.engine = "tilda"
@@ -798,9 +808,18 @@ def test_link_client_with_empty_google_waits_for_staff_then_pastes_the_code(web,
     assert seen(phone, token)["google"] == {"status": "connected", "reason": "unproven"}
     view = web.get(ADD, headers=staff).json()
     assert view["need"] == "check_account" and view["by_link"] and goo.writes == []
+    link = web.get("/api/access-link", headers=staff).json()
+    assert link["reasons"]["google"] == "unproven" and link["google_notes"]["gsc"] is None  # шаг называет карточка
     resp = web.post(ADD + "/account", headers=staff, json={"version": view["version"]})
     assert resp.status_code == 202 and resp.json()["need"] == "install_code"
+    # аккаунт подтвержден: «прав на сайт не видно» и «выберите сайт» больше не говорим (№1206, замечание 53)
+    link = web.get("/api/access-link", headers=staff).json()
+    assert link["reasons"]["google"] is None and link["google_notes"]["gsc"] is None
     db.rollback()
+    assert _link_google(web, staff, db, status="expired") == (None, "none")  # карточка больше не ведет сайт
+    assert _link_google(web, staff, db, status="active", conn_version="old") == ("unproven", "none")  # другой доступ
+    db.execute(update(GoogleSite).values(conn_version=view["version"]))
+    db.commit()
     data = {"channel": "tilda"}
     out = {"code": None}
     access_site._google(db, cid(staff), data, out)

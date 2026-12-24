@@ -77,7 +77,8 @@ def run_id(value):
 def review_snapshot(candidate, reviewer, verdict, ci, reviewed_sha):
     return {"head": candidate.head_sha, "author_session": candidate.author_session,
             "commit_sessions": list(candidate.commit_sessions), "review_session": reviewer,
-            "reviewed_sha": reviewed_sha, "verdict": verdict, "content_ci": ci}
+            "reviewed_sha": reviewed_sha, "verdict": verdict, "content_ci": ci,
+            "passed_only": True}  # кандидат это одна статья, итог дан на нее
 
 
 def independent(candidate, reviewer, ci, verdict, reviewed_sha, verify_run=None, allow_revision=False):

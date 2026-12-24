@@ -1,37 +1,40 @@
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { RequireAdmin, RequireAuth } from "./auth/session";
-import Audit, { AuditReport } from "./screens/Audit";
-import ArticleView from "./screens/ArticleView";
-import AiVisibility from "./screens/AiVisibility";
-import Analytics from "./screens/Analytics";
-import MonthlyReportPage from "./screens/MonthlyReport";
-import Articles from "./screens/Articles";
-import Published from "./screens/Published";
-import CompanyProfileScreen from "./screens/CompanyProfile";
-import Connect from "./screens/Connect";
-import Guide from "./screens/Guide";
-import Help from "./screens/Help";
-import { SitesScreen } from "./screens/MySites";
-import Home from "./screens/Home";
+import Audit, { AuditReport } from "./screens/Audit"; // нужен каркасу: плашка отложенного отчета
 import Layout from "./screens/Layout";
 import Login from "./screens/Login";
-import Notify from "./screens/Notify";
-import Settings from "./screens/Settings";
+import { LOAD, screen } from "./screenLoad";
 import { ArticlesSection, SettingsSection } from "./screens/Sections";
-import SiteHealth from "./screens/SiteHealth";
-import SiteEdit from "./screens/SiteEdit";
-import SitePlan from "./screens/SitePlan";
-import Strategy from "./screens/Strategy";
 import { LoadingBlock, ToastHost } from "./ui/kit";
 import VersionWatch from "./VersionWatch";
 
+// Экраны отдельными файлами (screenLoad.ts): вход и каркас кабинета сразу, экран по адресу
+const Home = screen(LOAD.overview, (m) => m.default);
+const SitesScreen = screen(LOAD.sites, (m) => m.SitesScreen);
+const Analytics = screen(LOAD.analytics, (m) => m.default);
+const MonthlyReportPage = screen(LOAD.month, (m) => m.default);
+const AiVisibility = screen(LOAD.ai, (m) => m.default);
+const Articles = screen(LOAD.articles, (m) => m.default);
+const ArticleView = screen(LOAD.article, (m) => m.default);
+const Strategy = screen(LOAD.strategy, (m) => m.default);
+const Published = screen(LOAD.published, (m) => m.default);
+const Settings = screen(LOAD.settings, (m) => m.default);
+const CompanyProfileScreen = screen(LOAD.brief, (m) => m.default);
+const Notify = screen(LOAD.notifications, (m) => m.default);
+const Connect = screen(LOAD.connect, (m) => m.default);
+const SiteHealth = screen(LOAD.health, (m) => m.default);
+const SitePlan = screen(LOAD.plan, (m) => m.default);
+const SiteEdit = screen(LOAD.edit, (m) => m.default);
+const Guide = screen(LOAD.guides, (m) => m.default);
+const Help = screen(LOAD.help, (m) => m.default);
 // Админка в отдельном чанке: клиент его не скачивает (грузится только после проверки роли).
 const AdminApp = lazy(() => import("./admin/AdminApp"));
 
 export default function App() {
   return (
-    <BrowserRouter>
+    // без отложенного перехода: пока файл экрана в пути, меню и адрес уже новые, на месте экрана заглушка
+    <BrowserRouter useTransitions={false}>
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route element={<RequireAuth />}>

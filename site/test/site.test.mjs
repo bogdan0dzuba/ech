@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync, writeFile
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtures = join(root, 'test', 'fixtures', 'blog');
@@ -53,13 +54,107 @@ test('нет буквы «ё», JSON-LD разбирается, обязател
   assert.match(post, /"@type":"BreadcrumbList"/);
 });
 
-test('по умолчанию noindex; с SITE_INDEX=1 без контактов сборка падает', () => {
-  assert.match(read(out, 'index.html'), /noindex, nofollow/);
-  assert.throws(() => build({ SITE_INDEX: '1' }), /OPERATOR_NAME|CONTACT_EMAIL/);
-  const ok = build({ SITE_INDEX: '1', CONTACT_EMAIL: 'a@example.com', OPERATOR_NAME: 'Тест', OPERATOR_INN: '123456789012' });
-  assert.match(read(ok.out, 'index.html'), /index, follow/);
-  assert.match(read(ok.out, 'kontakty/index.html'), /mailto:a@example\.com/);
-  assert.match(read(ok.out, 'kabinet/index.html'), /noindex/); // кабинет всегда закрыт
+test('сайт открыт для поиска, карта сайта только из открытых страниц; SITE_INDEX=0 закрывает все (решение 1567)', () => {
+  const robots = (dir, p) => read(dir, p).match(/<meta name="robots" content="([^"]+)">/)[1];
+  // пустая переменная репозитория (так GitHub отдает незаданную vars.*) сайт не закрывает
+  for (const dir of [out, build({ SITE_INDEX: '' }).out]) {
+    const urls = [...read(dir, 'sitemap.xml').matchAll(/<loc>https:\/\/echo-ai\.tech\/([^<]*)<\/loc>/g)].map((m) => m[1]);
+    assert.ok(urls.includes('') && urls.includes('kejs/lida/') && urls.includes('oferta/'));
+    for (const u of urls) assert.match(robots(dir, `${u}index.html`), /^index, follow/, u);
+    for (const u of ['kabinet/index.html', '404.html']) assert.match(robots(dir, u), /^noindex/, u);
+    assert.match(read(dir, 'demo/index.html'), /noindex/);
+    assert.ok(!urls.includes('kabinet/') && !urls.includes('demo/'));
+  }
+  const closed = build({ SITE_INDEX: '0' }).out;
+  for (const f of walk(closed).filter((x) => x.endsWith('index.html'))) assert.match(readFileSync(f, 'utf8'), /name="robots" content="noindex/, f);
+});
+
+test('контакты: почта и оператор те же, что в политике и оферте; CONTACT_EMAIL заменяет почту', () => {
+  const k = read(out, 'kontakty/index.html').match(/<main id="main">.*<\/main>/s)[0];
+  for (const x of ['mailto:bogdan.info.dzuba@gmail.com', 'Дзюба Богдан Александрович', 'ИНН 780457701365', 'ОГРНИП 325784700177463']) assert.ok(k.includes(x), x);
+  assert.match(read(out, 'index.html'), /"legalName":"ИП Дзюба Богдан Александрович"/);
+  assert.match(read(build({ CONTACT_EMAIL: 'a@example.com' }).out, 'kontakty/index.html'), /mailto:a@example\.com/);
+});
+
+test('уведомление о cookie: на каждой странице со счетчиком, отказ проверяется до кода счетчика', () => {
+  for (const f of publicHtml) {
+    const h = readFileSync(f, 'utf8');
+    for (const id of ['ck', 'ck-open']) assert.equal(h.split(`id="${id}"`).length, 2, `${f}: ${id}`);
+    assert.ok(h.includes("localStorage.getItem('echo-metrika')==='off'"), f);
+    assert.ok(h.indexOf("localStorage.getItem('echo-metrika')==='off'") < h.indexOf('if(!window.echoNoMetrika){'), f);
+    assert.ok(h.indexOf('if(!window.echoNoMetrika){') < h.indexOf('tag.js'), f);
+  }
+  assert.match(read(out, 'index.html'), /data-ck="off">Отключить статистику/);
+  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /кнопкой «Отключить статистику»/);
+  const off = read(build({ METRIKA_ID: 'off' }).out, 'index.html');
+  assert.ok(!off.includes('id="ck"') && !off.includes('echoNoMetrika'));
+});
+
+// Исполняет встроенные скрипты страницы с подставным браузером: проверяем поведение, а не только текст.
+function openPage(html, store) {
+  const listeners = {}; const calls = [];
+  const el = (id) => ({ hidden: true, addEventListener: (_, fn) => { listeners[id] = fn; }, querySelector: () => ({ focus() {} }) });
+  const nodes = { ck: el('ck'), 'ck-open': el('ck-open') };
+  const localStorage = store
+    ? { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } }
+    : { getItem() { throw new Error('закрыто'); }, setItem() { throw new Error('закрыто'); } };
+  const loaded = [];
+  const document = {
+    documentElement: { classList: { add() {} } }, getElementById: (id) => nodes[id], createElement: () => ({}),
+    getElementsByTagName: () => [{ parentNode: { insertBefore: (k) => loaded.push(k.src) } }],
+  };
+  const window = { document, localStorage };
+  const ctx = vm.createContext(Object.assign(window, { window }));
+  for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(code, ctx);
+  if (loaded.length) ctx.ym = (...a) => calls.push(a);
+  const click = (v) => listeners.ck({ target: { getAttribute: () => v } });
+  return { bar: nodes.ck, link: nodes['ck-open'], reopen: () => listeners['ck-open'](), click, loaded, calls };
+}
+
+test('уведомление о cookie работает: выбор хранится, отказ останавливает счетчик, вернуть можно из подвала', () => {
+  const h = read(out, 'index.html');
+  const store = {};
+  let p = openPage(h, store);
+  assert.ok(!p.bar.hidden && !p.link.hidden && p.loaded.length === 1);
+  p.click(null); // нажатие мимо кнопок ничего не меняет
+  assert.ok(!p.bar.hidden && !Object.keys(store).length);
+  p.click('on');
+  assert.ok(p.bar.hidden && !p.calls.length);
+  p = openPage(h, store);
+  assert.ok(p.bar.hidden && p.loaded.length === 1);
+  p.reopen();
+  assert.ok(!p.bar.hidden);
+  p.click('off');
+  assert.ok(p.bar.hidden);
+  assert.deepEqual(JSON.parse(JSON.stringify(p.calls)), [[114964106, 'destruct']]);
+  p = openPage(h, store);
+  assert.ok(p.bar.hidden && !p.loaded.length, 'после отказа счетчик не загружается');
+  p.reopen(); p.click('on');
+  assert.equal(openPage(h, store).loaded.length, 1);
+  // хранилище браузера закрыто: страница не падает, отказ действует на этой странице
+  p = openPage(h, null);
+  assert.ok(!p.bar.hidden);
+  p.click('off');
+  assert.ok(p.bar.hidden && p.calls.length === 1);
+});
+
+test('SITE_INDEX: опечатка останавливает сборку, а не оставляет сайт открытым', () => {
+  for (const v of ['off', 'false', 'no']) assert.throws(() => build({ SITE_INDEX: v }), /SITE_INDEX/, v);
+  assert.match(read(build({ SITE_INDEX: ' 0 ' }).out, 'index.html'), /content="noindex/);
+});
+
+test('тексты не обещают лишнего: выключенная проверка, площадки, чужие домены в примерах, индексация кейса', () => {
+  const h = read(out, 'index.html');
+  // проверка на странице выключена: ни кнопки «проверить», ни сроков автоматического отчета
+  assert.ok(!/Проверить сайт бесплатно|5-10 секунд|часть отчета увидите сразу/.test(h));
+  assert.equal((h.match(/Заказать бесплатный аудит/g) || []).length, 2);
+  assert.match(h, /отправьте письмо, которое откроется/);
+  const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
+  assert.ok(/Проверить сайт бесплатно/.test(on) && /5-10 секунд/.test(on) && !/Заказать бесплатный аудит/.test(on));
+  // площадки по оферте, п. 2.1: сайт и Telegram, остальное по договоренности
+  assert.ok(!/VC\.ru|Одноклассники|\bMAX\b/.test(h));
+  assert.ok(!/(konkurent|spravochnik|otzyvy|forum|dzen|vc)[\w-]*\.ru/.test(h));
+  assert.match(read(out, 'kejs/lida/index.html'), /большинство статей в поиск еще не попало/);
 });
 
 test('черновики и сырой HTML в статьях не попадают в сборку', () => {
@@ -143,9 +238,8 @@ test('небезопасные ссылки, невозможные даты, Te
 });
 
 test('robots.txt: Sitemap только при открытой индексации', () => {
-  assert.ok(!read(out, 'robots.txt').includes('Sitemap: https'));
-  const ok = build({ SITE_INDEX: '1', CONTACT_EMAIL: 'a@example.com', OPERATOR_NAME: 'Тест', OPERATOR_INN: '123456789012' });
-  assert.match(read(ok.out, 'robots.txt'), /Sitemap: https:\/\/echo-ai\.tech\/sitemap\.xml/);
+  assert.ok(!read(build({ SITE_INDEX: '0' }).out, 'robots.txt').includes('Sitemap: https'));
+  assert.match(read(out, 'robots.txt'), /Sitemap: https:\/\/echo-ai\.tech\/sitemap\.xml/);
 });
 
 test('файл подтверждения Вебмастера попадает в сборку без изменений', () => {
@@ -261,8 +355,6 @@ test('Вебвизор: ключ отчета аудита не попадает
   // тексты: контакты и политика не обещают, что данные не собираются или не принимаются
   const k = read(out, 'kontakty/index.html');
   assert.ok(!/сайт данные не собирает|персональных данных/.test(k.match(/<main id="main">.*<\/main>/s)[0]));
-  assert.match(k, /сообщения и контакты через сайт не принимаются/);
-  assert.match(k, /журналы сервера и Яндекс Метрика, описано в <a href="\/politika-konfidencialnosti\/">/);
   const priv = read(out, 'politika-konfidencialnosti/index.html');
   assert.match(priv, /Редакция от 24\.12\.2026/);
   assert.match(priv, /Яндекс Метрика<\/b> \(с Вебвизором\)/);
@@ -341,7 +433,7 @@ test('Политика: раздел о данных Google на двух язы
     .map((name) => oauth.match(new RegExp(`^${name} = ["']https://www\\.googleapis\\.com/auth/([\\w.]+)["']$`, 'm'))[1]).sort();
   for (const part of [ru, en]) {
     assert.deepEqual([...part.matchAll(/googleapis\.com\/auth\/([\w.]+)/g)].map((m) => m[1]).sort(), asked);
-    for (const x of ['Limited Use', 'myaccount.google.com/permissions', 'AES-256-GCM', '56 ', 'mailto:mail@micelit.ru']) assert.ok(part.includes(x), x);
+    for (const x of ['Limited Use', 'myaccount.google.com/permissions', 'AES-256-GCM', '56 ', 'mailto:bogdan.info.dzuba@gmail.com']) assert.ok(part.includes(x), x);
   }
   // языки не расходятся по составу
   const shape = (x) => ['<h3>', '<li>', '<p>'].map((t) => x.split(t).length);
@@ -352,5 +444,5 @@ test('Политика: раздел о данных Google на двух язы
   assert.match(en, /Echo AI employee who manages your website sees/);
   assert.ok(!/\[|черновик|в разработке|юрист|undefined/i.test(p));
   const legal = readFileSync(join(root, 'pages', 'oferta.md'), 'utf8');
-  for (const x of ['Дзюба Богдан Александрович', '780457701365', '325784700177463', 'mail@micelit.ru']) assert.ok(p.includes(x) && legal.includes(x), x);
+  for (const x of ['Дзюба Богдан Александрович', '780457701365', '325784700177463', 'bogdan.info.dzuba@gmail.com']) assert.ok(p.includes(x) && legal.includes(x), x);
 });

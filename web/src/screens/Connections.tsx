@@ -3,7 +3,7 @@ import { ConnectionDays } from "./ConnectionDays";
 import { Link, useLocation } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
-import type { Me, SiteSetup } from "../api/types";
+import type { GoogleSiteAdd, Me, SiteSetup } from "../api/types";
 import { beginConnect } from "../auth/login";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
@@ -156,6 +156,7 @@ export function Connections() {
     if (asked && confirming === null) setAsked(null);
   }, [asked, confirming]);
   const [setup, setSetup] = useState<Loadable<SiteSetup | null>>({ status: "loading" }); // читает карточка «Настройка сайта» ниже
+  const [googleSite, setGoogleSite] = useState<GoogleSiteAdd | null>(null); // читает карточка «Сайт в Google» ниже
   const [busy, setBusy] = useState<ServiceId | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [focusReq, setFocusReq] = useState<FocusReq | null>(null);
@@ -174,6 +175,7 @@ export function Connections() {
     repo: me.site && kind === "repo" ? repo : undefined,
     blog: me.site && kind === "blog" ? blog : undefined,
     setup: setupMatters(me) ? setup : undefined,
+    googleSite,
   });
 
   const ya = yandex(me);
@@ -325,7 +327,7 @@ export function Connections() {
     </p>
   );
   // Синяя кнопка одна: в карточке настройки, только когда дело в ней и она стоит первой. Иначе главная кнопка у плашки или у ссылки клиенту.
-  const setupCards = [<SiteSetupCard key="setup" onState={setSetup} quiet={next.status === "ready" && !(doneIn === "setup" && lead === "setup")} />, <GoogleSiteCard key="google-site" quiet={next.status === "ready"} />];
+  const setupCards = [<SiteSetupCard key="setup" onState={setSetup} quiet={next.status === "ready" && !(doneIn === "setup" && lead === "setup")} />, <GoogleSiteCard key="google-site" onState={setGoogleSite} quiet={next.status === "ready"} />];
   const now = next.status === "ready" && (doneIn === null || doneIn !== lead || (doneIn === "setup" && setup.status === "failed")) && <NowStep key="now" next={next} />;
   // Сотруднику сверху одно дело, ниже один список площадок, ниже ссылка клиенту (№1206, замечание 24). «Данные по дням» нужны редко: строкой внизу (Issue #1316).
   const order = !staff ? [list, other, setupCards, access, days, ...channels]

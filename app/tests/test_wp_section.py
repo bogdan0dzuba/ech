@@ -11,10 +11,11 @@ from test_wp_credentials import FakeSite, connect, owner_with_site, row, unlimit
 
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AuditLog
 from echo_api.publishing import wp_sections
-from echo_api.publishing.base import NotSent, Outgoing, Rejected
+from echo_api.publishing.base import NotSent, Outgoing, Rejected, UnknownNeedsHuman
 from echo_api.publishing.live import LiveSource
 from echo_api.publishing.wordpress import WordPressAdapter
 
@@ -269,6 +270,72 @@ def test_unchecked_section_never_creates_a_post(fail, error):
     with pytest.raises(error, match="раздел|429|не установлено|площадка отказала"):
         make(fake).publish(article(7))
     assert posted(fake) == []
+
+
+@pytest.mark.parametrize("code", [401, 403])
+def test_closed_sections_are_named_in_the_reason(code):
+    fake = FakeWordPress()
+    fake.sections, fake.fail_get = dict(TRENDUM), code
+    with pytest.raises(Rejected, match=r"раздел для статей: сайт не дал его прочитать.*HTTP %d" % code):
+        make(fake).publish(article(7))
+    assert posted(fake) == []
+
+
+def saved_with(fake, got, gone=False, then=None):
+    """Сайт сохраняет запись с рубриками got. gone: раздел удалили сразу после проверки; then: ответ сайта дальше."""
+    real = fake._post
+
+    def post(request):
+        answer = real(request).json()
+        if gone:
+            fake.sections.pop(7)
+        fake.fail_get = then
+        return httpx.Response(201, json={**answer, **({} if got is None else {"categories": got})})
+    fake._post = post
+
+
+@pytest.mark.parametrize("got, gone", [([], True), ([], False), ([1], True)])
+def test_article_that_lost_its_section_goes_to_a_person(got, gone):
+    """Раздел удалили между проверкой и записью: WordPress молча выпускает запись без него."""
+    fake = FakeWordPress()
+    fake.sections = dict(TRENDUM)
+    saved_with(fake, got, gone)
+    with pytest.raises(UnknownNeedsHuman, match="без раздела") as e:
+        make(fake).publish(article(7))
+    assert (e.value.external_id, e.value.url) == ("10", fake.posts[0]["link"]) and len(fake.posts) == 1
+
+
+@pytest.mark.parametrize("got, then", [([7], None), ([1, 7], None), ([70], None), (None, None), ("7", None),
+                                       ([70], "connect"), ([70], 403), ([70], 500), ([70], 404)])
+def test_section_in_place_or_unknown_is_not_a_loss(got, then):
+    """70: перевод раздела от плагина языков. Сайт молчит после записи: ничего не утверждаем."""
+    fake = FakeWordPress()
+    fake.sections = dict(TRENDUM)
+    saved_with(fake, got, then=then)
+    assert make(fake).publish(article(7)).external_id == "10"
+
+
+def test_without_a_section_the_answer_is_not_compared():
+    fake = FakeWordPress()
+    fake.sections = dict(TRENDUM)
+    saved_with(fake, [])
+    assert make(fake).publish(article(None)).external_id == "10"
+
+
+def test_section_comes_from_the_same_reading_as_the_access(web, db, gw, site):
+    """Сайт сменили, пока открывался адаптер: доступ и раздел остаются от одной установки."""
+    owner_with_site(web)
+    connect(web)
+    client_id = row(db).client_id
+
+    def opened(creds):
+        with session_factory()() as other:
+            other.execute(text("UPDATE wp_credential SET section_id = 5"))
+            other.commit()
+        db.expire_all()
+        return adapter(site)
+
+    assert LiveSource(b"S" * 32, adapter_factory=opened).get(db, client_id, "site")._section_id == 7
 
 
 def test_redirect_on_the_section_check_names_the_reason():

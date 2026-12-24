@@ -270,6 +270,37 @@ def test_text_changed_after_approval_is_not_published_and_returns_to_review(db):
     assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "article_content_changed"))
 
 
+def test_claim_rechecks_approved_hash_itself(db):
+    """Хеш согласованного сверяет сам захват: выборка клиентов подсказка, здесь ее проводит готовая соседняя статья."""
+    cid = make_client(db)
+    stale, ready = new_article(db, cid, slug="chuzhoi-tekst"), new_article(db, cid, slug="gotovaya")
+    db.get(Article, stale).approved_sha256 = sha("другой текст")
+    db.commit()
+    plat = Platform()
+    publisher(Source(site=FakeChannel(plat)), FakeClock()).run_once()
+    assert plat.calls == 1 and pub(db, ready).status == "published" and pub(db, stale).status == "pending"
+
+
+def test_claim_rechecks_approved_variant_hash_itself(db):
+    """То же для анонса: канал открывает готовый соседний анонс, а чужой текст захват не берет даже на попытку."""
+    cid = make_client(db)
+    user = consent(db, cid)
+    aids = [new_article(db, cid, slug=slug, variants=[variant("tg")]) for slug in ("chuzhoi", "gotov")]
+    for aid in aids:
+        var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+        c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=user, role="client", now=T0)
+        p = pub(db, aid)
+        p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/%s/" % aid, T0 - timedelta(days=2)
+    stale = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aids[0]))
+    stale.approved_sha256 = sha("другой анонс")
+    db.commit()
+    plat = Platform()
+    source = Source(tg=FakeChannel(plat, channel="tg", auto=False))
+    r = publisher(source, FakeClock(), page_ok=lambda u: True).run_once()
+    assert plat.calls == r.counts["claimed"] == 1 and pub(db, aids[1], "tg").status == "published"
+    assert pub(db, aids[0], "tg").status == "pending"
+
+
 def test_approval_of_stale_version_is_refused(db):
     cid = make_client(db)
     r = imp(db, cid, body="v1")

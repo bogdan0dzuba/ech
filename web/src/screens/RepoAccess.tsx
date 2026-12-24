@@ -506,7 +506,7 @@ export function RepoAccess({ hideWhenNone = false, onChange }: { hideWhenNone?: 
             </div>
           )}
 
-          {owner && !isTeam(me) && data.status === "active" && !confirm && <PageEditAsk />}
+          {owner && !isTeam(me) && data.status === "active" && !confirm && <PageEditAsk key={data.repo} />}
           {has && (
             <div className="stack" data-auto-merge>
               <b className="small">Автоматическое слияние</b>

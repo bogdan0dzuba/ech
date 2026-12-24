@@ -162,7 +162,9 @@ mail_router = APIRouter(prefix="/api/notify/mail")
 
 
 class MailIn(BaseModel):
-    on: StrictBool
+    """Меняется только названное: on это письма о нужном действии, reports_on о готовом отчете (Issue #1461)."""
+    on: StrictBool | None = None
+    reports_on: StrictBool | None = None
 
 
 def _member(db: Session, cur: Current, lock: bool = False) -> Membership:
@@ -172,7 +174,7 @@ def _member(db: Session, cur: Current, lock: bool = False) -> Membership:
 
 def _mail_view(cur: Current, member: Membership) -> dict:
     return {"available": client_mail.available(), "address": cur.user.email, "on": member.mail_notify is True,
-            "reports": get_settings().report_mail}
+            "reports": get_settings().report_mail, "reports_on": member.mail_reports is True}
 
 
 @mail_router.get("")
@@ -183,14 +185,23 @@ def mail_state(cur: Current = Depends(owner), db: Session = Depends(get_db)):
 
 @mail_router.put("")
 def mail_change(body: MailIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    if body.on and not cur.user.email:
+    if body.on is None and body.reports_on is None:
+        return _error("invalid_request")
+    if (body.on or body.reports_on) and not cur.user.email:
         return _error("email_required", 409)
+    if body.reports_on and not get_settings().report_mail:
+        return _error("reports_off", 409)  # кабинет этой отметки не показывает: соглашаться пока не на что
     member = _member(db, cur, lock=True)
-    if body.on != (member.mail_notify is True):
-        moment = now()
-        member.mail_notify = body.on
+    moment, changed = now(), {}
+    if body.on is not None and body.on != (member.mail_notify is True):
+        member.mail_notify = changed["on"] = body.on
         if body.on:  # согласие: с этого момента; первое письмо расскажет обо всем, что ждет сейчас
-            member.mail_notify_at, member.mail_sent_keys = moment, None
-        client_audit(db, cur.client.id, "notify.mail", role="client", user_id=cur.user.id, now=moment, on=body.on)
+            member.mail_notify_at, member.mail_sent_keys = moment, client_mail.without_actions(member.mail_sent_keys)
+    if body.reports_on is not None and body.reports_on != (member.mail_reports is True):
+        member.mail_reports = changed["reports_on"] = body.reports_on
+        if body.reports_on:  # согласие: об отчетах, собранных после этого момента
+            member.mail_reports_at = moment
+    if changed:
+        client_audit(db, cur.client.id, "notify.mail", role="client", user_id=cur.user.id, now=moment, **changed)
         db.commit()
     return _mail_view(cur, member)

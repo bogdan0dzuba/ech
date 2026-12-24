@@ -2,8 +2,8 @@
 """Очередь работы запусков на подписке по состоянию ech-content (З8 docs/CLIENT-PIPELINE.md, решение 948).
 
 Что делает. Читает полный клон ech-content (main и все ветки origin) и по каждому клиенту `content/<slug>/` говорит,
-какая работа ждет первой. Запуск по расписанию (docs/CONTENT-QUEUE-RUN.md) берет `next` и выполняет одно задание по
-правилам docs/CONTENT-GENERATION.md, разделы 2, 2а, 2б, 2г.
+какая работа ждет первой. Запуск по расписанию (docs/CONTENT-QUEUE-RUN.md) берет `tasks`, по одному заданию на клиента,
+и выполняет их по правилам docs/CONTENT-GENERATION.md, разделы 2, 2а, 2б, 2г.
 
     python3 -E -s <ech>/scripts/content_queue.py --repo <клон ech-content> [--pr <ветка> ...] [--json]
 
@@ -19,25 +19,34 @@
 
 Действия (`action`, по порядку важности): `cleanup` (поле `code`: `merged` слитая ветка, только удалить; `abandoned`
 ветка без PR старше ABANDON_H часов и `duplicate` лишний захват: перенести в rejected/, закрыть PR, удалить;
-`moved` перенос уже сделан: только закрыть PR и удалить), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
+`moved` вершина ветки, а у PR с убранными статьями ее родитель, уже в rejected/: только закрыть PR и удалить), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
 (PR набора тем ждет сверки и слияния), `topics` (вход есть, набора по sha256 текущего брифа нет, либо план написан, а
 сервер не соберет следующий из старого набора: `need_next_set`), `articles`
 (согласованный план не старше брифа, есть темы без статьи). Внутри одного вида первым идет клиент, у которого дольше
 всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных. Набор тем, который за последние
 REJECT_DAYS дней уже не удался, важнее статей не считается: повтор ждет в общем круге со статьями.
 
+`tasks` это задания одного запуска: пока есть `cleanup`, только они (после них очередь считают заново с `--no-cleanup`),
+иначе первые
+TASKS заданий, из них наборов тем не больше TOPIC_TASKS. Клиенты в `tasks` не повторяются. `skip_topics` у `articles`:
+slug тем, которые за REJECT_DAYS дней отклонены MAX_REJECTS раз. Автор их пропускает, остальные темы плана пишутся.
+Ветка `rejected/gen/<slug>/<время>-partial-<N>-<имя>`: из PR N приняты не все статьи, отказом клиента это не считается. Список `hard_topics`: клиенты с такими темами
+(кроме `stuck`). Захват статей, прерванный без единого файла, считается
+отдельно, предел MAX_BREAKS: обрыв запуска задевает сразу всех клиентов и о статьях не говорит.
+
 Коды без работы (`reason`): `no_input` (нет брифа или site-pages.tsv, бриф пуст или не UTF-8), `in_progress` (ветка автора без
-PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос входа человеком), `stuck` (PR без итога старше STUCK_H или
-попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS, у набора тем только по нынешнему брифу: нужен человек, клиент пропускается), `plan_stale` (бриф
+PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос входа человеком), `stuck` (PR без итога старше STUCK_H,
+попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS, у набора тем только по нынешнему брифу, или каждая оставшаяся тема
+плана уже в `skip_topics`: нужен человек, клиент пропускается), `plan_stale` (бриф
 менялся позже плана и текст его другой), `plan_error` (план или его история не читается: нужен человек),
 `no_services` (запуск установил, что в этом брифе нет ни одной услуги или товара: ветка
 `rejected/topics/<slug>/<время>-no_services-<имя>`; клиент ждет, пока текст брифа не сменится, ветка-отметка хранится
 столько же), `index_hold` (Google не читает накопленные страницы сайта, сервер остановил новые статьи и темы:
 docs/PAGE-WATCH.md, раздел 3; начатая работа доводится), `delete_failed` (ветку не удалось удалить, `--skip`: клиент ждет, остальные работают), `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
 брифе), `plan_done` (все статьи уже есть, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist`, `plan_error` и `no_services`
-названы отдельными списками; три последних считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
+названы отдельными списками; три последних и `hard_topics` считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
 
-Вывод только служебный: slug, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
+Вывод только служебный: slug клиентов и пропущенных тем, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
 показывать только в сессии запуска: в нем имена папок клиентов (slug), а Issue «Очередь: нужен человек» лежит в публичном
 `ech`, и туда идут только коды, счетчики и номера PR (docs/CONTENT-QUEUE-RUN.md, раздел 4). Сеть, база и модели не вызываются. Зависимость:
 snowballstemmer (scripts/requirements-articles.txt), через generate_articles и check_articles.
@@ -53,6 +62,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import check_topic_set as cts
@@ -66,6 +76,9 @@ WORK_RE = re.compile(rf"^(gen|topics|plan)/({SLUG})/({NAME})$")
 STAMP = r"\d{8}T\d{6}Z"  # время отказа в имени: отказы одной ветки в один день не совпадают по имени
 REJECTED_RE = re.compile(rf"^rejected/(gen|topics)/({SLUG})/(?:({STAMP})-)?({NAME})$")
 NO_SERVICES = "no_services-"  # начало имени отклоненной ветки topics: по этому брифу набор тем невозможен
+PARTIAL = "partial-"  # начало имени отклоненной ветки gen: часть статей PR принята, остальные вернулись в план
+MAX_BREAKS = 6  # прерванных захватов статей без единого файла: сбой запуска задевает сразу всех, предел отдельный
+TASKS, TOPIC_TASKS = 8, 1  # заданий за запуск; набор тем один: он ждет платный замер Вордстата
 ABANDON_H = 6  # ветка автора без PR дольше: автор прервался, захват снимается (3 статьи на Opus укладываются)
 STUCK_H = 24  # PR без итога дольше: проверка не удается, нужен человек
 REJECT_DAYS, MAX_REJECTS = 7, 3  # столько отклоненных попыток вида за неделю: клиент ждет человека
@@ -241,11 +254,11 @@ def plan_state(repo: Path, cdir: Path) -> dict:
         return {"state": "error", "detail": "в плане нет ни одной полной карточки"}
     role = ga.ca.specialist_in_dir(cdir)
     unwritten = [t for t in topics if t.slug not in have]
-    waiting = sum(t.ymyl != "нет" and role is None for t in unwritten)
+    ready = [t.slug for t in unwritten if t.ymyl == "нет" or role is not None]
     lines = plan.read_text(encoding="utf-8").splitlines()
     marked = any(line.startswith(MARK_PREFIX) for line in lines[:2])  # отметка сервера второй строкой (plan_text)
-    return {"state": "ok", "topics": len(topics), "pending": len(unwritten) - waiting,
-            "needs_specialist": waiting, "marked": marked}
+    return {"state": "ok", "topics": len(topics), "pending": len(ready), "ready": ready,
+            "needs_specialist": len(unwritten) - len(ready), "marked": marked}
 
 
 def same_brief(repo: Path, slug: str, sha: str) -> bool:
@@ -263,19 +276,35 @@ def is_empty_claim(repo: Path, sha: str) -> bool:
     return bool(base) and _git(repo, "log", "-m", "--format=", "--name-only", f"{base}..{sha}") == ""
 
 
+def only_removes(repo: Path, old: str, new: str) -> bool:
+    changes = (_git(repo, "diff", "--no-renames", "--name-status", old, new) or "").splitlines()
+    return bool(changes) and all(line.startswith("D\t") for line in changes)
+
+
+def branch_topics(repo: Path, slug: str, sha: str) -> set:
+    """Темы (slug статей клиента), которые писала ветка."""
+    base = (_git(repo, "merge-base", "HEAD", sha) or "").strip()
+    names = _git(repo, "diff", "--name-only", base, sha) if base else None
+    return {m.group(4) for n in (names or "").splitlines() if (m := ga.FILE_RE.match(n)) and m.group(1) == slug}
+
+
 def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
     """По slug: активные ветки работы по виду, число недавних отклонений по виду, время последней активности.
     Второе значение: ветки rejected/ старше REJECT_DAYS (срок хранения вышел, запуск их удаляет). Отметка no_services
     без своих файлов хранится, пока бриф тот же: без нее очередь снова дала бы заведомо невыполнимое задание."""
     by: dict = {}
     expired = []
-    moved = {(m.group(1), m.group(2), sha) for name, _ts, sha in heads if (m := REJECTED_RE.match(name))}
+    moved = {(m.group(1), m.group(2), sha) for name, _ts, sha in heads
+             if (m := REJECTED_RE.match(name)) and not m.group(4).startswith(PARTIAL)}
+    trimmed = {(m.group(1), m.group(2), sha) for name, _ts, sha in heads
+               if (m := REJECTED_RE.match(name)) and m.group(4).startswith(PARTIAL)}
     for name, ts, sha in heads:
         m = WORK_RE.match(name) or REJECTED_RE.match(name)
         if not m:
             continue
         kind, slug = m.group(1), m.group(2)
-        rec = by.setdefault(slug, {"work": {}, "rejected": {}, "last": 0, "no_services": False})
+        rec = by.setdefault(slug, {"work": {}, "rejected": {}, "last": 0, "no_services": False,
+                                    "topic_rejects": Counter(), "breaks": 0})
         if name.startswith("rejected/"):
             at = stamp_time(m.group(3)) or ts
             rec["last"] = max(rec["last"], at)
@@ -283,7 +312,11 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
             mark = kind == "topics" and current and m.group(4).startswith(NO_SERVICES)
             rec["no_services"] |= mark
             if now - at <= REJECT_DAYS * 86400:
-                if current:
+                if kind == "gen":
+                    rec["topic_rejects"].update(branch_topics(repo, slug, sha))
+                if kind == "gen" and is_empty_claim(repo, sha):
+                    rec["breaks"] += 1
+                elif current and not (kind == "gen" and m.group(4).startswith(PARTIAL)):
                     rec["rejected"][kind] = rec["rejected"].get(kind, 0) + 1
             elif not (mark and is_empty_claim(repo, sha)):
                 expired.append(name)
@@ -292,9 +325,12 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
         pr = name in prs
         if kind == "plan" and not pr:
             continue  # перенос входа человеком без открытого PR (слит или брошен): очередь его не касается
+        # PR закрыт после приема части статей, а ветка осталась: ее проверенная вершина уже в partial
+        parent = "" if pr else (_git(repo, "rev-parse", "--verify", "-q", f"{sha}^") or "").strip()
+        cut = (kind, slug, parent) in trimmed and only_removes(repo, parent, sha)
         merged = not pr and kind != "plan" and is_merged(repo, f"refs/remotes/origin/{name}")
         rec["work"].setdefault(kind, []).append({"branch": name, "age_h": (now - ts) / 3600, "pr": pr,
-                                                 "merged": merged, "moved": (kind, slug, sha) in moved})
+                                                 "merged": merged, "moved": cut or (kind, slug, sha) in moved})
     for rec in by.values():
         for lst in rec["work"].values():
             lst.sort(key=lambda w: w["branch"])
@@ -338,7 +374,11 @@ def safe_plan_state(repo: Path, cdir: Path) -> dict:
         return {"state": "error", "detail": "не удалось прочитать файлы для проверки плана"}
 
 
-def human_marks(repo: Path, cdir: Path) -> dict:
+def hard_topics(ready: list, info: dict) -> list:
+    return [t for t in ready if info.get("topic_rejects", {}).get(t, 0) >= MAX_REJECTS]
+
+
+def human_marks(repo: Path, cdir: Path, info: dict) -> dict:
     """Чего ждет от человека план клиента, у которого открыта ветка работы. На выбор работы не влияет: без этого отметка
     в Issue «Очередь: нужен человек» снималась бы на время каждой проверки PR."""
     brief, pages = _file(cdir, "brief-public.md"), _file(cdir, "site-pages.tsv")
@@ -347,7 +387,11 @@ def human_marks(repo: Path, cdir: Path) -> dict:
     plan = safe_plan_state(repo, cdir)
     if plan["state"] == "error":
         return {"plan": "error"}
-    return {"needs_specialist": plan["needs_specialist"]} if plan.get("needs_specialist") else {}
+    if plan["state"] != "ok":
+        return {}
+    hard = hard_topics(plan["ready"], info)
+    marks = {"needs_specialist": plan["needs_specialist"], "hard": hard if len(hard) < plan["pending"] else []}
+    return {k: v for k, v in marks.items() if v}
 
 
 def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = frozenset()) -> dict:
@@ -392,10 +436,11 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
         return item
     # 2. Новая работа: предел попыток держит вне очереди клиента, у которого вид работы не получается
     if plan["state"] == "ok" and plan["pending"]:
-        if rejected.get("gen", 0) >= MAX_REJECTS:
-            item["reason"] = "stuck"
+        hard = hard_topics(plan["ready"], info)
+        if rejected.get("gen", 0) >= MAX_REJECTS or info.get("breaks", 0) >= MAX_BREAKS or len(hard) == plan["pending"]:
+            item.update(reason="stuck", skip_topics=hard)
         else:
-            item["action"] = "articles"
+            item.update(action="articles", skip_topics=hard)
         return item
     if plan["state"] == "ok" and plan["needs_specialist"]:
         item["reason"] = "needs_specialist"
@@ -423,10 +468,21 @@ def has_current_set(cdir: Path) -> bool:
     return raw is not None and hashlib.sha256(raw).hexdigest() in topic_set_shas(cdir)
 
 
-def build(repo: Path, prs: list, now: int | None = None, skip: tuple = ()) -> dict:
+def pick_tasks(work: list, cleanup: bool = True) -> list:
+    """Задания одного запуска из упорядоченной очереди. Снятие веток меняет очередь, поэтому идет отдельно. Второй раз за
+    запуск (cleanup=False) клиенты, у которых снимать еще есть что, ждут следующего запуска и остальных не держат."""
+    dirty = [i for i in work if i["action"] == "cleanup"]
+    if dirty and cleanup:
+        return dirty
+    work = [i for i in work if i["action"] != "cleanup"]
+    topics = [i["slug"] for i in work if i["action"] == "topics"][:TOPIC_TASKS]
+    return [i for i in work if i["action"] != "topics" or i["slug"] in topics][:TASKS]
+
+
+def build(repo: Path, prs: list, now: int | None = None, skip: tuple = (), cleanup: bool = True) -> dict:
     content = repo / "content"
     if content.is_symlink() or not content.is_dir():
-        return {"clients": [], "next": None, "needs_specialist": [], "plan_error": [], "no_services": [],
+        return {"clients": [], "next": None, "tasks": [], "hard_topics": [], "needs_specialist": [], "plan_error": [], "no_services": [],
                 "stuck": [], "expired": [], "tips": {}}
     now = int(time.time()) if now is None else now
     heads = branches(repo)
@@ -438,13 +494,15 @@ def build(repo: Path, prs: list, now: int | None = None, skip: tuple = ()) -> di
         info = idx.get(cdir.name, {})
         item = client_item(repo, cdir, info, now, frozenset(skip))
         if item["branch"]:
-            item.update(human_marks(repo, cdir))
+            item.update(human_marks(repo, cdir, info))
         items.append(item)
         last[cdir.name] = max(info.get("last", 0), last_commit_time(repo, f"content/{cdir.name}") or 0)
     work = sorted((i for i in items if i["action"]), key=lambda i: (rank(i), last[i["slug"]], i["slug"]))
     drop = {*expired, *(w["branch"] for w in work if w["action"] == "cleanup")}
-    return {"clients": items, "next": work[0] if work else None,
+    return {"clients": items, "next": work[0] if work else None, "tasks": pick_tasks(work, cleanup),
             "needs_specialist": [i["slug"] for i in items if i.get("needs_specialist")],
+            "hard_topics": [i["slug"] for i in items
+                            if i["reason"] != "stuck" and (i.get("skip_topics") or i.get("hard"))],
             "plan_error": [i["slug"] for i in items if i.get("plan") == "error"],
             "no_services": [i["slug"] for i in items if idx.get(i["slug"], {}).get("no_services")
                             and (i["reason"] == "no_services" or not has_current_set(content / i["slug"]))],
@@ -462,7 +520,8 @@ def text(res: dict) -> str:
     nxt = res["next"]
     lines.append("next: " + (f"{nxt['action']} {nxt['slug']}" + (f" {nxt['branch']}" if nxt["branch"] else "")
                              + (f" {nxt['code']}" if nxt.get("code") else "") if nxt else "-"))
-    for key in ("stuck", "needs_specialist", "plan_error", "no_services", "expired"):
+    lines.append(f"tasks: {len(res['tasks'])}")
+    for key in ("stuck", "hard_topics", "needs_specialist", "plan_error", "no_services", "expired"):
         if res.get(key):
             lines.append(f"{key}: " + " ".join(res[key]))
     lines += [f"tip: {name} {sha}" for name, sha in res.get("tips", {}).items()]
@@ -474,9 +533,10 @@ def main(argv=None) -> int:
     ap.add_argument("--repo", required=True, type=Path, help="полный клон ech-content (все ветки origin)")
     ap.add_argument("--pr", action="append", default=[], help="головная ветка открытого PR в ech-content")
     ap.add_argument("--skip", action="append", default=[], help="ветка cleanup, которую этот запуск снять не смог")
+    ap.add_argument("--no-cleanup", action="store_true", help="второй счет за запуск: клиенты с cleanup ждут следующего")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    res = build(a.repo, a.pr, skip=tuple(a.skip))
+    res = build(a.repo, a.pr, skip=tuple(a.skip), cleanup=not a.no_cleanup)
     print(json.dumps(res, ensure_ascii=False, indent=1) if a.json else text(res))
     return 0
 

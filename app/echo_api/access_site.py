@@ -326,7 +326,8 @@ def _dns(db, client_id, data) -> dict | None:
 def blog_offer(db: Session, client_id) -> str | None:
     """Имя блога, который «Запросить доступы» заведет вместе со ссылкой, или None. Только Тильда на своем домене,
     пока сами мы в нее не публикуем: другого способа у нее нет. Человек уже отвечал, где выходят статьи, или блог уже
-    заводили: выбор за ним. На сайте нашелся блог, имя blog.<домен> занято или не проверено: тоже не предлагаем."""
+    заводили: выбор за ним. На сайте нашелся блог, имя blog.<домен> занято (и если его подтвердил другой проект)
+    или не проверено: тоже не предлагаем."""
     site = site_setup.site_of(db, client_id)
     if site is None or site.blog_place is not None or get_settings().tilda_server:
         return None
@@ -338,9 +339,10 @@ def blog_offer(db: Session, client_id) -> str | None:
             or blog.get(db, client_id) is not None or repo_access.state(db, client_id) != "none"):
         return None
     try:
-        return blog.normalize_host("blog", site.url)
+        host = blog.normalize_host("blog", site.url)
     except blog.BlogError:
         return None
+    return None if blog.verified_elsewhere(db, host, client_id) else host
 
 
 def begin_blog(db: Session, client: Client, user_id, host: str) -> bool:

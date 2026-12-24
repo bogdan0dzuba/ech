@@ -513,7 +513,7 @@ class Selection:
 
 
 def select_topics(repo: Path, client: str, max_articles: int, cfg_path: Path | None, start: dt.date | None = None,
-                  per_day_limit: int = 2, today: dt.date | None = None) -> Selection:
+                  per_day_limit: int = 2, today: dt.date | None = None, skip: tuple = ()) -> Selection:
     today = today or today_moscow()
     start = start or today + dt.timedelta(days=7)
     if start <= today:
@@ -526,7 +526,7 @@ def select_topics(repo: Path, client: str, max_articles: int, cfg_path: Path | N
     role = ca.specialist_in_dir(cdir)
     todo = []
     for t in topics:
-        if t.slug in have:
+        if t.slug in have or t.slug in skip:
             continue
         if t.ymyl != "нет" and role is None:  # CI заблокировал бы статью (ymyl-specialist): писать ее незачем
             notes.append(f"{t.slug}: ymyl «{t.ymyl}», в {client}/brief-public.md нет строки «Специалист: <роль>»; "
@@ -654,10 +654,12 @@ def task_digest(task: dict) -> str:
 
 
 def prepare(repo: Path, client: str, max_articles: int, cfg_path: Path | None, start: dt.date | None = None,
-            per_day_limit: int = 2, today: dt.date | None = None, updates: Path | None = None) -> dict:
+            per_day_limit: int = 2, today: dt.date | None = None, updates: Path | None = None,
+            skip: tuple = ()) -> dict:
     """Задание треду-автору: темы, пути файлов, даты, карточки, brief_sha и текст задания (messages_for, как у run).
-    updates: каталог записей справочника обновлений поиска новее того, что лежит рядом со скриптом (ech.sha отстает)."""
-    sel = select_topics(repo, client, max_articles, cfg_path, start, per_day_limit, today)
+    updates: каталог записей справочника обновлений поиска новее того, что лежит рядом со скриптом (ech.sha отстает).
+    skip: slug тем, которые не брать (очередь: 3 отказа за 7 дней)."""
+    sel = select_topics(repo, client, max_articles, cfg_path, start, per_day_limit, today, skip)
     if sel.todo and (stale := search_rules(sel.today, updates).stale(sel.today)):
         sel.notes.append(stale)
     taken: set = set()
@@ -930,6 +932,7 @@ def main_prepare(argv, router_dry_run=False) -> int:
     ap.add_argument("--per-day", type=int, default=2, help="не больше статей клиента в день (CONTENT-QUALITY.md, 7)")
     ap.add_argument("--executor", choices=("claude", "routerai"), default="claude", help="явный выбор исполнителя")
     ap.add_argument("--updates", help="каталог records справочника обновлений поиска (по умолчанию из этого же ech)")
+    ap.add_argument("--skip", action="append", default=[], help="slug темы, которую не брать (skip_topics очереди), много раз")
     if router_dry_run:
         ap.add_argument("--model", required=True)
         ap.add_argument("--input-tokens", type=int, required=True)
@@ -953,7 +956,7 @@ def main_prepare(argv, router_dry_run=False) -> int:
             raise GenError("нет каталога справочника --updates")
         task = prepare(Path(args.repo).resolve(), args.client, args.max_articles, Path(args.config) if args.config else None,
                        dt.date.fromisoformat(args.start) if args.start else None, args.per_day,
-                       updates=Path(args.updates) if args.updates else None)
+                       updates=Path(args.updates) if args.updates else None, skip=tuple(args.skip))
         task["executor"] = args.executor
         if router_dry_run:
             if not re.fullmatch(r"(?:google/)?gemini-\d+(?:\.\d+)*-flash(?:-[a-z0-9.-]+)?", args.model, re.I):

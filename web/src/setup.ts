@@ -276,7 +276,7 @@ function googleSteps(me: Me): SetupStep[] {
     if (right === null) return { ...base, state: "unknown", note: "Нет данных о выданных правах" };
     if (!site) return { ...base, state: "todo", note: "Сначала укажите сайт" };
     if (chosen) return { ...base, state: "done", note: chosenNote };
-    return { ...base, state: "todo", note: "Выберите в мастере подключения" };
+    return { ...base, state: "todo", note: id === "search_console" && me.google_site_add ? "Закончите подключение в мастере" : "Выберите в мастере подключения" };
   };
   const steps = [make("search_console", "Google Search Console", grants.gsc, offers.gsc, site?.gsc_site_url, `Сайт ${site?.gsc_site_url ? gscLabel(site.gsc_site_url).title : ""}`)];
   if (site?.ga4_property_id || (offers.ga4 && !offers.gsc)) steps.push(make("ga4", "Google Analytics 4 (GA4)", grants.ga4, offers.ga4, site?.ga4_property_id, `Ресурс №${site?.ga4_property_id ?? ""}`));

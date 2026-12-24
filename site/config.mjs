@@ -15,6 +15,14 @@ function normApi(v) {
   return v;
 }
 
+// Опечатка в переменной не должна молча оставить сайт открытым: понимаем только пусто, 1 и 0.
+function normIndex(v) {
+  const t = (v || '').trim();
+  if (t === '' || t === '1') return true;
+  if (t === '0') return false;
+  throw new Error('SITE_INDEX: нужно 0 (закрыть сайт от поиска), 1 или пусто');
+}
+
 const ECHO_METRIKA_ID = '114964106';
 function normMetrika(v) {
   const t = (v || '').trim();
@@ -28,21 +36,19 @@ export const SITE = {
   url: 'https://echo-ai.tech',
   appUrl: 'https://app.echo-ai.tech',
   lang: 'ru',
-  // Пока false: страницы закрыты noindex, пока владелец не утвердит тексты.
-  // Открыть: переменная SITE_INDEX=1 при сборке (workflow) или поменять здесь.
-  indexable: env.SITE_INDEX === '1',
+  // Сайт открыт для поиска (решение 1567). Закрыть все страницы разом: переменная репозитория SITE_INDEX=0 и новый выкат.
+  indexable: normIndex(env.SITE_INDEX),
   // Яндекс.Метрика: счетчик Echo AI 114964106 (docs/SEO-INTEGRATIONS.md, раздел 5). Номер счетчика публичен
   // (виден в коде любой страницы), секрета в нем нет. Переменная METRIKA_ID при сборке заменяет номер;
   // METRIKA_ID=off отключает счетчик. Пустая переменная репозитория (она приходит в сборку пустой строкой) номер не меняет.
   metrikaId: normMetrika(env.METRIKA_ID),
-  // Контакты и оператор персональных данных. Пусто = на страницах «уточняется».
-  // При SITE_INDEX=1 сборка падает, пока поля не заполнены.
+  // Контакты. Почта по умолчанию та же, что в опубликованной оферте и политике.
   contact: {
-    email: env.CONTACT_EMAIL || '',
+    email: env.CONTACT_EMAIL || 'bogdan.info.dzuba@gmail.com',
     telegram: normTelegram(env.CONTACT_TELEGRAM || ''), // https://t.me/имя или @имя
   },
   // Бесплатный аудит по адресу сайта (форма на главной). AUDIT_API = адрес сервера проверки.
-  // Пусто = форма ничего не отправляет и честно говорит, что проверка скоро откроется.
+  // Пусто = форма открывает письмо с адресом сайта, и аудит делаем мы; тексты вокруг формы это и говорят.
   auditApi: normApi(env.AUDIT_API || ''),
   // Согласие на обработку номера телефона для полного отчета: отдельный документ /soglasie/
   // (152-ФЗ с 01.09.2025). auditConsent = HTML текста согласия, auditConsentVersion = его версия (дата),
@@ -51,15 +57,14 @@ export const SITE = {
   auditConsent: '',
   auditConsentVersion: '',
   auditPrivacy: '',
-  operator: env.OPERATOR_NAME || '', // ФИО самозанятого/ИП или название организации
-  operatorInn: env.OPERATOR_INN || '',
-  // Те же сведения, что в опубликованной оферте (site/pages/oferta.md): политика называет оператора всегда (152-ФЗ, ст. 18.1),
+  // Те же сведения, что в опубликованной оферте (site/pages/oferta.md): политика и контакты называют оператора всегда (152-ФЗ, ст. 18.1),
   // тест сверяет их с офертой.
   legal: {
+    name: 'ИП Дзюба Богдан Александрович',
     operator: 'индивидуальный предприниматель Дзюба Богдан Александрович, ИНН 780457701365, ОГРНИП 325784700177463',
-    email: 'mail@micelit.ru',
+    email: 'bogdan.info.dzuba@gmail.com',
   },
-  updated: '2026-12-08',
+  updated: '2026-12-24',
   caseDate: '04.12.2026',
 };
 
@@ -70,16 +75,5 @@ export function requireForAudit() {
   }
   if (SITE.auditConsentVersion && !/^\d{4}-\d{2}-\d{2}$/.test(SITE.auditConsentVersion)) {
     throw new Error('SITE.auditConsentVersion: нужна дата ГГГГ-ММ-ДД');
-  }
-}
-
-export function requireForIndexing() {
-  if (!SITE.indexable) return;
-  const missing = [];
-  if (!SITE.contact.email && !SITE.contact.telegram) missing.push('CONTACT_EMAIL или CONTACT_TELEGRAM');
-  if (!SITE.operator) missing.push('OPERATOR_NAME');
-  if (!SITE.operatorInn) missing.push('OPERATOR_INN');
-  if (missing.length) {
-    throw new Error('SITE_INDEX=1, но не заданы: ' + missing.join(', '));
   }
 }

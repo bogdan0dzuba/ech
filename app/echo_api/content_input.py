@@ -48,7 +48,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug, page_improve, page_watch_gate, pii, queries_export, strategy_next
+from echo_api import access, client_slug, page_improve, page_watch_gate, queries_export, strategy_next
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
@@ -187,18 +187,6 @@ def _queries(db: Session, client_id, have: str | None, counts: Counter, decide) 
         return None
 
 
-def _no_personal(tasks: list[dict]) -> list[dict]:
-    """Страница вышла, но телефоны, почта и имена людей нейросети не нужны: абзацы с ними не отдаем. Персональное в
-    самом заголовке или описании: задания нет, такую страницу Echo AI не меняет."""
-    out = []
-    for t in tasks:
-        if any(pii.kinds(t[key] or "", names=False) for key in ("title", "description")):
-            continue
-        lines = [line for line in (t["text"] or "").split("\n") if not pii.kinds(line)]
-        out.append({**t, "text": "\n".join(lines)})
-    return out
-
-
 def improve_text(tasks: list[dict]) -> str:
     return json.dumps({"schema": SCHEMA, "tasks": tasks}, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
 
@@ -208,7 +196,7 @@ def _improve(db: Session, client_id, have: str | None, counts: Counter, served: 
     уже лежит, заменяется пустым списком. Сбой остальному входу не мешает: в журнале только тип ошибки."""
     try:
         with db.begin_nested():
-            tasks = _no_personal(page_improve.tasks(db, client_id)) if served else []
+            tasks = page_improve.tasks(db, client_id) if served else []
     except Exception as exc:  # noqa: BLE001 - см. выше
         log.warning("задания на заголовки не подготовлены (%s)", type(exc).__name__)
         counts["improve_error"] += 1

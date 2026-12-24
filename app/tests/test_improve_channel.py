@@ -2,18 +2,20 @@
 задания в ech-content и ответы обратно."""
 import json
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import select, update
-from test_page_edit import TITLE, URL, main_file
-from test_page_improve import DESCRIPTION, OTHERS, ago, off, rows, st, step  # noqa: F401 - st это фикстура
+from sqlalchemy import select, text, update
+from test_page_edit import PATH, TITLE, URL, main_file
+from test_page_improve import BODY, DESCRIPTION, OTHERS, ago, off, rows, st, step  # noqa: F401 - st это фикстура
 from test_service_hold import hold
 
 from echo_api import content_input as ci
+from echo_api import page_edit as pe
 from echo_api import page_improve as pi
 from echo_api.models import Client, PageEditSetting
 from echo_api.publishing import __main__ as cli
+from echo_api.publishing import live_page
 from echo_api.publishing.importer import import_release
 from echo_api.publishing.improve_answers import import_client_answers
 
@@ -35,8 +37,8 @@ def good(e, url=URL, **over):
 def put(root, name, body, client="kuhni"):
     folder = root / "content" / client / "improve"
     folder.mkdir(parents=True, exist_ok=True)
-    text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
-    (folder / name).write_text(text, encoding="utf-8")
+    body = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+    (folder / name).write_text(body, encoding="utf-8")
     return root / "content" / client
 
 
@@ -80,11 +82,12 @@ def test_no_permission_or_service_empties_the_file(st):  # noqa: F811
 
 
 def test_failure_does_not_stop_the_rest_of_the_input(st, monkeypatch):  # noqa: F811
-    def broken(*a):
-        raise RuntimeError(URL)
+    def broken(db, client_id):
+        db.execute(text("select 1/0"))
     monkeypatch.setattr(pi, "tasks", broken)
     counts = Counter()
     assert ci._improve(st.db, st.cid, None, counts) is None and counts == {"improve_error": 1}
+    assert st.db.scalar(select(1)) == 1  # сбой в базе не испортил общую транзакцию
 
 
 @pytest.mark.parametrize("body,why", [
@@ -113,6 +116,13 @@ def test_only_fresh_files_with_right_names_are_read(st, tmp_path):  # noqa: F811
     (tmp_path / "content" / "ssylka").mkdir()
     (tmp_path / "content" / "ssylka" / "improve").symlink_to(real)
     assert load(st, tmp_path / "content" / "ssylka") == []
+
+
+@pytest.mark.parametrize("days,taken", [(16, True), (17, False)])
+def test_file_is_read_while_its_task_can_be_open(st, tmp_path, days, taken):  # noqa: F811
+    step(st)
+    folder = put(tmp_path, "%s.json" % (TODAY - timedelta(days=days)), answers(good(st)))
+    assert bool(load(st, folder, today=TODAY)) is taken
 
 
 def test_answers_wait_while_the_client_is_on_hold(st, tmp_path):  # noqa: F811
@@ -178,17 +188,60 @@ def test_old_answer_after_the_task_was_asked_again(st, tmp_path):  # noqa: F811
     assert load(st, folder)[0][1] == "improve_unchanged" and [r.status for r in rows(st)] == ["stopped", "asked"]
 
 
-def test_personal_data_stays_on_the_server(st, monkeypatch):  # noqa: F811
-    """Абзацы с телефоном, почтой и именем не уходят, страница с ними в заголовке или описании остается человеку."""
-    base = {"id": "1", "url": URL, "title": "Кухни на заказ", "description": None, "with_description": True,
-            "text": None}
-    lines = ["Кухни из массива", "Звоните: +7 912 345-67-89", "Пишите на ivan@shop.example",
-             "Мастер Петров Иван Сергеевич", "Замер"]
-    asked = [{**base, "text": "\n".join(lines)}, {**base, "id": "2", "title": "Звоните +7 912 345-67-89"},
-             {**base, "id": "3", "description": "Пишите на ivan@shop.example"}, {**base, "id": "4"}]
-    monkeypatch.setattr(pi, "tasks", lambda db, client_id: asked)
-    got = json.loads(ci._improve(st.db, st.cid, None, Counter()))["tasks"]
-    assert [(t["id"], t["text"]) for t in got] == [("1", "Кухни из массива\nЗамер"), ("4", "")]
+PERSONAL = ("Звоните: +7 912 345-67-89", "Пишите на ivan@shop.example", "Мастер Петров Иван Сергеевич",
+            "Отзыв Ивана Петрова о ремонте кухни")
+
+
+def page_file_with(e, url, title="Кухни", description="Старое описание", extra="", ext=".md"):
+    path = PATH.replace("kak-vybrat", url.rstrip("/").rsplit("/", 1)[1])
+    files = e.gh.branches["main"]["files"]
+    body = files.pop(path).decode().split("---\n", 2)[2]
+    data = "---\ntitle: %s\ndescription: %s\n---\n%s%s" % (title, description, body, extra)
+    e.gh.foreign_file(path.replace(".md", ext), data.encode())
+
+
+def test_personal_data_stays_on_the_server(st):  # noqa: F811
+    """Абзацы с телефоном, почтой и именем не уходят. Персональное в заголовке или описании: страница остается человеку,
+    места среди ждущих ответа не занимает и больше не запрашивается."""
+    page_file_with(st, URL, extra="".join("\n%s\n" % p for p in PERSONAL))
+    page_file_with(st, OTHERS[0], title=PERSONAL[3])
+    page_file_with(st, OTHERS[1], description=PERSONAL[1])
+    step(st)
+    sent = ci._improve(st.db, st.cid, None, Counter())
+    assert BODY in task(st)["text"] and not any(p in sent for p in PERSONAL)
+    assert {t["url"] for t in json.loads(sent)["tasks"]} == {URL, *OTHERS[2:]}
+    assert [(rows(st, u)[0].status, rows(st, u)[0].reason) for u in OTHERS[:2]] == [("stopped", "personal")] * 2
+    for _ in range(2):  # заданию без ответа вышел срок, потом срок до нового запроса
+        ago(st, 400)
+        step(st)
+    assert [len(rows(st, u)) for u in (URL, *OTHERS[:2])] == [2, 1, 1]
+
+
+@pytest.mark.parametrize("ext,extra", [(".md", "\n<!-- more -->\n"), (".md", "\n<pre>\nкод\n</pre>\n"), (".mdx", "")])
+def test_file_that_is_hard_to_read_gives_its_own_blocks(st, ext, extra):  # noqa: F811
+    """Абзацев не разобрать: берем куски файла, а не видимый текст страницы. В нем подвал, строчные буквы и имена."""
+    page_file_with(st, URL, extra=extra + "".join("\n%s\n" % p for p in PERSONAL), ext=ext)
+    seen = " ".join(["Меню", BODY, BODY.replace("60", "45"), *PERSONAL, "Отзыв: Мария Иванова. +7 912 000-00-00"])
+    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание", text=live_page.norm_text(seen))
+    step(st)
+    assert task(st)["text"] == pe.PARAGRAPH.join((BODY, BODY.replace("60", "45")))
+
+
+def test_page_whose_text_is_not_in_the_file_is_not_sent(st):  # noqa: F811
+    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание",
+                                        text=live_page.norm_text("Другой текст. " * 40 + PERSONAL[2]))
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "short_text")
+    assert URL not in {t["url"] for t in pi.tasks(st.db, st.cid)}
+
+
+def test_page_asked_before_the_rule_is_cleaned_on_the_way_out(st):  # noqa: F811
+    step(st)
+    st.db.execute(update(pi.PageImprove).where(pi.PageImprove.url == URL).values(
+        page_text=pe.PARAGRAPH.join((BODY, *PERSONAL))))
+    st.db.execute(update(pi.PageImprove).where(pi.PageImprove.url == OTHERS[0]).values(before_title=PERSONAL[3]))
+    st.db.commit()
+    assert task(st)["text"] == BODY and OTHERS[0] not in {t["url"] for t in pi.tasks(st.db, st.cid)}
 
 
 def test_keep_as_is_closes_the_task(st, tmp_path):  # noqa: F811

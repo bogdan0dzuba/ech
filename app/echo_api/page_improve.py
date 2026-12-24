@@ -34,7 +34,7 @@ from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
-from echo_api import improve_text, page_merge, page_trials, page_watch
+from echo_api import improve_text, page_merge, page_trials, page_watch, pii
 from echo_api import page_edit as pe
 from echo_api.article_opportunities import wilson
 from echo_api.collect_run import run_lock
@@ -69,7 +69,8 @@ NUMBERS_TTL = timedelta(days=90)  # столько ждем чисел
 PAUSE_FAILED, PAUSE_WORSE = timedelta(days=7), timedelta(days=28)
 AGAIN = timedelta(days=14)  # текст не пришел, не подошел или файл изменился: через столько просим заново
 AGAIN_EDITED = timedelta(days=180)  # страницу уже правили
-NEVER = ("sensitive", "returned", "not_returned", "rolled_back")  # решает человек; прежний заголовок оказался лучше
+# решает человек; прежний заголовок оказался лучше
+NEVER = ("sensitive", "personal", "returned", "not_returned", "rolled_back")
 LATE = ("pr_old", "not_live")  # ждать перестали, но правка еще может выйти: владелец сольет запрос, сайт соберется
 PEERS = 50  # страниц для сравнения
 MIN_SHOWS, SITE_SHOWS, PEER_SHOWS, PEER_CLICKS = page_watch.TITLE_SHOWS, 200, 300, 5
@@ -103,15 +104,26 @@ def check_text(row: PageImprove, title, description) -> tuple[str, str | None]:
         raise pe.Refused(e.code, 422) from None
 
 
+def no_personal(title: str, description: str | None, text: str | None) -> str | None:
+    """Текст страницы без абзацев с персональными данными (pii): страница вышла, но телефоны, почта и имена людей
+    нейросети не нужны. None: они в самом заголовке или описании, такую страницу оставляем человеку."""
+    if pii.kinds(title) or pii.kinds(description or ""):
+        return None
+    return pe.PARAGRAPH.join(p for p in (text or "").split(pe.PARAGRAPH) if not pii.kinds(p))
+
+
 def tasks(db: Session, client_id) -> list[dict]:
-    """Страницы, для которых нужен текст. Чисел поиска и причины здесь нет. Разрешения нет: текст страниц не отдаем."""
+    """Страницы, для которых нужен текст. Чисел поиска, причины и персональных данных здесь нет. Разрешения нет: текст
+    страниц не отдаем."""
     site = pe.site_of(db, client_id)
     if site is None or not pe.auto_allowed(db, site.id):
         return []
     rows = db.scalars(select(PageImprove).where(PageImprove.client_id == client_id, PageImprove.status == "asked")
                       .order_by(PageImprove.asked_at, PageImprove.url))
+    # запрошенные до этого правила лежат с полным текстом: отбор и здесь
     return [{"id": str(r.id), "url": r.url, "title": r.before_title, "description": r.before_description,
-             "with_description": r.with_description, "text": r.page_text} for r in rows]
+             "with_description": r.with_description, "text": text} for r in rows
+            if (text := no_personal(r.before_title, r.before_description, r.page_text)) is not None]
 
 
 def accept(db: Session, client_id, items: list[dict]) -> Counter:
@@ -563,8 +575,11 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps) -> int:
             got = pe.read_page(db, client_id=client_id, url=url, deps=deps, auto=True)
             row.file_sha, row.before_title, row.before_description = got["file_sha"], got["title"], got["description"]
             row.with_description = got["description_editable"]
-            row.page_text = got["text"].replace("\0", "")[:TEXT_MAX]  # NUL база не хранит
-            if len(row.page_text) < TEXT_MIN:
+            text = no_personal(got["title"], got["description"], got["text"].replace("\0", ""))  # NUL база не хранит
+            row.page_text = (text or "")[:TEXT_MAX]
+            if text is None:
+                _stop(row, "personal")
+            elif len(row.page_text) < TEXT_MIN:
                 _stop(row, "short_text")
         except pe.Refused as e:
             db.rollback()

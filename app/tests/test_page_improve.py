@@ -756,10 +756,9 @@ def test_page_that_does_not_open_does_not_hold_the_others(st):
     assert len(pi.tasks(st.db, st.cid)) == len(OTHERS)
 
 
-def test_byte_the_database_does_not_keep(st):
+def test_byte_the_database_does_not_keep(st, monkeypatch):
     """Байт NUL в тексте страницы не роняет обход: база его не хранит."""
-    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание",
-                                      text="Другой\0 текст " + "слово " * 100)
+    monkeypatch.setattr(pe, "_article_text", lambda page, head: "Другой\0 текст " + "слово " * 100)
     step(st)
     got = pi.tasks(st.db, st.cid)
     assert len(got) == len(OTHERS) + 1 and all("\0" not in t["text"] for t in got)

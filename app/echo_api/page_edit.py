@@ -597,15 +597,25 @@ def read_page(db: Session, *, client_id, url: str, deps, staff: bool = False, au
                                                if fields[key].value != fields["title"].value))}
 
 
+PARAGRAPH = "\n\n"
+
+
 def _article_text(page, head: live_page.Head) -> str:
     """Текст статьи без меню и подвала: абзацы файла, которые страница показывает. Чего на странице нет, то не
-    опубликовано и дальше не идет. Разметку файла не разобрать (.mdx, блочные теги): весь видимый текст страницы."""
+    опубликовано и дальше не идет. Разметку не разобрать (.mdx, блочные теги, одни списки): куски между пустыми
+    строками. Видимый текст страницы вместо файла не годится: он одной строкой в нижнем регистре вместе с подвалом,
+    имен людей в нем не найти (page_improve.no_personal)."""
+    text = page_links.decode(page.data)  # шапку этого файла _read уже разобрал
     try:
-        paras = page_links.paragraphs(page_links.decode(page.data)) if page.path.endswith(".md") else []
+        paras = [p.text for p in page_links.paragraphs(text)] if page.path.endswith(".md") else []
     except PageFileError:
         paras = []
-    seen = [page_links.shown(p.text) for p in paras if _on_page(p.text, head, whole=True)]
-    return "\n\n".join(seen) if seen else head.text
+    seen = _shown_whole(paras, head)
+    return PARAGRAPH.join(seen or _shown_whole(re.split(r"\n[ \t\r]*\n", text[page_file.body_start(text):]), head))
+
+
+def _shown_whole(paras: list[str], head: live_page.Head) -> list[str]:
+    return [shown for p in paras if (shown := page_links.shown(p)) and _on_page(p, head, whole=True)]
 
 
 def propose(db: Session, *, client_id, user_id, url: str, title: str | None, description: str | None, file_sha: str,

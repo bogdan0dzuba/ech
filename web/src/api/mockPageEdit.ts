@@ -34,9 +34,9 @@ export const demoLinks = (url: string, source: string | null): PageLinkOptions =
 
 /** Что Echo AI улучшил сам: одна страница собрала больше кликов, у второй вернули прежнее, третья ждет чисел. */
 export const demoPageImprove = (over: Partial<PageImprove> = {}): PageImprove => {
-  const page = { before_description: null, after_description: null, applied_at: "2026-11-10T09:00:00+00:00", due_at: null, returned: false, reason: null };
+  const page = { wordpress: false, before_description: null, after_description: null, applied_at: "2026-11-10T09:00:00+00:00", due_at: null, returned: false, reason: null };
   return {
-    enabled: true, numbers: true, preparing: 3, counts: { total: 3, better: 1, returned: 1, waiting: 1 },
+    enabled: true, numbers: true, preparing: 3, personal: 0, counts: { total: 3, better: 1, returned: 1, waiting: 1 },
     items: [
       { ...page, id: "i3", url: `${SITE}razmery-tehniki/`, status: "watching", before_title: "Техника", after_title: "Размеры встроенной техники для кухни", applied_at: at, due_at: "2027-01-27T09:00:00+00:00", result: null, before: { shows: 640, clicks: 4, position: 7.1, from: "2026-11-20", to: "2026-12-17" }, after: null },
       { ...page, id: "i1", url: `${SITE}kak-vybrat-kuhnyu/`, status: "done", before_title: "Кухни", after_title: "Как выбрать кухню: таблица размеров", result: "better", before: { shows: 1200, clicks: 7, position: 6.2, from: "2026-10-10", to: "2026-11-06" }, after: { shows: 1340, clicks: 41, position: 5.9, from: "2026-11-24", to: "2026-12-21" } },

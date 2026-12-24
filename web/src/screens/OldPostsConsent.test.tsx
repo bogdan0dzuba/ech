@@ -7,8 +7,8 @@ import { ApiRequestError, type Api, type SiteEditState } from "../api/types";
 import { OLD_POSTS_VERSION } from "../oldPosts";
 import { OldPostsConsent } from "./OldPostsConsent";
 
-const off = { open: true, enabled: false, allowed: false };
-const on = { open: true, enabled: true, allowed: true };
+const off = { open: true, enabled: false, allowed: false, auto: false };
+const on = { open: true, enabled: true, allowed: true, auto: true };
 
 function show(first: SiteEditState, setOldPosts = vi.fn(async (enabled: boolean) => demoOldPosts({ old: enabled ? on : off }))) {
   const getSiteEdit = vi.fn(async () => first);
@@ -36,8 +36,20 @@ describe("Разрешение на старые записи", () => {
   });
 
   it("разрешал прежний владелец: новый решает сам", async () => {
-    show(demoOldPosts({ old: { ...on, allowed: false } }));
+    show(demoOldPosts({ old: { ...on, allowed: false, auto: false } }));
     expect(await screen.findByText("Разрешить правку старых записей")).toBeTruthy();
+  });
+
+  it("принят прежний текст: правка действует, а на заголовки слабых записей просим новое согласие", async () => {
+    const { setOldPosts } = show(demoOldPosts({ old: { ...on, auto: false } }));
+    expect(await screen.findByText("Разрешите нам улучшать заголовки слабых записей самим.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Выключить правку старых записей" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("улучшаем сами");
+    fireEvent.click(screen.getByRole("checkbox", { hidden: true }));
+    fireEvent.click(screen.getByText("Разрешить менять заголовки самим"));
+    await waitFor(() => expect(setOldPosts).toHaveBeenCalledWith(true, { version: OLD_POSTS_VERSION, site: "https://example.ru" }));
+    expect(await screen.findByText(/заголовки слабых записей мы улучшаем сами/)).toBeTruthy();
+    expect(screen.queryByText("Разрешить менять заголовки самим")).toBeNull();
   });
 
   it("отказ сервера виден рядом с кнопкой", async () => {

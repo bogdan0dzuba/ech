@@ -6,6 +6,7 @@
 Яндекс поддельный (test_site_setup.SiteWorld), WordPress и база настоящие."""
 import base64
 import hashlib
+import html
 import io
 import json
 import os
@@ -13,20 +14,22 @@ import shutil
 import subprocess
 import uuid
 import zipfile
+from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from test_publisher import make_client
 from test_site_setup import ALL, UIN, SiteWorld, begin, codes, go, make, ops
 from test_wp_stand_live import LIVE, STAND, _ctx, connect_author, factory, live_requirements, pw  # noqa: F401
 
+from echo_api import improve_wp, page_improve, site_probe
 from echo_api import site_edit as se
-from echo_api import site_probe
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
-from echo_api.models import AppUser, Membership, Site, SiteEdit
-from echo_api.publishing import base
+from echo_api.models import AppUser, Membership, PageImprove, PageWatch, PageWatchPage, Site, SiteEdit, now
+from echo_api.publishing import base, live_page
 from echo_api.publishing.wordpress import EditError, WordPressCredentials
 
 pytestmark = pytest.mark.skipif(not LIVE, reason="нужен тестовый WordPress: WP_STAND_LIVE=1")
@@ -652,3 +655,74 @@ def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin, monke
     assert text_of(post) == want and want.split("<p>")[1][:40] in httpx.get(url, verify=_ctx()).text
     assert code(propose, field="link", value=STAND + "/%s/" % goal) == "already_linked"
     assert act(se.start_rollback, edit).status == "rolled_back" and text_of(post) == text and php(row) == whole
+
+
+def test_weak_post_is_improved_without_a_person_and_brought_back(db, plugin, monkeypatch):
+    """Issue #1605: от задания до нового `<title>` на настоящей странице, потом числа хуже и возврат. Текст прежний."""
+    monkeypatch.setattr(page_improve, "TEXT_MIN", 50)
+    text = "<p>Ширина шкафа 60 см, глубина 56 см: измерьте стену и выберите «кухню» по плану.</p>" + HARD
+    slug = "slabaya-" + uuid.uuid4().hex[:8]
+    post = made_by_admin(post_status="publish", post_name=slug, post_title="Кухни & шкафы")
+    put(post, text)
+    url = php("echo get_permalink(%d);" % post)
+    cid = make_client(db, slug="imp-" + uuid.uuid4().hex[:8], site=STAND)
+    owner = AppUser(yandex_uid="i" + slug, yandex_login="i", display_name="В")
+    db.add(owner)
+    db.flush()
+    db.add(Membership(user_id=owner.id, client_id=cid, role="owner"))
+    db.add(PageWatch(client_id=cid, enabled=True))
+    db.add(PageWatchPage(client_id=cid, url=url, bucket="indexed", inspected_at=now()))
+    db.commit()
+    creds = creds_of(allow(old=True)[1])
+    wpc.connect(db, wpc.Checker(factory), cid, None, STAND, creds.username, creds.app_password, limit=False)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    se.set_old_permission(db, client_id=cid, site=site, user_id=owner.id, on=True,
+                          version=se.OLD_VERSION, seen=site.url)
+
+    class Visitor:
+        def get(self, address, limit):
+            r = httpx.get(address, verify=_ctx(), follow_redirects=True)
+            return SimpleNamespace(status=r.status_code, url=str(r.url), text=r.text, headers=())
+
+    deps = improve_wp.Deps(se.Editor(factory), se.InlineRunner(),
+                           lambda address: live_page.head(address, fetcher_factory=lambda hosts: Visitor()))
+
+    def numbers(shows, clicks, since):
+        first = (now() - timedelta(days=since)).date()
+        db.execute(update(PageWatch).where(PageWatch.client_id == cid).values(
+            numbers_from=first, numbers_to=first + timedelta(days=27)))
+        db.execute(update(PageWatchPage).where(PageWatchPage.client_id == cid).values(
+            impressions=shows, clicks=clicks, position=5.0))
+        db.commit()
+
+    def step():
+        db.rollback()
+        db.execute(update(PageImprove).where(PageImprove.client_id == cid).values(next_at=None))
+        db.commit()
+        page_improve.one_site(db, cid, wp=deps)
+        db.rollback()
+        db.expire_all()
+        return db.scalar(select(PageImprove).where(PageImprove.client_id == cid))
+
+    def title():
+        return html.unescape(php("echo get_post(%d)->post_title;" % post))  # «Автору» WordPress пишет & как &amp;
+
+    old, new = title(), "Кухни & шкафы: ширина 60 см - «кухня» по плану"
+    numbers(1000, 5, 31)
+    row = step()
+    assert (row.status, row.reason, row.before_title) == ("asked", None, "Кухни & шкафы")
+    task = page_improve.tasks(db, cid)[0]
+    assert task["text"].startswith("Ширина шкафа 60 см") and "script" not in task["text"]
+    assert page_improve.accept(db, cid, [{"id": task["id"], "title": new, "description": None,
+                                          "sensitive": False}]) == {"ready": 1}
+    assert step().status == "applying"
+    assert step().status == "watching"
+    assert title() != old and text_of(post) == text
+    db.execute(update(PageImprove).where(PageImprove.client_id == cid).values(
+        applied_at=now() - timedelta(days=40), asked_at=now() - timedelta(days=41)))
+    db.commit()
+    numbers(1000, 0, 28)
+    step()
+    row = step()
+    assert (row.status, row.result, row.reason) == ("done", "worse", "returned")
+    assert title() == old and text_of(post) == text

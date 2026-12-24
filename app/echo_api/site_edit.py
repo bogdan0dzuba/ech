@@ -26,6 +26,10 @@
 правка заголовка не вырежет часть текста (adapter.keeps_text). Такая правка: publication_id пуст.
 Только у старых записей есть третье поле, link: одна внутренняя ссылка в тексте (этап 2). Место подбирает
 сервер (publishing/wp_links.py), а вставляет и убирает ссылку плагин на сайте: сам текст мы не отправляем никогда.
+
+Без человека (Issue #1605, page_improve): заголовок слабой записи меняет и при нужде возвращает сам Echo AI. Признак
+auto, согласием служит нынешний текст разрешения (auto_allowed). Он касается и старых записей, и статей Echo AI на сайте;
+пределы, сверка, плагин и защита чужих изменений те же, что у правок сотрудника.
 """
 import hashlib
 import html
@@ -61,7 +65,7 @@ from echo_api.models import (
     SiteEditSetting,
     now,
 )
-from echo_api.publishing import page_links, wp_links
+from echo_api.publishing import page_links, restore_guard, wp_links
 from echo_api.publishing.base import fit_target
 from echo_api.publishing.channels import wordpress_target
 from echo_api.publishing.page_file import PageFileError
@@ -70,7 +74,8 @@ from echo_api.publishing.wordpress import EDIT_FIELDS, EditError, PostState, Wor
 log = logging.getLogger("echo_api.site_edit")
 
 # версия текста разрешения на старые записи (блок old-posts-text в web/src/oldPosts.ts): меняется вместе с текстом
-OLD_VERSION = "2026-12-24.2"
+OLD_VERSION = "2026-12-24.3"
+OLD_VERSIONS = ("2026-12-24.2", OLD_VERSION)  # прежний текст действует в своем объеме: каждую правку согласует сотрудник
 LINK = "link"  # поле правки: внутренняя ссылка в тексте старой записи
 LOCK_KEY = 365_001  # первый ключ advisory-блокировки (364_001, 55_001, 110_001, 55_202 заняты другими модулями)
 LIMITS = {"title": 200, "excerpt": 500}  # знаков в новом значении
@@ -85,7 +90,7 @@ CALL_DEADLINE = 100.0      # секунд на один вызов сайта (�
 WORKERS = 2
 MAX_PENDING = 8            # действий в очереди и в работе в процессе, дальше 503 busy
 MAX_READERS = 4            # одновременных чтений сайта запросами кабинета (предложения), дальше 503 busy
-LIST_LIMIT = 30
+LIST_LIMIT = 200  # вернуть прежнее можно только у правки из списка: это сорок дней при пяти в сутки
 EVENT_LIMIT = 50
 ELIGIBLE_LIMIT = 200
 # пункты плана оптимизации, которые закрывает правка заголовка или краткого описания записи
@@ -96,7 +101,7 @@ _BAD_CHARS = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _POST_ID_RE = r"^[0-9]{1,12}$"
 
 NOTE = ("Безопасная правка меняет только заголовок и краткое описание записей, опубликованных Echo AI, и только после вашего "
-        "согласия на каждую правку. Что станет описанием страницы для поиска, зависит от темы и плагинов сайта: мы меняем "
+        "согласия на каждую правку, кроме заголовков слабых записей, если вы отдельно разрешили менять их нам самим. Что станет описанием страницы для поиска, зависит от темы и плагинов сайта: мы меняем "
         "поле записи и проверяем его на сайте, а не обещаем вид сниппета и позиции.")
 
 
@@ -327,6 +332,9 @@ def _require_wordpress(site: Site | None) -> Site:
 
 # ---------- разрешение ----------
 
+_BY_OWNER = and_(SiteEdit.publication_id.is_not(None), ~SiteEdit.auto)  # правки, которые согласует владелец
+
+
 def set_permission(db: Session, *, client_id, site: Site | None, user_id, on: bool, seen: str | None = None) -> None:
     """Включить или выключить функцию. Включить можно только для сайта на WordPress с действующим доступом.
     seen: адрес сайта, который человек видел, когда разрешал; без него или с другим не включаем (Issue #1495).
@@ -351,7 +359,7 @@ def set_permission(db: Session, *, client_id, site: Site | None, user_id, on: bo
     if changed:
         _event(db, client_id, site.id, None, "permission_on" if on else "permission_off", "ok", user_id=user_id)
     if not on:
-        _reject_open(db, client_id, site.id, user_id, "permission_off", SiteEdit.publication_id.is_not(None))
+        _reject_open(db, client_id, site.id, user_id, "permission_off", _BY_OWNER)
     db.commit()
 
 
@@ -363,21 +371,36 @@ def _reject_open(db: Session, client_id, site_id, user_id, reason: str, which) -
 
 
 def old_enabled(db: Session, site_id) -> bool:
-    """Владелец разрешил править старые записи и принял нынешний текст."""
-    return db.scalar(select(SiteEditSetting.old_version).where(SiteEditSetting.site_id == site_id)) == OLD_VERSION
+    """Владелец разрешил править старые записи: принял нынешний или прежний текст."""
+    return db.scalar(select(SiteEditSetting.old_version).where(SiteEditSetting.site_id == site_id)) in OLD_VERSIONS
 
 
 def old_allowed(db: Session, site_id) -> bool:
     """То же, и принявший до сих пор владеет проектом: новый владелец разрешает сам (как page_edit.staff_allowed)."""
+    return _old_accepted(db, site_id, OLD_VERSIONS)
+
+
+def auto_allowed(db: Session, site_id) -> bool:
+    """Заголовки слабых записей Echo AI меняет сам, без согласия на каждую правку (page_improve)."""
+    return _old_accepted(db, site_id, (OLD_VERSION,))
+
+
+def _auto_on(db: Session, site_id) -> bool:
+    """Без согласия на каждую правку пишем сейчас. База из копии могла не застать снятое разрешение: пока стоит запрет
+    после восстановления, сами на сайт не пишем и ничего не возвращаем (как page_edit._stopped)."""
+    return auto_allowed(db, site_id) and not restore_guard.held_readonly(db)
+
+
+def _old_accepted(db: Session, site_id, versions: tuple[str, ...]) -> bool:
     row = db.get(SiteEditSetting, site_id, populate_existing=True)
-    return (row is not None and row.old_version == OLD_VERSION and row.old_by is not None
+    return (row is not None and row.old_version in versions and row.old_by is not None
             and db.scalar(select(Membership.role).where(Membership.client_id == row.client_id,
                                                         Membership.user_id == row.old_by)) == "owner")
 
 
 def set_old_permission(db: Session, *, client_id, site: Site | None, user_id, on: bool, version: str | None = None,
                        seen: str | None = None) -> None:
-    """Разрешить или запретить сотруднику Echo AI править старые записи сайта. version: текст, который человек прочитал,
+    """Разрешить или запретить Echo AI править старые записи сайта. version: текст, который человек прочитал,
     seen: адрес сайта рядом с текстом. Выключение снимает предложения; сделанное вернуть можно и после него."""
     site = _require_wordpress(site)
     if on and version != OLD_VERSION:
@@ -398,6 +421,9 @@ def set_old_permission(db: Session, *, client_id, site: Site | None, user_id, on
         if not old_allowed(db, site.id):  # уже разрешено: дату не двигаем, по ней действуют согласия
             row.old_version, row.old_by, row.old_at = OLD_VERSION, user_id, now()
             _event(db, client_id, site.id, None, "old_on", "ok", user_id=user_id, version=OLD_VERSION)
+        elif not auto_allowed(db, site.id):  # новый текст только добавляет права: согласованное раньше идет дальше
+            row.old_version, row.old_by = OLD_VERSION, user_id
+            _event(db, client_id, site.id, None, "old_on", "ok", user_id=user_id, version=OLD_VERSION)
     else:
         _drop_old(db, client_id, site.id, user_id, "permission_off")
     db.commit()
@@ -408,7 +434,10 @@ def _drop_old(db: Session, client_id, site_id, user_id, reason: str) -> None:
     if row is not None and row.old_version is not None:
         row.old_version, row.old_by, row.old_at = None, user_id, now()
         _event(db, client_id, site_id, None, "old_off", "ok", user_id=user_id, reason=reason)
-    _reject_open(db, client_id, site_id, user_id, reason, SiteEdit.publication_id.is_(None))
+    _reject_open(db, client_id, site_id, user_id, reason, or_(SiteEdit.publication_id.is_(None), SiteEdit.auto))
+    from echo_api import page_improve  # page_improve -> site_edit: импорт на месте, без цикла
+
+    page_improve.drop(db, client_id, site_id, wp=True)
 
 
 def on_access_changed(db: Session, client_id, user_id, reason: str) -> None:
@@ -422,7 +451,7 @@ def on_access_changed(db: Session, client_id, user_id, reason: str) -> None:
 
 def _old_still_on(db: Session, edit: SiteEdit) -> bool:
     """Разрешение, при котором правку согласовали, действует без перерыва: включенное заново прежних согласий не возвращает."""
-    if not old_allowed(db, edit.site_id):
+    if not (_auto_on if edit.auto else old_allowed)(db, edit.site_id):
         return False
     row = db.get(SiteEditSetting, edit.site_id)
     return (row is not None and row.old_at is not None and edit.approved_at is not None
@@ -443,7 +472,7 @@ def on_site_changed(db: Session, client_id, site: Site, new_url: str, new_engine
         setting.enabled, setting.changed_by, setting.changed_at = False, user_id, now()
         _event(db, client_id, site.id, None, "permission_off", "ok", user_id=user_id, reason="site_changed")
     _drop_old(db, client_id, site.id, user_id, "site_changed")
-    _reject_open(db, client_id, site.id, user_id, "site_changed", SiteEdit.publication_id.is_not(None))
+    _reject_open(db, client_id, site.id, user_id, "site_changed", _BY_OWNER)
     return was_on
 
 
@@ -559,8 +588,10 @@ def _link_target(site: Site, raw) -> tuple[str, str]:
         raise Refused(code, e.status) from None
 
 
-def _find_old(db: Session, client_id, site: Site, adapter, url: str, slug: str, text: bool = False) -> PostState:
-    """Старая запись по адресу. Адрес сверяем целиком: slug совпадает и у перевода, и у записи из другой рубрики."""
+def _find_old(db: Session, client_id, site: Site, adapter, url: str, slug: str, text: bool = False,
+              ours: bool = False) -> PostState:
+    """Старая запись по адресу. Адрес сверяем целиком: slug совпадает и у перевода, и у записи из другой рубрики.
+    ours: подойдет и статья Echo AI этого клиента (page_improve)."""
     until = adapter.deadline_in(CALL_DEADLINE)  # один срок на все три запроса: человек ждет ответа
     found = adapter.find_posts(slug, deadline=until)
     if len(found) > 1:
@@ -577,7 +608,8 @@ def _find_old(db: Session, client_id, site: Site, adapter, url: str, slug: str, 
     owners = set(db.scalars(select(Publication.client_id).where(  # с www и без: один сайт
         Publication.channel == "site", Publication.external_id == str(post_id),
         Publication.target.in_([fit_target("wordpress:" + www + target) for www in ("", "www.")]))))
-    if owners:
+    mine = ours and owners == {client_id}
+    if owners and not mine:
         raise Refused("our_post" if owners == {client_id} else "other_project")
     try:
         st = adapter.read_post(post_id, deadline=until, text=text)
@@ -590,11 +622,22 @@ def _find_old(db: Session, client_id, site: Site, adapter, url: str, slug: str, 
     code = _old_unfit(st)
     if code:
         raise Refused(code)
-    if st.has_marker:  # выпустил Echo AI, а публикации уже нет (перенос, другой проект): это не старая запись клиента
+    if st.has_marker and not mine:  # выпустил Echo AI, а публикации уже нет (перенос, другой проект): это не старая запись клиента
         raise Refused("our_post")
-    if not text and not adapter.keeps_text(deadline=until):  # о ссылке плагин спросит _find_link
+    if (ours or not text) and not adapter.keeps_text(deadline=until):  # о ссылке плагин спросит _find_link
         raise Refused("plugin_needed")
     return st
+
+
+def _own_pub(db: Session, client_id, st: PostState) -> Publication | None:
+    """Публикация этого клиента, которой сделана запись. Refused, если запись уже не та, что мы публиковали."""
+    pub = db.scalar(select(Publication).where(
+        Publication.client_id == client_id, Publication.channel == "site", Publication.external_id == str(st.post_id),
+        Publication.status == "published", Publication.url.is_not(None)).limit(1)) if st.has_marker else None
+    code = _ownership(pub, st) if pub is not None else "not_ours" if st.has_marker else None
+    if code:
+        raise Refused(code)
+    return pub
 
 
 def _find_link(db: Session, client_id, site: Site, adapter, st: PostState, target: str, slug: str) -> tuple[str, str, dict]:
@@ -655,10 +698,11 @@ def _site_error(e: EditError) -> Refused:
 # ---------- предложение (предпросмотр) ----------
 
 def propose(db: Session, *, client_id, site: Site | None, user_id, publication_id=None, field: str, value,
-            basis: str = "manual", editor, url=None) -> SiteEdit:
+            basis: str = "manual", editor, url=None, auto: bool = False, version: str | None = None) -> SiteEdit:
     """Прочитать запись и сохранить предложение «было / станет». Сайт только читаем, ничего не меняется.
     url вместо publication_id: старая запись по адресу, предлагает сотрудник Echo AI. Поле link: value это адрес страницы,
-    куда поставить ссылку; место выбирает сервер, отклоненное сотрудником второй раз не предлагает."""
+    куда поставить ссылку; место выбирает сервер, отклоненное сотрудником второй раз не предлагает. auto: предлагает
+    page_improve, version: состояние записи, для которого писали заголовок (improve_wp.read)."""
     site = _require_wordpress(site)
     _require_paid_edit(db, client_id)
     old = url is not None
@@ -667,7 +711,7 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
         raise Refused("bad_value", 422)
     new = "" if linking else normalize_value(field, value)
     basis = basis if isinstance(basis, str) and BASIS_RE.match(basis) and (basis == "manual" or basis in EDIT_ITEMS) else "manual"
-    allowed = old_allowed if old else enabled
+    allowed = _auto_on if auto else old_allowed if old else enabled
     if not allowed(db, site.id):
         raise Refused("permission_off")
     pub = None
@@ -700,7 +744,7 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
                     return st, _find_link(db, client_id, site, a, st, target, target_slug)
                 st, (before, new, link) = _read(db, client_id, editor, both)
             elif pub is None:
-                st = _read(db, client_id, editor, lambda a: _find_old(db, client_id, site, a, address, slug))
+                st = _read(db, client_id, editor, lambda a: _find_old(db, client_id, site, a, address, slug, ours=auto))
             else:
                 post_id = int(pub.external_id)
                 st = _read(db, client_id, editor, lambda a: a.read_post(post_id, deadline=a.deadline_in(CALL_DEADLINE)))
@@ -712,7 +756,11 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
             _inflight[site.id] = _inflight.get(site.id, 1) - 1
             if _inflight[site.id] <= 0:
                 _inflight.pop(site.id, None)
-    if pub is not None:
+    if auto:
+        pub = _own_pub(db, client_id, st)
+        if _state_sha(st)[:40] != version:
+            raise Refused("stale")
+    elif pub is not None:
         code = _ownership(pub, st)
         if code:
             raise Refused(code)
@@ -735,7 +783,8 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     edit = SiteEdit(client_id=client_id, site_id=site.id, publication_id=pub.id if pub is not None else None,
                     post_id=st.post_id, post_url=pub.url[:1000] if pub is not None else st.link,
                     field=field, before_value=before, after_value=new, before_modified=st.modified, before_state=state,
-                    before_sha=preview_sha(st.post_id, field, before, new, state, link), link=link, basis=basis, status="proposed",
+                    before_sha=preview_sha(st.post_id, field, before, new, state, link), link=link, basis=basis, auto=auto,
+                    status="proposed",
                     proposed_by=user_id, expires_at=now() + PROPOSAL_TTL)
     db.add(edit)
     try:
@@ -743,8 +792,8 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     except IntegrityError:  # уже есть открытое предложение на эту запись и поле
         db.rollback()
         raise Refused("already_proposed") from None
-    _event(db, client_id, site.id, edit.id, "proposed", "ok", user_id=user_id, staff=old, field=field, post_id=st.post_id,
-           basis=basis)
+    _event(db, client_id, site.id, edit.id, "proposed", "ok", user_id=user_id, staff=old and not auto, field=field,
+           post_id=st.post_id, basis=basis, **({"auto": True} if auto else {}))
     db.commit()
     return edit
 
@@ -802,12 +851,13 @@ def _own_edit(db: Session, client_id, site: Site | None, edit_id, *, staff: bool
     return edit
 
 
-def reject(db: Session, *, client_id, site: Site | None, user_id, edit_id, staff: bool = False) -> SiteEdit:
+def reject(db: Session, *, client_id, site: Site | None, user_id, edit_id, staff: bool = False,
+           auto: bool = False) -> SiteEdit:
     _lock(db, client_id, _require_wordpress(site).id, user_id)
-    edit = _own_edit(db, client_id, site, edit_id, staff=staff, own=True)
-    if edit.status != "proposed":
+    edit = _own_edit(db, client_id, site, edit_id, staff=staff, own=not auto)
+    if edit.status != "proposed" or edit.auto != auto:
         raise Refused("not_proposed")
-    reason = "staff" if staff else "client"
+    reason = "withdrawn" if auto else "staff" if staff else "client"
     edit.status, edit.error, edit.updated_at = "rejected", reason, now()
     _event(db, client_id, site.id, edit.id, "rejected", "ok", user_id=user_id, staff=staff, reason=reason)
     db.commit()
@@ -817,14 +867,14 @@ def reject(db: Session, *, client_id, site: Site | None, user_id, edit_id, staff
 # ---------- согласие и запись ----------
 
 def approve(db: Session, *, client_id, site: Site | None, user_id, edit_id, sha, editor, runner,
-            staff: bool = False) -> SiteEdit:
+            staff: bool = False, auto: bool = False) -> SiteEdit:
     """Согласие владельца (для старых записей сотрудника): занять действие (все проверки под блокировкой сайта) и отдать
-    запись потоку."""
+    запись потоку. auto: свою правку отправляет page_improve, человек ее не согласует, а он не согласует чужую."""
     _require_wordpress(site)
     if not _job_slots.acquire(blocking=False):
         raise Refused("busy", 503, retry_after=30)
     try:
-        edit = _claim_apply(db, client_id, site, user_id, edit_id, sha, staff)
+        edit = _claim_apply(db, client_id, site, user_id, edit_id, sha, staff, auto)
     except BaseException:
         _job_slots.release()
         raise
@@ -839,11 +889,14 @@ def approve(db: Session, *, client_id, site: Site | None, user_id, edit_id, sha,
     return edit
 
 
-def _claim_apply(db: Session, client_id, site: Site, user_id, edit_id, sha, staff: bool) -> SiteEdit:
+def _claim_apply(db: Session, client_id, site: Site, user_id, edit_id, sha, staff: bool, auto: bool) -> SiteEdit:
     _require_paid_edit(db, client_id)
     _lock(db, client_id, site.id, user_id)
     _sweep(db, site.id)
-    edit = _own_edit(db, client_id, site, edit_id, staff=staff, own=True)
+    edit = _own_edit(db, client_id, site, edit_id, staff=staff, own=not auto)
+    if edit.auto != auto:
+        db.rollback()
+        raise Refused("not_proposed")
     if edit.status == "expired":
         db.commit()  # метка устаревшего предложения сохраняется
         raise Refused("expired")
@@ -853,13 +906,13 @@ def _claim_apply(db: Session, client_id, site: Site, user_id, edit_id, sha, staf
     if not isinstance(sha, str) or sha != edit.before_sha:
         db.rollback()
         raise Refused("preview_changed")
-    if not (old_allowed if staff else enabled)(db, site.id):
+    if not (_auto_on if auto else old_allowed if staff else enabled)(db, site.id):
         db.rollback()
         raise Refused("permission_off")
     if _access_row(db, client_id, site) is None:
         db.rollback()
         raise Refused("no_access")
-    if staff:  # проверку ссылок могли начать после предпросмотра
+    if staff or auto:  # проверку ссылок могли начать после предпросмотра
         try:
             for url in (edit.post_url, *([edit.link["url"]] if edit.link else [])):
                 _not_control(db, client_id, url)
@@ -896,12 +949,13 @@ def run_apply(edit_id, editor) -> None:
         _job_slots.release()
 
 
-def _guard(db: Session, edit_id, expect: str, fn) -> None:
+def _guard(db: Session, edit_id, expect: str, fn, refused: str = "failed") -> None:
+    """refused: состояние, когда отказали до обращения к сайту."""
     try:
         fn()
     except Refused as e:
         db.rollback()
-        _finish(db, edit_id, expect, "failed", e.code, "refused")
+        _finish(db, edit_id, expect, refused, e.code, "refused")
     except Exception as e:  # noqa: BLE001 - причину в ответ не отдаем: исход неизвестен, решает сверка кнопкой
         log.warning("правка сайта: сбой (%s)", type(e).__name__)
         try:
@@ -946,7 +1000,7 @@ def _verdict(snap: dict, st: PostState, edit: SiteEdit) -> str:
 def _would_cut(edit: SiteEdit, adapter) -> str | None:
     """Старая запись: плагин на месте и текст не пострадает. Ссылку ставит сам плагин. Спрашиваем до чтения записи: между сверкой с предпросмотром и
     записью других запросов к сайту быть не должно. Код отказа или None."""
-    if edit.publication_id is not None:
+    if edit.publication_id is not None and not edit.auto:
         return None
     try:
         if edit.link is not None:
@@ -981,7 +1035,7 @@ def _apply(db: Session, edit_id, editor) -> None:
         # Повтор после чтения: оплата могла измениться между согласованием и внешней записью.
         _require_paid_edit(db, edit.client_id)
         _lock(db, edit.client_id, edit.site_id)  # разрешение снимают под тем же замком: снятое до отметки о записи ее не пустит
-        if not (enabled(db, edit.site_id) if edit.publication_id is not None else _old_still_on(db, edit)):
+        if not (enabled(db, edit.site_id) if edit.publication_id is not None and not edit.auto else _old_still_on(db, edit)):
             return _finish(db, edit_id, "applying", "failed", "permission_off", "refused", "read_before")
         snap = _snapshot(st)
         if not _set(db, edit.client_id, edit.site_id, edit_id, "applying", snapshot=snap):
@@ -1048,20 +1102,20 @@ def _undo(db: Session, edit: SiteEdit, adapter, seen: PostState, written: PostSt
 # ---------- откат и сверка ----------
 
 def start_rollback(db: Session, *, client_id, site: Site | None, user_id, edit_id, editor, runner,
-                   staff: bool = False) -> SiteEdit:
+                   staff: bool = False, auto: bool = False) -> SiteEdit:
     """Откат одной кнопкой: вернуть прежнее значение. Владельцу разрешение на функцию не нужно (это возврат), сотруднику
-    нужно: без него он на сайт клиента не пишет. Доступ к сайту нужен обоим."""
-    return _start(db, client_id, site, user_id, edit_id, editor, runner, kind="rollback", staff=staff)
+    и page_improve (auto) нужно: без него они на сайт клиента не пишут. Доступ к сайту нужен всем."""
+    return _start(db, client_id, site, user_id, edit_id, editor, runner, kind="rollback", staff=staff, auto=auto)
 
 
 def start_check(db: Session, *, client_id, site: Site | None, user_id, edit_id, editor, runner,
-                staff: bool = False) -> SiteEdit:
+                staff: bool = False, auto: bool = False) -> SiteEdit:
     """Сверка правки с неизвестным исходом: прочитать запись и решить, что произошло. Сотруднику нужно разрешение и здесь:
     без него к сайту ни одного запроса, сверить может владелец."""
-    return _start(db, client_id, site, user_id, edit_id, editor, runner, kind="check", staff=staff)
+    return _start(db, client_id, site, user_id, edit_id, editor, runner, kind="check", staff=staff, auto=auto)
 
 
-def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str, staff: bool) -> SiteEdit:
+def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str, staff: bool, auto: bool) -> SiteEdit:
     _require_wordpress(site)
     if not _job_slots.acquire(blocking=False):
         raise Refused("busy", 503, retry_after=30)
@@ -1070,7 +1124,7 @@ def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str, sta
         _lock(db, client_id, site.id, user_id)
         _sweep(db, site.id)
         edit = _own_edit(db, client_id, site, edit_id, staff=staff)
-        if staff and not old_allowed(db, site.id):
+        if staff and not old_allowed(db, site.id) or auto and not (edit.auto and _auto_on(db, site.id)):
             db.rollback()
             raise Refused("permission_off")
         want = "verified" if kind == "rollback" else "unknown"
@@ -1098,7 +1152,7 @@ def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str, sta
     except BaseException:
         _job_slots.release()
         raise
-    fn = (lambda: run_rollback(edit.id, editor, staff)) if kind == "rollback" else (lambda: run_check(edit.id, editor, edit.phase))
+    fn = (lambda: run_rollback(edit.id, editor, staff, auto)) if kind == "rollback" else (lambda: run_check(edit.id, editor, edit.phase))
     try:
         runner.submit(fn)
     except Exception:  # noqa: BLE001
@@ -1118,10 +1172,12 @@ def _rollback_limits(db: Session, site_id, edit_id) -> None:
         raise Refused("rollback_limit", 429, retry_after=3600)
 
 
-def run_rollback(edit_id, editor, staff: bool = False) -> None:
+def run_rollback(edit_id, editor, staff: bool = False, auto: bool = False) -> None:
+    """staff, auto: возвращает не владелец, поэтому разрешение нужно и перед самой записью."""
     try:
         with session_factory()() as db:
-            _guard(db, edit_id, "rolling_back", lambda: _rollback(db, edit_id, editor, staff))
+            # доступ сломался до возврата: на сайте по-прежнему наша правка, вернуть ее можно и потом
+            _guard(db, edit_id, "rolling_back", lambda: _rollback(db, edit_id, editor, staff, auto), "verified")
     finally:
         _job_slots.release()
 
@@ -1131,7 +1187,7 @@ def _back(db: Session, edit_id, status: str, error: str, action: str) -> None:
     _finish(db, edit_id, "rolling_back", status, error, "refused", action)
 
 
-def _rollback(db: Session, edit_id, editor, staff: bool) -> None:
+def _rollback(db: Session, edit_id, editor, staff: bool, auto: bool) -> None:
     edit = db.get(SiteEdit, edit_id)
     if edit is None or edit.status != "rolling_back":
         return
@@ -1153,7 +1209,7 @@ def _rollback(db: Session, edit_id, editor, staff: bool) -> None:
         if not _is(st, edit, "after"):  # поле меняли после нас: чужое не затираем
             return _back(db, edit_id, "verified", "changed_since", "rollback")
         _lock(db, edit.client_id, edit.site_id)
-        if staff and not old_allowed(db, edit.site_id):  # выключили, пока возврат ждал очереди
+        if staff and not old_allowed(db, edit.site_id) or auto and not _auto_on(db, edit.site_id):  # выключили, пока возврат ждал очереди
             return _back(db, edit_id, "verified", "permission_off", "rollback")
         _event(db, edit.client_id, edit.site_id, edit.id, "rollback_write", "sent", field=edit.field)
         db.commit()
@@ -1178,7 +1234,7 @@ def _rollback(db: Session, edit_id, editor, staff: bool) -> None:
 def run_check(edit_id, editor, phase) -> None:
     try:
         with session_factory()() as db:
-            _guard(db, edit_id, "rolling_back", lambda: _check(db, edit_id, editor, phase))
+            _guard(db, edit_id, "rolling_back", lambda: _check(db, edit_id, editor, phase), "unknown")
     finally:
         _job_slots.release()
 
@@ -1232,16 +1288,21 @@ def edit_view(e: SiteEdit, permission: bool, staff: bool = False) -> dict:
     act = permission or not staff  # владелец возвращает и сверяет и без разрешения
     return {
         "id": str(e.id), "publication_id": str(e.publication_id) if e.publication_id else None,
-        "old": e.publication_id is None, "post_id": e.post_id, "post_url": e.post_url,
+        "old": e.publication_id is None, "auto": e.auto, "post_id": e.post_id, "post_url": e.post_url,
         "link": e.link and {"line": e.link["style"] != wp_links.WRAP,  # новый абзац «Читайте также» после before
                             **{k: e.link[k] for k in ("url", "title", "words", "before", "after")}},
         "field": e.field, "before": e.before_value, "after": e.after_value, "basis": e.basis, "status": e.status,
         "status_text": STATUS_TEXT.get(e.status, e.status), "error": e.error, "before_sha": e.before_sha,
         "created_at": _iso(e.created_at), "expires_at": _iso(e.expires_at), "approved_at": _iso(e.approved_at),
         "verified_at": _iso(e.verified_at), "rolled_back_at": _iso(e.rolled_back_at),
-        "can_approve": e.status == "proposed" and permission, "can_reject": e.status == "proposed",
+        "can_approve": e.status == "proposed" and permission and not e.auto,
+        "can_reject": e.status == "proposed" and not e.auto,
         "can_rollback": e.status == "verified" and act, "can_check": e.status == "unknown" and act,
     }
+
+
+# по этим строкам видно, кто начал правку и было ли у владельца разрешение на обычные
+_HINTS = ("permission_on", "permission_off", "proposed", "approved", "rejected", "limit", "rollback_start", "check_start")
 
 
 def event_view(ev: SiteEditEvent) -> dict:
@@ -1249,16 +1310,24 @@ def event_view(ev: SiteEditEvent) -> dict:
             "action": ev.action, "outcome": ev.outcome, "detail": ev.detail or {}}
 
 
+def hide_auto(out: dict) -> dict:
+    """Ответ view для поддержки. Правка без согласия значит, что запись слабая по числам Google, а их поддержка не видит
+    (решение 110). Об этом говорят и строки журнала _HINTS, поэтому для поддержки их нет ни у одной правки."""
+    return {**out, "edits": [{**e, "auto": False} for e in out["edits"]],
+            "journal": [ev for ev in out["journal"] if ev["action"] not in _HINTS]}
+
+
 def view(db: Session, client_id, site: Site | None, *, staff: bool = False) -> dict:
     """Ответ GET /api/site/edit. Сайт не вызывается. old: разрешение на старые записи (Issue #1590): open (доступ сайта их
-    открывает, по последней проверке), enabled (владелец разрешил, текст нынешний), allowed (сотрудник может править).
+    открывает, по последней проверке), enabled (владелец разрешил), allowed (сотрудник может править), auto (заголовки
+    слабых записей меняем сами: принят нынешний текст).
     staff: экран сотрудника в карточке клиента, только правки старых записей. Клиент видит из них лишь дошедшие до сайта:
     предложения старых записей согласует не он."""
     out: dict = {"available": False, "reason": None, "enabled": False, "note": NOTE,
            "site_url": None if site is None else site.url, "limits": {
         "per_day": MAX_PER_DAY, "used_today": 0, "proposals_per_hour": MAX_PROPOSALS_PER_HOUR, "open": MAX_OPEN,
         "title_max": LIMITS["title"], "excerpt_max": LIMITS["excerpt"]}, "posts": [], "edits": [], "journal": [],
-        "old": {"open": False, "enabled": False, "allowed": False, "version": OLD_VERSION}}
+        "old": {"open": False, "enabled": False, "allowed": False, "auto": False, "version": OLD_VERSION}}
     if site is None:
         out["reason"] = "no_site"
         return out
@@ -1274,12 +1343,12 @@ def view(db: Session, client_id, site: Site | None, *, staff: bool = False) -> d
     db.commit()
     out["enabled"] = enabled(db, site.id)
     out["old"].update(open=row is not None and row.can_reconcile, enabled=old_enabled(db, site.id),
-                      allowed=old_allowed(db, site.id))
+                      allowed=old_allowed(db, site.id), auto=auto_allowed(db, site.id))
     out["limits"]["used_today"] = db.scalar(select(func.count()).select_from(SiteEdit).where(
         SiteEdit.site_id == site.id, SiteEdit.applying_at > func.now() - text("interval '24 hours'")))
     old = SiteEdit.publication_id.is_(None)
     wrote = SiteEdit.snapshot.is_not(None)  # прежнее состояние сохраняется прямо перед записью на сайт
-    shown = old if staff else or_(~old, wrote)
+    shown = and_(old, or_(~SiteEdit.auto, wrote)) if staff else or_(_BY_OWNER, wrote)
     edits = db.scalars(select(SiteEdit).where(SiteEdit.site_id == site.id, shown).order_by(SiteEdit.created_at.desc())
                        .limit(LIST_LIMIT)).all()
     out["edits"] = [edit_view(e, out["old"]["allowed"] if staff else out["enabled"], staff) for e in edits]
@@ -1290,7 +1359,7 @@ def view(db: Session, client_id, site: Site | None, *, staff: bool = False) -> d
     events = db.scalars(select(SiteEditEvent).where(
         SiteEditEvent.site_id == site.id, SiteEditEvent.action != "proposal_read", SiteEditEvent.actor_role != "admin",
         or_(SiteEditEvent.edit_id.is_(None), SiteEditEvent.edit_id.not_in(
-            select(SiteEdit.id).where(SiteEdit.site_id == site.id, old, ~wrote))))
+            select(SiteEdit.id).where(SiteEdit.site_id == site.id, ~_BY_OWNER, ~wrote))))
         .order_by(SiteEditEvent.id.desc()).limit(EVENT_LIMIT)).all()
     out["journal"] = [event_view(ev) for ev in events]
     return out

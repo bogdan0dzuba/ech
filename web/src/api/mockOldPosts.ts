@@ -5,14 +5,14 @@ const SITE = "https://example.ru";
 const at = "2026-12-24T09:00:00+00:00";
 
 export const demoOldEdit = (over: Partial<SiteEditItem> = {}): SiteEditItem => ({
-  id: "o1", publication_id: "", old: true, post_url: `${SITE}/kak-vybrat-kuhnyu/`, field: "title", link: null, before: "Кухни", after: "Как выбрать кухню: таблица размеров", basis: "manual",
+  id: "o1", publication_id: "", old: true, auto: false, post_url: `${SITE}/kak-vybrat-kuhnyu/`, field: "title", link: null, before: "Кухни", after: "Как выбрать кухню: таблица размеров", basis: "manual",
   status: "verified", status_text: "", error: null, before_sha: "a".repeat(64), created_at: at, expires_at: "2026-12-27T09:00:00+00:00", verified_at: at,
   can_approve: false, can_reject: false, can_rollback: true, can_check: false, ...over,
 });
 
 export const demoOldPosts = (over: Partial<SiteEditState> = {}): SiteEditState => ({
   available: true, reason: null, enabled: false, site_url: SITE, note: "", limits: { per_day: 5, used_today: 1, title_max: 200, excerpt_max: 500 },
-  posts: [], edits: [demoOldEdit()], journal: [], old: { open: true, enabled: true, allowed: true }, ...over,
+  posts: [], edits: [demoOldEdit()], journal: [], old: { open: true, enabled: true, allowed: true, auto: true }, ...over,
 });
 
 export function demoOldPostsApi(): OldPostsApi {

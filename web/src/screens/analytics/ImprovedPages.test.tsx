@@ -28,16 +28,16 @@ describe("Улучшили сами", () => {
   });
 
   it.each([
-    [{ enabled: true, numbers: false, preparing: 0, counts: NONE, items: [] }, /Проверка страниц выключена/],
-    [{ enabled: true, numbers: true, preparing: 2, counts: NONE, items: [] }, /Собираем тексты для новых заголовков/],
-    [{ enabled: true, numbers: true, preparing: 0, counts: NONE, items: [] }, /Пока ни одной не меняли/],
+    [{ enabled: true, numbers: false, preparing: 0, personal: 0, counts: NONE, items: [] }, /Проверка страниц выключена/],
+    [{ enabled: true, numbers: true, preparing: 2, personal: 0, counts: NONE, items: [] }, /Собираем тексты для новых заголовков/],
+    [{ enabled: true, numbers: true, preparing: 0, personal: 0, counts: NONE, items: [] }, /Пока ни одной не меняли/],
   ])("пока ничего не меняли: говорим почему", async (data, said) => {
     show(data);
     expect((await box()).textContent).toMatch(said);
   });
 
   it("без разрешения блока нет", async () => {
-    const { container } = show({ enabled: false, numbers: true, preparing: 0, counts: NONE, items: [] });
+    const { container } = show({ enabled: false, numbers: true, preparing: 0, personal: 0, counts: NONE, items: [] });
     await vi.waitFor(() => expect(container.textContent).toBe(""));
   });
 
@@ -66,6 +66,30 @@ describe("Улучшили сами", () => {
     [{ result: "unknown", reason: "few_shows" }, "судить не по чему"],
   ] as [Partial<ImprovedPage>, string][])("итог словами: %j", (over, said) => {
     expect(improveText(page(over))).toContain(said);
+  });
+
+  it.each([
+    [{ status: "applying", result: null }, "Новый заголовок отправили на сайт"],
+    [{ status: "returning", result: null, reason: "not_live" }, "Сайт неделю показывал посетителям прежний"],
+    [{ status: "returning", result: "worse" }, "возвращаем прежний заголовок."],
+    [{ result: "worse", reason: "returned", returned: true }, "Стало хуже, вернули прежний заголовок."],
+    [{ result: null, reason: "returned", returned: true }, "Вернули прежний заголовок."],
+    [{ result: "worse", reason: "not_returned" }, "Стало хуже, но вернуть прежний заголовок само не вышло"],
+    [{ result: null, reason: "not_returned" }, "Вернуть прежний заголовок само не вышло"],
+    [{ status: "stopped", result: null, reason: "unknown" }, "два дня не дал проверить"],
+    [{ status: "stopped", result: null, reason: "rolled_back", returned: true }, "вернули вручную"],
+    [{ result: "better" }, "Нажимают чаще"],
+  ] as [Partial<ImprovedPage>, string][])("запись WordPress: без репозитория и описания: %j", (over, said) => {
+    const text = improveText(page({ wordpress: true, ...over }));
+    expect(text).toContain(said);
+    expect(text).not.toMatch(/репозитор|описани|файл/);
+  });
+
+  it("на WordPress обещаем только заголовок и говорим, сколько страниц оставили из-за имен", async () => {
+    show(demoPageImprove({ personal: 2, items: [page({ wordpress: true })] }));
+    const text = (await box()).textContent!;
+    expect(text).toContain("Меняем только заголовок, текст и адрес");
+    expect(text).toContain("Оставили без изменений: 2 страницы");
   });
 
   it("ответ сервера разбирается целиком, непонятное не показываем", () => {

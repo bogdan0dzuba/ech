@@ -337,7 +337,8 @@ def _planned(db: Session, client_id, today: date) -> dict:
         Article.client_id == client_id, Article.status == "revision_requested", Article.withdrawn_at.is_(None)))
     edits = db.scalar(select(func.count()).select_from(SiteEdit).where(
         SiteEdit.client_id == client_id, SiteEdit.status == "proposed", SiteEdit.expires_at > now(),
-        SiteEdit.publication_id.is_not(None)))  # старые записи согласует сотрудник, клиента они не ждут
+        # старые записи согласует сотрудник, а свои предложения page_improve отправляет сам: клиента они не ждут
+        SiteEdit.publication_id.is_not(None), ~SiteEdit.auto))
     return {"month": month, "package": pkg is not None, "queue": queue[:QUEUE_LIMIT], "queue_total": len(queue),
             "revising": revising, "edits_waiting": edits}
 

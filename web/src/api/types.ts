@@ -3045,6 +3045,8 @@ export type ImproveStatus = "applying" | "watching" | "returning" | "done" | "st
 /** Страница, которую Echo AI улучшил сам (GET /api/site/page-improve, docs/PAGE-IMPROVE.md). */
 export interface ImprovedPage {
   id: string;
+  /** Запись WordPress: меняется только заголовок и без запроса в репозиторий. */
+  wordpress: boolean;
   url: string;
   status: ImproveStatus;
   before_title: string;
@@ -3068,6 +3070,8 @@ export interface PageImprove {
   numbers: boolean;
   /** Страниц, для которых текст готовится или ждет очереди. */
   preparing: number;
+  /** Оставили человеку: в заголовке или описании персональные данные. */
+  personal: number;
   /** Счет по всем страницам: items это только последние. */
   counts: { total: number; better: number; returned: number; waiting: number };
   items: ImprovedPage[];
@@ -3751,6 +3755,8 @@ export interface SiteEditItem {
   publication_id: string;
   /** Старая запись сайта (Issue #1590): предложил и согласовал сотрудник Echo AI. */
   old: boolean;
+  /** Echo AI изменил сам, по разрешению владельца. */
+  auto: boolean;
   post_url: string;
   field: SiteEditField;
   link: SiteEditLink | null;
@@ -3797,7 +3803,7 @@ export interface SiteEditState {
   edits: SiteEditItem[];
   journal: SiteEditEvent[];
   /** Старые записи сайта. open: их открывает доступ (отметка в плагине); enabled: владелец разрешил; allowed: сотрудник может править сейчас. */
-  old: { open: boolean; enabled: boolean; allowed: boolean };
+  old: { open: boolean; enabled: boolean; allowed: boolean; auto: boolean };
 }
 /** Правка старых записей сотрудником: /api/admin/clients/{id}/site-edit, раздел «Клиенты». Разрешение включает только владелец. */
 export interface OldPostsApi {

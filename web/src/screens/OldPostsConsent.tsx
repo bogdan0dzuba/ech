@@ -29,21 +29,23 @@ export function OldPostsConsent() {
     try { setState(await api.setOldPosts(on, on ? { version: OLD_POSTS_VERSION, site } : undefined)); setAgreed(null); } catch (e) { setProblem(editErrorText(e)); }
     setBusy(false);
   };
+  const { allowed, auto } = state.old;
   return (
     <div className="stack" data-role="old-posts">
-      {state.old.allowed ? (
+      {allowed && (
         <>
-          <p className="small">Правка старых записей разрешена: заголовок, краткое описание и внутренние ссылки меняет сотрудник Echo AI. <Link to="/edit">Что изменено</Link></p>
+          <p className="small">Правка старых записей разрешена: заголовок, краткое описание и внутренние ссылки меняет сотрудник Echo AI{auto && ", а заголовки слабых записей мы улучшаем сами"}. <Link to="/edit">Что изменено</Link></p>
           <div><button type="button" className="btn sm" disabled={busy} onClick={() => void change(false)}>Выключить правку старых записей</button></div>
         </>
-      ) : (
+      )}
+      {!auto && (
         <details>
-          <summary className="small"><b>Разрешите нам улучшать старые записи сайта.</b> Прочитать и разрешить</summary>
+          <summary className="small"><b>{allowed ? "Разрешите нам улучшать заголовки слабых записей самим." : "Разрешите нам улучшать старые записи сайта."}</b> Прочитать и разрешить</summary>
           <div className="stack" style={{ marginTop: 8 }}>
             <ul className="small stack" style={{ margin: 0, paddingLeft: 18 }}>{OLD_POSTS_TERMS.map((t) => <li key={t}>{t}</li>)}</ul>
             {site && <p className="small" style={{ overflowWrap: "anywhere" }}>Разрешение для сайта <b>{readableSite(site) ?? site}</b>.</p>}
             <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgreed(e.target.checked ? site : null)} />{OLD_POSTS_LABEL}</label>
-            <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => void change(true)}>Разрешить правку старых записей</button></div>
+            <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => void change(true)}>{allowed ? "Разрешить менять заголовки самим" : "Разрешить правку старых записей"}</button></div>
           </div>
         </details>
       )}

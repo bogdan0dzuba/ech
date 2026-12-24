@@ -166,6 +166,13 @@ export const siteScenarios = {
     const report = page.getByRole("region", { name: "Отчет stroy.example" });
     const [file] = await Promise.all([page.waitForEvent("download"), report.getByRole("button", { name: "Скачать PDF" }).click()]);
     check(/^stroy\.example \d{4}-\d\d-\d\d\.pdf$/.test(file.suggestedFilename()), `имя файла отчета: ${file.suggestedFilename()}`);
+    // Группа клиента подключается здесь же (Issue #1600): экран сам видит, что бот вошел.
+    await report.getByRole("button", { name: "Подключить группу" }).click();
+    const invite = await report.getByRole("link", { name: "Добавить бота в группу" }).getAttribute("href");
+    check(/^https:\/\/t\.me\/\w+\?startgroup=[\w-]+$/.test(invite), `ссылка добавляет бота в группу: ${invite}`);
+    await noOverflow("ссылка для группы");
+    await noYo("ссылка для группы");
+    await report.getByText(/^Подключено: Группа/).waitFor();
     await report.getByRole("button", { name: "Отправить в Telegram" }).click();
     await report.getByText("В очереди", { exact: true }).waitFor();
     await noOverflow("отчет в списке");

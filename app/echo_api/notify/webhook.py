@@ -26,6 +26,7 @@ from echo_api.database import get_db
 from echo_api.models import Client, NotifyChat, NotifyTgUpdate, TeamAlertChat, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import digest, link, profile, team
+from echo_api.notify import report as notify_report
 from echo_api.publishing.content import audit as client_audit
 
 MAX_BODY = 64 * 1024
@@ -40,6 +41,15 @@ TEXT_TOPIC = " Сводки будут приходить в эту тему."
 TEXT_HELP = "\n\nЧто умеет бот и как подключить канал: /help"
 TEXT_BAD_CODE = "Код не подошел или устарел. Получите новый в кабинете Echo AI: Уведомления"
 TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
+TEXT_LIMIT_REPORT = ". Эта ссылка больше не действует: потом получите новую."
+TEXT_REPORT = ("Готово. Раз в неделю сюда будет приходить отчет по сайту %s, если за неделю есть данные. "
+               "Его увидят все участники чата. Остановить: /stop")
+TEXT_REPORT_PAUSED = " Сейчас чат на паузе: снимите ее в кабинете, Уведомления."
+TEXT_GROUP_BUSY = ("Не подключено: эта группа уже занята другим сайтом, а отчет одного сайта не должны видеть люди "
+                   "другого. Создайте для сайта отдельную группу и получите в кабинете новую ссылку: эта больше не "
+                   "действует.")
+TEXT_BAD_LINK = ("Ссылка не подошла или устарела. Получите новую в кабинете Echo AI: в списке сайтов «Отчет», "
+                 "«Подключить группу».")
 TEXT_TEAM_OK = ("Готово. Сюда будут приходить оповещения команды Echo AI: сбои публикации и сбора данных, заявки "
                 "на удаление, входы админов. Отключить можно в админке: Telegram-бот.")
 TEXT_TEAM_TOPIC = " Оповещения будут приходить в общий чат группы, а не в эту тему."
@@ -238,15 +248,20 @@ def migrate(db: Session, old_id: int, new_id: int) -> int:
     # чат оповещений команды (решение 1228): группа стала супергруппой, иначе оповещения уходили бы по старому id
     db.execute(update(TeamAlertChat).where(TeamAlertChat.chat_type == "group", TeamAlertChat.tg_chat_id == old_id)
                .values(tg_chat_id=new_id, chat_type="supergroup", updated_at=now()))
-    rows = db.execute(select(NotifyChat.id, NotifyChat.client_id).where(NotifyChat.tg_chat_id == old_id,
-                                                                        NotifyChat.chat_type == "group")).all()
-    for chat_id, client_id in rows:
+    link.lock_group(db, new_id)
+    rows = db.execute(select(NotifyChat.id, NotifyChat.client_id, NotifyChat.kinds, NotifyChat.status).where(
+        NotifyChat.tg_chat_id == old_id, NotifyChat.chat_type == "group")).all()
+    # Новую группу мог уже занять другой сайт (весть о переходе запоздала): считаем до переноса, чтобы не мешали друг
+    # другу те, кто делил старую
+    taken = {r.id for r in rows if r.status == "active" and link.group_busy(
+        db, r.client_id, new_id, "supergroup", link.REPORT_KIND in (r.kinds or []))}
+    for chat_id, client_id, _kinds, _status in rows:
         clash = db.scalar(select(NotifyChat.id).where(NotifyChat.client_id == client_id,
                                                       NotifyChat.tg_chat_id == new_id))
-        if clash is None:
+        if clash is None and chat_id not in taken:
             db.execute(update(NotifyChat).where(NotifyChat.id == chat_id).values(tg_chat_id=new_id,
                                                                                  chat_type="supergroup"))
-        else:  # у клиента уже есть привязка нового id: старая строка не нужна
+        else:  # у клиента уже есть привязка нового id или группу занял другой сайт: старая строка не нужна
             db.execute(update(NotifyChat).where(NotifyChat.id == chat_id)
                        .values(status="blocked", status_reason="chat_not_found"))
             link.cancel_pending(db, [chat_id], "blocked")
@@ -308,9 +323,16 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
     if bank_income.is_code(code):  # приходы на счет компании, только личный чат суперадмина (Issue #1595)
         return bank_income.TEXT_OK if bank_income.redeem(db, code, chat_id, chat_type) else bank_income.TEXT_BAD
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
+    if result.status == "group_busy":
+        return TEXT_GROUP_BUSY
+    if result.status == "ok" and result.report:
+        name = notify_report.site_host(result.site) or digest.clean(result.client_name, 100)
+        return TEXT_REPORT % name + (TEXT_REPORT_PAUSED if result.paused else "")
     if result.status == "ok":
         return (TEXT_LINKED % digest.clean(result.client_name, 100)) + (TEXT_TOPIC if thread is not None else "")
-    return TEXT_LIMIT if result.status == "chat_limit" else TEXT_BAD_CODE
+    if result.status == "chat_limit":
+        return TEXT_LIMIT + (TEXT_LIMIT_REPORT if result.report else "")
+    return TEXT_BAD_LINK if result.report else TEXT_BAD_CODE
 
 
 def _stop(db: Session, chat_id: int, since: Optional[datetime] = None, thread: Optional[int] = None) -> Optional[str]:

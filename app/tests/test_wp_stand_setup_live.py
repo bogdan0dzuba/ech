@@ -361,14 +361,20 @@ def test_tick_opens_only_published_posts_of_other_people(plugin):
         assert rest(who, "POST", "/posts", json={"title": "Своя", "status": "draft"}).status_code == 201
 
 
-def test_title_edit_keeps_the_video_and_scripts_of_the_post(plugin):
+def test_title_edit_keeps_the_video_and_scripts_of_the_post(plugin, pw):  # noqa: F811
     """Без защиты плагина WordPress вырезал бы их при правке одного заголовка: у «Автора» нет unfiltered_html."""
     text = ('<p style="color:red;display:grid">A & B</p><iframe src="https://video.example/1"></iframe>'
             '<script>var a = "x";</script><form><input name="q"></form> it\\\\s')
     post = made_by_admin(post_status="publish", post_content="x", post_excerpt="<script>y</script>")
     php("global $wpdb;$wpdb->update($wpdb->posts,array('post_content'=>base64_decode('%s')),array('ID'=>%d));"
         "clean_post_cache(%d);" % (base64.b64encode(text.encode()).decode(), post, post))
-    with factory(creds_of(allow(old=True)[1])) as a:
+    creds = creds_of(allow(old=True)[1])
+    # сервер узнает о защите по ответу плагина: она есть только у пользователя, которого создал плагин
+    url = STAND + "/wp-json/echo-ai-connect/v1/settings"
+    assert httpx.get(url, auth=(creds.username, creds.app_password), verify=_ctx()).json()["keeps_text"] is True
+    save_form("author_test")
+    assert httpx.get(url, auth=("author_test", pw["author_test"]), verify=_ctx()).json()["keeps_text"] is False
+    with factory(creds) as a:
         before = a.read_post(post)
         after = a.update_post(post, "title", "Новый заголовок")
         assert after.title == "Новый заголовок" and after.modified >= before.modified

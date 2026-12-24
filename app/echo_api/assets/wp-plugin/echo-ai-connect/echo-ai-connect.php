@@ -256,6 +256,7 @@ function echo_ai_connect_reply($status = 200, $extra = array()) {
         'plugin' => 'echo-ai-connect',
         'version' => '1.2.0',
         'can_write' => echo_ai_connect_can_write(),
+        'keeps_text' => echo_ai_connect_is_marked(get_current_user_id()), // правка заголовка не портит текст записи (echo_ai_connect_unchanged)
         'values' => echo_ai_connect_values(),
     );
     $response = new WP_REST_Response(array_merge($data, $extra), $status);

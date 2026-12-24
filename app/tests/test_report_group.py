@@ -307,14 +307,13 @@ def test_screen_learns_what_became_of_the_link(web, db, mine, ready):  # noqa: F
 
 
 def test_neighbours_are_not_touched(web, db, mine, ready):  # noqa: F811
-    """Рядом другой клиент и другой чат того же сайта: ни отчет, ни согласие, ни имя сайта, ни отвязка их не задевают."""
+    """Другой клиент и другой чат того же сайта: отчет, согласие и отвязка их не задевают."""
     client_id, user = mine
     other, _ = make_client(db, "Сосед", "boris")
-    db.add(Site(client_id=other.id, url="https://aaa-neighbour.example"))
     theirs = make_chat(db, other, -5001, chat_type="group", consent=False, paused=True)
     second = chat_of(db, client_id, -5002, chat_type="group", consent=False)
     said = enter(web, 1, ask(web, client_id))
-    assert "aaa-neighbour" not in said and "на паузе" not in said
+    assert "на паузе" not in said
     for chat in (theirs, second):
         got = reload(db, chat)
         assert (got.kinds, got.consent_at) == (["published"], None)
@@ -355,13 +354,29 @@ def test_supergroup_moves_only_that_group(db, bot):
     private = make_chat(db, other, GROUP)  # тот же номер у личного чата: переход группы его не касается
     migrate(db, GROUP, -1001234567890)
     db.commit()
-    assert [reload(db, c).tg_chat_id for c in (moved, beside, private)] == [-1001234567890, -4002, GROUP]
+    assert [(c.tg_chat_id, c.status) for c in (reload(db, m) for m in (moved, beside, private))] == [
+        (-1001234567890, "active"), (-4002, "active"), (GROUP, "active")]
+
+
+def test_bot_names_the_site_of_the_link(web, db, bot):
+    """Сайтов несколько: в группе назван тот, для которого взяли ссылку, даже если он заведен позже."""
+    for number, login in enumerate(("anna", "boris"), 1):
+        client, user = make_client(db, login, login)
+        db.add(Site(client_id=client.id, url="https://%s.example" % login))
+        said = enter(web, number, code_for(db, client, user), chat_id=GROUP - number)
+        assert "отчет по сайту %s.example," % login in said
+
+
+def test_ordinary_code_answer_has_no_internal_id(web, db, mine, ready):  # noqa: F811
+    r = web.post("/api/notify/telegram/codes", json={"purpose": "group"}, headers=H | {"X-Echo-Project": str(mine[0])})
+    assert r.status_code == 201 and "id" not in r.json(), r.text
 
 
 def test_ticking_the_box_waits_for_the_group_lock(web, db, mine, ready):  # noqa: F811
     """Галочка «Недельный отчет» ждет того, кто сейчас занимает эту группу, и после него получает отказ."""
     client_id, _ = mine
     other, _ = make_client(db, "Второй", "boris")
+    chat_of(db, client_id, -4002, chat_type="group")  # замок берется по номеру своей группы, а не первой попавшейся
     chat = chat_of(db, client_id, GROUP, chat_type="group")
     answer = []
 

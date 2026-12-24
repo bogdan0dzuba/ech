@@ -172,8 +172,8 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     if purpose is None or not CODE_RE.fullmatch(code or ""):
         return Redeemed("bad_code")
     digest = code_hash(code)
-    found = db.execute(select(NotifyLinkCode.id, NotifyLinkCode.client_id, NotifyLinkCode.purpose, NotifyLinkCode.report,
-                              NotifyLinkCode.created_by)
+    found = db.execute(select(NotifyLinkCode.id, NotifyLinkCode.client_id, NotifyLinkCode.purpose,
+                              NotifyLinkCode.report, NotifyLinkCode.created_by)
                        .where(NotifyLinkCode.code_sha256 == digest)).first()
     if found is None or found.purpose != purpose:
         return Redeemed("bad_code")

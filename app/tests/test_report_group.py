@@ -15,7 +15,14 @@ from test_weekly_report import cid, clock, full  # noqa: F401
 from echo_api.database import session_factory
 from echo_api.models import AppUser, AuditLog, Client, Membership, NotifyChat, NotifyLinkCode, NotifyReportMessage, Site
 from echo_api.notify import link
-from echo_api.notify.webhook import TEXT_BAD_CODE, TEXT_BAD_LINK, TEXT_GROUP_BUSY, TEXT_LIMIT, TEXT_LIMIT_REPORT, migrate
+from echo_api.notify.webhook import (
+    TEXT_BAD_CODE,
+    TEXT_BAD_LINK,
+    TEXT_GROUP_BUSY,
+    TEXT_LIMIT,
+    TEXT_LIMIT_REPORT,
+    migrate,
+)
 
 H = {"Origin": ORIGIN}
 GROUP = -4001

@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync, writeFile
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtures = join(root, 'test', 'fixtures', 'blog');
@@ -71,6 +72,7 @@ test('сайт открыт для поиска, карта сайта толь�
 test('контакты: почта и оператор те же, что в политике и оферте; CONTACT_EMAIL заменяет почту', () => {
   const k = read(out, 'kontakty/index.html').match(/<main id="main">.*<\/main>/s)[0];
   for (const x of ['mailto:mail@micelit.ru', 'Дзюба Богдан Александрович', 'ИНН 780457701365', 'ОГРНИП 325784700177463']) assert.ok(k.includes(x), x);
+  assert.match(read(out, 'index.html'), /"legalName":"ИП Дзюба Богдан Александрович"/);
   assert.match(read(build({ CONTACT_EMAIL: 'a@example.com' }).out, 'kontakty/index.html'), /mailto:a@example\.com/);
 });
 
@@ -78,6 +80,7 @@ test('уведомление о cookie: на каждой странице со 
   for (const f of publicHtml) {
     const h = readFileSync(f, 'utf8');
     assert.equal((h.match(/id="ck"/g) || []).length, 1, f);
+    assert.ok(h.includes("localStorage.getItem('echo-metrika')==='off'"), f);
     assert.ok(h.indexOf("localStorage.getItem('echo-metrika')==='off'") < h.indexOf('if(!window.echoNoMetrika){'), f);
     assert.ok(h.indexOf('if(!window.echoNoMetrika){') < h.indexOf('tag.js'), f);
   }
@@ -87,11 +90,65 @@ test('уведомление о cookie: на каждой странице со 
   assert.ok(!off.includes('id="ck"') && !off.includes('echoNoMetrika'));
 });
 
+// Исполняет встроенные скрипты страницы с подставным браузером: проверяем поведение, а не только текст.
+function openPage(html, store) {
+  const listeners = {}; const calls = [];
+  const el = (id) => ({ hidden: true, addEventListener: (_, fn) => { listeners[id] = fn; }, querySelector: () => ({ focus() {} }) });
+  const nodes = { ck: el('ck'), 'ck-open': el('ck-open') };
+  const localStorage = store
+    ? { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } }
+    : { getItem() { throw new Error('закрыто'); }, setItem() { throw new Error('закрыто'); } };
+  const loaded = [];
+  const document = {
+    documentElement: { classList: { add() {} } }, getElementById: (id) => nodes[id], createElement: () => ({}),
+    getElementsByTagName: () => [{ parentNode: { insertBefore: (k) => loaded.push(k.src) } }],
+  };
+  const window = { document, localStorage };
+  const ctx = vm.createContext(Object.assign(window, { window }));
+  for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(code, ctx);
+  if (loaded.length) ctx.ym = (...a) => calls.push(a);
+  const click = (v) => listeners.ck({ target: { getAttribute: () => v } });
+  return { bar: nodes.ck, link: nodes['ck-open'], reopen: () => listeners['ck-open'](), click, loaded, calls };
+}
+
+test('уведомление о cookie работает: выбор хранится, отказ останавливает счетчик, вернуть можно из подвала', () => {
+  const h = read(out, 'index.html');
+  const store = {};
+  let p = openPage(h, store);
+  assert.ok(!p.bar.hidden && !p.link.hidden && p.loaded.length === 1);
+  p.click(null); // нажатие мимо кнопок ничего не меняет
+  assert.ok(!p.bar.hidden && !Object.keys(store).length);
+  p.click('on');
+  assert.ok(p.bar.hidden && !p.calls.length);
+  p = openPage(h, store);
+  assert.ok(p.bar.hidden && p.loaded.length === 1);
+  p.reopen();
+  assert.ok(!p.bar.hidden);
+  p.click('off');
+  assert.ok(p.bar.hidden);
+  assert.deepEqual(JSON.parse(JSON.stringify(p.calls)), [[114964106, 'destruct']]);
+  p = openPage(h, store);
+  assert.ok(p.bar.hidden && !p.loaded.length, 'после отказа счетчик не загружается');
+  p.reopen(); p.click('on');
+  assert.equal(openPage(h, store).loaded.length, 1);
+  // хранилище браузера закрыто: страница не падает, отказ действует на этой странице
+  p = openPage(h, null);
+  assert.ok(!p.bar.hidden);
+  p.click('off');
+  assert.ok(p.bar.hidden && p.calls.length === 1);
+});
+
+test('SITE_INDEX: опечатка останавливает сборку, а не оставляет сайт открытым', () => {
+  for (const v of ['off', 'false', 'no']) assert.throws(() => build({ SITE_INDEX: v }), /SITE_INDEX/, v);
+  assert.match(read(build({ SITE_INDEX: ' 0 ' }).out, 'index.html'), /content="noindex/);
+});
+
 test('тексты не обещают лишнего: выключенная проверка, площадки, чужие домены в примерах, индексация кейса', () => {
   const h = read(out, 'index.html');
   // проверка на странице выключена: ни кнопки «проверить», ни сроков автоматического отчета
   assert.ok(!/Проверить сайт бесплатно|5-10 секунд|часть отчета увидите сразу/.test(h));
   assert.equal((h.match(/Заказать бесплатный аудит/g) || []).length, 2);
+  assert.match(h, /отправьте письмо, которое откроется/);
   const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
   assert.ok(/Проверить сайт бесплатно/.test(on) && /5-10 секунд/.test(on) && !/Заказать бесплатный аудит/.test(on));
   // площадки по оферте, п. 2.1: сайт и Telegram, остальное по договоренности

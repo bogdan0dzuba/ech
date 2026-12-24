@@ -15,6 +15,14 @@ function normApi(v) {
   return v;
 }
 
+// Опечатка в переменной не должна молча оставить сайт открытым: понимаем только пусто, 1 и 0.
+function normIndex(v) {
+  const t = (v || '').trim();
+  if (t === '' || t === '1') return true;
+  if (t === '0') return false;
+  throw new Error('SITE_INDEX: нужно 0 (закрыть сайт от поиска), 1 или пусто');
+}
+
 const ECHO_METRIKA_ID = '114964106';
 function normMetrika(v) {
   const t = (v || '').trim();
@@ -29,7 +37,7 @@ export const SITE = {
   appUrl: 'https://app.echo-ai.tech',
   lang: 'ru',
   // Сайт открыт для поиска (решение __PR__). Закрыть все страницы разом: переменная репозитория SITE_INDEX=0 и новый выкат.
-  indexable: env.SITE_INDEX !== '0',
+  indexable: normIndex(env.SITE_INDEX),
   // Яндекс.Метрика: счетчик Echo AI 114964106 (docs/SEO-INTEGRATIONS.md, раздел 5). Номер счетчика публичен
   // (виден в коде любой страницы), секрета в нем нет. Переменная METRIKA_ID при сборке заменяет номер;
   // METRIKA_ID=off отключает счетчик. Пустая переменная репозитория (она приходит в сборку пустой строкой) номер не меняет.

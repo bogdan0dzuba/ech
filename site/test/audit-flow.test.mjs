@@ -65,7 +65,7 @@ class Element extends EventTarget {
   }
 }
 
-function visit(initial = report()) {
+function visit(initial = report(), { serverApi = api } = {}) {
   const requests = [];
   const downloads = [];
   const files = new Map();
@@ -77,7 +77,7 @@ function visit(initial = report()) {
     parent.appendChild(element);
     return element;
   }
-  const form = add(body, 'form', { class: 'audit', 'data-api': api, 'data-consent': consentVersion });
+  const form = add(body, 'form', { class: 'audit', 'data-api': serverApi, 'data-mail': 'audit@example.com', 'data-consent': consentVersion });
   const website = add(form, 'input', { 'data-f': 'url' });
   add(form, 'button', { type: 'submit' });
   add(form, 'p', { class: 'audit-note' });
@@ -107,9 +107,11 @@ function visit(initial = report()) {
     },
   });
   const window = new EventTarget();
+  const location = { href: '' };
+  Object.assign(browser, { location, form, website, notice });
   let interval;
   runInNewContext(script, {
-    document, window, AbortController,
+    document, window, location, AbortController,
     localStorage: {
       getItem: (name) => storage.get(name), setItem: (name, value) => storage.set(name, value),
       removeItem: (name) => storage.delete(name),
@@ -313,4 +315,16 @@ test('после принятия заявки старый ответ отбр�
   assert.doesNotMatch(browser.notice.textContent, /менеджер|Заявка принята/);
   assert.doesNotMatch(browser.out.textContent, /Закрытые сведения/);
   assert.match(browser.button('pdf').textContent, /предварительный/);
+});
+
+test('сервер проверки не подключен: форма открывает письмо с адресом сайта и ничего не отправляет сама', () => {
+  const page = visit(null, { serverApi: '' });
+  page.website.value = 'не адрес';
+  page.form.dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(page.location.href, '');
+  page.website.value = 'vash-sait.ru';
+  page.form.dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(page.location.href, `mailto:audit@example.com?subject=${encodeURIComponent('Бесплатный аудит сайта')}&body=${encodeURIComponent('Проверьте, пожалуйста, сайт: vash-sait.ru')}`);
+  assert.match(page.notice.textContent, /audit@example\.com/);
+  assert.equal(page.requests.length, 0);
 });

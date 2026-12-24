@@ -823,6 +823,22 @@ def test_permission_is_only_for_the_shown_repository_and_site(db):
 
 
 @pytest.mark.parametrize("module", [pe, pm])
+def test_shown_place_keeps_letter_case_and_is_compared_exactly(db, module):
+    """Заглавные буквы в имени репозитория кабинет получает как есть, и с ними разрешение включается."""
+    e = Env(db, on=False)
+    db.execute(update(RepoAccess).where(RepoAccess.client_id == e.cid).values(repo="Acme-Web/Site"))
+    db.commit()
+    shown = {k: module.view(db, e.cid)[k] for k in SEEN}
+    assert shown == {"repo": "Acme-Web/Site", "site_url": SITE}
+    ask = dict(client_id=e.cid, user_id=e.uid, on=True, version=module.PERMISSION_VERSION)
+    for other in ({"repo": "acme-web/site"}, {"site_url": SITE + "/"}, {"site_url": SITE.upper()}):
+        refused("place_changed", module.set_permission, db, **ask, **{**shown, **other})
+        db.rollback()
+    module.set_permission(db, **ask, **shown)
+    assert module.enabled(db, e.site)
+
+
+@pytest.mark.parametrize("module", [pe, pm])
 def test_address_saved_while_the_permission_waited(db, monkeypatch, module):
     """Пока ждали строку сайта, в другом окне сохранили другой адрес на том же хосте: доступ цел, разрешения нет."""
     e, real = Env(db, on=False), module._lock

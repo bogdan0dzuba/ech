@@ -50,8 +50,8 @@ async function fetched<T>(load: () => Promise<T>): Promise<T> {
   return got;
 }
 
-/** Файл экрана, который человек открыл. */
-export async function open<T>(load: () => Promise<T>): Promise<T> {
+/** Файл, который нужен на экране сейчас. Каждый lazy грузи через needed: иначе сбой примем за сбой запаса. */
+export async function needed<T>(load: () => Promise<T>): Promise<T> {
   opening += 1;
   try {
     return await fetched(load);
@@ -62,7 +62,7 @@ export async function open<T>(load: () => Promise<T>): Promise<T> {
 
 /** Экран для маршрута. Файл уже здесь: рисуется сразу, иначе место экрана занимает заглушка (Suspense в Layout). */
 export function screen<M>(load: () => Promise<M>, pick: (m: M) => ComponentType): ComponentType {
-  const Late = lazy(() => open(load).then((m) => ({ default: pick(m) })));
+  const Late = lazy(() => needed(load).then((m) => ({ default: pick(m) })));
   return function Screen() {
     const [Shown] = useState<ComponentType>(() => (ready.has(load) ? pick(ready.get(load) as M) : Late));
     return createElement(Shown);
@@ -80,19 +80,41 @@ async function loadAhead(load: () => Promise<unknown>): Promise<void> {
   }
 }
 
-/** Экран открытого адреса сразу, остальные после него и по одному: переход по меню потом не ждет сети. */
-export function loadScreens(pathname: string, later: (run: () => void) => void = whenQuiet): void {
+let first: Promise<unknown> = Promise.resolve();
+
+/** Экран открытого адреса сразу. О сбое скажет сам экран, когда дойдет до отрисовки. */
+export function loadFirst(pathname: string): void {
   const now = screenOf(pathname);
-  // о сбое скажет сам экран, когда дойдет до отрисовки
-  const first = now === null ? Promise.resolve() : open<unknown>(LOAD[now]).catch(() => undefined);
-  if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
-  void first.then(() => later(async () => {
-    for (const load of new Set(Object.values(LOAD))) await loadAhead(load);
-  }));
+  first = now === null ? Promise.resolve() : needed<unknown>(LOAD[now]).catch(() => undefined);
 }
 
-function whenQuiet(run: () => void): void {
-  const wait = () => setTimeout(run, 3000);
+/**
+ * Остальные экраны следом и по одному: переход по меню потом не ждет сети. Зовет каркас кабинета, поэтому на странице
+ * входа их нет. Возвращает отмену для эффекта.
+ */
+export function loadRest(later: (run: () => void) => () => void = whenQuiet): () => void {
+  if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return () => undefined;
+  let off = false;
+  let cancel: () => void = () => undefined;
+  void first.then(() => {
+    if (off) return;
+    cancel = later(async () => {
+      for (const load of new Set(Object.values(LOAD))) if (!off) await loadAhead(load);
+    });
+  });
+  return () => {
+    off = true;
+    cancel();
+  };
+}
+
+function whenQuiet(run: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const wait = () => { timer = setTimeout(run, 3000); };
   if (document.readyState === "complete") wait();
   else window.addEventListener("load", wait, { once: true });
+  return () => {
+    window.removeEventListener("load", wait);
+    clearTimeout(timer);
+  };
 }

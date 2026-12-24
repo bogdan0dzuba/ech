@@ -4,7 +4,7 @@ import { RequireAdmin, RequireAuth } from "./auth/session";
 import Audit, { AuditReport } from "./screens/Audit"; // нужен каркасу: плашка отложенного отчета
 import Layout from "./screens/Layout";
 import Login from "./screens/Login";
-import { LOAD, screen } from "./screenLoad";
+import { LOAD, needed, screen } from "./screenLoad";
 import { ArticlesSection, SettingsSection } from "./screens/Sections";
 import { LoadingBlock, ToastHost } from "./ui/kit";
 import VersionWatch from "./VersionWatch";
@@ -29,7 +29,7 @@ const SiteEdit = screen(LOAD.edit, (m) => m.default);
 const Guide = screen(LOAD.guides, (m) => m.default);
 const Help = screen(LOAD.help, (m) => m.default);
 // Админка в отдельном чанке: клиент его не скачивает (грузится только после проверки роли).
-const AdminApp = lazy(() => import("./admin/AdminApp"));
+const AdminApp = lazy(() => needed(() => import("./admin/AdminApp")));
 
 export default function App() {
   return (

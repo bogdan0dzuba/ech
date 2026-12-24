@@ -2,7 +2,7 @@ import { act, render } from "@testing-library/react";
 import { createElement, Suspense } from "react";
 import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LOAD, loadScreens, onlyAhead, open, screen as page, screenOf } from "./screenLoad";
+import { LOAD, loadFirst, loadRest, needed, onlyAhead, screen as page, screenOf } from "./screenLoad";
 
 const RAW = import.meta.glob<string>(["./**/*.tsx", "./styles/all.ts"], { query: "?raw", import: "default", eager: true });
 const src = (name: string) => RAW[`./${name}`];
@@ -51,10 +51,13 @@ describe("экраны отдельными файлами", () => {
 
     it("сначала экран адреса, потом запас по одному; сбой одного файла остальные не останавливает", async () => {
       let run: (() => void) | undefined;
-      loadScreens("/analytics", (r) => { run = r; });
+      loadFirst("/analytics");
+      loadRest((r) => { run = r; return () => undefined; });
       expect(asked).toEqual(["analytics"]);
       expect(onlyAhead()).toBe(false);
-      await step("analytics");
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).toBeUndefined(); // экран адреса еще в пути
+      await step("analytics", "no"); // и его сбой запас не отменяет
       await vi.waitFor(() => expect(run).toBeDefined());
       run!();
       const all = Object.keys(LOAD) as Key[];
@@ -68,9 +71,10 @@ describe("экраны отдельными файлами", () => {
     });
 
     it("человек открыл экран, пока грузится запас: сбой уже важен", async () => {
-      loadScreens("/login", (r) => r());
+      loadFirst("/login");
+      loadRest((r) => { r(); return () => undefined; });
       await vi.waitFor(() => expect(onlyAhead()).toBe(true));
-      const opened = open(LOAD.help).catch(() => "сбой");
+      const opened = needed(LOAD.help).catch(() => "сбой");
       expect(onlyAhead()).toBe(false);
       answer.help!.no();
       expect(await opened).toBe("сбой");
@@ -82,11 +86,52 @@ describe("экраны отдельными файлами", () => {
       await vi.waitFor(() => expect(onlyAhead()).toBe(false));
     });
 
+    it("обычный запас ждет загрузки страницы и еще 3 секунды", async () => {
+      const state = vi.spyOn(document, "readyState", "get").mockReturnValue("interactive");
+      vi.useFakeTimers();
+      try {
+        loadFirst("/login");
+        const stop = loadRest();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(asked).toEqual([]);
+        window.dispatchEvent(new Event("load"));
+        await vi.advanceTimersByTimeAsync(2_900);
+        expect(asked).toEqual([]);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(asked.length).toBe(1);
+        stop();
+        answer[asked[0]]!.ok();
+        await vi.advanceTimersByTimeAsync(0);
+        state.mockReturnValue("complete");
+        const again = loadRest(); // страница уже загружена, слушать нечего
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(asked.length).toBe(2);
+        again();
+        answer[asked[1]]!.ok();
+        await vi.advanceTimersByTimeAsync(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("вышли из кабинета: запас дальше не грузится", async () => {
+      loadFirst("/login");
+      const cancelled = vi.fn();
+      const stop = loadRest((r) => { r(); return cancelled; });
+      await vi.waitFor(() => expect(asked.length).toBe(1));
+      stop();
+      expect(cancelled).toHaveBeenCalled();
+      answer[asked[0]]!.ok();
+      await vi.waitFor(() => expect(onlyAhead()).toBe(false));
+      expect(asked.length).toBe(1);
+    });
+
     it("экономия трафика: запаса нет", async () => {
       Object.defineProperty(navigator, "connection", { value: { saveData: true }, configurable: true });
       try {
         const later = vi.fn();
-        loadScreens("/analytics", later);
+        loadFirst("/analytics");
+        loadRest(later);
         await step("analytics");
         await new Promise((r) => setTimeout(r, 0));
         expect(later).not.toHaveBeenCalled();
@@ -115,12 +160,24 @@ describe("экраны отдельными файлами", () => {
 
   it("файл пришел с запасом: первое открытие без заглушки", async () => {
     const load = () => Promise.resolve({ default: () => "экран" });
-    await open(load);
+    await needed(load);
     const wait = vi.fn(() => "ждем");
     const view = render(createElement(Suspense, { fallback: createElement(wait) }, createElement(page(load, (m) => m.default))));
     expect(view.container.textContent).toBe("экран");
     expect(wait).not.toHaveBeenCalled();
     view.unmount();
+  });
+
+  it("запас зовет каркас кабинета, а не страница входа", () => {
+    expect(src("screens/Layout.tsx")).toContain("useEffect(() => loadRest(), []);");
+    expect(src("main.tsx")).not.toContain("loadRest");
+  });
+
+  it("каждый lazy грузится через needed", () => {
+    const code = Object.entries(RAW).filter(([f]) => !f.includes(".test."));
+    const plain = code.filter(([, text]) => /lazy\(\(\) => (?!needed\()/.test(text)).map(([f]) => f);
+    expect(plain).toEqual([]);
+    expect(code.filter(([, text]) => text.includes("lazy(() => needed(")).length).toBeGreaterThan(2);
   });
 
   it("в кабинете переход не откладывается", () => {

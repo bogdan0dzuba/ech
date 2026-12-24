@@ -2,13 +2,14 @@
 
 Назначение: Открытый аудит сайта на лендинге, отчет и PDF, аудит для продаж в админке, заявки и срок их хранения, привязка отчета к кабинету.
 Сервер: `audit_*` `admin_leads_routes` `sales_audit` `admin_sales_audit_routes`
-Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*` `admin/SalesAudit.*`
+Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*` `admin/SalesAudit.*` `admin/SiteBot*`
 Документы: `CABINET.md` `AUDIT-PUBLIC.md` `AUDIT-AI.md`
-Тесты: `test_audit_*` `test_sales_audit`
+Тесты: `test_audit_*` `test_sales_audit` `test_site_bot`
 
-Входы: `/public/audit` (без входа), `/api/audit`, таймер `echo-audit-retention`.
+Входы: `/public/audit` (без входа), `/api/audit`, бот `notify/site_bot.py`, таймер `echo-audit-retention`.
 
 Не ломать:
 - В отчете только то, что проверено.
 - Открытый маршрут: без cookie, CORS только лендинга, лимиты и защита от SSRF.
+- Диагностика через бота отвечает только привязанному личному чату сотрудника с разделом «Клиенты».
 - Ключ отчета в базе только как sha256; платный режим нейросетей выключен.

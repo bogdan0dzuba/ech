@@ -1415,6 +1415,13 @@ export interface SiteAudit {
   pdf: boolean;
 }
 
+/** Личный чат сотрудника с ботом: диагностика сайтов без входа в админку. Id чата и кода в ответах нет. */
+export interface SiteBotState {
+  linked: boolean;
+  /** Выдана ссылка, которую еще не открыли. */
+  code_pending: boolean;
+}
+
 /** Заявки бесплатного аудита (Issue #202, раздел «leads»). Контакт в списке только замаскирован (@iv***); целиком он
  * приходит отдельным действием «Показать» и в журнал не попадает. */
 export type LeadStatus = "new" | "in_work" | "done";
@@ -4804,6 +4811,10 @@ export interface Api {
   startSiteAudit(url: string): Promise<void>;
   /** POST /api/admin/site-audits/{id}/pdf: отчет для отправки клиенту; скачивание пишется в журнал. */
   getSiteAuditPdf(id: string): Promise<Blob>;
+  /** /api/admin/site-audits/bot: свой чат с ботом для диагностики. */
+  getSiteBot(): Promise<SiteBotState>;
+  issueSiteBotCode(): Promise<{ link: string; expires_at: string }>;
+  unlinkSiteBot(): Promise<SiteBotState>;
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */
   listAuditLeads(q?: AuditLeadQuery): Promise<AuditLeadPage>;
   /** POST /api/admin/audit-leads/{id}/contact: контакт целиком; каждый показ пишется в журнал действий. */

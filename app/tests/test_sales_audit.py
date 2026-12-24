@@ -18,21 +18,23 @@ from test_audit_api import start as public_start
 from test_audit_pages import crawl_of, pg
 from test_audit_v2 import CrawlingProber
 
-from echo_api import access, admin_sales_audit_routes, audit_sales_pdf, audit_service, sales_audit
+from echo_api import access, audit_sales_pdf, audit_service, sales_audit
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AppUser, AuditReport, PlatformAuditLog
+from echo_api.notify import site_bot
 
 H = {"Origin": ORIGIN}
 API = "/api/admin/site-audits"
 
 
 @pytest.fixture
-def probe():
+def probe(monkeypatch):
+    monkeypatch.setattr(site_bot, "deliver_async", lambda: None)  # без потоков: доставка в test_site_bot.py
     p = CrawlingProber()
     app.dependency_overrides[audit_service.get_prober] = lambda: p
     app.dependency_overrides[audit_service.get_runner] = lambda: audit_service.InlineRunner()
-    admin_sales_audit_routes.pdf_limiter = audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0])
+    sales_audit.pdf_limiter = audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0])
     yield p
     app.dependency_overrides.pop(audit_service.get_prober, None)
     app.dependency_overrides.pop(audit_service.get_runner, None)
@@ -215,7 +217,7 @@ def test_limits_of_staff_and_domain(boss, db, probe, monkeypatch):  # noqa: F811
 
 
 def test_downloads_are_limited(boss, probe):  # noqa: F811
-    admin_sales_audit_routes.pdf_limiter = audit_service.MemoryLimiter(3600, 1)
+    sales_audit.pdf_limiter = audit_service.MemoryLimiter(3600, 1)
     path = "%s/%s/pdf" % (API, run(boss).json()["id"])
     assert boss.post(path, headers=H).status_code == 200
     r = boss.post(path, headers=H)

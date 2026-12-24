@@ -37,6 +37,7 @@ CODE_TTL = timedelta(minutes=30)
 MAX_ATTEMPTS = 3
 STALE = timedelta(minutes=10)  # отправка оборвана: один вызов Telegram не дольше минуты
 RETRY_AFTER = 60
+REVOKED_AFTER = 30 * 60
 BATCH = 50
 BUTTON = "Диагностика"
 KEYBOARD = {"keyboard": [[{"text": BUTTON}]], "resize_keyboard": True, "is_persistent": True,
@@ -68,11 +69,15 @@ TEXT_TIMEOUT = "%s не уложился во время, отчета нет. �
 TEXT_FAILED = "Проверить %s не получилось: сбой на нашей стороне. Пришлите адрес еще раз."
 TEXT_NO_FILE = "Отчет по %s готов, но Telegram не принял файл. Скачать его: " + WHERE + "."
 # подпись уходит вместе с файлом, когда его пересылают: ее читает потенциальный клиент
-CAPTION = ("Диагностика сайта %s от Echo AI: насколько он понятен поиску и нейросетям и что улучшить в первую очередь.\n\n"
+CAPTION = ("Диагностика сайта %s от Echo AI: насколько он понятен поиску и нейросетям "
+           "и что улучшить в первую очередь.\n\n"
            "Расскажем, с чего начать: просто ответьте на это сообщение.")
 
 # Адрес внутри любого текста: пересланного сообщения, ссылки из браузера. Почта (…@site.ru) адресом сайта не считается.
-_SITE = re.compile(r"(?<![\w@.-])(?:https?://)?(?:[\w-]+\.)+[^\W\d_][\w-]+(?![\w@-])(?::\d+)?", re.I)
+# Хвост ссылки пропускаем целиком: точки в нем (index.php, utm_source=ads.google.com) это не второй сайт.
+_SITE = re.compile(r"(?<![\w@.-])((?:https?://)?(?:[\w-]+\.)+([^\W\d_][\w-]+)(?![\w@-])(?::\d+)?)(?:[/?#]\S*)?", re.I)
+# Русские слова через точку («ул.Ленина», «спасибо.Пока») не адрес: кириллица только у настоящих зон.
+CYRILLIC_ZONES = frozenset("рф рус дети москва онлайн сайт орг ком бел укр срб мкд мон бг қаз".split())
 
 
 # ---------------------------------------------------------------- привязка чата
@@ -143,6 +148,21 @@ def unlink(db: Session, user: AppUser) -> None:
     db.commit()
 
 
+def unlink_chat(db: Session, tg_chat_id: Optional[int] = None, since: Optional[datetime] = None) -> None:
+    """Сменился бот (без аргументов: все чаты и выданные коды) или человек заблокировал бота (его чат, если привязан не
+    позже события): экран не должен обещать ответ. commit делает вызывающий."""
+    _lock(db)
+    query = select(StaffChat)
+    if tg_chat_id is not None:
+        query = query.where(StaffChat.tg_chat_id == tg_chat_id)
+    if since is not None:
+        query = query.where(StaffChat.linked_at < since + timedelta(seconds=1))
+    for row in db.scalars(query):
+        if row.tg_chat_id is not None:
+            access.audit(db, None, "staff_chat.unlinked")
+        db.delete(row)
+
+
 def works_in(db: Session, chat_id: int) -> bool:
     return allowed(db, _person(db, chat_id))
 
@@ -166,13 +186,23 @@ def welcome(db: Session, chat_id: int) -> Optional[dict]:
 def find_sites(message: str) -> list[str]:
     """Адреса сайтов из сообщения без повторов (www и без www один сайт)."""
     found: dict[str, str] = {}
-    for match in _SITE.finditer(message):
+    for site, zone in _SITE.findall(message):
+        if not zone.isascii() and zone.lower() not in CYRILLIC_ZONES:
+            continue
         try:
-            _url, host, _explicit = audit_service.parse_site(match.group())
+            _url, host, _explicit = audit_service.parse_site(site)
         except AuditError:
             continue
-        found.setdefault(host, match.group())
+        found.setdefault(host, site)
     return list(found.values())
+
+
+def words(message: dict) -> str:
+    """Текст или подпись к картинке и адреса, спрятанные под словами."""
+    body = message.get("text") or message.get("caption")
+    hidden = message.get("entities") or message.get("caption_entities")
+    links = [e.get("url") for e in hidden if isinstance(e, dict)] if isinstance(hidden, list) else []
+    return " ".join(part for part in [body, *links] if isinstance(part, str))
 
 
 def on_text(db: Session, chat_id: int, message: str) -> Optional[dict]:
@@ -230,7 +260,7 @@ def _refusal(e: AuditError) -> str:
 # ---------------------------------------------------------------- доставка
 
 def deliver_async() -> None:
-    """После commit webhook: обработчик сам исходящих запросов не делает."""
+    """Из webhook после commit и из потока проверок: ни тот ни другой не ждет Telegram."""
     threading.Thread(target=deliver_quietly, name="echo-site-bot", daemon=True).start()
 
 
@@ -248,7 +278,8 @@ def deliver(factory=None, telegram: Optional[TelegramApi] = None) -> Counter:
 
     factory, counts = factory or session_factory(), Counter[str]()
     with factory() as db:
-        if db.scalar(select(StaffAuditSend.id).where(StaffAuditSend.status.in_(("pending", "sending"))).limit(1)) is None:
+        unfinished = select(StaffAuditSend.id).where(StaffAuditSend.status.in_(("pending", "sending")))
+        if db.scalar(unfinished.limit(1)) is None:
             return counts
         db.execute(update(StaffAuditSend)
                    .where(StaffAuditSend.status == "sending", StaffAuditSend.claimed_at < now() - STALE)
@@ -291,14 +322,15 @@ def _deliver_one(factory, telegram: TelegramApi, send_id: uuid.UUID) -> Optional
         content, problem = _content(db, user, report, name)
     # соединение с базой на время запроса к Telegram не держим
     reply = _send(telegram, target, host, name, content, problem)
-    if reply.kind == REJECTED and content is not None and reply.code != 403:
-        telegram.send_message(target, TEXT_NO_FILE % name)
     if reply.kind == OK:
         return _finish(factory, send_id, claimed.attempts, "sent")
-    if reply.kind == REJECTED or claimed.attempts >= MAX_ATTEMPTS:
-        return _finish(factory, send_id, claimed.attempts, "failed")
-    return _finish(factory, send_id, claimed.attempts, "pending",
-                   now() + timedelta(seconds=reply.retry_after or RETRY_AFTER))
+    revoked = reply.code == 401  # токен бота отозван: ждем новый, как у сводок
+    if claimed.attempts < MAX_ATTEMPTS and (reply.kind != REJECTED or revoked):
+        pause = REVOKED_AFTER if revoked else reply.retry_after or RETRY_AFTER
+        return _finish(factory, send_id, claimed.attempts, "pending", now() + timedelta(seconds=pause))
+    if content is not None and reply.code != 403:
+        telegram.send_message(target, TEXT_NO_FILE % name)
+    return _finish(factory, send_id, claimed.attempts, "failed")
 
 
 def _send(telegram: TelegramApi, chat: str, host: str, name: str, content: Optional[bytes], problem: str) -> Reply:

@@ -12,8 +12,10 @@ from notify_support import (
     fail,
     group_msg,
     make_user,
+    member_update,
     post_update,
     private_msg,
+    tg_now,
     web_user,
 )
 from sqlalchemy import select, text
@@ -173,7 +175,7 @@ def test_two_passes_at_once_send_one_file(linked, tg, monkeypatch):
     jobs = list(linked.queue.jobs)
     called = []
     with monkeypatch.context() as patch:
-        patch.setattr(site_bot, "deliver_quietly", lambda: called.append(1))
+        patch.setattr(site_bot, "deliver_async", lambda: called.append(1))
         for job in jobs:
             job()
     api = bot_mod.api_for(bot_mod.get_row(linked.db), tg.transport)
@@ -297,6 +299,46 @@ def test_screen_needs_bot_section_and_hides_ids(bot, db, tg):
     assert r.status_code == 409 and r.json() == {"error": "not_configured"}
 
 
+def test_changed_removed_or_blocked_bot_unlinks(linked, db, tg):
+    boss = make_user(db, "boss", role="super_admin")
+    db.commit()
+    off = {"linked": False, "code_pending": False}
+    linked.post(member_update(9100, 777, "kicked"))
+    linked.post(member_update(9101, CHAT, "kicked", date=tg_now() - 3600))  # запоздавшая весть о прежней блокировке
+    assert linked.staff.get(URL).json()["linked"] is True
+    linked.post(member_update(9102, CHAT, "kicked"))
+    assert linked.staff.get(URL).json() == off
+    for change in ("other", "remove"):
+        assert linked.text("/start " + code_for(linked)) == site_bot.TEXT_OK
+        code_for(linked)
+        if change == "other":
+            tg.on("getMe", (200, {"ok": True, "result": {"username": "other_echo_bot"}}))
+            bot_mod.set_token(db, boss, TOKEN, "https://api.echo-ai.tech", tg.transport)
+        else:
+            bot_mod.remove(db, boss, tg.transport)
+        assert linked.staff.get(URL).json() == off
+
+
+def test_same_bot_with_a_new_token_keeps_the_chat(linked, db, tg):
+    boss = make_user(db, "boss", role="super_admin")
+    db.commit()
+    bot_mod.set_token(db, boss, TOKEN, "https://api.echo-ai.tech", tg.transport)
+    assert linked.staff.get(URL).json()["linked"] is True
+
+
+def test_forwarded_post_with_a_picture_or_a_hidden_link(linked):
+    post = private_msg(9200, "", CHAT)
+    del post["message"]["text"]
+    post["message"].update(caption="Наш новый сайт: lead-site.ru", photo=[{"file_id": "x"}])
+    assert linked.post(post)["text"] == site_bot.TEXT_STARTED % "lead-site.ru"
+    post = private_msg(9201, "Наш сайт", CHAT)
+    post["message"]["entities"] = [{"type": "bold"}, "x", {"type": "text_link", "url": "https://hidden-site.ru/a.php"}]
+    assert linked.post(post)["text"] == site_bot.TEXT_STARTED % "hidden-site.ru"
+    sticker = private_msg(9202, "", CHAT)
+    sticker["message"].update(text=None, entities="x")
+    assert linked.post(sticker)["text"] == site_bot.TEXT_NO_SITE
+
+
 def test_start_status_and_stop_in_staff_chat(linked):
     assert linked.text("/start") == site_bot.TEXT_ASK
     assert linked.text("/status") == site_bot.TEXT_STATUS
@@ -311,6 +353,9 @@ def test_start_status_and_stop_in_staff_chat(linked):
     ("company.ru", ["company.ru"]), ("Наш сайт: https://company.ru/about?a=1.", ["https://company.ru"]),
     ("диагностика Company.RU!", ["Company.RU"]), ("пример.рф", ["пример.рф"]), ("shop.company.ru", ["shop.company.ru"]),
     ("company.ru и www.company.ru", ["company.ru"]), ("a-shop.ru, b-shop.ru", ["a-shop.ru", "b-shop.ru"]),
+    ("https://company.ru/index.php", ["https://company.ru"]), ("company.ru/kontakty.html", ["company.ru"]),
+    ("https://a-shop.ru/?utm_source=ads.google.com&u=ivan@b.ru", ["https://a-shop.ru"]),
+    ("company.ru?a=b.ru", ["company.ru"]), ("ул.Ленина, Т.Иванов. Спасибо.Пока", []),
     ("пишите ivan.petrov@company.ru", []), ("localhost", []), ("http://127.0.0.1/", []), ("10.0.0.1", []),
     ("company.ru:8080", []), ("https://user:pw@company.ru", []), ("спасибо", []), ("12.12.2026", []), ("", []),
     ("и т.д.", []), ("a\0.ru", []), ("x" * 60000, []), ("a." * 30000, []), ("a@" * 30000, []), ("-." * 30000, []),
@@ -404,6 +449,17 @@ def test_telegram_limit_and_silence_are_retried_three_times(linked, db, tg):
     assert linked.deliver() == {"retry": 1}
     later(db)
     assert linked.deliver() == {"failed": 1} and len(tg.files()) == 3 and linked.deliver() == {}
+    assert [m["text"] for m in tg.sent()] == [site_bot.TEXT_NO_FILE % "lead-site.ru"]
+
+
+def test_revoked_token_waits_for_a_new_one(linked, db, tg):
+    tg.on("sendDocument", fail(401, "Unauthorized"))
+    linked.say("lead-site.ru")
+    linked.finish()
+    row = db.scalar(select(StaffAuditSend))
+    assert row.status == "pending" and row.not_before - now() > timedelta(minutes=29) and tg.sent() == []
+    later(db)
+    assert linked.deliver() == {"sent": 1}
 
 
 def test_retry_succeeds(linked, db, tg):

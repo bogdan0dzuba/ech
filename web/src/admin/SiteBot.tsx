@@ -26,6 +26,7 @@ export default function SiteBot() {
       const next = await api.getSiteBot();
       if (!alive.current) return null;
       setState(next);
+      setError(null);
       return next;
     } catch (e) {
       if (alive.current) setError(errorText(e));
@@ -75,7 +76,7 @@ export default function SiteBot() {
           ? "Пришлите боту адрес сайта: в ответ придет PDF, который можно сразу переслать клиенту."
           : "Подключите бота к своему Telegram, и сюда можно не заходить: вы присылаете ему адрес сайта, он отвечает файлом PDF."}
       </p>
-      {error && <Banner kind="crit">{error}</Banner>}
+      {error && <Banner kind="crit">{error}{!state && <> <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button></>}</Banner>}
       {code ? (
         <Banner kind="info">
           <span className="row">

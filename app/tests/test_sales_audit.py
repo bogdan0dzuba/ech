@@ -21,13 +21,15 @@ from echo_api import access, audit_sales_pdf, audit_service, sales_audit
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AppUser, AuditReport, PlatformAuditLog
+from echo_api.notify import site_bot
 
 H = {"Origin": ORIGIN}
 API = "/api/admin/site-audits"
 
 
 @pytest.fixture
-def probe():
+def probe(monkeypatch):
+    monkeypatch.setattr(site_bot, "deliver_async", lambda: None)  # без потоков: доставка в test_site_bot.py
     p = CrawlingProber()
     app.dependency_overrides[audit_service.get_prober] = lambda: p
     app.dependency_overrides[audit_service.get_runner] = lambda: audit_service.InlineRunner()

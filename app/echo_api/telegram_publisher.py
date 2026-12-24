@@ -324,7 +324,8 @@ def make_transport(host: str = API_HOST, port: int = 443, tls: bool = True) -> T
 def _multipart(payload: dict, file: tuple) -> "tuple[bytes, str]":
     """Тело multipart/form-data: поля payload и один файл. Граница случайная; значения без CR LF в заголовках."""
     field, filename, mime, data = file
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", filename) or not re.fullmatch(r"image/[a-z0-9.+-]{1,20}|application/pdf", mime):
+    kind_ok = re.fullmatch(r"image/[a-z0-9.+-]{1,20}|application/pdf", mime)
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", filename) or not kind_ok:
         raise PostError("Неверное имя или тип файла")
     boundary = "echo" + uuid.uuid4().hex
     parts = []

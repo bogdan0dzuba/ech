@@ -40,6 +40,14 @@ describe("диагностика в Telegram", () => {
     screen.getByRole("link", { name: "Открыть бота" });
   });
 
+  it("сбой связи: повтор есть, а удачный ответ убирает ошибку", async () => {
+    const getSiteBot = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue(OFF);
+    open({ getSiteBot });
+    fireEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    await screen.findByRole("button", { name: "Подключить бота" });
+    expect(screen.queryByText(/Нет связи/)).toBeNull();
+  });
+
   it("просроченную ссылку убирает и говорит об этом", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     open({ getSiteBot: vi.fn().mockResolvedValue(OFF), issueSiteBotCode: vi.fn().mockResolvedValue(code(0)) });

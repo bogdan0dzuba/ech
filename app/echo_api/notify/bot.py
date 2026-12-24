@@ -119,9 +119,11 @@ def _tell_team(db: Session, row: PlatformSecret, transport, text: str) -> None:
 def _channels_wait(db: Session, actor) -> None:
     """Другого бота (или никакого) в каналах клиентов нет: публикация туда ждет, пока клиенты не добавят нового."""
     from echo_api import bank_income, tg_channel
+    from echo_api.notify import site_bot
 
     tg_channel.bot_changed(db, actor.id)
     bank_income.unlink(db)  # личный чат с прежним ботом новому не подходит (Issue #1595)
+    site_bot.unlink_chat(db)  # и диагностику сотрудники подключают заново
 
 
 def view(row: Optional[PlatformSecret], webhook: Optional[dict] = None) -> dict:

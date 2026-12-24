@@ -197,7 +197,9 @@ def on_member(db: Session, member: dict) -> None:
         tg_channel.on_bot_member(db, chat_id, fresh, since)
     if gone:
         block(db, chat_id, "user_blocked" if chat_type == "private" else "bot_removed", since=since)
-        bank_income.unlink(db, chat_id, since)  # приходы последними: тот же порядок замков, что в notify.bot (#1595)
+        # приходы и диагностика последними: тот же порядок замков, что в notify.bot (#1595)
+        bank_income.unlink(db, chat_id, since)
+        site_bot.unlink_chat(db, chat_id, since)
 
 
 def _date(obj: dict) -> Optional[datetime]:
@@ -288,7 +290,7 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
         return None
     found = _COMMAND.fullmatch(text.strip()) if isinstance(text, str) else None
     if found is None:
-        ask = isinstance(text, str) and chat_type == "private" and site_bot.on_text(db, chat_id, text)
+        ask = site_bot.on_text(db, chat_id, site_bot.words(message)) if chat_type == "private" else None
         return _say(chat_id, ask) if ask else None
     name, target, rest = found.group(1).lower(), found.group(2), (found.group(3) or "").strip()
     if target is not None and target.lower() != bot.lstrip("@").lower():

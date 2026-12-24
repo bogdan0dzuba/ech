@@ -16,7 +16,8 @@ from echo_api.models import AppUser, AuditReport
 
 LIMIT_STAFF = ((3600, 30), (86400, 100))
 LIST_MAX = 100
-pdf_limiter = audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0])  # файлов в час на человека: с экрана и через бота
+# файлов в час на человека: с экрана и через бота
+pdf_limiter = audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0])
 ACTIVE = ("queued", "running")
 
 
@@ -31,7 +32,7 @@ class _ThenDeliver:
 
         def job() -> None:
             fn()
-            site_bot.deliver_quietly()
+            site_bot.deliver_async()
 
         self._runner.submit(job)
 

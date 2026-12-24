@@ -5,7 +5,7 @@
 2. Сверка `unknown` у площадок с автоматической сверкой (WordPress, блог), не раньше 10 минут после начала попытки.
    found -> published; not_found -> pending, но не больше одного автоповтора на строку (второй раз решает человек);
    ambiguous -> решает человек. ReconcileTooEarly и ReconcileError оставляют unknown без оповещения.
-   Площадки без автоматической сверки (Telegram, Тильда, WordPress с ролью «Автор»): unknown решает человек
+   Площадки без автоматической сверки (Telegram, Тильда, WordPress без права на чужие записи): unknown решает человек
    (экран «Ждет решения» и команда decide, publishing/attention.py поверх `content.resolve_unknown`, решение 150).
 3. Захват: под `pg_advisory_xact_lock` клиента в одной транзакции проверяются согласование (approved = content),
    пауза клиента, дата календаря, дневные часы (publish_pace.send_time), суточный предел канала (publish_pace.busy_since: начатые publishing, unknown и

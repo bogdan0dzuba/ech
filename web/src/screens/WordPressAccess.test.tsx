@@ -32,7 +32,7 @@ beforeEach(() => {
 });
 
 async function show(me: Me, over: Record<string, unknown> = {}, at = "/") {
-  const api = { me: vi.fn().mockResolvedValue(me), getWordPressAccess: vi.fn().mockResolvedValue(empty), ...over };
+  const api = { me: vi.fn().mockResolvedValue(me), getWordPressAccess: vi.fn().mockResolvedValue(empty), sitePluginUrl: () => "/plugin.zip", ...over };
   render(
     <ApiProvider api={api as unknown as Api}>
       <SessionProvider>
@@ -139,6 +139,29 @@ describe("доступ к WordPress в кабинете", () => {
   it("подключено с правом сверки: пометка про автоматическую сверку", async () => {
     await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue({ ...connected, can_reconcile: true }) });
     await screen.findByText("Права на сверку чужих записей есть: после сбоя связи сверка идет автоматически.");
+  });
+
+  it("старые записи: команда видит, открыты ли они и как открыть, клиент не видит ничего", async () => {
+    const get = (can_reconcile: boolean) => ({ getWordPressAccess: vi.fn().mockResolvedValue({ ...connected, can_reconcile }) });
+    await show(owner, get(false));
+    await screen.findByText(/Права Автора: публикация есть/);
+    expect(screen.queryByText(/Старые записи/)).toBeNull();
+    cleanup();
+    await show({ ...owner, platform_role: "admin" }, get(false));
+    await screen.findByText(/Старые записи сайта закрыты для правки/);
+    expect(screen.getByText(/ставит отметку «Разрешить Echo AI исправлять старые записи сайта»/)).toBeTruthy();
+    expect(screen.getByText("Вы нажимаете в этой карточке «Проверить доступ».")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "новую версию плагина Echo AI Connect", hidden: true }).getAttribute("href")).toBe("/plugin.zip");
+    cleanup();
+    await show({ ...member, support: { client_name: "ВентПром" } } as unknown as Me, get(false));
+    expect(await screen.findByText("Владелец проекта нажимает в этой карточке «Проверить доступ».")).toBeTruthy();
+    cleanup();
+    await show({ ...owner, platform_role: "admin" }, get(true));
+    await screen.findByText("Старые записи сайта открыты для правки.");
+    cleanup();
+    await show({ ...owner, platform_role: "admin" }, { getWordPressAccess: vi.fn().mockResolvedValue({ ...connected, status: "action_required", reason: "credentials" }) });
+    await screen.findByText("Нужно действие");
+    expect(screen.queryByText(/Старые записи/)).toBeNull(); // доступ не работает: что открыто, неизвестно
   });
 
   it("нужно действие: причина, «Заменить вручную» открывает форму", async () => {

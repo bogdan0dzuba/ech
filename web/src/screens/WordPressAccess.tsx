@@ -5,7 +5,7 @@ import { ApiRequestError, type WordPressAccess as Access } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { WORDPRESS_SILENT, wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
 import { isConnectionChanged } from "../expectedSite";
-import { isOwner } from "../roles";
+import { isOwner, isTeam } from "../roles";
 import { ConfirmOff } from "../ui/ConfirmOff";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { wordpressAiTask } from "../setupTasks";
@@ -37,6 +37,24 @@ function startErrorText(err: unknown): string {
 /** Пока шел запрос, подключение изменили в другом окне: показать то, что действует на самом деле (Issue #1206). */
 const CHANGED = new Set(["superseded", "site_changed", "not_connected", "owner_only"]);
 const isChanged = (err: unknown) => err instanceof ApiRequestError && CHANGED.has(err.code);
+
+/** Можно ли исправлять записи, которые создали не мы (Issue #1590). Видит только команда: клиенту заданий не показываем. */
+function OldPosts({ open, owner, plugin }: { open: boolean; owner: boolean; plugin: string }) {
+  if (open) return <p className="small muted">Старые записи сайта открыты для правки.</p>;
+  // проверка и отключение доступа только у владельца проекта
+  const [press, off] = owner ? ["Вы нажимаете", "отключите доступ"] : ["Владелец проекта нажимает", "владелец проекта отключает доступ"];
+  return (
+    <details className="small">
+      <summary>Старые записи сайта закрыты для правки. Как открыть</summary>
+      <ol>
+        <li>Администратор сайта ставит <a href={plugin}>новую версию плагина Echo AI Connect</a> поверх прежней: «Плагины», «Добавить», «Загрузить плагин».</li>
+        <li>В админке сайта открывает «Настройки», «Echo AI Connect», ставит отметку «Разрешить Echo AI исправлять старые записи сайта» и нажимает «Сохранить отметку».</li>
+        <li>{press} в этой карточке «Проверить доступ».</li>
+      </ol>
+      <p>Отметки там нет или рядом с ней другой логин: доступ выдан без кнопки плагина. Тогда {off} в этой карточке, а клиент подключает сайт заново по ссылке: отметка есть в окне «Разрешить».</p>
+    </details>
+  );
+}
 
 /** Подкаталог установки из адреса сохраненного доступа (https://хост/blog даст /blog), чтобы заменить доступ на том же адресе. */
 function pathOf(siteUrl: string | null): string {
@@ -241,6 +259,7 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
                 : "Права Автора: публикация есть, после сбоя связи спорные случаи проверяет человек."}
             </p>
           )}
+          {data.status === "connected" && isTeam(me) && <OldPosts open={data.can_reconcile} owner={owner} plugin={api.sitePluginUrl()} />}
 
           {data.status === "action_required" && (
             <Banner kind="warn">{wordpressReasonText(data.reason) ?? "Доступ перестал работать. Проверьте его или замените пароль приложения."}</Banner>

@@ -155,7 +155,7 @@ describe("Исходный срез (админка, Issue #625)", () => {
       </ApiProvider>,
     );
     expect(await screen.findByText(/Ждут исходного среза \(на этой странице\): 1/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("link", { name: "Лида" }));
+    fireEvent.click(screen.getByRole("link", { name: "a.ru" }));
     expect(await screen.findByText("Не снят, ждут статей: 1")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Срез" }));
     expect(await screen.findByText("Исходный срез: Лида")).toBeTruthy();

@@ -1,4 +1,4 @@
-"""Ответ нейросети Яндекса по поиску: Yandex Search API v2, метод gen/search (решение __PR__). Только стандартная библиотека.
+"""Ответ нейросети Яндекса по поиску: Yandex Search API v2, метод gen/search (решение 1621). Только стандартная библиотека.
 
 Контракт по спецификации Yandex Cloud (github.com/yandex-cloud/cloudapi, yandex/cloud/searchapi/v2/gen_search_service.proto):
 POST https://searchapi.api.cloud.yandex.net/v2/gen/search, тело {messages: [{content, role}], folderId, searchType}, ответ

@@ -17,6 +17,7 @@
    под охраной вне разрешенного списка), дают оповещение команде с шагом владельцу. Привязка и запись в такие
    репозитории и так запрещены `gh_guard` перед каждой записью; сверка закрывает остаточный риск утечки закрытого ключа
    приложения (раздел 8). Имена и номера репозиториев в оповещение не пишутся, только номер установки и число.
+3. **Дойдет ли правка до сайта** (`repo_reach`, Issue #1584): у кого подошел срок проверки.
 
 Итог в строку «итог сверки репозиториев» `echo-ctl token-health-run`: только коды и числа.
 """
@@ -27,7 +28,7 @@ from datetime import date, timedelta
 
 from sqlalchemy import func, select, true
 
-from echo_api import alerts, crypto, gh_guard, repo_access, service_hold
+from echo_api import alerts, crypto, gh_guard, repo_access, repo_reach, service_hold
 from echo_api import github_app as app_gh
 from echo_api.models import Client, RepoAccess
 
@@ -36,6 +37,7 @@ log = logging.getLogger("echo.repo_health")
 # сроки берутся из общего срока сборщиков чисел echo-token-health (METRICS_DEADLINE от начала прогона), поэтому малые
 RECHECK_LIMIT = 120  # секунд на проверку доступов всех клиентов за прогон (одна проверка до 25 секунд)
 SCAN_LIMIT = 60  # секунд на сверку установок
+REACH_LIMIT = 120  # секунд, пока берем новых клиентов на проверку «дойдет ли правка до сайта» (один до 3 минут)
 MAX_INSTALLATIONS = 200  # установок за прогон; больше: корзины по номеру установки, каждая раз в STALE_DAYS суток
 # доступ, не проверенный дольше этого срока (а при росте числа клиентов проверка за прогон идет не по всем: обход по
 # кругу от самых давних), значит, что предела RECHECK_LIMIT не хватает (Issue #1023)
@@ -196,8 +198,10 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
 
 
 def run(factory, checker: repo_access.Checker | None = None, gateway: app_gh.Gateway | None = None,
-        notify=alerts.send) -> Counter:
-    """Обе проверки, каждая под своим try и своим сроком. Счетчики сверки установок с приставкой app_."""
+        notify=alerts.send, reach_until: float | None = None) -> Counter:
+    """Все проверки, каждая под своим try и своим сроком. reach_until: позже этого времени проверку пути правок не
+    начинаем (срок службы общий с проверкой подключений и сборщиками чисел). Счетчики сверки установок с приставкой app_, проверки пути
+    правок с приставкой reach_."""
     gateway = gateway or app_gh.get_gateway()
     checker = checker or repo_access.Checker(app=gateway)
     counts: Counter = Counter()
@@ -212,8 +216,16 @@ def run(factory, checker: repo_access.Checker | None = None, gateway: app_gh.Gat
         log.error("Сверка установок упала: %s", type(e).__name__)
         scan = Counter({"scan_failed": 1})
     counts.update({"app_" + k: v for k, v in scan.items()})
+    try:
+        until = time.monotonic() + REACH_LIMIT
+        reach = repo_reach.run_all(until if reach_until is None else min(until, reach_until),
+                                   repo_reach.Deps(gateway), notify)
+    except Exception as e:  # noqa: BLE001
+        log.error("Проверка пути правок упала: %s", type(e).__name__)
+        reach = Counter({"error": 1})
+    counts.update({"reach_" + k: v for k, v in reach.items()})
     return counts
 
 
 def failed(counts) -> bool:
-    return any(counts.get(k) or counts.get("app_" + k) for k in BAD)
+    return any(counts.get(k) or counts.get("app_" + k) or counts.get("reach_" + k) for k in BAD)

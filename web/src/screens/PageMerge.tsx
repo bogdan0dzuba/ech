@@ -9,6 +9,7 @@ import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
 import { fmtValue } from "./analyticsModel";
 import { PermissionPlace } from "./PageEditConsent";
+import { SiteReachNote } from "./SiteReachNote";
 
 const PAUSE_MS = 3200; // сервер читает страницы не чаще раза в 3 секунды
 const RETRIES = 4;
@@ -183,7 +184,8 @@ function Body({ first, staff }: { first: PageMergeState; staff: boolean }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const polls = useRef(0);
-  const can = owner && s.available && s.enabled && s.reason === null;
+  const tidy = owner && s.available && s.enabled && s.reason === null;
+  const can = tidy && s.reach?.merges !== "stopped"; // сайт не снимает страницы: новых не убираем, список разобрать и вернуть можно
   const canReturn = owner && s.available && s.reason === null && (!staff || s.enabled);
 
   const working = s.items.some(pageMergeBusy);
@@ -214,6 +216,7 @@ function Body({ first, staff }: { first: PageMergeState; staff: boolean }) {
     <>
       <p className="small">Слабая страница уходит с сайта, а ее адрес постоянно ведет на сильную. Список согласует человек один раз, дальше страницы уходят на сайт частями, каждую часть проверяем на живом сайте.</p>
       {blocked && <p className="small" role="status">{blocked}</p>}
+      <SiteReachNote reach={s.reach} what="merges" />
       {s.available && !s.enabled && (staff ? <p className="small" role="status">Владелец проекта еще не разрешил объединение страниц. Включить его может владелец с ролью сотрудника Echo AI: «Аналитика», «Страницы и статьи», «Инструменты команды».</p> : owner ? <Consent state={s} onState={setS} /> : <p className="small">Разрешить объединение страниц может владелец проекта.</p>)}
       {can && <Form state={s} onState={(next) => { polls.current = 0; setS(next); }} />}
       {problem && <p className="small" role="alert">{problem}</p>}
@@ -230,10 +233,10 @@ function Body({ first, staff }: { first: PageMergeState; staff: boolean }) {
           <div><button type="button" className="btn primary" disabled={busy} onClick={() => run(() => api.approvePageMerge(proposed.map((i) => ({ id: i.id, preview_sha: i.preview_sha }))))}>Согласовать все ({fmtValue(proposed.length)}) и внести на сайт</button></div>
         </div>
       )}
-      <Rows title="Ждут согласия" items={proposed} limit={proposed.length} action={(i) => can && <div><button type="button" className="btn sm" disabled={busy} onClick={() => act("reject", [i])}>Убрать из списка</button></div>} />
+      <Rows title="Ждут согласия" items={proposed} limit={proposed.length} action={(i) => tidy && <div><button type="button" className="btn sm" disabled={busy} onClick={() => act("reject", [i])}>Убрать из списка</button></div>} />
       <Rows title="Идут на сайт" items={going} limit={SHOWN} action={returnable} />
-      <Rows title="Ждут очереди" items={queued} limit={5} action={(i) => can && <div><button type="button" className="btn sm" disabled={busy} onClick={() => act("reject", [i])}>Убрать из очереди</button></div>} />
-      {can && queued.length > 1 && <div><button type="button" className="btn sm" disabled={busy} onClick={() => act("reject", queued)}>Убрать из очереди все ({fmtValue(queued.length)})</button></div>}
+      <Rows title="Ждут очереди" items={queued} limit={5} action={(i) => tidy && <div><button type="button" className="btn sm" disabled={busy} onClick={() => act("reject", [i])}>Убрать из очереди</button></div>} />
+      {tidy && queued.length > 1 && <div><button type="button" className="btn sm" disabled={busy} onClick={() => act("reject", queued)}>Убрать из очереди все ({fmtValue(queued.length)})</button></div>}
       <Rows title="Убраны с сайта" items={done} limit={5} action={returnable} />
       <Rows title="Остальное" items={rest} limit={5} action={returnable} />
       {s.batches.length > 0 && (

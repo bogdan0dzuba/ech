@@ -1,7 +1,7 @@
 """Дойдет ли правка страницы до сайта (Issue #1584): правила проверки на поддельных GitHub и сайте."""
 import base64
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import unquote
 
 import httpx
@@ -25,12 +25,20 @@ def article(title, description="Описание страницы", body="Пер
     return ("---\ntitle: %s\ndescription: %s\npubDate: 2026-01-01\n---\n\n%s\n" % (title, description, body)).encode()
 
 
+def line(*commits):
+    """История ветки, свежие первыми: (имя, дней назад, родители)."""
+    return [{"sha": sha, "parents": [{"sha": p} for p in parents],
+             "commit": {"committer": {"date": (NOW - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")}}}
+            for sha, days, *parents in commits]
+
+
 class Repo:
-    """versions: коммит или ветка -> {путь: байты}; commits: свежие первыми."""
+    """versions: коммит или ветка -> {путь: байты}; commits: коммиты каталога статей, свежие первыми; line: вся ветка."""
 
     def __init__(self, files, commits=()):
         self.versions = {"main": files}
         self.commits, self.calls, self.status, self.truncated = list(commits), [], 200, False
+        self.line = line(("top", 10, "older"))
 
     def handle(self, request):
         path = unquote(request.url.path)
@@ -43,6 +51,9 @@ class Repo:
         if rest == "/git/trees/main":
             return httpx.Response(200, json={"truncated": self.truncated, "tree": [
                 {"path": p, "type": "blob", "sha": blob_sha(d)} for p, d in self.versions["main"].items()]})
+        if rest == "/commits" and "path" not in request.url.params:
+            page = int(request.url.params["page"])
+            return httpx.Response(200, json=self.line[(page - 1) * 100:page * 100])
         if rest == "/commits":
             return httpx.Response(200, json=[{"sha": c["sha"]} for c in self.commits])
         if m := re.fullmatch(r"/commits/(\w+)", rest):
@@ -145,19 +156,71 @@ def test_truncated_tree_does_not_accuse():
     assert (out["sources"], out["missing"], out["removals"]) == ("unknown", None, "unknown")
 
 
-def test_without_permission_texts_are_not_read():
+def test_without_permission_only_the_list_of_files_is_read():
     repo = Repo({})
     edited(repo, "a", article("Старый заголовок"), article("Новый текст в шапке"))
-    out = run(repo, {"a"}, {"a": "Старый заголовок"}, texts=False)
-    assert (out["match"], out["updates"], out["sources"]) == ("unknown", "unknown", "yes")
-    assert not [c for c in repo.calls if "/contents/" in c[1]]
+    deleted(repo, "b")
+    out = run(repo, {"a"}, {"a": "Старый заголовок"}, gone="still_there", texts=False)
+    assert out == {"sources": "yes", "match": "unknown", "updates": "unknown", "removals": "unknown", "pages": 1,
+                   "missing": 0, "texts": False}
+    assert [c[1] for c in repo.calls] == ["/repos/acme/site", "/repos/acme/site/git/trees/main"]
 
 
-def test_only_reads_and_only_settled_history():
+def test_only_reads():
     repo = Repo({})
-    run(repo, {"a"})
+    edited(repo, "a", article("Старый заголовок"), article("Новый текст в шапке"))
+    run(repo, {"a"}, {"a": "Старый заголовок"})
     assert {c[0] for c in repo.calls} == {"GET"}
-    assert next(c[2] for c in repo.calls if c[1].endswith("/commits"))["until"] == "2026-12-21T00:00:00Z"
+
+
+@pytest.mark.parametrize("history, settled", [
+    ([("m", 0.1, "c", "side"), ("side", 9, "x"), ("c", 5, "x")], "c"),  # старую ветку слили сегодня: ее правок еще нет
+    ([("b", 1, "c"), ("c", 3, "x")], "c"),
+    ([("m", 4, "c", "side"), ("side", 9, "x")], "m"),
+    ([("new", 1)], None),  # репозиторию меньше трех суток
+    ([("n%d" % i, 1, "n%d" % (i + 1)) for i in range(150)] + [("n150", 5, "x")], "n150"),  # вторая страница истории
+    ([("n%d" % i, 1, "n%d" % (i + 1)) for i in range(600)], None),
+    ([], None)])
+def test_history_starts_where_the_branch_stood_three_days_ago(history, settled):
+    repo = Repo({})
+    edited(repo, "a", article("Старый заголовок"), article("Новый текст в шапке"))
+    repo.line = line(*history)
+    out = run(repo, {"a"}, {"a": "Старый заголовок"})
+    asked = [c[2]["sha"] for c in repo.calls if c[1].endswith("/commits") and "path" in c[2]]
+    assert asked == ([settled] if settled else []) and out["updates"] == ("no" if settled else "unknown")
+
+
+def test_file_moved_to_another_folder_is_not_a_removal():
+    """Страницу по прежнему адресу сайт мог собрать из нового места."""
+    repo = Repo({})
+    move = {"filename": "src/pages/a.md", "previous_filename": DIR + "/a.md", "status": "renamed", "sha": "1" * 40}
+    repo.commits.append({"sha": "c2", "parents": [{"sha": "p2"}], "files": [move]})
+    assert run(repo, None, {}, gone="still_there")["removals"] == "unknown"
+    move["filename"] = DIR + "/b.md"
+    assert run(repo, None, {}, gone="still_there")["removals"] == "no"
+
+
+def test_slow_site_does_not_spend_the_time_of_github():
+    """К сайту обращаемся, когда все чтения GitHub закончены."""
+    repo = Repo({})
+    edited(repo, "a", article("Старый заголовок"), article("Новый текст в шапке"))
+    deleted(repo, "b")
+    order = repo.calls
+    run(repo, {"a"}, Marks(order))
+    first = next(i for i, c in enumerate(order) if c[0] == "САЙТ")
+    assert {c[0] for c in order[first:]} == {"САЙТ"}
+
+
+class Marks(dict):
+    def __init__(self, order):
+        super().__init__()
+        self.order = order
+
+    def __bool__(self):
+        return True
+
+    def get(self, slug, default=None):
+        self.order.append(("САЙТ", slug, {}))
 
 
 @pytest.mark.parametrize("status", [403, 404, 500])

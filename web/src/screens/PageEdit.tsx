@@ -10,6 +10,7 @@ import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
 import { PageEditConsent, PageEditOffer } from "./PageEditConsent";
 import { LinkForm, LinkPreview } from "./PageLink";
 import { LinkBatch, type LinkBatchRequest } from "./PageLinkBatch";
+import { SiteReachNote } from "./SiteReachNote";
 
 const POLL_MS = 5000;
 const POLL_MAX = 36; // три минуты: дальше состояние покажет кнопка «Проверить» или новый заход
@@ -31,7 +32,7 @@ function Change({ label, before, after }: { label: string; before: string | null
   );
 }
 
-function EditCard({ item, owner, enabled, canReturn, busy, act }: { item: PageEditItem; owner: boolean; enabled: boolean; canReturn: boolean; busy: boolean; act: (kind: Act, e: PageEditItem) => void }) {
+function EditCard({ item, owner, enabled, stopped, canReturn, busy, act }: { item: PageEditItem; owner: boolean; enabled: boolean; stopped: boolean; canReturn: boolean; busy: boolean; act: (kind: Act, e: PageEditItem) => void }) {
   const status = PAGE_EDIT_STATUS[item.status];
   const reason = pageEditReason(item);
   return (
@@ -48,7 +49,7 @@ function EditCard({ item, owner, enabled, canReturn, busy, act }: { item: PageEd
       {reason && <p className="small" data-role="reason">{reason}</p>}
       {item.status === "proposed" && <p className="small muted">Пока ничего не менялось. Согласовать можно до {fmtDate(item.expires_at)}.{!enabled && " Правка страниц выключена."}</p>}
       <div className="row" style={{ gap: 8 }}>
-        {owner && item.can_approve && enabled && <button type="button" className="btn primary" disabled={busy} onClick={() => act("approve", item)}>Согласовать и внести на сайт</button>}
+        {owner && item.can_approve && enabled && !stopped && <button type="button" className="btn primary" disabled={busy} onClick={() => act("approve", item)}>Согласовать и внести на сайт</button>}
         {owner && item.can_reject && <button type="button" className="btn" disabled={busy} onClick={() => act("reject", item)}>{item.status === "queued" ? "Убрать из очереди" : "Отклонить"}</button>}
         {owner && item.can_check && <button type="button" className="btn sm" disabled={busy} onClick={() => act("check", item)}>Проверить</button>}
         {canReturn && item.can_rollback && <button type="button" className="btn sm" disabled={busy} onClick={() => act("rollback", item)}>{item.link ? "Убрать ссылку" : "Вернуть прежний текст"}</button>}
@@ -149,7 +150,8 @@ function Body({ first, request, batch, staff, onReady }: { staff: boolean; first
   const batchServed = useRef(0);
 
   const on = staff ? s.staff : s.enabled;
-  const can = owner && s.available && on && s.reason === null;
+  const stopped = s.reach?.edits === "stopped"; // сайт не показывает правок: новых не предлагаем, вернуть прежнее можно
+  const can = owner && s.available && on && s.reason === null && !stopped;
   useEffect(() => { onReady?.(can); }, [can, onReady]);
 
   const working = s.edits.some(pageEditBusy);
@@ -180,6 +182,7 @@ function Body({ first, request, batch, staff, onReady }: { staff: boolean; first
     <>
       <p className="small">Echo AI меняет заголовок и описание вышедших страниц и ставит в тексте ссылки на другие страницы сайта через его репозиторий. Каждую правку согласует {s.staff ? "сотрудник Echo AI или владелец проекта" : "владелец проекта"}.</p>
       {blocked && <p className="small" role="status">{blocked} {!s.available && !staff && <Link to="/connect">Открыть «Подключения»</Link>}</p>}
+      <SiteReachNote reach={s.reach} what="edits" />
       {staff && s.available && !s.staff && (
         <p className="small" role="status" data-role="ask-client">
           {s.enabled ? "Правка страниц включена, но согласует ее только владелец проекта." : "Клиент еще не разрешил правку страниц."} Попросите его один раз нажать «Разрешить правку страниц»: в «Подключениях», «Доступ к репозиторию сайта», или в «Аналитике», «Страницы и статьи».
@@ -196,7 +199,7 @@ function Body({ first, request, batch, staff, onReady }: { staff: boolean; first
       {can && <LinkForm state={s} request={request} served={served} onDone={done} />}
       {problem && <p className="small" role="alert">{problem}</p>}
       {can && <LinkBatch state={s} request={batch} served={batchServed} busy={busy} onState={done} onApprove={approveLinks} />}
-      {shown.length > 0 && <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>{shown.map((e) => <EditCard key={e.id} item={e} owner={owner} enabled={on} canReturn={owner && (!staff || s.staff)} busy={busy} act={act} />)}</ul>}
+      {shown.length > 0 && <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>{shown.map((e) => <EditCard key={e.id} item={e} owner={owner} enabled={on} stopped={stopped} canReturn={owner && (!staff || s.staff)} busy={busy} act={act} />)}</ul>}
       {s.edits.length > shown.length && <div><button type="button" className="btn sm" onClick={() => setAll(true)}>Показать все ({s.edits.length})</button></div>}
       {!staff && owner && s.enabled && (
         <div className="row" style={{ gap: 8 }}>

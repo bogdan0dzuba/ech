@@ -1,5 +1,6 @@
 import { ApiRequestError, type PageMergeItem, type PageMergeRow, type PageMergeStatus } from "./api/types";
 import { errorText } from "./errors";
+import { REACH_MERGES_STOPPED } from "./siteReach";
 import type { Tone } from "./ui/kit";
 
 /* Объединение слабых страниц через репозиторий сайта (Issue #1359, этап 3, docs/PAGE-MERGE.md): тексты экрана. */
@@ -51,6 +52,7 @@ const REASON: Record<string, string> = {
   restore_hold: "Мы восстанавливаем базу и пока ничего не пишем на сайты. Повторите позже.",
   permission_off: "Разрешение на объединение страниц выключено.",
   staff_not_allowed: "Нынешний владелец проекта не разрешал объединять страницы.",
+  site_keeps_pages: REACH_MERGES_STOPPED,
   consent_outdated: "Текст разрешения обновился. Обновите страницу и прочитайте его заново.",
   // строка списка
   not_in_format: "Убрать можно только страницу раздела статей этого сайта. Проверьте адрес.",

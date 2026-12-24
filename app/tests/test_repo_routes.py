@@ -976,7 +976,9 @@ def detect(web, db):
     return web.post(URL + "/format/detect", headers=H)
 
 
-def test_client_confirms_high_confidence_proposal(web, db, remote, det):
+def test_client_confirms_high_confidence_proposal(web, db, remote, det, monkeypatch):
+    asked = []  # после подтверждения формата проверяем, дойдут ли правки до сайта (Issue #1584)
+    monkeypatch.setattr("echo_api.repo_reach.check_later", asked.append)
     owner_with_site(web)
     det["files"](extra={"Dockerfile": b"FROM x\n"})  # код продукта рядом: клиент решает сам, экран предупреждает
     assert connect(web).status_code == 200
@@ -991,9 +993,9 @@ def test_client_confirms_high_confidence_proposal(web, db, remote, det):
     assert "evidence" not in p and "warnings" not in p and TOKEN not in r.text
     # подтверждение чужого отпечатка (предложение составлено заново после того, как клиент его видел)
     bad = web.post(URL + "/format/confirm", json={"proposal": "0" * 16}, headers=H)
-    assert bad.status_code == 409 and bad.json() == {"error": "proposal_changed"}
+    assert bad.status_code == 409 and bad.json() == {"error": "proposal_changed"} and asked == []
     ok = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
-    assert ok.status_code == 200, ok.text
+    assert ok.status_code == 200 and asked == [row(db).client_id], ok.text
     assert ok.json()["status"] == "active" and ok.json()["format"]["dir"] == "blog"
     assert ok.json()["format_source"] == "contract" and row(db).format_source == "contract"
     acts = [a.action for a in db.scalars(select(AuditLog).order_by(AuditLog.created_at))]

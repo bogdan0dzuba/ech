@@ -55,6 +55,7 @@ from echo_api import (
     page_trials,
     query_norm,
     repo_access,
+    repo_reach,
     service_hold,
     site_blog,
     work_access,
@@ -537,6 +538,8 @@ def _require_on(db: Session, client_id, staff: bool = False) -> Site:
         raise Refused("permission_off")
     if staff and not staff_allowed(db, site.id):
         raise Refused("staff_not_allowed")
+    if repo_reach.edits_stopped(db, client_id):
+        raise Refused("site_not_updated")
     return site
 
 
@@ -1235,13 +1238,15 @@ class _Pass:
     def _release(self) -> bool:
         """Очередь дошла до этой ссылки. Места считаются под блокировкой сайта, поэтому два прохода одно не займут.
         Слитая, но еще не показанная страницей правка место держит: сборка сайта сломалась, и очередь стоит, а не
-        складывает на сайт непроверенное."""
+        складывает на сайт непроверенное. Меняет ли выкладка вышедшие страницы, еще неизвестно (repo_reach): место одно."""
         e = self.edit
         if now() - (e.approved_at or e.created_at) > PR_MAX_AGE:
             self._to("expired")
             return False
         _lock(self.db, e.site_id)
         paused = _stopped(self.db, e.client_id) is not None or _used_today(self.db, e.site_id) >= MAX_PER_DAY
+        paused = paused or repo_reach.edits_stopped(self.db, e.client_id)
+        places = 1 if repo_reach.one_by_one(self.db, e.client_id) else MAX_ACTIVE
         try:
             _access(self.db, e.client_id)
         except Refused:  # доступ чинят в «Подключениях»: согласие из-за этого не сгорает
@@ -1252,7 +1257,7 @@ class _Pass:
         busy = self.db.scalar(select(func.count()).select_from(PageEdit).where(
             PageEdit.site_id == e.site_id, not_(_queued()),
             or_(PageEdit.status.in_(ACTIVE), and_(PageEdit.status == "merged", PageEdit.next_at.is_not(None))))) or 0
-        if busy >= MAX_ACTIVE:
+        if busy >= places:
             self._to("opening", QUEUED, delay=QUEUE_WAIT)
             return False
         self._to("opening", delay=0)
@@ -1602,13 +1607,13 @@ def view(db: Session, client_id) -> dict:
     out: dict[str, Any] = {"available": False, "reason": None, "enabled": False, "staff": False, "renew": False,
                            "version": PERMISSION_VERSION, "repo": None, "site_url": None, "url_pattern": None,
                            "limits": {"per_day": MAX_PER_DAY, **{k + "_max": v for k, v in page_file.LIMITS.items()}},
-                           "edits": []}
+                           "reach": None, "edits": []}
     site, repo = site_of(db, client_id), None
     try:
         row, fmt = _access(db, client_id)
         out["available"], out["url_pattern"], repo = True, fmt.url, row.repo
         out["repo"], out["site_url"] = repo, site.url if site is not None else None
-        out["reason"] = _stopped(db, client_id)
+        out["reason"], out["reach"] = _stopped(db, client_id), repo_reach.view(db, client_id)
     except Refused as e:
         out["reason"] = e.code
     if site is None:

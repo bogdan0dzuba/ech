@@ -1185,7 +1185,7 @@ unit-файлы и ops/ не менялись;
 Условие суточного сбора: включен таймер `echo-token-health` (`root-apply.sh --enable-token-health`, решение 57;
 автоматическое однократное включение и разовый запуск `echo-ctl token-health-run` в Issue #511).
 Вручную на сервере: `python -m echo_api.webmaster_collect [--client SLUG] [--force]`.
-Как смотреть причину, почему чисел нет (Issue #454, решение 133): `echo-ctl token-health-run` после строки «итог:» печатает по одной строке `итог metrika (числа)`, `итог webmaster (числа)`, `итог Google (числа)`, `итог результатов статей`, `итог сверки репозиториев` и `итог PageSpeed (скорость)` (последняя строка каждого вида, прошедшая белый список, из журнала службы этого запуска).
+Как смотреть причину, почему чисел нет (Issue #454, решение 133): `echo-ctl token-health-run` после строки «итог:» печатает по одной строке `итог metrika (числа)`, `итог webmaster (числа)`, `итог Google (числа)`, `итог результатов статей`, `итог сверки репозиториев` (счетчики `reach_*`: проверка «дойдет ли правка до сайта», `reach_bad` значит отказ) и `итог PageSpeed (скорость)` (последняя строка каждого вида, прошедшая белый список, из журнала службы этого запуска).
 Белый список: точная метка в начале строки и остаток только `код=число` через запятую (код из строчных латинских букв и подчеркиваний до 40 знаков, число до 9 цифр, не больше 200 пар) либо «клиентов нет», «подключений нет», «нет работы», «доступов нет»;
 значений, имен, адресов сайтов, host_id и текстов ошибок нет (журнал Actions публичный).
 Строки нет: сборщик не запускался (нет ключа шифрования) или упал (`Result` службы покажет сбой), либо команда вышла по ожиданию («проверка еще идет», 10 минут): тогда ни одной строки сборщиков нет, повторите позже.
@@ -1999,16 +1999,17 @@ GA4: текущий день;
   `sources_not_in_repo`: у прочитанных подходящих страниц нет файлов в основной ветке;
   `link_exists`). links/approve: `items[]` (`id`, `preview_sha`), от 1 до 20 ссылок, одно согласие на все или ни на одну (422 `bad_list`), дальше `status` `queued` до своей очереди (решение 1398). approve: `preview_sha`.
   Все, кроме read и links, отвечают одним видом: `available`, `reason`, `enabled`, `staff` (действует нынешний текст: согласует и сотрудник, решение 1404), `renew` (включали с прежним текстом разрешения), `version`, `repo` и `site_url` (к чему относится разрешение;
-  null без доступа), `url_pattern`, `limits`, `edits[]`.
+  null без доступа), `url_pattern`, `reach`, `limits`, `edits[]`.
+  `reach` (Issue #1584, docs/SITE-REPO.md, раздел 3б): дойдет ли правка до сайта. `edits` ok, one (очередь идет по одной) или stopped, `merges` ok или stopped, состояния `sources`, `match`, `updates`, `removals` (yes, part, no, unknown), `pages`, `missing`, `checked_at` (null: проверки не было).
   Отказы `{"error": код}`: 404 `not_found`;
-  409 `permission_off`, `no_access`, `needs_action`, `no_format`, `stale`, `already_open`, `preview_changed`, `expired`, `title_not_used`, `already_linked`, `trial_control`, `bad_place`, `text_not_used`, `source_closed`, `source_not_read`, `target_closed` и другие причины;
+  409 `permission_off`, `no_access`, `needs_action`, `no_format`, `site_not_updated`, `stale`, `already_open`, `preview_changed`, `expired`, `title_not_used`, `already_linked`, `trial_control`, `bad_place`, `text_not_used`, `source_closed`, `source_not_read`, `target_closed` и другие причины;
   422 `not_in_format`, `bad_target`, `same_page`, `bad_value`;
   429 `rate_limited`, `hourly_limit`, `daily_limit`;
   502 и 503 при сбое GitHub, сайта или хранилища
   PR: Issue #1359
 - GET /api/site/page-merge, PUT /api/site/page-merge/permission, POST /api/site/page-merge/proposals, POST /api/site/page-merge/approve, POST /api/site/page-merge/reject, POST /api/site/page-merge/rollback, POST /api/site/page-merge/resume, POST /api/site/page-merge/check
   Объединение слабых страниц (docs/PAGE-MERGE.md).
-  GET участникам и поддержке, остальное только владелец проекта. permission как у page-edit, `repo` и `site_url` есть и в ответе. proposals: `{rows: [{url, target, section}]}` до 10 строк, в ответе раздел и `results: [{url, error}]`;
+  GET участникам и поддержке, остальное только владелец проекта. permission как у page-edit, `repo`, `site_url` и `reach` есть и в ответе. Сайт не снимает удаленные страницы: 409 `site_keeps_pages`. proposals: `{rows: [{url, target, section}]}` до 10 строк, в ответе раздел и `results: [{url, error}]`;
   approve: `{items: [{id, preview_sha}]}` до 300, все или ничего;
   reject и rollback: `{ids}`.
   Ответ это раздел целиком, отказ `{"error": код}`.

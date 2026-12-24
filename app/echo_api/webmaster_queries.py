@@ -146,7 +146,8 @@ def _row(db: Session, client_id) -> WmQuery | None:
 def record(db: Session, client_id, host_id: str, got: dict,
            period: tuple[date | None, date | None], started: datetime, *,
            issued: tuple | None) -> str:
-    """Записать снимок. got: ответ yandex_api.webmaster_popular_queries. period: запрошенный период (если Яндекс
+    """Записать снимок. got: ответ yandex_api.webmaster_popular_queries или
+    webmaster_query_analytics_queries. period: запрошенный период (если Яндекс
     своего не прислал; пара None: период неизвестен). issued: поколение токенов (generation), с которым сделан запрос.
     Запись ложится, только если подключение Яндекса активно, поколение то же и в базе нет попытки новее started.
     Возвращает итог: ok, empty, older (в базе попытка новее), revoked (подключение отозвано) или reissued (токены

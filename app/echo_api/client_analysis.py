@@ -160,7 +160,7 @@ def _demand_stage(site: Site | None, src: dict, wq: WmQuery | None) -> dict:
         return _s("partial", "wm_empty", mine.attempted_at, wordstat="manual")
     failed = mine if mine is not None and mine.status == "error" else None
     absent = failed if failed is not None and failed.error in ("not_loaded", "not_indexed") else None
-    if absent is not None and absent.rows:  # данных нет у Яндекса (№1206, замечание 50): прежние запросы остаются, это не сбой
+    if absent is not None and absent.rows:  # данных нет у Яндекса, это не сбой: прежние запросы остаются
         return _s("partial", "wm_%s" % absent.error, absent.fetched_at, queries=len(absent.rows), wordstat="manual")
     if mine is not None and mine.status == "error" and mine.rows:  # прежний снимок того же сайта остался
         return _s("partial", "wm_error", mine.fetched_at, queries=len(mine.rows), code=mine.error, wordstat="manual")

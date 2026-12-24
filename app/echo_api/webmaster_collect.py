@@ -67,12 +67,12 @@ from echo_api.yandex_api import ApiError, host_of
 log = logging.getLogger("echo_api.webmaster_collect")
 
 SOURCES = ("indexing", "search", "diagnostics")  # источники site_metric; карта сайта хранится в wm_sync
-LOCK_SOURCES = (*SOURCES, "sitemap")
 MIN_GAP = timedelta(hours=6)  # между прогонами одного клиента и источника: квоты Яндекса неизвестны (--force снимает)
 RUN_DEADLINE = 25 * 60  # секунд на весь прогон: остальные клиенты в следующий раз
 SEARCH_WINDOW_DAYS = 28
 SEARCH_LAG_DAYS = 3  # последние дни у Яндекса неполные (SEO-INTEGRATIONS, раздел 7)
 QUERIES_GAP = timedelta(hours=20)  # популярные запросы (Issue #679): раз в сутки, окно 28 дней меняется медленно
+QUERIES_QA_LIMIT = 90  # секунд клиента на запасной мониторинг запросов (до 30 страниц)
 DETAILS_GAP = timedelta(hours=20)  # подробности Вебмастера (Issue #973): по каждому виду раз в сутки (--force снимает)
 EVENTS_PAGES = 5  # страниц событий страниц по 100 строк (500 строк), дальше truncated
 LINKS_PAGES = 2  # страниц образцов внешних ссылок по 100 строк
@@ -86,7 +86,8 @@ SEVERITY_KEYS = {"FATAL": "problems_fatal", "CRITICAL": "problems_critical", "PO
 RIGHTS_REFUSAL = {"forbidden": "forbidden", "host_not_found": "not_found", "unavailable": "yandex_unavailable",
                   "bad_response": "bad_response"}
 CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", "forbidden": "forbidden",
-            "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable"}
+            "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable",
+            "not_loaded": "wm_not_loaded", "not_indexed": "wm_not_indexed"}
 
 
 def sitemap_write_consent(client_id) -> bool:
@@ -555,10 +556,10 @@ class ClientRun:
 
     def queries(self) -> None:
         """Популярные запросы сайта (Issue #679, решение 153 предв.): снимок до 500 запросов за то же окно, что у
-        источника search (28 дней с отступом 3 дня), а если оно пусто, за период Яндекса (неделя), в wm_query. Не
-        site_metric: свой замок, своя пауза (QUERIES_GAP), свои исходы queries_* в итоге (без запросов и чисел,
-        решение 110). 429 и отвергнутый токен останавливают клиента, как у остальных вызовов; прочий сбой пишет код,
-        прежний снимок остается."""
+        источника search (28 дней с отступом 3 дня); оно пусто: за период Яндекса (неделя); пусто и там: из мониторинга
+        запросов (две недели, предел времени QUERIES_QA_LIMIT). Пишется в wm_query, не site_metric: свой замок, своя
+        пауза (QUERIES_GAP), свои исходы queries_* в итоге (без запросов и чисел, решение 110). 429 и отвергнутый токен
+        останавливают клиента, как у остальных вызовов; прочий сбой пишет код, прежний снимок остается."""
         self.budget.check()
         with self.lock("queries") as got:
             if not got:
@@ -572,7 +573,7 @@ class ClientRun:
                 return
             end = started.date() - timedelta(days=SEARCH_LAG_DAYS)
             begin = end - timedelta(days=SEARCH_WINDOW_DAYS - 1)
-            period = (begin, end)
+            period, asked_qa = (begin, end), False
             try:
                 got_rows = self.api.webmaster_popular_queries(self.token(), self.host_id, begin, end)
                 if not got_rows["rows"]:
@@ -584,8 +585,20 @@ class ClientRun:
                     period = (None, None)  # дат мы не называли: период только из ответа
                     self.counts["queries_week" if got_rows["rows"] else "queries_week_no_shows" if got_rows["listed"]
                                 else "queries_week_no_rows"] += 1
+                if not got_rows["rows"]:
+                    # 24.12.2026 список пуст за оба периода у обоих сайтов, а мониторинг по адресам на них же
+                    # отвечает: спрашиваем его по запросам. Сбой здесь это сбой сбора (прежний снимок остается).
+                    asked_qa = True
+                    self.budget.check()
+                    got_rows = self.api.webmaster_query_analytics_queries(
+                        self.token(), self.host_id, check=self.budget.child(QUERIES_QA_LIMIT).check)
+                    self.counts["queries_qa" if got_rows["rows"] else "queries_qa_no_shows" if got_rows["listed"]
+                                else "queries_qa_no_rows"] += 1
+                    self.counts["queries_qa_partial"] += int(bool(got_rows["partial"]))  # прочитан не весь список
             except ApiError as e:
-                code = "not_indexed" if e.code == "not_indexed" else CODE_MAP.get(e.code, "error")
+                code = e.code if e.code in ("not_indexed", "not_loaded") else CODE_MAP.get(e.code, "error")
+                if asked_qa:
+                    self.counts["queries_qa_" + ("bad_request" if e.code == "bad_request" else "failed")] += 1
                 self._queries_error(code, started)
                 if e.code == "rate_limited":
                     self._hold(e.retry_after)
@@ -595,7 +608,14 @@ class ClientRun:
                     self._stop = "token_rejected"
                     raise Stop(self._stop) from None
                 return
-            except (Stop, crypto.KeyUnavailable, ClientTimeout):
+            except ClientTimeout:
+                if asked_qa:
+                    self.counts["queries_qa_timeout"] += 1
+                    self.budget.check()  # вышло время всего клиента: останавливаемся, как у остальных шагов
+                    self._queries_error("timeout", started)  # вышел только предел мониторинга: следующие шаги идут
+                    return
+                raise
+            except (Stop, crypto.KeyUnavailable):
                 raise
             except Exception as e:  # noqa: BLE001 - ошибка в нашем коде не должна ронять клиента
                 log.error("Вебмастер, запросы: ошибка %s", type(e).__name__)
@@ -852,10 +872,10 @@ class ClientRun:
             self.stored("diagnostics", self.diagnostics)
             if wd.enabled():  # флаг ECHO_WM_DETAILS (Issue #973), по умолчанию включен
                 self.details()
+            if ar.yandex_enabled():
+                self.article_search()  # раньше запросов: дни старше двух недель Яндекс не отдает
             if wq.enabled():  # флаг ECHO_WM_QUERIES (Issue #679), с решения 958 включен по умолчанию
                 self.queries()
-            if ar.yandex_enabled():
-                self.article_search()
             self.sitemap()  # запись в Вебмастер последней: чтение важнее
         if self._forbidden:
             self.probe()

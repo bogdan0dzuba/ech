@@ -10,15 +10,16 @@
 - каждое изменение пишется в platform_audit_log без логинов и адресов.
 """
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import access, admin_invite_mail, alerts, mail, mfa
+from echo_api import access, admin_invite_mail, alerts, client_overview, mail, mfa
 from echo_api import support as support_mod
 from echo_api.admin_routes import (
     STRICT_LOGIN,
@@ -29,7 +30,19 @@ from echo_api.admin_routes import (
 )
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.models import AccessGrant, AdminAccess, AppUser, PlatformSetting, UserSession, UserTotp, now
+from echo_api.models import (
+    AccessGrant,
+    AdminAccess,
+    AppUser,
+    Brief,
+    Client,
+    Membership,
+    PlatformSetting,
+    Site,
+    UserSession,
+    UserTotp,
+    now,
+)
 from echo_api.source_limit import sessions as known_sessions
 from echo_api.work_access import enforcing
 
@@ -89,14 +102,31 @@ def _totp_on(db: Session, ids) -> set:
                                                          UserTotp.confirmed_at.is_not(None))))
 
 
-def _admin_view(db: Session, user: AppUser, me: AppUser, sections=None, totp_on=None) -> dict:
+def _projects(db: Session, ids) -> dict:
+    """{id человека: [проекты клиентов, которые за ним числятся]}. Нет адреса сайта: url пустой. Проект, который
+    создался сотруднику при входе и остался пустым (без сайта, контакта, тарифа и брифа), не показываем."""
+    empty = client_overview.empty_staff_ids(db)
+    out: dict = {}
+    for uid, cid, name, url, brief in db.execute(
+            select(Membership.user_id, Client.id, Client.name, Site.url, Brief.data)
+            .join(Client, Client.id == Membership.client_id).outerjoin(Site, Site.client_id == Client.id)
+            .outerjoin(Brief, Brief.client_id == Client.id)
+            .where(Membership.user_id.in_(list(ids)))
+            .order_by(Site.url, Client.id)):
+        if brief or cid not in empty:
+            out.setdefault(uid, []).append({"id": str(cid), "name": name, "url": url or ""})
+    return out
+
+
+def _admin_view(db: Session, user: AppUser, me: AppUser, sections=None, totp_on=None, projects=None) -> dict:
     login = getattr(user, "yandex_login", None) or getattr(user, "email", None) or ""
     return {"id": str(user.id), "login": login,
             "display_name": user.display_name, "platform_role": user.platform_role,
             "last_login_at": _iso(user.last_login_at), "is_me": user.id == me.id,
             "disabled": user.disabled_at is not None,
             "totp": user.id in (_totp_on(db, [user.id]) if totp_on is None else totp_on),
-            "sections": access.sections_of(db, user) if sections is None else sections}
+            "sections": access.sections_of(db, user) if sections is None else sections,
+            "projects": (_projects(db, [user.id]) if projects is None else projects).get(user.id, [])}
 
 
 def _grant_view(grant: AccessGrant) -> dict:
@@ -126,7 +156,8 @@ def list_admins(admin: Admin = Depends(require_super), db: Session = Depends(get
         return [k for k in access.SECTION_KEYS if k in granted.get(u.id, ()) and k in access.GRANTABLE]
 
     totp_on = _totp_on(db, [u.id for u in users])
-    return {"items": [_admin_view(db, u, admin.user, sections(u), totp_on) for u in users],
+    projects = _projects(db, [u.id for u in users])
+    return {"items": [_admin_view(db, u, admin.user, sections(u), totp_on, projects) for u in users],
             "invites": [dict(_grant_view(g), mail_status=mail_statuses.get(str(g.id), "not_recorded"))
                         for g in invites], "catalog": list(access.SECTIONS),
             "fresh_until": _fresh(admin), "strict_fresh_until": _strict_fresh(admin)}
@@ -196,8 +227,12 @@ def add_admin(body: LoginIn, response: Response, tasks: BackgroundTasks, admin: 
 
 @router.delete("/admins/{user_id}", status_code=204)
 def remove_admin(user_id: str, response: Response, admin: Admin = Depends(require_super),
-                 db: Session = Depends(get_db)):
-    """Снять роль admin. Все сессии человека удаляются: права и вход пропадают сразу."""
+                 db: Session = Depends(get_db), keep: Annotated[list[uuid.UUID], Query(max_length=100)] = []):  # noqa: B006
+    """Снять роль admin. Все сессии человека удаляются: права и вход пропадают сразу.
+
+    Сайты, которые за ним числятся, остались бы его: он войдет как клиент и увидит данные чужого бизнеса
+    (docs/ADMIN.md, раздел 2б). Поэтому без явного согласия отказ 409 `has_projects` со списком: сначала их передают
+    другому сотруднику. keep: id сайтов с экрана, которые человеку оставляют (его собственный бизнес)."""
     uid = _uuid(user_id)
     if uid == admin.user.id:
         return _error(response, "cannot_change_self", 409)
@@ -208,6 +243,9 @@ def remove_admin(user_id: str, response: Response, admin: Admin = Depends(requir
         return _error(response, "cannot_change_super_admin", 409)
     if user.platform_role != "admin":
         return _error(response, "not_admin", 409)
+    projects = _projects(db, [uid]).get(uid, [])
+    if {p["id"] for p in projects} - {str(k) for k in keep}:
+        return {**_error(response, "has_projects", 409), "projects": projects}
     user.platform_role = "client"
     was_disabled = user.disabled_at is not None
     user.disabled_at = None  # отключение относилось к роли админа; иначе человек не войдет и как клиент
@@ -217,7 +255,7 @@ def remove_admin(user_id: str, response: Response, admin: Admin = Depends(requir
     totp_removed = mfa.reset(db, uid)  # приложение TOTP относилось к роли; при новой выдаче подключат заново
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount
     access.audit(db, admin.user, "admin.revoke", uid, sessions_ended=ended, login_restored=was_disabled,
-                 totp_removed=totp_removed)
+                 totp_removed=totp_removed, **({"kept_projects": [p["id"] for p in projects]} if projects else {}))
     db.commit()
     known_sessions.forget_user(uid)  # приоритет в ограничителях снимается сразу (Issue #715)
     return None

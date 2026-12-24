@@ -3,6 +3,7 @@ import "../../styles/analytics.css";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, ContributionTop, DateRange, MetricPeriods, TrafficSources } from "../../api/types";
+import { useSiteOff } from "../../auth/session";
 import { deltaView } from "../../change";
 import { errorText } from "../../errors";
 import { DayChart } from "../../ui/DayChart";
@@ -10,7 +11,7 @@ import { Hint, Section } from "../../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../../ui/KpiTile";
 import { ErrorState, fmtDate, LoadingBlock, sentence, useAsync, type Async } from "../../ui/kit";
 import { SortTable, type SortColumn } from "../../ui/SortTable";
-import { fmtValue, NO_DATA, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analyticsModel";
+import { fmtValue, NO_DATA, WHY_BELOW, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analyticsModel";
 import { useSetupWhy, useStopWhy } from "../setupWhy";
 import { needsConnectLink } from "../siteHealthModel";
 import { FreshNow } from "../FreshNow";
@@ -52,6 +53,7 @@ export function Overview({ period, range, system, scope, google, support, openTa
   const states: Record<SiteSource, Load<MetricPeriods | null>> = { search, goals, google_search: gsearch, google_traffic: gtraffic };
   const sources = <SourcesMini period={period} range={r ?? null} system={system} scope={scope} support={support} openTab={openTab} />;
   const markers = marks.status === "ready" ? marks.data : null;
+  const off = useSiteOff();
   return (
     <div className="stack-lg">
       {scope === "site" ? (
@@ -65,7 +67,7 @@ export function Overview({ period, range, system, scope, google, support, openTa
       ) : (
         <WhatChanged period={period} range={range} system={support ? "yandex" : system} />
       )}
-      {scope === "site" && (
+      {scope === "site" && !off && (
         <Section title="Сейчас на сайте">
           <FreshNow system={system} google={google} />
         </Section>
@@ -122,8 +124,10 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
   const failed = used.filter((s) => states[s].status === "error");
   const stops = used.map((s) => { const st = states[s]; return { key: s, reason: st.status === "ready" && st.data && periodNotes(st.data).blocked ? st.data.reason : null }; });
   const setupWhy = useSetupWhy(stops, true);
+  // сайт отключен: у источника без чисел «нет данных» без причины, ссылки и срока (№1206, замечание 46)
+  const off = useSiteOff();
   const notes: SourceNote[] = [];
-  for (const s of used) {
+  for (const s of off ? [] : used) {
     const st = states[s];
     if (st.status !== "ready" || !st.data) continue;
     const n = periodNotes(st.data);
@@ -149,7 +153,7 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
           // плитка без дней остается на месте с «нет данных» (неполный период: часть показателей с числами)
           m?.blocked && models.every((x) => x.def.source !== def.source || x.m?.blocked) ? (
             models.findIndex((x) => x.def.source === def.source) === i ? (
-              <KpiTile key={def.source} label={SOURCE_TITLE[def.source]} value={NO_DATA} foot={def.origin} warn="причина ниже" data={{ source: def.source, blocked: "true" }} />
+              <KpiTile key={def.source} label={SOURCE_TITLE[def.source]} value={NO_DATA} foot={def.origin} warn={off ? undefined : WHY_BELOW} data={{ source: def.source, blocked: "true" }} />
             ) : null
           ) :
           state.status === "loading" ? (
@@ -163,7 +167,7 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
               spark={m?.spark}
               lowerIsBetter={def.lowerIsBetter}
               foot={m?.foot ?? def.origin}
-              warn={state.status === "error" ? "не загрузилось" : m?.warn}
+              warn={state.status === "error" ? "не загрузилось" : off && m?.warn === WHY_BELOW ? undefined : m?.warn}
               selected={sel?.def.id === def.id}
               onSelect={m?.chartable ? () => setPicked(def.id) : undefined}
               data={{ source: def.source, metric: def.key }}
@@ -219,7 +223,7 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
             </p>
           </>
         ) : (
-          <p className="small" data-role="chart-empty">Чисел по дням за период «{periodLabel(period, range)}» нет: причина у источника выше.</p>
+          <p className="small" data-role="chart-empty">Чисел по дням за период «{periodLabel(period, range)}» нет{off ? "" : ": причина у источника выше"}.</p>
         )}
       </Section>
       {sources}
@@ -306,11 +310,15 @@ const yandexScopeTiles = (scope: Exclude<Scope, "site">): TileDef[] => {
 
 function ScopeOverview({ scope, period, system, google, support, contrib, yandex, markers: marks }: { scope: Exclude<Scope, "site">; period: AnalyticsPeriod; system: System; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null>; yandex: Load<MetricPeriods | null>; markers: ChartMarkers | null }) {
   const [picked, setPicked] = useState<string | null>(null);
+  const off = useSiteOff();
   if (contrib.status === "loading") return <LoadingBlock rows={3} label="Загружаем числа по материалам" />;
   if (contrib.status === "error") return <ErrorState title="Не удалось загрузить числа по материалам" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
   const c = contrib.data;
-  const { tiles, notes } = c ? scopeTiles(c, scope, system, support ? { gsc: false, ga4: false } : google) : { tiles: [] as TileModel[], notes: [] as SourceNote[] };
-  if (c && c.status !== "ok" && c.reason && !c.google_search && !c.metrika) notes.unshift({ source: SCOPE_LABEL[scope], text: contribReason(c.reason), connect: false });
+  const { tiles, notes: why } = c ? scopeTiles(c, scope, system, support ? { gsc: false, ga4: false } : google) : { tiles: [] as TileModel[], notes: [] as SourceNote[] };
+  // сайт отключен: строку закрытого источника не показываем, на плитке «нет данных»
+  const closed = new Set(off ? tiles.filter((t) => t.blocked).map((t) => t.label) : []);
+  const notes = why.filter((n) => !closed.has(n.source));
+  if (c && c.status !== "ok" && c.reason && !c.google_search && !c.metrika && !off) notes.unshift({ source: SCOPE_LABEL[scope], text: contribReason(c.reason), connect: false });
   // свои даты начаты до выхода первой статьи: дни до нее не наши, суммы с первой статьи
   if (c?.data_from) notes.unshift({ source: SCOPE_LABEL[scope], text: `числа по статьям с ${fmtDate(c.data_from)}: со дня выхода первой статьи, раньше дни не наши.`, connect: false });
   // свои даты по «сегодня»: последние три дня сервисы еще уточняют, сумма по последний окончательный день (решение 934)
@@ -326,7 +334,7 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
         return { d, m: noneCovered ? { ...m, value: NO_DATA, delta: null, warn: "у всех статей есть дни вне охвата" } : m };
       })
     : [];
-  if (system !== "google" && y) notes.push(...yandexScopeNotes(y, fmtDate));
+  if (system !== "google" && y && !(off && y.status !== "ok" && y.status !== "error")) notes.push(...yandexScopeNotes(y, fmtDate));
   const yLoading = system !== "google" && yandex.status === "loading";
   const yFailed = system !== "google" && yandex.status === "error" ? yandex : null;
   const chartable = yTiles.filter((t) => t.m.chartable);
@@ -342,7 +350,7 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
             <KpiTile key={d.id} label={d.label} value={m.value} delta={m.delta} spark={m.spark} foot={m.foot} warn={m.warn} selected={sel?.d.id === d.id} onSelect={m.chartable ? () => setPicked(d.id) : undefined} data={{ source: "search", metric: d.key, scope }} />
           ))}
           {tiles.map((t) => (
-            <KpiTile key={t.id} label={t.label} value={t.value} foot={t.foot} warn={t.warn} data={t.blocked ? { source: t.source, blocked: "true", scope } : { source: t.source, metric: t.metric, scope }} />
+            <KpiTile key={t.id} label={t.label} value={t.value} foot={t.foot} warn={off && t.warn === WHY_BELOW ? null : t.warn} data={t.blocked ? { source: t.source, blocked: "true", scope } : { source: t.source, metric: t.metric, scope }} />
           ))}
         </KpiRow>
       )}
@@ -427,8 +435,10 @@ function SourcesMini({ period, range, system, scope, support, openTab }: { perio
 function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   const blocked = trafficBlocked(t);
   const lead = useStopWhy("goals", blocked ? t.reason : null);
+  const off = useSiteOff();
+  if (off && !t.total) return <p className="small">Нет данных.</p>;
   if (lead) return <p className="small">{sentence(lead.note)} <Link to={lead.to}>{lead.label}</Link></p>;
-  if (blocked) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <Link to="/connect">Открыть «Подключения»</Link></>}</p>;
+  if (blocked && !off) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <Link to="/connect">Открыть «Подключения»</Link></>}</p>;
   // при «Яндекс» и «Google» только строка поиска этой системы (визиты по последнему переходу Метрики, решение 879)
   const engine = system === "all" ? null : ENGINE_ROW[system];
   const total = t.total?.visits ?? null;
@@ -463,12 +473,13 @@ function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
 }
 
 function TopArticles({ system, scope, google, support, contrib }: { system: System; scope: Scope; google: GoogleShown; support: boolean; contrib: Load<ArticlesContribution | null> }) {
+  const off = useSiteOff();
   const body = (() => {
     if (contrib.status === "loading") return <LoadingBlock rows={4} label="Загружаем статьи" />;
     if (contrib.status === "error") return <ErrorState title="Не удалось загрузить статьи" hint={errorText(contrib.error)} onRetry={contrib.retry} />;
     const c = contrib.data;
     if (!c) return null;
-    if (c.status !== "ok") return <p className="small">{contribReason(c.reason)}</p>;
+    if (c.status !== "ok") return <p className="small">{off ? "Нет данных." : contribReason(c.reason)}</p>;
     const g = !support && google.gsc && system !== "yandex" && c.google_search?.status === "ok";
     // визиты и заявки Метрики через статьи по системам не делятся (все поисковые системы вместе): только при «Все системы»
     const m = system === "all" && c.metrika?.status === "ok";
@@ -483,7 +494,7 @@ function TopArticles({ system, scope, google, support, contrib }: { system: Syst
       }
       const src = system === "google" ? "google_search" : "metrika";
       const b = c[src];
-      const why = !b || b.status === "ok" ? "" : ` ${contribReason(b.reason, src)}`;
+      const why = off || !b || b.status === "ok" ? "" : ` ${contribReason(b.reason, src)}`;
       return <p className="small" data-role="unsupported">{system === "google" ? "Чисел Google по статьям нет." : "Чисел Метрики по статьям нет."}{why}</p>;
     }
     const cols: SortColumn<ContributionTop>[] = [

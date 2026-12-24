@@ -157,10 +157,11 @@ def remember_days_safely(factory, client_id, source: str, subject: str, days: di
 
 # ---------- чтение и периоды ----------
 
-def _day_rows(db: Session, client_id, source: str, subject: str, first: date, last: date) -> dict:
+def day_rows(db: Session, client_id, source: str, subject: str | None, first: date, last: date,
+             grain: str = GRAIN) -> dict:
     rows = db.scalars(select(SiteMetricHistory).where(
         SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == source,
-        SiteMetricHistory.subject == subject, SiteMetricHistory.grain == GRAIN,
+        SiteMetricHistory.subject == subject, SiteMetricHistory.grain == grain,
         SiteMetricHistory.day >= first, SiteMetricHistory.day <= last))
     return {r.day: r for r in rows}
 
@@ -368,7 +369,7 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
             body["reason"] = "too_early"  # меньше 28 дней с начала: средний месяц из нескольких дней не строим
             if start <= last:
                 # итога нет, но дни с начала работы график показать может (Issue #808)
-                body["days"] = day_points(key, _day_rows(db, client_id, key, subject, start, last), start, last, site)
+                body["days"] = day_points(key, day_rows(db, client_id, key, subject, start, last), start, last, site)
             return body
         oldest = db.scalar(select(SiteMetricHistory.day).where(
             SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == key,
@@ -377,7 +378,7 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
         if oldest is not None and start < oldest:
             body["reason"] = "start_before_history"  # начало раньше всей прочитанной истории (глубина догрузки)
             return body
-        rows = _day_rows(db, client_id, key, subject, start, last)
+        rows = day_rows(db, client_id, key, subject, start, last)
         cur = _per_month(key, aggregate(key, rows, start, last, site))
         body["current"] = cur
         body["days"] = day_points(key, rows, start, last, site)
@@ -395,7 +396,7 @@ def periods(db: Session, client_id, key: str, period: str, start: date | None = 
         else:
             n = PERIODS[period]
             first = last - timedelta(days=n - 1)
-        rows = _day_rows(db, client_id, key, subject, first - timedelta(days=n), last)
+        rows = day_rows(db, client_id, key, subject, first - timedelta(days=n), last)
         cur = aggregate(key, rows, first, last, site)
         prev = aggregate(key, rows, first - timedelta(days=n), first - timedelta(days=1), site)
         body["current"], body["previous"] = cur, prev
@@ -476,7 +477,7 @@ def needed_range(db: Session, client_id, source: str, subject: str, today: date)
         SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == source,
         SiteMetricHistory.subject == subject, SiteMetricHistory.grain == GRAIN)
         .order_by(SiteMetricHistory.day.desc()).limit(1))
-    have = _day_rows(db, client_id, source, subject, first, end)
+    have = day_rows(db, client_id, source, subject, first, end)
     need = [first + timedelta(days=i) for i in range(DEPTH_DAYS) if first + timedelta(days=i) not in have]
     need += set().union(*reread_days(have, end))
     if not need:

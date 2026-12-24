@@ -3,6 +3,7 @@
 # Команды:
 #   run                 копия базы echo и каталогов /var/lib/echo/clients и /var/lib/echo/admin (выписки, если есть), шифрование age, отправка в Beget S3,
 #                       МАНИФЕСТ комплекта последним объектом (решение 97), ротация
+#   sweep               убрать остатки убитого запуска (SIGKILL, нехватка памяти): вызывает systemd после каждой остановки службы echo-backup
 #   sets                метки завершенных комплектов в хранилище, от новых к старым (только чтение; нужно, чтобы выбрать комплект для restore-set)
 #   verify-remote       проверка, что свежий ЗАВЕРШЕННЫЙ комплект (манифест, база и файлы одного запуска) лежит в хранилище и читается (расшифровать без приватного ключа нельзя)
 #   selftest KEYFILE    полный круг на пробной базе: копия, шифрование, отправка, скачивание, расшифровка, восстановление, сверка
@@ -46,6 +47,9 @@ die() { log "ОШИБКА: $*"; exit 1; }
 if [[ "${1:-}" == --conf ]]; then [[ $# -ge 3 ]] || die "--conf FILE команда"; CONF=$2; shift 2; fi
 install -d -m 0700 -o root -g root "$LOCKDIR"   # каталог только root: чужой пользователь не подложит файл блокировки
 exec 9>"$LOCKDIR/echo-backup.lock"
+if [[ "${1:-}" == sweep ]]; then   # уборка после остановки службы долго не ждет: занятую блокировку держит живая команда, остатки уберет следующая копия
+  flock -w 60 9 || { log "уборка пропущена: идет другая копия"; exit 0; }
+fi
 flock -w 600 9 || die "другая копия еще выполняется"
 install -d -m 0700 -o root -g root "$DIR"
 
@@ -97,17 +101,21 @@ upload() {  # локальный файл -> подкаталог хранили
   [[ "$want" == "$got" ]] || die "размер в хранилище ($got) не равен локальному ($want): $name"
 }
 
+no_signals() { trap '' HUP INT TERM; }   # первой командой каждой ловушки EXIT: второй сигнал не обрывает уборку на середине (Issue #415)
 PLAIN=""   # открытый дамп текущего запуска (каталог root 0700); убирается при любом выходе и при сигнале (аудит A5-06), а оставшийся от убитого запуска (SIGKILL) убирает sweep_stale
 drop_plain() { [[ -z "$PLAIN" ]] || { shred -u -- "$PLAIN" 2>/dev/null || rm -f -- "$PLAIN"; }; PLAIN=""; }
-sweep_stale() {  # остатки запуска, убитого без ловушки (SIGKILL, OOM, обесточивание): открытые дампы и каталог с секретом; вызывается под общей блокировкой, чужих запусков нет
-  local f
+sweep_stale() {  # остатки запуска, убитого без ловушки (SIGKILL, OOM, обесточивание): открытые дампы, каталог с секретом, скачанные части комплектов; вызывается под общей блокировкой, чужих запусков нет
+  local f fd
   for f in "$DIR"/plain.*; do
     [[ -f "$f" && ! -L "$f" ]] || continue
     shred -u -- "$f" 2>/dev/null || rm -f -- "$f"; log "удален открытый дамп от прерванного запуска: $(basename "$f")"
   done
-  for f in "$DIR"/.stage.*; do
+  for f in "$DIR"/.stage.* "$DIR"/.verify.* "$DIR"/.restore.* "$DIR"/.drill.*; do
     [[ -d "$f" && ! -L "$f" ]] || continue
-    rm -rf -- "$f"; log "удален промежуточный каталог от прерванного запуска: $(basename "$f")"
+    # drill-restore после скачивания идет без общей блокировки, но держит блокировку самого каталога: живую проверку не трогаем
+    { exec {fd}<"$f"; } 2>/dev/null || continue   # проверка закончилась и убрала каталог сама между двумя строками
+    if flock -n "$fd"; then rm -rf -- "$f"; log "удален промежуточный каталог от прерванного запуска: $(basename "$f")"; fi
+    exec {fd}<&-
   done
   return 0
 }
@@ -364,6 +372,9 @@ conf_without_verify() {  # настройки без строки BACKUP_AGE_VER
 
 cmd=${1:-}
 case "$cmd" in
+  sweep)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    sweep_stale ;;
   run)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     # Незаконченное восстановление: копия пустой базы стала бы последней в хранилище (аудит A5-04). После переключения баз launch-setup.sh пишет switched=1.
@@ -378,6 +389,7 @@ case "$cmd" in
     # (нет читаемого манифеста) удаляются; локальные копии прореживаются и тогда, когда хранилище недоступно, отправка упала и запуск
     # завершился ошибкой. Блокировка (fd 9) снимается завершением процесса. Сигнал завершает запуск (код 129, 130, 143), а не продолжает его после уборки.
     run_exit() {   # код выхода команды не меняется: ловушка EXIT его сохраняет
+      no_signals
       drop_plain
       [[ -z "$stage" ]] || rm -rf -- "$stage"; stage=""
       (( run_ok )) || rm -f -- "$DIR/last-ok.tmp"   # недописанные файлы этого запуска (нет читаемого манифеста) убирает prune_local
@@ -439,7 +451,8 @@ case "$cmd" in
     done <<< "$all" ;;
   verify-remote)
     [[ $# -eq 1 ]] || die "лишние аргументы"
-    tmp=$(mktemp -d "$DIR/.verify.XXXXXX"); trap 'rm -rf -- "$tmp"' EXIT   # рядом с копиями: части комплекта скачиваются целиком
+    tmp=$(mktemp -d "$DIR/.verify.XXXXXX"); trap 'no_signals; rm -rf -- "$tmp"' EXIT   # рядом с копиями: части комплекта скачиваются целиком
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
     fetch_set latest "$tmp" 1 1
     for part in db files; do head -c 22 "$tmp/$part.age" | grep -q '^age-encryption.org/' || die "скачанный файл (${MF[$part]}) не в формате age"; done
     # Объекты новее последнего манифеста это остаток прерванной копии: в комплект они не входят
@@ -456,14 +469,13 @@ case "$cmd" in
     key=$2; [[ -f "$key" ]] || die "нет файла ключа"
     [[ "$(age-keygen -y "$key")" == "$RECIPIENT" ]] || die "этот приватный ключ не подходит к публичному в $CONF"
     src=echo_selftest_src; dst=echo_selftest_dst; FAILED_DB=caller   # пробные базы удаляет cleanup
-    tmp=$(mktemp -d)
-    cleanup() { drop_plain; pg dropdb --if-exists "$src" >/dev/null 2>&1 || true; pg dropdb --if-exists "$dst" >/dev/null 2>&1 || true
+    ts=selftest-$(stamp); tmp=$(mktemp -d)   # ts до ловушки: она его читает
+    cleanup() { no_signals; drop_plain; pg dropdb --if-exists "$src" >/dev/null 2>&1 || true; pg dropdb --if-exists "$dst" >/dev/null 2>&1 || true
                 rclone deletefile "$REMOTE/selftest/$ts.dump.age" >/dev/null 2>&1 || true; rclone deletefile "$REMOTE/selftest/$ts.dump.age.sha256" >/dev/null 2>&1 || true
                 rm -rf -- "$tmp"; }
     trap cleanup EXIT
     trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM   # сигнал завершает команду, уборка (в том числе открытого дампа) в EXIT
     sweep_stale
-    ts=selftest-$(stamp)
     pg dropdb --if-exists "$src"; pg dropdb --if-exists "$dst"; pg createdb "$src"
     pg psql -X -q -v ON_ERROR_STOP=1 -d "$src" <<'SQL'
 CREATE TABLE canary(id int PRIMARY KEY, note text, at timestamptz DEFAULT '2026-12-09 12:00+00');
@@ -553,10 +565,12 @@ SQL
   drill-init)  # включение (решение 75): отдельный ключ проверки; ключ владельца не затрагивается; повтор ничего не меняет
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -d "$SECRET_DIR" && ! -L "$SECRET_DIR" ]] || die "$SECRET_DIR не каталог или симлинк"
+    KEY_TMP=""; CONF_TMP=""
+    trap 'no_signals; [[ -z "$KEY_TMP" ]] || rm -f -- "$KEY_TMP"; [[ -z "$CONF_TMP" ]] || rm -f -- "$CONF_TMP"' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM   # сигнал завершает команду (уборка в EXIT); прервано между ключом и настройками: повтор drill-init закончит
     if [[ -e "$VERIFY_KEY" || -L "$VERIFY_KEY" ]]; then
       [[ -f "$VERIFY_KEY" && ! -L "$VERIFY_KEY" && $(stat -c '%U:%a' "$VERIFY_KEY") == root:600 ]] || die "$VERIFY_KEY не обычный файл root 0600, не изменен"
     else
-      CONF_TMP=""; trap '[[ -z "${KEY_TMP:-}" ]] || rm -f -- "$KEY_TMP"; [[ -z "${CONF_TMP:-}" ]] || rm -f -- "$CONF_TMP"' EXIT HUP TERM INT
       KEY_TMP=$(mktemp "$SECRET_DIR/.verify-key.XXXXXX")
       age-keygen > "$KEY_TMP" 2>/dev/null || die "age-keygen не создал ключ"
       ln -T "$KEY_TMP" "$VERIFY_KEY" 2>/dev/null || die "ключ проверки появился во время создания, не перезаписан"
@@ -565,13 +579,13 @@ SQL
     pub=$(age-keygen -y "$VERIFY_KEY")
     [[ "$pub" =~ ^age1[a-z0-9]{50,}$ && "$pub" != "$RECIPIENT" ]] || die "ключ проверки неверного вида или совпадает с ключом владельца"
     if [[ "$VERIFY" == "$pub" ]]; then log "drill-init: проверка уже включена"; exit 0; fi
-    CONF_TMP=""; trap '[[ -z "${CONF_TMP:-}" ]] || rm -f -- "$CONF_TMP"' EXIT HUP TERM INT
     conf_without_verify; printf 'BACKUP_AGE_VERIFY_RECIPIENT=%s\n' "$pub" >> "$CONF_TMP"
     mv -T "$CONF_TMP" "$CONF"; CONF_TMP=""
     log "drill-init: ключ проверки создан, новые копии шифруются на ключ владельца и на ключ проверки; для первой проверки нужна новая копия (backup-run)" ;;
   drill-off)  # возврат к прежней модели: ключ проверки уничтожается, новые копии только на ключ владельца
     [[ $# -eq 1 ]] || die "лишние аргументы"
-    CONF_TMP=""; trap '[[ -z "${CONF_TMP:-}" ]] || rm -f -- "$CONF_TMP"' EXIT HUP TERM INT
+    CONF_TMP=""; trap 'no_signals; [[ -z "$CONF_TMP" ]] || rm -f -- "$CONF_TMP"' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM   # прервано между настройками и ключом: status покажет «рассогласован», повтор drill-off закончит
     conf_without_verify; mv -T "$CONF_TMP" "$CONF"; CONF_TMP=""
     if [[ -e "$VERIFY_KEY" && ! -L "$VERIFY_KEY" ]]; then shred -u "$VERIFY_KEY" 2>/dev/null || rm -f -- "$VERIFY_KEY"; fi
     pg dropdb --if-exists --force "$DRILL_DB" >/dev/null 2>&1 || true
@@ -586,7 +600,9 @@ SQL
     fi
     drill_key_check
     tmp=$(mktemp -d "$DIR/.drill.XXXXXX"); keep=0; FAILED_DB=caller   # база echo_drill при сбое удаляется ловушкой ниже (решение 75); рядом с копиями, а не в /tmp: архив файлов скачивается целиком
-    trap '[[ $keep == 1 ]] || pg dropdb --if-exists --force "$DRILL_DB" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
+    trap 'no_signals; [[ $keep == 1 ]] || pg dropdb --if-exists --force "$DRILL_DB" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+    exec {drill_fd}<"$tmp"; flock -n "$drill_fd" || die "каталог проверки занят"   # признак живой проверки для sweep_stale: общая блокировка ниже отпускается
     pg dropdb --if-exists --force "$DRILL_DB"   # остаток прежней проверки
     rm -f -- "$DIR/drill-pending"
     fetch_set latest "$tmp" 1 1; dbname=${MF[db]}; flname=${MF[files]}
@@ -651,7 +667,7 @@ SQL
   restore)
     [[ $# -eq 4 ]] || die "использование: restore FILE KEYFILE DBNAME"
     ok=0
-    trap '[[ $ok == 1 || -z "$RESTORE_DB" || -n "$KEPT_DB" ]] || keep_failed_db "$RESTORE_DB" "прервано"' EXIT
+    trap 'no_signals; [[ $ok == 1 || -z "$RESTORE_DB" || -n "$KEPT_DB" ]] || keep_failed_db "$RESTORE_DB" "прервано"' EXIT
     trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
     restore_into "$2" "$3" "$4"
     ok=1
@@ -666,6 +682,7 @@ SQL
     # Сбой или сигнал ДО восстановления базы: созданный каталог файлов удаляется. После начала восстановления базы (RESTORE_DB)
     # ничего не удаляется: база помечается «не завершено», каталог файлов (уже распакован и проверен) остается (аудит A5-01).
     restore_set_exit() {
+      no_signals
       rm -rf -- "$tmp"
       [[ $ok == 1 ]] && return 0
       if [[ -n "$RESTORE_DB" ]]; then
@@ -678,6 +695,8 @@ SQL
     trap restore_set_exit EXIT
     trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM   # сигнал завершает команду (уборка в EXIT), а не продолжает ее после уборки
     fetch_set "$2" "$tmp" 0 0
+    # Записи last-ok на новом сервере нет: сумму сверяет человек с журналом «Контроль резервных копий» в GitHub (Issue #410, docs/BACKUP.md)
+    log "комплект ${MF[set]}: manifest_sha256=$(sha_of "$tmp/manifest"); сверьте с журналом «Контроль резервных копий» за тот же день"
     fits=0
     while IFS= read -r pub; do   # в файле может быть несколько ключей (владельца и проверки): подходит любой
       [[ "$pub" =~ ^age1[a-z0-9]{50,}$ ]] || continue
@@ -699,5 +718,5 @@ SQL
     ok=1
     table_digest "$rdb"
     log "комплект ${MF[set]} восстановлен: база $rdb (схема ${MF[schema]}), файлы $fdir; база снята $(date -u -d "@${MF[db_at]}" +%FT%TZ), файлы $(date -u -d "@${MF[files_at]}" +%FT%TZ)$([[ "${MF[tar_code]}" == 0 ]] || printf ', файлы менялись при копировании')" ;;
-  *) die "команды: run | sets | verify-remote | protect-check | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME | restore-set СЕТ KEYFILE DBNAME FILESDIR | drill-init | drill-off | drill-restore | drill-finish ЭТАП КОД" ;;
+  *) die "команды: run | sweep | sets | verify-remote | protect-check | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME | restore-set СЕТ KEYFILE DBNAME FILESDIR | drill-init | drill-off | drill-restore | drill-finish ЭТАП КОД" ;;
 esac

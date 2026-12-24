@@ -3,7 +3,12 @@ target-version = "py314"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "I"]
+# B, PLE, ASYNC, DTZ, T10 (решение __PR__): частые ошибки Python, которые видно без запуска: функция в цикле запомнила не ту
+# переменную, общий список в значении по умолчанию, время без часового пояса, забытая остановка отладчика.
+select = ["E", "F", "I", "B", "PLE", "ASYNC", "DTZ", "T10"]
+# В ignore то, что у нас принято или не ошибка: Depends() в маршрутах (B008), zip и цикл без пометок (B905, B007),
+# широкое исключение в тестах (B017), даты без времени (DTZ001, DTZ007, DTZ011), невидимые знаки в проверках текста (PLE25).
+ignore = ["B007", "B008", "B017", "B905", "DTZ001", "DTZ007", "DTZ011", "PLE2502", "PLE2515"]
 
 [tool.ruff.lint.per-file-ignores]
 "echo_api/publishing/*.py" = ["E501"]  # длинные русские строки документации и сообщений
@@ -39,6 +44,7 @@ select = ["E", "F", "I"]
 "echo_api/weekly_report*.py" = ["E501"]
 "echo_api/weekly_signals.py" = ["E501"]  # длинные русские тексты причин и пояснений
 "echo_api/search_updates.py" = ["E501"]
+"tests/test_site_setup_repo.py" = ["F811"]  # фикстуры world и write_on взяты из test_site_setup.py
 "tests/test_weekly_report*.py" = ["E501", "F811"]
 "tests/test_notify_report.py" = ["E501", "F811"]  # F811: фикстуры test_weekly_report подключены импортом
 "tests/test_weekly_signals.py" = ["E501", "F811"]  # F811: фикстуры test_weekly_report подключены импортом

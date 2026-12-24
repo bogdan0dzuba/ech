@@ -117,9 +117,6 @@ def plans(db: Session, client_ids) -> dict[uuid.UUID, dict]:
     return out
 
 
-COMMERCE = ("registered", "trial", "active", "suspended", "ended", "internal")
-
-
 def commerce_of(status: str | None, internal: bool, plan: dict | None, on=None) -> str:
     """Коммерческий статус клиента (решение 945, п. 4): завершено и приостановлено старше отметки внутреннего проекта;
     пакет, который еще не начался, это «зарегистрирован»; срок прошел, а нового пакета нет, это «завершено».

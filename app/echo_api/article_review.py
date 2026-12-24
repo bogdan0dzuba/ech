@@ -272,7 +272,7 @@ def collected(db: Session, client_id, end: date) -> bool:
     open_sources = {}
     if ac._metrika_gate(site, conns.get(db, client_id)) is None:
         open_sources["metrika"] = str(site.metrika_counter_id or "")
-    if ac._google_gate(site, conns.get(db, client_id, provider=conns.GOOGLE)) is None:
+    if sh.gsc_closed(site, conns.get(db, client_id, provider=conns.GOOGLE)) is None:
         open_sources["google_search"] = site.gsc_site_url
     for source, subject in open_sources.items():
         mine = (ArticleDay.client_id == client_id, ArticleDay.source == source, ArticleDay.subject == subject[:300],

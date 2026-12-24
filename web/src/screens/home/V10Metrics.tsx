@@ -10,7 +10,7 @@ import { SumTile } from "./Summary";
 import { fmtDate, sentence } from "../../ui/kit";
 import { useSetupWhy } from "../setupWhy";
 import { periodNotes, periodRange } from "../analyticsModel";
-import { chartMarkers, seriesOf, siteTile, siteTileDefs, type GoogleShown, type SiteSource } from "../analytics/overviewModel";
+import { chartMarkers, seriesOf, sinceTotal, siteTile, siteTileDefs, type GoogleShown, type SiteSource } from "../analytics/overviewModel";
 import { V10Traffic } from "./V10Traffic";
 import { BlockError, useBlock } from "./block";
 
@@ -64,7 +64,9 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   const dataOf = (s: (typeof states)[SiteSource]) => ((s.status === "ready" || s.status === "loading") && s.data ? s.data : null);
   const [gd, sd, gsc] = [dataOf(goals), dataOf(search), dataOf(gs)];
   // Итог периода; у неполного периода сервер отдает current без чисел, это не итог
-  const total = (d: MetricPeriods, key: string) => d.status === "ok" && d.current?.values[key] != null;
+  // у нового счетчика итог считается с даты начала чисел (замечание 44)
+  const since = (d: MetricPeriods, key: string) => { const def = defs.find((x) => x.key === key); return def !== undefined && sinceTotal(def, d) !== null; };
+  const total = (d: MetricPeriods, key: string) => (d.status === "ok" && d.current?.values[key] != null) || since(d, key);
   const byDay = (d: MetricPeriods, key: string) => seriesOf(d, key).current.some((v) => v !== null);
   const pick = (has: (d: MetricPeriods, key: string) => boolean) => ({
     yandex: defaults.some((id) => { const [src, key] = id.split(":"); const d = src === "goals" ? gd : sd; return d !== null && has(d, key); }),
@@ -157,7 +159,7 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
           }
           return <KpiTile key={def.id} label={def.label} value={model?.value ?? "нет данных"}
             busy={state.status === "loading"} delta={model?.delta} spark={model?.spark}
-            lowerIsBetter={def.lowerIsBetter} foot={`${model?.foot ?? def.origin}${data?.current && def.source.startsWith("google_") ? ` · ${periodRange(data.current, fmtDate)}` : ""}${period === "start" && data?.current ? ", без контрольного сравнения" : ""}`}
+            lowerIsBetter={def.lowerIsBetter} foot={`${model?.foot ?? def.origin}${data?.current && def.source.startsWith("google_") && !since(data, def.key) ? ` · ${periodRange(data.current, fmtDate)}` : ""}${period === "start" && data?.current ? ", без контрольного сравнения" : ""}`}
             warn={state.status === "error" ? "Не удалось загрузить" : model?.warn}
             selected={selected?.def.id === def.id}
             onSelect={model?.chartable ? () => setPicked(def.id) : undefined}

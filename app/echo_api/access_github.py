@@ -164,7 +164,8 @@ def page_state(db: Session, client_id, link: dict) -> dict | None:
 def staff_state(db: Session, client_id, link: dict | None) -> dict:
     """Строка «Сайт на GitHub» карточки сотрудника. None: шага у клиента нет. repo: по имени видно, что клиент подключил
     не тот репозиторий. next: кто делает следующий шаг после подключения: study (кабинет изучит репозиторий, когда
-    откроют экран), confirm (сотрудник подтверждает вид статей), team (подтверждает команда Echo AI)."""
+    откроют экран), confirm (сотрудник подтверждает вид статей), article (в репозитории нет ни одной статьи,
+    адрес проверить не на чем), team (подтверждает команда Echo AI)."""
     offer = _offer(db, client_id)
     if offer is None or service_hold.is_held(db, client_id):
         return {"github": None}
@@ -176,10 +177,7 @@ def staff_state(db: Session, client_id, link: dict | None) -> dict:
     out = {"status": status, "reason": reason, "main": offer == "main", "repo": None, "next": None}
     if status == "connected" and row is not None:
         out["repo"] = row.repo
-        if ra.state(db, client_id) == "no_format":
-            proposal = row.format_proposal
-            out["next"] = ("study" if not isinstance(proposal, dict)
-                           else "confirm" if proposal.get("confidence") == "high" else "team")
+        out["next"] = ra.format_wait(row) if ra.state(db, client_id) == "no_format" else None
     return {"github": out}
 
 
@@ -274,7 +272,8 @@ def choices(body: Secret, request: Request, db: Session = Depends(get_db)):
     got = _choice(request, link)
     if got is None:
         return _error("no_choice", 404)
-    return {"items": [c.to_json() for c in got.items], "more": got.more, "whole_account": got.whole}
+    return {"items": [c.to_json() for c in got.items], "more": got.more, "whole_account": got.whole,
+            "hidden": got.hidden}
 
 
 @subrouter.post("/choose")
@@ -417,8 +416,8 @@ def _finish(request: Request, db: Session, gateway: app_gh.Gateway, checker: ra.
     if late is not None:
         return ended("failed", late)
     try:
-        found, whole = flow.find_repos(gateway, query, host)
-        if len(found) == 1 and not whole:
+        found, whole, hidden = flow.find_repos(gateway, query, host)
+        if len(found) == 1 and not whole and not hidden:
             _connect(db, checker, link, found[0], attempt, host)
             return "ok", {**extra, "study": (link["client_id"], link["created_by"])}
     except ra.ConnectError as e:
@@ -427,5 +426,5 @@ def _finish(request: Request, db: Session, gateway: app_gh.Gateway, checker: ra.
             return e.code, extra
         return ended("failed", e.code)
     extra["choice"] = flow._fit_choice(link["client_id"], str(link["id"]), found, whole, attempt, host,  # noqa: SLF001
-                                       version=ra.LINK_CONSENT_VERSION)
+                                       version=ra.LINK_CONSENT_VERSION, hidden=hidden)
     return ended("choosing", "choose")

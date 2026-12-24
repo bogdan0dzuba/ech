@@ -33,6 +33,7 @@ from echo_api import article_opportunities as ao
 from echo_api import article_results as ar
 from echo_api import article_review, lead_goals, metric_days
 from echo_api import connections as conns
+from echo_api import site_health as sh
 from echo_api.models import (
     Article,
     ArticleWindow,
@@ -104,7 +105,7 @@ def _period(db: Session, client_id, pid, published_on: date | None, published_at
         ArticleWindowPage.publication_id == pid))]
     lead_ids = lead_goals.chosen(site) if site is not None else []
     leads_set = lead_goals.fingerprint(lead_ids) if lead_ids else None
-    g_reason = ac._google_gate(site, gconn)
+    g_reason = sh.gsc_closed(site, gconn)
     if g_reason is None and (span[1] - span[0]).days + 1 > ac.GSC_MAX_DAYS:
         g_reason = "start_before_history"
     after_period = published_on is None or published_on > span[1]

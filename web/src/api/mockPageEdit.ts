@@ -5,20 +5,20 @@ const SITE = "https://example.ru/blog/";
 const at = "2026-12-20T09:00:00+00:00";
 
 export const demoEdit = (over: Partial<PageEditItem> = {}): PageEditItem => ({
-  id: "e1", kind: "edit", url: `${SITE}kak-vybrat-kuhnyu/`, status: "verified", error: null, before_title: "Кухни", after_title: "Как выбрать кухню: таблица размеров",
+  id: "e1", kind: "edit", url: `${SITE}kak-vybrat-kuhnyu/`, status: "verified", error: null, before_title: "Кухни", after_title: "Как выбрать кухню: таблица размеров", search_title: false, other_titles: [],
   before_description: "Статья о кухнях", after_description: "Размеры шкафов и техники на одном листе", link: null, preview_sha: "a".repeat(64), pr_url: "https://github.com/example/site/pull/12",
   created_at: at, expires_at: "2026-12-23T09:00:00+00:00", approved_at: at, merged_at: at, verified_at: at, checked_at: at,
   can_approve: false, can_reject: false, can_check: false, can_rollback: true, ...over,
 });
 
 export const demoPageEdit = (over: Partial<PageEditState> = {}): PageEditState => ({
-  available: true, reason: null, enabled: true, staff: over.enabled !== false, renew: false, version: "2026-12-23.1", url_pattern: `${SITE}{slug}/`,
+  available: true, reason: null, enabled: true, staff: over.enabled !== false, renew: false, version: "2026-12-23.1", repo: "example/site", site_url: "https://example.ru", url_pattern: `${SITE}{slug}/`,
   limits: { per_day: 10, title_max: 200, description_max: 500 }, edits: [demoEdit()], ...over,
 });
 
 export function demoReadPage(url: string): PageEditPage {
   if (!url.startsWith(SITE) || url.length <= SITE.length) throw new ApiRequestError("not_in_format", 422);
-  return { url, file_sha: "b".repeat(40), title: "Фасады", page_title: "Фасады | Пример", description: "Виды фасадов", description_editable: true };
+  return { url, file_sha: "b".repeat(40), title: "Фасады", page_title: "Фасады | Пример", description: "Виды фасадов", description_editable: true, search_title: false, other_titles: [] };
 }
 
 export const demoLinks = (url: string, source: string | null): PageLinkOptions => ({
@@ -35,7 +35,7 @@ export const demoLinks = (url: string, source: string | null): PageLinkOptions =
 /** Состояние демо и действия над ним. */
 export function demoPageEditApi(connected: () => boolean, enabled = false) {
   let s = demoPageEdit({ enabled });
-  const view = () => (connected() ? s : demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [], url_pattern: null }));
+  const view = () => (connected() ? s : demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [], repo: null, site_url: null, url_pattern: null }));
   const change = (id: string, over: Partial<PageEditItem>) => { s = { ...s, edits: s.edits.map((e) => (e.id === id ? { ...e, can_approve: false, can_reject: false, ...over } : e)) }; return view(); };
   const linkFrom = (source: string, url: string, mode: "wrap" | "line", text: string) => {
     const was = demoReadPage(source), place = demoLinks(url, source).sources[0].places.find((p) => p.mode === mode);

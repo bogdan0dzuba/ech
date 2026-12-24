@@ -160,6 +160,9 @@ class Membership(Base):
     # человека (null: не выбирал, писем нет), когда включил, когда ушло последнее и о чем оно было (ключи пунктов)
     mail_notify: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     mail_notify_at: Mapped[datetime | None] = _ts(nullable=True)
+    # отдельное согласие на письма о готовом отчете (Issue #1461, миграция 0124): mail_notify его не дает
+    mail_reports: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    mail_reports_at: Mapped[datetime | None] = _ts(nullable=True)
     mail_sent_at: Mapped[datetime | None] = _ts(nullable=True)
     mail_sent_keys: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
@@ -464,7 +467,6 @@ class ClientBlog(Base):
     indexnow_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
-
 
 
 REPO_REASONS = ("token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable",
@@ -856,12 +858,6 @@ class SiteIndexPage(Base):
     links: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     links_lost: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     fetched_at: Mapped[datetime] = _ts(default=now)
-
-
-RUN_TRIGGERS = ("site_saved", "start", "refresh")
-RUN_STATUSES = ("queued", "running", "done", "partial", "unavailable", "skipped", "failed")
-CHANGE_ACTIONS = ("add", "replace", "remove")
-CHANGE_STATUSES = ("pending", "accepted", "rejected", "superseded")
 
 
 class CompanyProfileRun(Base):
@@ -1681,8 +1677,9 @@ class WmSync(Base):
 
 class WmQuery(Base):
     """Популярные запросы Яндекс Вебмастера по сайту клиента (Issue #679, решение 153 предв., миграция 0061 предв.).
-    Строка на клиента: последний снимок до 500 запросов за окно 28 дней (пусто: за последнюю неделю), только агрегаты
-    (запрос, показы, клики, средняя позиция), без данных посетителей и без связи запроса со страницей.
+    Строка на клиента: последний снимок до 500 запросов за окно 28 дней (пусто: за последнюю неделю, пусто и там: за две
+    недели мониторинга запросов), только агрегаты (запрос, показы, клики, средняя позиция), без данных посетителей и
+    без связи запроса со страницей.
 
     Пишет только сборщик Вебмастера (webmaster_collect, флаг ECHO_WM_QUERIES); читают админка («Набор тем») и
     стратегия. host_id: сайт Вебмастера снимка; сменился сайт: снимок к новому не относится (не показывается).
@@ -3438,9 +3435,10 @@ class PageWatch(Base):
     умолчанию выключено; числа Google по чужим страницам без этого согласия не хранятся). hold_new: владелец проекта
     запретил выпускать новые статьи, пока в индексе Google меньше min_share процентов адресов карты; публикатор читает
     hold_new, gate_state и gate_at (page_watch_gate). Отключение Google выключает enabled и стирает числа, но
-    hold_new остается: молча открывать выпуск нельзя. released_at: когда запрет в последний раз перестал держать
-    выпуск: от этой даты публикатор считает сроки 7 и 14 суток у PR, которые он сливает сам. subject: сайт Search
-    Console последнего прохода.
+    hold_new и auto_state остаются: молча открывать выпуск нельзя. auto_state: запрет, который проверка поставила
+    сама (held), или владелец его снял (released); правила в page_watch_gate.decide_auto. released_at: когда запрет в
+    последний раз перестал держать выпуск: от этой даты публикатор считает сроки 7 и 14 суток у PR, которые он
+    сливает сам. subject: сайт Search Console последнего прохода.
     run_*: последний проход (ok, partial, error с кодом). total, checked, indexed: адресов в карте, проверено за
     последние дни, из них в индексе. numbers_*: период показов и кликов."""
 
@@ -3450,6 +3448,7 @@ class PageWatch(Base):
         CheckConstraint("run_status IS NULL OR run_status IN ('ok', 'partial', 'error')", name="ck_page_watch_run"),
         CheckConstraint("gate_state IS NULL OR gate_state IN ('open', 'closed')", name="ck_page_watch_gate"),
         CheckConstraint("gate_state IS NULL OR gate_at IS NOT NULL", name="ck_page_watch_gate_at"),
+        CheckConstraint("auto_state IS NULL OR auto_state IN ('held', 'released')", name="ck_page_watch_auto"),
     )
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
@@ -3465,6 +3464,7 @@ class PageWatch(Base):
     gate_state: Mapped[str | None] = mapped_column(String(8), nullable=True)
     gate_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
     gate_at: Mapped[datetime | None] = _ts(nullable=True)
+    auto_state: Mapped[str | None] = mapped_column(String(8), nullable=True)
     released_at: Mapped[datetime | None] = _ts(nullable=True)
     numbers_from: Mapped[date | None] = mapped_column(Date, nullable=True)
     numbers_to: Mapped[date | None] = mapped_column(Date, nullable=True)

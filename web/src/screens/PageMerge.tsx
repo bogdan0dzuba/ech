@@ -6,7 +6,9 @@ import { errorText } from "../errors";
 import { PAGE_MERGE_LABEL, PAGE_MERGE_STATUS, PAGE_MERGE_TERMS, PAGE_MERGE_VERSION, pageMergeBusy, pageMergeError, pageMergeReason, parseMergeRows } from "../pageMerge";
 import { isOwner } from "../roles";
 import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
+import { useAlive } from "../ui/useAlive";
 import { fmtValue } from "./analyticsModel";
+import { PermissionPlace } from "./PageEditConsent";
 
 const PAUSE_MS = 3200; // сервер читает страницы не чаще раза в 3 секунды
 const RETRIES = 4;
@@ -25,8 +27,7 @@ function Form({ state, onState }: { state: PageMergeState; onState: (s: PageMerg
   const [at, setAt] = useState<{ done: number; total: number } | null>(null);
   const [missed, setMissed] = useState<Missed[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const alive = useAlive();
   const { rows, bad } = parseMergeRows(text);
   const one = rows.length === 1 && rows[0].target !== null && !bad.length;
 
@@ -88,7 +89,9 @@ function Lost({ item }: { item: PageMergeItem }) {
   return (
     <p className="small muted">
       Слов: {fmtValue(info.words)}. {info.visited === true ? <b>За 28 дней на нее заходили из поиска. </b> : info.visited === false ? "За 28 дней из поиска не заходили. " : "О переходах из поиска данных нет. "}
-      {info.heads.length > 0 && <>Разделы: {info.heads.join("; ")}.</>}
+      {info.heads.length > 0 && <>Разделы: {info.heads.join("; ")}. </>}
+      {info.old_redirects === "yes" && <b>На нее ведут прежние переадресации сайта: их старые адреса ответят 404.</b>}
+      {info.old_redirects === "unknown" && <b>Прежние переадресации сайта прочитать не удалось: проверьте, не ведут ли они на эту страницу.</b>}
     </p>
   );
 }
@@ -129,21 +132,24 @@ const BATCH_TEXT: Record<PageMergeBatch["status"], string> = {
   stale: "собираем заново", failed: "не выполнено", closed: "закрыто", diverged: "слито с чужими изменениями",
 };
 
-function Consent({ onState }: { onState: (s: PageMergeState) => void }) {
+function Consent({ state, onState }: { state: PageMergeState; onState: (s: PageMergeState) => void }) {
   const api = useApi();
-  const [agree, setAgree] = useState(false);
+  const place = `${state.repo} ${state.site_url}`;
+  const [agreed, setAgreed] = useState<string | null>(null);
+  const agree = agreed === place;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const allow = async () => {
     setBusy(true); setProblem(null);
-    try { onState(await api.setPageMergePermission(true, PAGE_MERGE_VERSION)); } catch (e) { setProblem(pageMergeError(e)); setBusy(false); }
+    try { onState(await api.setPageMergePermission(true, { version: PAGE_MERGE_VERSION, repo: state.repo, site_url: state.site_url })); } catch (e) { setProblem(pageMergeError(e)); setBusy(false); }
   };
   return (
     <details className="card">
       <summary className="small">Прочитать и разрешить объединение страниц</summary>
       <div className="stack" style={{ marginTop: 8 }}>
         <ul className="small stack" style={{ margin: 0, paddingLeft: 18 }}>{PAGE_MERGE_TERMS.map((t) => <li key={t}>{t}</li>)}</ul>
-        <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />{PAGE_MERGE_LABEL}</label>
+        <PermissionPlace repo={state.repo} site_url={state.site_url} />
+        <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgreed(e.target.checked ? place : null)} />{PAGE_MERGE_LABEL}</label>
         <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => void allow()}>Разрешить объединение страниц</button></div>
         {problem && <p className="small" role="alert">{problem}</p>}
       </div>
@@ -208,7 +214,7 @@ function Body({ first, staff }: { first: PageMergeState; staff: boolean }) {
     <>
       <p className="small">Слабая страница уходит с сайта, а ее адрес постоянно ведет на сильную. Список согласует человек один раз, дальше страницы уходят на сайт частями, каждую часть проверяем на живом сайте.</p>
       {blocked && <p className="small" role="status">{blocked}</p>}
-      {s.available && !s.enabled && (staff ? <p className="small" role="status">Владелец проекта еще не разрешил объединение страниц. Включить его может владелец с ролью сотрудника Echo AI: «Аналитика», «Страницы и статьи», «Инструменты команды».</p> : owner ? <Consent onState={setS} /> : <p className="small">Разрешить объединение страниц может владелец проекта.</p>)}
+      {s.available && !s.enabled && (staff ? <p className="small" role="status">Владелец проекта еще не разрешил объединение страниц. Включить его может владелец с ролью сотрудника Echo AI: «Аналитика», «Страницы и статьи», «Инструменты команды».</p> : owner ? <Consent state={s} onState={setS} /> : <p className="small">Разрешить объединение страниц может владелец проекта.</p>)}
       {can && <Form state={s} onState={(next) => { polls.current = 0; setS(next); }} />}
       {problem && <p className="small" role="alert">{problem}</p>}
       {s.paused && (

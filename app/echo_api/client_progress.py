@@ -116,6 +116,12 @@ _YANDEX_TEXT = {
     "pick_host": "Клиент не выбрал сайт в Вебмастере в «Подключениях».",
     "site_setup": "Настройка сайта ждет шага: он назван в «Подключениях», карточка «Настройка сайта».",
     "setup_running": "Настройка сайта идет: счетчик и права в Вебмастере проверяются сами.",
+    "tech_error_metrika": "Яндекс подключен, но проверка Метрики не прошла по технической причине: это на нашей "
+                          "стороне, клиенту делать ничего не нужно.",
+    "tech_error_webmaster": "Яндекс подключен, но права на сайт в Вебмастере проверить не удалось по технической "
+                            "причине: это на нашей стороне, клиенту делать ничего не нужно.",
+    "wait_first_data": "Яндекс подключен, права на сайт в Вебмастере еще не подтверждены: проверка идет вместе со "
+                       "сбором, раз в сутки. Состояние источников видно в «Что подключено».",
 }
 
 
@@ -130,6 +136,14 @@ def _yandex(stage: str, sources: dict, setup: dict | None) -> dict:
     return _step("yandex", False, code, action["who"], text)
 
 
+_WM_WAIT_TEXT = {
+    "wm_not_loaded": "Яндекс еще собирает данные по сайту: так бывает, если он недавно добавлен. "
+                     "Проверяем раз в сутки.",
+    "wm_not_indexed": "Яндекс отвечает, что сайта нет в поиске: у нового это обычно, у давно работающего проверить, "
+                      "не закрыт ли он от поиска.",
+}
+
+
 def _data(stage: str, sources: dict, setup: dict | None = None) -> dict:
     """Данные Метрики и Вебмастера. Правило и исполнитель те же, что у `client_stage.next_action` карточки (решение
     926): ждем первые данные и данные давние за командой (сбор на нашей стороне), остальное шаг «Яндекс подключен»."""
@@ -141,6 +155,8 @@ def _data(stage: str, sources: dict, setup: dict | None = None) -> dict:
         return _step("data", False, "%s.%s" % (code, action["reason"]), action["who"], _YANDEX_TEXT[code])
     if code == "site_setup":  # данные это не держит
         code = stage_mod.next_action(stage, sources)["code"]
+    if code == "wait_first_data" and action.get("reason") in _WM_WAIT_TEXT:
+        return _step("data", False, "%s.%s" % (code, action["reason"]), "team", _WM_WAIT_TEXT[action["reason"]])
     if code == "wait_first_data":
         return _step("data", False, code, "team", "Ждем первые данные Метрики или Вебмастера: сбор идет раз в сутки. "
                                                  "Если данных нет больше суток, причина в «Что подключено».")
@@ -410,7 +426,8 @@ QUEUE_STOP = {
     "auto_blocked": ("auto_publish_blocked", "Статью приняла система, но выпуск сейчас не разрешен: проверьте, "
                                              "включена ли автопубликация, пакет, допуск к работе и адрес сайта."),
     "index_share_hold": ("index_share_hold", "Новые статьи стоят: доля страниц сайта в индексе Google ниже порога или "
-                                             "пока неизвестна. Запрет включил владелец проекта, причина в "
+                                             "пока неизвестна. Запрет поставила проверка страниц или владелец "
+                                             "проекта, причина в "
                                              "«Аналитика», «Страницы и статьи»."),
     "baseline_missing": ("baseline_missing", "Исходный срез сайта система снять не смогла: снимите его кнопкой "
                                              "«Срез», без него первая статья не выйдет."),
@@ -487,7 +504,7 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
         return _step("published", False, "restore_check", "system",
                      "После восстановления базы сервер сверяет, не вышла ли статья раньше: до этого он ее не "
                      "отправляет.")
-    if state == "index_share_hold":  # запрет поставил владелец проекта, снимется сам по доле: не застой
+    if state == "index_share_hold":  # запрет снимется сам по доле: не застой
         return _step("published", False, state, None, QUEUE_STOP[state][1])
     if state:
         code, text = QUEUE_STOP[state]

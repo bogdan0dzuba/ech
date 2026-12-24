@@ -1078,7 +1078,11 @@ export const scenarios = {
     await page.getByRole("button", { name: "Подключить Метрику и Вебмастер" }).waitFor();
     check(await page.locator(".badge", { hasText: "Отозвано" }).isVisible(), "статус «Отозвано»");
     await go("/");
-    await page.getByText(/Доступ к Яндексу отозван/).first().waitFor();
+    // причина живет в сложенном блоке; снаружи она мелькала только до загрузки чисел, и ожидание зависело от скорости
+    await page.getByText(/Яндекс не подключен/).first().waitFor();
+    const more = page.locator("details.v10-more");
+    await more.locator("> summary").click();
+    await more.getByText(/Доступ к Яндексу отозван/).first().waitFor();
   },
 
   async member({ page, check, go, noOverflow, noYo, shot, start }) {
@@ -2291,8 +2295,15 @@ export const scenarios = {
     check((await page.getByRole("button", { name: /Подключить Google/ }).count()) === 0, "кнопки нет");
     await go("/");
     await homeHeading(page).waitFor();
-    check((await page.getByText(/Google/).count()) === 0, "на обзоре про Google ни слова");
-    check((await page.getByText(/скоро/i).filter({ hasText: /Google/ }).count()) === 0, "нет «скоро» про Google");
+    // Считаем только после загрузки данных: до нее слов про Google на экране еще нет
+    await page.getByTestId("analysis-steps").locator('[data-stage="sources"]').waitFor({ state: "attached" }); // блок свернут в «Подробнее»
+    const engines = page.getByTestId("v10-traffic").locator(".v10-search-engines");
+    await engines.waitFor({ state: "attached" });
+    await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+    // Переходы из поиска Google считает Яндекс Метрика, подключение Google для них не нужно: эта строка остается, других нет
+    check((await engines.getByText(/Google/).count()) === 1, "в источниках визитов есть переходы из Google по Метрике");
+    const mentions = await page.getByText(/Google/).evaluateAll((els) => els.filter((e) => !e.closest(".v10-search-engines")).map((e) => e.textContent.trim().slice(0, 80)));
+    check(mentions.length === 0, `на обзоре про подключение Google ни слова: ${mentions.join("; ")}`);
     await go("/connect?step=google");
     await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
     check((await page.getByRole("heading", { name: "Google: Search Console и GA4" }).count()) === 0, "шага Google в мастере нет");

@@ -45,8 +45,20 @@ describe("Правка страниц", () => {
     expect(screen.queryByRole("form", { name: "Новая правка" })).toBeNull();
     fireEvent.click(screen.getByLabelText(PAGE_EDIT_LABEL));
     fireEvent.click(button);
-    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(true, PAGE_EDIT_VERSION));
+    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(true, { version: PAGE_EDIT_VERSION, repo: "example/site", site_url: "https://example.ru" }));
     expect(await screen.findByRole("form", { name: "Новая правка" })).toBeTruthy();
+  });
+
+  it("согласие показывает сайт и репозиторий; сменились в другом окне: отказ виден, разрешения нет (Issue #1563)", async () => {
+    show(demoPageEdit({ enabled: false, edits: [] }), "owner", { setPageEditPermission: vi.fn(async () => { throw new ApiRequestError("place_changed", 409); }) });
+    fireEvent.click(await screen.findByLabelText(PAGE_EDIT_LABEL));
+    expect(document.querySelector("[data-role=permission-place]")?.textContent).toBe("Разрешение для сайта example.ru и репозитория example/site.");
+    fireEvent.click(screen.getByText("Разрешить правку страниц", { selector: "button" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Сайт или репозиторий с тех пор сменился");
+  });
+
+  it("репозиторий и сайт не теряются при разборе ответа", () => {
+    expect(normalizePageEdit({ ...demoPageEdit(), repo: "a/b", site_url: "https://a.ru" })).toMatchObject({ repo: "a/b", site_url: "https://a.ru" });
   });
 
   it("страница, предпросмотр, согласие с меткой того, что видел владелец", async () => {
@@ -73,6 +85,27 @@ describe("Правка страниц", () => {
     expect(screen.getByText(/Описание на странице берется не из файла/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Показать предпросмотр" }));
     await waitFor(() => expect(api.proposePageEdit).toHaveBeenCalledWith(expect.objectContaining({ description: null })));
+  });
+
+  it("заголовок для поиска задан отдельно: говорим, что заголовок статьи не изменится", async () => {
+    show(demoPageEdit({ edits: [] }), "owner", { readPageForEdit: vi.fn(async (u: string) => ({ ...demoReadPage(u), search_title: true })) });
+    fireEvent.change(await screen.findByLabelText("Адрес страницы"), { target: { value: URL } });
+    expect(screen.queryByText(/Это заголовок для поиска/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Открыть страницу" }));
+    expect(await screen.findByText(/Это заголовок для поиска/)).toBeTruthy();
+  });
+
+  it("карточка говорит, что меняется только заголовок для поиска", async () => {
+    show(demoPageEdit({ edits: [{ ...proposed, search_title: true }] }), "owner");
+    expect(await screen.findByText(/^Заголовок для поиска \(на самой странице прежний\)/)).toBeTruthy();
+  });
+
+  it("меняются оба заголовка с разным текстом: форма и карточка показывают и второй", async () => {
+    show(demoPageEdit({ edits: [{ ...proposed, other_titles: [{ before: "Кухни: цены", after: "Новый" }] }] }), "owner", { readPageForEdit: vi.fn(async (u: string) => ({ ...demoReadPage(u), other_titles: ["Фасады: цены"] })) });
+    expect((await screen.findByText("Заголовок для поиска, было")).parentElement?.textContent).toContain("Кухни: цены");
+    fireEvent.change(screen.getByLabelText("Адрес страницы"), { target: { value: URL } });
+    fireEvent.click(screen.getByRole("button", { name: "Открыть страницу" }));
+    expect(await screen.findByText(/заменит и заголовок для поиска, сейчас он такой: Фасады: цены/)).toBeTruthy();
   });
 
   it("отказы сервера словами", async () => {
@@ -114,7 +147,7 @@ describe("Правка страниц", () => {
     expect(await screen.findByRole("button", { name: "Согласовать и внести на сайт" })).toBeTruthy();
     fireEvent.click(screen.getByLabelText(PAGE_EDIT_LABEL));
     fireEvent.click(screen.getByRole("button", { name: "Разрешить правку страниц", hidden: true }));
-    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(true, PAGE_EDIT_VERSION));
+    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(true, { version: PAGE_EDIT_VERSION, repo: "example/site", site_url: "https://example.ru" }));
     await waitFor(() => expect(document.querySelector('[data-role="page-edit-offer"]')).toBeNull());
   });
 

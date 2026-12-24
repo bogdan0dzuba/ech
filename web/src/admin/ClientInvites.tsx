@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
 import type { Api, ClientInvite, ClientInviteList, InviteStartMode, PackageKind } from "../api/types";
 import { Badge, Banner, toast } from "../ui/kit";
+import { useAlive } from "../ui/useAlive";
 import { fmtDateTime, isReauth } from "./aiKeysModel";
 import {
   COMPANY_HINT,
@@ -362,13 +363,7 @@ export default function ClientInvites() {
   const [reauth, setReauth] = useState(false);
   const [showRegistered, setShowRegistered] = useState(false);
   const [showPending, setShowPending] = useState<boolean | null>(null);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
 
   const load = useCallback(async () => {
     try {

@@ -32,7 +32,15 @@ export default defineConfig({
   // Браузеры прежние (умолчание Vite 7): Vite 8 поднял бы порог до Safari 16.4 и Chrome 111.
   // Стили сжимает esbuild, как в Vite 7: Lightning CSS (умолчание Vite 8) ставит font после font-variant-numeric
   // в том же правиле, и цифры в кабинете теряют одинаковую ширину.
-  build: { cssCodeSplit: false, cssMinify: "esbuild", target: ["chrome107", "edge107", "firefox104", "safari16"] },
+  build: {
+    cssCodeSplit: false,
+    cssMinify: "esbuild",
+    target: ["chrome107", "edge107", "firefox104", "safari16"],
+    // React и маршруты меняются редко: отдельный файл остается в браузере после выката, заново качается только код кабинета.
+    rolldownOptions: {
+      output: { codeSplitting: { groups: [{ name: "vendor", test: /node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/ }] } },
+    },
+  },
   server: { port: 5174, host: "127.0.0.1" },
-  test: { environment: "jsdom", globals: false, setupFiles: ["./src/test-setup.ts"], include: ["src/**/*.test.{ts,tsx}"] },
+  test: { environment: "jsdom", globals: false, setupFiles: ["./src/test-setup.ts"] }, // какие файлы и как запускать: vitest.config.mjs
 });

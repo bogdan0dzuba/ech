@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import { useTeam } from "../auth/session";
+import { useSiteOff, useTeam } from "../auth/session";
 import type { AnalyticsPeriod, DateRange, InsightChange, Insights } from "../api/types";
 import { errorText } from "../errors";
 import { Hint } from "../ui/Hint";
@@ -66,6 +66,7 @@ export const forClient = (data: Insights): Insights => ({ ...data, actions: data
 
 export function WhatChangedBody({ data: all, team = true }: { data: Insights; team?: boolean }) {
   const data = team ? all : forClient(all);
+  const off = useSiteOff(); // сайт отключен: только наблюдения, без причин и дел
   const lines = data.changes.filter(notable).slice(0, MAX_LINES);
   const rest = data.changes.filter((c) => !lines.includes(c));
   // менять нечего и делать нечего: одна строка вместо двух колонок
@@ -77,7 +78,7 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
     </div>
   );
   return (
-    <div className="wc-grid">
+    <div className={off ? undefined : "wc-grid"}>
       <div className="stack" style={{ gap: 8 }}>
         <h3 className="wc-h">Что изменилось</h3>
         {lines.length === 0 && rest.length === 0 && (
@@ -95,14 +96,14 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
         )}
         {lines.length === 0 && rest.length > 0 && <p className="small">Заметных изменений нет.</p>}
         <Rest items={rest} />
-        {data.not_compared.length > 0 && (
+        {data.not_compared.length > 0 && !off && (
           <p className="small muted" data-role="not-compared">
             Не сравнивали: {data.not_compared.map((m) => `${m.title} (${m.text})`).join("; ")}.
           </p>
         )}
         {data.context?.text && <p className="small muted" data-role="context">{data.context.text}</p>}
       </div>
-      <div className="stack" style={{ gap: 8 }}>
+      {!off && <div className="stack" style={{ gap: 8 }}>
         <h3 className="wc-h">{team ? "Что делать" : "Нужно от вас"}</h3>
         {data.actions.length > 0 ? (
           <ol className="wc-list wc-actions">
@@ -133,7 +134,7 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
               : "Шаги по состоянию на сегодня, а не на выбранные даты."}
           </p>
         )}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -142,12 +143,13 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
 export function WhatChanged({ period, range, system }: { period: AnalyticsPeriod; range?: DateRange | null; system: System }) {
   const api = useApi();
   const team = useTeam();
+  const off = useSiteOff();
   // свои даты (решение 879): диапазон уходит в запрос, ключ дат в зависимостях, чтобы смена дат перезапрашивала
   const r = period === "custom" && range ? range : undefined;
   const rk = r ? `${r.from}/${r.to}` : "";
   const q = useAsync(() => api.getInsights(period, r), [api, period, rk]);
   return (
-    <section className="card stack wc" aria-label={team ? "Что изменилось и что делать" : "Что изменилось"}>
+    <section className="card stack wc" aria-label={team && !off ? "Что изменилось и что делать" : "Что изменилось"}>
       {q.status === "loading" && <LoadingBlock rows={3} label="Загружаем выводы" />}
       {q.status === "error" && <ErrorState title="Не удалось загрузить выводы" hint={errorText(q.error)} onRetry={q.retry} />}
       {q.status === "ready" && (

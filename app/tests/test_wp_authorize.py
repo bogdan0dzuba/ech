@@ -552,9 +552,20 @@ def test_status_after_callback_follows_recheck_and_disconnect(web, db, gw, wp):
     wp.caps = dict(AUTHOR_CAPS, manage_options=True)  # пользователя повысили до администратора
     body = web.post("/api/connections/wordpress/check", headers=H).json()
     assert (body["status"], body["reason"]) == ("action_required", "excessive_rights")
+    assert "problem" not in body  # отказ постоянный: его называет статус
     r = web.delete("/api/connections/wordpress", headers=H)
     assert r.json() == {"remote_revoked": True}
     assert web.get("/api/connections/wordpress").json()["status"] == "revoked"
+
+
+def test_check_names_temporary_failure_and_keeps_status(web, db, gw, wp, monkeypatch):
+    owner_with_site(web)
+    assert result_of(grant(web, begin(web))) == "ok"
+    unlimit(db)
+    _check_returns(monkeypatch, "network")
+    body = web.post("/api/connections/wordpress/check", headers=H).json()
+    assert (body["status"], body["problem"]) == ("connected", "network")
+    assert "problem" not in web.get("/api/connections/wordpress").json()
 
 
 # ---- выданный кнопкой пароль не остается на сайте --------------------------------------------------------------

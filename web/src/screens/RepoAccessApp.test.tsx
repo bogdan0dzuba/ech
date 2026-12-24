@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -256,6 +256,13 @@ describe("выбор репозитория после возврата с GitHu
     expect(githubChoosePending()).toBe(false);
   });
 
+  it("репозиторий с адресом сайта помечен, у остальных пометки нет (№1206, замечание 42)", async () => {
+    markGithubChoose();
+    await show({ getGithubAppChoices: vi.fn().mockResolvedValue({ items: [{ ...items[0], names_site: true }, items[1]], more: false, wholeAccount: false }) });
+    expect(await screen.findByRole("radio", { name: /acme\/site.*указан адрес этого сайта/ })).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: /acme\/docs.*указан адрес/ })).toBeNull();
+  });
+
   it("отметка вкладки открывает выбор и без параметров в адресе (адрес уже очищен)", async () => {
     markGithubChoose();
     await show({ getGithubAppChoices: vi.fn().mockResolvedValue({ items, more: false, wholeAccount: false }) });
@@ -268,6 +275,18 @@ describe("выбор репозитория после возврата с GitHu
     await screen.findByRole("radio", { name: /acme\/site/ });
     expect(document.querySelector("[data-whole-account]")?.textContent).toMatch(/All repositories.*Only select repositories/);
     expect(document.querySelector("[data-more]")?.textContent).toMatch(/Показаны не все/);
+  });
+
+  it("охрана убрала репозитории аккаунта Echo AI: сказано, что показаны не все; иначе строки нет", async () => {
+    // список обрезан: нужный мог не поместиться, остается один совет
+    for (const [hidden, more, want, wholeAccount] of [[true, false, true, false], [true, false, true, true], [false, false, false, false], [true, true, false, false]]) {
+      markGithubChoose();
+      await show({ getGithubAppChoices: vi.fn().mockResolvedValue({ items, more, wholeAccount, hidden }) });
+      await screen.findByRole("radio", { name: /acme\/site/ });
+      expect(/подключить нельзя.*ничего не выбирайте/.test(document.querySelector("[data-hidden]")?.textContent ?? "")).toBe(want);
+      expect(Boolean(document.querySelector("[data-more]"))).toBe(more);
+      cleanup();
+    }
   });
 
   it("полный список без доступа ко всему аккаунту: подсказок нет", async () => {

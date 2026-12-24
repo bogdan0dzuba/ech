@@ -267,10 +267,13 @@ def _directory(row: RepoAccess | None, repo: str) -> str | None:
 
 
 def _still_owner(db: Session, client_id, user_id) -> None:
-    """Проект передали другому сотруднику, пока GitHub отвечал: доступ прежнего не сохраняется."""
+    """Проект передали другому сотруднику, пока GitHub отвечал: доступ прежнего не сохраняется. Клиент взят раньше
+    сайта и без человека: иначе журнал ждал бы его, держа сайт, навстречу сохранению сайта (Issue #1514)."""
     if user_id is not None and not svc.lock_owner(db, user_id, client_id):
         db.rollback()
         raise ConnectError("owner_only", 403)
+    if user_id is None:
+        db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
 
 
 def _lock_current(db: Session, client_id, attempt: int, host: str) -> RepoAccess:
@@ -583,6 +586,31 @@ def proposal_hash(proposal: dict | None) -> str | None:
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+def format_wait(row: RepoAccess | None) -> str | None:
+    """Чего ждет доступ в состоянии no_format (`state`; кабинет говорит это первым): study, предложения нет или готовое
+    устарело, кабинет изучит репозиторий; confirm, предложение готово, подтверждает владелец кабинета; article, все
+    решено, кроме адреса, а проверить его не на чем: в репозитории нет ни одной статьи; team, решает команда.
+    None: доступа нет."""
+    if row is None or row.status == "revoked":
+        return None
+    if row.format_confirmed_at is not None:
+        return "team"  # формат подтвержден, но к нынешнему сайту не подходит: клиент его не меняет
+    prop = row.format_proposal
+    if not isinstance(prop, dict):
+        return "study"
+    if prop.get("confidence") == "high":
+        return "study" if _proposal_stale(row) else "confirm"
+    # статьи есть, но страница не открылась или лежат они не там, где сказано в договоре: новая статья не поможет
+    empty = (prop.get("evidence") or {}).get("no_articles") is True
+    reasons = set(prop.get("reasons") or [])
+    only_url = "url_unconfirmed" in reasons and reasons <= {"url_unconfirmed", "contract_dir_missing"}
+    return "article" if empty and only_url else "team"
+
+
+def _proposal_stale(row: RepoAccess) -> bool:
+    return row.format_proposed_at is None or (now() - row.format_proposed_at).total_seconds() >= PROPOSAL_TTL
+
+
 def store_proposal(db: Session, client_id, user_id, body: dict, role: str) -> RepoAccess | None:
     """Сохранить предложение, если доступ тот же (репозиторий не сменили, пока читали). Подтвержденный формат не
     трогается. None: доступа нет или репозиторий другой (предложение отброшено)."""
@@ -870,20 +898,8 @@ def set_auto_merge(db: Session, client_id, user_id, enabled: bool, version: str 
 
 def rewrap_all(db: Session) -> tuple[int, int]:
     """После смены TOKEN_ENC_KEY: перешифровать токены новым ключом."""
-    done = unreadable = 0
-    for row in db.scalars(select(RepoAccess).where(RepoAccess.token_enc.is_not(None)).with_for_update()):
-        field = _aad_field(row.repo)
-        try:
-            if crypto.needs_rewrap(row.token_enc, row.client_id, PROVIDER, field):
-                row.token_enc = crypto.encrypt(_decrypt(row), row.client_id, PROVIDER, field)
-                done += 1
-        except crypto.KeyUnavailable:
-            db.rollback()
-            raise
-        except crypto.CryptoError:
-            unreadable += 1
-    db.commit()
-    return done, unreadable
+    rows = select(RepoAccess).where(RepoAccess.token_enc.is_not(None))
+    return crypto.rewrap_rows(db, rows, lambda row: [("token_enc", row.client_id, PROVIDER, _aad_field(row.repo))])
 
 
 def _iso(value):
@@ -911,7 +927,7 @@ def _proposal_view(row: RepoAccess) -> dict | None:
             "dir": fmt.get("dir") if fmt else None, "file": fmt.get("file") if fmt else None,
             "url": fmt.get("url") if fmt else None, "body": fmt.get("body") if fmt else None,
             "sample_url": ev.get("sample_url") if isinstance(ev.get("sample_url"), str) else None,
-            "stale": (now() - row.format_proposed_at).total_seconds() >= PROPOSAL_TTL}
+            "needs_article": format_wait(row) == "article", "stale": _proposal_stale(row)}
 
 
 def view(row: RepoAccess | None, client_state: str, consented: str | None = None) -> dict:

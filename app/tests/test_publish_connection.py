@@ -125,7 +125,8 @@ def test_no_site(web):
     sign_in(web)
     assert state(web) == {"state": "action_required", "kind": None, "reason": "no_site", "fix": "no_site",
                           "handoff": None, "handoff_at": None, "blog_place": None, "blog_url": None,
-                          "publisher": "off", "merge": None, "checkable": False, "tilda_ready": False}
+                          "publisher": "off", "merge": None, "checkable": False, "tilda_ready": False,
+                          "format_wait": None}
 
 
 def test_requires_login(web):
@@ -414,6 +415,27 @@ def test_check_wordpress_with_fake_checker(web, db):
     finally:
         app.dependency_overrides.pop(wpc.get_checker, None)
     assert j["check"]["ran"] is True and (j["state"], j["fix"]) == ("error", "credentials")
+    assert j["check"]["problem"] is None  # отказ постоянный, его называет статус
+
+
+def test_check_wordpress_temporary_failure_is_not_a_success(web, db):
+    """Сайт не ответил: доступ не проверен, статус прежний, кабинет не говорит «доступ работает»."""
+    site(web, engine="wordpress")
+    connect_wp(db)
+
+    class Fake:
+        def check(self, creds):
+            return wpc.CheckResult("network")
+
+    app.dependency_overrides[wpc.get_checker] = lambda: Fake()
+    try:
+        db.execute(text("UPDATE wp_credential SET checked_at = now() - interval '1 hour'"))
+        db.commit()
+        j = web.post(URL + "/check", headers=H).json()
+    finally:
+        app.dependency_overrides.pop(wpc.get_checker, None)
+    assert j["check"] == {"ran": True, "kind": "wordpress", "error": None, "problem": "network"}
+    assert j["state"] == "connected"
 
 
 # ---- что мешает статьям выходить самим и есть ли что проверять (поручение владельца 18.12, пункты 5 и 8) --------

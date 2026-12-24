@@ -85,6 +85,9 @@ class Env:
     pass
 
 
+SEEN = {"repo": REPO, "site_url": SITE}  # что кабинет показал рядом с текстом разрешения
+
+
 def make_env(db, on=True, data=FILE):
     e = Env()
     e.db = db
@@ -101,7 +104,7 @@ def make_env(db, on=True, data=FILE):
     e.deps = Deps(e.gh)
     e.runner = pe.InlineRunner()
     if on:
-        pe.set_permission(db, client_id=e.cid, user_id=e.uid, on=True, version=pe.PERMISSION_VERSION)
+        pe.set_permission(db, client_id=e.cid, user_id=e.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     e.gh.calls.clear()
     return e
 
@@ -217,8 +220,9 @@ def test_without_permission_nothing_is_read_or_written(db):
     e = make_env(db, on=False)
     refused("permission_off", propose, e)
     refused("permission_off", pe.read_page, db, client_id=e.cid, url=URL, deps=e.deps)
-    refused("consent_outdated", pe.set_permission, db, client_id=e.cid, user_id=e.uid, on=True, version="2020-01-01.1")
-    refused("consent_outdated", pe.set_permission, db, client_id=e.cid, user_id=e.uid, on=True, version=None)
+    refused("consent_outdated", pe.set_permission, db, client_id=e.cid, user_id=e.uid, on=True,
+            version="2020-01-01.1", **SEEN)
+    refused("consent_outdated", pe.set_permission, db, client_id=e.cid, user_id=e.uid, on=True, version=None, **SEEN)
     db.add(PageEditSetting(site_id=e.site, client_id=e.cid, enabled=True, version="2020-01-01.1"))  # прежний текст
     db.commit()
     refused("permission_off", propose, e)
@@ -629,7 +633,7 @@ def test_permission_turned_on_again_does_not_revive_old_approvals(st):
     st.gh.mergeable_state = "blocked"
     approve(st, edit)
     for on in (False, True):
-        pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=on, version=pe.PERMISSION_VERSION)
+        pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=on, version=pe.PERMISSION_VERSION, **SEEN)
     st.gh.mergeable_state = "clean"
     assert (again(st, edit).status, edit.error) == ("open", "permission_off") and st.gh.merges == []
     st.gh.merge(1)  # владелец слил сам: ведем дальше
@@ -640,7 +644,7 @@ def test_turning_on_twice_keeps_approvals(st):
     edit = propose(st)
     st.gh.mergeable_state = "blocked"
     approve(st, edit)
-    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     st.gh.mergeable_state = "clean"
     assert again(st, edit).status == "verified"
 
@@ -730,10 +734,36 @@ def test_permission_is_not_given_to_a_repository_connected_meanwhile(st, monkeyp
             other.commit()
         real(db, site_id)
     monkeypatch.setattr(pe, "_lock", swap)
-    refused("wrong_state", pe.set_permission, st.db, client_id=st.cid, user_id=st.uid, on=True,
-            version=pe.PERMISSION_VERSION)
+    refused("place_changed", pe.set_permission, st.db, client_id=st.cid, user_id=st.uid, on=True,
+            version=pe.PERMISSION_VERSION, **SEEN)
     st.db.rollback()
     assert not pe.enabled(st.db, st.site)
+
+
+def test_permission_from_an_old_tab_is_not_for_the_new_repository(st):
+    """Вкладка открыта с прежним репозиторием; новый к запросу уже подключен (Issue #1563)."""
+    old = pe.view(st.db, st.cid)
+    assert {k: old[k] for k in SEEN} == SEEN
+    connect_second(st, second_repo(), st.db)
+    repo_access.set_format(st.db, st.cid, FORMAT, None)
+    ask = dict(client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+    refused("place_changed", pe.set_permission, st.db, **ask, **SEEN)
+    st.db.rollback()
+    assert not pe.enabled(st.db, st.site)
+    new = pe.view(st.db, st.cid)
+    pe.set_permission(st.db, **ask, repo=new["repo"], site_url=new["site_url"])
+    assert new["repo"] == "acme-web/second" and pe.enabled(st.db, st.site)
+
+
+def test_permission_from_an_old_tab_is_not_for_the_new_site(db):
+    e = make_env(db, on=False)
+    ask = dict(client_id=e.cid, user_id=e.uid, on=True, version=pe.PERMISSION_VERSION)
+    refused("place_changed", pe.set_permission, db, **ask, repo=REPO, site_url="https://old.example")
+    db.rollback()
+    for seen in ({}, {"repo": REPO}, {"site_url": SITE}):  # кабинет прежней сборки
+        refused("consent_outdated", pe.set_permission, db, **ask, **seen)
+    assert not pe.enabled(db, e.site)
+    pe.set_permission(db, client_id=e.cid, user_id=e.uid, on=False, version=None)  # выключить можно из любой вкладки
 
 
 def test_next_edit_of_the_page_closes_the_previous_one(st):
@@ -983,7 +1013,8 @@ def test_repository_replaced_while_reading_for_the_preview(st):
     def swap(db):
         connect_second(st, second, db)
         repo_access.set_format(db, st.cid, FORMAT, None)
-        pe.set_permission(db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+        pe.set_permission(db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION,
+                          **{**SEEN, "repo": "acme-web/second"})
     during(st, r"GET .*/contents/", swap)
     refused("needs_action", propose, st)
     assert st.db.scalar(select(PageEdit.id)) is None
@@ -1318,7 +1349,7 @@ def test_cabinet_flow(cabinet, db):
     assert (v["available"], v["enabled"], v["url_pattern"]) == (True, False, FORMAT["url"]) and v["edits"] == []
     assert web.post(base + "/read", json={"url": URL}, headers=H).json() == {"error": "permission_off"}
     assert web.put(base + "/permission", json={"enabled": True, "version": "x"}, headers=H).status_code == 409
-    v = web.put(base + "/permission", json={"enabled": True, "version": v["version"]}, headers=H).json()
+    v = web.put(base + "/permission", json={"enabled": True, "version": v["version"], **SEEN}, headers=H).json()
     assert v["enabled"] is True
     page = web.post(base + "/read", json={"url": URL}, headers=H).json()
     assert (page["title"], page["description"], page["description_editable"]) == ("Кухни", "Старое описание", True)
@@ -1368,3 +1399,229 @@ def test_consent_text_is_pinned():
     assert pe.PERMISSION_VERSION in src
     assert (pe.PERMISSION_VERSION, hashlib.sha256(block.encode()).hexdigest()) == (
         "2026-12-23.1", "c1555500021d248da80ba0769c90247aa1a3a909575770a4cbddc37cd4680903")
+
+
+# ---------- заголовок для поиска отдельно от заголовка статьи ----------
+H1 = "Кухни: полный разбор"
+
+
+def seo_env(st, seo, shown, key="seo_title", h1=H1):
+    """Файл с двумя заголовками. shown: какой ключ сборщик ставит в <title>."""
+    data = FILE.replace("title: 'Кухни'".encode(), ("title: '%s'\r\n%s: %s" % (h1, key, seo)).encode())
+    st.gh.foreign_file(PATH, data)
+
+    def head(url):
+        st.deps.seen.append(url)
+        if url in st.deps.heads:
+            return st.deps.heads[url]
+        got = pf.read(main_file(st), {"title": "title", "description": "description", "shown": shown})
+        return live_page.Head(live_page.OK, got["shown"].value + " | Сайт", got["description"].value,
+                              h1=got["title"].value)
+    st.deps.head = head
+    return data
+
+
+@pytest.mark.parametrize("key", pf.SEARCH_KEYS)
+def test_search_title_is_edited_apart_from_the_article_title(st, key):
+    data = seo_env(st, "Кухни на заказ, цены", key, key=key)
+    slot(st.db)
+    got = pe.read_page(st.db, client_id=st.cid, url=URL, deps=st.deps)
+    assert (got["title"], got["search_title"]) == ("Кухни на заказ, цены", True)
+    edit = propose(st, description=None)
+    assert edit.before_title == "Кухни на заказ, цены" and list(edit.after_tokens) == [key]
+    assert "Заголовок для поиска, было" in pe._pull_text(edit)[1]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified"
+    was, becomes = "%s: Кухни на заказ, цены" % key, '%s: "%s"' % (key, TITLE)
+    assert main_file(st) == data.replace(was.encode(), becomes.encode())
+    rollback(st, edit)
+    assert fresh(st, edit).status == "rolled_back" and main_file(st) == data
+
+
+@pytest.mark.parametrize("shown", ["title", "seo_title"])
+def test_equal_titles_change_together(st, shown):
+    """Какой из двух одинаковых заголовков показывает сайт, не видно: правка доходит при любом."""
+    data = seo_env(st, '"%s"' % H1, shown)
+    slot(st.db)
+    assert pe.read_page(st.db, client_id=st.cid, url=URL, deps=st.deps)["search_title"] is False
+    edit = propose(st)
+    assert sorted(edit.after_tokens) == ["description", "seo_title", "title"]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified"
+    assert main_file(st).count(('"%s"' % TITLE).encode()) == 2
+    rollback(st, edit)
+    assert main_file(st) == data
+
+
+def test_search_title_the_site_ignores_is_left_alone(st):
+    data = seo_env(st, "Совсем другое", "title")
+    edit = propose(st, description=None)
+    assert list(edit.after_tokens) == ["title"]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified" and "seo_title: Совсем другое".encode() in main_file(st)
+    assert data != main_file(st)
+
+
+@pytest.mark.parametrize("seo, h1, shown, names", [
+    ("Кухни на заказ", "Кухни", "seo_title", ["seo_title"]),  # заголовок статьи это часть показанного
+    ("Кухни", "Кухни на заказ", "title", ["title"]),
+])
+def test_one_title_inside_the_other(st, seo, h1, shown, names):
+    seo_env(st, seo, shown, h1=h1)
+    assert list(propose(st, description=None).after_tokens) == names
+
+
+def test_unclear_or_repeated_search_title_does_not_stop_the_usual_edit(st):
+    for bad in ("|\r\n  Кухни", "Одно\r\nseo_title: Другое"):
+        seo_env(st, bad, "title")
+        edit = propose(st, description=None)
+        assert list(edit.after_tokens) == ["title"]
+        pe.reject(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id)
+    seo_env(st, "Не показан", "title")
+    st.deps.heads[URL] = live_page.Head("ok", "Третий заголовок", "Старое описание")
+    refused("title_not_used", propose, st)
+
+
+def test_replaced_search_title_edit_is_recognised(st):
+    """Следующая правка того же ключа: прежнюю на странице уже не увидеть, ждать ее не надо."""
+    seo_env(st, "Кухни на заказ, цены", "seo_title")
+    first = propose(st, description=None)
+    old = live_page.Head("ok", "Кухни на заказ, цены", "Старое описание")
+    st.deps.heads[URL] = old
+    approve(st, first)
+    assert fresh(st, first).status == "merged"
+    st.deps.heads[URL] = live_page.Head("ok", TITLE, "Старое описание")
+    second = propose(st, title="Еще лучше", description=None)
+    st.deps.heads[URL] = old
+    approve(st, second)
+    assert (fresh(st, first).status, fresh(st, second).status) == ("replaced", "merged")
+
+
+def test_builder_mark_in_the_search_title_is_kept(st):
+    """Метка сборщика: на странице стоит заголовок статьи, правим его. Слово из метки на странице ничего не меняет."""
+    seo_env(st, '"{{title}}"', "title", h1="Title: что писать")
+    edit = propose(st, description=None)
+    assert list(edit.after_tokens) == ["title"]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified" and b'seo_title: "{{title}}"' in main_file(st)
+    st.gh.foreign_file(PATH, FILE.replace("title: 'Кухни'".encode(), 'title: Кухни\r\nseo_title: "{{title}}"'.encode()))
+    st.deps.heads[URL] = live_page.Head("ok", "Title", "Старое описание")
+    refused("title_not_used", propose, st, title="Новый")
+
+
+def test_search_title_edit_survives_the_next_edit_of_the_file(st):
+    """Следующая правка меняет описание: заголовок для поиска в файле прежний, его правку заменять нельзя."""
+    seo_env(st, "Кухни на заказ, цены", "seo_title")
+    first = propose(st, description=None)
+    st.deps.heads[URL] = live_page.Head("ok", "Кухни на заказ, цены", "Старое описание")
+    approve(st, first)
+    st.deps.heads[URL] = live_page.Head("ok", TITLE, "Старое описание")
+    second = propose(st, title=None)
+    st.deps.heads[URL] = live_page.Head("ok", "Кухни на заказ, цены", "Старое описание")
+    approve(st, second)
+    assert (fresh(st, first).status, fresh(st, second).status) == ("merged", "merged")
+    del st.deps.heads[URL]
+    again(st, first)
+    assert (again(st, second).status, fresh(st, first).status) == ("verified", "verified")
+
+
+@pytest.mark.parametrize("title, search, page, names", [
+    # по странице не понять, какой ключ показан: оба
+    ("Кухни", "Кухни | Сайт", "Кухни | Сайт", ["title", "seo_title"]),
+    ("Кухни | Сайт", "Кухни", "Кухни | Сайт", ["title", "seo_title"]),
+    ("Кухни", "Кухни — Сайт", "Кухни - Сайт", ["title", "seo_title"]),
+    ("Кухни", "Сайт | Кухни", "Сайт | Кухни", ["title", "seo_title"]),
+    ("Кухни", "Сайт — Кухни", "Сайт — Кухни", ["title", "seo_title"]),
+    # другой заголовок, а не название сайта
+    ("Кухни", "Кухни на заказ", "Кухни на заказ | Сайт", ["seo_title"]),
+    ("Кухни", "Кухни: цены и сроки", "Кухни: цены и сроки", ["seo_title"]),
+    ("Кухни", "Купить кухни", "Купить кухни | Сайт", ["seo_title"]),
+    # ключ это название сайта, а не заголовок
+    ("Кухни", "ВентПром Москва", "Кухни | ВентПром Москва", ["title"]),
+    ("Кухни", "ВентПром", "Совсем другое | ВентПром", []),
+    # заголовок статьи это слово из названия сайта, а страница начинается с ключа
+    ("Кухни", "Как выбрать фасады", "Как выбрать фасады | Кухни Москвы", ["seo_title"]),
+    # «ключ | заголовок статьи»: где тут название сайта, не понять
+    ("Кухни", "ВентПром", "ВентПром: Кухни", []),
+    ("Сайт", "Купить шкаф", "Купить шкаф | Сайт", []),
+    # после более длинного стоит еще и свой хвост: показан он
+    ("Кухни", "Кухни — цены и сроки", "Кухни — цены и сроки | Сайт", ["seo_title"]),
+    ("Кухни — цены и сроки", "Кухни", "Кухни — цены и сроки | Сайт", ["title"]),
+    ("Кухни", "Кухни на заказ | Сайт", "Кухни на заказ | Сайт", ["seo_title"]),
+    ("Кухни", "Кухни и фасады", "Кухни | Сайт", ["title"]),
+    ("Кухни на заказ", "Кухни", "Кухни на заказ недорого", ["title"]),
+    ("Кухни", "Кухни", "Кухни Москвы", ["title", "seo_title"]),
+    # показанного ключа нет
+    ("Кухни", "—", "Другое - тоже", []),
+    ("Кухни", "Фасады", "Другое", []),
+])
+def test_which_title_key_the_page_shows(title, search, page, names):
+    def field(value):
+        return pf.Field(value, pf.token_of(value), 0, 0)
+    assert list(pe._title_names({"title": field(title)}, {"seo_title": field(search)}, page)) == names
+
+
+def test_longest_shown_search_title_wins_and_its_twins_follow():
+    def field(value):
+        return pf.Field(value, pf.token_of(value), 0, 0)
+    extra = {"seo_title": field("Кухни на заказ"), "meta_title": field("Кухни на заказ, цены"),
+             "metaTitle": field("Кухни на заказ, цены")}
+    shown = pe._title_names({"title": field("Разбор")}, extra, "Кухни на заказ, цены | Сайт")
+    assert shown == ("meta_title", "metaTitle")
+    assert pe._title_names({"title": field("Разбор")}, {"seo_title": field(" ")}, "Кухни") == ()
+    extra = {"seo_title": field("Разбор"), "meta_title": field("Разбор на заказ")}
+    assert pe._title_names({"title": field("Разбор")}, extra, "Разбор на заказ | Сайт") == ("meta_title",)
+    data = FILE.replace("title: 'Кухни'".encode(), "seo_title: 'Кухни'".encode())
+    assert pf.search_titles(data, {"title": "seo_title"}) == {}
+
+
+def test_title_with_the_site_name_in_the_search_key_reaches_the_page(st):
+    """Приемка PR 1552: сборщик показывает title с хвостом, ключ поиска содержит тот же хвост."""
+    data = seo_env(st, "'%s | Сайт'" % H1, "title")
+    edit = propose(st, description=None)
+    assert sorted(edit.after_tokens) == ["seo_title", "title"]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified"
+    rollback(st, edit)
+    assert main_file(st) == data
+
+
+def got_description(st):
+    return pf.read(main_file(st), {"d": "description"})["d"].value
+
+
+def test_both_titles_with_different_texts_are_shown_before_consent(st):
+    """Прежний заголовок для поиска не переписывается молча: он в форме, карточке и запросе, у возврата тоже."""
+    old = "%s — д'Артаньян" % H1
+    data = seo_env(st, "'%s'" % old.replace("'", "''"), "seo_title")
+    st.deps.heads[URL] = live_page.Head(live_page.OK, old, got_description(st), h1=H1)  # сборщик без хвоста сайта
+    got = pe.read_page(st.db, client_id=st.cid, url=URL, deps=st.deps)
+    assert (got["title"], got["search_title"], got["other_titles"]) == (H1, False, [old])
+    edit = propose(st, description=None)
+    new = edit.after_title
+    del st.deps.heads[URL]
+    assert pe.edit_view(edit, current_repo=edit.repo)["other_titles"] == [{"before": old, "after": new}]
+    assert "Заголовок для поиска, было: %s" % pe._quote(old) in pe._pull_text(edit)[1]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified"
+    back = rollback(st, edit)
+    assert main_file(st) == data
+    back = back or st.db.scalars(pe.select(pe.PageEdit).where(pe.PageEdit.kind == "rollback")).one()
+    assert pe.edit_view(back, current_repo=back.repo)["other_titles"] == [{"before": new, "after": old}]
+
+
+def test_equal_titles_are_shown_once(st):
+    seo_env(st, "'%s'" % H1, "seo_title")
+    assert pe.read_page(st.db, client_id=st.cid, url=URL, deps=st.deps)["other_titles"] == []
+    edit = propose(st, description=None)
+    assert "seo_title" in edit.after_tokens
+    assert pe.edit_view(edit, current_repo=edit.repo)["other_titles"] == []
+
+
+def test_card_names_the_search_title(st):
+    seo_env(st, "Кухни на заказ, цены", "seo_title")
+    edit = propose(st, description=None)
+    assert pe.edit_view(edit, current_repo=edit.repo)["search_title"] is True
+    pe.reject(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id)
+    only = propose(st, title=None)
+    assert pe.edit_view(only, current_repo=only.repo)["search_title"] is False

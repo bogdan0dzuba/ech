@@ -138,6 +138,47 @@ def test_demand_from_webmaster_queries(db, monkeypatch):
     db.execute(text("UPDATE wm_query SET status = 'empty', rows = NULL"))
     db.commit()
     assert one(db, c.id)["demand"]["state"] == "partial" and one(db, c.id)["demand"]["reason"] == "wm_empty"
+    # данных нет у самого Яндекса (№1206, замечание 50): ждем, а не «не получилось»
+    db.execute(text("UPDATE wm_query SET status = 'error', error = 'not_loaded'"))
+    db.execute(text("UPDATE site SET webmaster_host_id = :h"), {"h": HOST})
+    db.commit()
+    site, row = db.scalar(select(Site)), db.scalar(select(WmQuery))
+    src = {"webmaster": {"state": "waiting"}}
+    assert (lambda d: (d["state"], d["reason"]))(ca._demand_stage(site, src, row)) == ("queued", "wm_not_loaded")
+    row.error = "not_indexed"
+    assert ca._demand_stage(site, src, row)["reason"] == "wm_not_indexed"
+    row.rows = [{"query": "x", "shows": 1}]
+    assert (lambda d: (d["state"], d["reason"], d["detail"]["queries"]))(ca._demand_stage(site, src, row)) == (
+        "partial", "wm_not_indexed", 1)
+    row.rows, row.error = None, "unavailable"
+    assert ca._demand_stage(site, src, row)["state"] == "failed"
+    db.rollback()
+
+
+@pytest.mark.parametrize("states, want", [
+    ({"metrika": "no_visits", "webmaster": "problem"}, ("partial", "sources_partial")),  # замечание 40
+    ({"metrika": "error", "webmaster": "off"}, ("partial", "sources_partial")),  # сбой у нас: подключать нечего
+    ({"metrika": "todo", "webmaster": "error"}, ("partial", "sources_partial")),
+    ({"metrika": "error", "webmaster": "error"}, ("partial", "sources_no_numbers")),  # добавлять нечего
+    ({"metrika": "ok", "webmaster": "error"}, ("partial", "sources_no_numbers")),
+    ({"metrika": "ok", "webmaster": "waiting"}, ("partial", "sources_no_numbers")),
+    ({"metrika": "waiting", "webmaster": "waiting"}, ("queued", "sources_waiting")),
+    ({"metrika": "ok", "webmaster": "stale"}, ("done", None)),
+    ({"metrika": "ok", "webmaster": "unproven"}, ("partial", "sources_partial")),
+    ({"metrika": "ok", "webmaster": "off"}, ("partial", "sources_partial")),
+    ({"metrika": "todo", "webmaster": "unproven"}, ("action", "sources_none")),  # права ничем не подтверждены
+    ({"metrika": "no_visits", "webmaster": "waiting"}, ("queued", "sources_waiting")),
+    ({"metrika": "todo", "webmaster": "problem"}, ("action", "sources_none")),
+    ({"metrika": "reauth", "webmaster": "reauth"}, ("action", "sources_none")),
+    ({"metrika": "off", "webmaster": "off"}, ("action", "sources_none")),
+])
+def test_connected_source_without_numbers_is_not_asked_to_connect(states, want):
+    src = {k: {"state": "off"} for k in ("metrika", "webmaster", "gsc", "ga4")}
+    for k, v in states.items():
+        src[k] = {"state": "error", "unproven": True} if v == "unproven" else {"state": v}
+    got = ca._sources_stage(object(), src)
+    assert (got["state"], got["reason"]) == want
+    assert got["detail"] == {k: v["state"] for k, v in src.items()}
 
 
 def test_company_follows_brief(db):

@@ -137,12 +137,6 @@ class Reconciled:
 FOUND, NOT_FOUND, AMBIGUOUS = "found", "not_found", "ambiguous"
 
 
-class SiteAdapter(Protocol):
-    def publish(self, article: ArticlePayload) -> Published: ...
-
-    def reconcile(self, key: str, slug: str, *, attempt_started_at, now=None) -> Reconciled: ...
-
-
 # ---------- единый контракт канала для публикатора (Issue #95, решение 47) ----------
 # Все площадки (WordPress, Тильда, блог на поддомене, Telegram и следующие) подключаются к публикатору одной прослойкой
 # ChannelAdapter. Состояние (строка publication, попытки, пауза, предел, оповещения) держит только публикатор; адаптер

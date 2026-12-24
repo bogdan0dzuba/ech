@@ -31,6 +31,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -212,6 +213,70 @@ def _keys(fmt: RepoFormat) -> dict[str, str]:
     return {ours: key for ours, key in fmt.fields if ours in page_file.LIMITS}
 
 
+def _edit_keys(keys: dict[str, str], tokens) -> dict[str, str]:
+    """Ключи шапки для этой правки: к обычным добавлен ключ заголовка для поиска, если правка его меняет."""
+    return {**keys, **{name: name for name in tokens if name in page_file.SEARCH_KEYS}}
+
+
+def _search_only(tokens) -> bool:
+    """Правка меняет заголовок для поиска, а заголовок статьи остается."""
+    return "title" not in tokens and any(name in page_file.SEARCH_KEYS for name in tokens)
+
+
+_SITE_TAIL = re.compile(r"\s?[|·•]|\s-\s|\s?::")  # чем сборщики отделяют название сайта; после norm_text
+
+
+def _one_plus_site(longer: str, shorter: str) -> bool:
+    """longer это shorter с приставкой вроде названия сайта: «Кухни | Сайт», «Сайт | Кухни»."""
+    if longer.startswith(shorter) and _SITE_TAIL.match(longer[len(shorter):]):
+        return True
+    return longer.endswith(shorter) and re.search(r"(?:[|·•]|\s-|::)\s?$", longer[:-len(shorter)]) is not None
+
+
+def _stands_apart(page: str, title: str) -> bool:
+    """Заголовок стоит в `<title>` отдельным куском после разделителя, а не внутри фразы."""
+    return re.search(r"(?:[|·•:]|\s-)\s?%s(?:$|\s?[|·•:]|\s-\s)" % re.escape(title), page) is not None
+
+
+def _other_titles(e: PageEdit) -> list[dict]:
+    """Заголовки для поиска, которые правка меняет вместе с заголовком статьи, если прежние (у возврата новые) тексты
+    у них разные: человек согласует и их."""
+    out: list[dict] = []
+    for key in page_file.SEARCH_KEYS:
+        if key in e.after_tokens:
+            pair = {"before": page_file.value_of(e.before_tokens[key]),
+                    "after": page_file.value_of(e.after_tokens[key])}
+            if pair != {"before": e.before_title, "after": e.after_title} and pair not in out:
+                out.append(pair)
+    return out
+
+
+def _title_names(fields: dict, extra: dict, page_title: str) -> tuple[str, ...]:
+    """Какие ключи шапки менять, чтобы новый заголовок встал в `<title>` живой страницы. Пусто: его задает не этот файл.
+    Заголовок для поиска другой и стоит в `<title>`: меняем только его, заголовок самой статьи остается. По странице не
+    понять, какой из двух она показывает (они равны или один это другой с названием сайта): меняем оба."""
+    same = live_page.norm_text
+    page, title = same(page_title), same(fields["title"].value)
+    found = {key: value for key, f in extra.items() if (value := same(f.value)) and value in page}
+    first = {key: value for key, value in found.items() if page.startswith(value)}
+    if title not in page:  # значение не с начала может быть названием сайта, а не заголовком
+        search, both = first, []
+    else:
+        both = [key for key, value in found.items()
+                if value == title or page == value and _one_plus_site(value, title)
+                or page == title and _one_plus_site(title, value)]  # за ними еще хвост: показан более длинный
+        search = {key: value for key, value in found.items() if key not in both and title in value}
+        first = {key: value for key, value in first.items() if key not in both}
+        if first and not search and not page.startswith(title):
+            if _stands_apart(page, title):
+                return ()  # «ключ | заголовок статьи»: что из них название сайта, не понять
+            search = first  # заголовок статьи попал в страницу как слово из названия сайта
+    if search:
+        shown = max(search.values(), key=len)
+        return tuple(key for key, value in search.items() if value == shown)
+    return ("title", *both) if title in page else ()
+
+
 def enabled(db: Session, site_id) -> bool:
     row = db.get(PageEditSetting, site_id, populate_existing=True)
     return row is not None and row.enabled and row.version in OWNER_VERSIONS
@@ -314,21 +379,32 @@ def _plain(slug: str) -> bool:
 
 # ---------- разрешение ----------
 
-def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | None) -> None:
-    """Включить (с версией текста из кабинета) или выключить. Выключение снимает предложения; открытый PR Echo AI
-    больше не сливает."""
+def check_version(version: str | None, current: str, repo: str | None, site_url: str | None) -> None:
+    """Текст согласия нынешний. Кабинет прежней сборки не называет репозиторий и сайт: ему тоже обновить страницу."""
+    if version != current or not repo or not site_url:
+        raise Refused("consent_outdated")
+
+
+def check_place(db: Session, client_id, repo: str | None, site_url: str | None, current: str | None) -> None:
+    """Разрешение дают репозиторию и сайту, которые человек видел рядом с текстом (Issue #1563). Под замком сайта."""
+    site = site_of(db, client_id)
+    if site is None or repo != current or site_url != site.url:
+        raise Refused("place_changed")
+
+
+def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | None, repo: str | None = None,
+                   site_url: str | None = None) -> None:
+    """Включить (с версией текста из кабинета, репозиторием и адресом сайта с того же экрана) или выключить.
+    Выключение снимает предложения; открытый PR Echo AI больше не сливает."""
     site = site_of(db, client_id)
     if site is None:
         raise Refused("no_site")
     if on:
-        if version != PERMISSION_VERSION:
-            raise Refused("consent_outdated")
-        repo = _access(db, client_id)[0].repo
+        check_version(version, PERMISSION_VERSION, repo, site_url)
     _lock(db, site.id)
     if on:
-        db.expire_all()
-        if _access(db, client_id)[0].repo != repo:  # пока ждали строку сайта, подключили другой репозиторий
-            raise Refused("wrong_state")
+        db.expire_all()  # пока ждали строку сайта, могли подключить другой репозиторий
+        check_place(db, client_id, repo, site_url, _access(db, client_id)[0].repo)
     row = db.get(PageEditSetting, site.id, populate_existing=True)
     if on and row is not None and row.enabled and row.version in OWNER_VERSIONS:
         # уже включено: дату не двигаем, по ней решается, какие согласия действуют. Новый текст только добавляет
@@ -411,14 +487,16 @@ def _read(db: Session, client_id, url: str, deps):
 
 
 def _read_now(db: Session, client_id, url: str, deps):
-    """Файл страницы и то, что она показывает сейчас: (формат, имя репозитория, адрес, slug, файл, поля, шапка).
-    Refused, если правка файла не меняла бы то, что видит поиск."""
+    """Файл страницы и то, что она показывает сейчас: (формат, имя репозитория, адрес, slug, файл, поля, ключи
+    заголовка, шапка). Поле title это заголовок, который видит поиск, оно может лежать под ключом заголовка для поиска
+    (_title_names). Refused, если правка файла не меняла бы то, что видит поиск."""
     _, fmt = _access(db, client_id)
     slug = slug_of(fmt, url)
     repo, name, fmt = _open(db, client_id, deps, write=False)
     try:
         page = repo.read(slug)
         fields = page_file.read(page.data, _keys(fmt))
+        extra = page_file.search_titles(page.data, _keys(fmt))
     except PageRepoError as e:
         raise Refused(e.code, 502 if e.transient else 409) from None
     except PageFileError as e:
@@ -431,9 +509,12 @@ def _read_now(db: Session, client_id, url: str, deps):
     head = deps.head(address)
     if head.state != live_page.OK:
         raise Refused("page_" + head.state, 502 if head.state == live_page.NOT_READY else 409)
-    if live_page.norm_text(fields["title"].value) not in live_page.norm_text(head.title):
+    names = _title_names(fields, extra, head.title)
+    if not names:
         raise Refused("title_not_used")
-    return fmt, name, address, slug, page, fields, head
+    fields = {**fields, **{key: extra[key] for key in names if key in extra}}
+    fields["title"] = fields[names[0]]
+    return fmt, name, address, slug, page, fields, names, head
 
 
 def _description_works(fields, head, keys) -> bool:
@@ -472,11 +553,13 @@ def ready(db: Session, client_id) -> bool:
 def read_page(db: Session, *, client_id, url: str, deps, staff: bool = False) -> dict:
     """Нынешние заголовок и описание страницы для формы. Ничего не пишет."""
     _require_on(db, client_id, staff)
-    fmt, _, address, _, page, fields, head = _read(db, client_id, url, deps)
+    fmt, _, address, _, page, fields, names, head = _read(db, client_id, url, deps)
     works = _description_works(fields, head, _keys(fmt))
     return {"url": address, "file_sha": page.blob, "title": fields["title"].value, "page_title": head.title[:500],
             "description": fields["description"].value if "description" in fields else None,
-            "description_editable": works}
+            "description_editable": works, "search_title": "title" not in names,
+            "other_titles": list(dict.fromkeys(fields[key].value for key in names
+                                               if fields[key].value != fields["title"].value))}
 
 
 def propose(db: Session, *, client_id, user_id, url: str, title: str | None, description: str | None, file_sha: str,
@@ -491,7 +574,7 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
                 for name, raw in (("title", title), ("description", description)) if raw is not None}
     except PageFileError as e:
         raise Refused(e.code, 422) from None
-    fmt, repo, address, slug, page, fields, head = _read(db, client_id, url, deps)
+    fmt, repo, address, slug, page, fields, names, head = _read(db, client_id, url, deps)
     if page.blob != file_sha:
         raise Refused("stale")
     same = live_page.norm_text
@@ -504,9 +587,10 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
     if "title" in want and same(want["title"]) in same(head.title) and same(want["title"]) not in same(
             fields["title"].value):
         raise Refused("title_not_used")  # страница уже показывает новый заголовок: он берется не из этого поля
-    tokens = {name: page_file.token_of(value) for name, value in want.items()}
+    tokens = {key: page_file.token_of(value) for name, value in want.items()
+              for key in (names if name == "title" else (name,))}
     try:
-        after = page_file.replace(page.data, _keys(fmt), tokens)
+        after = page_file.replace(page.data, _edit_keys(_keys(fmt), tokens), tokens)
     except PageFileError as e:
         raise Refused(e.code) from None
     before = {name: f.value for name, f in fields.items()}
@@ -515,7 +599,7 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
         path=page.path, before_title=before["title"], after_title=want.get("title", before["title"]),
         before_description=before.get("description"),
         after_description=want.get("description", before.get("description")),
-        before_tokens={name: fields[name].token if name in fields else None for name in want},
+        before_tokens={name: fields[name].token if name in fields else None for name in tokens},
         after_tokens=tokens, before_blob=page.blob, after_blob=blob_sha(after), mark=uuid.uuid4().hex,
         status="proposed", proposed_by=user_id, preview_sha="",
         expires_at=now() + PROPOSAL_TTL)
@@ -821,7 +905,7 @@ def _changed(e: PageEdit, data: bytes, keys) -> bytes:
     """Файл после правки e. PageFileError, если этот файл так изменить нельзя."""
     for link in e.links or ():
         data = (page_links.take if e.kind == "rollback" else page_links.put)(data, link["ops"])
-    return page_file.replace(data, keys, e.after_tokens) if e.after_tokens else data
+    return page_file.replace(data, _edit_keys(keys, e.after_tokens), e.after_tokens) if e.after_tokens else data
 
 
 def preview_sha(e: PageEdit) -> str:
@@ -1331,7 +1415,7 @@ def _holds(file, e: PageEdit, keys) -> bool:
     if file.blob == e.after_blob:
         return True
     try:
-        fields = page_file.read(file.data, keys) if e.after_tokens else {}
+        fields = page_file.read(file.data, _edit_keys(keys, e.after_tokens)) if e.after_tokens else {}
         linked = all(page_links.has(file.data, link["url"]) == (e.kind == "edit") for link in e.links or ())
     except PageFileError:
         return False
@@ -1364,7 +1448,9 @@ def _pull_text(e: PageEdit) -> tuple[str, str]:
     lines = ["Echo AI возвращает прежние заголовок и описание страницы." if back else
              "Echo AI меняет заголовок и описание вышедшей страницы. " + AGREED,
              "", "Страница: %s" % e.url, "Файл: `%s`" % e.path, ""]
-    for label, was, becomes in (("Заголовок", e.before_title, e.after_title),
+    heading = "Заголовок для поиска" if _search_only(e.after_tokens) else "Заголовок"
+    others = [("Заголовок для поиска", o["before"], o["after"]) for o in _other_titles(e)]
+    for label, was, becomes in ((heading, e.before_title, e.after_title), *others,
                                 ("Описание", e.before_description, e.after_description)):
         if was != becomes:
             lines += ["%s, было: %s" % (label, _quote(was)), "%s, станет: %s" % (label, _quote(becomes)), ""]
@@ -1500,6 +1586,7 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
             "error": None if status == QUEUED else e.error,
             "before_title": e.before_title, "after_title": e.after_title,
             "before_description": e.before_description, "after_description": e.after_description,
+            "search_title": _search_only(e.after_tokens), "other_titles": _other_titles(e),
             "link": {k: e.links[0][k] for k in LINK_SHOWN} if e.links else None,
             "preview_sha": e.preview_sha,
             "pr_url": "https://github.com/%s/pull/%d" % (e.repo, e.pr_number) if e.pr_number else None,
@@ -1513,13 +1600,14 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-edit. Ни сайт, ни GitHub не вызываются."""
     out: dict[str, Any] = {"available": False, "reason": None, "enabled": False, "staff": False, "renew": False,
-                           "version": PERMISSION_VERSION, "url_pattern": None,
+                           "version": PERMISSION_VERSION, "repo": None, "site_url": None, "url_pattern": None,
                            "limits": {"per_day": MAX_PER_DAY, **{k + "_max": v for k, v in page_file.LIMITS.items()}},
                            "edits": []}
     site, repo = site_of(db, client_id), None
     try:
         row, fmt = _access(db, client_id)
         out["available"], out["url_pattern"], repo = True, fmt.url, row.repo
+        out["repo"], out["site_url"] = repo, site.url if site is not None else None
         out["reason"] = _stopped(db, client_id)
     except Refused as e:
         out["reason"] = e.code

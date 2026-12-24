@@ -9,7 +9,7 @@ from test_publisher import T0, imp, make_client
 from echo_api import client_progress, numbers_summary
 from echo_api import service_activation as sa
 from echo_api.finance.models import ClientPayment
-from echo_api.models import Article, AuditLog, Client, Publication, ServicePackage, Site
+from echo_api.models import Article, AuditLog, Client, PageWatch, Publication, ServicePackage, Site
 from echo_api.publishing import service_publication
 
 DAY = T0.date()
@@ -41,7 +41,7 @@ def test_internal_free_package_turns_mode_on(db):
     cid = make_client(db)
     imp(db, cid, slug="first")
     package(db, cid)
-    assert auto(db) == ["  cycle auto: mode=on hold=- ready=1 client=0"]
+    assert auto(db) == ["  cycle auto: mode=on hold=- ready=1 client=0 new=-"]
 
 
 def pay(db, cid):
@@ -90,7 +90,7 @@ def test_internal_project_without_package(db):
     cid = make_client(db)
     db.get(Client, cid).internal = True
     db.commit()
-    assert auto(db) == ["  cycle auto: mode=off hold=contract ready=0 client=0"]
+    assert auto(db) == ["  cycle auto: mode=off hold=contract ready=0 client=0 new=-"]
 
 
 def test_all_reasons_are_named_at_once(db):
@@ -100,24 +100,24 @@ def test_all_reasons_are_named_at_once(db):
     db.add(sa.ServiceActivation(client_id=cid, site_id=site.id, package_id=pkg.id, site_url="https://old.example",
                                 enabled=False))
     db.commit()
-    assert auto(db) == ["  cycle auto: mode=off hold=address,switched_off,contract ready=0 client=0"]
+    assert auto(db) == ["  cycle auto: mode=off hold=address,switched_off,contract ready=0 client=0 new=-"]
 
 
 def test_future_start_and_pause(db):
     cid = make_client(db)
     package(db, cid, start=DAY + timedelta(days=3))
-    assert auto(db) == ["  cycle auto: mode=off hold=not_started ready=0 client=0"]
+    assert auto(db) == ["  cycle auto: mode=off hold=not_started ready=0 client=0 new=-"]
     db.scalar(select(ServicePackage).where(ServicePackage.client_id == cid)).started_on = DAY
     db.get(Client, cid).publishing_paused_at = datetime.now(UTC)
     db.commit()
-    assert auto(db) == ["  cycle auto: mode=on hold=publishing_paused ready=0 client=0"]
+    assert auto(db) == ["  cycle auto: mode=on hold=publishing_paused ready=0 client=0 new=-"]
     row = db.scalar(select(ServicePackage).where(ServicePackage.client_id == cid))
     row.kind, row.ends_on = "trial", DAY + timedelta(days=30)
     db.commit()
-    assert auto(db) == ["  cycle auto: mode=off hold=publishing_paused,contract ready=0 client=0"]
+    assert auto(db) == ["  cycle auto: mode=off hold=publishing_paused,contract ready=0 client=0 new=-"]
     db.get(Client, cid).status = "suspended"
     db.commit()
-    assert auto(db) == ["  cycle auto: mode=off hold=service_hold,publishing_paused,contract ready=0 client=0"]
+    assert auto(db) == ["  cycle auto: mode=off hold=service_hold,publishing_paused,contract ready=0 client=0 new=-"]
 
 
 def test_article_with_client_decision_is_not_ready(db):
@@ -129,7 +129,7 @@ def test_article_with_client_decision_is_not_ready(db):
                     detail={}))
     db.commit()
     assert db.get(Article, second).status == "in_review"
-    assert auto(db) == ["  cycle auto: mode=on hold=- ready=1 client=1"]
+    assert auto(db) == ["  cycle auto: mode=on hold=- ready=1 client=1 new=-"]
 
 
 def test_client_places_articles_himself(db, monkeypatch):
@@ -138,7 +138,7 @@ def test_client_places_articles_himself(db, monkeypatch):
     package(db, cid)
     for mod in (numbers_summary, service_publication):
         monkeypatch.setattr(mod, "site_target", lambda *a, **kw: {"reason": "manual_section"})
-    assert auto(db) == ["  cycle auto: mode=off hold=manual_section ready=0 client=0"]
+    assert auto(db) == ["  cycle auto: mode=off hold=manual_section ready=0 client=0 new=-"]
 
 
 def test_started_publication_is_not_ready(db):
@@ -147,7 +147,7 @@ def test_started_publication_is_not_ready(db):
     art = imp(db, cid, slug="first").article_id
     site_row(db, art).status = "unknown"
     db.commit()
-    assert auto(db) == ["  cycle auto: mode=on hold=- ready=0 client=1"]
+    assert auto(db) == ["  cycle auto: mode=on hold=- ready=0 client=1 new=-"]
 
 
 def test_spent_package_and_no_site(db):
@@ -160,11 +160,11 @@ def test_spent_package_and_no_site(db):
             row = site_row(db, art)
             row.status, row.published_at = "published", T0
     db.commit()
-    assert auto(db) == ["  cycle auto: mode=on hold=package_exhausted ready=1 client=1"]
+    assert auto(db) == ["  cycle auto: mode=on hold=package_exhausted ready=1 client=1 new=-"]
     other = Client(name="Без сайта", slug="no-site", internal=True)
     db.add(other)
     db.commit()
-    assert auto(db)[-1] == "  cycle auto: mode=off hold=no_site,contract ready=0 client=0"
+    assert auto(db)[-1] == "  cycle auto: mode=off hold=no_site,contract ready=0 client=0 new=-"
 
 
 def test_failure_keeps_the_rest_of_summary(db, monkeypatch):
@@ -172,3 +172,15 @@ def test_failure_keeps_the_rest_of_summary(db, monkeypatch):
     monkeypatch.setattr(sa, "current", lambda *a: 1 / 0)
     assert auto(db) == ["  cycle auto: failed (zerodivisionerror)"]
     assert any(x.startswith("  cycle: ") for x in numbers(db))
+
+
+@pytest.mark.parametrize("values, word", [
+    ({"enabled": True}, "go"), ({"enabled": True, "auto_state": "held"}, "auto"), ({"hold_new": True}, "owner"),
+    ({"enabled": True, "auto_state": "released"}, "go"), ({}, "-"),
+])
+def test_log_says_who_holds_new_articles(db, values, word):
+    cid = make_client(db)
+    package(db, cid)
+    db.add(PageWatch(client_id=cid, **values))
+    db.commit()
+    assert auto(db)[0].endswith(" new=" + word)

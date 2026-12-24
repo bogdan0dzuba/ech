@@ -245,6 +245,12 @@ restore_server() {  # --restore: прежние ключи и копия из х
   local typed n label ts
   ts=$(date -u +%Y%m%dT%H%M%SZ)
   if [[ "$(mark_get restored)" == 1 ]]; then
+    # Сам маркер уборка не удаляет: на нем держится отказ echo-backup run, иначе копия пустой базы стала бы последней в хранилище.
+    # Явно назван другой комплект (сумма прежнего не сошлась с журналом GitHub, Issue #410): молча оставить прежний нельзя
+    if [[ "$set_id" != latest && "$set_id" != "$(mark_get set)" ]]; then
+      [[ "$(mark_get switched)" != 1 ]] || fail "комплект $(mark_get set) уже стал боевым: другой комплект этим скриптом не поставить"
+      fail "уже восстановлен другой комплект: $(mark_get set). Чтобы отказаться от него (копия в хранилище цела), уберите его и запустите снова: runuser -u postgres -- dropdb --if-exists $restored_db; rm -rf -- $restored_files; sed -i -e '/^restored=/d' -e '/^set=/d' $mark"
+    fi
     log "Комплект $(mark_get set) уже восстановлен в базу $restored_db. Можно ввести TOKEN_ENC_KEY заново, если он был не тот."
     ask_token_key
     return 0
@@ -522,6 +528,7 @@ systemctl enable echo-api.service >/dev/null 2>&1 || true
 log ""
 if [[ "$mode" == restore ]]; then
   log "Комплект $(mark_get set) восстановлен в базу $restored_db. Боевой она станет на последнем шаге, копии до него не делаются."
+  log "Сначала сверьте строку «комплект … manifest_sha256=…» выше с журналом «Контроль резервных копий» в GitHub, передайте ее агенту (docs/BACKUP.md, «Сверка комплекта с журналом GitHub»)."
   log "Дальше: выкат того же коммита, что работал до аварии, «Запуск API» → install-api, затем здесь же --restore-finish (docs/BACKUP.md, «Полная потеря сервера»)."
   exit 0
 fi

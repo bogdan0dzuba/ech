@@ -19,7 +19,7 @@ export function GithubAppConnect({ stale, busy, onStart }: { stale: boolean; bus
     <div className="stack" data-github-app>
       <h3 style={{ fontSize: 16, margin: 0 }}>Подключить через GitHub (рекомендуем)</h3>
       <p className="small muted" style={{ margin: 0 }}>
-        Пароли и ключи не нужны. На GitHub выберите аккаунт или организацию, где лежит сайт, затем «Only select repositories» и один репозиторий сайта, нажмите «Install» и «Authorize»: вы вернетесь сюда сами. В организацию приложение ставит ее владелец.
+        Пароли и ключи не нужны. На GitHub выберите аккаунт или организацию, где лежит сайт, затем «Only select repositories» и один репозиторий сайта, нажмите «Install» и «Authorize»: вы вернетесь сюда сами. Если приложение уже стоит, GitHub откроет его настройки и сам сюда не вернет: отметьте репозиторий сайта, нажмите «Save», вернитесь сюда и нажмите «Приложение уже установлено». В организацию приложение ставит ее владелец.
       </p>
       {stale ? (
         <Banner kind="warn">
@@ -67,7 +67,7 @@ export function GithubAppConnect({ stale, busy, onStart }: { stale: boolean; bus
 export function RepoChooser({ onChosen, onChanged, onClose }: { onChosen: (data: Access) => void; onChanged: () => void; onClose: () => void }) {
   const api = useApi();
   const [items, setItems] = useState<GithubAppChoice[] | null>(null);
-  const [notes, setNotes] = useState({ more: false, wholeAccount: false });
+  const [notes, setNotes] = useState({ more: false, wholeAccount: false, hidden: false });
   const [picked, setPicked] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -78,7 +78,7 @@ export function RepoChooser({ onChosen, onChanged, onClose }: { onChosen: (data:
       (got) => {
         if (!alive.current) return;
         setItems(got.items);
-        setNotes({ more: got.more, wholeAccount: got.wholeAccount });
+        setNotes({ more: got.more, wholeAccount: got.wholeAccount, hidden: got.hidden });
       },
       (e) => {
         if (!alive.current) return;
@@ -117,7 +117,7 @@ export function RepoChooser({ onChosen, onChanged, onClose }: { onChosen: (data:
       {items === null && <LoadingBlock rows={1} label="Загружаем список репозиториев" />}
       {items !== null && items.length > 0 && (
         <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
-          <legend className="small muted">Приложению доступно несколько репозиториев. Выберите тот, из которого собирается сайт.</legend>
+          <legend className="small muted">Отметьте репозиторий, из которого собирается сайт.</legend>
           {notes.wholeAccount && (
             <p className="small" data-whole-account style={{ margin: 0 }}>
               Вы дали приложению доступ ко всем репозиториям аккаунта («All repositories»). Нам нужен только репозиторий сайта: на странице приложения на GitHub, «Configure», можно выбрать «Only select repositories» и оставить только его.
@@ -128,13 +128,18 @@ export function RepoChooser({ onChosen, onChanged, onClose }: { onChosen: (data:
               Показаны не все репозитории: сначала похожие на адрес сайта. Если нужного нет, оставьте приложению на GitHub («Configure», «Only select repositories») только репозиторий сайта и нажмите «Приложение уже установлено».
             </p>
           )}
+          {notes.hidden && !notes.more && (
+            <p className="small" data-hidden style={{ margin: 0 }}>
+              Показаны не все: репозитории аккаунта, где лежит программа Echo AI, подключить нельзя. Если сайта в списке нет, ничего не выбирайте: перенесите репозиторий сайта в другой аккаунт или организацию на GitHub.
+            </p>
+          )}
           {items.map((c) => {
             const key = `${c.installation_id}:${c.repository_id}`;
             return (
               <label key={key} className="row small" style={{ alignItems: "flex-start", gap: 8 }}>
                 <input type="radio" name="github-repo" value={key} checked={picked === key} onChange={() => setPicked(key)} />
                 <span>
-                  {c.repo} <span className="muted">(аккаунт {c.account})</span>
+                  {c.repo} <span className="muted">(аккаунт {c.account}{c.names_site ? ", указан адрес этого сайта" : ""})</span>
                 </span>
               </label>
             );

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../../api/context";
@@ -53,6 +53,41 @@ describe("Страницы и статьи: клиент и команда", () 
     await outcome();
     fireEvent.click(screen.getByText("проверка якоря"));
     expect(await screen.findByText("Переписать заголовок")).toBeTruthy();
+  });
+
+  it.each([
+    { name: "проверка стоит", over: { not_ready: "not_connected" }, said: /Проверка страниц стоит/ },
+    { name: "проверки еще не было", over: { indexed: null, checked: null, total: null, history: [] }, said: /покажем после первой проверки/ },
+  ])("сайт отключен, $name: просьб и сроков нет, сделанное и числа на месте (№1206, замечание 46)", async ({ over, said }) => {
+    const watch = { ...on(true), ...over, decided: [task("/ceny/", { visits: null }), task("/uhod/", { status: "in_work" })] } as PageWatch;
+    const asks = [said, /Возобновить выпуск/, /Выпускаем, когда/, /Разрешите нам улучшать/, /покажем, когда накопятся/, /Сейчас улучшаем/];
+    const edits = { getPageEdit: vi.fn(async () => demoPageEdit({ available: true, enabled: false, edits: [] })) };
+    show(watch, { membership_role: "owner" }, edits);
+    const works = (await outcome()).textContent!;
+    for (const x of asks) expect(works).toMatch(x);
+    cleanup();
+    const me = (await createMockApi(memoryStorage(), "?mock=connected&mock_login=1").me())!;
+    show(watch, { membership_role: "owner", client: { ...me.client, site_off: { at: "2026-12-17T10:00:00Z" } } }, edits);
+    const box = await outcome();
+    for (const x of asks) expect(box.textContent).not.toMatch(x);
+    expect(box.querySelectorAll("a[href^='/connect']")).toHaveLength(0);
+    expect(box.textContent).toContain("Улучшили страниц: 1.");
+  });
+
+  it("сайт отключен, показать нечего: раздела нет, а не один заголовок", async () => {
+    const me = (await createMockApi(memoryStorage(), "?mock=connected&mock_login=1").me())!;
+    show({ ...on(), not_ready: "not_connected", indexed: null, checked: null, total: null, yandex_in_search: null, history: [] } as PageWatch, { membership_role: "member", client: { ...me.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
+    await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
+    expect(screen.queryByRole("region", { name: "Сайт в поиске" })).toBeNull();
+  });
+
+  it("сайт отключен, показать нечего, но разрешения даны: владелец по-прежнему может их отозвать", async () => {
+    const me = (await createMockApi(memoryStorage(), "?mock=connected&mock_login=1").me())!;
+    show({ ...on(), not_ready: "not_connected", indexed: null, checked: null, total: null, yandex_in_search: null, history: [] } as PageWatch,
+      { membership_role: "owner", client: { ...me.client, site_off: { at: "2026-12-17T10:00:00Z" } } }, { getPageEdit: vi.fn(async () => demoPageEdit({ enabled: true, edits: [] })) });
+    const box = await outcome();
+    expect(within(box).getByRole("button", { name: "Выключить проверку", hidden: true })).toBeTruthy();
+    expect(within(box).getByRole("button", { name: "Выключить правку страниц", hidden: true })).toBeTruthy();
   });
 
   it("проверка не включена: клиенту не предлагаем ее включать", async () => {
@@ -190,7 +225,7 @@ describe("Страницы и статьи: клиент и команда", () 
     expect(allow.disabled).toBe(true);
     fireEvent.click(within(box).getByRole("checkbox", { hidden: true }));
     fireEvent.click(allow);
-    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(true, PAGE_EDIT_VERSION));
+    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(true, { version: PAGE_EDIT_VERSION, repo: "example/site", site_url: "https://example.ru" }));
     await waitFor(() => expect(document.querySelector('[data-role="page-edit-offer"]')).toBeNull());
     expect(screen.getByRole("button", { name: "Выключить правку страниц" })).toBeTruthy();
     for (const who of [{ membership_role: "member" }, { platform_role: "admin" }] as Partial<Me>[]) {

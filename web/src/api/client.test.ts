@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWordPress } from "./client";
+import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWebmaster, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
+import { repoStateNote } from "../repoAccess";
 import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject, setTabView } from "./project";
 import { ApiRequestError } from "./types";
@@ -331,8 +332,8 @@ describe("боевой клиент: админы и регистрация", ()
     expect((await api.grantAdmin("anna")).result).toBe("granted");
     expect(JSON.parse(call(1)[1].body as string)).toEqual({ login: "anna" });
     expect(await api.grantAdmin("x")).toMatchObject({ result: "invited", invite: { mail_status: "accepted" } });
-    await api.revokeAdmin("u 2");
-    expect(call(3)[0]).toBe("https://api.test/api/admin/admins/u%202");
+    await api.revokeAdmin("u 2", ["c/1", "c2"]);
+    expect(call(3)[0]).toBe("https://api.test/api/admin/admins/u%202?keep=c%2F1&keep=c2");
     expect(call(3)[1].method).toBe("DELETE");
     await api.cancelAdminInvite("i1");
     expect(call(4)[0]).toBe("https://api.test/api/admin/admin-invites/i1");
@@ -370,6 +371,12 @@ describe("боевой клиент: админы и регистрация", ()
   });
 });
 
+describe("«Проверить права» в Вебмастере", () => {
+  it("исход чтения доходит до экрана, незнакомый это «нет данных» (№1206)", () => {
+    expect(["ok", "refused", "pending", "unknown", "other"].map((read) => normalizeWebmaster({ state: "verified", read }).read)).toEqual(["ok", "refused", "pending", "unknown", null]);
+  });
+});
+
 describe("доступ к WordPress", () => {
   const view = { status: "connected", site_url: "https://a.ru/blog", username: "echo-ai", can_reconcile: true, app_password_confirmed: true, reason: null, checked_at: "2026-12-14T10:00:00Z", updated_at: null };
 
@@ -377,6 +384,7 @@ describe("доступ к WordPress", () => {
     const n = normalizeWordPress({ ...view, app_password: "abcd efgh", secret: "x" });
     expect(n).toEqual({ ...view, section: null, sections: null });
     expect(JSON.stringify(n)).not.toContain("abcd");
+    expect(normalizeWordPress({ ...view, problem: "network" }).problem).toBe("network");
     const chosen = normalizeWordPress({ ...view, section: { source: "auto", id: 7, name: "Статьи", x: 1 }, sections: [{ id: 7, name: "Статьи", count: 43, x: 1 }, { id: "8", name: "Б" }, null] });
     expect(chosen.section).toEqual({ source: "auto", id: 7, name: "Статьи" });
     expect(chosen.sections).toEqual([{ id: 7, name: "Статьи", count: 43 }]);
@@ -720,6 +728,7 @@ describe("доступ к репозиторию через приложение
       ],
       more: true,
       wholeAccount: true,
+      hidden: false,
     });
     expect((f.mock.calls[0] as [string, RequestInit])[0]).toBe("https://api.test/api/repo-access/github-app/choices");
     await expect(api.getGithubAppChoices()).rejects.toMatchObject({ code: "no_choice", status: 404 });
@@ -754,6 +763,12 @@ describe("предложение формата статьи: клиент и р
     const bad = normalizeRepoAccess({ status: "no_format", repo: "o/r", format_source: "x", proposal: { ...prop, source: "x", body: "mdx", sample_url: "http://a.ru/x/", confidence: "x", product_code: "yes" } });
     expect(bad.format_source).toBeNull();
     expect(bad.proposal).toMatchObject({ source: null, body: null, sample_url: null, confidence: "team", product_code: false });
+    expect(ok.proposal!.needs_article).toBe(false);
+    // №1206, замечание 49: поле терялось здесь, и список с карточкой писали «ждем команду»
+    const article = normalizeRepoAccess({ status: "no_format", repo: "o/r", proposal: { ...prop, confidence: "team", needs_article: true } });
+    expect(article.proposal!.needs_article).toBe(true);
+    expect(repoStateNote(article).note).toMatch(/Нужна одна статья/);
+    expect(normalizeRepoAccess({ status: "no_format", repo: "o/r", proposal: { ...prop, confidence: "team", needs_article: false } }).proposal!.needs_article).toBe(false);
     expect(normalizeRepoAccess({ status: "no_format", proposal: "x" }).proposal).toBeNull();
     expect(normalizeRepoAccess({ status: "none", proposal: prop }).proposal).toBeNull();
     expect(normalizeRepoAccess({ status: "active" }).proposal).toBeNull();

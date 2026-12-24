@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy import or_, select, update
+from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -330,7 +331,8 @@ def _stop(db: Session, chat_id: int, since: Optional[datetime] = None, thread: O
 
 def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
     rows = db.execute(select(NotifyChat, Client.name).join(Client, Client.id == NotifyChat.client_id)
-                      .where(NotifyChat.tg_chat_id == chat_id, NotifyChat.status != "unlinked")
+                      .where(NotifyChat.tg_chat_id == chat_id, NotifyChat.status != "unlinked",
+                             sql_text(link.person_allowed()))  # вход отключен: названий клиентов не называем
                       .order_by(NotifyChat.linked_at)).all()
     if not rows:
         if chat_type == "private" and team.chat_id(db) == chat_id:

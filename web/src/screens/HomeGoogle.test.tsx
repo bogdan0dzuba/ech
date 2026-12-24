@@ -128,6 +128,11 @@ describe("обзор: возврат из Google и шаги запуска", ()
     expect(screen.queryByText("Google Analytics 4 (GA4)")).toBeNull();
   });
 
+  it("сайт в Google добавляем сами: выбирать его не зовем (№1206, замечание 53)", async () => {
+    await show({ ...base, google_available: true, google_site_add: true, google_offered: ["gsc"], connections: [google()] });
+    expect(screen.getAllByText("Закончите подключение в мастере").length).toBe(1);
+  });
+
   it("?connected=google при gsc: GA4 выдан раньше, текст возврата зовет выбрать только сайт", async () => {
     await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google()] }, "/?connected=google");
     await screen.findByText(/Теперь выберите сайт Search Console в мастере подключения\./);

@@ -372,6 +372,7 @@ export function normalizeProject(raw: unknown): Project | null {
     ...(r.role === "team_viewer" && str(r.lead) ? { lead: str(r.lead) } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
+    ...(r.role === "owner" && r.has_package === true ? { has_package: true } : {}),
     ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
       (r.role === "owner" && typeof r.promotion === "string" &&
         ["enabled", "finishing", "completed", "scheduled", "setup", "awaiting_payment", "paused"].includes(r.promotion))
@@ -750,6 +751,7 @@ export function normalizeAdminUser(raw: unknown): AdminUser {
     disabled: r.disabled === true,
     totp: r.totp === true,
     sections: stringList(r.sections),
+    projects: Array.isArray(r.projects) ? r.projects.map((x) => { const p = asObj(x); return { id: reqId(p.id), name: str(p.name), url: str(p.url) }; }) : [],
   };
 }
 export function normalizeAdminSection(raw: unknown): AdminSection | null {
@@ -878,7 +880,7 @@ export function normalizeWebmaster(raw: unknown): WebmasterStatus {
     fail_reason: strOrNull(r.fail_reason),
     fail_text: strOrNull(r.fail_text),
     checked_at: strOrNull(r.checked_at),
-    read: r.read === "ok" || r.read === "refused" || r.read === "unknown" ? r.read : null,
+    read: r.read === "ok" || r.read === "refused" || r.read === "pending" || r.read === "unknown" ? r.read : null,
     instructions: ins
       ? ({
           META_TAG: pick(ins.META_TAG, ["where", "code"]),
@@ -1610,6 +1612,7 @@ export function normalizeWordPress(raw: unknown): WordPressAccess {
     updated_at: strOrNull(r.updated_at),
     section: wpSection(r.section),
     sections: wpSections(r.sections),
+    ...(strOrNull(r.problem) ? { problem: strOrNull(r.problem) } : {}),
   };
 }
 
@@ -1665,6 +1668,7 @@ export function normalizeRepoProposal(raw: unknown): RepoFormatProposal | null {
     url: strOrNull(p.url),
     body: p.body === "html" || p.body === "markdown" ? p.body : null,
     sample_url: sample && sample.length <= 500 && /^https:\/\/[^\s<>"']+$/.test(sample) ? sample : null,
+    needs_article: p.needs_article === true, // нет поля (старый сервер): как раньше, разбирает команда
     stale: p.stale === true,
   };
 }
@@ -1676,7 +1680,7 @@ export function normalizeAppPage(v: unknown): string | null {
 
 export function normalizeGithubChoices(raw: unknown): GithubAppChoices {
   const r = asObj(raw);
-  return { items: normalizeGithubChoiceItems(r.items), more: r.more === true, wholeAccount: r.whole_account === true };
+  return { items: normalizeGithubChoiceItems(r.items), more: r.more === true, wholeAccount: r.whole_account === true, hidden: r.hidden === true };
 }
 
 function normalizeGithubChoiceItems(items: unknown): GithubAppChoice[] {
@@ -1686,7 +1690,7 @@ function normalizeGithubChoiceItems(items: unknown): GithubAppChoice[] {
     const o = asObj(x);
     const repo = strOrNull(o.repo);
     if (!Number.isSafeInteger(o.installation_id) || !Number.isSafeInteger(o.repository_id) || !repo || !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo)) continue;
-    out.push({ installation_id: o.installation_id as number, repository_id: o.repository_id as number, repo, account: strOrNull(o.account) ?? repo.split("/")[0] });
+    out.push({ installation_id: o.installation_id as number, repository_id: o.repository_id as number, repo, account: strOrNull(o.account) ?? repo.split("/")[0], ...(o.names_site === true ? { names_site: true } : {}) });
   }
   return out;
 }
@@ -1870,7 +1874,7 @@ function normalizeQueueItem(raw: unknown): AdminQueueItem | null {
 
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
-  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true };
+  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true, reports_on: r.reports_on === true };
 }
 
 export function normalizeAdminAttention(raw: unknown): AdminAttention {
@@ -2534,7 +2538,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
     yandex_in_search: finiteOrNull(r.yandex_in_search),
     buckets: numMap(r.buckets),
     // запрет неизвестен = считаем, что он действует: обещать выпуск по битому ответу нельзя
-    gate: { hold_new: r.gate.hold_new === true, min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
+    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
     numbers: dateRange(r.numbers),
     visits: { search: finiteOrNull(visits.search), previous: finiteOrNull(visits.previous), from: strOrNull(visits.from), to: strOrNull(visits.to) },
     groups: recs(r.groups).filter((g) => TASK_KINDS.includes(g.kind as PageTaskKind)).map((g) => ({
@@ -2569,11 +2573,12 @@ export function normalizePageEdit(raw: unknown): PageEditState {
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.edits)) throw new ApiRequestError("bad_response", 502);
   const limits = isRec(r.limits) ? r.limits : {};
   return {
-    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, staff: r.staff === true, renew: r.renew === true, version: strOrNull(r.version), url_pattern: httpUrl(r.url_pattern),
+    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, staff: r.staff === true, renew: r.renew === true, version: strOrNull(r.version), repo: strOrNull(r.repo), site_url: strOrNull(r.site_url), url_pattern: httpUrl(r.url_pattern),
     limits: { per_day: finiteOrNull(limits.per_day) ?? 10, title_max: finiteOrNull(limits.title_max) ?? 200, description_max: finiteOrNull(limits.description_max) ?? 500 },
     edits: recs(r.edits).filter((e) => httpUrl(e.url) && typeof e.id === "string" && PAGE_EDIT_STATUSES.includes(e.status as PageEditStatus)).map((e): PageEditItem => ({
       id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),
-      before_title: str(e.before_title), after_title: str(e.after_title), before_description: strOrNull(e.before_description), after_description: strOrNull(e.after_description),
+      before_title: str(e.before_title), after_title: str(e.after_title), before_description: strOrNull(e.before_description), after_description: strOrNull(e.after_description), search_title: e.search_title === true,
+      other_titles: recs(e.other_titles).map((o) => ({ before: str(o.before), after: str(o.after) })),
       link: isRec(e.link) && httpUrl(e.link.url) ? { url: str(e.link.url), title: str(e.link.title), ...linkText(e.link) } : null,
       preview_sha: str(e.preview_sha), pr_url: githubUrl(e.pr_url), created_at: strOrNull(e.created_at), expires_at: strOrNull(e.expires_at), approved_at: strOrNull(e.approved_at),
       merged_at: strOrNull(e.merged_at), verified_at: strOrNull(e.verified_at), checked_at: strOrNull(e.checked_at),
@@ -2591,13 +2596,13 @@ export function normalizePageMerge(raw: unknown): PageMergeState {
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.items) || !isRec(r.limits)) throw new ApiRequestError("bad_response", 502);
   const l = r.limits;
   return {
-    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, version: strOrNull(r.version),
+    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, version: strOrNull(r.version), repo: strOrNull(r.repo), site_url: strOrNull(r.site_url),
     paused: isRec(r.paused) && typeof r.paused.error === "string" ? { error: r.paused.error } : null,
     limits: { rows: finiteOrNull(l.rows) || 10, open: finiteOrNull(l.open) ?? 300, batch: finiteOrNull(l.batch) ?? 20, per_day: finiteOrNull(l.per_day) ?? 40, section_max: finiteOrNull(l.section_max) ?? 6000 },
     items: recs(r.items).filter((i) => httpUrl(i.url) && typeof i.id === "string" && (i.target === null || httpUrl(i.target)) && PAGE_MERGE_STATUSES.includes(i.status as PageMergeStatus)).map((i): PageMergeItem => ({
       id: str(i.id), batch: strOrNull(i.batch), url: str(i.url), title: str(i.title), target: strOrNull(i.target), target_title: strOrNull(i.target_title),
       section: strOrNull(i.section), has_section: i.has_section === true, status: i.status as PageMergeStatus, error: strOrNull(i.error),
-      info: isRec(i.info) ? { words: finiteOrNull(i.info.words) ?? 0, heads: Array.isArray(i.info.heads) ? i.info.heads.filter((h): h is string => typeof h === "string") : [], visited: typeof i.info.visited === "boolean" ? i.info.visited : null } : null,
+      info: isRec(i.info) ? { words: finiteOrNull(i.info.words) ?? 0, heads: Array.isArray(i.info.heads) ? i.info.heads.filter((h): h is string => typeof h === "string") : [], visited: typeof i.info.visited === "boolean" ? i.info.visited : null, old_redirects: (["yes", "no", "unknown"] as const).find((v) => v === (i.info as Record<string, unknown>).old_redirects) ?? null } : null,
       preview_sha: str(i.preview_sha), expires_at: strOrNull(i.expires_at), approved_at: strOrNull(i.approved_at), verified_at: strOrNull(i.verified_at), can_rollback: i.can_rollback === true,
     })),
     batches: recs(r.batches).filter((b) => typeof b.id === "string" && MERGE_BATCH_STATUSES.includes(b.status as PageMergeBatch["status"])).map((b): PageMergeBatch => ({
@@ -2620,7 +2625,7 @@ export function normalizePageLinks(raw: unknown): PageLinkOptions {
 function normalizePageEditPage(raw: unknown): PageEditPage {
   const r = asObj(raw);
   if (typeof r.title !== "string" || typeof r.file_sha !== "string" || !httpUrl(r.url)) throw new ApiRequestError("bad_response", 502);
-  return { url: str(r.url), file_sha: r.file_sha, title: r.title, page_title: str(r.page_title), description: strOrNull(r.description), description_editable: r.description_editable === true };
+  return { url: str(r.url), file_sha: r.file_sha, title: r.title, page_title: str(r.page_title), description: strOrNull(r.description), description_editable: r.description_editable === true, search_title: r.search_title === true, other_titles: Array.isArray(r.other_titles) ? r.other_titles.filter((t): t is string => typeof t === "string") : [] };
 }
 
 /** Визиты и заявки по источнику. Битая строка пропускается; неизвестный статус = no_data без строк. */
@@ -3285,7 +3290,7 @@ export function normalizePackageView(raw: unknown): PackageView {
       carried_out: nonNegOrNull(m.carried_out),
     })),
     totals: t && nonNegOrNull(t.paid) !== null && nonNegOrNull(t.obligation) !== null
-      ? { paid: intOr0(t.paid), opening_balance: intOr0(t.opening_balance), obligation: intOr0(t.obligation), published: nonNegOrNull(t.published), published_in_term: nonNegOrNull(t.published_in_term), remaining: nonNegOrNull(t.remaining) }
+      ? { paid: intOr0(t.paid), opening_balance: intOr0(t.opening_balance), obligation: intOr0(t.obligation), published: nonNegOrNull(t.published), published_in_term: nonNegOrNull(t.published_in_term), ...(Array.isArray(t.published_days) ? { published_days: t.published_days.filter((x): x is string => typeof x === "string") } : {}), remaining: nonNegOrNull(t.remaining) }
       : null,
     after_term: a && nonNegOrNull(a.remaining) !== null ? { from: str(a.from), remaining_at_end: intOr0(a.remaining_at_end), published_after: intOr0(a.published_after), remaining: intOr0(a.remaining) } : null,
     pipeline: p ? { waiting_client: intOr0(p.waiting_client), revision: intOr0(p.revision), awaiting_site_merge: intOr0(p.awaiting_site_merge), publish_problem: intOr0(p.publish_problem), queued: intOr0(p.queued) } : null,
@@ -3901,7 +3906,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   /** «Правка страниц» по одному адресу для владельца и по другому для сотрудника: действия и ответы одинаковы. */
   const pageMergeApi = (base: string): PageMergeApi => ({
     getPageMerge: async () => normalizePageMerge(await must<unknown>("GET", base)),
-    setPageMergePermission: async (enabled, version) => normalizePageMerge(await must<unknown>("PUT", `${base}/permission`, { enabled, version: version ?? null })),
+    setPageMergePermission: async (enabled, seen) => normalizePageMerge(await must<unknown>("PUT", `${base}/permission`, { enabled, ...seen })),
     proposePageMerge: async (rows) => {
       const raw = await must<unknown>("POST", `${base}/proposals`, { rows });
       return { state: normalizePageMerge(raw), results: recs(asObj(raw).results).map((r) => ({ url: str(r.url), error: strOrNull(r.error) })) };
@@ -3912,7 +3917,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   });
   const pageEditApi = (base: string): PageEditApi => ({
     getPageEdit: async () => normalizePageEdit(await must<unknown>("GET", base)),
-    setPageEditPermission: async (enabled, version) => normalizePageEdit(await must<unknown>("PUT", `${base}/permission`, { enabled, version: version ?? null })),
+    setPageEditPermission: async (enabled, seen) => normalizePageEdit(await must<unknown>("PUT", `${base}/permission`, { enabled, ...seen })),
     readPageForEdit: async (url) => normalizePageEditPage(await must<unknown>("POST", `${base}/read`, { url })),
     proposePageEdit: async (input) => normalizePageEdit(await must<unknown>("POST", `${base}/proposals`, input)),
     findPageLinks: async (url, source) => normalizePageLinks(await must<unknown>("POST", `${base}/links`, { url, source })),
@@ -4334,7 +4339,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("DELETE", "/api/admin/telegram-bot/team-chat");
     },
     getMailNotify: async () => normalizeMailNotify(await must<unknown>("GET", "/api/notify/mail")),
-    setMailNotify: async (on: boolean) => normalizeMailNotify(await must<unknown>("PUT", "/api/notify/mail", { on })),
+    setMailNotify: async (input) => normalizeMailNotify(await must<unknown>("PUT", "/api/notify/mail", input)),
     notifyOverview: async () => normalizeNotifyOverview(await must<unknown>("GET", "/api/notify/telegram")),
     notifyNewCode: async (purpose: NotifyPurpose) => normalizeNotifyCode(await must<unknown>("POST", "/api/notify/telegram/codes", { purpose })),
     notifyPatchChat: async (id: string, patch: NotifyChatPatch) =>
@@ -4556,8 +4561,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),
     setAdminDisabled: async (userId: string, disabled: boolean) =>
       normalizeAdminUser(await must<unknown>("POST", `/api/admin/admins/${encodeURIComponent(userId)}/${disabled ? "disable" : "enable"}`)),
-    revokeAdmin: async (userId: string) => {
-      await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}`);
+    revokeAdmin: async (userId: string, keep: string[]) => {
+      const q = keep.map((id) => `keep=${encodeURIComponent(id)}`).join("&");
+      await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}${q && `?${q}`}`);
     },
     cancelAdminInvite: async (inviteId: string) => {
       await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);

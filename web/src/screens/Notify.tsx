@@ -6,6 +6,7 @@ import type { MailNotify, NotifyChat, NotifyChatPatch, NotifyCode, NotifyFrequen
 import { isOwner } from "../roles";
 import { useMe } from "../auth/session";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { useAlive } from "../ui/useAlive";
 import {
   chatState,
   chatTitle,
@@ -55,13 +56,7 @@ function ChatCard({
   const [busy, setBusy] = useState<null | "save" | "pause" | "unlink">(null);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
   // Сервер ответил новыми настройками (после сохранения или обновления списка): черновик равен сохраненному.
   useEffect(() => {
     setFreq(chat.frequency);
@@ -382,13 +377,7 @@ function ProjectNotify({ owner }: { owner: boolean }) {
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [data, setData] = useState<NotifyOverview | null>(null);
   const [relink, setRelink] = useState<NotifyPurpose | null>(null);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
 
   const latest = useRef(0);
   const fetchData = useCallback(async (): Promise<NotifyChat[]> => {
@@ -486,7 +475,8 @@ function ProjectNotify({ owner }: { owner: boolean }) {
   );
 }
 
-/** Письма о том, что по проекту нужно действие (Issue #626). Нет отправки на сервере: блока нет, но включивший письма
+/** Письма о том, что по проекту нужно действие (Issue #626), и о готовом отчете: у них отдельное согласие (Issue #1461),
+ * его отметка видна, пока сервер шлет такие письма или она уже стоит. Нет отправки на сервере: блока нет, но включивший письма
  * видит отметку и может их отключить. */
 function MailRow() {
   const api = useApi();
@@ -503,13 +493,13 @@ function MailRow() {
       alive = false;
     };
   }, [api]);
-  if (state === null || (state !== "error" && !state.available && !state.on)) return null;
+  if (state === null || (state !== "error" && !state.available && !state.on && !state.reports_on)) return null;
 
-  async function change(on: boolean) {
+  async function change(input: { on: boolean } | { reports_on: boolean }) {
     setBusy(true);
     setFailed(false);
     try {
-      setState(await api.setMailNotify(on));
+      setState(await api.setMailNotify(input));
     } catch {
       setFailed(true);
     } finally {
@@ -529,10 +519,20 @@ function MailRow() {
         ) : (
           <>
             <label className="check-row">
-              <input type="checkbox" checked={state.on} disabled={busy} onChange={(e) => void change(e.target.checked)} />
-              <span>Присылать на {state.address}, когда нужно ваше действие{state.reports ? " или готов отчет" : ""}</span>
+              <input type="checkbox" checked={state.on} disabled={busy} onChange={(e) => void change({ on: e.target.checked })} />
+              <span>Присылать на {state.address}, когда нужно ваше действие</span>
             </label>
-            <p className="small muted">Статья ждет согласования{state.reports ? ", подключение перестало работать или собран отчет" : " или подключение перестало работать"}. Не чаще письма в день.</p>
+            <p className="small muted">Статья ждет согласования или подключение перестало работать.</p>
+            {(state.reports || state.reports_on) && (
+              <>
+                <label className="check-row">
+                  <input type="checkbox" checked={state.reports_on === true} disabled={busy} onChange={(e) => void change({ reports_on: e.target.checked })} />
+                  <span>Присылать на {state.address}, когда готов отчет за неделю или месяц</span>
+                </label>
+                <p className="small muted">{state.reports ? "Недельный отчет, который ушел в Telegram этого проекта, письмом не повторяем." : "Сейчас такие письма не отправляются."}</p>
+              </>
+            )}
+            <p className="small muted">Не чаще письма в день.</p>
           </>
         )}
         {failed && <p className="error-text" role="alert">Не сохранилось. Попробуйте еще раз.</p>}

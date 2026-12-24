@@ -219,7 +219,7 @@ def test_hostile_sitemap_is_parsed_in_linear_time():
                  ("<loc>" + " " * 3000) * 300, "<loc " + "a=" * 400_000, "<ns:loc>" * 120_000, "<loc>" + "]" * 900_000,
                  "<loc>\xa0\ufeff" * 100_000):
         site = FakeSite({"https://shop.ru/sitemap.xml": (200, [], body)})
-        urls = timed(lambda: ac._sitemap_urls(site, "https://shop.ru/sitemap.xml", hosts, home), 1.5)
+        urls = timed(lambda site=site: ac._sitemap_urls(site, "https://shop.ru/sitemap.xml", hosts, home), 1.5)
         assert len(urls) <= ac.MAX_SITEMAP_URLS
     ok = FakeSite({"https://shop.ru/sitemap.xml": (200, [], "<urlset><url><loc>\n https://shop.ru/a </loc></url>"
                                                           "<url><loc><![CDATA[https://shop.ru/b]]></loc></url>"
@@ -334,7 +334,7 @@ def test_sitemap_whitespace_around_loc_is_linear_and_still_parsed():
     hosts, home = site_probe.site_hosts("shop.ru"), "shop.ru"
     for gap in (" " * 64_000, "\n" * 64_000, "\t " * 32_000):  # приемка PR 273, второй круг: пробелы после <loc> (64 КБ давали 29 с)
         site = FakeSite({"https://shop.ru/sitemap.xml": (200, [], "<loc>" + gap + "</loc><loc>" + gap + "https://shop.ru/a")})
-        assert timed(lambda: ac._sitemap_urls(site, "https://shop.ru/sitemap.xml", hosts, home), 0.5) == []  # пробелов больше 200: запись пропущена
+        assert timed(lambda site=site: ac._sitemap_urls(site, "https://shop.ru/sitemap.xml", hosts, home), 0.5) == []  # пробелов больше 200: запись пропущена
     ok = FakeSite({"https://shop.ru/sitemap.xml": (200, [], "<loc>\n   \n  https://shop.ru/a\n  </loc>")})
     assert ac._sitemap_urls(ok, "https://shop.ru/sitemap.xml", hosts, home) == ["https://shop.ru/a"]
     assert list(ac.iter_locs("<LOC>https://a.ru/x</LOC><sm:loc attr='1'>  https://a.ru/y </sm:loc><loc/>", 10)) == [

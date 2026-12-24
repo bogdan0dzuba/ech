@@ -340,8 +340,8 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
          attempt: int | None = None, link_valid=None):
     """Сохранить проверенный доступ (result.problem is None). Заменяет прежний доступ клиента целиком.
 
-    Строка site блокируется первой (тот же порядок, что в PUT /api/site: site, затем wp_credential) и хост сверяется
-    под блокировкой: смена сайта либо закончилась до сверки (SiteChanged), либо ждет и потом сотрет этот доступ.
+    Порядок строк как в PUT /api/site: человек, клиент, site, затем wp_credential. Хост сверяется
+    под блокировкой site: смена сайта либо закончилась до сверки (SiteChanged), либо ждет и потом сотрет этот доступ.
     attempt: номер попытки, взятый до обращения к сайту; доступ с тех пор меняли: Superseded. None: ждать было
     нечего, номер берется здесь же под блокировкой.
     link_valid(db): доступ дают по ссылке клиента (`access_site`): ссылка еще действует. Работающий доступ ссылка не
@@ -354,6 +354,8 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     if link_valid is not None and not link_valid(db):
         db.rollback()
         raise LinkClosed("invalid_link")
+    if user_id is None:  # с человеком клиента уже взял lock_owner
+        _lock_client(db, client_id)
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                      .execution_options(populate_existing=True))
     if site is None or not same_site(site_url, site.url):
@@ -545,10 +547,10 @@ def mark_lost(db: Session, client_id, used: bytes, problem: str) -> bool:
     return done
 
 
-def recheck(db: Session, checker: Checker, client_id, user_id) -> WpCredential:
+def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[WpCredential, str | None]:
     """Повторная проверка сохраненного доступа (кнопка «Проверить»; та же логика у единого статуса подключения).
     ConnectError: not_connected 409, rate_limited 429, reconnect_needed 409 (пароль не читается), busy 503;
-    KeyUnavailable идет наружу."""
+    KeyUnavailable идет наружу. Второе значение: код временного сбоя (доступ не проверен, статус прежний) или None."""
     row = get(db, client_id)
     if row is None or row.status == "revoked":
         raise ConnectError("not_connected", 409)
@@ -569,7 +571,8 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> WpCredential:
         result = checker.check(creds)
     except Busy:
         raise ConnectError("busy", 503) from None
-    return record_check(db, row, used, result, user_id, attempt)
+    transient = result.problem if result.problem not in PERMANENT else None
+    return record_check(db, row, used, result, user_id, attempt), transient
 
 
 def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None):
@@ -624,14 +627,15 @@ def works(db: Session, client_id) -> bool:
     return row is not None and row.status == "active"
 
 
-def load(db: Session, client_id) -> tuple[WordPressCredentials, bool] | None:
-    """Для публикатора: (доступ, можно ли сверять автоматически) только у действующего доступа к текущему сайту
-    клиента, иначе None. CryptoError и KeyUnavailable идут наружу (сбой ключа не выдается за «нет доступа»)."""
+def load(db: Session, client_id) -> tuple[WordPressCredentials, bool, int | None] | None:
+    """Для публикатора: (доступ, можно ли сверять автоматически, раздел для статей) только у действующего доступа к
+    текущему сайту клиента, иначе None. Раздел из той же строки, что доступ: второе чтение застало бы другой сайт.
+    CryptoError и KeyUnavailable идут наружу (сбой ключа не выдается за «нет доступа»)."""
     row = get(db, client_id)
     site = site_of(db, client_id)
     if row is None or row.status != "active" or site is None or not same_site(row.site_url, site.url):
         return None
-    return credentials(row), row.can_reconcile
+    return credentials(row), row.can_reconcile, row.section_id
 
 
 STATUS_VIEW = {"active": "connected", "needs_action": "action_required", "revoked": "revoked"}
@@ -666,17 +670,6 @@ def view(row: WpCredential | None) -> dict:
 
 def rewrap_all(db: Session) -> tuple[int, int]:
     """После смены TOKEN_ENC_KEY: перешифровать пароли приложений новым ключом (как connections.rewrap_all)."""
-    done = unreadable = 0
-    for row in db.scalars(select(WpCredential).where(WpCredential.app_password_enc.is_not(None)).with_for_update()):
-        field = _aad_field(row.site_url, row.username)
-        try:
-            if crypto.needs_rewrap(row.app_password_enc, row.client_id, PROVIDER, field):
-                row.app_password_enc = crypto.encrypt(_decrypt(row), row.client_id, PROVIDER, field)
-                done += 1
-        except crypto.KeyUnavailable:
-            db.rollback()
-            raise
-        except crypto.CryptoError:
-            unreadable += 1
-    db.commit()
-    return done, unreadable
+    rows = select(WpCredential).where(WpCredential.app_password_enc.is_not(None))
+    return crypto.rewrap_rows(db, rows, lambda row: [
+        ("app_password_enc", row.client_id, PROVIDER, _aad_field(row.site_url, row.username))])

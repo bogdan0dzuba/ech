@@ -133,6 +133,18 @@ describe("статус", () => {
     expect(fmt.text).toMatch(/сами пока не выйдут/);
   });
 
+  it("формат ждет статью или подтверждение: говорим это первым, без «ничего не нужно» (№1206, замечание 48)", () => {
+    for (const [format_wait, want] of [["article", /в репозитории сайта нет ни одной статьи/], ["confirm", /подтвердит их формат/]] as const) {
+      const p = pc({ state: "team_pending", kind: "repo", reason: "format_pending", format_wait });
+      expect(statusView(p)).toMatchObject({ tone: "warn", title: "Требуется ваше действие", text: expect.stringMatching(want) });
+      expect(statusView(p).text).not.toMatch(/ничего не нужно/);
+      expect(checkNote({ ...p, check: { ran: true, kind: "repo", error: null, problem: null } })).toMatch(format_wait === "article" ? /не хватает одной статьи/ : /осталось подтвердить/);
+    }
+    for (const format_wait of ["study", "team", null] as const)
+      expect(statusView(pc({ state: "team_pending", kind: "repo", reason: "format_pending", format_wait })).title).toBe("Доступ предоставлен");
+    expect(statusView(pc({ state: "team_pending", kind: "repo", reason: "format_pending", format_wait: "study" })).text).toMatch(/открывает владелец кабинета/);
+  });
+
   it("раздельные статусы и причина вместо «ручной публикации» (пункты 4 и 7)", () => {
     expect(statusView(pc()).title).toBe("Требуется ваше действие");
     expect(statusView(pc({ state: "developer_pending", handoff: "developer" })).title).toBe("Ожидается настройка");
@@ -161,10 +173,16 @@ describe("статус", () => {
   it("итог проверки: частота, временный сбой, нечего проверять", () => {
     const r = (check: PublishConnectionCheck["check"], over: Partial<PublishConnection> = {}): PublishConnectionCheck => ({ ...pc(over), check });
     expect(checkNote(r({ ran: false, kind: "repo", error: "rate_limited", problem: null }))).toMatch(/раза в 10 секунд/);
-    expect(checkNote(r({ ran: true, kind: "repo", error: null, problem: "network" }))).toMatch(/временной ошибкой/);
+    expect(checkNote(r({ ran: true, kind: "repo", error: null, problem: "network" }))).toMatch(/временной ошибки/);
+    expect(checkNote(r({ ran: true, kind: "wordpress", error: null, problem: "network" }))).toMatch(/сайт не ответил/); // молчит сайт, а не сервис (№1206, замечание 52)
+    expect(checkNote(r({ ran: true, kind: "wordpress", error: null, problem: null }, { state: "connected", kind: "wordpress" }))).toBe("Проверили только что: доступ работает.");
     // «проверять нечего» больше не говорим: кнопки без сохраненного доступа нет (пункт 5)
     expect(checkNote(r({ ran: false, kind: null, error: null, problem: null }))).toBeNull();
     expect(checkNote(r({ ran: false, kind: null, error: null, problem: null }, { state: "manual" }))).toBeNull();
     expect(checkNote(r({ ran: true, kind: "repo", error: null, problem: null }, { state: "connected" }))).toMatch(/доступ работает/);
+    // проверка прошла, а статьи еще не выходят: молчать нельзя (№1206, замечание 47)
+    const ran = { ran: true, kind: "repo", error: null, problem: null } as const;
+    expect(checkNote(r(ran, { state: "team_pending", kind: "repo", reason: "format_pending" }))).toBe("Проверили только что: доступ к репозиторию есть, ждем настройку формата статей.");
+    for (const state of ["error", "action_required", "developer_pending", "manual"] as const) expect(checkNote(r(ran, { state, reason: "needs_attention" }))).toMatch(/статьи пока не выходят, подробности выше/);
   });
 });

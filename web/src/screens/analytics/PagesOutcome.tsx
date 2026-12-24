@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { PageEditItem, PageEditState, PageTaskDone, PageTaskKind, PageWatch } from "../../api/types";
-import { useSessionOptional } from "../../auth/session";
+import { useSessionOptional, useSiteOff } from "../../auth/session";
 import { errorText } from "../../errors";
 import { isOwner, isTeam } from "../../roles";
 import { ErrorState, fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
@@ -65,6 +65,7 @@ const EDIT_LIMIT = 30;
 function pauseText(w: PageWatch): string {
   if (!w.enabled) return "Новые статьи на паузе: стоит запрет на выпуск, а проверка страниц выключена, поэтому сама пауза не снимется.";
   const need = `Выпускаем, когда в Google есть не меньше ${w.gate.min_share}% страниц сайта`;
+  if (w.gate.auto === "held") return `Новые статьи на паузе: Google пока не берет многие страницы сайта, поэтому сначала улучшаем их. ${need}.`;
   if (w.gate.reason === "low") return `Новые статьи на паузе. ${need}, по последней проверке меньше.`;
   // причины нет: доля была достаточной, но проверка устарела (например, Google просит подключить доступ заново)
   const why = w.gate.reason === "unchecked" ? "свежей проверки по всем страницам пока нет" : w.gate.reason === "no_data" ? "проверки еще не было" : "свежей проверки нет";
@@ -105,10 +106,14 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
   const yandex = w.enabled ? w.yandex_in_search : null;
   const paused = w.gate.hold_new && w.gate.blocked;
   // разрешения давал владелец проекта: отозвать их он может и без инструментов команды
+  // сайт отключен: ничего не просим и сроков не обещаем (№1206, замечание 46)
+  const off = useSiteOff();
   const ownerClient = me !== null && isOwner(me) && !isTeam(me);
   const allowed = ownerClient && (w.enabled || permission?.enabled === true);
-  const asked = ownerClient && permission !== null && permission.available && !permission.staff;
+  const asked = !off && ownerClient && permission !== null && permission.available && !permission.staff;
   if (!w.enabled && !paused && !works.length && !active && !allowed && !asked && !(ownerClient && edits === null)) return null;
+
+  if (off && !google && yandex === null && !works.length && !allowed && edits !== null) return null;
 
   const run = async (act: () => Promise<void>) => {
     if (busy) return;
@@ -130,13 +135,13 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
           {yandex !== null && <div className="an-tile"><div className="small muted">Страниц сайта в Яндексе</div><div className="an-val">{fmtValue(yandex)}</div></div>}
         </div>
       )}
-      {w.enabled && !google && !w.not_ready && <p className="small muted">Сколько страниц сайта есть в Google, покажем после первой проверки.</p>}
-      {w.enabled && w.not_ready && (
+      {!off && w.enabled && !google && !w.not_ready && <p className="small muted">Сколько страниц сайта есть в Google, покажем после первой проверки.</p>}
+      {!off && w.enabled && w.not_ready && (
         <p className="small" role="status" data-role="not-ready">
           Проверка страниц стоит{google && ", числа прежние"}. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link>
         </p>
       )}
-      {paused && (
+      {paused && !off && (
         <p className="small" data-role="paused">
           {pauseText(w)} Оплаченные статьи не сгорают.{" "}
           {ownerClient && <button type="button" className="btn sm" disabled={busy} onClick={() => void run(async () => setW(await api.savePageWatch({ enabled: w.enabled, hold_new: false })))}>Возобновить выпуск</button>}
@@ -149,7 +154,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
             <b>Улучшили страниц: {(edits?.length ?? 0) >= EDIT_LIMIT && "не меньше "}{fmtValue(works.length)}.</b>{" "}
             {measured.length > 0
               ? <>Визиты из поиска за 28 дней{measured.length < works.length && ` (по ${fmtValue(measured.length)} из них есть данные)`}: было {fmtValue(sum("before"))}, сейчас {fmtValue(sum("now"))}.</>
-              : "Визиты на них покажем, когда накопятся данные."}
+              : off ? "Данных о визитах на них нет." : "Визиты на них покажем, когда накопятся данные."}
           </p>
           <details>
             <summary>Что сделали</summary>
@@ -165,7 +170,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
           </details>
         </>
       )}
-      {active > 0 && <p className="small">Сейчас улучшаем страниц: {fmtValue(active)}.</p>}
+      {active > 0 && !off && <p className="small">Сейчас улучшаем страниц: {fmtValue(active)}.</p>}
       {asked && <PageEditOffer state={permission} onState={setPermission} />}
       {allowed && (
         <details data-role="permissions">

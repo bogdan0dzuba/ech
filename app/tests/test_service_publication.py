@@ -3,11 +3,23 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import delete, select
-from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, make_client, pub, publisher, variant
+from sqlalchemy import delete, select, update
+from test_publisher import (
+    T0,
+    FakeChannel,
+    FakeClock,
+    Platform,
+    Source,
+    imp,
+    make_client,
+    new_article,
+    pub,
+    publisher,
+    variant,
+)
 
-from echo_api import service_activation
-from echo_api.models import Article, AuditLog, ServicePackage, Site
+from echo_api import publish_pace, service_activation
+from echo_api.models import Article, AuditLog, Publication, ServicePackage, Site
 from echo_api.publishing import content as content
 
 
@@ -37,7 +49,33 @@ def activate(db, monkeypatch, cid):
     )
 
 
-def test_service_publishes_only_site_one_per_rolling_day(db, monkeypatch):
+@pytest.mark.parametrize("start_hour,delay,service", [(20, 90, True), (9, 780, True), (20, 90, False)])
+@pytest.mark.send_hours
+def test_article_every_day_without_drift(db, monkeypatch, start_hour, delay, service):
+    """Статья доходит до сайта через delay минут (PR, сборка): все равно ровно одна в каждый день по Москве."""
+    cid = make_client(db, site_daily_limit=1)
+    if service:
+        activate(db, monkeypatch, cid)
+    for i in range(8):
+        (imp if service else new_article)(db, cid, slug=f"day-{i}")
+    clock = FakeClock(T0.replace(hour=start_hour))
+    worker = publisher(Source(site=FakeChannel(Platform())), clock)
+    for _ in range(6 * 24):
+        if worker.run_once().counts["published"]:
+            db.execute(update(Publication).where(Publication.published_at == clock())
+                       .values(published_at=clock() + timedelta(minutes=delay)))
+            db.commit()
+        clock.advance(hours=1)
+    rows = db.execute(select(Publication.published_at, Publication.attempt_started_at)
+                      .where(Publication.published_at.is_not(None)).order_by(Publication.published_at)).all()
+    days = [r.published_at.astimezone(publish_pace.MSK).date() for r in rows]
+    assert len(days) >= 6 and days == [days[0] + timedelta(days=i) for i in range(len(days))]
+    starts = [r.attempt_started_at for r in rows]
+    assert all(10 <= t.astimezone(publish_pace.MSK).hour < 21 for t in starts)
+    assert all(b - a >= publish_pace.MIN_GAP for a, b in zip(starts, starts[1:], strict=False))
+
+
+def test_service_publishes_only_site_one_per_day(db, monkeypatch):
     cid = make_client(db, site_daily_limit=2)
     activate(db, monkeypatch, cid)
     first = imp(db, cid, slug="first", variants=(variant(),), now=T0 - timedelta(seconds=1)).article_id
@@ -64,7 +102,7 @@ def test_service_publishes_only_site_one_per_rolling_day(db, monkeypatch):
     assert site.calls == 1 and social.calls == 0
     assert db.get(Article, first, populate_existing=True).status == "approved"
     assert pub(db, first, "tg").status == "pending"
-    clock.advance(hours=23, minutes=59)
+    clock.advance(hours=19, minutes=59)  # T0 12:00 по Москве: новый день уже идет, но прошло меньше 20 часов
     worker.run_once()
     assert site.calls == 1
     clock.advance(minutes=2)

@@ -1,6 +1,7 @@
 """Админы и допуск регистрации (решение 52): инварианты ролей, приглашения, режим регистрации, журнал."""
 import json
 from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -187,6 +188,40 @@ def test_one_invite_per_identity_in_database(boss, db):
 
 
 # ---- снятие прав ---------------------------------------------------------------------------------------
+
+def test_revoke_admin_with_client_sites_needs_explicit_consent(boss, db, gw, monkeypatch):
+    """Без прав админа человек остался бы владельцем сайтов, которые вел: снять права молча нельзя."""
+    monkeypatch.setenv("ECHO_SIGNUP", "open")
+    olga, _ = login_as(gw, "2", "olga")
+    boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    olga, _ = login_as(gw, "2", "olga")
+    path = f"/api/admin/admins/{user(db, 'olga').id}"
+    first = olga.get("/api/me").json()["client"]["id"]
+    projects = lambda: next(  # noqa: E731
+        x for x in boss.get("/api/admin/admins").json()["items"] if x["login"] == "olga")["projects"]
+    assert projects() == []  # проект создался сам при входе и пуст
+    assert olga.put("/api/brief", json={"data": {"company": "Клиент ООО"}},
+                    headers={**H, "X-Echo-Project": first}).status_code == 200
+    assert [(p["id"], p["url"]) for p in projects()] == [(first, "")]  # адреса нет, но бриф клиента уже там
+    assert boss.delete(path, headers=H).status_code == 409
+    site = {"url": "https://klient.example", "engine": "unknown"}
+    assert olga.put("/api/site", json=site, headers={**H, "X-Echo-Project": first}).status_code == 200
+    boss.post(path + "/disable", headers=H)
+
+    shown = projects()
+    assert [(p["id"], p["url"]) for p in shown] == [(first, "https://klient.example")]
+    r = boss.delete(path, headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "has_projects", "projects": shown}
+    other = boss.delete(path, params={"keep": str(uuid4())}, headers=H)
+    assert other.status_code == 409
+    person = user(db, "olga")
+    assert person.platform_role == "admin" and person.disabled_at is not None
+
+    assert boss.delete(path, params={"keep": first}, headers=H).status_code == 204
+    assert user(db, "olga").platform_role == "client"
+    kept = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "admin.revoke"))
+    assert kept["kept_projects"] == [first]
+
 
 def test_revoke_admin_ends_all_sessions(boss, db, gw, monkeypatch):
     open_signup(db, monkeypatch)

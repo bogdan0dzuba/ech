@@ -5,7 +5,7 @@ import type { Engine, PublishConnection, PublishConnectionCheck, Site, SiteProbe
 import type { ConnectContext, ConnectMethod } from "./connectPrompts";
 import { placeHint } from "./blogPlace";
 import { platformOf } from "./found";
-import { repoReasonText, wordpressReasonText } from "./errors";
+import { repoReasonText, WORDPRESS_SILENT, wordpressReasonText } from "./errors";
 import { engineFromProbe, probeIsFor } from "./wizard";
 
 /**
@@ -209,6 +209,12 @@ export function manualReason(engine: Engine | null, tildaReady: boolean, platfor
   }
 }
 
+/** Ход за человеком, а не за нами: нужна статья на сайте или подтверждение формата. */
+export const formatNeedsYou = (pc: Pick<PublishConnection, "reason" | "format_wait">): boolean => pc.reason === "format_pending" && (pc.format_wait === "article" || pc.format_wait === "confirm");
+/** Формат ждет не команду, а человека (№1206, замечание 48): причину говорим сразу, а не только в карточке репозитория. */
+export const FORMAT_ARTICLE_TEXT = "Статьи сами пока не выйдут: в репозитории сайта нет ни одной статьи, по которой можно проверить адрес. Опубликуйте одну в разделе для статей. Когда она откроется на сайте, владелец кабинета нажимает «Изучить репозиторий заново» в блоке «Доступ к репозиторию сайта» («Другие способы и настройки»).";
+export const FORMAT_CONFIRM_TEXT = "Статьи начнут выходить, когда владелец кабинета подтвердит их формат: он показан в блоке «Доступ к репозиторию сайта» («Другие способы и настройки»).";
+
 /**
  * Статус одной строкой (поручение владельца 18.12.2026, пункт 7), раздельно: «Ожидается настройка» (задание передано),
  * «Доступ предоставлен» (настраиваем мы), «Подключено» (канал рабочий, но сами статьи не выйдут),
@@ -228,10 +234,12 @@ export function statusView(pc: PublishConnection, now: number = Date.now(), engi
     case "team_pending":
       if (pc.reason === "blog_address")
         return { tone: "info", title: "Настраиваем мы", text: "Домен подтвержден, но блог пока не откроется: адрес не готов с нашей стороны. Записи домена менять не нужно." };
+      if (formatNeedsYou(pc))
+        return { tone: "warn", title: "Требуется ваше действие", text: pc.format_wait === "article" ? FORMAT_ARTICLE_TEXT : FORMAT_CONFIRM_TEXT };
       return {
         tone: "info",
         title: "Доступ предоставлен",
-        text: pc.reason === "server_pending" ? "Статьи сами пока не выйдут: мы включаем публикацию в Тильду. От вас ничего не нужно." : "Статьи сами пока не выйдут: мы настраиваем, в каком виде они попадут на сайт. От вас ничего не нужно.",
+        text: pc.format_wait === "study" ? "Статьи сами пока не выйдут: кабинет изучает репозиторий, когда этот экран открывает владелец кабинета." : pc.reason === "server_pending" ? "Статьи сами пока не выйдут: мы включаем публикацию в Тильду. От вас ничего не нужно." : "Статьи сами пока не выйдут: мы настраиваем, в каком виде они попадут на сайт. От вас ничего не нужно.",
       };
     case "developer_pending": {
       const who = HANDOFF_WHO[pc.handoff ?? ""] ?? "помощнику";
@@ -256,17 +264,23 @@ function sinceText(iso: string, now: number): string {
   return t <= now ? ` ${d} (МСК)` : "";
 }
 
-/** Итог нажатия «Проверить подключение»: что проверили и почему проверка не прошла. null: добавить нечего. */
+/** Итог нажатия «Проверить подключение»: что проверили и почему проверка не прошла. null: проверки не было. */
 export function checkNote(r: PublishConnectionCheck): string | null {
   const c = r.check;
   if (c.error === "rate_limited") return "Проверять можно не чаще раза в 10 секунд: подождите и нажмите еще раз.";
   if (c.error === "busy") return "Сейчас идет другая проверка: нажмите еще раз через минуту.";
-  if (c.problem) return "Сервис ответил с временной ошибкой: статус не изменился, попробуйте позже.";
+  if (c.problem && c.kind === "wordpress") return WORDPRESS_SILENT;
+  if (c.problem) return "Проверить не удалось из-за временной ошибки сервиса: попробуйте позже.";
   if (c.error) return r.kind === "repo" ? repoReasonText(c.error) : r.kind === "wordpress" ? wordpressReasonText(c.error) : "Проверка не выполнилась, статус по последним данным.";
   // кнопку без сохраненного доступа не показываем (checkable), поэтому «проверять нечего» не говорим (пункт 5)
   if (!c.ran) return null;
   if (blogBlocked(r)) return "Проверили только что: помеха осталась, подробности ниже.";
-  return r.state === "connected" ? "Проверили только что: доступ работает." : null;
+  if (r.state === "connected") return "Проверили только что: доступ работает.";
+  // нажатие без единого слова не отличить от сбоя (№1206, замечание 47)
+  if (r.reason === "format_pending" && r.format_wait === "article") return "Проверили только что: доступ к репозиторию есть, не хватает одной статьи на сайте.";
+  if (r.reason === "format_pending" && r.format_wait === "confirm") return "Проверили только что: доступ к репозиторию есть, осталось подтвердить формат статей.";
+  if (r.reason === "format_pending") return "Проверили только что: доступ к репозиторию есть, ждем настройку формата статей.";
+  return "Проверили только что: сами статьи пока не выходят, подробности выше.";
 }
 
 /** Ведущая фраза под адресом: что мы нашли и что сделать. */

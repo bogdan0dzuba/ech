@@ -33,7 +33,7 @@ from echo_api.models import Connection, Site, Strategy, WeeklySignal, WmQuery, n
 MAX_ROWS = 500
 MAX_QUERY = 200  # как запрос темы в наборе (strategy.LIMITS)
 ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_limited", "bad_response", "timeout",
-                         "not_found", "forbidden", "not_indexed"})
+                         "not_found", "forbidden", "not_indexed", "not_loaded"})
 STALE_DAYS = 7  # снимок старше: в админке помечен «устарел» (сбор остановлен или флаг выключен)
 
 
@@ -43,24 +43,10 @@ def enabled() -> bool:
     return os.getenv("ECHO_WM_QUERIES", "1").strip().lower() not in ("0", "off")
 
 
-class QueryError(Exception):
-    pass
-
-
 # Сверх pii.kinds (приемка PR 699, С2): запросы поиска строчные, а правила ФИО в pii.py ищут заглавные буквы; номер
 # карты и ник в соцсети pii.kinds не ищет.
 CARD_RE = re.compile(r"(?<!\d)\d(?:[ \-]?\d){12,18}(?!\d)")
 HANDLE_RE = re.compile(r"(?<![\w@])@[A-Za-z0-9_.]{3,}")
-
-
-def _luhn(digits: str) -> bool:
-    total = 0
-    for i, ch in enumerate(reversed(digits)):
-        d = int(ch)
-        if i % 2:
-            d = d * 2 - 9 if d > 4 else d * 2
-        total += d
-    return total % 10 == 0
 
 
 def looks_personal(text: str) -> bool:
@@ -69,7 +55,7 @@ def looks_personal(text: str) -> bool:
     Луна); ник «@имя». Первая ступень, а не гарантия (pii.py)."""
     if pii.kinds(text) or pii.kinds(text.title(), names=False) or HANDLE_RE.search(text):
         return True
-    return any(_luhn(re.sub(r"\D", "", m.group(0))) for m in CARD_RE.finditer(text))
+    return any(pii.luhn(re.sub(r"\D", "", m.group(0))) for m in CARD_RE.finditer(text))
 
 
 def _encodable(text: str) -> bool:
@@ -160,7 +146,8 @@ def _row(db: Session, client_id) -> WmQuery | None:
 def record(db: Session, client_id, host_id: str, got: dict,
            period: tuple[date | None, date | None], started: datetime, *,
            issued: tuple | None) -> str:
-    """Записать снимок. got: ответ yandex_api.webmaster_popular_queries. period: запрошенный период (если Яндекс
+    """Записать снимок. got: ответ yandex_api.webmaster_popular_queries или
+    webmaster_query_analytics_queries. period: запрошенный период (если Яндекс
     своего не прислал; пара None: период неизвестен). issued: поколение токенов (generation), с которым сделан запрос.
     Запись ложится, только если подключение Яндекса активно, поколение то же и в базе нет попытки новее started.
     Возвращает итог: ok, empty, older (в базе попытка новее), revoked (подключение отозвано) или reissued (токены
@@ -309,7 +296,8 @@ REASONS = {
     "timeout": "не хватило времени на клиента, продолжит следующий сбор",
     "not_found": "сайт удален из Вебмастера",
     "forbidden": "Яндекс отказал в правах на сайт: подтвердите права в Вебмастере",
-    "not_indexed": "сайт еще не в поиске Яндекса",
+    "not_indexed": "Яндекс отвечает, что сайта нет в поиске",
+    "not_loaded": "Яндекс еще собирает данные по сайту: так бывает, если он недавно добавлен в Вебмастер",
 }
 
 

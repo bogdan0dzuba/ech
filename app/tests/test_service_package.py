@@ -277,6 +277,9 @@ def test_replace_does_not_count_an_article_twice(db):
     sp.assign(db, client.id, None, plan.id, date(2026, 10, 1), at=date(2026, 12, 16))
     publish(db, client, date(2026, 12, 2))
     publish(db, client, date(2026, 12, 5))
+    days = sp.admin_view(db, client.id)["totals"]["published_days"]
+    assert days == ["2026-12-02", "2026-12-05"]  # окно замены считает перенос по ним
+    assert "published_days" not in sp.client_view(db, client.id)["totals"]  # клиенту дни не нужны
     # новый пакет с 1 декабря: обе декабрьские статьи считает он, остаток старого берет только вышедшее до 1 декабря
     new, carried = sp.assign(db, client.id, None, plan.id, date(2026, 12, 1), at=date(2026, 12, 16))
     assert carried == 9
@@ -288,6 +291,14 @@ def test_replace_does_not_count_an_article_twice(db):
     assert carried == 16  # до 16 декабря вышло две статьи из 18
     v = sp.view(db, again, date(2026, 12, 16))
     assert (v["totals"]["obligation"], v["totals"]["published"], v["totals"]["remaining"]) == (25, 1, 24)
+
+
+def test_published_days_keep_both_articles_of_one_day(db):
+    client, _ = make_client(db)
+    sp.assign(db, client.id, None, plan_of(db, 3, 3).id, date(2026, 10, 1), at=date(2026, 12, 16))
+    for d in (date(2026, 12, 2), date(2026, 12, 5), date(2026, 12, 2)):
+        publish(db, client, d)
+    assert sp.admin_view(db, client.id)["totals"]["published_days"] == ["2026-12-02", "2026-12-02", "2026-12-05"]
 
 
 def test_replace_with_future_start_and_too_large_carry_are_refused(db):

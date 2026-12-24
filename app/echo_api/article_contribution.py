@@ -480,18 +480,6 @@ def _share(part, whole):
     return round(part * 100 / whole, 1)
 
 
-def _google_gate(site: Site | None, gconn) -> str | None:
-    if gconn is None or gconn.status == "revoked":
-        return "not_connected"
-    if gconn.status != "active":
-        return "action_required"
-    if go.GSC_SCOPE not in go.granted_set(gconn.scopes):
-        return "no_permission"
-    if site is None or not site.gsc_site_url:
-        return "no_site"
-    return None
-
-
 def _metrika_gate(site: Site | None, conn) -> str | None:
     closed = sh.gate("goals", site, conn)
     if closed is not None:
@@ -578,7 +566,7 @@ def view(db: Session, client_id, period: str, hide_google: bool = False, today: 
         google = hidden_google()
     else:
         gconn = conns.get(db, client_id, provider=conns.GOOGLE)
-        g_reason = _google_gate(site, gconn)
+        g_reason = sh.gsc_closed(site, gconn)
         if g_reason is None and (span[1] - span[0]).days + 1 > GSC_MAX_DAYS:
             g_reason = "start_before_history"
         google = _block("google_search", rows.get("google_search"), site.gsc_site_url if site else None, g_reason, win,

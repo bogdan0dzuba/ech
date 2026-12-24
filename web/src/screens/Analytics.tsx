@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { useSessionOptional, useTeam } from "../auth/session";
+import { useSessionOptional, useSiteOff, useTeam } from "../auth/session";
 import { googleAvailable, googleVisible } from "../google";
 import type { AnalyticsPeriod, DateRange, MetricPeriod, TrafficLine } from "../api/types";
 import { errorText } from "../errors";
@@ -77,14 +77,16 @@ function Sources({ period, range, system }: { period: AnalyticsPeriod; range: Da
 function SourcesBody({ t, system }: { t: import("../api/types").TrafficSources; system: System }) {
   const blocked = trafficBlocked(t);
   const lead = useStopWhy("goals", blocked ? t.reason : null);
-  if (blocked) {
+  const off = useSiteOff();
+  if (off && !t.total) return <EmptyState title="Нет данных об источниках визитов" />;
+  if (blocked && !off) {
     return (
       <EmptyState title="Нет данных об источниках визитов" action={lead ? <Link className="btn sm" to={lead.to}>{lead.label}</Link> : needsConnectLink({ status: t.status, reason: t.reason }) ? <Link className="btn sm" to="/connect">Открыть «Подключения»</Link> : undefined}>
         {lead ? sentence(lead.note) : blocked}
       </EmptyState>
     );
   }
-  const notes = trafficNotes(t, fmtDate);
+  const notes = trafficNotes(t, fmtDate, off);
   // при «Яндекс» и «Google» только строка поиска этой системы (решение 879): данные другой системы не показываем
   const engine = system === "all" ? null : ENGINE_ROW[system];
   const rows = engine ? t.rows.filter((r) => r.key === engine) : t.rows;
@@ -131,6 +133,7 @@ function Indexing() {
   const lines = hist.status === "ready" ? indexingLines(hist.data) : [];
   const shown = lines.some(hasNumbers);
   const graph = { key: "indexing", reason: hist.status === "ready" && hist.data.status !== "ok" ? hist.data.reason : null };
+  const off = useSiteOff();
   const setupWhy = useSetupWhy(src ? [src, graph] : [graph], true);
   const graphLead = setupWhy(graph);
   const notes = indexingNotes(src, lines, fmtDate);
@@ -138,20 +141,20 @@ function Indexing() {
     <div className="stack-lg">
       {health.status === "loading" && <LoadingBlock rows={4} label="Загружаем индексацию" />}
       {health.status === "error" && <ErrorState title="Не удалось загрузить индексацию" hint={errorText(health.error)} onRetry={health.retry} />}
-      {health.status === "ready" && (src ? <SourceCard s={src} lead={setupWhy(src)} /> : <EmptyState title="Нет данных об индексации">Источник индексации пока не передал данных.</EmptyState>)}
-      {health.status === "ready" && notes.card && <p className="small" data-role="indexing-note">{notes.card}</p>}
+      {health.status === "ready" && (src ? <SourceCard s={src} lead={setupWhy(src)} quiet={off} /> : off ? <EmptyState title="Нет данных об индексации" /> : <EmptyState title="Нет данных об индексации">Источник индексации пока не передал данных.</EmptyState>)}
+      {health.status === "ready" && notes.card && !off && <p className="small" data-role="indexing-note">{notes.card}</p>}
       <section className="card stack" aria-label="График индексации">
         <h2 className="an-h">Сколько страниц и статей в поиске</h2>
         {hist.status === "loading" && <LoadingBlock rows={3} label="Загружаем график" />}
         {hist.status === "error" && <ErrorState title="Не удалось загрузить график" hint={errorText(hist.error)} onRetry={hist.retry} />}
         {hist.status === "ready" && hist.data.status !== "ok" && (
-          <p className="small">{graphLead ? <>{sentence(graphLead.note)} <Link to={graphLead.to}>{graphLead.label}</Link></> : blockedText(hist.data.status, hist.data.reason, "indexing")}</p>
+          <p className="small">{off ? "Нет данных." : graphLead ? <>{sentence(graphLead.note)} <Link to={graphLead.to}>{graphLead.label}</Link></> : blockedText(hist.data.status, hist.data.reason, "indexing")}</p>
         )}
         {hist.status === "ready" && hist.data.status === "ok" && !shown && <p className="small">Нет данных за этот период: точек пока нет.</p>}
         {shown && (
           <>
             <LineChart series={lines} ariaLabel="Страницы сайта и статьи в поиске Яндекса по дням" height={220} />
-            {notes.chart && <p className="small" data-role="indexing-chart-note">{notes.chart}</p>}
+            {notes.chart && !off && <p className="small" data-role="indexing-chart-note">{notes.chart}</p>}
             <p className="small muted">Точка ряда это состояние на этот день (не сумма за период). День без сбора оставлен пропуском. Источник: Яндекс Вебмастер.</p>
           </>
         )}
@@ -168,6 +171,7 @@ export default function Analytics() {
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
   const support = Boolean(me?.support);
+  const off = useSiteOff();
   // без сеанса (отдельный показ экрана) ничего не скрываем
   const av = me ? googleAvailable(me) : { gsc: true, ga4: true };
   // режим поддержки чисел Google не видит (решение 110): адреса google_* не запрашиваем вовсе
@@ -188,7 +192,7 @@ export default function Analytics() {
   // без Google «Все системы» это только Яндекс; Google в переключателе выключен с причиной
   const system: System = anyGoogle ? picked : picked === "google" ? "all" : picked;
   const go = (id: Tab) => setParams(id === "overview" ? {} : { tab: id }, { replace: true });
-  const googleWhy = support ? "В режиме поддержки числа Google не показываются." : "Google не подключен: подключите его в «Подключениях».";
+  const googleWhy = support ? "В режиме поддержки числа Google не показываются." : off ? "Google не подключен." : "Google не подключен: подключите его в «Подключениях».";
   const systemOptions: SegOption<System>[] = (["all", "yandex", "google"] as System[]).map((id) => ({
     id, label: id === "all" ? "Все системы" : SYSTEM_LABEL[id], short: id === "all" ? "Все" : undefined, unsupported: id === "google" && !anyGoogle ? googleWhy : undefined,
   }));

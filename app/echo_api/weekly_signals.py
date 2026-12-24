@@ -121,6 +121,10 @@ REASONS = {
     "google_scope_not_granted": "Google не дал нужного права",
     "queries_erased": "запросы Яндекса стерты при отключении Яндекса",
     "google_no_rows": "Google не вернул строк за период",
+    "wm_not_loaded": "Яндекс еще собирает данные по сайту",
+    "wm_not_indexed": "Яндекс отвечает, что сайта нет в поиске",
+    "not_loaded": "Яндекс еще собирает данные по сайту",
+    "not_indexed": "Яндекс отвечает, что сайта нет в поиске",
     "metrika_no_visits": "Метрика не зафиксировала визитов за период",
     **{"google_" + r: "Google: доступ нужно обновить"
        for r in ("scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected")},
@@ -393,7 +397,7 @@ def rule_empty_days(ctx, out: dict) -> None:
             res.skip(key, "small_base")
             continue
         subject = sh.norm_subject(sh.subject_of(key, ctx.site))
-        rows = md._day_rows(ctx.db, ctx.client_id, key, subject, ctx.week, ctx.end)
+        rows = md.day_rows(ctx.db, ctx.client_id, key, subject, ctx.week, ctx.end)
         empty = []
         for day in sorted(rows):
             vals = md._values(rows[day], key, ctx.site)

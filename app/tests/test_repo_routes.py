@@ -5,6 +5,7 @@
 отключение стирает у нас и отзывает на стороне площадки, смена сайта стирает доступ) проверяются на новом виде доступа.
 """
 import logging
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -1019,6 +1020,67 @@ def test_low_confidence_goes_to_team(web, db, remote, det, kw, reason):
     r = web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H)
     assert r.status_code == 409 and r.json() == {"error": "team_review"}
     assert row(db).format_confirmed_at is None
+
+
+def test_status_says_what_the_format_waits_for(web, db, remote, det):
+    """Замечание 48 №1206: не хватает одной статьи или подтверждения, значит «ничего не нужно» говорить нельзя."""
+    def waits():
+        j = web.get("/api/publish-connection").json()
+        assert j["state"] == ("connected" if j["reason"] is None else "team_pending")
+        return j["format_wait"]
+    owner_with_site(web)
+    det["files"](articles=False)
+    connect(web)
+    assert waits() == "study"
+    assert detect(web, db).json()["proposal"]["needs_article"] is True and waits() == "article"
+    r = row(db)
+    good = dict(r.format_proposal)
+    ev = good["evidence"]
+    for change, want in (
+            ({"reasons": ["url_unconfirmed", "contract_dir_missing"]}, "article"),
+            ({"reasons": ["url_unconfirmed", "no_deploy_workflow"]}, "team"),  # статья одна не поможет
+            ({"reasons": ["contract_dir_missing"]}, "team"),
+            ({"evidence": dict(ev, no_articles=False)}, "team"),
+            ({"evidence": {}}, "team")):
+        r.format_proposal = dict(good, **change)
+        db.commit()
+        assert waits() == want, change
+    r.format_proposal, r.format_proposed_at = good, r.format_proposed_at - timedelta(days=8)
+    db.commit()
+    assert waits() == "article"  # совет про статью от времени не устаревает, а готовое предложение устаревает
+    r.format_proposal = dict(good, confidence="high")
+    db.commit()
+    assert waits() == "study"
+    det["files"]()  # на сайте появились статьи
+    p = detect(web, db).json()["proposal"]
+    assert p["needs_article"] is False and waits() == "confirm"
+    assert web.post(URL + "/format/confirm", json={"proposal": p["hash"]}, headers=H).status_code == 200
+    assert waits() is None
+    db.refresh(r)
+    assert repo_access.format_wait(r) == "team"  # подтвержденный формат клиент не меняет
+    # в базе таких строк не бывает (ck_repo_access_format_proposal), но ответ от них не падает
+    odd = RepoAccess(status="active", format_proposal=dict(good, confidence="high"), format_proposed_at=None)
+    assert repo_access.format_wait(odd) == "study"
+    odd.status = "revoked"
+    assert repo_access.format_wait(odd) is None and repo_access.format_wait(None) is None
+
+
+@pytest.mark.parametrize("contract,files,want", [
+    (dict(CONTRACT, dir="posts"), {}, "article"),  # каталога еще нет, статей тоже
+    (CONTRACT, {"NOTES.md": b"x", "docs/README.md": b"x", ".github/note.md": b"x"}, "article"),
+    (dict(CONTRACT, dir="posts"), {"blog/alpha.md": None, "blog/beta.md": None}, "team"),
+    (CONTRACT, {"blog/alpha/index.md": None}, "team"),
+    (CONTRACT, {"blog/alpha.mdx": None}, "team"),
+    (CONTRACT, {"blog/2026/beta.md": None}, "team"),
+])
+def test_one_article_is_asked_only_when_there_are_none(web, db, remote, det, contract, files, want):
+    """Статьи есть, но не там, где сказано в договоре: еще одна не поможет, и причину скрывать нельзя."""
+    owner_with_site(web)
+    det["files"](contract=contract, articles=False, extra={p: b or post_md("alpha") for p, b in files.items()})
+    connect(web)
+    p = detect(web, db).json()["proposal"]
+    assert "url_unconfirmed" in p["reasons"] and p["needs_article"] is (want == "article")
+    assert web.get("/api/publish-connection").json()["format_wait"] == want
 
 
 def test_member_cannot_detect_or_confirm_and_other_repo_drops_proposal(web, db, remote, det, gw):

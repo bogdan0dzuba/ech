@@ -13,6 +13,9 @@ from dataclasses import dataclass
 from .repo_format import MAX_FILE_BYTES, _bad_chars, _template_syntax
 
 LIMITS = {"title": 200, "description": 500}
+# Ключи, которыми сборщики задают заголовок для поиска (`<title>`) отдельно от заголовка статьи. Берем такой ключ, только
+# если его значение и стоит в `<title>` живой страницы (page_edit).
+SEARCH_KEYS = ("seo_title", "seoTitle", "meta_title", "metaTitle")
 MAX_VALUE = 5000  # прежнее значение хранится в строке правки: длиннее это уже не заголовок и не описание
 _KEY = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:(?=[ \t]|$)")
 _DOUBLE = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -55,6 +58,11 @@ def token_of(value: str) -> str:
     return '"%s"' % value
 
 
+def value_of(token: str) -> str:
+    """Значение по его записи в файле (Field.token)."""
+    return _field([(0, "k: " + token)], 0).value
+
+
 def read(data: bytes, keys: dict[str, str]) -> dict[str, Field]:
     """Поля шапки: keys это наше имя -> ключ в файле клиента. Нет ключа: поля в ответе нет. PageFileError: too_big,
     not_utf8, no_header, unclear_header, duplicate_key, unclear_value."""
@@ -83,6 +91,20 @@ def read(data: bytes, keys: dict[str, str]) -> dict[str, Field]:
             raise PageFileError("duplicate_key")
         if at:
             out[name] = _field(lines, at[0])
+    return out
+
+
+def search_titles(data: bytes, keys: dict[str, str]) -> dict[str, Field]:
+    """Заголовки для поиска в шапке: ключ -> поле. Непонятно записанный ключ пропускаем: мешать правке обычного
+    заголовка он не должен."""
+    out = {}
+    for key in SEARCH_KEYS:
+        if key in keys.values():
+            continue
+        try:
+            out.update(read(data, {key: key}))
+        except PageFileError:
+            continue
     return out
 
 

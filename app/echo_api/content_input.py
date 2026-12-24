@@ -6,7 +6,8 @@
 `content/<slug>/`:
   brief-public.md  облачный бриф последней одобренной владельцем версии, побайтно (текст как у выгрузки из админки);
                    запись в журнал выгрузки брифа (получатель ech-content, решение 87) сервер делает ДО выдачи файла
-  site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input)
+  site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input); первой строкой
+                   HOLD_MARK, пока новые статьи стоят по доле страниц в индексе (page_watch_gate): новое не пишется
   queries-yandex.tsv  запросы Яндекс Вебмастера, только у двух наших сайтов (queries_export, #679)
   plan.tsv         темы согласованного плана (generation_input.prepare), с отметкой `# plan_sha=<хеш плана>`
 
@@ -45,18 +46,19 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug, queries_export, strategy_next
+from echo_api import access, client_slug, page_watch_gate, queries_export, strategy_next
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
-from echo_api.models import Client
+from echo_api.models import Client, now
 
 log = logging.getLogger("echo_api.content_input")
 
 SCHEMA = 1
 RECIPIENT = gen.RECIPIENT  # ech-content
 FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME)
+BRIEF_WAIT = ("no_brief", "incomplete", "pii_found", "not_approved_brief")  # коды topics_input._brief_block
 MANUAL = "manual"
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # как CLIENT_RE в scripts/check_content_range.py
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -198,10 +200,13 @@ def build(db: Session, manifest: dict) -> dict:
     items = []
     total = 0
     served = set()  # клиенты, у которых запросы Вебмастера уже рассмотрены в основном проходе
+    waiting = set()  # клиента обслуживаем, но бриф не готов: по прежнему плану пишут, отметка о запрете нужна и там
     for client in db.scalars(select(Client).order_by(Client.slug)).all():
         view = tin.preview(db, client)
         if view["blocked"]:
             counts["blocked"] += 1
+            if view["blocked"]["code"] in BRIEF_WAIT:
+                waiting.add(client.id)
             continue
         # Случайный slug заменяется читаемым ДО выдачи (решение 825), как в выгрузках админки: папка клиента в
         # ech-content и путь в журнале брифа берутся из slug, а после первой выдачи он уже не меняется.
@@ -224,7 +229,7 @@ def build(db: Session, manifest: dict) -> dict:
         have = manifest.get(client.slug, {})
         full_sha = view["brief"]["full_sha"]
         files: dict = {}
-        pages_text = gen.site_pages_tsv(pages)
+        pages_text = gen.site_pages_tsv(pages, page_watch_gate.blocked(db, client.id, now()))
         plan, seen = _plan_file(db, client, full_sha, have.get("plan.tsv"), counts,
                                 have.get("brief-public.md") != full_sha)
         if _size(pages_text) > MAX_FILE_BYTES or (plan is not None and _size(plan) > MAX_FILE_BYTES):
@@ -266,17 +271,28 @@ def build(db: Session, manifest: dict) -> dict:
                 counts["file_" + name.split(".")[0].replace("-", "_")] += 1
         else:
             counts["unchanged"] += 1
-    # Отзыв запросов Вебмастера не ждет, пока пропущенного клиента снова начнут обслуживать.
+    # Отзыв запросов Вебмастера не ждет, пока пропущенного клиента снова начнут обслуживать, а запрет новых статей и
+    # его снятие не ждут одобрения брифа.
     for client in db.scalars(select(Client).where(Client.slug.in_(manifest)).order_by(Client.slug)).all():
         if client.id in served:
             continue
         have = manifest[client.slug].get(queries_export.NAME)
         gone = _queries(db, client.id, have, counts, queries_export.withdrawal)
+        files = {} if gone is None else {queries_export.NAME: gone}
+        pages = gen.site_pages(db, client.id) if client.id in waiting else []
+        old = manifest[client.slug].get("site-pages.tsv")
+        if pages and old and total < MAX_TOTAL_BYTES:
+            pages_text = gen.site_pages_tsv(pages, page_watch_gate.blocked(db, client.id, now()))
+            if sha256(pages_text) != old and _size(pages_text) <= MAX_FILE_BYTES:
+                files["site-pages.tsv"] = pages_text
+                total += _size(pages_text)
+                access.audit(db, None, "content_input.export", client.id, files=["site-pages.tsv"])
         db.commit()
-        if gone is not None:
-            items.append({"slug": client.slug, "files": {queries_export.NAME: gone}})
+        if files:
+            items.append({"slug": client.slug, "files": files})
             counts["items"] += 1
-            counts["file_queries_yandex"] += 1
+            for name in files:
+                counts["file_" + name.split(".")[0].replace("-", "_")] += 1
     return {"schema": SCHEMA, "items": items, "counts": dict(sorted(counts.items()))}
 
 

@@ -270,6 +270,37 @@ def test_text_changed_after_approval_is_not_published_and_returns_to_review(db):
     assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "article_content_changed"))
 
 
+def test_claim_rechecks_approved_hash_itself(db):
+    """Хеш согласованного сверяет сам захват: выборка клиентов подсказка, здесь ее проводит готовая соседняя статья."""
+    cid = make_client(db)
+    stale, ready = new_article(db, cid, slug="chuzhoi-tekst"), new_article(db, cid, slug="gotovaya")
+    db.get(Article, stale).approved_sha256 = sha("другой текст")
+    db.commit()
+    plat = Platform()
+    publisher(Source(site=FakeChannel(plat)), FakeClock()).run_once()
+    assert plat.calls == 1 and pub(db, ready).status == "published" and pub(db, stale).status == "pending"
+
+
+def test_claim_rechecks_approved_variant_hash_itself(db):
+    """То же для анонса: канал открывает готовый соседний анонс, а чужой текст захват не берет даже на попытку."""
+    cid = make_client(db)
+    user = consent(db, cid)
+    aids = [new_article(db, cid, slug=slug, variants=[variant("tg")]) for slug in ("chuzhoi", "gotov")]
+    for aid in aids:
+        var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+        c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=user, role="client", now=T0)
+        p = pub(db, aid)
+        p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/%s/" % aid, T0 - timedelta(days=2)
+    stale = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aids[0]))
+    stale.approved_sha256 = sha("другой анонс")
+    db.commit()
+    plat = Platform()
+    source = Source(tg=FakeChannel(plat, channel="tg", auto=False))
+    r = publisher(source, FakeClock(), page_ok=lambda u: True).run_once()
+    assert plat.calls == r.counts["claimed"] == 1 and pub(db, aids[1], "tg").status == "published"
+    assert pub(db, aids[0], "tg").status == "pending"
+
+
 def test_approval_of_stale_version_is_refused(db):
     cid = make_client(db)
     r = imp(db, cid, body="v1")
@@ -1078,7 +1109,8 @@ def test_halt_during_run_stops_next_claims(db):
     assert sorted([pub(db, a1).status, pub(db, a2).status]) == ["failed", "pending"]
 
 
-def test_page_never_ok_fails_after_a_day_with_one_alert(db):
+@pytest.mark.send_hours
+def test_page_never_ok_fails_after_24_day_checks_with_one_alert(db):
     cid = make_client(db, channel_daily_limit=2)
     aid = new_article(db, cid, variants=[variant("tg")])
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
@@ -1087,11 +1119,11 @@ def test_page_never_ok_fails_after_a_day_with_one_alert(db):
     p.status, p.url = "published", "https://kuhni.ru/kak-vybrat/"
     db.commit()
     plat, clock, alerts = Platform(), FakeClock(), Alerts()
-    for _ in range(30):
+    for _ in range(50):
         publisher(Source(tg=FakeChannel(plat, channel="tg")), clock, alerts, page_ok=lambda u: False).run_once()
         clock.advance(hours=1)
     pt = pub(db, aid, "tg")
-    assert pt.status == "failed" and pt.last_reason == "article_page_not_ok_24h" and plat.calls == 0
+    assert pt.status == "failed" and pt.last_reason == "article_page_not_ok_24_checks" and plat.calls == 0
     assert len(alerts) == 1
 
 
@@ -1845,6 +1877,51 @@ def test_tariff_pace_one_a_day(db):
     clock.advance(hours=12)
     publisher(Source(site=FakeChannel(plat)), clock).run_once()
     assert plat.calls == 2
+
+
+def test_live_today_of_another_client_does_not_hold(db):
+    """Предел дня у каждого клиента свой."""
+    first = make_client(db, site_daily_limit=1)
+    other = make_client(db, slug="drugoi", site="https://drugoi.ru", site_daily_limit=1)
+    new_article(db, first)
+    plat, clock = Platform(), FakeClock()
+    worker = publisher(Source(site=FakeChannel(plat)), clock)
+    worker.run_once()
+    new_article(db, other)
+    clock.advance(hours=1)
+    worker.run_once()
+    assert plat.calls == 2
+
+
+@pytest.mark.send_hours
+def test_new_sends_start_only_in_daytime(db):
+    """Ночью новая отправка не начинается, даже когда клиент выбран ради сверки другой статьи; в 10:00 уходит."""
+    cid = make_client(db, site_daily_limit=2)
+    stuck, fresh = new_article(db, cid, slug="stuck"), new_article(db, cid, slug="fresh")
+    plat, clock = Platform(), FakeClock(datetime(2026, 12, 10, 18, 0, tzinfo=UTC))  # 21:00 по Москве
+    p = pub(db, stuck)
+    p.status, p.attempt_started_at = "unknown", clock() - timedelta(hours=1)
+    db.commit()
+    worker = publisher(Source(site=FakeChannel(plat)), clock)
+    report = worker.run_once()
+    assert report.counts["clients_selected"] == 1 and plat.calls == 0
+    clock.t = datetime(2026, 12, 11, 6, 59, tzinfo=UTC)
+    worker.run_once()
+    assert plat.calls == 0 and pub(db, fresh).status == "pending"
+    clock.t = datetime(2026, 12, 11, 7, 0, tzinfo=UTC)  # 10:00
+    worker.run_once()
+    assert pub(db, fresh).status == "published"
+
+
+@pytest.mark.parametrize("now,limit,since", [
+    # 14:00 по Москве: место занимает все, что моложе 20 часов, в том числе вчерашний вечер
+    (datetime(2026, 12, 10, 11, 0, tzinfo=UTC), 1, datetime(2026, 12, 9, 15, 0, tzinfo=UTC)),
+    # 23:00 по Москве: весь сегодняшний день, хотя утро было больше 20 часов назад
+    (datetime(2026, 12, 10, 20, 0, tzinfo=UTC), 1, datetime(2026, 12, 9, 20, 59, 59, 999999, tzinfo=UTC)),
+    (datetime(2026, 12, 10, 20, 0, tzinfo=UTC), 2, datetime(2026, 12, 9, 20, 0, tzinfo=UTC)),
+])
+def test_busy_since(now, limit, since):
+    assert publish_pace.busy_since(now, limit) == since
 
 
 @pytest.mark.parametrize("apm,limit", [(30, 1), (31, 1), (32, 2), (60, 2)])

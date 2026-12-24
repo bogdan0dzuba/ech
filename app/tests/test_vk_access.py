@@ -331,6 +331,19 @@ def test_before_live_check_only_staff_can_connect(web, db, fake, monkeypatch):
     assert put(web).json()["status"] == "active"
 
 
+def test_before_live_check_owner_of_internal_project_can_connect(web, db, fake, monkeypatch):
+    """Проектом Echo AI владеет вход с ролью клиента: живая проверка идет там. Обычному проекту отметка не помогает."""
+    monkeypatch.setattr(vk_access, "OPEN", False)
+    enter(web, db)
+    db.add(Client(slug="internal-sosed", name="Сосед", internal=True))
+    db.commit()
+    assert web.get(URL).json()["available"] is False and put(web).status_code == 403 and fake.calls == []
+    db.execute(text("UPDATE client SET internal = true"))
+    db.commit()
+    assert web.get(URL).json()["available"] is True
+    assert put(web).json()["status"] == "active"
+
+
 def test_two_clients_at_once_get_one_community(web, db, gw, fake):
     enter(web, db)
     other = web_user(gw, "4004", "kirill")

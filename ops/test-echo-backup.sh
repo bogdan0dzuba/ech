@@ -162,6 +162,21 @@ SHIM
     && grep -qx 'verify_key_id=none' "$m1" && grep -qx "db=db-$set1.dump.age" "$m1" && grep -qx "files=files-$set1.tar.age" "$m1" && grep -qx 'tar_code=0' "$m1" || fail "манифест комплекта неполон: $(cat "$m1")"
   grep -qx "db_sha256=$(sha256sum "$T/remote/db/db-$set1.dump.age" | cut -d' ' -f1)" "$m1" || fail "хеш базы в манифесте не совпал"
   grep -q " set=$set1 manifest_sha256=$(sha256sum "$m1" | cut -d' ' -f1)\$" "$T/dir/last-ok" || fail "запись сервера last-ok без метки комплекта и суммы манифеста"
+  # Issue #410: настоящая запись last-ok проходит status -> фильтр журнала -> оценку backup-watch, и сумма манифеста остается в журнале GitHub
+  sum1=$(sha256sum "$m1" | cut -d' ' -f1)
+  st410=$(sed -n '/^    echo "== копии"$/,/^    done$/p' "$here/echo-ctl"); [[ "$st410" == *'last-ok remote-ok'*done ]] || fail "раздел «копии» в echo-ctl status изменился"
+  # shellcheck disable=SC2034  # ETC и BKDIR читает строка echo-ctl внутри eval
+  status410() { ( ETC=$T/etc410 BKDIR=$1; eval "$st410" ) | "$here/redact-status.sh"; }
+  status410 "$T/dir" > "$T/st410"
+  grep -qE "^last-ok: [0-9]+ db=db-$set1\.dump\.age files=files-$set1\.tar\.age set=$set1 manifest_sha256=$sum1\$" "$T/st410" || fail "status не показал метку и сумму манифеста: $(cat "$T/st410")"
+  ! grep -q db_sha256 "$T/st410" || fail "status показал db_sha256"
+  python3 -I "$here/../scripts/check_backup_status.py" < "$T/st410" > "$T/verdict410" || true   # таймера и отметки хранилища здесь нет, код не важен
+  grep -qxF "след: последний комплект $set1, manifest_sha256=$sum1" "$T/verdict410" || fail "оценка backup-watch не показала сумму манифеста: $(cat "$T/verdict410")"
+  # запись другого вида (старая или испорченная) печатается только до db_sha256, как раньше
+  mkdir "$T/dir410"; printf '1 db=a files=b db_sha256=%064d set=20260101T000000Z manifest_sha256=x лишнее\n' 0 > "$T/dir410/last-ok"
+  status410 "$T/dir410" > "$T/st410"; grep -qxF 'last-ok: 1 db=a files=b' "$T/st410" || fail "запись last-ok другого вида напечатана целиком"
+  printf '1 db=a files=b db_sha256=%064d set=20260101T000000Z manifest_sha256=%064d лишнее\n' 0 0 > "$T/dir410/last-ok"
+  status410 "$T/dir410" > "$T/st410"; grep -qxF 'last-ok: 1 db=a files=b' "$T/st410" || fail "хвост после суммы манифеста напечатан"
   ebf verify-remote || { cat "$T/err" >&2; fail "verify-remote завершенного комплекта"; }
   grep -q "завершенный комплект $set1" "$T/err" || fail "verify-remote не назвал комплект"
   # данных и файлов в манифесте нет: только имена, размеры, хеши, метки
@@ -184,6 +199,7 @@ SHIM
   grep -q 'новее последнего завершенного комплекта' "$T/err" || fail "нет предупреждения об остатке прерванной копии"
   rest=$(ebf restore-set latest "$T/key" echo_rs1 "$T/rsroot/1") || { cat "$T/err" >&2; fail "restore-set latest"; }
   grep -q "комплект $set2 восстановлен" "$T/err" || fail "restore-set взял не завершенный комплект"
+  grep -q "комплект $set2: manifest_sha256=$(sha256sum "$T/remote/sets/set-$set2.manifest" | cut -d' ' -f1);" "$T/err" || fail "restore-set не назвал сумму манифеста для сверки (Issue #410)"
   grep -q '^public.t 100 ' <<< "$rest" || fail "restore-set: таблица t"
   [[ -f "$T/rsroot/1/clients/c1/a.txt" && "$(cat "$T/rsroot/1/clients/c1/a.txt")" == "документ клиента" ]] || fail "restore-set: файлы клиента не восстановлены"
   # ОБРЫВ 2: база и файлы загружены, манифеста нет (сама сумма манифеста лежит, манифест нет)
@@ -491,7 +507,8 @@ newn=${BASH_REMATCH[1]}
 [[ ! $newn < $start6 && ! $newn > $end6 ]] || fail "A5-06: метка $newn вне времени запуска $start6..$end6"
 left=$(cd "$T/dir6" && printf '%s\n' db-* files-* set-* | sort | tr '\n' ' ')
 want=""; for st in 20260103T020000Z 20260107T020000Z; do want+="db-$st.dump.age db-$st.dump.age.sha256 files-$st.tar.age files-$st.tar.age.sha256 set-$st.manifest set-$st.manifest.sha256 "; done
-want+="db-$newn.dump.age files-$newn.tar.age set-$newn.manifest "   # у комплекта неудавшегося запуска сумм рядом нет: отправка не дошла
+want+="db-$newn.dump.age files-$newn.tar.age set-$newn.manifest "   # есть ли рядом с ними .sha256, зависит от устройства отправки и здесь не важно
+left=" $left"; for f in "db-$newn.dump.age" "files-$newn.tar.age" "set-$newn.manifest"; do left=${left/" $f.sha256 "/" "}; done; left=${left# }
 want+="db-20261399T000000Z.dump.age db-junk.dump.age set-20261399T000000Z.manifest"
 want=$(printf '%s\n' $want | sort | tr '\n' ' ')
 [[ "$left" == "$want" ]] || fail "A5-06: после сбоя при недоступном хранилище остались не те файлы: $left (ожидалось: $want)"
@@ -521,6 +538,48 @@ setn=$(sed -n 's/.* set=\([0-9TZ]*\) .*/\1/p' "$T/dir6/last-ok")
 [[ "$(cd "$T/dir6" && printf '%s\n' set-2*.manifest | grep -vc '^set-20261399')" == 3 && -e "$T/remote6/sets/set-$setn.manifest" ]] \
   || fail "A5-06: после успешного запуска локальные комплекты не прорежены до предела или манифест не в хранилище: $(cd "$T/dir6" && printf '%s ' set-*)"
 no_leftovers "после возвращения хранилища"
+# 6з. остаток после SIGKILL убирает и sweep, которую systemd вызывает после остановки службы (Issue #415): без следующей копии; каталоги живой проверки не трогает
+grep -qx 'ExecStopPost=-/opt/echo/bin/echo-backup sweep' "$here/echo-backup.service" || fail "415: служба копий не вызывает уборку после остановки"
+echo 60 > "$T/dumpslow6"; run6_bg run
+wait_for 'has "$T/dir6/plain.*" && [[ -n "$(sp6)" ]]' || fail "415: дамп не начался (з)"
+pg6=$(ps -o pgid= -p "$(sp6)" | tr -d ' '); kill -KILL -- "-$pg6"; wait_for '[[ -s "$T/rc6" ]]' || fail "415: запуск не завершился после SIGKILL"
+rm -f "$T/dumpslow6"; has "$T/dir6/plain.*" || fail "415: после SIGKILL открытого дампа нет, сценарий не воспроизведен"
+for d in .stage .verify .restore .drill; do mkdir "$T/dir6/$d.old000"; echo x > "$T/dir6/$d.old000/db.age"; done
+mkdir "$T/dir6/.drill.live00" "$T/victim6"; echo x > "$T/victim6/f"; ln -s "$T/victim6" "$T/dir6/.verify.link00"
+exec 7<"$T/dir6/.drill.live00"; flock -n 7
+before6=$(cd "$T/dir6" && ls | LC_ALL=C sort | grep -v '^plain\.')
+unlocked || fail "415: блокировка не снята после SIGKILL"
+eb6 sweep || { cat "$T/err6" >&2; fail "415: sweep"; }
+no_leftovers "sweep после SIGKILL"
+for d in .stage .verify .restore .drill; do [[ ! -e "$T/dir6/$d.old000" ]] || fail "415: sweep не убрал $d.*"; done
+[[ -d "$T/dir6/.drill.live00" ]] || fail "415: sweep удалил каталог живой проверки"
+[[ -L "$T/dir6/.verify.link00" && -s "$T/victim6/f" ]] || fail "415: sweep пошел по симлинку"
+[[ "$(cd "$T/dir6" && ls | LC_ALL=C sort)" == "$before6" ]] || fail "415: sweep тронул копии: $(ls "$T/dir6")"
+exec 7<&-; rm "$T/dir6/.verify.link00"; eb6 sweep || fail "415: повторный sweep"
+[[ ! -e "$T/dir6/.drill.live00" ]] || fail "415: каталог завершившейся проверки не убран"
+# настоящий systemd (в CI есть, в контейнере нет): служба того же вида убита SIGKILL, уборка прошла сама
+if [[ -d /run/systemd/system ]]; then
+  echo 60 > "$T/dumpslow6"; u6=echo-sweep-test-$$
+  systemd-run -q --no-block --unit "$u6" -p Type=oneshot -p "ExecStopPost=-$T/eb6 sweep" "$T/eb6" run || fail "415: служба не запущена"
+  wait_for 'has "$T/dir6/plain.*"' || fail "415: дамп в службе не начался"
+  systemctl kill -s KILL "$u6"
+  wait_for '! has "$T/dir6/plain.*"' || fail "415: systemd не убрал открытый дамп после SIGKILL"
+  wait_for '[[ "$(systemctl show -p ActiveState --value "$u6")" =~ ^(failed|inactive)$ ]]' || fail "415: служба не остановилась"
+  systemctl reset-failed "$u6" 2>/dev/null || true; rm -f "$T/dumpslow6"
+else
+  echo "пропущено без systemd: уборка службой после SIGKILL"
+fi
+# 6и. собранный манифест неверного вида (сумма файлов испорчена) до хранилища не доходит, last-ok прежний
+cat > "$T/bin6/sha256sum" <<SHIM
+#!/bin/bash
+[[ -e "$T/badsum6" && "\${1:-}" == */files-*.tar.age ]] && { echo "zz  \$1"; exit 0; }
+exec /usr/bin/sha256sum "\$@"
+SHIM
+chmod 755 "$T/bin6/sha256sum"; cp "$T/dir6/last-ok" "$T/lastok6"; ls -R "$T/remote6" > "$T/remote6.before"
+touch "$T/badsum6"; sleep 1.2; rc=0; eb6 run || rc=$?; rm -f "$T/badsum6"
+[[ $rc == 1 ]] && grep -q 'собранный манифест не прошел' "$T/err6" || { cat "$T/err6" >&2; fail "415: испорченный манифест принят (код $rc)"; }
+cmp -s "$T/dir6/last-ok" "$T/lastok6" || fail "415: last-ok изменен запуском с испорченным манифестом"
+[[ "$(ls -R "$T/remote6")" == "$(cat "$T/remote6.before")" ]] || fail "415: части комплекта с испорченным манифестом ушли в хранилище"
 # 7. Аудит A5-05 (Issue #631): сдвинутые часы не удаляют последние комплекты; минимум PRUNE_KEEP=7 остается при любом возрасте
 mkdir -p "$T/dir7" "$T/remote7/sets" "$T/remote7/db" "$T/remote7/files" "$T/bin7"
 printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_REMOTE=%s\nBACKUP_S3_ENDPOINT=https://s3.test.invalid\n' "$rec" "$T/remote7" > "$T/backup7.env"; chmod 600 "$T/backup7.env"

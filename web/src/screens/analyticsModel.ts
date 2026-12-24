@@ -6,6 +6,8 @@ import { pctAllowed, smallBase, smallBaseText } from "../change";
 /** Чистые функции экрана «Аналитика» (B14.13): форматы, причины, сборка рядов графика. Нет данных = «нет данных», не ноль. */
 
 export const NO_DATA = "нет данных";
+/** Плитка закрытого источника: причину говорит строка под плитками. */
+export const WHY_BELOW = "причина ниже";
 export type System = "all" | "yandex" | "google";
 export type ChartMetric = "clicks" | "impressions" | "visits";
 
@@ -135,7 +137,7 @@ export interface SourceNote {
 }
 
 /** Дата дня YYYY-MM-DD как ДД.ММ.ГГГГ (день без времени, пояс не нужен); иная строка как есть. */
-const fmtDay = (iso: string): string => {
+export const fmtDay = (iso: string): string => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   return m ? `${m[3]}.${m[2]}.${m[1]}` : iso;
 };
@@ -252,10 +254,10 @@ export function indexingNotes(src: Pick<HealthSource, "items"> | undefined, line
 }
 
 /** Подпись строки источников: «данные с ...», причины. */
-export function trafficNotes(t: TrafficSources, fmtDate: (iso: string) => string): string[] {
+export function trafficNotes(t: TrafficSources, fmtDate: (iso: string) => string, off = false): string[] {
   const out: string[] = [];
   if (t.data_from) out.push(`Данные с ${fmtDate(t.data_from)}: раньше визитов на сайте не было.`);
-  if (t.leads && t.leads !== "ok") out.push(t.leads_text ?? (t.leads === "not_chosen" ? "Цели-заявки не выбраны: заявок нет данных." : "Заявок нет данных."));
+  if (t.leads && t.leads !== "ok") out.push(off ? "Заявок нет данных." : t.leads_text ?? (t.leads === "not_chosen" ? "Цели-заявки не выбраны: заявок нет данных." : "Заявок нет данных."));
   const prev = reasonByCode(t.previous_reason ?? undefined);
   if (prev) out.push(prev);
   else if (t.previous_reason) out.push("Сравнения с прошлым периодом нет.");

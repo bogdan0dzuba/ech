@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { normalizePackageView } from "../api/client";
@@ -85,9 +85,44 @@ describe("Тариф клиента (админка)", () => {
     expect(screen.getByText(/Старый: 5 в месяц, 1 мес\., начало .*заменен другим/)).toBeTruthy();
   });
 
+  it.each([
+    ["идет", {}, "paid", 34, "34 статьи"],
+    ["еще не начался: весь объем", {}, "paid", null, "34 статьи"],
+    ["ждет первой статьи: только принесенное раньше", { awaits_first_article: true }, "paid", 34, "4 статьи"],
+    ["бесплатный на платный: подарок не переносится", { kind: "free" }, "paid", 34, "4 статьи"],
+    ["бесплатный на бесплатный", { kind: "free" }, "free", 34, "34 статьи"],
+  ])("замена называет, сколько статей перенесется (№1206, замечание 45): %s", async (_name, over, kind, remaining, want) => {
+    const view = { ...assigned, client: { ...assigned.client, internal: kind === "free" }, package: { ...assigned.package!, ...over }, totals: { ...assigned.totals!, remaining } } as typeof assigned;
+    panel({ getClientPackage: vi.fn().mockResolvedValue(view) });
+    expect(await screen.findByLabelText(`Перенести остаток прежнего тарифа в новый: ${want}`)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Заменить" }));
+    expect(screen.getByText(new RegExp(`в новый перенесется ${want}`))).toBeTruthy();
+  });
+
+  it("перенос считается на выбранную дату начала: вышедшее с нее считает новый тариф", async () => {
+    // первая статья вышла раньше, вторая в день начала (сегодня по Москве), третья из будущего относительно выбранной даты
+    const today = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+    const view = normalizePackageView({ ...assigned, package: { ...assigned.package!, started_on: "2026-01-01" }, totals: { ...assigned.totals!, published: 3, remaining: 31, published_days: ["2026-01-05", "2026-01-10", today] } });
+    panel({ getClientPackage: vi.fn().mockResolvedValue(view) });
+    const box = (n: string) => screen.findByLabelText(`Перенести остаток прежнего тарифа в новый: ${n}`);
+    expect(await box("32 статьи")).toBeTruthy(); // сегодняшняя не вычтена
+    fireEvent.change(document.querySelector<HTMLInputElement>("#pkg-start-c1")!, { target: { value: "2026-01-10" } });
+    expect(await box("33 статьи")).toBeTruthy();
+  });
+
+  it("вышло больше, чем должны: перенос ноль, а не минус; две статьи одного дня считаются обе", async () => {
+    const days = (n: number) => Array<string>(n).fill("2026-01-05");
+    const view = (n: number) => normalizePackageView({ ...assigned, package: { ...assigned.package!, started_on: "2026-01-01" }, totals: { ...assigned.totals!, published: n, published_days: days(n) } });
+    panel({ getClientPackage: vi.fn().mockResolvedValue(view(2)) });
+    expect(await screen.findByLabelText("Перенести остаток прежнего тарифа в новый: 32 статьи")).toBeTruthy();
+    cleanup();
+    panel({ getClientPackage: vi.fn().mockResolvedValue(view(40)) });
+    expect(await screen.findByLabelText("Перенести остаток прежнего тарифа в новый: 0 статей")).toBeTruthy();
+  });
+
   it("замена: можно не переносить остаток; снятие вызывает endClientPackage", async () => {
     const api = panel({ getClientPackage: vi.fn().mockResolvedValue(assigned) });
-    await userEvent.click(await screen.findByLabelText(/Перенести остаток/));
+    await userEvent.click(await screen.findByLabelText("Перенести остаток прежнего тарифа в новый: 34 статьи"));
     await userEvent.click(screen.getByRole("button", { name: "Заменить" }));
     expect(api.assignClientPackage).not.toHaveBeenCalled(); // первое нажатие только спрашивает
     expect(screen.getByText(/остаток не переносится/)).toBeTruthy();

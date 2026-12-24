@@ -17,6 +17,8 @@ function transport(status = 200, body: unknown = { marker: "ответ" }) {
 describe("HTTP-контракт управления", () => {
   it("у участника принимает только паузу текущего проекта", () => {
     const row = { id: "p", name: "Сайт", role: "member", current: true, promotion: "paused" };
+    expect(normalizeProject({ ...row, role: "owner", has_package: true })?.has_package).toBe(true);
+    for (const extra of [{ has_package: true }, { role: "owner", has_package: "true" }, { role: "owner" }]) expect(normalizeProject({ ...row, ...extra })).not.toHaveProperty("has_package");
     expect(normalizeProject(row)?.promotion).toBe("paused");
     expect(normalizeProject({ ...row, current: false })?.promotion).toBeUndefined();
     expect(normalizeProject({ ...row, role: null })?.promotion).toBeUndefined();

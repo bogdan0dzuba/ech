@@ -259,6 +259,14 @@ def test_status_command(web, db, bot):
     assert say(post_update(web, group_msg(3, "/status@%s" % BOT, chat_id=-5))) == {"ok": True}  # группа без привязки
 
 
+def test_status_does_not_name_clients_when_login_is_disabled(web, db, bot):
+    client, user = make_client(db, "Кухни Иван")
+    make_chat(db, client, 555, kinds=("published",)).linked_by = user.id
+    user.disabled_at = now()
+    db.commit()
+    assert say(post_update(web, private_msg(1, "/status", chat_id=555)))["text"] == webhook.TEXT_NOTHING
+
+
 def test_my_chat_member_kicked_blocks_chat(web, db, bot):
     client, _ = make_client(db)
     chat = make_chat(db, client, -777, chat_type="group")

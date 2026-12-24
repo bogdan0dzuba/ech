@@ -85,6 +85,34 @@ describe("доступ к WordPress в кабинете", () => {
     await waitFor(() => expect(checked.me).toHaveBeenCalledTimes(2));
   });
 
+  it("проверка сорвалась временно: говорим об этом, а не молча обновляем дату (№1206)", async () => {
+    await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue(connected), checkWordPressAccess: vi.fn().mockResolvedValue({ ...connected, problem: "network" }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    expect((await screen.findByText(/Проверить доступ не удалось/)).closest("[role=alert]")).toBeTruthy(); // ошибка, а не обычная строка
+    expect(screen.queryByText(/доступ работает/)).toBeNull();
+  });
+
+  it("новое нажатие убирает прежний итог: возврат с сайта и «доступ работает» (№1206)", async () => {
+    await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue(connected), checkWordPressAccess: vi.fn().mockResolvedValue(connected), disconnectWordPress: vi.fn().mockRejectedValue(new ApiRequestError("unavailable", 503)) }, "/connect?step=access&wordpress=network");
+    await screen.findByText(/^Сайт не ответил/);
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    await screen.findByText("Проверили только что: доступ работает.");
+    expect(screen.queryByText(/^Сайт не ответил/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Отключить" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Да, отключить/ }));
+    await waitFor(() => expect(screen.queryByText(/доступ работает/)).toBeNull());
+  });
+
+  it("удачная проверка называет итог, а отказ не выдается за успех (№1206, замечание 52)", async () => {
+    const check = vi.fn().mockResolvedValueOnce(connected).mockResolvedValue({ ...connected, status: "action_required", reason: "credentials" });
+    await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue(connected), checkWordPressAccess: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    expect(await screen.findByText("Проверили только что: доступ работает.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Проверить доступ" }));
+    expect(await screen.findByText("Нужно действие")).toBeTruthy();
+    expect(screen.queryByText(/доступ работает/)).toBeNull();
+  });
+
   it("успешное сохранение показывает «Подключено», пароль стерт и нигде не сохранен", async () => {
     const save = vi.fn().mockResolvedValue({ ...connected, can_reconcile: false });
     await show(owner, { saveWordPressAccess: save });

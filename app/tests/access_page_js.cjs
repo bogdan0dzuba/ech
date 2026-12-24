@@ -1126,8 +1126,12 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   assert.match(words(last(byHand)), /приходить запросами на GitHub.*Доступ дали ключом/);
   assert.doesNotMatch(words(last(byHand)), /сами\.|Configure/);
+  // приложение уже стоит: GitHub назад не вернет, путь назад сказан заранее
+  const stands = setup('#secret', {replies: [hub('failed', {reason: 'denied'})]});
+  await settle();
+  assert.match(words(last(stands)), /уже стоит.*сам сюда не вернет.*«Save», откройте эту ссылку еще раз и нажмите «Приложение уже установлено»/);
   // отказ, «назад», закрытая вкладка, нет репозитория, чужой репозиторий: понятно и можно повторить
-  for (const [state, reason, said] of [['failed', 'denied', /не подтвердили доступ/], ['waiting', null, /вернулись назад, нажмите кнопку еще раз/],
+  for (const [state, reason, said] of [['failed', 'denied', /не подтвердили доступ/], ['waiting', null, /уже отметили\? Нажмите «Приложение уже установлено»/],
     ['waiting', 'expired', /не закончили.*ссылка действует/], ['failed', 'no_repo', /не нашлось репозитория/], ['failed', 'installed', /осталось подтвердить вход/],
     ['failed', 'not_this_site', /не указан адрес сайта.*Website/], ['failed', 'repo_taken', /уже подключен к другому сайту/],
     ['lost', 'app_removed', /перестал работать.*удалено из GitHub/], ['failed', 'novyj_kod', /не подключился/]]) {
@@ -1139,8 +1143,19 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   }
   const refusedHub = backHub('denied', hub('failed', {reason:'denied'}));
   await settle();
-  assert.match(refusedHub.elements.notice.textContent, /не подтвердили доступ/);
+  assert.equal(refusedHub.elements.notice.textContent, ''); // причина уже в карточке
+  assert.match(words(last(refusedHub)), /не подтвердили доступ/);
+  const askedHub = backHub('requested', hub('requested'));
+  await settle();
+  assert.equal(askedHub.elements.notice.textContent, ''); // карточка «Ждем владельца» говорит то же
+  const heldHub = backHub('denied', {...hub('failed', {reason:'denied'}), held:true});
+  await settle();
+  assert.match(heldHub.elements.notice.textContent, /не подтвердили доступ/); // карточек на паузе нет
   // код из адреса не из списка и не текст: своих слов страница из него не берет
+  // карточка другого состояния причины не называет: ее говорит сообщение
+  const unsaid = backHub('denied', hub('pending'));
+  await settle();
+  assert.match(unsaid.elements.notice.textContent, /не подтвердили доступ/);
   const strange = backHub('constructor', hub('pending'));
   await settle();
   assert.match(strange.elements.notice.textContent, /не подключился/);
@@ -1154,13 +1169,13 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await button(last(approve), 'Владелец одобрил, продолжить').onclick();
   assert.equal(approve.calls.at(-1)[1].mode, 'authorize');
   // несколько репозиториев: выбор, отказ оставляет список, удача его убирает
-  const items = [{installation_id:1, repository_id:2, repo:'acme/site'}, {installation_id:1, repository_id:3, repo:'acme/api'}];
+  const items = [{installation_id:1, repository_id:2, repo:'acme/site', names_site:true}, {installation_id:1, repository_id:3, repo:'acme/api'}];
   const many = backHub('choose', hub('choosing'), [{items, more:true, whole_account:true},
     {error:'not_this_site', code:422}, {github:hub('connected').github}]);
   await settle(); await settle();
   assert.deepEqual(many.calls[1], ['/access-link/github/choices', {token:'secret'}]);
-  assert.match(many.elements.notice.textContent, /несколько репозиториев/); // список пришел позже, слова на месте
-  assert.match(words(last(many)), /acme\/site.*acme\/api.*все репозитории аккаунта.*Показаны не все/);
+  assert.equal(many.elements.notice.textContent, ''); // карточка сама просит выбрать: сообщение ее не закрывает (#1206, 43)
+  assert.match(words(last(many)), /acme\/site \(в нем указан адрес этого сайта\).*acme\/api(?! \().*все репозитории аккаунта.*Показаны не все/);
   await button(last(many), 'Подключить выбранный').onclick();
   assert.equal(many.calls.length, 2); // не выбрали: сервер не трогаем
   const pick = every(last(many)).filter(c => c.type === 'radio')[1];
@@ -1173,6 +1188,15 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const elsewhere = setup('#secret', {replies: [hub('choosing'), {error:'no_choice', code:404}]});
   await settle(); await settle();
   assert.match(words(last(elsewhere)), /устарел или открыт в другом браузере.*Приложение уже установлено/);
+  // охрана убрала репозитории аккаунта Echo AI: сказано до кнопки, и чужой выбирать не просим
+  // список обрезан: нужный репозиторий мог не поместиться, совет один, про «показаны не все»
+  for (const [hidden, more, want] of [[true, false, true], [false, false, false], [true, true, false]]) {
+    const cut = backHub('choose', hub('choosing'), [{items, more, whole_account:false, hidden}]);
+    await settle();
+    const said = words(last(cut));
+    assert.equal(/где лежит программа Echo AI, подключить нельзя.*ничего не выбирайте.*Подключить выбранный/.test(said), want, said);
+    assert.equal(/Показаны не все\. Оставьте приложению/.test(said), more, said);
+  }
   const slow = setup('#secret', {replies: [hub('choosing'), 502, {items, more:false, whole_account:false}]});
   await settle(); await settle();
   await button(last(slow), 'Показать список').onclick();

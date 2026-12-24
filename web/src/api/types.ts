@@ -197,6 +197,8 @@ export interface Project {
   team_shared?: boolean;
   /** Сайт ведет другой администратор: его имя. Только у team_viewer. */
   lead?: string;
+  /** Свой проект без адреса, у которого есть или был тариф. */
+  has_package?: boolean;
   site_url: string | null;
   current: boolean;
 }
@@ -716,7 +718,7 @@ export interface PublishTarget {
   ready: boolean;
   kind: "wordpress" | "blog" | "repo" | "tilda"; // tilda: наша учетка пишет в поток блога на Тильде (Issue #807)
   /**
-   * format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего).
+   * format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвержден (чей ход: format_wait).
    * place_unknown: клиент не ответил, где выходят статьи (решение 768). manual_section: статьи выходят в разделе сайта, куда их
    * ставит сам клиент (блок «Публикация статьи», решение 94): это не «нет доступа». place_conflict: подключенный канал kind
    * (блог на поддомене или репозиторий) спорит с ответом клиента, публикатор ждет, пока лишний канал не отключат. server_pending: Тильда подключена, а учетка на сервере еще не объявлена (ECHO_TILDA_SERVER), выход не обещаем.
@@ -1201,6 +1203,8 @@ export interface AdminUser {
   totp: boolean;
   /** Ключи разделов, открытых пользователю. У суперадмина: все разделы каталога. */
   sections: string[];
+  /** Сайты клиентов, которые за ним числятся (url пустой, если адреса еще нет): без прав админа он остался бы их владельцем (docs/ADMIN.md, раздел 2б). */
+  projects: { id: string; name: string; url: string }[];
 }
 /** Раздел админки из каталога сервера: тексты label и hint приходят с сервера. */
 export interface AdminSection {
@@ -1459,10 +1463,10 @@ export interface WebmasterStatus {
   instructions: WebmasterInstructions | null;
   /**
    * Только у ответа «Проверить права» (Issue #758): два первых чтения ежедневного сбора: права по списку сайтов и сводка сайта (поиск и диагностику читает только сбор). ok: список подтверждает сайт и сводка получена;
-   * refused: отказ (403, сайта нет в Вебмастере, «не подтвержден»), он запомнен; unknown: Яндекс не ответил, нет данных. null или нет
+   * refused: отказ (403, сайта нет в Вебмастере, «не подтвержден»), он запомнен; pending: права есть, но данных по сайту у Яндекса еще нет; unknown: Яндекс не ответил, нет данных. null или нет
    * поля: чтения не было (сайт не подтвержден или другой ответ).
    */
-  read?: "ok" | "refused" | "unknown" | null;
+  read?: "ok" | "refused" | "pending" | "unknown" | null;
 }
 
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
@@ -1926,8 +1930,10 @@ export interface MailNotify {
   available: boolean;
   address: string | null;
   on: boolean;
-  /** Приходит ли письмо и о готовом отчете (выключатель на сервере). */
+  /** Шлет ли сервер письма о готовом отчете (выключатель ECHO_REPORT_MAIL). */
   reports?: boolean;
+  /** Отдельное согласие на письма о готовом отчете (Issue #1461): отметка `on` его не дает. */
+  reports_on?: boolean;
 }
 
 export interface AdminAttention {
@@ -2890,6 +2896,10 @@ export interface PageEditItem {
   status: PageEditStatus;
   /** Код причины; текст строит экран (pageEdit.ts). */
   error: string | null;
+  /** Меняется только заголовок для поиска, заголовок самой статьи остается. */
+  search_title: boolean;
+  /** Заголовки для поиска, которые меняются вместе с заголовком статьи и отличаются от него. */
+  other_titles: { before: string; after: string }[];
   before_title: string;
   after_title: string;
   /** null: описания в файле нет. */
@@ -2911,6 +2921,8 @@ export interface PageEditItem {
   can_check: boolean;
   can_rollback: boolean;
 }
+/** Что человек видел, когда разрешал: версия текста, репозиторий и адрес сайта. */
+export interface SeenPermission { version: string; repo: string | null; site_url: string | null }
 export interface PageEditState {
   available: boolean;
   reason: string | null;
@@ -2920,6 +2932,9 @@ export interface PageEditState {
   /** Включали с прежним текстом разрешения: нужно прочитать новый и включить заново. */
   renew: boolean;
   version: string | null;
+  /** К какому репозиторию и сайту относится разрешение: показываем рядом с текстом и отправляем обратно (Issue #1563). */
+  repo: string | null;
+  site_url: string | null;
   url_pattern: string | null;
   limits: { per_day: number; title_max: number; description_max: number };
   edits: PageEditItem[];
@@ -2943,8 +2958,9 @@ export interface PageMergeItem {
   status: PageMergeStatus;
   /** Код причины; текст строит экран (pageMerge.ts). */
   error: string | null;
-  /** Что теряем, только у ждущих согласия. visited: заходили ли из поиска за 28 дней по Метрике, null: данных нет. */
-  info: { words: number; heads: string[]; visited: boolean | null } | null;
+  /** Что теряем, только у ждущих согласия. visited: заходили ли из поиска за 28 дней по Метрике, null: данных нет.
+   *  old_redirects: ведут ли на страницу прежние переадресации, только у исхода «убрать»; unknown: файл не прочитан. */
+  info: { words: number; heads: string[]; visited: boolean | null; old_redirects?: "yes" | "no" | "unknown" | null } | null;
   preview_sha: string;
   expires_at: string | null;
   approved_at: string | null;
@@ -2968,6 +2984,9 @@ export interface PageMergeState {
   enabled: boolean;
   /** Разрешил нынешний владелец: сотрудник может работать со списком. */
   version: string | null;
+  /** Как в PageEditState. */
+  repo: string | null;
+  site_url: string | null;
   /** Очередь ждет решения человека: error это код причины. */
   paused: { error: string } | null;
   limits: { rows: number; open: number; batch: number; per_day: number; section_max: number };
@@ -2984,6 +3003,10 @@ export interface PageEditPage {
   page_title: string;
   description: string | null;
   description_editable: boolean;
+  /** Заголовок для поиска лежит отдельно: правим его, заголовок самой статьи остается. */
+  search_title: boolean;
+  /** Прежние заголовки для поиска, которые новый заголовок заменит заодно. */
+  other_titles: string[];
 }
 
 export type PageTaskKind = "fix" | "title" | "merge" | "rework" | "links";
@@ -3054,7 +3077,8 @@ export interface PageWatch {
   indexed: number | null;
   yandex_in_search: number | null;
   buckets: Record<string, number | null>;
-  gate: { hold_new: boolean; min_share: number; blocked: boolean; reason: string | null };
+  /** auto: held (запрет поставила сама проверка), released (владелец его снял), null. */
+  gate: { hold_new: boolean; auto: "held" | "released" | null; min_share: number; blocked: boolean; reason: string | null };
   numbers: { from: string; to: string } | null;
   visits: { search: number | null; previous: number | null; from: string | null; to: string | null };
   groups: { kind: PageTaskKind; count: number; rows: PageWatchRow[] }[];
@@ -3682,7 +3706,7 @@ export interface VkAccess {
   group_url: string | null;
   checked_at: string | null;
   autopost: boolean;
-  /** Может ли этот человек подключить сообщество: до живой проверки только сотрудники Echo AI (docs/VK.md). */
+  /** Может ли этот человек подключить сообщество: до живой проверки только сотрудники Echo AI и владелец внутреннего проекта (docs/VK.md). */
   available: boolean;
   consent_version: string;
   problem: string | null;
@@ -3714,6 +3738,8 @@ export interface WordPressAccess {
   section?: WordPressSectionChoice | null;
   /** Разделы сайта на последней проверке, самые наполненные первыми, не больше WP_SECTIONS_MAX. null: еще не читали. */
   sections?: WordPressSection[] | null;
+  /** Только в ответе проверки: временный сбой, доступ не проверен, статус прежний. */
+  problem?: string | null;
 }
 export const WP_SECTIONS_MAX = 300;
 export interface WordPressSection {
@@ -3765,6 +3791,8 @@ export interface RepoFormatProposal {
   body: "html" | "markdown" | null;
   /** Адрес существующей статьи на сайте клиента; только https://. */
   sample_url: string | null;
+  /** Не хватает только одной статьи на сайте: по ней проверим адрес. */
+  needs_article: boolean;
   /** Предложение устарело: нужно изучить репозиторий заново. */
   stale: boolean;
 }
@@ -3810,12 +3838,16 @@ export interface GithubAppChoice {
   repository_id: number;
   repo: string;
   account: string;
+  /** Поле Website репозитория называет адрес этого сайта. */
+  names_site?: boolean;
 }
 /** Ответ выбора: more: показаны не все (сначала похожие на адрес сайта); wholeAccount: приложению отдан весь аккаунт («All repositories»). */
 export interface GithubAppChoices {
   items: GithubAppChoice[];
   more: boolean;
   wholeAccount: boolean;
+  /** Охрана убрала из списка репозитории аккаунта, где лежит программа Echo AI. */
+  hidden: boolean;
 }
 export interface RepoAccessInput {
   repo: string;
@@ -3832,6 +3864,7 @@ export type RepoAccessCheck = RepoAccess & { problem: string | null };
  */
 export type PublishConnectionState = "connected" | "action_required" | "developer_pending" | "team_pending" | "manual" | "error";
 export type PublishHandoff = "agent" | "developer" | "later";
+export type FormatWait = "study" | "confirm" | "article" | "team";
 export interface PublishConnection {
   state: PublishConnectionState;
   kind: "wordpress" | "repo" | "tilda" | "blog" | null;
@@ -3850,6 +3883,8 @@ export interface PublishConnection {
   checkable?: boolean;
   /** Учетка Echo AI для Тильды включена на сервере. */
   tilda_ready?: boolean;
+  /** Только при reason format_pending: чего ждет формат статьи. article: в репозитории нет ни одной статьи, адрес проверить не на чем. */
+  format_wait?: FormatWait | null;
 }
 /** Итог «Проверить подключение»: ran = живая проверка выполнилась; error: код, почему не выполнилась; problem: временный сбой. */
 export type PublishConnectionCheck = PublishConnection & {
@@ -4063,10 +4098,11 @@ export interface AccessLink {
   wordpress?: "pending" | "connected" | "missing" | "lost" | null;
   /** Сайт из репозитория GitHub, приложение ставит клиент по той же ссылке. null или нет поля: шаг сайту не нужен, строки нет.
    *  main: без него статьям некуда выходить; иначе только спрашиваем. next: чей шаг после подключения, study: кабинет еще не
-   *  изучил репозиторий, confirm: предложение подтверждает сотрудник, team: команда Echo AI. */
+   *  изучил репозиторий, confirm: предложение подтверждает сотрудник, article: на сайте
+   *  нет ни одной статьи, team: команда Echo AI. */
   github?: {
     status: "pending" | "waiting" | "choosing" | "requested" | "connected" | "skipped" | "failed" | "missing" | "lost" | "off";
-    reason: string | null; main: boolean; repo: string | null; next: "study" | "confirm" | "team" | null;
+    reason: string | null; main: boolean; repo: string | null; next: FormatWait | null;
   } | null;
   /** Блог на поддомене. offer: кнопка заведет его вместе со ссылкой; дальше состояние записи домена: pending (ждем клиента),
    *  fix (домен подтвержден, но запись пропала или с ошибкой, исправляет клиент), wait (запись есть, проверяем или доделываем мы), done. null: предлагать и ждать нечего. */
@@ -4375,8 +4411,8 @@ export interface Api {
   setPageTrial(on: boolean): Promise<PageWatch>;
   /** GET /api/site/page-edit: разрешение и правки вышедших страниц (Issue #1359). */
   getPageEdit(): Promise<PageEditState>;
-  /** PUT /api/site/page-edit/permission: только владелец. Включение с версией прочитанного текста; 409 consent_outdated. */
-  setPageEditPermission(enabled: boolean, version?: string): Promise<PageEditState>;
+  /** PUT /api/site/page-edit/permission: только владелец. Включение с версией прочитанного текста, репозиторием и сайтом с экрана; 409 consent_outdated, place_changed. */
+  setPageEditPermission(enabled: boolean, seen?: SeenPermission): Promise<PageEditState>;
   /** POST /api/site/page-edit/read: файл и живая страница сейчас, ничего не меняет. 429 rate_limited. */
   readPageForEdit(url: string): Promise<PageEditPage>;
   /** POST /api/site/page-edit/proposals: предпросмотр. null: это поле не меняем. */
@@ -4395,8 +4431,8 @@ export interface Api {
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/site/page-merge: объединение слабых страниц (docs/PAGE-MERGE.md). Ни сайт, ни GitHub не вызываются. */
   getPageMerge(): Promise<PageMergeState>;
-  /** PUT /api/site/page-merge/permission: только владелец, с версией прочитанного текста. */
-  setPageMergePermission(enabled: boolean, version?: string): Promise<PageMergeState>;
+  /** PUT /api/site/page-merge/permission: только владелец, включение как у page-edit. */
+  setPageMergePermission(enabled: boolean, seen?: SeenPermission): Promise<PageMergeState>;
   /** POST /api/site/page-merge/proposals: до limits.rows строк, ответ по каждой. busy: повторить через 3 секунды. */
   proposePageMerge(rows: PageMergeRow[]): Promise<PageMergeProposed>;
   /** POST /api/site/page-merge/approve: одно согласие на все показанные страницы или ни на одну. */
@@ -4560,7 +4596,8 @@ export interface Api {
   unlinkTeamAlertChat(): Promise<void>;
   /** GET /api/notify/telegram (владелец клиента). */
   getMailNotify(): Promise<MailNotify>;
-  setMailNotify(on: boolean): Promise<MailNotify>;
+  /** Меняется только названное: письма о действии (on) или об отчете (reports_on). */
+  setMailNotify(input: { on: boolean } | { reports_on: boolean }): Promise<MailNotify>;
   notifyOverview(): Promise<NotifyOverview>;
   /** POST /api/notify/telegram/codes: одноразовый код привязки (30 минут). */
   notifyNewCode(purpose: NotifyPurpose): Promise<NotifyCode>;
@@ -4730,8 +4767,9 @@ export interface Api {
   grantAdmin(login: string): Promise<AdminGrantResult>;
   /** PUT /api/admin/admins/{user_id}/sections: весь набор открытых разделов админа. Возвращает админа с новым набором. */
   setAdminSections(userId: string, sections: string[]): Promise<AdminUser>;
-  /** DELETE /api/admin/admins/{user_id}: снять права админа. */
-  revokeAdmin(userId: string): Promise<void>;
+  /** DELETE /api/admin/admins/{user_id}: снять права админа. keep: сайты с экрана, которые ему оставляют;
+   *  за человеком есть другие: 409 has_projects. */
+  revokeAdmin(userId: string, keep: string[]): Promise<void>;
   /** POST /api/admin/admins/{user_id}/disable|enable: отключить или включить вход админа. */
   setAdminDisabled(userId: string, disabled: boolean): Promise<AdminUser>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */
@@ -4880,7 +4918,9 @@ export interface PackageView {
   package: PackageInfo | null;
   ends_on: string | null;
   months: PackageMonth[];
-  totals: { paid: number; opening_balance: number; obligation: number; published: number | null; published_in_term: number | null; remaining: number | null } | null;
+  totals: { paid: number; opening_balance: number; obligation: number; published: number | null; published_in_term: number | null; remaining: number | null;
+    /** Только в ответе админа: дни выхода статей с начала пакета, ГГГГ-ММ-ДД, по одному на статью. */
+    published_days?: string[] } | null;
   after_term: { from: string; remaining_at_end: number; published_after: number; remaining: number } | null;
   pipeline: { waiting_client: number; revision: number; awaiting_site_merge: number; publish_problem: number; queued: number } | null;
   reasons: PackageReason[];

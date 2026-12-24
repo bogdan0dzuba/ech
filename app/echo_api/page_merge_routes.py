@@ -1,7 +1,8 @@
 """Объединение слабых страниц (Issue #1359, этап 3, docs/PAGE-MERGE.md): /api/site/page-merge.
 
 GET видят участники проекта и поддержка (только чтение, чисел Google здесь нет). Остальное только владелец проекта.
-Репозиторий и файлы в запросах не принимаются. Ошибки {"error": код}; согласие привязано к предпросмотрам.
+Репозиторий и файлы запрос не выбирает; при разрешении репозиторий и адрес сайта сверяются с подключенными. Ошибки
+{"error": код}; согласие привязано к предпросмотрам.
 """
 from fastapi import APIRouter, Depends
 from pydantic import Field
@@ -52,7 +53,8 @@ def get_page_merge(cur: Current = Depends(current), db: Session = Depends(get_db
 
 @router.put("/permission")
 def put_permission(body: PermissionIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    return _run(cur, db, pm.set_permission, user_id=cur.user.id, on=body.enabled, version=body.version)
+    return _run(cur, db, pm.set_permission, user_id=cur.user.id, on=body.enabled, version=body.version,
+                repo=body.repo, site_url=body.site_url)
 
 
 @router.post("/proposals")

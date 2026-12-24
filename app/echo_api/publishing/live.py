@@ -278,13 +278,13 @@ class LiveSource:
         loaded = wp_credentials.load(db, client_id)
         if loaded is None:
             return None
-        creds, can_reconcile = loaded
+        creds, can_reconcile, section_id = loaded
         try:
             adapter = self._factory(creds)
         except ValueError:  # адрес не годится (не https, IP, порт): запросов не будет
             return None
         return WordPressChannel(adapter, creds.site_url, auto_reconcile=can_reconcile,
-                                section_id=wp_credentials.get(db, client_id).section_id)
+                                section_id=section_id)
 
 
 def site_target(db, client_id) -> dict:
@@ -293,7 +293,7 @@ def site_target(db, client_id) -> dict:
     Для кабинета (Issue #574): статья в расписании «выйдет» только при рабочей площадке. Ответ: ready; kind (wordpress, repo, tilda
     или blog: чем должен быть доступ у этого сайта; repo это PR в репозиторий сайта, решение 131); reason (None, no_access:
     доступа и блога нет, needs_attention: проверка доступа WordPress или репозитория не прошла или доступ относится к другому адресу,
-    format_pending: доступ к репозиторию есть, а формат статьи еще не подтвердил админ Echo AI (клиенту делать нечего), engine_unknown: подключение WordPress есть, а движок сайта не
+    format_pending: доступ к репозиторию есть, а формат статьи еще не подтвержден (чей ход: `repo_access.format_wait`), engine_unknown: подключение WordPress есть, а движок сайта не
     определен, engine_changed: подключение WordPress есть, а движок сайта другой известный, публикатор ждет; place_unknown:
     клиент не ответил, где выходят статьи; manual_section: статьи выходят в разделе сайта, куда ставит их сам клиент;
     place_conflict: подключенный канал kind спорит с ответом клиента, `place_conflict`, публикатор ждет; server_pending: у Тильды

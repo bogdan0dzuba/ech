@@ -1,7 +1,7 @@
 import type { AnalyticsPeriod, ArticlesContribution, ChartMarker, ContributionBlock, MetricBaseline, MetricDaySource, MetricPeriods } from "../../api/types";
 import { deltaView, type DeltaView } from "../../change";
 import type { DayMarker } from "../../ui/DayChart";
-import { fmtValue, NO_DATA, periodNotes, windowValue, type MetricKind, type System } from "../analyticsModel";
+import { fmtDay, fmtValue, NO_DATA, periodNotes, WHY_BELOW, windowValue, type MetricKind, type System } from "../analyticsModel";
 import { needsConnectLink, reasonByCode } from "../siteHealthModel";
 
 /**
@@ -82,13 +82,26 @@ export function seriesOf(p: MetricPeriods | null | undefined, key: string) {
   return { days: days.map((d) => d.day), current: days.map(val), previous: prev.map(val), previousDays: prev.map((d) => d.day) };
 }
 
+/**
+ * Сумма с первого дня данных, когда сервис начал считать внутри периода (history_short: все дни прочитаны, дальше пропусков нет).
+ * Это не итог периода: плитка подписывает дату начала, сравнения нет. Среднюю позицию дни без веса не дают; день без числа: суммы нет.
+ */
+export function sinceTotal(def: Pick<TileDef, "key" | "kind">, p: MetricPeriods): number | null {
+  if (p.reason !== "history_short" || !p.data_from || def.kind !== "int") return null;
+  const from = p.data_from;
+  const days = (p.days ?? []).filter((d) => d.day >= from).map((d) => (d.state === "ok" ? d.values?.[def.key] : null));
+  return days.length && days.every((v) => typeof v === "number" && Number.isFinite(v)) ? (days as number[]).reduce((a, b) => a + b, 0) : null;
+}
+
 /** Плитка всего сайта по ответу /periods. Нет ответа: загрузка или сбой решает экран. */
 export function siteTile(def: TileDef, p: MetricPeriods): TileModel {
   const base = { id: def.id, label: def.label, lowerIsBetter: def.lowerIsBetter, source: def.source, metric: def.key };
   const notes = periodNotes(p);
   const chartable = okDays(p).some((d) => d.values?.[def.key] !== null && d.values?.[def.key] !== undefined);
   const spark = chartable ? seriesOf(p, def.key).current : undefined;
-  if (notes.blocked) return { ...base, value: NO_DATA, delta: null, spark, foot: def.origin, warn: "причина ниже", chartable, blocked: !chartable };
+  const since = sinceTotal(def, p);
+  if (since !== null) return { ...base, value: fmtValue(since, def.kind), delta: null, spark, foot: `${def.origin}, с ${fmtDay(p.data_from!)}`, warn: null, chartable };
+  if (notes.blocked) return { ...base, value: NO_DATA, delta: null, spark, foot: def.origin, warn: WHY_BELOW, chartable, blocked: !chartable };
   const w = p.current;
   const cur = windowValue(w, def.key);
   const prev = windowValue(p.previous, def.key);
@@ -187,7 +200,7 @@ const CONTRIB_REASON: Record<string, string> = {
   days_missing: "Числа статей за эти даты еще собираются по дням: недостающие дни добавятся в ближайшие запуски сбора. Неполную сумму не показываем.",
   range_not_final: "Данные последних трех дней сервисы еще уточняют: числа по статьям за эти даты появятся, когда дни станут окончательными.",
 };
-/** Причины закрытого блока у сервера (article_contribution._google_gate и _metrika_gate): у каждого источника свои. */
+/** Причины закрытого блока у сервера (site_health.gsc_closed и _metrika_gate): у каждого источника свои. */
 const SOURCE_REASON: Record<"google_search" | "metrika", Record<string, string>> = {
   google_search: {
     not_connected: "Google не подключен.",
@@ -233,7 +246,7 @@ export function scopeTiles(c: ArticlesContribution, scope: Exclude<Scope, "site"
       const r = b ? b.reason : c.reason;
       notes.push({ source: origin, text: contribReason(r, b ? src : undefined), connect: contribConnect(r) });
       // закрытый источник одной плиткой, как на «Весь сайт», а не плиткой «нет данных» на каждый показатель
-      tiles.push({ id: src, label: origin, value: NO_DATA, delta: null, foot: "числа по страницам сайта", warn: "причина ниже", chartable: false, source: src, metric: "", blocked: true });
+      tiles.push({ id: src, label: origin, value: NO_DATA, delta: null, foot: "числа по страницам сайта", warn: WHY_BELOW, chartable: false, source: src, metric: "", blocked: true });
       continue;
     }
     for (const d of defs) {
@@ -248,7 +261,7 @@ export function scopeTiles(c: ArticlesContribution, scope: Exclude<Scope, "site"
       const shareText = part === null || site === null ? null : `${pct(part)} от ${fmtValue(site)} ${d.basis}`;
       tiles.push({
         id: `${src}:${d.key}`, label: d.label[scope], value: fmtValue(v), delta: null, foot: shareText ? `${origin}, ${shareText}` : origin,
-        warn: !ok ? "причина ниже" : d.key === "leads" && b?.leads_reason ? (b.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : "нет данных") : b?.stale ? "данные устарели" : null,
+        warn: !ok ? WHY_BELOW : d.key === "leads" && b?.leads_reason ? (b.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : "нет данных") : b?.stale ? "данные устарели" : null,
         chartable: false, source: src, metric: d.key,
       });
     }

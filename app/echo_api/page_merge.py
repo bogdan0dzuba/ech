@@ -48,7 +48,18 @@ from echo_api.models import (
     Publication,
     now,
 )
-from echo_api.page_edit import Refused, _access, _iso, _lock, _seconds, _spellings, _stopped, site_of
+from echo_api.page_edit import (
+    Refused,
+    _access,
+    _iso,
+    _lock,
+    _seconds,
+    _spellings,
+    _stopped,
+    check_place,
+    check_version,
+    site_of,
+)
 from echo_api.publishing import live_page, page_file, page_links, page_section, redirects
 from echo_api.publishing.github_repo import GitHubClient, blob_sha
 from echo_api.publishing.merge_repo import Change, MergeRepo, Tree
@@ -140,20 +151,17 @@ def _still_allowed(db: Session, item: PageMergeItem) -> bool:
             and item.approved_at is not None and row.merge_at <= item.approved_at)
 
 
-def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | None) -> None:
+def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | None, repo: str | None = None,
+                   site_url: str | None = None) -> None:
     site = site_of(db, client_id)
     if site is None:
         raise Refused("no_site")
-    repo = None
     if on:
-        if version != PERMISSION_VERSION:
-            raise Refused("consent_outdated")
-        repo = _own_repo(db, client_id)[0]
+        check_version(version, PERMISSION_VERSION, repo, site_url)
     _lock(db, site.id)
     if on:
-        db.expire_all()
-        if _own_repo(db, client_id)[0] != repo:  # пока ждали строку сайта, подключили другой репозиторий
-            raise Refused("wrong_state")
+        db.expire_all()  # пока ждали строку сайта, могли подключить другой репозиторий
+        check_place(db, client_id, repo, site_url, _own_repo(db, client_id)[0])
         if enabled(db, site.id):  # уже разрешено: дату не двигаем, по ней действуют согласия
             db.commit()
             return
@@ -304,9 +312,9 @@ def leaving(db: Session, site_id) -> set[str]:
     return weak | targets
 
 
-def _gone():
+def _gone(item: Any = PageMergeItem):
     """Страница физически убрана и не возвращена: ее пачка слита."""
-    return and_(PageMergeItem.status.in_(("moving", "failed", "verified", "returning")), PageMergeItem.batch_id.in_(
+    return and_(item.status.in_(("moving", "failed", "verified", "returning")), item.batch_id.in_(
         select(PageMergeBatch.id).where(PageMergeBatch.merged_at.is_not(None))))
 
 
@@ -381,6 +389,8 @@ class _Desk:
             name = self._check_target(address, target, text_, info)
         elif text_ is not None:
             raise _Bad("section_needs_target")
+        else:
+            info["old_redirects"] = self._old_redirects(address)
         item = PageMergeItem(id=uuid.uuid4(), url=address, slug=slug, path=path, blob=self.tree.files[path],
                              title=title.value[:500], target_url=target, target_title=name, section=text_, info=info)
         facts.weak.add(me)
@@ -412,6 +422,16 @@ class _Desk:
         except Refused:
             info["target_file"] = False  # страница другого раздела: файла по правилам статей у нее нет
         return page_links.clean(head.h1 or head.title)[:500]
+
+    def _old_redirects(self, address: str) -> str:
+        """Ведут ли на страницу прежние переадресации сайта: уберем ее, и их старые адреса ответят 404. yes, no или
+        unknown: файл есть, а прочитать его не вышло."""
+        if self.rules is None:
+            return "no" if self.no_rules == "no_redirects" else "unknown"
+        try:
+            return "yes" if redirects.leads(*self.rules, _path(address)) else "no"
+        except RedirectsError:
+            return "unknown"
 
     def _head(self, address: str, prefix: str) -> live_page.Head:
         head = self.heads.get(address) or self.deps.head(address)
@@ -446,8 +466,14 @@ def _beside(tree: Tree, fmt: RepoFormat, slug: str) -> list[str]:
 
 
 def _target_stands(tree: Tree, fmt: RepoFormat, item: PageMergeItem) -> bool:
-    """Файл сильной страницы на месте, если при согласии он был."""
-    return not (item.info or {}).get("target_file") or bool(_beside(tree, fmt, pe.slug_of(fmt, item.target_url or "")))
+    """Файл сильной страницы на месте, если при согласии он был. Формат адресов сменили, и ее адрес в него не подходит:
+    страницы по этому адресу больше нет."""
+    if not (item.info or {}).get("target_file"):
+        return True
+    try:
+        return bool(_beside(tree, fmt, pe.slug_of(fmt, item.target_url or "")))
+    except Refused:
+        return False
 
 
 def _target_file(tree: Tree, fmt: RepoFormat, slug: str) -> str:
@@ -482,12 +508,14 @@ def _save(db: Session, client_id, site_id, user_id, repo: str, items: list, out:
             raise Refused("needs_action")
         _expire(db, site_id)
         weak, targets = _pairs(db, site_id)
+        taken = set(db.scalars(select(PageMergeItem.path).where(  # адрес мог смениться вместе с форматом, а файл тот же
+            PageMergeItem.site_id == site_id, PageMergeItem.status.in_(OPEN_ITEMS))))
         row_of = {pe.slug_of(_access(db, client_id)[1], r["url"]): r for r in out if r["error"] is None}
         saved = 0
         for item in items:
             row = row_of[item.slug]
             me, there = page_id(item.url), page_id(item.target_url) if item.target_url else None
-            if me in weak:
+            if me in weak or item.path in taken:
                 row["error"] = "already_listed"
             elif me in targets or there in weak:
                 row["error"] = "is_target" if me in targets else "target_is_weak"
@@ -607,6 +635,8 @@ def start_rollback(db: Session, *, client_id, user_id, ids: list[str], deps, run
         if staff and not enabled(db, rows[0].site_id):
             raise Refused("staff_not_allowed")
         repo = _own_repo(db, client_id)[0]
+        if len({i.path for i in rows}) != len(rows):  # одну страницу по двум записям разом не возвращают
+            raise Refused("wrong_state")
         for item in rows:
             if not _can_return(db, item):
                 raise Refused("wrong_state")
@@ -615,6 +645,10 @@ def start_rollback(db: Session, *, client_id, user_id, ids: list[str], deps, run
     except Refused:
         db.commit()
         raise
+    # предложили заново, и на сайт эта запись еще не уходила: возврату она уступает место
+    db.execute(update(PageMergeItem).where(
+        PageMergeItem.site_id == rows[0].site_id, PageMergeItem.path.in_({i.path for i in rows}),
+        PageMergeItem.status.in_(("proposed", "queued"))).values(status="rejected", error=None, approved_at=None))
     for item in rows:
         item.status, item.error, item.rollback_id, item.tries = "returning", None, None, 0
     _hurry(db, rows[0].site_id)  # открытый запрос на объединение уступит место возврату
@@ -631,12 +665,15 @@ def _can_return(db: Session, item: PageMergeItem) -> bool:
 
 
 def _replaced(db: Session, site_id) -> set[uuid.UUID]:
-    """Записи, после которых ту же страницу предложили снова и она в работе или убрана: возвращают ее по новой."""
-    newer = aliased(PageMergeItem)
-    return set(db.scalars(select(PageMergeItem.id).join(newer, and_(
-        newer.site_id == PageMergeItem.site_id, newer.path == PageMergeItem.path, newer.repo == PageMergeItem.repo,
-        newer.created_at > PageMergeItem.created_at)).where(
-        PageMergeItem.site_id == site_id, newer.status.in_((*OPEN_ITEMS, "verified")))))
+    """Записи, вместо которых страницу возвращают по другой: та уже в работе (вторую такую же база не примет) или новее
+    и убрала страницу. Предложение и очередь не замена: по ним страница еще не уходила."""
+    other = aliased(PageMergeItem)
+    return set(db.scalars(select(PageMergeItem.id).join(other, and_(
+        other.site_id == PageMergeItem.site_id, other.path == PageMergeItem.path, other.id != PageMergeItem.id)).where(
+        PageMergeItem.site_id == site_id, or_(
+            other.status.in_(("moving", "returning")),
+            and_(other.repo == PageMergeItem.repo, other.created_at > PageMergeItem.created_at,
+                 _gone(other))))))
 
 
 def _could_leave(batch: PageMergeBatch | None) -> bool:
@@ -1425,13 +1462,15 @@ def _batch_view(batch: PageMergeBatch, count: int) -> dict:
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-merge. Ни сайт, ни GitHub не вызываются."""
     out: dict[str, Any] = {"available": False, "reason": None, "enabled": False,
-                           "version": PERMISSION_VERSION, "paused": None,
+                           "version": PERMISSION_VERSION, "repo": None, "site_url": None, "paused": None,
                            "limits": {"rows": MAX_ROWS, "open": MAX_OPEN, "batch": BATCH, "per_day": MAX_PER_DAY,
                                       "section_max": page_section.MAX_SECTION},
                            "items": [], "batches": []}
     site, repo = site_of(db, client_id), None
     try:
-        repo = _own_repo(db, client_id)[0].lower()
+        shown = _own_repo(db, client_id)[0]
+        repo = shown.lower()
+        out["repo"], out["site_url"] = shown, site.url if site is not None else None
         out["available"], out["reason"] = True, _stopped(db, client_id)
     except Refused as e:
         out["reason"] = e.code

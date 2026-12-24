@@ -2,12 +2,36 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { stageLink, stageText, STAGE_TITLE, STATE_LABEL, STATE_TONE } from "../analysis";
 import { useApi } from "../api/context";
-import type { AnalysisState } from "../api/types";
-import { Badge } from "../ui/kit";
+import { useSessionOptional } from "../auth/session";
+import { googleVisible } from "../google";
+import type { AnalysisStage, AnalysisState } from "../api/types";
+import { Badge, sentence } from "../ui/kit";
 import { withContact } from "../ui/contact";
+import { type SetupWhy, useSetupWhy } from "./setupWhy";
 
 const POLL_MS = 15000;
 const MAX_POLLS = 40; // 10 минут: дальше состояние обновится при следующем открытии
+
+const SOURCES = ["sources_none", "sources_partial", "sources_no_numbers", "sources_waiting"];
+
+type Stop = { key: string; reason: string };
+const COUNTER: Stop = { key: "goals", reason: "counter_not_selected" };
+const HOST: Stop = { key: "search", reason: "host_not_selected" };
+
+/** Каких источников Яндекса ждет этап: пока его ведет «Настройка сайта», строка говорит ее шаг, а не «подключите» (Issue #1206, замечание 40). */
+function stopsOf(s: AnalysisStage): Stop[] {
+  if (s.reason === "wm_not_connected") return [HOST];
+  if (!SOURCES.includes(s.reason ?? "")) return [];
+  // Доступ к Метрике потерян: это важнее шага Вебмастера, действуют прежние слова
+  if (["problem", "reauth"].includes(String(s.detail.metrika))) return [];
+  return s.detail.metrika === "todo" ? [COUNTER, HOST] : [HOST];
+}
+
+/** Главный источник первый: его ведет не настройка, значит действуют прежние слова. Шаг человека важнее того, что делаем мы. */
+function whyOf(s: AnalysisStage, setupWhy: (s: Stop) => SetupWhy | null): SetupWhy | null {
+  const [main, ...rest] = stopsOf(s).map(setupWhy);
+  return main?.self ? (rest.find((w) => w && !w.self) ?? main) : (main ?? null);
+}
 
 type Load = { status: "loading" } | { status: "error" } | { status: "ready"; data: AnalysisState };
 
@@ -15,6 +39,9 @@ type Load = { status: "loading" } | { status: "error" } | { status: "ready"; dat
  * подключения блога; блок только показывает их состояние и, где нужно, ведет туда, где клиент делает свой шаг. */
 export default function AnalysisSteps() {
   const api = useApi();
+  const session = useSessionOptional();
+  // Google в кабинете не предлагается и не подключен: заголовок этапа его не называет (#783)
+  const noGoogle = session?.state.status === "ready" && !googleVisible(session.state.me);
   const [view, setView] = useState<Load>({ status: "loading" });
   const polls = useRef(0);
 
@@ -42,6 +69,8 @@ export default function AnalysisSteps() {
     return () => clearTimeout(t);
   }, [view, moving, load]);
 
+  const setupWhy = useSetupWhy((data?.stages ?? []).flatMap(stopsOf));
+
   // Пока ответа нет или этапов нет, блок не занимает место на Главной (там свои «Загружаем…» и «Нет данных»).
   if (view.status === "loading" || (data && data.stages.length === 0)) return null;
 
@@ -61,11 +90,13 @@ export default function AnalysisSteps() {
       {data && data.stages.length > 0 && (
         <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>
           {data.stages.map((s) => {
-            const link = stageLink(s);
+            const why = whyOf(s, setupWhy);
+            const link = why ?? stageLink(s);
+            const state = why?.self && s.state === "action" ? "waiting" : s.state;
             return (
-              <li key={s.key} className="row-between" data-stage={s.key} data-state={s.state}>
+              <li key={s.key} className="row-between" data-stage={s.key} data-state={state}>
                 <p className="small">
-                  <Badge tone={STATE_TONE[s.state]}>{STATE_LABEL[s.state]}</Badge> <strong>{STAGE_TITLE[s.key]}.</strong> {withContact(stageText(s))}
+                  <Badge tone={STATE_TONE[state]}>{STATE_LABEL[state]}</Badge> <strong>{noGoogle && s.key === "sources" ? "Данные Яндекса" : STAGE_TITLE[s.key]}.</strong> {withContact(why ? sentence(why.note) : stageText(s))}
                 </p>
                 {link && (
                   <Link className="btn sm" to={link.to}>

@@ -726,17 +726,5 @@ def peek(db: Session, key, client_id) -> tuple[AuditReport, bool]:
 
 def rewrap_all(db: Session) -> tuple[int, int]:
     """После смены TOKEN_ENC_KEY: перешифровать контакты заявок новым ключом (как connections.rewrap_all)."""
-    done = unreadable = 0
-    for row in db.scalars(select(AuditReport).where(AuditReport.contact_enc.is_not(None)).with_for_update()):
-        try:
-            if crypto.needs_rewrap(row.contact_enc, row.id, "audit", "contact"):
-                row.contact_enc = crypto.encrypt(crypto.decrypt(row.contact_enc, row.id, "audit", "contact"),
-                                                 row.id, "audit", "contact")
-                done += 1
-        except crypto.KeyUnavailable:
-            db.rollback()
-            raise
-        except crypto.CryptoError:
-            unreadable += 1
-    db.commit()
-    return done, unreadable
+    rows = select(AuditReport).where(AuditReport.contact_enc.is_not(None))
+    return crypto.rewrap_rows(db, rows, lambda row: [("contact_enc", row.id, "audit", "contact")])

@@ -21,7 +21,7 @@ from test_domain_move import BODY, OLD, path
 from test_strategy_api import admin_import, client_of, setup_site, sign_boss, t, topics_body
 from test_team_project import enroll
 
-from echo_api import mfa, projects, site_setup
+from echo_api import mfa, projects, repo_access, site_setup, wp_credentials
 from echo_api.database import session_factory
 from echo_api.models import AppUser, AuditLog, Client, Site
 
@@ -189,3 +189,24 @@ def test_setup_and_the_form_write_counters_of_one_person_in_turn(web, db, monkey
         go.set()
         job.result(timeout=20)
     assert run.counter == 345
+
+
+@pytest.mark.parametrize("what", ["wordpress", "repo"])
+def test_access_saved_without_a_person_and_saving_the_site(web, db, monkeypatch, what):
+    """Доступ сохраняют без человека: клиента берем раньше сайта, иначе журнал ждет его, держа сайт (Issue #1514)."""
+    cid, own = staff_site(web, db, monkeypatch)
+    db.rollback()
+
+    def save():
+        with Session(bind=db.get_bind()) as s:
+            if what == "wordpress":
+                wp_credentials.save(s, cid, None, "https://shop.ru", "u", "p", wp_credentials.CheckResult(None))
+            else:
+                repo_access._still_owner(s, cid, None)
+                repo_access._lock_current(s, cid, 1, "shop.ru")
+                repo_access._audit(s, cid, None, "repo.connect")
+            s.commit()
+
+    # сохранение сайта держит клиента и вот-вот возьмет сайт
+    saved, _ = meet(db, lambda: web.put("/api/site", json=PUT_SITE, headers=own), r"FROM site .*FOR UPDATE$", save)
+    assert saved.status_code == 200, saved.text

@@ -3,12 +3,14 @@ import { useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type WordPressAccess as Access } from "../api/types";
 import { useMe, useSession } from "../auth/session";
-import { wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
+import { WORDPRESS_SILENT, wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
 import { isConnectionChanged } from "../expectedSite";
 import { isOwner } from "../roles";
+import { ConfirmOff } from "../ui/ConfirmOff";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { wordpressAiTask } from "../setupTasks";
 import { useAsked } from "../ui/useAsked";
+import { useAlive } from "../ui/useAlive";
 import { CopyForAi } from "./CopyForAi";
 import { StepHead } from "./SetupSteps";
 
@@ -71,13 +73,7 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
   const [note, setNote] = useState<string | null>(null);
   const [returned, setReturned] = useState<{ ok: boolean; text: string } | null>(null);
   const [params, setParams] = useSearchParams();
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
 
   // Номер показанного состояния: чтение, начатое до сохранения или нового чтения, его не затирает
   const shown = useRef(0);
@@ -158,10 +154,14 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
     setBusy(true);
     setError(null);
     setNote(null);
+    setReturned(null);
     try {
-      const data = await api.checkWordPressAccess();
+      const { problem, ...data } = await api.checkWordPressAccess();
       if (!alive.current) return;
       put({ status: "ready", data });
+      if (problem) setError(WORDPRESS_SILENT);
+      // нажатие без единого слова не отличить от сбоя (№1206, замечание 52); отказ виден ниже своим текстом
+      else if (data.status === "connected") setNote("Проверили только что: доступ работает.");
       learned();
       onChange?.();
     } catch (err) {
@@ -176,6 +176,7 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
   async function disconnect() {
     setBusy(true);
     setError(null);
+    setNote(null);
     try {
       const r = await api.disconnectWordPress(data?.version);
       if (!alive.current) return;
@@ -270,17 +271,9 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
             </div>
           )}
           {owner && confirm && (
-            <Banner kind="warn">
+            <ConfirmOff busy={busy} onYes={() => void disconnect()} onNo={() => setConfirm(false)}>
               <b>Отключить доступ к WordPress?</b> Мы сотрем сохраненный пароль и попробуем удалить его на сайте. Публикации на сайт остановятся, пока вы не подключите доступ снова.
-              <span className="row" style={{ marginTop: 10 }}>
-                <button className="btn danger sm" onClick={() => void disconnect()} disabled={busy}>
-                  {busy ? "Отключаем…" : "Да, отключить"}
-                </button>
-                <button className="btn ghost sm" onClick={() => setConfirm(false)} disabled={busy}>
-                  Не отключать
-                </button>
-              </span>
-            </Banner>
+            </ConfirmOff>
           )}
 
           {owner && !live && !confirm && (

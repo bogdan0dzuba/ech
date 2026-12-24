@@ -107,6 +107,8 @@ def setup(reason, urgent=True, by_link=True):
     ({"publish": "team_pending"}, "run", "publish_team_pending", "team"),
     ({"analytics": {"code": "check_counter", "who": "client"}}, "act", "check_counter", "me"),
     ({"analytics": {"code": "wait_first_data", "who": "team"}}, "run", "wait_first_data", "system"),
+    ({"analytics": {"code": "wait_first_data", "who": "team", "reason": "wm_not_indexed"}}, "run", "wait_first_data",
+     "system"),
     ({"articles": {}}, "run", "preparing", "system"),
     ({"publish": None}, "act", "publish_unknown", "me"),  # не прочиталось: это не «работает»
     ({"merge": True}, "wait", "wait_merge", "client"),
@@ -118,6 +120,16 @@ def setup(reason, urgent=True, by_link=True):
 def test_next_step(over, group, code, who):
     got, step = so._next(facts(**over), True)
     assert (got, step["code"], step["who"]) == (group, code, who)
+
+
+def test_waiting_step_names_yandex_reason_only_while_waiting():
+    """Причину Вебмастера несет только ожидание первых данных: у прочих шагов сервиса ее нет (№1206, замечание 50)."""
+    def reason(code):
+        analytics = {"code": code, "who": "team", "reason": "wm_not_indexed"}
+        return so._next(facts(analytics=analytics), True)[1].get("reason")
+
+    assert reason("wait_first_data") == "wm_not_indexed"
+    assert [reason(code) for code in ("data_stale", "tech_error_webmaster")] == [None, None]
 
 
 def test_team_step_is_not_clients_action():
@@ -312,6 +324,20 @@ def test_chat_works_only_when_bot_writes_to_it(db, over, state, note):
     assert row["name"] == (None if state == "off" else "Сводки")
 
 
+def test_private_chat_of_disabled_person_is_silent(web, db):
+    """Вход отключен: в личный чат, привязанный по его коду, бот не пишет, и «работает» о нем не говорим."""
+    person, _ = me(web, db)
+    cid = make(db, url="https://one.example.test")
+    db.add(NotifyChat(client_id=cid, tg_chat_id=1, chat_type="private", status="active", kinds=["weekly_report"],
+                      consent_at=now(), linked_by=person))
+    db.commit()
+    state = lambda: (sc.view(db, cid, True)[-1]["state"], sc.view(db, cid, True)[-1]["note"])  # noqa: E731
+    assert state() == ("on", None)
+    db.get(AppUser, person).disabled_at = now()
+    db.commit()
+    assert state() == ("act", "silent")
+
+
 def test_one_blocked_chat_needs_action_and_private_has_no_name(db):
     cid = make(db, url="https://one.example.test")
     ok = {"client_id": cid, "kinds": ["weekly_report"], "consent_at": now()}
@@ -423,7 +449,8 @@ def test_last_report_by_bot(web, db):
         assert row()["problem"] == want, status
     second.status = "active"
     for error, want in (("paused", None), ("kind_removed", None), ("stopped", None), ("unlinked", None),
-                        ("service_hold", None), (None, "failed"), ("topic_closed", "failed"), ("expired", "failed")):
+                        ("service_hold", None), ("chat_not_allowed", None),
+                        (None, "failed"), ("topic_closed", "failed"), ("expired", "failed")):
         lost.error = error  # человек поставил паузу и снял ее: чат снова слушает, но сбоя не было
         db.commit()
         assert row()["problem"] == want, error

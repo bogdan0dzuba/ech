@@ -32,6 +32,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from echo_api import gh_guard
+from echo_api.publishing import repo_link
 from echo_api.publishing.github_repo import INSTALL_TOKEN_RE, valid_repo
 
 API = "https://api.github.com"
@@ -81,10 +82,11 @@ class Candidate:
     whole_account: bool = False  # установка на все репозитории аккаунта («All repositories»), а не на выбранные
     # репозиторий продукта Echo AI (gh_guard): в выбор не попадает, причина нужна, чтобы назвать ее клиенту
     guard: str | None = None
+    names_site: bool = False  # поле Website репозитория называет адрес сайта: в выборе первый и с пометкой (#1206)
 
     def to_json(self) -> dict:
         return {"installation_id": self.installation_id, "repository_id": self.repository_id, "repo": self.repo,
-                "account": self.account}
+                "account": self.account, "names_site": self.names_site}
 
 
 @dataclass(frozen=True)
@@ -388,8 +390,9 @@ class Gateway:
         """Репозитории, которые этот человек может подключить: установки нашего приложения, которые он видит, и в них
         репозитории с его правом записи (push или admin), не архивные; до MAX_REPO_PAGES страниц на установку.
         hint: номер установки из адреса возврата; если она видна и в ней есть такие репозитории, берется только она
-        (выбор из того, что клиент только что поставил), иначе все установки. Порядок: сначала репозитории, похожие
-        на адрес сайта (site_rank), затем как отдал GitHub. Все найденные, обрезает вызывающий."""
+        (выбор из того, что клиент только что поставил), иначе все установки. Порядок: сначала репозиторий,
+        чье поле Website называет адрес сайта (names_site), затем похожие на него (site_rank), затем как отдал GitHub.
+        Все найденные, обрезает вызывающий."""
         data = self._user_get(user_token, "/user/installations", {"per_page": 100})
         items = data.get("installations") if isinstance(data, dict) else None
         if not isinstance(items, list):
@@ -406,13 +409,13 @@ class Gateway:
         own = own[:MAX_INSTALLATIONS]
         found: list[Candidate] = []
         if hint is not None and any(iid == hint for iid, _, _ in own):
-            found = self._writable(user_token, [x for x in own if x[0] == hint])
+            found = self._writable(user_token, [x for x in own if x[0] == hint], site_host)
         if not found:
-            found = self._writable(user_token, own)
+            found = self._writable(user_token, own, site_host)
         # sorted устойчив: внутри группы порядок GitHub
-        return sorted(found, key=lambda c: site_rank(c.repo, site_host))
+        return sorted(found, key=lambda c: (not c.names_site, site_rank(c.repo, site_host)))
 
-    def _writable(self, user_token: str, installations: list) -> list[Candidate]:
+    def _writable(self, user_token: str, installations: list, site_host: str = "") -> list[Candidate]:
         found: list[Candidate] = []
         for iid, login, whole in installations:
             for page in range(1, MAX_REPO_PAGES + 1):
@@ -431,7 +434,8 @@ class Gateway:
                     if isinstance(rid, int) and rid > 0 and isinstance(name, str) and valid_repo(name):
                         owner = repo.get("owner") if isinstance(repo.get("owner"), dict) else {}
                         found.append(Candidate(iid, rid, name, login, whole,
-                                               guard=gh_guard.verdict(rid, owner.get("id"))))
+                                               guard=gh_guard.verdict(rid, owner.get("id")),
+                                               names_site=repo_link.same_site(repo.get("homepage"), site_host)))
                 if len(repos) < 100:
                     break
         return found

@@ -31,8 +31,9 @@ def accrued(pkg: ServicePackage, periods, on: date) -> tuple[int, int]:
         limit = min(end, stop)
         days = (end - start).days
 
+        # вызывается только в этом же шаге цикла: start и days те самые
         def value(day: date) -> int:
-            return pkg.price_minor * (day - start).days // days
+            return pkg.price_minor * (day - start).days // days  # noqa: B023
 
         amount = value(limit)
         if limit > month_start:

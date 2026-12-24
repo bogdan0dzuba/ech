@@ -18,6 +18,7 @@ import { resourceKind, splitResources, LIST_CUT_AT, savedOutsideCutList, TRYABLE
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { GoogleSetup, googleNeeds } from "./GoogleSetup";
 import { GoogleSiteCard } from "./GoogleSiteCard";
+import { ConfirmOff } from "../ui/ConfirmOff";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { useAsked } from "../ui/useAsked";
@@ -222,17 +223,9 @@ export function GoogleCard() {
           При action_required то же пояснение уже стоит в плашке над экраном (Layout, ReconnectBanner): второй раз не повторяем. */}
       {owner && !confirm && me.google_available && g?.status !== "connected" && g?.status !== "action_required" && <GoogleConnectNote unverified={Boolean(me.site?.ga4_property_id)} />}
       {confirm && (
-        <Banner kind="warn">
+        <ConfirmOff busy={busy} onYes={() => void revoke()} onNo={() => setConfirm(false)}>
           <b>Отключить Google?</b> {g?.delegated ? GOOGLE_DISCONNECT_ERASES_LINK : GOOGLE_DISCONNECT_ERASES}
-          <span className="row" style={{ marginTop: 10 }}>
-            <button className="btn danger sm" onClick={() => void revoke()} disabled={busy}>
-              {busy ? "Отключаем…" : "Да, отключить"}
-            </button>
-            <button className="btn ghost sm" onClick={() => setConfirm(false)} disabled={busy}>
-              Не отключать
-            </button>
-          </span>
-        </Banner>
+        </ConfirmOff>
       )}
     </section>
   );
@@ -739,7 +732,7 @@ export function GoogleStep({
       </p>
       {connected && (
         <p className="small" data-google-now>
-          Сейчас: Search Console {savedGsc && g?.status === "connected" && grants.gsc !== false ? "подключен" : "не подключен"}{ga4Shown && <>, GA4 {savedGa && grants.ga4 !== false ? "подключен" : "не подключен (по желанию)"}</>}.
+          Сейчас: Search Console {savedGsc && grants.gsc !== false ? "подключен" : !grants.gsc || savedGsc ? "не подключен" : adding ? "подключен, сайт пока не добавлен" : "подключен, сайт не выбран"}{ga4Shown && <>, GA4 {savedGa && grants.ga4 !== false ? "подключен" : "не подключен (по желанию)"}</>}.
         </p>
       )}
       <GoogleMore />

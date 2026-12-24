@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHttpApi, normalizePageMerge } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { demoMerge, demoMergeBatch, demoPageMerge } from "../api/mockPageMerge";
-import { ApiRequestError, type Api, type Me, type PageMergeRow, type PageMergeState } from "../api/types";
+import { ApiRequestError, type Api, type Me, type PageMergeItem, type PageMergeRow, type PageMergeState } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import { PAGE_MERGE_LABEL, PAGE_MERGE_VERSION, pageMergeReason, parseMergeRows } from "../pageMerge";
 import { PageMergePanel } from "./PageMerge";
@@ -36,8 +36,20 @@ describe("Объединение страниц", () => {
     expect(screen.queryByLabelText("Список страниц")).toBeNull();
     fireEvent.click(screen.getByLabelText(PAGE_MERGE_LABEL));
     fireEvent.click(button);
-    await waitFor(() => expect(api.setPageMergePermission).toHaveBeenCalledWith(true, PAGE_MERGE_VERSION));
+    await waitFor(() => expect(api.setPageMergePermission).toHaveBeenCalledWith(true, { version: PAGE_MERGE_VERSION, repo: "example/site", site_url: "https://example.ru" }));
     expect(await screen.findByLabelText("Список страниц")).toBeTruthy();
+  });
+
+  it("согласие показывает сайт и репозиторий; сменились в другом окне: отказ виден, разрешения нет (Issue #1563)", async () => {
+    show(demoPageMerge({ enabled: false, items: [], batches: [] }), { setPageMergePermission: vi.fn(async () => { throw new ApiRequestError("place_changed", 409); }) });
+    fireEvent.click(await screen.findByLabelText(PAGE_MERGE_LABEL));
+    expect(document.querySelector("[data-role=permission-place]")?.textContent).toBe("Разрешение для сайта example.ru и репозитория example/site.");
+    fireEvent.click(screen.getByText("Разрешить объединение страниц", { selector: "button" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Сайт или репозиторий с тех пор сменился");
+  });
+
+  it("репозиторий и сайт не теряются при разборе ответа", () => {
+    expect(normalizePageMerge({ ...demoPageMerge(), repo: "a/b", site_url: "https://a.ru" })).toMatchObject({ repo: "a/b", site_url: "https://a.ru" });
   });
 
   it("одно согласие на весь показанный список, с меткой каждого предпросмотра", async () => {
@@ -49,6 +61,14 @@ describe("Объединение страниц", () => {
     expect(screen.getByText(/убрать совсем: 1/)).toBeTruthy();
     fireEvent.click(button);
     await waitFor(() => expect(api.approvePageMerge).toHaveBeenCalledWith(items.map((i) => ({ id: i.id, preview_sha: i.preview_sha }))));
+  });
+
+  it.each([["yes", /ведут прежние переадресации/], ["unknown", /прочитать не удалось/], ["no", null], ["new", null], [undefined, null]])("прежние переадресации на убираемую страницу: %s", async (value, want) => {
+    const item = { ...proposed({ target: null, target_title: null }), info: { words: 5, heads: [], visited: null, old_redirects: value } };
+    show(normalizePageMerge(demoPageMerge({ items: [item as PageMergeItem] })));
+    await screen.findByText(/Убрать из поиска/);
+    if (want) expect(screen.getByText(want)).toBeTruthy();
+    else expect(screen.queryByText(/прежние переадресации/i)).toBeNull();
   });
 
   it("предпросмотр говорит, что потеряем, куда ведет и какой раздел появится", async () => {

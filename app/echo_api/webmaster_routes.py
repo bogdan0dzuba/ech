@@ -24,6 +24,8 @@ router = APIRouter(prefix="/api/site/webmaster")
 # отказ чтения сайта -> код сбоя источников, как RIGHTS_REFUSAL сборщика (webmaster_collect);
 # остальные ошибки отказом не считаются
 _READ_REFUSED = {"forbidden": "forbidden", "host_not_found": "not_found"}
+# сайт отвечает, а чисел у Яндекса еще нет (№1206, замечание 50): это не отказ, первый сбор ставится и здесь
+_READ_PENDING = frozenset({"not_loaded", "not_indexed"})
 
 # код ошибки Яндекса клиента -> (HTTP-статус, код ответа кабинета)
 _ERRORS = {
@@ -159,8 +161,9 @@ def check(
     collector=Depends(first_collect.get_runner),
     collect_deps=Depends(first_collect.get_deps),
 ):
-    """Прочитать у Яндекса состояние подтверждения (для сайта, выбранного или добавленного ранее). Права подтверждены и
-    сводка прочитана: ставится первый сбор чисел Вебмастера (first_collect), без ожидания суточного сбора."""
+    """Прочитать у Яндекса состояние подтверждения (для сайта, выбранного или добавленного ранее). Права подтверждены, а
+    сводка прочитана или ее у Яндекса еще нет: ставится первый сбор чисел Вебмастера (first_collect), без ожидания
+    суточного сбора. Сводки все еще нет, а сбор только что был: повторно не ставится."""
     site = _site_or_409(db, cur)
     if not site.webmaster_host_id:
         raise HTTPException(409, "no_host")
@@ -179,7 +182,7 @@ def check(
     # отказ так же, как сборщик (Issue #758), иначе плашка в кабинете пропала бы до суточного сбора. Поиск и диагностику
     # читает сборщик: после удачного чтения сразу первым сбором (first_collect, решение 840), дальше суточный сбор.
     view["read"] = _read_site(db, site, api, token, host_id) if result["state"] == "VERIFIED" else None
-    if view["read"] == "ok":
+    if view["read"] == "ok" or view["read"] == "pending" and not first_collect.waiting(db, cur.client.id):
         first_collect.safely(cur.client.id, ("webmaster",), collector, collect_deps)
     return view
 
@@ -189,7 +192,8 @@ def _read_site(db: Session, site: Site, api: YandexApi, token: str, host_id: str
     (`webmaster_summary`, первое чтение источника indexing). Право hostinfo, в аккаунте клиента ничего не создается.
     ok: список подтверждает сайт и Яндекс отдал сводку (остальные источники, поиск и диагностику, читает только суточный
     сбор); refused: отказ (403, сайта нет в Вебмастере, список отрицает подтверждение), он записан в источники
-    Вебмастера, и кабинет покажет «нет доступа к данным»; unknown: Яндекс не ответил, формат не тот, лимит или
+    Вебмастера, и кабинет покажет «нет доступа к данным»; pending: права есть, а данных по сайту у Яндекса еще нет
+    (`_READ_PENDING`), причину запишет первый сбор; unknown: Яндекс не ответил, формат не тот, лимит или
     отвергнутый токен (токен решает ежедневная проверка): ничего не пишем, прежнее состояние остается."""
     try:
         verified = api.webmaster_host_verified(token, host_id)
@@ -198,6 +202,8 @@ def _read_site(db: Session, site: Site, api: YandexApi, token: str, host_id: str
         if verified:
             api.webmaster_summary(token, host_id)
     except ApiError as e:
+        if e.code in _READ_PENDING:
+            return "pending"
         code = _READ_REFUSED.get(e.code)
         if code is None:
             return "unknown"

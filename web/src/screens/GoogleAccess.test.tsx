@@ -353,6 +353,18 @@ describe("шаг мастера «Google»", () => {
     expect(next).toHaveBeenCalled();
   });
 
+  it("Google подключен, сайт не выбран: «Search Console не подключен» не пишем (№1206, замечание 53)", async () => {
+    await show(step(), withConn({ scopes: [GSC_SCOPE] }));
+    await waitFor(() => expect(document.querySelector("[data-google-now]")!.textContent).toMatch(/^Сейчас: Search Console подключен, сайт не выбран/));
+  });
+  it("Google подключен, сайт добавляет карточка «Сайт в Google»: так и пишем, а без права пишем «не подключен»", async () => {
+    await show(step(), withConn({ scopes: [GSC_SCOPE] }, { google_site_add: true }), { discoverGoogle: vi.fn().mockResolvedValue(discover({ search_console: { status: "none", items: [] } })), getGoogleSiteAdd: vi.fn().mockResolvedValue({ status: "active", need: "install_code", busy: false, can_start: false, tag: null, site: null, channel: "other", by_link: false, version: "v1", checked_at: null }) });
+    await waitFor(() => expect(document.querySelector("[data-google-now]")!.textContent).toMatch(/^Сейчас: Search Console подключен, сайт пока не добавлен/));
+    cleanup();
+    await show(step(), withConn({ scopes: [GA4_SCOPE] }));
+    expect(document.querySelector("[data-google-now]")!.textContent).toMatch(/^Сейчас: Search Console не подключен/);
+  });
+
   it("GA4 в блоке «Дополнительно»: объяснено, почему не всем, новый счетчик ставить не просим (решение 802), согласия не нужно (решение владельца 19.12)", async () => {
     const d = discover({ analytics: { status: "none", items: [] } });
     await show(step(), withConn({}, { site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } }), { discoverGoogle: vi.fn().mockResolvedValue(d) });

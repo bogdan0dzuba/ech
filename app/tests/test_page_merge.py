@@ -15,7 +15,7 @@ from fake_github import REPO, TOKEN, FakeGitHub
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import delete, select, text, update
-from test_page_edit import refused, slot
+from test_page_edit import SEEN, refused, slot
 from test_publisher import make_client, new_article, pub
 from test_site_repo_publisher import FORMAT, SITE, setup_client
 
@@ -125,7 +125,7 @@ class Env:
 
     def allow(self, on=True):
         pm.set_permission(self.db, client_id=self.cid, user_id=self.uid, on=on,
-                          version=pm.PERMISSION_VERSION if on else None)
+                          version=pm.PERMISSION_VERSION if on else None, **SEEN)
 
     def main(self):
         return dict(self.gh.branches["main"]["files"])
@@ -144,6 +144,12 @@ class Env:
         q = select(PageMergeItem).where(PageMergeItem.client_id == self.cid).order_by(PageMergeItem.created_at)
         got = {i.slug: i for i in self.db.scalars(q)}
         return [got[s] for s in slugs] if slugs else list(got.values())
+
+    def every(self):
+        """Все записи по порядку: у одной страницы их бывает несколько."""
+        self.db.rollback()
+        self.db.expire_all()
+        return list(self.db.scalars(select(PageMergeItem).order_by(PageMergeItem.created_at)))
 
     def status(self, *slugs):
         return [i.status for i in self.items(*slugs)]
@@ -384,15 +390,147 @@ def test_page_proposed_again_is_returned_by_its_new_row(st):
     old_id = str(old.id)
     st.propose(("a", "silnaya"))
     kw = {"client_id": st.cid, "user_id": st.uid, "deps": st.deps, "runner": st.runner}
-    for step in (st.approve, lambda: None):  # пока новая запись ждет согласия и когда страница по ней уже убрана
-        shown = {i["id"]: i["can_rollback"] for i in st.view()["items"]}
-        assert shown[old_id] is False
-        refused("wrong_state", pm.start_rollback, st.db, ids=[old_id], **kw)
-        step()
-        if st.view()["paused"]:
-            pm.resume(st.db, **kw)  # прежняя неудача держит очередь, пока человек не продолжит
-        st.sweep()
-    assert sorted(i["status"] for i in st.view()["items"]) == ["failed", "verified"]
+    st.approve()
+    pm.resume(st.db, **kw)  # прежняя неудача держит очередь, пока человек не продолжит
+    st.sweep()
+    assert [i.status for i in st.every()] == ["failed", "verified"]
+    assert {i["id"]: i["can_rollback"] for i in st.view()["items"]}[old_id] is False
+    refused("wrong_state", pm.start_rollback, st.db, ids=[old_id], **kw)
+
+
+@pytest.mark.parametrize("new", ["proposed", "expired", "queued"])
+def test_row_that_has_not_left_does_not_take_the_return_away(st, new):
+    """Ж1: владелец слил прежний запрос, страницы на сайте нет, а новая запись на сайт еще не уходила."""
+    expired = new == "expired"
+    lost_access(st)
+    old_id = str(st.items("a")[0].id)
+    st.propose(("a", "silnaya"), ("b", "silnaya"))
+    st.gh.merge(1)
+    if expired:
+        st.db.execute(update(PageMergeItem).where(PageMergeItem.status == "proposed").values(
+            expires_at=now() - timedelta(hours=1)))
+        st.db.commit()
+    if new == "queued":
+        st.approve("a")  # очередь стоит: прежняя часть не удалась
+        assert [i.status for i in st.every()] == ["failed", "queued", "proposed"]
+    assert DIR + "a.md" not in st.main()
+    assert {i["id"]: i["can_rollback"] for i in st.view()["items"]}[old_id] is True
+    pm.start_rollback(st.db, client_id=st.cid, user_id=st.uid, deps=st.deps, runner=st.runner, ids=[old_id])
+    st.sweep()
+    assert st.main() == st.start
+    left = "expired" if expired else "rejected"
+    assert sorted((i.slug, i.status) for i in st.every()) == sorted(
+        [("a", "rolled_back"), ("a", left), ("b", "expired" if expired else "proposed")])
+
+
+def two_rows(st, merged):
+    """Две неудачные записи одной страницы: доступ отключали дважды. merged: страницу убрала вторая."""
+    lost_access(st)
+    st.gh.mergeable_state = "blocked"
+    st.propose(("a", "silnaya"))
+    kw = {"client_id": st.cid, "user_id": st.uid, "deps": st.deps, "runner": st.runner}
+    st.approve()
+    pm.resume(st.db, **kw)
+    assert [i.status for i in st.every()] == ["failed", "moving"] and len(st.gh.prs) == 2
+    if merged:
+        st.gh.merge(2)  # владелец слил сам, а нашу переадресацию убрал
+        st.gh.foreign_file(RULES, st.start[RULES])
+        st.gh.mergeable_state = "clean"
+        st.sweep(1)
+    else:
+        pm.on_access_lost(st.db, st.cid, st.uid, "disconnected")
+        st.db.commit()
+        st.gh.mergeable_state = "clean"
+        st.allow()
+    old, new = st.every()
+    assert (old.status, new.status) == ("failed", "failed")
+    return str(old.id), str(new.id), kw
+
+
+def test_two_rows_of_one_removed_page_are_returned_by_the_newer(st):
+    """Ж2: у обеих записей есть слитая или возможная часть, раньше общий запрос на возврат давал 500."""
+    old, new, kw = two_rows(st, merged=True)
+    assert {i["id"]: i["can_rollback"] for i in st.view()["items"]} == {old: False, new: True}
+    refused("wrong_state", pm.start_rollback, st.db, ids=[old, new], **kw)
+    pm.start_rollback(st.db, ids=[new], **kw)
+    st.sweep()
+    assert st.main() == st.start and [i.status for i in st.every()] == ["failed", "rolled_back"]
+
+
+def test_two_unmerged_rows_of_one_page_are_not_returned_at_once(st):
+    old, new, kw = two_rows(st, merged=False)
+    assert {i["id"]: i["can_rollback"] for i in st.view()["items"]} == {old: True, new: True}
+    refused("wrong_state", pm.start_rollback, st.db, ids=[old, new], **kw)
+    pm.start_rollback(st.db, ids=[old], runner=SimpleNamespace(submit=lambda f: None),
+                      **{k: v for k, v in kw.items() if k != "runner"})
+    assert {i["id"]: i["can_rollback"] for i in st.view()["items"]} == {old: False, new: False}
+    refused("wrong_state", pm.start_rollback, st.db, ids=[new], **kw)  # возврат по прежней уже идет
+    st.sweep()
+    assert st.main() == st.start
+
+
+def test_changed_address_format_loses_the_strong_page(st):
+    """Ж3: формат адресов сменили при открытом запросе. Раньше проход падал, и запрос держал возвраты до 14 дней."""
+    st.go(("c", "silnaya"))
+    st.gh.mergeable_state = "blocked"
+    st.propose(("a", "silnaya"))
+    st.approve("a")
+    row = st.db.scalar(select(RepoAccess).where(RepoAccess.client_id == st.cid))
+    row.format = {**row.format, "url": row.format["url"].replace("/blog/", "/stati/")}
+    st.db.commit()
+    st.gh.mergeable_state = "clean"
+    assert pm.advance(st.batches()[-1].id, st.deps) != "error"
+    st.sweep()
+    item, = st.items("a")
+    assert (item.status, item.error) == ("stale", "target_not_found")
+    assert DIR + "a.md" in st.main() and st.gh.prs[2]["state"] == "closed"
+
+
+def test_page_under_a_new_address_format_is_still_listed(st):
+    """Файл тот же, адрес другой: раньше второе предложение давало 500."""
+    st.propose(("a", None))
+    row = st.db.scalar(select(RepoAccess).where(RepoAccess.client_id == st.cid))
+    row.format = {**row.format, "url": row.format["url"].replace("/blog/", "/stati/")}
+    st.db.commit()
+    slot(st.db)
+    pe._LINK_AT.clear()
+    new = SITE + "/stati/a/"
+    got = pm.propose(st.db, client_id=st.cid, user_id=st.uid, deps=st.deps,
+                     rows=[{"url": new, "target": None, "section": None}])
+    assert got == [{"url": new, "error": "already_listed"}] and len(st.every()) == 1
+
+
+def test_reading_strong_pages_before_the_merge_is_limited(st, monkeypatch):
+    """Медленный сайт: время вышло, запрос ждет следующего прохода, страница на месте."""
+    st.gh.mergeable_state = "blocked"
+    st.propose(("a", "silnaya"))
+    st.approve()
+    st.gh.mergeable_state = "clean"
+    with monkeypatch.context() as slow:
+        slow.setattr(pm, "PLAN_TIME", -1.0)
+        st.sweep(2)
+    assert st.gh.merges == [] and st.status("a") == ["moving"] and st.batches()[0].error == "target_not_ready"
+    st.sweep()
+    assert st.status("a") == ["verified"]
+
+
+def test_withdraw_closes_only_our_own_branch():
+    for ref, state, closed in (("echo/merge-m", "open", 1), ("feature", "open", 0), ("echo/merge-m", "closed", 0)):
+        repo, calls = answering([("GET", "/pulls/7", 200, {"number": 7, "state": state, "head": {"ref": ref}}),
+                                 ("PATCH", "/pulls/7", 200, {})])
+        repo.withdraw(7, "m")
+        assert len([c for c in calls if c[0] == "PATCH"]) == closed
+
+
+@pytest.mark.parametrize("rules,want", [
+    (b"/old/ /blog/a/ 301\n", "yes"), (b"/old/ %s/blog/a 301\n" % SITE.encode(), "yes"),
+    (b"# /old/ /blog/a/ 301\n/old/ /blog/ab/ 301\n", "no"), (b"/old/\n", "no"), (None, "no"), (b"\xff\xfe", "unknown")])
+def test_preview_warns_about_old_redirects(db, rules, want):
+    """С5: страницу убираем, а прежние адреса сайта ведут на нее."""
+    e = Env(db, rules=rules)
+    assert e.propose(("a", None), ("b", None)) == [None, None]
+    got = {i["url"]: i["info"]["old_redirects"] for i in e.view()["items"]}
+    assert got == {url("a"): want, url("b"): "unknown" if want == "unknown" else "no"}
 
 
 @pytest.mark.parametrize("how,code", [("file", "target_not_found"), ("page", "target_not_found"),
@@ -660,12 +798,61 @@ def test_own_articles_and_own_blog_are_refused(st, monkeypatch):
 
 def test_nothing_without_the_separate_permission(db):
     e = Env(db, on=False)
-    pe.set_permission(db, client_id=e.cid, user_id=e.uid, on=True, version=pe.PERMISSION_VERSION)
+    pe.set_permission(db, client_id=e.cid, user_id=e.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     refused("permission_off", e.propose, ("a", None))
-    refused("consent_outdated", pm.set_permission, db, client_id=e.cid, user_id=e.uid, on=True, version="2020-01-01.1")
+    refused("consent_outdated", pm.set_permission, db, client_id=e.cid, user_id=e.uid, on=True,
+            version="2020-01-01.1", **SEEN)
     assert e.gh.calls == [] and not e.view()["enabled"]
     e.allow()
     assert e.view()["enabled"] and pe.enabled(db, e.site)
+
+
+def test_permission_is_only_for_the_shown_repository_and_site(db):
+    e = Env(db, on=False)
+    ask = dict(client_id=e.cid, user_id=e.uid, on=True, version=pm.PERMISSION_VERSION)
+    for seen in ({**SEEN, "repo": "acme-web/other"}, {**SEEN, "site_url": "https://other.example"}):
+        refused("place_changed", pm.set_permission, db, **ask, **seen)
+        db.rollback()
+    for seen in ({}, {"repo": REPO}, {"site_url": SITE}):  # кабинет прежней сборки
+        refused("consent_outdated", pm.set_permission, db, **ask, **seen)
+    assert not pm.enabled(db, e.site)
+    view = e.view()
+    assert {k: view[k] for k in SEEN} == SEEN
+    pm.set_permission(db, **ask, **SEEN)
+    assert pm.enabled(db, e.site)
+
+
+@pytest.mark.parametrize("module", [pe, pm])
+def test_shown_place_keeps_letter_case_and_is_compared_exactly(db, module):
+    """Заглавные буквы в имени репозитория кабинет получает как есть, и с ними разрешение включается."""
+    e = Env(db, on=False)
+    db.execute(update(RepoAccess).where(RepoAccess.client_id == e.cid).values(repo="Acme-Web/Site"))
+    db.commit()
+    shown = {k: module.view(db, e.cid)[k] for k in SEEN}
+    assert shown == {"repo": "Acme-Web/Site", "site_url": SITE}
+    ask = dict(client_id=e.cid, user_id=e.uid, on=True, version=module.PERMISSION_VERSION)
+    for other in ({"repo": "acme-web/site"}, {"site_url": SITE + "/"}, {"site_url": SITE.upper()}):
+        refused("place_changed", module.set_permission, db, **ask, **{**shown, **other})
+        db.rollback()
+    module.set_permission(db, **ask, **shown)
+    assert module.enabled(db, e.site)
+
+
+@pytest.mark.parametrize("module", [pe, pm])
+def test_address_saved_while_the_permission_waited(db, monkeypatch, module):
+    """Пока ждали строку сайта, в другом окне сохранили другой адрес на том же хосте: доступ цел, разрешения нет."""
+    e, real = Env(db, on=False), module._lock
+
+    def swap(session, site_id):
+        with e.deps.factory()() as other:
+            other.execute(update(Site).where(Site.id == site_id).values(url=SITE + "/new"))
+            other.commit()
+        real(session, site_id)
+    monkeypatch.setattr(module, "_lock", swap)
+    refused("place_changed", module.set_permission, db, client_id=e.cid, user_id=e.uid, on=True,
+            version=module.PERMISSION_VERSION, **SEEN)
+    db.rollback()
+    assert not module.enabled(db, e.site)
 
 
 def test_agreement_is_for_exactly_what_was_shown(st):
@@ -1276,7 +1463,8 @@ def cabinet(web, gw, db):
 
 
 def permit(web, on=True):
-    r = web.put(BASE + "/permission", headers=H, json={"enabled": on, "version": pm.PERMISSION_VERSION if on else None})
+    r = web.put(BASE + "/permission", headers=H,
+                json={"enabled": on, "version": pm.PERMISSION_VERSION if on else None, **SEEN})
     assert r.status_code == 200
     return r.json()
 

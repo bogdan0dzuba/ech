@@ -353,6 +353,10 @@ def _error_code(data):
     return raw if isinstance(raw, str) and _ERROR_CODE_RE.fullmatch(raw) else None
 
 
+# 404 Вебмастера «данных по сайту еще нет» -> код ApiError
+_WM_NOT_READY = {"HOST_NOT_LOADED": "not_loaded", "HOST_NOT_INDEXED": "not_indexed"}
+
+
 def _write_error(status, code):
     """Общие ошибки записи по справке Вебмастера (errors): 403 ACCESS_FORBIDDEN (нет права) и INVALID_OAUTH_TOKEN
     (токен неверный), 400 INVALID_URL и ENTITY_VALIDATION_ERROR (адрес не принят). Прочее решает вызывающий."""
@@ -954,12 +958,16 @@ class YandexApi:
 
     @staticmethod
     def _wm_data(status, data):
-        """Тело успешного ответа или ApiError: общие коды записи, 404 HOST_NOT_FOUND (сайт убран из Вебмастера)."""
+        """Тело успешного ответа или ApiError: общие коды записи, 404 HOST_NOT_FOUND (сайт убран из Вебмастера),
+        404 HOST_NOT_LOADED (сайт недавно добавлен, данных у Яндекса еще нет) и HOST_NOT_INDEXED (сайт еще не в
+        поиске): последние два не сбой, а «данных еще нет» (Issue #1206, замечание 50). Коды по справочнику Яндекса."""
         if 200 <= status < 300:
             return data
         code = _error_code(data)
         if status == 404 and code == "HOST_NOT_FOUND":
             raise ApiError("host_not_found")
+        if status == 404 and code in _WM_NOT_READY:
+            raise ApiError(_WM_NOT_READY[code])
         raise ApiError(_write_error(status, code) or "unavailable", detail=_forbidden_detail(status, code))
 
     def _wm_get(self, token, host_id, tail, query=None):
@@ -1101,8 +1109,6 @@ class YandexApi:
             query += [("date_from", date_from.isoformat()), ("date_to", date_to.isoformat())]
         url = self._wm_url(token, host_id, "search-queries/popular") + "?" + urllib.parse.urlencode(query)
         status, data = self._write_call("GET", url, token)
-        if status == 404 and _error_code(data) == "HOST_NOT_INDEXED":
-            raise ApiError("not_indexed")
         data = self._wm_data(status, data)
         items = data.get("queries") if isinstance(data, dict) else None
         if not isinstance(items, list):
@@ -1202,9 +1208,45 @@ class YandexApi:
         400 (Яндекс не принял тело, например search_location) это bad_request без повтора без поля: числа другого
         охвата выдачи смешались бы с прежними днями и дали бы ложные пересмотры (приемка PR 690, С4).
         check: функция без аргументов перед каждой страницей (предел времени клиента, collect_budget)."""
-        body = {"offset": 0, "limit": QA_PAGE, "device_type_indicator": "ALL", "text_indicator": "URL",
+        got = self._query_analytics(token, host_id, "URL", check)
+        return {"urls": got.pop("found"), "bad_urls": got.pop("bad"), **got}
+
+    def webmaster_query_analytics_queries(self, token, host_id, check=None):
+        """Тот же метод с text_indicator=QUERY (Issue #679): запросы сайта за последние две недели. Запасной источник,
+        когда search-queries/popular пуст. Метод только читает; строки QUERY есть в справочнике, на нашем приложении
+        живьем до выката не проверены.
+
+        Дни запроса складываются: показы и клики суммой, позиция средняя по дням, взвешенная показами (дни без позиции
+        не входят). Порядок строк Яндекс не обещает, поэтому читаются все страницы (предел QA_MAX_PAGES), и только потом
+        берутся POPULAR_LIMIT лучших по показам. Ответ той же формы, что у webmaster_popular_queries: listed это число
+        разных запросов до отбора, строка без показов и строка с неверными числами отбрасываются, date_from и date_to
+        это первый и последний день, которые прислал Яндекс (None, если дней нет). partial: разных запросов прочитано
+        не столько, сколько назвал Яндекс (предел страниц, повторы, нет count), лучшие могли не попасть. Ни одной
+        строки с показами при неверных числах или недочитанном списке это bad_response, а не «запросов нет»."""
+        got = self._query_analytics(token, host_id, "QUERY", check)
+        rows, dates = [], set()
+        for text_, days in got["found"].items():
+            dates.update(days)
+            shows = sum(d["impressions"] for d in days.values())
+            if not shows:
+                continue
+            placed = [d for d in days.values() if d["position"] is not None and d["impressions"]]
+            weight = sum(d["impressions"] for d in placed)
+            rows.append({"query": text_, "shows": shows, "clicks": sum(d["clicks"] for d in days.values()),
+                         "position": round(sum(d["position"] * d["impressions"] for d in placed) / weight, 2)
+                         if weight else None})
+        if not rows and (got["bad"] or got["count"] is not None and got["count"] > got["unique"]):
+            raise ApiError("bad_response")
+        rows.sort(key=lambda row: (-row["shows"], row["query"]))
+        return {"rows": rows[:POPULAR_LIMIT], "listed": got["unique"], "total": got["count"],
+                "partial": not got["complete"],
+                "date_from": min(dates, default=None), "date_to": max(dates, default=None)}
+
+    def _query_analytics(self, token, host_id, kind, check):
+        """Страницы query-analytics/list для вида строк kind (URL или QUERY), описание у вызывающих."""
+        body = {"offset": 0, "limit": QA_PAGE, "device_type_indicator": "ALL", "text_indicator": kind,
                 "search_location": QA_LOCATION}
-        urls, bad, total, rows, dupes, pages = {}, set(), None, 0, 0, 0
+        found, bad, total, rows, dupes, pages = {}, set(), None, 0, 0, 0
         for _ in range(QA_MAX_PAGES):
             if check is not None:
                 check()
@@ -1220,23 +1262,23 @@ class YandexApi:
             total = count if count is not None else total
             fresh = 0
             for item in items:
-                address, days, broken = _qa_row(item)
+                text_, days, broken = _qa_row(item, kind)
                 rows += 1
-                if address in urls:
+                if text_ in found:
                     dupes += 1
                     continue
-                urls[address] = days
+                found[text_] = days
                 if broken:
-                    bad.add(address)
+                    bad.add(text_)
                 fresh += 1
             if not items or not fresh:
                 break  # пустая страница или ничего нового (offset не работает): дальше не идем
             body["offset"] += len(items)
-            if total is not None and len(urls) >= total:
+            if total is not None and len(found) >= total:
                 break
-        return {"urls": {u: d for u, d in urls.items() if d is not None}, "bad_urls": sorted(bad), "count": total,
-                "unique": len(urls), "dupes": dupes, "rows": rows, "pages": pages,
-                "complete": total is not None and len(urls) == total}
+        return {"found": {t: d for t, d in found.items() if d is not None}, "bad": sorted(bad), "count": total,
+                "unique": len(found), "dupes": dupes, "rows": rows, "pages": pages,
+                "complete": total is not None and len(found) == total}
 
     def webmaster_diagnostics(self, token, host_id):
         """GET .../diagnostics: число найденных проблем по важности. UNDEFINED у проблемы = Яндекс не знает, в
@@ -1371,8 +1413,9 @@ class _BadRow(Exception):
     """Числа строки мониторинга запросов неверны: строка считается для полноты списка, дней не несет."""
 
 
-def _qa_row(item):
-    """Строка мониторинга запросов: (адрес, {день: {"impressions", "clicks", "position"}} или None, неверна ли).
+def _qa_row(item, kind="URL"):
+    """Строка мониторинга запросов: (адрес, а при kind QUERY текст запроса, {день: {"impressions",
+    "clicks", "position"}} или None, неверна ли).
     Неверная форма строки (не тот тип, нет адреса, незнакомая дата) это bad_response для всего чтения: без адреса
     полноту не посчитать. Неверные числа одного адреса (повтор показателя за день, отрицательное, бесконечное или
     нецелое число показов и кликов, у дня нет показов или кликов, кликов больше показов) делают неверной только эту
@@ -1383,7 +1426,7 @@ def _qa_row(item):
     if not isinstance(item, dict):
         raise ApiError("bad_response")
     ind = item.get("text_indicator")
-    address = ind.get("value") if isinstance(ind, dict) and ind.get("type") == "URL" else None
+    address = ind.get("value") if isinstance(ind, dict) and ind.get("type") == kind else None
     if not isinstance(address, str) or not address:
         raise ApiError("bad_response")
     stats = item.get("statistics")

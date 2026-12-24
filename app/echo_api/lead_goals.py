@@ -17,7 +17,6 @@
 import hashlib
 
 MAX_CHOSEN = 19  # целей в выборе: METRIKA_MAX_METRICS (20) минус визиты, один запрос отчета на все цели
-FINGERPRINT_MAX = 2**32  # отпечаток помещается в предел показателя leads_set каталога site_health
 
 
 def normalize(ids) -> list[int] | None:

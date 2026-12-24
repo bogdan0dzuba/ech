@@ -8,7 +8,7 @@ import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
 from test_admin_ai_keys import admin  # noqa: F401 - фикстура
 
-from echo_api.publishing import live_page
+from echo_api.publishing import live_page, repo_detect
 from echo_api.publishing.github_repo import GitHubClient
 from echo_api.publishing.repo_detect import DetectError, push_workflows, suggest
 from echo_api.publishing.repo_format import RepoFormat
@@ -171,6 +171,13 @@ def test_deploy_on_any_branch_warns():
     gh = site({".github/workflows/deploy.yml": b"on: push\njobs: {}\n"})
     s = run(gh)
     assert "deploy_on_any_branch" in s.warnings and s.evidence["any_branch_workflows"] == ["deploy.yml"]
+
+
+def test_no_articles_is_not_claimed_for_a_tree_read_in_part(monkeypatch):
+    bare = {"src/content/%s.md" % p: None for p in ("blog/alpha", "blog/beta", "blog/gamma", "docs/intro")}
+    assert run(site(bare)).evidence["no_articles"] is True and run(site()).evidence["no_articles"] is False
+    monkeypatch.setattr(repo_detect, "MAX_TREE", 1)  # остальные файлы не прочитаны: статьи могли быть там
+    assert run(site(bare)).evidence["no_articles"] is False
 
 
 def test_truncated_tree_warns():

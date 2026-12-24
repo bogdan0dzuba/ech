@@ -373,14 +373,6 @@ def failed(counts: Counter) -> bool:
 
 # ---------- ответ кабинету ----------
 
-def _rows(db: Session, client_id, source: str, subject: str, first: date, last: date) -> dict:
-    rows = db.scalars(select(SiteMetricHistory).where(
-        SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == source,
-        SiteMetricHistory.subject == subject, SiteMetricHistory.grain == GRAIN,
-        SiteMetricHistory.day >= first, SiteMetricHistory.day <= last))
-    return {r.day: r for r in rows}
-
-
 def _latest_settled(db: Session, client_id, source: str, subject: str) -> date | None:
     """Последний день с числами среди чисел для анализа (grain day): до какой даты дошел анализ."""
     rows = db.scalars(select(SiteMetricHistory).where(
@@ -442,7 +434,7 @@ def _source_view(db: Session, client_id, key: str, site, conn, gconn, today: dat
         body.update(status="not_supported", reason="webmaster_delay")  # Вебмастер свежих чисел не отдает
         return body
     first, last = window(today)
-    rows = _rows(db, client_id, key, subject, first, last)
+    rows = md.day_rows(db, client_id, key, subject, first, last, GRAIN)
     outcome = last_outcome(client_id, key)
     if outcome not in (None, "ok"):
         body["last_error"] = outcome

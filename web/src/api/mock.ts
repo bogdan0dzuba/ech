@@ -437,9 +437,9 @@ const ALL_SECTIONS = SECTION_CATALOG.map((x) => x.key);
 /** Открытые разделы сценария staff (админ без прав суперадмина). */
 const STAFF_SECTIONS = ["clients", "articles", "ai_keys"];
 const adminsInitial = (): AdminUser[] => [
-  { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, totp: true, sections: [...ALL_SECTIONS] },
-  { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, totp: true, sections: ["clients", "articles"] },
-  { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: ["clients", "articles", "ai_keys", "finance"] },
+  { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, totp: true, sections: [...ALL_SECTIONS], projects: [] },
+  { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, totp: true, sections: ["clients", "articles"], projects: [] },
+  { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: ["clients", "articles", "ai_keys", "finance"], projects: [{ id: "c2", name: "ВентПром (демо)", url: "https://ventprom.example" }] },
 ];
 const invitesInitial = (): AdminInvite[] => [{ id: "i1", login: "olga.novikova", created_at: "2026-12-08T09:00:00Z", expires_at: "2026-12-15T09:00:00Z" }];
 const signupInitial = (): State["signup"] => ({
@@ -1538,6 +1538,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   // Как на сервере (allow_discover): один поиск Google в 15 секунд.
   let lastGoogleDiscover = 0;
   let mailOn = false; // письма о действиях (Issue #626): в демо только в памяти
+  let mailReportsOn = false; // письма об отчете (Issue #1461)
   try {
     state = JSON.parse(storage.getItem(KEY) ?? "null") as State;
   } catch {
@@ -1552,6 +1553,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.admins ??= adminsInitial();
   // Состояние из старой сессии без разделов: берем набор по умолчанию.
   for (const u of state.admins) u.sections ??= u.platform_role === "super_admin" ? [...ALL_SECTIONS] : SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key);
+  for (const u of state.admins) u.projects ??= [];
   state.invites ??= invitesInitial();
   state.signup ??= signupInitial();
   state.notifyBot ??= { bot: "@echo_demo_bot", key_hint: "…a1b2", status: "ok", updated_at: NOW };
@@ -1959,7 +1961,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     if (repoAccess.status !== "none") {
       if (site.blog_place === "subdomain" || site.blog_place === "none") return { state: "error", kind: "repo", reason: "place_conflict", fix: "place_conflict", ...base };
       if (repoAccess.status === "active") return { state: "connected", kind: "repo", reason: null, fix: null, ...base };
-      if (repoAccess.status === "no_format") return { state: "team_pending", kind: "repo", reason: "format_pending", fix: null, ...base };
+      if (repoAccess.status === "no_format") return { state: "team_pending", kind: "repo", reason: "format_pending", fix: null, format_wait: !repoAccess.proposal ? "study" : repoAccess.proposal.confidence === "high" ? (repoAccess.proposal.stale ? "study" : "confirm") : repoAccess.proposal.needs_article ? "article" : "team", ...base };
       return { state: "error", kind: "repo", reason: "needs_attention", fix: repoAccess.reason ?? "repo_needs_action", ...base };
     }
     if (blog?.enabled && site.blog_place !== "path") {
@@ -3458,7 +3460,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay(100);
       if (githubMode !== "choose") throw new ApiRequestError("no_choice", 404);
-      return { items: GITHUB_CHOICES.map((c) => ({ ...c })), more: false, wholeAccount: false };
+      return { items: GITHUB_CHOICES.map((c) => ({ ...c })), more: false, wholeAccount: false, hidden: false };
     },
     async chooseGithubAppRepo(installationId: number, repositoryId: number): Promise<RepoAccess> {
       need();
@@ -3521,7 +3523,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
       if (repoAccess.status === "active") throw new ApiRequestError("format_confirmed", 409);
       await delay(300);
-      repoAccess = { ...repoAccess, proposal: { proposed_at: new Date().toISOString(), hash: "demo-hash", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://example.ru/blog/{slug}/", body: "markdown", sample_url: "https://example.ru/blog/primer/", stale: false } };
+      repoAccess = { ...repoAccess, proposal: { proposed_at: new Date().toISOString(), hash: "demo-hash", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://example.ru/blog/{slug}/", body: "markdown", sample_url: "https://example.ru/blog/primer/", needs_article: false, stale: false } };
       return withApp(repoAccess);
     },
     async confirmRepoFormat(hash: string): Promise<RepoAccess> {
@@ -4033,7 +4035,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.invites.some((i) => canon(i.login) === key)) throw new ApiRequestError("already_invited", 409);
       if (key === "ya:disabled-user") throw new ApiRequestError("user_disabled", 409);
       if (key === "ya:existing-user") {
-        const item: AdminUser = { id: `u${Date.now()}`, login: login, display_name: "Существующий Пользователь", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key) };
+        const item: AdminUser = { id: `u${Date.now()}`, login: login, display_name: "Существующий Пользователь", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: SECTION_CATALOG.filter((x) => x.default_for_admin).map((x) => x.key), projects: [] };
         state.admins.push(item);
         save();
         return { result: "granted", item: { ...item, sections: [...item.sections] } };
@@ -4058,13 +4060,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
       return { ...u, sections: [...u.sections] };
     },
-    async revokeAdmin(userId: string) {
+    async revokeAdmin(userId: string, keep: string[]) {
       needFresh();
       await delay();
       const u = state.admins.find((x) => x.id === userId);
       if (!u) throw new ApiRequestError("not_found", 404);
       if (u.is_me) throw new ApiRequestError("cannot_change_self", 409);
       if (u.platform_role === "super_admin") throw new ApiRequestError("cannot_change_super_admin", 409);
+      if (u.projects.some((p) => !keep.includes(p.id))) throw new ApiRequestError("has_projects", 409);
       state.admins = state.admins.filter((x) => x.id !== userId);
       save();
     },
@@ -4925,13 +4928,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay(100);
-      return { available: true, address: "owner@example.ru", on: mailOn };
+      return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn };
     },
-    async setMailNotify(on: boolean) {
+    async setMailNotify(input) {
       need();
       await delay(150);
-      mailOn = on;
-      return { available: true, address: "owner@example.ru", on };
+      if ("on" in input) mailOn = input.on;
+      else mailReportsOn = input.reports_on;
+      return { available: true, address: "owner@example.ru", on: mailOn, reports: true, reports_on: mailReportsOn };
     },
     async notifyOverview(): Promise<NotifyOverview> {
       need();

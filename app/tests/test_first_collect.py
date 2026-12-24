@@ -330,7 +330,36 @@ def test_webmaster_add_check_verify_schedule_only_when_verified(web, db, gw, spy
     assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "refused"  # отказ: сбора нет
     assert queued(cid) == set()
     reset_limit(db)
-    wmfake.error.clear()
+    wmfake.error["summary"] = ApiError("not_loaded")
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "pending"  # это не отказ: сбор ставится
+    assert queued(cid) == {"webmaster"}
+    fc._pending.clear()
+    reset_limit(db)
+    # сбор только что прошел, данных все нет: повторное нажатие нового не ставит, а старый или отказной сбор ставит
+    host = db.scalar(select(Site.webmaster_host_id).where(Site.client_id == cid))
+
+    def again(codes, age=timedelta(0)):
+        for source, code in zip(fc.KEYS["webmaster"], codes, strict=True):
+            db.execute(SiteMetric.__table__.delete().where(SiteMetric.client_id == cid, SiteMetric.source == source))
+            db.add(SiteMetric(client_id=cid, source=source, subject=host, status="error", error=code,
+                              fetched_at=now() - age, attempted_at=now() - age))
+        db.commit()
+        reset_limit(db)
+        assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "pending"
+        out = queued(cid)
+        fc._pending.clear()
+        return out
+
+    assert again(["wm_not_loaded", "wm_not_indexed", "wm_not_loaded"]) == set()
+    assert again(["wm_not_loaded"] * 3, fc.RECENT_OK + timedelta(minutes=1)) == {"webmaster"}
+    assert again(["wm_not_loaded", "forbidden", "wm_not_loaded"]) == {"webmaster"}
+    again(["wm_not_loaded"] * 3)
+    reset_limit(db)
+    wmfake.error["summary"] = ApiError("unavailable")
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "unknown"
+    assert queued(cid) == set()
+    reset_limit(db)
+    wmfake.error.clear()  # данные появились: сбор ставится, хотя ожидание записано только что
     assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "ok"
     assert queued(cid) == {"webmaster"}
     fc._pending.clear()

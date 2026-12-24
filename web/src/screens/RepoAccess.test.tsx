@@ -165,7 +165,7 @@ describe("доступ к репозиторию сайта", () => {
     await userEvent.click(screen.getByLabelText(PAGE_EDIT_LABEL));
     await userEvent.click(screen.getByRole("button", { name: "Разрешить правку страниц" }));
     expect(await screen.findByText(/Правка страниц разрешена/)).toBeTruthy();
-    expect((api as unknown as Record<string, unknown>).setPageEditPermission).toHaveBeenCalledWith(true, PAGE_EDIT_VERSION);
+    expect((api as unknown as Record<string, unknown>).setPageEditPermission).toHaveBeenCalledWith(true, { version: PAGE_EDIT_VERSION, repo: "example/site", site_url: "https://example.ru" });
     view.unmount();
     for (const who of [member, { ...owner, platform_role: "admin" as const }]) {
       const next = await show(who, over());
@@ -345,7 +345,7 @@ describe("проверка при отказе записи", () => {
 
 
 describe("автопредложение формата статьи (решение 895, часть 4)", () => {
-  const high: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: "https://a.ru/blog/old/", stale: false };
+  const high: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: "https://a.ru/blog/old/", needs_article: false, stale: false };
   const withProposal = (p: Partial<RepoFormatProposal> | null): Access => ({ ...noFormat, proposal: p === null ? null : { ...high, ...p } });
 
   it("владелец: без предложения detect вызывается один раз, идет текст «Изучаем», затем сводка", async () => {
@@ -446,6 +446,23 @@ describe("автопредложение формата статьи (решен
     expect(screen.getByText(/сайт собирается из любой ветки/)).toBeTruthy();
     expect(screen.getByText("нужна ручная проверка")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Подтвердить" })).toBeNull();
+  });
+
+  it("не хватает только статьи: говорим это, а не «проверяет команда»", async () => {
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({ confidence: "team", reasons: ["url_unconfirmed"], needs_article: true })) });
+    expect(await screen.findByText(/Нужна одна статья на сайте/)).toBeTruthy();
+    expect(screen.getByText("Нужна статья на сайте")).toBeTruthy();
+    expect(screen.queryByText(/проверяет команда|не нашли опубликованную статью/)).toBeNull();
+  });
+
+  it("статья стала не нужна, остальное прежнее: экран над карточкой узнает об этом", async () => {
+    const team = { confidence: "team" as const, reasons: ["url_unconfirmed"] };
+    const onChange = vi.fn();
+    const api = { me: async () => owner, getRepoAccess: async () => withProposal({ ...team, needs_article: true }), detectRepoFormat: async () => withProposal({ ...team, needs_article: false }) };
+    const Ready = () => (useSession().state.status === "ready" ? <RepoAccess onChange={onChange} /> : null);
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "Изучить репозиторий заново" }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
   });
 
   it("участник: сводка без кнопок, detect не вызывается", async () => {
@@ -557,7 +574,7 @@ describe("поздний ответ не возвращает прежнее п�
 
   it("подтверждение формата, ответившее после отключения, подключение не возвращает", async () => {
     const slow = later();
-    const proposal: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "d", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: null, stale: false };
+    const proposal: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "d", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: null, needs_article: false, stale: false };
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValueOnce({ ...noFormat, proposal }).mockResolvedValue(none), confirmRepoFormat: vi.fn().mockReturnValue(slow.promise), disconnectRepoAccess: vi.fn().mockResolvedValue({ remote_revoked: true }) });
     await userEvent.click(await screen.findByRole("button", { name: "Подтвердить" }));
     await off();
@@ -613,7 +630,7 @@ describe("поздний ответ не возвращает прежнее п�
 
   it("ответ о подтверждении формата не отменяет чтение, начатое позже него", async () => {
     const slow = later();
-    const proposal: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "d", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: null, stale: false };
+    const proposal: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "d", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: null, needs_article: false, stale: false };
     const getRepoAccess = vi.fn().mockResolvedValueOnce({ ...noFormat, proposal }).mockReturnValueOnce(later().promise).mockResolvedValue(none);
     await show(owner, { getRepoAccess, confirmRepoFormat: vi.fn().mockReturnValue(slow.promise), checkRepoAccess: vi.fn().mockRejectedValue(new ApiRequestError("not_connected", 409)) });
     await userEvent.click(await screen.findByRole("button", { name: "Подтвердить" }));

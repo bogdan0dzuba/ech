@@ -6,6 +6,13 @@ import { cell, indexShort, systemState, totals, windowOf, yandexIndexText } from
 const w = (over: Record<string, unknown>) => ({ status: "ok", from: "2026-11-20", to: "2026-11-26", impressions: 10, clicks: 2, ctr: 20, position: 4.2, fetched_at: "x", source: "s", ...over }) as never;
 
 describe("cell: нет данных не ноль", () => {
+  it("сайт отключен: готовое число остается, срок и причина становятся «нет данных» (№1206, замечание 46)", () => {
+    expect(cell(w({ clicks: 7 }), "clicks", fmtDate, true).value).toBe(7);
+    expect(cell(w({ status: "support_hidden" }), "clicks", fmtDate, true).note).toBe("скрыто в режиме поддержки");
+    for (const over of [{ status: "pending", ready_on: "2026-12-21" }, { status: "error" }, { status: "unavailable", reason: "not_connected" }, { status: "too_early" }])
+      expect(cell(w(over as never), "clicks", fmtDate, true)).toEqual({ value: null, note: "нет данных" });
+  });
+
   it("окно ok с отсутствующим числом дает слово, а не 0", () => {
     expect(cell(w({ position: null }), "position", fmtDate)).toEqual({ value: null, note: "нет данных" });
     expect(cell(w({ impressions: null }), "impressions", fmtDate).value).toBeNull();

@@ -26,6 +26,7 @@ def dated_tariffs(monkeypatch):
 
 
 def pytest_configure(config):
+    config.addinivalue_line("markers", "send_hours: тест проверяет настоящие часы отправки публикатора (решение 1581)")
     config.addinivalue_line("markers", "real_mfa: тест проверяет настоящую проверку кода TOTP админа (Issue #64)")
     _worker_database(config)
     report = os.getenv("ECHO_TEST_SHARD_REPORT")
@@ -113,6 +114,10 @@ def pytest_collection_modifyitems(config, items):
         raise pytest.UsageError("ECHO_TEST_SHARD=%d/%d: файлы не этой части: %s" % (k, n, ", ".join(alien)))
     if not items:
         raise pytest.UsageError("ECHO_TEST_SHARD=%d/%d: части не досталось тестов" % (k, n))
+    # раскладка перечисляет файлы от долгих к коротким, так же их берут воркеры (--no-loadscope-reorder в ci.yml):
+    # иначе долгий файл с малым числом тестов начинается последним и один держит часть. Внутри файла порядок прежний.
+    rank = {f: i for i, f in enumerate(owner)}
+    items.sort(key=lambda it: rank[_file_of(it)])
 
 
 def pytest_collection_finish(session):
@@ -188,6 +193,18 @@ def mfa_passed(request, monkeypatch):
 
     monkeypatch.setattr(mfa, "check_session", lambda db, user, sess: None)
     monkeypatch.setattr(mfa, "session_ok", lambda db, user, sess: True)
+
+
+@pytest.fixture(autouse=True)
+def publisher_all_day(request, monkeypatch):
+    """Публикатор начинает отправки только днем (publish_pace.send_time), а многие тесты берут настоящие часы и ночью
+    падали бы. Поэтому часы сняты; само правило проверяют тесты с меткой send_hours, где подмена не действует."""
+    if request.node.get_closest_marker("send_hours"):
+        return
+    from echo_api import publish_pace
+
+    monkeypatch.setattr(publish_pace, "SEND_FROM", 0)
+    monkeypatch.setattr(publish_pace, "SEND_TO", 24)
 
 
 @pytest.fixture(autouse=True)

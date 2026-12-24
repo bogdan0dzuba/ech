@@ -301,6 +301,13 @@ def test_last_project_stays_unless_the_person_left(boss, db, world):  # noqa: F8
     assert owners(db, client) == ["anna"]
 
 
+def take_role(web, person):
+    """Снять права, хотя за человеком остались сайты: суперадмин подтвердил весь их список."""
+    kept = [p["id"] for x in web.get("/api/admin/admins").json()["items"] if x["id"] == str(person)
+            for p in x["projects"]]
+    assert web.delete(f"/api/admin/admins/{person}", params={"keep": kept}, headers=H).status_code == 204
+
+
 @pytest.mark.parametrize("left", ["disabled", "revoked"])
 def test_services_of_a_person_who_left_are_disconnected(boss, db, world, left):  # noqa: F811
     """Отключенный сам свой Google уже не отключит. Передача стирает его токен, но только с ведома передающего."""
@@ -314,7 +321,7 @@ def test_services_of_a_person_who_left_are_disconnected(boss, db, world, left): 
         db.commit()
     else:
         db.rollback()
-        assert boss.delete(f"/api/admin/admins/{olga}", headers=H).status_code == 204
+        take_role(boss, olga)
     offer = boss.get(path(client)).json()
     assert (offer["reason"], offer["personal"]) == (None, ["google"])
     for seen in ([], ["yandex"], ["google", "yandex"]):
@@ -334,7 +341,7 @@ def test_projects_of_a_removed_admin_can_be_taken(boss, db, world):  # noqa: F81
     for own in db.scalars(select(Membership).where(Membership.user_id == olga, Membership.client_id != client)):
         db.delete(own)
     db.commit()
-    assert boss.delete(f"/api/admin/admins/{olga}", headers=H).status_code == 204
+    take_role(boss, olga)
     assert boss.get(path(client)).json()["owner"]["login"] == "olga"
     assert give(boss, db, client).status_code == 200
     assert owners(db, client) == ["anna"]

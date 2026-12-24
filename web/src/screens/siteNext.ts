@@ -140,7 +140,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     package_ended: () => staff ? tariffStep(me, "Тариф закончился", "Продлить", card) : { text: "Срок тарифа закончился, свяжитесь с менеджером" },
     renew_package: () => tariffStep(me, (site.package?.days_left ?? 1) > 0 ? "Тариф скоро закончится" : "Тариф закончился", "Продлить", card),
     manual_ready: () => ({ text: "Статья готова, ее нужно выложить на сайт", action: { label: "Открыть статьи", to: "/articles" } }),
-    // запрет включил владелец проекта (решение 1344): причина и доля видны ему самому
+    // запрет включил владелец проекта или сама проверка (решения 1344, 1546): причина и доля видны ему самому
     queue_stopped: () => reason === "index_share_hold" ? { text: QUEUE_STOP[reason], action: { label: "Страницы в поиске", to: staff ? "/analytics?tab=pages#team-tools" : "/analytics?tab=pages" } } : ({
       text: staff ? (reason && QUEUE_STOP[reason]) || "Согласованная статья не выходит" : "Публикация статьи задержалась, напишите нам",
       action: reason && SERVER_STOP.includes(reason) ? undefined : inAdmin(me, "clients", "Разобрать", card),
@@ -148,7 +148,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     scheduled: () => ({ text: date ? `Следующая статья выйдет ${fmtDate(date)}` : "Статья выйдет по календарю" }),
     starts: () => ({ text: date ? `Статьи начнут выходить ${fmtDate(date)}, с начала пакета` : "Статьи начнут выходить с начала пакета" }),
     queued: () => ({ text: "Статья в очереди на публикацию" }),
-    wait_first_data: () => ({ text: "Ждем первые данные" }),
+    wait_first_data: () => ({ text: reason === "wm_not_indexed" ? "Яндекс отвечает, что сайта нет в поиске" : reason === "wm_not_loaded" ? "Яндекс еще собирает данные по сайту" : "Ждем первые данные" }),
     visits_delayed: () => ({ text: "Метрика задерживает данные, проверяем сами" }),
     data_stale: () => ({ text: "Данные обновятся сами" }),
     tech_error_metrika: () => ({ text: "Метрика не ответила, повторим сами" }),

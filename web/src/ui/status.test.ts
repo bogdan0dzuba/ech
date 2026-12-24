@@ -120,12 +120,12 @@ describe("канал «репозиторий сайта»: статусы и п
   it("«ждет слияния» известный статус, а не сырой код", () => {
     expect(articleBadge("awaiting_merge", null).label).toBe("Ждет слияния");
   });
-  it("формат ждет команду Echo AI: это не блок доступа клиента, бейдж и подпись об этом", () => {
+  it("формат не подтвержден: это не блок доступа клиента, бейдж и подпись об этом", () => {
     expect(publishBlocked("approved", pending)).toBe(false);
     expect(formatPending("approved", pending)).toBe(true);
     expect(formatPending("in_review", pending)).toBe(false);
     expect(articleBadge("scheduled", pending).label).toBe("Ждет настройки формата");
-    expect(articleDateCaption("approved", D, fmt, pending)).toMatch(/Echo AI настроит формат/);
+    expect(articleDateCaption("approved", D, fmt, pending)).toMatch(/после подтверждения формата/);
   });
   it("нет доступа к репозиторию: блок клиента с текстом про репозиторий и без слова «WordPress»", () => {
     expect(publishBlocked("approved", noAccess)).toBe(true);

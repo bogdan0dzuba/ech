@@ -152,7 +152,8 @@ def test_same_operation_id_on_two_accounts_and_pages(db, tg, bank, feed):
 @pytest.mark.parametrize("when", ["%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT00:00:00Z"])  # время или только дата
 def test_changed_operation_id_is_not_a_second_income(db, tg, bank, feed, when):
     go(db, tg, bank)
-    at = {"operationDate": now().strftime(when)}
+    # день банка московский: с 00:00 до 03:00 по Москве в UTC еще вчера, а вчерашний приход до подключения не шлем
+    at = {"operationDate": (now() if "%H" in when else now().astimezone(bank_income.MSK)).strftime(when)}
     bank.ops[RS] = [op("evening", **at)]
     assert go(db, tg, bank)["sent"] == 1
     bank.ops[RS] = [op("morning", **at)]
@@ -171,7 +172,7 @@ def test_changed_operation_id_is_not_a_second_income(db, tg, bank, feed, when):
                                     {"payer": {"name": "ИП Иванов", "inn": "1"}}])
 def test_other_income_of_the_same_day_is_not_taken_for_a_shown_one(db, tg, bank, feed, change):
     go(db, tg, bank)
-    day = {"operationDate": now().strftime("%Y-%m-%dT00:00:00Z")}
+    day = {"operationDate": now().astimezone(bank_income.MSK).strftime("%Y-%m-%dT00:00:00Z")}
     bank.ops[RS] = [op("a", **day)]
     go(db, tg, bank)
     if change == "account":

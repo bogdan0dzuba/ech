@@ -67,6 +67,8 @@ import {
   type SiteServiceState,
   type SiteReport,
   type SiteReportChat,
+  type ReportGroupLink,
+  type ReportGroupState,
   type SiteConnection,
   type SiteSummary,
   type AiAnswerFlags,
@@ -452,6 +454,21 @@ export function normalizeSiteReport(raw: unknown): SiteReport {
         state: c.state === "active" || c.state === "paused" || c.state === "stopped" ? c.state : "blocked",
       };
     }),
+  };
+}
+
+/** Ссылка ведет только в Telegram: другую не открываем. */
+export function normalizeReportGroupLink(raw: unknown): ReportGroupLink {
+  const r = asObj(raw), link = strOrNull(r.link), expires = strOrNull(r.expires_at);
+  if (!link || !link.startsWith("https://t.me/") || !expires || Number.isNaN(Date.parse(expires))) throw new ApiRequestError("bad_response", 502);
+  return { id: reqId(r.id), link, expires_at: expires };
+}
+
+export function normalizeReportGroupState(raw: unknown): ReportGroupState {
+  const r = asObj(raw), c = r.chat ? asObj(r.chat) : null;
+  return {
+    state: r.state === "connected" || r.state === "refused" || r.state === "expired" ? r.state : "waiting",
+    chat: c && { title: strOrNull(c.title), type: (CHAT_TYPES as readonly string[]).includes(c.type as string) ? (c.type as SiteReportChat["type"]) : "group" },
   };
 }
 
@@ -4016,6 +4033,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     sendSiteReport: async (id, chatId, week) => ({
       now: asObj(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/telegram`, { chat_id: chatId, week_start: week })).now === true,
     }),
+    connectReportGroup: async (id) => normalizeReportGroupLink(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/group`)),
+    reportGroupState: async (id, linkId) => normalizeReportGroupState(await must<unknown>("GET", `/api/projects/${encodeURIComponent(id)}/weekly-report/group/${encodeURIComponent(linkId)}`)),
+    disconnectReportChat: async (id, chatId) => {
+      await must<unknown>("DELETE", `/api/projects/${encodeURIComponent(id)}/weekly-report/chats/${encodeURIComponent(chatId)}`);
+    },
     createProject: async (input: ProjectInput) => projectOrFail(await must<unknown>("POST", "/api/projects", input)),
     selectProject: async (id: string) => projectOrFail(await must<unknown>("PUT", "/api/projects/current", { id })),
     renameProject: async (id: string, name: string) => projectOrFail(await must<unknown>("PATCH", `/api/projects/${encodeURIComponent(id)}`, { name })),

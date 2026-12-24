@@ -203,6 +203,14 @@ describe("отчет сайта в списке", () => {
   it("нет собранной недели: причина вместо пустого отчета и файла", async () => {
     mount({ siteReport: vi.fn(async () => report({ week_start: null, week_end: null, lines: [], waiting: "waiting", chats: [chat()] })) });
     expect(await screen.findByText(/еще собирается/)).toBeTruthy();
+    cleanup();
+    const next = { week_start: "2026-12-21", week_end: "2026-12-27", ready_on: "2026-12-30", first: true };
+    mount({ siteReport: vi.fn(async () => normalizeSiteReport({ waiting: "waiting", expected: next })) });
+    expect(await screen.findByText("Первый отчет будет за неделю 21.12.2026 - 27.12.2026, ожидаем 30.12.2026.")).toBeTruthy();
+    cleanup();
+    mount({ siteReport: vi.fn(async () => normalizeSiteReport({ waiting: "waiting", expected: { ...next, first: false } })) });
+    expect(await screen.findByText("Отчет за неделю 21.12.2026 - 27.12.2026, ожидаем 30.12.2026.")).toBeTruthy();
+    expect(normalizeSiteReport({ waiting: "waiting", expected: { ...next, ready_on: null } }).expected).toBeNull();
     expect(screen.queryByRole("button", { name: /PDF|Отправить/ })).toBeNull();
   });
 

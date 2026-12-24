@@ -61,9 +61,12 @@ def _lines(text: str) -> list[str]:
 def view(db: Session, client_id, owner: bool) -> dict:
     """Отчет строками и чаты сайта с состоянием отправки. Чаты видит только владелец проекта, как в «Уведомлениях»."""
     found = latest(db, client_id)
-    out = {"week_start": None, "week_end": None, "lines": [], "waiting": None, "bot": False, "chats": []}
+    out: dict = {"week_start": None, "week_end": None, "lines": [], "waiting": None, "expected": None, "bot": False,
+                 "chats": []}
     if found is None:
         out["waiting"] = weekly_report.status_of(db, client_id)["report"]
+        if out["waiting"] == "waiting":
+            out["expected"] = weekly_report.expected(db, client_id)
     else:
         out |= {"week_start": found[0].isoformat(), "week_end": (found[0] + timedelta(days=6)).isoformat(),
                 "lines": _lines(found[1])}

@@ -279,6 +279,20 @@ def test_missed_weeks_are_built_late_and_older_ones_become_stubs_with_one_alert(
     assert again["built"] == 0 and again["stubs"] == 0  # идемпотентность
 
 
+def test_expected_names_the_week_and_the_day(db, cid):
+    """Подключили в середине недели: за прошлую неделю отчета не будет, экран называет первую полную и ее среду."""
+    assert wr.expected(db, cid, date(2026, 12, 24)) is None  # данных нет: обещать нечего
+    seed(db, cid, "search", date(2026, 12, 1), date(2026, 12, 23), lambda i: SEARCH,
+         fetched=datetime(2026, 12, 18, 5, tzinfo=UTC))
+    first = {"week_start": "2026-12-21", "week_end": "2026-12-27", "first": True, "ready_on": "2026-12-30"}
+    assert wr.status_of(db, cid, date(2026, 12, 24))["report"] == "waiting"
+    assert wr.expected(db, cid, date(2026, 12, 24)) == wr.expected(db, cid, date(2026, 12, 30)) == first
+    assert wr.expected(db, cid, date(2026, 12, 31)) == first | {"ready_on": "2027-01-01"}  # среда прошла: до пятницы
+    assert wr.expected(db, cid, date(2027, 1, 1)) is None  # срок вышел: это сбой, а не ожидание
+    assert wr.expected(db, cid, date(2027, 1, 4)) == {"week_start": "2026-12-28", "week_end": "2027-01-03",
+                                                      "first": False, "ready_on": "2027-01-06"}
+
+
 def test_status_of_reports_each_state(db, full):
     assert wr.status_of(db, full, date(2026, 12, 28)) == {"week": "2026-12-21", "report": "waiting", "code": None,
                                                          "reason": "no_data_yet", "built": None}

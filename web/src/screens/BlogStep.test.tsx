@@ -86,6 +86,7 @@ async function show(me: Me, path: string, over: Record<string, unknown> = {}) {
     getPublishConnection: vi.fn().mockResolvedValue(pc()),
     setPublishHandoff: vi.fn(async (mode: string | null) => pc({ state: mode === "agent" || mode === "developer" ? "developer_pending" : "action_required", handoff: mode as PublishConnection["handoff"], handoff_at: "2026-12-18T06:00:00Z" })),
     checkPublishConnection: vi.fn().mockResolvedValue({ ...pc({ state: "connected", kind: "repo", reason: null, fix: null }), check: { ran: true, kind: "repo", error: null, problem: null } }),
+    getSiteEdit: vi.fn().mockResolvedValue({ old: { open: false } }),
     getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
     getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }),
     getBlog: vi.fn().mockResolvedValue(blogView()),

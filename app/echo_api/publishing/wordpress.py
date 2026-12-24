@@ -739,6 +739,39 @@ class WordPressAdapter:
             raise err
         return _post_state(_edit_json(status, raw, write=False))
 
+    def find_posts(self, slug, deadline=None):
+        """Опубликованные записи с этим slug: [(номер, адрес)]. Один GET, ничего не меняет. Бросает EditError."""
+        err = None
+        try:
+            status, _, raw = self._request("GET", "/posts", params={"slug": slug, "status": "publish", "per_page": 10, "_fields": "id,link"},
+                                           deadline=deadline)
+        except Exception as e:  # без цепочки: в исключении запрос с паролем
+            err = _edit_net_error(e)
+        if err is not None:
+            raise err
+        items = _edit_json(status, raw, write=False)
+        if not isinstance(items, list) or not all(
+                isinstance(i, dict) and type(i.get("id")) is int and i["id"] > 0 and isinstance(i.get("link"), str)
+                for i in items):
+            raise EditError("unexpected")
+        return [(i["id"], i["link"]) for i in items]
+
+    def keeps_text(self, deadline=None):
+        """Правка заголовка не испортит текст записи. WordPress при любом сохранении чистит всю запись под права
+        пользователя (вырезает iframe, script, form); плагин Echo AI с версии 1.2.0 оставляет нетронутое как было, но
+        только своему пользователю, о чем и отвечает. Нет плагина или он старый: False. Бросает EditError."""
+        err = None
+        try:
+            status, _, raw = self._request("GET", CONNECT_ROUTE, api=CONNECT_API, deadline=deadline, max_body=SMALL_BODY)
+        except Exception as e:  # без цепочки: в исключении запрос с паролем
+            err = _edit_net_error(e)
+        if err is not None:
+            raise err
+        if status in (403, 404):
+            return False
+        data = _edit_json(status, raw, write=False)
+        return isinstance(data, dict) and data.get("plugin") == "echo-ai-connect" and data.get("keeps_text") is True
+
     def update_post(self, post_id, field, value, deadline=None):
         """Записать одно поле (title или excerpt) в запись. Другие поля адаптер не отправляет никогда. Возвращает состояние
         из ответа сайта (проверка после правки отдельным read_post). EditError.sent=True: запрос мог дойти до сайта."""

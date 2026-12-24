@@ -10,7 +10,11 @@
 """
 from datetime import UTC, datetime
 
-from echo_api.domain_names import ascii_domain, display_domain, find_mention  # noqa: F401 - прежние имена модуля (решение 141, Issue #659)
+from echo_api.domain_names import (  # noqa: F401 - прежние имена модуля (решение 141, Issue #659)
+    ascii_domain,
+    display_domain,
+    find_mention,
+)
 
 PANEL_VERSION = "2026-12-2"
 LOCALE = "ru"  # язык и страна панели: панели на других языках и странах не смешиваются (AGENTS.md, «Отчеты клиентам»)

@@ -746,6 +746,19 @@ class Queue(Base):
         self.hard_topic(cq.MAX_REJECTS)
         res = self.run_queue()
         self.assertEqual((self.one(res)["action"], res["stuck"]), (None, ["kuhni"]))
+        self.assertEqual((self.one(res)["skip_topics"], res["hard_topics"]), (["kuhnya-razmery"], []))
+
+    def test_hard_topics_listed_while_pr_is_open(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.hard_topic(cq.MAX_REJECTS)
+        self.branch("gen/kuhni/2026-12-18-1", age_h=1)
+        res = self.run_queue(["gen/kuhni/2026-12-18-1"])
+        self.assertEqual((self.one(res)["action"], res["hard_topics"]), ("review", ["kuhni"]))
+        self.plan("kuhni", [ROW])  # других тем не осталось: это будущий stuck, а не «остальные пишутся»
+        self.commit()
+        self.assertEqual(self.run_queue(["gen/kuhni/2026-12-18-1"])["hard_topics"], [])
 
     def test_old_topic_rejections_do_not_count(self):
         self.client()
@@ -786,6 +799,10 @@ class Queue(Base):
                          [("cleanup", "b-old"), ("cleanup", "c-old")])
         again = cq.build(self.repo, [], now=self.now, cleanup=False)["tasks"]
         self.assertEqual([(t["action"], t["slug"]) for t in again], [("articles", "a-art")])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cq.main(["--repo", str(self.repo), "--json", "--no-cleanup"])
+        self.assertNotIn("cleanup", [t["action"] for t in json.loads(buf.getvalue())["tasks"]])
 
     def test_broken_runs_have_their_own_limit(self):
         self.client()
@@ -806,6 +823,26 @@ class Queue(Base):
         self.git("update-ref", f"refs/remotes/origin/rejected/gen/kuhni/{self.stamp(1)}-partial-5-2026-12-18-1",
                  "refs/remotes/origin/gen/kuhni/2026-12-18-1")
         self.assertEqual(self.one(self.run_queue(["gen/kuhni/2026-12-18-1"]))["action"], "review")
+
+    def test_leftover_of_trimmed_pr_is_only_removed(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        ref = "gen/kuhni/2026-12-18-1"
+        files = {f"content/kuhni/2027-01/0{n}-x{n}.md": ARTICLE for n in (7, 8)}
+        self.work_branch(ref, files, age_h=1)
+        tip = f"refs/remotes/origin/{ref}"
+        self.git("update-ref", f"refs/remotes/origin/rejected/gen/kuhni/{self.stamp(1)}-partial-5-2026-12-18-1", tip)
+        reviewed = f"refs/remotes/origin/rejected/gen/kuhni/{self.stamp(1)}-partial-5-2026-12-18-1"
+        self.work_branch(ref, {"content/kuhni/2027-01/09-x9.md": ARTICLE}, age_h=1, parent=tip)
+        self.assertEqual(self.one(self.run_queue())["reason"], "in_progress")  # новое поверх проверенного не терять
+        self.work_branch("tmp", dict([next(iter(files.items()))]), age_h=1)
+        tree = subprocess.run(["git", "-C", str(self.repo), "commit-tree", "refs/remotes/origin/tmp^{tree}", "-p", reviewed,
+                               "-m", "Убраны"], check=True, env=GIT_ENV, capture_output=True, text=True).stdout.strip()
+        self.git("update-ref", tip, tree)
+        self.assertEqual(self.one(self.run_queue([ref]))["action"], "review")
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["code"]), ("cleanup", "moved"))
 
     def test_round_robin_least_recent_first(self):
         # приемка «сломай»: один клиент с длинным планом не держит остальных

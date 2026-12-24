@@ -146,6 +146,10 @@ class CollectTest(unittest.TestCase):
     def test_trim_by_another_session_is_not_accepted(self):
         self.cut(session=OTHER)
         self.assertEqual(self.errors(), ["invalid_trim"])
+        self.setUp()
+        self.cut()
+        self.commits[-1]["commit"]["message"] += f"\nClaude-Session: {URL}{OTHER}"
+        self.assertEqual(self.errors(), ["not_independent", "invalid_trim"])
 
     def test_trim_keeps_other_checks(self):
         self.cut()

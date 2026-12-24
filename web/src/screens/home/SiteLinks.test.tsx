@@ -16,7 +16,7 @@ const person: Me = {
   site: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, blog_place: null },
 };
 const ready = [link("metrika", "on", { name: "11" }), link("site", "on", { kind: "wordpress", url: "https://ventprom.example/blog/" }),
-  link("telegram", "on", { name: "Новости", url: "https://t.me/ventprom", autopost: true }), link("vk", "off"), link("notify", "on", { name: "Сводки" })];
+  link("telegram", "on", { name: "Новости", url: "https://t.me/ventprom", autopost: true }), link("vk", "on", { name: "Окна", url: "https://vk.com/club7", autopost: true }), link("notify", "on", { name: "Сводки" })];
 
 function Ready() {
   return useSession().state.status === "ready" ? <SiteLinks /> : null;
@@ -30,17 +30,23 @@ function show(siteConnections: ReturnType<typeof vi.fn>, me: Partial<Me> = {}) {
 }
 
 describe("куда выходят статьи на обзоре сайта", () => {
-  it("все подключено: ссылки на блог и канал, ВКонтакте клиенту не обещан", async () => {
+  it("все подключено: ссылки на блог, канал и сообщество", async () => {
     const load = vi.fn().mockResolvedValue(ready);
     show(load);
     expect(await screen.findByText("Все подключено")).toBeTruthy();
     expect(load).toHaveBeenCalledWith("c1");
     expect(screen.getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("rel")])).toEqual([
-      ["ventprom.example/blog", "https://ventprom.example/blog/", "noreferrer"], ["Новости", "https://t.me/ventprom", "noreferrer"]]);
-    expect(screen.queryByText("Сообщество ВКонтакте")).toBeNull();
+      ["ventprom.example/blog", "https://ventprom.example/blog/", "noreferrer"], ["Новости", "https://t.me/ventprom", "noreferrer"], ["Окна", "https://vk.com/club7", "noreferrer"]]);
     expect(screen.queryByText("Яндекс Метрика")).toBeNull(); // аналитика на обзоре не повторяется
     await userEvent.click(screen.getByRole("button", { name: "Открыть: Уведомления в Telegram" }));
     expect(await screen.findByText("экран уведомлений")).toBeTruthy();
+  });
+
+  it("клиент без сообщества видит, что его можно подключить", async () => {
+    show(vi.fn().mockResolvedValue(ready.map((c) => (c.key === "vk" ? link("vk", "off") : c))));
+    const row = (await screen.findByText("Сообщество ВКонтакте")).closest("li")!;
+    expect(row.textContent).toContain("Подключить");
+    expect(screen.queryByText("Все подключено")).toBeNull();
   });
 
   it("видно, чего не хватает и что анонсы в канал выключены", async () => {

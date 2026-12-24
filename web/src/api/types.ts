@@ -3719,7 +3719,7 @@ export interface VkAccess {
   group_url: string | null;
   checked_at: string | null;
   autopost: boolean;
-  /** Может ли этот человек подключить сообщество: до живой проверки только сотрудники Echo AI и владелец внутреннего проекта (docs/VK.md). */
+  /** Можно ли подключить сообщество: сервер может закрыть новые подключения (docs/VK.md). */
   available: boolean;
   consent_version: string;
   problem: string | null;

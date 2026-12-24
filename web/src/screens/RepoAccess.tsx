@@ -379,7 +379,8 @@ export function RepoAccess({ hideWhenNone = false, onChange }: { hideWhenNone?: 
   const showStale = formShown && tokenStale && (!appOn || tokenOpen);
   const unenforced = data?.auto_merge_unenforced
     ? " Если репозиторий закрытый и на бесплатном тарифе, GitHub защиту и правила не применяет: такие запросы сливаем мы."
-    : "";
+    : " Если репозиторий закрытый и на бесплатном тарифе GitHub, запросы со статьями сливаете вы: прежний текст согласия не разрешает это нам."
+      + (owner ? " Чтобы их сливали мы, выключите автоматическое слияние и включите снова." : "");
   const amVersion = app ? APP_AUTO_MERGE_VERSION : AUTO_MERGE_VERSION;
   const amRisks = app ? APP_AUTO_MERGE_RISKS : AUTO_MERGE_RISKS;
   const amLabel = app ? APP_AUTO_MERGE_LABEL : AUTO_MERGE_LABEL;

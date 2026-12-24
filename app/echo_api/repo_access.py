@@ -885,7 +885,7 @@ def auto_merge_on(row: RepoAccess | None) -> bool:
 def merge_unenforced(row: RepoAccess | None) -> bool:
     """Согласие на автослияние дано с нынешним текстом: защиту ветки, которую GitHub не применяет (закрытый репозиторий
     на бесплатном тарифе), препятствием не считаем. Прежний текст обещал при настроенной защите не сливать вовсе."""
-    return auto_merge_on(row) and row.auto_merge_version == expected_auto_merge(row)
+    return row is not None and auto_merge_on(row) and row.auto_merge_version == expected_auto_merge(row)
 
 
 def set_auto_merge(db: Session, client_id, user_id, enabled: bool, version: str | None = None) -> RepoAccess:

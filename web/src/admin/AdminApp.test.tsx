@@ -154,6 +154,12 @@ describe("закрытые разделы админки", () => {
     expect(api.listAttention).not.toHaveBeenCalled();
   });
 
+  it("прежний адрес «Улучшение статей» ведет на «Клиенты», пункта в меню нет", async () => {
+    await open("/admin/article-rules", "admin", ["clients"]);
+    await waitFor(() => expect(where()).toBe("/admin/clients"));
+    expect(visibleAdminItems(me("super_admin", [])).map((item) => item.label)).not.toContain("Улучшение статей");
+  });
+
   it("«Бизнес» в «Финансах»: деньги и заявки; без раздела «Финансы» закрыт и продавцу", async () => {
     const api = await open("/admin/finance/business", "super_admin", []);
     const leads = await screen.findByRole("region", { name: "Заявки аудита" });

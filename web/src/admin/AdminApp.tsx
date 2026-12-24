@@ -6,7 +6,6 @@ import { ADMIN_NAV } from "../screens/Layout";
 import { InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
-import ArticleRules from "./ArticleRules";
 import Audit from "./Audit";
 import Organizations from "./Organizations";
 import Profitability from "./Profitability";
@@ -179,14 +178,7 @@ export default function AdminApp() {
           </Gate>
         }
       />
-      <Route
-        path="article-rules"
-        element={
-          <Gate section="clients">
-            <ArticleRules />
-          </Gate>
-        }
-      />
+      <Route path="article-rules" element={<Navigate to="/admin/clients" replace />} />
       <Route path="team" element={<TeamRoute />} />
       <Route path="users/*" element={<Navigate to="/admin/team" replace />} />
       <Route

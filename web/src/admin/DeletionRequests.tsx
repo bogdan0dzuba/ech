@@ -12,7 +12,7 @@ import { BriefExportsByRef } from "./BriefExports";
  * Заявки клиентов на удаление аккаунта и данных (Issue #195, решение 79). Список видит раздел «Клиенты»; решение принимает
  * только суперадмин, одобрение со входом не старше 10 минут. Одобрение это отметка: ничего не удаляется, исполнение отдельным шагом по разрешению владельца.
  */
-export function DeletionRequests() {
+export function DeletionRequests({ onLoaded }: { onLoaded?: (data: AdminDeletionList) => void } = {}) {
   const api = useApi();
   const [version, setVersion] = useState(0);
   const q = useAsync(() => api.listDeletionRequests(), [api, version]);
@@ -26,8 +26,10 @@ export function DeletionRequests() {
   // Перечитывание после решения не сворачивает блок: прежний ответ остается на экране.
   const [last, setLast] = useState<AdminDeletionList | null>(null);
   useEffect(() => {
-    if (q.status === "ready") setLast(q.data);
-  }, [q]);
+    if (q.status !== "ready") return;
+    setLast(q.data);
+    onLoaded?.(q.data);
+  }, [q, onLoaded]);
 
   const fold = useHashFold("deletion", !!last?.items.length);
   if (q.status === "error") return <Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)} <button className="btn sm" onClick={() => { fold.ask(); q.retry(); }}>Повторить</button></Banner>;
@@ -69,7 +71,8 @@ export function DeletionRequests() {
     <details className="card cl-fold" id="deletion" ref={fold.ref} open={fold.open} onToggle={fold.onToggle}>
       <summary>
         <h2>Заявки на удаление данных</h2>
-        <Badge tone={counts.new ? "warn" : undefined}>Новых: {counts.new}</Badge>
+        {counts.new > 0 && <Badge tone="warn">Новых: {counts.new}</Badge>}
+        {counts.approved > 0 && <Badge>Одобрено: {counts.approved}</Badge>}
         {items.some((d) => d.overdue) && <Badge tone="crit">Есть просроченные</Badge>}
       </summary>
       <div className="stack">
@@ -114,6 +117,7 @@ export function DeletionRequests() {
                             <div className="muted">Остановка станет полной с {fmtDate(d.overdue_from)}, если решения не будет.</div>
                           )}
                           {d.decision_due_on && <div className="muted">Решение нужно не позже {fmtDate(d.decision_due_on)}.</div>}
+                          {d.delete_by && <div className="muted">Удалить данные нужно до {fmtDate(d.delete_by)}.</div>}
                         </div>
                       )}
                       {d.brief_copies > 0 && (

@@ -5,7 +5,7 @@ from datetime import timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from echo_api import alerts, mail, mfa, projects, totp
 from echo_api import yandex_oauth as y
@@ -566,6 +566,22 @@ def test_staff_led_projects_are_visible_to_other_admins(boss, db, gw):
     # Свои сайты суперадмина команде сами не открываются.
     bosses = project(boss, "Личный", "boss.example")
     assert viewer(anna, bosses).status_code == 404 and bosses not in {p["id"] for p in listed(anna)}
+
+
+def test_marks_are_for_staff_only(boss, db, gw):
+    """Метки «тест» и «внутренний» видит команда; владельцу проекта они не отдаются."""
+    owner = login(gw, "4004", "petr")
+    pid = project(owner, "Проба", "proba.example")
+    mine = project(boss, "Моя проба", "mine.example")
+    plain = project(boss, "Клиент", "plain.example")
+    db.execute(update(Client).where(Client.id.in_([uuid.UUID(pid), uuid.UUID(mine)])).values(test=True))
+    db.execute(update(Client).where(Client.id == uuid.UUID(pid)).values(internal=True))
+    db.commit()
+    rows = {p["id"]: (p.get("test"), p.get("internal")) for p in listed(boss)}
+    assert (rows[pid], rows[mine], rows[plain]) == ((True, True), (True, None), (None, None))
+    assert {p["id"]: p.get("test") for p in boss.get("/api/me").json()["projects"]}[mine] is True
+    for p in [*listed(owner), *owner.get("/api/me").json()["projects"]]:
+        assert "test" not in p and "internal" not in p
 
 
 def test_staff_led_view_follows_rights_live(boss, db, gw):

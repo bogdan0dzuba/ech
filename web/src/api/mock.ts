@@ -23,7 +23,6 @@ import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
-import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi } from "./mockOldPosts";
 import { demoPageMergeApi } from "./mockPageMerge";
@@ -212,8 +211,8 @@ let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
 const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"] as const;
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] } },
-  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, hold: null },
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] } },
+  { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: null, delete_near: false, hold: null },
 ];
 // «Ждет решения» (Issue #621): вымышленные клиенты, действия только в памяти страницы.
 let demoAttentionPubs: AdminAttentionPublication[] = [
@@ -2253,7 +2252,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         site_url: "https://team.example", role: "team_viewer", team_shared: true, current: false });
       // ?mock_led=1: сайт другого администратора, только просмотр (решение 1442)
       if (params.get("mock_led") === "1" && (state.scenario === "admin" || state.scenario === "staff"))
-        projects.push({ id: "led-demo", name: "Клиент коллеги", slug: "led-demo", site_url: "https://colleague.example", role: "team_viewer", lead: "Анна", current: false });
+        projects.push({ id: "led-demo", name: "Клиент коллеги", slug: "led-demo", site_url: "https://colleague.example", role: "team_viewer", lead: "Анна", current: false },
+          { id: "test-demo", name: "Проба", slug: "test-demo", site_url: "https://test.example", role: "owner", test: true, current: false });
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
@@ -2506,7 +2506,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         files: demoBlogFiles,
         exhausted: [],
         queue: [
-          { client_id: "demo-queue", client_name: "Кухни на заказ", step: "published", title: "Статьи выходят на сайте", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 },
+          { client_id: "demo-queue", client_name: "Кухни на заказ", site_url: "https://kuhni.example", step: "published", title: "Статьи выходят на сайте", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 },
+          { client_id: "demo-queue", client_name: "Кухни на заказ", site_url: "https://kuhni.example", step: "topics", title: "Темы статей выбраны", text: "Подберите темы статей.", who: "team", hours: 30 },
+          { client_id: "c1", client_name: "ВентПром", site_url: "https://ventprom.example", step: "strategy", title: "Стратегия согласована", text: "Стратегия ждет ответа клиента.", who: "client", hours: 20 },
         ],
         counts: {
           unknown: c("unknown").length,
@@ -4398,6 +4400,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoConsent.version = null;
       return consentView();
     },
+    async setClientTest(clientId: string, test: boolean): Promise<void> {
+      needAdmin();
+      await delay(100);
+      const c = demoClients.find((x) => x.id === clientId);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      c.test = test;
+    },
     async pauseClientPublishing(): Promise<void> {
       await delay(100);
     },
@@ -4434,11 +4443,6 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       await delay(100);
       return demoWebmasterQueries;
-    },
-    async getArticleOpportunityExamples(): Promise<ArticleOpportunityExamples> {
-      needAdmin();
-      await delay(80);
-      return JSON.parse(JSON.stringify(DEMO_ARTICLE_EXAMPLES)) as ArticleOpportunityExamples;
     },
     async getClientBaseline(clientId: string): Promise<AdminBaseline> {
       needAdmin();

@@ -84,5 +84,12 @@ button.cl-chip:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .cl-fold > summary h2 { display: inline; font-size: 1rem; margin-right: 8px; }
 .cl-fold > summary .badge { margin-right: 6px; vertical-align: middle; }
 .cl-fold[open] > summary { margin-bottom: 14px; }
+/* «Что стоит»: слева клиент, справа все его остановки */
+.cl-stalls, .cl-stalls ul { margin: 0; padding: 0; list-style: none; }
+.cl-stalls > li { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); gap: 8px 24px; padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.cl-stalls ul { display: grid; gap: 10px; }
+.cl-stalls .row { gap: 4px 8px; }
+.cl-stalls .cl-tight { align-content: start; }
+@media (max-width: 640px) { .cl-stalls > li { grid-template-columns: minmax(0, 1fr); } }
 .btn.cl-group { color: var(--accent); justify-self: start; align-self: flex-start; margin-left: -0.5rem; }
 .t-cards .cl-group-row td::before { content: none; }

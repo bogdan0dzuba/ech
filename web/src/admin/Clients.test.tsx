@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeAdminClients, normalizeClientCard } from "../api/client";
+import { onProjectChanged } from "../api/events";
 import { ApiRequestError, type Api } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import Clients from "./Clients";
@@ -147,8 +148,8 @@ describe("Клиенты: список", () => {
   it("основное сразу: компания, домен, почта, способ входа, этап, источники, публикация", async () => {
     const row = item("1", { name: "Вентпром", site_url: "https://www.vent.ru/", stage: "analytics_connected", sources: { metrika: "ok", webmaster: "stale", gsc: "problem", ga4: "off" }, publish: "connected", plan: { title: "Старт" }, last_activity_at: new Date().toISOString() });
     mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
-    expect(await screen.findByRole("link", { name: "Вентпром" })).toBeTruthy();
-    expect(screen.getByText("vent.ru")).toBeTruthy(); // без схемы и www
+    expect(await screen.findByRole("link", { name: "vent.ru" })).toBeTruthy();
+    expect(screen.getByText("Вентпром")).toBeTruthy(); // крупно домен без схемы и www, имя проекта рядом
     expect(screen.getByText("owner@example.test")).toBeTruthy();
     expect(screen.getByText("Вход: Почта и одноразовый код")).toBeTruthy();
     expect(screen.getAllByText("Аналитика подключена").length).toBeGreaterThan(0);
@@ -199,11 +200,11 @@ describe("Клиенты: список", () => {
     fireEvent.submit(screen.getByRole("search"));
     expect(await screen.findByText("Никого не нашли")).toBeTruthy();
     expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: "vent", offset: 0 }));
-    expect(screen.getByTestId("where").textContent).toBe("/admin/clients?q=vent");
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients?q=vent&tab=all");
     listClients.mockResolvedValue(list([item("1")]));
     fireEvent.click(screen.getByRole("button", { name: "Сбросить поиск и фильтры" }));
     expect(await screen.findByText("Клиент 1")).toBeTruthy();
-    expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients?tab=all");
   });
 
   it("после Enter отложенный поиск не заменяет следующую навигацию", async () => {
@@ -213,7 +214,7 @@ describe("Клиенты: список", () => {
     try {
       fireEvent.change(screen.getByRole("searchbox"), { target: { value: "vent" } });
       await act(async () => { fireEvent.submit(screen.getByRole("search")); });
-      expect(screen.getByTestId("where").textContent).toBe("/admin/clients?q=vent");
+      expect(screen.getByTestId("where").textContent).toBe("/admin/clients?q=vent&tab=all");
       await act(async () => {
         fireEvent.change(screen.getByLabelText("Сортировка"), { target: { value: "email:asc" } });
       });
@@ -269,7 +270,7 @@ describe("Клиенты: список", () => {
     render(
       <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(me), listClients: vi.fn().mockResolvedValue(list([item("1"), item("2")])), listPaymentClients: vi.fn().mockResolvedValue({ total: 2, items: [fin] }) } as unknown as Api}>
         <SessionProvider>
-          <MemoryRouter initialEntries={["/admin/clients"]}>
+          <MemoryRouter initialEntries={["/admin/clients?tab=all"]}>
             <Routes>
               <Route path="/admin/clients/*" element={<Clients />} />
             </Routes>
@@ -292,7 +293,7 @@ describe("Клиенты: список", () => {
       render(
         <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(me), listClients: vi.fn().mockResolvedValue(list(rows)), listPaymentClients: vi.fn().mockResolvedValue({ total: 0, items: [] }), listTariffs: vi.fn().mockResolvedValue(plans), ...extra } as unknown as Api}>
           <SessionProvider>
-            <MemoryRouter initialEntries={["/admin/clients"]}>
+            <MemoryRouter initialEntries={["/admin/clients?tab=all"]}>
               <Routes>
                 <Route path="/admin/clients/*" element={<Clients />} />
               </Routes>
@@ -359,7 +360,7 @@ describe("Клиенты: список", () => {
       render(
         <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(clientsOnly), listClients: vi.fn().mockResolvedValue(list([item("1")])), listTariffs } as unknown as Api}>
           <SessionProvider>
-            <MemoryRouter initialEntries={["/admin/clients"]}>
+            <MemoryRouter initialEntries={["/admin/clients?tab=all"]}>
               <Routes>
                 <Route path="/admin/clients/*" element={<Clients />} />
               </Routes>
@@ -562,7 +563,8 @@ describe("Клиенты: карточка", () => {
       ],
       publish: { state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, blog_place: null },
     });
-    expect(await screen.findByRole("heading", { name: "Ромашка" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "a.ru" })).toBeTruthy();
+    expect(screen.getAllByText("Ромашка").length).toBeGreaterThan(0);
     expect(screen.getByText("Подключение Метрики требует действия клиента")).toBeTruthy();
     // решение 926: аналитика и публикация своими строками, неподключенный блог не заслоняет Метрику
     const an = document.querySelector('[data-next="analytics"]') as HTMLElement;
@@ -618,7 +620,7 @@ describe("Клиенты: карточка", () => {
   it("ход работы не прочитался: «нет данных», остальная карточка видна", async () => {
     openCard(item("6", { name: "Без хода" }), {}, { progress: null });
     expect(await screen.findByText("Ход работы не прочитался: нет данных. Откройте карточку позже.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Без хода" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "a.ru" })).toBeTruthy();
   });
 
   it("почты нет: честный баннер, просьба клиенту и копирование", async () => {
@@ -664,7 +666,7 @@ describe("Клиенты: карточка", () => {
   it("клиента нет: понятное сообщение и возврат к списку", async () => {
     mount({ getClientOverview: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)) }, "/admin/clients/zzz");
     expect(await screen.findByText("Такого клиента нет")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "← Все клиенты" }).getAttribute("href")).toBe("/admin/clients#all-clients");
+    expect(screen.getByRole("link", { name: "← Все клиенты" }).getAttribute("href")).toBe("/admin/clients?tab=all");
   });
 
   it("закрытый раздел в карточке", async () => {
@@ -673,10 +675,10 @@ describe("Клиенты: карточка", () => {
   });
 
   it("нажатие на клиента в списке открывает карточку", async () => {
-    const row = item("5", { name: "Открой меня" });
+    const row = item("5", { name: "Открой меня", site_url: "https://open.example" });
     mount({ listClients: vi.fn().mockResolvedValue(list([row])), getClientOverview: vi.fn().mockResolvedValue(card(row)) });
-    fireEvent.click(await screen.findByRole("link", { name: "Открой меня" }));
-    expect(await screen.findByRole("heading", { name: "Открой меня" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("link", { name: "open.example" }));
+    expect(await screen.findByRole("heading", { name: "open.example" })).toBeTruthy();
     expect(screen.getByTestId("where").textContent).toBe("/admin/clients/5");
   });
 });
@@ -733,6 +735,27 @@ describe("Клиенты: действия в карточке", () => {
     expect(screen.getByText("ремонт сайта")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Снять паузу" }));
     await vi.waitFor(() => expect(resume).toHaveBeenCalledWith("7"));
+  });
+
+  it("метка «Тест»: ставится одной кнопкой, видна в карточке и так же снимается", async () => {
+    const setClientTest = vi.fn().mockResolvedValue(undefined);
+    const getClientOverview = vi.fn().mockResolvedValueOnce(card(row())).mockResolvedValue(card(row({ test: true })));
+    const reread = vi.fn();
+    const off = onProjectChanged(reread);
+    mount({ getClientOverview, setClientTest }, "/admin/clients/7");
+    fireEvent.click(await screen.findByRole("button", { name: "Отметить тестовым" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Снять метку" }));
+    await waitFor(() => expect(reread).toHaveBeenCalledTimes(2)); // переключатель сайтов перечитывает метки
+    off();
+    expect(setClientTest.mock.calls).toEqual([["7", true], ["7", false]]);
+    expect(screen.getByText("Тест")).toBeTruthy();
+  });
+
+  it("метку сохранить не удалось: ошибка словами, кнопка снова доступна", async () => {
+    openCard(row(), { setClientTest: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    fireEvent.click(await screen.findByRole("button", { name: "Отметить тестовым" }));
+    expect((await screen.findAllByText(/связ/i)).length).toBeGreaterThan(0);
+    expect((screen.getByRole("button", { name: "Отметить тестовым" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("slug виден, у обычного админа кнопки переименования нет", async () => {
@@ -806,7 +829,7 @@ describe("Клиенты: владелец, почта, контакт и дуб
 
   it("без дублей фильтра «Возможные дубли» нет: таблица не перегружена", async () => {
     mount({ listClients: vi.fn().mockResolvedValue(list([item("33")])) });
-    expect(await screen.findByRole("link", { name: "Клиент 33" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "a.ru" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: /Возможные дубли/ })).toBeNull();
   });
 
@@ -869,7 +892,7 @@ describe("Клиенты: владелец, почта, контакт и дуб
   });
 });
 
-describe("Клиенты: один экран вместо четырех (Issue #1206)", () => {
+describe("Клиенты: один список вместо четырех подряд", () => {
   const me = { user: { id: "u", display_name: "Помощник", yandex_login: "helper", email: null, yandex_linked: true }, client: { id: "a", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: ["clients"], connections: [], site: null };
   const project = (id: string) => ({ id, name: id, slug: id, role: "owner", site_url: `https://${id}.example`, current: id === "a" });
   const services = { yandex: "off", google: "off", site: "off", telegram: "off", vk: "off" };
@@ -890,39 +913,108 @@ describe("Клиенты: один экран вместо четырех (Issue
       </SessionProvider>
     </ApiProvider>,
   );
-  const all = () => screen.getByRole("heading", { name: "Все клиенты Echo AI" }).closest("details")!;
+  const tabs = () => within(screen.getByRole("group", { name: "Какой список показать" }));
+  const chosen = () => tabs().getAllByRole("button").find((b) => b.getAttribute("aria-pressed") === "true")?.getAttribute("aria-label")?.replace(/ \d+$/, "");
+  const attention = (queue: unknown[]) => vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], limit: 200, queue });
+  const stall = (id: string, step: string, over = {}) => ({ client_id: id, client_name: id, site_url: `https://${id}.example`, step, title: `Шаг ${step}`, text: "", who: "client", hours: 96, ...over });
 
-  it("свои сайты сразу, первыми те, где нужно действие; список всех клиентов свернут", async () => {
-    open("/admin/clients");
+  it("сначала свои сайты, первыми те, где нужно действие; других списков на экране нет", async () => {
+    open("/admin/clients", { listAttention: attention([stall("a", "x")]) });
     await waitFor(() => expect(screen.getAllByRole("article").map((el) => el.getAttribute("aria-label"))).toEqual(["Сайт c.example", "Сайт b.example", "Сайт a.example"]));
-    expect(all().open).toBe(false);
+    expect(chosen()).toBe("Мои сайты");
+    expect(screen.queryByRole("heading", { name: "Все клиенты Echo AI" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Что стоит по клиентам" })).toBeNull();
   });
 
-  it("в заголовке свернутого списка число клиентов и новые за неделю; без новых метки нет", async () => {
-    const { unmount } = open("/admin/clients", { listClients: vi.fn().mockResolvedValue(normalizeAdminClients({ ...list([item("1")]), total: 12, new: 1 })) });
-    await waitFor(() => expect(all().querySelector("summary")?.textContent).toBe("Все клиенты Echo AI12Новых за неделю: 1"));
-    expect(all().open).toBe(false);
+  it("«Что стоит»: клиент один раз со всеми остановками, самый давний первым; число на вкладке это клиенты", async () => {
+    open("/admin/clients", { listAttention: attention([stall("b", "x"), stall("a", "x", { hours: 5, who: "team" }), stall("b", "y", { hours: 3 })]) });
+    fireEvent.click(await screen.findByRole("button", { name: "Что стоит 2" }));
+    const box = within(await screen.findByRole("region", { name: "Что стоит по клиентам" }));
+    expect(box.getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["b.example", "/admin/clients/b"], ["a.example", "/admin/clients/a"]]);
+    expect(box.getByText("4 дн.")).toBeTruthy();
+    expect(box.getAllByText("Ждем клиента")).toHaveLength(2);
+    expect(box.getByText("За нами")).toBeTruthy();
+    expect(screen.queryByRole("article")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Ждет решения" })).toBeNull(); // очередь это не решения
+  });
+
+  it("ничего не стоит и очередь не загрузилась это разные ответы", async () => {
+    const { unmount } = open("/admin/clients?tab=stalls", { listAttention: attention([]) });
+    expect(await screen.findByText("По клиентам ничего не стоит.")).toBeTruthy();
     unmount();
-    open("/admin/clients", { listClients: vi.fn().mockResolvedValue(normalizeAdminClients({ ...list([item("1")]), total: 12, new: 0 })) });
-    await waitFor(() => expect(all().querySelector("summary")?.textContent).toBe("Все клиенты Echo AI12"));
+    open("/admin/clients?tab=stalls", { listAttention: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    expect(await screen.findByText(/«Что стоит» не загрузилось/)).toBeTruthy();
   });
 
-  it("«Назад» из карточки возвращает список всех клиентов открытым", async () => {
+  it("на вкладке число клиентов, у списка новые за неделю; без новых метки нет", async () => {
+    const { unmount } = open("/admin/clients?tab=all", { listClients: vi.fn().mockResolvedValue(normalizeAdminClients({ ...list([item("1")]), total: 12, new: 1 })) });
+    expect(await screen.findByRole("button", { name: "Все клиенты 12" })).toBeTruthy();
+    expect(screen.getByText("Новых за неделю: 1")).toBeTruthy();
+    unmount();
+    open("/admin/clients?tab=all", { listClients: vi.fn().mockResolvedValue(normalizeAdminClients({ ...list([item("1")]), total: 12, new: 0 })) });
+    await screen.findByRole("button", { name: "Все клиенты 12" });
+    expect(screen.queryByText(/Новых за неделю/)).toBeNull();
+  });
+
+  it("«Назад» из карточки возвращает на ту же вкладку", async () => {
     open("/admin/clients", { getClientOverview: vi.fn().mockResolvedValue(card(item("1"))) });
-    await screen.findByRole("link", { name: "Клиент 1" });
-    all().open = true;
-    fireEvent(all(), new Event("toggle"));
-    fireEvent.click(screen.getByRole("link", { name: "Клиент 1" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Все клиенты 1" }));
+    fireEvent.click(await screen.findByRole("link", { name: "a.ru" }));
     await screen.findByRole("link", { name: "← Все клиенты" });
     fireEvent.click(screen.getByRole("button", { name: "История назад" }));
-    await screen.findByRole("heading", { name: "Все клиенты Echo AI" });
-    expect(all().open).toBe(true);
+    expect(await screen.findByRole("heading", { name: "Все клиенты Echo AI" })).toBeTruthy();
+    expect(chosen()).toBe("Все клиенты");
   });
 
-  it.each(["?q=вент", "?problem=1", "#all-clients"])("адрес %s открывает список всех клиентов сразу", async (tail) => {
+  it.each(["?q=вент", "?problem=1", "#all-clients", "?tab=all"])("адрес %s открывает список всех клиентов сразу", async (tail) => {
     open("/admin/clients" + tail);
-    await screen.findByRole("link", { name: "Клиент 1" });
-    expect(all().open).toBe(true);
+    await screen.findByRole("link", { name: "a.ru" });
+    expect(chosen()).toBe("Все клиенты");
+  });
+
+  it("поиск по прежней ссылке стерли: список остается, а не сменяется своими сайтами", async () => {
+    open("/admin/clients?q=вент");
+    fireEvent.change(await screen.findByPlaceholderText(/^Поиск:/), { target: { value: "" } });
+    fireEvent.submit(screen.getByRole("search"));
+    await screen.findByRole("link", { name: "a.ru" });
+    expect(chosen()).toBe("Все клиенты");
+  });
+
+  it("набрали поиск и сразу ушли на другую вкладку: она остается открытой, поиск не теряется", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1")]));
+    open("/admin/clients?tab=all", { listClients });
+    fireEvent.change(await screen.findByPlaceholderText(/^Поиск:/), { target: { value: "vent" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Что стоит/ }));
+    await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: "vent" })));
+    expect(chosen()).toBe("Что стоит");
+  });
+
+  it("в списке видно, кто ведет сайт, какой наш и какой тестовый; себя не подписываем", async () => {
+    const staff = (name: string | null, email: string) => ({ ...owner, name, email, is_staff: true });
+    const rows = [item("1", { site_url: "https://one.example", owner: staff("Дарина", "d@example.test"), test: true }), item("2", { site_url: "https://two.example", internal: true, owner: staff("Дарина", "d@example.test") }),
+      item("3", { site_url: "https://three.example", owner: staff("Я", "me@example.test") }), item("4", { site_url: "https://four.example", owner: staff(null, "helper@example.test") })];
+    open("/admin/clients?tab=all", { me: vi.fn().mockResolvedValue({ ...me, projects: [{ ...project("a"), id: "3" }] }), listClients: vi.fn().mockResolvedValue(normalizeAdminClients(list(rows))) });
+    const tags = async (site: string) => [...(await screen.findByRole("link", { name: site })).closest("td")!.querySelectorAll(".badge")].map((b) => b.textContent);
+    expect(await tags("one.example")).toEqual(["Тест", "Ведет Дарина"]);
+    expect(await tags("two.example")).toEqual(["Наш сайт"]);
+    expect(await tags("three.example")).toEqual([]);
+    expect(await tags("four.example")).toEqual(["Ведет helper"]); // имени нет: начало почты, как в «Моих сайтах»
+  });
+
+  it("новая заявка на удаление видна сверху ссылкой, одобренная только у срока удаления", async () => {
+    const deletions = (over: Record<string, number>, delete_near = false) => vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0, ...over }, response_working_days: 10, can_decide: false,
+      items: [{ id: "d", client_id: "1", client_name: "К", status: over.new ? "new" : "approved", created_at: "2026-12-19T10:00:00Z", due_on: "2026-12-20", overdue: true, decided_at: null, note: null, client_ref: null, brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: over.new ? null : "2027-01-18", delete_near, hold: null }] });
+    const { unmount } = open("/admin/clients", { listDeletionRequests: deletions({ new: 1 }) });
+    expect(await screen.findByText(/Новых заявок на удаление данных: 1/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: "Разобрать" }));
+    await waitFor(() => expect(document.querySelector<HTMLDetailsElement>("#deletion")!.open).toBe(true));
+    unmount();
+    const plain = open("/admin/clients", { listDeletionRequests: deletions({ approved: 1 }) });
+    expect(await screen.findByText("Одобрено: 1")).toBeTruthy();
+    expect(screen.queryByText(/Новых|Подходит срок/)).toBeNull(); // прошел срок ответа, а не срок удаления
+    plain.unmount();
+    open("/admin/clients", { listDeletionRequests: deletions({ approved: 1 }, true) });
+    expect(await screen.findByText(/^Подходит срок удаления по одобренным заявкам: 1, выполнить до 18\.01\.2027\./)).toBeTruthy();
   });
 });
 
@@ -935,13 +1027,13 @@ it("переходит из списка клиента к обслуживан�
     <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(me), listClients: vi.fn().mockResolvedValue(list([row])),
       getClientOverview: vi.fn().mockResolvedValue(card(row)), getServicePackage, getServiceActivation } as unknown as Api}>
       <SessionProvider>
-        <MemoryRouter initialEntries={["/admin/clients"]}>
+        <MemoryRouter initialEntries={["/admin/clients?tab=all"]}>
           <Routes><Route path="/admin/clients/*" element={<Clients />} /></Routes>
         </MemoryRouter>
       </SessionProvider>
     </ApiProvider>,
   );
-  fireEvent.click(await screen.findByRole("link", { name: "Клиент service" }));
+  fireEvent.click(await screen.findByRole("link", { name: "a.ru" }));
   fireEvent.click(await screen.findByRole("button", { name: "Настроить" }));
   expect(await screen.findByText("Сайт клиента: https://a.ru")).toBeTruthy();
   expect(getServicePackage).toHaveBeenCalledWith("service");

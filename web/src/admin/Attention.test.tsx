@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,16 +58,14 @@ describe("экран «Ждет решения»", () => {
     expect(a.getAttribute("target")).toBe("_blank");
   });
 
-  it("очередь показывает пункт с возрастом и кто действует", async () => {
-    const row = { client_id: "c1", client_name: "Кухни на заказ", step: "published", title: "Статьи выходят на сайте", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 };
-    const response = normalizeAdminAttention({ ...data([]), queue: [row, { ...row, client_id: "c2", client_name: "Свежий", hours: 5 }, { step: "broken" }] });
-    expect(response.queue).toHaveLength(2);
-    show({}, response);
-    const section = await screen.findByRole("region", { name: "Очередь: что стоит по клиентам" });
-    expect(section.textContent).toContain("4 дн.");
-    expect(section.textContent).toContain("5 ч");
-    expect(section.textContent).toContain("Клиент");
-    expect(within(section).getByRole("link", { name: "Кухни на заказ" }).getAttribute("href")).toBe("/admin/clients/c1");
+  it("очередь по клиентам решением не считается: раздела нет, данные уходят вкладке «Что стоит»", async () => {
+    const row = { client_id: "c1", client_name: "Кухни на заказ", site_url: "https://kuhni.example", step: "published", title: "Статьи выходят на сайте", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 };
+    const response = normalizeAdminAttention({ ...data([]), queue: [row, { step: "broken" }] });
+    expect(response.queue).toEqual([row]);
+    const onLoaded = vi.fn();
+    render(<MemoryRouter><ApiProvider api={{ listAttention: vi.fn().mockResolvedValue({ ...response, counts_incomplete: false }) } as unknown as Api}><Attention onLoaded={onLoaded} /></ApiProvider></MemoryRouter>);
+    await waitFor(() => expect(onLoaded).toHaveBeenCalledWith(expect.objectContaining({ queue: [row] })));
+    expect(screen.queryByRole("heading", { name: "Ждет решения" })).toBeNull();
   });
 
   it("пусто: раздела на экране нет", async () => {
@@ -78,7 +76,8 @@ describe("экран «Ждет решения»", () => {
 
   it("пришли по ссылке из оповещения, а решений уже нет: одна строка об этом", async () => {
     show({}, data([]), "/admin/clients#decisions");
-    expect((await screen.findByRole("status")).textContent).toBe("В «Ждет решения» сейчас пусто.");
+    expect((await screen.findByRole("status")).textContent).toBe("В «Ждет решения» сейчас пусто. Что стоит по клиентам");
+    expect(screen.getByRole("link", { name: "Что стоит по клиентам" }).getAttribute("href")).toBe("/admin/clients?tab=stalls");
   });
 
   it("сбой по ссылке #decisions: после «Повторить» раздел открыт, без ссылки свернут", async () => {

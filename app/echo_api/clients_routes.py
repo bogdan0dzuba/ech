@@ -9,7 +9,7 @@ import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, StrictStr
+from pydantic import BaseModel, StrictBool, StrictStr
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -88,6 +88,7 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "plan": None if r["plan"] is None else {k: r["plan"][k] for k in (
                 "title", "kind", "started_on", "ends_on", "days_left", "articles_per_month")},
             "internal": r["internal"],
+            "test": r["test"],  # тестовый проект команды: метка для списков, работу проекта не меняет
             "commerce": ("registered" if unissued.get(_id) == "pending" else "ended")
             if _id in unissued else r["commerce"],
             **({"domain_move": unissued[_id]} if _id in unissued else {}),
@@ -196,12 +197,30 @@ def put_contacts(client_id: str, body: ContactsIn, admin: Admin = Depends(requir
     return {"contacts": client_contacts.contacts(client), "changed": changed}
 
 
-def _client(db: Session, client_id: str) -> Client:
+class TestIn(BaseModel):
+    test: StrictBool
+
+
+@router.post("/clients/{client_id}/test")
+def put_test(client_id: str, body: TestIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Метка «тестовый проект»: списки команды ставят его отдельно от клиентов, очередь застоев его не считает.
+    Работу проекта (статьи, публикации, аналитику) метка не меняет и снимается так же."""
+    client = _client(db, client_id, lock=True)
+    if client.status == "deleted":
+        raise HTTPException(409, "client_deleted")
+    if client.test != body.test:
+        client.test = body.test
+        access.audit(db, admin.user, "client.test", client.id, test=body.test)
+        db.commit()
+    return {"test": client.test}
+
+
+def _client(db: Session, client_id: str, lock: bool = False) -> Client:
     try:
         cid = uuid.UUID(client_id)
     except ValueError:
         raise HTTPException(404, "not_found") from None
-    client = db.get(Client, cid, populate_existing=True)
+    client = db.get(Client, cid, populate_existing=True, with_for_update=lock)
     if client is None:
         raise HTTPException(404, "not_found")
     return client

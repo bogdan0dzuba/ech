@@ -105,8 +105,6 @@ export const WORK_NAV: NavItem[] = [
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
-  // правила улучшения статей на вымышленных примерах (Issue #859): раздел «Клиенты»
-  { to: "/admin/article-rules", label: "Улучшение статей", icon: ICONS.log, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
   { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
   { to: "/admin/leads", label: "Заявки аудита", icon: ICONS.users, section: "leads" },
@@ -146,7 +144,7 @@ function ClientNav({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 const ADMIN_GROUPS = [
-  { name: "Управление", paths: ["/admin/clients", "/admin/article-rules", "/admin/finance"] },
+  { name: "Управление", paths: ["/admin/clients", "/admin/finance"] },
   { name: "Продажи", paths: ["/admin/leads"] },
   { name: "Система", paths: ["/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
 ];
@@ -520,7 +518,8 @@ export default function Layout() {
                   <button className="btn sm" onClick={() => setUnsaved(null)}>Понятно</button>
                 </Banner>
               )}
-              {hasProject && !selected.team && <SiteOffBanner />}
+              {/* Полосы об одном сайте в управлении не к месту: там все сайты сразу, и непонятно, о каком речь. */}
+              {hasProject && !inAdmin && !selected.team && <SiteOffBanner />}
               {!selected.team && !onOverview && (promotion === "setup" || promotion === "awaiting_payment") && (
                 <Banner kind="info">
                   {promotion === "setup"
@@ -537,7 +536,7 @@ export default function Layout() {
               {!selected.team && !onOverview && promotion === "paused" && (
                 <Banner kind="warn">Продвижение приостановлено. Новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
               )}
-              {hasProject && !selected.team && <ReconnectBanner />}
+              {hasProject && !inAdmin && !selected.team && <ReconnectBanner />}
               {!selected.team && <AuditPendingClaim />}
               {/* экраны другого проекта и вход в поддержку или выход из нее монтируют экраны заново: данные прежнего
                   кабинета не остаются на странице (решение 107, Issue #623) */}

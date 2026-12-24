@@ -135,13 +135,13 @@ describe("Мои сайты", () => {
     });
   });
 
-  it("показывает общий сайт первым и открывает его без смены проекта", async () => {
-    const api = fixture();
+  it("общий сайт стоит среди «Наших» и открывается без смены проекта", async () => {
+    const api = fixture(10, "admin");
     const team: Project = { ...next, role: "team_viewer", team_shared: true };
     api.listProjects.mockResolvedValueOnce({ projects: [own, shared, team], current: own.id, limit: 10 });
     mount(api, "/sites");
     const card = await screen.findByRole("article", { name: "Сайт new.ru" });
-    expect(screen.getAllByRole("article")[0]).toBe(card);
+    expect(card.closest(".stack")!.contains(screen.getByRole("heading", { name: "Наши сайты" }))).toBe(true);
     await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
     expect(await screen.findByText("Обзор p3")).toBeTruthy();
     expect(api.selectProject).not.toHaveBeenCalled();
@@ -154,8 +154,8 @@ describe("Мои сайты", () => {
     api.listProjects.mockResolvedValue({ projects: [own, led], current: own.id, limit: 10 });
     api.sitesOverview.mockResolvedValue([{ ...p3sum, group: "act", next: { code: "ask_access", who: "me", reason: null, count: null, date: null }, services: { ...p3sum.services, yandex: "act" } }]);
     mount(api, "/sites");
-    expect(await screen.findByRole("heading", { name: "Ведут другие администраторы" })).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: /Общи/ })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Сайты клиентов" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Наши сайты" })).toBeNull();
     const card = screen.getByRole("article", { name: "Сайт new.ru" });
     expect(await within(card).findByText("Нет доступа к Яндексу")).toBeTruthy();
     expect(within(card).getByText("Ведет Анна")).toBeTruthy();
@@ -165,6 +165,27 @@ describe("Мои сайты", () => {
     expect(await screen.findByText("Обзор p3")).toBeTruthy();
     expect(api.selectProject).not.toHaveBeenCalled();
     expect(activeProject()).toBe("p1");
+  });
+
+  it("команде клиенты, наши и тестовые сайты стоят отдельно; тестовые свернуты, в дела не идут, поиск их находит", async () => {
+    const api = fixture(10, "admin");
+    const site = (id: string, over: Partial<Project> = {}): Project => ({ ...own, id, name: id, site_url: `https://${id}.example`, current: false, ...over });
+    const all = [site("team", { role: "team_viewer", team_shared: true }), site("mine", { current: true }), site("inner", { internal: true }), site("probe", { test: true, internal: true }),
+      site("led", { role: "team_viewer", lead: "Анна" }), site("guest", { role: "member" }), site("more")];
+    api.listProjects.mockResolvedValue({ projects: all, current: "mine", limit: 10 });
+    api.sitesOverview.mockResolvedValue(all.map((p) => ({ ...summaryOf(p), group: p.id === "probe" ? "act" : "run" }) as SiteSummary));
+    mount(api, "/sites");
+    const names = (heading: string) => within(screen.getByRole("heading", { name: heading }).closest(".stack, details") as HTMLElement).getAllByRole("article", { hidden: true }).map((x) => x.getAttribute("aria-label"));
+    await screen.findByRole("heading", { name: "Сайты клиентов" });
+    expect(names("Сайты клиентов")).toEqual(["Сайт mine.example", "Сайт led.example", "Сайт guest.example", "Сайт more.example"]);
+    expect(names("Наши сайты")).toEqual(["Сайт team.example", "Сайт inner.example"]);
+    expect(names("Тестовые")).toEqual(["Сайт probe.example"]);
+    const tests = screen.getByRole("heading", { name: "Тестовые" }).closest("details")!;
+    expect(tests.open).toBe(false);
+    expect(within(tests).getByText("Тест")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Нужно действие/ })).toBeNull();
+    await userEvent.type(screen.getByRole("searchbox", { name: "Найти сайт" }), "probe");
+    expect(tests.open).toBe(true);
   });
 
   it("внутренний сайт компании не попадает в «Нужно действие» у того, кто его не ведет", async () => {

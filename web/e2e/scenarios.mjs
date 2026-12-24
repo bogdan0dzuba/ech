@@ -1243,7 +1243,7 @@ export const scenarios = {
     await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
     const widths = [375, 768, 1024, 1280, 1440, 1920];
     for (const [path, head, hold] of [
-      ["/admin/clients#all-clients", "Клиенты", "ВентПром (демо)"],
+      ["/admin/clients?tab=all", "Клиенты", "ventprom.example"],
       ["/admin/finance/payments", "Финансы", "ВентПром (демо)"],
     ]) {
       await go(path);
@@ -1279,8 +1279,10 @@ export const scenarios = {
     // На любой ширине без горизонтальной прокрутки страницы и без элементов, вышедших за рамку.
     await go("/?mock=admin&mock_login=1");
     await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
-    await go("/admin/clients#all-clients");
-    await page.getByRole("link", { name: "ВентПром (демо)" }).waitFor();
+    // Крупно в строке домен, он у дублей один: строку находим по имени проекта рядом
+    const clientRow = (name) => page.locator("tr", { hasText: name }).locator("a.cl-name");
+    await go("/admin/clients?tab=all");
+    await clientRow("ВентПром (демо)").waitFor();
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в списке видна почта владельца");
     // состояния почты владельца (решение 949): не указана, ждет кода, только из Яндекс ID
     check((await page.getByText("Почта не указана").count()) >= 1, "у клиента без почты так и написано");
@@ -1337,17 +1339,17 @@ export const scenarios = {
     };
     await waitClients("поиск в адресе", page.waitForURL((url) => url.searchParams.get("q") === "ventprom"));
     await waitClients("результат поиска", page.getByText(/Найдено: 1 из \d+/).waitFor());
-    check((await page.getByRole("link", { name: "Echo AI (демо)" }).count()) === 0, "поиск скрыл остальных");
+    check((await clientRow("Echo AI (демо)").count()) === 0, "поиск скрыл остальных");
     await page.getByRole("button", { name: "Сбросить", exact: true }).click();
     await waitClients("сброс поиска", page.waitForURL((url) => url.pathname === "/admin/clients" && !url.searchParams.has("q")));
-    await waitClients("полный список", page.getByRole("link", { name: "Echo AI (демо)" }).waitFor());
+    await waitClients("полный список", clientRow("Echo AI (демо)").waitFor());
     check((await search.inputValue()) === "", "после сброса поиск пуст");
     // На телефоне после сброса список меняет высоту. Ссылка должна быть видна между панелями навигации.
-    const clientLink = page.getByRole("link", { name: "ВентПром (демо)", exact: true });
+    const clientLink = clientRow("ВентПром (демо)");
     await clientLink.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
     await clientLink.click();
     await waitClients("открытие клиента", page.waitForURL((url) => url.pathname === "/admin/clients/c2"));
-    await page.getByRole("heading", { name: "ВентПром (демо)", level: 1 }).waitFor();
+    await page.getByRole("heading", { name: "ventprom.example", level: 1 }).waitFor();
     await page.getByText("Что дальше").first().waitFor();
     // ход работы (client_progress): что мешает сейчас и кто действует, шаги по порядку
     check(await page.getByRole("list", { name: "Что мешает сейчас" }).isVisible(), "ход работы: что мешает сейчас");
@@ -1361,16 +1363,15 @@ export const scenarios = {
     check(await page.getByRole("button", { name: "Войти как поддержка" }).isVisible(), "действия в карточке");
     await shot("clients-card");
     await go("/admin/clients/c1");
-    await page.getByRole("heading", { name: "Echo AI (демо)", level: 1 }).waitFor();
+    await page.getByRole("heading", { name: "echo-ai.tech", level: 1 }).waitFor();
     check(await page.getByText(/Почты владельца у нас нет/).first().isVisible(), "нет почты: честное предупреждение");
     check(await page.getByText("Как решить").first().isVisible(), "дубль: сравнение и порядок решения в карточке");
     for (const w of [375, 768, 1024, 1440]) {
       await page.setViewportSize({ width: w, height: 900 });
       await afterResize(page);
-      for (const path of ["/admin/clients#all-clients", "/admin/clients/c2"]) {
+      for (const path of ["/admin/clients?tab=all", "/admin/clients/c2"]) {
         await go(path);
-        // имя есть и в свернутых заявках на удаление над списком: ждем строку списка или заголовок карточки
-        await page.getByRole(path.endsWith("c2") ? "heading" : "link", { name: "ВентПром (демо)" }).first().waitFor();
+        await page.getByRole(path.endsWith("c2") ? "heading" : "link", { name: "ventprom.example" }).first().waitFor();
         const r = await page.evaluate(() => {
           const bad = [];
           const over = document.documentElement.scrollWidth - window.innerWidth;

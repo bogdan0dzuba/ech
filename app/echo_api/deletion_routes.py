@@ -32,7 +32,16 @@ from echo_api.database import get_db
 from echo_api.db_locks import person_first
 from echo_api.deletion_revoke import Gateways, revoke_all
 from echo_api.models import AuditLog, BriefExport, Client, DeletionRequest, now
-from echo_api.service_hold import DECISION_DAY, RESPONSE_WORKING_DAYS, due_on, processes, reason_for
+from echo_api.service_hold import (
+    DEADLINE_DAYS,
+    DEADLINE_WARNING_WORKING_DAYS,
+    DECISION_DAY,
+    RESPONSE_WORKING_DAYS,
+    due_on,
+    processes,
+    reason_for,
+    working_days_before,
+)
 
 WORD = "удалить"
 BACKUP_RETENTION_DAYS = 56  # docs/BACKUP.md, «Хранение»: копии старше 56 дней удаляются (prune)
@@ -187,9 +196,12 @@ def admin_view(row: DeletionRequest, client_name: str | None, today: date, copie
                client_status: str | None = None, at: datetime | None = None, site_off: bool = False) -> dict:
     """Строка заявки для админки. Для действующей заявки: когда наступает `deletion_overdue` (первый день после срока
     ответа), срок решения (18-й день от подачи) и что у клиента стоит и еще работает (`hold`, docs/DATA-DELETION.md,
-    раздел 4.1). Названия процессов закрытые коды, подписи на экране."""
+    раздел 4.1). Названия процессов закрытые коды, подписи на экране. Для одобренной: срок удаления (30 дней от подачи,
+    это не срок ответа) и пора ли напоминать о нем, условие то же, что у оповещения `deadline_near`."""
     active = row.status in ACTIVE and row.client_id is not None
     created = row.created_at.astimezone(UTC).date()
+    delete_by = created + timedelta(days=DEADLINE_DAYS) if active and row.status == "approved" else None
+    near = delete_by is not None and today >= working_days_before(delete_by, DEADLINE_WARNING_WORKING_DAYS)
     hold = None
     if active:
         hold = processes(reason_for(client_status, [(row.status, row.created_at)], at, site_off=site_off))
@@ -198,6 +210,8 @@ def admin_view(row: DeletionRequest, client_name: str | None, today: date, copie
             "due_on": due_on(row.created_at).isoformat(), "overdue": overdue(row, today),
             "overdue_from": (due_on(row.created_at) + timedelta(days=1)).isoformat() if row.status == "new" else None,
             "decision_due_on": (created + timedelta(days=DECISION_DAY)).isoformat() if active else None,
+            "delete_by": delete_by.isoformat() if delete_by else None,
+            "delete_near": near,
             "hold": hold,
             "decided_at": row.decided_at.isoformat() if row.decided_at else None, "note": row.note,
             "brief_copies": (copies or {}).get(row.client_ref, 0),

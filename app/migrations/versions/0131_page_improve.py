@@ -3,8 +3,8 @@
 Только добавляющая: прежний код таблицу не знает, а колонка заполняется значением по умолчанию.
 Откат удаляет историю улучшений; сами правки, их запросы и возврат остаются в page_edit.
 
-Revision ID: 0130
-Revises: 0129
+Revision ID: 0131
+Revises: 0130
 Create Date: 2026-12-24
 """
 from typing import Sequence, Union
@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0130'
-down_revision: Union[str, Sequence[str], None] = '0129'
+revision: str = '0131'
+down_revision: Union[str, Sequence[str], None] = '0130'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

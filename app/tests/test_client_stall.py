@@ -6,13 +6,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from helpers import sign_in
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from test_strategy_api import client_of, sign_boss
 from test_strategy_generation_input import H
 
-from echo_api import alerts, client_stall, domain_moves
+from echo_api import alerts, client_overview, client_stall, domain_moves
 from echo_api.database import session_factory
-from echo_api.models import Client, PlatformAuditLog, Site, TeamAlertChat
+from echo_api.models import Brief, Client, PlatformAuditLog, Site, TeamAlertChat
 from echo_api.notify import sender
 
 T0 = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
@@ -509,6 +509,31 @@ def test_queue_is_in_admin_attention(web, db, gw, monkeypatch):
     assert r.status_code == 200, r.text
     mine = [x for x in r.json()["queue"] if x["client_id"] == str(cid)]
     assert mine and all(x["hours"] >= 25 for x in mine)
+
+
+def test_test_projects_and_empty_staff_projects_are_not_in_queue(web, db, gw, monkeypatch):
+    cid = new_client(web, db)
+    db.add(Site(client_id=cid, url="https://proba.example"))
+    db.commit()
+    boss = sign_boss(gw, monkeypatch)  # вход сотрудника создает ему пустой проект
+    empty = db.scalar(select(Client.id).where(Client.id != cid))
+    box = Box()
+    go(box, T0)
+    queue = client_stall.queue(db, T0)
+    assert {(x["client_id"], x["site_url"]) for x in queue} == {(str(cid), "https://proba.example")}
+    assert actions(db, empty) == []
+    db.add(Brief(client_id=empty, data={"niche": "кухни"}))  # бриф заполнен: проект уже не пустой
+    db.commit()
+    assert empty not in client_overview.not_client_ids(db)
+    db.execute(delete(Brief).where(Brief.client_id == empty))
+    db.commit()
+    assert boss.post(f"/api/admin/clients/{cid}/test", json={"test": True}, headers=H).status_code == 200
+    assert client_stall.queue(db, T0) == []  # сразу, до следующего расчета
+    go(box, T0 + timedelta(hours=100))
+    assert box.sent == [] and client_stall.open_stalls(db, [cid]) == {}
+    boss.post(f"/api/admin/clients/{cid}/test", json={"test": False}, headers=H)
+    go(box, T0 + timedelta(hours=101))  # метку сняли: отсчет заново
+    assert {x["hours"] for x in client_stall.queue(db, T0 + timedelta(hours=101))} == {0}
 
 
 def test_reason_change_before_alert_keeps_age_and_updates_text(web, db, gw, monkeypatch):

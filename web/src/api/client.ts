@@ -9,7 +9,6 @@ import {
   normalizeLedgerPage,
   normalizeOverview,
 } from "./ledger";
-import { normalizeArticleOpportunityExamples } from "./articleOpportunities";
 import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
   ANALYSIS_KEYS,
@@ -377,6 +376,8 @@ export function normalizeProject(raw: unknown): Project | null {
     role: r.role === "team_viewer" ? "team_viewer" : r.role === "owner" ? "owner" : "member",
     ...(r.team_shared === true ? { team_shared: true } : {}),
     ...(r.role === "team_viewer" && str(r.lead) ? { lead: str(r.lead) } : {}),
+    ...(r.test === true ? { test: true } : {}),
+    ...(r.internal === true ? { internal: true } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
     ...(r.role === "owner" && r.has_package === true ? { has_package: true } : {}),
@@ -1179,6 +1180,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
         }
       : null,
     internal: o.internal === true,
+    test: o.test === true,
     ...(o.domain_move === "pending" || o.domain_move === "cancelled" ? { domain_move: o.domain_move } : {}),
     ...(o.domain_move === "pending" && typeof o.domain_move_source_id === "string" ? {
       domain_move_source_id: o.domain_move_source_id, domain_move_source_deleted: o.domain_move_source_deleted === true,
@@ -1781,6 +1783,8 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
     brief_copies: countOr0(r.brief_copies),
     overdue_from: strOrNull(r.overdue_from),
     decision_due_on: strOrNull(r.decision_due_on),
+    delete_by: strOrNull(r.delete_by),
+    delete_near: r.delete_near === true,
     hold: normalizeHold(r.hold),
   };
 }
@@ -1892,7 +1896,7 @@ function normalizeQueueItem(raw: unknown): AdminQueueItem | null {
   const r = asObj(raw);
   const who = QUEUE_WHO.find((w) => w === r.who);
   if (!str(r.client_id) || !str(r.step) || !str(r.title) || !who) return null;
-  return { client_id: str(r.client_id), client_name: str(r.client_name), step: str(r.step), title: str(r.title), text: str(r.text), who, hours: countOr0(r.hours) };
+  return { client_id: str(r.client_id), client_name: str(r.client_name), site_url: strOrNull(r.site_url), step: str(r.step), title: str(r.title), text: str(r.text), who, hours: countOr0(r.hours) };
 }
 
 export function normalizeMailNotify(raw: unknown): MailNotify {
@@ -4517,6 +4521,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getAuditConsent: async () => normalizeAuditConsent(await must<unknown>("GET", "/api/admin/audit-consent")),
     setAuditConsent: async (version: string, confirmed: string[]) => normalizeAuditConsent(await must<unknown>("PUT", "/api/admin/audit-consent", { version, confirmed })),
     disableAuditConsent: async () => normalizeAuditConsent(await must<unknown>("POST", "/api/admin/audit-consent/off")),
+    setClientTest: async (clientId: string, test: boolean) => {
+      await must("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/test`, { test });
+    },
     pauseClientPublishing: async (clientId: string, reason: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/pause`, { reason });
     },
@@ -4549,7 +4556,6 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeAdminStrategyTopics(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/strategy-topics`)),
     getClientWebmasterQueries: async (clientId: string) =>
       normalizeAdminWebmasterQueries(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/webmaster-queries`)),
-    getArticleOpportunityExamples: async () => normalizeArticleOpportunityExamples(await must<unknown>("GET", "/api/admin/article-opportunities/examples")),
     getClientRepoAccess: async (clientId: string) =>
       normalizeAdminRepoAccess(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/repo-access`)),
     suggestClientRepoFormat: async (clientId: string) =>

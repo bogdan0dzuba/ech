@@ -9,6 +9,7 @@ import { decodeHost } from "../domain";
 import { googleVisible } from "../google";
 import { hasSection } from "../roles";
 import { Badge, fmtDate } from "../ui/kit";
+import { SiteTags } from "../ui/SiteTags";
 import { Segmented } from "../ui/Segmented";
 import { promotionLabel } from "./ProjectSwitcher";
 import { emptyOwn, SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
@@ -121,15 +122,20 @@ function SitesForAccount() {
   const limit = (list?.limit ?? 0) - hidden;
   const owned = projects.filter((p) => p.role === "owner");
   const member = projects.filter((p) => p.role === "member");
-  const team = projects.filter((p) => p.team_shared || (p.role === "team_viewer" && !p.lead));
-  const led = projects.filter((p) => p.lead);
+  // Команде нужны клиенты, а свои и тестовые сайты отдельно от них; владелец сайта видит прежние группы
+  const staff = me.platform_role !== "client";
+  const tests = projects.filter((p) => p.test);
+  const ours = projects.filter((p) => !p.test && (p.team_shared || p.internal || (p.role === "team_viewer" && !p.lead)));
+  const clients = projects.filter((p) => !p.test && !ours.includes(p));
   const firstSite = me.platform_role === "client" && owned.length === 1 && owned[0].id === me.client.id &&
     !owned[0].site_url && !member.length;
   const atLimit = list !== null && owned.length >= limit;
   const states = summary instanceof Map ? summary : null;
   // Сайты коллег в отборы не входят: «Нужно действие» это дела самого человека
-  const inGroup = (g: SiteGroup) => projects.filter((p) => p.role !== "team_viewer" && states?.get(p.id)?.group === g).length;
-  const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || (p.role !== "team_viewer" && states.get(p.id)?.group === filter));
+  // Тестовые тоже: они стоят отдельно и дел не прибавляют
+  const own = (p: Project) => p.role !== "team_viewer" && !p.test;
+  const inGroup = (g: SiteGroup) => projects.filter((p) => own(p) && states?.get(p.id)?.group === g).length;
+  const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || (own(p) && states.get(p.id)?.group === filter));
   const nothing = projects.length > 0 && !projects.some(visible);
   // Сайт коллеги добавить второй раз можно, как и раньше: решает сервер
   const matchingSite = duplicate ?? existingSite(projects.filter((p) => !p.lead), address);
@@ -284,20 +290,20 @@ function SitesForAccount() {
             const step: SiteStep | undefined = full && view && !full.action?.account ? { text: full.text } : full;
             const twin = host !== null && (list?.projects ?? []).filter((x) => address(x) === host).length > 1;
             return (
-              <article key={p.id} className={`site-row${site ? " site-row-full" : ""}`} tabIndex={-1}
+              <article key={p.id} className={`site-row${site ? " site-row-full" : ""}${p.lead ? " site-led" : ""}`} tabIndex={-1}
                 ref={(el) => { if (el) cards.current.set(p.id, el); else cards.current.delete(p.id); }}
                 aria-label={`Сайт ${shown ?? p.name}`}>
                 <div className="site-row-text">
                   <span className="site-name">{site
                     ? <button type="button" className="site-open" title="Открыть обзор" disabled={busy} onClick={() => void choose(p)}>{shown ?? p.name}</button>
-                    : <b>{shown ?? p.name}</b>}{p.id === me.client.id && <Badge tone="ok">Выбран</Badge>}</span>
+                    : <b>{shown ?? p.name}</b>}{p.id === me.client.id && <Badge tone="ok">Выбран</Badge>}<SiteTags test={p.test} lead={p.lead} /></span>
                   {step
                     ? <>
                       {(host === null || twin) && <span className="small muted">{host === null ? "Адрес не указан" : p.name}</span>}
                       <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span>
-                      {p.lead && <span className="small muted">Ведет {p.lead}</span>}
+                      {staff && p.role === "member" && <span className="small muted">Вы участник</span>}
                     </>
-                    : <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion, p.lead && `Ведет ${p.lead}`].filter(Boolean).join(" · ")}</span>}
+                    : <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion, staff && p.role === "member" && "Вы участник"].filter(Boolean).join(" · ")}</span>}
                 </div>
                 {site && facts(site, p)}
                 {site && <ul className="site-services" aria-label="Подключения">
@@ -379,10 +385,18 @@ function SitesForAccount() {
         {!ready && <p className="small muted" role="status">Проверяем, где нужно действие…</p>}
         {ready && nothing && <p className="small muted" role="status">Таких сайтов нет.</p>}
         {ready && <>
-        {team.length > 0 && group(team.length > 1 ? "Общие сайты команды" : "Общий сайт команды", team)}
-        {group(team.length > 0 || led.length > 0 || member.some((p) => !p.team_shared) ? "Вы владелец" : null, owned.filter((p) => !p.team_shared))}
-        {member.some((p) => !p.team_shared) && group("Вы участник", member.filter((p) => !p.team_shared))}
-        {led.length > 0 && group("Ведут другие администраторы", led)}
+        {staff ? <>
+          {clients.length > 0 && group("Сайты клиентов", clients)}
+          {ours.length > 0 && group("Наши сайты", ours)}
+          {projects.length === 0 && <p className="small muted">Сайтов нет.</p>}
+          {tests.some(visible) && <details className="site-tests" open={query.trim() !== "" || undefined}>
+            <summary><h3>Тестовые</h3> <Badge>{tests.length}</Badge></summary>
+            {group(null, tests)}
+          </details>}
+        </> : <>
+        {group(member.length > 0 ? "Вы владелец" : null, owned)}
+        {member.length > 0 && group("Вы участник", member)}
+        </>}
         </>}
         {error && <div className="err" role="alert">{withContact(error)}</div>}
         <p className="small muted">Своих сайтов: {owned.length} из {limit}.{atLimit ? " Больше добавить нельзя." : ""}</p>

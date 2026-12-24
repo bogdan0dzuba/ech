@@ -218,6 +218,44 @@ def test_empty_statement_is_believed_only_with_the_opening_balance(db, bank):
     assert account(db).bank_error is None  # известных операций уже нет: пустая выписка обычна
 
 
+def test_empty_statement_of_an_account_with_zero_total_proves_nothing(db, bank):
+    bank.ops[RS], bank.balance[RS] = [came("in", "10"), spent("out", "10")], 0
+    go(db, bank)
+    kept, bank.ops[RS] = bank.ops[RS], []
+    go(db, bank)
+    assert len(live(db)) == 2 and account(db).bank_error == "bad_answer"
+    bank.ops[RS] = kept
+    go(db, bank)
+    assert len(live(db)) == 2 and account(db).bank_error is None
+
+
+def test_believed_empty_statement_is_checked_again_from_the_start(db, bank):
+    bank.ops[RS], bank.balance[RS] = [came("in", "10", operationDate=day(60))], 10
+    go(db, bank)
+    acc = account(db)
+    acc.bank_read_from = None
+    db.commit()
+    bank.ops[RS], bank.balance[RS] = [], 0
+    assert go(db, bank)["removed"] == 1
+    assert account(db).bank_read_from == bank_sync.LEDGER_FROM
+
+
+def test_tomorrow_is_possible_and_the_day_after_is_not(db, bank):
+    bank.ops[RS] = [came("tomorrow", operationDate=day(-1)), came("later", operationDate=day(-2))]
+    assert go(db, bank)["unclear"] == 1
+    assert [t.bank_ref for t in live(db)] == ["tomorrow"]
+
+
+def test_operation_before_the_window_does_not_give_its_row_away(db, bank):
+    if reports.today() - timedelta(days=11) < bank_sync.LEDGER_FROM:
+        pytest.skip("окно чтения еще начинается с начала учета")
+    bank.ops[RS] = [spent("old", operationDate=day(11))]
+    go(db, bank)
+    bank.ops[RS] = [spent("new", operationDate=day(10))]
+    assert go(db, bank)["added"] == 1
+    assert {t.bank_ref for t in live(db)} == {"old", "new"}
+
+
 def test_operation_back_under_a_new_number_keeps_its_label(db, bank):
     bank.ops[RS] = [spent("a"), spent("old", "2000")]
     go(db, bank)

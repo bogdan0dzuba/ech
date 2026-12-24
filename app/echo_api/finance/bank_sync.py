@@ -172,13 +172,16 @@ def _account(db: Session, api: BankApi, sealed: bytes, account: Account, own: fr
         fin.currency = currency
     elif fin.currency != currency:
         raise BankError("bad_answer")
-    if known and not ops and (unclear or balance is None or fin.opening_date != LEDGER_FROM
-                              or balance != fin.opening_balance_minor):
-        raise BankError("bad_answer")  # это сбой, а не отмена всех платежей: остаток не вернулся к начальному
+    if known and not ops:  # отмену всех платежей доказывает только остаток, который вернулся к начальному
+        inflow, outflow = reports._flows(db, fin, LEDGER_FROM, date.max)
+        if (unclear or fin.opening_date != LEDGER_FROM or balance != fin.opening_balance_minor
+                or inflow == outflow):  # приходы равны расходам: остаток тот же и без отмены
+            raise BankError("bad_answer")
     added, removed = _reconcile(db, fin, ops, start, transfer, own, moment)
     _imports(db, fin, min([start, *(op.day for op in ops.values())]), unclear, moment)
     today = moment.astimezone(MSK).date()
-    if None in unclear:  # день непонятной операции неизвестен: окно не двигаем
+    # день непонятной операции неизвестен или пустой выписке поверили: перечитать все, вдруг старые операции вернутся
+    if None in unclear or known and not ops:
         fin.bank_read_from = start
     else:
         fin.bank_read_from = max(LEDGER_FROM, min([today - REREAD, *(d for d in unclear if d)]))

@@ -345,7 +345,7 @@ describe("проверка при отказе записи", () => {
 
 
 describe("автопредложение формата статьи (решение 895, часть 4)", () => {
-  const high: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: "https://a.ru/blog/old/", stale: false };
+  const high: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: "https://a.ru/blog/old/", needs_article: false, stale: false };
   const withProposal = (p: Partial<RepoFormatProposal> | null): Access => ({ ...noFormat, proposal: p === null ? null : { ...high, ...p } });
 
   it("владелец: без предложения detect вызывается один раз, идет текст «Изучаем», затем сводка", async () => {
@@ -574,7 +574,7 @@ describe("поздний ответ не возвращает прежнее п�
 
   it("подтверждение формата, ответившее после отключения, подключение не возвращает", async () => {
     const slow = later();
-    const proposal: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "d", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: null, stale: false };
+    const proposal: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "d", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: null, needs_article: false, stale: false };
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValueOnce({ ...noFormat, proposal }).mockResolvedValue(none), confirmRepoFormat: vi.fn().mockReturnValue(slow.promise), disconnectRepoAccess: vi.fn().mockResolvedValue({ remote_revoked: true }) });
     await userEvent.click(await screen.findByRole("button", { name: "Подтвердить" }));
     await off();
@@ -630,7 +630,7 @@ describe("поздний ответ не возвращает прежнее п�
 
   it("ответ о подтверждении формата не отменяет чтение, начатое позже него", async () => {
     const slow = later();
-    const proposal: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "d", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: null, stale: false };
+    const proposal: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "d", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: null, needs_article: false, stale: false };
     const getRepoAccess = vi.fn().mockResolvedValueOnce({ ...noFormat, proposal }).mockReturnValueOnce(later().promise).mockResolvedValue(none);
     await show(owner, { getRepoAccess, confirmRepoFormat: vi.fn().mockReturnValue(slow.promise), checkRepoAccess: vi.fn().mockRejectedValue(new ApiRequestError("not_connected", 409)) });
     await userEvent.click(await screen.findByRole("button", { name: "Подтвердить" }));

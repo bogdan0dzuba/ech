@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
+import { repoStateNote } from "../repoAccess";
 import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject, setTabView } from "./project";
 import { ApiRequestError } from "./types";
@@ -755,6 +756,11 @@ describe("предложение формата статьи: клиент и р
     const bad = normalizeRepoAccess({ status: "no_format", repo: "o/r", format_source: "x", proposal: { ...prop, source: "x", body: "mdx", sample_url: "http://a.ru/x/", confidence: "x", product_code: "yes" } });
     expect(bad.format_source).toBeNull();
     expect(bad.proposal).toMatchObject({ source: null, body: null, sample_url: null, confidence: "team", product_code: false });
+    expect(ok.proposal!.needs_article).toBe(false);
+    // №1206, замечание 49: поле терялось здесь, и список с карточкой писали «ждем команду»
+    const article = normalizeRepoAccess({ status: "no_format", repo: "o/r", proposal: { ...prop, confidence: "team", needs_article: true } });
+    expect(article.proposal!.needs_article).toBe(true);
+    expect(repoStateNote(article).note).toMatch(/Нужна одна статья/);
     expect(normalizeRepoAccess({ status: "no_format", proposal: "x" }).proposal).toBeNull();
     expect(normalizeRepoAccess({ status: "none", proposal: prop }).proposal).toBeNull();
     expect(normalizeRepoAccess({ status: "active" }).proposal).toBeNull();

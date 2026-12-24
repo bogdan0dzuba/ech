@@ -3778,8 +3778,8 @@ export interface RepoFormatProposal {
   body: "html" | "markdown" | null;
   /** Адрес существующей статьи на сайте клиента; только https://. */
   sample_url: string | null;
-  /** Не хватает только одной статьи на сайте: по ней проверим адрес. Нет поля: старый сервер. */
-  needs_article?: boolean;
+  /** Не хватает только одной статьи на сайте: по ней проверим адрес. */
+  needs_article: boolean;
   /** Предложение устарело: нужно изучить репозиторий заново. */
   stale: boolean;
 }

@@ -56,6 +56,15 @@ describe("Старые записи WordPress в карточке клиента
     expect(own.getOldPosts).toHaveBeenCalledTimes(2);
   });
 
+  it("разметка в прежнем значении: сказано, где исправить", async () => {
+    show(demoOldPosts({ edits: [] }), { proposeOldPost: vi.fn(async () => { throw new ApiRequestError("has_markup", 409); }) });
+    await screen.findByRole("button", { name: "Показать предпросмотр" });
+    fill(/Адрес записи/, "https://example.ru/a/");
+    fill(/Новое значение/, "Новый");
+    fireEvent.click(screen.getByRole("button", { name: "Показать предпросмотр" }));
+    expect(await screen.findByText(/Исправьте поле в админке сайта/)).toBeTruthy();
+  });
+
   it("не WordPress: раздела нет", async () => {
     const { own } = show(demoOldPosts({ available: false, reason: "not_wordpress" }));
     await waitFor(() => expect(own.getOldPosts).toHaveBeenCalled());

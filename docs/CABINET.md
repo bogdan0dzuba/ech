@@ -2152,6 +2152,8 @@ GA4: текущий день;
   Блок `old {open, enabled, allowed, version}` в GET: старые записи (решение 1598).
   open: доступ к WordPress их открывает (отметка в плагине), enabled: разрешение дано, allowed: дал его нынешний владелец и нынешний текст.
   Правки старых записей в `edits` помечены `old: true`; клиент видит только те, по которым уже шла запись на сайт, и может вернуть прежнее.
+  POST reject: из `proposed`.
+  Ошибки в виде `{"error": код}`.
 - **PUT /api/site/edit/old-posts**
   Что делает: разрешение владельца на правку старых записей сотрудником (Issue #1590, решение 1598).
   Тело `{enabled, version, site}`: версия текста, который человек прочитал (другая: 409 `consent_outdated`), и сайт рядом с текстом (409 `site_changed`).
@@ -2161,12 +2163,10 @@ GA4: текущий день;
   Что делает: старые записи WordPress клиента правит сотрудник (решение 1598), раздел «clients», `no-store`; ответ всегда состояние целиком.
   POST proposals `{url, field, value}`: сервер ищет запись по адресу и читает ее.
   Без разрешения нынешнего владельца 409 `permission_off`, к сайту не обращаемся.
-  Отказы по адресу: 422 `bad_url`, остальные 409: `foreign_site`, `query_address` (параметры, кроме меток рекламы), `our_post` (выпустил Echo AI, согласует владелец), `not_a_post`, `post_not_found`, `ambiguous`, `other_project` (запись другого клиента Echo AI), `no_right` (нет отметки в плагине), `protected`, `not_published`, `plugin_needed` (плагина нет: WordPress вырезал бы из текста видео и скрипты).
+  Отказы по адресу: 422 `bad_url`, остальные 409: `foreign_site`, `query_address` (параметры, кроме меток рекламы), `our_post` (выпустил Echo AI, согласует владелец), `not_a_post`, `post_not_found`, `ambiguous`, `other_project` (запись другого клиента Echo AI), `no_right` (нет отметки в плагине), `protected`, `not_published`, `plugin_needed` (плагина нет: WordPress вырезал бы из текста видео и скрипты), `has_markup` (в прежнем значении поля есть `<`: вернуть его WordPress не даст).
   Пределы и остальные отказы как у `/api/site/edit`; удачный ответ всегда 200, запись идет в потоке, экран опрашивает GET.
   rollback и check без разрешения: тоже `permission_off`.
   404 `not_found`: нет клиента или правка не его либо не старой записи.
-  POST reject: из `proposed`.
-  Ошибки в виде `{"error": код}`.
 - **GET, POST /api/site/google/add, POST /api/site/google/add/account**
   Что делает: карточка «Сайт в Google» (Issue #357, при `ECHO_GOOGLE_SITE_ADD=on`, поле `google_site_add` в `/api/me`): ход, «Проверить сейчас», подтверждение аккаунта (после него причины `unproven` у Google в ссылке клиенту нет).
   После нажатия карточка ждет новую проверку и называет ее итог.

@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import func, select, update
+from test_person_locks import meet
 from test_publisher import SECRET, make_client, new_article, pub
 from test_publishing_wordpress import resolve_public
 from test_site_edit import PLAIN, SITE, EditSite, editor_for, enable, refused, site_of
@@ -19,6 +20,7 @@ from test_site_edit import propose as propose_ours
 from echo_api import site_edit as se
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import (
     AppUser,
@@ -297,7 +299,8 @@ def test_page_draft_translation_and_unknown_address_are_refused(w):
     fake.add_old("chernovik", status="draft")
     fake.add_old("perevod", link=SITE + "/en/perevod/")
     fake.add_old("prosto", link=SITE + "/?p=77")
-    for path in ("/chernovik/", "/perevod/", "/o-nas/", "/novosti/staraya-kuhni/", "/prosto/"):
+    fake.add_old("yazyk", link=SITE + "/yazyk/?lang=en")  # путь тот же, а запись это перевод
+    for path in ("/chernovik/", "/perevod/", "/o-nas/", "/novosti/staraya-kuhni/", "/prosto/", "/yazyk/"):
         assert refused(w.propose, url=SITE + path) == "post_not_found", path
     fake.add_old("dvoynik")
     fake.add_old("dvoynik", link=SITE + "/en/dvoynik/")
@@ -345,6 +348,18 @@ def test_plugin_answer_that_was_lost_stops_the_edit(w):
     edit, w.fake.plugin = w.propose(), 500
     assert refused(w.propose, field="excerpt") == "site_error"
     assert w.act(se.approve, edit).error == "read_server" and w.fake.writes == []
+
+
+@pytest.mark.parametrize("field,was", [
+    ("title", "Кухни<br>лофт"), ("title", "Цена < 100 и > 5"), ("excerpt", '<iframe src="https://v.example/1"></iframe>Видео')])
+def test_value_that_wordpress_would_not_take_back_is_refused(db, w, field, was):
+    """При возврате WordPress вычистил бы разметку: прежнего на сайте не осталось бы. Соседнее поле править можно."""
+    w.post[field] = {"raw": was}
+    other = "excerpt" if field == "title" else "title"
+    assert refused(w.propose, field=field) == "has_markup"
+    assert db.scalar(select(func.count()).select_from(SiteEdit)) == 0 and w.fake.writes == []
+    edit = w.done(field=other)
+    assert w.act(se.start_rollback, edit).status == "rolled_back" and w.post[field] == {"raw": was}
 
 
 # ---------- правка и возврат ----------
@@ -603,8 +618,6 @@ def writes(fake):
 
 @pytest.mark.parametrize("off", ["switch", "access"])
 def test_permission_withdrawn_during_the_last_read_stops_the_write(w, fake, off):
-    from echo_api.database import session_factory
-
     def withdraw():
         with session_factory()() as other:
             if off == "switch":
@@ -623,6 +636,51 @@ def test_permission_withdrawn_during_the_last_read_stops_the_write(w, fake, off)
     before = len(writes(fake))
     edit = with_site(w, during(fake, tail, withdraw), se.start_rollback, edit)
     assert (edit.status, edit.error, len(writes(fake))) == ("verified", "permission_off", before)
+
+
+def off_switch(w, s):
+    se.set_old_permission(s, client_id=w.cid, site=site_of(s, w.cid), user_id=w.owner, on=False)
+
+
+def off_access(w, s):
+    wpc.revoke(s, w.cid, w.owner)
+
+
+def off_login(w, s):
+    wpc.save(s, w.cid, None, SITE, "drugoy", PLAIN, wpc.CheckResult(None, can_reconcile=True))
+
+
+def in_own_session(work):
+    def run():
+        with session_factory()() as s:
+            return work(s)
+    return run
+
+
+@pytest.mark.parametrize("off", [off_switch, off_access, off_login])
+def test_permission_is_not_withdrawn_between_its_check_and_the_write(db, w, fake, off):
+    """Разрешение проверено, запись вот-вот начнется: снятие ждет, и после «снято» на сайт ничего не уходит."""
+    edit, jobs = w.propose(), []
+    w.act(se.approve, edit, runner=type("Later", (), {"submit": lambda self, fn: jobs.append(fn)})())
+    meet(db, jobs[0], r"^UPDATE site_edit SET .*snapshot", in_own_session(lambda s: off(w, s)))
+    assert w.fresh(edit).status == "verified" and len(writes(fake)) == 1
+    log = db.scalars(select(SiteEditEvent.action).order_by(SiteEditEvent.id)).all()
+    assert log.index("write") < log.index("old_off")
+
+
+@pytest.mark.parametrize("off", [off_switch, off_access, off_login])
+def test_offer_saved_while_the_permission_goes_away_does_not_stay_open(db, w, fake, off):
+    offer = in_own_session(lambda s: se.propose(s, client_id=w.cid, site=site_of(s, w.cid), user_id=w.staff, url=w.url,
+                                                field="title", value=NEW, editor=editor_for(fake)))
+    meet(db, offer, r"^INSERT INTO site_edit ", in_own_session(lambda s: off(w, s)))
+    db.expire_all()
+    assert db.scalars(select(SiteEdit.status)).all() == ["rejected"]
+
+
+def test_permission_withdrawn_while_the_preview_is_read_leaves_no_offer(db, w, fake):
+    fake.after_read = in_own_session(lambda s: off_switch(w, s))
+    assert refused(w.propose) == "permission_off"
+    assert db.scalar(select(func.count()).select_from(SiteEdit)) == 0
 
 
 def test_without_permission_staff_does_not_even_read_and_the_owner_still_can(w, fake):
@@ -672,3 +730,13 @@ def test_offers_of_staff_do_not_wait_for_the_client_in_results(w):
     from echo_api import echo_results
     w.propose()
     assert echo_results._planned(w.db, w.cid, date(2026, 12, 24))["edits_waiting"] == 0
+
+
+def test_results_count_old_posts_by_address(db, w, fake):
+    from datetime import date
+
+    from echo_api import echo_results
+    w.done()
+    w.done(field="excerpt")  # та же страница
+    w.done(url=fake.add_old("vtoraya")["link"])
+    assert echo_results._improved(db, w.cid, w.site, (date(2020, 1, 1), date(2100, 1, 1)))["total"] == 2

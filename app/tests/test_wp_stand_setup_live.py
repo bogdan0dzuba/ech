@@ -553,3 +553,11 @@ def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin):
     assert act(se.approve, brief, sha=brief.before_sha).status == "verified"
     assert php("echo get_post(%d)->post_excerpt;" % post) == "Новое описание"
     assert act(se.start_rollback, brief).status == "rolled_back" and php(row) == whole
+    # заголовок с разметкой: вернуть его WordPress «Автору» не даст, поэтому и не меняем
+    php("global $wpdb;$wpdb->update($wpdb->posts,array('post_title'=>'Кухни<br>лофт'),array('ID'=>%d));clean_post_cache(%d);"
+        % (post, post))
+    assert code(propose) == "has_markup"
+    brief = propose(field="excerpt", value="Новое описание")
+    assert act(se.approve, brief, sha=brief.before_sha).status == "verified"
+    assert act(se.start_rollback, brief).status == "rolled_back"
+    assert php("echo get_post(%d)->post_title;" % post) == "Кухни<br>лофт" and php(row) == whole

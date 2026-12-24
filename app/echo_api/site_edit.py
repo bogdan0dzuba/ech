@@ -623,6 +623,8 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     before = st.title if field == "title" else st.excerpt
     if _same(before, new):
         raise Refused("no_change")
+    if old and "<" in before:  # при возврате WordPress вычистил бы разметку «Автору», прежнее пропало бы насовсем
+        raise Refused("has_markup")
     _lock(db, client_id, site.id, user_id)
     if not allowed(db, site.id):  # выключили, пока читали сайт
         db.rollback()

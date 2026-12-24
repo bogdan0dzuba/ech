@@ -36,13 +36,13 @@ describe("боевой клиент API", () => {
   });
 
   it("старые записи: разрешение уходит с версией текста и сайтом, действия сотрудника идут на клиента, поля ответа не теряются", async () => {
-    const raw = { available: true, old: { open: true, enabled: true, allowed: true }, edits: [{ id: "o 1", publication_id: null, old: true, status: "proposed", before_sha: "s", can_approve: true }] };
+    const raw = { available: true, old: { open: true, enabled: true, allowed: true }, edits: [{ id: "o 1", publication_id: null, old: true, status: "proposed", before_sha: "s", can_approve: true, field: "link", link: { url: "https://shop.ru/b/", title: "Б", words: "б", before: "а ", after: ".", line: true } }] };
     const f = vi.fn().mockImplementation(async () => json(raw));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
     const got = await api.setOldPosts(true, { version: "v", site: "https://shop.ru" });
     await api.setOldPosts(false);
     expect(got.old).toEqual({ open: true, enabled: true, allowed: true });
-    expect(got.edits[0]).toMatchObject({ old: true, publication_id: "", can_approve: true });
+    expect(got.edits[0]).toMatchObject({ old: true, publication_id: "", can_approve: true, field: "link", link: raw.edits[0].link });
     const own = api.clientOldPosts("c 1");
     await own.getOldPosts();
     await own.proposeOldPost({ url: "https://shop.ru/a/", field: "excerpt", value: "x" });

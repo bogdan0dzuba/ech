@@ -154,8 +154,8 @@ def test_consent_text_is_pinned():
     src = (Path(__file__).resolve().parents[2] / "web/src/oldPosts.ts").read_text(encoding="utf-8")
     block = src.split("// old-posts-text:begin\n")[1].split("// old-posts-text:end")[0]
     assert '"%s"' % se.OLD_VERSION in block
-    assert (se.OLD_VERSION, hashlib.sha256(block.encode()).hexdigest()) == ("2026-12-24.1", 
-        "964d3f970d9d0121228279a86b504f706c18236ac2abbc1faad5e8b739fd9ef2")
+    assert (se.OLD_VERSION, hashlib.sha256(block.encode()).hexdigest()) == ("2026-12-24.2", 
+        "98abcc204b073796e7c9dc9892cdd8a73adbf9f1a366e3c874ca43603c8fde58")
 
 
 def test_without_the_new_permission_nothing_is_offered_and_the_site_is_not_asked(db, fake):
@@ -360,6 +360,16 @@ def test_value_that_wordpress_would_not_take_back_is_refused(db, w, field, was):
     assert db.scalar(select(func.count()).select_from(SiteEdit)) == 0 and w.fake.writes == []
     edit = w.done(field=other)
     assert w.act(se.start_rollback, edit).status == "rolled_back" and w.post[field] == {"raw": was}
+
+
+def test_markup_in_the_title_of_our_own_post_is_still_editable(db, fake, w):
+    """Отказ has_markup только для старых записей: свою запись Echo AI исправляет, как и раньше."""
+    enable(db, w.cid)
+    ours = fake.add_post(slug="nasha", title="Цена < 100")
+    row = pub(db, new_article(db, w.cid, slug="nasha"))
+    row.status, row.external_id, row.url, row.target = "published", str(ours["id"]), ours["link"], "wordpress:client.example"
+    db.commit()
+    assert propose_ours(db, fake, w.cid, row.id).status == "proposed"
 
 
 # ---------- правка и возврат ----------

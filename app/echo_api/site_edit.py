@@ -24,6 +24,8 @@
 Отличия: отдельное разрешение владельца со своей версией текста (OLD_VERSION); предлагает и согласует сотрудник Echo AI,
 запись находит по адресу; только post и publish, без пароля; перед каждой записью плагин на сайте подтверждает, что
 правка заголовка не вырежет часть текста (adapter.keeps_text). Такая правка: publication_id пуст.
+Только у старых записей есть третье поле, link: одна внутренняя ссылка в тексте (этап 2). Место подбирает
+сервер (publishing/wp_links.py), а вставляет и убирает ссылку плагин на сайте: сам текст мы не отправляем никогда.
 """
 import hashlib
 import html
@@ -36,14 +38,15 @@ import threading
 import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, crypto, service_hold, work_access, wp_credentials
+from echo_api import access, crypto, page_trials, service_hold, work_access, wp_credentials
 from echo_api.database import session_factory
 from echo_api.domain_names import ascii_domain
 from echo_api.models import (
@@ -58,14 +61,17 @@ from echo_api.models import (
     SiteEditSetting,
     now,
 )
+from echo_api.publishing import page_links, wp_links
 from echo_api.publishing.base import fit_target
 from echo_api.publishing.channels import wordpress_target
+from echo_api.publishing.page_file import PageFileError
 from echo_api.publishing.wordpress import EDIT_FIELDS, EditError, PostState, WordPressAdapter
 
 log = logging.getLogger("echo_api.site_edit")
 
 # версия текста разрешения на старые записи (блок old-posts-text в web/src/oldPosts.ts): меняется вместе с текстом
-OLD_VERSION = "2026-12-24.1"
+OLD_VERSION = "2026-12-24.2"
+LINK = "link"  # поле правки: внутренняя ссылка в тексте старой записи
 LOCK_KEY = 365_001  # первый ключ advisory-блокировки (364_001, 55_001, 110_001, 55_202 заняты другими модулями)
 LIMITS = {"title": 200, "excerpt": 500}  # знаков в новом значении
 PROPOSAL_TTL = timedelta(hours=72)
@@ -213,9 +219,25 @@ def _same_url(a: str, b: str) -> bool:
             and x.port == y.port and x.path.rstrip("/") == y.path.rstrip("/") and x.query == y.query)
 
 
-def preview_sha(post_id: int, field: str, before: str, after: str, state: str) -> str:
+def preview_sha(post_id: int, field: str, before: str, after: str, state: str, link: dict | None = None) -> str:
     """Что именно видел согласующий: запись, поле, прежнее и новое значение и состояние всей записи на сайте."""
-    return hashlib.sha256(json.dumps([post_id, field, before, after, state], ensure_ascii=False).encode()).hexdigest()
+    seen = [post_id, field, before, after, state, *([link] if link else [])]
+    return hashlib.sha256(json.dumps(seen, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _is(st: PostState, edit: SiteEdit, side: str) -> bool:
+    """На сайте сейчас прежнее (before) или наше (after) значение поля. У ссылки это весь текст записи, до байта."""
+    if edit.link is not None:
+        return st.content_sha256 == edit.link[side + "_sha256"]
+    return _same(getattr(st, edit.field), edit.before_value if side == "before" else edit.after_value)
+
+
+def _write(adapter, edit: SiteEdit, st: PostState, back: bool = False) -> PostState:
+    """Записать новое значение (back: прежнее). Возвращает запись, как ее показал ответ сайта."""
+    until = adapter.deadline_in(CALL_DEADLINE)
+    if edit.link is not None:
+        return replace(st, content_sha256=adapter.put_link(edit.post_id, edit.link, undo=back, deadline=until))
+    return adapter.update_post(edit.post_id, edit.field, edit.before_value if back else edit.after_value, deadline=until)
 
 
 def _snapshot(st: PostState) -> dict:
@@ -527,7 +549,17 @@ def _old_address(site: Site, raw) -> tuple[str, str]:
     return url, slug
 
 
-def _find_old(db: Session, client_id, site: Site, adapter, url: str, slug: str) -> PostState:
+def _link_target(site: Site, raw) -> tuple[str, str]:
+    """Куда ведет ссылка: страница или запись этого же сайта. Отказы те же, что у адреса записи, со своими кодами."""
+    try:
+        return _old_address(site, raw)
+    except Refused as e:
+        code = {"bad_url": "bad_target", "foreign_site": "target_foreign", "query_address": "target_query",
+                "not_a_post": "target_home"}[e.code]
+        raise Refused(code, e.status) from None
+
+
+def _find_old(db: Session, client_id, site: Site, adapter, url: str, slug: str, text: bool = False) -> PostState:
     """Старая запись по адресу. Адрес сверяем целиком: slug совпадает и у перевода, и у записи из другой рубрики."""
     until = adapter.deadline_in(CALL_DEADLINE)  # один срок на все три запроса: человек ждет ответа
     found = adapter.find_posts(slug, deadline=until)
@@ -548,7 +580,7 @@ def _find_old(db: Session, client_id, site: Site, adapter, url: str, slug: str) 
     if owners:
         raise Refused("our_post" if owners == {client_id} else "other_project")
     try:
-        st = adapter.read_post(post_id, deadline=until)
+        st = adapter.read_post(post_id, deadline=until, text=text)
     except EditError as e:
         if e.code == "forbidden":  # чужие записи этому доступу закрыты: клиент не ставил отметку в плагине
             raise Refused("no_right") from None
@@ -560,9 +592,60 @@ def _find_old(db: Session, client_id, site: Site, adapter, url: str, slug: str) 
         raise Refused(code)
     if st.has_marker:  # выпустил Echo AI, а публикации уже нет (перенос, другой проект): это не старая запись клиента
         raise Refused("our_post")
-    if not adapter.keeps_text(deadline=until):
+    if not text and not adapter.keeps_text(deadline=until):  # о ссылке плагин спросит _find_link
         raise Refused("plugin_needed")
     return st
+
+
+def _find_link(db: Session, client_id, site: Site, adapter, st: PostState, target: str, slug: str) -> tuple[str, str, dict]:
+    """Место для ссылки со старой записи st на страницу target: (было, станет, ссылка)."""
+    until = adapter.deadline_in(CALL_DEADLINE)
+    able = adapter.link_state(st.post_id, deadline=until)
+    if able is None:
+        raise Refused("plugin_old")
+    if able["builder"]:
+        raise Refused("builder")
+    if able["content_sha256"] != st.content_sha256:  # запись меняют прямо сейчас, или текст не доходит до нас как есть
+        raise Refused("text_unclear")
+    found = {link: title for link, title in adapter.find_page(slug, deadline=until)
+             if _host(link) == _host(target) and _path(link) == _path(target) and not urlsplit(link).query}
+    if len(found) != 1:
+        raise Refused("ambiguous_target" if found else "target_not_found")
+    url, title = next(iter(found.items()))
+    title = page_links.clean(wp_links.shown(title))
+    if wp_links.has(st.content, url, st.link) or wp_links.has(st.rendered, url, st.link):
+        raise Refused("already_linked")
+    refused = {(e["style"], e["words"], e["before"]) for e in db.scalars(select(SiteEdit.link).where(
+        SiteEdit.site_id == site.id, SiteEdit.client_id == client_id, SiteEdit.post_id == st.post_id, SiteEdit.field == LINK,
+        or_(and_(SiteEdit.status == "rejected", SiteEdit.error == "staff"),  # от места отказался сотрудник или плагин
+            and_(SiteEdit.status == "failed", SiteEdit.error == "write_refused")))) if e["url"] == url}
+    try:
+        places = wp_links.places(st.content, title)
+        words = wp_links.page_words(st.rendered)
+        shown = [p for p in places if wp_links.in_page(p.para, words)]
+        fresh = [p for p in shown if (p.style, p.words, p.before) not in refused]
+        for place in fresh:
+            try:
+                after = wp_links.add(st.content, place, url)
+            except PageFileError as e:
+                if e.code == "bad_place":
+                    continue
+                raise
+            link = {"url": url, "title": title[:500], "style": place.style, "words": place.words,
+                    "at": len(st.content[:place.at].encode()), "before": place.before, "after": place.after,
+                    "before_sha256": st.content_sha256, "after_sha256": wp_links.sha(after)}
+            old = place.before + place.words + place.after if place.style == wp_links.WRAP else place.before
+            new = old if place.style == wp_links.WRAP else page_links.LEAD + place.words + place.after
+            return old, new, link
+    except PageFileError as e:
+        raise Refused(e.code) from None
+    raise Refused("no_more_places" if shown and not fresh else "text_not_used" if places and not shown else "no_place")
+
+
+def _not_control(db: Session, client_id, url: str) -> None:
+    """Страницу контрольной группы проверки ссылок не правим, и ссылку на нее не ставим (docs/PAGE-TRIALS.md)."""
+    if page_trials.is_control(db, client_id, url):
+        raise Refused("trial_control")
 
 
 def _site_error(e: EditError) -> Refused:
@@ -574,13 +657,15 @@ def _site_error(e: EditError) -> Refused:
 def propose(db: Session, *, client_id, site: Site | None, user_id, publication_id=None, field: str, value,
             basis: str = "manual", editor, url=None) -> SiteEdit:
     """Прочитать запись и сохранить предложение «было / станет». Сайт только читаем, ничего не меняется.
-    url вместо publication_id: старая запись по адресу, предлагает сотрудник Echo AI."""
+    url вместо publication_id: старая запись по адресу, предлагает сотрудник Echo AI. Поле link: value это адрес страницы,
+    куда поставить ссылку; место выбирает сервер, отклоненное сотрудником второй раз не предлагает."""
     site = _require_wordpress(site)
     _require_paid_edit(db, client_id)
     old = url is not None
-    if field not in EDIT_FIELDS:
+    linking = old and field == LINK
+    if field not in EDIT_FIELDS and not linking:
         raise Refused("bad_value", 422)
-    new = normalize_value(field, value)
+    new = "" if linking else normalize_value(field, value)
     basis = basis if isinstance(basis, str) and BASIS_RE.match(basis) and (basis == "manual" or basis in EDIT_ITEMS) else "manual"
     allowed = old_allowed if old else enabled
     if not allowed(db, site.id):
@@ -588,6 +673,12 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     pub = None
     if old:
         address, slug = _old_address(site, url)
+        _not_control(db, client_id, address)
+        if linking:
+            target, target_slug = _link_target(site, value)
+            if _path(target) == _path(address):
+                raise Refused("same_page", 422)
+            _not_control(db, client_id, target)
         if _access_row(db, client_id, site) is None:
             raise Refused("no_access")
     else:
@@ -600,10 +691,15 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
         raise Refused("busy", 503, retry_after=30)
     with _inflight_lock:  # чтения этого сайта, начатые, но еще не записанные: считаются в часовом пределе
         _inflight[site.id] = _inflight.get(site.id, 0) + 1
-    read_id = None
+    read_id, link, before = None, None, ""
     try:
         try:
-            if pub is None:
+            if linking:
+                def both(a):
+                    st = _find_old(db, client_id, site, a, address, slug, text=True)
+                    return st, _find_link(db, client_id, site, a, st, target, target_slug)
+                st, (before, new, link) = _read(db, client_id, editor, both)
+            elif pub is None:
                 st = _read(db, client_id, editor, lambda a: _find_old(db, client_id, site, a, address, slug))
             else:
                 post_id = int(pub.external_id)
@@ -620,10 +716,11 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
         code = _ownership(pub, st)
         if code:
             raise Refused(code)
-    before = st.title if field == "title" else st.excerpt
-    if _same(before, new):
-        raise Refused("no_change")
-    if old and "<" in before:  # при возврате WordPress вычистил бы разметку «Автору», прежнее пропало бы насовсем
+    if not linking:
+        before = st.title if field == "title" else st.excerpt
+        if _same(before, new):
+            raise Refused("no_change")
+    if old and not linking and "<" in before:  # при возврате WordPress вычистил бы разметку «Автору», прежнее пропало бы насовсем
         raise Refused("has_markup")
     _lock(db, client_id, site.id, user_id)
     if not allowed(db, site.id):  # выключили, пока читали сайт
@@ -638,7 +735,7 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     edit = SiteEdit(client_id=client_id, site_id=site.id, publication_id=pub.id if pub is not None else None,
                     post_id=st.post_id, post_url=pub.url[:1000] if pub is not None else st.link,
                     field=field, before_value=before, after_value=new, before_modified=st.modified, before_state=state,
-                    before_sha=preview_sha(st.post_id, field, before, new, state), basis=basis, status="proposed",
+                    before_sha=preview_sha(st.post_id, field, before, new, state, link), link=link, basis=basis, status="proposed",
                     proposed_by=user_id, expires_at=now() + PROPOSAL_TTL)
     db.add(edit)
     try:
@@ -679,7 +776,7 @@ def _proposal_limits(db: Session, site_id, inflight: int, before_id: int | None 
         raise Refused("too_many_open")
 
 
-def _read(db: Session, client_id, editor, read) -> PostState:
+def _read(db: Session, client_id, editor, read):
     adapter = editor.open(db, client_id)
     try:
         return read(adapter)
@@ -762,6 +859,13 @@ def _claim_apply(db: Session, client_id, site: Site, user_id, edit_id, sha, staf
     if _access_row(db, client_id, site) is None:
         db.rollback()
         raise Refused("no_access")
+    if staff:  # проверку ссылок могли начать после предпросмотра
+        try:
+            for url in (edit.post_url, *([edit.link["url"]] if edit.link else [])):
+                _not_control(db, client_id, url)
+        except Refused:
+            db.rollback()
+            raise
     if db.scalar(select(SiteEdit.id).where(SiteEdit.site_id == site.id, SiteEdit.status.in_(ACTIVE_STATES)).limit(1)):
         db.rollback()
         raise Refused("in_progress")
@@ -827,24 +931,27 @@ def _step(db: Session, edit: SiteEdit, expect: str, action: str, outcome: str, *
 
 def _verdict(snap: dict, st: PostState, edit: SiteEdit) -> str:
     """ok: поле стало согласованным, остальное прежнее; unchanged: поле прежнее; mismatch: иное или тронуто лишнее."""
-    other = "excerpt" if edit.field == "title" else "title"
     rest_same = ((st.has_marker or edit.publication_id is None) and st.status == snap["status"] and st.slug == snap["slug"] and st.link == snap["link"]
-                 and st.content_sha256 == snap["content_sha256"] and list(st.categories) == snap["categories"]
-                 and dict(st.extra) == snap.get("extra", dict(st.extra)) and _same(getattr(st, other), snap[other]))
-    now_value = getattr(st, edit.field)
-    if rest_same and _same(now_value, edit.after_value):
-        return "ok"
-    if rest_same and _same(now_value, edit.before_value):
+                 and (edit.field == LINK or st.content_sha256 == snap["content_sha256"]) and list(st.categories) == snap["categories"]
+                 and dict(st.extra) == snap.get("extra", dict(st.extra))
+                 and all(_same(getattr(st, name), snap[name]) for name in EDIT_FIELDS if name != edit.field))
+    if rest_same and _is(st, edit, "after"):
+        shown = edit.link is None or wp_links.has(st.rendered, edit.link["url"], st.link)
+        return "ok" if shown else "mismatch"  # в тексте ссылка есть, а WordPress ее на странице не показывает
+    if rest_same and _is(st, edit, "before"):
         return "unchanged"
     return "mismatch"
 
 
 def _would_cut(edit: SiteEdit, adapter) -> str | None:
-    """Старая запись: плагин на месте и текст не пострадает. Спрашиваем до чтения записи: между сверкой с предпросмотром и
+    """Старая запись: плагин на месте и текст не пострадает. Ссылку ставит сам плагин. Спрашиваем до чтения записи: между сверкой с предпросмотром и
     записью других запросов к сайту быть не должно. Код отказа или None."""
     if edit.publication_id is not None:
         return None
     try:
+        if edit.link is not None:
+            able = adapter.link_state(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE))
+            return "plugin_old" if able is None else "builder" if able["builder"] and edit.phase == "apply" else None
         return None if adapter.keeps_text(deadline=adapter.deadline_in(CALL_DEADLINE)) else "plugin_needed"
     except EditError as e:
         return "read_" + e.code
@@ -868,7 +975,7 @@ def _apply(db: Session, edit_id, editor) -> None:
         code = _drift(db, edit, st)
         if code:
             return _finish(db, edit_id, "applying", "failed", code, "refused", "read_before")
-        if (not _same(st.title if edit.field == "title" else st.excerpt, edit.before_value) or st.modified != edit.before_modified
+        if (not _is(st, edit, "before") or st.modified != edit.before_modified
                 or edit.before_state not in (None, _state_sha(st))):  # None: предложено до этой колонки
             return _finish(db, edit_id, "applying", "stale", "changed_on_site", "refused", "read_before")
         # Повтор после чтения: оплата могла измениться между согласованием и внешней записью.
@@ -883,14 +990,15 @@ def _apply(db: Session, edit_id, editor) -> None:
         db.commit()  # прежнее состояние сохранено до записи: оборвавшееся действие можно сверить и откатить
         write_error, written = None, None
         try:
-            written = adapter.update_post(edit.post_id, edit.field, edit.after_value,
-                                          deadline=adapter.deadline_in(CALL_DEADLINE))
+            written = _write(adapter, edit, st)
         except EditError as e:
+            if e.code == "conflict":  # текст изменили между чтением и записью, плагин это увидел
+                return _finish(db, edit_id, "applying", "stale", "changed_on_site", "refused", "write")
             if not e.sent:  # запрос не принят: сайт не менялся
                 return _finish(db, edit_id, "applying", "failed", "write_" + e.code, "error", "write")
             write_error = e.code
         try:
-            after = adapter.read_post(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE))
+            after = adapter.read_post(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE), text=edit.link is not None)
         except EditError as e:
             return _finish(db, edit_id, "applying", "unknown", "verify_" + e.code, "error", "verify")
         verdict = _verdict(snap, after, edit)
@@ -901,40 +1009,40 @@ def _apply(db: Session, edit_id, editor) -> None:
             if write_error is not None:
                 # ответ на запись потерян: запрос мог дойти и лечь на сайт позже проверочного чтения, «не вышло» не утверждаем
                 return _finish(db, edit_id, "applying", "unknown", "reply_unconfirmed", "error", "verify")
-            if written is not None and _same(getattr(written, edit.field), edit.after_value):
+            if written is not None and _is(written, edit, "after"):
                 # сайт в ответе на запись показал новое значение, а чтение отдало прежнее (кеш): исход неясен, не «не вышло»
                 return _finish(db, edit_id, "applying", "unknown", "read_stale", "error", "verify")
             return _finish(db, edit_id, "applying", "failed", "not_applied", "error", "verify")
-        _undo(db, edit, adapter, snap, after, written)
+        _undo(db, edit, adapter, after, written)
     finally:
         adapter.close()
 
 
-def _undo(db: Session, edit: SiteEdit, adapter, snap: dict, seen: PostState, written: PostState | None = None) -> None:
+def _undo(db: Session, edit: SiteEdit, adapter, seen: PostState, written: PostState | None = None, state: str = "applying") -> None:
     """Сверка не сошлась: вернуть прежнее значение поля и проверить. Не вышло: unknown, решает человек.
     Прежнее значение пишется только если поле сейчас таково, каким сделали его мы: иначе его изменил кто-то еще
     (человек в админке WordPress, плагин), и чужое не затирается, решает человек (unknown, diverged). Наше значение,
     которое сайт сохранил с изменением (фильтр темы), узнается по ответу сайта на нашу запись: оно возвращается."""
-    _step(db, edit, "applying", "verify", "error", reason="mismatch")
-    now_value = getattr(seen, edit.field)
-    if _same(now_value, edit.before_value):  # поле уже прежнее: трогали лишнее, но не его
-        return _finish(db, edit.id, "applying", "failed", "mismatch", "ok", "auto_rollback", rolled_back_at=now())
-    ours = _same(now_value, edit.after_value) or (written is not None and _same(now_value, getattr(written, edit.field)))
+    _step(db, edit, state, "verify", "error", reason="mismatch")
+    if _is(seen, edit, "before"):  # поле уже прежнее: трогали лишнее, но не его
+        return _finish(db, edit.id, state, "failed", "mismatch", "ok", "auto_rollback", rolled_back_at=now())
+    ours = _is(seen, edit, "after") or (edit.link is None and written is not None
+                                        and _same(getattr(seen, edit.field), getattr(written, edit.field)))
     if not ours:  # поле иное и не то, что сайт показал в ответе на нашу запись: его изменил кто-то еще
-        return _finish(db, edit.id, "applying", "unknown", "diverged", "refused", "auto_rollback")
+        return _finish(db, edit.id, state, "unknown", "diverged", "refused", "auto_rollback")
     _event(db, edit.client_id, edit.site_id, edit.id, "auto_rollback", "sent", field=edit.field)
     db.commit()
     try:
-        adapter.update_post(edit.post_id, edit.field, edit.before_value, deadline=adapter.deadline_in(CALL_DEADLINE))
+        _write(adapter, edit, seen, back=True)
     except EditError:
         pass  # исход проверит чтение ниже
     try:
         st = adapter.read_post(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE))
     except EditError:
-        return _finish(db, edit.id, "applying", "unknown", "rollback_unverified", "error", "auto_rollback")
-    if _same(getattr(st, edit.field), edit.before_value):
-        return _finish(db, edit.id, "applying", "failed", "mismatch", "ok", "auto_rollback", rolled_back_at=now())
-    _finish(db, edit.id, "applying", "unknown", "rollback_unverified", "error", "auto_rollback")
+        return _finish(db, edit.id, state, "unknown", "rollback_unverified", "error", "auto_rollback")
+    if _is(st, edit, "before"):
+        return _finish(db, edit.id, state, "failed", "mismatch", "ok", "auto_rollback", rolled_back_at=now())
+    _finish(db, edit.id, state, "unknown", "rollback_unverified", "error", "auto_rollback")
 
 
 # ---------- откат и сверка ----------
@@ -1040,10 +1148,9 @@ def _rollback(db: Session, edit_id, editor, staff: bool) -> None:
         code = _drift(db, edit, st)
         if code:
             return _back(db, edit_id, "verified", code, "rollback")
-        now_value = getattr(st, edit.field)
-        if _same(now_value, edit.before_value):  # уже прежнее (клиент вернул сам)
+        if _is(st, edit, "before"):  # уже прежнее (клиент вернул сам)
             return _finish(db, edit_id, "rolling_back", "rolled_back", "already", "ok", "rollback", rolled_back_at=now())
-        if not _same(now_value, edit.after_value):  # поле меняли после нас: чужое не затираем
+        if not _is(st, edit, "after"):  # поле меняли после нас: чужое не затираем
             return _back(db, edit_id, "verified", "changed_since", "rollback")
         _lock(db, edit.client_id, edit.site_id)
         if staff and not old_allowed(db, edit.site_id):  # выключили, пока возврат ждал очереди
@@ -1051,15 +1158,17 @@ def _rollback(db: Session, edit_id, editor, staff: bool) -> None:
         _event(db, edit.client_id, edit.site_id, edit.id, "rollback_write", "sent", field=edit.field)
         db.commit()
         try:
-            adapter.update_post(edit.post_id, edit.field, edit.before_value, deadline=adapter.deadline_in(CALL_DEADLINE))
+            _write(adapter, edit, st, back=True)
         except EditError as e:
+            if e.code == "conflict":
+                return _back(db, edit_id, "verified", "changed_since", "rollback")
             if not e.sent:
                 return _back(db, edit_id, "verified", "rollback_" + e.code, "rollback")
         try:
             after = adapter.read_post(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE))
         except EditError as e:
             return _finish(db, edit_id, "rolling_back", "unknown", "verify_" + e.code, "error", "rollback")
-        if _same(getattr(after, edit.field), edit.before_value):
+        if _is(after, edit, "before"):
             return _finish(db, edit_id, "rolling_back", "rolled_back", None, "ok", "rollback", rolled_back_at=now())
         _finish(db, edit_id, "rolling_back", "unknown", "rollback_unverified", "error", "rollback")
     finally:
@@ -1083,16 +1192,17 @@ def _check(db: Session, edit_id, editor, phase) -> None:
     adapter = editor.open(db, edit.client_id)
     try:
         try:
-            st = adapter.read_post(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE))
+            st = adapter.read_post(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE), text=edit.link is not None)
         except EditError as e:
             return _finish(db, edit_id, "rolling_back", "unknown", "check_" + e.code, "error", "check")
         code = _drift(db, edit, st)
         if code:
             return _finish(db, edit_id, "rolling_back", "unknown", code, "refused", "check")
-        value = getattr(st, edit.field)
-        if _same(value, edit.after_value):
+        if _is(st, edit, "after"):
+            if phase == "apply" and edit.link is not None and not wp_links.has(st.rendered, edit.link["url"], st.link):
+                return _undo(db, edit, adapter, st, state="rolling_back")  # на странице ее не видно: убираем, как сразу после записи
             return _finish(db, edit_id, "rolling_back", "verified", None, "ok", "check", verified_at=now())
-        if _same(value, edit.before_value):
+        if _is(st, edit, "before"):
             if phase == "rollback":
                 return _finish(db, edit_id, "rolling_back", "rolled_back", None, "ok", "check", rolled_back_at=now())
             return _finish(db, edit_id, "rolling_back", "failed", "not_applied", "ok", "check")
@@ -1123,6 +1233,8 @@ def edit_view(e: SiteEdit, permission: bool, staff: bool = False) -> dict:
     return {
         "id": str(e.id), "publication_id": str(e.publication_id) if e.publication_id else None,
         "old": e.publication_id is None, "post_id": e.post_id, "post_url": e.post_url,
+        "link": e.link and {"line": e.link["style"] != wp_links.WRAP,  # новый абзац «Читайте также» после before
+                            **{k: e.link[k] for k in ("url", "title", "words", "before", "after")}},
         "field": e.field, "before": e.before_value, "after": e.after_value, "basis": e.basis, "status": e.status,
         "status_text": STATUS_TEXT.get(e.status, e.status), "error": e.error, "before_sha": e.before_sha,
         "created_at": _iso(e.created_at), "expires_at": _iso(e.expires_at), "approved_at": _iso(e.approved_at),

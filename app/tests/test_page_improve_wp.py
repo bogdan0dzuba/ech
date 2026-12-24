@@ -23,6 +23,7 @@ from echo_api import site_edit as se
 from echo_api import wp_credentials as wpc
 from echo_api.database import session_factory
 from echo_api.models import (
+    Membership,
     PageImprove,
     PageTask,
     PageTrial,
@@ -215,6 +216,15 @@ def test_return_waits_for_the_site(st):
     assert rows(st)[0].reason == "returned"
 
 
+def test_return_with_a_lost_answer_is_checked(st):
+    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_update", "timeout_before"))
+    assert (edits(st)[0].status, rows(st)[0].status) == ("unknown", "returning")
+    st.fake.fail_update = None
+    for _ in range(3):  # сверили, вернули, записали итог
+        step(st)
+    assert rows(st)[0].reason == "returned" and st.w.post["title"]["raw"] == "Кухни"
+
+
 def test_return_gives_up_in_two_weeks(st):
     judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
     ago(st, 15)
@@ -300,6 +310,14 @@ def test_previous_text_of_the_permission_does_not_allow_it(st):
     st.w.allow()  # новый текст принят: согласованное раньше действует, дата прежняя
     assert se.auto_allowed(st.db, st.site) and st.db.get(SiteEditSetting, st.site).old_at == at
     assert not edit.auto
+
+
+def test_new_owner_of_the_project_decides_again(st):
+    st.db.execute(update(Membership).where(Membership.user_id == st.w.owner).values(role="member"))
+    st.db.commit()
+    step(st)
+    assert st.fake.requests == [] and rows(st) == []
+    assert held_off(iw.require_on, st.db, st.cid) == "auto_not_allowed"
 
 
 @pytest.mark.parametrize("how", ["owner", "access", "site"])
@@ -451,7 +469,8 @@ def test_return_stopped_at_the_last_moment(st, monkeypatch, stop):
     edit = sent(st)
     held = {"on": False}
     monkeypatch.setattr(se.restore_guard, "held_readonly", lambda db: held["on"])
-    act = {"client_id": st.cid, "site": st.w.site, "user_id": None, "edit_id": edit.id, "editor": st.wp.editor, "auto": True}
+    act = {"client_id": st.cid, "site": st.w.site, "user_id": None, "edit_id": edit.id, "editor": st.wp.editor,
+           "auto": True}
 
     def off():
         if stop == "hold":
@@ -479,6 +498,7 @@ def test_offer_for_our_article_goes_with_the_permission(st, monkeypatch):
     step(st)
     assert edits(st)[0].publication_id is not None
     assert not any(e["edit_id"] for e in st.w.view(staff=False)["journal"])  # на сайт еще не писали: владелец не видит
+    assert st.w.view(staff=False)["edits"] == []
     se.set_permission(st.db, client_id=st.cid, site=st.w.site, user_id=st.w.owner, on=True, seen=SITE)
     se.set_permission(st.db, client_id=st.cid, site=st.w.site, user_id=st.w.owner, on=False)
     assert edits(st)[0].status == "proposed"  # «Безопасная правка» это другое согласие
@@ -576,11 +596,14 @@ def test_address_that_is_not_a_post_is_read_twice_a_year(st):
     numbers(st, SITE + "/?p=5", 10, 0, since=31)
     step(st)
     assert rows(st, SITE + "/?p=5") == [] and rows(st, SITE + "/o-nas/")[0].reason == "post_not_found"
-    ago(st, 100)
-    numbers(st, SITE + "/o-nas/", 10, 0, since=31)
+    ago(st, 15)
+    step(st)  # ответов не было: задания сняты
+    ago(st, 15)
     step(st)
-    assert len(rows(st, SITE + "/o-nas/")) == 1
-    ago(st, 100)
+    assert len(rows(st)) == 2 and len(rows(st, SITE + "/o-nas/")) == 1
+    ago(st, 170)
+    step(st)
+    ago(st, 15)
     numbers(st, SITE + "/o-nas/", 10, 0, since=31)
     step(st)
     assert len(rows(st, SITE + "/o-nas/")) == 2
@@ -600,6 +623,7 @@ def test_pages_of_the_link_trial_are_left_alone(st):
     st.db.commit()
     step(st)
     assert rows(st) == [] and refused(st.w.propose) == "trial_control"
+    assert held_off(iw.read, st.db, st.cid, URL, st.wp) == "trial_control"  # проверку начали посреди обхода
 
 
 def test_post_edited_by_staff_is_not_measured_nor_changed(st):
@@ -610,6 +634,23 @@ def test_post_edited_by_staff_is_not_measured_nor_changed(st):
     ago(st, 36)
     step(st)
     assert rows(st)[0].status == "asked"
+
+
+def test_link_trial_started_after_the_offer(st):
+    step(st)
+    answer(st)
+    made = iw.propose(st.db, st.cid, rows(st)[0], st.wp)
+    st.db.add(PageTrial(client_id=st.cid, kind="links", status="running", started_at=now(),
+                        apply_until=now() + timedelta(days=14), pages=[{"url": URL, "arm": "control"}]))
+    st.db.commit()
+    assert held_off(iw.approve, st.db, st.cid, *made, URL, st.wp) == "trial_control" and st.fake.writes == []
+
+
+def test_target_of_a_new_link_is_touched_too(st):
+    st.w.done(url=OTHERS[0])
+    st.db.execute(update(SiteEdit).values(field="link", link={"url": URL}))
+    st.db.commit()
+    assert iw.touched(st.db, st.site, now() - timedelta(days=35)) == {pi.page_id(URL), pi.page_id(OTHERS[0])}
 
 
 # ---------- остановки ----------
@@ -679,6 +720,12 @@ def test_unclear_return_by_the_owner_is_waited_for(st):
     assert rows(st)[0].result == "worse"
 
 
+def test_return_in_progress_is_not_judged(st):
+    judged(st, 1000, 0, lambda: (st.db.execute(update(SiteEdit).values(status="rolling_back", updated_at=now())),
+                                 st.db.commit()))
+    assert rows(st)[0].status == "watching"
+
+
 def test_unclear_return_is_not_waited_forever(st):
     judged(st, 1000, 0, lambda: (st.db.execute(update(SiteEdit).values(status="unknown")), st.db.commit()))
     ago(st, 60)
@@ -709,6 +756,11 @@ def test_text_for_the_post_is_dropped_when_the_repository_takes_over(st, monkeyp
     monkeypatch.setattr(pe, "enabled", lambda db, site_id: True)
     step(st)
     assert st.db.scalar(select(func.count()).select_from(PageImprove).where(PageImprove.wp)) == 0
+    st.db.add(PageImprove(client_id=st.cid, site_id=st.site, url=URL, status="asked", file_sha="", before_title="",
+                          with_description=False))
+    st.db.commit()
+    st.w.allow(on=False)  # это разрешение на записи: тексты для репозитория остаются
+    assert rows(st)[0].status == "asked"
 
 
 def test_mark_in_the_plugin_is_needed(st):

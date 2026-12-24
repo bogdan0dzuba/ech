@@ -90,7 +90,7 @@ def _norm(value: str) -> str:
 
 
 def shows(head: live_page.Head, title: str, before: str = "") -> bool:
-    """before: прежний заголовок. Новый бывает его частью, тогда прежнего на странице быть не должно (page_edit.shows)."""
+    """before: прежний заголовок. Новый бывает его частью: прежнего на странице быть не должно (page_edit.shows)."""
     seen, new, old = _norm(head.title), _norm(title), _norm(before)
     return head.state == live_page.OK and new in seen and not (old != new and new in old and old in seen)
 
@@ -165,7 +165,8 @@ def _edit(db: Session, row: PageImprove) -> SiteEdit | None:
 def tidy(db: Session, client_id, site_id) -> None:
     """Правки, оборванные перезапуском службы, и наши, и человека: пока они числятся в работе, сайт занят, а сам
     site_edit снимает их только при следующем действии или открытом экране."""
-    if db.scalar(select(SiteEdit.id).where(SiteEdit.site_id == site_id, SiteEdit.status.in_(se.ACTIVE_STATES)).limit(1)):
+    if db.scalar(select(SiteEdit.id).where(SiteEdit.site_id == site_id,
+                                           SiteEdit.status.in_(se.ACTIVE_STATES)).limit(1)):
         se._lock(db, client_id, site_id)
         se._sweep(db, site_id)
     db.commit()

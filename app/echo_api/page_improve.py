@@ -568,7 +568,7 @@ def _off_limits(db: Session, client_id, site_id) -> set[str]:
 def _apply(db: Session, client_id, site: Site, weak: list[str], deps, runner, wp: improve_wp.Deps) -> bool:
     """Поставить один готовый текст на самую показываемую слабую страницу. True: правка ушла."""
     site_id, by_wp = site.id, _by_wp(db, site)
-    ready = {page_id(r.url): r for r in _rows(db, site_id, "ready") if _due(r) and r.wp == by_wp}
+    ready = {page_id(r.url): r for r in _rows(db, site_id, "ready") if _due(r)}
     closed = _off_limits(db, client_id, site_id)
     keys = [page_id(u) for u in weak]
 

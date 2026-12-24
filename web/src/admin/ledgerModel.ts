@@ -1,6 +1,6 @@
 // Логика экранов «Финансы» (Issue #69): периоды ДДС, тексты покрытия и остатков, ошибки, разбор фильтров адреса.
 // Без React и сети. Считает и решает сервер: здесь только подписи. Нет данных = «нет данных», не ноль.
-import { ApiRequestError, type FinBalance, type FinCategory, type FinCategoryDirection, type FinCoverage, type LedgerFilters } from "../api/types";
+import { ApiRequestError, type FinAccountBank, type FinBalance, type FinCategory, type FinCategoryDirection, type FinCoverage, type FinOverview, type LedgerFilters } from "../api/types";
 import { aiKeyErrorText } from "./aiKeysModel";
 import { REAUTH_TEXT } from "./totpModel";
 import { fmtDay, fmtMoney } from "./paymentsModel";
@@ -226,6 +226,10 @@ export function ledgerErrorText(e: unknown): string {
       case "file_missing":
       case "file_changed":
         return "Файл импорта на сервере недоступен. Отмените импорт и загрузите файл заново.";
+      case "bank_account":
+        return "Операции этого счета приходят из банка сами: файл добавил бы их второй раз.";
+      case "bank_import":
+        return "Эти операции пришли из банка, отменить их нельзя: следующее чтение вернуло бы их.";
       case "bad_filter":
         return "Фильтр указан неверно.";
       case "not_found":
@@ -233,6 +237,40 @@ export function ledgerErrorText(e: unknown): string {
     }
   }
   return aiKeyErrorText(e);
+}
+
+/** Почему операции из банка сейчас не обновляются. null: все в порядке. */
+export function bankReadProblem(bank: FinOverview["bank"]): string | null {
+  switch (bank?.error ?? null) {
+    case null:
+      return null;
+    case "unavailable":
+      return "Банк не ответил на последнюю проверку. Повторяем каждые 10 минут, операции не потеряются.";
+    case "tls":
+      return "Не удалось проверить сертификат банка. Повторяем каждые 10 минут. Если не пройдет за час, напишите разработчику.";
+    case "rejected":
+      return "Банк не принимает токен. Новый токен вставляет суперадмин: «Telegram-бот», «Приходы на счет».";
+    case "key_unreadable":
+      return "Сохраненный токен банка не читается. Его заново вставляет суперадмин: «Telegram-бот», «Приходы на счет».";
+    case "account":
+      return "Операции прочитаны не по всем счетам: причина указана у счета. Счет, которого в таблице нет, банк еще ни разу не дал прочитать.";
+    default:
+      return "Банк ответил не так, как мы ждем: операции не обновились. Напишите разработчику.";
+  }
+}
+
+/** Пометка у счета, который ведет банк. */
+export function bankAccountProblem(bank: FinAccountBank): string | null {
+  if (!bank.error) return null;
+  if (bank.error === "missing") return "счета больше нет в ответе банка, операции не обновляются";
+  if (bank.error === "bad_answer") return "часть операций не разобрали, данные неполные";
+  return "банк не дает выписку по этому счету";
+}
+
+/** Остаток по операциям и остаток, который назвал банк, разошлись. null: сошлись или сравнить нельзя. */
+export function bankDiff(bank: FinAccountBank, latest: FinOverview["balances"][number]["latest"] | undefined, today: string): number | null {
+  if (bank.error || bank.balance_minor === null || !latest || latest.amount_minor === null || latest.end_of !== today) return null;
+  return bank.balance_minor === latest.amount_minor ? null : bank.balance_minor - latest.amount_minor;
 }
 
 export { saveBlob } from "../saveBlob";

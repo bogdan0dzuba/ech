@@ -35,7 +35,7 @@ type LedgerApi = Pick<
 >;
 
 const TODAY = "2026-12-11";
-const STARTER: [string, FinCategory["direction"]][] = [
+const STARTER: [string, FinCategory["direction"], FinCategory["dds_section"]?][] = [
   ["Оплата от клиента", "in"],
   ["Прочие поступления", "in"],
   ["Подписки и сервисы ИИ", "out"],
@@ -45,15 +45,19 @@ const STARTER: [string, FinCategory["direction"]][] = [
   ["Подрядчики и услуги", "out"],
   ["Прочие расходы", "out"],
   ["Перевод между счетами", "transfer"],
+  ["Проценты по счетам", "in"],
+  ["Комиссии банка", "out"],
+  ["Вывод владельцу", "out", "financing"],
+  ["Взнос владельца", "in", "financing"],
 ];
 const TEMPLATE = "date,direction,amount,currency,counterparty_name,counterparty_inn,purpose,bank_ref\n";
 
 export function createLedgerMock(read: () => void, write: () => void, clients: () => { id: string; name: string }[]): LedgerApi {
-  const accounts: FinAccount[] = [{ id: "acc-1", name: "Расчетный счет (демо)", kind: "bank", currency: "RUB", is_active: true, opening_date: "2026-11-01", opening_balance_minor: 5000000 }];
-  const categories: FinCategory[] = STARTER.map(([name, direction], i) => ({ id: `cat-${i + 1}`, name, direction, dds_section: "operating", sort: (i + 1) * 10, is_active: true, used: 0 }));
+  const accounts: FinAccount[] = [{ id: "acc-1", name: "Расчетный счет (демо)", kind: "bank", currency: "RUB", is_active: true, opening_date: "2026-11-01", opening_balance_minor: 5000000, bank: null }];
+  const categories: FinCategory[] = STARTER.map(([name, direction, section], i) => ({ id: `cat-${i + 1}`, name, direction, dds_section: section ?? "operating", sort: (i + 1) * 10, is_active: true, used: 0 }));
   const imports: FinImport[] = [
-    { id: "imp-1", account_id: "acc-1", filename: "ноябрь.csv", status: "confirmed", uploaded_at: "2026-12-02T09:00:00Z", period_from: "2026-11-01", period_to: "2026-11-30", rows_total: 2, rows_new: 2, rows_duplicate: 0, rows_error: 0 },
-    { id: "imp-2", account_id: "acc-1", filename: "декабрь.csv", status: "confirmed", uploaded_at: "2026-12-11T09:00:00Z", period_from: "2026-12-01", period_to: "2026-12-10", rows_total: 3, rows_new: 3, rows_duplicate: 0, rows_error: 0 },
+    { id: "imp-1", account_id: "acc-1", filename: "ноябрь.csv", status: "confirmed", uploaded_at: "2026-12-02T09:00:00Z", period_from: "2026-11-01", period_to: "2026-11-30", rows_total: 2, rows_new: 2, rows_duplicate: 0, rows_error: 0, source: "file" },
+    { id: "imp-2", account_id: "acc-1", filename: "декабрь.csv", status: "confirmed", uploaded_at: "2026-12-11T09:00:00Z", period_from: "2026-12-01", period_to: "2026-12-10", rows_total: 3, rows_new: 3, rows_duplicate: 0, rows_error: 0, source: "file" },
   ];
   const tx = (id: string, imp: string, day: string, direction: "in" | "out", amount: number, name: string, purpose: string, cat: string | null, client: string | null): LedgerTx => ({
     id, account_id: "acc-1", account_name: accounts[0].name, account_currency: "RUB", import_id: imp, occurred_on: day, direction, amount_minor: amount, currency: "RUB",
@@ -181,11 +185,12 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
         month: { period: "2026-12", currencies: [{ currency: "RUB", in_minor: month.currency.in_minor, out_minor: month.currency.out_minor, net_minor: month.currency.net_minor, uncategorized: month.currency.uncategorized, complete: month.currency.complete, no_data: false }] },
         to_label: live().filter((t) => !t.category_id).length,
         imports_parsed: imports.filter((i) => i.status === "parsed").length,
+        bank: null,
       };
     },
     async createFinAccount(input) {
       write();
-      const a: FinAccount = { id: `acc-${accounts.length + 1}`, name: input.name, kind: input.kind, currency: input.currency, is_active: true, opening_date: input.opening_date, opening_balance_minor: input.opening_date ? input.opening_balance_minor : null };
+      const a: FinAccount = { id: `acc-${accounts.length + 1}`, name: input.name, kind: input.kind, currency: input.currency, is_active: true, opening_date: input.opening_date, opening_balance_minor: input.opening_date ? input.opening_balance_minor : null, bank: null };
       accounts.push(a);
       return { ...a };
     },
@@ -296,7 +301,7 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
       const text = await file.text();
       if (!text.startsWith("date,direction,amount")) throw new ApiRequestError("needs_profile", 422);
       const n = text.trim().split("\n").length - 1;
-      const imp: FinImport = { id: `imp-${imports.length + 1}`, account_id: accountId, filename, status: "parsed", uploaded_at: new Date().toISOString(), period_from: period?.from ?? null, period_to: period?.to ?? null, rows_total: n, rows_new: n, rows_duplicate: 0, rows_error: 0 };
+      const imp: FinImport = { id: `imp-${imports.length + 1}`, account_id: accountId, filename, status: "parsed", uploaded_at: new Date().toISOString(), period_from: period?.from ?? null, period_to: period?.to ?? null, rows_total: n, rows_new: n, rows_duplicate: 0, rows_error: 0, source: "file" };
       imports.push(imp);
       return { ...imp, income_minor: 0, expense_minor: 0, errors: [] };
     },

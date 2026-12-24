@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from echo_api.finance import payments
 from echo_api.finance.models import FinAccount, FinCategory, FinImport, FinTransaction
-from echo_api.finance.payments import merged
+from echo_api.finance.payments import MSK, merged
 from echo_api.models import Client
 
 ONE_DAY = timedelta(days=1)
@@ -23,6 +23,7 @@ _MONTH = re.compile(r"([0-9]{4})-([0-9]{2})")
 _QUARTER = re.compile(r"([0-9]{4})-Q([1-4])")
 _YEAR = re.compile(r"([0-9]{4})")  # только ASCII-цифры: «٢٠٢٦» не период
 FIRST_YEAR, LAST_YEAR = 2020, 2100
+CURRENCY_CODE = re.compile(r"[A-Z]{3}")
 
 
 def today() -> date:
@@ -121,13 +122,19 @@ class Statement:
 
 def statements(db: Session) -> dict:
     """Подтвержденные импорты по счетам. Период импорта это период выписки (указан при загрузке) или, если не указан,
-    от первой до последней даты операций в файле."""
+    от первой до последней даты операций в файле. Импорт из банка (source api) читали посреди его последнего дня: когда
+    день прошел, а выписку больше не читали, этот день не покрыт."""
     out: dict = {}
     for imp in db.scalars(select(FinImport).where(FinImport.status == "confirmed", FinImport.period_from.is_not(None),
                                                   FinImport.period_to.is_not(None))
                           .order_by(FinImport.period_from, FinImport.id)):
+        until = imp.period_to
+        if imp.source == "api" and until < today() and imp.uploaded_at.astimezone(MSK).date() <= until:
+            until -= ONE_DAY
+            if until < imp.period_from:
+                continue
         out.setdefault(imp.account_id, []).append(
-            Statement(str(imp.id), imp.filename, imp.period_from, imp.period_to, imp.rows_error))
+            Statement(str(imp.id), imp.filename, imp.period_from, until, imp.rows_error))
     return out
 
 

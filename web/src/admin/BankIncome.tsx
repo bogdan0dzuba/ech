@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { BankIncome as Feed } from "../api/types";
 import { ConfirmOff } from "../ui/ConfirmOff";
@@ -120,7 +121,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
         <h2 id="bi-h">Приходы на счет</h2>
         {feed && <Badge tone={problem ? "crit" : on ? "ok" : undefined}>{problem ? "Есть ошибка" : on ? "Включены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Когда на счет компании в Т-Банке приходят деньги, бот пишет вам в личные сообщения. Свои переводы не считаются.</p>
+      <p className="small muted">Когда на счет компании в Т-Банке приходят деньги, бот пишет вам в личные сообщения. Свои переводы не считаются. Приходы и расходы по счетам сами попадают в <Link to="/admin/finance">«Финансы»</Link>: их видит и сотрудник, которому открыт этот раздел.</p>
       {loadError && (
         <Banner kind="warn">
           {loadError} <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button>
@@ -198,7 +199,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
           await load();
           toast("Сообщения о приходах отключены");
         })}>
-          <b>Отключить сообщения о приходах?</b> Токен банка будет стерт на сервере. Чтобы включить снова, его нужно вставить заново.
+          <b>Отключить сообщения о приходах?</b> Токен банка будет стерт на сервере, новые операции перестанут попадать в «Финансы» (прежние останутся). Чтобы включить снова, его нужно вставить заново.
         </ConfirmOff>
       )}
       {feed?.configured && !showForm && !code && !confirmOff && (

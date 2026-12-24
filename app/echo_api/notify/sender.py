@@ -501,6 +501,13 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 - только тип, без текста
         print("приходы на счет: ошибка %s" % type(e).__name__, file=sys.stderr)
         counts["bank_error"] += 1
+    try:  # операции счетов в «Финансы» (Issue #1613): тем же токеном, раз в час
+        from echo_api.finance import bank_sync
+
+        counts.update({"ledger_" + k: v for k, v in bank_sync.run(factory or session_factory()).items()})
+    except Exception as e:  # noqa: BLE001 - только тип, без текста
+        print("операции счетов: ошибка %s" % type(e).__name__, file=sys.stderr)
+        counts["ledger_error"] += 1
     try:  # описание и команды бота: отправляются, только когда сменился бот или текст
         from echo_api.notify import profile
 

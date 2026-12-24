@@ -22,8 +22,11 @@
 /* Список и таблица внутри блока: строки от края до края, без второй рамки */
 .v10-shell :is(.card, .sec, .card > .stack, .fresh-src) > :is(.list, .table-wrap) { margin-inline: calc(-1 * var(--card-x)); border-width: 1px 0; border-radius: 0; }
 .v10-shell :is(.card, .sec) > :is(.list, .table-wrap):last-child { margin-bottom: calc(-1 * var(--card-y)); border-bottom: 0; border-radius: 0 0 var(--r) var(--r); }
-.v10-shell :is(.card, .sec, .card > .stack, .fresh-src) > .table-wrap table.t :is(th, td):first-child { padding-left: var(--card-x); }
-.v10-shell :is(.card, .sec, .card > .stack, .fresh-src) > .table-wrap table.t :is(th, td):last-child { padding-right: var(--card-x); }
+.v10-shell :is(.card, .sec, .card > .stack, .fresh-src) > .table-wrap table.t :is(th, td):first-child { padding-left: var(--edge, var(--card-x)); }
+.v10-shell :is(.card, .sec, .card > .stack, .fresh-src) > .table-wrap table.t :is(th, td):last-child { padding-right: var(--edge, var(--card-x)); }
+/* Таблица сложилась в столбик: отступ от края дает строка, у крайних ячеек своего нет (--edge) */
+@container (max-width: 1799px) { .v10-shell .cards .t-cards { --edge: 0px; } .v10-shell .cards .t-cards tr { padding-inline: var(--card-x); } }
+@container (max-width: 899px) { .v10-shell .cards-sm .t-cards { --edge: 0px; } .v10-shell .cards-sm .t-cards tr { padding-inline: var(--card-x); } }
 .v10-shell table.t th, .v10-shell .arow-head { background: none; }
 .v10-shell .sec .stable :is(th, td):first-child { padding-left: 0; }
 .v10-shell .sec .stable :is(th, td):last-child { padding-right: 0; }

@@ -77,7 +77,8 @@ table.mr-table .mr-total td { font-weight: 600; }
 @media (max-width: 560px) {
   table.mr-table.t, table.mr-table.t tbody { display: block; }
   table.mr-table.t thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  table.mr-table.t tr { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 10px 12px; border-top: 1px solid var(--line); }
+  table.mr-table.t { --edge: 0px; }
+  table.mr-table.t tr { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 10px var(--card-x, 12px); border-top: 1px solid var(--line); }
   table.mr-table.t tbody tr:first-child { border-top: 0; }
   table.mr-table.t tr > td { display: block; border: 0; padding: 0; text-align: left; }
   table.mr-table.t tr > td:first-child { flex: 1 1 100%; overflow-wrap: anywhere; }

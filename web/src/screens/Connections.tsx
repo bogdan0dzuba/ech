@@ -365,6 +365,8 @@ const CHANNEL_BADGE: Record<ChannelState["status"], { label: string; tone?: Tone
   active: { label: "Подключено", tone: "ok", state: "connected" },
   needs_action: { label: "Нужно действие", tone: "warn", state: "action_required" },
 };
+/** Группа подключена, но оба отчета выключены: то же слово, что внутри карточки. */
+const GROUP_OFF: (typeof CHANNEL_BADGE)["none"] = { label: "Отчеты выключены", state: "not_connected" };
 const CHANNEL_MUTED: (typeof CHANNEL_BADGE)["active"] = { label: "Анонсы выключены", tone: "warn", state: "action_required" };
 
 /** Канал для анонсов строкой того же списка: карточка раскрывается здесь же и по ссылке `/connect#telegram`. Свернутая остается на странице и знает состояние.
@@ -379,7 +381,8 @@ function ChannelRow({ id, title, note = "Анонсы статей, по жел�
   useEffect(() => {
     if (alert) setOpen(true);
   }, [alert]);
-  const badge = state.asks ? CHANNEL_BADGE.needs_action : state.muted ? CHANNEL_MUTED : CHANNEL_BADGE[state.status];
+  const off = id === "report-group" && state.status === "none" && state.name !== null;
+  const badge = state.asks ? CHANNEL_BADGE.needs_action : state.muted ? CHANNEL_MUTED : off ? GROUP_OFF : CHANNEL_BADGE[state.status];
   const warn = badge.tone === "warn";
   return (
     <li className={`cx-row${open ? " is-open" : ""}`} data-service={id} data-state={badge.state} hidden={state.hidden}>
@@ -391,7 +394,7 @@ function ChannelRow({ id, title, note = "Анонсы статей, по жел�
       <span className={`badge ${badge.tone ?? ""} st-${badge.state}`}>{badge.label}</span>
       <span className="cx-act">
         <button className="cx-link" aria-expanded={open} aria-controls={`b-${id}`} aria-label={`${title}: ${open ? "свернуть" : "открыть"}`} onClick={() => setOpen((x) => !x)}>
-          {open ? "Свернуть" : state.status === "none" && !state.asks ? "Подключить" : "Открыть"}
+          {open ? "Свернуть" : state.status === "none" && !state.asks && !off ? "Подключить" : "Открыть"}
         </button>
       </span>
       <div className="cx-body cx-channel" id={`b-${id}`} hidden={!open}>

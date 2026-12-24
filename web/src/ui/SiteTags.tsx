@@ -5,7 +5,7 @@ export function SiteTags({ test, internal, lead }: { test?: boolean; internal?: 
   if (!test && !internal && !lead) return null;
   return (
     <span className="site-tags">
-      {test && <Badge plain>Тест</Badge>}
+      {test && <span className="badge plain site-test">Тест</span>}
       {internal && <Badge tone="ok" plain>Наш сайт</Badge>}
       {lead && !internal && <Badge tone="accent" plain>Ведет {lead}</Badge>}
     </span>

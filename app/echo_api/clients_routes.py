@@ -205,7 +205,7 @@ class TestIn(BaseModel):
 def put_test(client_id: str, body: TestIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     """Метка «тестовый проект»: списки команды ставят его отдельно от клиентов, очередь застоев его не считает.
     Работу проекта (статьи, публикации, аналитику) метка не меняет и снимается так же."""
-    client = db.get(Client, _client(db, client_id).id, with_for_update=True, populate_existing=True)
+    client = _client(db, client_id, lock=True)
     if client.status == "deleted":
         raise HTTPException(409, "client_deleted")
     if client.test != body.test:
@@ -215,12 +215,12 @@ def put_test(client_id: str, body: TestIn, admin: Admin = Depends(require_client
     return {"test": client.test}
 
 
-def _client(db: Session, client_id: str) -> Client:
+def _client(db: Session, client_id: str, lock: bool = False) -> Client:
     try:
         cid = uuid.UUID(client_id)
     except ValueError:
         raise HTTPException(404, "not_found") from None
-    client = db.get(Client, cid, populate_existing=True)
+    client = db.get(Client, cid, populate_existing=True, with_for_update=lock)
     if client is None:
         raise HTTPException(404, "not_found")
     return client

@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import type { AdminQueueItem } from "../api/types";
-import { Badge, Banner } from "../ui/kit";
+import { Badge, Banner, LoadingBlock } from "../ui/kit";
 import { domainOf } from "./clients/view";
 
 const WHO: Record<AdminQueueItem["who"], string> = { client: "Ждем клиента", team: "За нами", system: "Ждем сервер" };
@@ -15,8 +15,9 @@ export function byClient(items: AdminQueueItem[]): AdminQueueItem[][] {
   return [...groups.values()];
 }
 
-/** «Что стоит» (Issue #626): один клиент одной карточкой, внутри все его остановки. Только чтение. null: не загрузилось. */
-export default function Stalls({ items }: { items: AdminQueueItem[] | null }) {
+/** «Что стоит» (Issue #626): один клиент одной карточкой, внутри все его остановки. Только чтение. undefined: еще читаем; null: не загрузилось. */
+export default function Stalls({ items }: { items: AdminQueueItem[] | null | undefined }) {
+  if (items === undefined) return <LoadingBlock rows={3} label="Загружаем, что стоит" />;
   if (items === null) return <Banner kind="crit">«Что стоит» не загрузилось. Нажмите «Повторить» в строке «Ждет решения» выше.</Banner>;
   if (items.length === 0) return <p className="card" role="status">По клиентам ничего не стоит.</p>;
   return (

@@ -61,17 +61,17 @@ export default function ClientsList({ onLoaded }: { onLoaded?: (data: AdminClien
       else next.set(k, v);
     }
     if (!keepPage) next.delete("page");
-    next.set("tab", "all");
+    if (!next.has("tab")) next.set("tab", "all"); // адрес без вкладки со снятым поиском не уводит к «Моим сайтам»
     setParams(next, { replace: true });
   };
   useEffect(() => {
     // После Enter или сброса адрес может обновиться отдельным рендером.
-    // Отменяем прежний таймер, чтобы он не вернул список поверх открытой карточки.
+    // Отменяем прежний таймер, чтобы он не вернул список поверх открытой карточки или другой вкладки.
     if (typed.trim() === urlQ.trim()) return;
     const t = setTimeout(() => patch({ q: typed.trim() || null }), 350);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [typed, urlQ]);
+  }, [typed, urlQ, params]);
 
   const query: AdminClientsQuery = { offset: page * PAGE, q: urlQ, stage, problem, noEmail, dup, sort: sort.sort, dir: sort.dir };
   const q = useAsync(() => api.listClients(query), [api, urlQ, stage, problem, noEmail, dup, sortId, page]);

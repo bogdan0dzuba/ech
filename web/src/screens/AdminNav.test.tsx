@@ -66,13 +66,16 @@ describe("пункт «Ключи ИИ» в меню", () => {
     expect(screen.queryByRole("link", { name: "Здоровье сайта" })).toBeNull();
   });
 
-  it("полоса «Сайт отключен» стоит на экранах этого сайта, а в управлении ее нет", async () => {
-    const off: Me = { ...me("super_admin"), client: { id: "c", name: "К", slug: "k", site_off: { at: "2026-12-19T10:00:00Z" } } as Me["client"] };
+  it("полосы «Сайт отключен» и «Подключить заново» стоят на экранах этого сайта, а в управлении их нет", async () => {
+    const off: Me = { ...me("super_admin"), client: { id: "c", name: "К", slug: "k", site_off: { at: "2026-12-19T10:00:00Z" } } as Me["client"],
+      connections: [{ provider: "yandex", status: "action_required", scopes: [], updated_at: null }] as unknown as Me["connections"] };
     await show("super_admin", undefined, off, "/analytics");
     expect(screen.getByText(/Сайт отключен/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Подключить заново" })).toBeTruthy();
     cleanup();
     await show("super_admin", undefined, off, "/admin/clients");
     expect(screen.queryByText(/Сайт отключен/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Подключить заново" })).toBeNull();
   });
 
   it("«В управление» в шапке сайта только на узком экране: на широком эти разделы в боковой панели", async () => {

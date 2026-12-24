@@ -148,7 +148,7 @@ def _mark(db: Session, items: list[dict]) -> None:
     marks = {str(cid): (test, internal) for cid, test, internal in db.execute(
         select(Client.id, Client.test, Client.internal).where(Client.id.in_([i["id"] for i in items])))}
     for item in items:
-        test, internal = marks[item["id"]]
+        test, internal = marks.get(item["id"], (False, False))  # проект мог исчезнуть между запросами
         if test:
             item["test"] = True
         if internal:

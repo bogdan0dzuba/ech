@@ -386,7 +386,7 @@ function SitesForAccount() {
         {ready && nothing && <p className="small muted" role="status">Таких сайтов нет.</p>}
         {ready && <>
         {staff ? <>
-          {clients.length > 0 && group("Клиенты", clients)}
+          {clients.length > 0 && group("Сайты клиентов", clients)}
           {ours.length > 0 && group("Наши сайты", ours)}
           {projects.length === 0 && <p className="small muted">Сайтов нет.</p>}
           {tests.some(visible) && <details className="site-tests" open={query.trim() !== "" || undefined}>

@@ -154,7 +154,7 @@ describe("Мои сайты", () => {
     api.listProjects.mockResolvedValue({ projects: [own, led], current: own.id, limit: 10 });
     api.sitesOverview.mockResolvedValue([{ ...p3sum, group: "act", next: { code: "ask_access", who: "me", reason: null, count: null, date: null }, services: { ...p3sum.services, yandex: "act" } }]);
     mount(api, "/sites");
-    expect(await screen.findByRole("heading", { name: "Клиенты" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Сайты клиентов" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Наши сайты" })).toBeNull();
     const card = screen.getByRole("article", { name: "Сайт new.ru" });
     expect(await within(card).findByText("Нет доступа к Яндексу")).toBeTruthy();
@@ -176,8 +176,8 @@ describe("Мои сайты", () => {
     api.sitesOverview.mockResolvedValue(all.map((p) => ({ ...summaryOf(p), group: p.id === "probe" ? "act" : "run" }) as SiteSummary));
     mount(api, "/sites");
     const names = (heading: string) => within(screen.getByRole("heading", { name: heading }).closest(".stack, details") as HTMLElement).getAllByRole("article", { hidden: true }).map((x) => x.getAttribute("aria-label"));
-    await screen.findByRole("heading", { name: "Клиенты" });
-    expect(names("Клиенты")).toEqual(["Сайт mine.example", "Сайт led.example", "Сайт guest.example", "Сайт more.example"]);
+    await screen.findByRole("heading", { name: "Сайты клиентов" });
+    expect(names("Сайты клиентов")).toEqual(["Сайт mine.example", "Сайт led.example", "Сайт guest.example", "Сайт more.example"]);
     expect(names("Наши сайты")).toEqual(["Сайт team.example", "Сайт inner.example"]);
     expect(names("Тестовые")).toEqual(["Сайт probe.example"]);
     const tests = screen.getByRole("heading", { name: "Тестовые" }).closest("details")!;

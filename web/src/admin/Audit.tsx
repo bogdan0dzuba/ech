@@ -9,6 +9,7 @@ import { aiKeyErrorText, fmtDateTime, isAdminOnly, isSectionClosed } from "./aiK
 export const ACTION_LABEL: Record<string, string> = {
   "client.prepare": "Создана карточка для оплаты",
   "client.invite_link": "Приглашение связано с оплаченной карточкой",
+  "client.test": "Изменена метка «Тест» у проекта",
   "client.claimed": "Клиент получил доступ к оплаченной карточке",
   "admin.grant": "Выданы права админа",
   "admin.revoke": "Сняты права админа",

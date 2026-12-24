@@ -943,9 +943,18 @@ describe("Клиенты: один список вместо четырех по
     expect(chosen()).toBe("Все клиенты");
   });
 
+  it("набрали поиск и сразу ушли на другую вкладку: она остается открытой, поиск не теряется", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1")]));
+    open("/admin/clients?tab=all", { listClients });
+    fireEvent.change(await screen.findByPlaceholderText(/^Поиск:/), { target: { value: "vent" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Что стоит/ }));
+    await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: "vent" })));
+    expect(chosen()).toBe("Что стоит");
+  });
+
   it("в списке видно, кто ведет сайт, какой наш и какой тестовый; себя не подписываем", async () => {
     const staff = (name: string, email: string) => ({ ...owner, name, email, is_staff: true });
-    const rows = [item("1", { site_url: "https://one.example", owner: staff("Дарина", "d@example.test"), test: true }), item("2", { site_url: "https://two.example", internal: true }),
+    const rows = [item("1", { site_url: "https://one.example", owner: staff("Дарина", "d@example.test"), test: true }), item("2", { site_url: "https://two.example", internal: true, owner: staff("Дарина", "d@example.test") }),
       item("3", { site_url: "https://three.example", owner: staff("Я", "me@example.test") })];
     open("/admin/clients?tab=all", { me: vi.fn().mockResolvedValue({ ...me, projects: [{ ...project("a"), id: "3" }] }), listClients: vi.fn().mockResolvedValue(normalizeAdminClients(list(rows))) });
     const tags = async (site: string) => [...(await screen.findByRole("link", { name: site })).closest("td")!.querySelectorAll(".badge")].map((b) => b.textContent);

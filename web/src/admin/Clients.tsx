@@ -72,7 +72,7 @@ function ClientsHome() {
         ]} />
         {/* Скрытый список остается собранным: набранное и раскрытое в нем не теряется при переключении */}
         <div hidden={tab !== "sites"}><MySites /></div>
-        {tab === "stalls" && queue !== undefined && <Stalls items={queue} />}
+        {tab === "stalls" && <Stalls items={queue} />}
       </>}
       <div hidden={tab !== "all"}>
         <section className="card stack-lg" aria-labelledby="all-clients-h">

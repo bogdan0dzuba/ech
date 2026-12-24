@@ -20,6 +20,7 @@ from echo_api.models import Client
 MSK = ZoneInfo("Europe/Moscow")
 ROLLING = timedelta(hours=24)
 MIN_GAP = timedelta(hours=20)  # между началом соседних отправок: не вечером и сразу после полуночи
+SEND_FROM, SEND_TO = 10, 21  # часы по Москве, когда начинаются отправки статей на сайт и анонсов в каналы
 ONE_A_DAY_UP_TO = 31  # статей в месяц, при которых публикатор выпускает одну статью в сутки
 
 
@@ -42,6 +43,12 @@ def site_limit(db: Session, client: Client, at: datetime | date) -> int:
     on = at.astimezone(MSK).date() if isinstance(at, datetime) else at
     p = pace(db, client.id, on)
     return client.site_daily_limit if p is None else min(client.site_daily_limit, p)
+
+
+def send_time(now: datetime) -> bool:
+    """Новые отправки начинаются днем по Москве: ночной анонс разбудил бы подписчиков. Начатая доставка и сверки идут
+    в любое время."""
+    return SEND_FROM <= now.astimezone(MSK).hour < SEND_TO
 
 
 def day_start(now: datetime) -> datetime:

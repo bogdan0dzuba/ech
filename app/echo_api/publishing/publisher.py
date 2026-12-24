@@ -8,7 +8,7 @@
    Площадки без автоматической сверки (Telegram, Тильда, WordPress с ролью «Автор»): unknown решает человек
    (экран «Ждет решения» и команда decide, publishing/attention.py поверх `content.resolve_unknown`, решение 150).
 3. Захват: под `pg_advisory_xact_lock` клиента в одной транзакции проверяются согласование (approved = content),
-   пауза клиента, дата календаря, суточный предел канала (publish_pace.busy_since: начатые publishing, unknown и
+   пауза клиента, дата календаря, дневные часы (publish_pace.send_time), суточный предел канала (publish_pace.busy_since: начатые publishing, unknown и
    published; при одной статье в сутки еще и вышедшая сегодня), для варианта канала еще вышедшая статья на сайте; затем условный UPDATE
    `pending -> publishing` с attempt_id, временем, heartbeat и хешем того, что уходит. Вызов площадки после commit.
 4. Итог пишется только своей попытке (attempt_id): Published -> published; NotSent -> pending с паузой (3 попытки
@@ -91,7 +91,7 @@ _MEDIA_STEM = re.compile(r"([A-Za-z0-9._-]+)\.media/")  # каталог кар�
 RECONCILE_DELAY = timedelta(seconds=RECONCILE_MIN_DELAY)
 RECONCILE_BACKOFF = timedelta(minutes=30)
 PAGE_RETRY = timedelta(hours=1)
-MAX_PAGE_CHECKS = 24  # проверок страницы статьи раз в час до failed с оповещением
+MAX_PAGE_CHECKS = 24  # проверок страницы статьи раз в час днем (publish_pace.send_time) до failed с оповещением
 MAX_ATTEMPTS = 3          # попыток всего на строку до failed (первая и два повтора после NotSent)
 MAX_AUTO_FROM_UNKNOWN = 1  # автоповторов после сверки not_found на строку; дальше решает человек
 # в пределе считаются попытки за сутки, после которых пост вышел или мог выйти: failed тоже, если строка была в unknown
@@ -391,7 +391,7 @@ class Publisher:
         reconcile = and_(Publication.status == "unknown", Publication.needs_human.is_(False), due)
         restored = and_(Publication.status == "pending", Publication.restore_check.is_(True), due)
         follow = and_(Publication.status == "awaiting", due)  # проверка ожидающих (решение 131): и при паузе, и при запрете
-        if held:  # запрет после восстановления: захватов нет, только сверка и проверка ожидающих
+        if held or not publish_pace.send_time(now):  # запрет после восстановления или ночь: новых отправок нет
             return or_(reconcile, restored, follow)
         site_pub = aliased(Publication)  # строка сайта той же статьи: вариант канала ждет ее выхода (шаг 3, _build)
         variant_ready = and_(
@@ -1120,6 +1120,9 @@ class Publisher:
             if restore_guard.is_held(db):  # запрет включили во время запуска (вручную): новых захватов нет
                 report.add("restore_hold_claim")
                 return None
+            if not publish_pace.send_time(now):  # клиент выбран ради сверки или доставки: новых отправок ночью нет
+                report.add("night")
+                return None
             rows = db.execute(
                 select(Publication, Article, ArticleVariant)
                 .join(Article, Article.id == Publication.article_id)
@@ -1450,9 +1453,9 @@ class Publisher:
                 page_ok = self._article_page_ok(c)
             except Exception:
                 page_ok = False
-            if not page_ok:  # запрос не уходил: обратно в очередь без траты попытки; сутки без ответа 200: failed
+            if not page_ok:  # запрос не уходил: обратно в очередь без траты попытки; 24 проверки без ответа 200: failed
                 if c.page_checks + 1 >= MAX_PAGE_CHECKS:
-                    return self._outcome(c, "failed", report, last_reason="article_page_not_ok_24h",
+                    return self._outcome(c, "failed", report, last_reason="article_page_not_ok_24_checks",
                                          page_checks=c.page_checks + 1)
                 self._finish(c, status="pending", where_status=("publishing",), attempt_id=None,
                              page_checks=c.page_checks + 1, not_before=self._clock() + PAGE_RETRY,

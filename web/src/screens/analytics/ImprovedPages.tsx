@@ -9,6 +9,8 @@ const numbers = (n: ImproveNumbers) => `${plural(n.shows, "показ", "пок�
 const UNKNOWN: Record<string, string> = {
   few_shows: "Показов после правки мало, судить не по чему.",
   no_numbers: "Google не прислал чисел по этой странице, сравнить не с чем.",
+  no_permission: "Сравнивать не стали: правка страниц была выключена.",
+  late: "Правку слили в репозитории позже, чем мы ждали: сравнить уже не с чем.",
   numbers_erased: "Чисел Google больше нет: подключение или проверку страниц выключали.",
 };
 const STOPPED: Record<string, string> = {
@@ -21,7 +23,7 @@ const STOPPED: Record<string, string> = {
 /** Что стало со страницей: словами и без вывода, которого числа не доказывают. */
 export function improveText(p: ImprovedPage): string {
   if (p.status === "applying") return "Правку отправили в репозиторий, ждем, когда новый заголовок появится на сайте.";
-  if (p.status === "watching") return `На сайте с ${fmtDate(p.applied_at)}. Что это дало, посчитаем после ${fmtDate(p.due_at)}.`;
+  if (p.status === "watching") return `На сайте с ${fmtDate(p.applied_at)}. ${p.due_at ? `Что это дало, посчитаем после ${fmtDate(p.due_at)}.` : "Без разрешения на правку страниц показы и клики не сравниваем."}`;
   if (p.status === "returning") return "Стало хуже, возвращаем прежние заголовок и описание.";
   if (p.status === "stopped") return STOPPED[p.reason ?? ""] ?? "Правка не дошла до сайта.";
   if (p.result === "worse") return p.returned ? "Стало хуже, вернули прежние заголовок и описание." : "Стало хуже, но вернуть прежнее само не вышло: файл страницы изменился или нет разрешения.";
@@ -33,13 +35,9 @@ export function improveText(p: ImprovedPage): string {
 }
 
 /** Сколько страниц с каким исходом: одна страница в одном числе. */
-function summary(items: ImprovedPage[]): string {
-  const live = items.filter((p) => p.status !== "applying" && p.status !== "stopped");
-  const count = (f: (p: ImprovedPage) => boolean) => live.filter(f).length;
-  const back = count((p) => p.returned || p.status === "returning");
-  const better = count((p) => !p.returned && p.result === "better"), wait = count((p) => p.status === "watching" && !p.returned);
-  const parts = [better && `нажимают чаще: ${better}`, back && `вернули прежний: ${back}`, wait && `ждем чисел: ${wait}`].filter(Boolean);
-  return `${plural(live.length, "страница", "страницы", "страниц")}${parts.length ? `, ${parts.join(", ")}` : ""}.`;
+function summary(c: PageImprove["counts"]): string {
+  const parts = [c.better && `нажимают чаще: ${c.better}`, c.returned && `вернули прежний: ${c.returned}`, c.waiting && `ждем чисел: ${c.waiting}`].filter(Boolean);
+  return `${plural(c.total, "страница", "страницы", "страниц")}${parts.length ? `, ${parts.join(", ")}` : ""}.`;
 }
 
 /** Улучшение страниц без человека (Issue #1605): что Echo AI изменил сам и что это дало. */
@@ -59,7 +57,7 @@ function Improved({ data }: { data: PageImprove }) {
   }
   return (
     <div className="stack" data-role="improved">
-      <p><b>Заголовки улучшили сами:</b> {summary(items)}</p>
+      <p><b>Заголовки улучшили сами:</b> {summary(data.counts)}</p>
       <details>
         <summary>Что было и что стало</summary>
         <ul className="stack small" style={{ margin: "8px 0 0", paddingLeft: 18 }}>

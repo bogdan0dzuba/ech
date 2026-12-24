@@ -3020,6 +3020,8 @@ export interface PageImprove {
   numbers: boolean;
   /** Страниц, для которых текст готовится или ждет очереди. */
   preparing: number;
+  /** Счет по всем страницам: items это только последние. */
+  counts: { total: number; better: number; returned: number; waiting: number };
   items: ImprovedPage[];
 }
 export type PageEditApi = Pick<Api, "getPageEdit" | "setPageEditPermission" | "readPageForEdit" | "proposePageEdit" | "findPageLinks" | "proposePageLink" | "autoPageLink" | "approvePageLinks" | "approvePageEdit" | "actPageEdit">;

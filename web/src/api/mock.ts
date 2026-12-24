@@ -3070,7 +3070,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       const on = state.google?.status === "connected" && state.pageWatch?.enabled !== false && repoAccess.status === "active";
-      return on ? demoPageImprove() : { enabled: false, numbers: false, preparing: 0, items: [] };
+      return on ? demoPageImprove() : { enabled: false, numbers: false, preparing: 0, counts: { total: 0, better: 0, returned: 0, waiting: 0 }, items: [] };
     },
     async savePageWatch(input) {
       need();

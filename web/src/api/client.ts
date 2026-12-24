@@ -2659,8 +2659,10 @@ const improveNumbers = (v: unknown): ImproveNumbers | null => {
 export function normalizePageImprove(raw: unknown): PageImprove {
   const r = asObj(raw);
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  const counts = isRec(r.counts) ? r.counts : {}, n = (key: string) => nonNegOrNull(counts[key]) ?? 0;
   return {
     enabled: r.enabled, numbers: r.numbers === true, preparing: nonNegOrNull(r.preparing) ?? 0,
+    counts: { total: n("total"), better: n("better"), returned: n("returned"), waiting: n("waiting") },
     items: recs(r.items).filter((i) => typeof i.id === "string" && httpUrl(i.url) && IMPROVE_STATUSES.includes(i.status as ImproveStatus)).map((i) => ({
       id: str(i.id), url: str(i.url), status: i.status as ImproveStatus, before_title: str(i.before_title), after_title: str(i.after_title),
       before_description: strOrNull(i.before_description), after_description: strOrNull(i.after_description), applied_at: strOrNull(i.applied_at), due_at: strOrNull(i.due_at),

@@ -604,7 +604,7 @@ def _article_text(page, head: live_page.Head) -> str:
         paras = page_links.paragraphs(page_links.decode(page.data)) if page.path.endswith(".md") else []
     except PageFileError:
         paras = []
-    seen = [page_links.shown(p.text) for p in paras if _on_page(p.text, head)]
+    seen = [page_links.shown(p.text) for p in paras if _on_page(p.text, head, whole=True)]
     return "\n\n".join(seen) if seen else head.text
 
 
@@ -859,9 +859,9 @@ def _place_works(data: bytes, place: page_links.Place, target: str) -> str | Non
     return para
 
 
-def _on_page(para: str, head: live_page.Head) -> bool:
-    """Живая страница показывает этот абзац файла."""
-    return live_page.norm_text(page_links.shown(para))[:live_page.MAX_FRAGMENT] in head.text
+def _on_page(para: str, head: live_page.Head, whole: bool = False) -> bool:
+    """Живая страница показывает этот абзац файла: его начало, whole: весь."""
+    return live_page.norm_text(page_links.shown(para))[:None if whole else live_page.MAX_FRAGMENT] in head.text
 
 
 def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file_sha: str, mode: str, at: int,
@@ -1504,8 +1504,9 @@ def shows(e: PageEdit, head: live_page.Head) -> bool:
 
 
 AGREED = "Правку проверил и согласовал человек: владелец проекта или, с его разрешения, сотрудник Echo AI."
-# без причины: репозиторий может быть открытым, а выводы по числам Google наружу не идут (решение 110)
-AUTO = "Правка сделана без отдельного согласия, по разрешению владельца проекта."
+# про заголовок одна фраза для правок человека и page_improve: репозиторий может быть открытым, а правка без согласия
+# значит, что страница слабая по числам Google, эти выводы наружу не идут (решение 110)
+ALLOWED = "Правка сделана с разрешения владельца проекта."
 
 
 def _pull_text(e: PageEdit) -> tuple[str, str]:
@@ -1513,7 +1514,7 @@ def _pull_text(e: PageEdit) -> tuple[str, str]:
     if e.links:
         return _link_pull_text(e, back)
     lines = ["Echo AI возвращает прежние заголовок и описание страницы." if back else
-             "Echo AI меняет заголовок и описание вышедшей страницы. " + (AUTO if e.auto else AGREED),
+             "Echo AI меняет заголовок и описание вышедшей страницы. " + ALLOWED,
              "", "Страница: %s" % e.url, "Файл: `%s`" % e.path, ""]
     heading = "Заголовок для поиска" if _search_only(e.after_tokens) else "Заголовок"
     others = [("Заголовок для поиска", o["before"], o["after"]) for o in _other_titles(e)]

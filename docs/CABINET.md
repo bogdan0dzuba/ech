@@ -2004,7 +2004,7 @@ GA4: текущий день;
 - GET /api/site/page-improve
   Что делает: страницы, которые Echo AI улучшил без человека, и что показали числа Google (docs/PAGE-IMPROVE.md).
   Читают участники проекта, режим поддержки нет.
-  Ответ: `enabled` (владелец разрешил), `numbers` (проверка страниц включена), `preparing` (страниц без готовой правки), `items[]` (`url`, `status`, заголовок и описание до и после, `applied_at`, `due_at`, `result`, `reason`, `returned`, `before` и `after` с `shows`, `clicks`, `position`, `from`, `to`).
+  Ответ: `enabled` (владелец разрешил), `numbers` (проверка страниц включена), `preparing` (страниц без готовой правки), `counts` (`total`, `better`, `returned`, `waiting` по всем страницам, в `items` последние 60), `items[]` (`url`, `status`, заголовок и описание до и после, `applied_at`, `due_at`, `result`, `reason`, `returned`, `before` и `after` с `shows`, `clicks`, `position`, `from`, `to`).
   Google и GitHub не вызываются
   PR: Issue #1605
 - GET /api/site/page-edit, PUT /api/site/page-edit/permission, POST /api/site/page-edit/read, POST /api/site/page-edit/proposals, POST /api/site/page-edit/links, POST /api/site/page-edit/links/proposals, POST /api/site/page-edit/links/auto, POST /api/site/page-edit/links/approve, POST /api/site/page-edit/{id}/approve, /reject, /rollback, /check

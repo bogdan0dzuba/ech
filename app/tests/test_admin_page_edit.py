@@ -261,7 +261,7 @@ def test_staff_edits_the_page_after_one_consent_of_the_client(team, db):
     r = staff.post(base + "/%s/approve" % edit["id"], json={"preview_sha": edit["preview_sha"]}, headers=H)
     assert r.json()["edits"][0]["status"] == "verified" and r.headers["Cache-Control"] == "no-store"
     assert [e["status"] for e in petr.get("/api/site/page-edit").json()["edits"]] == ["verified"]
-    assert "сотрудник Echo AI" in gh.prs[1]["body"] and "Владелец согласовал" not in gh.prs[1]["body"]
+    assert "с разрешения владельца" in gh.prs[1]["body"] and "согласовал" not in gh.prs[1]["body"]
     v = staff.post(base + "/%s/rollback" % edit["id"], headers=H).json()
     assert [e["status"] for e in v["edits"]] == ["verified", "rolled_back"]
     assert gh.branches["main"]["files"][PATH] == FILE

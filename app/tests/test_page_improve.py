@@ -284,10 +284,36 @@ def test_file_changed_after_us_is_not_overwritten(st):
     assert "Новый абзац владельца".encode() in main_file(st) and len(st.gh.merges) == 1
 
 
+def off(st):
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=False, version=None)
+
+
+def test_numbers_are_not_compared_without_the_permission(st):
+    applied(st)
+    off(st)
+    numbers(st, URL, 300, 1, since=30)
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].result, rows(st)[0].after) == ("watching", None, None)
+    assert pi.view(st.db, st.cid)["items"][0]["due_at"] is None
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
+    step(st)
+    assert rows(st)[0].result == "worse"  # разрешили снова, пока числа еще сравнимы
+
+
+def test_comparison_is_given_up_if_the_permission_does_not_come_back(st):
+    applied(st)
+    off(st)
+    ago(st, 51)
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].result, rows(st)[0].reason) == ("done", "unknown", "no_permission")
+
+
 def test_no_return_without_the_permission(st):
     applied(st)
-    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=False, version=None)
-    numbers(st, URL, 300, 1, since=30)
+    off(st)  # сняли между выводом и возвратом
+    st.db.execute(update(PageImprove).where(PageImprove.url == URL).values(status="returning", result="worse",
+                                                                         ended_at=now()))
+    st.db.commit()
     step(st)
     row = rows(st)[0]
     assert (row.status, row.result) == ("returning", "worse") and len(st.gh.merges) == 1
@@ -619,7 +645,7 @@ def test_google_off_while_we_wait_for_the_numbers(st):
     page_watch.configure(st.db, st.cid, False, False, st.uid)
     step(st)
     row = rows(st)[0]
-    assert (row.status, row.result, row.reason, row.base) == ("done", "unknown", "numbers_erased", None)
+    assert (row.status, row.result, row.reason, row.base) == ("done", None, "numbers_erased", None)
 
 
 def test_google_off_during_the_pass_leaves_no_numbers(st):
@@ -830,7 +856,7 @@ def test_pull_request_does_not_tell_about_the_numbers(st):
     answer(st)
     step(st)
     body = st.gh.prs[1]["body"]
-    assert pe.AUTO in body and pe.AGREED not in body
+    assert pe.ALLOWED in body and "согласи" not in body
     assert not re.search(r"показ|клик|поиск|1000", body)
     assert TOKEN not in body and SEEN["site_url"] in body
 
@@ -839,7 +865,8 @@ def test_other_project_is_not_touched(st, db):
     step(st)
     answer(st)
     assert db.scalar(select(func.count()).select_from(Site)) >= 1
-    assert pi.view(db, st.uid) == {"enabled": False, "numbers": False, "preparing": 0, "items": []}
+    assert pi.view(db, st.uid) == {"enabled": False, "numbers": False, "preparing": 0, "items": [],
+                                   "counts": {"total": 0, "better": 0, "returned": 0, "waiting": 0}}
     assert pi.tasks(db, st.uid) == []
 
 
@@ -859,3 +886,152 @@ def test_support_does_not_learn_which_pages_are_weak(st, web):
         assert web.get("/api/site/page-edit", headers=H).json()["edits"][0]["auto"] is False
     finally:
         del app.dependency_overrides[current]
+
+
+def test_human_edit_is_described_the_same_way(st):
+    """По описанию запроса не понять, какую страницу сервер счел слабой: у правки человека фраза та же."""
+    human_propose(st, title=TITLE)
+    edit = st.db.scalar(select(PageEdit))
+    title, body = pe._pull_text(edit)
+    edit.auto = True
+    assert pe._pull_text(edit) == (title, body) and pe.ALLOWED in body
+    st.db.rollback()
+
+
+@pytest.mark.parametrize("result,clicks", [("same", 6), ("better", 60)])
+def test_page_a_person_returned_after_the_verdict_is_not_touched_again(st, result, clicks):
+    applied(st)
+    numbers(st, URL, 1000, clicks, since=30)
+    step(st)
+    assert rows(st)[0].result == result
+    edit = st.db.scalar(select(PageEdit))
+    pe.start_rollback(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id, deps=st.deps, runner=st.runner)
+    assert main_file(st) == FILE
+    ago(st, 400)
+    numbers(st, URL, 1000, 5, since=31)
+    step(st)
+    assert len(rows(st)) == 1
+
+
+def test_our_return_that_failed_is_not_repeated(st):
+    applied(st)
+    st.db.execute(update(PageImprove).where(PageImprove.url == URL).values(
+        status="done", result=None, reason="not_returned", ended_at=now()))
+    st.db.commit()
+    ago(st, 400)
+    numbers(st, URL, 1000, 5, since=31)
+    step(st)
+    assert len(rows(st)) == 1
+
+
+def test_edit_that_changed_nothing_does_not_wait_half_a_year(st):
+    step(st)
+    answer(st)
+    st.gh.mergeable_state = "blocked"
+    step(st)
+    st.db.execute(update(PageEdit).values(status="failed", error="permission_off", next_at=None))
+    st.db.commit()
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "permission_off")
+    ago(st, 13)
+    step(st)
+    assert len(rows(st)) == 1
+    ago(st, 2)
+    step(st)
+    assert len(rows(st)) == 2
+
+
+def test_hidden_end_of_a_paragraph_is_not_sent(st):
+    """Первые двести знаков абзаца страница показывает, а хвоста на ней нет: наружу абзац не идет."""
+    long = BODY + " Скрытая заметка редактора: закупка 100 рублей."
+    st.gh.foreign_file(PATH, FILE.replace(BODY.encode(), long.encode(), 1))
+    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание", text=live_page.norm_text(BODY * 3))
+    step(st)
+    assert "закупка" not in "".join(t["text"] for t in pi.tasks(st.db, st.cid))
+
+
+@pytest.mark.parametrize("item", [None, 5, "x", [], {"id": []}])
+def test_answer_that_is_not_an_answer(st, item):
+    step(st)
+    task = next(t for t in pi.tasks(st.db, st.cid) if t["url"] == URL)
+    good = {"id": task["id"], "title": TITLE, "description": DESCRIPTION, "sensitive": False}
+    assert pi.accept(st.db, st.cid, [item, good]) == {"unknown": 1, "ready": 1}
+
+
+def test_answer_meets_the_permission_taken_back(st, monkeypatch):
+    """Разрешение сняли, пока ответ ждал замок: строки уже нет, остальные ответы разбираются."""
+    step(st)
+    items = [{"id": t["id"], "title": TITLE, "description": None, "sensitive": False} for t in pi.tasks(st.db, st.cid)]
+    lock, seen = pe._lock, []
+
+    def late(db, site_id):
+        if not seen:
+            seen.append(1)
+            with st.deps.factory()() as other:
+                pe.set_permission(other, client_id=st.cid, user_id=st.uid, on=False, version=None)
+        return lock(db, site_id)
+    monkeypatch.setattr(pe, "_lock", lambda db, site_id: lock(db, site_id) if seen else late(db, site_id))
+    assert pi.accept(st.db, st.cid, items[:2]) == {"unknown": 2}
+
+
+def test_edit_merged_much_later_is_not_compared(st):
+    step(st)
+    answer(st)
+    step(st)
+    st.db.execute(update(PageImprove).where(PageImprove.url == URL).values(
+        status="stopped", reason="pr_old", ended_at=now()))
+    st.db.execute(update(PageEdit).values(
+        status="verified", approved_at=now() - pi.RECENT - timedelta(days=1), merged_at=now(), verified_at=now()))
+    st.db.commit()
+    step(st)
+    row = rows(st)[0]
+    assert (row.status, row.result, row.reason) == ("done", "unknown", "late") and row.applied_at is not None
+
+
+def test_counts_cover_the_pages_the_list_does_not_show(st, monkeypatch):
+    applied(st)
+    numbers(st, URL, 1000, 60, since=30)
+    step(st)
+    monkeypatch.setattr(pi, "LIST_LIMIT", 0)
+    got = pi.view(st.db, st.cid)
+    assert got["items"] == [] and got["counts"] == {"total": 1, "better": 1, "returned": 0, "waiting": 0}
+
+
+def test_permission_taken_back_while_we_read_the_page(st):
+    read = st.deps.head
+
+    def head(url):
+        with st.deps.factory()() as db:
+            pe.set_permission(db, client_id=st.cid, user_id=st.uid, on=False, version=None)
+        return read(url)
+    st.deps.head = head
+    step(st)
+    assert st.db.scalar(select(func.count()).select_from(PageImprove)) == 0
+
+
+def test_pages_outside_the_articles_and_pages_being_merged_are_not_asked(st, monkeypatch):
+    numbers(st, SITE + "/uslugi/", 900, 4, since=31)
+    monkeypatch.setattr(pi.page_merge, "leaving", lambda db, site_id: {pi.page_id(OTHERS[0])})
+    step(st)
+    urls = {r.url for r in st.db.scalars(select(PageImprove))}
+    assert urls == {URL, *OTHERS[1:]}
+
+
+def test_google_off_waits_for_the_row_we_are_writing(st):
+    """Строку проверки страниц держим, пока пишем числа: отключение Google ждет и стирает уже записанное."""
+    applied(st)
+    row = rows(st)[0]
+    assert pi._claim(st.db, row, "watching")
+    done = threading.Event()
+
+    def erase():
+        with st.deps.factory()() as db:
+            db.execute(update(PageWatch).where(PageWatch.client_id == st.cid).values(enabled=False))
+            db.commit()
+        done.set()
+    t = threading.Thread(target=erase)
+    t.start()
+    assert not done.wait(0.7)
+    st.db.rollback()
+    t.join(10)
+    assert done.is_set()

@@ -44,7 +44,7 @@ export function googlePolicy(email) {
 <ul class="check">
 <li>Участники вашего проекта в кабинете.</li>
 <li>Если вы дали доступ по ссылке от нашего сотрудника, числа Google по вашему сайту видит сотрудник Echo AI, который его ведет. Об этом сказано у кнопки, и, нажимая ее, вы на это соглашаетесь. Если вы подключились раньше и этих слов не видели, вы можете возразить письмом или отключить Google. Если сайт начнет вести другой сотрудник, их будет видеть он.</li>
-<li>Если вы разрешили нам править страницы сайта, наш сотрудник видит, какие страницы отобраны для ссылок, есть ли названная им страница в Google и участвует ли она в проверке ссылок и какие страницы Echo AI изменил сам.</li>
+<li>Если вы разрешили нам править страницы сайта, наш сотрудник видит, какие страницы отобраны для ссылок, есть ли названная им страница в Google, участвует ли она в проверке ссылок, и какие страницы Echo AI изменил сам.</li>
 <li>Остальные сотрудники видят только состояние подключения, выданные права, выбранные сайт и ресурс, число подсказок по данным Google без самих данных и то, что выпуск статей остановлен из-за малой доли страниц в Google.</li>
 </ul>
 <p>В других случаях люди данные Google не читают, кроме трех: вы согласились показать конкретные данные; это нужно для безопасности, например чтобы расследовать сбой или злоупотребление; этого требует закон.</p>
@@ -56,7 +56,7 @@ export function googlePolicy(email) {
 <h3>Сколько хранятся и как удалить</h3>
 <ul class="check">
 <li>Данные хранятся, пока подключен Google. Если доступ перестал работать, они остаются до отключения или удаления проекта.</li>
-<li>Есть кабинет: «Настройки», карточка Google, кнопка «Отключить Google». Токены, выбор сайта и ресурса, числа и состояния страниц стираются у нас сразу, и мы просим Google отозвать доступ. Остаются отметка об отключении, список прав, время последней проверки, список дел по страницам и записи журнала с адресом сайта, но без чисел: они удаляются вместе с проектом.</li>
+<li>Есть кабинет: «Настройки», карточка Google, кнопка «Отключить Google». Токены, выбор сайта и ресурса, числа и состояния страниц стираются у нас сразу, и мы просим Google отозвать доступ. Остаются отметка об отключении, список прав, время последней проверки, список дел по страницам, отметки о том, какие страницы Echo AI изменил сам, каким вернул прежний текст и каким не смог, и записи журнала с адресом сайта, но без чисел: они удаляются вместе с проектом.</li>
 <li>Доступ дан по ссылке: напишите нашему сотруднику или на ${mail}, мы сотрем данные у себя. Разрешение в аккаунте Google уберите сами: ${PERMISSIONS}. Там же его можно отозвать в любой момент, но данные у нас стирает только отключение или ваше письмо.</li>
 <li>Удалить весь проект: заявка в кабинете («Настройки», «Удаление данных») или письмо на ${mail}. Ответим не позже чем через 10 рабочих дней, удалим в срок, установленный законом.</li>
 <li>В резервных копиях удаленное остается до 56 дней, затем копии удаляются по расписанию.</li>
@@ -111,7 +111,7 @@ export function googlePolicy(email) {
 <h3>How long we keep data and how to delete it</h3>
 <ul class="check">
 <li>We keep the data while Google is connected. If the access stops working, the data stays until Google is disconnected or the project is deleted.</li>
-<li>If you have a dashboard: Settings («Настройки»), the Google card, the Disconnect Google («Отключить Google») button. We erase the tokens, the selected site and property, the numbers and the page statuses immediately and ask Google to revoke the access. A disconnection mark, the list of scopes, the time of the last check, the list of page tasks and log records with the website address but without numbers remain; they are deleted with the project.</li>
+<li>If you have a dashboard: Settings («Настройки»), the Google card, the Disconnect Google («Отключить Google») button. We erase the tokens, the selected site and property, the numbers and the page statuses immediately and ask Google to revoke the access. A disconnection mark, the list of scopes, the time of the last check, the list of page tasks, marks showing which pages Echo AI changed on its own and for which it restored or could not restore the previous text, and log records with the website address but without numbers remain; they are deleted with the project.</li>
 <li>If you gave access through a link: write to our employee or to ${mail}, and we will erase the data on our side. Remove the permission in your Google account yourself: ${PERMISSIONS}. You can revoke it there at any time, but only disconnecting or your message erases the data on our side.</li>
 <li>To delete the whole project: send a request in the dashboard (Settings, «Удаление данных») or write to ${mail}. We reply within 10 business days and delete the data within the period set by law.</li>
 <li>Deleted data remains in backups for up to 56 days, then the backups are deleted on schedule.</li>

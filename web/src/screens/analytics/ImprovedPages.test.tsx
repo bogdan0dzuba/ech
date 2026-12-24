@@ -8,6 +8,7 @@ import { demoPageImprove } from "../../api/mockPageEdit";
 import type { ImprovedPage, PageImprove } from "../../api/types";
 import { ImprovedPages, improveText } from "./ImprovedPages";
 
+const NONE = { total: 0, better: 0, returned: 0, waiting: 0 };
 const page = (over: Partial<ImprovedPage>): ImprovedPage => ({ ...demoPageImprove().items[1], reason: null, ...over });
 function show(data: PageImprove | Error) {
   const api = { ...createMockApi(), getPageImprove: vi.fn(async () => { if (data instanceof Error) throw data; return data; }) };
@@ -27,16 +28,16 @@ describe("Улучшили сами", () => {
   });
 
   it.each([
-    [{ enabled: true, numbers: false, preparing: 0, items: [] }, /Проверка страниц выключена/],
-    [{ enabled: true, numbers: true, preparing: 2, items: [] }, /Собираем тексты для новых заголовков/],
-    [{ enabled: true, numbers: true, preparing: 0, items: [] }, /Пока ни одной не меняли/],
+    [{ enabled: true, numbers: false, preparing: 0, counts: NONE, items: [] }, /Проверка страниц выключена/],
+    [{ enabled: true, numbers: true, preparing: 2, counts: NONE, items: [] }, /Собираем тексты для новых заголовков/],
+    [{ enabled: true, numbers: true, preparing: 0, counts: NONE, items: [] }, /Пока ни одной не меняли/],
   ])("пока ничего не меняли: говорим почему", async (data, said) => {
     show(data);
     expect((await box()).textContent).toMatch(said);
   });
 
   it("без разрешения блока нет", async () => {
-    const { container } = show({ enabled: false, numbers: true, preparing: 0, items: [] });
+    const { container } = show({ enabled: false, numbers: true, preparing: 0, counts: NONE, items: [] });
     await vi.waitFor(() => expect(container.textContent).toBe(""));
   });
 
@@ -47,6 +48,8 @@ describe("Улучшили сами", () => {
 
   it.each([
     [{ status: "applying", result: null }, "Правку отправили в репозиторий"],
+    [{ status: "watching", result: null, due_at: null }, "не сравниваем"],
+    [{ result: "unknown", reason: "no_permission" }, "Сравнивать не стали"],
     [{ status: "returning", result: "worse" }, "возвращаем прежние"],
     [{ status: "stopped", result: null, reason: "closed" }, "закрыли в репозитории"],
     [{ status: "stopped", result: null, reason: "новый код" }, "Правка не дошла до сайта."],
@@ -59,6 +62,7 @@ describe("Улучшили сами", () => {
     [{ result: "better", reason: "no_control" }, "наблюдение, а не доказанный вклад"],
     [{ result: "same", reason: "position" }, "место в выдаче стало выше"],
     [{ result: "same" }, "Заметной разницы нет."],
+    [{ result: "unknown", reason: "late" }, "позже, чем мы ждали"],
     [{ result: "unknown", reason: "few_shows" }, "судить не по чему"],
   ] as [Partial<ImprovedPage>, string][])("итог словами: %j", (over, said) => {
     expect(improveText(page(over))).toContain(said);
@@ -70,6 +74,7 @@ describe("Улучшили сами", () => {
     const odd = normalizePageImprove({ ...raw, items: [{ ...raw.items[0], status: "новое" }, { ...raw.items[1], url: "javascript:1" }, { ...raw.items[1], result: "x", before: { shows: null, clicks: 1 } }] });
     expect(odd.items).toHaveLength(1);
     expect(odd.items[0]).toMatchObject({ result: null, before: null });
+    expect(normalizePageImprove({ ...raw, counts: { total: "3", better: 2 } }).counts).toEqual({ ...NONE, better: 2 });
     expect(() => normalizePageImprove({ items: [] })).toThrow();
   });
 });

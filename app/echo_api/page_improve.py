@@ -32,7 +32,7 @@ from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
 from echo_api import page_edit as pe
@@ -150,7 +150,7 @@ def accept(db: Session, client_id, items: list[dict]) -> Counter:
     for item in items:
         try:
             wanted = uuid.UUID(str(item.get("id")))
-        except ValueError:
+        except (ValueError, AttributeError):  # AttributeError: ответ не словарь
             counts["unknown"] += 1
             continue
         row = db.scalar(select(PageImprove).where(PageImprove.id == wanted, PageImprove.client_id == client_id))
@@ -185,12 +185,15 @@ def _hold_watch(db: Session, client_id) -> None:
 def _claim(db: Session, row: PageImprove, *statuses: str) -> bool:
     """Строка под блокировкой и все еще в этом состоянии: пока шла сеть, ее могли снять. Порядок: клиент, сайт
     (page_edit._lock), проверка страниц, строка."""
-    client_id = row.client_id
-    pe._lock(db, row.site_id)
-    _hold_watch(db, client_id)
-    db.refresh(row, with_for_update=True)
-    if row.status in statuses:
-        return True
+    try:
+        client_id = row.client_id
+        pe._lock(db, row.site_id)
+        _hold_watch(db, client_id)
+        db.refresh(row, with_for_update=True)
+        if row.status in statuses:
+            return True
+    except InvalidRequestError:  # строку удалили вместе со снятым разрешением (drop)
+        pass
     db.rollback()
     return False
 
@@ -338,8 +341,12 @@ def _follow(db: Session, site_id) -> None:
             PageImprove.site_id == site_id, PageImprove.status == "stopped", PageImprove.reason.in_(LATE),
             PageImprove.ended_at > now() - AGAIN_EDITED, PageEdit.status == "verified")).all():
         if _claim(db, row, "stopped"):
-            row.status, row.reason, row.ended_at = "watching", None, None
-            row.applied_at = db.scalar(select(PageEdit.verified_at).where(PageEdit.id == row.edit_id)) or now()
+            edit = db.get(PageEdit, row.edit_id, populate_existing=True)
+            row.applied_at = edit.verified_at or now()
+            if edit.merged_at is None or edit.approved_at is None or edit.merged_at - edit.approved_at > RECENT:
+                _done(row, "unknown", "late")  # числа «до» собраны за месяц с лишним до правки
+            else:
+                row.status, row.reason, row.ended_at = "watching", None, None
             _journal(db, row, "applied")
             db.commit()
 
@@ -364,14 +371,21 @@ def _evaluate(db: Session, client_id, site_id) -> None:
             _done(row, None, status or "gone")
             db.commit()
             continue
-        got = _numbers(db, client_id)
         applied = row.applied_at or row.asked_at
+        if not pe.auto_allowed(db, site_id):  # на сравнение нужно то же разрешение: ждем его, пока числа еще сравнимы
+            if now() - applied > NUMBERS_TTL:
+                _done(row, "unknown", "no_permission")
+            db.commit()
+            continue
+        got = _numbers(db, client_id)
         after = None
         since = got[0].numbers_from if got is not None else None
         if got is not None and since is not None and since >= applied.date() + timedelta(days=SETTLE_DAYS):
             after = _measure(got[1], page_id(row.url))
-        if row.base is None or (after is None and now() - applied > NUMBERS_TTL):
-            _done(row, "unknown", "numbers_erased" if row.base is None else "no_numbers")
+        if row.base is None:  # Google отключали: итога нет, как и у стертых (page_watch_gate.forget)
+            _done(row, None, "numbers_erased")
+        elif after is None and now() - applied > NUMBERS_TTL:
+            _done(row, "unknown", "no_numbers")
         elif after is not None and got is not None and since is not None:
             peers = _peers_now(db, row, got[1], applied)
             row.after = {**after, "peers": len(peers), "from": since.isoformat(),
@@ -519,12 +533,15 @@ def _apply(db: Session, client_id, site: Site, weak: list[str], deps, runner) ->
     return False
 
 
-def _askable(rows: list[PageImprove]) -> dict[str, bool]:
-    """{страница: можно ли просить для нее текст}. Страницы без истории в ответе нет: можно."""
+def _askable(rows: list[PageImprove], merged: set, returned: set) -> dict[str, bool]:
+    """{страница: можно ли просить для нее текст}. Страницы без истории в ответе нет: можно. merged: правки, которые
+    вышли на сайт; returned: те, что потом вернули, хотя бы и человек после нашего итога."""
     out: dict[str, bool] = {}
+    never = {page_id(r.url) for r in rows if r.edit_id in returned}
     for r in sorted(rows, key=lambda r: r.asked_at):
-        wait = AGAIN if r.edit_id is None else AGAIN_EDITED
-        out[page_id(r.url)] = (r.status not in ACTIVE and r.reason not in NEVER and r.result != "worse"
+        wait = AGAIN_EDITED if r.edit_id in merged else AGAIN
+        out[page_id(r.url)] = (r.status not in ACTIVE and r.reason not in NEVER and page_id(r.url) not in never
+                               and r.result != "worse"
                                and r.ended_at is not None and r.ended_at < now() - wait)
     return out
 
@@ -532,7 +549,9 @@ def _askable(rows: list[PageImprove]) -> dict[str, bool]:
 def _queue_to_ask(db: Session, client_id, site: Site, fmt, rows: list[PageImprove]) -> list[str]:
     """Страницы раздела статей, для которых нет текста. Порядок виден по самому сайту и от чисел поиска не зависит:
     сначала слишком длинные и короткие заголовки, дальше вразбивку."""
-    can = _askable(rows)
+    edits = db.execute(select(PageEdit.id, PageEdit.status).where(
+        PageEdit.site_id == site.id, PageEdit.auto, PageEdit.kind == "edit", PageEdit.merged_at.is_not(None))).all()
+    can = _askable(rows, {e.id for e in edits}, {e.id for e in edits if e.status == "rolled_back"})
     lengths = {page_id(u): len(t or "") for u, t in db.execute(select(SiteIndexPage.url, SiteIndexPage.title).where(
         SiteIndexPage.client_id == client_id, SiteIndexPage.kind == "page", ~SiteIndexPage.noindex))}
     closed = _off_limits(db, client_id, site.id)
@@ -692,7 +711,8 @@ def _shown_numbers(raw: dict | None) -> dict | None:
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-improve: что Echo AI изменил сам и что это дало."""
     site = pe.site_of(db, client_id)
-    out: dict[str, Any] = {"enabled": False, "numbers": False, "preparing": 0, "items": []}
+    out: dict[str, Any] = {"enabled": False, "numbers": False, "preparing": 0,
+                           "counts": dict.fromkeys(("total", "better", "returned", "waiting"), 0), "items": []}
     if site is None:
         return out
     out["enabled"] = pe.auto_allowed(db, site.id)
@@ -700,12 +720,19 @@ def view(db: Session, client_id) -> dict:
     mine = and_(PageImprove.client_id == client_id, PageImprove.site_id == site.id)
     out["preparing"] = db.scalar(select(func.count()).select_from(PageImprove).where(
         mine, PageImprove.status.in_(("asked", "ready")))) or 0
+    # экран показывает последние LIST_LIMIT страниц, а считает все
+    back = or_(PageEdit.status == "rolled_back", PageImprove.status == "returning")
+    live = select(func.count()).select_from(PageImprove).join(PageEdit, PageEdit.id == PageImprove.edit_id).where(
+        mine, PageImprove.status.not_in(("applying", "stopped")))
+    out["counts"] = {"total": db.scalar(live) or 0, "returned": db.scalar(live.where(back)) or 0,
+                     "better": db.scalar(live.where(~back, PageImprove.result == "better")) or 0,
+                     "waiting": db.scalar(live.where(~back, PageImprove.status == "watching")) or 0}
     rows = db.execute(select(PageImprove, PageEdit).join(PageEdit, PageEdit.id == PageImprove.edit_id).where(mine)
                       .order_by(func.coalesce(PageImprove.applied_at, PageEdit.approved_at).desc().nulls_last(),
                                 PageImprove.url).limit(LIST_LIMIT)).all()
     for row, edit in rows:
         due = row.applied_at + timedelta(days=SETTLE_DAYS + page_watch.PERIOD_DAYS + page_watch.LAG_DAYS) \
-            if row.applied_at and row.status == "watching" else None
+            if out["enabled"] and row.applied_at and row.status == "watching" else None
         out["items"].append({
             "id": str(row.id), "edit_id": str(edit.id), "url": edit.url, "status": row.status,
             "before_title": edit.before_title, "after_title": edit.after_title,

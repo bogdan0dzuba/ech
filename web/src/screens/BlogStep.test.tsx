@@ -81,6 +81,7 @@ function Line() {
 }
 async function show(me: Me, path: string, over: Record<string, unknown> = {}) {
   const api = {
+    siteReport: vi.fn().mockResolvedValue({ week_start: null, week_end: null, lines: [], waiting: "no_sources", bot: true, chats: [] }),
     me: vi.fn(async () => me),
     getProbe: vi.fn().mockResolvedValue(null),
     getPublishConnection: vi.fn().mockResolvedValue(pc()),

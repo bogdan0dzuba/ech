@@ -59,6 +59,7 @@ async function show(initial: Me, path = "/connect", over: Record<string, unknown
     getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
     getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }),
     getBlog: vi.fn().mockResolvedValue({ configured: false, state: "not_configured", host: null }),
+    siteReport: vi.fn().mockResolvedValue({ week_start: null, week_end: null, lines: [], waiting: "no_sources", bot: true, chats: [] }),
     startConnect: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?c=1"),
     ...over,
   };
@@ -749,6 +750,55 @@ describe("«Подключения» глазами сотрудника (Issue 
       cleanup();
       await show(mine, "/connect#vk", { ...days, siteSummary: vi.fn(async () => row("ok", "run")) });
       await waitFor(() => expect(card("vk").querySelector<HTMLElement>("#b-vk")!.hidden).toBe(false));
+    });
+
+    const groups = (...chats: object[]) => vi.fn(async () => ({ week_start: "2026-12-14", week_end: "2026-12-20", waiting: null, bot: true, lines: ["Echo AI: отчет за неделю", "Сайт: example.ru", "Визиты: 5"], chats }));
+    const chat = (over: object) => ({ id: "c1", type: "group", title: "Кухни", weekly: true, state: "active", sent: null, ...over });
+
+    it("группа для отчета стоит рядом с каналом: подключается здесь же, числа недели не повторяются", async () => {
+      const siteReport = groups(), connectReportGroup = vi.fn(async () => ({ id: "k1", link: "https://t.me/echo_ai_bot?startgroup=k", expires_at: "2026-12-24T13:00:00Z" }));
+      await show(mine, "/connect#report-group", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport, connectReportGroup, reportGroupState: vi.fn(async () => ({ state: "waiting", chat: null })) });
+      expect([...document.querySelectorAll("[data-service]")].map((e) => e.getAttribute("data-service")).slice(-3)).toEqual(["telegram", "report-group", "vk"]);
+      const line = card("report-group");
+      await waitFor(() => expect(within(line).getByText("Не подключено")).toBeTruthy());
+      expect(within(line).getByText("Недельный отчет клиенту, по желанию")).toBeTruthy();
+      expect(line.querySelector<HTMLElement>("#b-report-group")!.hidden).toBe(false);
+      expect(within(line).queryByText("Визиты: 5")).toBeNull();
+      expect(within(line).queryByRole("button", { name: "Скачать PDF" })).toBeNull();
+      expect(within(line).queryByRole("button", { name: "Закрыть" })).toBeNull();
+      await userEvent.click(within(line).getByRole("button", { name: "Подключить группу" }));
+      expect((await within(line).findByRole("link", { name: "Добавить бота в группу" })).getAttribute("href")).toContain("startgroup=k");
+      expect(connectReportGroup).toHaveBeenCalledWith(mine.client.id);
+      expect(siteReport).toHaveBeenCalledWith(mine.client.id);
+    });
+
+    it.each([
+      ["группа с отчетом", [chat({})], "Подключено", "Кухни"],
+      ["бота удалили", [chat({ state: "blocked" })], "Нужно действие", "Кухни"],
+      ["личный чат и группа без отчета группой отчета не считаются", [chat({ type: "private" }), chat({ id: "c2", weekly: false })], "Не подключено", "Недельный отчет клиенту, по желанию"],
+    ])("строка группы говорит правду: %s", async (_name, chats, badge, note) => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport: groups(...chats) });
+      const line = card("report-group");
+      await waitFor(() => expect(line.querySelector(".badge")!.textContent).toBe(badge));
+      expect(line.querySelector(".cx-note")!.textContent).toBe(note);
+    });
+
+    it("не владельцу и в режиме поддержки группу не предлагаем: сервер откажет", async () => {
+      for (const who of [{ ...mine, membership_role: "member" as const }, { ...mine, support: { reason: "r" } as unknown as Me["support"] }]) {
+        const siteReport = groups();
+        await show(who, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport });
+        expect(document.querySelector('[data-service="report-group"]')).toBeNull();
+        expect(document.querySelector("#report-group")).toBeNull();
+        expect(siteReport).not.toHaveBeenCalled();
+        cleanup();
+      }
+    });
+
+    it("клиент-владелец подключает группу карточкой рядом с каналом", async () => {
+      await show({ ...mine, platform_role: "client" }, "/connect", { ...days, siteReport: groups(chat({})) });
+      const box = document.querySelector<HTMLElement>(".cx-social #report-group")!;
+      expect(await within(box).findByText("Группа «Кухни»")).toBeTruthy();
+      expect(within(box).getByRole("button", { name: "Подключить группу" })).toBeTruthy();
     });
   });
 

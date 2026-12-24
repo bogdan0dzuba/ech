@@ -29,7 +29,8 @@ SAMPLES = 5
 MAX_COMMITS = 30  # коммитов каталога статей читаем подробно
 MAX_CHANGED, MAX_REMOVED = 3, 3
 # файлы, из которых сборщики делают страницы: такое имя в другом каталоге значит, что статья переехала, а не пропала
-PAGE_FILES = (".md", ".mdx", ".markdown", ".html", ".htm", ".njk", ".astro")
+PAGE_FILES = (".md", ".mdx", ".markdown", ".html", ".htm", ".njk", ".astro", ".tsx", ".jsx", ".vue", ".svelte", ".json",
+              ".yml", ".yaml")
 NOBODY = "net-takoy-stranicy-0"  # такой страницы нет ни на одном сайте
 MARKUP = re.compile(r"[<{]|&#?\w+;")  # тег, шаблон или код знака: как их покажет сборщик сайта, мы не знаем
 YES, PART, NO, UNKNOWN = "yes", "part", "no", "unknown"
@@ -87,14 +88,15 @@ def examine(client: GitHubClient, fmt: RepoFormat, pages: Collection[str] | None
 
 
 def _named(paths) -> set[str]:
-    """Имена всех файлов страниц репозитория, где бы они ни лежали: name.md и name/index.md."""
+    """Имена всех файлов страниц репозитория, где бы они ни лежали: name.md, name/index.md, name/page.tsx и
+    2026-01-31-name.md."""
     out = set()
     for path in paths:
         folder, _, name = path.rpartition("/")
         for ext in PAGE_FILES:
             if name.endswith(ext):
                 stem = name[:-len(ext)]
-                out.add(folder.rpartition("/")[2] if stem == "index" else stem)
+                out.add(folder.rpartition("/")[2] if stem in ("index", "page") else re.sub(r"^\d{4}-\d\d-\d\d-", "", stem))
     return out
 
 

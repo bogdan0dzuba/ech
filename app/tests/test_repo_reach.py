@@ -258,6 +258,22 @@ def test_file_in_another_folder_is_not_missing():
     assert run(repo, {"a"}, gone="still_there")["removals"] == "no"  # картинка с тем же именем не статья
 
 
+@pytest.mark.parametrize("path", [
+    "app/blog/a/page.tsx", "src/pages/a.vue", "_posts/2026-01-01-a.md", "data/blog/a.json"])
+def test_page_built_from_another_source_is_not_a_removal(path):
+    repo = Repo({path: b"x"})
+    deleted(repo, "a")
+    assert run(repo, None, gone="still_there")["removals"] == "unknown"
+
+
+def test_merge_commit_is_not_read_as_an_edit():
+    """У слияния два прежних текста: изменения берем из самих коммитов."""
+    repo = Repo({})
+    edited(repo, "a", article("Старый заголовок"), article("Новый текст в шапке"))
+    repo.commits[0]["parents"].append({"sha": "side"})
+    assert run(repo, {"a"}, {"a": "Старый заголовок"})["updates"] == "unknown"
+
+
 def test_articles_in_the_root_are_not_counted():
     fmt = RepoFormat.parse({"generator": "astro", "dir": DIR, "file": "{slug}.md", "url": SITE + "/{slug}/",
                             "fields": {"title": "title", "description": "description", "date": "pubDate"}}, SITE)

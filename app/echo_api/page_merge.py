@@ -304,9 +304,9 @@ def leaving(db: Session, site_id) -> set[str]:
     return weak | targets
 
 
-def _gone():
+def _gone(item: Any = PageMergeItem):
     """Страница физически убрана и не возвращена: ее пачка слита."""
-    return and_(PageMergeItem.status.in_(("moving", "failed", "verified", "returning")), PageMergeItem.batch_id.in_(
+    return and_(item.status.in_(("moving", "failed", "verified", "returning")), item.batch_id.in_(
         select(PageMergeBatch.id).where(PageMergeBatch.merged_at.is_not(None))))
 
 
@@ -381,6 +381,8 @@ class _Desk:
             name = self._check_target(address, target, text_, info)
         elif text_ is not None:
             raise _Bad("section_needs_target")
+        else:
+            info["old_redirects"] = self._old_redirects(address)
         item = PageMergeItem(id=uuid.uuid4(), url=address, slug=slug, path=path, blob=self.tree.files[path],
                              title=title.value[:500], target_url=target, target_title=name, section=text_, info=info)
         facts.weak.add(me)
@@ -412,6 +414,16 @@ class _Desk:
         except Refused:
             info["target_file"] = False  # страница другого раздела: файла по правилам статей у нее нет
         return page_links.clean(head.h1 or head.title)[:500]
+
+    def _old_redirects(self, address: str) -> str:
+        """Ведут ли на страницу прежние переадресации сайта: уберем ее, и их старые адреса ответят 404. yes, no или
+        unknown: файл есть, а прочитать его не вышло."""
+        if self.rules is None:
+            return "no" if self.no_rules == "no_redirects" else "unknown"
+        try:
+            return "yes" if redirects.leads(*self.rules, _path(address)) else "no"
+        except RedirectsError:
+            return "unknown"
 
     def _head(self, address: str, prefix: str) -> live_page.Head:
         head = self.heads.get(address) or self.deps.head(address)
@@ -446,8 +458,14 @@ def _beside(tree: Tree, fmt: RepoFormat, slug: str) -> list[str]:
 
 
 def _target_stands(tree: Tree, fmt: RepoFormat, item: PageMergeItem) -> bool:
-    """Файл сильной страницы на месте, если при согласии он был."""
-    return not (item.info or {}).get("target_file") or bool(_beside(tree, fmt, pe.slug_of(fmt, item.target_url or "")))
+    """Файл сильной страницы на месте, если при согласии он был. Формат адресов сменили, и ее адрес в него не подходит:
+    страницы по этому адресу больше нет."""
+    if not (item.info or {}).get("target_file"):
+        return True
+    try:
+        return bool(_beside(tree, fmt, pe.slug_of(fmt, item.target_url or "")))
+    except Refused:
+        return False
 
 
 def _target_file(tree: Tree, fmt: RepoFormat, slug: str) -> str:
@@ -607,6 +625,8 @@ def start_rollback(db: Session, *, client_id, user_id, ids: list[str], deps, run
         if staff and not enabled(db, rows[0].site_id):
             raise Refused("staff_not_allowed")
         repo = _own_repo(db, client_id)[0]
+        if len({i.path for i in rows}) != len(rows):  # одну страницу по двум записям разом не возвращают
+            raise Refused("wrong_state")
         for item in rows:
             if not _can_return(db, item):
                 raise Refused("wrong_state")
@@ -615,6 +635,10 @@ def start_rollback(db: Session, *, client_id, user_id, ids: list[str], deps, run
     except Refused:
         db.commit()
         raise
+    # предложили заново, но не согласовали: на сайт эта запись не уходила, возврату она уступает место
+    db.execute(update(PageMergeItem).where(
+        PageMergeItem.site_id == rows[0].site_id, PageMergeItem.path.in_({i.path for i in rows}),
+        PageMergeItem.status == "proposed").values(status="rejected", error=None))
     for item in rows:
         item.status, item.error, item.rollback_id, item.tries = "returning", None, None, 0
     _hurry(db, rows[0].site_id)  # открытый запрос на объединение уступит место возврату
@@ -631,12 +655,15 @@ def _can_return(db: Session, item: PageMergeItem) -> bool:
 
 
 def _replaced(db: Session, site_id) -> set[uuid.UUID]:
-    """Записи, после которых ту же страницу предложили снова и она в работе или убрана: возвращают ее по новой."""
-    newer = aliased(PageMergeItem)
-    return set(db.scalars(select(PageMergeItem.id).join(newer, and_(
-        newer.site_id == PageMergeItem.site_id, newer.path == PageMergeItem.path, newer.repo == PageMergeItem.repo,
-        newer.created_at > PageMergeItem.created_at)).where(
-        PageMergeItem.site_id == site_id, newer.status.in_((*OPEN_ITEMS, "verified")))))
+    """Записи, вместо которых страницу возвращают по другой: та уже в работе (вторую такую же база не примет) или новее
+    и убрала страницу. Предложение без согласия не замена: по нему страница еще не уходила."""
+    other = aliased(PageMergeItem)
+    return set(db.scalars(select(PageMergeItem.id).join(other, and_(
+        other.site_id == PageMergeItem.site_id, other.path == PageMergeItem.path, other.id != PageMergeItem.id)).where(
+        PageMergeItem.site_id == site_id, or_(
+            other.status.in_(("queued", "moving", "returning")),
+            and_(other.repo == PageMergeItem.repo, other.created_at > PageMergeItem.created_at,
+                 _gone(other))))))
 
 
 def _could_leave(batch: PageMergeBatch | None) -> bool:

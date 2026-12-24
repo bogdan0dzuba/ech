@@ -278,13 +278,13 @@ class LiveSource:
         loaded = wp_credentials.load(db, client_id)
         if loaded is None:
             return None
-        creds, can_reconcile = loaded
+        creds, can_reconcile, section_id = loaded
         try:
             adapter = self._factory(creds)
         except ValueError:  # адрес не годится (не https, IP, порт): запросов не будет
             return None
         return WordPressChannel(adapter, creds.site_url, auto_reconcile=can_reconcile,
-                                section_id=wp_credentials.get(db, client_id).section_id)
+                                section_id=section_id)
 
 
 def site_target(db, client_id) -> dict:

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHttpApi, normalizePageMerge } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { demoMerge, demoMergeBatch, demoPageMerge } from "../api/mockPageMerge";
-import { ApiRequestError, type Api, type Me, type PageMergeRow, type PageMergeState } from "../api/types";
+import { ApiRequestError, type Api, type Me, type PageMergeItem, type PageMergeRow, type PageMergeState } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import { PAGE_MERGE_LABEL, PAGE_MERGE_VERSION, pageMergeReason, parseMergeRows } from "../pageMerge";
 import { PageMergePanel } from "./PageMerge";
@@ -49,6 +49,14 @@ describe("Объединение страниц", () => {
     expect(screen.getByText(/убрать совсем: 1/)).toBeTruthy();
     fireEvent.click(button);
     await waitFor(() => expect(api.approvePageMerge).toHaveBeenCalledWith(items.map((i) => ({ id: i.id, preview_sha: i.preview_sha }))));
+  });
+
+  it.each([["yes", /ведут прежние переадресации/], ["unknown", /прочитать не удалось/], ["no", null], ["new", null], [undefined, null]])("прежние переадресации на убираемую страницу: %s", async (value, want) => {
+    const item = { ...proposed({ target: null, target_title: null }), info: { words: 5, heads: [], visited: null, old_redirects: value } };
+    show(normalizePageMerge(demoPageMerge({ items: [item as PageMergeItem] })));
+    await screen.findByText(/Убрать из поиска/);
+    if (want) expect(screen.getByText(want)).toBeTruthy();
+    else expect(screen.queryByText(/прежние переадресации/i)).toBeNull();
   });
 
   it("предпросмотр говорит, что потеряем, куда ведет и какой раздел появится", async () => {

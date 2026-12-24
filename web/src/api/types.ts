@@ -2951,8 +2951,9 @@ export interface PageMergeItem {
   status: PageMergeStatus;
   /** Код причины; текст строит экран (pageMerge.ts). */
   error: string | null;
-  /** Что теряем, только у ждущих согласия. visited: заходили ли из поиска за 28 дней по Метрике, null: данных нет. */
-  info: { words: number; heads: string[]; visited: boolean | null } | null;
+  /** Что теряем, только у ждущих согласия. visited: заходили ли из поиска за 28 дней по Метрике, null: данных нет.
+   *  old_redirects: ведут ли на страницу прежние переадресации, только у исхода «убрать»; unknown: файл не прочитан. */
+  info: { words: number; heads: string[]; visited: boolean | null; old_redirects?: "yes" | "no" | "unknown" | null } | null;
   preview_sha: string;
   expires_at: string | null;
   approved_at: string | null;

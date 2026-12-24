@@ -123,6 +123,18 @@ def mentions(data: bytes, kind: str, path: str) -> bool:
     return _named(data, kind, path, every=True)
 
 
+def leads(data: bytes, kind: str, path: str) -> bool:
+    """Есть ли правило, которое ведет на path. Общие правила (`*`, `:имя`) не раскрываются. В .htaccess место цели зависит
+    от директивы, поэтому там ответ «да» дает любое упоминание."""
+    want = _norm(path)
+    if kind == JSON:
+        return any(_norm(p) == want for p in _rules(data).values())
+    if kind == APACHE:
+        return mentions(data, kind, path)
+    rules = (line.split() for line in _text(data).splitlines())
+    return any(len(r) > 1 and not r[0].startswith("#") and _norm(r[1]) == want for r in rules)
+
+
 def _sources(data: bytes, kind: str, path: str) -> bool:
     return _named(data, kind, path, every=kind == APACHE)  # где в .htaccess источник, зависит от директивы
 

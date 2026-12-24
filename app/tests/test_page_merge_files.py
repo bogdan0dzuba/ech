@@ -213,3 +213,12 @@ def test_cyrillic_location_is_read_as_utf8():
     got = "/uslugi/кухни/".encode().decode("latin-1")
     assert live_page.moved(OLD, want, fetcher_factory=site(301, got)[1]) == "ok"
     assert live_page.moved(OLD, want, fetcher_factory=site(301, "/uslugi/%D0%BA%D1%83%D1%85%D0%BD%D0%B8/")[1]) == "ok"
+
+
+@pytest.mark.parametrize("kind,data,want", [
+    (rd.JSON, b'{"/old/": "/blog/a/"}', True), (rd.JSON, b'{"/blog/a/": "/new/"}', False),
+    (rd.JSON, b"", False), (rd.NETLIFY, b"/old /blog/a 301", True),
+    (rd.NETLIFY, b"/blog/a/ /new/ 301", False), (rd.NETLIFY, b"#/old /blog/a", False),
+    (rd.APACHE, b"Redirect 301 /old /blog/a/", True), (rd.APACHE, b"Redirect 301 /old /blog/b/", False)])
+def test_rules_that_lead_to_a_page(kind, data, want):
+    assert rd.leads(data, kind, "/blog/a/") is want

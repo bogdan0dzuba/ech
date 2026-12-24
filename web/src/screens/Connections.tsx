@@ -262,15 +262,15 @@ export function Connections() {
   const reportKey = `report:${telegramKey}:${me.site?.url ?? ""}`;
   const channelRows = (
     <>
-      <ChannelRow id="telegram" title="Telegram-канал" state={tg}>
+      <ChannelRow id="telegram" title="Telegram-канал" state={tg} unfold={!staff}>
         <TelegramAccess key={telegramKey} onState={setTg} />
       </ChannelRow>
       {reportGroupShown(me) && (
-        <ChannelRow id="report-group" title="Группа Telegram для отчета" note={staff ? "Недельный отчет клиенту, по желанию" : "Недельный отчет, по желанию"} state={group}>
+        <ChannelRow id="report-group" title="Группа Telegram для отчета" note={staff ? "Недельный отчет клиенту, по желанию" : "Недельный отчет, по желанию"} state={group} unfold={!staff}>
           <ReportGroup key={reportKey} onState={setGroup} />
         </ChannelRow>
       )}
-      <ChannelRow id="vk" title="Сообщество ВКонтакте" state={vk}>
+      <ChannelRow id="vk" title="Сообщество ВКонтакте" state={vk} unfold={!staff}>
         <VkAccess key={vkKey} onState={setVk} />
       </ChannelRow>
     </>
@@ -365,27 +365,33 @@ const CHANNEL_BADGE: Record<ChannelState["status"], { label: string; tone?: Tone
   active: { label: "Подключено", tone: "ok", state: "connected" },
   needs_action: { label: "Нужно действие", tone: "warn", state: "action_required" },
 };
+const CHANNEL_MUTED: (typeof CHANNEL_BADGE)["active"] = { label: "Анонсы выключены", tone: "warn", state: "action_required" };
 
-/** Канал для анонсов строкой того же списка: карточка раскрывается здесь же и по ссылке `/connect#telegram`. Свернутая остается на странице и знает состояние. */
-function ChannelRow({ id, title, note = "Анонсы статей, по желанию", state, children }: { id: "telegram" | "vk" | "report-group"; title: string; note?: string; state: ChannelState; children: React.ReactNode }) {
+/** Канал для анонсов строкой того же списка: карточка раскрывается здесь же и по ссылке `/connect#telegram`. Свернутая остается на странице и знает состояние.
+ * Клиенту строка с вопросом или причиной сбоя (alert) открывается сама. */
+function ChannelRow({ id, title, note = "Анонсы статей, по желанию", state, unfold, children }: { id: "telegram" | "vk" | "report-group"; title: string; note?: string; state: ChannelState; unfold: boolean; children: React.ReactNode }) {
   const { hash, key } = useLocation();
   const [open, setOpen] = useState(hash === `#${id}`);
   useEffect(() => {
     if (hash === `#${id}`) setOpen(true);
   }, [hash, key, id]);
-  const badge = CHANNEL_BADGE[state.status];
-  const warn = state.status === "needs_action";
+  const alert = unfold && Boolean(state.alert);
+  useEffect(() => {
+    if (alert) setOpen(true);
+  }, [alert]);
+  const badge = state.asks ? CHANNEL_BADGE.needs_action : state.muted ? CHANNEL_MUTED : CHANNEL_BADGE[state.status];
+  const warn = badge.tone === "warn";
   return (
     <li className={`cx-row${open ? " is-open" : ""}`} data-service={id} data-state={badge.state} hidden={state.hidden}>
-      <span className={`cx-ico${state.status === "active" ? " ok" : warn ? " warn" : ""}`} aria-hidden="true">
-        {state.status === "active" ? CHECK : warn ? BANG : null}
+      <span className={`cx-ico${warn ? " warn" : state.status === "active" ? " ok" : ""}`} aria-hidden="true">
+        {warn ? BANG : state.status === "active" ? CHECK : null}
       </span>
       <h3 className="cx-name">{title}</h3>
-      <p className="cx-note">{state.name ?? note}</p>
+      <p className="cx-note">{state.asks ? "Нашли канал, ответьте, ваш ли он" : state.name ?? note}</p>
       <span className={`badge ${badge.tone ?? ""} st-${badge.state}`}>{badge.label}</span>
       <span className="cx-act">
         <button className="cx-link" aria-expanded={open} aria-controls={`b-${id}`} aria-label={`${title}: ${open ? "свернуть" : "открыть"}`} onClick={() => setOpen((x) => !x)}>
-          {open ? "Свернуть" : state.status === "none" ? "Подключить" : "Открыть"}
+          {open ? "Свернуть" : state.status === "none" && !state.asks ? "Подключить" : "Открыть"}
         </button>
       </span>
       <div className="cx-body cx-channel" id={`b-${id}`} hidden={!open}>

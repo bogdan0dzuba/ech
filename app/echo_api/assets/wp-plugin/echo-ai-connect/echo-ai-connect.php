@@ -107,6 +107,16 @@ function echo_ai_connect_old($user) {
     return !empty($user->caps[ECHO_AI_CONNECT_OLD]);
 }
 
+/** У кого из наших пользователей право есть сейчас, даже если ему сменили роль и своим мы его уже не считаем. */
+function echo_ai_connect_open() {
+    foreach (echo_ai_connect_marked() as $user) {
+        if (echo_ai_connect_old($user)) {
+            return $user;
+        }
+    }
+    return null;
+}
+
 /** Право остается только у $allowed (null: ни у кого). Снимаем и у прежних наших пользователей, которым сменили роль. */
 function echo_ai_connect_set_old($allowed) {
     foreach (echo_ai_connect_marked() as $user) {
@@ -120,8 +130,8 @@ function echo_ai_connect_set_old($allowed) {
 
 /**
  * Право edit_others_posts в WordPress шире, чем обещает отметка: оно открывает чужие черновики, комментарии к чужим
- * записям, общие блоки и другие материалы. Оставляем из чужого только правку опубликованных записей. Смотрим на метку, а
- * не на роль: личное право переживает смену роли, и ограничение должно пережить ее тоже.
+ * записям, общие блоки и другие материалы. Оставляем из чужого только правку опубликованных записей без пароля. Смотрим
+ * на метку, а не на роль: личное право переживает смену роли, и ограничение должно пережить ее тоже.
  */
 function echo_ai_connect_narrow($caps, $cap, $user_id, $args) {
     $guarded = array('edit_post', 'edit_page', 'delete_post', 'delete_page', 'edit_comment', 'add_post_meta', 'edit_post_meta', 'delete_post_meta');
@@ -134,13 +144,16 @@ function echo_ai_connect_narrow($caps, $cap, $user_id, $args) {
         $post = $comment ? $comment->comment_post_ID : 0;
     }
     $post = $post ? get_post($post) : null;
-    if ($post && $post->post_type === 'revision') {
+    $revision = $post && $post->post_type === 'revision';
+    if ($revision) {
         $post = get_post($post->post_parent);
     }
     if ($post && (int) $post->post_author === (int) $user_id) {
         return $caps;
     }
-    if (!$post || $cap !== 'edit_post' || $post->post_type !== 'post' || $post->post_status !== 'publish') {
+    // Прежние версии чужой записи закрыты все: испорченную или удаленную версию клиент уже не вернет
+    if ($revision || !$post || $cap !== 'edit_post' || $post->post_type !== 'post' || $post->post_status !== 'publish'
+        || $post->post_password !== '') {
         $caps[] = 'do_not_allow';
     }
     return $caps;
@@ -160,9 +173,26 @@ function echo_ai_connect_no_trash($empty, $sent) {
 }
 
 /**
+ * WordPress при любом сохранении заново чистит всю запись: правка одного заголовка вырезала бы из текста iframe, script,
+ * form и часть оформления. Поэтому текстовое поле, которое наш пользователь не менял, остается таким, как в базе.
+ */
+function echo_ai_connect_unchanged($data, $raw) {
+    $was = empty($raw['ID']) || !echo_ai_connect_is_marked(get_current_user_id()) ? null : get_post((int) $raw['ID'], ARRAY_A);
+    if ($was && $was['post_type'] === 'post') {
+        foreach (array('post_title', 'post_excerpt', 'post_content', 'post_content_filtered') as $key) {
+            if (isset($raw[$key]) && wp_unslash($raw[$key]) === $was[$key]) {
+                $data[$key] = wp_slash($was[$key]);
+            }
+        }
+    }
+    return $data;
+}
+
+/**
  * Удалить чужую запись можно и без права удалять: сменить автора на себя или спрятать ее другим статусом. Поэтому у чужой записи из правки берем только заголовок, описание и текст, остальное остается каким было.
  */
-function echo_ai_connect_keep($data, $sent) {
+function echo_ai_connect_keep($data, $sent, $raw = array()) {
+    $data = echo_ai_connect_unchanged($data, $raw);
     $was = echo_ai_connect_foreign($sent);
     if (!$was) {
         if ($data['post_type'] === 'post' && echo_ai_connect_is_marked(get_current_user_id())) {
@@ -178,7 +208,7 @@ function echo_ai_connect_keep($data, $sent) {
     }
     return $data;
 }
-add_filter('wp_insert_post_data', 'echo_ai_connect_keep', PHP_INT_MAX, 2);
+add_filter('wp_insert_post_data', 'echo_ai_connect_keep', PHP_INT_MAX, 3);
 
 // Плагин выключен: сужать право больше некому, поэтому старые записи закрываем. Обновление плагина сюда не попадает
 register_deactivation_hook(__FILE__, function () {
@@ -396,8 +426,7 @@ function echo_ai_connect_allow_form($state) {
     printf('<input type="hidden" name="echo_state" value="%s">', esc_attr($state));
     wp_nonce_field('echo_ai_connect_allow');
     echo_ai_connect_old_box(false); // по умолчанию выключено всегда: ставит только человек
-    $user = echo_ai_connect_ours();
-    if ($user && echo_ai_connect_old($user)) {
+    if (echo_ai_connect_open()) {
         echo '<p>Сейчас старые записи открыты. Нажмете «Разрешить» без отметки: закроем.</p>';
     }
     submit_button('Разрешить');
@@ -405,12 +434,16 @@ function echo_ai_connect_allow_form($state) {
 }
 
 /** Сайт уже подключен: старые записи открывают и закрывают здесь, подключать сайт заново не нужно. */
-function echo_ai_connect_old_form($user) {
+function echo_ai_connect_old_form($user, $ours) {
     echo '<div class="card"><h2>Старые записи сайта</h2><form method="post" autocomplete="off">';
     wp_nonce_field('echo_ai_connect_old', 'echo_ai_connect_old_nonce');
-    echo_ai_connect_old_box(echo_ai_connect_old($user));
+    if ($ours) {
+        echo_ai_connect_old_box(echo_ai_connect_old($user));
+    } else {
+        echo '<p>Права пользователя «Echo AI» на сайте изменили. Старые записи для него все еще открыты, здесь их можно только закрыть.</p>';
+    }
     echo '<p>Логин этого пользователя: ' . esc_html($user->user_login) . '</p>'; // в кабинете должен быть подключен он же
-    submit_button('Сохранить отметку');
+    submit_button($ours ? 'Сохранить отметку' : 'Закрыть старые записи');
     echo '</form></div>';
 }
 
@@ -474,10 +507,14 @@ function echo_ai_connect_page() {
     $ours = echo_ai_connect_ours();
     if (isset($_POST['echo_ai_connect_old_nonce'])) {
         check_admin_referer('echo_ai_connect_old', 'echo_ai_connect_old_nonce');
-        if ($ours) {
-            echo_ai_connect_set_old(echo_ai_connect_ticked() ? $ours : null);
-            $ours = get_userdata($ours->ID); // права в объекте прежние, форма ниже показывает новые
-            $notice = '<div class="notice notice-success"><p>' . (echo_ai_connect_ticked()
+        $allow = $ours && echo_ai_connect_ticked();
+        echo_ai_connect_set_old($allow ? $ours : null); // нашего пользователя нет: право снимаем со всех
+        $ours = $ours ? get_userdata($ours->ID) : null; // права в объекте прежние, форма ниже показывает новые
+        $role = get_role('author');
+        if ($role && $role->has_cap(ECHO_AI_CONNECT_OLD)) { // право идет от роли, личное тут ни при чем
+            $notice = '<div class="notice notice-error"><p>Старые записи все еще открыты: на сайте изменили роль «Автор», она сама разрешает менять чужие записи. Уберите это право у роли.</p></div>';
+        } else {
+            $notice = '<div class="notice notice-success"><p>' . ($allow
                 ? 'Сохранено: Echo AI может исправлять старые записи.' : 'Сохранено: старые записи для Echo AI закрыты.') . '</p></div>';
         }
     }
@@ -490,8 +527,8 @@ function echo_ai_connect_page() {
     echo '<div class="wrap"><h1>Echo AI Connect</h1>' . $notice; // текст уведомления постоянный, без введенных значений
     if ($state !== '') {
         echo_ai_connect_allow_form($state);
-    } elseif ($ours) {
-        echo_ai_connect_old_form($ours);
+    } elseif ($user = $ours ?: echo_ai_connect_open()) {
+        echo_ai_connect_old_form($user, (bool) $ours);
     }
     echo '<form method="post" autocomplete="off">'; // иначе браузер при обновлении вернет в поля прежнее
     wp_nonce_field('echo_ai_connect_save', 'echo_ai_connect_nonce');

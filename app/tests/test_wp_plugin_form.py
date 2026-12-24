@@ -32,7 +32,7 @@ class WP_User {
     public $caps;
     public $roles;
     function __construct($caps) { $this->caps = $caps;
-        $this->roles = array_filter(array_keys($caps), fn($c) => in_array($c, array('author', 'editor'))); }
+        $this->roles = array_filter(array_keys($caps), fn($c) => in_array($c, ['author', 'editor', 'subscriber'])); }
     function has_cap($c) { return !empty($this->caps[$c]); }
     function add_cap($c) { $this->caps[$c] = true; }
     function remove_cap($c) { unset($this->caps[$c]); }
@@ -57,7 +57,7 @@ function get_userdata($id) { return $id === 7 ? $GLOBALS['user'] : null; }
 function get_role() { return $GLOBALS['role']; }
 const ARRAY_A = 'ARRAY_A';
 function get_post($p, $as = '') { $row = $GLOBALS['posts'][$p] ?? null;
-    return $row && $as === '' ? (object) $row : $row; }
+    return $row && $as === '' ? (object) ($row + array('post_password' => '')) : $row; }
 function wp_slash($v) { return addslashes($v); }
 function get_comment($c) { return $c === 90 ? (object) array('comment_post_ID' => 2) : null; }
 function is_multisite() { return false; }
@@ -80,8 +80,8 @@ function current_user_can() { return true; }
 function user_can() { return true; }
 function check_admin_referer() {}
 function wp_nonce_field() {}
-function submit_button() {}
-function wp_unslash($v) { return $v; }
+function submit_button($text) { echo $text; }
+function wp_unslash($v) { return isset($GLOBALS['posts']) ? stripslashes($v) : $v; }
 function absint($v) { return abs((int) $v); }
 function esc_attr($v) { return htmlspecialchars($v, ENT_QUOTES); }
 function esc_html($v) { return esc_attr($v); }
@@ -97,7 +97,7 @@ if (isset($in['posts'])) {
     }
 } elseif (isset($in['save'])) {
     $GLOBALS['posts'] = $in['was'];
-    $out = array(echo_ai_connect_keep($in['save'], $in['sent']),
+    $out = array(echo_ai_connect_keep($in['save'], $in['sent'], $in['raw'] ?? array()),
         echo_ai_connect_no_trash($in['empty'] ?? false, $in['sent']));
 } elseif (isset($in['hook'])) {
     try { $GLOBALS['hooks'][$in['hook']](); } catch (Stop $e) { $out = $e->getMessage(); }
@@ -240,6 +240,25 @@ def test_widened_user_is_not_ours():
     assert not BOX.search(php(caps={"editor": True, "edit_others_posts": True})["html"])
 
 
+@pytest.mark.parametrize("extra", ["subscriber", "edit_pages", "manage_options"])
+def test_old_posts_can_be_closed_after_the_rights_of_our_user_were_changed(extra):
+    """Своим мы его уже не считаем, но право у него осталось: закрыть его там, где обещает текст, можно всегда."""
+    caps = {**OLD, extra: True}
+    html = php(caps=caps)["html"]
+    assert "Закрыть старые записи" in html and "все еще открыты" in html and not BOX.search(html)
+    assert "Закрыть старые записи" not in php(caps={**AUTHOR, extra: True})["html"]
+    assert "Сейчас старые записи открыты" in php(get={"echo_state": STATE}, caps=caps)["html"]
+    for tick in ({}, {"echo_old_posts": "1"}):  # открыть такому пользователю отметкой нельзя
+        got = php(caps=caps, post={"echo_ai_connect_old_nonce": "x", **tick})
+        assert got["caps"] == {**AUTHOR, extra: True} and "старые записи для Echo AI закрыты" in got["html"]
+
+
+def test_right_given_by_the_role_is_not_reported_as_closed():
+    wide = {"publish_posts": True, "edit_others_posts": True}
+    got = php(caps=OLD, role=wide, post={"echo_ai_connect_old_nonce": "x"})
+    assert got["caps"] == AUTHOR and "все еще открыты: на сайте изменили роль" in got["html"]
+
+
 def test_author_role_with_foreign_posts_is_an_obstacle():
     wide = {"publish_posts": True, "edit_others_posts": True}
     assert not BOX.search(php(caps=AUTHOR, role=wide)["html"])  # роль расширили позже: закрыть отметкой уже нельзя
@@ -262,13 +281,16 @@ POSTS = {
     8: {"post_type": "revision", "post_status": "inherit", "post_author": "7", "post_parent": 3},
     9: {"post_type": "post", "post_status": "draft", "post_author": "7"},
     10: {"post_type": "post", "post_status": "private", "post_author": "3"},
+    12: {"post_type": "post", "post_status": "publish", "post_author": "3", "post_password": "x"},
+    11: {"post_type": "revision", "post_status": "inherit", "post_author": "3", "post_parent": 1},
 }
 
 
 def test_of_foreign_material_only_published_posts_are_open():
     asks = {(cap, item): False for cap in ("edit_post", "edit_page", "delete_post", "delete_page") for item in POSTS}
     asks.update({key: True for key in asks if key[1] in (1, 9)})  # свое: как у любого «Автора»
-    asks.update({("edit_post", 2): True, ("edit_post", 7): True})
+    asks.update({("edit_post", 2): True, ("edit_post", 11): True, ("delete_post", 11): True})
+    asks.update({("edit_page", 11): True, ("delete_page", 11): True})
     asks.update({("edit_comment", 90): False, ("edit_post", 404): False})
     asks.update({(cap + "_post_meta", item): item == 1 for cap in ("add", "edit", "delete") for item in (1, 2)})
     got = php(caps=OLD, posts=POSTS, ask=[list(a) for a in asks])["out"]
@@ -306,6 +328,27 @@ def test_own_and_other_material_is_saved_as_sent():
     assert saved(OLD, {**FOREIGN, "post_type": "log"}) == SENT and saved(
         OLD, None, {**SENT, "post_type": "log", "post_author": 3})["post_author"] == 3
     assert saved(OLD, FOREIGN, me=4) == SENT and saved(OLD, None, {**SENT, "post_author": 5}, me=3)["post_author"] == 5
+
+
+def test_untouched_fields_survive_the_cleaning_of_wordpress():
+    """WordPress чистит всю запись при любом сохранении: правка заголовка вырезала бы из текста ролик."""
+    video = "<iframe src='x'></iframe> it's A & B"
+    slashed = video.replace("'", "\\'")
+    cleaned = {**SENT, "post_title": "Стало", "post_content": " A &amp; B"}
+    for author in ("1", "7"):  # в нашу статью ролик мог вставить администратор сайта
+        was = {**FOREIGN, "post_author": author, "post_content": video}
+
+        def got(raw, was=was, me=7):
+            return php(caps=OLD, save=cleaned, sent={"ID": 2}, was={"2": was}, me=me, raw=raw)["out"][0]
+
+        assert got({"ID": 2, "post_title": "Стало", "post_content": slashed})["post_content"] == slashed
+        assert got({"ID": 2, "post_title": "Стало", "post_content": slashed})["post_title"] == "Стало"
+        # новый текст чистит WordPress: разметку, запрещенную роли, право не открывает
+        assert got({"ID": 2, "post_content": slashed + "<script>"})["post_content"] == " A &amp; B"
+        assert got({"ID": 0, "post_content": slashed})["post_content"] == " A &amp; B"
+        assert got({"ID": 2, "post_content": slashed}, me=4)["post_content"] == " A &amp; B"
+        page = {**was, "post_type": "page"}
+        assert got({"ID": 2, "post_content": slashed}, was=page)["post_content"] == " A &amp; B"
 
 
 def test_foreign_post_cannot_be_trashed_by_an_edit():

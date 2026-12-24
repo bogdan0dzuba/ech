@@ -4,6 +4,8 @@
 Стенд и запуск как у test_wp_stand_live.py (docs/WP-STAND.md): без WP_STAND_LIVE=1 тесты пропускаются.
     WP_STAND_LIVE=1 DATABASE_URL=... ECHO_TESTS_ALLOW_TRUNCATE=1 pytest -q tests/test_wp_stand_setup_live.py
 Яндекс поддельный (test_site_setup.SiteWorld), WordPress и база настоящие."""
+import base64
+import hashlib
 import io
 import json
 import os
@@ -62,6 +64,7 @@ def plugin(pw):  # noqa: F811
     shutil.rmtree(PLUGINS + "/echo-ai-connect", ignore_errors=True)
     zipfile.ZipFile(io.BytesIO(ss.plugin_zip())).extractall(PLUGINS)
     php("delete_option('echo_ai_connect');delete_option('echo_ai_connect_user');"
+        "foreach(get_users(array('meta_key'=>'echo_ai_connect_created')) as $x)wp_delete_user($x->ID);"
         "$r=activate_plugin('echo-ai-connect/echo-ai-connect.php');if(is_wp_error($r))exit(3);")
     yield
     php("deactivate_plugins('echo-ai-connect/echo-ai-connect.php');"
@@ -293,6 +296,7 @@ def test_tick_opens_only_published_posts_of_other_people(plugin):
     slug = "staraya-" + uuid.uuid4().hex[:8]
     post, draft = made_by_admin(post_status="publish", post_name=slug), made_by_admin(post_status="draft")
     private = made_by_admin(post_status="private")
+    secret = made_by_admin(post_status="publish", post_password="tajna")
     sheet, block = made_by_admin(post_status="publish", post_type="page"), made_by_admin(
         post_status="publish", post_type="wp_block")
     comment = int(php("echo wp_insert_comment(array('comment_post_ID'=>%d,'comment_content'=>'x',"
@@ -301,6 +305,8 @@ def test_tick_opens_only_published_posts_of_other_people(plugin):
     edit = {"json": {"title": "Новая"}}
     plain = creds_of(allow()[1])
     assert not old_right() and rest(plain, "POST", "/posts/%d" % post, **edit).status_code == 403
+    # список с паролем записи WordPress 6.4 отдает любому «Автору» и без отметки: отметка здесь ничего не добавляет
+    assert "tajna" in rest(plain, "GET", "/posts", params={"context": "edit", "include": secret}).text
 
     creds = creds_of(allow(old=True)[1])
     assert creds.username == plain.username and old_right()
@@ -309,14 +315,16 @@ def test_tick_opens_only_published_posts_of_other_people(plugin):
         assert report.ok and report.can_publish and report.can_reconcile and a.connect_state()["can_write"] is True
         assert a.read_post(post).title == "Старая"
     assert rest(creds, "POST", "/posts/%d" % post, **edit).json()["title"]["raw"] == "Новая"
-    closed = {"/posts/%d" % draft: "/posts", "/posts/%d" % private: "/posts", "/pages/%d" % sheet: "/pages",
+    closed = {"/posts/%d" % draft: "/posts", "/posts/%d" % private: "/posts", "/posts/%d" % secret: "/posts",
+              "/pages/%d" % sheet: "/pages",
               "/blocks/%d" % block: "/blocks", "/comments/%d" % comment: "/comments"}
     for route in closed:
         body = {"json": {"content": "взлом"}}
         assert rest(creds, "POST", route, **body).status_code in (401, 403), route
         assert rest(creds, "DELETE", route).status_code in (401, 403), route
     assert rest(creds, "DELETE", "/posts/%d" % post).status_code == 403
-    assert rest(creds, "GET", "/posts/%d" % draft, params={"context": "edit"}).status_code == 403
+    for item in (draft, secret):
+        assert rest(creds, "GET", "/posts/%d" % item, params={"context": "edit"}).status_code == 403
     assert rest(creds, "POST", "/users/1", json={"name": "x"}).status_code == 403
 
     # обходы права удалять: корзина и черновик через статус (и XML-RPC, где WordPress это пропускает), запись себе
@@ -351,6 +359,62 @@ def test_tick_opens_only_published_posts_of_other_people(plugin):
     for who in (creds, again):
         assert rest(who, "POST", "/posts/%d" % post, **edit).status_code == 403
         assert rest(who, "POST", "/posts", json={"title": "Своя", "status": "draft"}).status_code == 201
+
+
+def test_title_edit_keeps_the_video_and_scripts_of_the_post(plugin):
+    """Без защиты плагина WordPress вырезал бы их при правке одного заголовка: у «Автора» нет unfiltered_html."""
+    text = ('<p style="color:red;display:grid">A & B</p><iframe src="https://video.example/1"></iframe>'
+            '<script>var a = "x";</script><form><input name="q"></form> it\\\\s')
+    post = made_by_admin(post_status="publish", post_content="x", post_excerpt="<script>y</script>")
+    php("global $wpdb;$wpdb->update($wpdb->posts,array('post_content'=>base64_decode('%s')),array('ID'=>%d));"
+        "clean_post_cache(%d);" % (base64.b64encode(text.encode()).decode(), post, post))
+    with factory(creds_of(allow(old=True)[1])) as a:
+        before = a.read_post(post)
+        after = a.update_post(post, "title", "Новый заголовок")
+        assert after.title == "Новый заголовок" and after.modified >= before.modified
+        assert (after.content_sha256, after.excerpt) == (before.content_sha256, before.excerpt)
+        assert before.content_sha256 == hashlib.sha256(text.encode()).hexdigest()
+        a.update_post(post, "excerpt", "Описание")
+        assert a.read_post(post).content_sha256 == before.content_sha256
+
+
+def xmlrpc(creds, post, field, value):
+    params = "".join("<param><value>%s</value></param>" % v for v in (
+        "<int>1</int>", creds.username, creds.app_password, "<int>%d</int>" % post,
+        "<struct><member><name>%s</name><value>%s</value></member></struct>" % (field, value)))
+    return httpx.post(STAND + "/xmlrpc.php", verify=_ctx(), timeout=30, headers={"Content-Type": "text/xml"},
+                      content="<methodCall><methodName>wp.editPost</methodName><params>%s</params></methodCall>"
+                              % params).text
+
+
+def test_earlier_versions_of_a_foreign_post_stay_untouched(plugin):
+    """Версии это возврат клиента: испорченную или перевешенную на свою запись версию он уже не вернет."""
+    post = made_by_admin(post_status="publish")
+    php("wp_update_post(array('ID'=>%d,'post_content'=>'Второй'));" % post)
+    version = int(php("echo array_values(wp_get_post_revisions(%d))[0]->ID;" % post))
+    creds = creds_of(allow(old=True)[1])
+    mine = rest(creds, "POST", "/posts", json={"title": "Своя", "status": "publish"}).json()["id"]
+    shown = "$r=get_post(%d);echo wp_json_encode(array($r->post_content,$r->post_parent));" % version
+    before = php(shown)
+    for field, value in (("post_content", "STERTO"), ("post_parent", "<int>%d</int>" % mine)):
+        assert "<fault>" in xmlrpc(creds, version, field, value), field
+    assert rest(creds, "DELETE", "/posts/%d/revisions/%d" % (post, version), params={"force": True}).status_code == 403
+    assert php(shown) == before
+    # наша правка по-прежнему оставляет версию, и клиент по ней вернет прежнее
+    assert rest(creds, "POST", "/posts/%d" % post, json={"title": "Новая"}).status_code == 200
+    seen = rest(creds, "GET", "/posts/%d/revisions" % post)
+    assert seen.status_code == 200 and seen.json()[0]["title"]["rendered"] == "Новая"
+    php("wp_restore_post_revision(%d);" % version)
+    assert php("echo get_post(%d)->post_title;" % post) == "Старая"
+
+
+def test_changed_rights_of_our_user_do_not_hide_the_way_to_close(plugin):
+    allow(old=True)
+    php(OURS + "$u->add_role('subscriber');")
+    form = "$_REQUEST['echo_ai_connect_old_nonce']=$_POST['echo_ai_connect_old_nonce']=" \
+           "wp_create_nonce('echo_ai_connect_old');echo_ai_connect_page();"
+    assert "Закрыть старые записи" in php("echo_ai_connect_page();") and old_right()
+    assert "закрыты" in php(form) and not old_right()
 
 
 def test_connected_client_uses_the_settings_page_and_keeps_the_password(plugin):

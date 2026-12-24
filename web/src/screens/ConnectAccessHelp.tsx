@@ -115,7 +115,7 @@ export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<Servi
         : locked.length > 1 ? "Чтобы добавить их, подключите Google заново и отметьте оба права." : googleAddAdvice(gg, googleOffers(me));
       steps.push(`${what} ${advice}`);
     }
-    if (googleOffers(me).gsc && googleGrants(gg).gsc !== false && !site.gsc_site_url && !skipped.has("google")) steps.push("Выберите сайт Search Console на шаге «Google».");
+    if (googleOffers(me).gsc && googleGrants(gg).gsc !== false && !site.gsc_site_url && !skipped.has("google")) steps.push(me.google_site_add ? "Закончите подключение на шаге «Google»." : "Выберите сайт Search Console на шаге «Google».");
   }
   // Только «не нашли» по коду главной: «не определили» и «нет данных» это не отсутствие счетчика.
   if (!site.metrika_counter_id && !site.ga4_property_id && !skipped.has("metrika") && !counterLead && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") {

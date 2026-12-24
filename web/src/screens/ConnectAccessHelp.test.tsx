@@ -45,6 +45,12 @@ describe("счетчик и сайт ведет «Настройка сайта�
   });
 });
 
+it("сайт в Google добавляем сами: на шаг зовем, выбирать сайт не просим (№1206, замечание 53)", () => {
+  const m = me({ connections: [link("yandex"), link("google")] });
+  expect(text(probe(), m)).toContain("Выберите сайт Search Console на шаге «Google».");
+  expect(text(probe(), { ...m, google_site_add: true })).toBe("Закончите подключение на шаге «Google».");
+});
+
 describe("Кто смотрит", () => {
   it("клиент-владелец и сотрудник сопровождения", () => {
     expect(viewerOf(me())).toBe("owner");

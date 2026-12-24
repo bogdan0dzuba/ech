@@ -119,6 +119,12 @@ def _row(db: Session, client_id, lock: bool = False) -> GoogleSite | None:
     return db.scalar(query)
 
 
+def _current(db: Session, client_id, conn, host: str) -> GoogleSite | None:
+    """Строка нынешнего сайта и нынешнего подключения: прежняя ничего не говорит о них."""
+    row = _row(db, client_id)
+    return row if row is not None and row.host == host and row.conn_version == shown_version.of(conn) else None
+
+
 def _allowed(conn, host: str) -> bool:
     """Разрешил ли тот, кто дал доступ, добавить именно этот сайт."""
     if conn is None or conn.status != "active" or not go.can_add(conn.scopes):
@@ -201,6 +207,8 @@ def check_now(db: Session, client_id, user_id) -> None:
     current = shown_version.of(connections.get(db, client_id, provider=connections.GOOGLE))
     # подключение другое, а запуск после него не дошел (служба перезапустилась): начинаем с нынешним, ниже
     if row is not None and row.status == "active" and row.conn_version == current:
+        if service_hold.is_held(db, client_id):  # прохода не будет, ждать итога нечего
+            raise Refused("service_hold")
         fresh = db.execute(update(GoogleSite).where(
             GoogleSite.site_id == row.site_id, GoogleSite.status == "active",
             or_(GoogleSite.checked_at.is_(None), GoogleSite.checked_at <= func.now() - _seconds(CHECK_INTERVAL)))
@@ -619,6 +627,19 @@ def sweep_once(runner=None, deps=None) -> int:
 
 # ---------- кабинет ----------
 
+def progress(db: Session, conn, site) -> tuple[bool, bool]:
+    """Для «Запросить доступы у клиента»: подтвердил ли сотрудник, чей это аккаунт Google, и ведет ли сайт карточка
+    «Сайт в Google» (тогда шаг называет она одна)."""
+    if conn is None or site is None:
+        return False, False
+    host = host_of(site.url)
+    row = _current(db, conn.client_id, conn, host)
+    if row is None:
+        return False, False
+    return row.account_checked, (go.add_enabled() and row.status == "active" and site.gsc_site_url is None
+                                 and _allowed(conn, host))
+
+
 def view(db: Session, client_id) -> dict:
     """Карточка в шаге Google. Только база. status: off (не идет), active, done, expired. need: чего ждем."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -628,8 +649,8 @@ def view(db: Session, client_id) -> dict:
            "version": shown_version.of(conn), "checked_at": None}
     if site is None or not out["offered"]:
         return out
-    host, row = host_of(site.url), _row(db, client_id)
-    row = row if row is not None and row.host == host and row.conn_version == out["version"] else None
+    host = host_of(site.url)
+    row = _current(db, client_id, conn, host)
     active = conn is not None and conn.status == "active"
     if site.gsc_site_url is not None:
         out["status"] = "done" if row is not None and row.status == "done" else "off"

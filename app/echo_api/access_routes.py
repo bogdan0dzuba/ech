@@ -150,7 +150,13 @@ def _status(db, cur, domain):
         if provider == "google":
             out["google_gap"] = access_providers.google_gap(conn)
             out["google_gap_skipped"] = bool(out["google_gap"]) and step["status"] == "skipped"
-            out["google_notes"] = access_providers.google_notes(conn, site, site_check.last(db, cur.client.id))
+            notes = access_providers.google_notes(conn, site, site_check.last(db, cur.client.id))
+            checked, adding = google_site.progress(db, conn, site)
+            if reason == "unproven" and checked:
+                out["reasons"][provider] = reason = None  # сотрудник уже подтвердил, что это аккаунт клиента
+            if adding and notes["gsc"] == "none":
+                notes["gsc"] = None  # шаг называет карточка «Сайт в Google», вторая просьба с ней спорит
+            out["google_notes"] = notes
             # клиент вошел, а сайта в его аккаунте нет; «missing» без шага значит, что его еще не спрашивали
             asked = provider in last["steps"] and step["status"] == "missing"
             out["google_missing"] = asked and state == "missing" and reason is None

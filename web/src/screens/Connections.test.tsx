@@ -685,6 +685,14 @@ describe("«Подключения» глазами сотрудника (Issue 
       await waitFor(() => expect(primaries()).toEqual(["Заполнить"]));
     });
 
+    it("ждем код Google: строка Google повторяет шаг карточки, а не зовет выбирать сайт (№1206, замечание 53)", async () => {
+      const google = { provider: "google", status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters"], updated_at: null, services: { gsc: true, ga4: true } };
+      const getGoogleSiteAdd = vi.fn(async () => ({ status: "active", need: "install_code", busy: false, can_start: false, tag: '<meta name="google-site-verification" content="abcdefghijklmnop" />', site: site.url, channel: "tilda", by_link: false, version: "v1", checked_at: null }));
+      await show({ ...mine, site: { ...site, gsc_site_url: null }, google_available: true, google_site_add: true, connections: [...mine.connections, google] } as Me, "/connect", { ...days, siteSummary: vi.fn(async () => row("fill_company")), getGoogleSiteAdd });
+      await waitFor(() => expect(document.querySelector('[data-service="google"]')?.textContent).toContain("Поставьте код Google на сайт"));
+      expect(document.body.textContent).not.toContain("осталось выбрать сайт Search Console");
+    });
+
     it("ответ о прежнем или чужом сайте не показываем", async () => {
       await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => ({ ...row("fill_company"), id: "c2" })) });
       await waitFor(() => expect(document.querySelector(".cx-list .is-open")).toBeTruthy());

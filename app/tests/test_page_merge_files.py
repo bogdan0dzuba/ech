@@ -219,6 +219,8 @@ def test_cyrillic_location_is_read_as_utf8():
     (rd.JSON, b'{"/old/": "/blog/a/"}', True), (rd.JSON, b'{"/blog/a/": "/new/"}', False),
     (rd.JSON, b"", False), (rd.NETLIFY, b"/old /blog/a 301", True),
     (rd.NETLIFY, b"/blog/a/ /new/ 301", False), (rd.NETLIFY, b"#/old /blog/a", False),
+    (rd.NETLIFY, b"/old id=:id /blog/a/ 301", True), (rd.NETLIFY, b"/blog/a /blog/a/ 301", False),
+    (rd.JSON, b'{"/blog/a": "/blog/a/"}', False),
     (rd.APACHE, b"Redirect 301 /old /blog/a/", True), (rd.APACHE, b"Redirect 301 /old /blog/b/", False)])
 def test_rules_that_lead_to_a_page(kind, data, want):
     assert rd.leads(data, kind, "/blog/a/") is want

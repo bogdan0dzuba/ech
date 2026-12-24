@@ -627,7 +627,8 @@ def works(db: Session, client_id) -> bool:
 
 def load(db: Session, client_id) -> tuple[WordPressCredentials, bool, int | None] | None:
     """Для публикатора: (доступ, можно ли сверять автоматически, раздел для статей) только у действующего доступа к
-    текущему сайту клиента, иначе None. Раздел из той же строки, что доступ: второе чтение застало бы другой сайт. CryptoError и KeyUnavailable идут наружу (сбой ключа не выдается за «нет доступа»)."""
+    текущему сайту клиента, иначе None. Раздел из той же строки, что доступ: второе чтение застало бы другой сайт.
+    CryptoError и KeyUnavailable идут наружу (сбой ключа не выдается за «нет доступа»)."""
     row = get(db, client_id)
     site = site_of(db, client_id)
     if row is None or row.status != "active" or site is None or not same_site(row.site_url, site.url):

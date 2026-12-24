@@ -282,7 +282,7 @@ def test_closed_sections_are_named_in_the_reason(code):
 
 
 def saved_with(fake, got, gone=False, then=None):
-    """Сайт сохраняет запись с рубриками got. gone: раздел удалили сразу после проверки; then: как сайт отвечает дальше."""
+    """Сайт сохраняет запись с рубриками got. gone: раздел удалили сразу после проверки; then: ответ сайта дальше."""
     real = fake._post
 
     def post(request):

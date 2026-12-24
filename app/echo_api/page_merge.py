@@ -500,12 +500,14 @@ def _save(db: Session, client_id, site_id, user_id, repo: str, items: list, out:
             raise Refused("needs_action")
         _expire(db, site_id)
         weak, targets = _pairs(db, site_id)
+        taken = set(db.scalars(select(PageMergeItem.path).where(  # адрес мог смениться вместе с форматом, а файл тот же
+            PageMergeItem.site_id == site_id, PageMergeItem.status.in_(OPEN_ITEMS))))
         row_of = {pe.slug_of(_access(db, client_id)[1], r["url"]): r for r in out if r["error"] is None}
         saved = 0
         for item in items:
             row = row_of[item.slug]
             me, there = page_id(item.url), page_id(item.target_url) if item.target_url else None
-            if me in weak:
+            if me in weak or item.path in taken:
                 row["error"] = "already_listed"
             elif me in targets or there in weak:
                 row["error"] = "is_target" if me in targets else "target_is_weak"
@@ -635,10 +637,10 @@ def start_rollback(db: Session, *, client_id, user_id, ids: list[str], deps, run
     except Refused:
         db.commit()
         raise
-    # предложили заново, но не согласовали: на сайт эта запись не уходила, возврату она уступает место
+    # предложили заново, и на сайт эта запись еще не уходила: возврату она уступает место
     db.execute(update(PageMergeItem).where(
         PageMergeItem.site_id == rows[0].site_id, PageMergeItem.path.in_({i.path for i in rows}),
-        PageMergeItem.status == "proposed").values(status="rejected", error=None))
+        PageMergeItem.status.in_(("proposed", "queued"))).values(status="rejected", error=None, approved_at=None))
     for item in rows:
         item.status, item.error, item.rollback_id, item.tries = "returning", None, None, 0
     _hurry(db, rows[0].site_id)  # открытый запрос на объединение уступит место возврату
@@ -656,12 +658,12 @@ def _can_return(db: Session, item: PageMergeItem) -> bool:
 
 def _replaced(db: Session, site_id) -> set[uuid.UUID]:
     """Записи, вместо которых страницу возвращают по другой: та уже в работе (вторую такую же база не примет) или новее
-    и убрала страницу. Предложение без согласия не замена: по нему страница еще не уходила."""
+    и убрала страницу. Предложение и очередь не замена: по ним страница еще не уходила."""
     other = aliased(PageMergeItem)
     return set(db.scalars(select(PageMergeItem.id).join(other, and_(
         other.site_id == PageMergeItem.site_id, other.path == PageMergeItem.path, other.id != PageMergeItem.id)).where(
         PageMergeItem.site_id == site_id, or_(
-            other.status.in_(("queued", "moving", "returning")),
+            other.status.in_(("moving", "returning")),
             and_(other.repo == PageMergeItem.repo, other.created_at > PageMergeItem.created_at,
                  _gone(other))))))
 

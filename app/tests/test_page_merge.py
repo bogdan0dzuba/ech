@@ -391,19 +391,17 @@ def test_page_proposed_again_is_returned_by_its_new_row(st):
     st.propose(("a", "silnaya"))
     kw = {"client_id": st.cid, "user_id": st.uid, "deps": st.deps, "runner": st.runner}
     st.approve()
-    for want in ("queued", "verified"):  # новая запись ждет очереди, затем страница по ней уже убрана
-        assert sorted(i["status"] for i in st.view()["items"]) == ["failed", want]
-        shown = {i["id"]: i["can_rollback"] for i in st.view()["items"]}
-        assert shown[old_id] is False
-        refused("wrong_state", pm.start_rollback, st.db, ids=[old_id], **kw)
-        if want == "queued":
-            pm.resume(st.db, **kw)  # прежняя неудача держит очередь, пока человек не продолжит
-        st.sweep()
+    pm.resume(st.db, **kw)  # прежняя неудача держит очередь, пока человек не продолжит
+    st.sweep()
+    assert [i.status for i in st.every()] == ["failed", "verified"]
+    assert {i["id"]: i["can_rollback"] for i in st.view()["items"]}[old_id] is False
+    refused("wrong_state", pm.start_rollback, st.db, ids=[old_id], **kw)
 
 
-@pytest.mark.parametrize("expired", [False, True])
-def test_mere_proposal_does_not_take_the_return_away(st, expired):
-    """Ж1: владелец слил прежний запрос, страницы на сайте нет, а новое предложение никто не согласовал."""
+@pytest.mark.parametrize("new", ["proposed", "expired", "queued"])
+def test_row_that_has_not_left_does_not_take_the_return_away(st, new):
+    """Ж1: владелец слил прежний запрос, страницы на сайте нет, а новая запись на сайт еще не уходила."""
+    expired = new == "expired"
     lost_access(st)
     old_id = str(st.items("a")[0].id)
     st.propose(("a", "silnaya"), ("b", "silnaya"))
@@ -412,6 +410,9 @@ def test_mere_proposal_does_not_take_the_return_away(st, expired):
         st.db.execute(update(PageMergeItem).where(PageMergeItem.status == "proposed").values(
             expires_at=now() - timedelta(hours=1)))
         st.db.commit()
+    if new == "queued":
+        st.approve("a")  # очередь стоит: прежняя часть не удалась
+        assert [i.status for i in st.every()] == ["failed", "queued", "proposed"]
     assert DIR + "a.md" not in st.main()
     assert {i["id"]: i["can_rollback"] for i in st.view()["items"]}[old_id] is True
     pm.start_rollback(st.db, client_id=st.cid, user_id=st.uid, deps=st.deps, runner=st.runner, ids=[old_id])
@@ -483,6 +484,20 @@ def test_changed_address_format_loses_the_strong_page(st):
     item, = st.items("a")
     assert (item.status, item.error) == ("stale", "target_not_found")
     assert DIR + "a.md" in st.main() and st.gh.prs[2]["state"] == "closed"
+
+
+def test_page_under_a_new_address_format_is_still_listed(st):
+    """Файл тот же, адрес другой: раньше второе предложение давало 500."""
+    st.propose(("a", None))
+    row = st.db.scalar(select(RepoAccess).where(RepoAccess.client_id == st.cid))
+    row.format = {**row.format, "url": row.format["url"].replace("/blog/", "/stati/")}
+    st.db.commit()
+    slot(st.db)
+    pe._LINK_AT.clear()
+    new = SITE + "/stati/a/"
+    got = pm.propose(st.db, client_id=st.cid, user_id=st.uid, deps=st.deps,
+                     rows=[{"url": new, "target": None, "section": None}])
+    assert got == [{"url": new, "error": "already_listed"}] and len(st.every()) == 1
 
 
 def test_reading_strong_pages_before_the_merge_is_limited(st, monkeypatch):

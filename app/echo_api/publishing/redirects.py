@@ -124,15 +124,18 @@ def mentions(data: bytes, kind: str, path: str) -> bool:
 
 
 def leads(data: bytes, kind: str, path: str) -> bool:
-    """Есть ли правило, которое ведет на path. Общие правила (`*`, `:имя`) не раскрываются. В .htaccess место цели зависит
-    от директивы, поэтому там ответ «да» дает любое упоминание."""
+    """Есть ли правило, которое ведет на path с другого адреса. Общие правила (`*`, `:имя`) не раскрываются. В .htaccess
+    место цели зависит от директивы, поэтому там ответ «да» дает любое упоминание."""
     want = _norm(path)
     if kind == JSON:
-        return any(_norm(p) == want for p in _rules(data).values())
+        return any(_norm(to) == want != _norm(old) for old, to in _rules(data).items())
     if kind == APACHE:
         return mentions(data, kind, path)
-    rules = (line.split() for line in _text(data).splitlines())
-    return any(len(r) > 1 and not r[0].startswith("#") and _norm(r[1]) == want for r in rules)
+    for old, *rest in filter(None, (line.split() for line in _text(data).splitlines())):
+        to = next((w for w in rest if w.startswith(("/", "http"))), None)  # до цели бывают условия вида id=:id
+        if to is not None and not old.startswith("#") and _norm(to) == want != _norm(old):
+            return True
+    return False
 
 
 def _sources(data: bytes, kind: str, path: str) -> bool:

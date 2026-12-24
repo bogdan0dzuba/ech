@@ -270,6 +270,9 @@ def test_person_returned_the_title_first(st):
     applied(st)
     edit = st.db.scalar(select(PageEdit))
     pe.start_rollback(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id, deps=st.deps, runner=st.runner)
+    # страница еще ждет чисел, но прежний заголовок уже вернули: ждать на ней нечего
+    assert rows(st)[0].status == "watching"
+    assert pi.view(st.db, st.cid)["counts"] == {"total": 1, "better": 0, "returned": 1, "waiting": 0}
     numbers(st, URL, 300, 1, since=30)
     step(st)
     row = rows(st)[0]
@@ -1234,6 +1237,84 @@ def test_two_projects_with_the_same_pages_do_not_mix(st, monkeypatch):
     page_watch_gate.forget(st.db, st.cid, enabled=False)
     st.db.commit()
     assert mine().result is None and snapshot() == was
+
+
+def test_neighbour_does_not_open_our_queue_or_numbers(st):
+    """Отметка «в работе» без имени держит страницу, если правили ее не мы: правка соседа по тому же адресу не наша."""
+    snapshot = neighbour(st)
+    was = snapshot()
+    st.db.add(PageTask(client_id=st.cid, url=URL, kind="title", status="in_work", decided_at=now()))
+    st.db.commit()
+    assert URL not in pi.weak_pages(st.db, st.cid, pe.site_of(st.db, st.cid))
+    page_watch_gate.forget(st.db, st.cid, enabled=False)
+    st.db.commit()
+    assert pi.view(st.db, st.cid)["numbers"] is False and snapshot() == was
+
+
+def test_failed_edit_does_not_touch_the_neighbour(st, monkeypatch):
+    """Наша правка не прошла согласие, потом сорвалась: чужие предложение, правка в пути и отметка на месте."""
+    snapshot = neighbour(st)
+    sample = st.db.scalar(select(PageEdit).where(PageEdit.status == "opening"))
+    extra = {c.name: getattr(sample, c.name) for c in PageEdit.__table__.columns}
+    st.db.add(PageEdit(**{**extra, "id": uuid.uuid4(), "status": "proposed", "url": SITE + "/blog/esche-2/",
+                          "path": PATH + "esche", "approved_at": None, "merged_at": None, "verified_at": None,
+                          "preview_sha": uuid.uuid4().hex * 2}))
+    st.db.commit()
+    was = snapshot()
+    slot(st.db)
+    pi.one_site(st.db, st.cid, st.deps, st.runner)
+    answer(st)
+    approve = pe.approve
+
+    def busy(*a, **kw):
+        raise pe.Refused("too_many_open")
+    monkeypatch.setattr(pe, "approve", busy)
+    pi.one_site(st.db, st.cid, st.deps, st.runner)
+    row = st.db.scalar(select(PageImprove).where(PageImprove.client_id == st.cid, PageImprove.url == URL))
+    assert (row.status, row.edit_id) == ("ready", None) and row.next_at > now() and snapshot() == was
+    monkeypatch.setattr(pe, "approve", approve)
+    st.gh.mergeable_state = "blocked"
+    st.db.execute(update(PageImprove).where(PageImprove.client_id == st.cid).values(next_at=None))
+    st.db.commit()
+    pi.one_site(st.db, st.cid, st.deps, st.runner)
+    st.db.execute(update(PageEdit).where(PageEdit.client_id == st.cid).values(
+        status="closed", error=None, next_at=None))
+    st.db.commit()
+    pi.one_site(st.db, st.cid, st.deps, st.runner)
+    st.db.expire_all()
+    assert row.status == "stopped" and snapshot() == was
+
+
+@pytest.mark.parametrize("code,status,left", [
+    ("no_access", 409, ("ready", None)), ("github", 502, ("ready", None)), ("stale", 409, ("stopped", "stale"))])
+def test_text_waits_only_for_refusals_that_pass_by_themselves(st, monkeypatch, code, status, left):
+    step(st)
+    answer(st)
+
+    def refuse(*a, **kw):
+        raise pe.Refused(code, status)
+    monkeypatch.setattr(pe, "propose", refuse)
+    step(st)
+    row = rows(st)[0]
+    assert (row.status, row.reason) == left and (row.next_at is not None) == (left[0] == "ready")
+
+
+@pytest.mark.parametrize("code,status,days,left", [
+    ("github", 502, 0, ("returning", None)), ("github", 502, 15, ("done", "not_returned")),
+    ("changed", 409, 0, ("done", "not_returned"))])
+def test_return_is_repeated_only_while_it_can_succeed(st, monkeypatch, code, status, days, left):
+    applied(st)
+    st.db.execute(update(PageImprove).where(PageImprove.url == URL).values(
+        status="returning", result="worse", ended_at=now() - timedelta(days=days)))
+    st.db.commit()
+
+    def refuse(*a, **kw):
+        raise pe.Refused(code, status)
+    monkeypatch.setattr(pe, "start_rollback", refuse)
+    step(st)
+    row = rows(st)[0]
+    assert (row.status, row.reason) == left and row.result == "worse"
+    assert (row.next_at is not None) == (left[0] == "returning")
 
 
 def test_proposal_of_a_person_is_not_withdrawn(st):

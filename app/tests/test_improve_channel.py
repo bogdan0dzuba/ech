@@ -227,6 +227,21 @@ def test_file_that_is_hard_to_read_gives_its_own_blocks(st, ext, extra):  # noqa
     assert task(st)["text"] == pe.PARAGRAPH.join((BODY, BODY.replace("60", "45")))
 
 
+def test_only_paragraphs_of_the_body_are_sent(st):  # noqa: F811
+    """Абзацы разобраны: списки к ним не добавляем. Куски неразобранного файла начинаются после шапки, даже если
+    страница показывает ее целиком."""
+    item, shown = "- Доставка по городу", " ".join((BODY, BODY.replace("60", "45")))
+    page_file_with(st, URL, extra="\n%s\n" % item)
+    page_file_with(st, OTHERS[0], ext=".mdx")
+    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание",
+                                        text=live_page.norm_text(shown + item))
+    st.deps.heads[OTHERS[0]] = live_page.Head(live_page.OK, "Кухни", "Старое описание", text=live_page.norm_text(
+        "--- title: Кухни description: Старое описание --- " + shown))
+    step(st)
+    texts = {t["url"]: t["text"] for t in pi.tasks(st.db, st.cid)}
+    assert texts[URL] == texts[OTHERS[0]] == pe.PARAGRAPH.join((BODY, BODY.replace("60", "45")))
+
+
 def test_page_whose_text_is_not_in_the_file_is_not_sent(st):  # noqa: F811
     st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание",
                                         text=live_page.norm_text("Другой текст. " * 40 + PERSONAL[2]))
@@ -242,6 +257,29 @@ def test_page_asked_before_the_rule_is_cleaned_on_the_way_out(st):  # noqa: F811
     st.db.execute(update(pi.PageImprove).where(pi.PageImprove.url == OTHERS[0]).values(before_title=PERSONAL[3]))
     st.db.commit()
     assert task(st)["text"] == BODY and OTHERS[0] not in {t["url"] for t in pi.tasks(st.db, st.cid)}
+
+
+def test_page_asked_in_the_old_form_is_asked_again(st):  # noqa: F811
+    """До решения 1625 текст страницы брали одной строкой строчными буквами: имен в нем не найти, наружу он не идет."""
+    step(st)
+    first = rows(st)[0].id
+    st.db.execute(update(pi.PageImprove).where(pi.PageImprove.url == URL).values(
+        page_text=live_page.norm_text(BODY + " Отзыв: Мария Иванова.")))
+    st.db.commit()
+    assert URL not in {t["url"] for t in pi.tasks(st.db, st.cid)} and len(pi.tasks(st.db, st.cid)) == len(OTHERS)
+    step(st)
+    assert rows(st)[0].id != first and BODY in task(st)["text"]
+
+
+@pytest.mark.parametrize("last", [PERSONAL[2], "", "Конец."])
+def test_page_written_without_capitals_is_not_asked_every_time(st, monkeypatch, last):  # noqa: F811
+    """Заглавных в сохраненном тексте нет: абзац с ними персональный или не поместился. Страницу не читаем по кругу."""
+    small = BODY.lower() + pe.PARAGRAPH + BODY.replace("60", "45").lower()
+    monkeypatch.setattr(pi, "TEXT_MAX", len(small))
+    monkeypatch.setattr(pe, "_article_text", lambda page, head: small + pe.PARAGRAPH + last)
+    for _ in range(3):
+        step(st)
+    assert [(r.status, r.reason) for r in rows(st)] == [("stopped", "short_text")]
 
 
 def test_keep_as_is_closes_the_task(st, tmp_path):  # noqa: F811

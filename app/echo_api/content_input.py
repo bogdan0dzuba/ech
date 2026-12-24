@@ -188,13 +188,14 @@ def _queries(db: Session, client_id, have: str | None, counts: Counter, decide) 
 
 
 def _no_personal(tasks: list[dict]) -> list[dict]:
-    """Страница вышла, но телефоны, почта и имена людей нейросети не нужны: абзацы с ними не отдаем. Персональное в самом
-    заголовке или описании: задания нет, такую страницу Echo AI не меняет."""
+    """Страница вышла, но телефоны, почта и имена людей нейросети не нужны: абзацы с ними не отдаем. Персональное в
+    самом заголовке или описании: задания нет, такую страницу Echo AI не меняет."""
     out = []
     for t in tasks:
         if any(pii.kinds(t[key] or "", names=False) for key in ("title", "description")):
             continue
-        out.append({**t, "text": "\n".join(line for line in (t["text"] or "").split("\n") if not pii.kinds(line))})
+        lines = [line for line in (t["text"] or "").split("\n") if not pii.kinds(line)]
+        out.append({**t, "text": "\n".join(lines)})
     return out
 
 

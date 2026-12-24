@@ -109,6 +109,10 @@ def test_only_fresh_files_with_right_names_are_read(st, tmp_path):  # noqa: F811
     assert load(st, folder) == [("improve/%s-3.json" % TODAY, "improve_skipped", "not_a_file")]
     assert rows(st)[0].status == "asked"
     assert load(st, tmp_path / "content" / "net-takogo") == []
+    real = put(tmp_path, "%s.json" % TODAY, item, client="drugoy") / "improve"
+    (tmp_path / "content" / "ssylka").mkdir()
+    (tmp_path / "content" / "ssylka" / "improve").symlink_to(real)
+    assert load(st, tmp_path / "content" / "ssylka") == []
 
 
 def test_answers_wait_while_the_client_is_on_hold(st, tmp_path):  # noqa: F811
@@ -176,8 +180,10 @@ def test_old_answer_after_the_task_was_asked_again(st, tmp_path):  # noqa: F811
 
 def test_personal_data_stays_on_the_server(st, monkeypatch):  # noqa: F811
     """Абзацы с телефоном, почтой и именем не уходят, страница с ними в заголовке или описании остается человеку."""
-    base = {"id": "1", "url": URL, "title": "Кухни на заказ", "description": None, "with_description": True, "text": None}
-    lines = ["Кухни из массива", "Звоните: +7 912 345-67-89", "Пишите на ivan@shop.example", "Мастер Петров Иван Сергеевич", "Замер"]
+    base = {"id": "1", "url": URL, "title": "Кухни на заказ", "description": None, "with_description": True,
+            "text": None}
+    lines = ["Кухни из массива", "Звоните: +7 912 345-67-89", "Пишите на ivan@shop.example",
+             "Мастер Петров Иван Сергеевич", "Замер"]
     asked = [{**base, "text": "\n".join(lines)}, {**base, "id": "2", "title": "Звоните +7 912 345-67-89"},
              {**base, "id": "3", "description": "Пишите на ivan@shop.example"}, {**base, "id": "4"}]
     monkeypatch.setattr(pi, "tasks", lambda db, client_id: asked)

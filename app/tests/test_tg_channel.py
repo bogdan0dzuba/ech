@@ -618,11 +618,11 @@ def test_old_client_bot_token_is_erased_on_reconnect_and_disconnect(web, db, bot
     sign_in(web)
     for act in (lambda: connect(web), lambda: web.delete(URL, headers=H)):
         connect(web)
-        db.execute(text("UPDATE tg_channel SET token_enc = :b, token_last4 = 'abcd', status = 'needs_action', "
+        db.execute(text("UPDATE tg_channel SET token_enc = :b, token_last4 = 'wxyz', status = 'needs_action', "
                         "reason = 'bot_changed'"), {"b": b"x"})
         db.commit()
         unlimit(db)
-        assert "abcd" not in web.get(URL).text
+        assert "wxyz" not in web.get(URL).text
         assert act().status_code == 200
         assert row(db).token_enc is None and row(db).token_last4 is None
         unlimit(db)

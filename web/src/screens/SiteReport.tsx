@@ -148,7 +148,8 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
                 : c.sent && !FAILED.includes(c.sent) ? <span className="small muted">{SENT[c.sent] ?? "Нет данных об отправке"}</span>
                   : <button type="button" className="btn sm" disabled={busy || !report.bot} onClick={() => void send(c, week)}>Отправить в Telegram</button>}
             {owner && (leaving === c.id
-              ? <><button type="button" className="btn danger sm" disabled={busy} onClick={() => void leave(c)}>Да, отвязать</button>
+              ? <><span className="small">Бот перестанет писать в этот чат совсем, вместе со сводками. Только отчет выключается во «Всех уведомлениях».</span>
+                <button type="button" className="btn danger sm" disabled={busy} onClick={() => void leave(c)}>Да, отвязать</button>
                 <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setLeaving(null)}>Оставить</button></>
               : <button type="button" className="btn ghost sm" disabled={busy} aria-label={`Отвязать: ${reportChatTitle(c)}`} onClick={() => setLeaving(c.id)}>Отвязать</button>)}
           </span>

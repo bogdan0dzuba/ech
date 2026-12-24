@@ -42,8 +42,8 @@ TEXT_HELP = "\n\nЧто умеет бот и как подключить кан�
 TEXT_BAD_CODE = "Код не подошел или устарел. Получите новый в кабинете Echo AI: Уведомления"
 TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
 TEXT_LIMIT_REPORT = ". Эта ссылка больше не действует: потом получите новую."
-TEXT_REPORT = ("Готово. Раз в неделю сюда будет приходить отчет по сайту %s, если за неделю есть данные. "
-               "Его увидят все участники чата. Остановить: /stop")
+TEXT_REPORT = ("Готово. Сюда будет приходить отчет по сайту %s: раз в неделю и раз в месяц, если есть данные. "
+               "Лишний можно выключить в кабинете. Отчет увидят все участники чата. Остановить: /stop")
 TEXT_REPORT_PAUSED = " Сейчас чат на паузе: снимите ее в кабинете, Уведомления."
 TEXT_GROUP_BUSY = ("Не подключено: эта группа уже занята другим сайтом, а отчет одного сайта не должны видеть люди "
                    "другого. Создайте для сайта отдельную группу и получите в кабинете новую ссылку: эта больше не "
@@ -254,7 +254,7 @@ def migrate(db: Session, old_id: int, new_id: int) -> int:
     # Новую группу мог уже занять другой сайт (весть о переходе запоздала): считаем до переноса, чтобы не мешали друг
     # другу те, кто делил старую
     taken = {r.id for r in rows if r.status == "active" and link.group_busy(
-        db, r.client_id, new_id, "supergroup", link.REPORT_KIND in (r.kinds or []))}
+        db, r.client_id, new_id, "supergroup", bool(set(link.REPORT_KINDS) & set(r.kinds or [])))}
     for chat_id, client_id, _kinds, _status in rows:
         clash = db.scalar(select(NotifyChat.id).where(NotifyChat.client_id == client_id,
                                                       NotifyChat.tg_chat_id == new_id))

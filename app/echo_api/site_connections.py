@@ -135,10 +135,12 @@ def view(db: Session, client_id, owner: bool = False) -> list[dict]:
 
 
 def reports(db: Session, ids: list) -> dict:
-    """{client_id: {auto, sent_at, week_start, problem}}. auto: отчет приходит сам хотя бы в один чат (то же условие,
-    что у сборки недели, `notify_report.enqueue`). sent_at: когда бот последний раз отправил отчет, сам или по нажатию.
+    """{client_id: {auto, sent_at, week_start, problem}}. auto: отчет за неделю или месяц приходит сам хотя бы
+    в один чат (то же условие, что у сборки, `notify_report.enqueue`). Остальное о недельном.
+    sent_at: когда бот последний раз отправил отчет, сам или по нажатию.
     problem: что с неделей не старше отправленной: failed (не ушла), unknown (ответа Telegram нет, могла дойти)."""
-    auto = set(db.scalars(select(NotifyChat.client_id).where(NotifyChat.client_id.in_(ids), *notify_report.weekly())))
+    auto = set(db.scalars(select(NotifyChat.client_id).where(NotifyChat.client_id.in_(ids),
+                                                             *notify_report.listening())))
     rows = {cid: {} for cid in ids}
     m = NotifyReportMessage
     # Отмена человеком (CHOSEN) и все в отвязанном, остановленном или выключенном чате это не сбой. Последняя строка
@@ -146,7 +148,7 @@ def reports(db: Session, ids: list) -> dict:
     listens = or_(and_(*notify_report.weekly()), NotifyChat.status == "blocked")
     for cid, status, week, at in db.execute(
             select(m.client_id, m.status, m.week_start, m.send_started_at).join(NotifyChat, NotifyChat.id == m.chat_id)
-            .where(m.client_id.in_(ids), or_(
+            .where(m.client_id.in_(ids), m.period == "week", or_(
                 m.status == "sent", and_(m.status.in_(("failed", "unknown")), listens),
                 and_(m.status == "cancelled", listens, or_(m.error.is_(None), m.error.not_in(CHOSEN)))))
             .ext(distinct_on(m.client_id, m.status))

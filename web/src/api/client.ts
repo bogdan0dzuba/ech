@@ -454,7 +454,7 @@ export function normalizeSiteReport(raw: unknown): SiteReport {
     chats: (Array.isArray(r.chats) ? r.chats : []).map((row) => {
       const c = asObj(row);
       return {
-        id: reqId(c.id), title: strOrNull(c.title), weekly: c.weekly === true, sent: strOrNull(c.sent),
+        id: reqId(c.id), title: strOrNull(c.title), weekly: c.weekly === true, monthly: c.monthly === true, sent: strOrNull(c.sent),
         type: (CHAT_TYPES as readonly string[]).includes(c.type as string) ? (c.type as SiteReportChat["type"]) : "private",
         state: c.state === "active" || c.state === "paused" || c.state === "stopped" ? c.state : "blocked",
       };
@@ -1943,7 +1943,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
 }
 
 const FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
-const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "weekly_report", "positions"];
+const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "weekly_report", "monthly_report", "positions"];
 const CHAT_TYPES = ["private", "group", "supergroup", "channel"] as const;
 const CHAT_STATUSES = ["active", "stopped", "blocked", "unlinked"] as const;
 const boolOrNull = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
@@ -4071,6 +4071,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     sendSiteReport: async (id, chatId, week) => ({
       now: asObj(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/telegram`, { chat_id: chatId, week_start: week })).now === true,
     }),
+    sendReportSample: async (id, chatId) => ({
+      now: asObj(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/chats/${encodeURIComponent(chatId)}/sample`)).now === true,
+    }),
+    chooseReports: async (id, chatId, choice) => {
+      await must<unknown>("PUT", `/api/projects/${encodeURIComponent(id)}/weekly-report/chats/${encodeURIComponent(chatId)}/kinds`, choice);
+    },
     connectReportGroup: async (id) => normalizeReportGroupLink(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/group`)),
     reportGroupState: async (id, linkId) => normalizeReportGroupState(await must<unknown>("GET", `/api/projects/${encodeURIComponent(id)}/weekly-report/group/${encodeURIComponent(linkId)}`)),
     disconnectReportChat: async (id, chatId) => {

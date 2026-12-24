@@ -71,6 +71,7 @@ def test_overview_lists_bot_options_and_only_own_chats(owner, db):
     assert data["frequencies"] == ["daily1", "daily2", "daily3", "weekly"]
     assert data["kinds"] == [{"kind": "published", "available": True}, {"kind": "awaiting", "available": True},
                              {"kind": "connections", "available": True}, {"kind": "weekly_report", "available": True},
+                             {"kind": "monthly_report", "available": True},
                                 {"kind": "positions", "available": False}]
     (chat,) = data["chats"]
     assert chat["title"] == "Мой чат" and chat["status"] == "active" and chat["kinds"] == ["published"]

@@ -367,8 +367,8 @@ def test_sent_in_window_once_and_not_again(db, tgw, queued):
     c = run(tgw)
     assert c["rpt_sent"] == 1
     body = [b for b in tgw.sent() if b["chat_id"] == 1001]
-    assert len(body) == 1 and body[0]["text"] == row.text
-    assert body[0]["link_preview_options"] == {"is_disabled": True}
+    assert len(body) == 1 and body[0]["rich_message"] == {"html": row.rich}
+    assert body[0]["chat_id"] == 1001
     got = rows(db, chat)[0]
     assert got.status == "sent" and got.tg_message_id and got.attempts == 1
     tgw.calls.clear()
@@ -396,7 +396,7 @@ def test_expired_after_48_hours_is_cancelled_not_sent(db, tgw, queued):
 def test_pause_unlink_untick_and_block_cancel_pending(db, tgw, queued):
     chat, row = queued
     with session_factory()() as s, s.begin():
-        link.cancel_pending(s, [chat.id], "paused", digests=False)
+        link.cancel_pending(s, [chat.id], "paused")
     assert rows(db, chat)[0].status == "cancelled" and rows(db, chat)[0].error == "paused"
     run(tgw)
     assert tgw.sent() == []
@@ -445,7 +445,7 @@ def test_held_client_week_is_not_built_and_nothing_is_queued(db, full):
 
 def test_unknown_outcome_is_not_retried(db, tgw, queued):
     chat, row = queued
-    tgw.on("sendMessage", (502, b"bad gateway"))
+    tgw.on("sendRichMessage", (502, b"bad gateway"))
     run(tgw)
     assert rows(db, chat)[0].status == "unknown"
     tgw.calls.clear()
@@ -455,7 +455,7 @@ def test_unknown_outcome_is_not_retried(db, tgw, queued):
 
 def test_429_retries_later_and_is_not_limited_by_attempts(db, tgw, queued):
     chat, row = queued
-    tgw.on("sendMessage", fail(429, "Too Many Requests", retry_after=30))
+    tgw.on("sendRichMessage", fail(429, "Too Many Requests", retry_after=30))
     c = run(tgw)
     assert c["rpt_retry_rate_limited"] == 1
     got = rows(db, chat)[0]
@@ -470,7 +470,7 @@ def test_short_connection_failure_does_not_lose_the_report(db, tgw, queued):
     """Сбой связи дольше трех прогонов: строка остается pending, пока не вышел срок годности (у отчета нет другой
     попытки: следующего выпуска недели не будет), и уходит, когда связь вернулась."""
     chat, row = queued
-    tgw.on("sendMessage", *[tp.NotSent("OSError") for _ in range(5)])
+    tgw.on("sendRichMessage", *[tp.NotSent("OSError") for _ in range(5)])
     at = H10
     for n in range(1, 6):
         run(tgw, at)
@@ -483,7 +483,7 @@ def test_short_connection_failure_does_not_lose_the_report(db, tgw, queued):
 
 def test_revoked_token_keeps_the_report_until_expiry(db, tgw, queued):
     chat, row = queued
-    tgw.on("sendMessage", *[fail(401, "Unauthorized") for _ in range(4)])
+    tgw.on("sendRichMessage", *[fail(401, "Unauthorized") for _ in range(4)])
     at = H10
     for n in range(1, 5):
         c = run(tgw, at)
@@ -497,7 +497,7 @@ def test_revoked_token_keeps_the_report_until_expiry(db, tgw, queued):
 
 def test_persistent_failure_ends_at_expiry_not_by_attempts(db, tgw, queued):
     chat, row = queued
-    tgw.on("sendMessage", *[tp.NotSent("OSError") for _ in range(10)])
+    tgw.on("sendRichMessage", *[tp.NotSent("OSError") for _ in range(10)])
     run(tgw, H10)
     assert rows(db, chat)[0].status == "pending"
     c = run(tgw, NOW + timedelta(hours=48, minutes=1))  # срок годности вышел: отмена, а не failed
@@ -517,7 +517,7 @@ def test_run_limit_is_shared_between_digests_and_reports(db, tgw, queued):
 
 def test_bot_removed_blocks_chat_and_cancels_other_pending_reports(db, tgw, queued):
     chat, row = queued
-    tgw.on("sendMessage", fail(403, "Forbidden: bot was kicked from the group chat"))
+    tgw.on("sendRichMessage", fail(403, "Forbidden: bot was kicked from the group chat"))
     c = run(tgw)
     assert c["rpt_blocked"] == 1
     assert rows(db, chat)[0].status == "cancelled" and rows(db, chat)[0].error == "bot_removed"
@@ -577,7 +577,7 @@ def test_digest_not_sent_when_digest_kinds_were_removed(db, tgw, queued):
     db.commit()
     run(tgw)
     assert [m.status for m in messages(db, chat)] == ["cancelled"]
-    assert [b["text"] for b in tgw.sent()] == [row.text]
+    assert [b["rich_message"]["html"] for b in tgw.sent()] == [row.rich]
 
 
 def test_old_report_rows_are_deleted_after_history_days(db, tgw, queued):

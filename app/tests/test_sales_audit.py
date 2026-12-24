@@ -354,7 +354,8 @@ def test_pdf_whole_site_needs_no_coverage_note(draw):
 
 def test_pdf_cards_go_from_errors_to_advice(draw):
     out = draw([check("map", status="problem", severity="warning", detail="Про карту"),
-                check("noindex", status="problem", severity="error", detail="Про запрет"), check("g", "geo")], pages=CLEAN, scores=GEO)
+                check("noindex", status="problem", severity="error", detail="Про запрет"), check("g", "geo")],
+               pages=CLEAN, scores=GEO)
     assert out.index("Про запрет") < out.index("Про карту")
     assert "Как должно быть" in out
 

@@ -1,6 +1,6 @@
 # Улучшение страниц без человека
 
-Обновлено: 24.12.2026. Issue #1605, основание: Катя, 24.12.2026: «Нужно, чтобы и сам их улучшал. Зачем мне это смотреть? Для этого есть, ну, аналитика должно быть». Код: `app/echo_api/page_improve.py` (что и когда менять, итог, возврат), `page_improve_routes.py`, `page_edit.py` (`auto_allowed`, признак `auto`: файл, запрос, слияние, живая страница), `web/src/screens/analytics/ImprovedPages.tsx`. Миграция 0132. Тесты: `app/tests/test_page_improve.py`, `web/src/screens/analytics/ImprovedPages.test.tsx`.
+Обновлено: 24.12.2026. Issue #1605, основание: Катя, 24.12.2026: «Нужно, чтобы и сам их улучшал. Зачем мне это смотреть? Для этого есть, ну, аналитика должно быть». Код: `app/echo_api/page_improve.py` (что и когда менять, итог, возврат), `page_improve_routes.py`, `page_edit.py` (`auto_allowed`, признак `auto`: файл, запрос, слияние, живая страница), `web/src/screens/analytics/ImprovedPages.tsx`. Миграция 0133. Тесты: `app/tests/test_page_improve.py`, `web/src/screens/analytics/ImprovedPages.test.tsx`.
 
 Состояние: работает для сайтов в репозитории GitHub. Канал, который приносит тексты (раздел 3), делается следующим шагом Issue #1605; без него заявки на тексты копятся и ничего на сайте не меняется. Сайты на WordPress: третий шаг.
 

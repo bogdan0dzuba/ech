@@ -1212,6 +1212,54 @@ def test_task_taken_by_a_person_stays_theirs(st):
     st.db.rollback()
 
 
+def test_offer_left_by_a_cut_sweep_is_ours_to_withdraw(st, monkeypatch):
+    """Обход оборвался между предложением и согласием: снимаем свое предложение, соседское остается."""
+    other = neighbour(st, "ready")
+    was = state(st, other)
+    walk(st)
+    answer(st)
+    monkeypatch.setattr(iw, "approve", lambda *a: None)
+    walk(st)
+    assert own(st)[:2] == ("proposed", "applying")
+    monkeypatch.undo()
+    monkeypatch.setattr(pi, "_paused", lambda *a: True)
+    walk(st)
+    assert own(st)[:2] == ("rejected", "ready") and state(st, other) == was
+
+
+def test_permission_of_the_neighbour_is_not_ours(st):
+    other = World(st.db, Site(), slug="bez", on=False)
+    assert (se.old_enabled(st.db, st.site), se.old_enabled(st.db, other.site.id)) == (True, False)
+
+
+@pytest.mark.parametrize("status", se.ACTIVE_STATES)
+def test_edit_in_progress_is_waited_for(st, status):
+    """Запись на сайт еще идет: правку не хороним и вторую не ставим."""
+    edit = sent(st)
+    st.db.execute(update(SiteEdit).where(SiteEdit.id == edit.id).values(status=status, updated_at=now()))
+    st.db.commit()
+    step(st)
+    assert (edits(st)[0].status, rows(st)[0].status, len(edits(st))) == (status, "applying", 1)
+
+
+def test_old_title_put_back_by_a_person_before_we_saw_ours(st):
+    """Причина rolled_back, даже если на сайте прежнее уже стояло: такую запись больше не трогаем."""
+    edit = sent(st)
+    st.db.execute(update(SiteEdit).where(SiteEdit.id == edit.id).values(status="rolled_back", error="already"))
+    st.db.commit()
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "rolled_back")
+
+
+def test_return_is_repeated_once_an_hour(st):
+    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    step(st)
+    n = len(st.fake.requests)
+    assert rows(st)[0].status == "returning" and rows(st)[0].next_at > now()
+    pi.sweep_once(wp=st.wp)
+    assert len(st.fake.requests) == n and rows(st)[0].status == "returning"
+
+
 def test_three_edits_of_staff_leave_room_for_ours(st):
     """Свой предел в сутки меньше общего: в него идут только правки без человека."""
     for i in range(pi.PER_DAY):

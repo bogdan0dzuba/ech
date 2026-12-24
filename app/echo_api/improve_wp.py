@@ -248,7 +248,7 @@ def standing(db: Session, row: PageImprove, deps: Deps) -> str:
     head = deps.head(url)
     if head.state == live_page.NOT_READY:
         return "again"
-    return "ours" if head.state == live_page.OK and _whole(head, title) else "replaced"
+    return "ours" if _whole(head, title) else "replaced"  # у неоткрывшейся страницы заголовка нет
 
 
 def give_back(db: Session, row: PageImprove, due: bool, deps: Deps) -> str:

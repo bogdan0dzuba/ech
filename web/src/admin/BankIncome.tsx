@@ -12,7 +12,7 @@ const POLL_MS = 3000;
 /** Почему сообщения сейчас не приходят. null: все в порядке. */
 export function bankProblem(f: Feed): string | null {
   if (!f.linked) return null; // без чата проверок нет, прежняя ошибка устарела
-  if (f.error === "rejected") return "Банк не принимает токен. Выпустите новый и вставьте его через «Заменить токен».";
+  if (f.error === "rejected") return "Банк не принимает токен. Выпустите новый и вставьте его через «Заменить токен банка».";
   if (f.error === "key_unreadable") return "Сохраненный токен не читается. Вставьте его заново.";
   if (f.error === "unavailable") return "Банк не ответил на последнюю проверку. Повторяем каждые 5 минут, приходы не потеряются.";
   if (f.error === "refused") return "Банк не дает выписку. Проверьте, что токену открыт просмотр выписки, или выпустите новый.";
@@ -151,7 +151,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
             </span>
           </div>
           <div className="row">
-            <button type="submit" className="btn admin" disabled={busy}>{busy ? "Проверяем…" : "Сохранить токен"}</button>
+            <button type="submit" className="btn admin" disabled={busy}>{busy ? "Проверяем…" : "Подключить банк"}</button>
             {feed.configured && (
               <button type="button" className="btn ghost" disabled={busy} onClick={() => { setEditing(false); setToken(""); setNotice(null); }}>Отмена</button>
             )}
@@ -194,7 +194,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
               else setNotice("Telegram не принял сообщение. Подключите чат заново.");
             })}>Отправить проверку</button>
           )}
-          <button className="btn sm" disabled={busy} onClick={() => { setEditing(true); setNotice(null); }}>Заменить токен</button>
+          <button className="btn sm" disabled={busy} onClick={() => { setEditing(true); setNotice(null); }}>Заменить токен банка</button>
           <button className="btn sm danger" disabled={busy} onClick={() => setConfirmOff(true)}>Отключить</button>
         </div>
       )}

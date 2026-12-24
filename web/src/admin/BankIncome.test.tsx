@@ -30,7 +30,7 @@ describe("админка: приходы на счет", () => {
   it("токен сохраняется, поле исчезает, дальше предлагают чат", async () => {
     const api = await show({});
     await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "  t.secret-token-0123456789 ");
-    await userEvent.click(screen.getByRole("button", { name: "Сохранить токен" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
     expect(api.setBankToken).toHaveBeenCalledWith("t.secret-token-0123456789");
     await screen.findByText(/Копилка, …2222/);
     expect(screen.queryByLabelText("Токен Т-Банка")).toBeNull();
@@ -44,9 +44,9 @@ describe("админка: приходы на счет", () => {
     const setBankToken = vi.fn().mockRejectedValueOnce(new ApiRequestError("bank_rejected", 400)).mockRejectedValueOnce(new ApiRequestError("reauth_required", 403));
     await show({ setBankToken }, onReauth);
     await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "t.token-0123456789-abc");
-    await userEvent.click(screen.getByRole("button", { name: "Сохранить токен" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
     await screen.findByText(/Банк не принял токен/);
-    await userEvent.click(screen.getByRole("button", { name: "Сохранить токен" }));
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
     await waitFor(() => expect(onReauth).toHaveBeenCalled());
     expect(screen.getByLabelText("Токен Т-Банка")).toBeTruthy();
   });

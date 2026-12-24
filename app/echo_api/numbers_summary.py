@@ -25,6 +25,9 @@
   адресов нет;
 - строки `fresh <источник>` (решение 937): оперативные числа последних 7 дней: статус, причина, дней с числами из 7,
   есть ли числа сегодня (yes/no), когда обновлено; без значений;
+- строка `channels` (Issue #1131): каналы анонсов `tg` и `vk` как `подключение/анонсы` (`active/on`: разрешение на
+  анонсы действует, `off`: переключатель выключен или сменился адрес сайта, `-` не подключен) и `merge`: сливаем ли
+  PR статей сами (`auto`), это делает владелец сайта (`manual`) или репозитория нет (`-`);
 - строка `members`: сколько людей в клиенте, владельцев, входов по почте и через Яндекс ID, сотрудников платформы
   (числа, без имен и адресов);
 - строка `analysis` (решение 958): восемь этапов анализа бизнеса и сайта (`client_analysis.KEYS`) как
@@ -105,12 +108,14 @@ from echo_api.models import (
     SiteTrafficDay,
     SiteTrafficState,
     Strategy,
+    TgChannel,
+    VkChannelAccess,
     WeeklyReportPart,
     WeeklySignal,
     WmSync,
     now,
 )
-from echo_api.publishing import service_publication
+from echo_api.publishing import crosspost, service_publication
 from echo_api.publishing.live import site_target
 
 SCHEMA = 1
@@ -381,6 +386,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["report"] = _report(db, client.id)
     out["month_report"] = _month_report(db, client.id)
     out["publish"] = _publish(db, client.id, site)
+    out["channels"] = _channels(db, client.id)
     out["members"] = _members(db, client.id)
     goals = next(src for g, items in out["groups"] if g == "metrika" for src in items if src["key"] == "goals")
     goals["sources"], goals["unknown"], goals["ai_ads"] = _sources_flags(db, client.id, site, rows.get("goals"))
@@ -603,6 +609,21 @@ def _publish(db: Session, client_id, site) -> dict:
     }
 
 
+def _channels(db: Session, client_id) -> str:
+    """Уходят ли анонсы и PR статей сами: `площадка=подключение/анонсы` для каждого канала и слияние PR."""
+    got = []
+    for channel, model in (("tg", TgChannel), ("vk", VkChannelAccess)):
+        status = db.scalar(select(model.status).where(model.client_id == client_id))
+        if status is None or status == "revoked":
+            got.append("%s=-" % channel)
+        else:
+            got.append("%s=%s/%s" % (channel, _code(status, CONN_STATUSES),
+                                     "on" if crosspost.enabled(db, client_id, channel) else "off"))
+    repo = repo_access.get(db, client_id)
+    merge = "-" if repo is None or repo.status == "revoked" else "auto" if repo_access.auto_merge_on(repo) else "manual"
+    return " ".join([*got, "merge=" + merge])
+
+
 DAY_KEYS = ("goals", "search", "google_search", "google_genai", "google_traffic")
 PERIOD_REASONS = frozenset({"not_collected_yet", "days_not_collected_yet", "incomplete_period", "history_short",
                             "support_hidden", "site_missing", "host_not_selected", "counter_not_selected",
@@ -782,6 +803,7 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         lines.append("  publish: engine=%s place=%s state=%s kind=%s reason=%s fix=%s handoff=%s repo=%s format=%s" % (
             p["engine"], p["place"], p["state"], p["kind"], p["reason"], p["fix"], p["handoff"], p["repo"],
             p["format"]))
+        lines.append("  channels: " + v["channels"])
         m = v["members"]
         lines.append("  members: total=%d owners=%d email=%d yandex=%d staff=%d" % (
             m["total"], m["owners"], m["email"], m["yandex"], m["staff"]))

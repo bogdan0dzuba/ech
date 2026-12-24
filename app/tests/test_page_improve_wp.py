@@ -7,6 +7,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from notify_support import make_published
 from sqlalchemy import delete, func, select, update
 from test_page_improve import BODY, numbers
 from test_page_improve import TITLE as NEW
@@ -23,11 +24,13 @@ from echo_api import site_edit as se
 from echo_api import wp_credentials as wpc
 from echo_api.database import session_factory
 from echo_api.models import (
+    Client,
     Membership,
     PageImprove,
     PageTask,
     PageTrial,
     PageWatch,
+    Publication,
     SiteEdit,
     SiteEditEvent,
     SiteEditSetting,
@@ -677,6 +680,11 @@ def test_no_access_and_closed_page(st):
     st.fake.heads[URL] = live_page.Head(live_page.NOT_READY, "")
     step(st)
     assert rows(st)[0].reason == "page_" + live_page.NOT_READY
+    for state_, status in ((live_page.NOT_READY, 502), ("closed", 409)):  # не ответил сайт или закрыта сама страница
+        st.fake.heads[URL] = live_page.Head(state_, "")
+        with pytest.raises(pe.Refused) as e:
+            iw.read(st.db, st.cid, URL, st.wp)
+        assert e.value.status == status
     st.db.execute(delete(WpCredential))
     st.db.commit()
     assert held_off(iw.require_on, st.db, st.cid) == "no_access"
@@ -871,6 +879,185 @@ def test_two_projects_do_not_mix(db, fake, st):
     task = pi.tasks(db, st.cid)[0]
     got = pi.accept(db, other.cid, [{"id": task["id"], "title": NEW, "description": None, "sensitive": False}])
     assert got == {"unknown": 1}
+
+
+def neighbour(e, status="asked", **kw):
+    """Соседний проект с записями по тем же адресам: у него идет свое. Обход его не касается (walk)."""
+    other = World(e.db, Site(), slug="sosed")
+    e.db.execute(update(SiteEditSetting).where(SiteEditSetting.site_id == other.site.id).values(
+        old_version=se.OLD_VERSIONS[0]))
+    e.db.add(PageWatch(client_id=other.cid, enabled=True))
+    for i, url in enumerate((URL, *OTHERS)):
+        edit = SiteEdit(client_id=other.cid, site_id=other.site.id, post_id=900 + i, post_url=url, field="title",
+                        before_value="Было", after_value=NEW, before_modified="", before_sha="x", auto=True,
+                        status="proposed", expires_at=now() + timedelta(days=1),
+                        **{"applying_at": now(), "approved_at": now(), "verified_at": now(), **kw})
+        e.db.add_all([edit, PageTask(client_id=other.cid, url=url, kind="title", status="in_work")])
+        e.db.flush()
+        e.db.add(PageImprove(client_id=other.cid, site_id=other.site.id, url=url, status=status, file_sha="",
+                             before_title="Было", title=NEW, with_description=False, wp=True, page_text=BODY,
+                             site_edit_id=None if status in ("asked", "ready") else edit.id,
+                             reason="personal" if status == "stopped" else None,
+                             ended_at=now() if status in ("stopped", "done") else None,
+                             result="worse" if status == "done" else None))
+    e.db.commit()
+    return other
+
+
+def state(e, other):
+    e.db.rollback()
+    e.db.expire_all()
+    return [[tuple(getattr(r, c.name) for c in m.__table__.columns)
+             for r in e.db.scalars(select(m).where(m.client_id == other.cid).order_by(*m.__table__.primary_key.columns))]
+            for m in (PageImprove, SiteEdit, PageTask, SiteEditSetting, SiteEditEvent)]
+
+
+def walk(e):
+    """Обход одного проекта."""
+    e.db.rollback()
+    e.db.execute(update(PageImprove).where(PageImprove.client_id == e.cid).values(next_at=None))
+    e.db.commit()
+    pi.one_site(e.db, e.cid, wp=e.wp)
+    e.db.rollback()
+    e.db.expire_all()
+
+
+def own(e):
+    """Записи нашего проекта: статус правки, строка, пункт очереди."""
+    e.db.rollback()
+    e.db.expire_all()
+    edit = e.db.scalar(select(SiteEdit).where(SiteEdit.client_id == e.cid))
+    row = e.db.scalar(select(PageImprove).where(PageImprove.client_id == e.cid, PageImprove.url == URL))
+    task = e.db.scalar(select(PageTask.status).where(PageTask.client_id == e.cid, PageTask.url == URL))
+    return edit and edit.status, row.status, task
+
+
+@pytest.mark.parametrize("status", ["asked", "ready", "applying", "watching", "returning", "stopped", "done"])
+def test_neighbour_with_the_same_addresses_changes_nothing(st, status):
+    """Правки, паузы, пределы и очередь соседа не видны нашему проекту, а наш обход не трогает его строки."""
+    other = neighbour(st, status)
+    if status == "applying":  # у соседа на сайте идет действие
+        st.db.execute(update(SiteEdit).where(SiteEdit.site_id == other.site.id, SiteEdit.post_url == URL)
+                      .values(status="applying"))
+        st.db.commit()
+    was = state(st, other)
+    walk(st)
+    assert own(st) == (None, "asked", None)
+    assert (se.old_enabled(st.db, st.site), iw.touched(st.db, st.site, now() - timedelta(days=9))) == (True, set())
+    assert answer(st) == {"ready": 1}
+    walk(st)
+    assert own(st) == ("verified", "applying", "in_work")
+    assert pi.view(st.db, st.cid)["counts"]["total"] == 0  # правка в пути еще не считается
+    walk(st)
+    assert own(st) == ("verified", "watching", "done")
+    seen = pi.view(st.db, st.cid)
+    assert (seen["counts"]["total"], seen["personal"], seen["preparing"], len(seen["items"])) == (1, 0, len(OTHERS), 1)
+    st.w.allow(on=False)  # снятое у нас разрешение задания соседа не удаляет
+    assert pi.view(st.db, st.cid)["preparing"] == 0 and state(st, other) == was
+
+
+def test_failed_edit_leaves_the_queue_of_the_neighbour(st):
+    """Правка не дошла: в очередь возвращается наш пункт, а не пункт соседа и не то, что взял в работу человек."""
+    other = neighbour(st)
+    person_took = [PageTask(client_id=st.cid, url=URL, kind="links", status="in_work"),
+                   PageTask(client_id=st.cid, url=OTHERS[0], kind="title", status="in_work"),
+                   PageTask(client_id=st.cid, url=OTHERS[1], kind="title", status="in_work", decided_by=st.w.staff)]
+    st.db.add_all(person_took)
+    st.db.commit()
+    was = state(st, other)
+    walk(st)
+    answer(st)
+    st.fake.fail_update = 500
+    for _ in range(3):
+        walk(st)
+    assert own(st)[:2] == ("failed", "stopped")
+    left = set(st.db.execute(select(PageTask.url, PageTask.kind).where(PageTask.client_id == st.cid)))
+    assert left == {(URL, "links"), (OTHERS[0], "title"), (OTHERS[1], "title")} and state(st, other) == was
+
+
+def test_site_error_does_not_delay_the_neighbour(st):
+    other = neighbour(st, "ready")
+    was = state(st, other)
+    walk(st)
+    answer(st)
+    st.fake.plugin = 404
+    walk(st)
+    row = st.db.scalar(select(PageImprove).where(PageImprove.client_id == st.cid, PageImprove.url == URL))
+    assert (row.status, row.next_at is not None) == ("ready", True) and state(st, other) == was
+
+
+def test_task_taken_by_a_person_stays_theirs(st):
+    """Человек сам взял страницу в работу: сорванная правка его отметку не снимает, вышедшая чужих пунктов не закрывает."""
+    row = PageImprove(client_id=st.cid, site_id=st.site, url=URL, status="applying", title=NEW, wp=True)
+    st.db.add_all([PageTask(client_id=st.cid, url=URL, kind="title", status="in_work", decided_by=st.w.staff),
+                   PageTask(client_id=st.cid, url=URL, kind="links", status="in_work"),
+                   PageTask(client_id=st.cid, url=OTHERS[0], kind="title", status="dismissed")])
+    st.db.commit()
+    pi._reopen(st.db, row)
+    iw.task_done(st.db, st.cid, OTHERS[0])
+    kept = set(st.db.execute(select(PageTask.url, PageTask.kind, PageTask.status)))
+    assert kept == {(URL, "title", "in_work"), (URL, "links", "in_work"), (OTHERS[0], "title", "dismissed")}
+    iw.task_done(st.db, st.cid, URL)
+    kept = set(st.db.execute(select(PageTask.url, PageTask.kind, PageTask.status)))
+    assert kept == {(URL, "title", "done"), (URL, "links", "in_work"), (OTHERS[0], "title", "dismissed")}
+    st.db.rollback()
+
+
+def test_three_edits_of_staff_leave_room_for_ours(st):
+    """Свой предел в сутки меньше общего: в него идут только правки без человека."""
+    for i in range(pi.PER_DAY):
+        st.w.done(url=OTHERS[0], value="Заголовок номер %d для кухни" % i)
+    assert not iw.busy(st.db, st.site, pi.PER_DAY)
+    st.db.execute(update(SiteEdit).values(auto=True))
+    assert iw.busy(st.db, st.site, pi.PER_DAY)
+
+
+def test_failed_edit_is_not_one_that_reached_the_site(st):
+    """Вышедшей считается сверенная правка без человека: по ней решают, когда страницу можно менять снова."""
+    st.w.done(url=OTHERS[0], value="Кухни на заказ: рука человека")
+    sent(st)
+    edit = next(e for e in edits(st) if e.auto)
+    assert iw.edited(st.db, st.site) == [(edit.id, False)]
+    st.db.execute(update(SiteEdit).values(verified_at=None, status="failed"))
+    assert iw.edited(st.db, st.site) == []
+
+
+def test_pause_is_seen_behind_many_edits_in_wait(st):
+    """Правок в ожидании чисел много, а сорванная одна: пауза все равно есть."""
+    edit = sent(st)
+    st.db.execute(delete(PageImprove))
+    for i in range(25):
+        st.db.add(PageImprove(client_id=st.cid, site_id=st.site, url=SITE + "/n%d/" % i, status="watching", title=NEW,
+                              wp=True, site_edit_id=edit.id, file_sha="", before_title="", with_description=False))
+    st.db.flush()
+    assert not pi._paused(st.db, st.site, True)
+    st.db.add(PageImprove(client_id=st.cid, site_id=st.site, url=URL, status="stopped", title=NEW, wp=True, file_sha="",
+                          before_title="", with_description=False, site_edit_id=edit.id, ended_at=now()))
+    st.db.flush()
+    assert pi._paused(st.db, st.site, True)
+
+
+def test_publication_of_another_channel_is_not_ours(st):
+    """Номер записи совпал с номером сообщения в другом канале или у соседа: записью Echo AI это ее не делает."""
+    post, row = published(st)
+    mark = SimpleNamespace(post_id=post["id"], has_marker=True, type="post", status="publish", link=post["link"])
+    assert se._own_pub(st.db, st.cid, mark).id == row.id
+    for change in ({"external_id": str(post["id"] + 1)}, {"url": None}):
+        was = {k: getattr(row, k) for k in change}
+        for k, v in change.items():
+            setattr(row, k, v)
+        st.db.flush()
+        assert refused(lambda: se._own_pub(st.db, st.cid, mark)) == "not_ours"
+        for k, v in was.items():
+            setattr(row, k, v)
+    st.db.flush()
+    other = World(st.db, st.fake, slug="other")
+    assert refused(lambda: se._own_pub(st.db, other.cid, mark)) == "not_ours"
+    row.external_id = str(post["id"] + 1)
+    post_in_tg = make_published(st.db, st.db.get(Client, st.cid), "Анонс", now(), url=post["link"], channel="tg")
+    st.db.scalar(select(Publication).where(Publication.article_id == post_in_tg.id)).external_id = str(post["id"])
+    st.db.flush()
+    assert refused(lambda: se._own_pub(st.db, st.cid, mark)) == "not_ours"
 
 
 def test_repository_path_is_stronger_when_both_are_allowed(st, monkeypatch):

@@ -231,7 +231,7 @@ describe("отчет сайта в списке", () => {
 
   it("тему группы указывают ссылкой, при отказе она остается прежней, можно вернуть общий чат", async () => {
     const chooseReportTopic = vi.fn().mockRejectedValueOnce(new ApiRequestError("topic_other_group", 409))
-      .mockResolvedValueOnce({ thread_id: 77 }).mockResolvedValueOnce({ thread_id: null });
+      .mockResolvedValueOnce({ thread_id: 77 }).mockResolvedValueOnce({ thread_id: 77 }).mockResolvedValueOnce({ thread_id: null });
     mount({ siteReport: vi.fn(async () => report({ chats: [chat({ type: "supergroup" }), chat({ id: "c2", type: "private", title: null }), chat({ id: "c3", state: "blocked" })] })), chooseReportTopic });
     expect(await screen.findAllByText("Бот пишет в общий чат группы")).toHaveLength(1);
     await userEvent.click(screen.getByRole("button", { name: "Указать тему" }));
@@ -241,6 +241,9 @@ describe("отчет сайта в списке", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("в другую группу");
     await userEvent.click(screen.getByRole("button", { name: "Сохранить тему" }));
     expect(await screen.findByText("Бот пишет в тему № 77")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Сменить тему" }));
+    await userEvent.type(screen.getByLabelText("Ссылка на тему"), "https://t.me/c/1/77{Enter}");
+    expect(await screen.findByText("Бот уже пишет в эту тему.")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Сменить тему" }));
     await userEvent.click(screen.getByRole("button", { name: "Писать в общий чат" }));
     expect(chooseReportTopic).toHaveBeenLastCalledWith("p2", "c1", "");

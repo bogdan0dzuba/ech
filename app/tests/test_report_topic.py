@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 from notify_support import configure_bot, fail, make_chat
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from test_notify_report import H10, cid, full, rows, run, tgw  # noqa: F401
 from test_report_group import reload
 from test_site_report import H, chat_of, mine, url  # noqa: F401
@@ -11,7 +11,7 @@ from test_site_report import H, chat_of, mine, url  # noqa: F401
 from echo_api import report_topic, tg_channel
 from echo_api.admin_routes import get_notify_transport
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, Membership, NotifyChat
+from echo_api.models import AuditLog, Client, Membership, NotifyChat, PlatformSecret
 from echo_api.notify import link
 
 GROUP = -1001234567890
@@ -114,21 +114,47 @@ def test_public_name_and_the_general_topic(web, db, mine, tgw, group):  # noqa: 
 @pytest.mark.parametrize("change", [
     lambda db, chat: db.execute(update(NotifyChat).where(NotifyChat.id == chat.id).values(tg_thread_id=5)),
     lambda db, chat: db.execute(update(NotifyChat).where(NotifyChat.id == chat.id).values(status="unlinked")),
+    lambda db, chat: db.execute(update(NotifyChat).where(NotifyChat.id == chat.id).values(tg_chat_id=GROUP - 1)),
     lambda db, chat: db.execute(update(Membership).where(Membership.client_id == chat.client_id).values(role="member")),
 ])
-def test_changed_while_telegram_answered(web, db, mine, tgw, group, change):  # noqa: F811
+@pytest.mark.parametrize("method", ["getChat", "sendMessage"])
+def test_changed_while_telegram_answered(web, db, mine, tgw, group, change, method):  # noqa: F811
     """Пока Telegram отвечал, чат привязали заново, отвязали или сайт передали: ответ ничего не перезаписывает.
     Правка идет другой сессией, поэтому блокировка, удержанная на время запроса, здесь повисла бы."""
     def meanwhile():
         change(db, group)
         db.commit()
-    db.execute(select(1))
     tgw.on("getChat", forum())
     tgw.on("sendMessage", said())
-    db.commit()
-    tgw.gate = meanwhile
+
+    def transport(path, body):
+        if path.endswith("/" + method):
+            meanwhile()
+        return tgw.transport(path, body)
+    app.dependency_overrides[get_notify_transport] = lambda: transport
     r = put(web, mine[0], group, LINK)
     assert r.status_code in (404, 409) and reload(db, group).tg_thread_id in (None, 5)
+    assert len(tgw.sent()) == (method == "sendMessage")  # изменилось до сообщения: группе не пишем
+
+
+def test_same_topic_number_of_another_group_busy_slot_and_no_bot(web, db, mine, tgw, group):  # noqa: F811
+    db.execute(update(NotifyChat).values(tg_thread_id=77))
+    db.commit()
+    assert put(web, mine[0], group, "https://t.me/c/999999999/77").json()["error"] == "topic_other_group"
+    db.execute(update(tg_channel.TgChannel).values(last_check_at=None))
+    db.commit()
+    slots = [tg_channel._SLOTS.acquire(blocking=False) for _ in range(tg_channel.MAX_PARALLEL)]
+    try:
+        assert all(slots) and put(web, mine[0], group, LINK + "8").json()["error"] == "telegram_unavailable"
+    finally:
+        for _ in slots:
+            tg_channel._SLOTS.release()
+    assert put(web, mine[0], group, "").status_code == 200
+    log = db.scalars(select(AuditLog).where(AuditLog.action == "notify.topic")).all()
+    assert [a.detail for a in log] == [{"topic": False}] and tgw.calls == []
+    db.execute(delete(PlatformSecret))
+    db.commit()
+    assert put(web, mine[0], group, LINK).json()["error"] == "bot_not_configured"
 
 
 def test_only_the_owner_only_own_chat_and_only_a_supergroup(web, db, mine, tgw, group):  # noqa: F811

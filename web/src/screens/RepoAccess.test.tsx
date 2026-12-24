@@ -305,6 +305,26 @@ describe("проверка при отказе записи", () => {
     await screen.findByText(/Включено: мы сами сливаем/);
   });
 
+  it("о защите, которую GitHub не применяет, говорим только при согласии с новым текстом", async () => {
+    const on = { ...active, auto_merge: true };
+    const first = await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(on) });
+    await screen.findByText(/Включено: мы сами сливаем/);
+    expect(screen.queryByText(/на бесплатном тарифе, GitHub/)).toBeNull();
+    first.view.unmount();
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...on, auto_merge_unenforced: true }) });
+    await screen.findByText(/Включено: мы сами сливаем.*на бесплатном тарифе, GitHub защиту и правила не применяет/);
+  });
+
+  it("автослияние с прежним текстом: владельцу сказано, что статьи сливает он и как это изменить", async () => {
+    const old = { ...active, auto_merge: true, auto_merge_unenforced: false };
+    const first = await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(old) });
+    await screen.findByText(/на бесплатном тарифе GitHub, запросы со статьями сливаете вы.*выключите автоматическое слияние и включите снова/);
+    first.view.unmount();
+    await show(member, { getRepoAccess: vi.fn().mockResolvedValue(old) });
+    await screen.findByText(/на бесплатном тарифе GitHub, запросы со статьями сливаете вы/);
+    expect(screen.queryByText(/включите снова/)).toBeNull();
+  });
+
   it("автослияние выключается одним нажатием", async () => {
     const set = vi.fn().mockResolvedValue(active);
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...active, auto_merge: true }), setRepoAutoMerge: set });

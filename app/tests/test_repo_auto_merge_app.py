@@ -17,14 +17,14 @@ PR0 = {"type": "pull_request", "ruleset_id": 11,
                       "required_review_thread_resolution": False}}
 
 
-def channel(gh, app_rules=True):
+def channel(gh, app_rules=True, unenforced=False):
     client = GitHubClient(TOKEN, REPO, transport=gh.transport())
     return RepoChannel(client, fmt(), marker_secret=b"s" * 32, live_check=Live(), auto_merge=True,
-                       app_rules=app_rules)
+                       app_rules=app_rules, trust_no_rules_plan=unenforced)
 
 
-def opened(gh, app_rules=True):
-    ch = channel(gh, app_rules)
+def opened(gh, app_rules=True, unenforced=False):
+    ch = channel(gh, app_rules, unenforced)
     it = item()
     res = ch.publish(it)
     return ch, it, res.revision
@@ -171,16 +171,16 @@ def test_live_source_passes_app_rules_only_for_app(monkeypatch):
 
     class Spy(RepoChannel):
         def __init__(self, *a, **kw):
-            built.append(kw.get("app_rules"))
+            built.append((kw.get("app_rules"), kw.get("trust_no_rules_plan")))
             super().__init__(*a, **kw)
 
     monkeypatch.setattr(live, "RepoChannel", Spy)
-    for iid, want in ((None, False), (77, True)):
-        loaded = repo_access.Loaded(TOKEN, REPO, fmt(), auto_merge=True, installation_id=iid)
+    for iid, new, want in ((None, False, (False, False)), (77, False, (True, False)), (77, True, (True, True))):
+        loaded = repo_access.Loaded(TOKEN, REPO, fmt(), auto_merge=True, merge_unenforced=new, installation_id=iid)
         monkeypatch.setattr(repo_access, "load", lambda db, cid, _l=loaded: _l)
         src = live.LiveSource(b"s" * 32, github_transport=FakeGitHub().transport(), live_check=Live())
         assert src._repo(DB(), 1) is not None
-        assert built[-1] is want
+        assert built[-1] == want
 
 
 # ---------- приемка «документы» PR 1024: Д1, Д2 ----------
@@ -334,10 +334,23 @@ def test_free_plan_still_needs_clean_state():
 
 @pytest.mark.parametrize("app_rules", [True, False])
 @pytest.mark.parametrize("enabled", [True, False])
-def test_article_on_free_plan_is_left_to_the_owner(app_rules, enabled):
-    """Согласие на автослияние статей обещает не сливать ветку с настроенной защитой вовсе, даже недействующей."""
+@pytest.mark.parametrize("unenforced", [True, False])
+def test_article_on_free_plan_follows_the_consent(app_rules, enabled, unenforced):
+    """Прежнее согласие обещает не сливать ветку с настроенной защитой вовсе, даже недействующей; новое (Issue #1591)
+    говорит, что такую защиту препятствием не считаем."""
     gh = free_plan(branch={**FREE_BRANCH, "protection": {"enabled": enabled}})
-    ch, it, blob = opened(gh, app_rules)
+    ch, it, blob = opened(gh, app_rules, unenforced)
+    res = ch.merge(it, "1", blob)
+    assert (res.merged, len(gh.merges)) == (unenforced, int(unenforced)) and (unenforced or res.code == "protected")
+
+
+@pytest.mark.parametrize("branch, body", [
+    ({**FREE_BRANCH, "protected": True}, FREE_RULES),
+    (FREE_BRANCH, {**FREE_RULES, "message": "Resource not accessible by integration"}),
+])
+def test_article_with_new_consent_still_stops_at_real_protection(branch, body):
+    gh = free_plan(branch=branch, body=body)
+    ch, it, blob = opened(gh, unenforced=True)
     assert ch.merge(it, "1", blob).code == "protected" and gh.merges == []
 
 

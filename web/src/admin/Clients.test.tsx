@@ -990,19 +990,20 @@ describe("Клиенты: один список вместо четырех по
   });
 
   it("в списке видно, кто ведет сайт, какой наш и какой тестовый; себя не подписываем", async () => {
-    const staff = (name: string, email: string) => ({ ...owner, name, email, is_staff: true });
+    const staff = (name: string | null, email: string) => ({ ...owner, name, email, is_staff: true });
     const rows = [item("1", { site_url: "https://one.example", owner: staff("Дарина", "d@example.test"), test: true }), item("2", { site_url: "https://two.example", internal: true, owner: staff("Дарина", "d@example.test") }),
-      item("3", { site_url: "https://three.example", owner: staff("Я", "me@example.test") })];
+      item("3", { site_url: "https://three.example", owner: staff("Я", "me@example.test") }), item("4", { site_url: "https://four.example", owner: staff(null, "helper@example.test") })];
     open("/admin/clients?tab=all", { me: vi.fn().mockResolvedValue({ ...me, projects: [{ ...project("a"), id: "3" }] }), listClients: vi.fn().mockResolvedValue(normalizeAdminClients(list(rows))) });
     const tags = async (site: string) => [...(await screen.findByRole("link", { name: site })).closest("td")!.querySelectorAll(".badge")].map((b) => b.textContent);
     expect(await tags("one.example")).toEqual(["Тест", "Ведет Дарина"]);
     expect(await tags("two.example")).toEqual(["Наш сайт"]);
     expect(await tags("three.example")).toEqual([]);
+    expect(await tags("four.example")).toEqual(["Ведет helper"]); // имени нет: начало почты, как в «Моих сайтах»
   });
 
-  it("новая заявка на удаление видна сверху ссылкой, одобренная только при прошедшем сроке", async () => {
-    const deletions = (over: Record<string, number>, overdue = false) => vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0, ...over }, response_working_days: 10, can_decide: false,
-      items: [{ id: "d", client_id: "1", client_name: "К", status: over.new ? "new" : "approved", created_at: "2026-12-19T10:00:00Z", due_on: "2027-01-01", overdue, decided_at: null, note: null, client_ref: null, brief_copies: 0, overdue_from: null, decision_due_on: null, hold: null }] });
+  it("новая заявка на удаление видна сверху ссылкой, одобренная только у срока удаления", async () => {
+    const deletions = (over: Record<string, number>, delete_near = false) => vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0, ...over }, response_working_days: 10, can_decide: false,
+      items: [{ id: "d", client_id: "1", client_name: "К", status: over.new ? "new" : "approved", created_at: "2026-12-19T10:00:00Z", due_on: "2026-12-20", overdue: true, decided_at: null, note: null, client_ref: null, brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: over.new ? null : "2027-01-18", delete_near, hold: null }] });
     const { unmount } = open("/admin/clients", { listDeletionRequests: deletions({ new: 1 }) });
     expect(await screen.findByText(/Новых заявок на удаление данных: 1/)).toBeTruthy();
     fireEvent.click(screen.getByRole("link", { name: "Разобрать" }));
@@ -1010,10 +1011,10 @@ describe("Клиенты: один список вместо четырех по
     unmount();
     const plain = open("/admin/clients", { listDeletionRequests: deletions({ approved: 1 }) });
     expect(await screen.findByText("Одобрено: 1")).toBeTruthy();
-    expect(screen.queryByText(/Новых|прошедшим сроком/)).toBeNull();
+    expect(screen.queryByText(/Новых|Подходит срок/)).toBeNull(); // прошел срок ответа, а не срок удаления
     plain.unmount();
     open("/admin/clients", { listDeletionRequests: deletions({ approved: 1 }, true) });
-    expect(await screen.findByText(/^Одобренных с прошедшим сроком удаления: 1\./)).toBeTruthy();
+    expect(await screen.findByText(/^Подходит срок удаления по одобренным заявкам: 1, выполнить до 18\.01\.2027\./)).toBeTruthy();
   });
 });
 

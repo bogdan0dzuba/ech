@@ -210,7 +210,7 @@ function Row({ c, payments, tariffs, mine }: { c: AdminClient; mine: boolean; pa
           {c.domain_move ? <Badge tone="warn">{c.domain_move === "pending" ? "Ожидает выдачи" : "Переход отменен"}</Badge>
             : domain === null ? <span className="small muted">сайт не указан</span>
             : domainOf(c.name) !== domain && <span className="small muted">{c.name}</span>}
-          <SiteTags test={c.test} internal={c.internal} lead={!mine && c.owner?.is_staff ? c.owner.name ?? "коллега" : undefined} />
+          <SiteTags test={c.test} internal={c.internal} lead={!mine && c.owner?.is_staff ? c.owner.name ?? c.owner.email?.split("@")[0] ?? "коллега" : undefined} />
           {(c.duplicates?.length ?? 0) > 0 && (
             <Link to={`/admin/clients/${c.id}#dups`} className="xs cl-dup" title="Тот же сайт есть у другого клиента. Сравнение и как решить: в карточке.">
               <Badge tone="warn">Возможный дубль</Badge>

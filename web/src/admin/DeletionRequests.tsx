@@ -117,6 +117,7 @@ export function DeletionRequests({ onLoaded }: { onLoaded?: (data: AdminDeletion
                             <div className="muted">Остановка станет полной с {fmtDate(d.overdue_from)}, если решения не будет.</div>
                           )}
                           {d.decision_due_on && <div className="muted">Решение нужно не позже {fmtDate(d.decision_due_on)}.</div>}
+                          {d.delete_by && <div className="muted">Удалить данные нужно до {fmtDate(d.delete_by)}.</div>}
                         </div>
                       )}
                       {d.brief_copies > 0 && (

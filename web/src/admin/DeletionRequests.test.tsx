@@ -7,7 +7,7 @@ import { ApiRequestError, type AdminDeletion, type AdminDeletionList, type Api }
 import { DeletionRequests } from "./DeletionRequests";
 
 const row = (over: Partial<AdminDeletion> = {}): AdminDeletion => ({
-  id: "d1", client_id: "c2", client_name: "ВентПром", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", hold: null, ...over,
+  id: "d1", client_id: "c2", client_name: "ВентПром", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: null, ...over,
 });
 const list = (items: AdminDeletion[], can_decide = true): AdminDeletionList => ({
   can_decide,

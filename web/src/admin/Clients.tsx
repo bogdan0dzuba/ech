@@ -4,7 +4,7 @@ import type { AdminAttention, AdminClientList, AdminDeletionList } from "../api/
 import { useSessionOptional } from "../auth/session";
 import { MySites } from "../screens/MySites";
 import { emptyOwn } from "../screens/siteSearch";
-import { Badge, Banner, PageHead } from "../ui/kit";
+import { Badge, Banner, PageHead, fmtDate } from "../ui/kit";
 import { Segmented } from "../ui/Segmented";
 import Attention from "./Attention";
 import ClientInvites from "./ClientInvites";
@@ -59,11 +59,16 @@ function ClientsHome() {
     setParams(next, { replace: true });
   };
   const urgent = deletions ? deletions.counts.new : 0;
-  const late = deletions ? deletions.items.filter((d) => d.status === "approved" && d.overdue).length : 0;
+  // одобренная заявка: удаление выполняет человек, срок 30 дней от подачи; ближайший срок первым
+  const due = (deletions?.items ?? []).filter((d) => d.delete_near && d.delete_by).map((d) => d.delete_by!).sort();
+  const deletionNote = [
+    urgent > 0 && `Новых заявок на удаление данных: ${urgent}.`,
+    due.length > 0 && `Подходит срок удаления по одобренным заявкам: ${due.length}, выполнить до ${fmtDate(due[0])}.`,
+  ].filter(Boolean).join(" ");
   return (
     <div className="stack-lg">
       <PageHead title="Клиенты" />
-      {urgent + late > 0 && <Banner kind="warn">{[urgent > 0 && `Новых заявок на удаление данных: ${urgent}.`, late > 0 && `Одобренных с прошедшим сроком удаления: ${late}.`].filter(Boolean).join(" ")} <Link to={{ search: params.toString(), hash: "#deletion" }}>Разобрать</Link></Banner>}
+      {deletionNote && <Banner kind="warn">{deletionNote} <Link to={{ search: params.toString(), hash: "#deletion" }}>Разобрать</Link></Banner>}
       {me && <>
         <Attention onLoaded={setAttention} />
         <Segmented<Tab> label="Какой список показать" value={tab} onChange={pick} options={[

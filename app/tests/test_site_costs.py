@@ -396,7 +396,7 @@ def test_reopening_closed_records_resume_and_excludes_closed_days_from_both_repo
     client, _ = contract(db, price=3100, at=ON)
     for day, state in ((5, "closed"), (12, "active")):
         at = datetime(2026, 12, day, tzinfo=payments.MSK)
-        monkeypatch.setattr(payment_routes, "now", lambda: at)
+        monkeypatch.setattr(payment_routes, "now", lambda at=at: at)
         reply = boss.post(f"{ROOT}/clients/{client.id}/status", json={"status": state}, headers=H)
         assert reply.status_code == 200, reply.text
     db.expire_all()
@@ -477,7 +477,7 @@ def test_historical_pause_before_closure_without_resume(boss, db, monkeypatch): 
     db.commit()
     for month, day, state in ((11, 20, "suspended"), (12, 2, "closed")):
         at = datetime(2026, month, day, tzinfo=payments.MSK)
-        monkeypatch.setattr(payment_routes, "now", lambda: at)
+        monkeypatch.setattr(payment_routes, "now", lambda at=at: at)
         response = boss.post(f"{ROOT}/clients/{client.id}/status", json={"status": state}, headers=H)
         assert response.status_code == 200, response.text
     past = site(boss.get(REPORT + "?month=2026-11").json(), client.id)
@@ -512,7 +512,7 @@ def test_historical_pause_continues_through_closure_until_resume(boss, db, monke
     client, _ = contract(db, price=3100, months=2, started=date(2026, 11, 1), at=ON)
     for month, day, state in ((11, 29, "suspended"), (12, 1, "closed"), (12, 3, "active")):
         at = datetime(2026, month, day, tzinfo=payments.MSK)
-        monkeypatch.setattr(payment_routes, "now", lambda: at)
+        monkeypatch.setattr(payment_routes, "now", lambda at=at: at)
         response = boss.post(f"{ROOT}/clients/{client.id}/status", json={"status": state}, headers=H)
         assert response.status_code == 200, response.text
     past = site(boss.get(REPORT + "?month=2026-11").json(), client.id)

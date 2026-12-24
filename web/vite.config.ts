@@ -34,5 +34,5 @@ export default defineConfig({
   // в том же правиле, и цифры в кабинете теряют одинаковую ширину.
   build: { cssCodeSplit: false, cssMinify: "esbuild", target: ["chrome107", "edge107", "firefox104", "safari16"] },
   server: { port: 5174, host: "127.0.0.1" },
-  test: { environment: "jsdom", globals: false, setupFiles: ["./src/test-setup.ts"], include: ["src/**/*.test.{ts,tsx}"] },
+  test: { environment: "jsdom", globals: false, setupFiles: ["./src/test-setup.ts"] }, // какие файлы и как запускать: vitest.config.mjs
 });

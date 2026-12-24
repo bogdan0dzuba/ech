@@ -1998,7 +1998,8 @@ GA4: текущий день;
   у правки в `edits[]` это пары `before`, `after`). proposals: `url`, `title` и `description` (null: не менять), `file_sha`. links (ничего не пишет): `url` страницы, на которую ставим ссылку, `source` (null: сервер подберет), ответ `url`, `title`, `sources[]` (`url`, `title`, `file_sha`, `places[]`: `mode` wrap или line, `at`, `text`, `before`, `after`). links/proposals: `url`, `source`, `file_sha`, `mode`, `at`, `text` выбранного места. links/auto: `url`, место выбирает сервер (409 `no_sources`;
   `sources_not_in_repo`: у прочитанных подходящих страниц нет файлов в основной ветке;
   `link_exists`). links/approve: `items[]` (`id`, `preview_sha`), от 1 до 20 ссылок, одно согласие на все или ни на одну (422 `bad_list`), дальше `status` `queued` до своей очереди (решение 1398). approve: `preview_sha`.
-  Все, кроме read и links, отвечают одним видом: `available`, `reason`, `enabled`, `staff` (действует нынешний текст: согласует и сотрудник, решение 1404), `renew` (включали с прежним текстом разрешения), `version`, `repo` и `site_url` (к чему относится разрешение; null без доступа), `url_pattern`, `limits`, `edits[]`.
+  Все, кроме read и links, отвечают одним видом: `available`, `reason`, `enabled`, `staff` (действует нынешний текст: согласует и сотрудник, решение 1404), `renew` (включали с прежним текстом разрешения), `version`, `repo` и `site_url` (к чему относится разрешение;
+  null без доступа), `url_pattern`, `limits`, `edits[]`.
   Отказы `{"error": код}`: 404 `not_found`;
   409 `permission_off`, `no_access`, `needs_action`, `no_format`, `stale`, `already_open`, `preview_changed`, `expired`, `title_not_used`, `already_linked`, `trial_control`, `bad_place`, `text_not_used`, `source_closed`, `source_not_read`, `target_closed` и другие причины;
   422 `not_in_format`, `bad_target`, `same_page`, `bad_value`;

@@ -209,9 +209,11 @@ export function manualReason(engine: Engine | null, tildaReady: boolean, platfor
   }
 }
 
+/** Ход за человеком, а не за нами: нужна статья на сайте или подтверждение формата. */
+export const formatNeedsYou = (pc: Pick<PublishConnection, "reason" | "format_wait">): boolean => pc.reason === "format_pending" && (pc.format_wait === "article" || pc.format_wait === "confirm");
 /** Формат ждет не команду, а человека (№1206, замечание 48): причину говорим сразу, а не только в карточке репозитория. */
-export const FORMAT_ARTICLE_TEXT = "Статьи сами пока не выйдут: на сайте нет ни одной статьи, по которой можно проверить адрес. Опубликуйте одну любую, затем в «Других способах и настройках» нажмите «Изучить репозиторий заново».";
-export const FORMAT_CONFIRM_TEXT = "Статьи начнут выходить, когда владелец кабинета подтвердит их формат: он показан в «Других способах и настройках».";
+export const FORMAT_ARTICLE_TEXT = "Статьи сами пока не выйдут: на сайте нет ни одной статьи, по которой можно проверить адрес. Опубликуйте одну в разделе для статей. Когда она откроется на сайте, владелец кабинета нажимает «Изучить репозиторий заново» в блоке «Доступ к репозиторию сайта» («Другие способы и настройки»).";
+export const FORMAT_CONFIRM_TEXT = "Статьи начнут выходить, когда владелец кабинета подтвердит их формат: он показан в блоке «Доступ к репозиторию сайта» («Другие способы и настройки»).";
 
 /**
  * Статус одной строкой (поручение владельца 18.12.2026, пункт 7), раздельно: «Ожидается настройка» (задание передано),
@@ -232,7 +234,7 @@ export function statusView(pc: PublishConnection, now: number = Date.now(), engi
     case "team_pending":
       if (pc.reason === "blog_address")
         return { tone: "info", title: "Настраиваем мы", text: "Домен подтвержден, но блог пока не откроется: адрес не готов с нашей стороны. Записи домена менять не нужно." };
-      if (pc.reason === "format_pending" && (pc.format_wait === "article" || pc.format_wait === "confirm"))
+      if (formatNeedsYou(pc))
         return { tone: "warn", title: "Требуется ваше действие", text: pc.format_wait === "article" ? FORMAT_ARTICLE_TEXT : FORMAT_CONFIRM_TEXT };
       return {
         tone: "info",

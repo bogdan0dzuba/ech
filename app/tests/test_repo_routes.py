@@ -1048,6 +1048,9 @@ def test_status_says_what_the_format_waits_for(web, db, remote, det):
         assert waits() == want, change
     r.format_proposal, r.format_proposed_at = good, r.format_proposed_at - timedelta(days=8)
     db.commit()
+    assert waits() == "article"  # совет про статью от времени не устаревает, а готовое предложение устаревает
+    r.format_proposal = dict(good, confidence="high")
+    db.commit()
     assert waits() == "study"
     det["files"]()  # на сайте появились статьи
     p = detect(web, db).json()["proposal"]

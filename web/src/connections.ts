@@ -530,7 +530,9 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
       skipped: "доступ пропущен",
       error: "ошибка доступа",
     };
-    return `Статьи: приходят в файлы вашего сайта на GitHub, ${tail[r.state]}`;
+    // доступ работает, а действие нужно по формату: «перестал работать» было бы неправдой
+    const format = r.state === "action_required" && extras.repo?.status === "ready" && extras.repo.data.status === "no_format";
+    return `Статьи: приходят в файлы вашего сайта на GitHub, ${format ? "доступ сохранен, осталось действие по формату статьи: откройте «Подключение блога»" : tail[r.state]}`;
   }
   if (site.engine === "wordpress") {
     const wp = accessState(me, extras.wordpress);

@@ -692,7 +692,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
 
   it.each([
     ["study", ["clients"], /кабинет изучит репозиторий/, "/connect?step=access"], ["confirm", ["clients"], /Предложение готово/, "/connect?step=access"],
-    ["article", ["clients"], /Нужна одна любая.*«Изучить репозиторий заново»/, "/connect?step=access"],
+    ["article", ["clients"], /Нужна одна в разделе для статей.*«Изучить репозиторий заново»/, "/connect?step=access"],
     ["team", ["clients"], /ждет подтверждения команды Echo AI.*«Ждет решения»/, "/admin/clients/p1"],
     ["team", [], /формат статей проверяет команда Echo AI/, "/connect?step=access"],
   ])("GitHub подключен, дальше %s: шаг и ссылка, без «ничего не нужно»", async (next, sections, want, to) => {

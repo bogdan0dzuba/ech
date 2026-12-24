@@ -520,6 +520,9 @@ describe("сайт из репозитория GitHub на «Подключен�
     expect(publishingLine(m, { repo: repoAcc("active") }, none)).toMatch(/файлы вашего сайта на GitHub/);
     expect(publishingLine(m, {}, none)).toMatch(/нет данных/);
     expect(publishingLine(m, { repo: repoAcc("no_format") }, none)).toMatch(/Echo AI/);
+    const wait = repoAcc("no_format");
+    wait.data.proposal = { needs_article: true } as typeof wait.data.proposal;
+    expect(publishingLine(m, { repo: wait }, none)).toMatch(/осталось действие по формату/);
     expect(publishingLine(m, { repo: repoAcc("none") }, new Set<ServiceId>(["access"]))).toMatch(/пропущен/);
   });
 });

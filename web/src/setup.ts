@@ -309,8 +309,8 @@ function accessFromServer(s: SetupStep, pc: Exclude<PublishConnectionLoad, { sta
       return { ...plain, state: "attention", note: "Публикация статей остановилась: откройте «Подключение блога», там написано, что исправить" };
     case "team_pending":
       if (d.reason === "blog_address") return { ...plain, state: "done", waitingUs: true, note: BLOG_BLOCKED_NOTE.team };
-      if (d.reason === "format_pending" && d.format_wait === "article") return { ...plain, state: "attention", note: "Доступ сохранен; чтобы проверить адрес статей, на сайте нужна одна любая статья" };
-      if (d.reason === "format_pending" && d.format_wait === "confirm") return { ...plain, state: "attention", note: "Доступ сохранен; подтвердите формат статей на экране «Подключение блога»" };
+      if (d.reason === "format_pending" && d.format_wait === "article") return { ...plain, state: "attention", note: "Доступ сохранен; чтобы проверить адрес статей, на сайте нужна одна статья" };
+      if (d.reason === "format_pending" && d.format_wait === "confirm") return { ...plain, state: "attention", note: "Доступ сохранен; формат статей подтверждает владелец кабинета на экране «Подключение блога»" };
       return {
         ...plain,
         state: "done",

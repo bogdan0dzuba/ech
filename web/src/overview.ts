@@ -165,7 +165,7 @@ export const PUBLISHING_SETUP_NOTE = "Публикацию статей еще �
 export function publishNotes(steps: SetupStep[], articles: ArticlesLoad): string[] {
   const parts: string[] = [];
   const waitingForUs = formatPendingArticles(articles).length;
-  if (waitingForUs > 0) parts.push(`${plural(waitingForUs, "Утвержденная статья ждет", "Утвержденные статьи ждут", "Утвержденных статей ждут")} настройки формата командой Echo AI: ${waitingForUs}.`);
+  if (waitingForUs > 0) parts.push(`${plural(waitingForUs, "Утвержденная статья ждет", "Утвержденные статьи ждут", "Утвержденных статей ждут")} подтверждения формата: ${waitingForUs}. Чего не хватает, написано на экране «Подключение блога».`);
   const tildaWaiting = serverPendingArticles(articles).length;
   if (tildaWaiting > 0) parts.push(`Подключение к блогу на Тильде мы еще настраиваем, от вас ничего не нужно: статей ждет ${tildaWaiting}.`);
   // Клиент свое сделал, а статьи еще не выходят: говорим, кого ждем, а не «все пройдено» без оговорок (приемка PR 926, С1).

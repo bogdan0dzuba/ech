@@ -6,7 +6,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { Api, BlogPlace, Engine, Me, PublishConnection, SiteProbe } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { BlogConnect } from "./BlogConnect";
+import { BlogConnect, BlogStatusLine } from "./BlogConnect";
 import Connect from "./Connect";
 
 // Шаг «Блог» мастера: экран «Подключение блога» (поручение владельца 18.12.2026, docs/CONNECT-BLOG.md). Адрес, статус с сервера,
@@ -75,6 +75,9 @@ function Ready() {
       <Connect />
     </>
   );
+}
+function Line() {
+  return useSession().state.status === "ready" ? <BlogStatusLine /> : null;
 }
 async function show(me: Me, path: string, over: Record<string, unknown> = {}) {
   const api = {
@@ -276,6 +279,17 @@ describe("шаг «Блог»: экран «Подключение блога»"
       const before = get.mock.calls.length;
       await userEvent.click(confirm);
       await waitFor(() => expect(get.mock.calls.length).toBe(before + 1));
+    });
+
+    it("строка на «Статьях» при ходе клиента есть, при ходе команды нет", async () => {
+      for (const [format_wait, shown] of [["article", true], ["team", false]] as const) {
+        const get = vi.fn().mockResolvedValue({ ...waits, format_wait });
+        const view = render(<ApiProvider api={{ me: async () => site, getPublishConnection: get } as unknown as Api}><SessionProvider><MemoryRouter><Line /></MemoryRouter></SessionProvider></ApiProvider>);
+        await waitFor(() => expect(get).toHaveBeenCalled());
+        await act(async () => undefined);
+        expect(view.container.textContent).toBe(shown ? "Требуется ваше действие Доступ есть, но статьи сами пока не выйдут.Что сделать" : "");
+        view.unmount();
+      }
     });
 
     it.each([["article", /нет ни одной статьи/], ["confirm", /владелец кабинета подтвердит/]] as const)("сотруднику с разделом «Клиенты» при %s говорим то же, а не про карточку клиента", async (format_wait, want) => {

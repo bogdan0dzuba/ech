@@ -388,7 +388,7 @@ export function RepoAccess({ hideWhenNone = false, onChange }: { hideWhenNone?: 
           Доступ к репозиторию сайта
         </h2>
         {data?.status === "active" && <Badge tone="ok">Подключено</Badge>}
-        {data?.status === "no_format" && <Badge tone="accent">Ждет настройки формата</Badge>}
+        {data?.status === "no_format" && <Badge tone="accent">{data.proposal?.needs_article ? "Нужна статья на сайте" : "Ждет настройки формата"}</Badge>}
         {data?.status === "needs_action" && <Badge tone="warn">Нужно действие</Badge>}
         {data?.status === "none" && <Badge>Не подключено</Badge>}
       </div>

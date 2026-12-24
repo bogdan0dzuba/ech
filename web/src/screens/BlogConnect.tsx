@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { Engine, PublishConnection, PublishHandoff, SiteProbe } from "../api/types";
 import { useMe, useSession } from "../auth/session";
-import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, blogBlocked, checkNote, connectContext, effectiveEngine, engineSource, leadText, primaryAction, statusView, type Tone } from "../blogConnect";
+import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, blogBlocked, checkNote, connectContext, effectiveEngine, engineSource, formatNeedsYou, leadText, primaryAction, statusView, type Tone } from "../blogConnect";
 import { placeHint } from "../blogPlace";
 import { agentConnectPrompt, developerSpec, HANDOFF_NO_LINK, handoffLink, selfSteps } from "../connectPrompts";
 import { githubChoosePending } from "../connectReturn";
@@ -161,7 +161,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const blocked = blogBlocked(pc);
   const connected = pc?.state === "connected" || pc?.state === "team_pending" || blocked;
   // формат подтверждает сотрудник с разделом «Клиенты», а не безымянные «мы»
-  const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && pc.format_wait !== "article" && pc.format_wait !== "confirm" && !me.support && hasSection(me, "clients");
+  const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && !formatNeedsYou(pc) && !me.support && hasSection(me, "clients");
   const cardInPanel = panel === "auto" && method === "subdomain";
   const platform = platformOf(site.url);
   const primary = primaryAction(method, engine, platform);
@@ -451,16 +451,16 @@ export function BlogStatusLine() {
       alive = false;
     };
   }, [api, me.site]);
-  if (!me.site || !pc || autoAvailable(pc) || pc.state === "team_pending") return null;
+  if (!me.site || !pc || autoAvailable(pc) || (pc.state === "team_pending" && !formatNeedsYou(pc))) return null;
   const view = statusView(pc, Date.now(), me.site.engine, platformOf(me.site.url));
   return (
     <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }} data-blog-status-line={pc.state}>
       <span className="small">
         <Badge tone={BADGE[view.tone]}>{view.title}</Badge>{" "}
-        {pc.fix === "blog_dns" ? "Домен подтвержден, но блог пока не откроется." : pc.state === "connected" ? "Подключение работает, но статьи сами пока не выходят." : "Пока блог не подключен, статьи на сайте сами не выйдут."}
+        {formatNeedsYou(pc) ? "Доступ есть, но статьи сами пока не выйдут." : pc.fix === "blog_dns" ? "Домен подтвержден, но блог пока не откроется." : pc.state === "connected" ? "Подключение работает, но статьи сами пока не выходят." : "Пока блог не подключен, статьи на сайте сами не выйдут."}
       </span>
       <Link className="btn sm" to="/connect?step=access">
-        {pc.fix === "blog_dns" ? "Что исправить" : pc.state === "connected" ? "Подробнее" : "Подключить блог"}
+        {formatNeedsYou(pc) ? "Что сделать" : pc.fix === "blog_dns" ? "Что исправить" : pc.state === "connected" ? "Подробнее" : "Подключить блог"}
       </Link>
     </div>
   );

@@ -584,18 +584,19 @@ def proposal_hash(proposal: dict | None) -> str | None:
 
 
 def format_wait(row: RepoAccess | None) -> str | None:
-    """Чего ждет доступ в состоянии no_format (`state`; кабинет говорит это первым): study, предложения нет или оно
+    """Чего ждет доступ в состоянии no_format (`state`; кабинет говорит это первым): study, предложения нет или готовое
     устарело, кабинет изучит репозиторий; confirm, предложение готово, подтверждает владелец кабинета; article, все
-    решено, кроме адреса, а проверить его не на чем: в каталоге нет ни одной статьи; team, решает команда. None: доступа нет."""
+    решено, кроме адреса, а проверить его не на чем: в каталоге нет ни одной статьи; team, решает команда.
+    None: доступа нет."""
     if row is None or row.status == "revoked":
         return None
     if row.format_confirmed_at is not None:
         return "team"  # формат подтвержден, но к нынешнему сайту не подходит: клиент его не меняет
     prop = row.format_proposal
-    if not isinstance(prop, dict) or _proposal_stale(row):
+    if not isinstance(prop, dict):
         return "study"
     if prop.get("confidence") == "high":
-        return "confirm"
+        return "study" if _proposal_stale(row) else "confirm"
     # статья в каталоге есть, а страница по адресу не открылась: новая статья этого не исправит, разбирает команда
     empty = (prop.get("evidence") or {}).get("files") in ({"md": 0}, {"index.md": 0})
     reasons = set(prop.get("reasons") or [])

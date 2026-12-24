@@ -233,7 +233,7 @@ export default function ArticleView() {
       )}
       {!saved && formatPending(release, a.publish_target) && (
         <Banner kind="info">
-          <p data-format-pending>Доступ к репозиторию сайта сохранен. Статья выйдет, когда команда Echo AI подтвердит формат статьи (папку и адрес страниц). От вас ничего не нужно.</p>
+          <p data-format-pending>Доступ к репозиторию сайта сохранен. Статья выйдет после подтверждения формата (папка и адрес страниц). Чего не хватает, написано на экране «Подключение блога».</p>
         </Banner>
       )}
       {!saved && manualSection(release, a.publish_target) && (

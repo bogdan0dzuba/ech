@@ -154,7 +154,7 @@ describe("канал «репозиторий сайта» в «Обзоре» (
   it("формат ждет нас: от клиента ничего не нужно, а в итоге статья названа ждущей нас", () => {
     expect(blockedArticles(ready(art("approved", pendingFmt)))).toHaveLength(0);
     expect(needFromYou(allDone, ready(art("approved", pendingFmt)), false)).toBeNull();
-    expect(headline(allDone, ready(art("approved", pendingFmt)), false)).toMatch(/настройки формата командой Echo AI/);
+    expect(headline(allDone, ready(art("approved", pendingFmt)), false)).toMatch(/подтверждения формата: 1\. Чего не хватает/);
   });
 });
 

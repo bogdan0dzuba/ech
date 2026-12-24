@@ -3,7 +3,7 @@ import { normalizeHomeResults } from "../../api/client";
 import { queueText } from "../../home";
 import { emptyHomeResults } from "../homeStubs";
 import type { HomeResults, PackageView } from "../../api/types";
-import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, stopReason } from "./packageNowModel";
+import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, STOP_TEXT, stopReason } from "./packageNowModel";
 
 const month = (over: Partial<PackageView["months"][number]> = {}) => ({ n: 1, from: "2026-12-04", to: "2027-01-03", state: "current" as const, paid: 4, carried_in: 0, due: 4, prepared: 3, approved: 3, published: 2, shortfall: 2, carried_out: null, ...over });
 const view = (over: Partial<PackageView> = {}): PackageView => ({
@@ -125,6 +125,8 @@ describe("Главная: пакет и ход работы", () => {
     expect(stopReason({ ...none, connection: { state: "error" as const } })).toBe("no_publish_target");
     expect(stopReason({ ...none, connection: { state: "developer_pending" as const } })).toBe("no_publish_target");
     expect(stopReason({ ...none, connection: { state: "team_pending" as const } })).toBe("tilda_setup_pending");
+    expect(stopReason({ ...none, connection: { state: "team_pending" as const, reason: "format_pending" } })).toBe("format_pending");
+    expect(STOP_TEXT.format_pending).not.toMatch(/Тильд|ничего не нужно/);
     expect(stopReason({ ...none, connection: { state: "error" as const, fix: "blog_dns" } })).toBe("blog_dns");
     expect(stopReason({ ...none, connection: { state: "team_pending" as const, reason: "blog_address" } })).toBe("blog_address");
     // приемка PR 947 (С1, вторая): раздел сайта без доступа и неработающий публикатор тоже останавливают выпуск

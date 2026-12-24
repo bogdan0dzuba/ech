@@ -324,6 +324,8 @@ def build_month(factory, client_id, month: date, today: date, late: bool = False
             if getattr(e.orig, "sqlstate", None) in ("40001", "23505"):  # месяц успел собрать параллельный запуск
                 return "exists"
             raise
+        if not late:
+            wr._enqueue_report(db, client_id, month, parts, ctx.built_at, Counter(), as_of[False], period="month")
         db.execute(delete(MonthlyReportPart).where(
             MonthlyReportPart.client_id == client_id,
             MonthlyReportPart.month_start < today - timedelta(days=sh.HISTORY_DAYS)))

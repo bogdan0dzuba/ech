@@ -33,6 +33,10 @@ CODE_TTL = timedelta(minutes=30)
 CODES_PER_HOUR = 10
 MAX_CHATS = 5
 REPORT_KIND = "weekly_report"  # вид чата: согласие на недельный отчет
+MONTH_KIND = "monthly_report"  # то же на месячный
+REPORT_KINDS = (REPORT_KIND, MONTH_KIND)
+# период строки очереди -> вид чата, который ее разрешает; пример человек просит сам, вид ему не нужен
+KIND_OF_PERIOD = {"week": REPORT_KIND, "month": MONTH_KIND}
 PURPOSES = ("private", "group", "channel")
 CODE_RE = re.compile(r"[A-Za-z0-9_-]{22}")
 # тип чата Telegram -> какое назначение кода ему подходит
@@ -73,7 +77,7 @@ def lock_group_of(db: Session, client_id, chat_id) -> int | None:
 
 
 def group_busy(db: Session, client_id, tg_chat_id: int, chat_type: str, report: bool) -> bool:
-    """Отчет сайта не показываем людям другого сайта: группа и канал с недельным отчетом принадлежат одному клиенту
+    """Отчет сайта не показываем людям другого сайта: группа и канал с отчетом принадлежат одному клиенту
     (docs/TELEGRAM-NOTIFY.md, инвариант 10). report: этот клиент сам включает отчет, тогда мешает любой чужой активный
     чат; иначе только чужой чат с отчетом. Личного чата не касается: там один читатель. Вызывать под lock_group."""
     if chat_type == "private":
@@ -81,7 +85,7 @@ def group_busy(db: Session, client_id, tg_chat_id: int, chat_type: str, report: 
     query = select(NotifyChat.id).where(NotifyChat.tg_chat_id == tg_chat_id, NotifyChat.client_id != client_id,
                                         NotifyChat.status == "active")
     if not report:
-        query = query.where(NotifyChat.kinds.contains([REPORT_KIND]))
+        query = query.where(NotifyChat.kinds.overlap(list(REPORT_KINDS)))
     return db.scalar(query.limit(1)) is not None
 
 
@@ -113,7 +117,7 @@ def instruction(purpose: str, bot: str, code: str) -> str:
 
 def issue(db: Session, client_id, user, purpose: str, bot: str, report: bool = False) -> dict:
     """Новый код привязки. Транзакцию фиксирует вызывающий. Код возвращается один раз, дальше его не восстановить.
-    report: владелец нажал «Подключить группу» у отчета, это его согласие на недельный отчет в чат, где код погасят."""
+    report: владелец нажал «Подключить группу» у отчета, это его согласие на отчеты в чат, где код погасят."""
     if purpose not in PURPOSES:
         raise LinkError("invalid_request")
     lock_client(db, client_id)
@@ -148,7 +152,7 @@ class Redeemed:
     status: str  # ok | bad_code | chat_limit | group_busy
     client_name: str = ""
     chat_id: Optional[uuid.UUID] = None
-    report: bool = False  # код от отчета: чату включен недельный отчет
+    report: bool = False  # код от отчета: чату включены отчеты
     site: Optional[str] = None  # адрес сайта, чей это отчет
     paused: bool = False
 
@@ -167,8 +171,9 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     Параллельные погашения одного кода сериализует блокировка клиента, а решает условный UPDATE: код гасится один раз.
     Повторная привязка остановленного или заблокированного чата (client, tg_chat_id) возвращает его в `active` и
     сбрасывает причину; настройки, согласие и пауза сохраняются. У отвязанного в кабинете чата согласие и выбор
-    сбрасываются: без нового сохранения в кабинете сводок нет. Код от отчета (`report`) добавляет чату вид
-    weekly_report и согласие выдавшего код (он еще владелец, вход открыт); остальной выбор и паузу не меняет. Группа,
+    сбрасываются: без нового сохранения в кабинете сводок нет. Код от отчета (`report`) добавляет чату оба вида
+    отчета (REPORT_KINDS) и согласие выдавшего код (он еще владелец, вход открыт); остальной выбор и паузу
+    не меняет. Группа,
     занятая другим клиентом, не привязывается, а код гасится: его уже увидели чужие люди, и он открыл бы им отчет."""
     purpose = PURPOSE_OF_CHAT.get(chat_type)
     if purpose is None or not CODE_RE.fullmatch(code or ""):
@@ -187,7 +192,8 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     if full and not found.report:
         return Redeemed("chat_limit")
     kept = existing.kinds or [] if existing is not None and existing.status != "unlinked" else []
-    reports = bool(found.report) or REPORT_KIND in kept  # обычный код вернул бы остановленному чату прежний отчет
+    # обычный код вернул бы остановленному чату прежний отчет
+    reports = bool(found.report) or bool(set(REPORT_KINDS) & set(kept))
     if reports and not _owner_stands(db, found.client_id, found.created_by):
         return Redeemed("bad_code", report=bool(found.report))
     used = db.execute(
@@ -221,8 +227,9 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
         db.execute(update(NotifyChat).where(NotifyChat.id == chat_id)
                    .values(kinds=[], consent_at=None, consent_by=None, paused_at=None))
     if found.report:
-        db.execute(update(NotifyChat).where(NotifyChat.id == chat_id, ~NotifyChat.kinds.contains([REPORT_KIND]))
-                   .values(kinds=func.array_append(NotifyChat.kinds, REPORT_KIND)))
+        for kind in REPORT_KINDS:
+            db.execute(update(NotifyChat).where(NotifyChat.id == chat_id, ~NotifyChat.kinds.contains([kind]))
+                       .values(kinds=func.array_append(NotifyChat.kinds, kind)))
         db.execute(update(NotifyChat).where(NotifyChat.id == chat_id, NotifyChat.consent_at.is_(None))
                    .values(consent_at=moment, consent_by=used.created_by))
     db.execute(update(NotifyLinkCode).where(NotifyLinkCode.id == found.id).values(used_chat=chat_id))
@@ -251,15 +258,21 @@ def person_allowed(table: str = "notify_chat") -> str:
             "AND u.disabled_at IS NOT NULL))" % (table, table))
 
 
-def cancel_pending(db: Session, chat_ids, reason: str, reports: bool = True, digests: bool = True) -> int:
-    """Неотправленные сводки и тексты отчета этих чатов -> cancelled. Строки sending не трогаем: запрос уже мог уйти.
-    reports/digests: какие очереди (снятие вида weekly_report отменяет только отчет, сводки идут по своим видам)."""
+def cancel_reports(db: Session, chat_id, removed) -> None:
+    """Сняли галочку отчета: его неотправленная строка не уйдет. Сводки, другой отчет и пример не трогаем."""
+    periods = [period for period, kind in KIND_OF_PERIOD.items() if kind in removed]
+    db.execute(update(NotifyReportMessage).where(
+        NotifyReportMessage.chat_id == chat_id, NotifyReportMessage.status == "pending",
+        NotifyReportMessage.period.in_(periods)).values(status="cancelled", error="kind_removed"))
+
+
+def cancel_pending(db: Session, chat_ids, reason: str) -> int:
+    """Неотправленные сводки и тексты отчета этих чатов -> cancelled. Строки sending не трогаем: запрос уже мог уйти."""
     ids = list(chat_ids)
     if not ids:
         return 0
     done = 0
-    for use, model in ((digests, NotifyMessage), (reports, NotifyReportMessage)):
-        if use:
-            done += db.execute(update(model).where(model.chat_id.in_(ids), model.status == "pending")
-                               .values(status="cancelled", error=reason[:64])).rowcount
+    for model in (NotifyMessage, NotifyReportMessage):
+        done += db.execute(update(model).where(model.chat_id.in_(ids), model.status == "pending")
+                           .values(status="cancelled", error=reason[:64])).rowcount
     return done

@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import audit_pdf, service_hold, weekly_report
-from echo_api.models import AppUser, NotifyChat, NotifyLinkCode, NotifyReportMessage, WeeklyReportPart, now
+from echo_api.models import AppUser, NotifyChat, NotifyLinkCode, NotifyReportMessage, Site, WeeklyReportPart, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import link
 from echo_api.notify import report as notify_report
@@ -37,8 +37,9 @@ class SendError(Exception):
         self.code = code
 
 
-def latest(db: Session, client_id) -> tuple[date, str] | None:
-    """(понедельник, текст отчета) последней недели с числами; старше прошлой собранной недели не предлагаем."""
+def latest(db: Session, client_id) -> tuple[date, str, str | None] | None:
+    """(понедельник, текст отчета, он же таблицей) последней недели с числами; старше прошлой собранной
+    недели не предлагаем."""
     last = weekly_report.last_complete_week(weekly_report._today())
     weeks: dict = {}
     for row in db.scalars(select(WeeklyReportPart).where(
@@ -48,9 +49,10 @@ def latest(db: Session, client_id) -> tuple[date, str] | None:
     for week in sorted(weeks, reverse=True):
         parts = {name: {"status": r.status, "body": r.body} for name, r in weeks[week].items()}
         head = weeks[week].get("header")
-        text = notify_report.render(parts, week, head.data_as_of if head else None)
+        as_of = head.data_as_of if head else None
+        text = notify_report.render(parts, week, as_of)
         if text is not None:
-            return week, text
+            return week, text, notify_report.table_of(parts, week, as_of)
     return None
 
 
@@ -65,7 +67,7 @@ def view(db: Session, client_id, owner: bool) -> dict:
                  "chats": []}
     if found is None:
         out["waiting"] = weekly_report.status_of(db, client_id)["report"]
-        if out["waiting"] == "waiting":
+        if out["waiting"] == "waiting" and not service_hold.is_held(db, client_id, service_hold.FULL):
             out["expected"] = weekly_report.expected(db, client_id)
     else:
         out |= {"week_start": found[0].isoformat(), "week_end": (found[0] + timedelta(days=6)).isoformat(),
@@ -76,20 +78,20 @@ def view(db: Session, client_id, owner: bool) -> dict:
     sent = {}
     if found is not None:
         sent = dict(db.execute(select(NotifyReportMessage.chat_id, NotifyReportMessage.status).where(
-            NotifyReportMessage.client_id == client_id, NotifyReportMessage.week_start == found[0])).all())
+            NotifyReportMessage.client_id == client_id, NotifyReportMessage.period == "week",
+            NotifyReportMessage.week_start == found[0])).all())
     for chat in db.scalars(select(NotifyChat).where(NotifyChat.client_id == client_id, NotifyChat.status != "unlinked")
                            .order_by(NotifyChat.linked_at, NotifyChat.id)):
         out["chats"].append({
             "id": str(chat.id), "type": chat.chat_type, "title": chat.title,
-            "weekly": notify_report.KIND in (chat.kinds or []),
+            "weekly": link.REPORT_KIND in (chat.kinds or []), "monthly": link.MONTH_KIND in (chat.kinds or []),
             "state": "paused" if chat.status == "active" and chat.paused_at is not None else chat.status,
             "sent": sent.get(chat.id)})
     return out
 
 
-def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, seen: date, moment: datetime) -> dict:
-    """Поставить отчет в очередь этого чата. Уже отправленный или стоящий в очереди второй раз не уходит. `seen`:
-    неделя, которую человек видел на экране; если собралась новая, сначала показать ее."""
+def _chat_to_write(db: Session, client_id, chat_id: uuid.UUID, moment: datetime) -> NotifyChat:
+    """Чат этого сайта под блокировкой, в который бот может писать сейчас; иначе SendError с причиной."""
     held = link.lock_group_of(db, client_id, chat_id)
     # Блокировка чата держит и второе нажатие, и сборку недели: вставка строки со ссылкой на чат ждет ее конца.
     chat = db.scalar(select(NotifyChat).where(NotifyChat.id == chat_id, NotifyChat.client_id == client_id,
@@ -106,36 +108,105 @@ def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, seen: date, 
         raise SendError("chat_paused")
     if service_hold.is_held(db, client_id, service_hold.FULL, moment):  # отправитель такую строку отменит
         raise SendError("service_hold")
-    found = latest(db, client_id)
-    if found is None:
-        raise SendError("no_report")
-    week, text = found
-    if week != seen:
-        raise SendError("report_changed")
+    return chat
+
+
+def _queue(db: Session, chat: NotifyChat, period: str, start: date, text: str, rich: str | None, moment: datetime,
+           again: tuple) -> datetime:
+    """Поставить отчет в очередь этого чата, не раньше ближайшего окна отправки. Строка с этим ключом уже есть:
+    ставится снова, только если ее состояние в `again`."""
     first = notify_report.first_send(moment)
-    fresh = {"text": text, "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "status": "pending",
-             "attempts": 0, "not_before": first, "expires_at": first + notify_report.EXPIRES_AFTER, "error": None,
-             "send_started_at": None, "tg_message_id": None}
+    fresh = {"text": text, "rich": rich, "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+             "status": "pending", "attempts": 0, "not_before": first,
+             "expires_at": first + notify_report.EXPIRES_AFTER, "error": None, "send_started_at": None,
+             "tg_message_id": None}
     row = db.scalar(select(NotifyReportMessage).where(
-        NotifyReportMessage.chat_id == chat.id, NotifyReportMessage.week_start == week).with_for_update())
+        NotifyReportMessage.chat_id == chat.id, NotifyReportMessage.period == period,
+        NotifyReportMessage.week_start == start).with_for_update())
     if row is None:
-        db.add(NotifyReportMessage(client_id=client_id, chat_id=chat.id, week_start=week, created_at=moment, **fresh))
-    elif row.status in _AGAIN:
+        db.add(NotifyReportMessage(client_id=chat.client_id, chat_id=chat.id, period=period, week_start=start,
+                                   created_at=moment, **fresh))
+    elif row.status in again:
         for key, value in fresh.items():
             setattr(row, key, value)
     else:
         raise SendError("already_sent" if row.status in ("sent", "unknown") else "already_queued")
+    return first
+
+
+def _agree(chat: NotifyChat, user: AppUser, moment: datetime) -> None:
+    if chat.consent_at is None:
+        chat.consent_at, chat.consent_by = moment, user.id
+
+
+def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, seen: date, moment: datetime) -> dict:
+    """Поставить отчет в очередь этого чата. Уже отправленный или стоящий в очереди второй раз не уходит. `seen`:
+    неделя, которую человек видел на экране; если собралась новая, сначала показать ее."""
+    chat = _chat_to_write(db, client_id, chat_id, moment)
+    found = latest(db, client_id)
+    if found is None:
+        raise SendError("no_report")
+    week, text, rich = found
+    if week != seen:
+        raise SendError("report_changed")
+    first = _queue(db, chat, "week", week, text, rich, moment, _AGAIN)
     enabled = notify_report.KIND not in (chat.kinds or [])
     if link.group_busy(db, client_id, chat.tg_chat_id, chat.chat_type, report=True):
         raise SendError("group_busy")
     if enabled:
         chat.kinds = [*(chat.kinds or []), notify_report.KIND]
-    if chat.consent_at is None:
-        chat.consent_at, chat.consent_by = moment, user.id
+    _agree(chat, user, moment)
     audit(db, client_id, "notify.report_send", role="client", user_id=user.id, object_id=chat.id, now=moment,
           week=week.isoformat(), enabled=enabled)
     db.commit()
     return {"send_after": first.isoformat(), "now": first == moment}
+
+
+def send_sample(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, moment: datetime) -> dict:
+    """Пример в этот чат: по сообщению на каждый включенный отчет (не включен ни один: недельный). Чисел сайта в нем
+    нет, выбор отчетов не меняется. Пример, который еще не ушел, второй раз не ставится."""
+    chat = _chat_to_write(db, client_id, chat_id, moment)
+    if link.group_busy(db, client_id, chat.tg_chat_id, chat.chat_type, report=True):
+        raise SendError("group_busy")
+    site = db.scalar(select(Site.url).where(Site.client_id == client_id))
+    today = moment.astimezone(notify_report.MSK).date()
+    periods = [p for p, kind in link.KIND_OF_PERIOD.items() if kind in (chat.kinds or [])] or ["week"]
+    for period in periods:
+        name = period + "_sample"
+        text, rich = notify_report.sample(name, site, today)
+        first = _queue(db, chat, name, today, text, rich, moment, (*_AGAIN, "sent", "unknown"))
+    _agree(chat, user, moment)
+    audit(db, client_id, "notify.report_sample", role="client", user_id=user.id, object_id=chat.id, now=moment,
+          periods=periods)
+    db.commit()
+    return {"send_after": first.isoformat(), "now": first == moment, "count": len(periods)}
+
+
+def choose(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, weekly: bool, monthly: bool) -> dict:
+    """Какие отчеты приходят в этот чат сами. Сводки чата не меняются. Снятый отчет, который еще не ушел, не уйдет."""
+    held = link.lock_group_of(db, client_id, chat_id)
+    chat = db.scalar(select(NotifyChat).where(NotifyChat.id == chat_id, NotifyChat.client_id == client_id,
+                                              NotifyChat.status != "unlinked").with_for_update())
+    if chat is None:
+        raise SendError("not_found")
+    if chat.tg_chat_id != held:
+        raise SendError("chat_moved")
+    was = set(link.REPORT_KINDS) & set(chat.kinds or [])
+    want = {k for k, on in ((link.REPORT_KIND, weekly), (link.MONTH_KIND, monthly)) if on}
+    if want - was and chat.status == "active" and link.group_busy(db, client_id, chat.tg_chat_id, chat.chat_type,
+                                                                 report=True):
+        raise SendError("group_busy")
+    if want != was:
+        moment = now()
+        chat.kinds = [k for k in chat.kinds or [] if k not in link.REPORT_KINDS] + [
+            k for k in link.REPORT_KINDS if k in want]
+        link.cancel_reports(db, chat.id, was - want)
+        if want:
+            _agree(chat, user, moment)
+        audit(db, client_id, "notify.settings", role="client", user_id=user.id, object_id=chat.id, now=moment,
+              kinds=list(chat.kinds))
+    db.commit()
+    return {"weekly": weekly, "monthly": monthly}
 
 
 def connect_group(db: Session, client_id, user: AppUser) -> dict:

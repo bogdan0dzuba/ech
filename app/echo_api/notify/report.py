@@ -1,4 +1,6 @@
-"""Недельный отчет клиенту в Telegram (Issue #722, B5.9, docs/WEEKLY-REPORT.md, раздел 7.2, решение 722).
+"""Отчеты клиенту в Telegram: за неделю, за месяц и пример.
+
+Недельный (Issue #722, B5.9, docs/WEEKLY-REPORT.md, раздел 7.2, решение 722).
 
 Текст собирается из частей отчета недели (weekly_report.build_parts) в момент сборки недели в свой срок и кладется
 в очередь `notify_report_message` для каждого чата клиента, у которого выбран вид `weekly_report` (галочка это
@@ -15,6 +17,8 @@
 4. «с начала работы», позиция, запросы, адреса страниц, имена, контакты и находки `team` в Telegram не уходят;
 5. числа Google в Telegram не отправляются (решение 1507: политика конфиденциальности этого не допускает,
    #483): текст читает только части без флага `google`, о Google в нем строка «Google: в кабинете».
+Уходит таблицей (`table_of`, sendRichMessage), а если Telegram ее не принял, текстом (`render`): смысл один.
+Месячный (docs/MONTHLY-REPORT.md) подчинен тем же правилам; пример это те же функции на вымышленных числах.
 Чтение частей Google ограничено статусом `summary_google` (есть ли в кабинете что смотреть), ни одного числа оттуда.
 """
 import hashlib
@@ -22,7 +26,7 @@ import logging
 import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import NamedTuple, Optional
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -31,6 +35,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from echo_api import tg_format
 from echo_api.models import NotifyChat, NotifyReportMessage
 from echo_api.notify import link
 from echo_api.notify.digest import FOOTER, TEXT_LIMIT, clean
@@ -218,34 +223,230 @@ def render(parts: dict, week: date, data_as_of: Optional[date] = None) -> Option
     return text
 
 
+# ---------- таблица ----------
+
+class Row(NamedTuple):
+    """Строка таблицы. note: почему нет числа или сравнения, словами под таблицей."""
+    label: str
+    now: str
+    before: str = "-"
+    change: str = "-"
+    note: str = ""
+
+
+METRICS = {"search": (("impressions", "Показы в Яндексе"), ("clicks", "Клики из Яндекса")),
+           "goals": (("visits_no_robots", "Визиты без роботов"), ("leads", "Заявки"))}
+ARTICLE_VISITS = "Визиты на наши статьи"
+
+
+def _cells(label: str, item: Optional[dict], value=None) -> Row:
+    """То же правило сравнения, что у `_change`, по ячейкам."""
+    if not item or item.get("now") is None:
+        return Row(label, UNAVAILABLE if value is None else _num(value))
+    now, before, reason = _num(item["now"]), item.get("before"), item.get("reason")
+    if item.get("pct") is not None:
+        return Row(label, now, _num(before), _pct(item["pct"]))
+    if reason == "articles_started":
+        return Row(label, now, note="сравнивать не с чем, первые статьи вышли недавно")
+    if before is None or reason in ("no_data_previous", "no_data_week", "no_data_month", "leads_not_comparable"):
+        return Row(label, now, note="набор целей менялся, сравнения нет" if reason == "leads_not_comparable"
+                   else "за прошлый период нет данных")
+    if reason == "small_base":
+        return Row(label, now, _num(before), note="мало данных для процентов")
+    if reason == "articles_added":
+        return Row(label, now, _num(before), note="вышли новые статьи, процент не считаем")
+    return Row(label, now, _num(before))
+
+
+def _source_rows(source: Optional[dict], key: str) -> list[Row]:
+    week = (source or {}).get("week")
+    out = []
+    for metric, label in METRICS[key]:
+        value = ((week or {}).get("values") or {}).get(metric)
+        if metric == "leads" and (source or {}).get("leads") == "not_chosen":
+            out.append(Row(label, UNAVAILABLE, note="цели не отмечены в кабинете"))
+        elif value is None:
+            out.append(Row(label, UNAVAILABLE, note=_why(source or {}).strip(" ()")))
+        else:
+            out.append(_cells(label, ((source or {}).get("changes") or {}).get(metric), value))
+    return out
+
+
+def _html(title: str, host: str, column: str, rows: list[Row], facts: list, notes: list[str]) -> str:
+    esc = tg_format.esc
+    out = ["<h3>%s</h3>" % esc(title)]
+    if host:
+        out.append("<p>Сайт: <b>%s</b></p>" % esc(host))
+    out.append(tg_format.table(["Показатель", column, "Было", "Изменение"],
+                               [[r.label, r.now, r.before, r.change] for r in rows]))
+    if facts:
+        out.append(tg_format.table(["Наши статьи", "Число"], facts))
+    said: dict[str, list[str]] = {}
+    for r in rows:
+        if r.note:
+            said.setdefault(r.note, []).append(r.label)
+    out += ["<p>%s: %s.</p>" % (esc(", ".join(labels)), esc(note)) for note, labels in said.items()]
+    out += ["<p>%s</p>" % esc(n) for n in notes]
+    return "".join(out) + "<footer>%s</footer>" % esc(FOOTER)
+
+
+def _google(parts: dict) -> bool:
+    return (parts.get("summary_google") or {}).get("status") in ("ok", "partial")
+
+
+def table_of(parts: dict, week: date, data_as_of: Optional[date] = None, sample: bool = False) -> Optional[str]:
+    """Отчет недели таблицей или None, если сказать нечего (как `render`)."""
+    search, goals = _source(parts, "summary_yandex", "search"), _source(parts, "summary_yandex", "goals")
+    if not _has_numbers(search, goals):
+        return None
+    rows = _source_rows(search, "search") + _source_rows(goals, "goals")
+    art = ((parts.get("articles") or {}).get("body")) or {}
+    facts: list = []
+    if art.get("published_total") is not None:
+        facts = [["Вышло за неделю", _num(art.get("published_week") or 0)],
+                 ["Вышло всего", _num(art["published_total"])]]
+    if art.get("published_total"):
+        got = art.get("contribution") or {}
+        if got.get("status") == "ok":
+            row = _cells(ARTICLE_VISITS, (got.get("changes") or {}).get("visits"))
+            # рост может дать сам выход новой статьи: нашим результатом сравнение не называем
+            rows.append(row._replace(note=row.note or "без контрольного сравнения") if row.before != "-" else row)
+        else:
+            rows.append(Row(ARTICLE_VISITS, UNAVAILABLE, note=_why(got).strip(" ()")))
+        counts = ((parts.get("article_review") or {}).get("body") or {}).get("counts") or {}
+        facts += [["Разбор: %s" % words, _num(counts[key])] for key, words in REVIEW_WORDS if counts.get(key)]
+    notes = ["Числа по всему сайту, не только по нашим статьям. Визиты и заявки: Метрика.",
+             "Числа прошлой недели пересчитаны%s." % (
+                 ", данные на %s" % data_as_of.strftime("%d.%m.%Y") if data_as_of else "")]
+    if _google(parts):
+        notes.append("Google: в кабинете.")
+    end = week + timedelta(days=6)
+    title = "Отчет за неделю %s - %s" % (week.strftime("%d.%m"), end.strftime("%d.%m.%Y"))
+    return _html(SAMPLE % title if sample else title, site_host(_head(parts).get("site")), "За неделю", rows, facts,
+                 [SAMPLE_NOTE, *notes[:1]] if sample else notes)
+
+
+def _head(parts: dict) -> dict:
+    return (parts.get("header") or {}).get("body") or {}
+
+
+# ---------- месяц ----------
+
+MONTHS = ("январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь",
+          "декабрь")
+CHANNELS = (("site", "На сайте"), ("tg", "В Telegram"), ("vk", "ВКонтакте"), ("ok", "В Одноклассниках"),
+            ("max", "В MAX"), ("dzen", "В Дзене"))
+SAMPLE = "Пример. %s"
+SAMPLE_NOTE = "Это пример: числа вымышленные, настоящие придут в таком же виде."
+
+
+def month(parts: dict, start: date, data_as_of: Optional[date] = None, sample: bool = False
+          ) -> Optional[tuple[str, str]]:
+    """(текст, таблица) месячного отчета или None: нет ни одного числа и ни одного вышедшего материала."""
+    def source(key: str) -> Optional[dict]:
+        found = _source(parts, "summary_yandex", key)
+        return found and dict(found, week=found.get("current"))
+
+    search, goals = source("search"), source("goals")
+    counts = ((parts.get("materials") or {}).get("body") or {}).get("counts") or {}
+    if not _has_numbers(search, goals) and not counts:
+        return None
+    rows = [r._replace(note=r.note.replace("недели", "месяца"))
+            for r in _source_rows(search, "search") + _source_rows(goals, "goals")]
+    facts = [[words, _num(counts[key])] for key, words in CHANNELS if counts.get(key)] or [["Вышло за месяц", "0"]]
+    title = "Отчет за %s %d" % (MONTHS[start.month - 1], start.year)
+    title = SAMPLE % title if sample else title
+    host = site_host(_head(parts).get("site"))
+    notes = ["Числа по всему сайту, не только по нашим статьям. Визиты и заявки: Метрика. "
+             "Процент посчитан по среднему за день."]
+    if sample:
+        notes.insert(0, SAMPLE_NOTE)
+    else:
+        if data_as_of:
+            notes.append("Данные на %s." % data_as_of.strftime("%d.%m.%Y"))
+        if _google(parts):
+            notes.append("Google: в кабинете.")
+        notes.append("Подробно: в кабинете, «Аналитика», «Отчеты по месяцам».")
+    plain = ["Echo AI: %s" % title] + (["Сайт: %s" % host] if host else [])
+    plain += [_plain(r) for r in rows] + ["Наши статьи, %s: %s" % (a[0].lower() + a[1:], b) for a, b in facts]
+    return "\n".join([*plain, *notes, FOOTER]), _html(title, host, "За месяц", rows, facts, notes)
+
+
+def _plain(r: Row) -> str:
+    said = [r.now] + (["было %s" % r.before] if r.before != "-" else []) + ([r.change] if r.change != "-" else [])
+    return "%s: %s%s" % (r.label, ", ".join(said), " (%s)" % r.note if r.note else "")
+
+
+def _demo(metric: str, now: int, before: int) -> dict:
+    return {metric: {"now": now, "before": before, "pct": round((now / before - 1) * 100, 1), "reason": None}}
+
+
+def sample(period: str, host: Optional[str], today: date) -> tuple[str, str]:
+    """(текст, таблица) примера с вымышленными числами: тем же кодом, что настоящий отчет."""
+    monthly = period == "month_sample"
+    scale = 4 if monthly else 1
+    search = _demo("impressions", 12480 * scale, 11020 * scale) | _demo("clicks", 386 * scale, 341 * scale)
+    goals = _demo("visits_no_robots", 612 * scale, 574 * scale) | _demo("leads", 14 * scale, 11 * scale)
+    sources = [{"key": key, "status": "ok", "changes": changes,
+                "current" if monthly else "week": {"values": {m: c["now"] for m, c in changes.items()}}}
+               for key, changes in (("search", search), ("goals", goals))]
+    parts: dict = {"header": {"body": {"site": host}}, "summary_yandex": {"body": {"sources": sources}}}
+    if monthly:
+        parts["materials"] = {"body": {"counts": {"site": 8, "tg": 8, "vk": 8}}}
+        made = month(parts, (today.replace(day=1) - timedelta(days=1)).replace(day=1), sample=True)
+        assert made is not None  # числа вымышлены выше: сказать всегда есть что
+        return made
+    parts["articles"] = {"body": {"published_week": 2, "published_total": 14, "contribution": {
+        "status": "ok", "changes": _demo("visits", 96, 71)}}}
+    week = today - timedelta(days=today.weekday() + 7)
+    text, table = render(parts, week), table_of(parts, week, sample=True)
+    assert text is not None and table is not None
+    return "%s\n%s" % (SAMPLE_NOTE, text), table
+
+
 # ---------- очередь ----------
 
-def weekly() -> tuple:
-    """Чат, в который недельный отчет приходит сам: работает, не на паузе, согласие на этот вид есть, вход у человека
-    в личном чате не отключен."""
+def _receives() -> tuple:
     return (NotifyChat.status == "active", NotifyChat.paused_at.is_(None), NotifyChat.consent_at.is_not(None),
-            NotifyChat.kinds.contains([KIND]), sql_text(link.person_allowed()))
+            sql_text(link.person_allowed()))
+
+
+def weekly(kind: str = KIND) -> tuple:
+    """Чат, в который отчет этого вида приходит сам: работает, не на паузе, согласие на этот вид есть, вход у человека
+    в личном чате не отключен."""
+    return (*_receives(), NotifyChat.kinds.contains([kind]))
+
+
+def listening() -> tuple:
+    """То же, но хотя бы один вид отчета."""
+    return (*_receives(), NotifyChat.kinds.overlap(list(link.REPORT_KINDS)))
 
 
 def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime, now: datetime,
-            data_as_of: Optional[date] = None) -> Counter:
-    """Строки очереди для чатов клиента с видом weekly_report. Вызывается при сборке недели в свой срок (не пересборка,
-    не `late`) внутри транзакции сборки: части и строки очереди либо появляются вместе, либо нет. Чат, подключенный
+            data_as_of: Optional[date] = None, period: str = "week") -> Counter:
+    """Строки очереди для чатов клиента с видом отчета этого периода; week: его первый день. Вызывается при сборке в
+    свой срок (не пересборка, не `late`) внутри транзакции сборки: части и строки очереди либо появляются
+    вместе, либо нет. Чат, подключенный
     или давший согласие после сборки, этой недели не получает. Повтор вызова строк не дублирует (UNIQUE)."""
     counts: Counter = Counter()
     expires = built_at + EXPIRES_AFTER
     if expires <= now:
         counts["queue_expired"] += 1
         return counts
-    chats = db.scalars(select(NotifyChat).where(NotifyChat.client_id == client_id, *weekly())
+    chats = db.scalars(select(NotifyChat).where(NotifyChat.client_id == client_id,
+                                                *weekly(link.KIND_OF_PERIOD[period]))
         .order_by(NotifyChat.linked_at, NotifyChat.id)).all()
     if not chats:
         return counts
-    text = render(parts, week, data_as_of)
+    if period == "month":
+        text, table = month(parts, week, data_as_of) or (None, None)
+    else:
+        text, table = render(parts, week, data_as_of), table_of(parts, week, data_as_of)
     body = text or ""
     for chat in chats:
         made = db.execute(pg_insert(NotifyReportMessage).values(
-            id=uuid.uuid4(), client_id=client_id, chat_id=chat.id, week_start=week, text=body,
+            id=uuid.uuid4(), client_id=client_id, chat_id=chat.id, period=period, week_start=week, text=body,
+            rich=table,
             text_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
             status="skipped" if text is None else "pending", attempts=0, not_before=first_send(now),
             expires_at=expires, error="no_numbers" if text is None else None, created_at=now)

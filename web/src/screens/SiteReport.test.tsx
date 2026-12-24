@@ -7,7 +7,7 @@ import { ApiRequestError, type Api, type SiteReport as Report, type SiteReportCh
 import * as files from "../saveBlob";
 import { SiteReport } from "./SiteReport";
 
-const chat = (over: Partial<SiteReportChat> = {}): SiteReportChat => ({ id: "c1", type: "group", title: "Кухни", weekly: false, state: "active", sent: null, ...over });
+const chat = (over: Partial<SiteReportChat> = {}): SiteReportChat => ({ id: "c1", type: "group", title: "Кухни", weekly: false, monthly: false, state: "active", sent: null, ...over });
 const report = (over: Partial<Report> = {}): Report => ({
   week_start: "2026-12-14", week_end: "2026-12-20", waiting: null, bot: true,
   lines: ["Echo AI: отчет за неделю", "Сайт: example.ru", "Визиты без роботов (Метрика): 1 240, было 1 103, +12,4 %"], chats: [chat()], ...over,
@@ -52,7 +52,7 @@ describe("отчет сайта в списке", () => {
     expect(await within(box).findByText(/1 240, было 1 103/)).toBeTruthy();
     expect(within(box).getByText("Неделя 14.12.2026 - 20.12.2026")).toBeTruthy();
     expect(within(box).queryByText(/прежнего адреса/)).toBeNull();
-    expect(within(box).getByText(/после отправки отчет будет приходить сам/)).toBeTruthy();
+    expect(within(box).getByText(/«Отправить» включит и недельный/)).toBeTruthy();
     await userEvent.click(within(box).getByRole("button", { name: "Скачать PDF" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith(pdf, "example.ru 2026-12-14.pdf"));
     await userEvent.click(within(box).getByRole("button", { name: "Отправить в Telegram" }));
@@ -212,6 +212,36 @@ describe("отчет сайта в списке", () => {
     expect(await screen.findByText("Отчет за неделю 21.12.2026 - 27.12.2026, ожидаем 30.12.2026.")).toBeTruthy();
     expect(normalizeSiteReport({ waiting: "waiting", expected: { ...next, ready_on: null } }).expected).toBeNull();
     expect(screen.queryByRole("button", { name: /PDF|Отправить/ })).toBeNull();
+  });
+
+  it("отчеты включают галочками, выбор уходит целиком, при отказе остается прежний", async () => {
+    let server = chat({ weekly: true, monthly: true });
+    const chooseReports = vi.fn(async (_p: string, _c: string, choice: { weekly: boolean; monthly: boolean }) => { server = { ...server, ...choice }; });
+    mount({ siteReport: vi.fn(async () => report({ chats: [server] })), chooseReports });
+    const box = (name: string) => screen.getByRole<HTMLInputElement>("checkbox", { name });
+    await waitFor(() => expect(box("Недельный").checked && box("Месячный").checked).toBe(true));
+    await userEvent.click(box("Недельный"));
+    expect(chooseReports).toHaveBeenLastCalledWith("p2", "c1", { weekly: false, monthly: true });
+    await waitFor(() => expect([box("Недельный").checked, box("Месячный").checked, box("Месячный").disabled]).toEqual([false, true, false]));
+    chooseReports.mockRejectedValueOnce(new ApiRequestError("group_busy", 409));
+    await userEvent.click(box("Недельный"));
+    expect((await screen.findByRole("alert")).textContent).toContain("уже подключен другой сайт");
+    expect(box("Недельный").checked).toBe(false);
+  });
+
+  it("пример отправляется без отчета с числами, в остановленный чат его не предлагаем", async () => {
+    const sendReportSample = vi.fn().mockResolvedValueOnce({ now: true }).mockResolvedValueOnce({ now: false }).mockRejectedValueOnce(new ApiRequestError("already_queued", 409));
+    mount({ siteReport: vi.fn(async () => report({ week_start: null, week_end: null, lines: [], waiting: "waiting", chats: [chat(), chat({ id: "c2", state: "blocked" })] })), sendReportSample });
+    await screen.findAllByText("Группа «Кухни»");
+    const [button, ...rest] = screen.getAllByRole("button", { name: "Прислать пример" });
+    expect(rest).toEqual([]);
+    await userEvent.click(button);
+    expect(sendReportSample).toHaveBeenCalledWith("p2", "c1");
+    expect((await screen.findByRole("status")).textContent).toContain("Пример с вымышленными числами");
+    await userEvent.click(button);
+    expect((await screen.findByRole("status")).textContent).toContain("ближайшие 10:00");
+    await userEvent.click(button);
+    expect((await screen.findByRole("alert")).textContent).toContain("уже в очереди");
   });
 
   it("незнакомое состояние чата не дает кнопки отправки", () => {

@@ -70,9 +70,10 @@ done
 chmod 755 "$T/bin" "$T"/bin/*
 sed "s#^export LC_ALL=C PATH=.*#export LC_ALL=C PATH=$T/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin#" "$T/eb" > "$T/ebs"; chmod +x "$T/ebs"
 wait_for() { local _; for _ in $(seq 1 300); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+# env: SIGINT, который родитель велел игнорировать (так в CI), bash перехватить не может
 sig_test() {  # sig_test ШАГ СИГНАЛ group|script СЕКУНДЫ КОМАНДА [АРГУМЕНТЫ]: сигнал во время шага; код выхода в SIGRC
   local step=$1 sig=$2 whom=$3 pid; echo "$4" > "$T/slow/$step"; rm -f "$T/slow/$step.on" "$T/sigrc"
-  ( rc=0; setsid -w "$T/ebs" "${@:5}" 2>"$T/err" || rc=$?; echo "$rc" > "$T/sigrc" ) 2>/dev/null &
+  ( rc=0; setsid -w env --default-signal=INT "$T/ebs" "${@:5}" 2>"$T/err" || rc=$?; echo "$rc" > "$T/sigrc" ) 2>/dev/null &
   wait_for '[[ -e "$T/slow/'"$step"'.on" ]]' || fail "$5: шаг $step не начался"
   pid=$(pgrep -fo -- "/bash $T/ebs $5")
   if [[ $whom == group ]]; then kill -"$sig" -- "-$(ps -o pgid= -p "$pid" | tr -d ' ')"; else kill -"$sig" "$pid"; fi
@@ -142,7 +143,7 @@ done
 sig_test rclone TERM group 60 verify-remote; [[ $SIGRC == 143 ]] || fail "verify-remote: код $SIGRC после SIGTERM"
 ! compgen -G "$T/dir/.verify.*" >/dev/null || fail "verify-remote: остался каталог после SIGTERM"
 echo 4 > "$T/slow/pg_restore"; rm -f "$T/slow/pg_restore.on" "$T/sigrc"
-( rc=0; setsid -w "$T/ebs" drill-restore 2>"$T/err" || rc=$?; echo "$rc" > "$T/sigrc" ) 2>/dev/null &
+( rc=0; setsid -w env --default-signal=INT "$T/ebs" drill-restore 2>"$T/err" || rc=$?; echo "$rc" > "$T/sigrc" ) 2>/dev/null &
 wait_for '[[ -e "$T/slow/pg_restore.on" ]]' || fail "drill-restore: восстановление не началось"
 "$T/eb" sweep 2>"$T/err.sweep" || fail "sweep во время drill-restore"
 compgen -G "$T/dir/.drill.*" >/dev/null || fail "sweep удалил каталог живой проверки"
@@ -154,7 +155,7 @@ sig_test pg_restore TERM group 60 drill-restore; [[ $SIGRC == 143 ]] || fail "dr
 [[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='$DRILL'")" ]] || fail "база drill осталась после SIGTERM"
 # второй сигнал (Ctrl-C) во время уборки ее не обрывает: база и каталог убраны, код прежний. Не TERM: на нем runuser сам убивает дочернюю через 2 с
 echo 60 > "$T/slow/pg_restore"; rm -f "$T/slow/pg_restore.on" "$T/sigrc"
-( rc=0; setsid -w "$T/ebs" drill-restore 2>"$T/err" || rc=$?; echo "$rc" > "$T/sigrc" ) 2>/dev/null &
+( rc=0; setsid -w env --default-signal=INT "$T/ebs" drill-restore 2>"$T/err" || rc=$?; echo "$rc" > "$T/sigrc" ) 2>/dev/null &
 wait_for '[[ -e "$T/slow/pg_restore.on" ]]' || fail "второй сигнал: восстановление не началось"
 pid=$(ps -o pgid= -p "$(pgrep -fo -- "/bash $T/ebs drill-restore")" | tr -d ' ')
 echo 2 > "$T/slow/dropdb"; rm -f "$T/slow/dropdb.on"; kill -TERM -- "-$pid"

@@ -147,7 +147,7 @@ Echo AI requests a META verification token, places it on the customer's website 
 | Подтверждаем и добавляем сайт, ничего не удаляем | `google_site.Pass.work`, `test_google_whitelist.py` |
 | Списки сайтов и ресурсов не сохраняем, фразы и посетителей не читаем | `google_api.py` (`dimensions` только `date` и `page`) |
 | Числа по дням, статьям и страницам, отчеты и подсказки | `metric_days.py`, `fresh_numbers.py`, `article_results.py`, `article_days.py`, `page_watch.py`, `weekly_report.py`, `monthly_report.py`, `weekly_signals.py`, `article_review.py` |
-| Сами меняем заголовки слабых страниц с отдельного разрешения; числа до и после стираются при отключении | `page_improve.py`, `page_edit.auto_allowed`, `page_watch_gate.forget` (решение 1609) |
+| Сами меняем заголовки слабых страниц с отдельного разрешения; числа до и после стираются при отключении | `page_improve.py`, `page_edit.auto_allowed`, `site_edit.auto_allowed`, `page_watch_gate.forget` (решения 1609 и __PR__) |
 | В нейросети не уходят, на выбор тем не влияют | `generation_input.py`; `page_improve.tasks` отдает тексты страниц подряд, без чисел и выбора; `article_review.topic_feedback` и `page_feedback` считают только по Метрике |
 | Чисел Google в Telegram нет | `notify/report.py` |
 | Ведущий сотрудник видит числа, если доступ дан по ссылке | владелец такого проекта сотрудник; слова согласия `googleSeen` в `access_page.py` |

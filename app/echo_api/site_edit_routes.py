@@ -48,7 +48,8 @@ class ApproveBody(BaseModel):
 
 @router.get("")
 def get_edit(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    return se.view(db, cur.client.id, se.site_of(db, cur.client.id))
+    out = se.view(db, cur.client.id, se.site_of(db, cur.client.id))
+    return out if cur.support is None else se.hide_auto(out)
 
 
 @router.put("/permission")

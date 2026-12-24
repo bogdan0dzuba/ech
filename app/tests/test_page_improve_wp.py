@@ -356,6 +356,28 @@ def test_staff_sees_what_was_changed_and_can_bring_it_back(st):
     assert rows(st)[0].status == "stopped" and st.w.post["title"]["raw"] == "Кухни"
 
 
+def test_support_does_not_learn_which_posts_are_weak(st, web):
+    """Ни пометкой, ни журналом: правка сотрудника и правка без согласия для поддержки выглядят одинаково."""
+    from echo_api.api_routes import current
+    from echo_api.main import app
+
+    sent(st)
+    seen = {}
+    for support in (None, object()):
+        cur = SimpleNamespace(support=support, client=SimpleNamespace(id=st.cid))
+        app.dependency_overrides[current] = lambda cur=cur: cur
+        try:
+            seen[support is None] = web.get("/api/site/edit", headers={"X-Echo-Client": str(st.cid)}).json()
+        finally:
+            del app.dependency_overrides[current]
+    owner, hidden = seen[True], seen[False]
+    assert owner["edits"][0]["auto"] is True and hidden["edits"][0]["auto"] is False
+    assert {"proposed", "approved"} <= {e["action"] for e in owner["journal"]}
+    assert [e["action"] for e in hidden["journal"] if e["edit_id"]] == [
+        e["action"] for e in owner["journal"] if e["edit_id"] and e["action"] not in ("proposed", "approved")]
+    assert "auto" not in str(hidden["journal"]) and hidden["journal"]
+
+
 # ---------- какие записи ----------
 
 def published(e, slug="nasha", **kw):

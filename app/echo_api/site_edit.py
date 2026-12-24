@@ -335,7 +335,6 @@ def _require_wordpress(site: Site | None) -> Site:
 _BY_OWNER = and_(SiteEdit.publication_id.is_not(None), ~SiteEdit.auto)  # правки, которые согласует владелец
 
 
-
 def set_permission(db: Session, *, client_id, site: Site | None, user_id, on: bool, seen: str | None = None) -> None:
     """Включить или выключить функцию. Включить можно только для сайта на WordPress с действующим доступом.
     seen: адрес сайта, который человек видел, когда разрешал; без него или с другим не включаем (Issue #1495).
@@ -1294,9 +1293,19 @@ def edit_view(e: SiteEdit, permission: bool, staff: bool = False) -> dict:
     }
 
 
+_STARTED = ("proposed", "approved", "rejected", "limit", "rollback_start", "check_start")
+
+
 def event_view(ev: SiteEditEvent) -> dict:
     return {"at": _iso(ev.at), "edit_id": str(ev.edit_id) if ev.edit_id else None, "actor": ev.actor_role,
             "action": ev.action, "outcome": ev.outcome, "detail": ev.detail or {}}
+
+
+def hide_auto(out: dict) -> dict:
+    """Ответ view для поддержки. Правка без согласия значит, что запись слабая по числам Google, а их поддержка не видит
+    (решение 110). Кто начал правку, видно и по журналу, поэтому этих строк в нем нет ни у одной."""
+    return {**out, "edits": [{**e, "auto": False} for e in out["edits"]],
+            "journal": [ev for ev in out["journal"] if ev["action"] not in _STARTED]}
 
 
 def view(db: Session, client_id, site: Site | None, *, staff: bool = False) -> dict:

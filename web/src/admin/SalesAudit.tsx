@@ -120,7 +120,7 @@ export default function SalesAudit() {
         </form>
         <p className="small faint" style={{ margin: 0 }}>
           Проверка идет до нескольких минут, страницу можно закрыть. В отчете: оценка сайта, что мешает поиску и нейросетям, что исправить.
-          Мест в поиске, ответов нейросетей и конкурентов в нем нет.
+          Это технический отчет: спроса, мест в поиске, ответов нейросетей и конкурентов в нем нет.
         </p>
         {error !== null && <Banner kind="crit">{salesAuditErrorText(error.e, error.pdf)}</Banner>}
       </section>

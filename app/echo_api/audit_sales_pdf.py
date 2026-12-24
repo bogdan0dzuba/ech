@@ -171,10 +171,13 @@ def _gaps(checks: list, pages: dict | None) -> list[str]:
     return out
 
 
-def _verdict(counts: dict, gaps: list[str]) -> tuple[str, str]:
+def _verdict(counts: dict, gaps: list[str], pages: dict | None) -> tuple[str, str]:
     head, text = _verdict_seen(counts, bool(gaps))
     if gaps:
         text += " Проверить не удалось: %s%s." % (", ".join(gaps[:4]), " и другое" if len(gaps) > 4 else "")
+    checked, total = (pages or {}).get("checked") or 0, (pages or {}).get("total") or 0
+    if checked and total > checked:  # охват стоит рядом с выводом: на большом сайте смотрим не все
+        text += " Смотрели %d %s из %d найденных." % (checked, _word(checked, "страницу", "страницы", "страниц"), total)
     return head, text
 
 
@@ -257,7 +260,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
         return "%d из 100" % value if isinstance(value, int) else "Нет данных"
 
     # 1. Главный вывод
-    head, text = _verdict(counts, _gaps(checks, pages))
+    head, text = _verdict(counts, _gaps(checks, pages), pages)
     problems = sum(counts.get(k) or 0 for k in ("errors", "warnings", "info"))
     findings = _findings(checks, issues)
     total = (pages or {}).get("total") or checked
@@ -285,7 +288,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
 
     def to_fix(group):
         out = []
-        for c in checks:
+        for c in sorted(checks, key=lambda c: RANK.get(c.get("severity") or "info", 3)):
             if c.get("group") == group and c["status"] == "problem":
                 block = [Paragraph(_t(c["summary"]), CARD_T)]
                 if c.get("detail"):
@@ -306,7 +309,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
         Paragraph(title("site", "Поиску мешают настройки сайта", "Проверить удалось не все настройки",
                         "Настройки сайта можно улучшить", "Настройки сайта поиску не мешают", blind_site), H1),
         Paragraph("Может ли робот открыть сайт, прочитать его и найти все страницы.", LEAD),
-        _table(("Проверка", "Итог", "Что увидели"), check_rows("site"), (0.38, 0.17, 0.45)), *to_fix("site")]))
+        _table(("Как должно быть", "Итог", "Что увидели"), check_rows("site"), (0.38, 0.17, 0.45)), *to_fix("site")]))
     geo = check_rows("geo")
     if geo:
         blind_geo = (scores.get("geo") or {}).get("value") is None  # данных мало для оценки
@@ -314,7 +317,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
             Paragraph(title("geo", "Нейросетям трудно прочитать сайт", "Проверить готовность к нейросетям не удалось",
                             "Нейросети читают сайт, есть что улучшить", "Нейросети могут прочитать сайт", blind_geo), H1),
             Paragraph("Нейросети с поиском отвечают по страницам, которые смогли открыть и понять. Проверяем это условие.", LEAD),
-            _table(("Проверка", "Итог", "Что увидели"), geo, (0.38, 0.17, 0.45)), *to_fix("geo"), Spacer(1, 10),
+            _table(("Как должно быть", "Итог", "Что увидели"), geo, (0.38, 0.17, 0.45)), *to_fix("geo"), Spacer(1, 10),
             _box([Paragraph("Чего этот отчет не показывает", CARD_T),
                   Paragraph("Упоминают ли компанию Алиса, GigaChat и ChatGPT, на каких местах сайт стоит в Яндексе и Google и кто "
                             "конкуренты. Эти замеры делаются отдельно, здесь их нет.", CELL)])]))

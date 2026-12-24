@@ -341,6 +341,22 @@ def test_pdf_orders_findings_and_shows_examples(draw):
     assert "Поиску мешают настройки сайта" in out and "Нейросети могут прочитать сайт" in out
 
 
+def test_pdf_names_coverage_next_to_the_verdict(draw):
+    out = draw(pages={**CLEAN, "checked": 100, "total": 540}, scores=GEO)
+    assert "Техническая основа в порядке" in out and "Смотрели 100 страниц из 540 найденных." in out
+
+
+def test_pdf_whole_site_needs_no_coverage_note(draw):
+    assert "Смотрели" not in draw(pages=CLEAN, scores=GEO)
+
+
+def test_pdf_cards_go_from_errors_to_advice(draw):
+    out = draw([check("map", status="problem", severity="warning", detail="Про карту"),
+                check("noindex", status="problem", severity="error", detail="Про запрет"), check("g", "geo")], pages=CLEAN, scores=GEO)
+    assert out.index("Про запрет") < out.index("Про карту")
+    assert "Как должно быть" in out
+
+
 def test_pdf_survives_foreign_text(draw):
     nasty = "<b>&</para><font color='x'> " + "д" * 900
     long = ["https://a.ru/" + "x" * 3000] * 7

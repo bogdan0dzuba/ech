@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent
 import { useLocation, useNavigate } from "react-router-dom";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
+import { SiteTags } from "../ui/SiteTags";
 import { toast } from "../ui/kit";
 import type { Me, Project } from "../api/types";
 import { readableSite } from "../domain";
@@ -82,7 +83,8 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   const projects: Project[] = me.projects && me.projects.length > 0 ? me.projects : [{ id: me.client.id, name: me.client.name, slug: me.client.slug, role: me.membership_role, site_url: me.site?.url ?? null, current: true }];
-  const listed = projects.filter((p) => p.id === selected.id || !emptyOwn(me, p));
+  // тестовые внизу: рука идет к рабочим сайтам
+  const listed = projects.filter((p) => p.id === selected.id || !emptyOwn(me, p)).sort((a, b) => Number(a.test ?? false) - Number(b.test ?? false));
   const found = listed.filter((p) => siteMatches(p, query));
   const close = (refocus: boolean) => {
     setOpen(false);
@@ -173,13 +175,14 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
             // имя проекта только там, где без него два пункта не различить или сайта нет
             const extra = [
               !site ? "сайт не указан" : projects.filter((x) => domain(x) === site).length > 1 ? p.name : "",
-              p.lead ? `ведет ${p.lead}` : p.team_shared || p.role === "team_viewer" ? "общий сайт команды" : p.role === "member" ? "вы участник" : "",
+              p.lead ? "" : p.team_shared || p.role === "team_viewer" ? "общий сайт команды" : p.role === "member" ? "вы участник" : "",
             ].filter(Boolean).join(" · ");
             return (
             <button key={p.id} type="button" role="menuitemradio" aria-checked={p.id === selected.id} className="it proj-item" disabled={busy} onClick={() => void choose(p)}>
               <span className="proj-name">
                 <b>{site ?? p.name}</b>
                 {extra && <span>{extra}</span>}
+                <SiteTags test={p.test} lead={p.lead} />
                 {p.role === "owner" && p.promotion && <span>{promotionLabel[p.promotion]}</span>}
               </span>
               {p.id === selected.id && <span aria-hidden="true">✓</span>}

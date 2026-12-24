@@ -1,6 +1,6 @@
 """Правила улучшения статей и карточка редактора (Issue #859): шесть ситуаций, границы порогов, охват, честность.
 
-Все входы вымышленные. Правила это чистая функция: база нужна только тесту маршрута в админке.
+Все входы вымышленные. Правила это чистая функция, база не нужна.
 """
 import json
 import random
@@ -8,14 +8,10 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
-from fastapi.testclient import TestClient
-from helpers import ORIGIN, sign_in
 
 from echo_api import article_opportunities as ao
 from echo_api import article_results
-from echo_api import yandex_oauth as y
 from echo_api.article_opportunities import ArticleInput, Coverage, Goals, Reading, Search, Segment, Update, Window
-from echo_api.main import app
 
 START = date(2026, 10, 1)
 
@@ -388,23 +384,6 @@ def test_examples_cover_six_situations_and_coverage_cases():
     assert (cards["not_in_collection"]["status"], cards["not_in_collection"]["reason"]["code"]) == \
         ("no_data", "not_in_collection")
     assert cards["window_incomplete"]["status"] == "no_data"
-
-
-# ---------- маршрут админки ----------
-
-def test_examples_route_is_admin_only_and_synthetic(web, gw, monkeypatch):
-    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
-    sign_in(web)
-    r = web.get("/api/admin/article-opportunities/examples", headers={"Origin": ORIGIN})
-    assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
-    body = r.json()
-    assert body["synthetic"] is True and body["rules_version"] == ao.RULES_VERSION
-    assert body["thresholds"]["READ_LOW"] == ao.READ_LOW
-    assert [e["key"] for e in body["examples"]] == [k for k, _t, _i in ao.EXAMPLES]
-    gw.info = y.YandexUser("2002", "petr", "Петр")
-    other = TestClient(app, follow_redirects=False)
-    sign_in(other)
-    assert other.get("/api/admin/article-opportunities/examples").status_code == 403
 
 
 # ---------- приемка «сломай»: окна, невозможные числа, сегменты ----------

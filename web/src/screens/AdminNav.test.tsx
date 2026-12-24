@@ -66,6 +66,15 @@ describe("пункт «Ключи ИИ» в меню", () => {
     expect(screen.queryByRole("link", { name: "Здоровье сайта" })).toBeNull();
   });
 
+  it("полоса «Сайт отключен» стоит на экранах этого сайта, а в управлении ее нет", async () => {
+    const off: Me = { ...me("super_admin"), client: { id: "c", name: "К", slug: "k", site_off: { at: "2026-12-19T10:00:00Z" } } as Me["client"] };
+    await show("super_admin", undefined, off, "/analytics");
+    expect(screen.getByText(/Сайт отключен/)).toBeTruthy();
+    cleanup();
+    await show("super_admin", undefined, off, "/admin/clients");
+    expect(screen.queryByText(/Сайт отключен/)).toBeNull();
+  });
+
   it("«В управление» в шапке сайта только на узком экране: на широком эти разделы в боковой панели", async () => {
     await show("admin", undefined, undefined, "/analytics");
     expect(screen.getByRole("link", { name: "В управление" })).toBeTruthy();

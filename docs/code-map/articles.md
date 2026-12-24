@@ -2,7 +2,7 @@
 
 Назначение: Статьи в кабинете, согласование, вклад и чтение статей, улучшения, исполнитель авторских статей.
 Сервер: `articles_routes` `article_*` `author_admission` `content_admission` `content_input` `queries_export`
-Кабинет: `screens/Article*` `screens/articles/` `admin/ArticleRules*`
+Кабинет: `screens/Article*` `screens/articles/`
 Документы: `CABINET.md` `CONTENT-QUALITY.md` `CONTENT-GENERATION.md` `AUTHOR-CYCLE.md` `AUTHOR-RUN.md` `CONTENT-REPO.md` `ARTICLE-MEDIA.md`
 Тесты: `test_articles_api` `test_article_*` `test_author_*` `test_content_*` `test_delivery_*`
 

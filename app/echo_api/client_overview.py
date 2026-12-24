@@ -155,17 +155,23 @@ def empty_staff_ids(db: Session) -> set[uuid.UUID]:
     return {cid for cid, owner in owners(db, ids).items() if owner["is_staff"] and owner["members"] == 1}
 
 
+def not_client_ids(db: Session) -> set[uuid.UUID]:
+    """Проекты, по которым команде нечего делать: пустые проекты сотрудников и тестовые."""
+    return empty_staff_ids(db) | set(db.scalars(select(Client.id).where(Client.test.is_(True))))
+
+
 NEW_DAYS = 7
 
 
 def new_clients(db: Session) -> int:
     """Сколько проектов клиентов создано за последние NEW_DAYS дней: среди владельцев есть не сотрудник, проект не
-    внутренний и не закрыт. Правило то же, что у `client_progress._staff_runs`: клиент со вторым владельцем-сотрудником
+    внутренний, не тестовый и не закрыт. Правило то же, что у `client_progress._staff_runs`: клиент со вторым владельцем-сотрудником
     остается клиентом. Число стоит в заголовке свернутого списка (Issue #1206, замечание 31), от поиска не зависит."""
     return db.scalar(
         select(func.count(Client.id.distinct())).join(Membership, Membership.client_id == Client.id)
         .join(AppUser, AppUser.id == Membership.user_id)
         .where(Client.created_at >= datetime.now(UTC) - timedelta(days=NEW_DAYS), Client.internal.is_(False),
+               Client.test.is_(False),
                or_(Client.status.is_(None), Client.status.not_in(("closed", "deleted"))),
                Membership.role == "owner", AppUser.platform_role == "client")) or 0
 
@@ -258,7 +264,8 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
     infos = stage_mod.stages(db, ids, pc.states)
     pack = plans(db, ids)
     dups = duplicates(db, ids)
-    internal = set(db.scalars(select(Client.id).where(Client.id.in_(ids), Client.internal.is_(True)))) if ids else set()
+    marks = {cid: (internal, test) for cid, internal, test in db.execute(
+        select(Client.id, Client.internal, Client.test).where(Client.id.in_(ids)))} if ids else {}
     rows = []
     for cid, name, slug, created, status, url in base:
         info = infos[cid]
@@ -270,7 +277,8 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
             "last_activity_at": owner["last_activity_at"] if owner else None,
             "owner_state": owner["email_state"] if owner else cc.OWNER_ABSENT,
             "duplicates": [str(d) for d in dups.get(cid, [])],
-            "internal": cid in internal, "commerce": commerce_of(status, cid in internal, pack.get(cid)),
+            "internal": marks[cid][0], "test": marks[cid][1],
+            "commerce": commerce_of(status, marks[cid][0], pack.get(cid)),
         })
     return rows
 

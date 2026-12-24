@@ -11,6 +11,7 @@ import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeysModel";
 import { PlanCell, PublishBadge, Sources, StageBadge } from "./parts";
 import { useClientPayments } from "./useClientPayments";
 import { useTariffs } from "./useTariffs";
+import { SiteTags } from "../../ui/SiteTags";
 import { activityText, domainOf, loginText, OWNER_STATE, ownerStateOf, STAGE, STAGES, whenText } from "./view";
 
 import "../../styles/clients.css";
@@ -26,6 +27,9 @@ const SORTS: { id: string; label: string; sort: NonNullable<AdminClientsQuery["s
   { id: "stage:asc", label: "По этапу аналитики: с начала", sort: "stage", dir: "asc" },
   { id: "stage:desc", label: "По этапу аналитики: подключенные сверху", sort: "stage", dir: "desc" },
 ];
+
+/** Параметры списка в адресе: ссылка с любым из них ведет на вкладку «Все клиенты» (`tab=all`). */
+export const LIST_PARAMS = ["q", "stage", "problem", "no_email", "dup", "sort", "page"];
 
 /**
  * Список клиентов (раздел «Клиенты», админка): основное сразу, подробности в карточке. Поиск, фильтры и сортировка
@@ -57,6 +61,7 @@ export default function ClientsList({ onLoaded }: { onLoaded?: (data: AdminClien
       else next.set(k, v);
     }
     if (!keepPage) next.delete("page");
+    next.set("tab", "all");
     setParams(next, { replace: true });
   };
   useEffect(() => {
@@ -79,7 +84,7 @@ export default function ClientsList({ onLoaded }: { onLoaded?: (data: AdminClien
   const filtered = urlQ !== "" || stage !== null || problem || noEmail || dup;
   const reset = () => {
     setTyped("");
-    setParams(new URLSearchParams(), { replace: true });
+    patch(Object.fromEntries(LIST_PARAMS.map((k) => [k, null])));
   };
 
   if (q.status === "error") {
@@ -167,7 +172,7 @@ export default function ClientsList({ onLoaded }: { onLoaded?: (data: AdminClien
               </thead>
               <tbody>
                 {data.items.map((c) => (
-                  <Row key={c.id} c={c} payments={payments} tariffs={tariffs} />
+                  <Row key={c.id} c={c} mine={me?.projects?.some((p) => p.id === c.id && p.role === "owner") ?? false} payments={payments} tariffs={tariffs} />
                 ))}
               </tbody>
             </table>
@@ -186,7 +191,7 @@ export default function ClientsList({ onLoaded }: { onLoaded?: (data: AdminClien
   );
 }
 
-function Row({ c, payments, tariffs }: { c: AdminClient; payments: ReturnType<typeof useClientPayments>; tariffs: ReturnType<typeof useTariffs> }) {
+function Row({ c, mine, payments, tariffs }: { c: AdminClient; mine: boolean; payments: ReturnType<typeof useClientPayments>; tariffs: ReturnType<typeof useTariffs> }) {
   const domain = domainOf(c.site_url);
   const o = c.owner;
   const ownerState = ownerStateOf(c);
@@ -197,9 +202,12 @@ function Row({ c, payments, tariffs }: { c: AdminClient; payments: ReturnType<ty
     <tr>
       <td className="card-title" data-label="Клиент">
         <span className="stack cl-tight">
-          <Link to={`/admin/clients/${c.id}`} className="cl-name">{c.name}</Link>
+          {/* Крупно сайт: имя проекта часто повторяет почту или адрес */}
+          <Link to={`/admin/clients/${c.id}`} className="cl-name">{domain ?? c.name}</Link>
           {c.domain_move ? <Badge tone="warn">{c.domain_move === "pending" ? "Ожидает выдачи" : "Переход отменен"}</Badge>
-            : <span className="small muted">{domain ?? "сайт не указан"}</span>}
+            : domain === null ? <span className="small muted">сайт не указан</span>
+            : domainOf(c.name) !== domain && <span className="small muted">{c.name}</span>}
+          <SiteTags test={c.test} internal={c.internal} lead={!mine && c.owner?.is_staff ? c.owner.name ?? "коллега" : undefined} />
           {(c.duplicates?.length ?? 0) > 0 && (
             <Link to={`/admin/clients/${c.id}#dups`} className="xs cl-dup" title="Тот же сайт есть у другого клиента. Сравнение и как решить: в карточке.">
               <Badge tone="warn">Возможный дубль</Badge>

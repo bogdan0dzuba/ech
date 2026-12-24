@@ -29,6 +29,7 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
   const [pauseAsk, setPauseAsk] = useState(false);
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState(false);
+  const [testBusy, setTestBusy] = useState(false);
   const [panel, setPanel] = useState<"brief" | "package" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(null);
   const [baselineNow, setBaselineNow] = useState<AdminClient["baseline"] | null>(null);
   const baseline = baselineNow ?? c.baseline;
@@ -47,6 +48,18 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
       setError(aiKeyErrorText(e));
     } finally {
       setPauseBusy(false);
+    }
+  }
+  async function setTest(test: boolean) {
+    setTestBusy(true);
+    setError(null);
+    try {
+      await api.setClientTest(c.id, test);
+      onChanged();
+    } catch (e) {
+      setError(aiKeyErrorText(e));
+    } finally {
+      setTestBusy(false);
     }
   }
   async function openSupport() {
@@ -88,6 +101,16 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
             Войти как поддержка
           </button>
         )}
+      </div>
+
+      <div className="cl-action">
+        <div>
+          <b>Тестовый проект</b>
+          <p className="small muted">{c.test ? "Отмечен: стоит отдельно от клиентов, в «Что стоит» не попадает." : "Отметьте, если это не клиент: сайт встанет отдельно и не попадет в «Что стоит»."} Работу сайта метка не меняет.</p>
+        </div>
+        <button className="btn sm" disabled={testBusy} onClick={() => void setTest(!c.test)}>
+          {testBusy ? "Сохраняем…" : c.test ? "Снять метку" : "Отметить тестовым"}
+        </button>
       </div>
 
       <div className="cl-action">

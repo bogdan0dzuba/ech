@@ -17,7 +17,8 @@
   раньше, чем через `RETRY_FAILED` (приемка PR 964, С1);
 - сообщение собирается по пределу длины `alerts.MAX_TEXT`: доставленными отмечаются только вошедшие строки (С2).
 Клиент с остановленным обслуживанием (`service_hold`: пауза, закрытие, удаление, сайт отключен) не оповещается: его
-открытые застои закрываются.
+открытые застои закрываются. Так же и с проектами, которые не клиенты: тестовыми и пустыми проектами сотрудников
+(`client_overview.not_client_ids`).
 Если ход работы клиента не посчитался (`progress.build` упал), это свой застой `progress_failed` за командой с порогом
 24 часа и одним сообщением (Issue #1271): иначе клиент, у которого расчет падает всегда, молчал бы. Уже открытые
 застои его шагов при этом не меняются и не присылаются; первый удачный расчет закрывает `progress_failed`.
@@ -46,7 +47,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, domain_moves, service_hold, tg_format
+from echo_api import alerts, client_overview, domain_moves, service_hold, tg_format
 from echo_api import client_progress as progress
 from echo_api.models import Client, PlatformAuditLog, Site
 
@@ -139,10 +140,11 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
     known = open_stalls(db)
     due = []
     unissued = domain_moves.unissued_ids(db)  # карточка переноса домена без владельца: работы по ней еще нет
+    skip = client_overview.not_client_ids(db)
     clients = db.execute(select(Client.id, Client.slug).order_by(Client.created_at, Client.id)).all()
     for cid, slug in clients:
         mine = {step: v for (obj, step), v in known.items() if obj == str(cid)}
-        why = "domain_move" if cid in unissued else None
+        why = "domain_move" if cid in unissued else "not_client" if cid in skip else None
         if why is None and service_hold.service_hold(db, cid) is not None:
             why = "service_hold"
         if why is not None:
@@ -308,15 +310,17 @@ def queue(db: Session, moment: datetime) -> list[dict]:
     known = open_stalls(db)
     if not known:
         return []
-    ids = {obj for obj, _ in known}
-    clients = {str(cid): (name, slug) for cid, name, slug in db.execute(
-        select(Client.id, Client.name, Client.slug).where(Client.id.in_([uuid.UUID(i) for i in ids])))}
+    # метку «тестовый» видно в очереди сразу, не дожидаясь ближайшего расчета
+    ids = {obj for obj, _ in known} - {str(cid) for cid in client_overview.not_client_ids(db)}
+    clients = {str(cid): (name, slug, url) for cid, name, slug, url in db.execute(
+        select(Client.id, Client.name, Client.slug, Site.url).outerjoin(Site, Site.client_id == Client.id)
+        .where(Client.id.in_([uuid.UUID(i) for i in ids])))}
     out = []
     for (obj, step), v in known.items():
         if obj not in clients:
             continue
-        name, slug = clients[obj]
-        out.append({"client_id": obj, "client_name": name, "slug": slug, "step": step,
+        name, slug, url = clients[obj]
+        out.append({"client_id": obj, "client_name": name, "slug": slug, "site_url": url, "step": step,
                     "title": progress.TITLES.get(step, PROGRESS_FAILED_TITLE), "text": v["text"], "who": v["who"],
                     "since": v["since"].isoformat(),
                     "hours": max(0, int((moment - v["since"]).total_seconds() // 3600))})
@@ -348,8 +352,8 @@ def digest_message(items: list[dict], no_site: frozenset = frozenset()) -> str:
         rest = "Показаны %d самых давних, еще пунктов: %d." % (len(shown), len(items) - len(shown))
         lines += ["", rest]
         rich.append("<p>%s</p>" % rest)
-    lines.append("Все пункты: админка, «Ждет решения».")
-    return tg_format.Alert("\n".join(lines), "".join(rich), ("Открыть «Ждет решения»", "/admin/attention"))
+    lines.append("Все пункты: админка, «Клиенты», «Что стоит».")
+    return tg_format.Alert("\n".join(lines), "".join(rich), ("Открыть «Что стоит»", "/admin/clients?tab=stalls"))
 
 
 def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_set) -> Counter:

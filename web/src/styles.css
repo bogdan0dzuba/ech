@@ -129,6 +129,7 @@ textarea.input { min-height: 84px; resize: vertical; }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
 .badge.crit { background: var(--crit-soft); color: var(--crit); }
 .badge.accent { background: var(--accent-soft); color: var(--accent); }
+.site-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .demo-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 5px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--demo); background: var(--demo-bg); border: 1px dashed var(--demo-line); white-space: nowrap; }
 .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border-radius: var(--pill); border: 1px solid var(--line-strong); background: var(--surface); font-size: 13px; cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }

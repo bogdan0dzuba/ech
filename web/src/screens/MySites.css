@@ -247,3 +247,15 @@
     min-height: 36px;
   }
 }
+/* Клиент, которого ведет коллега: цвет слева и метка «Ведет ...», чтобы не путать со своими сайтами. */
+.my-sites .site-led {
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--accent);
+}
+.my-sites .site-tests > summary {
+  cursor: pointer;
+}
+.my-sites .site-tests > summary h3 {
+  display: inline;
+  margin-right: 0.5rem;
+}

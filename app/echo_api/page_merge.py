@@ -33,7 +33,7 @@ from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import access, page_trials, site_blog
+from echo_api import access, page_trials, repo_reach, site_blog
 from echo_api import page_edit as pe
 from echo_api.models import (
     AppUser,
@@ -235,6 +235,8 @@ def _require_on(db: Session, client_id, staff: bool) -> Any:
         raise Refused(stopped)
     if not enabled(db, site.id):
         raise Refused("staff_not_allowed" if staff else "permission_off")
+    if repo_reach.merges_stopped(db, client_id):
+        raise Refused("site_keeps_pages")
     return site
 
 
@@ -793,7 +795,7 @@ def _pick(db: Session, client_id, site_id) -> tuple[list[PageMergeItem], str]:
                            .order_by(PageMergeItem.id).limit(BATCH)))
     if back:
         return back, "rollback"
-    if _blocker(db, site_id) is not None or not enabled(db, site_id):
+    if _blocker(db, site_id) is not None or not enabled(db, site_id) or repo_reach.merges_stopped(db, client_id):
         return [], ""
     left = MAX_PER_DAY - _used_today(db, site_id)
     trial, waiting = _Trial(db, client_id), []
@@ -1033,6 +1035,8 @@ class _Pass:
                 trial = _Trial(self.db, self.batch.client_id)
                 if any(trial.holds(i.url, i.target_url) for i in self.items):
                     return "trial_running"
+                if repo_reach.merges_stopped(self.db, self.batch.client_id):
+                    return "site_keeps_pages"
         except Refused as e:
             return e.code
         finally:
@@ -1250,6 +1254,9 @@ class _Pass:
                 if old or stop in ("permission_off", "trial_running"):  # согласия больше нет: открытым PR не держим
                     repo.withdraw(number, batch.mark)
                     return self._close("closed", "pr_old" if old else stop)
+                if stop == "site_keeps_pages" and self._return_waits():  # возврат страниц остановка не держит
+                    repo.withdraw(number, batch.mark)
+                    return self._undo("return_first")
                 if stop is not None:
                     return self._wait(stop)
                 res = repo.merge_batch(number, mark=batch.mark, changes=changes, title=_pull_text(batch, self.items)[0],
@@ -1462,7 +1469,7 @@ def _batch_view(batch: PageMergeBatch, count: int) -> dict:
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-merge. Ни сайт, ни GitHub не вызываются."""
     out: dict[str, Any] = {"available": False, "reason": None, "enabled": False,
-                           "version": PERMISSION_VERSION, "repo": None, "site_url": None, "paused": None,
+                           "version": PERMISSION_VERSION, "repo": None, "site_url": None, "paused": None, "reach": None,
                            "limits": {"rows": MAX_ROWS, "open": MAX_OPEN, "batch": BATCH, "per_day": MAX_PER_DAY,
                                       "section_max": page_section.MAX_SECTION},
                            "items": [], "batches": []}
@@ -1472,6 +1479,7 @@ def view(db: Session, client_id) -> dict:
         repo = shown.lower()
         out["repo"], out["site_url"] = shown, site.url if site is not None else None
         out["available"], out["reason"] = True, _stopped(db, client_id)
+        out["reach"] = repo_reach.view(db, client_id)
     except Refused as e:
         out["reason"] = e.code
     if site is None:

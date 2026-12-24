@@ -265,6 +265,29 @@ def test_run_prefixes_scan_counters(web, db, fake):  # noqa: F811
     assert not repo_health.failed(counts)
 
 
+def test_reach_check_runs_daily_within_the_common_deadline(web, db, fake, monkeypatch):  # noqa: F811
+    from collections import Counter
+
+    from echo_api import repo_reach
+
+    seen, at, gw = [], time.monotonic(), app_gh.get_gateway()
+
+    def run_all(deadline, deps, notify):
+        seen.append(round(deadline - at, -1))
+        assert deps.gateway() is gw
+        return Counter(bad=1, alert_failed=1)
+
+    monkeypatch.setattr(repo_reach, "run_all", run_all)
+    checker = repo_access.Checker(transport=fake.transport(), app=gw)
+    for until in (None, at + 50, at + 9000):
+        counts = repo_health.run(session_factory(), checker, gw, Notes(), reach_until=until)
+        assert (counts["reach_bad"], counts["reach_alert_failed"]) == (1, 1) and repo_health.failed(counts)
+    assert seen == [repo_health.REACH_LIMIT, 50, repo_health.REACH_LIMIT]
+    assert not repo_health.failed({"ok": 1, "reach_bad": 1, "reach_later": 1})  # отказ и сбой сети прогон не роняют
+    monkeypatch.setattr(repo_reach, "run_all", lambda *a: 1 / 0)
+    assert repo_health.run(session_factory(), checker, gw, Notes())["reach_error"] == 1
+
+
 def test_deletion_revoke_of_app_access_says_client_must_remove_app(web, db, fake):  # noqa: F811
     """Удаление данных: у доступа через приложение отзывать нечего, итог erased_client_must_revoke, а не
     not_confirmed (Issue #824, п. 4); у нас привязка стерта."""
@@ -292,8 +315,11 @@ def test_token_health_main_runs_repo_health_and_reports_failure(monkeypatch, cap
         monkeypatch.setattr("echo_api.%s.run" % mod, lambda *a, **k: Counter())
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
-    monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: Counter(ok=2, app_installations=1))
+    until = []
+    monkeypatch.setattr("echo_api.repo_health.run",
+                        lambda *a, reach_until: until.append(reach_until) or Counter(ok=2, app_installations=1))
     assert token_health.main() == 0
+    assert 0 < until[0] - time.monotonic() <= token_health.METRICS_DEADLINE
     assert "итог сверки репозиториев: app_installations=1, ok=2" in capsys.readouterr().out
     monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: Counter(app_scan_failed=1))
     assert token_health.main() == 1

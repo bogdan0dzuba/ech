@@ -312,6 +312,7 @@ import {
   type PageEditPage,
   type PageEditState,
   type PageEditStatus,
+  type SiteReach,
   type PageMergeApi,
   type PageMergeBatch,
   type PageMergeItem,
@@ -2568,13 +2569,21 @@ const githubUrl = (v: unknown): string | null => (typeof v === "string" && /^htt
 
 const linkText = (r: Record<string, unknown>) => ({ mode: r.mode === "line" ? ("line" as const) : ("wrap" as const), text: str(r.text), before: str(r.before), after: str(r.after) });
 
+/** Непонятный ответ не останавливает и не разрешает: null, решает все равно сервер. */
+function siteReach(v: unknown): SiteReach | null {
+  if (!isRec(v)) return null;
+  const edits = (["ok", "one", "stopped"] as const).find((x) => x === v.edits), merges = (["ok", "stopped"] as const).find((x) => x === v.merges);
+  if (!edits || !merges) return null;
+  return { edits, merges, match: (["yes", "part", "no"] as const).find((x) => x === v.match) ?? "unknown", pages: nonNegOrNull(v.pages), missing: nonNegOrNull(v.missing), checked_at: strOrNull(v.checked_at) };
+}
+
 /** Правка вышедших страниц (Issue #1359). Правка с неизвестным состоянием пропускается: показать ее честно нельзя. */
 export function normalizePageEdit(raw: unknown): PageEditState {
   const r = asObj(raw);
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.edits)) throw new ApiRequestError("bad_response", 502);
   const limits = isRec(r.limits) ? r.limits : {};
   return {
-    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, staff: r.staff === true, renew: r.renew === true, version: strOrNull(r.version), repo: strOrNull(r.repo), site_url: strOrNull(r.site_url), url_pattern: httpUrl(r.url_pattern),
+    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, staff: r.staff === true, renew: r.renew === true, version: strOrNull(r.version), repo: strOrNull(r.repo), site_url: strOrNull(r.site_url), url_pattern: httpUrl(r.url_pattern), reach: siteReach(r.reach),
     limits: { per_day: finiteOrNull(limits.per_day) ?? 10, title_max: finiteOrNull(limits.title_max) ?? 200, description_max: finiteOrNull(limits.description_max) ?? 500 },
     edits: recs(r.edits).filter((e) => httpUrl(e.url) && typeof e.id === "string" && PAGE_EDIT_STATUSES.includes(e.status as PageEditStatus)).map((e): PageEditItem => ({
       id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),
@@ -2598,7 +2607,7 @@ export function normalizePageMerge(raw: unknown): PageMergeState {
   const l = r.limits;
   return {
     available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, version: strOrNull(r.version), repo: strOrNull(r.repo), site_url: strOrNull(r.site_url),
-    paused: isRec(r.paused) && typeof r.paused.error === "string" ? { error: r.paused.error } : null,
+    paused: isRec(r.paused) && typeof r.paused.error === "string" ? { error: r.paused.error } : null, reach: siteReach(r.reach),
     limits: { rows: finiteOrNull(l.rows) || 10, open: finiteOrNull(l.open) ?? 300, batch: finiteOrNull(l.batch) ?? 20, per_day: finiteOrNull(l.per_day) ?? 40, section_max: finiteOrNull(l.section_max) ?? 6000 },
     items: recs(r.items).filter((i) => httpUrl(i.url) && typeof i.id === "string" && (i.target === null || httpUrl(i.target)) && PAGE_MERGE_STATUSES.includes(i.status as PageMergeStatus)).map((i): PageMergeItem => ({
       id: str(i.id), batch: strOrNull(i.batch), url: str(i.url), title: str(i.title), target: strOrNull(i.target), target_title: strOrNull(i.target_title),

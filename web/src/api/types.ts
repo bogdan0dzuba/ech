@@ -2923,6 +2923,17 @@ export interface PageEditItem {
 }
 /** Что человек видел, когда разрешал: версия текста, репозиторий и адрес сайта. */
 export interface SeenPermission { version: string; repo: string | null; site_url: string | null }
+/** Дойдет ли правка до сайта (docs/SITE-REPO.md, раздел 3б). edits one: из очереди уходит одна правка, пока сайт ее не покажет.
+ *  checked_at null: проверки еще не было. pages и missing: страниц раздела статей в карте сайта и сколько из них без файла. */
+export type ReachState = "yes" | "part" | "no" | "unknown";
+export interface SiteReach {
+  edits: "ok" | "one" | "stopped";
+  merges: "ok" | "stopped";
+  match: ReachState;
+  pages: number | null;
+  missing: number | null;
+  checked_at: string | null;
+}
 export interface PageEditState {
   available: boolean;
   reason: string | null;
@@ -2936,6 +2947,7 @@ export interface PageEditState {
   repo: string | null;
   site_url: string | null;
   url_pattern: string | null;
+  reach?: SiteReach | null;
   limits: { per_day: number; title_max: number; description_max: number };
   edits: PageEditItem[];
 }
@@ -2989,6 +3001,7 @@ export interface PageMergeState {
   site_url: string | null;
   /** Очередь ждет решения человека: error это код причины. */
   paused: { error: string } | null;
+  reach?: SiteReach | null;
   limits: { rows: number; open: number; batch: number; per_day: number; section_max: number };
   items: PageMergeItem[];
   batches: PageMergeBatch[];

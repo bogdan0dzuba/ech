@@ -476,16 +476,18 @@ def test_publisher_audit_and_site_row(db):
 
 # ---------- админка: формат ----------
 
-def test_admin_sets_format_and_sees_no_token(admin, db):  # noqa: F811
+def test_admin_sets_format_and_sees_no_token(admin, db, monkeypatch):  # noqa: F811
+    asked = []  # после подтверждения формата проверяем, дойдут ли правки до сайта (Issue #1584)
+    monkeypatch.setattr("echo_api.repo_reach.check_later", asked.append)
     cid, _ = setup_client(db, confirm=False)
     h = {"Origin": ORIGIN}
     r = admin.get("/api/admin/clients/%s/repo-access" % cid)
     assert r.status_code == 200 and r.json()["status"] == "no_format" and "token_mask" not in r.json()
     bad = admin.put("/api/admin/clients/%s/repo-access/format" % cid, headers=h,
                     json={"format": {**FORMAT, "dir": "../x"}})
-    assert bad.status_code == 422 and bad.json() == {"error": "format", "code": "format_dir"}
+    assert bad.status_code == 422 and bad.json() == {"error": "format", "code": "format_dir"} and asked == []
     ok = admin.put("/api/admin/clients/%s/repo-access/format" % cid, headers=h, json={"format": FORMAT})
-    assert ok.status_code == 200 and ok.json()["status"] == "active" and TOKEN not in ok.text
+    assert asked == [cid] and ok.status_code == 200 and ok.json()["status"] == "active" and TOKEN not in ok.text
     assert admin.get("/api/admin/clients/not-a-uuid/repo-access").status_code == 404
 
 

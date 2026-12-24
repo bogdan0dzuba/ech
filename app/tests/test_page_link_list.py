@@ -7,6 +7,7 @@ from sqlalchemy import select, text, update
 from test_page_edit import PATH, SEEN, H, again, approve, cabinet, fresh, slot  # noqa: F401
 from test_page_links import FILE, TARGET, TOPIC, LinkDeps, link_env, propose, refused, watch
 from test_publisher import make_client
+from test_repo_reach_run import verdict
 from test_site_repo_publisher import SITE
 
 from echo_api import page_edit as pe
@@ -147,6 +148,7 @@ def test_two_searches_at_once_leave_one_link(st, monkeypatch):
 # ---------- согласие ----------
 
 def test_one_consent_puts_all_links_in_turn(st, monkeypatch):
+    verdict(st.db, st.cid, updates="yes")  # сборка меняет страницы: проверено (repo_reach)
     edits = listed(st, 5)
     assert len({x.url for x in edits}) == 5
     st.deps.built = False
@@ -161,6 +163,20 @@ def test_one_consent_puts_all_links_in_turn(st, monkeypatch):
     assert states(st) == {"verified": 5} and len(st.gh.merges) == 5
     journal = st.db.scalars(select(AuditLog).where(AuditLog.action == "page_edit.approved")).all()
     assert [j.detail for j in journal] == [{"listed": 5}] * 5
+
+
+def test_unproven_site_gets_one_link_first(st):
+    """Меняет ли выкладка страницы, неизвестно (repo_reach): остальные ждут, пока сайт не покажет первую."""
+    edits = listed(st, 4)
+    st.deps.built = False
+    st.deps.shown = dict(st.gh.branches["main"]["files"])
+    agree(st, edits)
+    sweep(st)
+    assert len(st.gh.merges) == 1 and states(st) == {"merged": 1, "queued": 3}
+    st.deps.built = True
+    for _ in range(3):
+        sweep(st)
+    assert states(st) == {"verified": 4}
 
 
 def test_daily_limit_holds_the_queue(st, monkeypatch):

@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from echo_api import access, repo_access, repo_suggest
+from echo_api import access, repo_access, repo_reach, repo_suggest
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.publishing.repo_format import FormatError
@@ -62,6 +62,7 @@ def repo_access_format(client_id: str, body: FormatIn, admin: Admin = Depends(re
     except repo_access.ConnectError as exc:
         db.rollback()
         return reply({"error": exc.code}, exc.status)
+    repo_reach.check_later(cid)
     return reply(_view(db, cid))
 
 

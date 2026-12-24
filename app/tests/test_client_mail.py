@@ -353,9 +353,158 @@ def report_mail(monkeypatch):
     monkeypatch.setenv("ECHO_REPORT_MAIL", "on")
 
 
+def report_world(db, **kw):
+    """Владелец, который отметил и письма о действии, и письма об отчете (за сутки до DAY)."""
+    client, user = world(db, **kw)
+    member = db.get(Membership, (user.id, client.id))
+    member.mail_reports, member.mail_reports_at = True, DAY - timedelta(days=1)
+    db.commit()
+    return client, user
+
+
+def queued(db, client, chat, status, week=date(2026, 11, 30)):
+    db.add(NotifyReportMessage(client_id=client.id, chat_id=chat.id, week_start=week, text="т", text_sha256="0" * 64,
+                               status=status, attempts=1, not_before=DAY, expires_at=DAY + timedelta(days=2),
+                               created_at=DAY))
+    db.commit()
+
+
+def test_old_mark_is_not_consent_to_report_letters(db, gw, report_mail):
+    """Issue #1461: прежняя отметка о письмах о действии писем об отчете не дает, отдельная дает."""
+    web = web_user(gw, "u1", "ivan")
+    client = client_of(db, "ivan")
+    user = db.scalar(select(AppUser).where(AppUser.yandex_login == "ivan"))
+    subscribe(db, user, client)
+    weekly(db, client)
+    monthly(db, client)
+    box = Box()
+    go(box)
+    assert box.sent == []
+    assert web.get("/api/notify/mail").json()["reports_on"] is False
+    r = web.put("/api/notify/mail", json={"reports_on": True}, headers=HEADERS)
+    assert r.status_code == 200 and (r.json()["on"], r.json()["reports_on"]) == (True, True)
+    db.expire_all()
+    db.get(Membership, (user.id, client.id)).mail_reports_at = DAY - timedelta(days=1)
+    db.commit()
+    go(box)
+    assert len(box.sent) == 1 and box.sent[0][1] == "Echo AI: готов отчет"
+
+
+def test_report_consent_alone_gives_no_action_letters(db, report_mail, monkeypatch):
+    client, user = report_world(db)
+    db.get(Membership, (user.id, client.id)).mail_notify = False
+    db.commit()
+    make_article(db, client, "Статья")
+    box = Box()
+    go(box)
+    assert box.sent == []
+    weekly(db, client)
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "off")
+    go(box)
+    assert box.sent == []
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "on")
+    go(box)
+    assert len(box.sent) == 1 and "Статья" not in box.sent[0][2] and "Готов отчет за неделю" in box.sent[0][2]
+
+
+def test_withdrawn_report_consent_stops_only_report_letters(db, report_mail):
+    client, user = report_world(db)
+    db.get(Membership, (user.id, client.id)).mail_reports = False
+    db.commit()
+    weekly(db, client)
+    make_article(db, client, "Статья")
+    box = Box()
+    go(box)
+    assert len(box.sent) == 1 and "Готов отчет" not in box.sent[0][2]
+
+
+def test_report_consent_is_logged_and_needs_switch_and_address(db, gw, monkeypatch):
+    web = web_user(gw, "u1", "ivan")
+
+    def put(**body):
+        r = web.put("/api/notify/mail", json=body, headers=HEADERS)
+        return r.status_code, r.json()
+    monkeypatch.delenv("ECHO_REPORT_MAIL", raising=False)
+    assert put(reports_on=True) == (409, {"error": "email_required"})
+    user = db.scalar(select(AppUser).where(AppUser.yandex_login == "ivan"))
+    user.email = "ivan@example.ru"
+    db.commit()
+    assert put(reports_on=True) == (409, {"error": "reports_off"})
+    assert put() == (400, {"error": "invalid_request"})
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "on")
+    assert put(reports_on=True)[1]["reports_on"] is True
+    client = client_of(db, "ivan")
+    first = db.get(Membership, (user.id, client.id)).mail_reports_at
+    assert first is not None and db.get(Membership, (user.id, client.id)).mail_notify is None
+    assert put(reports_on=True)[0] == 200  # повтор: дата согласия прежняя, в журнале одна запись
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "off")
+    assert put(reports_on=False)[1]["reports_on"] is False  # отказаться можно и при выключенном переключателе
+    db.expire_all()
+    assert db.get(Membership, (user.id, client.id)).mail_reports_at == first
+    details = [x.detail for x in db.scalars(select(AuditLog).where(AuditLog.action == "notify.mail")
+                                            .order_by(AuditLog.id))]
+    assert details == [{"reports_on": True}, {"reports_on": False}]
+
+
+def test_action_letters_turned_on_again_do_not_repeat_the_report(db, gw, report_mail):
+    web = web_user(gw, "u1", "ivan")
+    client = client_of(db, "ivan")
+    user = db.scalar(select(AppUser).where(AppUser.yandex_login == "ivan"))
+    member = subscribe(db, user, client)
+    member.mail_reports, member.mail_reports_at = True, DAY - timedelta(days=1)
+    db.commit()
+    weekly(db, client)
+    make_article(db, client, "Статья")
+    box = Box()
+    go(box)
+    for on in (False, True):
+        assert web.put("/api/notify/mail", json={"on": on}, headers=HEADERS).status_code == 200
+    db.expire_all()
+    go(box, DAY + timedelta(days=1))
+    assert len(box.sent) == 2
+    assert "Статья ждет" in box.sent[1][2] and "Готов отчет" not in box.sent[1][2]
+
+
+@pytest.mark.parametrize("value", ["", "off", "1", "true", "yes", "онн"])
+def test_wrong_switch_value_sends_no_report_letters(db, monkeypatch, value):
+    monkeypatch.setenv("ECHO_REPORT_MAIL", value)
+    client, _ = report_world(db)
+    weekly(db, client)
+    monthly(db, client)
+    box = Box()
+    go(box)
+    assert box.sent == []
+
+
+@pytest.mark.parametrize("status,mailed", [
+    ("pending", False), ("sending", False), ("sent", False), ("unknown", False), ("skipped", False),
+    ("failed", True), ("cancelled", True), (None, True),  # None: чат привязали после сборки недели
+])
+def test_report_not_delivered_to_active_chat_is_mailed(db, report_mail, status, mailed):
+    client, _ = report_world(db)
+    chat = make_chat(db, client, kinds=("weekly_report",))
+    weekly(db, client)
+    if status:
+        queued(db, client, chat, status)
+    box = Box()
+    go(box)
+    assert bool(box.sent) is mailed
+
+
+def test_telegram_report_of_another_client_or_week_does_not_hold_the_letter(db, report_mail):
+    client, _ = report_world(db)
+    other, _ = world(db, on=False, name="Второй", owner="petr", email="petr@example.ru")
+    queued(db, other, make_chat(db, other, 2002, kinds=("weekly_report",)), "sent")
+    queued(db, client, make_chat(db, client, kinds=("weekly_report",)), "sent", week=date(2026, 11, 23))
+    weekly(db, client)
+    box = Box()
+    go(box)
+    assert len(box.sent) == 1
+
+
 def test_report_letter_is_off_by_default(db, monkeypatch):
     monkeypatch.delenv("ECHO_REPORT_MAIL", raising=False)
-    client, _ = world(db)
+    client, _ = report_world(db)
     weekly(db, client)
     monthly(db, client)
     box = Box()
@@ -364,7 +513,7 @@ def test_report_letter_is_off_by_default(db, monkeypatch):
 
 
 def test_ready_reports_give_one_letter_and_are_not_repeated(db, report_mail):
-    client, _ = world(db)
+    client, _ = report_world(db)
     weekly(db, client)
     monthly(db, client)
     box = Box()
@@ -378,7 +527,7 @@ def test_ready_reports_give_one_letter_and_are_not_repeated(db, report_mail):
 
 
 def test_report_is_not_repeated_after_switch_or_chat_changes(db, report_mail, monkeypatch):
-    client, _ = world(db)
+    client, _ = report_world(db)
     weekly(db, client)
     box = Box()
     go(box)
@@ -395,8 +544,8 @@ def test_report_is_not_repeated_after_switch_or_chat_changes(db, report_mail, mo
 
 
 def test_weekly_in_telegram_is_not_mailed_but_monthly_is(db, report_mail):
-    client, _ = world(db)
-    make_chat(db, client, kinds=("weekly_report",))
+    client, _ = report_world(db)
+    queued(db, client, make_chat(db, client, kinds=("weekly_report",)), "pending")
     weekly(db, client)
     box = Box()
     go(box)
@@ -409,10 +558,10 @@ def test_weekly_in_telegram_is_not_mailed_but_monthly_is(db, report_mail):
 @pytest.mark.parametrize("extra", [
     {"late": True}, {"status": "no_data"}, {"part": "header"},
     {"week": date(2026, 11, 23)},  # не последняя неделя
-    {"built": DAY - timedelta(days=2)},  # раньше отметки о письмах (она за сутки до DAY)
+    {"built": DAY - timedelta(days=2)},  # раньше согласия (она за сутки до DAY)
 ])
 def test_weekly_report_that_is_not_news_gives_no_letter(db, report_mail, extra):
-    client, _ = world(db)
+    client, _ = report_world(db)
     weekly(db, client, **extra)
     box = Box()
     go(box)
@@ -420,8 +569,8 @@ def test_weekly_report_that_is_not_news_gives_no_letter(db, report_mail, extra):
 
 
 def test_old_monthly_report_gives_no_letter(db, report_mail):
-    client, user = world(db)
-    db.get(Membership, (user.id, client.id)).mail_notify_at = DAY - timedelta(days=30)
+    client, user = report_world(db)
+    db.get(Membership, (user.id, client.id)).mail_reports_at = DAY - timedelta(days=30)
     db.commit()
     monthly(db, client, built=DAY - timedelta(days=8))
     box = Box()
@@ -430,7 +579,7 @@ def test_old_monthly_report_gives_no_letter(db, report_mail):
 
 
 def test_report_and_action_go_in_one_letter(db, report_mail):
-    client, _ = world(db)
+    client, _ = report_world(db)
     weekly(db, client)
     make_article(db, client, "Статья")
     box = Box()
@@ -440,7 +589,7 @@ def test_report_and_action_go_in_one_letter(db, report_mail):
 
 
 def test_rejected_report_letter_is_retried_next_day(db, report_mail):
-    client, _ = world(db)
+    client, _ = report_world(db)
     weekly(db, client)
     go(Box(mail.MailRejected("нет")))
     box = Box()
@@ -449,7 +598,7 @@ def test_rejected_report_letter_is_retried_next_day(db, report_mail):
 
 
 def test_unknown_outcome_of_report_letter_is_not_repeated(db, report_mail):
-    client, _ = world(db)
+    client, _ = report_world(db)
     weekly(db, client)
     go(Box(mail.MailError("обрыв")))
     box = Box()
@@ -458,7 +607,7 @@ def test_unknown_outcome_of_report_letter_is_not_repeated(db, report_mail):
 
 
 def test_report_of_another_client_is_not_mailed(db, report_mail):
-    world(db)
+    report_world(db)
     other, _ = world(db, on=False, name="Второй", owner="petr", email="petr@example.ru")
     weekly(db, other)
     monthly(db, other)
@@ -469,20 +618,17 @@ def test_report_of_another_client_is_not_mailed(db, report_mail):
 
 @pytest.mark.parametrize("status", ["sent", "unknown"])
 def test_report_delivered_to_telegram_is_not_mailed_after_pause(db, report_mail, status):
-    client, _ = world(db)
+    client, _ = report_world(db)
     chat = make_chat(db, client, kinds=("weekly_report",), paused=True)
     weekly(db, client)
-    db.add(NotifyReportMessage(client_id=client.id, chat_id=chat.id, week_start=date(2026, 11, 30), text="т",
-                               text_sha256="0" * 64, status=status, attempts=1, not_before=DAY,
-                               expires_at=DAY + timedelta(days=2), created_at=DAY))
-    db.commit()
+    queued(db, client, chat, status)
     box = Box()
     go(box)
     assert box.sent == []
 
 
 def test_next_letter_does_not_repeat_report_line_and_switch_keeps_key(db, report_mail, monkeypatch):
-    client, _ = world(db)
+    client, _ = report_world(db)
     weekly(db, client)
     box = Box()
     go(box)
@@ -497,7 +643,7 @@ def test_next_letter_does_not_repeat_report_line_and_switch_keeps_key(db, report
 
 
 def test_monthly_report_built_before_consent_is_not_mailed(db, report_mail):
-    client, _ = world(db)
+    client, _ = report_world(db)
     monthly(db, client, built=DAY - timedelta(days=2))  # отметка стоит за сутки до DAY
     box = Box()
     go(box)
@@ -505,13 +651,13 @@ def test_monthly_report_built_before_consent_is_not_mailed(db, report_mail):
 
 
 def test_traffic_alone_and_missing_consent_time_give_no_letter(db, report_mail):
-    client, user = world(db)
+    client, user = report_world(db)
     weekly(db, client, part="traffic")
     box = Box()
     go(box)
     assert box.sent == []
     weekly(db, client)
-    db.get(Membership, (user.id, client.id)).mail_notify_at = None
+    db.get(Membership, (user.id, client.id)).mail_reports_at = None
     db.commit()
     go(box)
     assert box.sent == []

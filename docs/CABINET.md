@@ -692,7 +692,8 @@ GA4 дополнительный: доступ к нему просится вм
 - **membership**
   user_id, client_id, role (owner, member);
   ключ (user_id, client_id).
-  С 0111 (Issue #626): `mail_notify` и `mail_notify_at` (согласие владельца на письма о нужном действии и, при `ECHO_REPORT_MAIL`, о готовом отчете), `mail_sent_at` и `mail_sent_keys` (о каких пунктах уже писали, без адресов и текстов)
+  С 0111 (Issue #626): `mail_notify` и `mail_notify_at` (согласие владельца на письма о нужном действии), `mail_sent_at` и `mail_sent_keys` (о каких пунктах уже писали, без адресов и текстов).
+  С 0124 (Issue #1461): `mail_reports` и `mail_reports_at` (отдельное согласие на письма о готовом отчете, действует при `ECHO_REPORT_MAIL`)
 - **session**
   id, user_id, token_hash (уникален), created_at, last_seen_at, expires_at, method (yandex, email, password, merge; 0085), device (браузер и система по User-Agent, до 64 знаков; 0085)
 - **user_password (0085)**
@@ -1992,11 +1993,12 @@ GA4: текущий день;
   Что делает: правка заголовка, описания и внутренних ссылок вышедших страниц (решения 1367 и 1373, docs/PAGE-EDIT.md).
   GET читают участники проекта и поддержка, сайт и GitHub не вызываются.
   Остальное только владелец;
-  сотрудник делает то же через админку (строка ниже). permission: `enabled`, `version` (409 `consent_outdated`). read: `url`, ответ `url`, `file_sha`, `title`, `page_title`, `description`, `description_editable`, `search_title` (правим отдельный заголовок для поиска, заголовок статьи прежний), `other_titles` (прежние заголовки для поиска, которые правка заменит вместе с заголовком статьи;
+  сотрудник делает то же через админку (строка ниже). permission: `enabled`, а при включении `version`, `repo` и `site_url` с того же экрана (чужая версия или нет одного из полей: 409 `consent_outdated`;
+  репозиторий или адрес уже другие: 409 `place_changed`, ничего не включено, Issue #1563). read: `url`, ответ `url`, `file_sha`, `title`, `page_title`, `description`, `description_editable`, `search_title` (правим отдельный заголовок для поиска, заголовок статьи прежний), `other_titles` (прежние заголовки для поиска, которые правка заменит вместе с заголовком статьи;
   у правки в `edits[]` это пары `before`, `after`). proposals: `url`, `title` и `description` (null: не менять), `file_sha`. links (ничего не пишет): `url` страницы, на которую ставим ссылку, `source` (null: сервер подберет), ответ `url`, `title`, `sources[]` (`url`, `title`, `file_sha`, `places[]`: `mode` wrap или line, `at`, `text`, `before`, `after`). links/proposals: `url`, `source`, `file_sha`, `mode`, `at`, `text` выбранного места. links/auto: `url`, место выбирает сервер (409 `no_sources`;
   `sources_not_in_repo`: у прочитанных подходящих страниц нет файлов в основной ветке;
   `link_exists`). links/approve: `items[]` (`id`, `preview_sha`), от 1 до 20 ссылок, одно согласие на все или ни на одну (422 `bad_list`), дальше `status` `queued` до своей очереди (решение 1398). approve: `preview_sha`.
-  Все, кроме read и links, отвечают одним видом: `available`, `reason`, `enabled`, `staff` (действует нынешний текст: согласует и сотрудник, решение 1404), `renew` (включали с прежним текстом разрешения), `version`, `url_pattern`, `limits`, `edits[]`.
+  Все, кроме read и links, отвечают одним видом: `available`, `reason`, `enabled`, `staff` (действует нынешний текст: согласует и сотрудник, решение 1404), `renew` (включали с прежним текстом разрешения), `version`, `repo` и `site_url` (к чему относится разрешение; null без доступа), `url_pattern`, `limits`, `edits[]`.
   Отказы `{"error": код}`: 404 `not_found`;
   409 `permission_off`, `no_access`, `needs_action`, `no_format`, `stale`, `already_open`, `preview_changed`, `expired`, `title_not_used`, `already_linked`, `trial_control`, `bad_place`, `text_not_used`, `source_closed`, `source_not_read`, `target_closed` и другие причины;
   422 `not_in_format`, `bad_target`, `same_page`, `bad_value`;
@@ -2005,7 +2007,7 @@ GA4: текущий день;
   PR: Issue #1359
 - GET /api/site/page-merge, PUT /api/site/page-merge/permission, POST /api/site/page-merge/proposals, POST /api/site/page-merge/approve, POST /api/site/page-merge/reject, POST /api/site/page-merge/rollback, POST /api/site/page-merge/resume, POST /api/site/page-merge/check
   Объединение слабых страниц (docs/PAGE-MERGE.md).
-  GET участникам и поддержке, остальное только владелец проекта. proposals: `{rows: [{url, target, section}]}` до 10 строк, в ответе раздел и `results: [{url, error}]`;
+  GET участникам и поддержке, остальное только владелец проекта. permission как у page-edit, `repo` и `site_url` есть и в ответе. proposals: `{rows: [{url, target, section}]}` до 10 строк, в ответе раздел и `results: [{url, error}]`;
   approve: `{items: [{id, preview_sha}]}` до 300, все или ничего;
   reject и rollback: `{ids}`.
   Ответ это раздел целиком, отказ `{"error": код}`.
@@ -2357,12 +2359,13 @@ GA4: текущий день;
   Экран: «Аналитика» → «Отчеты по месяцам» и `/analytics/months/ГГГГ-ММ`
 - **GET /api/notify/mail, PUT /api/notify/mail**
   Что делает: письма о том, что нужно действие, и о готовом отчете (Issue #626, docs/EMAIL.md).
-  GET: `{available, address, on, reports}`;
+  GET: `{available, address, on, reports, reports_on}`;
+  `on` согласие на письма о действии, `reports_on` отдельное согласие на письма об отчете (Issue #1461);
   `reports` true, когда включен `ECHO_REPORT_MAIL`;
   `available` false, если отправка писем на сервере не настроена;
   `address` подтвержденная почта входа или null.
-  PUT `{on}` меняет выбор и пишет `notify.mail` в журнал клиента;
-  без почты входа при включении 409 `email_required`.
+  PUT `{on, reports_on}` (одно или оба) меняет названное и пишет `notify.mail` в журнал клиента;
+  пустое тело 400 `invalid_request`, без почты входа при включении 409 `email_required`, `reports_on` при выключенном `ECHO_REPORT_MAIL` 409 `reports_off` (снять можно всегда).
   Только владелец проекта (участнику и режиму «поддержка» 403)
   PR: 626
 - **GET, POST /api/admin/tariffs, PATCH /api/admin/tariffs/{id}**

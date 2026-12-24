@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import select, text, update
-from test_page_edit import PATH, H, again, approve, cabinet, fresh, slot  # noqa: F401
+from test_page_edit import PATH, SEEN, H, again, approve, cabinet, fresh, slot  # noqa: F401
 from test_page_links import FILE, TARGET, TOPIC, LinkDeps, link_env, propose, refused, watch
 from test_publisher import make_client
 from test_site_repo_publisher import SITE
@@ -246,7 +246,7 @@ def test_queued_link_can_be_removed(st):
 def test_queue_stops_with_the_permission(st):
     queue_of(st)
     pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=False, version=None)
-    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     sweep(st)
     assert states(st) == {"rejected": 4} and st.gh.writes() == []
 
@@ -264,7 +264,7 @@ def test_permission_off_drops_the_queue_without_counting(st, monkeypatch):
     monkeypatch.setattr(pe, "MAX_PER_DAY", 1)
     queue_of(st, 2)
     pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=False, version=None)
-    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     alone = auto(st, SITE + "/blog/cel-0/")  # снято не человеком: ту же страницу предлагаем снова
     assert alone.slug == "s0"
     approve(st, alone)
@@ -329,7 +329,7 @@ def test_cabinet_list_flow(cabinet, db):  # noqa: F811
     e = SimpleNamespace(db=db, gh=gh, cid=cid, deps=deps, site=db.scalar(select(Site.id).where(Site.client_id == cid)))
     app.dependency_overrides[pe.get_deps] = lambda: deps
     base = "/api/site/page-edit"
-    web.put(base + "/permission", json={"enabled": True, "version": pe.PERMISSION_VERSION}, headers=H)
+    web.put(base + "/permission", json={"enabled": True, "version": pe.PERMISSION_VERSION, **SEEN}, headers=H)
     watch(e, "s1", "Письмо поставщику")
     watch(e, "s2", "Письмо поставщику")
     for n in range(2):

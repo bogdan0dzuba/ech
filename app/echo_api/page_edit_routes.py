@@ -1,8 +1,9 @@
 """Правка вышедших страниц (Issue #1359, docs/PAGE-EDIT.md): /api/site/page-edit.
 
 GET видят участники проекта и поддержка (только чтение, чисел Google здесь нет). Остальное только владелец проекта.
-Репозиторий и файл в запросах не принимаются: страница определяется по адресу и формату статей этого проекта. Ошибки
-{"error": код}; согласие привязано к предпросмотру (preview_sha).
+Репозиторий и файл запрос не выбирает: страница определяется по адресу и формату статей этого проекта, а репозиторий и
+адрес сайта при разрешении только сверяются с подключенными. Ошибки {"error": код}; согласие привязано к предпросмотру
+(preview_sha).
 """
 from typing import Literal
 
@@ -25,6 +26,9 @@ class Strict(BaseModel):
 class PermissionIn(Strict):
     enabled: StrictBool
     version: str | None = Field(default=None, max_length=32)
+    # что человек видел рядом с текстом: repo и site_url из GET (Issue #1563), без них не включаем
+    repo: str | None = Field(default=None, max_length=300)
+    site_url: str | None = Field(default=None, max_length=2000)
 
 
 class PageIn(Strict):
@@ -84,7 +88,8 @@ def get_page_edit(cur: Current = Depends(current), db: Session = Depends(get_db)
 
 @router.put("/permission")
 def put_permission(body: PermissionIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    return _run(cur, db, pe.set_permission, user_id=cur.user.id, on=body.enabled, version=body.version)
+    return _run(cur, db, pe.set_permission, user_id=cur.user.id, on=body.enabled, version=body.version,
+                repo=body.repo, site_url=body.site_url)
 
 
 @router.post("/read")

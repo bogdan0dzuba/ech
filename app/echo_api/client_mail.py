@@ -5,9 +5,11 @@
 приходит в привязанный чат Telegram, письмом не повторяется. Правила отбора статей и подключений те же, что у сводки
 (`notify.digest`).
 
-Готовый отчет (выключатель ECHO_REPORT_MAIL, по умолчанию выключен): собранный в свой срок (не `late`) недельный
-отчет с числами Яндекса, если он не уходит и не ушел в Telegram, и месячный отчет. Только о последнем полном периоде,
-не старше REPORT_FRESH и только об отчете, собранном после того, как человек включил письма. Ключ отправленного отчета
+Готовый отчет (выключатель ECHO_REPORT_MAIL, по умолчанию выключен): только тому, кто отдельно согласился на письма об
+отчете (`membership.mail_reports`, Issue #1461); отметка о письмах о действии этого согласия не дает, и наоборот.
+Собранный в свой срок (не `late`) недельный отчет с числами Яндекса, если он не ждет отправки в Telegram и не ушел
+туда, и месячный отчет. Только о последнем полном периоде, не старше REPORT_FRESH и только об отчете, собранном после
+согласия. Ключ отправленного отчета
 запоминается и тогда, когда пункта больше нет в списке (выключатель, привязка и отвязка чата): второго письма об одном
 периоде нет.
 
@@ -24,7 +26,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
 
@@ -93,15 +95,17 @@ def items(db: Session, client_id, covered: set[str], moment: datetime) -> list[t
     return out
 
 
-def report_items(db: Session, client_id, covered: set[str], moment: datetime, since: datetime) -> list[tuple[str, str]]:
+def report_items(db: Session, client_id, moment: datetime, since: datetime) -> list[tuple[str, str]]:
     """Пункты о готовых отчетах, собранных после `since` и не раньше REPORT_FRESH назад."""
     today = moment.astimezone(MSK).date()
     since = max(since, moment - REPORT_FRESH)
     out: list[tuple[str, str]] = []
     week = weekly_report.last_complete_week(today)
-    in_telegram = "weekly_report" in covered or db.scalar(select(func.count()).select_from(NotifyReportMessage).where(
+    # Строка очереди появляется вместе с частями отчета. Нет строки (чат привязан позже) или Telegram не доставил
+    # (failed, cancelled): отчет уходит письмом, даже если чат активен
+    in_telegram = db.scalar(select(func.count()).select_from(NotifyReportMessage).where(
         NotifyReportMessage.client_id == client_id, NotifyReportMessage.week_start == week,
-        NotifyReportMessage.status.in_(("sent", "unknown"))))  # паузу или отвязку чата письмом не догоняем
+        NotifyReportMessage.status.not_in(("failed", "cancelled"))))
     if not in_telegram and db.scalar(
             select(func.count()).select_from(WeeklyReportPart).where(
                 WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == week,
@@ -129,6 +133,11 @@ def with_reports(keys: set[str], known: set[str]) -> list[str]:
     return sorted({k for k in keys if not k.startswith(REPORT)} | set(reports.values()))
 
 
+def without_actions(keys: list | None) -> list[str] | None:
+    """Письма о действии включили заново: о том, что ждет сейчас, напишем снова, об отправленном отчете нет."""
+    return [k for k in keys or () if k.startswith(REPORT)] or None
+
+
 def lines_of(found: list[tuple[str, str]]) -> list[str]:
     articles = [text for key, text in found if key.startswith("article:")]
     other = [text for key, text in found if not key.startswith("article:")]
@@ -148,15 +157,18 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str,
     with factory() as db, db.begin():
         member = _membership(db, user_id, client_id)
         user = db.get(AppUser, user_id)
-        if (member is None or member.role != "owner" or member.mail_notify is not True or user is None
-                or not user.email or user.disabled_at is not None):
+        if (member is None or member.role != "owner" or user is None or not user.email
+                or user.disabled_at is not None):
+            return None
+        actions = member.mail_notify is True
+        since = member.mail_reports_at if reports and member.mail_reports is True else None
+        if not actions and since is None:
             return None
         if service_hold.is_held(db, client_id, service_hold.LIGHT, moment):
             return None
-        covered = covered_by_telegram(db, client_id)
-        found = items(db, client_id, covered, moment)
-        if reports and member.mail_notify_at is not None:
-            found += report_items(db, client_id, covered, moment, member.mail_notify_at)
+        found = items(db, client_id, covered_by_telegram(db, client_id), moment) if actions else []
+        if since is not None:
+            found += report_items(db, client_id, moment, since)
         keys = {key for key, _ in found}
         known = set(member.mail_sent_keys or ())
         kept = with_reports(known & keys, known)
@@ -211,11 +223,14 @@ def run(factory, send=None, now: datetime | None = None, app_origin: str | None 
 
 def _run(factory, send, moment: datetime, app_origin: str, reports: bool) -> Counter:
     counts: Counter = Counter()
+    chosen = Membership.mail_notify.is_(True)
+    if reports:
+        chosen = or_(chosen, Membership.mail_reports.is_(True))
     with factory() as db:
         targets = db.execute(
             select(Membership.user_id, Membership.client_id)
             .join(AppUser, AppUser.id == Membership.user_id)
-            .where(Membership.mail_notify.is_(True), Membership.role == "owner", AppUser.email.is_not(None),
+            .where(chosen, Membership.role == "owner", AppUser.email.is_not(None),
                    AppUser.disabled_at.is_(None))
             .order_by(Membership.mail_sent_at.asc().nulls_first(), Membership.client_id, Membership.user_id)).all()
     attempts, started = 0, time.monotonic()

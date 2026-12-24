@@ -475,7 +475,8 @@ function ProjectNotify({ owner }: { owner: boolean }) {
   );
 }
 
-/** Письма о том, что по проекту нужно действие (Issue #626). Нет отправки на сервере: блока нет, но включивший письма
+/** Письма о том, что по проекту нужно действие (Issue #626), и о готовом отчете: у них отдельное согласие (Issue #1461),
+ * его отметка видна, пока сервер шлет такие письма или она уже стоит. Нет отправки на сервере: блока нет, но включивший письма
  * видит отметку и может их отключить. */
 function MailRow() {
   const api = useApi();
@@ -492,13 +493,13 @@ function MailRow() {
       alive = false;
     };
   }, [api]);
-  if (state === null || (state !== "error" && !state.available && !state.on)) return null;
+  if (state === null || (state !== "error" && !state.available && !state.on && !state.reports_on)) return null;
 
-  async function change(on: boolean) {
+  async function change(input: { on: boolean } | { reports_on: boolean }) {
     setBusy(true);
     setFailed(false);
     try {
-      setState(await api.setMailNotify(on));
+      setState(await api.setMailNotify(input));
     } catch {
       setFailed(true);
     } finally {
@@ -518,10 +519,20 @@ function MailRow() {
         ) : (
           <>
             <label className="check-row">
-              <input type="checkbox" checked={state.on} disabled={busy} onChange={(e) => void change(e.target.checked)} />
-              <span>Присылать на {state.address}, когда нужно ваше действие{state.reports ? " или готов отчет" : ""}</span>
+              <input type="checkbox" checked={state.on} disabled={busy} onChange={(e) => void change({ on: e.target.checked })} />
+              <span>Присылать на {state.address}, когда нужно ваше действие</span>
             </label>
-            <p className="small muted">Статья ждет согласования{state.reports ? ", подключение перестало работать или собран отчет" : " или подключение перестало работать"}. Не чаще письма в день.</p>
+            <p className="small muted">Статья ждет согласования или подключение перестало работать.</p>
+            {(state.reports || state.reports_on) && (
+              <>
+                <label className="check-row">
+                  <input type="checkbox" checked={state.reports_on === true} disabled={busy} onChange={(e) => void change({ reports_on: e.target.checked })} />
+                  <span>Присылать на {state.address}, когда готов отчет за неделю или месяц</span>
+                </label>
+                <p className="small muted">{state.reports ? "Недельный отчет, который пришел вам в Telegram, письмом не повторяем." : "Сейчас такие письма не отправляются."}</p>
+              </>
+            )}
+            <p className="small muted">Не чаще письма в день.</p>
           </>
         )}
         {failed && <p className="error-text" role="alert">Не сохранилось. Попробуйте еще раз.</p>}

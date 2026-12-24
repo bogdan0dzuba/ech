@@ -6,7 +6,23 @@ from fake_github import REPO, TOKEN, FakeGitHub
 from fastapi.testclient import TestClient
 from helpers import sign_in
 from sqlalchemy import delete, select, update
-from test_page_edit import FILE, FORMAT, PATH, SITE, TITLE, URL, Deps, H, again, approve, fresh, make_env, propose, slot
+from test_page_edit import (
+    FILE,
+    FORMAT,
+    PATH,
+    SEEN,
+    SITE,
+    TITLE,
+    URL,
+    Deps,
+    H,
+    again,
+    approve,
+    fresh,
+    make_env,
+    propose,
+    slot,
+)
 from test_page_link_list import agree, listed, states, sweep
 from test_page_link_list import st as links  # noqa: F401
 
@@ -32,7 +48,7 @@ def accepted(e, version):
 
 
 def allow(e, user_id=None):
-    pe.set_permission(e.db, client_id=e.cid, user_id=user_id or e.uid, on=True, version=pe.PERMISSION_VERSION)
+    pe.set_permission(e.db, client_id=e.cid, user_id=user_id or e.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
 
 
 def person(e, uid, role=None):
@@ -199,7 +215,7 @@ def team(web, db, gw, monkeypatch):
 
 def turn(petr, on=True):
     r = petr.put("/api/site/page-edit/permission", headers=H,
-                 json={"enabled": on, "version": pe.PERMISSION_VERSION if on else None})
+                 json={"enabled": on, "version": pe.PERMISSION_VERSION if on else None, **SEEN})
     assert r.status_code == 200
     return r.json()
 
@@ -298,7 +314,7 @@ def test_staff_rejects_and_agrees_to_links_as_staff(team, db):
 
 def test_staff_cannot_give_the_consent(team, db):
     staff, petr, base, gh, cid = team
-    r = staff.put(base + "/permission", json={"enabled": True, "version": pe.PERMISSION_VERSION}, headers=H)
+    r = staff.put(base + "/permission", json={"enabled": True, "version": pe.PERMISSION_VERSION, **SEEN}, headers=H)
     assert r.status_code in (404, 405) and petr.get("/api/site/page-edit").json()["enabled"] is False
 
 

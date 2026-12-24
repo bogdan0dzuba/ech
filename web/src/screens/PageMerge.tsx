@@ -8,6 +8,7 @@ import { isOwner } from "../roles";
 import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
 import { fmtValue } from "./analyticsModel";
+import { PermissionPlace } from "./PageEditConsent";
 
 const PAUSE_MS = 3200; // сервер читает страницы не чаще раза в 3 секунды
 const RETRIES = 4;
@@ -129,21 +130,24 @@ const BATCH_TEXT: Record<PageMergeBatch["status"], string> = {
   stale: "собираем заново", failed: "не выполнено", closed: "закрыто", diverged: "слито с чужими изменениями",
 };
 
-function Consent({ onState }: { onState: (s: PageMergeState) => void }) {
+function Consent({ state, onState }: { state: PageMergeState; onState: (s: PageMergeState) => void }) {
   const api = useApi();
-  const [agree, setAgree] = useState(false);
+  const place = `${state.repo} ${state.site_url}`;
+  const [agreed, setAgreed] = useState<string | null>(null);
+  const agree = agreed === place;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const allow = async () => {
     setBusy(true); setProblem(null);
-    try { onState(await api.setPageMergePermission(true, PAGE_MERGE_VERSION)); } catch (e) { setProblem(pageMergeError(e)); setBusy(false); }
+    try { onState(await api.setPageMergePermission(true, { version: PAGE_MERGE_VERSION, repo: state.repo, site_url: state.site_url })); } catch (e) { setProblem(pageMergeError(e)); setBusy(false); }
   };
   return (
     <details className="card">
       <summary className="small">Прочитать и разрешить объединение страниц</summary>
       <div className="stack" style={{ marginTop: 8 }}>
         <ul className="small stack" style={{ margin: 0, paddingLeft: 18 }}>{PAGE_MERGE_TERMS.map((t) => <li key={t}>{t}</li>)}</ul>
-        <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />{PAGE_MERGE_LABEL}</label>
+        <PermissionPlace repo={state.repo} site_url={state.site_url} />
+        <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgreed(e.target.checked ? place : null)} />{PAGE_MERGE_LABEL}</label>
         <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => void allow()}>Разрешить объединение страниц</button></div>
         {problem && <p className="small" role="alert">{problem}</p>}
       </div>
@@ -208,7 +212,7 @@ function Body({ first, staff }: { first: PageMergeState; staff: boolean }) {
     <>
       <p className="small">Слабая страница уходит с сайта, а ее адрес постоянно ведет на сильную. Список согласует человек один раз, дальше страницы уходят на сайт частями, каждую часть проверяем на живом сайте.</p>
       {blocked && <p className="small" role="status">{blocked}</p>}
-      {s.available && !s.enabled && (staff ? <p className="small" role="status">Владелец проекта еще не разрешил объединение страниц. Включить его может владелец с ролью сотрудника Echo AI: «Аналитика», «Страницы и статьи», «Инструменты команды».</p> : owner ? <Consent onState={setS} /> : <p className="small">Разрешить объединение страниц может владелец проекта.</p>)}
+      {s.available && !s.enabled && (staff ? <p className="small" role="status">Владелец проекта еще не разрешил объединение страниц. Включить его может владелец с ролью сотрудника Echo AI: «Аналитика», «Страницы и статьи», «Инструменты команды».</p> : owner ? <Consent state={s} onState={setS} /> : <p className="small">Разрешить объединение страниц может владелец проекта.</p>)}
       {can && <Form state={s} onState={(next) => { polls.current = 0; setS(next); }} />}
       {problem && <p className="small" role="alert">{problem}</p>}
       {s.paused && (

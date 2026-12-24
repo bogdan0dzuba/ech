@@ -379,21 +379,32 @@ def _plain(slug: str) -> bool:
 
 # ---------- разрешение ----------
 
-def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | None) -> None:
-    """Включить (с версией текста из кабинета) или выключить. Выключение снимает предложения; открытый PR Echo AI
-    больше не сливает."""
+def check_version(version: str | None, current: str, repo: str | None, site_url: str | None) -> None:
+    """Текст согласия нынешний. Кабинет прежней сборки не называет репозиторий и сайт: ему тоже обновить страницу."""
+    if version != current or not repo or not site_url:
+        raise Refused("consent_outdated")
+
+
+def check_place(db: Session, client_id, repo: str | None, site_url: str | None, current: str | None) -> None:
+    """Разрешение дают репозиторию и сайту, которые человек видел рядом с текстом (Issue #1563). Под замком сайта."""
+    site = site_of(db, client_id)
+    if site is None or repo != current or site_url != site.url:
+        raise Refused("place_changed")
+
+
+def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | None, repo: str | None = None,
+                   site_url: str | None = None) -> None:
+    """Включить (с версией текста из кабинета, репозиторием и адресом сайта с того же экрана) или выключить.
+    Выключение снимает предложения; открытый PR Echo AI больше не сливает."""
     site = site_of(db, client_id)
     if site is None:
         raise Refused("no_site")
     if on:
-        if version != PERMISSION_VERSION:
-            raise Refused("consent_outdated")
-        repo = _access(db, client_id)[0].repo
+        check_version(version, PERMISSION_VERSION, repo, site_url)
     _lock(db, site.id)
     if on:
-        db.expire_all()
-        if _access(db, client_id)[0].repo != repo:  # пока ждали строку сайта, подключили другой репозиторий
-            raise Refused("wrong_state")
+        db.expire_all()  # пока ждали строку сайта, могли подключить другой репозиторий
+        check_place(db, client_id, repo, site_url, _access(db, client_id)[0].repo)
     row = db.get(PageEditSetting, site.id, populate_existing=True)
     if on and row is not None and row.enabled and row.version in OWNER_VERSIONS:
         # уже включено: дату не двигаем, по ней решается, какие согласия действуют. Новый текст только добавляет
@@ -1589,13 +1600,14 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-edit. Ни сайт, ни GitHub не вызываются."""
     out: dict[str, Any] = {"available": False, "reason": None, "enabled": False, "staff": False, "renew": False,
-                           "version": PERMISSION_VERSION, "url_pattern": None,
+                           "version": PERMISSION_VERSION, "repo": None, "site_url": None, "url_pattern": None,
                            "limits": {"per_day": MAX_PER_DAY, **{k + "_max": v for k, v in page_file.LIMITS.items()}},
                            "edits": []}
     site, repo = site_of(db, client_id), None
     try:
         row, fmt = _access(db, client_id)
         out["available"], out["url_pattern"], repo = True, fmt.url, row.repo
+        out["repo"], out["site_url"] = repo, site.url if site is not None else None
         out["reason"] = _stopped(db, client_id)
     except Refused as e:
         out["reason"] = e.code

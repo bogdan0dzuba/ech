@@ -10,14 +10,14 @@ export const demoMerge = (over: Partial<PageMergeItem> = {}): PageMergeItem => (
 });
 export const demoMergeBatch = (over: Partial<PageMergeBatch> = {}): PageMergeBatch => ({ id: "b1", kind: "merge", status: "verified", error: null, count: 1, pr_url: "https://github.com/example/site/pull/20", created_at: at, merged_at: at, checked_at: at, ...over });
 export const demoPageMerge = (over: Partial<PageMergeState> = {}): PageMergeState => ({
-  available: true, reason: null, enabled: true, version: "2026-12-23.1", paused: null,
+  available: true, reason: null, enabled: true, version: "2026-12-23.1", repo: "example/site", site_url: "https://example.ru", paused: null,
   limits: { rows: 10, open: 300, batch: 20, per_day: 40, section_max: 6000 }, items: [demoMerge()], batches: [demoMergeBatch()], ...over,
 });
 
 /** Состояние демо и действия над ним. */
 export function demoPageMergeApi(connected: () => boolean, enabled = false) {
   let s = demoPageMerge({ enabled });
-  const view = () => (connected() ? s : demoPageMerge({ available: false, reason: "no_access", enabled: false, items: [], batches: [] }));
+  const view = () => (connected() ? s : demoPageMerge({ available: false, reason: "no_access", enabled: false, repo: null, site_url: null, items: [], batches: [] }));
   const change = (ids: string[], over: Partial<PageMergeItem>) => { s = { ...s, items: s.items.map((i) => (ids.includes(i.id) ? { ...i, info: null, ...over } : i)) }; return view(); };
   return {
     getPageMerge: async () => view(),

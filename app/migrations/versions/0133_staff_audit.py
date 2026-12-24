@@ -3,8 +3,8 @@
 Только добавляющая: две необязательные колонки и индекс по одной из них, прежний код их не читает.
 Откат теряет только отметки сотрудника, отчеты остаются и удаляются по общему сроку 30 дней.
 
-Revision ID: 0132
-Revises: 0131
+Revision ID: 0133
+Revises: 0132
 Create Date: 2026-12-24
 """
 from typing import Sequence, Union
@@ -12,8 +12,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0132'
-down_revision: Union[str, Sequence[str], None] = '0131'
+revision: str = '0133'
+down_revision: Union[str, Sequence[str], None] = '0132'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

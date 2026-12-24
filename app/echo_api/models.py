@@ -2578,7 +2578,7 @@ class AuditReport(Base):
         # одноразовый токен привязки: поиск по sha256, строк с токеном единицы (миграция 0029)
         Index("uq_audit_report_claim_token", "claim_token_sha256", unique=True,
               postgresql_where=text("claim_token_sha256 IS NOT NULL")),
-        # проверки, которые запустил сотрудник для продажи: список в админке (миграция 0132)
+        # проверки, которые запустил сотрудник для продажи: список в админке (миграция 0133)
         Index("ix_audit_report_staff", "staff_at", postgresql_where=text("staff_at IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()

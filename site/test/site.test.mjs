@@ -54,7 +54,7 @@ test('нет буквы «ё», JSON-LD разбирается, обязател
   assert.match(post, /"@type":"BreadcrumbList"/);
 });
 
-test('сайт открыт для поиска, карта сайта только из открытых страниц; SITE_INDEX=0 закрывает все (решение __PR__)', () => {
+test('сайт открыт для поиска, карта сайта только из открытых страниц; SITE_INDEX=0 закрывает все (решение 1567)', () => {
   const robots = (dir, p) => read(dir, p).match(/<meta name="robots" content="([^"]+)">/)[1];
   // пустая переменная репозитория (так GitHub отдает незаданную vars.*) сайт не закрывает
   for (const dir of [out, build({ SITE_INDEX: '' }).out]) {

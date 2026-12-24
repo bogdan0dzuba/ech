@@ -45,7 +45,7 @@ function metrika() {
   if (!id) return '';
   return `<script>if(!window.echoNoMetrika){(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${id},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true,webvisor:true})}</script>`;
 }
-// Уведомление о cookie и статистике: посетитель может отключить счетчик, выбор хранится в его браузере (решение __PR__).
+// Уведомление о cookie и статистике: посетитель может отключить счетчик, выбор хранится в его браузере (решение 1567).
 // Изменить выбор можно кнопкой «Cookie и статистика» в подвале любой страницы.
 // Отказ читается до кода счетчика, поэтому при следующих открытиях страниц счетчик не загружается вовсе.
 function metrikaChoice() {

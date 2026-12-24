@@ -528,7 +528,9 @@ def test_two_runs_at_once_send_once(db, tg, bank, feed):
     inner = []
     tg.gate = once(lambda: inner.append(bank_income.run(session_factory(), bank, api)))
     assert go(db, tg, bank)["sent"] == 1 and inner == [{"busy": 1}]
-    held = db.scalar(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 1595"))
+    # pg_locks общий на весь сервер, а соседние прогоны тестов держат такой же замок в своих базах
+    held = db.scalar(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 1595 AND database = "
+                          "(SELECT oid FROM pg_database WHERE datname = current_database())"))
     assert held == 0  # соединение вернулось в пул без замка
 
 

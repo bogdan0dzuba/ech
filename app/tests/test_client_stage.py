@@ -561,7 +561,7 @@ def test_rights_never_read_are_not_connected(db):
     assert info["sources"]["webmaster"]["reason"] == "not_checked_yet" and info["stage"] == "connecting"
     assert cs.next_action(info["stage"], info["sources"]) == {"code": "wait_first_data", "who": "team"}
     step = _step_text(db, cid)
-    assert step["code"] == "wait_first_data" and "еще не проверены" in step["text"]
+    assert step["code"] == "wait_first_data" and "еще не подтверждены" in step["text"]
     rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})  # числа есть: права были
     assert cs.stages(db, [cid])[cid]["stage"] == "analytics_connected"
 
@@ -594,4 +594,29 @@ def test_refused_rights_are_not_restored_by_unclear_check(db, code):
     rec(db, cid, "search", {"impressions": 10})
     assert cs.stages(db, [cid])[cid]["stage"] == "analytics_connected"
     sh.record_error(db, cid, "search", sh.norm_subject(CHOSEN["webmaster_host_id"]), code)
-    assert cs.stages(db, [cid])[cid]["stage"] == "connecting"
+    info = cs.stages(db, [cid])[cid]  # отказ новее проверки прав: действовать клиенту
+    assert info["stage"] == "connecting" and info["sources"]["webmaster"]["state"] == "problem"
+    assert cs.next_action(info["stage"], info["sources"])["who"] == "client"
+    db.execute(update(Site).where(Site.client_id == cid).values(wm_checked_at=now() + timedelta(minutes=1)))
+    db.commit()  # повторная проверка после отказа ответила непонятно: отказ не забыт
+    info = cs.stages(db, [cid])[cid]
+    assert info["stage"] == "connecting" and info["sources"]["webmaster"]["reason"] == "yandex_error"
+
+
+@pytest.mark.parametrize("wm_state", [None, "IN_PROGRESS", "INTERNAL_ERROR"])
+def test_refusal_of_former_access_does_not_blame_the_client(db, wm_state):
+    cid = _wm_chosen(db, wm_state)
+    sh.record_error(db, cid, "search", sh.norm_subject(CHOSEN["webmaster_host_id"]), "forbidden")
+    assert cs.stages(db, [cid])[cid]["sources"]["webmaster"]["reason"] == "verification_needed"
+    db.execute(update(Connection).where(Connection.client_id == cid).values(attempt_at=now() + timedelta(minutes=1)))
+    db.commit()
+    info = cs.stages(db, [cid])[cid]
+    assert info["sources"]["webmaster"]["state"] != "problem" and info["stage"] == "connecting"
+
+
+def test_running_verification_is_not_connected(db):
+    cid = _wm_chosen(db, "IN_PROGRESS")
+    info = cs.stages(db, [cid])[cid]
+    assert info["sources"]["webmaster"]["reason"] == "verification_running" and info["stage"] == "connecting"
+    rec(db, cid, "search", {"impressions": 10})
+    assert cs.stages(db, [cid])[cid]["stage"] == "analytics_connected"

@@ -148,28 +148,30 @@ def _webmaster(site: Site | None, conn, rows: dict) -> dict:
         return _s("problem", "host_mismatch", at, "access")
     state = view["state"]
     subject = sh.norm_subject(site.webmaster_host_id)
-    if state is None:  # Яндекс о правах еще не ответил (Issue #1447)
-        out = _s("waiting", "not_checked_yet")
-        out["unproven"] = not _rights_seen(conn, rows, subject)
-        return out
     if state in ("not_started", "failed"):
         return _s("problem", "verification_failed" if state == "failed" else "verification_needed", at, "access")
-    if state == "checking":
-        return _s("waiting", "verification_running", at, "access")
-    if state != "verified":
-        out = _s("error", "yandex_error", at, "access")  # Яндекс не сказал о правах ничего понятного: техника
-        out["unproven"] = not _rights_seen(conn, rows, subject)
-        return out
-    # права подтверждены, но последний сбор мог не получить доступ к сайту (Issue #454): как у кабинета клиента
+    # последний сбор мог не получить доступ к сайту (Issue #454): как у кабинета клиента, при любом ответе о правах
     checked = sh._aware(site.wm_checked_at) if site.wm_checked_at else None  # noqa: SLF001 - то же правило, что у клиента
+    since = None if state == "verified" or conn.attempt_at is None else sh._aware(conn.attempt_at)  # noqa: SLF001
     # «Яндекс не ответил» у подтвержденного сайта это сбой чтения чисел, а не права: только forbidden и not_found
     for code, reason in (("forbidden", "verification_needed"), ("not_found", "host_not_found")):
         for name in _WM_ROWS:
             row = rows.get(name)
             if (row is not None and row.status == "error" and row.error == code and row.subject == subject
-                    and (checked is None or sh._aware(row.attempted_at) > checked)):  # noqa: SLF001
+                    and (checked is None or sh._aware(row.attempted_at) > checked)  # noqa: SLF001
+                    and (since is None or sh._aware(row.attempted_at) >= since)):  # noqa: SLF001
                 return _s("problem", reason, row.attempted_at, "data")
-    return _row_state("search", rows.get("search"), site, False)
+    if state == "verified":
+        return _row_state("search", rows.get("search"), site, False)
+    # права не подтверждены и не опровергнуты: этап закрывают только числа (`_rights_seen`, Issue #1447, #1450)
+    if state is None:
+        out = _s("waiting", "not_checked_yet")
+    elif state == "checking":
+        out = _s("waiting", "verification_running", at, "access")
+    else:
+        out = _s("error", "yandex_error", at, "access")  # Яндекс не сказал о правах ничего понятного: техника
+    out["unproven"] = not _rights_seen(conn, rows, subject)
+    return out
 
 
 def _rights_seen(conn, rows: dict, subject: str) -> bool:

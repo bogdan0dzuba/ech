@@ -7,8 +7,8 @@ from sqlalchemy import select, text, update
 from test_page_edit import PATH, SEEN, H, again, approve, cabinet, fresh, slot  # noqa: F401
 from test_page_links import FILE, TARGET, TOPIC, LinkDeps, link_env, propose, refused, watch
 from test_publisher import make_client
-from test_site_repo_publisher import SITE
 from test_repo_reach_run import verdict
+from test_site_repo_publisher import SITE
 
 from echo_api import page_edit as pe
 from echo_api import page_trials, repo_access

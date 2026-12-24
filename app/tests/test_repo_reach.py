@@ -32,7 +32,8 @@ def pushes(*moves):
 
 
 class Repo:
-    """versions: коммит или ветка -> {путь: байты}; commits: коммиты каталога статей, свежие первыми; pushes: журнал отправок."""
+    """versions: коммит или ветка -> {путь: байты}; commits: коммиты каталога статей, свежие первыми; pushes: журнал
+    отправок."""
 
     def __init__(self, files, commits=()):
         self.versions = {"main": files}
@@ -203,9 +204,9 @@ P = "Первый абзац статьи о размерах кухни, в н�
     (article("Кухни", body=P), article("Кухни", body=P.replace("размерах", "<b>размерах</b>"))),
     (article("Кухни", body=P), article("Кухни", body=P.replace("размерах", '<a href="/x/">размерах</a>'))),
     (article("Кухни", body=P), article("Кухни", body=P.replace("размерах", "[размерах](/blog/x/)"))),
-    (article("Кухни", body=P), article("Кухни", body="<div class='note'>Важная заметка для читателя, достаточно длинная для поиска</div>\n\n" + P)),
+    (article("Кухни", body=P), article("Кухни", body="<div>Заметка для читателя, длиннее сорока знаков</div>\n\n" + P)),
     (article("Кухни", body=P), article("Кухни", body="Цена этой кухни составляет {{ price }} рублей.\n\n" + P)),
-    (article("Кухни", body=P), article("Кухни", body="Новый вводный абзац обычным текстом, он длиннее сорока знаков.\n\n"
+    (article("Кухни", body=P), article("Кухни", body="Новый абзац текстом, он длиннее сорока знаков.\n\n"
                                        + P.replace("размерах", "[размерах](/blog/x/)"))),
     (article("Кухни белые", body=P), article("Кухни<br>черные", body=P)),
     (article("Кухни белые", body=P), article("Кухни&nbsp;черные", body=P)),

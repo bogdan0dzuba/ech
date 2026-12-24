@@ -8,7 +8,6 @@
 import hashlib
 import json
 import logging
-import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +19,7 @@ from sqlalchemy.orm import Session
 from echo_api import alerts, crypto, github_app, repo_access, service_hold, site_blog
 from echo_api import webmaster_sitemap as sm
 from echo_api.collect_budget import Budget, ClientTimeout
+from echo_api.collect_run import each_client
 from echo_api.database import session_factory
 from echo_api.models import Client, PageEdit, PageEditSetting, PageMergeItem, RepoAccess, now
 from echo_api.publishing import github_repo as gh
@@ -85,7 +85,7 @@ def current(db: Session, client_id) -> dict | None:
 
 
 def _shown(db: Session, model, client_id, row: RepoAccess | None) -> bool:
-    """Наше изменение в этом репозитории и разделе сайт показал не позже SHOWN назад: это надежнее проверки со стороны."""
+    """Сайт показал наше изменение в этом репозитории и разделе не позже SHOWN назад: это надежнее проверки."""
     from echo_api import page_edit  # page_edit -> repo_reach: импорт на месте, без цикла
 
     site = repo_access.site_of(db, client_id)
@@ -254,8 +254,8 @@ def check_later(client_id) -> None:
 
 
 def run_all(deadline: float, deps: Deps | None = None, notify=alerts.send) -> Counter:
-    """Суточный обход: у кого проверки не было или подошел срок, давно не пробованные первыми. Счетчики: коды run_one,
-    not_checked (не хватило времени, возьмет следующий прогон), key_unavailable, error."""
+    """Суточный обход: у кого проверки не было или подошел срок, давно не пробованные первыми. Счетчики: коды run_one
+    и each_client (не хватило времени: not_collected, возьмет следующий прогон)."""
     deps = deps or Deps()
     counts: Counter = Counter()
     with deps.factory()() as db:
@@ -263,16 +263,9 @@ def run_all(deadline: float, deps: Deps | None = None, notify=alerts.send) -> Co
             RepoAccess.status == "active", RepoAccess.format_confirmed_at.is_not(None),
             service_hold.not_held(RepoAccess.client_id, service_hold.FULL))
             .order_by(RepoAccess.reach_at.asc().nulls_first())).all() if _due(db, i)]
-    for n, client_id in enumerate(ids):
-        if time.monotonic() > deadline:
-            counts["not_checked"] += len(ids) - n
-            break
-        try:
-            counts[run_one(client_id, deps, notify)] += 1
-        except crypto.KeyUnavailable:
-            counts["key_unavailable"] += 1
-            break
-        except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
-            log.error("проверка пути правок клиента %s упала: %s", client_id, type(e).__name__)
-            counts["error"] += 1
+
+    def one(client_id) -> None:
+        counts[run_one(client_id, deps, notify)] += 1
+
+    each_client(ids, deadline, counts, one, log, "проверка пути правок клиента %(client)s упала: %(error)s")
     return counts

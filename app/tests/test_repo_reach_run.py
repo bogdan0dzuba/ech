@@ -8,7 +8,7 @@ import pytest
 from fake_github import REPO
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text, update
-from test_page_edit import SEEN, URL, approve, again, make_env, propose, refused
+from test_page_edit import SEEN, URL, again, approve, make_env, propose, refused
 from test_page_merge import Env as MergeEnv
 from test_repo_reach import NOW, Repo, article, deleted, edited
 from test_site_repo_publisher import FORMAT, SITE
@@ -29,8 +29,9 @@ def verdict(db, cid, *, days=0, **parts):
     row = db.scalar(select(RepoAccess).where(RepoAccess.client_id == cid).execution_options(populate_existing=True))
     key = repo_reach._key(row, repo_access.site_of(db, cid).url)
     at = now() - timedelta(days=days)
-    row.reach = {**dict.fromkeys(repo_reach.PARTS, "unknown"), "pages": None, "missing": None, "texts": True, "told": [],
-                 "key": key, "checked_at": at.isoformat(), "seen": dict.fromkeys(parts, at.isoformat()), **parts}
+    row.reach = {**dict.fromkeys(repo_reach.PARTS, "unknown"), "pages": None, "missing": None, "texts": True,
+                 "told": [], "key": key, "checked_at": at.isoformat(),
+                 "seen": dict.fromkeys(parts, at.isoformat()), **parts}
     row.reach_at = at
     db.commit()
 
@@ -280,7 +281,7 @@ def test_nothing_to_check(st, why, monkeypatch):
 def test_daily_run_checks_when_it_is_time(st):
     def run(deadline=60.0):
         return dict(repo_reach.run_all(time.monotonic() + deadline, healthy(), Notes()))
-    assert run(-1) == {"not_checked": 1}
+    assert run(-1) == {"not_collected": 1}
     assert run() == {"saved": 1} and run() == {}
     for parts, days, due in (({"updates": "no"}, 0.8, False), ({"updates": "no"}, 0.9, True),
                              ({}, 6.9, False), ({}, 7.1, True),
@@ -302,7 +303,7 @@ def test_failed_check_does_not_hold_the_others_back(st):
 
 def test_one_client_does_not_stop_the_run(st, monkeypatch):
     monkeypatch.setattr(repo_reach, "run_one", lambda *a: 1 / 0)
-    assert dict(repo_reach.run_all(time.monotonic() + 60, healthy(), Notes())) == {"error": 1}
+    assert dict(repo_reach.run_all(time.monotonic() + 60, healthy(), Notes())) == {"client_failed": 1}
     repo_reach._quietly(st.cid)
 
 

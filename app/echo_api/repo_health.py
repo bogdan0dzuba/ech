@@ -45,7 +45,8 @@ STALE_DAYS = 3
 # ошибки, после которых прогон считается неудачным (код 1 у echo-token-health). not_checked (не хватило времени
 # прогона) сам по себе не сбой: обход по кругу, сбой это stale (доступ не проверялся дольше STALE_DAYS), корзина дня
 # больше MAX_INSTALLATIONS (too_many_installations) или корзина не успела за SCAN_LIMIT (scan_timeout)
-BAD = ("key_unavailable", "error", "alert_failed", "scan_failed", "stale", "too_many_installations", "scan_timeout")
+BAD = ("key_unavailable", "error", "client_failed", "alert_failed", "scan_failed", "stale",
+       "too_many_installations", "scan_timeout")
 
 STEP = ("GitHub, Settings, Applications, Echo-AI-clients, Configure: «Only select repositories» и только репозиторий "
         "статей")
@@ -200,8 +201,8 @@ def scan_installations(gateway: app_gh.Gateway, deadline: float, notify=alerts.s
 def run(factory, checker: repo_access.Checker | None = None, gateway: app_gh.Gateway | None = None,
         notify=alerts.send, reach_until: float | None = None) -> Counter:
     """Все проверки, каждая под своим try и своим сроком. reach_until: позже этого времени проверку пути правок не
-    начинаем (срок службы общий с проверкой подключений и сборщиками чисел). Счетчики сверки установок с приставкой app_, проверки пути
-    правок с приставкой reach_."""
+    начинаем (срок службы общий с проверкой подключений и сборщиками чисел). Счетчики сверки установок с приставкой
+    app_, проверки пути правок с приставкой reach_."""
     gateway = gateway or app_gh.get_gateway()
     checker = checker or repo_access.Checker(app=gateway)
     counts: Counter = Counter()

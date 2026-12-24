@@ -2576,6 +2576,7 @@ export function normalizePageEdit(raw: unknown): PageEditState {
     edits: recs(r.edits).filter((e) => httpUrl(e.url) && typeof e.id === "string" && PAGE_EDIT_STATUSES.includes(e.status as PageEditStatus)).map((e): PageEditItem => ({
       id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),
       before_title: str(e.before_title), after_title: str(e.after_title), before_description: strOrNull(e.before_description), after_description: strOrNull(e.after_description), search_title: e.search_title === true,
+      other_titles: recs(e.other_titles).map((o) => ({ before: str(o.before), after: str(o.after) })),
       link: isRec(e.link) && httpUrl(e.link.url) ? { url: str(e.link.url), title: str(e.link.title), ...linkText(e.link) } : null,
       preview_sha: str(e.preview_sha), pr_url: githubUrl(e.pr_url), created_at: strOrNull(e.created_at), expires_at: strOrNull(e.expires_at), approved_at: strOrNull(e.approved_at),
       merged_at: strOrNull(e.merged_at), verified_at: strOrNull(e.verified_at), checked_at: strOrNull(e.checked_at),
@@ -2622,7 +2623,7 @@ export function normalizePageLinks(raw: unknown): PageLinkOptions {
 function normalizePageEditPage(raw: unknown): PageEditPage {
   const r = asObj(raw);
   if (typeof r.title !== "string" || typeof r.file_sha !== "string" || !httpUrl(r.url)) throw new ApiRequestError("bad_response", 502);
-  return { url: str(r.url), file_sha: r.file_sha, title: r.title, page_title: str(r.page_title), description: strOrNull(r.description), description_editable: r.description_editable === true, search_title: r.search_title === true };
+  return { url: str(r.url), file_sha: r.file_sha, title: r.title, page_title: str(r.page_title), description: strOrNull(r.description), description_editable: r.description_editable === true, search_title: r.search_title === true, other_titles: Array.isArray(r.other_titles) ? r.other_titles.filter((t): t is string => typeof t === "string") : [] };
 }
 
 /** Визиты и заявки по источнику. Битая строка пропускается; неизвестный статус = no_data без строк. */

@@ -5,7 +5,7 @@ const SITE = "https://example.ru/blog/";
 const at = "2026-12-20T09:00:00+00:00";
 
 export const demoEdit = (over: Partial<PageEditItem> = {}): PageEditItem => ({
-  id: "e1", kind: "edit", url: `${SITE}kak-vybrat-kuhnyu/`, status: "verified", error: null, before_title: "Кухни", after_title: "Как выбрать кухню: таблица размеров", search_title: false,
+  id: "e1", kind: "edit", url: `${SITE}kak-vybrat-kuhnyu/`, status: "verified", error: null, before_title: "Кухни", after_title: "Как выбрать кухню: таблица размеров", search_title: false, other_titles: [],
   before_description: "Статья о кухнях", after_description: "Размеры шкафов и техники на одном листе", link: null, preview_sha: "a".repeat(64), pr_url: "https://github.com/example/site/pull/12",
   created_at: at, expires_at: "2026-12-23T09:00:00+00:00", approved_at: at, merged_at: at, verified_at: at, checked_at: at,
   can_approve: false, can_reject: false, can_check: false, can_rollback: true, ...over,
@@ -18,7 +18,7 @@ export const demoPageEdit = (over: Partial<PageEditState> = {}): PageEditState =
 
 export function demoReadPage(url: string): PageEditPage {
   if (!url.startsWith(SITE) || url.length <= SITE.length) throw new ApiRequestError("not_in_format", 422);
-  return { url, file_sha: "b".repeat(40), title: "Фасады", page_title: "Фасады | Пример", description: "Виды фасадов", description_editable: true, search_title: false };
+  return { url, file_sha: "b".repeat(40), title: "Фасады", page_title: "Фасады | Пример", description: "Виды фасадов", description_editable: true, search_title: false, other_titles: [] };
 }
 
 export const demoLinks = (url: string, source: string | null): PageLinkOptions => ({

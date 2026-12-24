@@ -1507,8 +1507,19 @@ def test_search_title_edit_survives_the_next_edit_of_the_file(st):
     ("Кухни", "Купить кухни", "Купить кухни | Сайт", ["seo_title"]),
     # ключ это название сайта, а не заголовок
     ("Кухни", "ВентПром Москва", "Кухни | ВентПром Москва", ["title"]),
-    ("Кухни", "ВентПром Москва", "ВентПром Москва | Кухни", ["title"]),
     ("Кухни", "ВентПром", "Совсем другое | ВентПром", []),
+    # заголовок статьи это слово из названия сайта, а страница начинается с ключа
+    ("Кухни", "Как выбрать фасады", "Как выбрать фасады | Кухни Москвы", ["seo_title"]),
+    # «ключ | заголовок статьи»: где тут название сайта, не понять
+    ("Кухни", "ВентПром", "ВентПром: Кухни", []),
+    ("Сайт", "Купить шкаф", "Купить шкаф | Сайт", []),
+    # после более длинного стоит еще и свой хвост: показан он
+    ("Кухни", "Кухни — цены и сроки", "Кухни — цены и сроки | Сайт", ["seo_title"]),
+    ("Кухни — цены и сроки", "Кухни", "Кухни — цены и сроки | Сайт", ["title"]),
+    ("Кухни", "Кухни на заказ | Сайт", "Кухни на заказ | Сайт", ["seo_title"]),
+    ("Кухни", "Кухни и фасады", "Кухни | Сайт", ["title"]),
+    ("Кухни на заказ", "Кухни", "Кухни на заказ недорого", ["title"]),
+    ("Кухни", "Кухни", "Кухни Москвы", ["title", "seo_title"]),
     # показанного ключа нет
     ("Кухни", "—", "Другое - тоже", []),
     ("Кухни", "Фасады", "Другое", []),
@@ -1527,6 +1538,8 @@ def test_longest_shown_search_title_wins_and_its_twins_follow():
     shown = pe._title_names({"title": field("Разбор")}, extra, "Кухни на заказ, цены | Сайт")
     assert shown == ("meta_title", "metaTitle")
     assert pe._title_names({"title": field("Разбор")}, {"seo_title": field(" ")}, "Кухни") == ()
+    extra = {"seo_title": field("Разбор"), "meta_title": field("Разбор на заказ")}
+    assert pe._title_names({"title": field("Разбор")}, extra, "Разбор на заказ | Сайт") == ("meta_title",)
     data = FILE.replace("title: 'Кухни'".encode(), "seo_title: 'Кухни'".encode())
     assert pf.search_titles(data, {"title": "seo_title"}) == {}
 
@@ -1540,6 +1553,38 @@ def test_title_with_the_site_name_in_the_search_key_reaches_the_page(st):
     assert fresh(st, edit).status == "verified"
     rollback(st, edit)
     assert main_file(st) == data
+
+
+def got_description(st):
+    return pf.read(main_file(st), {"d": "description"})["d"].value
+
+
+def test_both_titles_with_different_texts_are_shown_before_consent(st):
+    """Прежний заголовок для поиска не переписывается молча: он в форме, карточке и запросе, у возврата тоже."""
+    old = "%s — д'Артаньян" % H1
+    data = seo_env(st, "'%s'" % old.replace("'", "''"), "seo_title")
+    st.deps.heads[URL] = live_page.Head(live_page.OK, old, got_description(st), h1=H1)  # сборщик без хвоста сайта
+    got = pe.read_page(st.db, client_id=st.cid, url=URL, deps=st.deps)
+    assert (got["title"], got["search_title"], got["other_titles"]) == (H1, False, [old])
+    edit = propose(st, description=None)
+    new = edit.after_title
+    del st.deps.heads[URL]
+    assert pe.edit_view(edit, current_repo=edit.repo)["other_titles"] == [{"before": old, "after": new}]
+    assert "Заголовок для поиска, было: %s" % pe._quote(old) in pe._pull_text(edit)[1]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified"
+    back = rollback(st, edit)
+    assert main_file(st) == data
+    back = back or st.db.scalars(pe.select(pe.PageEdit).where(pe.PageEdit.kind == "rollback")).one()
+    assert pe.edit_view(back, current_repo=back.repo)["other_titles"] == [{"before": new, "after": old}]
+
+
+def test_equal_titles_are_shown_once(st):
+    seo_env(st, "'%s'" % H1, "seo_title")
+    assert pe.read_page(st.db, client_id=st.cid, url=URL, deps=st.deps)["other_titles"] == []
+    edit = propose(st, description=None)
+    assert "seo_title" in edit.after_tokens
+    assert pe.edit_view(edit, current_repo=edit.repo)["other_titles"] == []
 
 
 def test_card_names_the_search_title(st):

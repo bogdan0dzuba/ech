@@ -233,6 +233,24 @@ def _one_plus_site(longer: str, shorter: str) -> bool:
     return longer.endswith(shorter) and re.search(r"(?:[|·•]|\s-|::)\s?$", longer[:-len(shorter)]) is not None
 
 
+def _stands_apart(page: str, title: str) -> bool:
+    """Заголовок стоит в `<title>` отдельным куском после разделителя, а не внутри фразы."""
+    return re.search(r"(?:[|·•:]|\s-)\s?%s(?:$|\s?[|·•:]|\s-\s)" % re.escape(title), page) is not None
+
+
+def _other_titles(e: PageEdit) -> list[dict]:
+    """Заголовки для поиска, которые правка меняет вместе с заголовком статьи, если прежние (у возврата новые) тексты
+    у них разные: человек согласует и их."""
+    out: list[dict] = []
+    for key in page_file.SEARCH_KEYS:
+        if key in e.after_tokens:
+            pair = {"before": page_file.value_of(e.before_tokens[key]),
+                    "after": page_file.value_of(e.after_tokens[key])}
+            if pair != {"before": e.before_title, "after": e.after_title} and pair not in out:
+                out.append(pair)
+    return out
+
+
 def _title_names(fields: dict, extra: dict, page_title: str) -> tuple[str, ...]:
     """Какие ключи шапки менять, чтобы новый заголовок встал в `<title>` живой страницы. Пусто: его задает не этот файл.
     Заголовок для поиска другой и стоит в `<title>`: меняем только его, заголовок самой статьи остается. По странице не
@@ -240,13 +258,19 @@ def _title_names(fields: dict, extra: dict, page_title: str) -> tuple[str, ...]:
     same = live_page.norm_text
     page, title = same(page_title), same(fields["title"].value)
     found = {key: value for key, f in extra.items() if (value := same(f.value)) and value in page}
+    first = {key: value for key, value in found.items() if page.startswith(value)}
     if title not in page:  # значение не с начала может быть названием сайта, а не заголовком
-        search = {key: value for key, value in found.items() if page.startswith(value)}
-        both = []
+        search, both = first, []
     else:
         both = [key for key, value in found.items()
-                if value == title or _one_plus_site(value, title) or _one_plus_site(title, value)]
+                if value == title or page == value and _one_plus_site(value, title)
+                or page == title and _one_plus_site(title, value)]  # за ними еще хвост: показан более длинный
         search = {key: value for key, value in found.items() if key not in both and title in value}
+        first = {key: value for key, value in first.items() if key not in both}
+        if first and not search and not page.startswith(title):
+            if _stands_apart(page, title):
+                return ()  # «ключ | заголовок статьи»: что из них название сайта, не понять
+            search = first  # заголовок статьи попал в страницу как слово из названия сайта
     if search:
         shown = max(search.values(), key=len)
         return tuple(key for key, value in search.items() if value == shown)
@@ -522,7 +546,9 @@ def read_page(db: Session, *, client_id, url: str, deps, staff: bool = False) ->
     works = _description_works(fields, head, _keys(fmt))
     return {"url": address, "file_sha": page.blob, "title": fields["title"].value, "page_title": head.title[:500],
             "description": fields["description"].value if "description" in fields else None,
-            "description_editable": works, "search_title": "title" not in names}
+            "description_editable": works, "search_title": "title" not in names,
+            "other_titles": list(dict.fromkeys(fields[key].value for key in names
+                                               if fields[key].value != fields["title"].value))}
 
 
 def propose(db: Session, *, client_id, user_id, url: str, title: str | None, description: str | None, file_sha: str,
@@ -1412,7 +1438,8 @@ def _pull_text(e: PageEdit) -> tuple[str, str]:
              "Echo AI меняет заголовок и описание вышедшей страницы. " + AGREED,
              "", "Страница: %s" % e.url, "Файл: `%s`" % e.path, ""]
     heading = "Заголовок для поиска" if _search_only(e.after_tokens) else "Заголовок"
-    for label, was, becomes in ((heading, e.before_title, e.after_title),
+    others = [("Заголовок для поиска", o["before"], o["after"]) for o in _other_titles(e)]
+    for label, was, becomes in ((heading, e.before_title, e.after_title), *others,
                                 ("Описание", e.before_description, e.after_description)):
         if was != becomes:
             lines += ["%s, было: %s" % (label, _quote(was)), "%s, станет: %s" % (label, _quote(becomes)), ""]
@@ -1548,7 +1575,7 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
             "error": None if status == QUEUED else e.error,
             "before_title": e.before_title, "after_title": e.after_title,
             "before_description": e.before_description, "after_description": e.after_description,
-            "search_title": _search_only(e.after_tokens),
+            "search_title": _search_only(e.after_tokens), "other_titles": _other_titles(e),
             "link": {k: e.links[0][k] for k in LINK_SHOWN} if e.links else None,
             "preview_sha": e.preview_sha,
             "pr_url": "https://github.com/%s/pull/%d" % (e.repo, e.pr_number) if e.pr_number else None,

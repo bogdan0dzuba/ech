@@ -88,6 +88,14 @@ describe("Правка страниц", () => {
     expect(await screen.findByText(/^Заголовок для поиска \(на самой странице прежний\)/)).toBeTruthy();
   });
 
+  it("меняются оба заголовка с разным текстом: форма и карточка показывают и второй", async () => {
+    show(demoPageEdit({ edits: [{ ...proposed, other_titles: [{ before: "Кухни: цены", after: "Новый" }] }] }), "owner", { readPageForEdit: vi.fn(async (u: string) => ({ ...demoReadPage(u), other_titles: ["Фасады: цены"] })) });
+    expect((await screen.findByText("Заголовок для поиска, было")).parentElement?.textContent).toContain("Кухни: цены");
+    fireEvent.change(screen.getByLabelText("Адрес страницы"), { target: { value: URL } });
+    fireEvent.click(screen.getByRole("button", { name: "Открыть страницу" }));
+    expect(await screen.findByText(/заменит и заголовок для поиска, сейчас он такой: Фасады: цены/)).toBeTruthy();
+  });
+
   it("отказы сервера словами", async () => {
     show(demoPageEdit({ edits: [proposed] }), "owner", {
       readPageForEdit: vi.fn(async () => { throw new ApiRequestError("title_not_used", 409); }), approvePageEdit: vi.fn(async () => { throw new ApiRequestError("daily_limit", 429); }),

@@ -58,6 +58,11 @@ def token_of(value: str) -> str:
     return '"%s"' % value
 
 
+def value_of(token: str) -> str:
+    """Значение по его записи в файле (Field.token)."""
+    return _field([(0, "k: " + token)], 0).value
+
+
 def read(data: bytes, keys: dict[str, str]) -> dict[str, Field]:
     """Поля шапки: keys это наше имя -> ключ в файле клиента. Нет ключа: поля в ответе нет. PageFileError: too_big,
     not_utf8, no_header, unclear_header, duplicate_key, unclear_value."""

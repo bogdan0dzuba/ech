@@ -51,10 +51,19 @@ const ERROR_CODE: Record<string, string> = {
   access_changed: "Доступ к WordPress сменили, предложение снято.",
 };
 
+/** У ссылки речь о тексте записи, а не о значении поля. */
+const LINK_CODE: Record<string, string> = {
+  mismatch: "После записи ссылки на странице не видно или изменилось что-то лишнее. Мы убрали ссылку, текст прежний.",
+  changed_since: "Ссылка осталась: текст записи после нее меняли, чужие изменения мы не затираем. Если ставили в эту запись еще одну ссылку, сначала верните ее, потом эту. Иначе уберите ссылку в админке сайта.",
+  diverged: "Текст записи на сайте другой: не тот, что был до ссылки, и не тот, что с ней. Проверьте запись на сайте.",
+  already: "Ссылки в тексте уже нет, убирать нечего.",
+};
+
 /** Причина состояния правки. Коды чтения и записи сайта (read_*, write_*, verify_*, check_*, rollback_*) показываются общим текстом. */
-export function editReason(item: Pick<SiteEditItem, "error" | "status">): string | null {
+export function editReason(item: Pick<SiteEditItem, "error" | "status"> & { field?: SiteEditItem["field"] }): string | null {
   const code = item.error;
   if (!code) return null;
+  if (item.field === "link" && LINK_CODE[code]) return LINK_CODE[code];
   if (ERROR_CODE[code]) return ERROR_CODE[code];
   if (/^(read|write|verify|check|rollback)_/.test(code)) return "Сайт не ответил или отказал. Подробности в журнале. Если состояние неизвестно, нажмите «Проверить».";
   return "Причина: " + code.slice(0, 40) + ".";

@@ -2939,7 +2939,7 @@ export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
     old: o.old === true,
     post_url: str(o.post_url),
     field: o.field === "excerpt" || o.field === "link" ? (o.field as SiteEditField) : "title",
-    link: link && { url: str(link.url), title: str(link.title), words: str(link.words), before: str(link.before), after: str(link.after) },
+    link: link && { url: str(link.url), title: str(link.title), words: str(link.words), before: str(link.before), after: str(link.after), line: link.line === true },
     before: str(o.before),
     after: str(o.after),
     basis: str(o.basis),

@@ -4,9 +4,16 @@ import { editReason, FIELD, STATUS } from "./siteEditModel";
 
 export type EditAct = "approve" | "reject" | "rollback" | "check";
 
-/** Абзац со ссылкой: слова, которые станут ссылкой, подчеркнуты. Сама ссылка не нажимается: на сайте ее может еще не быть. */
+/** Место со ссылкой, как его увидит читатель: слова ссылки подчеркнуты, новый абзац стоит отдельно. Сама ссылка не нажимается: на сайте ее может еще не быть. */
 function LinkText({ link }: { link: SiteEditLink }) {
-  return <>{link.before}<strong style={{ textDecoration: "underline" }}>{link.words}</strong>{link.after}</>;
+  const words = <><strong style={{ textDecoration: "underline" }}>{link.words}</strong>{link.after}</>;
+  if (!link.line) return <>{link.before}{words}</>;
+  return (
+    <>
+      <p style={{ margin: 0 }}>{link.before}</p>
+      <p style={{ margin: "0.5em 0 0" }}>Читайте также: {words}</p>
+    </>
+  );
 }
 
 /** Одна правка записи: «было / станет», причина и кнопки. owner: кто решает (владелец или, для старых записей, сотрудник). */

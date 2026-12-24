@@ -57,7 +57,7 @@ describe("Старые записи WordPress в карточке клиента
   });
 
   it("внутренняя ссылка: вместо текста адрес страницы, в предпросмотре видны слова ссылки и куда она ведет", async () => {
-    const link = { url: "https://example.ru/dostavka/", title: "Доставка", words: "доставка кухни", before: "В цену входит ", after: " по городу." };
+    const link = { url: "https://example.ru/dostavka/", title: "Доставка", words: "доставка кухни", before: "В цену входит ", after: " по городу.", line: false };
     const offered = demoOldEdit({ id: "p2", field: "link", link, before: "В цену входит доставка кухни по городу.", after: "В цену входит доставка кухни по городу.", status: "proposed", can_approve: true, can_reject: true, can_rollback: false });
     const { own } = show(demoOldPosts({ edits: [] }), { proposeOldPost: vi.fn(async () => demoOldPosts({ edits: [offered] })) });
     await screen.findByRole("button", { name: "Показать предпросмотр" });
@@ -72,6 +72,14 @@ describe("Старые записи WordPress в карточке клиента
     expect([after.textContent, after.querySelector("strong")?.textContent]).toEqual([offered.after, link.words]);
     expect(screen.getByText("Ссылка ведет на «Доставка»: https://example.ru/dostavka/")).toBeTruthy();
     expect((screen.getByLabelText(/Куда ведет ссылка/) as HTMLInputElement).value).toBe(link.url); // место не подошло: можно спросить еще раз
+  });
+
+  it("ссылка новым абзацем: абзац над ней не склеен со ссылкой, слова «Читайте также» видны", async () => {
+    const link = { url: "https://example.ru/dostavka/", title: "Доставка", words: "Доставка", before: "Кухню собираем за день.", after: ".", line: true };
+    show(demoOldPosts({ edits: [demoOldEdit({ field: "link", link, before: link.before, after: "Читайте также: Доставка.", status: "proposed" })] }));
+    const after = await screen.findByTestId("edit-after");
+    expect([...after.querySelectorAll("p")].map((x) => x.textContent)).toEqual([link.before, "Читайте также: Доставка."]);
+    expect(after.querySelector("strong")?.textContent).toBe(link.words);
   });
 
   it("разметка в прежнем значении: сказано, где исправить", async () => {

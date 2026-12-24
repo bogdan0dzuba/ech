@@ -2167,7 +2167,7 @@ GA4: текущий день;
   Без разрешения нынешнего владельца 409 `permission_off`, к сайту не обращаемся.
   `field: "link"`: value это адрес страницы этого же сайта, куда поставить ссылку (решение 1603).
   Место в тексте выбирает сервер; место, которое сотрудник отклонил, второй раз не предлагает.
-  В `edits` у ссылки поле `link {url, title, words, before, after}`, у остальных правок `link: null`.
+  В `edits` у ссылки поле `link {url, title, words, before, after, line}` (`line`: ссылка встанет отдельным абзацем «Читайте также» после абзаца `before`, иначе ею станут слова между `before` и `after`), у остальных правок `link: null`.
   Отказы ссылки: 422 `bad_target`, `same_page`, остальные 409: `target_foreign`, `target_query`, `target_home`, `target_not_found` (не опубликованная запись и не страница), `ambiguous_target`, `already_linked`, `plugin_old` (плагин старше 1.3.0 или подключен не его кнопкой), `builder` (страницу собрал конструктор), `text_unclear`, `text_not_used` (на странице другой текст), `unclear_body`, `too_big`, `no_place`, `no_more_places`.
   409 `trial_control`: старая запись или цель ссылки в контрольной группе идущей проверки ссылок (docs/PAGE-TRIALS.md), действует и для заголовка с описанием.
   Отказы по адресу: 422 `bad_url`, остальные 409: `foreign_site`, `query_address` (параметры, кроме меток рекламы), `our_post` (выпустил Echo AI, согласует владелец), `not_a_post`, `post_not_found`, `ambiguous`, `other_project` (запись другого клиента Echo AI), `no_right` (нет отметки в плагине), `protected`, `not_published`, `plugin_needed` (плагина нет: WordPress вырезал бы из текста видео и скрипты), `has_markup` (в прежнем значении поля есть `<`: вернуть его WordPress не даст).

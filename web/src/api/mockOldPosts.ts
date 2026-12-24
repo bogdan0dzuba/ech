@@ -23,9 +23,10 @@ export function demoOldPostsApi(): OldPostsApi {
     proposeOldPost: async ({ url, field, value }) => {
       if (!url.includes("example.ru")) throw new ApiRequestError("foreign_site", 409);
       if (field === "link") {
-        const link = { url: value.trim(), title: "Доставка и сборка", words: "доставка и сборка", before: "В цену входят ", after: " кухни." };
+        const line = s.edits.some((e) => e.field === "link"); // вторая ссылка в демо встает новым абзацем
+        const link = { url: value.trim(), title: "Доставка и сборка", words: line ? "Доставка и сборка" : "доставка и сборка", before: line ? "Кухню собираем за день." : "В цену входят ", after: line ? "." : " кухни.", line };
         if (!link.url.includes("example.ru")) throw new ApiRequestError("target_foreign", 409);
-        s = { ...s, edits: [demoOldEdit({ id: `o${s.edits.length + 1}`, post_url: url.trim(), field, link, before: "В цену входят доставка и сборка кухни.", after: "В цену входят доставка и сборка кухни.", status: "proposed", verified_at: null, can_approve: true, can_reject: true, can_rollback: false }), ...s.edits] };
+        s = { ...s, edits: [demoOldEdit({ id: `o${s.edits.length + 1}`, post_url: url.trim(), field, link, before: line ? link.before : "В цену входят доставка и сборка кухни.", after: line ? "Читайте также: Доставка и сборка." : "В цену входят доставка и сборка кухни.", status: "proposed", verified_at: null, can_approve: true, can_reject: true, can_rollback: false }), ...s.edits] };
         return s;
       }
       if (/[<>]/.test(value)) throw new ApiRequestError("bad_value", 422);

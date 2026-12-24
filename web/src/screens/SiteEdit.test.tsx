@@ -225,6 +225,10 @@ describe("Разбор ответа и тексты", () => {
   it("причины состояния: известные словами, чтения и записи общим текстом, чужой код усечен", () => {
     expect(editReason({ status: "verified", error: null })).toBeNull();
     expect(editReason({ status: "failed", error: "mismatch" })).toContain("вернули прежнее значение");
+    expect(editReason({ status: "failed", error: "mismatch", field: "link" })).toContain("убрали ссылку");
+    expect(editReason({ status: "verified", error: "changed_since", field: "link" })).toContain("сначала верните ее");
+    expect(editReason({ status: "unknown", error: "diverged", field: "link" })).toContain("Текст записи");
+    expect(editReason({ status: "verified", error: "no_access", field: "link" })).toBe(editReason({ status: "verified", error: "no_access" }));
     expect(editReason({ status: "failed", error: "write_forbidden" })).toContain("Сайт не ответил или отказал");
     expect(editReason({ status: "failed", error: "x".repeat(100) })?.length).toBeLessThan(70);
   });

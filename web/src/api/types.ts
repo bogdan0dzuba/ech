@@ -3649,7 +3649,8 @@ export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "
 /** link: внутренняя ссылка в тексте, только у старых записей. */
 export type SiteEditField = "title" | "excerpt" | "link";
 /** Ссылка в тексте записи: куда ведет, на каких словах, и что читатель видит вокруг них. */
-export interface SiteEditLink { url: string; title: string; words: string; before: string; after: string }
+/** line: ссылка встает отдельным абзацем «Читайте также» после абзаца before; иначе ею становятся слова words между before и after. */
+export interface SiteEditLink { url: string; title: string; words: string; before: string; after: string; line: boolean }
 export interface SiteEditItem {
   id: string;
   publication_id: string;

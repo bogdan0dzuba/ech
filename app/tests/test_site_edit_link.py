@@ -104,7 +104,7 @@ def test_link_is_put_checked_and_taken_back(w):
     edit = offer(w)
     assert (edit.before_value, edit.after_value) == ("В цену входят доставка и сборка кухни по городу.",) * 2 and raw(w) == TEXT
     assert w.view()["edits"][0]["link"] == {"url": TARGET, "title": "Доставка — сборка кухни", "words": "доставка и сборка кухни",
-                                            "before": "В цену входят ", "after": " по городу."}
+                                            "before": "В цену входят ", "after": " по городу.", "line": False}
     edit = w.act(se.approve, edit)
     assert (edit.status, edit.error, raw(w)) == ("verified", None, LINKED)
     assert w.fake.writes == [] and TEXT[:30] not in json.dumps(w.fake.links, ensure_ascii=False)  # сам текст мы не отправляем
@@ -120,6 +120,18 @@ def test_plugin_is_asked_before_the_last_reading(w):
     w.act(se.approve, edit)
     assert [(r.method, r.url.path.rsplit("/", 2)[-2]) for r in w.fake.requests] == [
         ("GET", "link"), ("GET", "posts"), ("POST", "link"), ("GET", "posts")]
+
+
+def test_new_paragraph_is_shown_the_way_the_reader_will_see_it(w):
+    for _ in range(3):
+        edit = offer(w)
+        if edit.link["style"] == "html":
+            break
+        w.act(se.reject, edit)
+    link, line = w.view()["edits"][0]["link"], "Читайте также: Доставка — сборка кухни."
+    assert link["line"] is True and "Читайте также: " + link["words"] + link["after"] == line == edit.after_value
+    w.act(se.approve, edit)
+    assert wl.shown(raw(w).replace("</a>", "")) == wl.shown(TEXT).replace(link["before"], link["before"] + " " + line, 1)
 
 
 def test_rejected_place_is_not_offered_again(w):

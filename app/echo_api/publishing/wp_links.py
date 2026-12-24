@@ -54,7 +54,7 @@ class Place:
     style: str
     at: int  # место в знаках текста
     words: str
-    before: str  # что читатель видит вокруг ссылки, для предпросмотра
+    before: str  # что читатель видит вокруг ссылки, для предпросмотра; у нового абзаца: конец абзаца над ним
     after: str
     para: str = field(repr=False, default="")  # видимый текст абзаца
 
@@ -280,7 +280,7 @@ def places(raw: str, topic: str) -> list[Place]:
                           after if len(after) <= page_links.CONTEXT else after[:page_links.CONTEXT] + "...", seen)
             (strong if score >= WRAP_SHARE * len(want) else weak).append((-score, place.at, place))
         if label and para.line_at is not None:
-            lines.append((-common, -para.line_at, Place(para.kind, para.line_at, label, page_links._tail(seen), "", seen)))
+            lines.append((-common, -para.line_at, Place(para.kind, para.line_at, label, page_links._tail(seen), page_links._stop(label), seen)))
     return [found[2] for group in (strong, lines, weak) for found in sorted(group, key=lambda f: f[:2])]
 
 

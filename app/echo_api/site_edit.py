@@ -635,7 +635,7 @@ def _find_link(db: Session, client_id, site: Site, adapter, st: PostState, targe
                     "at": len(st.content[:place.at].encode()), "before": place.before, "after": place.after,
                     "before_sha256": st.content_sha256, "after_sha256": wp_links.sha(after)}
             old = place.before + place.words + place.after if place.style == wp_links.WRAP else place.before
-            new = old if place.style == wp_links.WRAP else page_links.LEAD + place.words
+            new = old if place.style == wp_links.WRAP else page_links.LEAD + place.words + place.after
             return old, new, link
     except PageFileError as e:
         raise Refused(e.code) from None
@@ -1233,7 +1233,8 @@ def edit_view(e: SiteEdit, permission: bool, staff: bool = False) -> dict:
     return {
         "id": str(e.id), "publication_id": str(e.publication_id) if e.publication_id else None,
         "old": e.publication_id is None, "post_id": e.post_id, "post_url": e.post_url,
-        "link": e.link and {k: e.link[k] for k in ("url", "title", "words", "before", "after")},
+        "link": e.link and {"line": e.link["style"] != wp_links.WRAP,  # новый абзац «Читайте также» после before
+                            **{k: e.link[k] for k in ("url", "title", "words", "before", "after")}},
         "field": e.field, "before": e.before_value, "after": e.after_value, "basis": e.basis, "status": e.status,
         "status_text": STATUS_TEXT.get(e.status, e.status), "error": e.error, "before_sha": e.before_sha,
         "created_at": _iso(e.created_at), "expires_at": _iso(e.expires_at), "approved_at": _iso(e.approved_at),

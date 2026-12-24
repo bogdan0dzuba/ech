@@ -72,6 +72,16 @@ def meet(db, first, pattern, second):
         return one.result(timeout=20), two.result(timeout=20)
 
 
+def act(db, work):
+    """Действие службы в своей транзакции."""
+    def run():
+        with Session(bind=db.get_bind()) as s:
+            out = work(s)
+            s.commit()
+            return out
+    return run
+
+
 def staff_site(web, db, monkeypatch):
     """Владелец платформы ведет собственный проект с сайтом: (проект, заголовки, которыми кабинет его называет)."""
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")

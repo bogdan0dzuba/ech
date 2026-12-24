@@ -6,13 +6,19 @@
 отменит одну из них: ответ 500. Гонку тесты не устраивают, достаточно, чтобы они прошли оба пути по отдельности.
 
 Это подсказка, а не доказательство: строки у транзакций могут быть разные (ложная тревога), вложенный SELECT, CTE,
-внешние ключи при DELETE, pg_try_advisory и усиление блокировки одной и той же строки не разбираются (пропуск). Пары,
-которые уже были на main, лежат в lock_order_known.txt: они НЕ разобраны и не означают «безопасно», новый путь по такой
-паре подсказка не покажет. Порядок, который сложил сам тест, вызвав подряд две функции сервера в одной транзакции, не
-считается: на сервере такой транзакции нет. Если ее собирает обработчик, порядок виден в тесте этого обработчика.
+внешние ключи при DELETE, pg_try_advisory и усиление блокировки одной и той же строки не разбираются (пропуск).
+Порядок, который сложил сам тест, вызвав подряд две функции сервера в одной транзакции, не считается: на сервере такой
+транзакции нет. Если ее собирает обработчик, порядок виден в тесте этого обработчика.
 Замок из прошлого вызова того же теста при этом считается общим и может снять пару (пропуск).
-Разобрал встречу, она безопасна или риск принят: добавь строку «первая вторая место», где место это файл и функция,
-которые берут первую. Замолчит только это место, остальные пути по паре видны. «* * место»: все пары с этого места.
+Строки, которые тест поменял сам и которые записал autoflush первого же запроса сервера, тоже не порядок сервера, а
+замок, который тест взял сам (FOR UPDATE, как маршрут перед вызовом функции), считается общим и тоже может
+снять пару (пропуск). Если функция сервера сама меняет полученный объект до своего первого запроса, эта запись тоже
+достанется тесту (пропуск); запросы через веб-клиент так не ошибаются.
+Advisory-блокировка с числом названа числом (adv:719001), со строкой ее началом (adv:strategy), иначе файлом.
+Встреча настоящая: выбери один порядок (db_locks.py) и закрепи тестом (`meet` в test_person_locks.py). Разобрал, она
+безопасна или риск принят: добавь в lock_order_known.txt причину и строку «первая вторая место», где место это файл и
+функция, которые берут первую. Замолчит только это место, остальные пути по паре видны; если это
+общая функция, причина должна быть верна для всех, кто ее зовет. «* * место»: все пары с места.
 """
 import json
 import os
@@ -67,9 +73,11 @@ def statement_locks(sql, params, parents, place):
         changed = [(table(m[1]), NO_KEY_UPDATE)] if " DO UPDATE SET " in sql else []
         return changed + referenced(table(m[1]), {c.strip().strip('"') for c in m[2].split(",")})
     if m := re.search(r"pg_advisory_xact_lock\((.*)\)", sql):
-        values = params.values() if isinstance(params, dict) else params or ()
-        name = re.search(r"'([^']*)'", m[1]) or re.search(r"'(\w+):", str(list(values)))
-        return [("adv:" + (name[1] if name else place.split(" ")[0]), UPDATE)]
+        values = list(params.values() if isinstance(params, dict) else params or ())
+        name = re.search(r"'([^']*)'", m[1]) or re.search(r"'(\w+):", str(values))
+        # замок с числом берут из разных файлов: имя по числу. Маленькое второе число: номер замка, большое: хеш строки
+        numbers = [str(v) for i, v in enumerate(values) if isinstance(v, int) and (i == 0 or abs(v) < 1000)]
+        return [("adv:" + (name[1] if name else ",".join(numbers) or place.split(" ")[0]), UPDATE)]
     if m := LOCKING.search(sql):
         if m[2]:
             names = m[2].split(",")
@@ -129,6 +137,7 @@ class LockOrder:
     def __init__(self, out, worker):
         self.out, self.worker, self.test = out, worker, ""
         self.open, self.seen, self.parents = weakref.WeakKeyDictionary(), {}, None
+        self.started = set()  # вызовы теста, в которых сервер уже спрашивал базу
         self.listeners = (("after_cursor_execute", self.executed), ("commit", self.ended), ("rollback", self.ended))
         for name, call in self.listeners:
             event.listen(Engine, name, call)
@@ -150,7 +159,8 @@ class LockOrder:
 
     @staticmethod
     def call():
-        """Какой вызов из теста привел сюда; None: запрос обработал сервер. Витки цикла могут не различаться."""
+        """Метка вызова сервера из теста; None: запрос обработал сервер. Лежит в первом кадре сервера и живет вместе с
+        ним: адрес закончившегося вызова Python отдает следующему, а сам кадр держал бы объекты теста."""
         frame, outer, test = sys._getframe(2), None, None
         while frame:
             if "/echo_api/" in frame.f_code.co_filename:
@@ -158,24 +168,41 @@ class LockOrder:
             elif outer and not test and frame.f_code.co_filename.startswith(TESTS):
                 test = frame
             frame = frame.f_back
-        return (id(outer), id(test), test.f_lasti) if test else None
+        return outer.f_locals.setdefault("lock_order_call", object()) if test else None
+
+    @staticmethod
+    def flushed():
+        """Запрос отправил autoflush: сессия перед командой сервера записывает то, что в ней уже поменяли."""
+        frame = sys._getframe(2)
+        while frame and "/echo_api/" not in frame.f_code.co_filename:
+            if frame.f_code.co_name == "_autoflush":
+                return True
+            frame = frame.f_back
+        return False
 
     def executed(self, conn, cursor, statement, parameters, context, executemany):
         place = self.place()
-        if not place or cursor.rowcount == 0:
+        # тест сам взял замок перед вызовом функции, как это делает маршрут: замок общий, но порядок не серверный
+        own = not place and (LOCKING.search(" ".join(statement.split())) or "pg_advisory_xact_lock" in statement)
+        if not (place or own) or cursor.rowcount == 0:
             return
         if self.parents is None:
             self.parents = {}  # запрос ниже сам попадет сюда же
             if conn.dialect.name == "postgresql":
                 self.parents = foreign_keys(conn.exec_driver_sql(CHECKS).all())
         locks, calls = self.open.setdefault(conn, ([], []))
-        call = self.call()
+        call = ("тест", len(calls)) if own else self.call()
+        if call and not own and call not in self.started:
+            if self.flushed():
+                call = ("тест", call)  # сервер еще ничего не спросил: записывается то, что поменял сам тест
+            else:
+                self.started.add(call)
         if call not in calls:
             calls.append(call)
         now = calls.index(call)
-        for name, mode in statement_locks(statement, parameters, self.parents, place):
+        for name, mode in statement_locks(statement, parameters, self.parents, place or "тест"):
             if not any(name == n and mode <= m and now == c for n, m, _, c in locks):
-                locks.append((name, mode, place, now))
+                locks.append((name, mode, place or "тест", now))
 
     def ended(self, conn):
         locks, _ = self.open.pop(conn, ((), ()))
@@ -185,6 +212,7 @@ class LockOrder:
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_setup(self, item):
         self.test = item.nodeid
+        self.started.clear()
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self):

@@ -363,6 +363,8 @@ class Runner:
             result = reply.result if isinstance(reply.result, dict) else {}
             mid = result.get("message_id")
             with self._sessions() as db, db.begin():
+                # чат раньше сообщения, как у всех: кнопка «Отправить отчет» держит чат и ждет эту строку (Issue #1514)
+                db.execute(select(NotifyChat.id).where(NotifyChat.id == chat_id).with_for_update(key_share=True))
                 done = db.execute(update(model).where(model.id == message_id, model.status == "sending")
                                   .values(status="sent", error=None,
                                           tg_message_id=mid if isinstance(mid, int) and not isinstance(mid, bool)

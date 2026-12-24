@@ -7,6 +7,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api.database import Base
+from echo_api.db_locks import client_first
 from echo_api.finance.models import FinAccount
 from echo_api.models import ServicePackage
 
@@ -85,6 +86,8 @@ def covers_service(db: Session, pkg, through, on, *, lock=False) -> bool:
     from echo_api.finance.models import ClientPayment
     from echo_api.finance.payments import counted_from
 
+    if lock:  # клиент раньше оплат: начало срока тарифа держит его и ждет их, а вызвавшая работа потом пишет журнал
+        client_first(db, pkg.client_id)
     query = select(ClientPayment.period_from, ClientPayment.period_to).where(
         ClientPayment.client_id == pkg.client_id, ClientPayment.voided_at.is_(None),
         ClientPayment.paid_on <= on)

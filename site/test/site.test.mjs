@@ -53,13 +53,51 @@ test('нет буквы «ё», JSON-LD разбирается, обязател
   assert.match(post, /"@type":"BreadcrumbList"/);
 });
 
-test('по умолчанию noindex; с SITE_INDEX=1 без контактов сборка падает', () => {
-  assert.match(read(out, 'index.html'), /noindex, nofollow/);
-  assert.throws(() => build({ SITE_INDEX: '1' }), /OPERATOR_NAME|CONTACT_EMAIL/);
-  const ok = build({ SITE_INDEX: '1', CONTACT_EMAIL: 'a@example.com', OPERATOR_NAME: 'Тест', OPERATOR_INN: '123456789012' });
-  assert.match(read(ok.out, 'index.html'), /index, follow/);
-  assert.match(read(ok.out, 'kontakty/index.html'), /mailto:a@example\.com/);
-  assert.match(read(ok.out, 'kabinet/index.html'), /noindex/); // кабинет всегда закрыт
+test('сайт открыт для поиска, карта сайта только из открытых страниц; SITE_INDEX=0 закрывает все (решение __PR__)', () => {
+  const robots = (dir, p) => read(dir, p).match(/<meta name="robots" content="([^"]+)">/)[1];
+  // пустая переменная репозитория (так GitHub отдает незаданную vars.*) сайт не закрывает
+  for (const dir of [out, build({ SITE_INDEX: '' }).out]) {
+    const urls = [...read(dir, 'sitemap.xml').matchAll(/<loc>https:\/\/echo-ai\.tech\/([^<]*)<\/loc>/g)].map((m) => m[1]);
+    assert.ok(urls.includes('') && urls.includes('kejs/lida/') && urls.includes('oferta/'));
+    for (const u of urls) assert.match(robots(dir, `${u}index.html`), /^index, follow/, u);
+    for (const u of ['kabinet/index.html', '404.html']) assert.match(robots(dir, u), /^noindex/, u);
+    assert.match(read(dir, 'demo/index.html'), /noindex/);
+    assert.ok(!urls.includes('kabinet/') && !urls.includes('demo/'));
+  }
+  const closed = build({ SITE_INDEX: '0' }).out;
+  for (const f of walk(closed).filter((x) => x.endsWith('index.html'))) assert.match(readFileSync(f, 'utf8'), /name="robots" content="noindex/, f);
+});
+
+test('контакты: почта и оператор те же, что в политике и оферте; CONTACT_EMAIL заменяет почту', () => {
+  const k = read(out, 'kontakty/index.html').match(/<main id="main">.*<\/main>/s)[0];
+  for (const x of ['mailto:mail@micelit.ru', 'Дзюба Богдан Александрович', 'ИНН 780457701365', 'ОГРНИП 325784700177463']) assert.ok(k.includes(x), x);
+  assert.match(read(build({ CONTACT_EMAIL: 'a@example.com' }).out, 'kontakty/index.html'), /mailto:a@example\.com/);
+});
+
+test('уведомление о cookie: на каждой странице со счетчиком, отказ проверяется до кода счетчика', () => {
+  for (const f of publicHtml) {
+    const h = readFileSync(f, 'utf8');
+    assert.equal((h.match(/id="ck"/g) || []).length, 1, f);
+    assert.ok(h.indexOf("localStorage.getItem('echo-metrika')==='off'") < h.indexOf('if(!window.echoNoMetrika){'), f);
+    assert.ok(h.indexOf('if(!window.echoNoMetrika){') < h.indexOf('tag.js'), f);
+  }
+  assert.match(read(out, 'index.html'), /data-ck="off">Отключить статистику/);
+  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /кнопкой «Отключить статистику»/);
+  const off = read(build({ METRIKA_ID: 'off' }).out, 'index.html');
+  assert.ok(!off.includes('id="ck"') && !off.includes('echoNoMetrika'));
+});
+
+test('тексты не обещают лишнего: выключенная проверка, площадки, чужие домены в примерах, индексация кейса', () => {
+  const h = read(out, 'index.html');
+  // проверка на странице выключена: ни кнопки «проверить», ни сроков автоматического отчета
+  assert.ok(!/Проверить сайт бесплатно|5-10 секунд|часть отчета увидите сразу/.test(h));
+  assert.equal((h.match(/Заказать бесплатный аудит/g) || []).length, 2);
+  const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
+  assert.ok(/Проверить сайт бесплатно/.test(on) && /5-10 секунд/.test(on) && !/Заказать бесплатный аудит/.test(on));
+  // площадки по оферте, п. 2.1: сайт и Telegram, остальное по договоренности
+  assert.ok(!/VC\.ru|Одноклассники|\bMAX\b/.test(h));
+  assert.ok(!/(konkurent|spravochnik|otzyvy|forum|dzen|vc)[\w-]*\.ru/.test(h));
+  assert.match(read(out, 'kejs/lida/index.html'), /большинство статей в поиск еще не попало/);
 });
 
 test('черновики и сырой HTML в статьях не попадают в сборку', () => {
@@ -143,9 +181,8 @@ test('небезопасные ссылки, невозможные даты, Te
 });
 
 test('robots.txt: Sitemap только при открытой индексации', () => {
-  assert.ok(!read(out, 'robots.txt').includes('Sitemap: https'));
-  const ok = build({ SITE_INDEX: '1', CONTACT_EMAIL: 'a@example.com', OPERATOR_NAME: 'Тест', OPERATOR_INN: '123456789012' });
-  assert.match(read(ok.out, 'robots.txt'), /Sitemap: https:\/\/echo-ai\.tech\/sitemap\.xml/);
+  assert.ok(!read(build({ SITE_INDEX: '0' }).out, 'robots.txt').includes('Sitemap: https'));
+  assert.match(read(out, 'robots.txt'), /Sitemap: https:\/\/echo-ai\.tech\/sitemap\.xml/);
 });
 
 test('файл подтверждения Вебмастера попадает в сборку без изменений', () => {
@@ -261,8 +298,6 @@ test('Вебвизор: ключ отчета аудита не попадает
   // тексты: контакты и политика не обещают, что данные не собираются или не принимаются
   const k = read(out, 'kontakty/index.html');
   assert.ok(!/сайт данные не собирает|персональных данных/.test(k.match(/<main id="main">.*<\/main>/s)[0]));
-  assert.match(k, /сообщения и контакты через сайт не принимаются/);
-  assert.match(k, /журналы сервера и Яндекс Метрика, описано в <a href="\/politika-konfidencialnosti\/">/);
   const priv = read(out, 'politika-konfidencialnosti/index.html');
   assert.match(priv, /Редакция от 24\.12\.2026/);
   assert.match(priv, /Яндекс Метрика<\/b> \(с Вебвизором\)/);

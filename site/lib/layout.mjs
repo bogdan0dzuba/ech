@@ -43,7 +43,20 @@ function metrikaId() {
 function metrika() {
   const id = metrikaId();
   if (!id) return '';
-  return `<script>(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${id},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true,webvisor:true});</script>`;
+  return `<script>if(!window.echoNoMetrika){(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${id},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true,webvisor:true})}</script>`;
+}
+// Уведомление о cookie и статистике: посетитель может отключить счетчик, выбор хранится в его браузере (решение __PR__).
+// Отказ читается до кода счетчика, поэтому при следующих открытиях страниц счетчик не загружается вовсе.
+function metrikaChoice() {
+  if (!metrikaId()) return '';
+  return "<script>try{window.echoNoMetrika=localStorage.getItem('echo-metrika')==='off'}catch(e){}</script>\n";
+}
+function cookieNotice() {
+  const id = metrikaId();
+  if (!id) return '';
+  return `<div class="ck" id="ck" role="region" aria-label="Cookie и статистика" data-nosnippet hidden><p>Сайт использует cookie и Яндекс Метрику, чтобы понимать, какие страницы читают. Подробнее в <a href="/politika-konfidencialnosti/">политике</a>.</p><div class="ck-act"><button class="btn btn-small" type="button" data-ck="on">Понятно</button><button class="btn btn-ghost btn-small" type="button" data-ck="off">Отключить статистику</button></div></div>
+<script>(function(){var b=document.getElementById('ck'),v=null;try{v=localStorage.getItem('echo-metrika')}catch(e){}if(v)return;b.hidden=false;b.addEventListener('click',function(e){var c=e.target.getAttribute('data-ck');if(!c)return;try{localStorage.setItem('echo-metrika',c)}catch(x){}if(c==='off'&&window.ym)ym(${id},'destruct');b.hidden=true})})()</script>
+`;
 }
 function metrikaNoscript() {
   const id = metrikaId();
@@ -56,6 +69,7 @@ export function organizationLd() {
     '@type': 'Organization',
     '@id': abs('/#org'),
     name: SITE.name,
+    legalName: SITE.legal.name,
     url: abs('/'),
     logo: abs('/favicon.svg'),
     description: 'Сервис SEO и GEO для малого и среднего бизнеса: экспертные статьи, публикация и измерение результата в поиске и в ответах нейросетей.',
@@ -112,7 +126,7 @@ export function layout(page, { footer = [] } = {}) {
 <script type="application/ld+json">${ld}</script>
 ${page.scripts ? '<script>document.documentElement.classList.add(\'js\')</script>' : ''}
 ${(page.scripts || []).map((src) => `<script src="${esc(src)}" defer></script>`).join('\n')}
-${metrika()}
+${metrikaChoice()}${metrika()}
 </head>
 <body>
 ${metrikaNoscript()}
@@ -131,7 +145,7 @@ ${page.body}
 <div><h2 class="foot-h">Сайт</h2><ul class="plain"><li><a href="/kontakty/">Контакты</a></li>${footer.map((p) => html`<li><a href="${p.path}">${p.short}</a></li>`).join('')}<li><a href="/politika-konfidencialnosti/">Политика конфиденциальности</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/sitemap.xml">Карта сайта</a></li></ul></div>
 <p class="small muted foot-note">© 2026 Echo AI. Сервис на стадии запуска, данные кейса на ${esc(SITE.caseDate)}.</p>
 </div></footer>
-</body>
+${cookieNotice()}</body>
 </html>
 `;
 }

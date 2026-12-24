@@ -134,8 +134,6 @@ jobs:
           SITE_INDEX: ${{ vars.SITE_INDEX }}
           CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL }}
           CONTACT_TELEGRAM: ${{ vars.CONTACT_TELEGRAM }}
-          OPERATOR_NAME: ${{ vars.OPERATOR_NAME }}
-          OPERATOR_INN: ${{ vars.OPERATOR_INN }}
           METRIKA_ID: ${{ vars.METRIKA_ID }}
         run: bash tools/scripts/site-live/build.sh site "$RUNNER_TEMP/blog" "$CODE" "$RUNNER_TEMP/site-live"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

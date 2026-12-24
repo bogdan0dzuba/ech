@@ -50,12 +50,12 @@ jobs:
           done
           echo "== заголовки главной"
           curl -sSI -m 20 https://echo-ai.tech/ | grep -iE '^(HTTP|strict-transport|x-content|referrer|x-frame|server|via)'
-          echo "== индексация (пока владелец не открыл сайт, должен быть noindex)"
+          echo "== индексация (сайт открыт для поиска, noindex быть не должно)"
           html=$(curl -sS -m 20 https://echo-ai.tech/)
           hdr=$(curl -sSI -m 20 https://echo-ai.tech/ | grep -i '^x-robots-tag' || true)
           echo "X-Robots-Tag: ${hdr:-нет}"
           grep -o '<meta name="robots"[^>]*>' <<< "$html" | head -1
-          if grep -q 'content="noindex' <<< "$html" || grep -qi noindex <<< "$hdr"; then echo "noindex на месте"; else echo "ВНИМАНИЕ: noindex нет (допустимо только если владелец открыл индексацию)"; fi
+          if grep -q 'content="noindex' <<< "$html" || grep -qi noindex <<< "$hdr"; then echo "ВНИМАНИЕ: сайт закрыт от поиска (допустимо только при SITE_INDEX=0)"; else echo "сайт открыт для поиска"; fi
           echo "== главная и ресурсы лендинга (только чтение)"
           for u in /site.js /styles.css /favicon.ico /favicon.svg /apple-touch-icon.png /fonts/manrope-cyrillic-wght-normal.woff2 /fonts/manrope-latin-wght-normal.woff2; do
             c=$(curl -sS -m 20 -o /dev/null -w '%{http_code} %{size_download}' "https://echo-ai.tech$u" 2>&1)

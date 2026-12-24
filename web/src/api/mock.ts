@@ -3522,7 +3522,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
       if (repoAccess.status === "active") throw new ApiRequestError("format_confirmed", 409);
       await delay(300);
-      repoAccess = { ...repoAccess, proposal: { proposed_at: new Date().toISOString(), hash: "demo-hash", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://example.ru/blog/{slug}/", body: "markdown", sample_url: "https://example.ru/blog/primer/", stale: false } };
+      repoAccess = { ...repoAccess, proposal: { proposed_at: new Date().toISOString(), hash: "demo-hash", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "src/content/blog", file: "{slug}.md", url: "https://example.ru/blog/{slug}/", body: "markdown", sample_url: "https://example.ru/blog/primer/", needs_article: false, stale: false } };
       return withApp(repoAccess);
     },
     async confirmRepoFormat(hash: string): Promise<RepoAccess> {

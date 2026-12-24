@@ -1667,6 +1667,7 @@ export function normalizeRepoProposal(raw: unknown): RepoFormatProposal | null {
     url: strOrNull(p.url),
     body: p.body === "html" || p.body === "markdown" ? p.body : null,
     sample_url: sample && sample.length <= 500 && /^https:\/\/[^\s<>"']+$/.test(sample) ? sample : null,
+    needs_article: p.needs_article === true, // нет поля (старый сервер): как раньше, разбирает команда
     stale: p.stale === true,
   };
 }

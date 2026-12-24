@@ -106,10 +106,10 @@ def _tokens(raw: str):
                 yield "void", name, at, pos
             else:
                 if name in _RAW:  # содержимое не разбираем: оно не текст статьи
-                    end = re.compile("</%s\\s*>" % name, re.I).search(raw, pos)
-                    if end is None:
+                    closing = re.compile("</%s\\s*>" % name, re.I).search(raw, pos)
+                    if closing is None:
                         raise _unclear()
-                    pos = end.end()
+                    pos = closing.end()
                     yield "void", name, at, pos
                 else:
                     yield "open", name, at, pos
@@ -154,7 +154,7 @@ def paragraphs(raw: str) -> list[Para]:
                 return
             block = _AFTER_P.match(raw, stop) if len(stack) == 2 else None
             line_at = stop if len(stack) == 1 else block.end() if block else None
-            add(items, first, last, HTML if len(stack) == 1 else BLOCK, line_at)
+            keep(items, first, last, HTML if len(stack) == 1 else BLOCK, line_at)
         elif not stack and not blocks:
             text = raw[first:last]
             cuts = [first, *(first + pos for m in _BLANK.finditer(text) for pos in m.span()), last]
@@ -166,9 +166,10 @@ def paragraphs(raw: str) -> list[Para]:
                     end = max(start, end - (len(piece) - len(piece.rstrip())))
                     inside = [item for item in items if item[2] < end and item[3] > start]
                     if inside and free[inside[0][2]]:
-                        add([(kind, name, max(a, start), min(b, end)) for kind, name, a, b in inside], start, end, TEXT, end)
+                        keep([(kind, name, max(a, start), min(b, end)) for kind, name, a, b in inside],
+                             start, end, TEXT, end)
 
-    def add(items, start, end, kind, line_at):
+    def keep(items, start, end, kind, line_at):
         nonlocal sources
         opened = []
         for what, name, a, b in items:
@@ -264,7 +265,9 @@ def places(raw: str, topic: str) -> list[Place]:
     после самых близких по словам, затем слова послабее."""
     want = query_norm.query_stemset(topic)
     label = "".join(ch for ch in page_links.line_text(topic) if ch <= "\uffff").strip()
-    strong, lines, weak = [], [], []
+    strong: list[tuple[int, int, Place]] = []
+    lines: list[tuple[int, int, Place]] = []
+    weak: list[tuple[int, int, Place]] = []
     for para in paragraphs(raw):
         text = raw[para.start:para.end]
         common, best = page_links.match(_mask(text), want)

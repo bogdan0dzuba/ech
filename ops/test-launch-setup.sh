@@ -180,6 +180,16 @@ refuse 'идет восстановление сервера' "" --rotate-token-
 refuse 'нечего заканчивать' "" --restore-finish
 snap | cmp -s - "$T/remote.before" || fail "отказы изменили хранилище"
 
+# --- 3а. сумма комплекта не сошлась с журналом GitHub (Issue #410): другой комплект не подменяется молча, напечатанная уборка позволяет его взять ---
+printf '%b' "$S3$agekey\n$oldtok\n\n\n" | setup --restore --set "${sets[1]}" || fail "--restore --set"
+grep -q "комплект ${sets[1]}: manifest_sha256=$(sha256sum "$T/remote/backups/echo/sets/set-${sets[1]}.manifest" | cut -d' ' -f1);" "$T/out" || fail "--restore не показал сумму манифеста для сверки"
+n410=$(pgq "SELECT count(*) FROM client" echo_restored)
+refuse "уже восстановлен другой комплект: ${sets[1]}" "" --restore --set "${sets[0]}"
+[[ "$n410" -gt 0 && "$(pgq "SELECT count(*) FROM client" echo_restored)" == "$n410" ]] || fail "отказ тронул восстановленную базу"
+undo=$(sed -n 's/.*запустите снова: \(runuser .*\)$/\1/p' "$T/out"); [[ "$undo" == *dropdb*"rm -rf"*"rm -f"* ]] || fail "нет команд уборки"
+bash -c "$undo" >/dev/null 2>&1 || fail "напечатанная уборка не выполнилась"
+[[ ! -e "$E/restore-pending" && "$(pgq "SELECT count(*) FROM pg_database WHERE datname='echo_restored'")" == 0 ]] || fail "уборка неполная"
+
 # --- 4. восстановление прежними ключами; таймер выключен, копий нет, боевая база пуста ---
 touch "$T/timer"   # таймер, включенный кем-то раньше, выключается
 printf '%b' "$S3$agekey\n$oldtok\n\n\n" | setup --restore || fail "--restore"

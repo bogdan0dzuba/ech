@@ -173,7 +173,9 @@ SHIM
   grep -qxF "след: последний комплект $set1, manifest_sha256=$sum1" "$T/verdict410" || fail "оценка backup-watch не показала сумму манифеста: $(cat "$T/verdict410")"
   # запись другого вида (старая или испорченная) печатается только до db_sha256, как раньше
   mkdir "$T/dir410"; printf '1 db=a files=b db_sha256=%064d set=20260101T000000Z manifest_sha256=x лишнее\n' 0 > "$T/dir410/last-ok"
-  ( ETC=$T/etc410 BKDIR=$T/dir410; eval "$st410" ) | grep -qxF 'last-ok: 1 db=a files=b' || fail "запись last-ok другого вида напечатана целиком"
+  status410 "$T/dir410" > "$T/st410"; grep -qxF 'last-ok: 1 db=a files=b' "$T/st410" || fail "запись last-ok другого вида напечатана целиком"
+  printf '1 db=a files=b db_sha256=%064d set=20260101T000000Z manifest_sha256=%064d лишнее\n' 0 0 > "$T/dir410/last-ok"
+  status410 "$T/dir410" > "$T/st410"; grep -qxF 'last-ok: 1 db=a files=b' "$T/st410" || fail "хвост после суммы манифеста напечатан"
   ebf verify-remote || { cat "$T/err" >&2; fail "verify-remote завершенного комплекта"; }
   grep -q "завершенный комплект $set1" "$T/err" || fail "verify-remote не назвал комплект"
   # данных и файлов в манифесте нет: только имена, размеры, хеши, метки

@@ -32,7 +32,7 @@ beforeEach(() => {
 });
 
 async function show(me: Me, over: Record<string, unknown> = {}, at = "/") {
-  const api = { me: vi.fn().mockResolvedValue(me), getWordPressAccess: vi.fn().mockResolvedValue(empty), sitePluginUrl: () => "/plugin.zip", ...over };
+  const api = { me: vi.fn().mockResolvedValue(me), getWordPressAccess: vi.fn().mockResolvedValue(empty), getSiteEdit: vi.fn().mockResolvedValue({ old: { open: false } }), sitePluginUrl: () => "/plugin.zip", ...over };
   render(
     <ApiProvider api={api as unknown as Api}>
       <SessionProvider>

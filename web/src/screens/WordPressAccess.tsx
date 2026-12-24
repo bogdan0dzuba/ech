@@ -12,6 +12,7 @@ import { wordpressAiTask } from "../setupTasks";
 import { useAsked } from "../ui/useAsked";
 import { useAlive } from "../ui/useAlive";
 import { CopyForAi } from "./CopyForAi";
+import { OldPostsConsent } from "./OldPostsConsent";
 import { StepHead } from "./SetupSteps";
 
 type Load = { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; data: Access };
@@ -260,6 +261,7 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
             </p>
           )}
           {data.status === "connected" && isTeam(me) && <OldPosts open={data.can_reconcile} owner={owner} plugin={api.sitePluginUrl()} />}
+          {data.status === "connected" && owner && !me.support && <OldPostsConsent key={`${data.username} ${data.site_url} ${data.can_reconcile}`} />}
 
           {data.status === "action_required" && (
             <Banner kind="warn">{wordpressReasonText(data.reason) ?? "Доступ перестал работать. Проверьте его или замените пароль приложения."}</Banner>

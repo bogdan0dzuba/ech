@@ -732,11 +732,12 @@ GA4 дополнительный: доступ к нему просится вм
   прежний остается, пока идет новый запуск).
   Запуск старше 12 минут считается оборванным.
   При слиянии аккаунтов строка удаляется вместе с клиентом (план строится заново кнопкой)
-- **site_edit_setting, site_edit, site_edit_event (Issue #365, решение 109, миграция 0041)**
+- **site_edit_setting, site_edit, site_edit_event (Issue #365, решение 109, миграция 0041; старые записи: Issue #1590, решение [__PR__](decisions/__PR__.md), миграция 0126)**
   Безопасная правка сайта.
-  `site_edit_setting`: site_id (ключ), client_id NOT NULL, enabled (по умолчанию false), changed_by, changed_at.
-  `site_edit`: одна правка заголовка или краткого описания записи WordPress, опубликованной нами: client_id и site_id (составной ключ на `site(id, client_id)`), publication_id, post_id, post_url, field (title, excerpt), before_value и after_value (было и станет), before_modified (метка записи в предпросмотре), before_sha (что видел клиент), snapshot (состояние записи до правки: статус, slug, адрес, хеш тела, рубрики, второе поле), basis (пункт плана или manual), status (proposed, applying, verified, failed, unknown, stale, rolling_back, rolled_back, rejected, expired), phase, error (короткий код), кто предложил и согласовал, времена.
-  Частичные уникальные индексы: одно действие на сайт (applying, rolling_back) и одно открытое предложение на запись и поле.
+  `site_edit_setting`: site_id (ключ), client_id NOT NULL, enabled (по умолчанию false), changed_by, changed_at;
+  отдельное разрешение на старые записи: old_version (версия принятого текста), old_by, old_at, все три пусты, пока владелец не разрешил.
+  `site_edit`: одна правка заголовка или краткого описания записи WordPress, опубликованной нами или старой (у старой publication_id пуст): client_id и site_id (составной ключ на `site(id, client_id)`), publication_id, post_id, post_url, field (title, excerpt), before_value и after_value (было и станет), before_modified (метка записи в предпросмотре), before_sha (что видел согласующий), before_state (хеш всей прочитанной записи: правка в ту же секунду видна), snapshot (состояние записи до правки: статус, slug, адрес, хеш тела, рубрики, второе поле), basis (пункт плана или manual), status (proposed, applying, verified, failed, unknown, stale, rolling_back, rolled_back, rejected, expired), phase, error (короткий код), кто предложил и согласовал, времена.
+  Частичные уникальные индексы: одно действие на сайт (applying, rolling_back) и одно открытое предложение на запись и поле (у старых записей по post_id, `ux_site_edit_open_old`).
   `site_edit_event`: журнал без паролей, адресов и ответов сайта (действие, исход, код, номера).
   Все три таблицы удаляются вместе с клиентом или сайтом (CASCADE).
 - **site_setup, site_setup_op (Issue #1207, решение 1247, миграция 0105)**
@@ -2148,6 +2149,22 @@ GA4: текущий день;
   оба разрешения на функцию не требуют (check только читает запись), доступ к WordPress нужен;
   rollback: не больше 2 записей на правку и 10 на сайт за 24 часа, иначе 429 `rollback_limit`.
   Смена сайта через `PUT /api/site` (другой хост или не WordPress) выключает разрешение и отклоняет открытые предложения (`site_changed`).
+  Блок `old {open, enabled, allowed, version}` в GET: старые записи (решение __PR__).
+  open: доступ к WordPress их открывает (отметка в плагине), enabled: разрешение дано, allowed: дал его нынешний владелец и нынешний текст.
+  Правки старых записей в `edits` помечены `old: true`; клиент видит только те, по которым уже шла запись на сайт, и может вернуть прежнее.
+- **PUT /api/site/edit/old-posts**
+  Что делает: разрешение владельца на правку старых записей сотрудником (Issue #1590, решение __PR__).
+  Тело `{enabled, version, site}`: версия текста, который человек прочитал (другая: 409 `consent_outdated`), и сайт рядом с текстом (409 `site_changed`).
+  Выключение отклоняет открытые предложения; сделанное вернуть можно и после него.
+  Другой адрес сайта, другой логин WordPress и отключение доступа снимают разрешение.
+- **GET /api/admin/clients/{id}/site-edit; POST .../proposals, /{edit}/approve, /reject, /rollback, /check**
+  Что делает: старые записи WordPress клиента правит сотрудник (решение __PR__), раздел «clients», `no-store`; ответ всегда состояние целиком.
+  POST proposals `{url, field, value}`: сервер ищет запись по адресу и читает ее.
+  Без разрешения нынешнего владельца 409 `permission_off`, к сайту не обращаемся.
+  Отказы по адресу: 422 `bad_url`, остальные 409: `foreign_site`, `query_address` (параметры, кроме меток рекламы), `our_post` (выпустил Echo AI, согласует владелец), `not_a_post`, `post_not_found`, `ambiguous`, `other_project` (запись другого клиента Echo AI), `no_right` (нет отметки в плагине), `protected`, `not_published`, `plugin_needed` (плагина нет: WordPress вырезал бы из текста видео и скрипты).
+  Пределы и остальные отказы как у `/api/site/edit`; удачный ответ всегда 200, запись идет в потоке, экран опрашивает GET.
+  rollback и check без разрешения: тоже `permission_off`.
+  404 `not_found`: нет клиента или правка не его либо не старой записи.
   POST reject: из `proposed`.
   Ошибки в виде `{"error": код}`.
 - **GET, POST /api/site/google/add, POST /api/site/google/add/account**

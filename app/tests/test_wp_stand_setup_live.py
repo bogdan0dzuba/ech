@@ -16,11 +16,16 @@ import zipfile
 
 import httpx
 import pytest
+from sqlalchemy import select
+from test_publisher import make_client
 from test_site_setup import ALL, UIN, SiteWorld, begin, codes, go, make, ops
 from test_wp_stand_live import LIVE, STAND, _ctx, connect_author, factory, live_requirements, pw  # noqa: F401
 
+from echo_api import site_edit as se
 from echo_api import site_probe
 from echo_api import site_setup as ss
+from echo_api import wp_credentials as wpc
+from echo_api.models import AppUser, Membership, Site, SiteEdit
 from echo_api.publishing import base
 from echo_api.publishing.wordpress import EditError, WordPressCredentials
 
@@ -471,3 +476,80 @@ def test_reconcile_with_the_tick_never_takes_a_hidden_post_for_a_missing_one(plu
             php("wp_update_post(array('ID'=>%d,'post_status'=>'%s'));" % (mine, status))
             with pytest.raises(base.ReconcileError, match="не видно"):
                 a.reconcile(key, slug, **LATE)
+
+
+def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin):
+    """Этап 1 Issue #1590 целиком: разрешение владельца, адрес, предпросмотр, согласие сотрудника, сверка, возврат."""
+    text = '<p>Текст</p><iframe src="https://video.example/1"></iframe><script>var a = 1;</script>'
+    slug = "staraya-" + uuid.uuid4().hex[:8]
+    post = made_by_admin(post_status="publish", post_name=slug, post_excerpt="Было")
+    php("global $wpdb;$wpdb->update($wpdb->posts,array('post_content'=>base64_decode('%s')),array('ID'=>%d));"
+        "clean_post_cache(%d);" % (base64.b64encode(text.encode()).decode(), post, post))
+    row = "echo md5(serialize(array_diff_key((array)get_post(%d),array_flip(array('post_title','post_modified'," \
+          "'post_modified_gmt')))));" % post
+    whole, url = php(row), php("echo get_permalink(%d);" % post)
+    made_by_admin(post_status="draft", post_name="ch-" + slug)
+    made_by_admin(post_status="publish", post_type="page", post_name="str-" + slug)
+    cid = make_client(db, slug="old-" + uuid.uuid4().hex[:8], site=STAND)
+    owner = AppUser(yandex_uid="o" + slug, yandex_login="o", display_name="В")
+    staff = AppUser(yandex_uid="s" + slug, yandex_login="s", display_name="С", platform_role="admin")
+    db.add_all([owner, staff])
+    db.flush()
+    db.add(Membership(user_id=owner.id, client_id=cid, role="owner"))
+    db.commit()
+
+    def connect(old):
+        creds = creds_of(allow(old=old)[1])
+        wpc.connect(db, wpc.Checker(factory), cid, None, STAND, creds.username, creds.app_password,
+                    limit=False)
+
+    def site():
+        return db.scalar(select(Site).where(Site.client_id == cid))
+
+    def permit():
+        se.set_old_permission(db, client_id=cid, site=site(), user_id=owner.id, on=True, version=se.OLD_VERSION,
+                              seen=site().url)
+
+    def propose(address=url, field="title", value="Стало"):
+        return se.propose(db, client_id=cid, site=site(), user_id=staff.id, url=address, field=field, value=value,
+                          editor=se.Editor(factory))
+
+    def act(fn, edit, **kw):
+        fn(db, client_id=cid, site=site(), user_id=staff.id, edit_id=edit.id, staff=True, runner=se.InlineRunner(),
+           editor=se.Editor(factory), **kw)
+        db.expire_all()
+        return db.get(SiteEdit, edit.id)
+
+    def code(call, *args, **kw):
+        with pytest.raises(se.Refused) as e:
+            call(*args, **kw)
+        db.rollback()
+        return e.value.code
+
+    connect(old=False)
+    assert code(propose) == "permission_off"
+    permit()
+    assert code(propose) == "no_right"  # владелец согласен, но отметки в плагине нет
+    connect(old=True)
+    assert [code(propose, url.replace(slug, kind + slug)) for kind in ("ch-", "str-", "net-")] == ["post_not_found"] * 3
+    assert (code(propose, STAND + "/?p=%d" % post), code(propose, STAND)) == ("query_address", "not_a_post")
+    edit = propose()
+    assert (edit.post_id, edit.before_value, php("echo get_post(%d)->post_title;" % post)) == (post, "Старая", "Старая")
+    # запись изменили между предпросмотром и согласием, дата при этом та же: ничего не пишем
+    php("global $wpdb;$wpdb->update($wpdb->posts,array('post_excerpt'=>'Чужое'),array('ID'=>%d));clean_post_cache(%d);"
+        % (post, post))
+    assert act(se.approve, edit, sha=edit.before_sha).status == "stale"
+    assert php("echo get_post(%d)->post_title;" % post) == "Старая"
+    php("global $wpdb;$wpdb->update($wpdb->posts,array('post_excerpt'=>'Было'),array('ID'=>%d));clean_post_cache(%d);"
+        % (post, post))
+    edit = propose()
+    edit = act(se.approve, edit, sha=edit.before_sha)
+    assert (edit.status, edit.error) == ("verified", None)
+    assert php("echo get_post(%d)->post_title;" % post) == "Стало" and php(row) == whole
+    edit = act(se.start_rollback, edit)
+    assert edit.status == "rolled_back" and php("echo get_post(%d)->post_title;" % post) == "Старая"
+    assert php(row) == whole
+    brief = propose(field="excerpt", value="Новое описание")
+    assert act(se.approve, brief, sha=brief.before_sha).status == "verified"
+    assert php("echo get_post(%d)->post_excerpt;" % post) == "Новое описание"
+    assert act(se.start_rollback, brief).status == "rolled_back" and php(row) == whole

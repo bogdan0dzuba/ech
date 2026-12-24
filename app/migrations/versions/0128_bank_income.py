@@ -4,7 +4,7 @@
 Откат удаляет таблицы: токен банка и привязку чата придется ввести заново.
 
 Revision ID: 0128
-Revises: 0126
+Revises: 0127
 Create Date: 2026-12-24
 """
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0128'
-down_revision: Union[str, Sequence[str], None] = '0126'
+down_revision: Union[str, Sequence[str], None] = '0127'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

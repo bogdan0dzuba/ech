@@ -391,7 +391,7 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
             body = None if _logged(db, art, "announce_skipped", channel) else _draft(db, art, channel)
             state = "planned" if body else "no_text"
         out.append({"channel": channel, "state": state, "body": body, "url": url,
-                    "can_repost": state == "published" and _repostable(db, art, pub, channel, now),
+                    "can_repost": pub is not None and state == "published" and _repostable(db, art, pub, channel, now),
                     "waits_channel": state == "planned" and _broken(db, art.client_id, channel)})
     return out
 

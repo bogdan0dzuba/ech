@@ -19,6 +19,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional
 from urllib.parse import urlencode
 
+from echo_api import bank_ca
+
 HOST = "business.tbank.ru"
 ACCOUNTS_PATH = "/openapi/api/v4/bank-accounts"
 STATEMENT_PATH = "/openapi/api/v1/statement"
@@ -36,11 +38,28 @@ Transport = Callable[[str, dict], "tuple[int, bytes]"]
 
 class BankError(RuntimeError):
     """code: rejected (токен не принят), unavailable (нет связи, 5xx, 429), tls (сертификат банка не проверен),
-    refused (банк отказал в этом запросе: нет права или счет не подходит), bad_answer (ответ не того вида)."""
+    refused (банк отказал в этом запросе: нет права или счет не подходит), bad_answer (ответ не того вида).
+    shape: вид непонятного ответа без значений (shape_of), его можно показать владельцу."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, shape: str = ""):
         super().__init__(code)
         self.code = code
+        self.shape = shape
+
+
+def shape_of(value, depth: int = 3) -> str:
+    """Имена полей и виды значений. Самих значений нет: ни сумм, ни имен, ни номеров."""
+    if isinstance(value, dict):
+        if not depth:
+            return "{}"
+        names = ((k if re.fullmatch(r"[A-Za-z_]{1,40}", k) else "?") + ":" + shape_of(v, depth - 1)
+                 for k, v in list(value.items())[:40])
+        return "{" + ",".join(names) + "}"
+    if isinstance(value, list):
+        return "[%d%s]" % (len(value), " " + shape_of(value[0], depth) if value else "")
+    if isinstance(value, str):
+        return "digits%d" % len(value) if value.isdecimal() else "text"
+    return {bool: "bool", type(None): "null"}.get(type(value), "number")
 
 
 @dataclass(frozen=True)
@@ -62,9 +81,18 @@ class Income:
     purpose: str = field(repr=False)
 
 
+def _context() -> ssl.SSLContext:
+    """Обычная проверка сертификата и имени узла плюс корень Минцифры, которым подписан сертификат банка. Строгий разбор
+    RFC 5280 (в Python с 3.13) выключен: браузеры его не требуют, и центр ему следовать не обязан."""
+    context = ssl.create_default_context()
+    context.load_verify_locations(cadata=bank_ca.PEM)
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    return context
+
+
 def https_transport(path: str, headers: dict) -> "tuple[int, bytes]":
     # source_address: только IPv4, токен у банка ограничен IPv4-адресом нашего сервера
-    conn = http.client.HTTPSConnection(HOST, 443, timeout=TIMEOUT, context=ssl.create_default_context(),
+    conn = http.client.HTTPSConnection(HOST, 443, timeout=TIMEOUT, context=_context(),
                                        source_address=("0.0.0.0", 0))
     try:
         conn.connect()
@@ -107,6 +135,7 @@ class BankApi:
         self._token = token
         self._transport = transport or https_transport
         self._deadline = deadline  # time.monotonic(): после него новых запросов нет
+        self.odd = ""  # вид первой операции, которую не разобрали
 
     def _get(self, path: str, params: Optional[dict] = None):
         if self._deadline is not None and time.monotonic() > self._deadline:
@@ -130,21 +159,29 @@ class BankApi:
         try:
             return json.loads(raw, parse_float=Decimal, parse_constant=lambda _c: None)
         except (ValueError, RecursionError):
-            raise BankError("bad_answer") from None
+            raise BankError("bad_answer", "не JSON") from None
 
     def accounts(self) -> list[Account]:
         try:
             data = self._get(ACCOUNTS_PATH)
         except BankError as e:
             raise BankError("rejected") if e.code == "refused" else e from None  # счета не открыты: токен не годится
-        if not isinstance(data, list):
-            raise BankError("bad_answer")
+        rows = data
+        if isinstance(data, dict):  # список в обертке: {"accounts": [...]}
+            lists = [v for v in data.values() if isinstance(v, list)]
+            rows = lists[0] if len(lists) == 1 else None
+        if not isinstance(rows, list):
+            raise BankError("bad_answer", "счета " + shape_of(data))
         found = []
-        for item in data:
-            number = item.get("accountNumber") if isinstance(item, dict) else None
-            if not isinstance(number, str) or not re.fullmatch(r"\d{20}", number):
-                raise BankError("bad_answer")
+        for item in rows:
+            if not isinstance(item, dict):
+                raise BankError("bad_answer", "счета " + shape_of(data))
+            number = item.get("accountNumber")
+            # счет без обычного номера остается в списке с отказом: остальные читаем, а владелец видит, что его нет
+            number = number if isinstance(number, str) and re.fullmatch(r"\d{20}", number) else ""
             found.append(Account(number, _text(item.get("name")), str(item.get("currency") or "")))
+        if found and not any(a.number for a in found):
+            raise BankError("bad_answer", "счета " + shape_of(data))
         return found
 
     def incomes(self, account: Account, since: datetime, own: frozenset[str]) -> tuple[list[Income], list[Moment]]:
@@ -152,17 +189,29 @@ class BankApi:
         время операций, которые разобрать не удалось: одна непонятная не должна остановить остальные."""
         params = {"accountNumber": account.number, "from": since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                   "operationStatus": "Transaction", "limit": PAGE}
+        if not account.number:
+            raise BankError("refused")
         found: dict[str, Income] = {}
         unclear: list[Moment] = []
+        seen: set[str] = set()
+        size = PAGE
         for _ in range(MAX_PAGES):
-            data = self._get(STATEMENT_PATH, params)
+            try:
+                data = self._get(STATEMENT_PATH, params)
+            except BankError as e:
+                if e.code == "refused" and "cursor" in params and size < PAGE:
+                    break  # неполная порция была последней, а отметка продолжения есть всегда
+                raise
             operations = data.get("operations") if isinstance(data, dict) else None
             if not isinstance(operations, list):
-                raise BankError("bad_answer")
+                raise BankError("bad_answer", "выписка " + shape_of(data))
+            size, before = len(operations), len(seen)
+            seen.update(json.dumps(op, sort_keys=True, default=str) for op in operations)
             for op in operations:
                 try:
                     income = _income(op, own)
                 except BankError:
+                    self.odd = self.odd or "операция " + shape_of(op)
                     unclear.append(_moment(op.get("operationDate") if isinstance(op, dict) else None))
                     continue
                 if income is None:
@@ -170,12 +219,17 @@ class BankApi:
                 if found.setdefault(income.operation_id, income).amount != income.amount:  # один номер, разные суммы
                     unclear.append((income.at, income.has_time))
             cursor = data.get("nextCursor")
-            if not cursor:
-                return sorted(found.values(), key=lambda x: x.at or since), unclear
-            if not isinstance(cursor, str) or cursor == params.get("cursor"):
-                raise BankError("bad_answer")
+            # банк присылает nextCursor и тогда, когда продолжать нечего: конец это порция без новых операций
+            if not cursor or len(seen) == before:
+                break
+            if not isinstance(cursor, (str, int)) or cursor == params.get("cursor") and size >= PAGE:
+                raise BankError("bad_answer", "выписка: отметка продолжения " + shape_of(cursor))
+            if cursor == params.get("cursor"):
+                break
             params["cursor"] = cursor
-        raise BankError("bad_answer")
+        else:
+            raise BankError("bad_answer", "выписка длиннее %d порций" % MAX_PAGES)
+        return sorted(found.values(), key=lambda x: x.at or since), unclear
 
 
 def _text(value) -> str:

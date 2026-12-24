@@ -38,6 +38,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   const [token, setToken] = useState("");
   const [code, setCode] = useState<{ link: string; expires_at: string } | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
+  const [checked, setChecked] = useState<Feed["checked"] | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -97,6 +98,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
       setToken("");
       setEditing(false);
       setFeed(f);
+      setChecked(f.checked ?? null);
       toast("Токен банка сохранен");
     });
   };
@@ -125,11 +127,17 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
           <ul className="small">
             {feed.accounts.map((a, i) => (
               <li key={i}>
-                {a.name}, …{a.last4}
+                {a.name}{a.last4 && `, …${a.last4}`}
                 {a.error && (a.error === "missing" ? " (счета больше нет в ответе банка)" : " (банк не дает выписку по этому счету)")}
               </li>
             ))}
           </ul>
+          {checked && (
+            <Banner kind={checked.shape ? "warn" : "info"}>
+              Проверка чтения: приходов за последние 7 дней {checked.incomes}. Сверьте с Т-Бизнесом, свои переводы не считаются.
+              {checked.shape && ` Часть ответа не разобрали (операций: ${checked.unclear}). Пришлите разработчику снимок этой строки, сумм и номеров в ней нет: ${checked.shape}`}
+            </Banner>
+          )}
           {on && <p className="small muted">{feed.ok_at ? `Проверено ${fmtDateTime(feed.ok_at)}.` : "Первая проверка пройдет в течение 5 минут. Придут приходы с этой минуты. Если банк не указывает время, то все сегодняшние."}</p>}
           <label className="check-row">
             <input type="checkbox" checked={feed.show_payer} disabled={busy} onChange={(e) => {

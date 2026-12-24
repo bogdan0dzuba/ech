@@ -1964,6 +1964,7 @@ export function normalizeTeamAlertChat(raw: unknown): TeamAlertChat {
 /** Ссылки привязки: только адреса Telegram (t.me), любой другой адрес считается ошибкой ответа. */
 export function normalizeBankIncome(raw: unknown): BankIncome {
   const r = asObj(raw);
+  const checked = asObj(r.checked);
   if (typeof r.configured !== "boolean") throw new ApiRequestError("bad_response", 502);
   return {
     server_ip: strOrNull(r.server_ip) ?? "",
@@ -1978,6 +1979,7 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
       const a = asObj(x);
       return { name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error) };
     }),
+    ...(r.checked ? { checked: { incomes: Number(checked.incomes) || 0, unclear: Number(checked.unclear) || 0, shape: strOrNull(checked.shape) ?? "" } } : {}),
   };
 }
 
@@ -3884,9 +3886,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown; brief_value?: unknown; draft_value?: unknown; new_items?: unknown; last_run_at?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown; brief_value?: unknown; draft_value?: unknown; new_items?: unknown; last_run_at?: unknown; shape?: unknown };
         if (typeof j.error === "string") code = j.error;
         if (typeof j.code === "string" && /^[a-z0-9_]{1,40}$/.test(j.code)) data.detail = j.code;
+        if (typeof j.shape === "string") data.shape = j.shape.slice(0, 1500);
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
         if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));
         if (typeof j.reason === "string" && /^[a-z0-9_]{1,40}$/.test(j.reason)) data.reason = j.reason;

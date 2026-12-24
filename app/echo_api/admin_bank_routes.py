@@ -50,7 +50,8 @@ def bank_token(body: TokenIn, response: Response, admin: Admin = Depends(require
         return bank_income.set_token(db, admin.user, body.token.get_secret_value(), transport)
     except bank_income.FeedError as e:
         db.rollback()
-        return _error(response, e.code, 502 if e.code in ("bank_unavailable", "bank_tls", "bank_bad_answer") else 400)
+        error = _error(response, e.code, 502 if e.code in ("bank_unavailable", "bank_tls", "bank_bad_answer") else 400)
+        return {**error, "shape": e.shape} if e.shape else error  # имена полей ответа банка, без значений
 
 
 @router.patch("")

@@ -1,8 +1,10 @@
 """Приходы на счет компании в личный Telegram (Issue #1595). Поддельные банк и Telegram, без сети."""
+import hashlib
 import http.client
 import json
 import socket
 import ssl
+import subprocess
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -25,7 +27,7 @@ from notify_support import (
 )
 from sqlalchemy import select, text, update
 
-from echo_api import admin_bank_routes, admin_routes, alerts, backup_check, bank_api, bank_income, rewrap
+from echo_api import admin_bank_routes, admin_routes, alerts, backup_check, bank_api, bank_ca, bank_income, rewrap
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import BankFeed, BankIncomeSeen, now
@@ -672,6 +674,165 @@ def test_operation_fields(bank):
     assert bank.calls[-1][1]["operationStatus"] == "Transaction"
 
 
+@pytest.mark.parametrize("cursor", ["last", 7])
+def test_cursor_without_continuation_is_the_end(cursor):
+    """Банк присылает nextCursor всегда, и когда операций нет."""
+    calls = []
+
+    def statement(ops, then):
+        def reply(path, _headers):
+            calls.append(path)
+            if "cursor=" in path and then != 200:
+                return then, b""
+            return 200, json.dumps({"operations": ops, "nextCursor": cursor}, default=float).encode()
+        calls.clear()
+        return bank_api.BankApi(BANK_TOKEN, reply).incomes(bank_api.Account(RS, "x", "643"), now(), frozenset())
+
+    assert statement([], 200) == ([], []) and len(calls) == 1
+    assert len(statement([op("a"), op("b")], 200)[0]) == 2 and len(calls) == 2
+    def turn(path, _headers):  # отметка прежняя, но пришла еще одна операция: и это конец, а не ошибка
+        ops = [op("a"), op("b")] if "cursor=" in path else [op("a")]
+        return 200, json.dumps({"operations": ops, "nextCursor": cursor}, default=float).encode()
+    assert len(bank_api.BankApi(BANK_TOKEN, turn).incomes(bank_api.Account(RS, "x", "643"), now(), frozenset())[0]) == 2
+    assert len(statement([op("a")], 400)[0]) == 1  # продолжать нечего, и банк отказал
+    for then in (401, 500):  # а это уже не конец выписки
+        with pytest.raises(bank_api.BankError):
+            statement([op("a")], then)
+
+
+def test_full_page_is_never_taken_for_the_end(monkeypatch):
+    monkeypatch.setattr(bank_api, "PAGE", 1)
+    account = bank_api.Account(RS, "x", "643")
+    fresh = iter(range(9))
+
+    def same_cursor(_path, _headers):
+        return 200, json.dumps({"operations": [op(str(next(fresh)))], "nextCursor": "same"}, default=float).encode()
+
+    with pytest.raises(bank_api.BankError, match="bad_answer"):
+        bank_api.BankApi(BANK_TOKEN, same_cursor).incomes(account, now(), frozenset())
+
+    def refused(path, _headers):
+        return (400, b"") if "cursor=" in path else same_cursor(path, _headers)
+
+    with pytest.raises(bank_api.BankError, match="refused"):
+        bank_api.BankApi(BANK_TOKEN, refused).incomes(account, now(), frozenset())
+
+
+def test_shape_has_names_but_no_values():
+    row = {"accountNumber": RS, "name": "Ромашка", "balance": {"otb": 45000.5, "more": {"x": 1}}, "ok": True}
+    odd = {"items": [row],
+           "n": None, RS: 1, "Иван Иванов": "a", "list": []}
+    assert bank_api.shape_of(odd) == ("{items:[1 {accountNumber:digits20,name:text,"
+                                      "balance:{otb:number,more:{}},ok:bool}],"
+                                      "n:null,?:number,?:text,list:[0]}")
+
+
+def test_accounts_in_a_wrapper_and_without_a_number(db, tg, bank, feed):
+    tax = {"accountNumber": None, "name": "Налог", "currency": "643"}
+    wrapped = json.dumps({"accounts": [*bank.accounts, tax]}).encode()
+    found = bank_api.BankApi(BANK_TOKEN, lambda _p, _h: (200, wrapped)).accounts()
+    assert [a.number for a in found] == [RS, BOX, ""]
+    bank.accounts.append(tax)
+    shown = bank_income.set_token(db, feed, BANK_TOKEN, bank)["accounts"]
+    assert [(a["last4"], a["error"]) for a in shown] == [("1111", None), ("2222", None), ("", "refused")]
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a", payer={"name": "Клиент", "acct": ""})]  # пустой счет плательщика не «свой»
+    assert go(db, tg, bank)["sent"] == 1
+
+
+def test_odd_statement_of_one_account_does_not_stop_others(db, tg, bank, feed):
+    def odd_box(path, headers):
+        return (200, b'{"rows": 1}') if BOX in path else bank(path, headers)
+
+    shown = bank_income.set_token(db, feed, BANK_TOKEN, odd_box)
+    assert [a["error"] for a in shown["accounts"]] == [None, "bad_answer"]
+    assert shown["checked"] == {"incomes": 0, "unclear": 0, "shape": "выписка {rows:number}"}
+    bank.ops[RS] = [op("a")]
+    assert go(db, tg, odd_box)["sent"] == 1
+    assert go(db, tg, lambda p, h: bank(p, h) if "bank-accounts" in p else (200, b"[]"))["failed_bad_answer"] == 1
+
+
+def test_silent_bank_is_not_blamed_on_one_account(db, tg, bank, feed):
+    """Нет связи: это беда всего банка. Счет с пометкой не должен скрыть ее."""
+    def half(path, headers):
+        return (500, b"") if BOX in path else bank(path, headers)
+
+    with pytest.raises(bank_income.FeedError, match="bank_unavailable"):
+        bank_income.set_token(db, feed, BANK_TOKEN, half)
+    assert go(db, tg, half)["failed_unavailable"] == 1
+
+
+def test_token_check_reads_a_week(db, bank, feed):
+    paths = []
+    bank_income.set_token(db, feed, BANK_TOKEN, lambda p, h: paths.append(p) or bank(p, h))
+    starts = [parse_qs(urlsplit(p).query)["from"][0] for p in paths if "statement" in p]
+    assert len(starts) == 2
+    assert all(timedelta(days=7) <= now() - datetime.fromisoformat(x) < timedelta(days=7, minutes=1) for x in starts)
+
+
+def test_token_check_tells_what_it_read(admin, bank):
+    bank.ops[RS] = [op("a", operationDate=ago(days=5)), op("own", payer={"acct": BOX})]
+    assert put_token(admin).json()["checked"] == {"incomes": 1, "unclear": 0, "shape": ""}
+    assert "checked" not in admin.get(URL).json()
+    bank.ops[BOX] = [{"typeOfOperation": "Приход", "sum": 45000}]
+    checked = put_token(admin).json()["checked"]
+    assert checked == {"incomes": 1, "unclear": 1, "shape": "операция {typeOfOperation:text,sum:number}"}
+    bank.accounts = [{"number": RS}]
+    r = put_token(admin)
+    assert r.status_code == 502
+    assert r.json() == {"error": "bank_bad_answer", "shape": "счета [1 {number:digits20}]"}
+
+
+# ---------- сертификат ----------
+def test_certificates_are_the_known_ones():
+    """Отпечатки сверены по открытым источникам 24.12.2026. Подмена корня в коде означала бы чтение токена чужим."""
+    found = [hashlib.sha256(ssl.PEM_cert_to_DER_cert(part.strip() + "\n-----END CERTIFICATE-----")).hexdigest()
+             for part in bank_ca.PEM.split("-----END CERTIFICATE-----")[:-1]]
+    assert found == ["d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31",
+                     "bbbde2103e790b999ec62bd03cf625a5a2e7c316e10afe6a490eedead8b3fd9b"]
+
+
+@pytest.mark.parametrize("host, trusted", [("business.tbank.ru", True), ("business.tbank.ru", False),
+                                           ("evil.example", True)])
+def test_only_the_bank_certificate_is_accepted(tmp_path, monkeypatch, host, trusted):
+    def run(*args):
+        subprocess.run(["openssl", *args], check=True, capture_output=True, cwd=tmp_path)
+
+    run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2",
+        "-subj", "/CN=Test Root")
+    run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2",
+        "-subj", "/CN=" + host, "-addext", "subjectAltName=DNS:" + host, "-CA", "ca.pem", "-CAkey", "ca.key",
+        "-addext", "basicConstraints=critical,CA:FALSE")
+    if trusted:
+        monkeypatch.setattr(bank_ca, "PEM", (tmp_path / "ca.pem").read_text())
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tmp_path / "cert.pem", tmp_path / "key.pem")
+    server, seen = socket.create_server(("127.0.0.1", 0)), []
+
+    def serve():
+        raw, _ = server.accept()
+        try:
+            with context.wrap_socket(raw, server_side=True) as conn:
+                seen.append(conn.recv(4096))
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    connect = socket.create_connection
+    monkeypatch.setattr(socket, "create_connection", lambda *_a: connect(server.getsockname(), 5))
+    api = bank_api.BankApi(BANK_TOKEN)
+    if trusted and host == "business.tbank.ru":
+        assert api.accounts() == []
+    else:
+        with pytest.raises(bank_api.BankError, match="tls"):
+            api.accounts()
+    thread.join(5)
+    server.close()
+    assert any(BANK_TOKEN.encode() in s for s in seen) is (trusted and host == "business.tbank.ru")
+
+
 def test_cut_statement_is_not_a_full_one(bank, monkeypatch):
     monkeypatch.setattr(bank_api, "MAX_PAGES", 2)
     bank.page = 1
@@ -859,7 +1020,7 @@ def test_unknown_accounts_answer(answer):
     assert e.value.code == "bad_answer"
 
 
-@pytest.mark.parametrize("answer", [b"[]", b'{"operations": 1}', b'{"operations": [], "nextCursor": "same"}'])
+@pytest.mark.parametrize("answer", [b"[]", b'{"operations": 1}', b'{"operations": [{}], "nextCursor": {"a": 1}}'])
 def test_unknown_statement_answer(answer):
     api = bank_api.BankApi(BANK_TOKEN, lambda _p, _h: (200, answer))
     with pytest.raises(bank_api.BankError) as e:

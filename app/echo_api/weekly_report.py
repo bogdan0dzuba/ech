@@ -1027,6 +1027,22 @@ def status_of(db: Session, client_id, today: date | None = None) -> dict:
     return out | {"report": status}
 
 
+def expected(db: Session, client_id, today: date | None = None) -> dict | None:
+    """Какой отчет ждать и к какому дню, когда за прошлую неделю его еще нет: неделя, день готовности (среда, а если она
+    прошла без отчета, пятница) и первый ли это отчет сайта. None: недели без данных или срок уже вышел."""
+    today = today or _today()
+    lo = first_week(db, client_id)
+    if lo is None:
+        return None
+    week = max(lo, last_complete_week(today))
+    end = week + timedelta(days=6)
+    age = (today - end).days
+    if age >= WAIT_UNTIL:
+        return None
+    return {"week_start": week.isoformat(), "week_end": end.isoformat(), "first": week == lo,
+            "ready_on": (end + timedelta(days=READY_AFTER if age <= READY_AFTER else WAIT_UNTIL)).isoformat()}
+
+
 # ---------- чтение для API ----------
 
 def list_weeks(db: Session, client_id, limit: int = 26, today: date | None = None, hide_google: bool = False) -> dict:

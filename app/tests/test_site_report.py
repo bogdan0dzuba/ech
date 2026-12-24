@@ -80,6 +80,7 @@ def test_no_numbers_no_report(web, db, mine, cid):  # noqa: F811
     db.commit()
     body = web.get(url(client_id)).json()
     assert body["week_start"] is None and body["lines"] == [] and body["waiting"]
+    assert (body["expected"] is not None) == (body["waiting"] == "waiting")
     assert web.get(url(client_id, ".pdf?week=2026-12-21")).status_code == 404
     assert send(web, client_id, chat.id).status_code == 409  # бота нет: сказать об этом важнее
 

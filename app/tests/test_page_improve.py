@@ -4,6 +4,7 @@
 """
 import re
 import threading
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -18,6 +19,7 @@ from echo_api import page_edit as pe
 from echo_api import page_improve as pi
 from echo_api.models import (
     AuditLog,
+    Client,
     Membership,
     PageEdit,
     PageEditSetting,
@@ -359,6 +361,8 @@ def test_judge_clicks_share_fell():
     # мало показов до правки: падение вдвое может быть случайным
     assert pi.judge({**BASE, "shows": 99, "clicks": 1}, {**BASE, "shows": 49, "clicks": 0}, None) == (
         "unknown", "few_shows")
+    # нажатий не было и нет, а показов стало вдвое меньше
+    assert pi.judge({**BASE, "clicks": 0}, {**BASE, "clicks": 0, "shows": 300}, None) == ("worse", "shows_fell")
 
 
 def test_pages_changed_meanwhile_do_not_take_part_in_the_comparison(st):
@@ -519,6 +523,11 @@ def test_two_bad_results_in_a_row_stop_the_site(st):
     st.db.execute(update(PageImprove).where(PageImprove.url == URL).values(result="same"))
     st.db.commit()
     ago(st, 1)
+    assert not pi._paused(st.db, st.site)
+    st.db.execute(update(PageImprove).where(PageImprove.url == URL).values(result="worse"))
+    st.db.commit()
+    assert pi._paused(st.db, st.site)
+    ago(st, 27)  # всего четыре недели
     assert not pi._paused(st.db, st.site)
 
 
@@ -1131,3 +1140,135 @@ def test_permission_narrowed_while_we_work(st, monkeypatch, moment, left):
     monkeypatch.setattr(target, moment, narrowed)
     step(st)
     assert st.db.scalars(select(PageEdit.status)).all() == left and st.gh.writes() == []
+
+
+def neighbour(st):
+    """Второй проект с теми же адресами страниц и строками во всех состояниях: их видно, если в запросе потеряли
+    отбор по клиенту или сайту. Возвращает снимок его строк."""
+    db = st.db
+    human_propose(st, title=TITLE)
+    sample = db.scalar(select(PageEdit))
+    base = {c.name: getattr(sample, c.name) for c in PageEdit.__table__.columns}
+    db.execute(delete(PageEdit))
+    client = Client(slug="sosed", name="Сосед")
+    db.add(client)
+    db.flush()
+    site = Site(client_id=client.id, url=SITE)
+    db.add(site)
+    db.flush()
+    mine = {"client_id": client.id, "site_id": site.id}
+    db.add(PageEditSetting(**mine, enabled=True, version=pe.PERMISSION_VERSION, changed_at=now()))
+    db.add(PageWatch(client_id=client.id, enabled=True, numbers_from=(now() - timedelta(days=60)).date(),
+                     numbers_to=(now() - timedelta(days=33)).date()))
+    states = {URL: ("watching", None, "verified"), OTHERS[0]: ("applying", None, "opening"),
+              OTHERS[1]: ("returning", None, "rolled_back"), OTHERS[2]: ("stopped", "pr_old", "verified"),
+              OTHERS[3]: ("done", None, "verified")}
+    for url, (status, reason, edit_status) in states.items():
+        db.add(PageWatchPage(client_id=client.id, url=url, bucket="indexed", inspected_at=now(), impressions=90000,
+                             clicks=80000, position=1.0))
+        db.add(SiteIndexPage(**mine, url=url, kind="page", title="Мало" if url == OTHERS[2] else "Х" * 40))
+        db.add(PageTask(client_id=client.id, url=url, kind="title", status="in_work", decided_at=now()))
+        edit = PageEdit(**{**base, **mine, "id": uuid.uuid4(), "url": url, "auto": True, "status": edit_status,
+                           "path": PATH + str(len(url)) + url[-2], "approved_at": now(), "merged_at": now(),
+                           "verified_at": now(), "preview_sha": uuid.uuid4().hex * 2})
+        db.add(edit)
+        db.flush()
+        db.add(PageImprove(**mine, url=url, status=status, reason=reason, edit_id=edit.id, file_sha="0" * 40,
+                           before_title="Кухни", with_description=True, title=TITLE, applied_at=now(),
+                           ended_at=None if status in ("watching", "applying") else now(),
+                           result="worse" if status in ("done", "returning") else None))
+    for i, status in enumerate(("asked", "asked", "ready")):
+        db.add(PageImprove(**mine, url=SITE + "/blog/esche-%d/" % i, status=status, file_sha="0" * 40,
+                           before_title="Кухни", with_description=True, page_text=BODY,
+                           title=TITLE if status == "ready" else None,
+                           asked_at=now() - timedelta(days=20 * i)))
+    db.commit()
+
+    def snapshot():
+        db.rollback()
+        db.expire_all()
+        return {m.__name__: sorted(repr(tuple(r)) for r in db.execute(
+            select(*m.__table__.columns).where(m.client_id == client.id)))
+            for m in (PageImprove, PageEdit, PageTask, PageWatch, PageWatchPage, SiteIndexPage, PageEditSetting)}
+    return snapshot
+
+
+def test_two_projects_with_the_same_pages_do_not_mix(st, monkeypatch):
+    """Весь путь одного проекта рядом с другим: чужие строки не меняются и ни на что не влияют."""
+    monkeypatch.setattr(pi, "ASK_OPEN", 5)
+    order = pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), pe._access(st.db, st.cid)[1], [])
+    snapshot = neighbour(st)
+    was = snapshot()
+
+    def one():
+        st.db.execute(update(PageImprove).where(PageImprove.client_id == st.cid).values(next_at=None))
+        st.db.commit()
+        pi.one_site(st.db, st.cid, st.deps, st.runner)
+        assert snapshot() == was
+
+    def mine():
+        return st.db.scalar(select(PageImprove).where(PageImprove.client_id == st.cid, PageImprove.url == URL))
+    slot(st.db)
+    assert pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), pe._access(st.db, st.cid)[1], []) == order
+    one()
+    assert {t["url"] for t in pi.tasks(st.db, st.cid)} == {URL, *OTHERS}
+    answer(st)
+    one()
+    assert mine().status == "applying"
+    one()
+    assert (mine().status, mine().base["shows"], mine().base["site_shows"]) == ("watching", 1000, 1600)
+    got = pi.view(st.db, st.cid)
+    assert (got["preparing"], len(got["items"]), got["counts"]) == (
+        len(OTHERS), 1, {"total": 1, "better": 0, "returned": 0, "waiting": 1})
+    back = timedelta(days=40)
+    st.db.execute(update(PageImprove).where(PageImprove.client_id == st.cid).values(
+        applied_at=PageImprove.applied_at - back))
+    numbers(st, URL, 300, 1, since=30)
+    one()
+    one()
+    assert (mine().status, mine().result, mine().reason) == ("done", "worse", "returned") and main_file(st) == FILE
+    assert snapshot() == was
+    off(st)
+    assert pi.tasks(st.db, st.cid) == [] and snapshot() == was
+    page_watch_gate.forget(st.db, st.cid, enabled=False)
+    st.db.commit()
+    assert mine().result is None and snapshot() == was
+
+
+def test_proposal_of_a_person_is_not_withdrawn(st):
+    edit = human_propose(st)
+    step(st)
+    assert fresh(st, edit).status == "proposed"
+
+
+def test_page_with_little_text_is_left_to_a_person(st):
+    st.gh.foreign_file(PATH, FILE.split(b"---\n\n")[0] + b"---\n\n" + BODY.encode() + b"\n")
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "short_text")
+
+
+def test_only_our_own_mark_leaves_the_queue_with_the_edit(st):
+    """Правка сорвалась: снимаем одну отметку «в работе», которую поставили сами."""
+    step(st)
+    answer(st)
+    st.gh.mergeable_state = "blocked"
+    step(st)
+    for url, kind, status in ((URL, "links", "in_work"), (OTHERS[0], "title", "in_work")):
+        st.db.add(PageTask(client_id=st.cid, url=url, kind=kind, status=status, decided_at=now()))
+    st.db.execute(update(PageEdit).values(status="closed", error=None, next_at=None))
+    st.db.commit()
+    step(st)
+    assert st.db.execute(select(PageTask.url, PageTask.kind).order_by(PageTask.kind)).all() == [
+        (URL, "links"), (OTHERS[0], "title")]
+
+
+@pytest.mark.parametrize("title,code", [
+    ("как выбрать кухню по размерам стены", "no_change"),  # те же слова
+    ("Техника и шкафы: таблица глубины и ширины", "other_topic"),  # слова со страницы, а тема другая
+])
+def test_new_title_differs_but_keeps_the_topic(title, code):
+    row = PageImprove(before_title="Как выбрать кухню по размерам стены", with_description=True,
+                      page_text=BODY + " Техника, шкафы, глубина, ширина.")
+    with pytest.raises(pe.Refused) as r:
+        pi.check_text(row, title, None)
+    assert r.value.code == code

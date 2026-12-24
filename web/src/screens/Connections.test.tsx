@@ -757,6 +757,7 @@ describe("«Подключения» глазами сотрудника (Issue 
         await waitFor(() => expect(line.querySelector(".badge")!.textContent).toBe(badge));
         expect(line.querySelector(".cx-note")!.textContent).toBe(note);
         expect(line.querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(!(opened && who === "client"));
+        if (who !== "client") expect(within(line).getByRole("button", { name: "Telegram-канал: открыть" }).textContent).toBe(badge === "Не подключено" ? "Подключить" : "Открыть");
         cleanup();
       }
     });
@@ -781,6 +782,17 @@ describe("«Подключения» глазами сотрудника (Issue 
       await show(client, "/connect", { ...days, getVkAccess: vk({ status: "needs_action", reason: "token_invalid" }) });
       await waitFor(() => expect(card("vk").querySelector(".badge")!.textContent).toBe("Нужно действие"));
       expect(card("vk").querySelector<HTMLElement>("#b-vk")!.hidden).toBe(false);
+      expect(card("vk").querySelector(".cx-ico")!.className).toContain("warn");
+      cleanup();
+      // не подключен: «анонсы выключены» не говорим
+      await show(client, "/connect", { ...days, getVkAccess: vk({ status: "none", group: null, autopost: false }) });
+      await waitFor(() => expect(card("vk").querySelector(".badge")!.textContent).toBe("Не подключено"));
+      expect(within(card("vk")).getByRole("button", { name: "Сообщество ВКонтакте: открыть" }).textContent).toBe("Подключить");
+      expect(card("vk").hidden).toBe(false);
+      cleanup();
+      // новые подключения закрыты: пустой строки нет
+      await show(client, "/connect", { ...days, getVkAccess: vk({ status: "none", group: null, autopost: false, available: false }) });
+      await waitFor(() => expect(card("vk").hidden).toBe(true));
     });
 
     it("Telegram и ВКонтакте строками того же списка: состояние видно свернутым, карточка раскрывается на месте и по ссылке", async () => {
@@ -823,7 +835,7 @@ describe("«Подключения» глазами сотрудника (Issue 
       ["только месячный отчет", [chat({ weekly: false, monthly: true })], "Подключено", "Кухни"],
       ["канал группой не считается", [chat({ type: "channel" })], "Не подключено", "Отчеты клиенту за неделю и месяц, по желанию"],
       ["бота удалили", [chat({ state: "blocked" })], "Нужно действие", "Кухни"],
-      ["личный чат и группа без отчета группой отчета не считаются", [chat({ type: "private" }), chat({ id: "c2", weekly: false })], "Не подключено", "Кухни, отчеты выключены"],
+      ["личный чат и группа без отчета группой отчета не считаются", [chat({ type: "private" }), chat({ id: "c2", weekly: false })], "Отчеты выключены", "Кухни, отчеты выключены"],
     ])("строка группы говорит правду: %s", async (_name, chats, badge, note) => {
       await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport: groups(...chats) });
       const line = card("report-group");

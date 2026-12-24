@@ -99,6 +99,13 @@ describe("Настройка сайта: запуск", () => {
     expect(await screen.findByText(/Сейчас от вас ничего не нужно/)).toBeTruthy();
   });
 
+  it("каждый шаг говорит о себе: «Сделано» только у сделанных", async () => {
+    show(active({ steps: { counter: true, webmaster: false, code: true, data: false } }));
+    const steps = [...(await screen.findByRole("list", { name: "Ход настройки" })).children];
+    expect(steps.map((li) => [li.querySelector(".cx-ico")!.textContent, li.querySelector(".badge")!.textContent]))
+      .toEqual([["✓", "Сделано"], ["", "Еще нет"], ["✓", "Сделано"], ["", "Еще нет"]]);
+  });
+
   it("незнакомые слова объяснены рядом, в свернутом блоке", async () => {
     show(setup());
     const words = (await screen.findByText("Что значат эти слова")).closest("details")!;

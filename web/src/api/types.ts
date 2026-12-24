@@ -255,6 +255,8 @@ export interface SiteReportChat {
   weekly: boolean;
   /** То же о месячном. */
   monthly: boolean;
+  /** Номер темы группы, куда бот пишет; null: общий чат. Названий тем Telegram ботам не дает. */
+  thread_id?: number | null;
   state: "active" | "paused" | "blocked" | "stopped";
   /** Отправка отчета этой недели: pending, sending, sent, unknown; cancelled, failed, skipped можно повторить. null: не отправляли. */
   sent: string | null;
@@ -1393,6 +1395,24 @@ export interface AuditPage {
 export interface AuditQuery {
   before?: string;
   action?: string;
+}
+
+/** Аудит для продаж (раздел «clients»): проверка сайта потенциального клиента, которую запустил сотрудник. */
+export interface SiteAudit {
+  id: string;
+  domain: string;
+  status: "queued" | "running" | "done" | "failed";
+  /** Только у законченной проверки: открылся ли сайт. */
+  site_status: string | null;
+  /** Кто запустил. null: сотрудник удален. */
+  by: string | null;
+  created_at: string | null;
+  checked_at: string | null;
+  pages_checked: number | null;
+  pages_total: number | null;
+  error: string | null;
+  /** Есть что скачать: проверка закончена и сайт открылся. */
+  pdf: boolean;
 }
 
 /** Заявки бесплатного аудита (Issue #202, раздел «leads»). Контакт в списке только замаскирован (@iv***); целиком он
@@ -4415,6 +4435,8 @@ export interface Api {
   sendReportSample(id: string, chatId: string): Promise<{ now: boolean }>;
   /** Какие отчеты приходят в этот чат сами. */
   chooseReports(id: string, chatId: string, choice: { weekly: boolean; monthly: boolean }): Promise<void>;
+  /** Тема группы по ссылке из Telegram, пустая строка: общий чат. Бот проверяет тему сообщением в нее. */
+  chooseReportTopic(id: string, chatId: string, link: string): Promise<{ thread_id: number | null }>;
   /** Одноразовая ссылка: добавить бота в группу Telegram, где ведут этот сайт, и включить там отчеты. */
   connectReportGroup(id: string): Promise<ReportGroupLink>;
   reportGroupState(id: string, linkId: string): Promise<ReportGroupState>;
@@ -4770,6 +4792,12 @@ export interface Api {
   disableBlog(seen: BlogView): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
+  /** GET /api/admin/site-audits (раздел «clients»): последние 100 проверок сотрудников. */
+  listSiteAudits(): Promise<SiteAudit[]>;
+  /** POST /api/admin/site-audits: проверить сайт. Свежая проверка того же сайта повторно не запускается. */
+  startSiteAudit(url: string): Promise<void>;
+  /** POST /api/admin/site-audits/{id}/pdf: отчет для отправки клиенту; скачивание пишется в журнал. */
+  getSiteAuditPdf(id: string): Promise<Blob>;
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */
   listAuditLeads(q?: AuditLeadQuery): Promise<AuditLeadPage>;
   /** POST /api/admin/audit-leads/{id}/contact: контакт целиком; каждый показ пишется в журнал действий. */

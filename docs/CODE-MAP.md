@@ -118,13 +118,13 @@
 
 ## [Бесплатный аудит](code-map/audit.md)
 
-Открытый аудит сайта на лендинге, отчет и PDF, заявки и срок их хранения, привязка отчета к кабинету.
+Открытый аудит сайта на лендинге, отчет и PDF, аудит для продаж в админке, заявки и срок их хранения, привязка отчета к кабинету.
 
-- Сервер: `audit_*` `admin_leads_routes`
-- Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*`
+- Сервер: `audit_*` `admin_leads_routes` `sales_audit` `admin_sales_audit_routes`
+- Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*` `admin/SalesAudit.*`
 - Документы: `CABINET.md` `AUDIT-PUBLIC.md` `AUDIT-AI.md`
-- Тесты сервера: `cd app && pytest -q tests/test_audit_*.py`
-- Тесты кабинета: `cd web && npx vitest run src/screens/Audit src/auditKey src/admin/Leads. src/admin/leads.`
+- Тесты сервера: `cd app && pytest -q tests/test_audit_*.py tests/test_sales_audit.py`
+- Тесты кабинета: `cd web && npx vitest run src/screens/Audit src/auditKey src/admin/Leads. src/admin/leads. src/admin/SalesAudit.`
 
 ## [Отчеты и оповещения](code-map/reports.md)
 

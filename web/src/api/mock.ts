@@ -172,6 +172,7 @@ import {
   type AuditEntry,
   type AuditLead,
   type AuditLeadPage,
+  type SiteAudit,
   type AuditPage,
   type AuditQuery,
   type AdminClient,
@@ -391,7 +392,7 @@ interface State {
   bankIncome?: BankIncome;
   notifyChats: NotifyChat[];
   /** Отправленные из списка отчеты по сайтам. */
-  siteReports?: Record<string, { weekly: boolean; monthly: boolean; sent: string | null }>;
+  siteReports?: Record<string, { weekly: boolean; monthly: boolean; sent: string | null; thread_id?: number | null }>;
   /** Группы отчета по сайтам: сколько раз спросили о ссылке (после двух «подключилась»), on, off (отвязана). */
   reportGroups?: Record<string, number | "on" | "off">;
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
@@ -1626,6 +1627,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-10T09:15:00Z", claimed: false, value: "@demo_contact" },
     { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-08T13:50:00Z", claimed: false, value: "+79990000000" },
   ];
+  // Аудит для продаж: проверка в демо «идет» до второго обновления списка, файла в демо нет.
+  const demoSiteAudits: SiteAudit[] = [
+    { id: "s1", domain: "ventprom.example", status: "done", site_status: "ok", by: "Анна", created_at: "2026-12-10T09:10:00Z", checked_at: "2026-12-10T09:11:00Z", pages_checked: null, pages_total: null, error: null, pdf: true },
+    { id: "s0", domain: "closed-site.example", status: "done", site_status: "unavailable", by: "Анна", created_at: "2026-12-10T08:00:00Z", checked_at: "2026-12-10T08:01:00Z", pages_checked: null, pages_total: null, error: null, pdf: false },
+  ];
   const leadCounts = () => ({
     new: demoLeads.filter((l) => l.status === "new").length,
     in_work: demoLeads.filter((l) => l.status === "in_work").length,
@@ -2382,7 +2388,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(150);
       if (state.siteReports?.[id]?.sent) throw new ApiRequestError("already_queued", 409);
-      (state.siteReports ??= {})[id] = { monthly: state.siteReports?.[id]?.monthly ?? true, weekly: true, sent: "pending" };
+      (state.siteReports ??= {})[id] = { ...(state.siteReports?.[id] ?? { monthly: true }), weekly: true, sent: "pending" };
       save();
       return { now: true };
     },
@@ -2394,8 +2400,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async chooseReports(id, _chatId, choice) {
       need();
       await delay(150);
-      (state.siteReports ??= {})[id] = { sent: state.siteReports?.[id]?.sent ?? null, ...choice };
+      (state.siteReports ??= {})[id] = { ...(state.siteReports?.[id] ?? { sent: null }), ...choice };
       save();
+    },
+    async chooseReportTopic(id, _chatId, link) {
+      need();
+      await delay(150);
+      const found = /^(?:https?:\/\/)?t\.me\/(?:c\/)?\w+\/(\d+)/.exec(link.trim());
+      if (link.trim() && !found) throw new ApiRequestError("topic_link_bad", 422);
+      const thread_id = found && found[1] !== "1" ? Number(found[1]) : null;
+      (state.siteReports ??= {})[id] = { ...(state.siteReports?.[id] ?? { weekly: true, monthly: true, sent: null }), thread_id };
+      save();
+      return { thread_id };
     },
     async connectReportGroup(id) {
       need();
@@ -4278,6 +4294,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       ];
       const all = seed.filter((e) => !q.action || e.action === q.action || e.action.startsWith(`${q.action}.`));
       return { items: all, next_before: null };
+    },
+    async listSiteAudits() {
+      needAdmin();
+      await delay(150);
+      const shown = demoSiteAudits.map((a) => ({ ...a }));
+      for (const a of demoSiteAudits) if (a.status === "running") Object.assign(a, { status: "done", site_status: "ok", checked_at: NOW, pages_checked: null, pages_total: null, pdf: true });
+      return shown;
+    },
+    async startSiteAudit(url) {
+      needAdmin();
+      await delay(120);
+      const domain = url.replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase();
+      if (!/^[^\s:@]+\.[^\s:@\d][^\s:@]*$/.test(domain)) throw new ApiRequestError("bad_url", 422);
+      demoSiteAudits.unshift({ id: `s${demoSiteAudits.length}`, domain, status: "running", site_status: null, by: "Вы", created_at: NOW, checked_at: null, pages_checked: 12, pages_total: 40, error: null, pdf: false });
+    },
+    async getSiteAuditPdf() {
+      needAdmin();
+      throw new ApiRequestError("demo_pdf", 409);
     },
     async listAuditLeads(q = {}): Promise<AuditLeadPage> {
       needAdmin();

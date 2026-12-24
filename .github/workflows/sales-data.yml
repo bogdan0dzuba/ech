@@ -1,0 +1,69 @@
+name: Данные Яндекса для отчета продаж
+
+# Платные данные для одного отчета потенциальному клиенту (решение 1621): заказ лежит в закрытом ech-content
+# (sales/<номер>/order.json), результат возвращается туда же. Согласованные заказы и пределы расходов записаны в
+# api/seo/sales_data.py: заказ не из списка сервер отклоняет до платных запросов. Расписания нет.
+# Журнал публичный: домен, фразы, вопросы и ответы в него не идут, только счетчики. Артефактов нет.
+on:
+  workflow_dispatch:
+    inputs:
+      order:
+        description: 'Номер заказа ГГГГ-ММ-ДД-N (без имени компании: журнал публичный)'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integrations   # общие журналы расходов с integrations.yml и wordstat-keys.yml
+  cancel-in-progress: false
+
+jobs:
+  data:
+    name: Сбор данных
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 60
+    env:
+      CONTENT_REPO: bogdan0dzuba/ech-content
+      SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
+      ORDER: ${{ inputs.order }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Заказ из ech-content
+        env:
+          CONTENT_WRITE_KEY: ${{ secrets.CONTENT_WRITE_KEY }}
+        run: |
+          set +x
+          [ -n "$CONTENT_WRITE_KEY" ] || { echo "::error::CONTENT_WRITE_KEY не задан (docs/CONTENT-REPO.md, раздел 6а)"; exit 1; }
+          install -d -m 700 "$RUNNER_TEMP/ck"
+          KEY_TEXT="$CONTENT_WRITE_KEY" bash scripts/content-repo/key-write.sh "$RUNNER_TEMP/ck"
+          cp scripts/content-repo/github-known-hosts "$RUNNER_TEMP/ck/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/ck/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=$RUNNER_TEMP/ck/known_hosts"
+          echo "GIT_SSH_COMMAND=$GIT_SSH_COMMAND" >> "$GITHUB_ENV"
+          git clone -q --no-tags --branch main "git@github.com:$CONTENT_REPO.git" "$RUNNER_TEMP/repo" >/dev/null 2>&1 \
+            || { echo "::error::Не удалось клонировать ech-content"; exit 1; }
+          (umask 077; python3 -I scripts/sales_data.py request --repo "$RUNNER_TEMP/repo" --order "$ORDER" --out "$RUNNER_TEMP/request.json")
+      - name: Сбор на сервере (ключ сервера проверяется)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -o pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          (umask 077
+           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
+          tar -czf - api/seo | ssh $SSH_OPTS echo "set -e; umask 077; d=\$HOME/echo-tools/$GITHUB_SHA; mkdir -p \$d; tar -xzf - -C \$d; ls -1dt \$HOME/echo-tools/*/ | tail -n +4 | xargs -r rm -rf --"
+          # Ответ только в файл раннера; stderr это фиксированные слова без домена и фраз.
+          (umask 077; ssh $SSH_OPTS echo "python3 -I \$HOME/echo-tools/$GITHUB_SHA/api/seo/sales_data.py" < "$RUNNER_TEMP/request.json" > "$RUNNER_TEMP/answer.json") \
+            || { echo "::error::Сбор на сервере не выполнен"; exit 1; }
+      - name: Результат в ech-content
+        run: python3 -I scripts/sales_data.py deliver --repo "$RUNNER_TEMP/repo" --order "$ORDER" --json "$RUNNER_TEMP/answer.json"

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { stageLink, stageText, STAGE_TITLE, STATE_LABEL, STATE_TONE } from "../analysis";
 import { useApi } from "../api/context";
+import { useSessionOptional } from "../auth/session";
+import { googleVisible } from "../google";
 import type { AnalysisStage, AnalysisState } from "../api/types";
 import { Badge, sentence } from "../ui/kit";
 import { withContact } from "../ui/contact";
@@ -37,6 +39,9 @@ type Load = { status: "loading" } | { status: "error" } | { status: "ready"; dat
  * подключения блога; блок только показывает их состояние и, где нужно, ведет туда, где клиент делает свой шаг. */
 export default function AnalysisSteps() {
   const api = useApi();
+  const session = useSessionOptional();
+  // Google в кабинете не предлагается и не подключен: заголовок этапа его не называет (#783)
+  const noGoogle = session?.state.status === "ready" && !googleVisible(session.state.me);
   const [view, setView] = useState<Load>({ status: "loading" });
   const polls = useRef(0);
 
@@ -91,7 +96,7 @@ export default function AnalysisSteps() {
             return (
               <li key={s.key} className="row-between" data-stage={s.key} data-state={state}>
                 <p className="small">
-                  <Badge tone={STATE_TONE[state]}>{STATE_LABEL[state]}</Badge> <strong>{STAGE_TITLE[s.key]}.</strong> {withContact(why ? sentence(why.note) : stageText(s))}
+                  <Badge tone={STATE_TONE[state]}>{STATE_LABEL[state]}</Badge> <strong>{noGoogle && s.key === "sources" ? "Данные Яндекса" : STAGE_TITLE[s.key]}.</strong> {withContact(why ? sentence(why.note) : stageText(s))}
                 </p>
                 {link && (
                   <Link className="btn sm" to={link.to}>

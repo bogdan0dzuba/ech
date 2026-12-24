@@ -20,6 +20,11 @@ grep -q '^restore-verified: 2026-01-01T00:00:00Z selftest=ok' <<< "$out" || fail
 grep -q '^key-confirmed: [0-9]' <<< "$out" || fail "key-confirmed испорчен"
 grep -q 'NOPASSWD: /opt/echo/bin/deploy-switch' <<< "$out" || fail "правило sudo потеряно"
 grep -q 'may run the following commands on' <<< "$out" && fail "остался хвост «on хост»"
+# Метка комплекта и сумма манифеста копии (Issue #410) проходят, db_sha256 рядом с ними нет (вымышленные значения)
+okline="last-ok: 1765500000 db=db-20260101T023000Z.dump.age files=files-20260101T023000Z.tar.age"; sums="set=20260101T023000Z manifest_sha256=$(printf 'cd%.0s' {1..32})"
+outs=$("$here/redact-status.sh" <<< $'== копии\n'"$okline $sums"$'\n'"$okline db_sha256=$(printf 'ef%.0s' {1..32}) $sums")
+[[ $(grep -cE "^$okline +$sums\$" <<< "$outs") -eq 2 ]] || fail "метка комплекта или сумма манифеста потеряны"
+! grep -q 'efef\|db_sha256' <<< "$outs" || fail "db_sha256 остался рядом с суммой манифеста"
 # Обходы: пробелы вокруг «=», отступ, export, rcpt после табуляции и в кавычках (вымышленные значения)
 in2=$'== несекретные настройки (значения)\n  ECHO_SIGNUP_ALLOWLIST = fakelogin3\n\texport ECHO_SIGNUP_ALLOWLIST="fakelogin4"\nECHO_SIGNUP = "allowlist"\n== копии\nkey-confirmed: 2026-01-01T00:00:00Z key=confirmed\trcpt=fedcba9876543210\nrestore-verified: 2026-01-01T00:00:00Z selftest=ok rcpt="fedcba9876543210" db_sha256 = zz99\n'
 out2=$("$here/redact-status.sh" <<< "$in2")

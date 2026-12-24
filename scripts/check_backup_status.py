@@ -66,6 +66,12 @@ def evaluate(text, now=None):
             fail(f"{title}: отметка из будущего")
         else:
             msgs.append(f"ok: {title}: {(now - t) // 3600} ч назад")
+    # Внешний след сумм (Issue #410): журнал запуска хранит их вне сервера, при восстановлении с ними сверяют манифест (docs/BACKUP.md)
+    m = re.search(r" set=(\d{8}T\d{6}Z) manifest_sha256=([0-9a-f]{64})$", d.get("last-ok") or "")
+    if m:
+        msgs.append(f"след: последний комплект {m.group(1)}, manifest_sha256={m.group(2)}")
+    else:
+        msgs.append("заметка: в отметке последней копии нет метки комплекта и суммы манифеста: внешнего следа за этот день нет")
     nodata = 0
     for key, title in (("restore-verified", "проверка восстановления"), ("key-confirmed", "подтверждение ключа age")):
         v = d.get(key)

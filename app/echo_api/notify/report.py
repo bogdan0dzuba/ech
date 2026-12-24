@@ -38,7 +38,7 @@ from echo_api.telegram_publisher import tg_len
 
 log = logging.getLogger("echo_api.notify.report")
 
-KIND = "weekly_report"  # вид чата: согласие на текст отчета
+KIND = link.REPORT_KIND  # вид чата: согласие на текст отчета
 MSK = ZoneInfo("Europe/Moscow")
 WINDOW_FROM, WINDOW_TO = 10, 20  # часы по Москве: ночью и вечером не пишем
 EXPIRES_AFTER = timedelta(hours=48)  # не отправлено за это время: отменяется (expired)
@@ -170,7 +170,7 @@ def _article_lines(art: dict, review: dict) -> list[str]:
     return out
 
 
-def _host(url: Optional[str]) -> str:
+def site_host(url: Optional[str]) -> str:
     raw = (url or "").strip()
     host = urlsplit(raw if "//" in raw else "//" + raw).hostname if raw else None
     return clean(host or "", 100)
@@ -194,7 +194,7 @@ def render(parts: dict, week: date, data_as_of: Optional[date] = None) -> Option
     end = week + timedelta(days=6)
     head = (parts.get("header") or {}).get("body") or {}
     lines = ["Echo AI: отчет за неделю с %s по %s" % (week.strftime("%d.%m"), end.strftime("%d.%m.%Y"))]
-    host = _host(head.get("site"))
+    host = site_host(head.get("site"))
     if host:
         lines.append("Сайт: %s" % host)
     lines.append("Числа по всему сайту, не только по нашим статьям.")

@@ -181,7 +181,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
                   : <button type="button" className="btn sm" disabled={busy || !report.bot} onClick={() => void send(c, week)}>Отправить в Telegram</button>}
             {owner && c.state === "active" && leaving !== c.id && <button type="button" className="btn ghost sm" disabled={busy || !report?.bot} onClick={() => void sample(c)}>Прислать пример</button>}
             {owner && (leaving === c.id
-              ? <><span className="small">Бот перестанет писать в этот чат совсем, вместе со сводками. Только отчет выключается {onSetup ? "во «Всех уведомлениях»" : "в «Уведомлениях» сайта"}.</span>
+              ? <><span className="small">Бот перестанет писать в этот чат совсем, вместе со сводками. Только отчеты выключаются галочками выше.</span>
                 <button type="button" className="btn danger sm" disabled={busy} onClick={() => void leave(c)}>Да, отвязать</button>
                 <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setLeaving(null)}>Оставить</button></>
               : <button type="button" className="btn ghost sm" disabled={busy} aria-label={`Отвязать: ${reportChatTitle(c)}`} onClick={() => setLeaving(c.id)}>Отвязать</button>)}

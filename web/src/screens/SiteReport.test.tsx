@@ -32,7 +32,7 @@ describe("отчет сайта в списке", () => {
     await userEvent.click(screen.getByRole("button", { name: "Отправить в Telegram" }));
     expect(await screen.findByText("Неделя 21.12.2026 - 27.12.2026")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: /^Отвязать/ }));
-    expect(screen.getByText(/выключается в «Уведомлениях» сайта/)).toBeTruthy();
+    expect(screen.getByText(/выключаются галочками выше/)).toBeTruthy();
   });
 
   it("отчет не загрузился: можно повторить", async () => {

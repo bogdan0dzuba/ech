@@ -276,3 +276,11 @@ def test_stopped_client_is_not_promised_a_date(web, db, mine):  # noqa: F811
     db.commit()
     assert web.get(url(client_id)).json()["expected"] is None
     assert weekly_report.expected(db, client_id) is not None  # дата есть, но при остановке отчет не соберется
+
+
+def test_month_text_says_the_past_is_recalculated_and_the_sample_percent_is_per_day():
+    text, table = nr.sample("month_sample", "shop.example", date(2026, 12, 24))  # ноябрь 30 дней, октябрь 31
+    assert "было 44 080, +17" in text.replace("\u00a0", " ") and "ВКонтакте: 8" in text
+    parts = {"materials": {"body": {"counts": {"vk": 1}}}}
+    for said in nr.month(parts, JAN, date(2027, 2, 2)):
+        assert "Числа прошлого месяца пересчитаны, данные на 02.02.2027." in said

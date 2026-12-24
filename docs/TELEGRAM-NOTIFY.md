@@ -70,7 +70,7 @@
 | status_reason | varchar(32) NULL | `user_blocked`, `bot_removed`, `chat_not_found`, `no_rights`, `stop_command`, `unlinked` |
 | frequency | `daily1` / `daily2` / `daily3` / `weekly` | по умолчанию `daily1` |
 | kinds | varchar[] | подмножество `published`, `awaiting`, `connections`, `weekly_report` (миграция 0072), `monthly_report` (миграция 0131); пусто = ничего не слать; чат без видов сводок слотов сводок не получает |
-| consent_at, consent_by | timestamptz, uuid | первое сохранение с непустым `kinds` |
+| consent_at, consent_by | timestamptz, uuid | первое согласие владельца: сохранение с непустым `kinds`, код «Подключить группу» от отчета, «Отправить в Telegram», галочка отчета или «Прислать пример» |
 | paused_at | timestamptz NULL | пауза из кабинета |
 | linked_by, linked_at | uuid, timestamptz | кто выдал код и когда чат привязан |
 | last_sent_at | timestamptz NULL | последняя принятая Telegram сводка |

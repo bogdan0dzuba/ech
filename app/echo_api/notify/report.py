@@ -362,13 +362,13 @@ def month(parts: dict, start: date, data_as_of: Optional[date] = None, sample: b
     if sample:
         notes.insert(0, SAMPLE_NOTE)
     else:
-        if data_as_of:
-            notes.append("Данные на %s." % data_as_of.strftime("%d.%m.%Y"))
+        notes.append("Числа прошлого месяца пересчитаны%s." % (
+            ", данные на %s" % data_as_of.strftime("%d.%m.%Y") if data_as_of else ""))
         if _google(parts):
             notes.append("Google: в кабинете.")
         notes.append("Подробно: в кабинете, «Аналитика», «Отчеты по месяцам».")
     plain = ["Echo AI: %s" % title] + (["Сайт: %s" % host] if host else [])
-    plain += [_plain(r) for r in rows] + ["Наши статьи, %s: %s" % (a[0].lower() + a[1:], b) for a, b in facts]
+    plain += [_plain(r) for r in rows] + ["Наши статьи. %s: %s" % (a, b) for a, b in facts]
     return "\n".join([*plain, *notes, FOOTER]), _html(title, host, "За месяц", rows, facts, notes)
 
 
@@ -377,23 +377,28 @@ def _plain(r: Row) -> str:
     return "%s: %s%s" % (r.label, ", ".join(said), " (%s)" % r.note if r.note else "")
 
 
-def _demo(metric: str, now: int, before: int) -> dict:
-    return {metric: {"now": now, "before": before, "pct": round((now / before - 1) * 100, 1), "reason": None}}
+def _demo(metric: str, now: int, before: int, days: float = 1) -> dict:
+    """days: во сколько раз прошлый период длиннее, процент месяца считается по среднему за день."""
+    return {metric: {"now": now, "before": before, "pct": round((now / before * days - 1) * 100, 1), "reason": None}}
 
 
 def sample(period: str, host: Optional[str], today: date) -> tuple[str, str]:
     """(текст, таблица) примера с вымышленными числами: тем же кодом, что настоящий отчет."""
     monthly = period == "month_sample"
     scale = 4 if monthly else 1
-    search = _demo("impressions", 12480 * scale, 11020 * scale) | _demo("clicks", 386 * scale, 341 * scale)
-    goals = _demo("visits_no_robots", 612 * scale, 574 * scale) | _demo("leads", 14 * scale, 11 * scale)
+    last = today.replace(day=1) - timedelta(days=1)  # последний день прошлого месяца
+    days = (last.replace(day=1) - timedelta(days=1)).day / last.day if monthly else 1
+    search = (_demo("impressions", 12480 * scale, 11020 * scale, days)
+              | _demo("clicks", 386 * scale, 341 * scale, days))
+    goals = (_demo("visits_no_robots", 612 * scale, 574 * scale, days)
+             | _demo("leads", 14 * scale, 11 * scale, days))
     sources = [{"key": key, "status": "ok", "changes": changes,
                 "current" if monthly else "week": {"values": {m: c["now"] for m, c in changes.items()}}}
                for key, changes in (("search", search), ("goals", goals))]
     parts: dict = {"header": {"body": {"site": host}}, "summary_yandex": {"body": {"sources": sources}}}
     if monthly:
         parts["materials"] = {"body": {"counts": {"site": 8, "tg": 8, "vk": 8}}}
-        made = month(parts, (today.replace(day=1) - timedelta(days=1)).replace(day=1), sample=True)
+        made = month(parts, last.replace(day=1), sample=True)
         assert made is not None  # числа вымышлены выше: сказать всегда есть что
         return made
     parts["articles"] = {"body": {"published_week": 2, "published_total": 14, "contribution": {

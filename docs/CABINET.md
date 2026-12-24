@@ -902,7 +902,7 @@ GA4 дополнительный: доступ к нему просится вм
   client_id и chat_id (CASCADE), period (`week`, `month`, `week_sample`, `month_sample`;
   миграция 0131), week_start (первый день периода, у примера день нажатия), text и text_sha256 (готовый текст отчета без чисел Google), rich (он же таблицей), status (`pending`, `sending`, `sent`, `skipped`, `cancelled`, `failed`, `unknown`), attempts, not_before, expires_at (сборка плюс 48 часов), send_started_at, tg_message_id, error, created_at;
   UNIQUE (chat_id, period, week_start).
-  Строку создает `weekly_report.build_week` той же транзакцией, что части недели, для чатов с видом `weekly_report` (галочка «Недельный отчет по сайту» в «Уведомлениях», выключена по умолчанию, согласие);
+  Строку создают сборка недели (`weekly_report.build_week`) и месяца (`monthly_report`) той же транзакцией, что части отчета, для чатов с видом `weekly_report` или `monthly_report`, а также кнопки «Отправить в Telegram» и «Прислать пример» (галочка «Недельный отчет по сайту» в «Уведомлениях», выключена по умолчанию, согласие);
   отправляет `notify run` в окне 10:00-20:00 по Москве;
   кабинет и поддержка строки не читают.
   Срок хранения `HISTORY_DAYS`, DELETE при удалении клиента, BLOCK при слиянии

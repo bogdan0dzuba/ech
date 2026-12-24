@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from echo_api import access
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
+from echo_api.db_locks import client_first
 from echo_api.finance import reports
 from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinImport, FinTransaction
 from echo_api.finance.payment_routes import (
@@ -415,6 +416,7 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
         client_id = _uuid(body.client_id, "client_not_found")
         if db.scalar(select(Client.id).where(Client.id == client_id)) is None:
             raise HTTPException(404, "client_not_found")
+        client_first(db, client_id)  # раньше операций, как у ввода оплаты (Issue #1514)
     note = None
     if "note" in fields:
         note = (body.note or "").strip()

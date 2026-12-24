@@ -1,52 +1,44 @@
-# Пары со встречным порядком блокировок, которые остались на main 24.12.2026: не разобраны, безопасность не доказана
-# (Issue #1514; 23.12 их было 64).
-# Подсказка lock_order.py о них молчит. Новая строка: разобранная встреча «первая вторая место» и причина над ней;
-# «* * место» это все пары, где первую берет это место.
-access_grant adv:client_invite_mail.py
-access_grant app_user
-access_grant client
-adv:connections.py site
-adv:notify/team.py tg_channel
-adv:publishing/content.py article
-adv:publishing/content.py client
-adv:publishing/content.py client_payment
-adv:publishing/content.py publication
-adv:publishing/content.py service_package
-adv:publishing/content.py site
-adv:strategy_service.py strategy
+# Разобранные встречи (Issue #1514): «первая вторая место» и причина над строкой. Подсказка lock_order.py молчит только
+# об этом месте, остальные пути по паре видны. «* * место» это все пары, где первую берет это место.
 # Принятый риск, а не доказанная безопасность: удаление клиента запускают командой после остановки и отзыва доступов.
 # При встрече база отменяет одно из двух: удаление откатывается целиком, а кнопка отвечает 500, и ее нажимают снова;
 # фоновая работа, отмененная такой встречей, шла для клиента, которого уже удаляют
 * * client_delete.py apply
 # принятый риск: привязка способа входа, который уже есть у другого аккаунта. Встретиться может только этот же человек,
-# если в ту же секунду нажал кнопку в другой вкладке; отмененное повторяют
+# если в ту же секунду нажал кнопку в другой вкладке, или фоновая работа, которую он начал (google_site._audit пишет
+# журнал от его имени); отмененное повторяют: человек нажимает снова, работу продолжает следующий проход
 app_user client auth_service.py link_identity
-# в слиянии человек уже взят link_identity; пару дает только тест, который зовет _drop_account напрямую
-client app_user auth_service.py _drop_account
-# первый вход по приглашению: строку человека вставил этот же вход, чужим она не видна. Выпуск приглашения сотрудником
-# после клиента пишет журнал (KEY SHARE), а если адрес приглашенного уже зарегистрирован, берет его строку FOR UPDATE
-# (users_by_identity) и сразу отвечает 409 с откатом. Навстречу никого: у карточки до первого входа участников нет
+# первый вход по приглашению: строку человека вставил этот же вход, чужим она не видна. Сотрудник занятость адреса
+# проверяет до карточки, а после нее только пишет журнал (KEY SHARE). Ему мешает FOR UPDATE на его же строке: слияние
+# аккаунтов и снятие роли, а они ждут клиентов этого человека. У карточки до первого входа участников нет. Остается доля
+# секунды, в которую приглашенный успел зарегистрироваться сам между двумя проверками
 client app_user client_invites.py paid_client
-app_user support_session
-app_user user_session
-app_user user_totp
-article client
-article_search_day yandex_qa_day
-audit_report client
-brief client
-client client_payment
-client connection
-client fin_transaction
-client membership
-client service_package
-client user_session
-client_payment fin_transaction
-connection site
-connection site_setup
-notify_chat notify_message
-notify_chat notify_report_message
-publication publisher_guard
-site site_metric
-site site_metric_history
-site site_setup
-weekly_report_part weekly_signal
+client app_user client_invites.py card_first
+# строку подключения _droppable берет последней, после проверки «у клиента нет сайта» и остальных данных. Держат
+# подключение и ждут клиента сборщики чисел и отчет, а они работают только у клиента с сайтом
+client connection auth_service.py _droppable
+# навстречу идет только приглашение в админы: его строку держит суперадмин, а человека берут FOR UPDATE у того, кого
+# назначают или снимают, и суперадмином он быть не может. Приглашения клиента и список регистрации это другие строки
+app_user access_grant access.py users_by_identity
+app_user access_grant team_routes.py remove_admin
+# вход меняет строку человека до приглашения. Навстречу «приглашение, потом человек» идет только первый вход, а человека
+# он создает сам, и до конца входа эту строку никто не видит
+app_user access_grant access.py apply_on_login
+app_user access_grant client_invites.py apply_on_signup
+# после card_first приглашение берут, уже держа его карточку. Без карточки (роль админа, приглашение без оплаты) клиент
+# создан этим же входом и никому не виден
+access_grant client access.py active_invites
+access_grant client access.py registration_target
+# предел писем держит _send, а приглашение он меняет свое: только что созданное или уже взятое до предела
+adv:186,2 access_grant client_invite_mail.py reserve
+# сбор дней Яндекса у клиента идет по одному (замок сборщика). Старые дни, которые удаляют в конце, не попадают в окно
+# чтения другого прохода: окно две недели, хранение 70 дней
+yandex_qa_day article_search_day article_results.py record_search
+# принятие системой идет под замком публикации, его раньше берет публикатор; пару дает тест, который зовет approve сам
+client adv:95 publishing/service_publication.py approve
+# обе стороны до этих строк держат замок отчета 719001: сборка берет его без ожидания (pg_try), подсказка такой не видит
+weekly_signal weekly_report_part webmaster_queries.py erase
+
+# проверка оплаты сама держит клиента раньше его оплат, поэтому навстречу никого. Клиент дальше другой: новый проект,
+# его строку вставил этот же запрос, и имя из адреса берет ее же
+client_payment client finance/finance_db.py covers_service

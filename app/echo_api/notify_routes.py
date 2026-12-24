@@ -16,6 +16,7 @@ from echo_api import client_mail
 from echo_api.api_routes import Current, owner
 from echo_api.config import get_settings
 from echo_api.database import get_db
+from echo_api.db_locks import client_first, person_first
 from echo_api.models import Membership, NotifyChat, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import link
@@ -191,6 +192,8 @@ def mail_change(body: MailIn, cur: Current = Depends(owner), db: Session = Depen
         return _error("email_required", 409)
     if body.reports_on and not get_settings().report_mail:
         return _error("reports_off", 409)  # кабинет этой отметки не показывает: соглашаться пока не на что
+    person_first(db, cur.user.id)  # человек и клиент раньше членства: смена владельца держит клиента и ждет его
+    client_first(db, cur.client.id)
     member = _member(db, cur, lock=True)
     moment, changed = now(), {}
     if body.on is not None and body.on != (member.mail_notify is True):

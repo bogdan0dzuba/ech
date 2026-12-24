@@ -23,6 +23,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from echo_api import crypto, totp
+from echo_api.db_locks import person_first
 from echo_api.models import AppUser, PlatformAuditLog, UserSession, UserTotp, now
 
 ADMIN_ROLES = ("admin", "super_admin")
@@ -60,6 +61,7 @@ def required(user: AppUser) -> bool:
 def _row(db: Session, user_id, lock=False) -> UserTotp | None:
     q = select(UserTotp).where(UserTotp.user_id == user_id)
     if lock:
+        person_first(db, user_id)  # сброс приложения и снятие роли держат человека и ждут эту строку (Issue #1514)
         q = q.with_for_update().execution_options(populate_existing=True)
     return db.scalar(q)
 

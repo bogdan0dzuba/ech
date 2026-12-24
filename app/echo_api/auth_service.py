@@ -12,6 +12,7 @@ from echo_api import access, alerts, mfa
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.database import Base, session_factory
+from echo_api.db_locks import person_first
 from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
     AccessGrant,
@@ -408,8 +409,15 @@ def _droppable(db: Session, user: AppUser) -> bool:
     # finance вне маршрутов раздела (docs/ADMIN.md, раздел 3; исключение: test_only_finance_package_touches_...)
     if client_has_finance_records(db, cid):
         return False
-    # доступ Google: каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие Echo AI, а
-    # отозвать его нечем), поэтому такой клиент не пустой; клиент сначала нажимает «Отключить» (приемка PR 339, F5)
+    for name, rule in MERGE_RULES.items():
+        if rule != BLOCK:
+            continue
+        table = Base.metadata.tables[name]
+        if db.scalar(select(table.c.client_id).where(table.c.client_id == cid).limit(1)) is not None:
+            return False
+    # доступ Google последним: у клиента с сайтом строку подключения держит сборщик чисел и ждет клиента, до нее не
+    # доходим (Issue #1514). Каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие
+    # Echo AI, а отозвать его нечем), поэтому такой клиент не пустой; сначала «Отключить» (приемка PR 339, F5)
     # FOR UPDATE без фильтра по статусу: строка, которую переподключение уже обновило до active, но еще не
     # зафиксировало, по условию status != 'revoked' была бы пропущена без ожидания (приемка PR 425, N2)
     google = db.scalars(
@@ -419,12 +427,6 @@ def _droppable(db: Session, user: AppUser) -> bool:
     ).all()
     if any(status != "revoked" for status in google):
         return False
-    for name, rule in MERGE_RULES.items():
-        if rule != BLOCK:
-            continue
-        table = Base.metadata.tables[name]
-        if db.scalar(select(table.c.client_id).where(table.c.client_id == cid).limit(1)) is not None:
-            return False
     return True
 
 
@@ -544,6 +546,7 @@ def device_label(user_agent: str | None) -> str | None:
 def create_session(db: Session, user: AppUser, settings: Settings, method: str | None = None,
                    device: str | None = None) -> str:
     """method: yandex, email, password, merge (слияние выдало новый сеанс); device: device_label(User-Agent)."""
+    person_first(db, user.id)  # раньше чужих строк чистки: снятие роли держит человека и ждет его сеансы (Issue #1514)
     db.execute(delete(UserSession).where(UserSession.expires_at < now()))  # чистка брошенных сессий
     raw = secrets.token_urlsafe(32)
     db.add(

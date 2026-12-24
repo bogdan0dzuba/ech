@@ -62,6 +62,47 @@ cmp -s "$T/etc/backup-verify.key" "$T/vkey.saved" || fail "повторный dr
 cmp -s "$T/backup.env" "$T/backup.saved" || fail "повторный drill-init изменил настройки"
 [[ -z "$(find "$T/etc" "$T" -maxdepth 1 -name '.verify-key.*' -o -maxdepth 1 -name '.backup-env.*' | head -n1)" ]] || fail "остались временные файлы"
 
+# 2а. сигнал завершает drill-init и drill-off, а не продолжает после уборки (Issue #415): код 143, временных файлов нет, ключ и настройки прежние
+mkdir "$T/bin" "$T/slow"; chmod 777 "$T/slow"   # pg_restore идет от postgres
+for c in age-keygen chmod rclone pg_restore dropdb shred; do
+  printf '#!/bin/bash\nif [[ -e "%s" ]]; then : > "%s"; sleep "$(cat "%s")"; fi\nexec "%s" "$@"\n' "$T/slow/$c" "$T/slow/$c.on" "$T/slow/$c" "$(command -v "$c")" > "$T/bin/$c"
+done
+chmod 755 "$T/bin" "$T"/bin/*
+sed "s#^export LC_ALL=C PATH=.*#export LC_ALL=C PATH=$T/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin#" "$T/eb" > "$T/ebs"; chmod +x "$T/ebs"
+wait_for() { local _; for _ in $(seq 1 300); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+sig_test() {  # sig_test ШАГ СИГНАЛ group|script СЕКУНДЫ КОМАНДА [АРГУМЕНТЫ]: сигнал во время шага; код выхода в SIGRC
+  local step=$1 sig=$2 whom=$3 pid; echo "$4" > "$T/slow/$step"; rm -f "$T/slow/$step.on" "$T/sigrc"
+  ( rc=0; setsid -w "$T/ebs" "${@:5}" 2>"$T/err" || rc=$?; echo "$rc" > "$T/sigrc" ) 2>/dev/null &
+  wait_for '[[ -e "$T/slow/'"$step"'.on" ]]' || fail "$5: шаг $step не начался"
+  pid=$(pgrep -fo -- "/bash $T/ebs $5")
+  if [[ $whom == group ]]; then kill -"$sig" -- "-$(ps -o pgid= -p "$pid" | tr -d ' ')"; else kill -"$sig" "$pid"; fi
+  wait_for '[[ -s "$T/sigrc" ]]' || fail "$5: не завершилась после SIG$sig"
+  rm -f "$T/slow/$step"; SIGRC=$(cat "$T/sigrc")
+}
+same_state() {
+  cmp -s "$T/etc/backup-verify.key" "$T/vkey.saved" && cmp -s "$T/backup.env" "$T/backup.saved" || fail "$1: ключ или настройки изменены"
+  no_tmp "$1"
+}
+no_tmp() { ! compgen -G "$T/etc/.verify-key.*" >/dev/null && ! compgen -G "$T/.backup-env.*" >/dev/null || fail "$1: остались временные файлы"; }
+for sc in "TERM 143 script" "HUP 129 script" "INT 130 script" "TERM 143 group"; do
+  read -r sig code whom <<< "$sc"
+  sig_test chmod "$sig" "$whom" 1 drill-off
+  [[ $SIGRC == "$code" ]] || fail "drill-off: код $SIGRC после SIG$sig ($whom), ожидался $code"
+  same_state "drill-off, SIG$sig ($whom)"
+  mv "$T/etc/backup-verify.key" "$T/vkey.away"; grep -v '^BACKUP_AGE_VERIFY_RECIPIENT=' "$T/backup.saved" > "$T/backup.env"
+  sig_test age-keygen "$sig" "$whom" 1 drill-init
+  [[ $SIGRC == "$code" ]] || fail "drill-init: код $SIGRC после SIG$sig ($whom), ожидался $code"
+  [[ ! -e "$T/etc/backup-verify.key" ]] || fail "drill-init: ключ создан после SIG$sig ($whom)"
+  ! grep -q VERIFY "$T/backup.env" || fail "drill-init: настройки изменены после SIG$sig ($whom)"
+  no_tmp "drill-init, SIG$sig ($whom)"
+  cp "$T/backup.saved" "$T/backup.env"; mv "$T/vkey.away" "$T/etc/backup-verify.key"
+done
+# прерванный между ключом и настройками drill-init заканчивает повтор, ключ тот же
+grep -v '^BACKUP_AGE_VERIFY_RECIPIENT=' "$T/backup.saved" > "$T/backup.env"
+sig_test chmod TERM script 1 drill-init; [[ $SIGRC == 143 ]] || fail "drill-init (настройки): код $SIGRC"
+! grep -q VERIFY "$T/backup.env" || fail "drill-init: настройки изменены после сигнала"; no_tmp "drill-init (настройки)"
+eb drill-init || fail "повтор прерванного drill-init"; same_state "повтор прерванного drill-init"
+
 # 3. копия, сделанная до включения, ключом проверки не читается
 rc=0; eb drill-restore || rc=$?; [[ $rc == 1 ]] || fail "старая копия: код $rc"
 grep -q 'до включения проверки' "$T/err" || fail "нет понятного сообщения про копию до включения"
@@ -96,6 +137,47 @@ for bad in "x 0" "tokens abc" "tokens 0 1" "tokens -1"; do
   # shellcheck disable=SC2086
   rc=0; eb drill-finish $bad || rc=$?; [[ $rc != 0 ]] || fail "drill-finish принял '$bad'"
 done
+
+# 4а. сигнал в drill-restore и verify-remote: код 143, скачанного и базы проверки не остается; каталог живой проверки уборка не трогает (Issue #415)
+sig_test rclone TERM group 60 verify-remote; [[ $SIGRC == 143 ]] || fail "verify-remote: код $SIGRC после SIGTERM"
+! compgen -G "$T/dir/.verify.*" >/dev/null || fail "verify-remote: остался каталог после SIGTERM"
+echo 4 > "$T/slow/pg_restore"; rm -f "$T/slow/pg_restore.on" "$T/sigrc"
+( rc=0; setsid -w "$T/ebs" drill-restore 2>"$T/err" || rc=$?; echo "$rc" > "$T/sigrc" ) 2>/dev/null &
+wait_for '[[ -e "$T/slow/pg_restore.on" ]]' || fail "drill-restore: восстановление не началось"
+"$T/eb" sweep 2>"$T/err.sweep" || fail "sweep во время drill-restore"
+compgen -G "$T/dir/.drill.*" >/dev/null || fail "sweep удалил каталог живой проверки"
+wait_for '[[ -s "$T/sigrc" ]]' || fail "drill-restore не завершился"; rm -f "$T/slow/pg_restore"
+[[ "$(cat "$T/sigrc")" == 0 ]] || { cat "$T/err" >&2; fail "уборка сломала живую проверку"; }
+eb drill-finish tokens 0 || fail "drill-finish после уборки"
+sig_test pg_restore TERM group 60 drill-restore; [[ $SIGRC == 143 ]] || fail "drill-restore: код $SIGRC после SIGTERM"
+! compgen -G "$T/dir/.drill.*" >/dev/null || fail "drill-restore: остался каталог после SIGTERM"
+[[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='$DRILL'")" ]] || fail "база drill осталась после SIGTERM"
+# второй сигнал (Ctrl-C) во время уборки ее не обрывает: база и каталог убраны, код прежний. Не TERM: на нем runuser сам убивает дочернюю через 2 с
+echo 60 > "$T/slow/pg_restore"; rm -f "$T/slow/pg_restore.on" "$T/sigrc"
+( rc=0; setsid -w "$T/ebs" drill-restore 2>"$T/err" || rc=$?; echo "$rc" > "$T/sigrc" ) 2>/dev/null &
+wait_for '[[ -e "$T/slow/pg_restore.on" ]]' || fail "второй сигнал: восстановление не началось"
+pid=$(ps -o pgid= -p "$(pgrep -fo -- "/bash $T/ebs drill-restore")" | tr -d ' ')
+echo 2 > "$T/slow/dropdb"; rm -f "$T/slow/dropdb.on"; kill -TERM -- "-$pid"
+wait_for '[[ -e "$T/slow/dropdb.on" ]]' || fail "второй сигнал: уборка не началась"
+kill -INT -- "-$pid"
+wait_for '[[ -s "$T/sigrc" ]]' || fail "второй сигнал: drill-restore не завершился"; rm -f "$T/slow/pg_restore" "$T/slow/dropdb"
+[[ "$(cat "$T/sigrc")" == 143 ]] || fail "второй сигнал: код $(cat "$T/sigrc"), ожидался 143"
+! compgen -G "$T/dir/.drill.*" >/dev/null || fail "второй сигнал оборвал уборку: остался каталог"
+[[ -z "$(pgq "SELECT 1 FROM pg_database WHERE datname='$DRILL'")" ]] || fail "второй сигнал оборвал уборку: осталась база"
+# selftest прерван еще на уборке чужого остатка: код 143, а не ошибка в самой уборке; временного каталога не остается
+echo x > "$T/dir/plain.old000"; mkdir "$T/tmpd"
+TMPDIR=$T/tmpd sig_test shred TERM script 1 selftest "$T/key"; [[ $SIGRC == 143 ]] || { cat "$T/err" >&2; fail "selftest: код $SIGRC после SIGTERM на уборке остатка"; }
+[[ -z "$(ls -A "$T/tmpd")" ]] || fail "selftest: остался временный каталог"
+rm -f "$T/dir/plain.old000"
+# живая проверка закончилась и убрала свой каталог сама, пока sweep_stale до него шла: не ошибка, следующий остаток убран
+mkdir -p "$T/race/.drill.a" "$T/race/.drill.b"
+{ echo 'set -Eeuo pipefail; DIR=$1; log() { :; }'; sed -n '/^sweep_stale() {/,/^}/p' "$here/echo-backup"
+  echo 'set -T; trap '"'"'if [[ $BASH_COMMAND == *"exec {fd}<"* && ! -e $DIR/hit ]]; then : > "$DIR/hit"; rm -rf "$DIR/.drill.a"; fi'"'"' DEBUG'
+  echo 'sweep_stale; trap - DEBUG; echo жив >&2'; } > "$T/race.sh"
+bash "$T/race.sh" "$T/race" 2>"$T/err" || { cat "$T/err" >&2; fail "sweep_stale упала на каталоге, который исчез сам"; }
+[[ -e "$T/race/hit" ]] || fail "гонка с исчезнувшим каталогом не воспроизведена"
+grep -qx жив "$T/err" || fail "sweep_stale потеряла stderr"
+[[ ! -e "$T/race/.drill.b" ]] || fail "sweep_stale остановилась на исчезнувшем каталоге"
 
 # 5. набор таблиц не совпал с боевой базой: сбой, база удалена
 pgd "$LIVE" "CREATE TABLE extra_after_copy(id int)" >/dev/null

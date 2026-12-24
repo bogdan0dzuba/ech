@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import type { HealthSource, Me, SiteSetup } from "../api/types";
-import { useSessionOptional } from "../auth/session";
+import { useSessionOptional, useSiteOff } from "../auth/session";
 import type { Loadable } from "../connections";
 import { googleActive } from "../google";
 import { NUMBERS_WAIT, numbersWait, yandexState } from "../home";
@@ -54,7 +54,8 @@ const CHECKING: SetupWhy = { note: LEAD_LOADING, to: "/connect", label: "Отк�
 export function useSetupWhy(sources: Stop[], first = false): (s: Stop) => SetupWhy | null {
   const waits = sources.some((s) => [...COUNTER, ...WEBMASTER].includes(s.reason ?? ""));
   const empty = first && sources.some(isFirst);
-  const got = useSetup((me) => (waits && setupMatters(me)) || (empty && Boolean(me.site?.metrika_counter_id) && yandexState(me) === "on"));
+  const off = useSiteOff() && first; // экраны с числами отключенного сайта шаг настройки не называют
+  const got = useSetup((me) => !off && ((waits && setupMatters(me)) || (empty && Boolean(me.site?.metrika_counter_id) && yandexState(me) === "on")));
   return (s) => {
     if (!got) return null;
     if (first && isFirst(s)) {
@@ -83,7 +84,8 @@ function searchOn(me: Me): boolean {
 
 /** Чисел нет ни у одного источника, потому что счетчик еще заводит настройка: ее шаг для «Аналитики». null: экран прежний. */
 export function useSetupPending(): "loading" | SetupLead | null {
-  const got = useSetup((me) => Boolean(me.site) && !me.site?.metrika_counter_id && !searchOn(me) && yandexState(me) === "on" && !googleActive(me.connections.find((c) => c.provider === "google")));
+  const off = useSiteOff(); // настройка отключенного сайта стоит: шага не называем
+  const got = useSetup((me) => !off && Boolean(me.site) && !me.site?.metrika_counter_id && !searchOn(me) && yandexState(me) === "on" && !googleActive(me.connections.find((c) => c.provider === "google")));
   if (!got) return null;
   if (got.setup.status === "loading") return "loading";
   const data = got.setup.status === "ready" ? got.setup.data : null;

@@ -166,5 +166,9 @@ describe("статус", () => {
     expect(checkNote(r({ ran: false, kind: null, error: null, problem: null }))).toBeNull();
     expect(checkNote(r({ ran: false, kind: null, error: null, problem: null }, { state: "manual" }))).toBeNull();
     expect(checkNote(r({ ran: true, kind: "repo", error: null, problem: null }, { state: "connected" }))).toMatch(/доступ работает/);
+    // проверка прошла, а статьи еще не выходят: молчать нельзя (№1206, замечание 47)
+    const ran = { ran: true, kind: "repo", error: null, problem: null } as const;
+    expect(checkNote(r(ran, { state: "team_pending", kind: "repo", reason: "format_pending" }))).toBe("Проверили только что: доступ к репозиторию есть, ждем настройку формата статей.");
+    for (const state of ["error", "action_required", "developer_pending", "manual"] as const) expect(checkNote(r(ran, { state, reason: "needs_attention" }))).toMatch(/статьи пока не выходят, подробности выше/);
   });
 });

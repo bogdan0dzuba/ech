@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { normalizePackageView } from "../api/client";
@@ -108,6 +108,16 @@ describe("Тариф клиента (админка)", () => {
     expect(await box("32 статьи")).toBeTruthy(); // сегодняшняя не вычтена
     fireEvent.change(document.querySelector<HTMLInputElement>("#pkg-start-c1")!, { target: { value: "2026-01-10" } });
     expect(await box("33 статьи")).toBeTruthy();
+  });
+
+  it("вышло больше, чем должны: перенос ноль, а не минус; две статьи одного дня считаются обе", async () => {
+    const days = (n: number) => Array<string>(n).fill("2026-01-05");
+    const view = (n: number) => normalizePackageView({ ...assigned, package: { ...assigned.package!, started_on: "2026-01-01" }, totals: { ...assigned.totals!, published: n, published_days: days(n) } });
+    panel({ getClientPackage: vi.fn().mockResolvedValue(view(2)) });
+    expect(await screen.findByLabelText("Перенести остаток прежнего тарифа в новый: 32 статьи")).toBeTruthy();
+    cleanup();
+    panel({ getClientPackage: vi.fn().mockResolvedValue(view(40)) });
+    expect(await screen.findByLabelText("Перенести остаток прежнего тарифа в новый: 0 статей")).toBeTruthy();
   });
 
   it("замена: можно не переносить остаток; снятие вызывает endClientPackage", async () => {

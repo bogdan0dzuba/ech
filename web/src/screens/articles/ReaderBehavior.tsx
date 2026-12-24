@@ -1,4 +1,5 @@
 import { useApi } from "../../api/context";
+import { useSiteOff } from "../../auth/session";
 import { ApiRequestError, type ArticleReading, type ReadingMarkup, type ReadingShare, type ReadingWeek } from "../../api/types";
 import { errorText } from "../../errors";
 import { Hint } from "../../ui/Hint";
@@ -88,10 +89,11 @@ const WEEK_NOTE: Record<string, string> = {
 const rangeText = (from: string, to: string) => `${fmtDate(from)} \u2013 ${fmtDate(to)}`;
 
 function Body({ r }: { r: ArticleReading }) {
+  const off = useSiteOff();
   if (r.status !== "ok") {
     return (
       <div className="reader" data-slot="reader-behavior" data-state="no-data" data-reason={r.reason ?? ""}>
-        <p className="small muted">{(r.reason && READING_REASON[r.reason]) || "Чтение статьи пока не собрано. Данных нет, это не ноль."}</p>
+        <p className="small muted">{off ? "Нет данных." : (r.reason && READING_REASON[r.reason]) || "Чтение статьи пока не собрано. Данных нет, это не ноль."}</p>
         <Goals r={r} />
       </div>
     );

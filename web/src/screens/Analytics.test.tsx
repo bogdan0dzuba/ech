@@ -1051,3 +1051,104 @@ describe("Аналитика: GA4 только при выбранном рес�
     await waitFor(() => expect(tile("google_traffic")).toBeTruthy());
   });
 });
+
+describe("Аналитика отключенного сайта (№1206, замечание 46)", () => {
+  const NOW = "2026-12-24T00:00:00Z";
+  const me = (off: boolean, connection: string | null, counter: string | null) => ({
+    user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+    client: { id: "c", name: "ВентПром", slug: "v", site_off: off ? { at: NOW } : null }, platform_role: null, role: "owner",
+    google_available: true, connections: connection ? [{ provider: "yandex", status: connection, scopes: [], updated_at: null }] : [],
+    site: { site_url: "https://v.example", metrika_counter_id: counter, webmaster_host_id: null },
+  }) as unknown as Me;
+  const ask = /подключите|не подключен|«Подключени|выберите(?! «Весь сайт)|выдайте|войти|заново|появ[ия]тся|появятся|покажем|добавятся|первый сбор|накоп|причина|проверьте|Что делать|Нужно от вас|Разреш/i;
+  const states = [
+    { name: "не подключен", status: "not_connected", reason: "yandex_not_connected", connection: null, counter: null },
+    { name: "нужен вход", status: "action_required", reason: "refresh_rejected", connection: "action_required", counter: "1" },
+    { name: "счетчик не выбран", status: "no_data", reason: "counter_not_selected", connection: "connected", counter: null },
+    { name: "первый сбор", status: "no_data", reason: "not_collected_yet", connection: "connected", counter: "1" },
+  ];
+  const api = (who: Me, status: string, reason: string) => {
+    const base = st();
+    const closed = { status, reason };
+    return {
+      me: vi.fn().mockResolvedValue(who),
+      getSiteSetup: vi.fn().mockResolvedValue(null),
+      getMetricPeriods: vi.fn(async (s, p, o) => ({ ...demoPeriods(base, s, p, o), ...closed, current: null, previous: null, changes: null, days: [], baseline: null, scope: null })),
+      getFreshNumbers: vi.fn(async () => demoFresh(base)),
+      getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => ({ ...demoInsights(base, p, r), changes: [], not_compared: [{ source: "goals", system: "yandex", title: "Яндекс Метрика", ...closed, text: "подключите Яндекс" }], actions: [{ kind: "client", code: "x", system: "yandex", text: "Подключите Яндекс", link: "/connect", link_text: "Открыть" }], nothing_to_do: false })),
+      getMetricHistory: vi.fn(async (s, w) => ({ ...demoSeries(base, s, w), ...closed, points: [], series: [] })),
+      getTrafficSources: vi.fn(async (d, o) => ({ ...demoTrafficSources(base, d, o), ...closed, total: null, rows: [], ai: [] })),
+      getChartMarkers: vi.fn(async (p, r) => demoMarkers(base, p, r)),
+      getArticlesContribution: vi.fn(async (p, r) => ({ ...demoContribution(base, p, r), ...closed, reason: reason === "yandex_not_connected" ? "not_connected" : reason, google_search: null, metrika: null })),
+      getSitePages: vi.fn(async (p) => ({ ...demoSitePages(base, p), ...closed, rows: [], groups: [] })),
+      getPageWatch: vi.fn(async () => ({ ...demoPageWatch(true, undefined), not_ready: "google_not_connected", indexed: null })),
+      getPageEdit: vi.fn(async () => demoPageEdit({ available: true, enabled: false, edits: [] })),
+      getSiteHealth: vi.fn(async () => ({ generated_at: NOW, site: "https://v.example", sources: [{ key: "indexing", title: "Индексация", origin: "Яндекс Вебмастер", ...closed, observed_at: null, period: null, note: null, items: [] }] })),
+      listPublished: vi.fn(async () => ({ site_host: "v.example", items: [{ article_id: "a1", title: "Расчет", channel: "site", manual: false, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a/", host: "v.example", withdrawn: false }] })),
+      listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
+    };
+  };
+  function Ready() {
+    const { state } = useSession();
+    return state.status === "ready" ? <Analytics /> : null;
+  }
+  const open = async (tab: string, who: Me, status: string, reason: string, scope?: string) => {
+    const a = api(who, status, reason);
+    render(<MemoryRouter initialEntries={[`/analytics?tab=${tab}`]}><ApiProvider api={a as unknown as Api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);
+    await screen.findByRole("heading", { name: "Аналитика" });
+    if (scope) fireEvent.click(await screen.findByRole("button", { name: scope }));
+    await waitFor(() => expect(document.querySelector("[aria-busy='true'], .sk, .skeleton")).toBeNull());
+    await new Promise((r) => setTimeout(r, 30));
+    const panel = document.querySelector("#an-panel")!;
+    const out = { text: panel.textContent!, links: panel.querySelectorAll("a[href^='/connect']").length, api: a };
+    cleanup();
+    return out;
+  };
+  const tabs = [["overview"], ["overview", "Материалы Echo AI"], ["sources"], ["pages"], ["indexing"]];
+  it.each(states.flatMap((s) => tabs.map(([tab, scope]) => ({ ...s, tab, scope }))))("$name, $tab $scope: ничего не просит и сроков не обещает", async ({ status, reason, connection, counter, tab, scope }) => {
+    const works = await open(tab, me(false, connection, counter), status, reason, tab === "overview" && reason === "counter_not_selected" ? undefined : scope);
+    expect(works.text).toMatch(ask); // у работающего сайта просьбы на месте
+    const off = await open(tab, me(true, connection, counter), status, reason, scope);
+    expect(off.text.match(ask)?.[0] ?? null, off.text).toBeNull();
+    expect(off.links).toBe(0);
+    expect(off.text).toMatch(/нет данных|Нет данных/);
+    expect(off.api.getFreshNumbers).not.toHaveBeenCalled();
+    expect(off.api.getSiteSetup).not.toHaveBeenCalled();
+  });
+
+  // через три дня паузы сбор устаревает: собранное остается на экране
+  const seen = async (tab: string, over: Record<string, unknown>) => {
+    const a = { ...api(me(true, "connected", "1"), "ok", ""), ...over };
+    render(<MemoryRouter initialEntries={[`/analytics?tab=${tab}`]}><ApiProvider api={a as unknown as Api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);
+    await screen.findByRole("heading", { name: "Аналитика" });
+    await waitFor(() => expect(document.querySelector("[aria-busy='true'], .sk, .skeleton")).toBeNull());
+    await new Promise((r) => setTimeout(r, 30));
+    return document.querySelector("#an-panel")!;
+  };
+  const leads = "не настроены: число появится после ближайшего сбора, выберите цели заново";
+
+  it.each(["stale", "error", "action_required"])("индексация %s с числом: число на месте, просьбы и отметки статуса нет", async (status) => {
+    const src = { key: "indexing", title: "Индексация", origin: "Яндекс Вебмастер", status, reason: status === "stale" ? null : "refresh_rejected", observed_at: "2026-12-10T00:00:00Z", period: null, note: "обновится завтра", items: [{ key: "pages_in_search", label: "Страниц в поиске", value: 123, unit: null }] };
+    const panel = await seen("indexing", { getSiteHealth: vi.fn(async () => ({ generated_at: NOW, site: "https://v.example", sources: [src] })) });
+    expect(panel.textContent).toContain("123");
+    expect(panel.textContent).not.toMatch(ask);
+    expect(panel.textContent).not.toContain("обновится завтра");
+    expect(panel.querySelector("a[href^='/connect'], [data-source='indexing'] .badge")).toBeNull();
+  });
+
+  it.each(["sources", "overview"])("источники визитов устарели (%s): строки на месте", async (tab) => {
+    const traffic = vi.fn(async (d, o) => ({ ...demoTrafficSources(st(), d, o), status: "stale", reason: null, leads: "changed", leads_text: leads }));
+    const panel = await seen(tab, { getTrafficSources: traffic });
+    expect(panel.textContent).toContain("Прямые заходы");
+    expect(panel.textContent).not.toMatch(/ближайшего сбора|заново/);
+  });
+
+  it("страницы сайта устарели: таблица на месте, без «обновятся», «проверьте» и «если укажете»", async () => {
+    const pages = vi.fn(async (p) => ({ ...demoSitePages(st(), p), status: "stale", reason: "no_visits_in_window", blog_by: null, leads: "changed", leads_text: leads }));
+    const panel = await seen("pages", { getSitePages: pages });
+    expect(panel.querySelector("[data-role='site-pages']")!.textContent).toContain("Данные устарели");
+    expect(panel.textContent).toContain("За этот период визитов не было");
+    expect(panel.textContent).toContain("Заявки: нет данных.");
+    expect(panel.textContent).not.toMatch(/Обновятся|Проверьте|Если укажете|ближайшего сбора/);
+  });
+});

@@ -37,8 +37,9 @@ const REASON: Record<string, string> = {
 };
 
 /** Число окна или слово: «рано судить», «ждем данных до 20.12.2026», «скрыто в режиме поддержки», «нет данных». */
-export function cell(w: AnyWindow | undefined, field: Field, fmtDate: (iso: string | null | undefined) => string): Cell {
-  if (!w) return NO_DATA;
+export function cell(w: AnyWindow | undefined, field: Field, fmtDate: (iso: string | null | undefined) => string, off = false): Cell {
+  // сайт отключен: сроков и причин не называем (№1206, замечание 46)
+  if (!w || (off && w.status !== "ok" && w.status !== "support_hidden")) return NO_DATA;
   switch (w.status) {
     case "ok": {
       const v = w[field];

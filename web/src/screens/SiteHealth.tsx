@@ -11,24 +11,24 @@ import type { SetupLead } from "../setupLead";
 import { withContact } from "../ui/contact";
 import { useSetupWhy } from "./setupWhy";
 
-/** lead: что сейчас делает «Настройка сайта» с этим источником; вместо просьбы сделать это руками. */
-export function SourceCard({ s, lead = null }: { s: HealthSource; lead?: Pick<SetupLead, "note" | "to" | "label"> | null }) {
+/** lead: что сейчас делает «Настройка сайта» с этим источником; вместо просьбы сделать это руками. quiet: сайт отключен, только числа и их дата. */
+export function SourceCard({ s, lead = null, quiet = false }: { s: HealthSource; lead?: Pick<SetupLead, "note" | "to" | "label"> | null; quiet?: boolean }) {
   const st = HEALTH_STATUS[s.status];
-  const why = lead ? sentence(lead.note) : reasonText(s);
+  const why = quiet ? null : lead ? sentence(lead.note) : reasonText(s);
   const period = periodText(s.period);
   const h = `health-${s.key}`;
   return (
     <article className="card stack" aria-labelledby={h} data-source={s.key} data-status={s.status}>
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id={h}>{s.title}</h2>
-        <Badge tone={st.tone}>{st.label}</Badge>
+        {!quiet && <Badge tone={st.tone}>{st.label}</Badge>}
       </div>
       <p className="small muted">
         Источник: {s.origin || "нет данных"}. {s.observed_at ? `Данные на ${fmtDate(s.observed_at)}` : "Данных пока нет"}
         {s.observed_at && period ? `, ${period}` : ""}.
       </p>
       {why && <p className="small">{withContact(why)}</p>}
-      {s.note && <p className="small muted">{s.note}</p>}
+      {s.note && !quiet && <p className="small muted">{s.note}</p>}
       {s.items.length > 0 && (
         <dl className="health-items">
           {s.items.map((i) => (
@@ -39,7 +39,7 @@ export function SourceCard({ s, lead = null }: { s: HealthSource; lead?: Pick<Se
           ))}
         </dl>
       )}
-      {needsConnectLink(s) && (
+      {needsConnectLink(s) && !quiet && (
         <div>
           <Link className="btn sm" to={lead?.to ?? "/connect"}>
             {lead?.label ?? "Открыть «Подключения»"}

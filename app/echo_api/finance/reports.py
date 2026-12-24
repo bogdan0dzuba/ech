@@ -128,13 +128,15 @@ def statements(db: Session) -> dict:
     for imp in db.scalars(select(FinImport).where(FinImport.status == "confirmed", FinImport.period_from.is_not(None),
                                                   FinImport.period_to.is_not(None))
                           .order_by(FinImport.period_from, FinImport.id)):
-        until = imp.period_to
+        since, until = imp.period_from, imp.period_to
+        if since is None or until is None:  # отобрано запросом
+            continue
         if imp.source == "api" and until < today() and imp.uploaded_at.astimezone(MSK).date() <= until:
             until -= ONE_DAY
-            if until < imp.period_from:
+            if until < since:
                 continue
         out.setdefault(imp.account_id, []).append(
-            Statement(str(imp.id), imp.filename, imp.period_from, until, imp.rows_error))
+            Statement(str(imp.id), imp.filename, since, until, imp.rows_error))
     return out
 
 

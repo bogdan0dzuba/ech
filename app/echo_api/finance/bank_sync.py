@@ -87,7 +87,7 @@ def _run(db: Session, transport) -> Counter:
                 error = "account"
                 counts["refused"] += 1
                 _refuse(db, [bank_income.account_key(account)], e.code)
-        if gone := [k for k in read if k not in {bank_income.account_key(a) for a in accounts}]:
+        if gone := [k for k in read if k and k not in {bank_income.account_key(a) for a in accounts}]:
             _refuse(db, gone, "missing")
             error = "account"
     except BankError as e:
@@ -179,7 +179,7 @@ def _fields(op: Operation) -> dict:
     return {"counterparty_name": clean(op.party, 300), "counterparty_inn": inn, "purpose": clean(op.purpose, 2000)}
 
 
-def _alike(direction: str, amount: int, fields: dict) -> tuple:
+def _alike(direction: str, amount: Optional[int], fields: dict) -> tuple:
     return direction, amount, fields["counterparty_name"], fields["counterparty_inn"], fields["purpose"]
 
 
@@ -210,10 +210,10 @@ def _reconcile(db: Session, fin: FinAccount, ops: dict[str, Operation], start: d
                 lost.remove(twin)
                 row, row.dedup_key = twin, key
         if row is None:
-            inner = transfer is not None and op.party_account in own
+            inner = transfer.id if transfer is not None and op.party_account in own else None
             row = tx(account_id=fin.id, direction=op.direction, amount_minor=amount, currency=fin.currency,
-                     dedup_key=key, category_id=transfer.id if inner else None,
-                     status="categorized" if inner else "new")
+                     dedup_key=key, category_id=inner,
+                     status="new" if inner is None else "categorized")
             db.add(row)
             added += 1
         row.occurred_on, row.bank_ref, row.deleted_at = op.day, op.operation_id[:120], None
@@ -243,7 +243,7 @@ def _imports(db: Session, fin: FinAccount, start: date, unclear: list[Optional[d
         db.execute(update(FinTransaction).where(*mine, FinTransaction.import_id.is_distinct_from(imp.id))
                    .values(import_id=imp.id).execution_options(synchronize_session=False))
         rows = db.scalar(select(func.count()).select_from(FinTransaction).where(
-            *mine, FinTransaction.deleted_at.is_(None)))
+            *mine, FinTransaction.deleted_at.is_(None))) or 0
         imp.rows_error = sum(day is None or month <= day <= end for day in unclear)
         imp.rows_new, imp.rows_total = rows, rows + imp.rows_error
         imp.period_to, imp.uploaded_at = min(end, today), moment

@@ -22,5 +22,5 @@
 .cx-now-text { font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
 /* Карточка канала внутри строки списка: своя рамка и второй заголовок здесь лишние */
 .cx-row[hidden], .cx-channel[hidden] { display: none; }
-.cx-channel > .tg-card { padding: 0; border: 0; box-shadow: none; background: none; }
-.cx-channel > .tg-card > .panel-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.cx-list .cx-row .cx-channel > .tg-card { padding: 0; border: 0; box-shadow: none; background: none; }
+.cx-list .cx-row .cx-channel > .tg-card > .panel-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

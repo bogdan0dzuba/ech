@@ -112,6 +112,38 @@ it("после удаления источника позволяет тольк
 });
 
 describe("Клиенты: список", () => {
+  it("группу для отчета подключает прямо в строке, но только у сайта, который ведет сам сотрудник", async () => {
+    const rows = ["own", "led", "client", "empty"].map((id) => item(id, { name: `Клиент ${id}`, site_url: id === "empty" ? null : `https://${id}.example` }));
+    const project = (id: string, role: string) => ({ id, name: id, slug: id, role, site_url: `https://${id}.example`, current: false });
+    const me = {
+      user: { id: "u", display_name: "И", yandex_login: "i", email: null, yandex_linked: true },
+      client: { id: "c", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: ["clients"], connections: [], site: null,
+      projects: [project("own", "owner"), project("led", "team_viewer"), project("empty", "owner")],
+    };
+    const siteReport = vi.fn().mockResolvedValue({ week_start: "2026-12-14", week_end: "2026-12-20", waiting: null, bot: true, lines: ["Echo AI", "Визиты: 5"], chats: [] });
+    const connectReportGroup = vi.fn().mockResolvedValue({ id: "k1", link: "https://t.me/bot?startgroup=k", expires_at: "2026-12-24T13:00:00Z" });
+    render(
+      <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(me), listClients: vi.fn().mockResolvedValue(list(rows)), siteReport, connectReportGroup } as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter initialEntries={["/admin/clients?sort=name:asc"]}>
+            <Routes><Route path="/admin/clients/*" element={<Clients />} /></Routes>
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    const button = await screen.findByRole("button", { name: "Группа Telegram для отчета own.example" });
+    expect(screen.getAllByRole("button", { name: /^Группа Telegram для отчета/ })).toEqual([button]);
+    expect(siteReport).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    const box = await screen.findByRole("region", { name: "Группа для отчета own.example" });
+    fireEvent.click(await within(box).findByRole("button", { name: "Подключить группу" }));
+    expect((await within(box).findByRole("link", { name: "Добавить бота в группу" })).getAttribute("href")).toContain("startgroup=k");
+    expect(connectReportGroup).toHaveBeenCalledWith("own");
+    expect(within(box).queryByText("Визиты: 5")).toBeNull();
+    fireEvent.click(within(box).getByRole("button", { name: "Закрыть" }));
+    expect(screen.queryByRole("region", { name: "Группа для отчета own.example" })).toBeNull();
+  });
+
   it("основное сразу: компания, домен, почта, способ входа, этап, источники, публикация", async () => {
     const row = item("1", { name: "Вентпром", site_url: "https://www.vent.ru/", stage: "analytics_connected", sources: { metrika: "ok", webmaster: "stale", gsc: "problem", ga4: "off" }, publish: "connected", plan: { title: "Старт" }, last_activity_at: new Date().toISOString() });
     mount({ listClients: vi.fn().mockResolvedValue(list([row])) });

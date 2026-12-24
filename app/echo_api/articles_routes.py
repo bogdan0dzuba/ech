@@ -549,7 +549,7 @@ def repost_announcement(article_id: str, channel: str, cur: Current = Depends(ow
     except crosspost.RepostError as e:
         db.rollback()
         return _error(e.code, 409)
-    chat, message_id = pub.target, pub.external_id
+    chat, message_id = pub.target, pub.external_id or ""  # пустым не бывает: проверено в repost_body
     crosspost.repost_mark(db, pub, crosspost.REPOST_STARTED, user_id=cur.user.id, now=now())
     db.commit()
     reply = api.call("deleteMessage", {"chat_id": chat, "message_id": int(message_id)})

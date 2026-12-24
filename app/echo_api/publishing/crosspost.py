@@ -424,13 +424,14 @@ def _repost_unsure(db: Session, pub: Publication) -> bool:
 
 def _repostable(db: Session, art: Article, pub: Publication, channel: str, now: datetime) -> bool:
     """Старый пост можно удалить, а новый публикатор возьмет: проверяется до удаления, иначе канал остался бы без поста."""
-    row, client = get(db, art.client_id, channel), db.get(Client, art.client_id, populate_existing=True)
+    row, client = get(db, art.client_id, channel), db.get_one(Client, art.client_id, populate_existing=True)
     site = _site_row(db, art.id)
     return (channel == "tg" and pub.mode == "auto" and (pub.external_id or "").isdigit()
             and pub.published_at is not None
             and (now - pub.published_at < REPOST_WITHIN or _repost_unsure(db, pub))
             and work_access.allows(db, art.client_id, "publish")
-            and enabled(db, art.client_id, channel) and row.target == pub.target and not _broken(db, art.client_id, channel)
+            and enabled(db, art.client_id, channel) and row is not None and row.target == pub.target
+            and not _broken(db, art.client_id, channel)
             and client.publishing_paused_at is None and client.channel_daily_limit > 0
             and service_hold.service_hold(db, art.client_id, now) is None and not restore_guard.is_held(db)
             and art.withdrawn_at is None and art.status == "approved" and art.approved_sha256 == art.content_sha256
@@ -446,11 +447,11 @@ def repost_body(db: Session, art: Article, channel: str, now: datetime) -> tuple
         raise RepostError("not_repostable")
     if not (publish_pace.send_time(now) and publish_pace.send_time(now + REPOST_SPARE)):
         raise RepostError("night")
-    var = db.get(ArticleVariant, pub.variant_id, populate_existing=True)
+    var = db.get_one(ArticleVariant, pub.variant_id, populate_existing=True)
     if var.origin == "import":
         return pub, var.body
     try:
-        return pub, compose(art, _site_row(db, art.id).url, _site(db, art.client_id), channel)
+        return pub, compose(art, _site_row(db, art.id).url or "", _site(db, art.client_id), channel)
     except (announce.NoText, VariantError, telegram_publisher.PostError):
         raise RepostError("not_repostable") from None
 
@@ -470,7 +471,7 @@ def requeue(db: Session, art: Article, channel: str, message_id: str, body: str,
     pub = _own_row(db, art, channel)
     if pub is None or pub.status != "published" or pub.external_id != message_id:
         return False
-    var = db.get(ArticleVariant, pub.variant_id, populate_existing=True)
+    var = db.get_one(ArticleVariant, pub.variant_id, populate_existing=True)
     if var.origin == "auto":  # у готового анонса автора текст и хеш файла прежние, иначе импорт счел бы его новым
         var.body, var.body_sha256, var.content_sha256 = body, sha256_text(body), sha256_text(body)
     var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = var.content_sha256, now, user_id, now

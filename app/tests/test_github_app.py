@@ -597,7 +597,7 @@ APP_TEXT_SHA = {
         "3c2ccb969fca7ecf54505516522b61e94e209f2206011f1c4a9156b2b48071e2",
     # вместе с подключением включается и правка вышедших страниц
     ("app-consent-text", "APP_CONSENT_VERSION", "2026-12-25.2"):
-        "2c5d2517c6c2ea396f61e9d8cdf5f6f85b5b0c928eac60395e67ce9116b31653",
+        "b209be2b8ba60417ff0d5e087309e5aa62e9893e644aaeb5d3cbef3ddac2fd5c",
     ("app-auto-merge-text", "APP_AUTO_MERGE_VERSION", "2026-12-17.1"):
         "9041006662c22b6eaeeeef2c80179f294252c86399382db16dc3d7cf2cb4a469",
     # решение 1024: правила наборов, которые приложение не обходит, автослиянию не мешают

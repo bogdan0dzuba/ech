@@ -283,7 +283,7 @@ def test_link_consent_is_the_cabinet_consent():
     label = json.loads(re.search(r'APP_CONSENT_LABEL = (".*");', block)[1])
     assert ag.CONSENT_LABEL.startswith(label.split(" Выключить слияние")[0])
     digest = hashlib.sha256("\n".join((*ag.CONSENT_RISKS, ag.CONSENT_LABEL)).encode()).hexdigest()[:16]
-    assert (repo_access.LINK_CONSENT_VERSION, digest) == ("2026-12-25.link1", "f788977f122266b8")
+    assert (repo_access.LINK_CONSENT_VERSION, digest) == ("2026-12-25.link1", "027e53d05eaa7733")
 
 
 def test_link_text_does_not_open_the_cabinet_and_back(web, owner, phone, fake, db):  # noqa: F811

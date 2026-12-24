@@ -21,8 +21,8 @@ const at = (path: string, api: Partial<Api>) =>
     </ApiProvider>,
   );
 
-const account = { id: "a1", name: "Расчетный", kind: "bank" as const, currency: "RUB", is_active: true, opening_date: null, opening_balance_minor: null };
-const overview = (over = {}) => ({ accounts: [account], today: "2026-12-14", balances: [], month: { period: "2026-12", currencies: [] }, to_label: 0, imports_parsed: 0, ...over });
+const account = { id: "a1", name: "Расчетный", kind: "bank" as const, currency: "RUB", is_active: true, opening_date: null, opening_balance_minor: null, bank: null };
+const overview = (over = {}) => ({ accounts: [account], today: "2026-12-14", balances: [], month: { period: "2026-12", currencies: [] }, to_label: 0, imports_parsed: 0, bank: null, ...over });
 const cov = { state: "none" as const, until: "2026-12-14", gaps: [["2026-12-01", "2026-12-14"]] as [string, string][], error_ranges: [] };
 const cat = (id: string, direction: FinCategory["direction"]): FinCategory => ({ id, name: `Статья ${id}`, direction, dds_section: "operating", sort: 0, is_active: true, used: 0 });
 const tx = (id: string, direction: "in" | "out"): LedgerTx => ({
@@ -96,6 +96,54 @@ describe("Финансы (админка)", () => {
     expect(screen.getByText(/нет данных, выписок за месяц нет/)).toBeTruthy();
   });
 
+  describe("счет ведет банк", () => {
+    const bank = { last4: "1111", read_at: "2026-12-14T09:00:00Z", error: null as string | null, balance_minor: 100000 as number | null };
+    const full = { state: "full" as const, until: "2026-12-14", gaps: [], error_ranges: [] };
+    const show = (over: Partial<typeof bank> = {}, end_of = "2026-12-14", feed: object | null = { read_at: "2026-12-14T09:00:00Z", error: null }) =>
+      at("/admin/finance", { getFinanceOverview: async () => overview({
+        bank: feed,
+        accounts: [{ ...account, bank: { ...bank, ...over } }],
+        balances: [{ id: "a1", closing: { amount_minor: 90000, reason: null }, latest: { amount_minor: 90000, reason: null, end_of }, last_statement: "2026-12-14", coverage: full }],
+      }) });
+
+    it("остаток разошелся с банком: видны обе суммы, время чтения по Москве", async () => {
+      show();
+      expect(await screen.findByText(/^в банке .*1.000,00.*разница \+100,00/)).toBeTruthy();
+      expect(screen.getByText(/последнее чтение 14\.12\.2026, 12:00 МСК/)).toBeTruthy();
+    });
+    it.each([[{ balance_minor: 90000 }, "2026-12-14"], [{ balance_minor: null }, "2026-12-14"], [{}, "2026-12-13"], [{ error: "refused" }, "2026-12-14"]])(
+      "сошлось или сравнить нельзя: разницы нет (%o, %s)", async (over, end) => {
+        show(over, end);
+        await screen.findByText("Расчетный");
+        expect(screen.queryByText(/разница/)).toBeNull();
+      });
+    it.each([["refused", /банк не дает выписку/], ["bad_answer", /данные неполные/], ["missing", /больше нет в ответе банка/]])("беда одного счета названа: %s", async (error, text) => {
+      show({ error }, "2026-12-14", { read_at: "2026-12-14T09:00:00Z", error: "account" });
+      expect(await screen.findByText(text)).toBeTruthy();
+      expect(screen.getByText(/не по всем счетам/)).toBeTruthy();
+    });
+    it.each([["rejected", /не принимает токен/], ["unavailable", /не ответил/], ["tls", /сертификат/], ["key_unreadable", /не читается/], ["new_code", /не так, как мы ждем/]])("беда чтения названа: %s", async (error, text) => {
+      show({}, "2026-12-14", { read_at: "2026-12-14T09:00:00Z", error });
+      expect(await screen.findByText(text)).toBeTruthy();
+      expect(screen.queryByText(/последнее чтение/)).toBeNull();
+    });
+    it("банк подключен, чтения еще не было: счет руками добавлять не зовем", async () => {
+      at("/admin/finance", { getFinanceOverview: async () => overview({ accounts: [], bank: { read_at: null, error: null } }) });
+      expect(await screen.findByText(/появятся здесь в течение 10 минут/)).toBeTruthy();
+      expect(screen.queryByText("Счетов нет")).toBeNull();
+    });
+    it("файл в такой счет не загрузить, операции банка не отменить", async () => {
+      const imp = (id: string, source: "api" | "file") => ({ id, account_id: "a1", filename: `выписка ${id}`, status: "confirmed" as const, uploaded_at: "2026-12-14T09:00:00Z", period_from: "2026-12-01", period_to: "2026-12-14", rows_total: 1, rows_new: 1, rows_duplicate: 0, rows_error: 0, source });
+      at("/admin/finance/import", {
+        getFinanceOverview: async () => overview({ accounts: [{ ...account, bank }, { ...account, id: "a2", name: "Касса" }] }),
+        listFinImports: async () => [imp("1", "api"), imp("2", "file")],
+      });
+      const options = within(await screen.findByLabelText("Счет")).getAllByRole("option").map((o) => o.textContent);
+      expect(options).toEqual(["выберите счет", "Касса, RUB"]);
+      expect(within(screen.getByText("выписка 1").closest("tr")!).queryByText("Отменить импорт")).toBeNull();
+      expect(within(screen.getByText("выписка 2").closest("tr")!).getByText("Отменить импорт")).toBeTruthy();
+    });
+  });
   it("ДДС без счетов: «Нет данных»", async () => {
     at("/admin/finance/dds", { getDds: vi.fn().mockResolvedValue(report({ currencies: [], accounts: [] })) });
     expect(await screen.findByText(/Счетов и операций нет/)).toBeTruthy();

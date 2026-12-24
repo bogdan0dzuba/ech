@@ -2181,6 +2181,16 @@ export interface FinAccount {
   /** Дата начального остатка. null: остатки не считаются («нет данных»). */
   opening_date: string | null;
   opening_balance_minor: number | null;
+  /** Счет ведет банк (Issue #1613): операции приходят сами, файлы не загружают. null: обычный счет. */
+  bank: FinAccountBank | null;
+}
+export interface FinAccountBank {
+  last4: string;
+  read_at: string | null;
+  /** refused, bad_answer (есть непонятая операция или ответ), missing (счета нет в ответе банка). */
+  error: string | null;
+  /** Остаток, который назвал банк. null: не назвал. */
+  balance_minor: number | null;
 }
 export interface FinAccountInput {
   name: string;
@@ -2216,6 +2226,8 @@ export interface FinOverview {
   month: { period: string; currencies: { currency: string; in_minor: number | null; out_minor: number | null; net_minor: number | null; uncategorized: DdsFlow; complete: boolean; no_data: boolean }[] };
   to_label: number;
   imports_parsed: number;
+  /** Чтение выписки из банка. null: банк не подключен. read_at null: еще не читали. */
+  bank: { read_at: string | null; error: string | null } | null;
 }
 export interface DdsLine {
   id: string;
@@ -2362,6 +2374,8 @@ export interface FinImport {
   rows_new: number;
   rows_duplicate: number;
   rows_error: number;
+  /** api: операции из банка, отменить нельзя. */
+  source: "file" | "api";
 }
 export interface FinImportPreview extends FinImport {
   income_minor: number;

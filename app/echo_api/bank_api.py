@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional
 from urllib.parse import urlencode
@@ -67,6 +67,7 @@ class Account:
     number: str = field(repr=False)
     name: str
     currency: str
+    balance: Optional[Decimal] = field(default=None, repr=False)  # None: банк не назвал
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,20 @@ class Income:
     at: Optional[datetime] = field(repr=False)
     has_time: bool = field(repr=False)
     payer: str = field(repr=False)
+    purpose: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Operation:
+    """Проведенная операция счета для «Финансов» (finance.bank_sync). repr без данных, как у Income."""
+
+    operation_id: str = field(repr=False)
+    direction: str
+    amount: Decimal = field(repr=False)
+    day: date = field(repr=False)  # по Москве
+    party: str = field(repr=False)
+    party_inn: str = field(repr=False)
+    party_account: str = field(repr=False)
     purpose: str = field(repr=False)
 
 
@@ -179,7 +194,8 @@ class BankApi:
             number = item.get("accountNumber")
             # счет без обычного номера остается в списке с отказом: остальные читаем, а владелец видит, что его нет
             number = number if isinstance(number, str) and re.fullmatch(r"\d{20}", number) else ""
-            found.append(Account(number, _text(item.get("name")), str(item.get("currency") or "")))
+            found.append(Account(number, _text(item.get("name")), str(item.get("currency") or ""),
+                                 _number(_party(item, "balance").get("balance"))))
         if found and not any(a.number for a in found):
             raise BankError("bad_answer", "счета " + shape_of(data))
         return found
@@ -187,12 +203,45 @@ class BankApi:
     def incomes(self, account: Account, since: datetime, own: frozenset[str]) -> tuple[list[Income], list[Moment]]:
         """Проведенные поступления на счет с since, кроме переводов между своими счетами, старые первыми, и
         время операций, которые разобрать не удалось: одна непонятная не должна остановить остальные."""
+        found: dict[str, Income] = {}
+        unclear: list[Moment] = []
+        for op in self._statement(account, since):
+            try:
+                income = _income(op, own)
+            except BankError:
+                unclear.append(self._odd(op))
+                continue
+            if income is None:
+                continue
+            if found.setdefault(income.operation_id, income).amount != income.amount:  # один номер, разные суммы
+                unclear.append((income.at, income.has_time))
+        return sorted(found.values(), key=lambda x: x.at or since), unclear
+
+    def operations(self, account: Account, since: datetime) -> tuple[list[Operation], list[Moment]]:
+        """Все проведенные операции счета с since, приходы и расходы, и время тех, которые разобрать не удалось."""
+        found: list[Operation] = []
+        unclear: list[Moment] = []
+        for op in self._statement(account, since):
+            try:
+                operation = _operation(op, account.currency)
+            except BankError:
+                unclear.append(self._odd(op))
+                continue
+            if operation is not None:
+                found.append(operation)
+        return found, unclear
+
+    def _odd(self, op) -> Moment:
+        self.odd = self.odd or "операция " + shape_of(op)
+        return _moment(op.get("operationDate") if isinstance(op, dict) else None)
+
+    def _statement(self, account: Account, since: datetime) -> list:
+        """Операции выписки как их прислал банк, все порции. Не дочитали до конца: BankError, а не часть выписки."""
         params = {"accountNumber": account.number, "from": since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                   "operationStatus": "Transaction", "limit": PAGE}
         if not account.number:
             raise BankError("refused")
-        found: dict[str, Income] = {}
-        unclear: list[Moment] = []
+        result: list = []
         seen: set[str] = set()
         size = PAGE
         for _ in range(MAX_PAGES):
@@ -207,17 +256,7 @@ class BankApi:
                 raise BankError("bad_answer", "выписка " + shape_of(data))
             size, before = len(operations), len(seen)
             seen.update(json.dumps(op, sort_keys=True, default=str) for op in operations)
-            for op in operations:
-                try:
-                    income = _income(op, own)
-                except BankError:
-                    self.odd = self.odd or "операция " + shape_of(op)
-                    unclear.append(_moment(op.get("operationDate") if isinstance(op, dict) else None))
-                    continue
-                if income is None:
-                    continue
-                if found.setdefault(income.operation_id, income).amount != income.amount:  # один номер, разные суммы
-                    unclear.append((income.at, income.has_time))
+            result += operations
             cursor = data.get("nextCursor")
             # nextCursor может прийти и тогда, когда продолжать нечего (так делает песочница банка). Конец это неполная
             # порция без новых операций; полная значит, что банк не учел отметку и остаток выписки мы не видели
@@ -234,7 +273,18 @@ class BankApi:
             params["cursor"] = cursor
         else:
             raise BankError("bad_answer", "выписка длиннее %d порций" % MAX_PAGES)
-        return sorted(found.values(), key=lambda x: x.at or since), unclear
+        return result
+
+
+def _number(value) -> Optional[Decimal]:
+    """Число из ответа банка. None: числа нет, это не ноль."""
+    if isinstance(value, bool) or not isinstance(value, (int, str, Decimal)):
+        return None
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
 
 
 def _text(value) -> str:
@@ -266,23 +316,45 @@ def _income(op, own: frozenset[str]) -> Optional[Income]:
     raw = op.get("accountAmount")
     if raw is None:
         raw = op.get("operationAmount")
-    if not op_id or isinstance(raw, bool) or not isinstance(raw, (int, str, Decimal)):
-        raise BankError("bad_answer")
-    try:
-        amount = Decimal(raw)
-    except InvalidOperation:
-        raise BankError("bad_answer") from None
-    if not amount.is_finite():
+    amount = _number(raw)
+    if not op_id or amount is None:
         raise BankError("bad_answer")
     at, has_time = _moment(op.get("operationDate"))
     return Income(op_id, amount, at, has_time, _text(payer.get("name")), _text(op.get("payPurpose")))
 
 
+def _operation(op, currency: str) -> Optional[Operation]:
+    """None: непроведенная операция. Без номера, даты или суммы в валюте счета: BankError, в отчет ее брать нельзя."""
+    if not isinstance(op, dict):
+        raise BankError("bad_answer")
+    direction = {"Credit": "in", "Debit": "out"}.get(_text(op.get("typeOfOperation")))
+    if direction is None:
+        raise BankError("bad_answer")
+    if op.get("operationStatus") not in (None, "Transaction"):
+        return None
+    raw = op.get("accountAmount")
+    if raw is None and str(op.get("operationCurrencyDigitalCode") or currency) == currency:
+        raw = op.get("operationAmount")
+    amount, op_id = _number(raw), _text(op.get("operationId"))
+    if amount is not None and direction == "out":
+        amount = abs(amount)  # списание со знаком минус это то же списание
+    at, _ = _moment(op.get("operationDate"))
+    if not op_id or at is None or amount is None or amount <= 0:
+        raise BankError("bad_answer")
+    party = _party(op, "payer" if direction == "in" else "receiver")
+    other = _party(op, "counterParty")
+    name, inn = (_text(party.get(k)) or _text(other.get(k)) for k in ("name", "inn"))
+    account = _text(party.get("acct") or party.get("account") or other.get("account"))
+    purpose = _text(op.get("payPurpose")) or _text(op.get("description"))
+    return Operation(op_id, direction, amount, at.astimezone(MSK).date(), name, inn.strip(), account, purpose)
+
+
 def _moment(value) -> Moment:
     try:
         at = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
+        at = at if at.tzinfo else at.replace(tzinfo=UTC)
+        both = at.astimezone(UTC), at.astimezone(MSK)
+    except (TypeError, ValueError, OverflowError):  # OverflowError: 0001 или 9999 год
         return None, False
-    at = at if at.tzinfo else at.replace(tzinfo=UTC)
     midnight = (0, 0, 0)  # полночь UTC или Москвы: банк прислал только дату
-    return at, midnight not in ((x.hour, x.minute, x.second) for x in (at.astimezone(UTC), at.astimezone(MSK)))
+    return at, midnight not in ((x.hour, x.minute, x.second) for x in both)

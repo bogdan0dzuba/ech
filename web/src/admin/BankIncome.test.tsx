@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeBankCode, normalizeBankIncome } from "../api/client";
 import { ApiProvider } from "../api/context";
@@ -21,7 +22,7 @@ async function show(over: Record<string, unknown>, onReauth = vi.fn()) {
     removeBankIncome: vi.fn().mockResolvedValue(undefined),
     ...over,
   };
-  render(<ApiProvider api={api as unknown as Api}><BankIncome botReady onReauth={onReauth} /></ApiProvider>);
+  render(<ApiProvider api={api as unknown as Api}><MemoryRouter><BankIncome botReady onReauth={onReauth} /></MemoryRouter></ApiProvider>);
   await waitFor(() => expect(screen.getByText(/^(Не подключены|Включены|Есть ошибка)$/)).toBeTruthy());
   return api;
 }

@@ -1,4 +1,6 @@
 """Список клиентов для админов, только чтение (Issue #192)."""
+import uuid
+
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
@@ -6,7 +8,7 @@ from test_client_stage import make
 
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AppUser, Site
+from echo_api.models import AppUser, Client, PlatformAuditLog, Site
 
 H = {"Origin": ORIGIN}
 
@@ -53,7 +55,7 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
         assert set(item) == {"id", "name", "slug", "slug_locked", "site_url", "created_at", "last_login_at", "yandex",
                             "publishing_paused", "site_off", "index_gate_closed", "baseline", "owner",
                             "last_activity_at", "plan", "stage", "sources", "source_details", "publish", "ready",
-                            "problem", "owner_state", "duplicates", "internal", "commerce"}
+                            "problem", "owner_state", "duplicates", "internal", "test", "commerce"}
         assert set(item["baseline"]) == {"state", "waiting"}  # исходный срез без чисел (Issue #625)
         # вход через Яндекс ID без почты: почты нет, это null, а не пустая строка и не выдуманный адрес
         assert item["owner"]["email"] is None and item["owner"]["login_methods"] == ["yandex"]
@@ -64,6 +66,29 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
     make(db, "Второй")
     off = {i["site_url"]: i["site_off"] for i in b.get("/api/admin/clients").json()["items"]}
     assert off.pop("https://petr.example")["at"] and list(off.values()) == [None]
+
+
+def test_test_mark_is_set_seen_and_logged_once(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    cid = make(db, "Проба")
+    url = f"/api/admin/clients/{cid}/test"
+
+    def row():
+        return next(i for i in b.get("/api/admin/clients").json()["items"] if i["id"] == str(cid))
+
+    assert row()["test"] is False
+    for value in (True, True):  # повтор того же значения журнал не пополняет
+        assert b.post(url, json={"test": value}, headers=H).json() == {"test": True}
+    assert row()["test"] is True and b.get(f"/api/admin/clients/{cid}/overview").json()["row"]["test"] is True
+    assert b.get("/api/admin/clients").json()["new"] == 0  # тестовый проект не новый клиент
+    assert b.post(url, json={"test": False}, headers=H).json() == {"test": False}
+    details = [d for d in db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "client.test"))]
+    assert details == [{"test": True}, {"test": False}]
+    assert b.post(url, json={"test": "да"}, headers=H).status_code == 422
+    assert b.post(f"/api/admin/clients/{uuid.uuid4()}/test", json={"test": True}, headers=H).status_code == 404
+    db.get(Client, cid).status = "deleted"
+    db.commit()
+    assert b.post(url, json={"test": True}, headers=H).json() == {"error": "client_deleted"}
 
 
 def test_no_connection_is_null(web, db, gw, monkeypatch):

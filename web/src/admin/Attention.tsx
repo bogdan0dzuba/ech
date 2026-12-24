@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { AdminAttention, AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AdminQueueItem, AttentionOutcome, BlogFileOutcome } from "../api/types";
+import type { AdminAttention, AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AttentionOutcome, BlogFileOutcome } from "../api/types";
 import { useMe } from "../auth/session";
 import { Badge, Banner, fmtDate, useAsync } from "../ui/kit";
 import {
@@ -25,48 +25,6 @@ import { useHashFold } from "./hashFold";
 import { saveBlob } from "./ledgerModel";
 import { ActionError } from "./Totp";
 
-const QUEUE_WHO: Record<AdminQueueItem["who"], string> = { client: "Клиент", team: "Мы", system: "Сервер" };
-
-/** Возраст пункта очереди: часы до двух суток, дальше дни. */
-export const queueAge = (hours: number): string => (hours < 1 ? "меньше часа" : hours < 48 ? `${hours} ч` : `${Math.floor(hours / 24)} дн.`);
-
-/** Очередь оператора (Issue #626): что сейчас стоит по клиентам, самое давнее сверху. Только чтение. */
-function Queue({ items }: { items: AdminQueueItem[] }) {
-  return (
-    <section className="card stack" aria-labelledby="att-queue-h">
-      <div className="panel-title">
-        <h2 id="att-queue-h">Очередь: что стоит по клиентам</h2>
-        <Badge tone="warn">{items.length}</Badge>
-      </div>
-      <div className="table-wrap cards">
-        <table className="t t-cards">
-          <thead>
-            <tr>
-              <th>Клиент</th>
-              <th>Какой шаг стоит</th>
-              <th>Кто действует</th>
-              <th>Сколько</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((x) => (
-              <tr key={x.client_id + "/" + x.step}>
-                <td data-label="Клиент" className="card-title"><Link to={`/admin/clients/${encodeURIComponent(x.client_id)}`}>{x.client_name}</Link></td>
-                <td data-label="Какой шаг стоит" className="wide">
-                  {x.title}
-                  {x.text && <div className="xs muted">{x.text}</div>}
-                </td>
-                <td data-label="Кто действует">{QUEUE_WHO[x.who]}</td>
-                <td data-label="Сколько" className="nowrap">{queueAge(x.hours)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-}
-
 type Asking = { id: string; kind: "published" | "not_published" | "retry_confirmed" | "blog_approve" | "blog_reject" };
 
 function ExtLink({ href, children }: { href: string | null; children: string }) {
@@ -83,7 +41,7 @@ function ExtLink({ href, children }: { href: string | null; children: string }) 
  * «Ждет решения» (Issue #621, решение 150): публикации, исход которых неясен или не вышел, статьи, которые клиент
  * вернул на правки или отклонил, и файлы блога, которые держит выкладка (решение 895, часть 5в). Список видит раздел «Клиенты», права проверяет сервер.
  */
-export default function Attention() {
+export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttention | null) => void } = {}) {
   const api = useApi();
   const me = useMe();
   const [version, setVersion] = useState(0);
@@ -99,7 +57,8 @@ export default function Attention() {
   const [last, setLast] = useState<AdminAttention | null>(null);
   useEffect(() => {
     if (q.status === "ready") setLast(q.data);
-  }, [q]);
+    if (q.status !== "loading") onLoaded?.(q.status === "ready" ? q.data : null);
+  }, [q, onLoaded]);
   // ссылки из оповещений и со строки сайта ведут на #decisions: раздел открыт сразу
   const fold = useHashFold("decisions", last !== null);
 
@@ -139,12 +98,12 @@ export default function Attention() {
   // пока список перечитывается после решения, прежний остается на экране: раздел не сворачивается под рукой
   const data = q.status === "ready" ? q.data : last;
   if (!data) return null;
-  const { publications, articles, files, exhausted = [], queue = [] } = data;
-  const count = publications.length + articles.length + files.length + exhausted.length + queue.length;
+  const { publications, articles, files, exhausted = [] } = data;
+  const count = publications.length + articles.length + files.length + exhausted.length;
   // сервер прислал строки, которых эта версия кабинета не понимает: молчать нельзя, это не «решений нет»
   const partial = data.counts_incomplete && <Banner kind="warn">«Ждет решения» прочитано не полностью: могут быть строки, которых здесь не видно. <button className="btn sm" disabled={q.status !== "ready"} onClick={() => q.status === "ready" && q.retry()}>Повторить</button></Banner>;
   // по ссылке из оповещения пришли, а решать уже нечего: говорим об этом, а не молчим
-  if (count === 0) return partial || (fold.asked ? <p className="card" id="decisions" role="status">В «Ждет решения» сейчас пусто.</p> : null);
+  if (count === 0) return partial || (fold.asked ? <p className="card" id="decisions" role="status">В «Ждет решения» сейчас пусто. <Link to="/admin/clients?tab=stalls">Что стоит по клиентам</Link></p> : null);
   // список сервера обрезан пределом: точного числа нет
   const cut = [publications, articles, files, exhausted].some((rows) => rows.length >= data.limit);
   // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта
@@ -425,7 +384,6 @@ export default function Attention() {
           </div>
         </section>
       )}
-      {queue.length > 0 && <Queue items={queue} />}
       </div>
     </details>
   );

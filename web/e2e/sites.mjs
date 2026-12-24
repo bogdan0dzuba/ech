@@ -10,7 +10,7 @@ async function teamJourney(h, account) {
   await start(account + "&mock_team=1", "/sites");
   const team = card(page, "team.example");
   await team.waitFor();
-  await sites(page).getByRole("heading", { name: "Общий сайт команды" }).waitFor();
+  await sites(page).getByRole("heading", { name: "Наши сайты" }).waitFor();
   check(await team.getByText(/team\.example/).isVisible(), "домен общего сайта виден");
   check(await sites(page).getByText(/Своих сайтов:/).isVisible(), "предел собственных сайтов виден");
   await noOverflow("список сайтов команды");

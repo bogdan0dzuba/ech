@@ -5,6 +5,7 @@ import type { AdminClientCard, AdminClientSource, ClientProgress, ClientProgress
 import { useSessionOptional } from "../../auth/session";
 import { hasSection } from "../../roles";
 import { Section } from "../../ui/Hint";
+import { SiteTags } from "../../ui/SiteTags";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeysModel";
@@ -32,7 +33,7 @@ export default function ClientCard({ id }: { id: string }) {
   const me = session && session.state.status === "ready" ? session.state.me : null;
   const payments = useClientPayments(me !== null && hasSection(me, "finance"));
   const q = useAsync(() => api.getClientOverview(id), [api, id]);
-  const back = <Link to="/admin/clients#all-clients" className="cl-back">← Все клиенты</Link>;
+  const back = <Link to="/admin/clients?tab=all" className="cl-back">← Все клиенты</Link>;
 
   if (q.status === "loading") return <div className="stack-lg">{back}<LoadingBlock rows={5} label="Загружаем карточку клиента" /></div>;
   if (q.status === "error") {
@@ -54,7 +55,8 @@ export default function ClientCard({ id }: { id: string }) {
   return (
     <div className="stack-lg">
       {back}
-      <PageHead title={c.name} sub={domain ?? "Сайт не указан"}>
+      <PageHead title={domain ?? c.name} sub={domain === null ? "Сайт не указан" : domainOf(c.name) === domain ? undefined : c.name}>
+        <SiteTags test={c.row.test} internal={c.row.internal} />
         <StageBadge stage={c.stage} ready={c.ready} />
         {c.row.site_off && <Badge tone="warn">Сайт отключен клиентом {fmtDate(c.row.site_off.at)}</Badge>}
         {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}

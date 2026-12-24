@@ -1,6 +1,5 @@
 import type { ProfitabilityReport, CostInput } from "../admin/profitabilityTypes";
 import type { SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
-import type { ArticleOpportunityExamples } from "./articleOpportunities";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
 // Строки, помеченные «ПРЕДЛОЖЕНИЕ», в CABINET.md не описаны: форма ответа выбрана здесь,
@@ -197,6 +196,9 @@ export interface Project {
   team_shared?: boolean;
   /** Сайт ведет другой администратор: его имя. Только у team_viewer. */
   lead?: string;
+  /** Метки команды, клиенту не приходят: тестовый проект и внутренний проект компании. */
+  test?: boolean;
+  internal?: boolean;
   /** Свой проект без адреса, у которого есть или был тариф. */
   has_package?: boolean;
   site_url: string | null;
@@ -1578,6 +1580,8 @@ export interface AdminClient {
   plan: AdminClientPlan | null;
   /** Внутренний проект компании (решение 945): не входит в выручку. */
   internal?: boolean;
+  /** Тестовый проект команды: метка в списках, вне очереди «Что стоит». */
+  test?: boolean;
   /** Коммерческий статус (решение 945, п. 4). */
   commerce?: ClientCommerce;
   /** Этап подключения (docs/ADMIN.md, раздел 4а): от регистрации до готовности к работе. */
@@ -1944,6 +1948,7 @@ export type BlogFileOutcome = "approve" | "reject";
 export interface AdminQueueItem {
   client_id: string;
   client_name: string;
+  site_url: string | null;
   step: string;
   title: string;
   text: string;
@@ -4730,6 +4735,8 @@ export interface Api {
   getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile>;
   /** Контакт для связи по клиенту (решение 949): переданные поля меняются, null стирает. Раздел clients. */
   setClientContacts(clientId: string, patch: Partial<Record<"name" | "email" | "phone", string | null>>): Promise<{ contacts: ClientContacts | null; changed: boolean }>;
+  /** POST /api/admin/clients/{id}/test: метка «тестовый проект», работу проекта не меняет. Раздел clients. */
+  setClientTest(clientId: string, test: boolean): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
@@ -4758,8 +4765,6 @@ export interface Api {
   getClientStrategyTopics(clientId: string): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/webmaster-queries (раздел «Клиенты», Issue #679): популярные запросы Яндекс Вебмастера клиента, только просмотр; выгрузки наружу нет. */
   getClientWebmasterQueries(clientId: string): Promise<AdminWebmasterQueries>;
-  /** GET /api/admin/article-opportunities/examples (раздел «Клиенты», Issue #859): правила улучшения статей на вымышленных примерах, данных клиентов нет. */
-  getArticleOpportunityExamples(): Promise<ArticleOpportunityExamples>;
   /** GET /api/admin/clients/{id}/repo-access (раздел «Клиенты», решение 131): состояние доступа к репозиторию сайта и подтвержденный формат статьи, без токена. */
   getClientRepoAccess(clientId: string): Promise<AdminRepoAccess>;
   /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; ничего не сохраняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */

@@ -137,7 +137,22 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
             top.append({**item, "team_shared": True})
         else:
             rest.append({**item, "lead": lead})
-    return [*top, *result, *rest]
+    items = [*top, *result, *rest]
+    if user.platform_role in ("admin", "super_admin"):
+        _mark(db, items)
+    return items
+
+
+def _mark(db: Session, items: list[dict]) -> None:
+    """Команда отличает тестовый и внутренний проект от клиента. Клиенту эти метки не отдаются."""
+    marks = {str(cid): (test, internal) for cid, test, internal in db.execute(
+        select(Client.id, Client.test, Client.internal).where(Client.id.in_([i["id"] for i in items])))}
+    for item in items:
+        test, internal = marks.get(item["id"], (False, False))  # проект мог исчезнуть между запросами
+        if test:
+            item["test"] = True
+        if internal:
+            item["internal"] = True
 
 
 def _listing_items(db, items, current_id):

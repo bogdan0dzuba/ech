@@ -53,7 +53,7 @@
 | purpose | `private` / `group` / `channel` | куда разрешено привязать |
 | code_sha256 | bytea(32) UNIQUE | в базе только sha256; сам код показан один раз |
 | expires_at | timestamptz | создан + 30 минут |
-| report | boolean NULL | код выдан кнопкой «Подключить группу» у недельного отчета: погашение сразу включает чату `weekly_report` и пишет согласие выдавшего (миграция 0126, решение 1601) |
+| report | boolean NULL | код выдан кнопкой «Подключить группу» у недельного отчета: погашение сразу включает чату `weekly_report` и пишет согласие выдавшего (миграция 0127, решение 1601) |
 | used_at, used_chat | timestamptz, uuid FK notify_chat | заполняются одним условным UPDATE `WHERE used_at IS NULL AND expires_at > now()` |
 
 **`notify_chat`**: привязанный чат клиента и его настройки (одна подписка на чат).

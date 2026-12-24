@@ -58,8 +58,52 @@ describe("Аудит для продаж", () => {
     await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(file, "audit-company.example.pdf"));
     await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(button);
-    await screen.findByText(/Слишком много проверок подряд/);
+    await screen.findByText("Слишком много скачиваний подряд. Повторите позже.");
     expect(saveBlob).toHaveBeenCalledTimes(1);
+  });
+
+  it("список не загрузился после запуска: опрос повторяется сам, «проверок нет» не пишет", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const listSiteAudits = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(new ApiRequestError("network", 0))
+      .mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue([row()]);
+    open({ listSiteAudits, startSiteAudit: vi.fn().mockResolvedValue(undefined) });
+    await screen.findByText("Проверок пока нет");
+    fireEvent.change(screen.getByLabelText("Сайт"), { target: { value: "company.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Проверить сайт" }));
+    await screen.findByText(/Список не обновился/);
+    expect(screen.queryByText("Проверок пока нет")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    screen.getByText("company.example");
+  });
+
+  it("поздний ответ старого опроса не стирает новую проверку", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const old = row({ id: "old", domain: "old.example", status: "running", site_status: null, pdf: false });
+    let late: (v: SiteAudit[]) => void = () => undefined;
+    const listSiteAudits = vi.fn().mockResolvedValueOnce([old])
+      .mockImplementationOnce(() => new Promise<SiteAudit[]>((done) => { late = done; }))
+      .mockResolvedValue([row({ id: "new", domain: "new.example", status: "queued", pdf: false }), old]);
+    open({ listSiteAudits, startSiteAudit: vi.fn().mockResolvedValue(undefined) });
+    await screen.findByText("old.example");
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    fireEvent.change(screen.getByLabelText("Сайт"), { target: { value: "new.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Проверить сайт" }));
+    await screen.findByText("new.example");
+    await act(async () => late([old]));
+    screen.getByText("new.example");
+  });
+
+  it("раздел закрыли во время проверки: опрос прекращается", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const listSiteAudits = vi.fn().mockResolvedValueOnce([row({ status: "running", pdf: false })])
+      .mockRejectedValue(new ApiRequestError("section_closed", 403));
+    open({ listSiteAudits });
+    await screen.findByText("Проверяем");
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    screen.getByText("Раздел закрыт");
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(listSiteAudits).toHaveBeenCalledTimes(2);
   });
 
   it("при отказе в запуске адрес остается в поле", async () => {

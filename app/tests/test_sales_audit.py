@@ -1,12 +1,16 @@
 """Аудит для продаж (раздел «Клиенты» админки): права, запуск, повтор, срок хранения и сам PDF."""
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 from xml.sax.saxutils import unescape
 
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
+from sqlalchemy.engine import Engine
 from test_admin_team import boss, login_as, user  # noqa: F401 - boss это фикстура
 from test_audit_api import Deferred
 from test_audit_api import start as public_start
@@ -14,8 +18,9 @@ from test_audit_pages import crawl_of, pg
 from test_audit_v2 import CrawlingProber
 
 from echo_api import access, admin_sales_audit_routes, audit_sales_pdf, audit_service, sales_audit
+from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AuditReport, PlatformAuditLog
+from echo_api.models import AppUser, AuditReport, PlatformAuditLog
 
 H = {"Origin": ORIGIN}
 API = "/api/admin/site-audits"
@@ -125,6 +130,42 @@ def test_list_ends_a_stale_check(boss, db, probe):  # noqa: F811
     assert [(x["status"], x["error"]) for x in items(boss)] == [("failed", "timeout")]
 
 
+def test_list_does_not_read_results_while_polling(boss, db, probe):  # noqa: F811
+    for n in range(3):
+        run(boss, "s%d.ru" % n)
+    app.dependency_overrides[audit_service.get_runner] = Deferred
+    run(boss, "s9.ru")
+    seen = []
+
+    def listen(_conn, _cursor, statement, *_rest):
+        seen.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", listen)
+    try:
+        assert len(items(boss)) == 4
+    finally:
+        event.remove(Engine, "before_cursor_execute", listen)
+    reads = [q for q in seen if q.startswith("SELECT") and "FROM audit_report" in q]
+    assert len(reads) == 1 and "audit_report.result" not in reads[0]
+
+
+def test_two_employees_at_once_start_one_check(boss, db, probe, monkeypatch):  # noqa: F811
+    person, real = user(db, "ivan").id, audit_service.fresh_copy
+
+    def slow(session, host):
+        time.sleep(0.4)  # окно между «такой проверки нет» и записью новой
+        return real(session, host)
+
+    def one(_n):
+        with session_factory()() as session:
+            return sales_audit.start(session, session.get(AppUser, person), "lead-site.ru", probe, Deferred()).id
+
+    monkeypatch.setattr(audit_service, "fresh_copy", slow)
+    with ThreadPoolExecutor(2) as pool:
+        assert len(set(pool.map(one, range(2)))) == 1
+    assert len(items(boss)) == 1
+
+
 def test_fresh_public_check_is_reused_only_when_complete(boss, db, probe):  # noqa: F811
     visitor = TestClient(app, client=("203.0.113.9", 50000))
     key = public_start(visitor, "lead-site.ru").json()["key"]
@@ -162,9 +203,22 @@ def test_limits_of_staff_and_domain(boss, db, probe, monkeypatch):  # noqa: F811
     assert [run(boss, "s%d.ru" % n).status_code for n in range(3)] == [202, 202, 429]
     r = run(boss, "s9.ru")
     assert r.json()["error"] == "rate_limited" and r.json()["scope"] == "visitor" and int(r.headers["retry-after"]) > 0
+    colleague = AppUser(display_name="Коллега", platform_role="admin", yandex_uid="55", yandex_login="mate")
+    db.add(colleague)
+    db.commit()
+    sales_audit.start(db, colleague, "s8.ru", probe, Deferred())  # предел у каждого свой
+    assert [x["domain"] for x in items(boss)] == ["s8.ru", "s1.ru", "s0.ru"]  # новые сверху
     monkeypatch.setattr(sales_audit, "LIMIT_STAFF", ((3600, 99),))
     codes = [run(boss, "h%d.one-domain.ru" % n) for n in range(4)]
     assert [x.status_code for x in codes] == [202, 202, 202, 429] and codes[-1].json()["scope"] == "domain"
+
+
+def test_downloads_are_limited(boss, probe):  # noqa: F811
+    admin_sales_audit_routes.pdf_limiter = audit_service.MemoryLimiter(3600, 1)
+    path = "%s/%s/pdf" % (API, run(boss).json()["id"])
+    assert boss.post(path, headers=H).status_code == 200
+    r = boss.post(path, headers=H)
+    assert r.status_code == 429 and r.json() == {"error": "rate_limited"} and int(r.headers["retry-after"]) > 0
 
 
 def test_staff_reports_live_a_year(boss, db, probe):  # noqa: F811
@@ -227,8 +281,52 @@ def test_pdf_says_what_was_not_measured_and_promises_nothing(draw):
     out = draw(pages=None)
     assert "24.12.2026" in out and "Чего этот отчет не показывает" in out and "Мы не обещаем позиций" in out
     assert out.count("Нет данных") == 3 and "0 из 100" not in out  # обе оценки и страницы: пропуск не выдаем за ноль
-    assert "СТРАНИЦЫ САЙТА" not in out and "Техническая основа в порядке" in out
+    assert "СТРАНИЦЫ САЙТА" not in out and "Проверить удалось не все" in out and "в порядке." not in out
     assert "ё" not in out
+
+
+CLEAN = {"checked": 5, "total": 5, "partial": False, "issues": []}
+GEO = {"geo": {"value": 90}}
+
+
+def test_pdf_praises_only_what_was_checked(draw):
+    out = draw(pages=CLEAN, scores=GEO)
+    assert "Техническая основа в порядке" in out and "Настройки сайта поиску не мешают" in out
+    assert "Нейросети могут прочитать сайт" in out and "На проверенных страницах замечаний нет" in out
+
+
+@pytest.mark.parametrize("cid", audit_sales_pdf.KEY_CHECKS)
+def test_pdf_without_key_data_does_not_praise(draw, cid):
+    out = draw([check(cid, status="no_data"), check("geo_text", "geo")], pages=CLEAN, scores=GEO)
+    assert "Проверить удалось не все настройки" in out and "Проверить не удалось: Проверка %s." % cid in out
+    assert "Техническая основа в порядке" not in out and "поиску не мешают" not in out
+
+
+def test_pdf_without_geo_data_does_not_praise(draw):
+    out = draw([check(), *[check("g%d" % n, "geo", "no_data") for n in range(5)]], pages=CLEAN)
+    assert "Проверить готовность к нейросетям не удалось" in out and "могут прочитать" not in out
+    assert "Проверка g3 и другое." in out and "Техническая основа в порядке" not in out
+
+
+def test_pdf_stopped_crawl_is_not_a_clean_site(draw):
+    out = draw(pages={**CLEAN, "total": 500, "partial": True}, scores=GEO)
+    assert "Страницы проверены не полностью" in out and "Обход остановлен раньше конца" in out
+    assert "Проверить не удалось: часть страниц сайта." in out and "замечаний нет" not in out
+
+
+@pytest.mark.parametrize("severity,site,geo", [
+    ("info", "Настройки сайта можно улучшить", "Нейросети читают сайт, есть что улучшить"),
+    ("warning", "Поиску мешают настройки сайта", "Нейросетям трудно прочитать сайт")])
+def test_pdf_title_matches_severity(draw, severity, site, geo):
+    checks = [check(status="problem", severity=severity), check("g", "geo", "problem", severity=severity)]
+    out = draw(checks, pages=CLEAN, scores=GEO)
+    assert site in out and geo in out
+
+
+def test_pdf_date_is_moscow_and_addresses_are_readable(draw):
+    assert audit_sales_pdf._day("2026-12-24T22:30:00Z") == "25.12.2026"
+    assert audit_sales_pdf._day(None) == "дата неизвестна"
+    assert "/каталог" in draw(pages={**CLEAN, "issues": [issue(1, pages=[quote("/каталог")])]})
 
 
 def test_pdf_orders_findings_and_shows_examples(draw):
@@ -237,7 +335,7 @@ def test_pdf_orders_findings_and_shows_examples(draw):
     out = draw([check(status="problem", severity="warning", fix="Открыть сайт", detail="Почему"), check("g", "geo")],
                {"errors": 1, "warnings": 1, "info": 1}, {"seo": {"value": 0}, "geo": {"value": 100}}, pages)
     assert "1. Совет 2 2. Открыть сайт 3. Совет 1" in out
-    assert "0 из 100" in out and "100 из 100" in out and "1 вид ошибок и 1 предупреждение" in out
+    assert " 0 из 100 " in out and " 100 из 100 " in out and "1 вид ошибок и 1 предупреждение" in out
     assert "Из 120 найденных" in out and "Обход остановлен раньше конца" in out
     assert "https://a.ru/4 и еще 2" in out and "https://a.ru/5" not in out
     assert "Поиску мешают настройки сайта" in out and "Нейросети могут прочитать сайт" in out

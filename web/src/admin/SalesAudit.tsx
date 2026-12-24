@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type SiteAudit } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from "../ui/kit";
@@ -9,13 +9,13 @@ import { saveBlob } from "./ledgerModel";
 
 const POLL_MS = 3000;
 
-export function salesAuditErrorText(e: unknown): string {
+export function salesAuditErrorText(e: unknown, pdf = false): string {
   if (e instanceof ApiRequestError) {
     switch (e.code) {
       case "bad_url":
         return "Нужен адрес сайта, например company.ru. Внутренние адреса, порты и логин в адресе не принимаются.";
       case "rate_limited":
-        return "Слишком много проверок подряд. Один сайт можно проверить до трех раз в час. Повторите позже.";
+        return pdf ? "Слишком много скачиваний подряд. Повторите позже." : "Слишком много проверок подряд. Один сайт можно проверить до трех раз в час. Повторите позже.";
       case "busy":
         return "Сейчас проверяется много сайтов. Повторите через минуту.";
       case "not_found":
@@ -31,6 +31,7 @@ export function salesAuditErrorText(e: unknown): string {
   return aiKeyErrorText(e);
 }
 
+const denied = (e: unknown) => e instanceof ApiRequestError && (e.status === 401 || e.status === 403);
 const running = (a: SiteAudit) => a.status === "queued" || a.status === "running";
 
 function state(a: SiteAudit): { tone?: "warn" | "crit"; label: string; note?: string } {
@@ -51,23 +52,25 @@ export default function SalesAudit() {
   const [loadError, setLoadError] = useState<unknown>(null);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const [error, setError] = useState<{ e: unknown; pdf: boolean } | null>(null);
+  const request = useRef(0);
 
   const load = useCallback(async () => {
+    const mine = ++request.current; // ответ на прежний запрос не затирает более новый список
     try {
       const next = await api.listSiteAudits();
-      if (!alive.current) return;
+      if (!alive.current || mine !== request.current) return;
       setItems(next);
       setLoadError(null);
     } catch (e) {
-      if (alive.current) setLoadError(e);
+      if (alive.current && mine === request.current) setLoadError(e);
     }
   }, [api, alive]);
 
   useEffect(() => void load(), [load]);
-  // Опрос только пока что-то проверяется; loadError в зависимостях: после сбоя связи опрос продолжается сам.
+  // Опрос, пока что-то проверяется или список не обновился после сбоя связи. Доступ закрыт: опрашивать незачем.
   useEffect(() => {
-    if (!items?.some(running)) return;
+    if (items === null || !(items.some(running) || loadError !== null) || denied(loadError)) return;
     const t = setTimeout(() => void load(), POLL_MS);
     return () => clearTimeout(t);
   }, [items, loadError, load]);
@@ -83,7 +86,7 @@ export default function SalesAudit() {
       setUrl("");
       await load();
     } catch (err) {
-      if (alive.current) setError(err);
+      if (alive.current) setError({ e: err, pdf: false });
     } finally {
       if (alive.current) setBusy(null);
     }
@@ -97,7 +100,7 @@ export default function SalesAudit() {
       const file = await api.getSiteAuditPdf(a.id);
       if (alive.current) saveBlob(file, `audit-${a.domain}.pdf`);
     } catch (err) {
-      if (alive.current) setError(err);
+      if (alive.current) setError({ e: err, pdf: true });
     } finally {
       if (alive.current) setBusy(null);
     }
@@ -119,12 +122,12 @@ export default function SalesAudit() {
           Проверка идет до нескольких минут, страницу можно закрыть. В отчете: оценка сайта, что мешает поиску и нейросетям, что исправить.
           Мест в поиске, ответов нейросетей и конкурентов в нем нет.
         </p>
-        {error !== null && <Banner kind="crit">{salesAuditErrorText(error)}</Banner>}
+        {error !== null && <Banner kind="crit">{salesAuditErrorText(error.e, error.pdf)}</Banner>}
       </section>
       {items === null && loadError === null && <LoadingBlock rows={3} />}
       {items === null && loadError !== null && <ErrorState title="Не удалось загрузить проверки" hint={salesAuditErrorText(loadError)} onRetry={() => { setLoadError(null); void load(); }} />}
       {items !== null && loadError !== null && <Banner kind="warn">Список не обновился. {salesAuditErrorText(loadError)}</Banner>}
-      {items?.length === 0 && <EmptyState title="Проверок пока нет">Введите адрес сайта выше.</EmptyState>}
+      {items?.length === 0 && loadError === null && <EmptyState title="Проверок пока нет">Введите адрес сайта выше.</EmptyState>}
       {items !== null && items.length > 0 && (
         <div className="table-wrap">
           <table className="t" aria-label="Проверки сайтов">

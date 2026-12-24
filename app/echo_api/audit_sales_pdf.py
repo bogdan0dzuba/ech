@@ -9,9 +9,12 @@
 """
 import io
 import pathlib
+from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors  # type: ignore[import-untyped]
+from reportlab.lib.enums import TA_RIGHT  # type: ignore[import-untyped]
 from reportlab.lib.pagesizes import A4  # type: ignore[import-untyped]
 from reportlab.lib.styles import ParagraphStyle  # type: ignore[import-untyped]
 from reportlab.lib.units import mm  # type: ignore[import-untyped]
@@ -42,6 +45,8 @@ RANK = {"error": 0, "warning": 1, "info": 2}
 MARGIN, BAND, FOOT = 18 * mm, 17 * mm, 12 * mm
 WIDTH = A4[0] - 2 * MARGIN
 MAX_TEXT = 600
+MSK = timezone(timedelta(hours=3))
+KEY_CHECKS = ("robots", "noindex", "response")  # без них нельзя сказать, что настройки поиску не мешают
 MAX_URL = 120  # длинный адрес с параметрами обрезаем: пример нужен, чтобы узнать страницу
 MAX_URLS = 5  # примеров адресов на одну находку: полный список есть у сотрудника
 _registered = False
@@ -70,6 +75,7 @@ SMALL = _style("small", 10, 13.5, color=MUTED)
 BIG = _style("big", 25, 28, True)
 CARD_T = _style("card_t", 12.5, 16, True)
 CELL = _style("cell", 11.5, 15.5)
+CELL_R = _style("cell_r", 11.5, 15.5, alignment=TA_RIGHT)
 CELL_B = _style("cell_b", 11.5, 15.5, True)
 
 
@@ -86,9 +92,10 @@ def _word(n: int, one: str, few: str, many: str) -> str:
 
 
 def _day(checked_at: str | None) -> str:
-    """2026-12-24T15:13:54Z -> 24.12.2026."""
-    parts = (checked_at or "")[:10].split("-")
-    return ".".join(reversed(parts)) if len(parts) == 3 else "дата неизвестна"
+    """Московская дата: 2026-12-24T22:30:00Z -> 25.12.2026."""
+    if not checked_at:
+        return "дата неизвестна"
+    return datetime.fromisoformat(checked_at.replace("Z", "+00:00")).astimezone(MSK).strftime("%d.%m.%Y")
 
 
 class _Bar(Flowable):
@@ -154,7 +161,24 @@ def _findings(checks: list, issues: list) -> list:
     return sorted(out, key=lambda f: (RANK.get(f["severity"], 3), -f["share"]))
 
 
-def _verdict(counts: dict) -> tuple[str, str]:
+def _gaps(checks: list, pages: dict | None) -> list[str]:
+    """Чего проверка не увидела. Пока список не пуст, вывод «в порядке» не пишем: нет данных это не успех."""
+    out = [c["title"] for c in checks if c["status"] == "no_data" and (c.get("group") == "geo" or c["id"] in KEY_CHECKS)]
+    if not (pages or {}).get("checked"):
+        out.append("страницы сайта")
+    elif (pages or {}).get("partial"):
+        out.append("часть страниц сайта")
+    return out
+
+
+def _verdict(counts: dict, gaps: list[str]) -> tuple[str, str]:
+    head, text = _verdict_seen(counts, bool(gaps))
+    if gaps:
+        text += " Проверить не удалось: %s%s." % (", ".join(gaps[:4]), " и другое" if len(gaps) > 4 else "")
+    return head, text
+
+
+def _verdict_seen(counts: dict, partial: bool) -> tuple[str, str]:
     errors, warnings = counts.get("errors") or 0, counts.get("warnings") or 0
     if errors:
         return ("Сайт работает, но есть ошибки, которые мешают поиску.",
@@ -165,6 +189,8 @@ def _verdict(counts: dict) -> tuple[str, str]:
         return ("Грубых ошибок нет. Есть что усилить.",
                 "Проверка не нашла ошибок, но дала %d %s. Их стоит исправить до того, как добавлять новые страницы."
                 % (warnings, _word(warnings, "предупреждение", "предупреждения", "предупреждений")))
+    if partial:
+        return "Проверить удалось не все.", "В том, что проверили, ошибок и предупреждений нет."
     return ("Техническая основа в порядке.",
             "Проверка не нашла ошибок и предупреждений. Значит, дальше результат зависит от содержания: на какие вопросы "
             "покупателей сайт отвечает, а на какие нет.")
@@ -218,7 +244,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
     материал), если их подготовил человек; без них раздела нет. Возвращает байты PDF."""
     _fonts()
     day = _day(checked_at)
-    checks, totals = data["checks"], data["totals"]
+    checks = data["checks"]
     issues = (pages or {}).get("issues") or []
     checked = (pages or {}).get("checked") or 0
     counts = summary.get("counts") or {}
@@ -231,7 +257,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
         return "%d из 100" % value if isinstance(value, int) else "Нет данных"
 
     # 1. Главный вывод
-    head, text = _verdict(counts)
+    head, text = _verdict(counts, _gaps(checks, pages))
     problems = sum(counts.get(k) or 0 for k in ("errors", "warnings", "info"))
     findings = _findings(checks, issues)
     total = (pages or {}).get("total") or checked
@@ -269,16 +295,24 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
                 out += [Spacer(1, 9), _box(block)]
         return out
 
-    site_bad = totals["groups"].get("site", {}).get("problems", 0)
+    def title(group, bad, unknown, minor, good, blind):
+        found = {c.get("severity") for c in checks if c.get("group") == group and c["status"] == "problem"}
+        if found & {"error", "warning"}:
+            return bad
+        return unknown if blind else minor if found else good
+
+    blind_site = any(c["id"] in KEY_CHECKS and c["status"] == "no_data" for c in checks)
     sections.append(("Сайт в поиске", [
-        Paragraph("Поиску мешают настройки сайта" if site_bad else "Настройки сайта поиску не мешают", H1),
+        Paragraph(title("site", "Поиску мешают настройки сайта", "Проверить удалось не все настройки",
+                        "Настройки сайта можно улучшить", "Настройки сайта поиску не мешают", blind_site), H1),
         Paragraph("Может ли робот открыть сайт, прочитать его и найти все страницы.", LEAD),
         _table(("Проверка", "Итог", "Что увидели"), check_rows("site"), (0.38, 0.17, 0.45)), *to_fix("site")]))
     geo = check_rows("geo")
     if geo:
-        geo_bad = totals["groups"].get("geo", {}).get("problems", 0)
+        blind_geo = (scores.get("geo") or {}).get("value") is None  # данных мало для оценки
         sections.append(("Нейросети", [
-            Paragraph("Нейросетям трудно прочитать сайт" if geo_bad else "Нейросети могут прочитать сайт", H1),
+            Paragraph(title("geo", "Нейросетям трудно прочитать сайт", "Проверить готовность к нейросетям не удалось",
+                            "Нейросети читают сайт, есть что улучшить", "Нейросети могут прочитать сайт", blind_geo), H1),
             Paragraph("Нейросети с поиском отвечают по страницам, которые смогли открыть и понять. Проверяем это условие.", LEAD),
             _table(("Проверка", "Итог", "Что увидели"), geo, (0.38, 0.17, 0.45)), *to_fix("geo"), Spacer(1, 10),
             _box([Paragraph("Чего этот отчет не показывает", CARD_T),
@@ -290,10 +324,10 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
         rows: list = []
         for i in issues:
             of = i.get("of") or i["count"]
-            line = Table([[Paragraph(_t(i["title"]), CARD_T), Paragraph("<b>%d</b> из %d" % (i["count"], of), CELL)]],
+            line = Table([[Paragraph(_t(i["title"]), CARD_T), Paragraph("<b>%d</b> из %d" % (i["count"], of), CELL_R)]],
                          colWidths=[WIDTH * 0.8, WIDTH * 0.2])
             line.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                                      ("ALIGN", (1, 0), (1, 0), "RIGHT"), ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+                                      ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
                                       ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
             block = [line, _Bar(i["count"] / max(1, of), WIDTH), Spacer(1, 4)]
             note = "<font color='%s'><b>%s.</b></font> %s" % (TONE[i["severity"]], SEVERITY[i["severity"]], _t(i.get("fix") or ""))
@@ -301,15 +335,19 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
             urls = i.get("pages") or []
             if urls:
                 more = " и еще %d" % (i["count"] - MAX_URLS) if i["count"] > MAX_URLS else ""
-                block.append(Paragraph("Например: %s%s" % (", ".join(_t(u if len(u) <= MAX_URL else u[:MAX_URL] + "…") for u in urls[:MAX_URLS]), more), SMALL))
+                block.append(Paragraph("Например: %s%s" % (", ".join(_t(u if len(u) <= MAX_URL else u[:MAX_URL] + "…") for u in map(unquote, urls[:MAX_URLS])), more), SMALL))
             rows += [KeepTogether([*block, Spacer(1, 12)])]
-        lead = "Проверили %d %s%s. Полоса показывает, на какой доле страниц есть проблема." % (
+        partial = bool((pages or {}).get("partial"))
+        lead = "Проверили %d %s%s." % (
             checked, _word(checked, "страницу", "страницы", "страниц"), " из %d найденных" % total if total > checked else "")
-        if (pages or {}).get("partial"):
+        if issues:
+            lead += " Полоса показывает, на какой доле страниц есть проблема."
+        if partial:
             lead += " Обход остановлен раньше конца: остальные страницы не проверялись."
         sections.append(("Страницы сайта", [
-            Paragraph("Что поправить на страницах" if issues else "На проверенных страницах замечаний нет", H1),
-            Paragraph(_t(lead if issues else lead.split(" Полоса")[0]), LEAD), *rows]))
+            Paragraph("Что поправить на страницах" if issues else "Страницы проверены не полностью" if partial
+                      else "На проверенных страницах замечаний нет", H1),
+            Paragraph(_t(lead), LEAD), *rows]))
 
     # 5. Материалы, если их подготовил человек
     if topics:

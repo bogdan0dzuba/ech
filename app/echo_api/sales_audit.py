@@ -24,14 +24,14 @@ def _subject(user: AppUser) -> str:
 
 
 def _repeat(db: Session, host: str) -> AuditReport | None:
-    """Тот же сайт уже проверяется сотрудником или проверен меньше 15 минут назад: вторая строка в списке не нужна."""
+    """Тот же сайт уже проверяется сотрудником или проверен меньше 15 минут назад: вторая строка в списке не нужна.
+    Блокировка живет до записи нового отчета в accept: два сотрудника разом не обойдут один сайт дважды."""
+    audit_service._lock(db, "staff_host", host)
     row = db.scalar(select(AuditReport).where(
         AuditReport.host == host, AuditReport.staff_at.is_not(None), or_(
             AuditReport.status.in_(ACTIVE),
             AuditReport.finished_at > func.now() - text("interval '%d seconds'" % audit_service.FRESH_SECONDS)))
         .order_by(AuditReport.staff_at.desc()).limit(1))
-    if row is not None and row.status in ACTIVE:
-        audit_service._reap_one(db, row)
     return row if row is not None and (row.status in ACTIVE or _complete(row)) else None
 
 
@@ -44,6 +44,7 @@ def _complete(row: AuditReport) -> bool:
 def start(db: Session, user: AppUser, raw_url, prober, runner) -> AuditReport:
     url, host, explicit = audit_service.parse_site(raw_url)
     audit_service.maybe_housekeeping(db)
+    audit_service.reap(db)  # до блокировки: зависшая проверка не должна выдаваться за идущую
     row = _repeat(db, host)
     if row is not None:
         return row
@@ -59,13 +60,11 @@ def start(db: Session, user: AppUser, raw_url, prober, runner) -> AuditReport:
 
 def listing(db: Session) -> list[dict]:
     """Последние проверки сотрудников. Сам результат (сотни килобайт на отчет) не читаем: список опрашивается."""
+    audit_service.reap(db)  # служба перезапускалась: честный сбой вместо вечного «идет»
     rows = db.execute(
         select(AuditReport, AppUser.display_name, AppUser.yandex_login)
         .outerjoin(AppUser, AppUser.id == AuditReport.staff_by).where(AuditReport.staff_at.is_not(None))
         .options(defer(AuditReport.result)).order_by(AuditReport.staff_at.desc(), AuditReport.id).limit(LIST_MAX)).all()
-    for row, _name, _login in rows:
-        if row.status in ACTIVE:
-            audit_service._reap_one(db, row)  # служба перезапускалась: честный сбой вместо вечного «идет»
     return [view(row, name or login) for row, name, login in rows]
 
 

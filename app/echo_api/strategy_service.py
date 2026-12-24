@@ -958,7 +958,6 @@ def approve(db: Session, client_id, user_id, version, plan_sha, *, system: bool 
     `system`: согласует сервер (звать через `strategy_next.approve_ready`), режим проверяется под блокировкой."""
     site = _site_required(db, client_id)
     _lock(db, site)
-    _rows_first(db, client_id, user_id)  # журнал в конце сошлется на клиента, а проверка оплаты держит его платежи
     if system and not auto_approves(db, client_id):
         raise StrategyError("client_approves")
     row = latest(db, client_id, site)

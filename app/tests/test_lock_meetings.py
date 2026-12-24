@@ -1,9 +1,10 @@
 """Действия, которые брали одни и те же строки в разном порядке (Issue #1514). Каждая встреча задана шагами (`meet`):
 в прежнем порядке база отменяла одно из двух, человек видел ошибку 500 или терялась фоновая работа."""
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from notify_support import make_chat
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session
 from test_client_invites import URL as INVITES
@@ -32,6 +33,7 @@ from echo_api.database import session_factory
 from echo_api.finance import finance_db
 from echo_api.finance.models import ClientPayment, FinTransaction
 from echo_api.models import AppUser, Client, Connection, Site, StrategyTopicSet, UserTotp
+from echo_api.notify.sender import Runner
 
 LABEL = "/api/admin/finance/transactions/label"
 REPORT_LOCK = r"pg_advisory_xact_lock\(%\(pg_advisory"  # замок сборки отчета: ключ числами, а не hashtext
@@ -136,8 +138,10 @@ def test_erasing_google_and_erasing_yandex_under_the_site_lock(web, db, monkeypa
                 act(db, lambda s: connections.revoke(s, cid, provider=connections.GOOGLE))) == (True, False)
 
 
-def test_agreeing_the_plan_and_moving_paid_periods(cycle, db, monkeypatch):  # noqa: F811
-    """Согласование плана держит оплаты до проверки, а начало срока тарифа держит клиента и переносит те же оплаты."""
+@pytest.mark.parametrize("work", ["plan", "letter"])
+def test_checking_payments_and_moving_paid_periods(cycle, db, monkeypatch, work):  # noqa: F811
+    """Согласование плана и сводка в Telegram держат оплаты до проверки, а начало срока тарифа держит клиента и
+    переносит те же оплаты."""
     cid, first = cycle
     write(db, cid, planned(first))
     assert tick(db) == 1
@@ -155,9 +159,13 @@ def test_agreeing_the_plan_and_moving_paid_periods(cycle, db, monkeypatch):  # n
         s.scalar(select(Client.id).where(Client.id == cid).with_for_update())
         return len(finance_db.start_payments(s, cid, today, today))
 
-    agreed, moved = meet(db, act(db, lambda s: strategy_service.approve(s, cid, None, version, sha).version),
-                         r"^(INSERT INTO audit_log|UPDATE strategy SET)", act(db, start))
-    assert (agreed, moved) == (version, 1)
+    chat = make_chat(db, db.get(Client, cid), kinds=("awaiting",)).id
+    letters = Runner(session_factory())
+    works = {"plan": act(db, lambda s: strategy_service.approve(s, cid, None, version, sha) is not None),
+             "letter": lambda: letters._create_slot(chat, datetime.now(UTC)) or letters.counts["slot_created"] == 1}
+    done, moved = meet(db, works[work], r"^(INSERT INTO (audit_log|notify_message)|UPDATE strategy SET)",
+                       act(db, start))
+    assert (done, moved) == (True, 1)
 
 
 def test_marking_a_receipt_and_entering_the_payment(web, db, monkeypatch):
@@ -204,6 +212,17 @@ def test_new_session_and_ending_the_sessions_of_the_person(web, db, monkeypatch)
 
     raw, closed = meet(db, act(db, enter), r"^INSERT INTO user_session", act(db, close_all))
     assert raw and closed == 1
+
+
+def test_support_mode_and_inviting_the_same_admin(boss, box, db, monkeypatch):  # noqa: F811
+    """Сотрудник открывает кабинет готовой карточки, а в другой вкладке по ошибке приглашает на нее свой адрес."""
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    cid = _prepare_paid(boss, db)
+    _pay(boss, cid)
+    opened, invited = meet(
+        db, lambda: boss.post("/api/support/start", json={"client_id": cid, "reason": "вопрос"}, headers=H),
+        r"^INSERT INTO support_session", lambda: invite(boss, "ivan@yandex.ru", prepared_client_id=cid))
+    assert (opened.status_code, invited.json()) == (200, {"error": "already_registered"}), opened.text
 
 
 def test_support_mode_and_switching_the_admin_off(web, db, monkeypatch):

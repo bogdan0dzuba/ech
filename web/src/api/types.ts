@@ -3634,6 +3634,8 @@ export type SiteEditField = "title" | "excerpt";
 export interface SiteEditItem {
   id: string;
   publication_id: string;
+  /** Старая запись сайта (Issue #1590): предложил и согласовал сотрудник Echo AI. */
+  old: boolean;
   post_url: string;
   field: SiteEditField;
   before: string;
@@ -3678,6 +3680,15 @@ export interface SiteEditState {
   posts: SiteEditPost[];
   edits: SiteEditItem[];
   journal: SiteEditEvent[];
+  /** Старые записи сайта. open: их открывает доступ (отметка в плагине); enabled: владелец разрешил; allowed: сотрудник может править сейчас. */
+  old: { open: boolean; enabled: boolean; allowed: boolean };
+}
+/** Правка старых записей сотрудником: /api/admin/clients/{id}/site-edit, раздел «Клиенты». Разрешение включает только владелец. */
+export interface OldPostsApi {
+  getOldPosts(): Promise<SiteEditState>;
+  /** Предпросмотр по адресу записи: сайт только читаем. */
+  proposeOldPost(input: { url: string; field: SiteEditField; value: string }): Promise<SiteEditState>;
+  actOldPost(item: Pick<SiteEditItem, "id" | "before_sha">, kind: "approve" | "reject" | "rollback" | "check"): Promise<SiteEditState>;
 }
 export interface SiteEditProposal {
   publication_id: string;
@@ -4223,6 +4234,9 @@ export interface Api {
   setSiteEditEnabled(enabled: boolean, site?: string | null): Promise<SiteEditState>;
   /** POST /api/site/edit/proposals (только владелец): предпросмотр «было / станет», на сайте ничего не меняется. */
   proposeSiteEdit(input: SiteEditProposal): Promise<SiteEditItem>;
+  /** PUT /api/site/edit/old-posts: только владелец. Включение с версией прочитанного текста и сайтом с экрана; 409 consent_outdated, site_changed, no_access. */
+  setOldPosts(enabled: boolean, seen?: { version: string; site: string | null }): Promise<SiteEditState>;
+  clientOldPosts(clientId: string): OldPostsApi;
   /** POST /api/site/edit/{id}/approve (только владелец): согласие на запись на сайт. */
   approveSiteEdit(id: string, beforeSha: string): Promise<SiteEditItem>;
   /** POST /api/site/edit/{id}/reject (только владелец). */

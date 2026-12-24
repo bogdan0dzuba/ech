@@ -2907,6 +2907,7 @@ export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
   return {
     id: str(o.id),
     publication_id: str(o.publication_id),
+    old: o.old === true,
     post_url: str(o.post_url),
     field: o.field === "excerpt" ? ("excerpt" as SiteEditField) : "title",
     before: str(o.before),
@@ -2930,10 +2931,12 @@ export function normalizeSiteEdit(raw: unknown): SiteEditState {
   const r = asObj(raw);
   const lim = r.limits && typeof r.limits === "object" && !Array.isArray(r.limits) ? (r.limits as Record<string, unknown>) : {};
   const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)) : []);
+  const old = r.old && typeof r.old === "object" ? (r.old as Record<string, unknown>) : {}; // прежний сервер блока не присылает
   return {
     available: r.available === true,
     reason: strOrNull(r.reason),
     enabled: r.enabled === true,
+    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true },
     site_url: strOrNull(r.site_url),
     note: str(r.note),
     limits: { per_day: count(lim.per_day), used_today: count(lim.used_today), title_max: count(lim.title_max), excerpt_max: count(lim.excerpt_max) },
@@ -4240,6 +4243,16 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeSiteEdit(await must<unknown>("PUT", "/api/site/edit/permission", { enabled, confirm: enabled, site: site ?? null })),
     proposeSiteEdit: async (input: SiteEditProposal) =>
       normalizeSiteEditItem(await must<unknown>("POST", "/api/site/edit/proposals", { publication_id: input.publication_id, field: input.field, value: input.value })),
+    setOldPosts: async (enabled, seen) => normalizeSiteEdit(await must<unknown>("PUT", "/api/site/edit/old-posts", { enabled, ...seen })),
+    clientOldPosts: (clientId) => {
+      const base = `/api/admin/clients/${encodeURIComponent(clientId)}/site-edit`;
+      return {
+        getOldPosts: async () => normalizeSiteEdit(await must<unknown>("GET", base)),
+        proposeOldPost: async (input) => normalizeSiteEdit(await must<unknown>("POST", `${base}/proposals`, input)),
+        actOldPost: async (item, kind) =>
+          normalizeSiteEdit(await must<unknown>("POST", `${base}/${encodeURIComponent(item.id)}/${kind}`, kind === "approve" ? { before_sha: item.before_sha } : undefined)),
+      };
+    },
     approveSiteEdit: async (id: string, beforeSha: string) =>
       normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/approve`, { before_sha: beforeSha })),
     rejectSiteEdit: async (id: string) => normalizeSiteEditItem(await must<unknown>("POST", `/api/site/edit/${encodeURIComponent(id)}/reject`)),

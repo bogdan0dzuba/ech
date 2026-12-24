@@ -24,7 +24,7 @@ Echo AI не приписывается (вклад только по адрес
 from collections import Counter
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import article_contribution, article_results, client_progress, metric_days
@@ -191,7 +191,8 @@ def _improved(db: Session, client_id, site: Site | None, span) -> dict:
     if site is None:
         body["reason"] = "site_missing"
         return body
-    edits = db.execute(select(SiteEdit.publication_id, SiteEdit.verified_at)
+    page = func.coalesce(cast(SiteEdit.publication_id, String), SiteEdit.post_url)  # у старой записи публикации нет
+    edits = db.execute(select(page, SiteEdit.verified_at)
                        .where(SiteEdit.client_id == client_id, SiteEdit.status == "verified",
                               SiteEdit.verified_at.is_not(None))).all()
     setting = db.scalar(select(SiteEditSetting.enabled).where(SiteEditSetting.client_id == client_id,
@@ -284,15 +285,17 @@ def _done(db: Session, client_id, site: Site | None, arts: dict, span) -> tuple[
             items.append({"kind": "published", "day": _window_day(a, first, last).isoformat(), "title": a["title"],
                           "url": a["url"], "channels": sorted(a["channels"])})
     titles = {}
-    for pid, at, field in db.execute(select(SiteEdit.publication_id, SiteEdit.verified_at, SiteEdit.field)
+    for pid, at, field, url in db.execute(select(SiteEdit.publication_id, SiteEdit.verified_at, SiteEdit.field,
+                                                SiteEdit.post_url)
                                      .where(SiteEdit.client_id == client_id, SiteEdit.status == "verified",
                                             SiteEdit.verified_at.is_not(None))):
         if not first <= _day(at) <= last:
             continue
-        if pid not in titles:
+        if pid is not None and pid not in titles:
             titles[pid] = db.scalar(select(Article.title).join(Publication, Publication.article_id == Article.id)
                                     .where(Publication.id == pid, Publication.client_id == client_id))
-        items.append({"kind": "improved", "day": _day(at).isoformat(), "title": titles[pid], "field": field})
+        items.append({"kind": "improved", "day": _day(at).isoformat(), "field": field,
+                      "title": url if pid is None else titles[pid]})  # у старой записи сайта статьи в Echo AI нет
     if site is not None:
         for at, version in db.execute(select(Strategy.approved_at, Strategy.version)
                                       .where(Strategy.client_id == client_id, Strategy.site_id == site.id,
@@ -333,7 +336,8 @@ def _planned(db: Session, client_id, today: date) -> dict:
     revising = db.scalar(select(func.count()).select_from(Article).where(
         Article.client_id == client_id, Article.status == "revision_requested", Article.withdrawn_at.is_(None)))
     edits = db.scalar(select(func.count()).select_from(SiteEdit).where(
-        SiteEdit.client_id == client_id, SiteEdit.status == "proposed", SiteEdit.expires_at > now()))
+        SiteEdit.client_id == client_id, SiteEdit.status == "proposed", SiteEdit.expires_at > now(),
+        SiteEdit.publication_id.is_not(None)))  # старые записи согласует сотрудник, клиента они не ждут
     return {"month": month, "package": pkg is not None, "queue": queue[:QUEUE_LIMIT], "queue_total": len(queue),
             "revising": revising, "edits_waiting": edits}
 

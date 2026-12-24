@@ -364,7 +364,7 @@ def test_proposal_reads_once_and_changes_nothing(db, fake):
     assert (edit.status, edit.before_value, edit.after_value, edit.field) == (
         "proposed", "Кухни", "Как выбрать кухню: таблица размеров", "title")
     assert edit.before_modified == p["modified_gmt"] and edit.post_id == p["id"]
-    assert edit.before_sha == se.preview_sha(p["id"], "title", "Кухни", edit.after_value, p["modified_gmt"])
+    assert edit.before_sha == se.preview_sha(p["id"], "title", "Кухни", edit.after_value, edit.before_state)
     assert actions(db, edit) == [("proposed", "ok")]
 
 

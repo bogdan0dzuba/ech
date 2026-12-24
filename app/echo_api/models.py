@@ -1156,7 +1156,8 @@ class StrategyTopicPin(Base):
 
 class SiteEditSetting(Base):
     """Разрешение клиента на безопасную правку своего сайта (Issue #365, решение 109): одна строка на сайт.
-    Нет строки или enabled = false: правок и запросов к сайту ради правок нет. Меняет только владелец клиента."""
+    Нет строки или enabled = false: правок и запросов к сайту ради правок нет. Меняет только владелец клиента.
+    old_*: отдельное разрешение на старые записи (Issue #1590): версия текста, кто и когда принял; пусто: нет."""
 
     __tablename__ = "site_edit_setting"
     __table_args__ = (
@@ -1168,6 +1169,10 @@ class SiteEditSetting(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     changed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     changed_at: Mapped[datetime] = _ts(default=now)
+    old_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    old_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_site_edit_setting_old_by"), nullable=True)
+    old_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 EDIT_STATUSES = ("proposed", "applying", "verified", "failed", "unknown", "stale", "rolling_back", "rolled_back",
@@ -1176,7 +1181,8 @@ EDIT_STATUSES = ("proposed", "applying", "verified", "failed", "unknown", "stale
 
 class SiteEdit(Base):
     """Одна правка записи на сайте клиента (Issue #365, решение 109): что было, что станет, кто согласовал, итог.
-    Только поля title и excerpt записи WordPress, опубликованной нами. before_* это то, что прочитано с сайта до правки
+    Только поля title и excerpt записи WordPress. publication_id: запись опубликовали мы; пусто: старая запись сайта, ее
+    правит сотрудник по отдельному разрешению (Issue #1590). before_* это то, что прочитано с сайта до правки
     (откат пишет его обратно); before_sha связывает согласие клиента с тем состоянием, которое он видел в предпросмотре.
     Одно действие на сайт за раз (частичный уникальный индекс) и одно открытое предложение на запись и поле."""
 
@@ -1191,18 +1197,22 @@ class SiteEdit(Base):
               postgresql_where=text("status IN ('applying', 'rolling_back')")),
         Index("ux_site_edit_open", "site_id", "publication_id", "field", unique=True,
               postgresql_where=text("status = 'proposed'")),
+        Index("ux_site_edit_open_old", "site_id", "post_id", "field", unique=True,
+              postgresql_where=text("status = 'proposed' AND publication_id IS NULL")),
         Index("ix_site_edit_site_created", "site_id", "created_at"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
     site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    publication_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("publication.id"))
+    publication_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("publication.id"), nullable=True)
     post_id: Mapped[int] = mapped_column(BigInteger)  # номер записи в WordPress
     post_url: Mapped[str] = mapped_column(String(1000))
     field: Mapped[str] = mapped_column(String(12))
     before_value: Mapped[str] = mapped_column(Text)
     after_value: Mapped[str] = mapped_column(Text)
     before_modified: Mapped[str] = mapped_column(String(40))  # modified_gmt записи в предпросмотре
+    # хеш всей записи: метка before_modified точна до секунды
+    before_state: Mapped[str | None] = mapped_column(String(64), nullable=True)
     before_sha: Mapped[str] = mapped_column(String(64))
     snapshot: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     basis: Mapped[str] = mapped_column(String(40), default="manual")  # пункт плана оптимизации или manual

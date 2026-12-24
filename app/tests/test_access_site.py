@@ -569,7 +569,8 @@ def test_recheck_that_finds_the_access_alive_continues_the_setup(web, owner, pho
     (lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, 9),
      ["site", "wp_credential"]),  # проверка может записать движок сайта
     (lambda db, read: wpc.mark_lost(db, read.client_id, read.app_password_enc, "credentials"), ["wp_credential"]),
-    (lambda db, read: wpc.revoke(db, read.client_id, None), ["wp_credential"])])
+    (lambda db, read: wpc.revoke(db, read.client_id, None),
+     ["site", "wp_credential"])])  # отключение снимает разрешение на старые записи, оно на сайте (#1590)
 def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act, want):  # noqa: F811
     """Порядок как в PUT /api/site: иначе «Проверить» или «Отключить» и сохранение сайта блокируют друг друга."""
     token = issue(web, owner, WP_HOST)

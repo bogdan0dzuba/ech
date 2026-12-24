@@ -29,6 +29,12 @@ class PermissionBody(BaseModel):
     site: str | None = Field(default=None, max_length=300)  # адрес сайта, который экран показывал рядом с условиями
 
 
+class OldPostsBody(BaseModel):
+    enabled: bool
+    version: str | None = Field(default=None, max_length=32)  # версия прочитанного текста разрешения
+    site: str | None = Field(default=None, max_length=300)
+
+
 class ProposalBody(BaseModel):
     publication_id: str = Field(max_length=64)
     field: str = Field(max_length=12)
@@ -53,6 +59,19 @@ def put_permission(body: PermissionBody, cur: Current = Depends(owner), db: Sess
     try:
         se.set_permission(db, client_id=cur.client.id, site=site, user_id=cur.user.id, on=body.enabled, seen=body.site)
     except se.Refused as e:
+        return _error(e)
+    return se.view(db, cur.client.id, site)
+
+
+@router.put("/old-posts")
+def put_old_posts(body: OldPostsBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Разрешение на старые записи сайта (Issue #1590). Каждую правку согласует сотрудник Echo AI."""
+    site = se.site_of(db, cur.client.id)
+    try:
+        se.set_old_permission(db, client_id=cur.client.id, site=site, user_id=cur.user.id, on=body.enabled,
+                              version=body.version, seen=body.site)
+    except se.Refused as e:
+        db.rollback()
         return _error(e)
     return se.view(db, cur.client.id, site)
 

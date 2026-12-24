@@ -189,9 +189,8 @@ def test_group_of_another_site_is_refused(web, db, mine, tgw, call):  # noqa: F8
     assert reload(db, chat).kinds == [] and rows(db) == []
 
 
-@pytest.mark.parametrize("kinds,busy", [((MONTH,), True), ((WEEK,), True), (("published",), False)])
+@pytest.mark.parametrize("kinds,busy", [((MONTH,), True), ((link.REPORT_KIND,), True), (("published",), False)])
 def test_any_report_of_another_site_keeps_the_group(db, mine, kinds, busy):  # noqa: F811
-    from echo_api.notify import link
 
     other = Client(name="Окна", slug="c-okna")
     db.add(other)

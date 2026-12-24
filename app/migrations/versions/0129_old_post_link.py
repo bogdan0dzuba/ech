@@ -21,6 +21,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    # destructive-ok: замена CHECK только расширяет допустимое (как 0089, 0106): прежние title и excerpt остаются,
+    # добавлен link; прежний код пишет строки без link, новому CHECK они подходят. Данные upgrade() не меняет.
     op.add_column('site_edit', sa.Column(
         'link', sa.JSON().with_variant(postgresql.JSONB(), 'postgresql'), nullable=True))
     op.drop_constraint('ck_site_edit_field', 'site_edit', type_='check')

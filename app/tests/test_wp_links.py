@@ -95,6 +95,20 @@ def test_no_place_outside_a_plain_top_level_paragraph(raw):
     assert found(raw) == []
 
 
+@pytest.mark.parametrize("before", [
+    "<!--more-->", "<!-- заметка -->\n", "<hr>", "<p>Слева<br>справа.</p>", "<p><em>Слева</em>.</p>",
+    "<p>[price] слева</p>", '<!-- wp:latest-posts /-->\n', "<!-- wp:group -->\n<div>x</div>\n<!-- /wp:group -->\n",
+])
+def test_ordinary_neighbours_do_not_close_the_post(before):
+    """Обычная разметка по соседству не должна прятать хороший абзац: иначе сотрудник получит отказ без причины."""
+    good = "<!-- wp:paragraph -->\n%s\n<!-- /wp:paragraph -->" % P if "wp:" in before else P
+    assert (wl.WRAP, "доставка и сборка кухни") in [(style, words.lower()) for style, words in found(before + good)]
+
+
+def test_shortcode_without_a_pair_does_not_hide_the_text_below():
+    assert found("[gallery]\n\nДоставка и сборка кухни.")
+
+
 @pytest.mark.parametrize(
     "raw,code",
     [

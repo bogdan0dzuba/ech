@@ -32,7 +32,7 @@ from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
 from echo_api.publishing.media import SCHEME as MEDIA_SCHEME
-from echo_api.telegram_publisher import OK, REJECTED
+from echo_api.telegram_publisher import OK, REJECTED, UNKNOWN_REPLY
 
 router = APIRouter(prefix="/api/articles")
 
@@ -535,30 +535,38 @@ def post_eraser():
 @router.post("/{article_id}/announcements/{channel}/repost")
 def repost_announcement(article_id: str, channel: str, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Удалить вышедший пост анонса и поставить анонс в очередь заново, в нынешнем виде. Запрос к Telegram идет вне
-    блокировки. Сбой после удаления: пост вернет повторное нажатие, уже удаленный пост отказом не считается."""
+    блокировки, намерение записано до него. Сбой после удаления: пост вернет повторное нажатие, уже удаленный пост
+    отказом не считается."""
     art = _article(db, cur.client.id, article_id)
     if art is None or channel not in crosspost.CHANNELS:
         return _error("not_found", 404)
+    api = post_eraser()
+    if api is None:
+        return _error("network", 503)
+    person_first(db, cur.user.id)
     try:
-        pub, _ = crosspost.repost_body(db, art, channel, now())
-        chat, message_id = pub.target, pub.external_id
-        db.rollback()
-        api = post_eraser()
-        if api is None:
-            return _error("network", 503)
-        reply = api.call("deleteMessage", {"chat_id": chat, "message_id": int(message_id)})
-        gone = reply.kind == REJECTED and "message to delete not found" in (reply.description or "").lower()
-        if reply.kind != OK and not gone:
-            return _error("not_deletable", 409) if reply.kind == REJECTED else _error("network", 503)
-        art = _article(db, cur.client.id, article_id)
-        done = art is not None and crosspost.requeue(db, art, channel, message_id, user_id=cur.user.id, now=now())
+        pub, body = crosspost.repost_body(db, art, channel, now())
     except crosspost.RepostError as e:
         db.rollback()
         return _error(e.code, 409)
-    if not done:
-        db.rollback()
-        return _error("not_repostable", 409)
+    chat, message_id = pub.target, pub.external_id
+    crosspost.repost_mark(db, pub, crosspost.REPOST_STARTED, user_id=cur.user.id, now=now())
     db.commit()
+    reply = api.call("deleteMessage", {"chat_id": chat, "message_id": int(message_id)})
+    gone = reply.kind == REJECTED and "message to delete not found" in (reply.description or "").lower()
+    if reply.kind != OK and not gone:
+        if reply.sent and reply.kind == UNKNOWN_REPLY:
+            return _error("repost_unsure", 503)  # пост мог исчезнуть: намерение записано, повтор доделает
+        person_first(db, cur.user.id)
+        crosspost.repost_mark(db, pub, crosspost.REPOST_REFUSED, user_id=cur.user.id, now=now())
+        db.commit()
+        return _error("not_deletable", 409) if reply.kind == REJECTED else _error("network", 503)
+    person_first(db, cur.user.id)
+    if not crosspost.requeue(db, art, channel, message_id, body, user_id=cur.user.id, now=now()):
+        db.rollback()
+        return _error("not_repostable", 409)  # второе нажатие: первое уже поставило анонс в очередь
+    db.commit()
+    db.refresh(art)
     return _card(db, cur, art)
 
 

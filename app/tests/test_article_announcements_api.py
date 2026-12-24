@@ -340,7 +340,11 @@ def test_reposted_goes_out_once_despite_the_daily_limit(out, db):
     platform, clock = Platform(), FakeClock(now() + timedelta(seconds=1))
     worker = publisher(Source(tg=FakeChannel(platform, channel="tg", target=CHAT, auto=False)), clock,
                        page_ok=lambda url: True)
-    db.execute(update(Client).values(channel_daily_limit=1, site_daily_limit=1))
+    db.execute(update(Client).values(channel_daily_limit=0, site_daily_limit=1))
+    db.commit()
+    worker.run_once()
+    assert platform.calls == 0  # предел 0 останавливает канал и для замены
+    db.execute(update(Client).values(channel_daily_limit=1))
     db.commit()
     for _ in range(3):
         worker.run_once()
@@ -351,7 +355,7 @@ def test_reposted_goes_out_once_despite_the_daily_limit(out, db):
 
 @pytest.mark.parametrize("reply,status,error", [
     (tp.Reply(tp.REJECTED, code=400, description="Bad Request: message can't be deleted"), 409, "not_deletable"),
-    (tp.Reply(tp.UNKNOWN_REPLY, reason="сбой"), 503, "network"),
+    (tp.Reply(tp.UNKNOWN_REPLY, reason="сбой"), 503, "repost_unsure"),
     (tp.Reply(tp.RETRY, reason="нет соединения"), 503, "network")])
 def test_repost_keeps_everything_when_the_old_post_is_not_deleted(out, db, reply, status, error):
     web, _, aid, eraser = out
@@ -400,3 +404,86 @@ def test_only_the_owner_reposts(out, db):
     db.execute(text("UPDATE membership SET role = 'member'"))
     db.commit()
     assert repost(web, aid).status_code == 403 and eraser.calls == []
+
+
+def test_retry_after_an_unclear_answer_works_even_after_the_deadline(out, db):
+    """Ответ потерялся, хотя Telegram пост удалил: через двое суток повтор все равно доводит дело до конца."""
+    web, _, aid, eraser = out
+    not_found = tp.Reply(tp.REJECTED, code=400, description="Bad Request: message to delete not found")
+    eraser.replies = [tp.Reply(tp.UNKNOWN_REPLY, reason="сбой"), not_found]
+    repost(web, aid)
+    db.execute(update(Publication).where(Publication.channel == "tg").values(published_at=now() - timedelta(days=3)))
+    db.commit()
+    assert shown(web, aid)[0]["can_repost"] is True
+    assert repost(web, aid).status_code == 200
+
+
+def test_refused_deletion_does_not_extend_the_deadline(out, db):
+    web, _, aid, eraser = out
+    eraser.replies = [tp.Reply(tp.REJECTED, code=400, description="Bad Request: message can't be deleted")]
+    repost(web, aid)
+    db.execute(update(Publication).where(Publication.channel == "tg").values(published_at=now() - timedelta(days=3)))
+    db.commit()
+    assert shown(web, aid)[0]["can_repost"] is False
+
+
+@pytest.mark.parametrize("during", ["night", "pause"])
+def test_deleted_post_is_queued_even_if_conditions_change_during_the_call(out, db, monkeypatch, during):
+    web, _, aid, eraser = out
+
+    class Slow(Eraser):
+        def call(self, method, payload):
+            if during == "night":
+                monkeypatch.setattr(crosspost.publish_pace, "send_time", lambda at: False)
+            else:
+                db.execute(update(Client).values(publishing_paused_at=now()))
+                db.commit()
+            return super().call(method, payload)
+
+    monkeypatch.setattr(articles_routes, "post_eraser", Slow)
+    assert repost(web, aid).status_code == 200
+    db.expire_all()
+    assert pub(db, aid, "tg").status == "pending"
+
+
+def test_another_post_in_the_row_is_not_touched(out, db, monkeypatch):
+    """Пока ждали Telegram, строка уже говорит о другом посте: его не теряем."""
+    web, _, aid, eraser = out
+
+    class Slow(Eraser):
+        def call(self, method, payload):
+            db.execute(update(Publication).where(Publication.channel == "tg").values(external_id="8"))
+            db.commit()
+            return super().call(method, payload)
+
+    monkeypatch.setattr(articles_routes, "post_eraser", Slow)
+    assert repost(web, aid).status_code == 409
+    db.expire_all()
+    assert (pub(db, aid, "tg").status, pub(db, aid, "tg").external_id) == ("published", "8")
+
+
+def test_ready_announcement_keeps_its_text_and_import_does_not_see_a_change(out, db):
+    web, client, aid, _ = out
+    ready = variant("tg")
+    db.execute(update(ArticleVariant).values(origin="import", body=ready.body, content_sha256=ready.content_sha256,
+                                             approved_sha256=ready.content_sha256))
+    db.commit()
+    assert repost(web, aid).json()["announcements"][0]["body"] == ready.body
+    content.import_article(db, client.id, packet(variants=[ready]), now=now())
+    db.commit()
+    db.expire_all()
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    assert var.approved_sha256 == var.content_sha256 == ready.content_sha256
+
+
+def test_nothing_is_deleted_without_paid_access(out, db, monkeypatch):
+    web, _, aid, eraser = out
+    monkeypatch.setattr(crosspost.work_access, "allows", lambda *a, **k: False)
+    assert repost(web, aid).status_code == 409 and eraser.calls == []
+
+
+def test_foreign_project_and_missing_bot(out, db, gw, monkeypatch):
+    web, _, aid, eraser = out
+    assert repost(web_user(gw, "2002", "petr"), aid).status_code == 404 and eraser.calls == []
+    monkeypatch.setattr(articles_routes, "post_eraser", lambda: None)
+    assert repost(web, aid).status_code == 503 and pub(db, aid, "tg").status == "published"

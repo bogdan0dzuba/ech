@@ -721,7 +721,7 @@ export function GoogleStep({
   return (
     <section className="card stack" aria-labelledby="sg">
       <div className="panel-title">
-        <h2 id="sg" style={{ fontSize: 18 }}>
+        <h2 id="sg">
           {googleTitle(me)}
         </h2>
         <Badge plain>По желанию</Badge>

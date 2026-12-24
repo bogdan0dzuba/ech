@@ -1,0 +1,70 @@
+/* Единый вид страниц кабинета (docs/DESIGN-SYSTEM.md, раздел «Единый вид страниц»). Подключается последним: общие правила
+   заданы низкой специфичностью (:where), поэтому свой вид экрана с двумя классами и больше их перебивает. */
+.v10-shell { --r: 14px; --r-sm: 10px; --r-lg: 14px; --card-x: 22px; --card-y: 20px; }
+@media (max-width: 520px) { .v10-shell { --card-x: 16px; --card-y: 16px; } }
+
+/* Блок: одна рамка, один отступ, одно скругление у карточки, секции и пустого состояния */
+.v10-shell :where(.card:not(.tight), .sec:not(.sec-flush), .state) { padding: var(--card-y) var(--card-x); border-radius: var(--r); }
+.v10-shell .sec-flush > .sec-head { padding: var(--card-y) var(--card-x) 0; }
+.v10-shell .state { border-style: solid; }
+.v10-shell .card.stack { align-content: start; }
+/* Рамка одна: блок внутри блока своей рамки не имеет */
+.v10-shell .card > :is(.card, .state), .v10-shell .card > .stack > :is(.card, .state) { padding: 0; border: 0; background: none; }
+
+/* Заголовки: блок 18, подзаголовок 16; метка и кнопка справа на одной линии с названием */
+.v10-shell h2 { font-size: 18px; letter-spacing: -.3px; }
+.v10-shell .card h3 { font-size: 16px; }
+.v10-shell :where(.panel-title, .sec-head, .cx-sum, .hint-h) { align-items: center; min-height: 28px; margin-bottom: 14px; }
+.v10-shell .stack > :is(.panel-title, .sec-head, .cx-sum, .hint-h) { margin-bottom: 0; }
+
+.v10-shell :is(.panel-title, .sec-head) > .hint-h { min-height: 0; margin-bottom: 0; }
+
+/* Список и таблица внутри блока: строки от края до края, без второй рамки */
+.v10-shell :is(.card, .sec, .card > .stack, .fresh-src) > :is(.list, .table-wrap) { margin-inline: calc(-1 * var(--card-x)); border-width: 1px 0; border-radius: 0; }
+.v10-shell :is(.card, .sec) > :is(.list, .table-wrap):last-child { margin-bottom: calc(-1 * var(--card-y)); border-bottom: 0; border-radius: 0 0 var(--r) var(--r); }
+.v10-shell :is(.card, .sec, .card > .stack, .fresh-src) > .table-wrap table.t :is(th, td):first-child { padding-left: var(--card-x); }
+.v10-shell :is(.card, .sec, .card > .stack, .fresh-src) > .table-wrap table.t :is(th, td):last-child { padding-right: var(--card-x); }
+.v10-shell table.t th, .v10-shell .arow-head { background: none; }
+.v10-shell .sec .stable :is(th, td):first-child { padding-left: 0; }
+.v10-shell .sec .stable :is(th, td):last-child { padding-right: 0; }
+
+/* Строка подключения, шага, канала и настройки: одна высота, один размер названия и пояснения */
+.v10-shell .cx-row { padding: 10px var(--card-x); min-height: 52px; }
+.v10-shell .cx-row .cx-name { font-size: 15px; font-weight: 500; line-height: 1.35; letter-spacing: 0; }
+.v10-shell .cx-row .cx-note { font-size: 14px; line-height: 1.4; }
+.v10-shell .cx-row .cx-note a { overflow-wrap: anywhere; }
+
+/* Плитки показателей: отдельные плитки на всех экранах, выбранная с синей рамкой */
+.v10-shell .kpi-grid { gap: 12px; border: 0; background: none; overflow: visible; }
+.v10-shell .kpi { margin: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.v10-shell .kpi[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--surface); }
+.v10-shell .kpi[aria-pressed="true"]::before { content: none; }
+
+/* Раскрытие: везде одна стрелка вместо треугольника браузера */
+.v10-shell summary { cursor: pointer; list-style: none; }
+.v10-shell summary::-webkit-details-marker { display: none; }
+.v10-shell summary:not(.set-head)::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 9px 2px 2px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.v10-shell details[open] > summary:not(.set-head)::before { transform: rotate(45deg); }
+.v10-shell .help-q > summary { justify-content: space-between; gap: 12px; }
+.v10-shell .help-q > summary::before { order: 1; margin: 0 3px 0 0; }
+
+/* Галочки и переключатели одного размера */
+.v10-shell :where(input[type="checkbox"], input[type="radio"]) { width: 18px; height: 18px; margin: 0; flex: none; accent-color: var(--accent); }
+.v10-shell .my-sites-page #my-sites-heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* кнопка «Добавить сайт» стоит в строке заголовка страницы */
+.v10-shell .my-sites-page { position: relative; }
+.v10-shell .my-sites-page .site-head { position: absolute; top: 0; right: 0; }
+/* Таблица в тексте статьи: ячейки с отступом и линиями, как остальные таблицы. */
+.v10-shell .article .table { width: 100%; border-collapse: collapse; }
+.v10-shell .article .table :is(th, td) { padding: 9px 14px; text-align: left; vertical-align: top; }
+.v10-shell .article .table tr + tr :is(th, td), .v10-shell .article .table tbody td { border-top: 1px solid var(--line); }

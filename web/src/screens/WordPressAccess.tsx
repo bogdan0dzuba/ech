@@ -224,7 +224,7 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
   return (
     <section className="card stack" aria-labelledby="wp-h">
       <div className="panel-title">
-        <h2 id="wp-h" style={{ fontSize: 18 }}>
+        <h2 id="wp-h">
           Доступ к сайту на WordPress
         </h2>
         {data && data.status === "connected" && <Badge tone="ok">Подключено</Badge>}

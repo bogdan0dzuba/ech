@@ -111,7 +111,7 @@ export default function SiteEdit() {
           ) : (
             <section className="card stack" aria-labelledby="se-perm">
               <div className="panel-title">
-                <h2 id="se-perm" style={{ fontSize: 18 }}>
+                <h2 id="se-perm">
                   Разрешение
                 </h2>
                 <Badge tone={data.enabled ? "ok" : undefined}>{data.enabled ? "Включено" : "Выключено"}</Badge>
@@ -152,7 +152,7 @@ export default function SiteEdit() {
 
           {data.available && owner && data.enabled && (
             <section className="card stack" aria-labelledby="se-new">
-              <h2 id="se-new" style={{ fontSize: 18 }}>
+              <h2 id="se-new">
                 Новая правка
               </h2>
               {posts.length === 0 ? (
@@ -205,7 +205,7 @@ export default function SiteEdit() {
 
           {data.edits.length > 0 && (
             <section className="stack" aria-labelledby="se-list">
-              <h2 id="se-list" style={{ fontSize: 18 }}>
+              <h2 id="se-list">
                 Правки
               </h2>
               {working && <Banner kind="info">Идет работа на сайте. Страница обновится сама.</Banner>}

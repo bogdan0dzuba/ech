@@ -737,7 +737,50 @@ describe("«Подключения» глазами сотрудника (Issue 
       await show({ ...mine, platform_role: "client" }, "/connect", { ...days, siteSummary });
       expect(order()[0]).toMatch(/^Подключено/);
       expect(siteSummary).not.toHaveBeenCalled();
-      expect(document.querySelector('[data-service="telegram"]')).toBeNull();
+      // каналы отдельным блоком строк: в счет «Подключено N из M» они не входят
+      expect(card("telegram").closest("section")!.querySelector("h2")!.textContent).toBe("Анонсы и отчет");
+    });
+
+    const tgState = (over: object) => vi.fn().mockResolvedValue({ status: "active", reason: null, bot: "echo_ai_bot", add_url: null, channel: "kuhni", channel_title: "Кухни", checked_at: null, pending: null, autopost: true, autopost_version: "1", site: null, consent_version: "", problem: null, ...over });
+    const found = { state: "found", expires_at: "2099-01-01T00:00:00Z", found_at: "2026-12-24T10:00:00Z", channel: "kuhni", channel_title: "Кухни", site: null };
+    it.each([
+      ["анонсы идут", {}, "Подключено", "Кухни (@kuhni)", false],
+      ["анонсы выключены", { autopost: false }, "Анонсы выключены", "Кухни (@kuhni)", false],
+      ["бот потерял право", { status: "needs_action", reason: "no_post_right" }, "Нужно действие", "Кухни (@kuhni)", true],
+      ["канал нашли, ждем ответа", { status: "none", channel: null, channel_title: null, pending: found }, "Нужно действие", "Нашли канал, ответьте, ваш ли он", true],
+      ["отключен с причиной", { status: "none", channel: null, channel_title: null, reason: "bot_removed" }, "Не подключено", "Анонсы статей, по желанию", true],
+      ["отключил сам клиент", { status: "none", channel: null, channel_title: null, reason: "client" }, "Не подключено", "Анонсы статей, по желанию", false],
+    ])("строка канала говорит правду, вопрос и причину клиент видит сразу: %s", async (_name, over, badge, note, opened) => {
+      for (const who of ["client", mine.platform_role] as const) {
+        await show({ ...mine, platform_role: who }, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getTelegramAccess: tgState(over) });
+        const line = card("telegram");
+        await waitFor(() => expect(line.querySelector(".badge")!.textContent).toBe(badge));
+        expect(line.querySelector(".cx-note")!.textContent).toBe(note);
+        expect(line.querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(!(opened && who === "client"));
+        cleanup();
+      }
+    });
+
+    it("канал не загрузился: клиент сразу видит ошибку и «Повторить», строка сотрудника свернута", async () => {
+      for (const who of ["client", mine.platform_role] as const) {
+        await show({ ...mine, platform_role: who }, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getTelegramAccess: vi.fn().mockRejectedValue(new Error("сбой")) });
+        await waitFor(() => expect(card("telegram").querySelector(".badge")!.textContent).toBe("Нет данных"));
+        expect(card("telegram").querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(who !== "client");
+        expect(card("telegram").textContent).toContain("Повторить");
+        cleanup();
+      }
+    });
+
+    it("ВКонтакте: выключенные анонсы и потерянный доступ видны в строке", async () => {
+      const vk = (over: object) => vi.fn().mockResolvedValue({ status: "active", reason: null, group: "Кухни", group_url: null, checked_at: null, autopost: true, available: true, consent_version: "", problem: null, ...over });
+      const client = { ...mine, platform_role: "client" as const };
+      await show(client, "/connect", { ...days, getVkAccess: vk({ autopost: false }) });
+      await waitFor(() => expect(card("vk").querySelector(".badge")!.textContent).toBe("Анонсы выключены"));
+      expect(card("vk").querySelector<HTMLElement>("#b-vk")!.hidden).toBe(true);
+      cleanup();
+      await show(client, "/connect", { ...days, getVkAccess: vk({ status: "needs_action", reason: "token_invalid" }) });
+      await waitFor(() => expect(card("vk").querySelector(".badge")!.textContent).toBe("Нужно действие"));
+      expect(card("vk").querySelector<HTMLElement>("#b-vk")!.hidden).toBe(false);
     });
 
     it("Telegram и ВКонтакте строками того же списка: состояние видно свернутым, карточка раскрывается на месте и по ссылке", async () => {
@@ -747,7 +790,6 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(tg.querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(true);
       await userEvent.click(within(tg).getByRole("button", { name: "Telegram-канал: открыть" }));
       expect(tg.querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(false);
-      expect(document.querySelector(".cx-social")).toBeNull();
       cleanup();
       await show(mine, "/connect#vk", { ...days, siteSummary: vi.fn(async () => row("ok", "run")) });
       await waitFor(() => expect(card("vk").querySelector<HTMLElement>("#b-vk")!.hidden).toBe(false));
@@ -805,9 +847,11 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(reportGroupShown({ ...mine, site: null })).toBe(false);
     });
 
-    it("клиент-владелец подключает группу карточкой рядом с каналом", async () => {
-      await show({ ...mine, platform_role: "client" }, "/connect", { ...days, siteReport: groups(chat({})) });
-      const box = document.querySelector<HTMLElement>(".cx-social #report-group")!;
+    it("клиент-владелец подключает группу строкой рядом с каналом, ссылка на канал раскрывает строку", async () => {
+      await show({ ...mine, platform_role: "client" }, "/connect#report-group", { ...days, siteReport: groups(chat({})) });
+      expect([...card("telegram").parentElement!.children].map((e) => e.getAttribute("data-service"))).toEqual(["telegram", "report-group", "vk"]);
+      expect(card("telegram").querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(true);
+      const box = card("report-group").querySelector<HTMLElement>("#b-report-group:not([hidden])")!;
       expect(await within(box).findByText("Группа «Кухни»")).toBeTruthy();
       expect(within(box).getByText("Подключена")).toBeTruthy();
       expect(within(box).getByRole("button", { name: "Подключить группу" })).toBeTruthy();

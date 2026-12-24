@@ -175,7 +175,7 @@ function Stepper({ current, done, trouble, skipped, steps, accessKey, onGo }: { 
 function NeedSite({ title, id, onSkip, onBack, skippable }: { title: string; id: string; skippable: boolean; onSkip: () => void; onBack: () => void }) {
   return (
     <section className="card stack" aria-labelledby={id}>
-      <h2 id={id} style={{ fontSize: 18 }}>
+      <h2 id={id}>
         {title}
       </h2>
       <QuickSite />
@@ -636,7 +636,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
 
         {step === "site" && (
           <form className="card stack" onSubmit={submitSite} noValidate aria-labelledby="s1">
-            <h2 id="s1" style={{ fontSize: 18 }}>
+            <h2 id="s1">
               Ваш сайт
             </h2>
             <div className="field">
@@ -715,7 +715,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
         {step === "metrika" && !me.site && <NeedSite id="s2" title="Яндекс Метрика" skippable onSkip={() => skip("metrika", "webmaster")} onBack={leave} />}
         {step === "metrika" && me.site && (
           <section className="card stack" aria-labelledby="s2">
-            <h2 id="s2" style={{ fontSize: 18 }}>
+            <h2 id="s2">
               Яндекс Метрика
             </h2>
             {(disc.status === "loading" || counterWait) && <LoadingBlock rows={2} label={counterWait ? LEAD_LOADING : "Ищем счетчики на подключенном Яндексе"} />}
@@ -833,7 +833,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
         {step === "webmaster" && !me.site && <NeedSite id="s3" title="Яндекс Вебмастер" skippable onSkip={() => skip("webmaster", afterWebmaster)} onBack={leave} />}
         {step === "webmaster" && me.site && (
           <section className="card stack" aria-labelledby="s3">
-            <h2 id="s3" style={{ fontSize: 18 }}>
+            <h2 id="s3">
               Яндекс Вебмастер
             </h2>
             {!rightsRead && me.membership_role === "owner" && me.site.webmaster_host_id && !ya?.scopes.includes("webmaster:verify") && (
@@ -981,7 +981,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
 
         {step === "done" && (
           <section className="card stack" aria-labelledby="s5">
-            <h2 id="s5" style={{ fontSize: 18 }}>
+            <h2 id="s5">
               Подключение сохранено
             </h2>
             <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>

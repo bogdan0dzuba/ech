@@ -222,11 +222,13 @@ unsetpub() { ( set -- unset-public "$1"; eval "$UNSET" ) 2>&1; }
 declare -A ok=( [ECHO_ADMIN_INVITE_MAIL]='on off' [ECHO_AI_PROBE_MODE]='off' [ECHO_BLOG_CNAME]='on off'
   [ECHO_CLIENT_DELETE_APPLY]='0' [ECHO_EMAIL_LOGIN]='on off' [ECHO_FIRST_COLLECT]='on off' [ECHO_FRESH_NUMBERS]='on off'
   [ECHO_GOOGLE_SCOPES]='gsc gsc,ga4' [ECHO_GOOGLE_SITE_ADD]='on off' [ECHO_INDEXNOW]='1 0' [ECHO_MAX_OWNED]='1 500 99999' [ECHO_METRIKA_WRITE]='on off' [ECHO_REPORT_MAIL]='on off'
+  [ECHO_PAGE_EDIT_SWEEP]='on off' [ECHO_PAGE_IMPROVE]='on off'
   [ECHO_SITE_AUTO_PLAN]='on off' [ECHO_SITE_PLAN_SWEEP]='on off' [ECHO_SITE_SETUP_SWEEP]='on off' [ECHO_WM_DETAILS]='on off'
   [ECHO_WM_QUERIES]='1 0' [ECHO_WM_QUERIES_EXPORT]='on off' [ECHO_YANDEX_ARTICLE_SEARCH]='on off' )
 declare -A no=( [ECHO_ADMIN_INVITE_MAIL]='1' [ECHO_AI_PROBE_MODE]='live fake on' [ECHO_BLOG_CNAME]='1'
   [ECHO_CLIENT_DELETE_APPLY]='1 on off' [ECHO_EMAIL_LOGIN]='OFF' [ECHO_FIRST_COLLECT]='0' [ECHO_FRESH_NUMBERS]='0'
   [ECHO_GOOGLE_SCOPES]='ga4' [ECHO_GOOGLE_SITE_ADD]='1 true' [ECHO_INDEXNOW]='on' [ECHO_MAX_OWNED]='0 100000' [ECHO_METRIKA_WRITE]='1' [ECHO_REPORT_MAIL]='1'
+  [ECHO_PAGE_EDIT_SWEEP]='0' [ECHO_PAGE_IMPROVE]='0'
   [ECHO_SITE_AUTO_PLAN]='no' [ECHO_SITE_PLAN_SWEEP]='0' [ECHO_SITE_SETUP_SWEEP]='0' [ECHO_WM_DETAILS]='0'
   [ECHO_WM_QUERIES]='on' [ECHO_WM_QUERIES_EXPORT]='1' [ECHO_YANDEX_ARTICLE_SEARCH]='1' )
 names=$(awk '{ print $1 }' <<< "$PUBLIC_SWITCHES")
@@ -300,6 +302,17 @@ ls -d "$ETC"/.api-public.* >/dev/null 2>&1 && fail "остался времен�
 blk() { sed -n '/^# BEGIN PUBLIC_SWITCHES$/,/^# END PUBLIC_SWITCHES$/p' "$1"; }
 [[ -n "$(blk "$here/redact-status.sh")" && "$(blk "$here/echo-ctl")" == "$(blk "$here/redact-status.sh")" ]] ||
   fail "перечень PUBLIC_SWITCHES в redact-status.sh отличается от echo-ctl"
+# каждый выключатель, который читает код (getenv и значение on, off, 1 или 0 в одной строке), есть в перечне: иначе в
+# документах он назван откатом, а поставить его на сервере нечем (Issue 1635). Исключения разобраны в перечне и в echo-ctl.
+app=$here/../app/echo_api
+if [[ -d $app ]]; then
+  code=$(grep -rhE --include='*.py' '(getenv|environ\.get)\("ECHO_[A-Z0-9_]+".*"(on|off|1|0)"' "$app" | grep -oE 'ECHO_[A-Z0-9_]+' | sort -u)
+  grep -qxF ECHO_PAGE_IMPROVE <<< "$code" || fail "выключатели в коде не найдены"
+  for n in $code; do
+    case $n in ECHO_SALES_WORKSPACE|ECHO_COMPANY_PROFILE|ECHO_COOKIE_SECURE|ECHO_YANDEX_EMAIL|ECHO_TILDA_SERVER) continue ;; esac
+    grep -qxF "$n" <<< "$names" || fail "$n читает код, а в PUBLIC_SWITCHES его нет"
+  done
+fi
 wf=$here/../.github/workflows/launch-api.yml
 if [[ -f $wf ]]; then
   wfopt() { sed -n "/^      $1:\$/,/^        required:/{s/^ *options: \[\(.*\)\]\$/\1/p}" "$wf" | sed "s/', /'\n/g; s/, /\n/g" | tr -d "' "; }

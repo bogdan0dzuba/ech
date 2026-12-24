@@ -21,7 +21,9 @@ MERGE_BLOCKING_TABLES = frozenset(
 
 
 def accounts(db: Session) -> list[FinAccount]:
-    return list(db.scalars(select(FinAccount).order_by(FinAccount.name, FinAccount.id)))
+    """Счета учета без скрытых: счет банка, который владелец решил не вести (bank_sync)."""
+    return list(db.scalars(select(FinAccount).where(FinAccount.hidden_at.is_(None))
+                           .order_by(FinAccount.name, FinAccount.id)))
 
 
 def client_has_finance_records(db: Session, client_id) -> bool:

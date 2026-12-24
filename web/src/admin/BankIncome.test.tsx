@@ -8,7 +8,7 @@ import { ApiRequestError, type Api, type BankIncome as Feed } from "../api/types
 import BankIncome, { bankProblem } from "./BankIncome";
 
 const off: Feed = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
-const saved: Feed = { ...off, configured: true, key_hint: "…6789", accounts: [{ name: "Копилка", last4: "2222", error: null }] };
+const saved: Feed = { ...off, configured: true, key_hint: "…6789", accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: true }] };
 const on: Feed = { ...saved, linked: true, ok_at: "2026-12-24T10:00:00Z" };
 const CODE = { link: "https://t.me/echo_bot?start=bank-AbCdEfGhIjKlMnOpQrStUv", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
 
@@ -79,7 +79,7 @@ describe("админка: приходы на счет", () => {
   });
 
   it("счет с пометкой говорит, что именно не так", async () => {
-    const accounts = [["Р", "1111", "refused"], ["Б", "2222", "bad_answer"], ["Налог", "", "refused"], ["С", "3333", "missing"]].map(([name, last4, error]) => ({ name, last4, error }));
+    const accounts = [["Р", "1111", "refused"], ["Б", "2222", "bad_answer"], ["Налог", "", "refused"], ["С", "3333", "missing"]].map(([name, last4, error]) => ({ key: name, name, last4, error, picked: true }));
     await show({ setBankToken: vi.fn().mockResolvedValue({ ...saved, accounts, checked: { incomes: 0, unclear: 0, shape: "выписка {rows:number}" } }) });
     await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "t.token-0123456789-abc");
     await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
@@ -99,7 +99,7 @@ describe("админка: приходы на счет", () => {
 
   it("имя плательщика выключено, включается галочкой; отключение спрашивает", async () => {
     const api = await show({ getBankIncome: vi.fn().mockResolvedValue(on) });
-    const box = screen.getByRole("checkbox") as HTMLInputElement;
+    const box = screen.getByRole("checkbox", { name: /Писать, кто заплатил/ }) as HTMLInputElement;
     expect(box.checked).toBe(false);
     await userEvent.click(box);
     expect(api.setBankShowPayer).toHaveBeenCalledWith(true);
@@ -111,13 +111,30 @@ describe("админка: приходы на счет", () => {
   it("экран открывается с настоящим ответом сервера: checked в нем есть только после сохранения токена", async () => {
     // тела ответов bank_income.view и set_token, без демо-API: он этот разбор обходит
     const empty = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
-    const filled = { ...empty, configured: true, key_hint: "…6789", accounts: [{ name: "Копилка", last4: "2222", error: null }] };
+    const filled = { ...empty, configured: true, key_hint: "…6789", accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: true }] };
     const checked = { incomes: 4, unclear: 0, shape: "" };
     const answers = [empty, filled, { ...filled, checked }];
     const api = createHttpApi("https://api.example", (async () => new Response(JSON.stringify(answers.shift()), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch);
     expect(await api.getBankIncome()).toEqual(empty);
     expect(await api.getBankIncome()).toEqual(filled);
     expect(await api.setBankToken("t.token-0123456789-abc")).toEqual({ ...filled, checked });
+  });
+
+  it("можно вести только один счет, без счетов не сохранить", async () => {
+    const accounts = ["Налог", "ECHO AI", "Лида"].map((name, i) => ({ key: `k${i}`, name, last4: `000${i}`, error: i === 2 ? "refused" : null, picked: true }));
+    const setBankAccounts = vi.fn(async (keys: string[]) => ({ ...saved, accounts: accounts.map((a) => ({ ...a, picked: keys.includes(a.key) })) }));
+    await show({ getBankIncome: vi.fn().mockResolvedValue({ ...saved, accounts }), setBankAccounts });
+    const box = (name: RegExp) => screen.getByRole("checkbox", { name }) as HTMLInputElement;
+    await screen.findByText(/Лида, …0002 \(банк не дает/);
+    expect(screen.queryByRole("button", { name: "Сохранить выбор" })).toBeNull();
+    for (const name of [/Налог/, /ECHO AI/, /Лида/]) await userEvent.click(box(name));
+    expect((screen.getByRole("button", { name: "Сохранить выбор" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(box(/ECHO AI/));
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить выбор" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Сохранить выбор" })).toBeNull());
+    expect(setBankAccounts).toHaveBeenCalledWith(["k1"]);
+    expect([box(/Налог/).checked, box(/ECHO AI/).checked, box(/Лида/).checked]).toEqual([false, true, false]);
+    expect(screen.queryByText(/банк не дает/)).toBeNull();
   });
 
   it("чужой вид ответа сервера не принимается", () => {

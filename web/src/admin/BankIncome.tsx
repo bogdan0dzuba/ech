@@ -47,6 +47,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   const [token, setToken] = useState("");
   const [code, setCode] = useState<{ link: string; expires_at: string } | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
+  const [pick, setPick] = useState<string[] | null>(null); // несохраненные галочки счетов
   const [checked, setChecked] = useState<Feed["checked"] | null>(null);
 
   const load = useCallback(async () => {
@@ -108,11 +109,15 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
       setEditing(false);
       setFeed(f);
       setChecked(f.checked ?? null);
+      setPick(null);
       toast("Токен банка сохранен");
     });
   };
 
   const problem = feed ? bankProblem(feed) : null;
+  const saved = (feed?.accounts ?? []).filter((a) => a.picked).map((a) => a.key);
+  const picked = pick ?? saved;
+  const pickChanged = picked.length !== saved.length || picked.some((k) => !saved.includes(k));
   const on = feed?.configured === true && feed.linked;
   const showForm = feed !== null && (!feed.configured || editing);
   return (
@@ -121,7 +126,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
         <h2 id="bi-h">Приходы на счет</h2>
         {feed && <Badge tone={problem ? "crit" : on ? "ok" : undefined}>{problem ? "Есть ошибка" : on ? "Включены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Когда на счет компании в Т-Банке приходят деньги, бот пишет вам в личные сообщения. Свои переводы не считаются. Приходы и расходы по счетам сами попадают в <Link to="/admin/finance">«Финансы»</Link>: их видит и сотрудник, которому открыт этот раздел.</p>
+      <p className="small muted">Когда на счет компании в Т-Банке приходят деньги, бот пишет вам в личные сообщения. Переводы между своими счетами не считаются. Приходы и расходы по выбранным счетам сами попадают в <Link to="/admin/finance">«Финансы»</Link>: их видит и сотрудник, которому открыт этот раздел.</p>
       {loadError && (
         <Banner kind="warn">
           {loadError} <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button>
@@ -133,14 +138,35 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
 
       {feed?.configured && (
         <>
-          <ul className="small">
-            {feed.accounts.map((a, i) => (
-              <li key={i}>
-                {a.name}{a.last4 && `, …${a.last4}`}
-                {a.error && ` (${accountProblem(a)})`}
-              </li>
+          <fieldset className="stack plain-set">
+            <legend className="small muted">Какие счета вести</legend>
+            {feed.accounts.map((a) => (
+              <label className="check-row" key={a.key}>
+                <input type="checkbox" checked={picked.includes(a.key)} disabled={busy}
+                  onChange={(e) => setPick(e.target.checked ? [...picked, a.key] : picked.filter((k) => k !== a.key))} />
+                <span>
+                  {a.name}{a.last4 && `, …${a.last4}`}
+                  {a.picked && a.error && ` (${accountProblem(a)})`}
+                </span>
+              </label>
             ))}
-          </ul>
+          </fieldset>
+          {pickChanged && (
+            <div className="stack">
+              <p className="small muted">Счета без галочки не читаем: о приходах на них бот не пишет, их операции уйдут из «Финансов» за несколько минут. Поставите галочку снова, операции вернутся вместе с вашей разметкой.</p>
+              <div className="row">
+                <button type="button" className="btn admin sm" disabled={busy || picked.length === 0} onClick={() => void act(async () => {
+                  const f = await api.setBankAccounts(picked);
+                  if (!alive.current) return;
+                  setFeed(f);
+                  setPick(null);
+                  setChecked(null);
+                  toast("Выбор счетов сохранен");
+                })}>Сохранить выбор</button>
+                <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setPick(null)}>Отмена</button>
+              </div>
+            </div>
+          )}
           {checked && (
             <Banner kind={checked.shape ? "warn" : "info"}>
               Проверка чтения: приходов за последние 7 дней {checked.incomes}. Сверьте с Т-Бизнесом, свои переводы не считаются.

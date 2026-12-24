@@ -1132,7 +1132,8 @@ export interface BankIncome {
   show_payer: boolean;
   error: string | null;
   ok_at: string | null;
-  accounts: { name: string; last4: string; error: string | null }[];
+  /** picked: счет ведем (сообщения и «Финансы»). */
+  accounts: { key: string; name: string; last4: string; error: string | null; picked: boolean }[];
   /** Только в ответе на сохранение токена: что бот прочитал за неделю. shape: вид непонятого, без значений. */
   checked?: { incomes: number; unclear: number; shape: string };
 }
@@ -4773,6 +4774,8 @@ export interface Api {
   getBankIncome(): Promise<BankIncome>;
   setBankToken(token: string): Promise<BankIncome>;
   setBankShowPayer(on: boolean): Promise<BankIncome>;
+  /** Какие счета вести: сообщения о приходах и «Финансы». keys: ключи из accounts. */
+  setBankAccounts(keys: string[]): Promise<BankIncome>;
   issueBankCode(): Promise<{ link: string; expires_at: string }>;
   testBankChat(): Promise<{ sent: boolean }>;
   removeBankIncome(): Promise<void>;

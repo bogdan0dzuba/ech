@@ -5077,8 +5077,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         key_hint: `…${token.slice(-4)}`,
         error: null,
         accounts: [
-          { name: "Расчетный счет", last4: "1111", error: null },
-          { name: "Копилка проекта", last4: "2222", error: null },
+          { key: "a1", name: "Расчетный счет", last4: "1111", error: null, picked: true },
+          { key: "a2", name: "Копилка проекта", last4: "2222", error: null, picked: true },
         ],
       };
       save();
@@ -5089,6 +5089,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       if (!state.bankIncome?.configured) throw new ApiRequestError("bank_not_configured", 409);
       state.bankIncome = { ...state.bankIncome, show_payer: on };
+      save();
+      return { ...state.bankIncome };
+    },
+    async setBankAccounts(keys: string[]) {
+      needFresh();
+      await delay(150);
+      const b = state.bankIncome;
+      if (!b?.configured) throw new ApiRequestError("bank_not_configured", 409);
+      if (!keys.length) throw new ApiRequestError("bad_accounts", 409);
+      state.bankIncome = { ...b, accounts: b.accounts.map((a) => ({ ...a, picked: keys.includes(a.key) })) };
       save();
       return { ...state.bankIncome };
     },

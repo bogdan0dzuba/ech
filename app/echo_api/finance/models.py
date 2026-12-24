@@ -57,6 +57,8 @@ class FinAccount(Base):
     bank_read_from: Mapped[date | None] = mapped_column(Date, nullable=True)  # с какого дня читать в следующий раз
     bank_error: Mapped[str | None] = mapped_column(String(32), nullable=True)
     bank_balance_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # остаток, который назвал банк
+    # владелец снял галочку со счета (bank_income.set_accounts): в отчетах его нет, операции помечены удаленными
+    hidden_at: Mapped[datetime | None] = _ts(nullable=True)
 
     @validates("opening_balance_minor", "bank_balance_minor")
     def _money(self, key, value):

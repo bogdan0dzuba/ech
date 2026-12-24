@@ -1368,3 +1368,127 @@ def test_consent_text_is_pinned():
     assert pe.PERMISSION_VERSION in src
     assert (pe.PERMISSION_VERSION, hashlib.sha256(block.encode()).hexdigest()) == (
         "2026-12-23.1", "c1555500021d248da80ba0769c90247aa1a3a909575770a4cbddc37cd4680903")
+
+
+# ---------- заголовок для поиска отдельно от заголовка статьи ----------
+H1 = "Кухни: полный разбор"
+
+
+def seo_env(st, seo, shown, key="seo_title", h1=H1):
+    """Файл с двумя заголовками. shown: какой ключ сборщик ставит в <title>."""
+    data = FILE.replace("title: 'Кухни'".encode(), ("title: '%s'\r\n%s: %s" % (h1, key, seo)).encode())
+    st.gh.foreign_file(PATH, data)
+
+    def head(url):
+        st.deps.seen.append(url)
+        if url in st.deps.heads:
+            return st.deps.heads[url]
+        got = pf.read(main_file(st), {"title": "title", "description": "description", "shown": shown})
+        return live_page.Head(live_page.OK, got["shown"].value + " | Сайт", got["description"].value,
+                              h1=got["title"].value)
+    st.deps.head = head
+    return data
+
+
+@pytest.mark.parametrize("key", pf.SEARCH_KEYS)
+def test_search_title_is_edited_apart_from_the_article_title(st, key):
+    data = seo_env(st, "Кухни на заказ, цены", key, key=key)
+    slot(st.db)
+    got = pe.read_page(st.db, client_id=st.cid, url=URL, deps=st.deps)
+    assert (got["title"], got["search_title"]) == ("Кухни на заказ, цены", True)
+    edit = propose(st, description=None)
+    assert edit.before_title == "Кухни на заказ, цены" and list(edit.after_tokens) == [key]
+    assert "Заголовок для поиска, было" in pe._pull_text(edit)[1]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified"
+    was, becomes = "%s: Кухни на заказ, цены" % key, '%s: "%s"' % (key, TITLE)
+    assert main_file(st) == data.replace(was.encode(), becomes.encode())
+    rollback(st, edit)
+    assert fresh(st, edit).status == "rolled_back" and main_file(st) == data
+
+
+@pytest.mark.parametrize("shown", ["title", "seo_title"])
+def test_equal_titles_change_together(st, shown):
+    """Какой из двух одинаковых заголовков показывает сайт, не видно: правка доходит при любом."""
+    data = seo_env(st, '"%s"' % H1, shown)
+    slot(st.db)
+    assert pe.read_page(st.db, client_id=st.cid, url=URL, deps=st.deps)["search_title"] is False
+    edit = propose(st)
+    assert sorted(edit.after_tokens) == ["description", "seo_title", "title"]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified"
+    assert main_file(st).count(('"%s"' % TITLE).encode()) == 2
+    rollback(st, edit)
+    assert main_file(st) == data
+
+
+def test_search_title_the_site_ignores_is_left_alone(st):
+    data = seo_env(st, "Совсем другое", "title")
+    edit = propose(st, description=None)
+    assert list(edit.after_tokens) == ["title"]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified" and "seo_title: Совсем другое".encode() in main_file(st)
+    assert data != main_file(st)
+
+
+@pytest.mark.parametrize("seo, h1, shown, names", [
+    ("Кухни на заказ", "Кухни", "seo_title", ["seo_title"]),  # заголовок статьи это часть показанного
+    ("Кухни", "Кухни на заказ", "title", ["title"]),
+])
+def test_one_title_inside_the_other(st, seo, h1, shown, names):
+    seo_env(st, seo, shown, h1=h1)
+    assert list(propose(st, description=None).after_tokens) == names
+
+
+def test_unclear_or_repeated_search_title_does_not_stop_the_usual_edit(st):
+    for bad in ("|\r\n  Кухни", "Одно\r\nseo_title: Другое"):
+        seo_env(st, bad, "title")
+        edit = propose(st, description=None)
+        assert list(edit.after_tokens) == ["title"]
+        pe.reject(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id)
+    seo_env(st, "Не показан", "title")
+    st.deps.heads[URL] = live_page.Head("ok", "Третий заголовок", "Старое описание")
+    refused("title_not_used", propose, st)
+
+
+def test_replaced_search_title_edit_is_recognised(st):
+    """Следующая правка того же ключа: прежнюю на странице уже не увидеть, ждать ее не надо."""
+    seo_env(st, "Кухни на заказ, цены", "seo_title")
+    first = propose(st, description=None)
+    old = live_page.Head("ok", "Кухни на заказ, цены", "Старое описание")
+    st.deps.heads[URL] = old
+    approve(st, first)
+    assert fresh(st, first).status == "merged"
+    st.deps.heads[URL] = live_page.Head("ok", TITLE, "Старое описание")
+    second = propose(st, title="Еще лучше", description=None)
+    st.deps.heads[URL] = old
+    approve(st, second)
+    assert (fresh(st, first).status, fresh(st, second).status) == ("replaced", "merged")
+
+
+def test_builder_mark_in_the_search_title_is_kept(st):
+    """Метка сборщика: на странице стоит заголовок статьи, правим его. Слово из метки на странице ничего не меняет."""
+    seo_env(st, '"{{title}}"', "title", h1="Title: что писать")
+    edit = propose(st, description=None)
+    assert list(edit.after_tokens) == ["title"]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified" and b'seo_title: "{{title}}"' in main_file(st)
+    st.gh.foreign_file(PATH, FILE.replace("title: 'Кухни'".encode(), 'title: Кухни\r\nseo_title: "{{title}}"'.encode()))
+    st.deps.heads[URL] = live_page.Head("ok", "Title", "Старое описание")
+    refused("title_not_used", propose, st, title="Новый")
+
+
+def test_search_title_edit_survives_the_next_edit_of_the_file(st):
+    """Следующая правка меняет описание: заголовок для поиска в файле прежний, его правку заменять нельзя."""
+    seo_env(st, "Кухни на заказ, цены", "seo_title")
+    first = propose(st, description=None)
+    st.deps.heads[URL] = live_page.Head("ok", "Кухни на заказ, цены", "Старое описание")
+    approve(st, first)
+    st.deps.heads[URL] = live_page.Head("ok", TITLE, "Старое описание")
+    second = propose(st, title=None)
+    st.deps.heads[URL] = live_page.Head("ok", "Кухни на заказ, цены", "Старое описание")
+    approve(st, second)
+    assert (fresh(st, first).status, fresh(st, second).status) == ("merged", "merged")
+    del st.deps.heads[URL]
+    again(st, first)
+    assert (again(st, second).status, fresh(st, first).status) == ("verified", "verified")

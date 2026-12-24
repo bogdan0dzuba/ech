@@ -18,7 +18,7 @@ export const demoPageEdit = (over: Partial<PageEditState> = {}): PageEditState =
 
 export function demoReadPage(url: string): PageEditPage {
   if (!url.startsWith(SITE) || url.length <= SITE.length) throw new ApiRequestError("not_in_format", 422);
-  return { url, file_sha: "b".repeat(40), title: "Фасады", page_title: "Фасады | Пример", description: "Виды фасадов", description_editable: true };
+  return { url, file_sha: "b".repeat(40), title: "Фасады", page_title: "Фасады | Пример", description: "Виды фасадов", description_editable: true, search_title: false };
 }
 
 export const demoLinks = (url: string, source: string | null): PageLinkOptions => ({

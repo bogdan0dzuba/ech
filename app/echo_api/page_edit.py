@@ -212,6 +212,26 @@ def _keys(fmt: RepoFormat) -> dict[str, str]:
     return {ours: key for ours, key in fmt.fields if ours in page_file.LIMITS}
 
 
+def _edit_keys(keys: dict[str, str], tokens) -> dict[str, str]:
+    """Ключи шапки для этой правки: к обычным добавлен ключ заголовка для поиска, если правка его меняет."""
+    return {**keys, **{name: name for name in tokens if name in page_file.SEARCH_KEYS}}
+
+
+def _title_names(fields: dict, extra: dict, page_title: str) -> tuple[str, ...]:
+    """Какие ключи шапки задают `<title>` живой страницы. Пусто: заголовок задает не этот файл. Заголовок для поиска
+    совпадает с заголовком статьи: меняем оба, иначе по странице не понять, какой из них она показывает. Он другой и
+    стоит в `<title>`: меняем только его, заголовок самой статьи остается."""
+    same = live_page.norm_text
+    page, title = same(page_title), same(fields["title"].value)
+    shown = {key: same(f.value) for key, f in extra.items() if same(f.value) and same(f.value) in page}
+    other = [key for key, value in shown.items() if value != title and (title not in page or len(value) > len(title))]
+    if other:
+        longest = max(len(shown[key]) for key in other)
+        value = next(shown[key] for key in other if len(shown[key]) == longest)
+        return tuple(key for key in other if shown[key] == value)
+    return ("title", *(key for key, value in shown.items() if value == title)) if title in page else ()
+
+
 def enabled(db: Session, site_id) -> bool:
     row = db.get(PageEditSetting, site_id, populate_existing=True)
     return row is not None and row.enabled and row.version in OWNER_VERSIONS
@@ -411,14 +431,16 @@ def _read(db: Session, client_id, url: str, deps):
 
 
 def _read_now(db: Session, client_id, url: str, deps):
-    """Файл страницы и то, что она показывает сейчас: (формат, имя репозитория, адрес, slug, файл, поля, шапка).
-    Refused, если правка файла не меняла бы то, что видит поиск."""
+    """Файл страницы и то, что она показывает сейчас: (формат, имя репозитория, адрес, slug, файл, поля, ключи
+    заголовка, шапка). Поле title это заголовок, который видит поиск, оно может лежать под ключом заголовка для поиска
+    (_title_names). Refused, если правка файла не меняла бы то, что видит поиск."""
     _, fmt = _access(db, client_id)
     slug = slug_of(fmt, url)
     repo, name, fmt = _open(db, client_id, deps, write=False)
     try:
         page = repo.read(slug)
         fields = page_file.read(page.data, _keys(fmt))
+        extra = page_file.search_titles(page.data, _keys(fmt))
     except PageRepoError as e:
         raise Refused(e.code, 502 if e.transient else 409) from None
     except PageFileError as e:
@@ -431,9 +453,12 @@ def _read_now(db: Session, client_id, url: str, deps):
     head = deps.head(address)
     if head.state != live_page.OK:
         raise Refused("page_" + head.state, 502 if head.state == live_page.NOT_READY else 409)
-    if live_page.norm_text(fields["title"].value) not in live_page.norm_text(head.title):
+    names = _title_names(fields, extra, head.title)
+    if not names:
         raise Refused("title_not_used")
-    return fmt, name, address, slug, page, fields, head
+    fields = {**fields, **{key: extra[key] for key in names if key in extra}}
+    fields["title"] = fields[names[0]]
+    return fmt, name, address, slug, page, fields, names, head
 
 
 def _description_works(fields, head, keys) -> bool:
@@ -472,11 +497,11 @@ def ready(db: Session, client_id) -> bool:
 def read_page(db: Session, *, client_id, url: str, deps, staff: bool = False) -> dict:
     """Нынешние заголовок и описание страницы для формы. Ничего не пишет."""
     _require_on(db, client_id, staff)
-    fmt, _, address, _, page, fields, head = _read(db, client_id, url, deps)
+    fmt, _, address, _, page, fields, names, head = _read(db, client_id, url, deps)
     works = _description_works(fields, head, _keys(fmt))
     return {"url": address, "file_sha": page.blob, "title": fields["title"].value, "page_title": head.title[:500],
             "description": fields["description"].value if "description" in fields else None,
-            "description_editable": works}
+            "description_editable": works, "search_title": "title" not in names}
 
 
 def propose(db: Session, *, client_id, user_id, url: str, title: str | None, description: str | None, file_sha: str,
@@ -491,7 +516,7 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
                 for name, raw in (("title", title), ("description", description)) if raw is not None}
     except PageFileError as e:
         raise Refused(e.code, 422) from None
-    fmt, repo, address, slug, page, fields, head = _read(db, client_id, url, deps)
+    fmt, repo, address, slug, page, fields, names, head = _read(db, client_id, url, deps)
     if page.blob != file_sha:
         raise Refused("stale")
     same = live_page.norm_text
@@ -504,9 +529,10 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
     if "title" in want and same(want["title"]) in same(head.title) and same(want["title"]) not in same(
             fields["title"].value):
         raise Refused("title_not_used")  # страница уже показывает новый заголовок: он берется не из этого поля
-    tokens = {name: page_file.token_of(value) for name, value in want.items()}
+    tokens = {key: page_file.token_of(value) for name, value in want.items()
+              for key in (names if name == "title" else (name,))}
     try:
-        after = page_file.replace(page.data, _keys(fmt), tokens)
+        after = page_file.replace(page.data, _edit_keys(_keys(fmt), tokens), tokens)
     except PageFileError as e:
         raise Refused(e.code) from None
     before = {name: f.value for name, f in fields.items()}
@@ -515,7 +541,7 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
         path=page.path, before_title=before["title"], after_title=want.get("title", before["title"]),
         before_description=before.get("description"),
         after_description=want.get("description", before.get("description")),
-        before_tokens={name: fields[name].token if name in fields else None for name in want},
+        before_tokens={name: fields[name].token if name in fields else None for name in tokens},
         after_tokens=tokens, before_blob=page.blob, after_blob=blob_sha(after), mark=uuid.uuid4().hex,
         status="proposed", proposed_by=user_id, preview_sha="",
         expires_at=now() + PROPOSAL_TTL)
@@ -821,7 +847,7 @@ def _changed(e: PageEdit, data: bytes, keys) -> bytes:
     """Файл после правки e. PageFileError, если этот файл так изменить нельзя."""
     for link in e.links or ():
         data = (page_links.take if e.kind == "rollback" else page_links.put)(data, link["ops"])
-    return page_file.replace(data, keys, e.after_tokens) if e.after_tokens else data
+    return page_file.replace(data, _edit_keys(keys, e.after_tokens), e.after_tokens) if e.after_tokens else data
 
 
 def preview_sha(e: PageEdit) -> str:
@@ -1331,7 +1357,7 @@ def _holds(file, e: PageEdit, keys) -> bool:
     if file.blob == e.after_blob:
         return True
     try:
-        fields = page_file.read(file.data, keys) if e.after_tokens else {}
+        fields = page_file.read(file.data, _edit_keys(keys, e.after_tokens)) if e.after_tokens else {}
         linked = all(page_links.has(file.data, link["url"]) == (e.kind == "edit") for link in e.links or ())
     except PageFileError:
         return False
@@ -1364,7 +1390,8 @@ def _pull_text(e: PageEdit) -> tuple[str, str]:
     lines = ["Echo AI возвращает прежние заголовок и описание страницы." if back else
              "Echo AI меняет заголовок и описание вышедшей страницы. " + AGREED,
              "", "Страница: %s" % e.url, "Файл: `%s`" % e.path, ""]
-    for label, was, becomes in (("Заголовок", e.before_title, e.after_title),
+    heading = "Заголовок" if "title" in e.after_tokens else "Заголовок для поиска"
+    for label, was, becomes in ((heading, e.before_title, e.after_title),
                                 ("Описание", e.before_description, e.after_description)):
         if was != becomes:
             lines += ["%s, было: %s" % (label, _quote(was)), "%s, станет: %s" % (label, _quote(becomes)), ""]

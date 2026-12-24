@@ -2622,7 +2622,7 @@ export function normalizePageLinks(raw: unknown): PageLinkOptions {
 function normalizePageEditPage(raw: unknown): PageEditPage {
   const r = asObj(raw);
   if (typeof r.title !== "string" || typeof r.file_sha !== "string" || !httpUrl(r.url)) throw new ApiRequestError("bad_response", 502);
-  return { url: str(r.url), file_sha: r.file_sha, title: r.title, page_title: str(r.page_title), description: strOrNull(r.description), description_editable: r.description_editable === true };
+  return { url: str(r.url), file_sha: r.file_sha, title: r.title, page_title: str(r.page_title), description: strOrNull(r.description), description_editable: r.description_editable === true, search_title: r.search_title === true };
 }
 
 /** Визиты и заявки по источнику. Битая строка пропускается; неизвестный статус = no_data без строк. */

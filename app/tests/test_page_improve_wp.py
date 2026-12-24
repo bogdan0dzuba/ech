@@ -7,7 +7,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from test_page_improve import BODY, numbers
 from test_page_improve import TITLE as NEW
 from test_page_improve import rows as rows_of
@@ -355,6 +355,8 @@ def test_people_do_not_decide_on_automatic_offers(st, monkeypatch):
         for fn in (se.approve, se.reject):
             assert refused(st.w.act, fn, edit, user=user, staff=staff) in ("not_proposed", "not_found")
         assert st.w.view(staff=staff)["edits"] == []
+        seen = se.edit_view(edit, True, staff)
+        assert (seen["can_approve"], seen["can_reject"]) == (False, False)
     # и наоборот: движок не берет чужое предложение
     mine = st.w.propose(url=OTHERS[0])
     assert refused(se.approve, st.db, client_id=st.cid, site=st.w.site, user_id=None, edit_id=mine.id,
@@ -476,6 +478,7 @@ def test_offer_for_our_article_goes_with_the_permission(st, monkeypatch):
     monkeypatch.setattr(iw, "approve", lambda *a: None)
     step(st)
     assert edits(st)[0].publication_id is not None
+    assert not any(e["edit_id"] for e in st.w.view(staff=False)["journal"])  # на сайт еще не писали: владелец не видит
     se.set_permission(st.db, client_id=st.cid, site=st.w.site, user_id=st.w.owner, on=True, seen=SITE)
     se.set_permission(st.db, client_id=st.cid, site=st.w.site, user_id=st.w.owner, on=False)
     assert edits(st)[0].status == "proposed"  # «Безопасная правка» это другое согласие
@@ -506,6 +509,15 @@ def test_our_own_article_is_improved_too(st):
     assert (edit.publication_id, edit.auto, edit.status, post["title"]["raw"]) == (row.id, True, "verified", NEW)
     assert not se.enabled(st.db, st.site)  # «Безопасная правка» выключена: ее согласие на другое
     assert [e["id"] for e in st.w.view(staff=False)["edits"]] == [str(edit.id)] and st.w.view()["edits"] == []
+
+
+def test_our_article_that_is_no_longer_published_is_left_alone(st):
+    post, row = published(st)
+    row.status = "unknown"
+    st.db.commit()
+    numbers(st, post["link"], 1000, 5, since=31)
+    step(st)
+    assert rows(st, post["link"])[0].reason == "not_ours"
 
 
 def test_article_of_two_projects_is_left_alone(st):
@@ -606,6 +618,7 @@ def test_post_edited_by_staff_is_not_measured_nor_changed(st):
     (lambda f: setattr(f, "plugin", 404), "plugin_needed"), (lambda f: setattr(f, "right", False), "no_right"),
     (lambda f: setattr(f, "fail_one", 500), "site_error")])
 def test_broken_site_is_asked_once_an_hour(st, breaks, code):
+    plugin = st.fake.plugin
     breaks(st.fake)
     step(st)
     found = list(st.db.scalars(select(PageImprove)))
@@ -613,6 +626,19 @@ def test_broken_site_is_asked_once_an_hour(st, breaks, code):
     n = len(st.fake.requests)
     step(st)
     assert len(st.fake.requests) == n
+    st.fake.plugin, st.fake.right, st.fake.fail_one = plugin, True, None
+    ago(st, 2)
+    step(st)
+    assert len(pi.tasks(st.db, st.cid)) == len(OTHERS) + 1  # дело было в сайте: через сутки просим и эту запись
+
+
+def test_no_access_and_closed_page(st):
+    st.fake.heads[URL] = live_page.Head(live_page.NOT_READY, "")
+    step(st)
+    assert rows(st)[0].reason == "page_" + live_page.NOT_READY
+    st.db.execute(delete(WpCredential))
+    st.db.commit()
+    assert held_off(iw.require_on, st.db, st.cid) == "no_access"
 
 
 def test_broken_site_is_not_read_for_every_ready_post(st):

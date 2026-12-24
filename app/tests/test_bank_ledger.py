@@ -28,19 +28,23 @@ def clean(db):
 
 
 class Bank(FakeBank):
-    """Плюс остаток счета, начало окна и повод вмешаться посреди чтения."""
+    """Плюс остаток счета, начало окна, непонятный ответ и повод вмешаться посреди чтения."""
 
     def __init__(self):
         super().__init__()
         self.balance = {}
-        self.on_statement = None
+        self.on_statement = self.on_accounts = None
+        self.garbled = None
 
     def __call__(self, path, headers):
         self.accounts = [{**a, **({"balance": {"balance": self.balance[a["accountNumber"]]}}
                                   if a["accountNumber"] in self.balance else {})} for a in self.accounts]
         if bank_api.STATEMENT_PATH in path and self.on_statement:
             self.on_statement()
-        return super().__call__(path, headers)
+        if path == bank_api.ACCOUNTS_PATH and self.on_accounts:
+            self.on_accounts()
+        status, body = super().__call__(path, headers)
+        return status, b"{}" if self.garbled and self.garbled in path else body
 
     def since(self, number):
         return [q["from"] for p, q in self.calls if p == bank_api.STATEMENT_PATH and q["accountNumber"] == number]
@@ -295,6 +299,30 @@ def test_one_refused_account_does_not_stop_the_other(db, bank):
     assert account(db).bank_error == "missing"
 
 
+@pytest.mark.parametrize("trouble", ["refused", "bad_answer", "currency", "number", "silence"])
+def test_account_never_read_makes_the_report_incomplete(db, bank, trouble):
+    bank.ops[RS] = [came("in")]
+    if trouble == "currency":
+        bank.accounts[1]["currency"] = ""
+    elif trouble == "number":
+        bank.accounts[1]["accountNumber"] = "40802"
+        bank.accounts.append(bank.accounts[1])  # два неотличимых счета это одна строка, а не сбой
+    elif trouble == "silence":  # до второго счета проход не дошел
+        bank.status[BOX] = 503
+    elif trouble == "refused":
+        bank.status[BOX] = 403
+    else:
+        bank.garbled = BOX
+    go(db, bank)
+    box = "Проект, без номера" if trouble == "number" else f"Проект, …{BOX[-4:]}"
+    for period in (day(1)[:4], day(1)[:7]):
+        report = reports.dds(db, reports.parse_period(period))
+        [rub] = report["currencies"]
+        assert (rub["complete"], rub["closing_minor"], rub["in_minor"]) == (False, None, 4500000)
+        names = {a["name"]: a["coverage"]["state"] for a in report["accounts"]}
+        assert names == {"Основной, …1111": "full", box: "none"}
+
+
 def test_failed_page_writes_nothing(db, bank):
     bank.page, bank.ops[RS] = 1, [came("a"), came("b")]
     real, seen = bank.__call__, []
@@ -320,7 +348,8 @@ def test_rejected_token_and_unreadable_key_are_named(db, bank):
     assert feed(db).ledger_error == "key_unreadable"
 
 
-def test_token_removed_during_reading_stops_the_pass(db, bank):
+@pytest.mark.parametrize("when", ["on_accounts", "on_statement"])
+def test_token_removed_during_reading_stops_the_pass(db, bank, when):
     bank.ops[RS] = [came("a")]
 
     def drop():
@@ -328,9 +357,10 @@ def test_token_removed_during_reading_stops_the_pass(db, bank):
             other.execute(text("DELETE FROM bank_feed"))
             other.commit()
 
-    bank.on_statement = drop
+    setattr(bank, when, drop)
     go(db, bank)
-    assert live(db) == [] and account(db) is None
+    assert live(db) == [] and db.scalars(select(FinImport)).all() == []
+    assert len(db.scalars(select(FinAccount)).all()) == (0 if when == "on_accounts" else 2)
 
 
 def test_day_read_before_its_end_is_not_covered(db, bank):
@@ -396,7 +426,12 @@ def test_broken_reading_does_not_stop_digests(db, bank, capsys, monkeypatch):
 def test_account_currency_must_be_known_and_stay_the_same(db, bank):
     bank.accounts[1]["currency"] = "000"
     go(db, bank)
-    assert account(db, BOX) is None and feed(db).ledger_error == "account"
+    box = account(db, BOX)
+    assert (box.currency, box.bank_error, box.bank_read_at, feed(db).ledger_error) == ("RUB", "bad_answer", None,
+                                                                                    "account")
+    bank.accounts[1]["currency"] = "840"
+    go(db, bank)
+    assert (account(db, BOX).currency, account(db, BOX).bank_error) == ("USD", None)
     bank.accounts[0]["currency"], bank.ops[RS] = "840", [came("in")]
     go(db, bank)
     assert live(db) == [] and account(db).bank_error == "bad_answer"

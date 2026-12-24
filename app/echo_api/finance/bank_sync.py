@@ -71,6 +71,8 @@ def _run(db: Session, transport) -> Counter:
     error = None
     try:
         accounts = api.accounts()
+        if not _open(db, sealed, accounts):
+            return counts
         read = dict(db.execute(select(FinAccount.bank_key, FinAccount.bank_read_at)
                                .where(FinAccount.bank_key.is_not(None))).all())
         db.commit()
@@ -115,9 +117,35 @@ def _minor(amount: Optional[Decimal]) -> Optional[int]:
     return int(value) if value is not None and value == value.to_integral_value() and abs(value) < 2**62 else None
 
 
+def _currency(account: Account) -> str:
+    return CURRENCIES.get(account.currency, account.currency)
+
+
+def _open(db: Session, sealed: bytes, accounts: list[Account]) -> bool:
+    """Завести новые счета до чтения выписок: счет, который банк не дал прочитать, виден в отчетах без выписок, и они
+    неполные. Валюту не поняли: пока рубли, поправит первое чтение. False: токен уже сменили или стерли."""
+    if db.scalar(select(BankFeed.token_enc)) != sealed:
+        db.rollback()
+        return False
+    known = set(db.scalars(select(FinAccount.bank_key).where(FinAccount.bank_key.is_not(None))))
+    for account in accounts:
+        key, currency, last4 = bank_income.account_key(account), _currency(account), account.number[-4:]
+        if key in known:
+            continue
+        known.add(key)
+        fin = FinAccount(name=f"{clean(account.name, 60) or 'Счет'}, {'…' + last4 if last4 else 'без номера'}",
+                         kind="bank", currency=currency if reports.CURRENCY_CODE.fullmatch(currency) else "RUB",
+                         opening_balance_minor=0, bank_key=key, bank_last4=last4)
+        db.add(fin)
+        db.flush()
+        access.audit(db, None, "finance.account_create", fin.id)
+    db.commit()
+    return True
+
+
 def _account(db: Session, api: BankApi, sealed: bytes, account: Account, own: frozenset[str], moment: datetime,
              counts: Counter) -> bool:
-    key, currency = bank_income.account_key(account), CURRENCIES.get(account.currency, account.currency)
+    key, currency = bank_income.account_key(account), _currency(account)
     if not reports.CURRENCY_CODE.fullmatch(currency):
         raise BankError("bad_answer")
     start = db.scalar(select(FinAccount.bank_read_from).where(FinAccount.bank_key == key)) or LEDGER_FROM
@@ -139,15 +167,10 @@ def _account(db: Session, api: BankApi, sealed: bytes, account: Account, own: fr
         db.rollback()
         return False
     transfer = categories.transfer(db)
-    fin = db.scalar(select(FinAccount).where(FinAccount.bank_key == key).with_for_update()
-                    .execution_options(populate_existing=True))
-    if fin is None:
-        name = clean(account.name, 60) or "Счет"
-        fin = FinAccount(name=f"{name}, …{account.number[-4:]}", kind="bank", currency=currency,
-                         opening_balance_minor=0, bank_key=key, bank_last4=account.number[-4:])
-        db.add(fin)
-        db.flush()
-        access.audit(db, None, "finance.account_create", fin.id)
+    fin = db.scalars(select(FinAccount).where(FinAccount.bank_key == key).with_for_update()
+                     .execution_options(populate_existing=True)).one()
+    if fin.bank_read_at is None:
+        fin.currency = currency
     elif fin.currency != currency:
         raise BankError("bad_answer")
     added, removed = _reconcile(db, fin, ops, start, transfer, own, moment)

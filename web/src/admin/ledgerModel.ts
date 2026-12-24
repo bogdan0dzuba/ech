@@ -227,7 +227,7 @@ export function ledgerErrorText(e: unknown): string {
       case "file_changed":
         return "Файл импорта на сервере недоступен. Отмените импорт и загрузите файл заново.";
       case "bank_account":
-        return "Операции этого счета приходят из банка сами: файл добавил бы их второй раз.";
+        return "Этот счет ведет банк: файл добавил бы операции второй раз. Так и после отключения банка.";
       case "bank_import":
         return "Эти операции пришли из банка, отменить их нельзя: следующее чтение вернуло бы их.";
       case "bad_filter":
@@ -253,7 +253,7 @@ export function bankReadProblem(bank: FinOverview["bank"]): string | null {
     case "key_unreadable":
       return "Сохраненный токен банка не читается. Его заново вставляет суперадмин: «Telegram-бот», «Приходы на счет».";
     case "account":
-      return "Операции прочитаны не по всем счетам: причина указана у счета. Счет, которого в таблице нет, банк еще ни разу не дал прочитать.";
+      return "Операции прочитаны не по всем счетам: причина указана у счета. Пока счет не прочитан, отчеты неполные.";
     default:
       return "Банк ответил не так, как мы ждем: операции не обновились. Напишите разработчику.";
   }
@@ -263,7 +263,7 @@ export function bankReadProblem(bank: FinOverview["bank"]): string | null {
 export function bankAccountProblem(bank: FinAccountBank): string | null {
   if (!bank.error) return null;
   if (bank.error === "missing") return "счета больше нет в ответе банка, операции не обновляются";
-  if (bank.error === "bad_answer") return "часть операций не разобрали, данные неполные";
+  if (bank.error === "bad_answer") return "ответ банка или часть операций не разобрали, данные неполные";
   return "банк не дает выписку по этому счету";
 }
 

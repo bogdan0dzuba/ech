@@ -11,7 +11,20 @@ import pytest
 from fake_github import TOKEN
 from helpers import sign_in
 from sqlalchemy import delete, func, select, update
-from test_page_edit import PATH, SEEN, SITE, TITLE, URL, Deps, H, fresh, main_file, make_env, slot
+from test_page_edit import (
+    PATH,
+    SEEN,
+    SITE,
+    TITLE,
+    URL,
+    Deps,
+    H,
+    fresh,
+    main_file,
+    make_env,
+    slot,
+    told_only_about_articles,  # noqa: F401 - фикстура для всех тестов файла
+)
 from test_page_edit import propose as human_propose
 
 from echo_api import connections, page_trials, page_watch, page_watch_gate, repo_access, support

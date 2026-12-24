@@ -8,7 +8,16 @@ import pytest
 from fake_github import REPO
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text, update
-from test_page_edit import SEEN, URL, again, approve, make_env, propose, refused
+from test_page_edit import (
+    SEEN,
+    URL,
+    again,
+    approve,
+    make_env,
+    propose,
+    refused,
+    told_only_about_articles,  # noqa: F401 - фикстура для всех тестов файла
+)
 from test_page_merge import Env as MergeEnv
 from test_repo_reach import NOW, Repo, article, deleted, edited
 from test_site_repo_publisher import FORMAT, SITE

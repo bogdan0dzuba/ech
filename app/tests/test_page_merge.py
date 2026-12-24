@@ -15,7 +15,7 @@ from fake_github import REPO, TOKEN, FakeGitHub
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import delete, select, text, update
-from test_page_edit import SEEN, refused, slot
+from test_page_edit import SEEN, refused, slot, told_only_about_articles  # noqa: F401 - фикстура для всего файла
 from test_publisher import make_client, new_article, pub
 from test_site_repo_publisher import FORMAT, SITE, setup_client
 

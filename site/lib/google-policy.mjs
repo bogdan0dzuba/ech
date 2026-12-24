@@ -39,7 +39,7 @@ export function googlePolicy(email) {
 <li>При добавлении сайта: адрес, код подтверждения, ход работы и запись в журнале о том, что сайт подтвержден и добавлен.</li>
 </ul>
 <h3>Зачем</h3>
-<p>Чтобы показать результат вашего сайта в Google: в кабинете и отчетах в нем, с источником и датой, и подсказать, какие страницы исправить и на какие поставить ссылки. Если в проекте включен запрет новых статей при малой доле страниц в Google, по этим данным мы приостанавливаем выпуск. Если вы отдельно разрешили Echo AI самому менять заголовки и описания слабых страниц, по этим данным мы выбираем такие страницы, сравниваем показы и клики до и после правки и возвращаем прежнее, если стало хуже. Другого применения у данных Google нет.</p>
+<p>Чтобы показать результат вашего сайта в Google: в кабинете и отчетах в нем, с источником и датой, и подсказать, какие страницы исправить и на какие поставить ссылки. Если в проекте включен запрет новых статей при малой доле страниц в Google, по этим данным мы приостанавливаем выпуск. Если вы разрешили Echo AI самому менять заголовки и описания слабых страниц (при подключении сайта, где об этом сказано, или отдельно), по этим данным мы выбираем такие страницы, сравниваем показы и клики до и после правки и возвращаем прежнее, если стало хуже. Другого применения у данных Google нет.</p>
 <h3>Кто видит данные</h3>
 <ul class="check">
 <li>Участники вашего проекта в кабинете.</li>
@@ -94,7 +94,7 @@ export function googlePolicy(email) {
 <li>When we add a website: its address, the verification tag, the progress, and a log record that the website was verified and added.</li>
 </ul>
 <h3>Why</h3>
-<p>To show how your website performs in Google, in the dashboard and the reports in it, with the source and date, and to suggest which pages to fix and which pages need links. If the project has the option to pause new articles while few pages are in Google turned on, we use this data to pause publishing. If you have separately allowed Echo AI to change titles and descriptions of weak pages on its own, we use this data to select such pages, compare impressions and clicks before and after the edit, and restore the previous text if the results got worse. We use Google user data for nothing else.</p>
+<p>To show how your website performs in Google, in the dashboard and the reports in it, with the source and date, and to suggest which pages to fix and which pages need links. If the project has the option to pause new articles while few pages are in Google turned on, we use this data to pause publishing. If you have allowed Echo AI to change titles and descriptions of weak pages on its own (when connecting your website, where this is stated, or separately), we use this data to select such pages, compare impressions and clicks before and after the edit, and restore the previous text if the results got worse. We use Google user data for nothing else.</p>
 <h3>Who can see the data</h3>
 <ul class="check">
 <li>Members of your project in the dashboard.</li>

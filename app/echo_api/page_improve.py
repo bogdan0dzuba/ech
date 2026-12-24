@@ -45,11 +45,11 @@ from echo_api.collect_run import run_lock
 from echo_api.models import (
     AuditLog,
     PageEdit,
-    PageEditSetting,
     PageImprove,
     PageTask,
     PageWatch,
     PageWatchPage,
+    RepoAccess,
     Site,
     SiteEdit,
     SiteIndexPage,
@@ -814,8 +814,7 @@ def one_site(db: Session, client_id, deps=None, runner=None, wp: improve_wp.Deps
 
 
 def _clients(db: Session) -> list:
-    allowed = select(PageEditSetting.client_id).where(PageEditSetting.enabled,
-                                                      PageEditSetting.version == pe.PERMISSION_VERSION)
+    allowed = select(RepoAccess.client_id)  # можно ли править, решает one_site: это включает само подключение
     begun = select(PageImprove.client_id).where(PageImprove.status.in_(ACTIVE))
     return sorted(set(db.scalars(allowed)) | set(db.scalars(improve_wp.clients())) | set(db.scalars(begun)), key=str)
 

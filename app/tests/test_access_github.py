@@ -274,8 +274,8 @@ def test_link_consent_is_the_cabinet_consent():
     выключает сотрудник). Правка любого текста требует новой версии: хеш закреплен."""
     block = TS.read_text(encoding="utf-8").split("// app-consent-text:begin")[1].split("// app-consent-text:end")[0]
     lines = [json.loads(m) for m in re.findall(r'^\s+("(?:[^"\\]|\\.)*"),$', block, re.M)]
-    assert len(lines) == len(ag.CONSENT_RISKS) == 10
-    assert [i for i, (a, b) in enumerate(zip(lines, ag.CONSENT_RISKS)) if a != b] == [1, 5]
+    assert len(lines) == len(ag.CONSENT_RISKS) == 12
+    assert [i for i, (a, b) in enumerate(zip(lines, ag.CONSENT_RISKS)) if a != b] == [1, 5, 7]
     # каждое место, где ищем адрес сайта, названо; начало пункта то же, что в кабинете
     for name in ("Website", "CNAME", ".echo-ai.json", "package.json", "robots.txt", "карту сайта", "главную страницу"):
         assert name in ag.CONSENT_RISKS[1]
@@ -283,7 +283,7 @@ def test_link_consent_is_the_cabinet_consent():
     label = json.loads(re.search(r'APP_CONSENT_LABEL = (".*");', block)[1])
     assert ag.CONSENT_LABEL.startswith(label.split(" Выключить слияние")[0])
     digest = hashlib.sha256("\n".join((*ag.CONSENT_RISKS, ag.CONSENT_LABEL)).encode()).hexdigest()[:16]
-    assert (repo_access.LINK_CONSENT_VERSION, digest) == ("2026-12-24.link1", "8393647d1f229ade")
+    assert (repo_access.LINK_CONSENT_VERSION, digest) == ("2026-12-25.link1", "f788977f122266b8")
 
 
 def test_link_text_does_not_open_the_cabinet_and_back(web, owner, phone, fake, db):  # noqa: F811

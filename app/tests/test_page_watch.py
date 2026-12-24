@@ -1336,6 +1336,7 @@ def test_stall_must_be_proven_whatever_the_rest_is(cid, ggw, web, db, rest, held
         db.execute(update(PageWatchPage).where(PageWatchPage.bucket == pw.INDEXED).values(bucket=None))
         db.execute(update(PageWatch).values(auto_state=None))
         db.commit()
+        pw._key_share(db, cid)  # на сервере клиента раньше page_watch берет _write (Issue #1514)
         pw._evaluate(db, row(db, cid), now())
         db.commit()
         assert row(db, cid).gate_reason == "unchecked"

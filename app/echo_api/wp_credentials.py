@@ -340,8 +340,8 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
          attempt: int | None = None, link_valid=None):
     """Сохранить проверенный доступ (result.problem is None). Заменяет прежний доступ клиента целиком.
 
-    Строка site блокируется первой (тот же порядок, что в PUT /api/site: site, затем wp_credential) и хост сверяется
-    под блокировкой: смена сайта либо закончилась до сверки (SiteChanged), либо ждет и потом сотрет этот доступ.
+    Порядок строк как в PUT /api/site: человек, клиент, site, затем wp_credential. Хост сверяется
+    под блокировкой site: смена сайта либо закончилась до сверки (SiteChanged), либо ждет и потом сотрет этот доступ.
     attempt: номер попытки, взятый до обращения к сайту; доступ с тех пор меняли: Superseded. None: ждать было
     нечего, номер берется здесь же под блокировкой.
     link_valid(db): доступ дают по ссылке клиента (`access_site`): ссылка еще действует. Работающий доступ ссылка не
@@ -354,6 +354,8 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     if link_valid is not None and not link_valid(db):
         db.rollback()
         raise LinkClosed("invalid_link")
+    if user_id is None:  # с человеком клиента уже взял lock_owner
+        _lock_client(db, client_id)
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                      .execution_options(populate_existing=True))
     if site is None or not same_site(site_url, site.url):

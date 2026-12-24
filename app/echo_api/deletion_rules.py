@@ -163,6 +163,8 @@ DELETION_RULES: dict[str, Rule] = {
     "team_alert_chat": Rule(NOT_CLIENT_DATA, "К", "чат оповещений команды Echo AI (решение 1228)"),
     "bank_feed": Rule(NOT_CLIENT_DATA, "К", "токен банка компании и чат для сообщений о приходах (Issue #1595)"),
     "bank_income_seen": Rule(NOT_CLIENT_DATA, "К", "sha256 показанных поступлений, 60 дней (Issue #1595)"),
+    "staff_chat": Rule(NOT_CLIENT_DATA, "К", "личный чат сотрудника для диагностики сайтов"),
+    "staff_audit_send": Rule(NOT_CLIENT_DATA, "К", "просьбы сотрудников прислать отчет, живут вместе с отчетом"),
     "platform_setting": Rule(NOT_CLIENT_DATA, "К", "настройки платформы"),
     "publisher_guard": Rule(NOT_CLIENT_DATA, "К", "запрет публикатора после восстановления"),
     "restore_unaccepted": Rule(NOT_CLIENT_DATA, "К", "статьи, не принятые импортом при запрете: sha256 имени, "

@@ -1632,6 +1632,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "s1", domain: "ventprom.example", status: "done", site_status: "ok", by: "Анна", created_at: "2026-12-10T09:10:00Z", checked_at: "2026-12-10T09:11:00Z", pages_checked: null, pages_total: null, error: null, pdf: true },
     { id: "s0", domain: "closed-site.example", status: "done", site_status: "unavailable", by: "Анна", created_at: "2026-12-10T08:00:00Z", checked_at: "2026-12-10T08:01:00Z", pages_checked: null, pages_total: null, error: null, pdf: false },
   ];
+  let demoSiteBot = { linked: false, code_pending: false };
   const leadCounts = () => ({
     new: demoLeads.filter((l) => l.status === "new").length,
     in_work: demoLeads.filter((l) => l.status === "in_work").length,
@@ -4312,6 +4313,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSiteAuditPdf() {
       needAdmin();
       throw new ApiRequestError("demo_pdf", 409);
+    },
+    async getSiteBot() {
+      needAdmin();
+      await delay(120);
+      if (demoSiteBot.code_pending) demoSiteBot = { linked: true, code_pending: false };
+      return { ...demoSiteBot };
+    },
+    async issueSiteBotCode() {
+      needAdmin();
+      await delay(120);
+      demoSiteBot.code_pending = true;
+      return { link: "https://t.me/echo_demo_bot?start=site-demodemodemodemodemode", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
+    },
+    async unlinkSiteBot() {
+      needAdmin();
+      await delay(120);
+      demoSiteBot = { linked: false, code_pending: false };
+      return { ...demoSiteBot };
     },
     async listAuditLeads(q = {}): Promise<AuditLeadPage> {
       needAdmin();

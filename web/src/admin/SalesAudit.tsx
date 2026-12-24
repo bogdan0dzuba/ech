@@ -6,6 +6,7 @@ import { useAlive } from "../ui/useAlive";
 import { SectionClosedNotice } from "./AdminOnly";
 import { aiKeyErrorText, fmtDateTime, isSectionClosed } from "./aiKeysModel";
 import { saveBlob } from "./ledgerModel";
+import SiteBot from "./SiteBot";
 
 const POLL_MS = 3000;
 
@@ -124,6 +125,7 @@ export default function SalesAudit() {
         </p>
         {error !== null && <Banner kind="crit">{salesAuditErrorText(error.e, error.pdf)}</Banner>}
       </section>
+      <SiteBot />
       {items === null && loadError === null && <LoadingBlock rows={3} />}
       {items === null && loadError !== null && <ErrorState title="Не удалось загрузить проверки" hint={salesAuditErrorText(loadError)} onRetry={() => { setLoadError(null); void load(); }} />}
       {items !== null && loadError !== null && <Banner kind="warn">Список не обновился. {salesAuditErrorText(loadError)}</Banner>}

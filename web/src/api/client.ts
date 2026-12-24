@@ -1780,6 +1780,8 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
     brief_copies: countOr0(r.brief_copies),
     overdue_from: strOrNull(r.overdue_from),
     decision_due_on: strOrNull(r.decision_due_on),
+    delete_by: strOrNull(r.delete_by),
+    delete_near: r.delete_near === true,
     hold: normalizeHold(r.hold),
   };
 }

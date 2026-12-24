@@ -82,7 +82,8 @@ def test_test_mark_is_set_seen_and_logged_once(web, db, gw, monkeypatch):
     assert row()["test"] is True and b.get(f"/api/admin/clients/{cid}/overview").json()["row"]["test"] is True
     assert b.get("/api/admin/clients").json()["new"] == 0  # тестовый проект не новый клиент
     assert b.post(url, json={"test": False}, headers=H).json() == {"test": False}
-    details = [d for d in db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "client.test"))]
+    details = list(db.scalars(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "client.test")
+                              .order_by(PlatformAuditLog.id)))
     assert details == [{"test": True}, {"test": False}]
     assert b.post(url, json={"test": "да"}, headers=H).status_code == 422
     assert b.post(f"/api/admin/clients/{uuid.uuid4()}/test", json={"test": True}, headers=H).status_code == 404

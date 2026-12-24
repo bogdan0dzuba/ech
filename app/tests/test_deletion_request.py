@@ -258,7 +258,8 @@ def test_admin_list_has_no_logins_or_emails(boss, petr, db):
     assert item["status"] == "new" and item["client_id"] == cid(petr) and item["overdue"] is False
     assert item["client_name"] and item["due_on"]
     assert set(item) == {"id", "client_id", "client_name", "status", "created_at", "due_on", "overdue", "decided_at",
-                         "note", "client_ref", "brief_copies", "overdue_from", "decision_due_on", "hold",
+                         "note", "client_ref", "brief_copies", "overdue_from", "decision_due_on", "delete_by",
+                         "delete_near", "hold",
                          "revoked_at", "revoke_state", "executed_at"}
     assert item["client_ref"] == cid(petr) and item["brief_copies"] == 0  # копий брифа вне России нет (решение 87)
     # логинов, почт и ключей людей нет; название клиента может совпадать с именем человека (как в списке клиентов)
@@ -472,6 +473,22 @@ def test_admin_view_shows_stage_dates_and_what_still_works(boss, petr, db):
     assert r.json()["hold"]["reason"] == "deletion_approved" and r.json()["hold"]["level"] == "full"
     r = boss.post(f"/api/admin/deletion-requests/{rid}/reopen", headers=H)
     assert r.json()["hold"]["reason"] == "deletion_overdue"  # срок идет от подачи: давняя заявка снова просрочена
+
+
+def test_approved_request_shows_deletion_deadline_not_answer_deadline(boss, petr, db):
+    assert ask(petr).status_code == 201
+    (item,) = listing(boss).json()["items"]
+    assert item["delete_by"] is None and item["delete_near"] is False  # еще не одобрена
+    boss.post(f"/api/admin/deletion-requests/{item['id']}/approve", json={}, headers=H)
+    row = rows(db)[0]
+    today = datetime(2027, 3, 1, tzinfo=UTC)  # понедельник
+    row.created_at = today - timedelta(days=20)  # срок ответа прошел, до срока удаления 10 дней
+    view = dr.admin_view(row, "К", today.date())
+    assert view["overdue"] is True and view["delete_near"] is False and view["delete_by"] == "2027-03-11"
+    row.created_at = today - timedelta(days=24)
+    view = dr.admin_view(row, "К", today.date())
+    assert view["delete_near"] is True and view["delete_by"] == "2027-03-07"
+    db.rollback()
 
 
 def test_finished_request_has_no_hold_block(boss, petr, db):

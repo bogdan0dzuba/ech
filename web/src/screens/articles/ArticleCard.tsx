@@ -46,6 +46,7 @@ function Block({ title, hint, children, id }: { title: string; hint?: string; ch
 }
 
 function CardBody({ card, initialSystem, returnToPublished }: { card: Card; initialSystem?: System; returnToPublished?: boolean }) {
+  const off = useSiteOff();
   const team = useTeam();
   const link = safeHttps(card.url);
   const item = card.results.item;
@@ -79,7 +80,7 @@ function CardBody({ card, initialSystem, returnToPublished }: { card: Card; init
         </Block>}
         {team && <Block title="После улучшений">
           <p className="small">
-            Улучшений статьи после выхода пока не записано. Когда мы улучшим статью, здесь появится сравнение до и после за равные периоды, с честной оговоркой, если за это время менялся поиск или сайт.
+            Улучшений статьи после выхода пока не записано.{!off && " Когда мы улучшим статью, здесь появится сравнение до и после за равные периоды, с честной оговоркой, если за это время менялся поиск или сайт."}
           </p>
         </Block>}
       </div>
@@ -263,6 +264,7 @@ function History({ card }: { card: Card }) {
 }
 
 function Recommendation({ card }: { card: Card }) {
+  const off = useSiteOff();
   const r = card.recommendation;
   const tone = r.status === "recommendation" || r.status === "technical" ? "warn" : r.status === "keep" ? "ok" : undefined;
   return (
@@ -272,11 +274,11 @@ function Recommendation({ card }: { card: Card }) {
       {r.action ? <p className="small"><strong>Что сделать:</strong> {r.action.text}</p> : null}
       {r.competing ? <p className="small muted">Что еще могло повлиять: {r.competing.text}</p> : null}
       {r.limitations.map((l) => <p key={l.code} className="small muted">Ограничение: {l.text}</p>)}
-      <p className="small muted">
+      {(r.action || !off) && <p className="small muted">
         {r.action
           ? "Решение о правке принимает редактор Echo AI, от вас ничего не требуется: сама статья не меняется."
           : "Echo AI продолжает работу сам, от вас ничего не требуется: правку предложим, когда по числам статьи она будет обоснована."}
-      </p>
+      </p>}
     </div>
   );
 }

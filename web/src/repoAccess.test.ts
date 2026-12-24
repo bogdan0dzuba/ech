@@ -221,6 +221,10 @@ describe("repoStateNote: предложение формата", () => {
   it("высокая уверенность и свежее: нужно подтверждение", () => {
     expect(repoStateNote({ ...base, status: "no_format", proposal: prop })).toEqual({ state: "action_required", note: "Нужно ваше подтверждение формата статьи: пока статьи не выходят" });
   });
+  it("не хватает статьи: действие, даже если предложение устарело", () => {
+    for (const stale of [false, true])
+      expect(repoStateNote({ ...base, status: "no_format", proposal: { ...prop, confidence: "team", needs_article: true, stale } })).toMatchObject({ state: "action_required", note: expect.stringContaining("одна статья") });
+  });
   it("team, устаревшее или нет предложения: как раньше", () => {
     for (const proposal of [{ ...prop, confidence: "team" as const }, { ...prop, stale: true }, null]) {
       expect(repoStateNote({ ...base, status: "no_format", proposal }).state).toBe("in_progress");

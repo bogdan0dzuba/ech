@@ -718,7 +718,7 @@ export interface PublishTarget {
   ready: boolean;
   kind: "wordpress" | "blog" | "repo" | "tilda"; // tilda: наша учетка пишет в поток блога на Тильде (Issue #807)
   /**
-   * format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвердила команда Echo AI (клиенту делать нечего).
+   * format_pending: доступ к репозиторию сайта сохранен, формат статьи еще не подтвержден (чей ход: format_wait).
    * place_unknown: клиент не ответил, где выходят статьи (решение 768). manual_section: статьи выходят в разделе сайта, куда их
    * ставит сам клиент (блок «Публикация статьи», решение 94): это не «нет доступа». place_conflict: подключенный канал kind
    * (блог на поддомене или репозиторий) спорит с ответом клиента, публикатор ждет, пока лишний канал не отключат. server_pending: Тильда подключена, а учетка на сервере еще не объявлена (ECHO_TILDA_SERVER), выход не обещаем.
@@ -3778,6 +3778,8 @@ export interface RepoFormatProposal {
   body: "html" | "markdown" | null;
   /** Адрес существующей статьи на сайте клиента; только https://. */
   sample_url: string | null;
+  /** Не хватает только одной статьи на сайте: по ней проверим адрес. Нет поля: старый сервер. */
+  needs_article?: boolean;
   /** Предложение устарело: нужно изучить репозиторий заново. */
   stale: boolean;
 }
@@ -3849,6 +3851,7 @@ export type RepoAccessCheck = RepoAccess & { problem: string | null };
  */
 export type PublishConnectionState = "connected" | "action_required" | "developer_pending" | "team_pending" | "manual" | "error";
 export type PublishHandoff = "agent" | "developer" | "later";
+export type FormatWait = "study" | "confirm" | "article" | "team";
 export interface PublishConnection {
   state: PublishConnectionState;
   kind: "wordpress" | "repo" | "tilda" | "blog" | null;
@@ -3867,6 +3870,8 @@ export interface PublishConnection {
   checkable?: boolean;
   /** Учетка Echo AI для Тильды включена на сервере. */
   tilda_ready?: boolean;
+  /** Только при reason format_pending: чего ждет формат статьи. article: в репозитории нет ни одной статьи, адрес проверить не на чем. */
+  format_wait?: FormatWait | null;
 }
 /** Итог «Проверить подключение»: ran = живая проверка выполнилась; error: код, почему не выполнилась; problem: временный сбой. */
 export type PublishConnectionCheck = PublishConnection & {
@@ -4080,10 +4085,11 @@ export interface AccessLink {
   wordpress?: "pending" | "connected" | "missing" | "lost" | null;
   /** Сайт из репозитория GitHub, приложение ставит клиент по той же ссылке. null или нет поля: шаг сайту не нужен, строки нет.
    *  main: без него статьям некуда выходить; иначе только спрашиваем. next: чей шаг после подключения, study: кабинет еще не
-   *  изучил репозиторий, confirm: предложение подтверждает сотрудник, team: команда Echo AI. */
+   *  изучил репозиторий, confirm: предложение подтверждает сотрудник, article: на сайте
+   *  нет ни одной статьи, team: команда Echo AI. */
   github?: {
     status: "pending" | "waiting" | "choosing" | "requested" | "connected" | "skipped" | "failed" | "missing" | "lost" | "off";
-    reason: string | null; main: boolean; repo: string | null; next: "study" | "confirm" | "team" | null;
+    reason: string | null; main: boolean; repo: string | null; next: FormatWait | null;
   } | null;
   /** Блог на поддомене. offer: кнопка заведет его вместе со ссылкой; дальше состояние записи домена: pending (ждем клиента),
    *  fix (домен подтвержден, но запись пропала или с ошибкой, исправляет клиент), wait (запись есть, проверяем или доделываем мы), done. null: предлагать и ждать нечего. */

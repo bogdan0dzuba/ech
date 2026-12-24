@@ -1143,6 +1143,18 @@ describe("Аналитика отключенного сайта (№1206, за�
     expect(panel.textContent).not.toMatch(/ближайшего сбора|заново/);
   });
 
+  it("список статей: готовое число на месте, срока «ждем до» нет", async () => {
+    const win = (over: object) => ({ from: "2026-12-10", to: "2026-12-16", impressions: null, clicks: null, ctr: null, position: null, fetched_at: null, source: "Google Search Console", ...over });
+    const item = { publication_id: "p", article_id: "a1", url: "https://v.example/a/", published_on: "2026-12-10", age_days: 14, too_early: false, indexing: { source: "Яндекс Вебмастер", state: "in_search", checked_at: NOW },
+      windows: { after7: win({ status: "ok", impressions: 4321, clicks: 7, position: 5 }), after28: win({ status: "pending", ready_on: "2027-01-07" }) }, yandex_windows: {} };
+    const panel = await seen("pages", { listPublishedResults: vi.fn(async () => ({ google: "ok", yandex: "ok", min_age_days: 7, items: [item] })) });
+    const list = panel.querySelector("[aria-label='Вышедшие материалы']")!;
+    expect(list.querySelector("[data-label='Показы']")!.textContent).toBe("нет данных");
+    expect(list.textContent).not.toMatch(/ждем до|07\.01\.2027/);
+    fireEvent.click(within(screen.getByRole("group", { name: "Период после выхода" })).getByRole("button", { name: "7 дней" }));
+    await waitFor(() => expect(list.querySelector("[data-label='Показы']")!.textContent!.replace(/\s/g, "")).toContain("4321"));
+  });
+
   it("страницы сайта устарели: таблица на месте, без «обновятся», «проверьте» и «если укажете»", async () => {
     const pages = vi.fn(async (p) => ({ ...demoSitePages(st(), p), status: "stale", reason: "no_visits_in_window", blog_by: null, leads: "changed", leads_text: leads }));
     const panel = await seen("pages", { getSitePages: pages });

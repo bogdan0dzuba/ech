@@ -32,7 +32,7 @@ export const publishBlocked = (status: ArticleStatus, target: PublishTarget | nu
 export const manualSection = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
   (status === "approved" || status === "scheduled") && target?.reason === "manual_section";
 
-/** Доступ к репозиторию есть, а формат статьи еще не подтвердила команда Echo AI: ждем мы, а не клиент (решение 131). */
+/** Доступ к репозиторию есть, а формат статьи еще не подтвержден: чей ход, говорит «Подключение блога» (решение 131; №1206, замечание 48). */
 export const formatPending = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
   (status === "approved" || status === "scheduled") && target?.reason === "format_pending";
 
@@ -102,7 +102,7 @@ export const publishBlockLink = (target: PublishTarget): string => (target.reaso
  */
 export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string, target?: PublishTarget | null, waitsNumbers = false): string | null {
   if (serverPending(status, target)) return "Выйдет после того, как команда Echo AI настроит подключение к блогу на Тильде";
-  if (formatPending(status, target)) return "Выйдет после того, как команда Echo AI настроит формат статьи";
+  if (formatPending(status, target)) return "Выйдет после подтверждения формата статьи";
   if (publishBlocked(status, target)) return "Не выйдет, пока нет доступа к сайту";
   if (waitsNumbers) return "Выйдет, когда соберем числа сайта";
   if (!publishAt || status === "rejected") return null;

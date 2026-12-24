@@ -299,10 +299,10 @@ describe("статья в канале «репозиторий сайта» (р
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
     expect(screen.queryByRole("link", { name: /запрос на слияние/i })).toBeNull();
   });
-  it("формат ждет команду Echo AI: сказано, что ждем мы, а не «нет доступа»", async () => {
+  it("формат не подтвержден: сказано, где видно, чего не хватает, а не «нет доступа»", async () => {
     setup(withState({ status: "approved", publish_target: { ready: false, kind: "repo", reason: "format_pending" } }));
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
-    expect((await screen.findAllByText(/Echo AI/)).length).toBeGreaterThan(0);
+    expect((await screen.findByText(/после подтверждения формата \(папка/)).textContent).not.toMatch(/ничего не нужно/);
     expect(screen.queryByText(/Подключить доступ к сайту/)).toBeNull();
   });
   it("Тильда подключена: блок ручной публикации не грузится, чтобы статья не вышла дважды", async () => {

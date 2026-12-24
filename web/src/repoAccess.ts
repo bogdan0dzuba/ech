@@ -151,6 +151,7 @@ export function repoStateNote(a: RepoAccess): { state: "not_connected" | "in_pro
       return { state: "connected", note: `${isApp(a) ? "Репозиторий подключен через приложение GitHub" : "Доступ к репозиторию сохранен"}: статьи выходят запросом на слияние, ${a.auto_merge ? "сливаем их мы" : "сливаете их вы"}` };
     case "no_format":
       if (a.proposal && !a.proposal.stale && a.proposal.confidence === "high") return { state: "action_required", note: "Нужно ваше подтверждение формата статьи: пока статьи не выходят" };
+      if (a.proposal?.needs_article) return { state: "action_required", note: "Нужна одна статья на сайте, чтобы проверить адрес: пока статьи не выходят" };
       return { state: "in_progress", note: isApp(a) ? "Репозиторий подключен через приложение GitHub, ждем настройки формата статьи командой Echo AI: пока статьи не выходят" : "Доступ сохранен, ждем настройки формата статьи командой Echo AI: пока статьи не выходят" };
     case "needs_action":
       if (a.reason === "repo_protected" || a.reason === "repo_not_allowed") return { state: "action_required", note: APP_ACTION_NOTE[a.reason] };

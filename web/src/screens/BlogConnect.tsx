@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { Engine, PublishConnection, PublishHandoff, SiteProbe } from "../api/types";
 import { useMe, useSession } from "../auth/session";
-import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, blogBlocked, checkNote, connectContext, effectiveEngine, engineSource, leadText, primaryAction, statusView, type Tone } from "../blogConnect";
+import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, blogBlocked, checkNote, connectContext, effectiveEngine, engineSource, formatNeedsYou, leadText, primaryAction, statusView, type Tone } from "../blogConnect";
 import { placeHint } from "../blogPlace";
 import { agentConnectPrompt, developerSpec, HANDOFF_NO_LINK, handoffLink, selfSteps } from "../connectPrompts";
 import { githubChoosePending } from "../connectReturn";
@@ -99,8 +99,16 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   scopeNow.current = scope;
   const [got, setGot] = useState<{ of: string; pc: PublishConnection } | null>(null);
   const pc = got?.of === scope ? got.pc : null;
-  /** Ответ на вопрос о прежнем состоянии сайта более новый не заменяет. */
-  const setPc = (r: PublishConnection) => scopeNow.current === scope && setGot({ of: scope, pc: r });
+  const asked = useRef(0); // номер последнего начатого запроса о статусе
+  /** Зовут до запроса: действует ответ того, что начато последним и о нынешнем состоянии сайта. false: ответ уже не нужен. */
+  const answer = () => {
+    const mine = ++asked.current;
+    return (r: PublishConnection): boolean => {
+      if (mine !== asked.current || scopeNow.current !== scope) return false;
+      setGot({ of: scope, pc: r });
+      return true;
+    };
+  };
   const [loadError, setLoadError] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [copied, setCopied] = useState(true);
@@ -112,9 +120,11 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const load = useCallback(() => {
     let alive = true;
     const of = scopeNow.current;
+    const mine = ++asked.current;
+    const actual = () => alive && mine === asked.current;
     api.getPublishConnection().then(
-      (r) => alive && scopeNow.current === of && (setGot({ of, pc: r }), setLoadError(null)),
-      (e) => alive && setLoadError(errorText(e)),
+      (r) => actual() && scopeNow.current === of && (setGot({ of, pc: r }), setLoadError(null)),
+      (e) => actual() && setLoadError(errorText(e)),
     );
     return () => {
       alive = false;
@@ -155,7 +165,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const blocked = blogBlocked(pc);
   const connected = pc?.state === "connected" || pc?.state === "team_pending" || blocked;
   // формат подтверждает сотрудник с разделом «Клиенты», а не безымянные «мы»
-  const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && !me.support && hasSection(me, "clients");
+  const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && !formatNeedsYou(pc) && !me.support && hasSection(me, "clients");
   const cardInPanel = panel === "auto" && method === "subdomain";
   const platform = platformOf(site.url);
   const primary = primaryAction(method, engine, platform);
@@ -178,7 +188,10 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
     }
   }
 
-  const handoff = (mode: PublishHandoff) => api.setPublishHandoff(mode).then(setPc);
+  const handoff = async (mode: PublishHandoff) => {
+    const show = answer();
+    show(await api.setPublishHandoff(mode));
+  };
 
   // главная кнопка способа: найденный пробой раздел и распознанный движок сохраняем сами (нажатие и есть согласие клиента)
   const auto = () =>
@@ -250,9 +263,9 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 
   const check = () =>
     run("check", async () => {
+      const show = answer();
       const r = await api.checkPublishConnection();
-      setPc(r);
-      setNote(checkNote(r));
+      setNote(show(r) ? checkNote(r) : "Проверили только что. Данные за это время изменились, свежий статус выше.");
       if (site?.engine === "unknown" && r.kind === "wordpress") void refreshQuiet().catch(() => undefined); // движок узнала проверка
       setCardKey((n) => n + 1); // карточка блога читает помеху сама: после проверки прежний ответ устарел
     });
@@ -381,7 +394,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
             </div>
           )}
           <BlogPlaceQuestion connected={pc?.kind === "blog" && (pc.state === "connected" || blocked)} />
-          {(panel !== "auto" || method !== "github_app") && <RepoAccess hideWhenNone={method !== "github_app"} />}
+          {(panel !== "auto" || method !== "github_app") && <RepoAccess hideWhenNone={method !== "github_app"} onChange={load} />}
           {(panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess onChange={wordpressChanged} />}
           {site.blog_place === "path" && <BlogCard onlyIfEnabled onChange={load} />}
           {/* на адресе платформы карточка нужна, только чтобы выключить начатый раньше блог */}
@@ -402,7 +415,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 
 /** Блок главного действия: только выбранный способ. */
 function AutoPanel({ method, onChange, onWordPress }: { method: ReturnType<typeof bestMethod>; onChange: () => void; onWordPress: () => void }) {
-  if (method === "github_app") return <RepoAccess />;
+  if (method === "github_app") return <RepoAccess onChange={onChange} />;
   if (method === "wordpress") return <WordPressAccess onChange={onWordPress} />;
   if (method === "subdomain") return <BlogCard onChange={onChange} />;
   if (method === "tilda") return <TildaPanel />;
@@ -445,16 +458,16 @@ export function BlogStatusLine() {
       alive = false;
     };
   }, [api, me.site]);
-  if (!me.site || !pc || autoAvailable(pc) || pc.state === "team_pending") return null;
+  if (!me.site || !pc || autoAvailable(pc) || (pc.state === "team_pending" && !formatNeedsYou(pc))) return null;
   const view = statusView(pc, Date.now(), me.site.engine, platformOf(me.site.url));
   return (
     <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }} data-blog-status-line={pc.state}>
       <span className="small">
         <Badge tone={BADGE[view.tone]}>{view.title}</Badge>{" "}
-        {pc.fix === "blog_dns" ? "Домен подтвержден, но блог пока не откроется." : pc.state === "connected" ? "Подключение работает, но статьи сами пока не выходят." : "Пока блог не подключен, статьи на сайте сами не выйдут."}
+        {formatNeedsYou(pc) ? "Доступ есть, но статьи сами пока не выйдут." : pc.fix === "blog_dns" ? "Домен подтвержден, но блог пока не откроется." : pc.state === "connected" ? "Подключение работает, но статьи сами пока не выходят." : "Пока блог не подключен, статьи на сайте сами не выйдут."}
       </span>
       <Link className="btn sm" to="/connect?step=access">
-        {pc.fix === "blog_dns" ? "Что исправить" : pc.state === "connected" ? "Подробнее" : "Подключить блог"}
+        {formatNeedsYou(pc) ? "Что сделать" : pc.fix === "blog_dns" ? "Что исправить" : pc.state === "connected" ? "Подробнее" : "Подключить блог"}
       </Link>
     </div>
   );

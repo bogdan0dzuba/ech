@@ -164,7 +164,8 @@ def page_state(db: Session, client_id, link: dict) -> dict | None:
 def staff_state(db: Session, client_id, link: dict | None) -> dict:
     """Строка «Сайт на GitHub» карточки сотрудника. None: шага у клиента нет. repo: по имени видно, что клиент подключил
     не тот репозиторий. next: кто делает следующий шаг после подключения: study (кабинет изучит репозиторий, когда
-    откроют экран), confirm (сотрудник подтверждает вид статей), team (подтверждает команда Echo AI)."""
+    откроют экран), confirm (сотрудник подтверждает вид статей), article (в репозитории нет ни одной статьи,
+    адрес проверить не на чем), team (подтверждает команда Echo AI)."""
     offer = _offer(db, client_id)
     if offer is None or service_hold.is_held(db, client_id):
         return {"github": None}
@@ -176,10 +177,7 @@ def staff_state(db: Session, client_id, link: dict | None) -> dict:
     out = {"status": status, "reason": reason, "main": offer == "main", "repo": None, "next": None}
     if status == "connected" and row is not None:
         out["repo"] = row.repo
-        if ra.state(db, client_id) == "no_format":
-            proposal = row.format_proposal
-            out["next"] = ("study" if not isinstance(proposal, dict)
-                           else "confirm" if proposal.get("confidence") == "high" else "team")
+        out["next"] = ra.format_wait(row) if ra.state(db, client_id) == "no_format" else None
     return {"github": out}
 
 

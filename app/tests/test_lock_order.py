@@ -64,7 +64,7 @@ def test_compatible_modes_do_not_cross():
 
 
 def test_order_made_by_the_test_itself_does_not_count():
-    """Тест вызвал подряд две функции сервера в одной транзакции: порядок между ними не серверный, общий замок держится."""
+    """Тест вызвал подряд две функции сервера в одной транзакции: порядок не серверный, общий замок держится."""
     one, two = (("page", UPDATE), ("state", UPDATE)), (("state", UPDATE), ("page", UPDATE))
     assert not lo.crossed([tx(*one), tx(*two, calls=[0, 1])])
     assert lo.crossed([tx(*one), tx(*two, calls=[1, 1])])

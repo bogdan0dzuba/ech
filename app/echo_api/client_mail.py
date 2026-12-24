@@ -223,14 +223,14 @@ def run(factory, send=None, now: datetime | None = None, app_origin: str | None 
 
 def _run(factory, send, moment: datetime, app_origin: str, reports: bool) -> Counter:
     counts: Counter = Counter()
-    chosen = Membership.mail_notify.is_(True)
+    chosen = [Membership.mail_notify.is_(True)]
     if reports:
-        chosen = or_(chosen, Membership.mail_reports.is_(True))
+        chosen.append(Membership.mail_reports.is_(True))
     with factory() as db:
         targets = db.execute(
             select(Membership.user_id, Membership.client_id)
             .join(AppUser, AppUser.id == Membership.user_id)
-            .where(chosen, Membership.role == "owner", AppUser.email.is_not(None),
+            .where(or_(*chosen), Membership.role == "owner", AppUser.email.is_not(None),
                    AppUser.disabled_at.is_(None))
             .order_by(Membership.mail_sent_at.asc().nulls_first(), Membership.client_id, Membership.user_id)).all()
     attempts, started = 0, time.monotonic()

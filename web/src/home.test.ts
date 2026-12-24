@@ -3,13 +3,16 @@ import type { SetupStep } from "./setup";
 import type { AiResults, AiRunRow, HomeResults } from "./api/types";
 import { emptyHomeResults } from "./screens/homeStubs";
 
-import { aiSummary, compareSplit, doneText, monthText, planSummary, launchMode, launchProgress, periodReason, queueText, rangeText, reasonInline, resultTiles, siteHost, workTiles } from "./home";
+import { aiSummary, compareSplit, doneText, monthText, neverCollected, planSummary, launchMode, launchProgress, periodReason, queueText, rangeText, reasonInline, resultTiles, siteHost, workTiles } from "./home";
 
 const step = (id: SetupStep["id"], state: SetupStep["state"], optional = false): SetupStep => ({ id, title: id, state, optional, note: "" });
 
 describe("home.ts", () => {
   it("причины без чисел и ссылка в «Подключения»", () => {
     expect(periodReason({ status: "no_data", reason: "google_not_connected", source: "google_search" })).toEqual({ text: "Google не подключен", link: "/connect?step=google" });
+    // новый сайт в Вебмастере: ожидание, а не «Источник не ответил» (№1206, замечание 50)
+    expect(periodReason({ status: "no_data", reason: "wm_not_loaded", source: "search" })).toEqual({ text: "Яндекс еще собирает данные по новому сайту, от вас ничего не нужно", link: null });
+    expect(neverCollected({ status: "no_data", reason: "wm_not_indexed" })).toBe(true);
     expect(periodReason({ status: "error", reason: "internal", source: "goals" })).toEqual({ text: "Источник не ответил", link: null });
     expect(periodReason({ status: "error", reason: "forbidden", source: "search" })).toEqual({ text: "Нет доступа к данным", link: "/connect" });
     expect(periodReason({ status: "not_connected", reason: null, source: "search" })).toEqual({ text: "Яндекс не подключен", link: "/connect" });

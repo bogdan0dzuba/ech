@@ -138,6 +138,16 @@ def test_demand_from_webmaster_queries(db, monkeypatch):
     db.execute(text("UPDATE wm_query SET status = 'empty', rows = NULL"))
     db.commit()
     assert one(db, c.id)["demand"]["state"] == "partial" and one(db, c.id)["demand"]["reason"] == "wm_empty"
+    # данных нет у самого Яндекса (№1206, замечание 50): ждем, а не «не получилось»
+    db.execute(text("UPDATE wm_query SET status = 'error', error = 'not_loaded'"))
+    db.execute(text("UPDATE site SET webmaster_host_id = :h"), {"h": HOST})
+    db.commit()
+    site, row = db.scalar(select(Site)), db.scalar(select(WmQuery))
+    src = {"webmaster": {"state": "waiting"}}
+    assert (lambda d: (d["state"], d["reason"]))(ca._demand_stage(site, src, row)) == ("queued", "wm_not_loaded")
+    row.error = "unavailable"
+    assert ca._demand_stage(site, src, row)["state"] == "failed"
+    db.rollback()
 
 
 @pytest.mark.parametrize("states, want", [

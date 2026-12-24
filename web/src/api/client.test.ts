@@ -378,6 +378,7 @@ describe("доступ к WordPress", () => {
     const n = normalizeWordPress({ ...view, app_password: "abcd efgh", secret: "x" });
     expect(n).toEqual({ ...view, section: null, sections: null });
     expect(JSON.stringify(n)).not.toContain("abcd");
+    expect(normalizeWordPress({ ...view, problem: "network" }).problem).toBe("network");
     const chosen = normalizeWordPress({ ...view, section: { source: "auto", id: 7, name: "Статьи", x: 1 }, sections: [{ id: 7, name: "Статьи", count: 43, x: 1 }, { id: "8", name: "Б" }, null] });
     expect(chosen.section).toEqual({ source: "auto", id: 7, name: "Статьи" });
     expect(chosen.sections).toEqual([{ id: 7, name: "Статьи", count: 43 }]);
@@ -761,6 +762,7 @@ describe("предложение формата статьи: клиент и р
     const article = normalizeRepoAccess({ status: "no_format", repo: "o/r", proposal: { ...prop, confidence: "team", needs_article: true } });
     expect(article.proposal!.needs_article).toBe(true);
     expect(repoStateNote(article).note).toMatch(/Нужна одна статья/);
+    expect(normalizeRepoAccess({ status: "no_format", repo: "o/r", proposal: { ...prop, confidence: "team", needs_article: false } }).proposal!.needs_article).toBe(false);
     expect(normalizeRepoAccess({ status: "no_format", proposal: "x" }).proposal).toBeNull();
     expect(normalizeRepoAccess({ status: "none", proposal: prop }).proposal).toBeNull();
     expect(normalizeRepoAccess({ status: "active" }).proposal).toBeNull();

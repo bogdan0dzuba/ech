@@ -212,7 +212,8 @@ describe("настройки: способы входа", () => {
 
   it("права Яндекса словами, без кодов; незнакомый код как есть (Issue #569)", () => {
     expect(scopesText(["login:info", "metrika:read", "webmaster:hostinfo"])).toBe("имя и логин, чтение Метрики, чтение Вебмастера");
-    expect(scopesText(["metrika:write"])).toBe("metrika:write");
+    expect(scopesText(["metrika:write"])).toBe("создание счетчика Метрики"); // №1206, замечание 51
+    expect(scopesText(["some:new"])).toBe("some:new");
     expect(scopesText([])).toBe("нет данных");
   });
 

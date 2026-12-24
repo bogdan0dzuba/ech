@@ -3727,6 +3727,8 @@ export interface WordPressAccess {
   section?: WordPressSectionChoice | null;
   /** Разделы сайта на последней проверке, самые наполненные первыми, не больше WP_SECTIONS_MAX. null: еще не читали. */
   sections?: WordPressSection[] | null;
+  /** Только в ответе проверки: временный сбой, доступ не проверен, статус прежний. */
+  problem?: string | null;
 }
 export const WP_SECTIONS_MAX = 300;
 export interface WordPressSection {

@@ -316,6 +316,52 @@ def test_one_source_failing_does_not_hide_others(web, db, gw):
     assert health["search"]["status"] == "ok"
 
 
+def test_new_site_without_yandex_data_yet_is_waiting_not_failure(web, db, gw):
+    """Issue #1206, замечание 50: у только что подтвержденного сайта данных у Яндекса еще нет."""
+    from echo_api import client_stage, insights
+    from echo_api import metric_days as md
+    from echo_api.models import Site
+
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.fail.update(summary=ApiError("not_loaded"), history=ApiError("not_indexed"), diagnostics=ApiError("not_loaded"))
+    counts = collect(gw, api)
+    seen = ("indexing_wm_not_loaded", "search_wm_not_indexed", "diagnostics_wm_not_loaded")
+    assert [counts[k] for k in seen] == [1, 1, 1]
+    health = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}
+    for key, why in (("indexing", "wm_not_loaded"), ("search", "wm_not_indexed"), ("diagnostics", "wm_not_loaded")):
+        got = health[key]
+        assert (got["status"], got["reason"], got["items"], got["observed_at"]) == ("no_data", why, [], None)
+        assert got["note"].startswith("Проверено: ")
+    db.expire_all()
+    assert (lambda p: (p["status"], p["reason"]))(md.periods(db, cid, "search", "28")) == ("no_data", "wm_not_indexed")
+    miss = {m["source"]: m for m in insights.build(db, cid, "28")["not_compared"]}
+    assert miss["search"]["status"] == "no_data" and "нет в поиске" in miss["search"]["text"]
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    row = metric(db, cid, "search")
+    state = client_stage._row_state("search", row, site, False)
+    assert (state["state"], state["reason"]) == ("waiting", "wm_not_indexed")
+    api.fail.clear()  # данные появились: ожидание снимает обычный сбор
+    collect(gw, api, force=True)
+    assert {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["search"]["status"] == "ok"
+
+
+def test_not_ready_answer_keeps_earlier_numbers(web, db, gw):
+    from echo_api import client_stage
+    from echo_api.models import Site
+
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    collect(gw, api)
+    api.fail["diagnostics"] = ApiError("not_loaded")
+    collect(gw, api, force=True)
+    got = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["diagnostics"]
+    assert got["status"] == "ok" and got["items"] and got["observed_at"] and "показаны прежние числа" in got["note"]
+    db.expire_all()
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    assert client_stage._row_state("diagnostics", metric(db, cid, "diagnostics"), site, False)["state"] == "ok"
+
+
 def test_unexpected_bug_in_one_source_is_contained(web, db, gw):
     cid, _ = setup_client(web, db, gw)
     api = FakeWm()

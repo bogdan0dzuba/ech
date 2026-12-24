@@ -1612,6 +1612,7 @@ export function normalizeWordPress(raw: unknown): WordPressAccess {
     updated_at: strOrNull(r.updated_at),
     section: wpSection(r.section),
     sections: wpSections(r.sections),
+    ...(strOrNull(r.problem) ? { problem: strOrNull(r.problem) } : {}),
   };
 }
 

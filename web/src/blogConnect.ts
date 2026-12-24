@@ -269,7 +269,7 @@ export function checkNote(r: PublishConnectionCheck): string | null {
   const c = r.check;
   if (c.error === "rate_limited") return "Проверять можно не чаще раза в 10 секунд: подождите и нажмите еще раз.";
   if (c.error === "busy") return "Сейчас идет другая проверка: нажмите еще раз через минуту.";
-  if (c.problem) return "Сервис ответил с временной ошибкой: статус не изменился, попробуйте позже.";
+  if (c.problem) return "Проверить не удалось из-за временной ошибки сервиса: попробуйте позже.";
   if (c.error) return r.kind === "repo" ? repoReasonText(c.error) : r.kind === "wordpress" ? wordpressReasonText(c.error) : "Проверка не выполнилась, статус по последним данным.";
   // кнопку без сохраненного доступа не показываем (checkable), поэтому «проверять нечего» не говорим (пункт 5)
   if (!c.ran) return null;

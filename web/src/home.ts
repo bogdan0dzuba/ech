@@ -58,6 +58,8 @@ const SHORT_REASON: Record<string, string> = {
   start_before_history: "Начало работы раньше собранной истории: средний месяц не посчитать",
   incomplete_period: "За этот период чисел нет",
   metrika_no_visits: "За дни для анализа визитов нет; свежие визиты в блоке «Сейчас на сайте»",
+  wm_not_loaded: "Яндекс еще собирает данные по новому сайту, от вас ничего не нужно",
+  wm_not_indexed: "Сайта пока нет в поиске Яндекса",
   google_no_rows: "Google пока не вернул данных",
   support_hidden: "Числа Google скрыты в режиме поддержки",
   site_missing: "Адрес сайта не указан",
@@ -71,7 +73,7 @@ const SHORT_REASON: Record<string, string> = {
 const CONNECT_REASONS = ["google_not_connected", "site_missing", "google_scope_not_granted", "gsc_not_selected", "host_not_selected", "counter_not_selected"];
 
 /** Чисел у источника еще не было ни разу: он не подключен, не выбран или первый сбор впереди. Сбой и отказ сюда не входят. */
-const NEVER = ["not_collected_yet", "counter_not_selected", "host_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected"];
+const NEVER = ["not_collected_yet", "wm_not_loaded", "wm_not_indexed", "counter_not_selected", "host_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected"];
 export const neverCollected = (s: { status: string; reason: string | null }): boolean =>
   s.status === "not_connected" || s.reason === "first_collect" || ((s.status === "no_data" || s.status === "action_required") && NEVER.includes(s.reason ?? ""));
 

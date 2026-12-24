@@ -96,6 +96,19 @@ def test_connected_source_is_awaited_then_recorded_as_not_collected(db):
     assert got["goals"] == ("unavailable", "no_access", None)
 
 
+def test_new_site_in_webmaster_is_awaited_then_recorded_as_new(db):
+    cid, _ = ready(db)
+    collect(db, cid, "speed", "indexing")
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    sh.record_error(db, cid, "search", sh.subject_of("search", site), "wm_not_loaded")
+    db.commit()
+    assert queue(db, cid) == "baseline_wait"
+    platform = Platform()
+    run(platform)
+    run(platform, T0 + sb.WAIT)
+    assert items(db, cid)["search"] == ("unavailable", "site_new", None)
+
+
 def test_numbers_that_arrive_during_wait_open_publication(db):
     cid, _ = ready(db)
     platform = Platform()

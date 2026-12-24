@@ -93,6 +93,10 @@ def _row_state(key: str, row: SiteMetric | None, site: Site, google: bool) -> di
             # Метрика за окно анализа не насчитала визитов (решение 876): подключено, проверено, визитов нет. Не сбой:
             # счетчик мог встать недавно, окно анализа кончается за несколько дней до сегодня (решение 937)
             return _s("no_visits", sh.NO_ROWS_REASON.get(key, "no_rows"), at, "data")
+        if row.error in sh.WM_NOT_READY:  # данных по сайту у Яндекса еще нет: это ожидание, а не сбой
+            if row.data:
+                return _s("stale" if sh.data_old(spec, row) else "ok", None, at, "data")
+            return _s("waiting", row.error, at, "data")
         code = row.error if row.error in sh.ERROR_CODES else "error"
         if code in _REAUTH_CODES:
             return _s("reauth", code, at, "data")
@@ -362,7 +366,9 @@ def next_action(stage: str, sources: dict, setup: dict | None = None) -> dict:
     if "error" in (s["metrika"], s["webmaster"]):
         which = "metrika" if s["metrika"] == "error" else "webmaster"
         return {"code": "tech_error_" + which, "who": "team", "reason": r[which]}
-    if "waiting" in (s["metrika"], s["webmaster"]):
+    # данных нет у самого Яндекса: это может длиться неделями и не заслоняет то, что можно сделать сейчас
+    not_ready = s["webmaster"] == "waiting" and r["webmaster"] in sh.WM_NOT_READY
+    if s["metrika"] == "waiting" or (s["webmaster"] == "waiting" and not not_ready):
         return {"code": "wait_first_data", "who": "team"}
     if s["metrika"] == "no_visits":
         # визиты в последних днях есть: окно анализа их еще не включило, ждать; нет и их: проверить счетчик на сайте
@@ -371,6 +377,8 @@ def next_action(stage: str, sources: dict, setup: dict | None = None) -> dict:
         return {"code": "check_counter", "who": "client", "reason": r["metrika"]}
     if "stale" in (s["metrika"], s["webmaster"]):
         return {"code": "data_stale", "who": "team"}
+    if not_ready:
+        return {"code": "wait_first_data", "who": "team", "reason": r["webmaster"]}
     for key in ("gsc", "ga4"):  # необязательные: после всего обязательного
         if s[key] in ("reauth", "problem"):
             return {"code": "fix_google", "who": "client", "reason": r[key]}

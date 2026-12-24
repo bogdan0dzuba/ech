@@ -155,9 +155,10 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
     setError(null);
     setNote(null);
     try {
-      const data = await api.checkWordPressAccess();
+      const { problem, ...data } = await api.checkWordPressAccess();
       if (!alive.current) return;
       put({ status: "ready", data });
+      if (problem) setError("Проверить доступ не удалось: сайт не ответил или ответил неожиданно. Статус прежний, попробуйте позже.");
       learned();
       onChange?.();
     } catch (err) {

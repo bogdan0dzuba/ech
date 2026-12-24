@@ -85,7 +85,8 @@ SEVERITY_KEYS = {"FATAL": "problems_fatal", "CRITICAL": "problems_critical", "PO
 RIGHTS_REFUSAL = {"forbidden": "forbidden", "host_not_found": "not_found", "unavailable": "yandex_unavailable",
                   "bad_response": "bad_response"}
 CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", "forbidden": "forbidden",
-            "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable"}
+            "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable",
+            "not_loaded": "wm_not_loaded", "not_indexed": "wm_not_indexed"}
 
 
 def sitemap_write_consent(client_id) -> bool:
@@ -584,7 +585,7 @@ class ClientRun:
                     self.counts["queries_week" if got_rows["rows"] else "queries_week_no_shows" if got_rows["listed"]
                                 else "queries_week_no_rows"] += 1
             except ApiError as e:
-                code = "not_indexed" if e.code == "not_indexed" else CODE_MAP.get(e.code, "error")
+                code = e.code if e.code in ("not_indexed", "not_loaded") else CODE_MAP.get(e.code, "error")
                 self._queries_error(code, started)
                 if e.code == "rate_limited":
                     self._hold(e.retry_after)

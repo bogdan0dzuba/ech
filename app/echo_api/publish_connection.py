@@ -231,10 +231,10 @@ def _check_repo(db, client_id, user_id, checker) -> dict:
 
 def _check_wordpress(db, client_id, user_id, checker) -> dict:
     try:
-        wp_credentials.recheck(db, checker, client_id, user_id)
+        _, transient = wp_credentials.recheck(db, checker, client_id, user_id)
     except wp_credentials.ConnectError as e:
         return {"ran": False, "kind": "wordpress", "error": e.code, "problem": None}
-    return {"ran": True, "kind": "wordpress", "error": None, "problem": None}
+    return {"ran": True, "kind": "wordpress", "error": None, "problem": transient}
 
 
 def check_blog(db, client_id, user_id, resolver, blog, site) -> dict:

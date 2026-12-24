@@ -267,7 +267,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       const r = await api.checkPublishConnection();
       const fresh = show(r);
       // проверка не выполнилась или сорвалась: говорим это, а не «проверили»
-      setNote(fresh || !r.check.ran || r.check.problem ? checkNote(r) : "Проверили только что. Данные за это время изменились, свежий статус выше.");
+      setNote(fresh || r.check.error || r.check.problem ? checkNote(r) : `${r.check.ran ? "Проверили только что. " : ""}Данные за это время изменились, свежий статус выше.`);
       if (site?.engine === "unknown" && r.kind === "wordpress") void refreshQuiet().catch(() => undefined); // движок узнала проверка
       setCardKey((n) => n + 1); // карточка блога читает помеху сама: после проверки прежний ответ устарел
     });

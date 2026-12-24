@@ -72,11 +72,16 @@ def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = De
 @router.post("/check")
 def check_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
                  checker: wpc.Checker = Depends(wpc.get_checker)):
-    """Проверить сохраненный доступ заново (клиент поменял роль, включил пароли приложений и т.п.)."""
+    """Проверить сохраненный доступ заново (клиент поменял роль, включил пароли приложений и т.п.).
+    Временный сбой: статус не меняется, в ответе поле problem."""
     try:
-        return wpc.view(wpc.recheck(db, checker, cur.client.id, cur.user.id))
+        row, transient = wpc.recheck(db, checker, cur.client.id, cur.user.id)
     except wpc.ConnectError as e:
         return _error(e.code, e.status)
+    body = wpc.view(row)
+    if transient:
+        body["problem"] = transient
+    return body
 
 
 class SectionBody(BaseModel):

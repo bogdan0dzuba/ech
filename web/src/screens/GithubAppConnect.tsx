@@ -139,7 +139,7 @@ export function RepoChooser({ onChosen, onChanged, onClose }: { onChosen: (data:
               <label key={key} className="row small" style={{ alignItems: "flex-start", gap: 8 }}>
                 <input type="radio" name="github-repo" value={key} checked={picked === key} onChange={() => setPicked(key)} />
                 <span>
-                  {c.repo} <span className="muted">(аккаунт {c.account})</span>
+                  {c.repo} <span className="muted">(аккаунт {c.account}{c.names_site ? ", указан адрес этого сайта" : ""})</span>
                 </span>
               </label>
             );

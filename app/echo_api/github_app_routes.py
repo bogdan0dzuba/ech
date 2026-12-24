@@ -255,7 +255,8 @@ def _sign_choice(client_id, session_id: str, items: list[app_gh.Candidate], now:
         "e": int(now if now is not None else time.time()) + CHOICE_TTL, "v": version,
         "n": attempt, "h": host, "m": 1 if more else 0, "g": 1 if hidden else 0,
         "w": 1 if whole or any(c.whole_account for c in items) else 0,
-        "o": [[c.installation_id, c.repository_id, c.repo, c.account] for c in items]}, separators=(",", ":")).encode())
+        "o": [[c.installation_id, c.repository_id, c.repo, c.account, int(c.names_site)]
+              for c in items]}, separators=(",", ":")).encode())
     return body + "." + y._sign(key, body)  # noqa: SLF001
 
 
@@ -286,9 +287,9 @@ def _read_choice(raw: str | None, client_id, session_id: str, now: float | None 
         if int(data.get("e", 0)) < moment or data.get("v") != version:
             return None
         items = []
-        for iid, rid, repo, account in data.get("o", []):
+        for iid, rid, repo, account, *named in data.get("o", []):  # до #1206 пометки не было
             if isinstance(iid, int) and isinstance(rid, int) and isinstance(repo, str) and isinstance(account, str):
-                items.append(app_gh.Candidate(iid, rid, repo, account))
+                items.append(app_gh.Candidate(iid, rid, repo, account, names_site=named[:1] == [1]))
         return Choice(items, data.get("m") == 1, data.get("w") == 1, int(data["n"]), str(data["h"]),
                       data.get("g") == 1)
     except (ValueError, TypeError, KeyError, AttributeError, y.OAuthError):

@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import { ApiRequestError, type AssignPackageBody, type PackageEvent, type PackageKind, type PackageView, type PendingActivation, type ServicePlan } from "../api/types";
 import { PackageMonths } from "../screens/PackageCard";
 import { AWAITS_ARTICLE, awaitsText, PACKAGE_ERROR_TEXT, planLabel, remainingText } from "../screens/packageText";
-import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, plural, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeysModel";
 import "../styles/clients.css";
 
@@ -109,6 +109,11 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
   const priceText = price ?? (plan?.price_minor ? String(plan.price_minor / 100) : "");
   const monthsText = months ?? String(plan?.term_months ?? 1);
   const pkg = v.package;
+  // сколько перенесет замена: те же правила, что у service_package.assign. Вышедшее с даты начала нового тарифа считает уже он
+  const owed = pkg ? pkg.opening_balance + pkg.term_months * pkg.articles_per_month : 0;
+  const rest = Math.max(0, owed - (v.totals?.published_days ?? []).filter((d) => d < start.trim()).length);
+  const gift = pkg !== null && (pkg.kind === "trial" || pkg.kind === "free") && k === "paid";
+  const carried = !pkg ? 0 : pkg.awaits_first_article ? pkg.opening_balance : gift ? Math.min(rest, pkg.opening_balance) : rest;
   const left = daysLeft(pkg?.ends_on ?? v.ends_on);
 
   async function run(fn: () => Promise<PackageView>, ok: string) {
@@ -254,7 +259,7 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
         )}
         {pkg && (
           <label className="small">
-            <input type="checkbox" checked={carry} onChange={(e) => setCarry(e.target.checked)} /> Перенести остаток прежнего тарифа в новый
+            <input type="checkbox" checked={carry} onChange={(e) => setCarry(e.target.checked)} /> Перенести остаток прежнего тарифа в новый: {plural(carried, "статья", "статьи", "статей")}
           </label>
         )}
         <div className="row">
@@ -276,7 +281,7 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
             </button>
           )}
         </div>
-        {ask === "replace" && <Banner kind="warn">Текущий пакет закроется как замененный{carry ? ", его остаток перенесется в новый" : ", остаток не переносится"}. Нажмите «Да, заменить» еще раз.</Banner>}
+        {ask === "replace" && <Banner kind="warn">Текущий пакет закроется как замененный{carry ? `, в новый перенесется ${plural(carried, "статья", "статьи", "статей")}` : ", остаток не переносится"}. Нажмите «Да, заменить» еще раз.</Banner>}
         {ask === "end" && <Banner kind="warn">Пакет закроется, остаток никуда не перенесется. Нажмите «Да, снять тариф» еще раз.</Banner>}
         <p className="small muted">Назначение тарифа не подтверждает оплату: оплату вносят в «Финансы» → «Оплаты клиентов». Клиент тариф не выбирает и цену не видит. Правка справочника уже назначенные пакеты не меняет.</p>
       </div>

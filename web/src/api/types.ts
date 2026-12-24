@@ -3817,6 +3817,8 @@ export interface GithubAppChoice {
   repository_id: number;
   repo: string;
   account: string;
+  /** Поле Website репозитория называет адрес этого сайта. */
+  names_site?: boolean;
 }
 /** Ответ выбора: more: показаны не все (сначала похожие на адрес сайта); wholeAccount: приложению отдан весь аккаунт («All repositories»). */
 export interface GithubAppChoices {
@@ -4890,7 +4892,9 @@ export interface PackageView {
   package: PackageInfo | null;
   ends_on: string | null;
   months: PackageMonth[];
-  totals: { paid: number; opening_balance: number; obligation: number; published: number | null; published_in_term: number | null; remaining: number | null } | null;
+  totals: { paid: number; opening_balance: number; obligation: number; published: number | null; published_in_term: number | null; remaining: number | null;
+    /** Только в ответе админа: дни выхода статей с начала пакета, ГГГГ-ММ-ДД, по одному на статью. */
+    published_days?: string[] } | null;
   after_term: { from: string; remaining_at_end: number; published_after: number; remaining: number } | null;
   pipeline: { waiting_client: number; revision: number; awaiting_site_merge: number; publish_problem: number; queued: number } | null;
   reasons: PackageReason[];

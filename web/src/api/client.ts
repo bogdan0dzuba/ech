@@ -1688,7 +1688,7 @@ function normalizeGithubChoiceItems(items: unknown): GithubAppChoice[] {
     const o = asObj(x);
     const repo = strOrNull(o.repo);
     if (!Number.isSafeInteger(o.installation_id) || !Number.isSafeInteger(o.repository_id) || !repo || !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo)) continue;
-    out.push({ installation_id: o.installation_id as number, repository_id: o.repository_id as number, repo, account: strOrNull(o.account) ?? repo.split("/")[0] });
+    out.push({ installation_id: o.installation_id as number, repository_id: o.repository_id as number, repo, account: strOrNull(o.account) ?? repo.split("/")[0], ...(o.names_site === true ? { names_site: true } : {}) });
   }
   return out;
 }
@@ -3287,7 +3287,7 @@ export function normalizePackageView(raw: unknown): PackageView {
       carried_out: nonNegOrNull(m.carried_out),
     })),
     totals: t && nonNegOrNull(t.paid) !== null && nonNegOrNull(t.obligation) !== null
-      ? { paid: intOr0(t.paid), opening_balance: intOr0(t.opening_balance), obligation: intOr0(t.obligation), published: nonNegOrNull(t.published), published_in_term: nonNegOrNull(t.published_in_term), remaining: nonNegOrNull(t.remaining) }
+      ? { paid: intOr0(t.paid), opening_balance: intOr0(t.opening_balance), obligation: intOr0(t.obligation), published: nonNegOrNull(t.published), published_in_term: nonNegOrNull(t.published_in_term), ...(Array.isArray(t.published_days) ? { published_days: t.published_days.filter((x): x is string => typeof x === "string") } : {}), remaining: nonNegOrNull(t.remaining) }
       : null,
     after_term: a && nonNegOrNull(a.remaining) !== null ? { from: str(a.from), remaining_at_end: intOr0(a.remaining_at_end), published_after: intOr0(a.published_after), remaining: intOr0(a.remaining) } : null,
     pipeline: p ? { waiting_client: intOr0(p.waiting_client), revision: intOr0(p.revision), awaiting_site_merge: intOr0(p.awaiting_site_merge), publish_problem: intOr0(p.publish_problem), queued: intOr0(p.queued) } : null,

@@ -56,6 +56,7 @@ class FakeApp:
         self.issued = 0
         self.bad_tokens = set()  # ключи установки, которым репозиторий отвечает 401 (GitHub отозвал их раньше срока)
         self.whole = set()  # установки «All repositories»
+        self.website = {}  # поле Website репозитория: номер -> адрес
         self.suspended = set()  # приостановленные установки (сверка установок, Issue #824)
         self.token_inst = {}  # ключ установки -> номер установки (GET /installation/repositories)
         self.token_reply = None  # подмена ответа выпуска ключа: (статус, заголовки, текст)
@@ -117,7 +118,7 @@ class FakeApp:
         if m:
             inst = self.installs[int(m.group(1))]
             repos = [{"id": rid, "full_name": name, "archived": False, "permissions": {"push": push, "admin": False},
-                      "owner": {"id": inst.get("owner_id", 5001)}}
+                      "homepage": self.website.get(rid), "owner": {"id": inst.get("owner_id", 5001)}}
                      for rid, name, push in inst["repos"]]
             per, page = int(request.url.params.get("per_page", 30)), int(request.url.params.get("page", 1))
             return httpx.Response(200, json={"total_count": len(repos),
@@ -380,6 +381,40 @@ def test_several_repos_go_through_signed_choice(web, db, fake):
     r = web.post(URL + "/github-app/choose", json={"installation_id": INSTALL, "repository_id": REPO_ID}, headers=H)
     assert r.status_code == 200, r.text
     assert r.json()["method"] == "app" and row(db).repo == REPO
+
+
+def test_repo_that_names_the_site_is_first_and_marked(web, db, fake):
+    """Замечание 42 (#1206): Website репозитория называет адрес сайта: он первый и с пометкой, похожее имя следом."""
+    owner_with_site(web)
+    host = repo_access.site_host(db, db.scalar(select(Client.id)))
+    fake.installs[INSTALL]["repos"] = [(7001, "acme-web/api", True), (REPO_ID, REPO, True),
+                                       (7003, "acme-web/zz", True), (7004, "acme-web/docs", True)]
+    fake.website = {7001: "https://other.example", 7003: "https://www.%s/blog" % host, 7004: "https://docs." + host}
+    assert back(callback(web, start(web))) == {"connected": "github", "choose": "1"}
+    items = web.get(URL + "/github-app/choices").json()["items"]
+    assert items[0]["repo"] == "acme-web/zz"
+    assert [i["repo"] for i in items if i["names_site"]] == ["acme-web/zz"]
+
+
+def test_empty_website_names_no_site():
+    from echo_api.publishing import repo_link
+
+    assert not any(repo_link.same_site(v, "") for v in (None, "", " ", 5))
+
+
+def test_choice_signed_before_the_mark_is_still_read(monkeypatch):
+    """Cookie, выданная прежней версией (без пометки), после выката читается."""
+    from echo_api import github_app_routes as routes
+
+    monkeypatch.setenv("OAUTH_STATE_KEY", "k" * 43)
+    item = app_gh.Candidate(1, 2, "acme/site", "acme", names_site=True)
+    raw = routes._sign_choice("c", "s", [item])
+    assert routes._read_choice(raw, "c", "s").items == [item]
+    key, body = routes.y.state_key(), json.loads(routes.y._unb64(raw.split(".")[0]))
+    body["o"] = [one[:4] for one in body["o"]]
+    old = routes.y._b64(json.dumps(body).encode())
+    got = routes._read_choice(old + "." + routes.y._sign(key, old), "c", "s")
+    assert [(c.repo, c.names_site) for c in got.items] == [("acme/site", False)]
 
 
 def test_reconnect_after_refused_token_takes_fresh_token(web, db, fake):

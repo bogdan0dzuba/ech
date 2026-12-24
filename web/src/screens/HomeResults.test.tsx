@@ -760,6 +760,24 @@ describe("«Обзор» с Google, пока счетчик заводит на�
       expect(labels()[0]).toBe(first);
     });
 
+    // замечание 44: сумма с даты начала чисел это тоже итог
+    const started = (s: MetricDaySource, p: MetricPeriod, values: Record<string, number>): MetricPeriods => ({
+      ...ok(s, p, {}), status: "no_data", reason: "history_short", data_from: "2026-12-10", current: { ...ok(s, p, {}).current!, values: { visits_no_robots: null, impressions: null, clicks: null } }, changes: null,
+      days: [{ day: "2026-12-09", state: "empty", values: null }, { day: "2026-12-10", state: "ok", values }],
+    });
+    it("новый счетчик: визиты с даты начала важнее полного итога Google", async () => {
+      const periods = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? started(s, p, { visits_no_robots: 3 }) : s === "search" ? partly(s, p, null) : google(s, p)));
+      await show(counted, { ...over(periods as unknown as typeof getMetricPeriods), getSiteSetup: vi.fn().mockResolvedValue(null) });
+      await waitFor(() => expect(labels()[0]).toBe("Визиты людей"));
+      expect(tile("site_visits")?.textContent).toContain("с 10.12.2026");
+    });
+    it("новый сайт в Google: на плитке один период, с даты начала", async () => {
+      const periods = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "google_search" ? started(s, p, { impressions: 9, clicks: 2 }) : partly(s, p, null)));
+      await show(counted, { ...over(periods as unknown as typeof getMetricPeriods), getSiteSetup: vi.fn().mockResolvedValue(null) });
+      await waitFor(() => expect(tile("site_g_clicks")?.textContent).toContain("с 10.12.2026"));
+      expect(tile("site_g_clicks")?.textContent).not.toMatch(/ · .*\d{4} - /);
+    });
+
     // Вебмастер у Яндекса считается наравне с Метрикой; число при отказе источника итогом не считается
     const silent = (s: MetricDaySource, p: MetricPeriod) => partly(s, p, null);
     it.each([

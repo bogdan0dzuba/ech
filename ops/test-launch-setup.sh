@@ -186,9 +186,12 @@ grep -q "комплект ${sets[1]}: manifest_sha256=$(sha256sum "$T/remote/bac
 n410=$(pgq "SELECT count(*) FROM client" echo_restored)
 refuse "уже восстановлен другой комплект: ${sets[1]}" "" --restore --set "${sets[0]}"
 [[ "$n410" -gt 0 && "$(pgq "SELECT count(*) FROM client" echo_restored)" == "$n410" ]] || fail "отказ тронул восстановленную базу"
-undo=$(sed -n 's/.*запустите снова: \(runuser .*\)$/\1/p' "$T/out"); [[ "$undo" == *dropdb*"rm -rf"*"rm -f"* ]] || fail "нет команд уборки"
+undo=$(sed -n 's/.*запустите снова: \(runuser .*\)$/\1/p' "$T/out"); [[ "$undo" == *dropdb*"rm -rf"*"sed -i"* ]] || fail "нет команд уборки"
 bash -c "$undo" >/dev/null 2>&1 || fail "напечатанная уборка не выполнилась"
-[[ ! -e "$E/restore-pending" && "$(pgq "SELECT count(*) FROM pg_database WHERE datname='echo_restored'")" == 0 ]] || fail "уборка неполная"
+[[ -f "$E/restore-pending" && "$(pgq "SELECT count(*) FROM pg_database WHERE datname='echo_restored'")" == 0 ]] || fail "уборка неполная"
+bash "$T/ops/echo-backup" run 2>"$T/out" && fail "после уборки сделана копия пустой базы"
+grep -q 'идет восстановление' "$T/out" || fail "после уборки: нет причины отказа копии"
+[[ "$(nsets)" == 2 ]] || fail "после уборки в хранилище появился новый комплект"
 
 # --- 4. восстановление прежними ключами; таймер выключен, копий нет, боевая база пуста ---
 touch "$T/timer"   # таймер, включенный кем-то раньше, выключается

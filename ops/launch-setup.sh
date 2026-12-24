@@ -245,10 +245,11 @@ restore_server() {  # --restore: прежние ключи и копия из х
   local typed n label ts
   ts=$(date -u +%Y%m%dT%H%M%SZ)
   if [[ "$(mark_get restored)" == 1 ]]; then
+    # Сам маркер уборка не удаляет: на нем держится отказ echo-backup run, иначе копия пустой базы стала бы последней в хранилище.
     # Явно назван другой комплект (сумма прежнего не сошлась с журналом GitHub, Issue #410): молча оставить прежний нельзя
     if [[ "$set_id" != latest && "$set_id" != "$(mark_get set)" ]]; then
       [[ "$(mark_get switched)" != 1 ]] || fail "комплект $(mark_get set) уже стал боевым: другой комплект этим скриптом не поставить"
-      fail "уже восстановлен другой комплект: $(mark_get set). Чтобы отказаться от него (копия в хранилище цела), уберите его и запустите снова: runuser -u postgres -- dropdb --if-exists $restored_db; rm -rf -- $restored_files; rm -f -- $mark"
+      fail "уже восстановлен другой комплект: $(mark_get set). Чтобы отказаться от него (копия в хранилище цела), уберите его и запустите снова: runuser -u postgres -- dropdb --if-exists $restored_db; rm -rf -- $restored_files; sed -i -e '/^restored=/d' -e '/^set=/d' $mark"
     fi
     log "Комплект $(mark_get set) уже восстановлен в базу $restored_db. Можно ввести TOKEN_ENC_KEY заново, если он был не тот."
     ask_token_key

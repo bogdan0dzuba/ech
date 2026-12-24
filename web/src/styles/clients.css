@@ -84,3 +84,5 @@ button.cl-chip:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .cl-fold > summary h2 { display: inline; font-size: 1rem; margin-right: 8px; }
 .cl-fold > summary .badge { margin-right: 6px; vertical-align: middle; }
 .cl-fold[open] > summary { margin-bottom: 14px; }
+.btn.cl-group { color: var(--accent); justify-self: start; align-self: flex-start; margin-left: -0.5rem; }
+.t-cards .cl-group-row td::before { content: none; }

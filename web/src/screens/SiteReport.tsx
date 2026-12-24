@@ -5,7 +5,9 @@ import { decodeHost } from "../domain";
 import { errorText } from "../errors";
 import { saveBlob } from "../saveBlob";
 import { fmtDate } from "../ui/kit";
+import { type ChannelState, useChannelState } from "./channelState";
 import { siteHost } from "./siteSearch";
+import "./SiteReport.css";
 
 const WAITING: Record<string, string> = {
   no_sources: "Отчет появится после первой полной недели с данными Яндекса.",
@@ -47,7 +49,7 @@ export function reportChatTitle(c: Pick<SiteReportChat, "type" | "title">): stri
 const readable = (address: string) => decodeHost(siteHost(address) ?? address);
 
 /** Недельный отчет сайта прямо в списке: вкладка на этот сайт не переключается. */
-export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, onInvite }: { projectId: string; host: string; owner: boolean; onSetup: () => void; onClose: () => void; /** Группу подключили или отвязали: строка списка перечитывает сводку. */ onChats?: () => void; /** Ссылку выдали: бота могут добавить и после закрытия отчета. */ onInvite?: () => void }) {
+export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, onInvite, groupsOnly = false, onState }: { projectId: string; host: string; owner: boolean; onSetup?: () => void; onClose?: () => void; /** Только группы: без файла и других чатов, числа недели свернуты («Подключения», «Все клиенты»). */ groupsOnly?: boolean; onState?: (s: ChannelState) => void; /** Группу подключили или отвязали: строка списка перечитывает сводку. */ onChats?: () => void; /** Ссылку выдали: бота могут добавить и после закрытия отчета. */ onInvite?: () => void }) {
   const api = useApi();
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -108,6 +110,9 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
   }
 
   const week = report?.week_start;
+  const chats = report?.chats.filter((c) => !groupsOnly || c.type === "group" || c.type === "supergroup") ?? [];
+  const group = chats.find(live) ?? chats.find((c) => c.weekly);
+  useChannelState(onState, report && (!group ? "none" : group.state === "active" || group.state === "paused" ? "active" : "needs_action"), !error, !owner, group ? `${group.title ?? "Группа без названия"}${group.state === "paused" ? ", на паузе" : ""}` : null);
   // Адрес сайта могли сменить после этой недели: числа в отчете тогда о прежнем адресе
   const line = report?.lines.find((l) => l.startsWith("Сайт: "));
   const site = line ? readable(line.slice("Сайт: ".length)) : readable(host);
@@ -131,16 +136,25 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
     onChats?.();
   });
 
+  const period = week && `Неделя ${fmtDate(week)} - ${fmtDate(report.week_end)}`;
+  const moved = site !== readable(host) && <p className="small">Числа прежнего адреса: {site}</p>;
+  const numbers = <ul className="site-report-lines">{report?.lines.slice(1).filter((l) => !l.startsWith("Сайт: ")).map((l) => <li key={l}>{l}</li>)}</ul>;
+
   return (
-    <section className="site-report stack" aria-label={`Отчет ${host}`}>
+    <section className="site-report stack" aria-label={`${groupsOnly ? "Группа для отчета" : "Отчет"} ${groupsOnly ? readable(host) : host}`}>
       {!report && !error && <p role="status">Загружаем отчет…</p>}
       {report && !week && <p>{WAITING[report.waiting ?? ""] ?? "Отчета с числами пока нет."}</p>}
-      {report && week && <>
-        <h4>Неделя {fmtDate(week)} - {fmtDate(report.week_end)}</h4>
-        {site !== readable(host) && <p className="small">Числа прежнего адреса: {site}</p>}
-        <ul className="site-report-lines">{report.lines.slice(1).filter((l) => !l.startsWith("Сайт: ")).map((l) => <li key={l}>{l}</li>)}</ul>
+      {report && week && !groupsOnly && <>
+        <h4>{period}</h4>
+        {moved}
+        {numbers}
       </>}
-      {report?.chats.map((c) => (
+      {/* Отправляют только то, что можно посмотреть: неделя и прежний адрес видны сразу, числа по нажатию */}
+      {report && week && groupsOnly && chats.length > 0 && <>
+        <details className="site-report-week"><summary>{period}</summary>{numbers}</details>
+        {moved}
+      </>}
+      {chats.map((c) => (
         <div className="site-report-chat" key={c.id}>
           <span>{reportChatTitle(c)}<small>{c.sent === "cancelled" ? "Прошлая отправка отменена. " : c.sent && FAILED.includes(c.sent) ? "Прошлая отправка не удалась. " : ""}{c.weekly ? "отчет приходит сам каждую неделю" : "после отправки отчет будет приходить сам каждую неделю, числа увидят все участники чата; отключить можно в «Уведомлениях» сайта, команда /stop в чате остановит все сообщения бота"}</small></span>
           <span className="row">
@@ -149,7 +163,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
                 : c.sent && !FAILED.includes(c.sent) ? <span className="small muted">{SENT[c.sent] ?? "Нет данных об отправке"}</span>
                   : <button type="button" className="btn sm" disabled={busy || !report.bot} onClick={() => void send(c, week)}>Отправить в Telegram</button>}
             {owner && (leaving === c.id
-              ? <><span className="small">Бот перестанет писать в этот чат совсем, вместе со сводками. Только отчет выключается во «Всех уведомлениях».</span>
+              ? <><span className="small">Бот перестанет писать в этот чат совсем, вместе со сводками. Только отчет выключается {onSetup ? "во «Всех уведомлениях»" : "в «Уведомлениях» сайта"}.</span>
                 <button type="button" className="btn danger sm" disabled={busy} onClick={() => void leave(c)}>Да, отвязать</button>
                 <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setLeaving(null)}>Оставить</button></>
               : <button type="button" className="btn ghost sm" disabled={busy} aria-label={`Отвязать: ${reportChatTitle(c)}`} onClick={() => setLeaving(c.id)}>Отвязать</button>)}
@@ -165,13 +179,14 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
       </div>}
       {report && !report.bot && owner && <p className="small muted">{ERRORS.bot_not_configured}</p>}
       <div className="row">
-        {week && <button type="button" className="btn sm" disabled={busy} onClick={() => void act(async () => saveBlob(await api.siteReportPdf(projectId, week), `${site} ${week}.pdf`))}>Скачать PDF</button>}
-        {report && owner && !invite && <button type="button" className={`btn sm${report.chats.some(live) ? " ghost" : " primary"}`} disabled={busy || !report.bot} onClick={() => void connect()}>Подключить группу</button>}
-        {report && owner && <button type="button" className="btn ghost sm" onClick={onSetup}>Все уведомления</button>}
-        <button type="button" className="btn ghost sm" onClick={onClose}>Закрыть</button>
+        {week && !groupsOnly && <button type="button" className="btn sm" disabled={busy} onClick={() => void act(async () => saveBlob(await api.siteReportPdf(projectId, week), `${site} ${week}.pdf`))}>Скачать PDF</button>}
+        {report && owner && !invite && <button type="button" className={`btn sm${groupsOnly ? "" : chats.some(live) ? " ghost" : " primary"}`} disabled={busy || !report.bot} onClick={() => void connect()}>Подключить группу</button>}
+        {report && owner && onSetup && <button type="button" className="btn ghost sm" onClick={onSetup}>Все уведомления</button>}
+        {onClose && <button type="button" className="btn ghost sm" onClick={onClose}>Закрыть</button>}
       </div>
       {done && <p className="small" role="status">{done}</p>}
       {error && <div className="err" role="alert">{error}</div>}
+      {error && !report && <div className="row"><button type="button" className="btn sm" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Повторить</button></div>}
     </section>
   );
 }

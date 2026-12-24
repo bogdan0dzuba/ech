@@ -179,11 +179,9 @@ def places(data: bytes, topic: str, limit: int = 2) -> list[Place]:
     want = query_norm.query_stemset(topic)
     found, near = [], []
     for para in paragraphs(text):
-        words = [(m.start(), m.end(), _stem(m.group())) for m in _WORD.finditer(para.text)]
-        common = len({s for _, _, s in words} & want)
+        common, best = match(para.text, want)
         if not _DEFINITION.match(text, para.end):
             near.append((common, para.end, para))
-        best = _best(para.text, words, want)
         if best is not None:
             score, start, end = best
             found.append((-score, para.start + start, _place(para, start, end)))
@@ -193,6 +191,12 @@ def places(data: bytes, topic: str, limit: int = 2) -> list[Place]:
         para = max(near, key=lambda n: n[:2])[2]  # больше общих слов, при равенстве ближе к концу
         out.append(Place(LINE, para.end, line_text(topic), _tail(shown(para.text)), ""))
     return out
+
+
+def match(text: str, want) -> tuple[int, tuple[int, int, int] | None]:
+    """Сколько основ темы want есть в абзаце и лучшие слова для ссылки (_best) или None."""
+    words = [(m.start(), m.end(), _stem(m.group())) for m in _WORD.finditer(text)]
+    return len({s for _, _, s in words} & want), _best(text, words, want)
 
 
 def _stem(word: str) -> str:

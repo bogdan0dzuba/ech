@@ -29,6 +29,7 @@ PAGE = 1000
 MAX_PAGES = 20
 TOKEN_RE = re.compile(r"[A-Za-z0-9._~+/=-]{16,2000}")  # значение заголовка: без пробелов и переводов строк
 
+Moment = tuple[Optional[datetime], bool]  # время операции (None: неизвестно) и есть ли в нем часы
 # (путь с параметрами, заголовки) -> (HTTP-статус, тело)
 Transport = Callable[[str, dict], "tuple[int, bytes]"]
 
@@ -146,13 +147,13 @@ class BankApi:
             found.append(Account(number, _text(item.get("name")), str(item.get("currency") or "")))
         return found
 
-    def incomes(self, account: Account, since: datetime, own: frozenset[str]) -> tuple[list[Income], int]:
-        """Проведенные поступления на счет с since, кроме переводов между своими счетами, старые первыми, и сколько
-        операций разобрать не удалось: одна непонятная не должна остановить остальные."""
+    def incomes(self, account: Account, since: datetime, own: frozenset[str]) -> tuple[list[Income], list[Moment]]:
+        """Проведенные поступления на счет с since, кроме переводов между своими счетами, старые первыми, и
+        время операций, которые разобрать не удалось: одна непонятная не должна остановить остальные."""
         params = {"accountNumber": account.number, "from": since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                   "operationStatus": "Transaction", "limit": PAGE}
         found: dict[str, Income] = {}
-        unclear = 0
+        unclear: list[Moment] = []
         for _ in range(MAX_PAGES):
             data = self._get(STATEMENT_PATH, params)
             operations = data.get("operations") if isinstance(data, dict) else None
@@ -162,12 +163,12 @@ class BankApi:
                 try:
                     income = _income(op, own)
                 except BankError:
-                    unclear += 1
+                    unclear.append(_moment(op.get("operationDate") if isinstance(op, dict) else None))
                     continue
                 if income is None:
                     continue
                 if found.setdefault(income.operation_id, income).amount != income.amount:  # один номер, разные суммы
-                    unclear += 1
+                    unclear.append((income.at, income.has_time))
             cursor = data.get("nextCursor")
             if not cursor:
                 return sorted(found.values(), key=lambda x: x.at or since), unclear
@@ -218,7 +219,7 @@ def _income(op, own: frozenset[str]) -> Optional[Income]:
     return Income(op_id, amount, at, has_time, _text(payer.get("name")), _text(op.get("payPurpose")))
 
 
-def _moment(value) -> "tuple[Optional[datetime], bool]":
+def _moment(value) -> Moment:
     try:
         at = datetime.fromisoformat(value)
     except (TypeError, ValueError):

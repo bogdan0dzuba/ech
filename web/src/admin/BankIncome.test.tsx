@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { normalizeBankCode, normalizeBankIncome } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type BankIncome as Feed } from "../api/types";
-import BankIncome from "./BankIncome";
+import BankIncome, { bankProblem } from "./BankIncome";
 
 const off: Feed = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
 const saved: Feed = { ...off, configured: true, key_hint: "…6789", accounts: [{ name: "Копилка", last4: "2222", error: null }] };
@@ -57,6 +57,12 @@ describe("админка: приходы на счет", () => {
     await show({ getBankIncome: vi.fn().mockResolvedValue({ ...on, error: "rejected" }) });
     expect(screen.getByText("Есть ошибка")).toBeTruthy();
     expect(screen.getByText(/Банк не принимает токен/)).toBeTruthy();
+  });
+
+  it("две беды сразу: названы обе", () => {
+    const text = bankProblem({ ...on, error: "account_unclear" });
+    expect(text).toContain("по одному из счетов");
+    expect(text).toContain("не смогли разобрать");
   });
 
   it("имя плательщика выключено, включается галочкой; отключение спрашивает", async () => {

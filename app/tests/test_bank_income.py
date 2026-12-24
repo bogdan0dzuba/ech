@@ -388,6 +388,43 @@ def test_empty_account_list_is_an_error(db, tg, bank, feed):
     assert db.get(BankFeed, "bank").ok_at == ok_at and len(bank_income.view(db)["accounts"]) == 2
 
 
+def test_account_missing_from_the_new_token_is_told(db, tg, bank, feed):
+    go(db, tg, bank)
+    listed, bank.accounts = bank.accounts, bank.accounts[:1]
+    for _ in range(2):  # и повторная замена пометку не стирает
+        shown = bank_income.set_token(db, feed, BANK_TOKEN, bank)["accounts"]
+        assert [(a["last4"], a["error"]) for a in shown] == [("1111", None), ("2222", "missing")]
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_ACCOUNT] and bank_income.view(db)["error"] == "account_refused"
+    bank.accounts = listed
+    bank.ops[BOX] = [op("while-missing")]
+    assert go(db, tg, bank)["sent"] == 1 and bank_income.view(db)["error"] is None
+
+
+@pytest.mark.parametrize("how", ["refused", "missing"])
+def test_account_with_an_unclear_first_pass_is_watched_too(db, tg, bank, feed, how):
+    db.execute(update(BankFeed).values(since_at=now() - timedelta(days=90)))  # счет завели позже привязки
+    db.commit()
+    bank.ops[BOX] = [op("odd", typeOfOperation="?")]
+    go(db, tg, bank)
+    if how == "refused":
+        bank.status[BOX] = 400
+    else:
+        bank.accounts = bank.accounts[:1]
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_UNCLEAR, bank_income.TEXT_ACCOUNT]
+    assert bank_income.view(db)["accounts"][1]["error"] == how
+
+
+def test_unclear_operation_from_before_the_link_is_silent(db, tg, bank, feed):
+    bank.ops[RS] = [op("odd", typeOfOperation="?", operationDate=ago(days=1))]
+    go(db, tg, bank)
+    assert texts(tg) == [] and bank_income.view(db)["error"] is None
+    bank.ops[RS] = ["не операция"]  # времени нет: молчать нельзя
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_UNCLEAR]
+
+
 def test_closed_account_leaves_the_screen(db, tg, bank, feed):
     row = db.get(BankFeed, "bank")
     row.accounts = [{**a, "read_at": (now() - timedelta(days=31)).isoformat()} for a in row.accounts]
@@ -403,6 +440,7 @@ def test_new_trouble_is_told_again(db, tg, bank, feed):
     go(db, tg, bank)
     bank.ops[RS] = [op("odd", typeOfOperation="?")]  # к прежней беде добавилась новая
     go(db, tg, bank)
+    assert bank_income.view(db)["error"] == "account_unclear"
     bank.ops[RS], bank.status = [], {}
     go(db, tg, bank)
     for status in (400, None, 400):  # починилось и сломалось опять, дважды
@@ -456,7 +494,7 @@ def test_before_the_link():
     link = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
 
     def before(at, has_time=True):
-        return bank_income._before(bank_api.Income("a", Decimal(1), at, has_time, "", ""), link)
+        return bank_income._before(at, has_time, link)
 
     assert before(link - timedelta(minutes=2)) and not before(link - timedelta(seconds=30))
     assert not before(link + timedelta(minutes=5))
@@ -627,7 +665,7 @@ def read(bank, *ops):
 
 def test_operation_fields(bank):
     [income], unclear = read(bank, op("a", "10.00", operationAmount=99), op("own", payer={"account": BOX}))
-    assert income.amount == 10 and unclear == 0  # сумма в валюте счета, свой перевод не считается
+    assert income.amount == 10 and unclear == []  # сумма в валюте счета, свой перевод не считается
     assert read(bank, op("a", accountAmount=None, operationAmount=5))[0][0].amount == 5
     assert bank.calls[-1][1]["operationStatus"] == "Transaction"
 

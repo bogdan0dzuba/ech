@@ -446,8 +446,8 @@ def _deliver_one(factory, telegram: TelegramApi, send_id: uuid.UUID) -> Optional
     reply = _send(telegram, target, host, name, content, problem, claimed.tg_thread_id)
     if reply.kind == OK:
         done = _finish(factory, send_id, claimed.attempts, "sent")
-        if note:  # отдельно от файла: подпись файла уходит клиенту вместе с ним
-            telegram.send_message(target, note, thread=claimed.tg_thread_id)
+        if note:  # только сотруднику лично: подпись файла уходит клиенту, а в группе он может быть сам
+            telegram.send_message(private, note)
         return done
     revoked = reply.code == 401  # токен бота отозван: ждем новый, как у сводок
     if claimed.attempts < MAX_ATTEMPTS and (reply.kind != REJECTED or revoked):

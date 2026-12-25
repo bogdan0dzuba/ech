@@ -66,13 +66,15 @@ def in_blog(url: str) -> bool:
 
 def _nothing_fresh_left(crawl: dict, today: date) -> bool:
     """Обход остановился на пределе, но карта сайта прочитана вся и свежих статей среди непрочитанного нет. Адрес вне
-    карты может быть статьей, даже если не похож на блог. Дням карты верим, пока прочитанные статьи им не противоречат."""
+    карты может быть статьей, даже если не похож на блог. Карте верим, пока прочитанные статьи ей не противоречат."""
     if crawl.get("status") != "ok" or crawl.get("stop") not in (None, "cap", "budget") or not crawl.get("sitemap_complete"):
         return False
     since = (today - timedelta(days=WINDOWS[0] + 1)).isoformat()
     lastmod = crawl.get("lastmod") or {}
-    if any((_date(p.get("published")) or date.min).isoformat() > lastmod.get(p.get("url"), "9") for p in crawl.get("pages") or ()):
-        return False  # вышла позже дня своей «правки»: карту собрали однажды, и дни в ней застыли
+    for p in crawl.get("pages") or ():
+        day, address = _date(p.get("published")), urllib.parse.urlsplit(p.get("url") or "")
+        if day and (address.path.strip("/") or address.query) and day.isoformat() > lastmod.get(p["url"], ""):
+            return False  # статьи нет в карте или она вышла позже дня своей «правки»: о статьях карта не знает
     return all(day < since if day else day is False and _LISTING.search(url)
                for url, day in crawl.get("unread") or ())
 

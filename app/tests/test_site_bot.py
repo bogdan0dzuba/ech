@@ -946,6 +946,10 @@ def test_note_about_vk_is_a_message_of_its_own(linked, tg, monkeypatch):
     assert note["chat_id"] == str(CHAT)
     linked.deliver()
     assert len(tg.files()) == 1 and len(tg.sent()) == 1
+    ask(linked, "@%s other-site.ru" % BOT)  # просили из группы: файл туда, слова о сбое только сотруднику
+    linked.finish()
+    assert [f["chat_id"] for f in tg.files()] == [str(CHAT), str(GROUP)]
+    assert [m["chat_id"] for m in tg.sent()] == [str(CHAT)] * 2
 
 
 def test_again_after_a_new_vk_key_checks_at_once(linked, tg):

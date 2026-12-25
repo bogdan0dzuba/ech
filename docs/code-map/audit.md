@@ -1,10 +1,10 @@
 # Бесплатный аудит
 
 Назначение: Открытый аудит сайта на лендинге, отчет и PDF, аудит для продаж в админке, заявки и срок их хранения, привязка отчета к кабинету.
-Сервер: `audit_*` `admin_leads_routes` `sales_audit` `admin_sales_audit_routes`
-Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*` `admin/SalesAudit.*` `admin/SiteBot*`
+Сервер: `audit_*` `admin_leads_routes` `sales_audit` `vk_reader` `admin_sales_audit_routes`
+Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*` `admin/SalesAudit.*` `admin/SiteBot*` `admin/VkKey*`
 Документы: `CABINET.md` `AUDIT-PUBLIC.md` `AUDIT-AI.md`
-Тесты: `test_audit_*` `test_sales_audit` `test_site_bot`
+Тесты: `test_audit_*` `test_sales_audit` `test_site_bot` `test_vk_reader`
 
 Входы: `/public/audit` (без входа), `/api/audit`, бот `notify/site_bot.py`, таймер `echo-audit-retention`.
 

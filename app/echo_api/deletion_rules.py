@@ -159,6 +159,7 @@ DELETION_RULES: dict[str, Rule] = {
     # finance_db.DELETION_RULES_FINANCE (доступ к схеме finance только через finance_db, docs/ADMIN.md, раздел 3)
     # К. Служебные таблицы без данных клиента
     "admin_access": Rule(NOT_CLIENT_DATA, "К", "разделы админов"),
+    "vk_reader_key": Rule(NOT_CLIENT_DATA, "К", "сервисный ключ ВКонтакте"),
     "platform_secret": Rule(NOT_CLIENT_DATA, "К", "ключи платформы"),
     "team_alert_chat": Rule(NOT_CLIENT_DATA, "К", "чат оповещений команды Echo AI (решение 1228)"),
     "bank_feed": Rule(NOT_CLIENT_DATA, "К", "токен банка компании и чат для сообщений о приходах (Issue #1595)"),

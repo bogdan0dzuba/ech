@@ -1098,6 +1098,12 @@ export interface NotifyBotWebhook {
   last_error_at: string | null;
   last_error_message: string | null;
 }
+/** Сервисный ключ ВКонтакте для отчета продаж: сам ключ сервер не отдает. */
+export interface VkKeyState {
+  configured: boolean;
+  key_hint: string;
+  updated_at: string | null;
+}
 export interface NotifyBot {
   configured: boolean;
   /** Имя бота с @ (например @echo_ai_publisher_bot). null: бот не настроен. */
@@ -4789,6 +4795,10 @@ export interface Api {
   setNotifyBotToken(token: string): Promise<NotifyBot>;
   /** DELETE /api/admin/telegram-bot: только super_admin. */
   removeNotifyBot(): Promise<void>;
+  /** /api/admin/vk-key: смотреть может раздел «Ключи ИИ», менять только super_admin. */
+  getVkKey(): Promise<VkKeyState>;
+  setVkKey(key: string): Promise<VkKeyState>;
+  removeVkKey(): Promise<VkKeyState>;
   /** GET /api/admin/telegram-bot/team-chat (раздел «Ключи ИИ»): привязан ли чат оповещений команды. */
   getTeamAlertChat(): Promise<TeamAlertChat>;
   /** POST /api/admin/telegram-bot/team-chat/code: только super_admin; код на 30 минут. */

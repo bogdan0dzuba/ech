@@ -110,6 +110,7 @@ import {
   type Me,
   type Project,
   type NotifyBot,
+  type VkKeyState,
   type BankIncome,
   type TeamAlertChat,
   type TeamAlertCode,
@@ -1636,6 +1637,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "s1", domain: "ventprom.example", status: "done", site_status: "ok", by: "Анна", created_at: "2026-12-10T09:10:00Z", checked_at: "2026-12-10T09:11:00Z", pages_checked: null, pages_total: null, error: null, pdf: true },
     { id: "s0", domain: "closed-site.example", status: "done", site_status: "unavailable", by: "Анна", created_at: "2026-12-10T08:00:00Z", checked_at: "2026-12-10T08:01:00Z", pages_checked: null, pages_total: null, error: null, pdf: false },
   ];
+  let demoVkKey: VkKeyState = { configured: false, key_hint: "", updated_at: null };
   let demoSiteBot = { linked: false, code_pending: false, bot: "echo_demo_bot" };
   const leadCounts = () => ({
     new: demoLeads.filter((l) => l.status === "new").length,
@@ -5051,6 +5053,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!state.signup.allowlist.some((x) => x.id === id)) throw new ApiRequestError("not_found", 404);
       state.signup.allowlist = state.signup.allowlist.filter((x) => x.id !== id);
       save();
+    },
+    async getVkKey() {
+      needAdmin();
+      await delay(150);
+      return { ...demoVkKey };
+    },
+    async setVkKey(key: string) {
+      needFresh();
+      await delay(300);
+      if (!/^[A-Za-z0-9._-]{40,512}$/.test(key)) throw new ApiRequestError("bad_key", 400);
+      demoVkKey = { configured: true, key_hint: `…${key.slice(-4)}`, updated_at: new Date().toISOString() };
+      return { ...demoVkKey };
+    },
+    async removeVkKey() {
+      needFresh();
+      await delay(150);
+      demoVkKey = { configured: false, key_hint: "", updated_at: null };
+      return { ...demoVkKey };
     },
     async getNotifyBot(): Promise<NotifyBot> {
       needAdmin();

@@ -16,7 +16,7 @@ import sys
 
 from sqlalchemy import select, text
 
-from echo_api import ai_keys, bank_income, crypto, repo_access, vk_access, wp_credentials
+from echo_api import ai_keys, bank_income, crypto, repo_access, vk_access, vk_reader, wp_credentials
 from echo_api.connections import PROVIDER, PROVIDERS
 from echo_api.database import session_factory
 from echo_api.models import (
@@ -28,6 +28,7 @@ from echo_api.models import (
     UserPassword,
     UserTotp,
     VkChannelAccess,
+    VkReaderKey,
     WpCredential,
 )
 from echo_api.notify import bot as notify_bot
@@ -36,7 +37,8 @@ from echo_api.notify import bot as notify_bot
 def check(db) -> dict:
     """Счетчики {вид: (проверено, нечитаемо)}. KeyUnavailable поднимается наружу."""
     db.execute(text("SET TRANSACTION READ ONLY"))
-    out = {"yandex": [0, 0], "google": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "audit_contact": [0, 0],
+    out = {"yandex": [0, 0], "google": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "vk_service": [0, 0],
+           "audit_contact": [0, 0],
            "wordpress": [0, 0], "repo_token": [0, 0], "password": [0, 0], "vk_group": [0, 0],
            "totp": [0, 0], "bank": [0, 0]}
 
@@ -81,6 +83,8 @@ def check(db) -> dict:
         elif row.kind == notify_bot.KIND:
             probe("telegram_notify", row.key_enc, notify_bot.AAD_CLIENT, notify_bot.KIND,
                   notify_bot._field(row.id, row.base_url))
+    for row in db.scalars(select(VkReaderKey)):
+        probe("vk_service", row.key_enc, vk_reader.AAD_CLIENT, vk_reader.KIND, vk_reader.FIELD)
     return {k: tuple(v) for k, v in out.items()}
 
 

@@ -123,6 +123,7 @@ def _call(c, route, headers=H):
 
 ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check", "POST"),
               ("/api/admin/telegram-bot", "GET"),  # бот уведомлений: раздел «Ключи ИИ» (решение 51)
+              ("/api/admin/vk-key", "GET"),  # сервисный ключ ВКонтакте: смотреть
               ("/api/admin/telegram-bot/team-chat", "GET"),  # чат оповещений команды: смотреть (решение 1228)
               ("/api/admin/audit", "GET"),  # журнал: раздел «Журнал действий» (Issue #191)
               ("/api/admin/clients", "GET"),
@@ -235,6 +236,7 @@ SUPER_ONLY = {
     ("/api/admin/admins/{user_id}/totp/reset", "POST"),  # сброс приложения TOTP админа (Issue #64)
     ("/api/admin/admin-invites/{invite_id}", "DELETE"), ("/api/admin/signup", "GET"), ("/api/admin/signup", "PUT"),
     ("/api/admin/signup/allowlist", "POST"), ("/api/admin/signup/allowlist/{grant_id}", "DELETE"),
+    ("/api/admin/vk-key", "PUT"), ("/api/admin/vk-key", "DELETE"),
     ("/api/admin/telegram-bot", "PUT"), ("/api/admin/telegram-bot", "DELETE"),
     # приходы на счет компании: и чтение только для super_admin (Issue #1595)
     ("/api/admin/bank-income", "GET"), ("/api/admin/bank-income/token", "PUT"), ("/api/admin/bank-income", "PATCH"),

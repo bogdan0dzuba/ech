@@ -35,6 +35,8 @@ export const ACTION_LABEL: Record<string, string> = {
   "ai_key.check": "Проверка ключа ИИ",
   "notify_bot.set": "Сохранен токен Telegram-бота",
   "notify_bot.webhook": "Webhook Telegram-бота",
+  "vk_key.set": "Сохранен ключ ВКонтакте",
+  "vk_key.remove": "Удален ключ ВКонтакте",
   "notify_bot.remove": "Удален Telegram-бот",
   "site_audit.create": "Запущен аудит сайта для продажи",
   "site_audit.pdf": "Скачан PDF аудита для продажи",

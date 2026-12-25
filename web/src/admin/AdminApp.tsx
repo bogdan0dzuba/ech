@@ -15,6 +15,7 @@ import Clients from "./Clients";
 import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
 import Leads from "./Leads";
 import SalesAudit from "./SalesAudit";
+import VkKey from "./VkKey";
 import NotifyBot from "./NotifyBot";
 import FinanceClients from "./FinanceClients";
 import FinanceMore, { FINANCE_MORE, FINANCE_MORE_PATH } from "./FinanceMore";
@@ -51,10 +52,15 @@ function NotifyBotRoute() {
   return <NotifyBot canEdit={me.platform_role === "super_admin"} />;
 }
 
+function VkKeyRoute() {
+  return <VkKey canEdit={useMe().platform_role === "super_admin"} />;
+}
+
 /** Вкладки одного пункта меню «Ключи и боты». Адреса у вкладок свои, старые ссылки работают. */
 const KEYS_TABS = [
   { to: "/admin/ai-keys", label: "Ключи ИИ" },
   { to: "/admin/telegram-bot", label: "Telegram-бот" },
+  { to: "/admin/vk-key", label: "ВКонтакте" },
 ];
 
 /** Общая рамка вкладок: при переключении вкладки заголовок и вкладки не пересоздаются, меняется только содержимое. */
@@ -141,6 +147,7 @@ export default function AdminApp() {
       >
         <Route path="ai-keys" element={<AiKeysRoute />} />
         <Route path="telegram-bot" element={<NotifyBotRoute />} />
+        <Route path="vk-key" element={<VkKeyRoute />} />
       </Route>
       <Route
         path="audit/*"

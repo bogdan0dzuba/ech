@@ -51,7 +51,7 @@ ALLOWED_EXACT_GET = ("/api/site/articles-contribution", "/api/site/article-visit
 DENIED_GET = ("/api/me/deletion-request",)
 
 
-# Кабинет клиента у сотрудника без режима поддержки (решение __PR__): то, что видит клиент. Нет в списке: «Страницы в
+# Кабинет клиента у сотрудника без режима поддержки (решение 1666): то, что видит клиент. Нет в списке: «Страницы в
 # поиске» и «Что изменили сами» (числа Google), заявка на удаление, личные выборы владельца.
 VIEWER_GET = (*ALLOWED_GET, *ALLOWED_EXACT_GET, "/api/ai-bots", "/api/ai-panel", "/api/audit/reports", "/api/blog",
               "/api/connections", "/api/published", "/api/publishing", "/api/repo-access", "/api/site/articles",

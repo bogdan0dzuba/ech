@@ -441,7 +441,7 @@ export default function Layout() {
   const onOverview = loc.pathname === "/" || loc.pathname === "/overview";
   const hasProject = Boolean(me.client?.id);
   const selected = viewedSite(me);
-  // Боковое меню только в управлении; в кабинете сайта сотрудник видит тот же экран, что клиент (решение __PR__)
+  // Боковое меню только в управлении; в кабинете сайта сотрудник видит тот же экран, что клиент (решение 1666)
   const manage = admin && (inAdmin || loc.pathname === "/sites" || !hasProject);
   const promotion = !hasProject || inAdmin || manage || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const lead = me.projects?.find((p) => p.id === me.client?.id)?.lead;

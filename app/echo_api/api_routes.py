@@ -67,7 +67,7 @@ class Current:
 
     @property
     def outsider(self) -> bool:
-        """Чужой кабинет на чтение: режим «поддержка» или просмотр сотрудником (решение __PR__). Числа Google скрыты."""
+        """Чужой кабинет на чтение: режим «поддержка» или просмотр сотрудником (решение 1666). Числа Google скрыты."""
         return self.support is not None or self.role == "viewer"
 
 
@@ -274,7 +274,7 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         # второй фактор админа (Issue #64, решение 93): null у клиента, off (не подключен, вход без кода), verify, ok
         "admin_mfa": mfa_state,
         "membership_role": "member" if cur.outsider else cur.role,
-        "view_only": cur.role == "viewer",  # кабинет клиента открыт сотруднику на чтение (решение __PR__)
+        "view_only": cur.role == "viewer",  # кабинет клиента открыт сотруднику на чтение (решение 1666)
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
         "connections": connections.summary(connections.get(db, cur.client.id), google),
         "google_available": google_oauth.configured(),  # ключи приложения Google на сервере (Issue #332)

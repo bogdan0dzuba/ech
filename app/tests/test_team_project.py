@@ -588,7 +588,7 @@ def test_plain_text_separates_table_cells():
 
 
 def test_staff_led_projects_are_visible_to_other_admins(boss, db, gw):
-    """Кабинет клиента открыт каждому администратору целиком, но только на чтение (решение __PR__)."""
+    """Кабинет клиента открыт каждому администратору целиком, но только на чтение (решение 1666)."""
     from notify_support import make_article
 
     daria = staff(boss, gw)

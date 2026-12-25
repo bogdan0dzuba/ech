@@ -77,7 +77,7 @@ def sites_summary(acc: Account = Depends(account), db: Session = Depends(get_db)
 
 
 def _seen(db: Session, acc: Account, project_id) -> tuple:
-    """(клиент, роль) из членств или открытый сотруднику кабинет клиента (роль viewer, решение __PR__)."""
+    """(клиент, роль) из членств или открытый сотруднику кабинет клиента (роль viewer, решение 1666)."""
     found = (projects.find(projects.memberships(db, acc.user), str(project_id))
              or team_project.role_in(db, acc.user, projects.parse_id(str(project_id))))
     if found is None:

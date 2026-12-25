@@ -357,7 +357,7 @@ def test_mine_filter_counts_and_summary(web, db, gw, monkeypatch):
 
 
 def test_visits_of_every_site_are_shown_to_the_employee(web, db, gw, monkeypatch):
-    """Кабинет клиента открыт сотруднику целиком, поэтому и визиты в строке есть у всех (решение __PR__)."""
+    """Кабинет клиента открыт сотруднику целиком, поэтому и визиты в строке есть у всех (решение 1666)."""
     b = boss(web, monkeypatch)
     own, led, foreign = (make(db, n, url=f"https://{n}.example.test") for n in ("own", "led", "foreign"))
     db.add(Membership(user_id=staff_id(db), client_id=own, role="owner"))

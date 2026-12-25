@@ -35,7 +35,7 @@
 | Проект и проект | каждая строка с `client_id` отбирается по проекту запроса | `api_routes.py` (`current`), `projects.py` | `test_projects_isolation.py`: новая таблица без записи в `ISOLATION` роняет тест |
 | Клиент и админка | роль, раздел, для подключивших приложение второй фактор | `admin_routes.py`, `access.py`, `mfa.py` | `test_admin_ai_keys.py` (матрица маршрутов), `test_admin_totp.py` |
 | Ушедший сотрудник и данные клиентов | снять права нельзя без согласия на каждый его сайт; пока вход отключен, сводки в личный чат, привязанный по его коду, не идут | `team_routes.py`, `project_handoff_routes.py`, `notify/link.py` (`person_allowed`) | `test_admin_team.py`, `test_project_handoff.py`, `test_notify_sender.py`, `test_notify_report.py` |
-| Кабинет клиента у сотрудника (решение __PR__) | только чтение по явному списку, права на каждый запрос, запись в журнал клиента раз в сутки | `team_project.role_in`, `support.restrict_viewer` | `test_team_project.py` |
+| Кабинет клиента у сотрудника (решение 1666) | только чтение по явному списку, права на каждый запрос, запись в журнал клиента раз в сутки | `team_project.role_in`, `support.restrict_viewer` | `test_team_project.py` |
 | Режим поддержки | только чтение, список разрешенного явный, запросы в журнале | `support.py` | `test_support_mode.py` |
 | Ссылка клиенту без входа | дает только подключение доступов своего проекта | `access_*.py` | `test_access_link.py`, `test_access_page.py` |
 | База и секреты | доступы зашифрованы, ключ вне базы, шифртекст привязан к клиенту и сервису | `crypto.py` | `test_connections.py`, `test_wp_credentials.py`, `test_enc_coverage.py` |

@@ -128,7 +128,7 @@ def test_articles_are_counted_by_date():
 
 @pytest.mark.parametrize("extra, crawl", [
     (page(url=POST), {}), (page(status=None), {}), (page(status=503), {}), (page(js_shell=True), {}),
-    (page(), {"skipped_by_robots": 1}), (page(), {"links_lost": True}), (page(), {"stop": "cap"})])
+    (page(), {"skipped_by_robots": 1}), (page(), {"links_lost": True}), (page(), {"sitemap_lost": True}), (page(), {"stop": "cap"})])
 def test_number_is_a_minimum_when_something_was_not_read(extra, crawl):
     assert aa.articles(crawled(page("2020-01-01"), page()), DAY)["whole"] is True
     part = aa.articles({**crawled(page("2020-01-01"), extra), **crawl}, DAY)
@@ -162,8 +162,28 @@ def test_copies_of_one_article_are_one():
 def test_blog_goes_every_other_page_and_nothing_is_lost():
     urls = ["/", "/a", "/b", "/c", "/blog/1", "/blog/2", "/novosti/"]
     order = aa.blog_first(["https://a.ru" + u for u in urls])
-    assert [u[12:] for u in order] == ["/", "/blog/1", "/a", "/blog/2", "/b", "/novosti/", "/c"]
+    assert [u[12:] for u in order] == ["/", "/novosti/", "/a", "/blog/1", "/b", "/blog/2", "/c"]
     assert aa.blog_first([]) == []
+    many = ["https://a.ru/"] + ["https://a.ru/blog/%d" % n for n in range(5)]
+    assert [u[-1] for u in aa.blog_first(many)] == ["/", "0", "4", "1", "3", "2"]  # где новые, не знаем: с обоих концов
+    days = {many[2]: "2026-12-01", many[3]: "2026-12-20"}
+    assert [u[-1] for u in aa.blog_first(many, {"lastmod": days})] == ["/", "2", "1", "0", "4", "3"]  # сначала правленные недавно
+
+
+@pytest.mark.parametrize("unread, extra, ready", [
+    ([("https://a.ru/blog/1", "2026-11-23"), ("https://a.ru/tovar", "2026-11-23")], {}, True),
+    ([("https://a.ru/blog/1", "2026-11-24")], {}, False), ([("https://a.ru/x", None)], {}, False),  # свежая; без даты
+    ([("https://a.ru/blog/9", False)], {}, False),  # статьи нет в карте: карта могла отстать
+    ([("https://a.ru/blog/page/2/", False), ("https://a.ru/news?PAGEN_1=3", False)], {}, True),
+    ([("https://a.ru/kak-vybrat", False)], {}, False), ([("https://a.ru/blog/category/x/y", False)], {}, False),
+    ([("https://a.ru/?p=7", False)], {}, False), ([], {"lastmod": {"https://a.ru/1": "2026-12-19"}}, False),  # дни карты застыли
+    ([], {"lastmod": {"https://a.ru/1": "2026-12-20"}}, True), ([], {"lastmod": {}}, False),  # статьи нет в карте
+    ([], {"sitemap_complete": False}, False), ([], {"stop": "errors"}, False), ([], {"stop": "budget"}, True)])
+def test_cut_crawl_is_enough_when_nothing_fresh_is_left(unread, extra, ready):
+    crawl = {**crawled(page("2026-12-20", url="https://a.ru/1")), "stop": "cap", "links_lost": True, "sitemap_complete": True, "unread": unread,
+             "lastmod": {"https://a.ru/1": "2026-12-21"}}
+    out = aa.articles({**crawl, **extra}, DAY)
+    assert (out["whole"], out["read_all"]) == (False, ready)
 
 
 def test_telegram_counts_pages_until_the_month_ends():
@@ -329,11 +349,13 @@ def test_staff_crawl_survives_a_failure(monkeypatch):
     assert audit_service.run_staff_crawl({})["activity"] == {"articles": None, "telegram": {"status": "none"},
                                                              "platforms": dict.fromkeys(("vk", "dzen", "threads")),
                                                              "vk": {"status": "unread"}}
-    assert seen["order"] is aa.blog_first
+    assert seen["order"] is aa.blog_first and seen["dates"] is True
+    monkeypatch.setattr(audit_crawl, "crawl", lambda _r, **kw: seen.update(kw) or {**crawled(page()), "unread": [("u", None)], "lastmod": {}})
+    assert not {"unread", "lastmod"} & set(audit_service.run_staff_crawl({}))  # тысячи адресов в базу не кладем
     monkeypatch.setattr(aa, "collect", lambda _crawl: 1 / 0)
     assert audit_service.run_staff_crawl({})["activity"] is None
     audit_service.run_crawl({})
-    assert seen["order"] is None  # открытая форма обходит как прежде
+    assert seen["order"] is None and seen["dates"] is False  # открытая форма обходит как прежде
 
 
 # ---------------------------------------------------------------- PDF клиенту

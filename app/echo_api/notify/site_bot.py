@@ -68,6 +68,9 @@ TEXT_MANY = "Вижу несколько адресов. Пришлите оди
 TEXT_NOT_LINKED = "Диагностика работает у сотрудников Echo AI. Подключить этот чат: %s, «Подключить бота»." % WHERE
 TEXT_CLOSED = "Диагностика вам больше не открыта: нужен доступ к разделу «Клиенты» админки Echo AI."
 TEXT_STATUS = "В этом чате работает диагностика сайтов: пришлите адрес, в ответ придет PDF. Отключить: %s." % WHERE
+VK_LOST = "Про %s: ВКонтакте не ответил, поэтому записей сообщества в файле нет%s. Пришлите адрес еще раз."
+VK_KEY = ("Про %s: ВКонтакте не принял наш ключ%s, записей сообщества в файле нет. Суперадмину: «Ключи и боты», "
+          "вкладка «ВКонтакте». После замены ключа пришлите адрес со словом «заново».")
 CHECK = " Перед пересылкой посмотрите, те ли каналы компании в нем: на сайте бывают и чужие."
 TEXT_STARTED = "Проверяю %s. Обычно это несколько минут, PDF пришлю сюда." + CHECK
 TEXT_READY = "%s уже проверяли %s, присылаю готовый отчет. Если сайт с тех пор изменился, напишите: %s заново." + CHECK
@@ -438,10 +441,14 @@ def _deliver_one(factory, telegram: TelegramApi, send_id: uuid.UUID) -> Optional
         target, host = str(group or private), report.host
         name = audit_service.display_domain(host)
         content, problem = _content(db, user, report, name)
+        note = _vk_note(report.result, name) if content is not None else ""
     # соединение с базой на время запроса к Telegram не держим
     reply = _send(telegram, target, host, name, content, problem, claimed.tg_thread_id)
     if reply.kind == OK:
-        return _finish(factory, send_id, claimed.attempts, "sent")
+        done = _finish(factory, send_id, claimed.attempts, "sent")
+        if note:  # только сотруднику лично: подпись файла уходит клиенту, а в группе он может быть сам
+            telegram.send_message(private, note)
+        return done
     revoked = reply.code == 401  # токен бота отозван: ждем новый, как у сводок
     if claimed.attempts < MAX_ATTEMPTS and (reply.kind != REJECTED or revoked):
         pause = REVOKED_AFTER if revoked else reply.retry_after or RETRY_AFTER
@@ -463,6 +470,15 @@ def _send(telegram: TelegramApi, chat: str, host: str, name: str, content: Optio
     short = host.isascii() and "xn--" not in host and len(host) <= 80
     return telegram.send_document(chat, content, "audit-%s.pdf" % host if short else "echo-ai-audit.pdf",
                                   "application/pdf", CAPTION % name[:200], thread)
+
+
+def _vk_note(result, name: str) -> str:
+    """Сотруднику, а не клиенту: почему в файле нет записей ВКонтакте. Номер отказа помогает найти причину."""
+    activity = result.get("activity") if isinstance(result, dict) else None
+    vk = activity.get("vk") if isinstance(activity, dict) else None
+    status, code = (vk.get("status"), vk.get("code")) if isinstance(vk, dict) else (None, None)
+    text = VK_LOST if status == "no_data" else VK_KEY if status == "no_key" and code else ""
+    return text % (name[:200], " (отказ %d)" % code if type(code) is int and code else "") if text else ""
 
 
 def _content(db: Session, user: AppUser, report: AuditReport, name: str) -> tuple[Optional[bytes], str]:

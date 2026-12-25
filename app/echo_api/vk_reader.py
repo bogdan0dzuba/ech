@@ -21,12 +21,14 @@ from echo_api.publishing.vk_channel import API_ROOT, API_VERSION
 KIND, FIELD = "vk_service", "key"
 AAD_CLIENT = "platform"  # ключ компании, а не клиента (как у ключей ИИ)
 KEY_RE = re.compile(r"[A-Za-z0-9._-]{40,512}")
-TIMEOUT = 3.0  # одно чтение
-BUDGET = 8.0  # все запросы одного отчета; вместе с последним чтением помещается в запас audit_service.STALE_SECONDS
+TIMEOUT = 5.0  # одно чтение
+BUDGET = 15.0  # все запросы одного отчета; вместе с последним чтением помещается в запас audit_service.STALE_SECONDS
 LIMIT = 4 * 1024 * 1024  # тексты сотни записей приходят вместе с датами
 PAGE = 100  # записей за один запрос, больше метод не отдает
 PROBE = {"owner_id": "-1", "count": "1"}  # сообщество разработчиков ВКонтакте: на нем проверяем, что ключ читает стены
 NOT_SERVICE = frozenset((15, 27, 28, 1051))  # ключ другого вида: стену им не прочитать
+AGAIN = frozenset((0, 1, 6, 9, 10))  # не ответил, сбой у ВКонтакте, слишком часто: через секунду спрашиваем еще раз
+PAUSE = 1.0
 BAD_KEY = frozenset((5, 27, 28, 1051))
 CLOSED = frozenset((15, 18, 19, 30, 203))  # закрыто или удалено
 
@@ -48,9 +50,18 @@ def _lock(db: Session) -> None:
 
 
 def _call(key: str, method: str, params: dict, transport=None, until: float | None = None):
+    """_ask с одним повтором после временного сбоя: один потерянный ответ не должен лишать отчет ВКонтакте."""
+    until = time.monotonic() + BUDGET if until is None else until
+    body, code = _ask(key, method, params, transport, until)
+    if code in AGAIN and time.monotonic() + PAUSE < until:
+        time.sleep(PAUSE)
+        body, code = _ask(key, method, params, transport, until)
+    return body, code
+
+
+def _ask(key: str, method: str, params: dict, transport, until: float):
     """(ответ, None) или (None, код отказа ВКонтакте; 0: не ответил в срок или ответил непонятно). TIMEOUT у httpx это
     каждое чтение, а не весь запрос, поэтому тело читаем кусками до until."""
-    until = time.monotonic() + BUDGET if until is None else until
     raw = b""
     try:
         with httpx.Client(transport=transport, timeout=TIMEOUT, follow_redirects=False, trust_env=False) as client:
@@ -124,11 +135,11 @@ def _saved_key() -> str | None:
 
 
 def _wall(key: str, number: int, whose: str, today: date, since: date, zone, transport, until):
-    """(ok, дни записей по порядку, дошли ли до начала месяца) или (no_key, closed, no_data; [], False)."""
+    """(ok, дни записей по порядку, дошли ли до начала месяца) или (no_key, closed, no_data; номер отказа, False)."""
     ask = {"owner_id": "-%d" % number, "count": str(PAGE), "filter": whose}
     wall, code = _call(key, "wall.get", ask, transport, until)
     if code is not None:
-        return "no_key" if code in BAD_KEY else "closed" if code in CLOSED else "no_data", [], False
+        return "no_key" if code in BAD_KEY else "closed" if code in CLOSED else "no_data", code, False
     try:
         items, total = wall["items"], int(wall["count"])
         days = sorted(datetime.fromtimestamp(int(x["date"]), UTC).astimezone(zone).date() for x in items)
@@ -143,7 +154,9 @@ def _wall(key: str, number: int, whose: str, today: date, since: date, zone, tra
 
 def activity(name: str, today: date, window: int, zone, until: float | None = None, transport=None) -> dict:
     """status: no_key (ключа нет или он отозван), not_group (человек или такого адреса нет), deleted,
-    closed (записи закрыты), no_data (не ответил), ok. until: момент time.monotonic(), после которого не ждем."""
+    closed (записи закрыты), no_data (не ответил), ok.
+    code: номер отказа ВКонтакте, причина видна команде.
+    until: момент time.monotonic(), после которого не ждем."""
     until = time.monotonic() + BUDGET if until is None else until
     try:
         key = _saved_key()
@@ -158,7 +171,8 @@ def activity(name: str, today: date, window: int, zone, until: float | None = No
     if code is None and not (isinstance(found, dict) and isinstance(found.get("groups"), list)):
         return {"status": "no_data"}
     if code is not None or not found["groups"]:
-        return {"status": "no_key" if code in BAD_KEY else "not_group" if code in (None, 100, 113, 125) else "no_data"}
+        said = "no_key" if code in BAD_KEY else "not_group" if code in (None, 100, 113, 125) else "no_data"
+        return {"status": said, "code": code}
     group = found["groups"][0]
     number = group.get("id") if isinstance(group, dict) else None
     if type(number) is not int or number <= 0:
@@ -168,7 +182,7 @@ def activity(name: str, today: date, window: int, zone, until: float | None = No
     since, members = today - timedelta(days=window), group.get("members_count")
     said, days, whole = _wall(key, number, "owner", today, since, zone, transport, until)
     if said != "ok":
-        return {"status": said} if said == "no_key" else {"status": said, "name": name}
+        return {"status": said, "name": name, "code": days or 0}
     fresh = sum(d > since for d in days)
     quiet = whole and not fresh
     if quiet:  # администратор мог писать от себя: «тишина» только тогда, когда свежих записей нет ни от кого

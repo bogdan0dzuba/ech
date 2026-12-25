@@ -8,6 +8,7 @@
 Тексты постов не хранятся: остаются имя канала, числа и дата последнего поста.
 """
 import html.parser
+import logging
 import re
 import ssl
 import time
@@ -26,6 +27,8 @@ BUDGET = 15.0  # все запросы к Telegram вместе: больше н
 LIMIT = 1024 * 1024
 BLOG = re.compile(r"/(blog|blogs|articles?|stati|statii|statji|news|novosti|journal|zhurnal|posts?|tpost|media|poleznoe|sovety"
                   r"|блог|статьи|новости|советы|полезное)(/|$)", re.I)
+_LISTING = re.compile(r"/page/\d+/?$|[?&](page|paged|pagen_\d+)=\d+", re.I)  # листание: не статья
+log = logging.getLogger(__name__)
 MSK = timezone(timedelta(hours=3))
 _CHANNEL = re.compile(r"(?:https?:)?//(?:www\.)?(?:t\.me|telegram\.me)/(?:s/)?([a-z][a-z0-9_]{3,31})(/\d+)?/?(?:[?#].*)?", re.I)
 _RESOLVE = re.compile(r"tg://resolve/?\?(?:.*&)?domain=([a-z][a-z0-9_]{3,31})(?=&|$)", re.I)  # без хвоста: иначе перебор
@@ -34,12 +37,17 @@ _RESERVED = frozenset(("share", "joinchat", "addstickers", "proxy", "socks", "lo
 _VIEWS = re.compile(r"(\d+(?:\.\d+)?)([KM]?)", re.I)
 
 
-def blog_first(urls: list, _probe=None) -> list:
+def blog_first(urls: list, probe=None) -> list:
     """Порядок обхода: главная, затем через одну страницы похожих на блог разделов и остальные. Дат без статей не
-    увидеть, а отчету нужны и обычные страницы."""
+    увидеть, а отчету нужны и обычные страницы. Свежие статьи раньше
+    старых: по дню правки из карты сайта, а без него с обоих концов списка (новые бывают и в начале, и в конце)."""
+    lastmod = (probe or {}).get("lastmod") or {}
     head, rest = urls[:1], urls[1:]
-    blog = [u for u in rest if _blog(u)]
-    other = [u for u in rest if not _blog(u)]
+    kind = {u: 0 if not (found := _blog(u)) else 2 if found.string[found.end():].strip("/") else 1 for u in rest}
+    inside = [u for u in rest if kind[u] == 2]
+    ends = [u for pair in zip(inside, reversed(inside), strict=True) for u in pair][:len(inside)]
+    blog = [u for u in rest if kind[u] == 1] + sorted(ends, key=lambda u: lastmod.get(u, ""), reverse=True)
+    other = [u for u in rest if not kind[u]]
     out = list(head)
     for n in range(max(len(blog), len(other))):
         out += blog[n:n + 1] + other[n:n + 1]
@@ -54,6 +62,21 @@ def in_blog(url: str) -> bool:
     """Страница внутри раздела статей, а не сам раздел."""
     found = _blog(url)
     return bool(found and found.string[found.end():].strip("/"))
+
+
+def _nothing_fresh_left(crawl: dict, today: date) -> bool:
+    """Обход остановился на пределе, но карта сайта прочитана вся и свежих статей среди непрочитанного нет. Адрес вне
+    карты может быть статьей, даже если не похож на блог. Карте верим, пока прочитанные статьи ей не противоречат."""
+    if crawl.get("status") != "ok" or crawl.get("stop") not in (None, "cap", "budget") or not crawl.get("sitemap_complete"):
+        return False
+    since = (today - timedelta(days=WINDOWS[0] + 1)).isoformat()
+    lastmod = crawl.get("lastmod") or {}
+    for p in crawl.get("pages") or ():
+        day, address = _date(p.get("published")), urllib.parse.urlsplit(p.get("url") or "")
+        if day and (address.path.strip("/") or address.query) and day.isoformat() > lastmod.get(p["url"], ""):
+            return False  # статьи нет в карте или она вышла позже дня своей «правки»: о статьях карта не знает
+    return all(day < since if day else day is False and _LISTING.search(url)
+               for url, day in crawl.get("unread") or ())
 
 
 def channels_of(links) -> list[str]:
@@ -145,11 +168,12 @@ def _address(page: dict) -> tuple:
 
 def articles(crawl: dict, today: date) -> dict | None:
     """Число статей по датам на прочитанных страницах. None: ни на одной странице нет даты публикации. whole: прочитан
-    весь сайт и в блоге нет страниц без даты; иначе число это «не меньше». read_all: прочитано все, что открывали, могли остаться только страницы без даты."""
+    весь сайт и в блоге нет страниц без даты; иначе число это «не меньше». read_all:
+    свежих статей с датой среди непрочитанного нет, могли остаться только страницы без даты."""
     pages = crawl.get("pages") or []
     dated, whole = {}, crawl.get("status") == "ok" and crawl.get("stop") is None
-    whole = whole and not crawl.get("skipped_by_robots") and not crawl.get("links_lost")
-    read_all = whole
+    whole = whole and not crawl.get("skipped_by_robots") and not crawl.get("links_lost") and not crawl.get("sitemap_lost")
+    read_all = whole or _nothing_fresh_left(crawl, today)
     for p in pages:
         code = p.get("status") or 999
         address = urllib.parse.urlsplit(p.get("url") or "")
@@ -261,7 +285,8 @@ def _vk(names: list[str], url: str, today: date, read) -> dict:
             if out["status"] != "not_group":
                 # сообщество не по первой ссылке бывает студии: числа с его адресом покажем, вывода о тишине не делаем
                 return {**out, "quiet": False} if n and "quiet" in out else out
-    except Exception:  # noqa: BLE001 - дополнение не должно стирать статьи и Telegram
+    except Exception as e:  # noqa: BLE001 - дополнение не должно стирать статьи и Telegram
+        log.warning("ВКонтакте не прочитан: %s", type(e).__name__)
         return {"status": "no_data"}
     return out
 

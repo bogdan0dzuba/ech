@@ -254,18 +254,20 @@ def run_probe(url: str) -> dict:
     return site_probe.probe(url, same_site_only=True)
 
 
-def run_crawl(result: dict, progress=None, order=None) -> dict:
+def run_crawl(result: dict, progress=None, order=None, dates=False) -> dict:
     """Обход страниц того же сайта (audit_crawl): только введенный сайт, потолки и пауза между запросами там."""
-    return audit_crawl.crawl(result, progress=progress, order=order)
+    return audit_crawl.crawl(result, progress=progress, order=order, dates=dates)
 
 
 def run_staff_crawl(result: dict, progress=None) -> dict:
     """Обход для отчета продаж: статьи раньше в очереди, затем публикации (audit_activity)."""
-    crawl = run_crawl(result, progress, audit_activity.blog_first)
+    crawl = run_crawl(result, progress, audit_activity.blog_first, dates=True)
     try:
         crawl["activity"] = audit_activity.collect(crawl)
     except Exception:  # noqa: BLE001 - дополнение не должно ронять проверку сайта
         crawl["activity"] = None
+    for name in ("unread", "lastmod"):  # до пяти тысяч адресов: в базе они не нужны
+        crawl.pop(name, None)
     return crawl
 
 

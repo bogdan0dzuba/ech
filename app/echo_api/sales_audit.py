@@ -69,13 +69,17 @@ COMPLETE = and_(AuditReport.status == "done", AuditReport.site_status == "ok",
 def _repeat(db: Session, host: str, again: bool) -> AuditReport | None:
     """Идущая проверка того же сайта, иначе последний полный отчет любого сотрудника не старше VALID_DAYS: один сайт
     вся команда проверяет один раз. again: сотрудник просит новую, тогда годится только отчет моложе 15 минут.
+    Отчет, где ВКонтакте не принял ключ, на такую просьбу не годится сразу: ключ могли заменить.
     Блокировка живет до записи нового отчета в accept: два сотрудника разом не обойдут один сайт дважды."""
     audit_service._lock(db, "staff_host", host)
     keep = audit_service.FRESH_SECONDS if again else audit_sales_pdf.VALID_DAYS * 86400
+    vk = AuditReport.result[("activity", "vk", "status")].as_string()
+    refused = and_(vk == "no_key", AuditReport.result[("activity", "vk", "code")].as_string().is_not(None))
+    ready = and_(COMPLETE, func.coalesce(refused, False).is_(False)) if again else COMPLETE
     return db.scalar(select(AuditReport).where(
         AuditReport.host == host, AuditReport.staff_at.is_not(None), or_(
             AuditReport.status.in_(ACTIVE),
-            and_(COMPLETE, AuditReport.finished_at > func.now() - text("interval '%d seconds'" % keep))))
+            and_(ready, AuditReport.finished_at > func.now() - text("interval '%d seconds'" % keep))))
         .order_by(AuditReport.status.in_(ACTIVE).desc(), AuditReport.finished_at.desc()).limit(1))
 
 

@@ -32,6 +32,7 @@ from echo_api.telegram_publisher import PostError, TelegramApi, TelegramConfig
 
 URL = "/api/admin/site-audits/bot"
 CHAT = 555
+HOW, LINKED = (site_bot.how(words, BOT) for words in (site_bot.TEXT_HOW, site_bot.TEXT_OK))
 
 
 class Bot:
@@ -111,7 +112,7 @@ def code_for(bot):
 
 @pytest.fixture
 def linked(bot):
-    assert bot.text("/start " + code_for(bot)) == site_bot.TEXT_OK
+    assert bot.text("/start " + code_for(bot)) == LINKED
     return bot
 
 
@@ -275,7 +276,7 @@ def test_code_works_once_only_in_private_and_only_for_staff(bot, db):
     code = code_for(bot)
     assert bot.staff.get(URL).json() == {"linked": False, "code_pending": True, "bot": BOT}
     assert bot.post(group_msg(9000, "/start " + code))["text"] == site_bot.TEXT_BAD
-    assert bot.text("/start " + code) == site_bot.TEXT_OK
+    assert bot.text("/start " + code) == LINKED
     assert bot.staff.get(URL).json() == {"linked": True, "code_pending": False, "bot": BOT}
     assert bot.text("/start " + code, chat_id=777) == site_bot.TEXT_BAD
     stored = db.scalar(select(StaffChat))
@@ -296,8 +297,8 @@ def test_moving_the_chat_tells_the_previous_one(linked, db, monkeypatch):
 
     told = []
     monkeypatch.setattr(alerts, "send_async_to", lambda chat, message: told.append((chat, message)))
-    assert linked.text("/start " + code_for(linked)) == site_bot.TEXT_OK and told == []  # тот же чат
-    assert linked.text("/start " + code_for(linked), chat_id=777) == site_bot.TEXT_OK
+    assert linked.text("/start " + code_for(linked)) == LINKED and told == []  # тот же чат
+    assert linked.text("/start " + code_for(linked), chat_id=777) == LINKED
     assert told == [(str(CHAT), site_bot.TEXT_MOVED)]
     assert linked.say("lead-site.ru") is None
     assert linked.text("lead-site.ru", chat_id=777) == site_bot.TEXT_STARTED % "lead-site.ru"
@@ -307,7 +308,7 @@ def test_one_telegram_belongs_to_one_employee(linked, db):
     mate = make_user(db, "mate", role="super_admin")
     db.commit()
     code, _ = site_bot.issue(db, mate)
-    assert linked.text("/start " + code) == site_bot.TEXT_OK
+    assert linked.text("/start " + code) == LINKED
     linked.say("lead-site.ru")
     assert db.scalar(select(AuditReport.staff_by)) == mate.id
     assert linked.staff.get(URL).json() == {"linked": False, "code_pending": False, "bot": BOT}
@@ -316,7 +317,7 @@ def test_one_telegram_belongs_to_one_employee(linked, db):
 def test_two_employees_get_their_own_files(linked, db, tg):
     mate = make_user(db, "mate", role="super_admin")
     db.commit()
-    assert linked.text("/start " + site_bot.issue(db, mate)[0], chat_id=777) == site_bot.TEXT_OK
+    assert linked.text("/start " + site_bot.issue(db, mate)[0], chat_id=777) == LINKED
     linked.say("a-shop.ru")
     linked.say("b-shop.ru", chat_id=777)
     linked.finish()
@@ -352,7 +353,8 @@ def test_changed_removed_or_blocked_bot_unlinks(linked, db, tg):
     linked.post(member_update(9102, CHAT, "kicked"))
     assert linked.staff.get(URL).json() == off
     for change in ("other", "remove"):
-        assert linked.text("/start " + code_for(linked)) == site_bot.TEXT_OK
+        name = bot_mod.get_row(db).model
+        assert linked.text("/start " + code_for(linked)) == site_bot.how(site_bot.TEXT_OK, name)
         code_for(linked)
         if change == "other":
             tg.on("getMe", (200, {"ok": True, "result": {"username": "other_echo_bot"}}))
@@ -398,11 +400,11 @@ def test_forwarded_post_with_a_picture_or_a_hidden_link(linked):
 
 
 def test_start_status_and_stop_in_staff_chat(linked):
-    assert linked.text("/start") == site_bot.TEXT_HOW
+    assert linked.text("/start") == HOW
     assert linked.text("/status") == site_bot.TEXT_STATUS
     assert linked.text("/stop") == site_bot.TEXT_STATUS  # сводок здесь нет, а диагностику отключают на экране
     assert linked.say("/stop", chat_id=777) is None
-    assert linked.text("/help") == site_bot.TEXT_HOW + "\n\n" + profile.welcome()["text"]
+    assert linked.text("/help") == HOW + "\n\n" + profile.welcome()["text"]
     assert linked.text("/help", chat_id=777) == profile.welcome()["text"]
     assert linked.text("/start", chat_id=777) == profile.welcome()["text"]
     assert linked.text("lead-site.ru") == site_bot.TEXT_STARTED % "lead-site.ru"
@@ -662,7 +664,10 @@ def test_only_the_staff_chat_has_the_command(linked, tg):
     assert "diagnostika" not in json.dumps(profile.COMMANDS)
     linked.say("Диагностика")
     linked.say("Диагностика", chat_id=777)
-    assert menus(tg) == [(CHAT, True)]  # второй раз не отправляем, чужому чату не ставим
+    linked.say("Диагностика", chat_id=777)
+    linked.say("привет", chat_id=778)
+    assert menus(tg) == [(CHAT, True), (777, False)]  # второй раз не отправляем, чужому чату не ставим, а убираем
+    tg.calls[:] = [c for c in tg.calls if c[1].get("scope", {}).get("chat_id") != 777]
     linked.staff.delete(URL, headers=HEADERS)
     linked.staff.delete(URL, headers=HEADERS)
     assert menus(tg) == [(CHAT, True), (CHAT, False)]
@@ -771,7 +776,7 @@ def test_employee_calls_the_bot_in_a_group(linked, tg, message):
 
 def test_group_without_topics_and_words_for_the_employee(linked, tg):
     name = "@" + BOT
-    assert ask(linked, name)["text"] == site_bot.TEXT_ASK_GROUP % name
+    assert ask(linked, name)["text"] == site_bot.TEXT_ASK_GROUP % (BOT, BOT)
     assert ask(linked, name + " a.ru b.ru")["text"] == site_bot.TEXT_MANY
     assert ask(linked, name + " lead-site.ru", kind="group")["text"] == site_bot.TEXT_STARTED % "lead-site.ru"
     linked.finish()
@@ -840,14 +845,72 @@ def test_refusals_everywhere_end_after_three_attempts(linked, tg):
     assert tg.sent()[-1]["chat_id"] == str(CHAT)
 
 
-def test_group_refusal_on_the_last_attempt_is_final(linked, db, tg):
-    silent = (502, {"ok": False, "error_code": 502, "description": "x"})
-    tg.on("sendDocument", silent, silent, (400, {"ok": False, "error_code": 400, "description": "x"}))
-    ask(linked, "@%s lead-site.ru" % BOT)
+@pytest.mark.parametrize("code", [400, 403, 502])
+@pytest.mark.parametrize("site_open", [True, False])
+def test_last_words_go_to_the_private_chat(linked, db, tg, code, site_open):
+    """В группе бывают клиенты: про админку пишем только сотруднику, и он не остается без ответа."""
+    if not site_open:
+        linked.probe.result = {"status": "unavailable", "reason_code": "timeout", "checked_at": "2026-12-24T10:00:00Z"}
+    silent, last = [(c, {"ok": False, "error_code": c, "description": "x"}) for c in (502, code)]
+    tg.on("sendDocument" if site_open else "sendMessage", silent, silent, last)
+    ask(linked, "@%s lead-site.ru" % BOT, thread=7)
     linked.finish()
     for _ in range(2):
-        db.execute(text("UPDATE staff_audit_send SET not_before = NULL"))
-        db.commit()
+        later(db)
         linked.deliver()
-    assert len(tg.files()) == 3 and linked.statuses() == ["failed"]
-    assert tg.sent()[-1]["text"] == site_bot.TEXT_NO_FILE % "lead-site.ru"
+    assert linked.statuses() == ["failed"]
+    tries = tg.files() if site_open else tg.sent()[:-1]
+    assert [m["chat_id"] for m in tries] == [str(GROUP)] * 3
+    words = site_bot.TEXT_NO_FILE if site_open else site_bot.TEXT_SITE_DOWN
+    assert (tg.sent()[-1]["chat_id"], tg.sent()[-1]["text"]) == (str(CHAT), words % "lead-site.ru")
+    assert "message_thread_id" not in tg.sent()[-1]
+
+
+def test_request_of_one_employee_does_not_move_the_file_of_another(linked, db, tg):
+    mate = make_user(db, "mate", role="super_admin")
+    db.commit()
+    assert linked.text("/start " + site_bot.issue(db, mate)[0], chat_id=777) == LINKED
+    linked.say("lead-site.ru")
+    linked.say("lead-site.ru", chat_id=777)
+    assert ask(linked, "@%s lead-site.ru" % BOT, sender=777, thread=7)["text"] == site_bot.TEXT_ALREADY % "lead-site.ru"
+    linked.finish()
+    places = sorted((f["chat_id"], f.get("message_thread_id")) for f in tg.files())
+    assert places == [(str(GROUP), "7"), (str(CHAT), None)]
+
+
+def test_request_from_another_place_while_the_file_is_leaving(linked, db, tg):
+    """Файл уже уходит в прежнее место: сюда его не обещаем, а просьба после отправки приносит его сюда."""
+    linked.say("lead-site.ru")
+    real, answers = tg.transport, []
+
+    def transport(url, *args):
+        if url.endswith("/sendDocument") and not answers:
+            answers.append(ask(linked, "@%s lead-site.ru" % BOT, thread=7)["text"])
+        return real(url, *args)
+
+    tg.transport = transport
+    linked.finish()
+    assert answers == [site_bot.TEXT_SENDING % "lead-site.ru"]
+    assert [f["chat_id"] for f in tg.files()] == [str(CHAT)] and linked.statuses() == ["sent"]
+    ask(linked, "@%s lead-site.ru" % BOT, thread=7)
+    linked.deliver()
+    assert [f["chat_id"] for f in tg.files()] == [str(CHAT), str(GROUP)]
+
+
+def test_menu_is_sent_again_for_another_bot(linked, db, tg):
+    tg.calls.clear()
+    site_bot.set_menu(CHAT, True)
+    assert menus(tg) == []
+    bot_mod.get_row(db).model = "another_bot"
+    db.commit()
+    site_bot.set_menu(CHAT, True)
+    site_bot.set_menu(CHAT, True)
+    assert menus(tg) == [(CHAT, True)]
+
+
+def test_words_refused_in_the_private_chat_are_not_repeated(linked, tg):
+    linked.probe.result = {"status": "unavailable", "reason_code": "timeout", "checked_at": "2026-12-24T10:00:00Z"}
+    tg.on("sendMessage", fail(400, "Bad Request"))
+    linked.say("lead-site.ru")
+    linked.finish()
+    assert len(tg.sent()) == 1 and linked.statuses() == ["failed"]

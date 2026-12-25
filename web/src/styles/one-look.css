@@ -71,3 +71,21 @@
 .v10-shell .article .table { width: 100%; border-collapse: collapse; }
 .v10-shell .article .table :is(th, td) { padding: 9px 14px; text-align: left; vertical-align: top; }
 .v10-shell .article .table tr + tr :is(th, td), .v10-shell .article .table tbody td { border-top: 1px solid var(--line); }
+
+/* Промежуток между блоками страницы один, 16 px */
+.v10-shell :is(.stack-lg, .stack[role="tabpanel"]) { gap: 16px; }
+/* Блоки в одном ряду одной высоты */
+.v10-shell .v10-home .v10-secondary { align-items: stretch; }
+/* Пустое состояние: заголовок как у блока */
+.v10-shell .state h3 { font-size: 18px; letter-spacing: -.3px; }
+/* Отдельная таблица: крайние ячейки на той же линии, что текст блока */
+.v10-shell .stack-lg > .table-wrap table.t :is(th, td):first-child { padding-left: var(--edge, var(--card-x)); }
+.v10-shell .stack-lg > .table-wrap table.t :is(th, td):last-child { padding-right: var(--edge, var(--card-x)); }
+
+/* Выбранное значение фильтра одного вида: как выбранный пункт меню */
+.v10-shell .seg { background: var(--surface); border: 1px solid var(--line); }
+.v10-shell .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); box-shadow: none; }
+.v10-shell .chip[aria-pressed="true"], .v10-shell .btn:is([aria-pressed="true"], [aria-selected="true"]) { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+
+/* Галочка с подписью: подпись цветом текста, пояснение серое */
+.v10-shell .check-row { color: var(--fg); }

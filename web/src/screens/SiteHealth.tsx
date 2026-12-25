@@ -6,27 +6,20 @@ import { errorText } from "../errors";
 import { useMe } from "../auth/session";
 import { NUMBERS_WAIT, numbersWait, yandexState } from "../home";
 import { useLoadable } from "./Connections";
-import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText, waitsFirst } from "./siteHealthModel";
+import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, needsLook, periodText, reasonText, setupReason, setupText, waitsFirst } from "./siteHealthModel";
 import type { SetupLead } from "../setupLead";
 import { withContact } from "../ui/contact";
 import { useSetupWhy } from "./setupWhy";
+import "./Settings.css";
 
-/** lead: что сейчас делает «Настройка сайта» с этим источником; вместо просьбы сделать это руками. quiet: сайт отключен, только числа и их дата. */
-export function SourceCard({ s, lead = null, quiet = false }: { s: HealthSource; lead?: Pick<SetupLead, "note" | "to" | "label"> | null; quiet?: boolean }) {
-  const st = HEALTH_STATUS[s.status];
+type Lead = Pick<SetupLead, "note" | "to" | "label"> | null;
+
+/** Что известно об источнике: откуда и за какие даты, причина, числа, ссылка на подключение. */
+function SourceBody({ s, lead, quiet }: { s: HealthSource; lead: Lead; quiet: boolean }) {
   const why = quiet ? null : lead ? sentence(lead.note) : reasonText(s);
   const period = periodText(s.period);
-  const h = `health-${s.key}`;
   return (
-    <article className="card stack" aria-labelledby={h} data-source={s.key} data-status={s.status}>
-      <div className="panel-title" style={{ marginBottom: 0 }}>
-        <h2 id={h}>{s.title}</h2>
-        {!quiet && <Badge tone={st.tone}>{st.label}</Badge>}
-      </div>
-      <p className="small muted">
-        Источник: {s.origin || "нет данных"}. {s.observed_at ? `Данные на ${fmtDate(s.observed_at)}` : "Данных пока нет"}
-        {s.observed_at && period ? `, ${period}` : ""}.
-      </p>
+    <>
       {why && <p className="small">{withContact(why)}</p>}
       {s.note && !quiet && <p className="small muted">{s.note}</p>}
       {s.items.length > 0 && (
@@ -39,6 +32,10 @@ export function SourceCard({ s, lead = null, quiet = false }: { s: HealthSource;
           ))}
         </dl>
       )}
+      <p className="small muted">
+        Источник: {s.origin || "нет данных"}. {s.observed_at ? `Данные на ${fmtDate(s.observed_at)}` : "Данных пока нет"}
+        {s.observed_at && period ? `, ${period}` : ""}.
+      </p>
       {needsConnectLink(s) && !quiet && (
         <div>
           <Link className="btn sm" to={lead?.to ?? "/connect"}>
@@ -46,18 +43,55 @@ export function SourceCard({ s, lead = null, quiet = false }: { s: HealthSource;
           </Link>
         </div>
       )}
+    </>
+  );
+}
+
+/** lead: что сейчас делает «Настройка сайта» с этим источником; вместо просьбы сделать это руками. quiet: сайт отключен, только числа и их дата. */
+export function SourceCard({ s, lead = null, quiet = false }: { s: HealthSource; lead?: Lead; quiet?: boolean }) {
+  const st = HEALTH_STATUS[s.status];
+  const h = `health-${s.key}`;
+  return (
+    <article className="card stack" aria-labelledby={h} data-source={s.key} data-status={s.status}>
+      <div className="panel-title" style={{ marginBottom: 0 }}>
+        <h2 id={h}>{s.title}</h2>
+        {!quiet && <Badge tone={st.tone}>{st.label}</Badge>}
+      </div>
+      <SourceBody s={s} lead={lead} quiet={quiet} />
     </article>
   );
 }
 
+/** Источник строкой списка: название и состояние видны сразу, подробности раскрываются. Неполадка раскрыта сама. */
+function SourceRow({ s, lead = null }: { s: HealthSource; lead?: Lead }) {
+  const st = HEALTH_STATUS[s.status];
+  const h = `health-${s.key}`;
+  return (
+    <article className="set-item" aria-labelledby={h} data-source={s.key} data-status={s.status}>
+      <details className="set-row" open={needsLook(s)}>
+        <summary className="set-head">
+          <h3 id={h} className="set-name">{s.title}</h3>
+          <span className="set-value"><Badge tone={st.tone}>{st.label}</Badge></span>
+        </summary>
+        <div className="set-body stack">
+          <SourceBody s={s} lead={lead} quiet={false} />
+        </div>
+      </details>
+    </article>
+  );
+}
+
+/** Неполадки наверху, порядок остальных как у сервера. */
+const troubleFirst = (list: HealthSource[]) => [...list.filter(needsLook), ...list.filter((s) => !needsLook(s))];
+
 /** Источники, которые ждут подключения, одной карточкой вместо одинакового блока на каждый (Issue #569). */
-function SetupCard({ sources, id, title, why = true }: { sources: HealthSource[]; id: string; title: string; why?: boolean }) {
+function SetupCard({ sources, id, title }: { sources: HealthSource[]; id: string; title: string }) {
   return (
     <section className="card stack" aria-labelledby={id} data-group="setup">
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id={id}>{title}</h2>
       </div>
-      {why && <p className="small">Причина: {setupText(sources)}.</p>}
+      <p className="small">Причина: {setupText(sources)}.</p>
       <p className="small muted">{sources.map((s) => s.title).join(", ")}.</p>
       <div>
         <Link className="btn sm" to="/connect">
@@ -98,45 +132,48 @@ export default function SiteHealth() {
   const firstGrouped = first.length >= 2 && !all.some((s) => s.key === "connection" && (s.status === "action_required" || s.status === "error"));
   const hidden = new Set([...(firstGrouped ? first : []), ...(grouped ? waiting : []), ...(googleGrouped ? googleWaiting : [])]);
   const shown = all.filter((s) => !hidden.has(s));
-  const google = shown.filter((s) => isGoogleSource(s.key));
+  const own = troubleFirst(shown.filter((s) => !isGoogleSource(s.key)));
+  const google = troubleFirst(shown.filter((s) => isGoogleSource(s.key)));
   return (
     <>
-      <PageHead
-        title="Здоровье сайта"
-      />
+      <PageHead title="Здоровье сайта" />
       {res.status === "loading" && <LoadingBlock rows={4} />}
       {res.status === "error" && <ErrorState title="Не удалось загрузить страницу" hint={errorText(res.error)} onRetry={res.retry} />}
       {res.status === "ready" && (
-        <div className="stack-lg">
-          <p className="small muted">
-            {res.data.site ? `Сайт: ${res.data.site}. ` : ""}
-            Позиции: в Яндексе из Вебмастера, в Google из Search Console. Выдачу сами не снимаем, позиции не обещаем.
-          </p>
+        <div className="stack-lg set">
           {grouped && <SetupCard sources={waiting} id="health-setup" title="Нет данных" />}
           {firstGrouped && <FirstNumbers counter={first.some((s) => s.key === "goals")} />}
-          <div className="health-grid">
-            {shown
-              .filter((s) => !isGoogleSource(s.key))
-              .map((s) => (
-                <SourceCard key={s.key} s={s} lead={setupWhy(s)} />
-              ))}
-          </div>
-          {(google.length > 0 || googleGrouped) && (
-            <section className="stack" aria-labelledby="health-google-group" data-group="google">
-              <h2 id="health-google-group">Google</h2>
-              <p className="small muted">
-                Отдельно от Яндекса: числа не складываются. Подключать по желанию.
-              </p>
-              {googleGrouped && <SetupCard sources={googleWaiting} id="health-google-setup" title="Google не подключен" why={false} />}
-              {google.length > 0 && (
-                <div className="health-grid">
-                  {google.map((s) => (
-                    <SourceCard key={s.key} s={s} />
-                  ))}
-                </div>
-              )}
+          {own.length > 0 && (
+            <section className="set-group" aria-labelledby="health-own">
+              <h2 id="health-own" className="set-title">Сайт и Яндекс</h2>
+              <div className="set-list">
+                {own.map((s) => <SourceRow key={s.key} s={s} lead={setupWhy(s)} />)}
+              </div>
             </section>
           )}
+          {(google.length > 0 || googleGrouped) && (
+            <section className="set-group" aria-labelledby="health-google-group" data-group="google">
+              <h2 id="health-google-group" className="set-title">Google <span className="small muted">по желанию</span></h2>
+              <div className="set-list">
+                {googleGrouped && (
+                  <section className="set-plain set-row" aria-labelledby="health-google-setup" data-group="setup">
+                    <div className="set-head health-off">
+                      <span>
+                        <h3 id="health-google-setup" className="set-name">Google не подключен</h3>
+                        <span className="small muted">Появятся: {googleWaiting.map((s) => s.title).join(", ")}.</span>
+                      </span>
+                      <Link className="nowrap" to="/connect">Подключить</Link>
+                    </div>
+                  </section>
+                )}
+                {google.map((s) => <SourceRow key={s.key} s={s} />)}
+              </div>
+            </section>
+          )}
+          <p className="small muted">
+            {res.data.site ? `Сайт: ${res.data.site}. ` : ""}
+            Позиции: в Яндексе из Вебмастера, в Google из Search Console, числа не складываются. Выдачу сами не снимаем, позиции не обещаем.
+          </p>
         </div>
       )}
     </>

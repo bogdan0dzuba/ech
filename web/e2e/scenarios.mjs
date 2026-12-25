@@ -2074,6 +2074,8 @@ export const scenarios = {
     check(await goals.getByText("Сбой сбора данных").isVisible(), "сбой Метрики показан у своего источника");
     const search = page.getByRole("article", { name: "Показы и клики в Яндексе" });
     check(await search.getByText("Данные свежие").isVisible(), "Вебмастер при сбое Метрики виден");
+    check(!(await search.getByText(/Источник: Яндекс Вебмастер/).isVisible()), "исправный источник свернут");
+    await search.locator("summary").click();
     check(await search.getByText(/Источник: Яндекс Вебмастер/).isVisible(), "у источника есть происхождение");
     check(await search.getByText(/Данные на 04\.12\.2026/).isVisible(), "у данных есть дата");
     const speed = page.getByRole("article", { name: "Скорость главной страницы" });

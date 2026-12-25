@@ -128,6 +128,9 @@ export const ACTION_LABEL: Record<string, string> = {
   "account.yandex_unlinked": "Отвязан вход через Яндекс",
   "account.email_unlinked": "Отвязан вход по e-mail",
   "account.session_ended": "Закрыта сессия",
+  "support.request": "Открыта страница кабинета клиента",
+  "weekly_report.rebuild": "Недельный отчет собран заново",
+  "strategy.topics_delivery": "Доставка тем стратегии",
   "account.switch": "Переход в другой аккаунт",
   "support.start": "Открыт кабинет клиента",
   "support.end": "Закрыт кабинет клиента",
@@ -190,7 +193,8 @@ const DETAIL_LABEL: Record<string, string> = {
   sessions_ended: "закрыто сессий", login_restored: "вход включен снова", totp_removed: "приложение снято", replaced: "замена прежнего", recovery_left: "осталось кодов",
   mail_status: "письмо", mail_attempted: "отправляли письмо", accounts: "счетов", picked: "выбрано", on: "включено", test: "тестовый", internal: "наш сайт",
   rows: "строк", rows_new: "новых строк", rows_removed: "удалено строк", errors: "ошибок", count: "количество", company: "компания", site: "сайт", plan: "тариф",
-  key_changed: "ключ заменен", is_primary: "основной", was_primary: "был основным", bot: "бот", ok: "успешно", enabled: "включено", webhook_deleted: "связь с Telegram снята",
+  key_changed: "ключ заменен", is_primary: "основной", was_primary: "был основным", bot: "бот", ok: "успешно", version: "версия", package: "номер тарифа", outcome: "решение", decision: "решение", min_share: "нужная доля в поиске",
+  client: "номер клиента", client_id: "номер клиента", topics: "тем", files: "файлы", articles_per_month: "статей в месяц", system: "нейросеть", direction: "куда изменен", route: "страница", enabled: "включено", webhook_deleted: "связь с Telegram снята",
 };
 const SECTION_VALUE: Record<string, string> = {
   clients: "клиенты", articles: "статьи", ai_keys: "ключи ИИ", service_packages: "тарифы и автопубликация", finance: "ДДС и финансы", api: "API и интеграции",

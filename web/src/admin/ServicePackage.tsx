@@ -156,11 +156,19 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   }
 
   /** Тариф могли сменить в другом окне, или прошлый запрос прошел, а ответ потерялся: меняем только тот, что на экране. */
-  async function checked(fn: () => Promise<PackageView>) {
+  async function checked(fn: () => Promise<PackageView>, assigning = false) {
     const now = await api.getClientPackage(clientId);
     if (now.package?.id !== pkg?.id || now.package?.ends_on !== pkg?.ends_on) {
       setView(now);
       throw new ApiRequestError("package_appeared", 409);
+    }
+    // цену, срок или объем тарифа поправили в справочнике: на экране прежние, назначать их молча нельзя
+    const fresh = now.plans.find((p) => p.id === plan?.id);
+    if (assigning && plan && (!fresh?.active || fresh.price_minor !== plan.price_minor || fresh.term_months !== plan.term_months || fresh.articles_per_month !== plan.articles_per_month)) {
+      setView(now);
+      setPrice(null);
+      setMonths(null);
+      throw new ApiRequestError("plan_changed", 409);
     }
     return fn();
   }
@@ -188,7 +196,10 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   function assign() {
     const b = body();
     if (typeof b === "string") return setError(b);
-    void run(() => checked(() => api.assignClientPackage(clientId, b)), "Тариф назначен. Оплату отметьте в «Финансы» → «Оплаты».").then(() => setAsk(null));
+    void run(() => checked(() => api.assignClientPackage(clientId, b), true), "Тариф назначен. Оплату отметьте в «Финансы» → «Оплаты».").then((out) => {
+      setAsk(null);
+      if (out) setNote(""); // условия прежнего тарифа в следующий не переходят
+    });
   }
 
   async function showHistory() {

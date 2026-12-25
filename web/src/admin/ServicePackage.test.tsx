@@ -207,6 +207,21 @@ describe("Тариф клиента (админка)", () => {
     expect(api.extendClientPackage).toHaveBeenCalledTimes(1);
   });
 
+  it("тариф поправили в справочнике, пока окно открыто: по старой цене на экране не назначает", async () => {
+    const dearer = normalizePackageView({ plans: [{ ...plans[0], price_minor: 2_000_000 }, plans[1]] });
+    const api = panel({ getClientPackage: vi.fn().mockResolvedValueOnce(empty).mockResolvedValue(dearer) });
+    const note = await screen.findByLabelText(/Индивидуальные условия/) as HTMLInputElement;
+    await userEvent.type(note, "скидка");
+    await userEvent.click(screen.getByRole("button", { name: "Назначить" }));
+    expect(await screen.findByText(/тариф поменяли в списке тарифов/)).toBeTruthy();
+    expect(screen.getByText(/^Условия: платный, 20\s000 ₽ в месяц/)).toBeTruthy();
+    expect(api.assignClientPackage).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Назначить" }));
+    expect(api.assignClientPackage).toHaveBeenCalledWith("c1", expect.objectContaining({ note: "скидка" }));
+    await screen.findByText(/Тариф назначен\./);
+    expect((screen.getByLabelText(/Индивидуальные условия/) as HTMLInputElement).value).toBe(""); // в следующий тариф не перейдет
+  });
+
   it("двойное нажатие на «Заменить» и «Снять тариф» только спрашивает; правка условий сбрасывает вопрос", async () => {
     const api = panel({ getClientPackage: vi.fn().mockResolvedValue(assigned) });
     await userEvent.dblClick(await screen.findByRole("button", { name: "Снять тариф" }));

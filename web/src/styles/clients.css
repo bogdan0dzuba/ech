@@ -103,7 +103,9 @@ table.t.tf-table td, table.t.tf-table th { vertical-align: middle; }
 .pkg-line .field { width: 110px; }
 .pkg-line .pkg-reason { flex: 1 1 200px; max-width: 420px; }
 .pkg-go { gap: 10px 16px; font-size: 14px; }
-@media (max-width: 720px) {
+/* Окно стоит в строке, карточке и в «Финансах»: раскладку решает его ширина, а не ширина экрана */
+.pkg { container: pkg / inline-size; }
+@container pkg (max-width: 600px) {
   .pkg-plan { grid-template-columns: 18px minmax(0, 1fr); padding: 10px 12px; }
   .pkg-plan > :not(input) { grid-column: 2; }
 }

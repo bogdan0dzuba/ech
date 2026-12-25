@@ -63,6 +63,14 @@ describe("Здоровье сайта", () => {
     expect(within(good).getByText("Данные свежие")).toBeTruthy();
   });
 
+  it("неполадки стоят первыми и раскрыты, исправное свернуто", async () => {
+    show(health([src(), src({ key: "goals", title: "Цели и визиты", status: "error", reason: "yandex_unavailable" }), src({ key: "indexing", title: "Индексация", status: "stale" })]));
+    await screen.findByRole("article", { name: "Цели и визиты" });
+    expect(screen.getAllByRole("article").map((a) => [a.getAttribute("data-source"), a.querySelector("details")!.open])).toEqual([
+      ["goals", true], ["indexing", true], ["search", false],
+    ]);
+  });
+
   it("нет подключения: объяснение и ссылка на «Подключения»", async () => {
     show(health([src({ status: "not_connected", items: [], observed_at: null, period: null })]));
     const card = await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
@@ -140,7 +148,7 @@ describe("Здоровье сайта", () => {
     const card = within(group).getByRole("region", { name: "Google не подключен" });
     expect(within(card).getByText(/Показы и клики в Google, Генеративный поиск Google, Визиты по данным Google Analytics 4/)).toBeTruthy();
     expect(within(card).queryByText(/Причина/)).toBeNull(); // заголовок уже называет причину
-    expect(within(card).getByRole("link", { name: /Подключения/ }).getAttribute("href")).toBe("/connect");
+    expect(within(card).getByRole("link", { name: "Подключить" }).getAttribute("href")).toBe("/connect");
     expect(within(screen.getByRole("article", { name: "Показы и клики в Яндексе" })).getByText("Данные свежие")).toBeTruthy();
     // карточка Google стоит после блоков Яндекса
     const yandex = screen.getByRole("article", { name: "Показы и клики в Яндексе" });
@@ -214,7 +222,7 @@ describe("Здоровье сайта: блок Google (Issue #335)", () => {
     expect(within(group).queryByRole("article", { name: "Показы и клики в Яндексе" })).toBeNull();
     const yandex = screen.getByRole("article", { name: "Показы и клики в Яндексе" });
     expect(group.contains(yandex)).toBe(false);
-    expect(group.textContent).toMatch(/не складываются/);
+    expect(document.body.textContent).toMatch(/числа не складываются/);
   });
 
   it("нет подключения Google: «нет данных», объяснение и ссылка; Яндекс не затронут", async () => {

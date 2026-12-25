@@ -106,8 +106,9 @@ export async function walk(label, contextOpts, scenarios) {
 }
 
 import { scenarios as all } from "./scenarios.mjs";
+import { lookScenarios } from "./look.mjs";
 import { siteScenarios } from "./sites.mjs";
-const allScenarios = { ...all, ...siteScenarios };
+const allScenarios = { ...all, ...siteScenarios, ...lookScenarios };
 
 // Отладка: ONLY=revoke,member (через запятую) и DEVICE=desktop|iphone13 запускают часть сценариев, REPEAT=N повторяет.
 const only = process.env.ONLY?.split(",").filter(Boolean);

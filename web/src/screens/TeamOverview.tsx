@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type Api, type Project } from "../api/types";
-import { TeamContent, type TeamPlace } from "./TeamContent";
+import { NO_FILTERS, TeamContent, type TeamPlace } from "./TeamContent";
 import { DayChart } from "../ui/DayChart";
 import { KpiRow, KpiTile } from "../ui/KpiTile";
 import { useMe, useSession } from "../auth/session";
@@ -21,6 +21,7 @@ export function TeamOverview({ projectId }: { projectId: string }) {
   const api = useApi();
   const [result, setResult] = useState<{ status: "loading" } | { status: "denied" } | { status: "error" } | { status: "ready"; data: Overview }>({ status: "loading" });
   const [place, setPlace] = useState<TeamPlace>({ view: "overview", article: null });
+  const [filters, setFilters] = useState(NO_FILTERS);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let version = 0;
@@ -54,7 +55,7 @@ export function TeamOverview({ projectId }: { projectId: string }) {
         <p className="small muted" style={{ overflowWrap: "anywhere" }}>{data.name} · {data.site_url} · Только просмотр</p>
       </div>
     </header>
-    <TeamContent data={data} place={place} onPlace={setPlace}>
+    <TeamContent data={data} place={place} onPlace={setPlace} filters={filters} onFilters={setFilters}>
       <KpiRow label="Показатели сайта">
         <KpiTile label="Визиты" value={data.metrics.visits_28d?.toLocaleString("ru-RU") ?? "Нет данных"} foot="За 28 полных дней" />
         <KpiTile label="Опубликовано на сайте" value={String(data.published_articles)} foot="За все время" />

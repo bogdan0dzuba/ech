@@ -10,9 +10,8 @@ import { Segmented } from "../ui/Segmented";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import "../styles/articles.css";
 import ArticleCard from "./articles/ArticleCard";
+import { byDate, byTitle, channelName, channelsOf, FindAndSort, ListTools, PickRow, PlaceTag, titleHas } from "./articles/ListTools";
 import { cell, fmtInt, fmtPos, indexShort, SPAN_TEXT, systemState, SYSTEM_LABEL, totals, windowOf, type Cell, type Span, type System } from "./articles/cardView";
-import { safeHttps } from "./ManualPublishing";
-import { CHANNEL } from "./PublishingCard";
 
 /** Вышедшие материалы: дата, площадка, ссылка (Issue #317) и результаты по статьям в поиске (Issue #453). Подробности статьи
  * открываются по запросу (Issue 865). Результаты грузятся отдельно: сбой не прячет сам список. */
@@ -25,7 +24,7 @@ export default function Published() {
   );
 }
 
-type SortKey = "new" | "clicks" | "impressions" | "visits";
+type SortKey = "new" | "old" | "title" | "clicks" | "impressions" | "visits";
 
 // Дату фильтра показываем по Москве, как fmtDate. Даты снимков источников остаются в UTC.
 const moscowDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" });
@@ -55,7 +54,8 @@ export function PublishedList() {
   const [system, setSystem] = useState<System | null>(null);
   const [span, setSpan] = useState<Span>("after28");
   const [sort, setSort] = useState<SortKey>("new");
-  const [channel, setChannel] = useState("all");
+  const [picked, setChannel] = useState("all");
+  const [query, setQuery] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [visitsEnabled, setVisitsEnabled] = useState(false);
@@ -114,12 +114,12 @@ export function PublishedList() {
     const n = matches.length === 1 ? matches[0].visits : null;
     return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
   };
-  const channels = [...new Set(items.map((item) => item.channel))];
+  const channels = channelsOf(items.map((item) => item.channel));
+  const channel = channels.includes(picked) ? picked : "all";
   const datesInvalid = Boolean(from && to && from > to);
   const waitingForVisits = minVisits !== "" && (!visits || visits.period !== visitPeriod || visits.status !== "ok");
-  const filtered = items.filter((item) => {
-    if (datesInvalid || waitingForVisits) return false;
-    if (channel !== "all" && item.channel !== channel) return false;
+  const matching = items.filter((item) => {
+    if (datesInvalid || waitingForVisits || !titleHas(item.title, query)) return false;
     if (minVisits !== "") {
       const count = visitCount(item), min = Number(minVisits);
       if (!Number.isFinite(min) || min < 0 || count === null || count < min) return false;
@@ -128,18 +128,15 @@ export function PublishedList() {
     const day = publicationFilterDay(item.published_at);
     return day !== null && (!from || day >= from) && (!to || day <= to);
   });
-  const dateValue = (it: PublishedItem) => {
-    const time = it.published_at ? Date.parse(it.published_at) : NaN;
-    return Number.isFinite(time) ? time : null;
-  };
+  const filtered = matching.filter((item) => channel === "all" || item.channel === channel);
+  const articlesIn = (list: PublishedItem[]) => new Set(list.map((item) => item.article_id)).size;
   const ordered = [...filtered].sort((a, b) => {
-    if (sort === "new") {
-      const x = dateValue(a), y = dateValue(b);
-      return x === null && y === null ? 0 : x === null ? 1 : y === null ? -1 : y - x;
-    }
+    if (sort === "title") return byTitle(a, b);
+    if (sort === "new" || sort === "old") return byDate(a.published_at, b.published_at, sort);
     const x = sort === "visits" ? visitCount(a) : metric(a, sort), y = sort === "visits" ? visitCount(b) : metric(b, sort);
     return x === null && y === null ? 0 : x === null ? 1 : y === null ? -1 : y - x;
   });
+  const more = Boolean(from || to || minVisits);
   const groups = new Map<string, PublishedItem[]>();
   for (const item of ordered) groups.set(item.article_id, [...(groups.get(item.article_id) ?? []), item]);
   const toggle = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -186,21 +183,24 @@ export function PublishedList() {
       </KpiRow>
 
       <section className="alist" aria-label="Вышедшие материалы">
+        <ListTools>
+          <FindAndSort query={query} onQuery={setQuery} sort={sort} onSort={setSort} sorts={[
+            { id: "new", label: "Сначала новые" }, { id: "old", label: "Сначала старые" }, { id: "title", label: "По названию" },
+            { id: "clicks", label: "По переходам" }, { id: "impressions", label: "По показам" }, ...(visitsEnabled ? [{ id: "visits" as const, label: "По визитам" }] : [])]} />
+          <PickRow label="Площадка" value={channel} onChange={setChannel} options={[
+            { id: "all", label: "Все площадки", count: articlesIn(matching) },
+            ...channels.map((c) => ({ id: c, label: channelName(c), count: articlesIn(matching.filter((item) => item.channel === c)) }))]} />
+          {(channel !== "all" || query || more) && (
+            <button type="button" className="btn sm" onClick={() => { setChannel("all"); setQuery(""); setFrom(""); setTo(""); setMinVisits(""); }}>Сбросить фильтры</button>
+          )}
+        </ListTools>
+        <details className="article-more">
+          <summary>Дата выхода и визиты{more ? " · отбор включен" : ""}</summary>
         <div className="article-filters">
-          <div className="article-filter-grid" role="group" aria-label="Фильтры публикаций">
-            <label>Площадка
-              <select className="input" value={channel} onChange={(e) => setChannel(e.target.value)}>
-                <option value="all">Все площадки</option>
-                {channels.map((key) => <option key={key} value={key}>{CHANNEL[key] ?? key}</option>)}
-              </select>
-            </label>
+          <div className="article-filter-grid" role="group" aria-label="Дата выхода">
             <label>Дата выхода с <input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
             <label>Дата выхода по <input className="input" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
-            {(channel !== "all" || from || to || minVisits) && (
-              <button type="button" className="btn sm" onClick={() => { setChannel("all"); setFrom(""); setTo(""); setMinVisits(""); }}>Сбросить фильтры</button>
-            )}
           </div>
-          {datesInvalid && <p role="alert">Дата начала должна быть не позже даты окончания.</p>}
           <p className="small muted">Даты по Москве. Итоги выше по всем публикациям, фильтры меняют только список.</p>
           <div className="article-visits" role="group" aria-label="Визиты из поиска по данным Метрики">
             <strong>Визиты из поиска на сайт</strong>
@@ -224,12 +224,7 @@ export function PublishedList() {
             )}
           </div>
         </div>
-        <div className="alist-bar">
-          <div className="seg-group">
-            <span className="seg-cap">Сначала</span>
-            <Segmented label="Порядок" size="sm" value={sort} onChange={setSort} options={[{ id: "new", label: "новые" }, { id: "clicks", label: "по переходам" }, { id: "impressions", label: "по показам" }, ...(visitsEnabled ? [{ id: "visits" as const, label: "по визитам" }] : [])]} />
-          </div>
-        </div>
+        </details>
         {res.status === "error" && (
           <div className="alist-empty small muted">
             Результаты не загрузились. <button type="button" className="btn sm" onClick={res.retry}>Повторить</button>
@@ -244,7 +239,7 @@ export function PublishedList() {
           <span className="num">Позиция</span>
           <span />
         </div>
-        {datesInvalid ? null : waitingForVisits ? <p className="small">{visitError || visits?.status === "no_data" ? "Фильтр визитов недоступен. Очистите минимум или повторите загрузку." : "Ждем данные для фильтра визитов."}</p> : ordered.length === 0 && <p className="small">По выбранным условиям публикаций нет.</p>}
+        {datesInvalid ? <p role="alert" className="alist-empty">Дата начала должна быть не позже даты окончания.</p> : waitingForVisits ? <p className="small">{visitError || visits?.status === "no_data" ? "Фильтр визитов недоступен. Очистите минимум или повторите загрузку." : "Ждем данные для фильтра визитов."}</p> : ordered.length === 0 && <p className="small">По выбранным условиям публикаций нет.</p>}
         <ul className="arows" aria-label="Вышедшие материалы">
           {[...groups.entries()].map(([articleId, publications]) => {
             const title = publications[0].title;
@@ -258,7 +253,6 @@ export function PublishedList() {
                   </button>
                 </div>
                 {publications.map((it, index) => {
-                  const link = safeHttps(it.url);
                   const r = rowResult(it);
                   const w = r && state.ok ? windowOf(r, sys, span) : undefined;
                   const collected = it.channel === "site" && !it.withdrawn;
@@ -266,11 +260,12 @@ export function PublishedList() {
                   return (
                     <div className="arow-line publication-place" key={`${it.channel}-${it.url ?? ""}-${it.published_at ?? ""}-${index}`}>
                       <div className="arow-main">
-                        <div className="small muted">
-                          {fmtDate(it.published_at)} · {CHANNEL[it.channel] ?? it.channel}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}{it.withdrawn && <> · <Badge tone="warn">Снята у нас</Badge></>}
+                        <div className="place-line small muted">
+                          <PlaceTag channel={it.channel} url={it.url} title={title} />
+                          <span>{fmtDate(it.published_at)}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}</span>
+                          {it.withdrawn && <Badge tone="warn">Снята у нас</Badge>}
                         </div>
                         {visitsEnabled && <div className="small muted">Визиты из поиска: {visitCount(it) === null ? "нет данных" : fmtInt(visitCount(it)!)}</div>}
-                        {link ? <a href={link} target="_blank" rel="noopener noreferrer" className="small">Открыть: {CHANNEL[it.channel] ?? it.channel}</a> : <span className="small muted">Ссылка не указана</span>}
                       </div>
                       <div className="arow-cell" data-label="В Яндексе">
                         {r ? (indexShort(r) === "yes" ? <Badge tone="ok">в поиске</Badge> : indexShort(r) === "no" ? <Badge tone="warn">не найдена</Badge> : <span className="muted">нет данных</span>) : <span className="muted">нет данных</span>}

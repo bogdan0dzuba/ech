@@ -13,12 +13,10 @@
 .article-ask { flex: 1 1 100%; order: 1; display: grid; gap: 10px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
 .article-ask p { margin: 0; max-width: 78ch; }
 
-.alist-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--line); }
-.alist-bar .seg-group, .article-search .seg-group { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
-.alist-bar .seg-cap, .article-search .seg-cap { font-size: 13px; color: var(--muted); }
-.article-filter, .article-filter-grid label { display: grid; min-width: 0; gap: 5px; font-size: 13px; font-weight: 500; }
-.article-filter { width: min(100%, 420px); grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; }
-.article-filter .input, .article-filter-grid .input { min-width: 0; max-width: 100%; color: var(--fg); font-size: 15px; font-weight: 400; }
+.article-search .seg-group { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
+.article-search .seg-cap { font-size: 13px; color: var(--muted); }
+.article-filter-grid label { display: grid; min-width: 0; gap: 5px; font-size: 13px; font-weight: 500; }
+.article-filter-grid .input { min-width: 0; max-width: 100%; color: var(--fg); font-size: 15px; font-weight: 400; }
 .article-filters { display: grid; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--line); }
 .article-filters p { margin: 0; }
 .article-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 12px; align-items: end; }
@@ -26,6 +24,33 @@
 .article-visits { display: grid; gap: 9px; padding-top: 12px; border-top: 1px solid var(--line); }
 .article-visits > .btn { justify-self: start; }
 .article-search, .article-filter-grid, .article-visits { min-width: 0; }
+/* Отбор и порядок над списком: общий для всех списков статей (screens/articles/ListTools.tsx) */
+.list-tools { display: grid; gap: 10px; min-width: 0; }
+.alist > .list-tools { padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.list-tools > .btn { justify-self: start; }
+.find-sort { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 270px); gap: 10px; }
+.pick-row { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.pick-n { opacity: .65; font-variant-numeric: tabular-nums; }
+.article-more { border-bottom: 1px solid var(--line); }
+.article-more > summary { padding: 10px 18px; font-size: 14px; }
+.article-more > .article-filters { border-bottom: 0; padding-top: 6px; }
+/* Метка площадки: ссылка на саму публикацию */
+.place-tags { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; min-width: 0; }
+.place-tag { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 0 10px; border-radius: var(--pill); background: var(--hover); color: var(--muted); font-size: 13px; font-weight: 500; white-space: nowrap; text-decoration: none; }
+a.place-tag { background: var(--accent-soft); color: var(--accent); }
+a.place-tag:hover { text-decoration: underline; }
+.place-line { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+/* Строка: название и дата, площадки, статус */
+.brow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 385px) 190px; gap: 8px 16px; align-items: center; padding: 11px 18px; }
+.brow > .brow-status { grid-column: 3; }
+/* Узкий экран: площадки под названием, а не за его счет */
+@media (max-width: 1240px) {
+  .brow { grid-template-columns: minmax(0, 1fr) 190px; }
+  .brow > .place-tags { grid-column: 1; grid-row: 2; }
+  .brow > .brow-status { grid-column: 2; grid-row: 1; }
+}
+.brow-open { padding: 0; border: 0; background: none; font: inherit; font-weight: 500; text-align: left; cursor: pointer; }
+.brow-open:hover { text-decoration: underline; }
 .alist-empty { padding: 20px 18px; }
 
 .arows { list-style: none; margin: 0; padding: 0; }
@@ -88,11 +113,16 @@
   .arow-toggle { grid-column: 1 / -1; justify-self: stretch; }
   .arow-toggle .btn { width: 100%; }
   .arow-detail { padding: 0 14px 16px; }
-  .alist-bar, .article-filters { padding: 12px 14px; }
-  .article-filter .input, .article-filter-grid .input { font-size: 16px; }
+  .alist > .list-tools, .article-more > summary, .article-filters { padding: 12px 14px; }
+  .article-filter-grid .input { font-size: 16px; }
   .article-search .seg-group { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
   .article-search .seg-cap, .article-search .seg:first-of-type { grid-column: 1 / -1; }
   .article-search .seg { justify-self: start; }
+  .find-sort { grid-template-columns: minmax(0, 1fr); }
+  .find-sort .input { font-size: 16px; }
+  .pick-row .chip, .place-tag { min-height: 36px; }
+  .brow { grid-template-columns: minmax(0, 1fr); padding: 12px 14px; }
+  .brow > .brow-status { grid-column: 1; grid-row: auto; }
   .wrow { padding: 12px 14px; flex-wrap: wrap; }
   .wrow-link { flex-wrap: wrap; }
   .acard-history li { grid-template-columns: 84px minmax(0, 1fr); }

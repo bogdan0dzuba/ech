@@ -172,11 +172,19 @@ export interface GoogleCapabilities {
   ga4_edit: boolean;
 }
 /** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
+/** Где статья уже вышла: площадка и ссылка на эту публикацию (null: ссылка не записана). */
+export interface ArticlePlace {
+  channel: string;
+  url: string | null;
+  published_at: string | null;
+}
 export interface TeamArticleSummary {
   id: string;
   title: string;
   status: string;
   publish_at: string | null;
+  /** Нет поля: старый ответ сервера, площадки неизвестны. */
+  places?: ArticlePlace[];
 }
 export interface TeamSite {
   id: string;

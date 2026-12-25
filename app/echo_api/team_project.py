@@ -163,18 +163,33 @@ def article_rows(db: Session, client_id, article_id=None):
     return db.execute(q.order_by(Article.updated_at.desc(), Article.id)).all()
 
 
-def article_view(row):
+def article_places(db: Session, client_id, article_id=None):
+    """Где статья уже вышла: {статья: [площадка, ссылка, дата]}. Только вышедшие строки, как в «Опубликованы»."""
+    q = select(Publication.article_id, Publication.channel, Publication.url, Publication.published_at).where(
+        Publication.client_id == client_id, Publication.status == "published")
+    if article_id is not None:
+        q = q.where(Publication.article_id == article_id)
+    found: dict[UUID, list[dict]] = {}
+    for art, channel, url, at in db.execute(q.order_by(Publication.published_at.nulls_last(), Publication.id)):
+        found.setdefault(art, []).append(
+            {"channel": channel, "url": url, "published_at": at.isoformat() if at else None})
+    return found
+
+
+def article_view(row, places):
     """Статус и дата из той же функции, что у списка статей кабинета: команда видит то же, что владелец."""
     from echo_api.articles_routes import _summary
 
     summary = _summary(*row)
-    return {key: summary[key] for key in ("id", "title", "status", "publish_at")}
+    return {**{key: summary[key] for key in ("id", "title", "status", "publish_at")},
+            "places": places.get(row[0].id, [])}
 
 
 def overview(db: Session, client: Client, url: str):
     from echo_api.team_metrics import team_metrics
 
-    articles = [article_view(row) for row in article_rows(db, client.id)]
+    places = article_places(db, client.id)
+    articles = [article_view(row, places) for row in article_rows(db, client.id)]
     return {**view(client, url), "articles": articles, "metrics": team_metrics(db, client.id),
             "published_articles": sum(a["status"] == "published" for a in articles)}
 
@@ -186,7 +201,7 @@ def article_detail(db: Session, client_id, article_id):
     html = db.scalar(select(Article.html).where(Article.client_id == client_id, Article.id == article_id))
     if html is None:
         return None
-    return {**article_view(rows[0]), "text": plain_text(html)}
+    return {**article_view(rows[0], article_places(db, client_id, article_id)), "text": plain_text(html)}
 
 
 def assign(db: Session, actor: AppUser, project_id):

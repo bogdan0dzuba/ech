@@ -10,6 +10,7 @@ import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead,
 import { articleDateCaption, needsDecision, releaseStatus, workBadge } from "../ui/status";
 import "../styles/articles.css";
 import { BlogStatusLine } from "./BlogConnect";
+import { byDate, byTitle, FindAndSort, ListTools, PickRow, titleHas } from "./articles/ListTools";
 import { ApproveAll } from "./articles/ApproveAll";
 import { heldArticle } from "./articles/heldArticle";
 import { promotionHold } from "./home/PromotionHome";
@@ -19,7 +20,14 @@ const FILTERS: { id: Filter; label: string; match: (a: ArticleSummary) => boolea
   { id: "review", label: "Ждут решения", match: needsDecision },
   { id: "work", label: "Подготовка", match: (a) => Boolean(a.auto_accept) || ["draft", "revision_requested", "approved", "scheduled", "awaiting_merge", "awaiting_page", "failed"].includes(a.status) },
   { id: "inactive", label: "Сняты и отклонены", match: (a) => a.status === "withdrawn" || a.status === "rejected" },
-  { id: "all", label: "Все статусы", match: () => true },
+  { id: "all", label: "Все", match: () => true },
+];
+
+type Sort = "updated" | "date" | "title";
+const SORTS: { id: Sort; label: string }[] = [
+  { id: "updated", label: "Сначала измененные недавно" },
+  { id: "date", label: "Сначала ближайший выход" },
+  { id: "title", label: "По названию" },
 ];
 
 const caption = (a: ArticleSummary) =>
@@ -79,6 +87,8 @@ export default function Articles() {
   const [params] = useSearchParams();
   const drafts = params.get("section") === "drafts";
   const [filter, setFilter] = useState<Filter | null>(null);
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>("updated");
   const [problem, setProblem] = useState<string | null>(null); // живет здесь: на время загрузки списка кнопка исчезает
 
   if (q.status === "loading") return (<><PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} /><LoadingBlock rows={5} label="Загружаем статьи" /></>);
@@ -94,7 +104,13 @@ export default function Articles() {
   const clientDecides = canEnable || (auto.status === "ready" && auto.data?.turned_off === true);
   const selected = filter ?? (waiting && !hold ? "review" : "all");
   const f = FILTERS.find((x) => x.id === selected)!;
-  const shown = items.filter((a) => drafts ? draftStatus(a.status) : f.match(a));
+  const pool = drafts ? items.filter((a) => draftStatus(a.status)) : items;
+  const found = pool.filter((a) => titleHas(a.title, query));
+  const shown = found.filter((a) => drafts || f.match(a));
+  if (sort === "title") shown.sort(byTitle);
+  // Снятая и отклоненная не выйдут: они после тех, у кого выход впереди.
+  const out = (a: ArticleSummary) => Number(a.status === "withdrawn" || a.status === "rejected");
+  if (sort === "date") shown.sort((a, b) => out(a) - out(b) || byDate(a.publish_at, b.publish_at, "old"));
   const sub = hold
     ? {
       scheduled: "История статей и их статусы сохранены до начала работ.",
@@ -121,12 +137,14 @@ export default function Articles() {
         </>}
         {problem && <Banner kind="crit">{problem}</Banner>}
       </section>}
-      {!drafts && <label className="article-filter">Статус статьи <select className="input" value={selected} onChange={(e) => setFilter(e.target.value as Filter)}>
-        {FILTERS.map((x) => <option key={x.id} value={x.id}>{hold && x.id === "review" ? "На согласовании" : x.label} ({items.filter((a) => x.match(a)).length})</option>)}
-      </select></label>}
+      {pool.length > 0 && <ListTools>
+        {(pool.length > 1 || query) && <FindAndSort query={query} onQuery={setQuery} sort={sort} sorts={SORTS} onSort={setSort} />}
+        {!drafts && <PickRow label="Статус статьи" value={selected} onChange={setFilter}
+          options={FILTERS.map((x) => ({ id: x.id, label: hold && x.id === "review" ? "На согласовании" : x.label, count: found.filter((a) => x.match(a)).length }))} />}
+      </ListTools>}
       {shown.length === 0 ? (
-        <EmptyState title={drafts ? "Доступных черновиков пока нет" : items.length === 0 ? "В работе пока нет статей" : "Нет статей с таким статусом"}>
-          {drafts ? "Утвержденные материалы доступны во вкладке «В работе»." : items.length === 0 ? !hold && "Новые статьи появятся здесь до выхода. Вышедшие смотрите во вкладке «Опубликованы»." : "Выберите другой статус."}
+        <EmptyState title={query.trim() && pool.length ? "Такой статьи нет" : drafts ? "Доступных черновиков пока нет" : items.length === 0 ? "В работе пока нет статей" : "Нет статей с таким статусом"}>
+          {query.trim() && pool.length ? drafts ? "Измените запрос." : "Измените запрос или выберите другой статус." : drafts ? "Утвержденные материалы доступны во вкладке «В работе»." : items.length === 0 ? !hold && "Новые статьи появятся здесь до выхода. Вышедшие смотрите во вкладке «Опубликованы»." : "Выберите другой статус."}
         </EmptyState>
       ) : (
         <section className="alist article-work-list" aria-label="Статьи">

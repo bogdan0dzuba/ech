@@ -1626,8 +1626,11 @@ export const scenarios = {
     await page.getByRole("tab", { name: "Опубликованы" }).click();
     await page.getByText("Шум вентиляции").waitFor();
     check(await page.getByText("Шум вентиляции").isVisible(), "вкладка «Опубликованы»");
+    await page.getByRole("button", { name: /^Telegram \d/ }).click();
+    check(await page.getByRole("link", { name: /^Открыть: Telegram/ }).first().isVisible() && await page.getByRole("link", { name: /^Открыть: Сайт/ }).count() === 0, "отбор по площадке оставляет только ее ссылки");
+    await noOverflow("опубликованы, отбор по площадке");
     await page.getByRole("tab", { name: "В работе" }).click();
-    await page.getByLabel("Статус статьи").selectOption("review");
+    await page.getByLabel("Статус статьи").getByRole("button", { name: /Ждут решения/ }).click();
     await page.getByRole("link", { name: /Расчет воздухообмена склада/ }).click();
     await page.getByRole("heading", { name: /Расчет воздухообмена/ }).waitFor();
     await noOverflow("статья");

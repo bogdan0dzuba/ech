@@ -1,13 +1,19 @@
 // Единый вид страниц кабинета (docs/DESIGN-SYSTEM.md, «Единый вид страниц»): одно и то же выглядит одинаково везде.
-// Проверка идет по каждой странице, которую видит сотрудник. Новую страницу добавь в список.
+// Проверка идет по страницам сотрудника; карточки одного объекта (клиент, статья, отчет аудита) сюда не входят. Новую страницу добавь в список.
 const SITE = [
-  "/overview", "/analytics", "/analytics?tab=pages", "/analytics?tab=indexing", "/analytics?tab=months", "/ai",
+  "/overview", "/analytics", "/analytics?tab=pages", "/analytics?tab=indexing", "/analytics?tab=months", "/analytics/months/2027-01", "/ai",
   "/articles", "/strategy", "/published", "/connect", "/settings", "/brief", "/notifications",
   "/health", "/plan", "/edit", "/audit", "/help", "/guides/wordpress",
 ];
 const ADMIN = [
-  "/admin/clients", "/admin/finance", "/admin/site-audit", "/admin/team", "/admin/leads", "/admin/audit",
+  "/admin/clients", "/admin/clients?tab=all", 
+  "/admin/site-audit", "/admin/team", "/admin/leads", "/admin/audit",
   "/admin/ai-keys", "/admin/telegram-bot", "/admin/security",
+];
+
+const FINANCE = [
+  "/admin/finance",
+  ...["transactions", "profitability", "tariffs", "more", "accounts", "dds", "clients", "business", "reconciliation", "organizations", "import", "settings", "lead-credit"].map((p) => `/admin/finance/${p}`),
 ];
 
 /** Что на странице выбивается из общего вида. Выполняется в браузере. */
@@ -46,7 +52,7 @@ function oddLook() {
     if (size !== "18px" && !h.closest(".hm-need")) bad.push(`название «${h.textContent.trim().slice(0, 40)}» ${size}, нужно 18px`);
   }
   // выбранное значение фильтра одного цвета: светло-синий фон, синий текст
-  for (const b of all(".seg button[aria-pressed='true'], .chip[aria-pressed='true']")) {
+  for (const b of all(".seg button[aria-pressed='true'], .chip[aria-pressed='true'], .btn[aria-pressed='true'], .btn[aria-selected='true']")) {
     const s = getComputedStyle(b);
     const look = `${s.backgroundColor} / ${s.color}`;
     if (look !== "rgb(237, 243, 255) / rgb(36, 81, 220)") bad.push(`выбранный фильтр «${b.textContent.trim()}» другого цвета: ${look}`);
@@ -70,4 +76,5 @@ async function walkPages({ page, check, go, start, noOverflow, noYo }, paths) {
 export const lookScenarios = {
   oneLookSite: (h) => walkPages(h, SITE),
   oneLookAdmin: (h) => walkPages(h, ADMIN),
+  oneLookFinance: (h) => walkPages(h, FINANCE),
 };

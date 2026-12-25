@@ -3,16 +3,8 @@ import type { HealthSource } from "../../api/types";
 import { useApi } from "../../api/context";
 import { Section } from "../../ui/Hint";
 import { fmtDate } from "../../ui/kit";
-import { HEALTH_STATUS, isGoogleSource } from "../siteHealthModel";
+import { foundProblems, HEALTH_STATUS, isGoogleSource } from "../siteHealthModel";
 import { BlockLoading, useBlock } from "./block";
-
-/** Найденные Вебмастером фатальные и критические проблемы: «данные свежие» не значит, что с сайтом все в порядке. */
-function foundProblems(s: HealthSource): string {
-  return (s.items ?? [])
-    .filter((i) => (i.key === "problems_fatal" || i.key === "problems_critical") && (i.value ?? 0) > 0)
-    .map((i) => `${i.label}: ${i.value}`)
-    .join(" · ");
-}
 
 function HealthList({ rows }: { rows: HealthSource[] }) {
   return (

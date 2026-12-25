@@ -71,6 +71,18 @@ describe("Здоровье сайта", () => {
     ]);
   });
 
+  it.each([
+    ["критическая проблема Вебмастера при свежих данных", src({ items: [{ key: "problems_critical", label: "Критические", value: 1, text: null, unit: "" }] }), true],
+    ["проблем Вебмастера ноль", src({ items: [{ key: "problems_critical", label: "Критические", value: 0, text: null, unit: "" }] }), false],
+    ["статьи долго не в поиске", src({ items: [{ key: "articles_not_in_search_14d", label: "Не в поиске", value: 2, text: null, unit: "" }] }), true],
+    ["сайт в Вебмастере не выбран", src({ status: "no_data", reason: "host_not_selected", items: [], observed_at: null }), true],
+    ["Google по желанию не подключен", src({ key: "google_search", status: "no_data", reason: "google_not_connected", items: [], observed_at: null }), false],
+    ["данных еще нет, ждать нечего", src({ status: "no_data", reason: "no_numbers", items: [], observed_at: null }), false],
+  ])("раскрыта ли строка: %s", async (_name, s, open) => {
+    show(health([s]));
+    expect((await screen.findByRole("article")).querySelector("details")!.open).toBe(open);
+  });
+
   it("нет подключения: объяснение и ссылка на «Подключения»", async () => {
     show(health([src({ status: "not_connected", items: [], observed_at: null, period: null })]));
     const card = await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
@@ -121,7 +133,7 @@ describe("Здоровье сайта", () => {
     expect(within(card).getByRole("link", { name: /Подключения/ }).getAttribute("href")).toBe("/connect");
     expect(screen.queryByRole("article", { name: "Проверка сайта" })).toBeNull();
     expect(screen.queryByRole("article", { name: "Показы и клики в Google" })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Google", level: 2 })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /^Google/, level: 2 })).toBeNull();
     // у подключения есть строка «Подключено»: это данные, блок остается своим
     expect(screen.getByRole("article", { name: "Подключение Яндекса" })).toBeTruthy();
     expect(screen.getAllByRole("link", { name: /Подключения/ })).toHaveLength(1);
@@ -142,7 +154,7 @@ describe("Здоровье сайта", () => {
   it("Яндекс с данными, Google не подключен: нет «Нет данных» наверху, Google своей карточкой в разделе «Google» по желанию", async () => {
     const off = (key: string, title: string) => gsc({ key, title, status: "no_data", reason: "google_not_connected", items: [], observed_at: null, period: null });
     show(health([src(), off("google_search", "Показы и клики в Google"), off("google_genai", "Генеративный поиск Google"), off("google_traffic", "Визиты по данным Google Analytics 4")]));
-    const group = await screen.findByRole("region", { name: "Google" });
+    const group = await screen.findByRole("region", { name: "Google по желанию" });
     expect(screen.queryByRole("region", { name: "Нет данных" })).toBeNull();
     expect(group.textContent).toMatch(/по желанию/);
     const card = within(group).getByRole("region", { name: "Google не подключен" });
@@ -211,7 +223,7 @@ const gsc = (over: Partial<HealthSource> = {}): HealthSource =>
 describe("Здоровье сайта: блок Google (Issue #335)", () => {
   it("числа Google в отдельном блоке с подписью источника и датой, Яндекс отдельно", async () => {
     show(health([src(), gsc()]));
-    const group = (await screen.findByRole("heading", { name: "Google", level: 2 })).closest("section") as HTMLElement;
+    const group = (await screen.findByRole("heading", { name: /^Google/, level: 2 })).closest("section") as HTMLElement;
     const card = within(group).getByRole("article", { name: "Показы и клики в Google" });
     expect(within(card).getByText(/Источник: Google Search Console/)).toBeTruthy();
     expect(within(card).getByText(/Данные на 14\.12\.2026/)).toBeTruthy();
@@ -247,7 +259,7 @@ describe("Здоровье сайта: блок Google (Issue #335)", () => {
   it("сервер без источников Google: блока Google нет", async () => {
     show(health([src()]));
     await screen.findByRole("article", { name: "Показы и клики в Яндексе" });
-    expect(screen.queryByRole("heading", { name: "Google", level: 2 })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /^Google/, level: 2 })).toBeNull();
   });
 
   it("причины Google названы простыми словами без кодов и ведут на «Подключения»; невыбранный GA4 не зовет выбрать (решение 802)", () => {

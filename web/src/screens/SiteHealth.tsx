@@ -6,7 +6,7 @@ import { errorText } from "../errors";
 import { useMe } from "../auth/session";
 import { NUMBERS_WAIT, numbersWait, yandexState } from "../home";
 import { useLoadable } from "./Connections";
-import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText, waitsFirst } from "./siteHealthModel";
+import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, needsLook, periodText, reasonText, setupReason, setupText, waitsFirst } from "./siteHealthModel";
 import type { SetupLead } from "../setupLead";
 import { withContact } from "../ui/contact";
 import { useSetupWhy } from "./setupWhy";
@@ -81,7 +81,6 @@ function SourceRow({ s, lead = null }: { s: HealthSource; lead?: Lead }) {
   );
 }
 
-const needsLook = (s: HealthSource) => s.status === "error" || s.status === "action_required" || s.status === "stale";
 /** Неполадки наверху, порядок остальных как у сервера. */
 const troubleFirst = (list: HealthSource[]) => [...list.filter(needsLook), ...list.filter((s) => !needsLook(s))];
 
@@ -154,14 +153,14 @@ export default function SiteHealth() {
           )}
           {(google.length > 0 || googleGrouped) && (
             <section className="set-group" aria-labelledby="health-google-group" data-group="google">
-              <h2 id="health-google-group" className="set-title">Google</h2>
+              <h2 id="health-google-group" className="set-title">Google <span className="small muted">по желанию</span></h2>
               <div className="set-list">
                 {googleGrouped && (
                   <section className="set-plain set-row" aria-labelledby="health-google-setup" data-group="setup">
                     <div className="set-head health-off">
                       <span>
                         <h3 id="health-google-setup" className="set-name">Google не подключен</h3>
-                        <span className="small muted">Подключать по желанию. Появятся: {googleWaiting.map((s) => s.title).join(", ")}.</span>
+                        <span className="small muted">Появятся: {googleWaiting.map((s) => s.title).join(", ")}.</span>
                       </span>
                       <Link className="nowrap" to="/connect">Подключить</Link>
                     </div>
@@ -172,6 +171,7 @@ export default function SiteHealth() {
             </section>
           )}
           <p className="small muted">
+            {res.data.site ? `Сайт: ${res.data.site}. ` : ""}
             Позиции: в Яндексе из Вебмастера, в Google из Search Console, числа не складываются. Выдачу сами не снимаем, позиции не обещаем.
           </p>
         </div>

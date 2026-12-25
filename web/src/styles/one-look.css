@@ -85,7 +85,7 @@
 /* Выбранное значение фильтра одного вида: как выбранный пункт меню */
 .v10-shell .seg { background: var(--surface); border: 1px solid var(--line); }
 .v10-shell .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); box-shadow: none; }
-.v10-shell .chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.v10-shell .chip[aria-pressed="true"], .v10-shell .btn:is([aria-pressed="true"], [aria-selected="true"]) { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 
 /* Галочка с подписью: подпись цветом текста, пояснение серое */
 .v10-shell .check-row { color: var(--fg); }

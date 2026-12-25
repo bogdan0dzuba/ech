@@ -158,6 +158,11 @@ describe("список статей", () => {
     render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
     await userEvent.click(await screen.findByRole("button", { name: "Согласовать все (5)" }));
     expect(await screen.findByText(/Вы согласуете 3 статьи, не открывая/)).toBeTruthy();
+    expect(screen.queryByText(/нет в списке/)).toBeNull();
+    await userEvent.type(screen.getByLabelText("Найти статью по названию"), "обычн");
+    expect(screen.getByText(/Вы согласуете 3 статьи/).textContent).toContain("Сюда входят и статьи, которых сейчас нет в списке"); // поиск скрыл часть, а согласие на все
+    await userEvent.clear(screen.getByLabelText("Найти статью по названию"));
+    expect(screen.queryByText(/нет в списке/)).toBeNull();
     expect(screen.getByText(/Тема не отмечена/).textContent).toMatch(/: Старая\.$/);
     expect(screen.getByText(/откройте и согласуйте отдельно/).textContent).toMatch(/: О лечении\.$/);
     expect(decideArticle).not.toHaveBeenCalled();

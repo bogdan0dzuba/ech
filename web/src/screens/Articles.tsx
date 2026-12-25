@@ -132,7 +132,7 @@ export default function Articles() {
       {!drafts && <section className="article-bar" aria-label="Согласование статей">
         <p>{sub}</p>
         {canDecide && !hold && <>
-          <ApproveAll items={mine} onDone={(text) => { setProblem(text); q.retry(); }} />
+          <ApproveAll items={mine} hidden={mine.some((a) => !shown.includes(a))} onDone={(text) => { setProblem(text); q.retry(); }} />
           {(autoOn || canEnable) && <AutoAccept on={autoOn} onChange={() => { auto.retry(); q.retry(); }} />}
         </>}
         {problem && <Banner kind="crit">{problem}</Banner>}

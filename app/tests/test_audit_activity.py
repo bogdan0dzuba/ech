@@ -1,6 +1,7 @@
 """Публикации компании для отчета продаж: даты статей, канал Telegram, PDF клиенту. Без сети."""
 import itertools
 import re
+import time
 from datetime import date
 from xml.sax.saxutils import unescape
 
@@ -68,7 +69,7 @@ def test_publication_date_of_a_page(url, html, day):
     (["//telegram.me/leadsite/"], ["leadsite"]),
     (["https://t.me/lead_bot", "https://t.me/ivan", "https://t.me/leadsite", "https://t.me/ivan/"], ["ivan", "leadsite"]),
     (["https://t.me/share", "https://t.me/+AbCdEf12345", "https://t.me/joinchat/AAAA"], []),
-    (["https://t.me/partner/15", "tg://resolve?domain=LeadSite", "tg://resolve?phone=79990000000"], ["leadsite", "partner"]),
+    (["https://t.me/partner/15", "tg://resolve?a=1&domain=LeadSite&post=2", "tg://resolve?domain=abcd-e", "tg://resolve?phone=79990000000"], ["leadsite", "partner"]),
     (["https://evil.ru/t.me/leadsite", "https://t.me.evil.ru/leadsite", "https://t.me/a'b--", None], []), ([], [])])
 def test_channels_from_links(links, names):
     assert aa.channels_of(links) == names
@@ -79,7 +80,7 @@ def test_channels_from_links(links, names):
     (["https://m.vk.ru/club1", "https://zen.yandex.ru/lead", "https://threads.com/@lead?x=1"], ["vk", "dzen", "threads"]),
     (["https://vk.me/lead", "https://dzen.ru/id/5f0a", "https://www.threads.net/@lead/#x"], ["vk", "dzen", "threads"]),
     *((["https://vk.com/" + x], ["vk"]) for x in ("shareholders", "apple", "photo24", "market24", "video1", "doc24", "im.okna",
-                                                  "write-123", "im?sel=-123", "wallpaper")),
+                                                  "write-123", "im?sel=-123", "im?a=1&sel=-5&b=2", "market2_shop")),
     *((["https://dzen.ru/" + x], ["dzen"]) for x in ("news-okna", "help-stroy", "media/okna")),
     (["https://vkontakte.ru/lead", "https://zen.yandex.ru/media/id/5f0a"], ["vk", "dzen"]),
     (["https://vk.com/" + x for x in ("wall-1_2", "photo-1_2", "topic-1_2", "app123", "privacy", "market", "login", "feed", "away.php?to=x",
@@ -89,6 +90,17 @@ def test_channels_from_links(links, names):
       "https://threads.net/", "https://notvk.com/lead", "https://a.ru/vk.com/lead", "https://vk.com.evil.ru/lead", None], [])])
 def test_platforms_from_links(links, names):
     assert aa.platforms_of(links) == names
+
+
+@pytest.mark.parametrize("head, part", [("https://vk.com/im?", "&sel=-1#"), ("tg://resolve?", "&domain=abcd"),
+                                        ("https://vk.com/", "photo1_"), ("https://dzen.ru/", "media/"), ("https://t.me/", "s/a")])
+def test_long_link_is_read_fast(head, part):
+    """Адрес берется с чужой страницы и разбирается в процессе API: перебор вариантов подвесил бы сервер."""
+    links, started = [head + part * (30_000 // len(part)) + "\n!"], time.monotonic()
+    aa.platforms_of(links)
+    aa.channels_of(links)
+    aa.has_invite(links)
+    assert time.monotonic() - started < 1
 
 
 def test_unread_part_of_the_home_page_is_not_a_missing_link():

@@ -101,6 +101,43 @@ class SalesTests(unittest.TestCase):
         self.assertEqual(self.run_order(), data)
         self.assertEqual(self.calls(), (2, 2, 2))
 
+    def test_second_order_for_the_same_site_is_refused_for_a_month(self):
+        folder = s.ic.state_dir('sales')
+        path = folder / (ORDER['order'] + '.json')
+
+        def age(days):
+            moment = s.time.time() - days * 86400
+            s.os.utime(path, (moment, moment))
+
+        self.run_order()
+        paid = self.calls()
+        with mock.patch.object(s, 'APPROVED', (ORDER['order'], '2026-12-25-1')):
+            again = {'order': '2026-12-25-1'}
+            for change in (again, dict(again, regions=['213']), dict(again, domain='www.shop-a.example', regions=['213'])):
+                self.assertIn('заказ ' + ORDER['order'], self.run_order(**change))
+            data = json.loads(path.read_text())
+            path.write_text(json.dumps({k: v for k, v in data.items() if k != 'site'}))  # файл до этого правила
+            self.assertIn('заказ ' + ORDER['order'], self.run_order(**again))
+            path.write_text('{')
+            self.assertIn('поврежден', self.run_order(**again))
+            path.write_text(json.dumps(data))
+            age(29)
+            self.assertIn('уже получены', self.run_order(**again))
+            self.assertEqual(self.calls(), paid)
+            self.assertEqual(self.run_order()['stop'], [])  # прежний заказ отдает свое бесплатно
+            self.assertEqual(self.calls(), paid)
+            other = self.run_order(**again, domain='shop-c.example', seeds=[], serp=[], questions=['Где купить шкаф?'])
+            self.assertEqual(other['gen'][0]['state'], 'done')
+            (folder / '2026-12-25-1.json').unlink()
+            age(31)
+            self.assertIsInstance(self.run_order(**again), dict)
+        self.assertLess(s.REUSE, s.KEEP)
+
+    def test_order_that_paid_nothing_does_not_hold_the_site(self):
+        s.Store(ORDER).put('gen', 'x')
+        with mock.patch.object(s, 'APPROVED', ('2026-12-25-1',)):
+            self.assertIsInstance(self.run_order(order='2026-12-25-1'), dict)
+
     def test_bad_or_unapproved_order_asks_nothing(self):
         for change in ({'order': '2026-12-24-2'}, {'order': '../x'}, {'schema': 2}, {'extra': 1}, {'domain': 'shop a'}, {'regions': []},
                        {'regions': ['0']}, {'seeds': ['a' * 81]}, {'seeds': ['"стол"']}, {'seeds': ['стол', 'стол']},

@@ -8,7 +8,7 @@ import uuid
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field, StrictStr
+from pydantic import BaseModel, Field, StrictBool, StrictStr
 from sqlalchemy.orm import Session
 
 from echo_api import audit_service, sales_audit
@@ -24,6 +24,7 @@ require_clients = require_section("clients")
 
 class SiteIn(BaseModel):
     url: StrictStr = Field(max_length=300)
+    again: StrictBool = False
 
 
 def fail(exc: AuditError) -> JSONResponse:
@@ -40,10 +41,12 @@ def site_audits(admin: Admin = Depends(require_clients), db: Session = Depends(g
 def site_audit_start(body: SiteIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db),
                      prober=Depends(audit_service.get_prober), runner=Depends(audit_service.get_runner)):
     try:
-        row = sales_audit.start(db, admin.user, body.url, prober, runner)
+        row, ready = sales_audit.start(db, admin.user, body.url, prober, runner, body.again)
     except AuditError as exc:
         return fail(exc)
-    return reply({"id": str(row.id)}, 202)
+    return reply({"id": str(row.id), "domain": audit_service.display_domain(row.host),
+                  "saved_at": audit_service._iso(row.checked_at or row.finished_at) if ready else None},
+                 200 if ready else 202)
 
 
 @router.get("/bot")

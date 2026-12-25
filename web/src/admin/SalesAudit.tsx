@@ -54,6 +54,7 @@ export default function SalesAudit() {
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<{ e: unknown; pdf: boolean } | null>(null);
+  const [saved, setSaved] = useState<{ id: string; domain: string; at: string; url: string; again: boolean } | null>(null);
   const request = useRef(0);
 
   const load = useCallback(async () => {
@@ -76,15 +77,16 @@ export default function SalesAudit() {
     return () => clearTimeout(t);
   }, [items, loadError, load]);
 
-  async function start(e: FormEvent) {
-    e.preventDefault();
-    if (busy || !url.trim()) return;
+  async function start(site: string, again: boolean) {
+    if (busy || !site) return;
     setBusy("start");
     setError(null);
+    setSaved(null);
     try {
-      await api.startSiteAudit(url.trim());
+      const r = await api.startSiteAudit(site, again);
       if (!alive.current) return;
       setUrl("");
+      if (r.saved_at) setSaved({ id: r.id, domain: r.domain, at: r.saved_at, url: site, again });
       await load();
     } catch (err) {
       if (alive.current) setError({ e: err, pdf: false });
@@ -93,7 +95,7 @@ export default function SalesAudit() {
     }
   }
 
-  async function download(a: SiteAudit) {
+  async function download(a: Pick<SiteAudit, "id" | "domain">) {
     if (busy) return;
     setBusy(a.id);
     setError(null);
@@ -112,7 +114,7 @@ export default function SalesAudit() {
     <div className="stack-lg">
       <PageHead title="Аудит для продаж" sub="Проверим сайт потенциального клиента и соберем PDF, который можно ему отправить." />
       <section className="card stack" aria-label="Новая проверка">
-        <form className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }} onSubmit={(e) => void start(e)}>
+        <form className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }} onSubmit={(e: FormEvent) => { e.preventDefault(); void start(url.trim(), false); }}>
           <div className="field" style={{ flex: "1 1 240px" }}>
             <label htmlFor="sales-audit-url">Сайт</label>
             <input id="sales-audit-url" className="input" inputMode="url" autoComplete="off" autoCapitalize="none" placeholder="company.ru" maxLength={300} value={url} onChange={(e) => setUrl(e.target.value)} />
@@ -122,7 +124,17 @@ export default function SalesAudit() {
         <p className="small faint" style={{ margin: 0 }}>
           Проверка идет до нескольких минут, страницу можно закрыть. В отчете: оценка сайта, что мешает поиску и нейросетям, что исправить.
           Это технический отчет: спроса, мест в поиске, ответов нейросетей и конкурентов в нем нет.
+          Готовый отчет действует месяц: за это время тот же сайт второй раз не проверяем.
         </p>
+        {saved && (
+          <Banner kind="info">
+            {saved.again ? `${saved.domain} проверяли меньше 15 минут назад, отчет свежий.` : `${saved.domain} уже проверяли ${fmtDateTime(saved.at)}. Отчет готов.`}
+            <span className="row" style={{ marginTop: 10 }}>
+              <button className="btn sm" type="button" disabled={busy !== null} onClick={() => void download(saved)}>{busy === saved.id ? "Готовим" : "Скачать готовый PDF"}</button>
+              {!saved.again && <button className="btn ghost sm" type="button" disabled={busy !== null} onClick={() => void start(saved.url, true)}>Проверить заново</button>}
+            </span>
+          </Banner>
+        )}
         {error !== null && <Banner kind="crit">{salesAuditErrorText(error.e, error.pdf)}</Banner>}
       </section>
       <SiteBot />

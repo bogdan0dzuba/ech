@@ -392,17 +392,24 @@ class TelegramApi:
             payload["caption_entities"] = entities
         return self.call("sendPhoto", payload, file=("photo", filename, mime, photo))
 
-    def send_document(self, chat_id: str, data: bytes, filename: str, mime: str, caption: str) -> Reply:
-        """Файл с подписью, байтами, как и картинка."""
+    def send_document(self, chat_id: str, data: bytes, filename: str, mime: str, caption: str,
+                      thread: Optional[int] = None) -> Reply:
+        """Файл с подписью, байтами, как и картинка. thread: тема группы."""
         if tg_len(caption) > CAPTION_LIMIT:
             raise PostError("Подпись длиннее предела Telegram (%d)" % CAPTION_LIMIT)
-        return self.call("sendDocument", {"chat_id": chat_id, "caption": caption},
+        payload: dict = {"chat_id": chat_id, "caption": caption}
+        if thread is not None:
+            payload["message_thread_id"] = thread
+        return self.call("sendDocument", payload,
                          file=("document", filename, mime, data))
 
     def send_message(
-        self, chat_id: str, text: str, entities: Optional[list] = None, preview_url: Optional[str] = None
+        self, chat_id: str, text: str, entities: Optional[list] = None, preview_url: Optional[str] = None,
+        thread: Optional[int] = None
     ) -> Reply:
-        payload = {"chat_id": chat_id, "text": text}
+        payload: dict = {"chat_id": chat_id, "text": text}
+        if thread is not None:
+            payload["message_thread_id"] = thread
         if entities:
             payload["entities"] = entities
         if preview_url:  # без этого карточка берется у первой ссылки в тексте, даже если это чужой домен

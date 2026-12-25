@@ -73,7 +73,7 @@ export default function SiteBot() {
       </div>
       <p className="small muted" style={{ margin: 0 }}>
         {state?.linked
-          ? "Пришлите боту адрес сайта: в ответ придет PDF, который можно сразу переслать клиенту."
+          ? "Пришлите боту адрес сайта: в ответ придет PDF, который можно сразу переслать клиенту. В группе с ботом упомяните его и напишите адрес."
           : "Подключите бота к своему Telegram, и сюда можно не заходить: вы присылаете ему адрес сайта, он отвечает файлом PDF."}
       </p>
       {error && <Banner kind="crit">{error}{!state && <> <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button></>}</Banner>}

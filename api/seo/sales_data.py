@@ -29,6 +29,7 @@ MAX_SEEDS, MAX_SERP = 30, 19
 UNPAID = gen_search.UNPAID  # отказ авторизации бесплатный: запрос можно повторить
 TOP = 10  # сколько первых мест сохраняется по каждому запросу
 KEEP = dt.timedelta(days=45)
+REUSE = dt.timedelta(days=30)  # столько полученное считается свежим: второй раз за тот же сайт не платим; меньше KEEP
 SERP_WAIT = 25 * 60
 SERP_PAUSE = 20  # квота выдачи: один отложенный запрос в секунду, но 24.12.2026 второй запрос через 2 с получил 429
 QUOTA_PAUSE = 60
@@ -62,6 +63,22 @@ def read_order(raw):
     return o
 
 
+def not_twice(number, site, about):
+    """Новый заказ на сайт, данные которого получены меньше месяца назад: отказ до платных запросов. Их отдает прежний
+    заказ, его фразы и вопросы можно дополнить. У файлов до этого правила есть только about."""
+    for path in sorted(ic.state_dir('sales').glob('*.json')):
+        if path.stem == number or time.time() - path.stat().st_mtime > REUSE.total_seconds():
+            continue
+        try:
+            old = json.loads(path.read_text(encoding='utf-8'))
+            paid = any(old[part] for part in ('wordstat', 'serp', 'gen'))
+            same = site == old.get('site') or about == old['about']
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise ic.CheckError(f'Файл хода заказа {path.stem} поврежден, платных запросов не было') from None
+        if paid and same:
+            raise ic.CheckError(f'Данные этого сайта уже получены меньше месяца назад: заказ {path.stem}')
+
+
 class Store:
     """Ход одного заказа на диске. Каждая запись это {'state', ...}: sent (отправлен, исход неизвестен), wait (ждем
     операцию), done, failed, unparsed (оплаченный ответ не разобран). raw: ответ нейросети как пришел, с сервера не уходит."""
@@ -71,7 +88,9 @@ class Store:
         # Полученное относится к этому сайту и регионам: под тем же номером их менять нельзя, фразы и вопросы можно.
         about = hashlib.sha256(json.dumps([order['domain'], order['regions']]).encode()).hexdigest()
         if not self.path.exists():
-            self.data = {'about': about, 'wordstat': {}, 'serp': {}, 'gen': {}}
+            site = hashlib.sha256(order['domain'].removeprefix('www.').encode()).hexdigest()
+            not_twice(order['order'], site, about)
+            self.data = {'about': about, 'site': site, 'wordstat': {}, 'serp': {}, 'gen': {}}
             return
         try:
             self.data = json.loads(self.path.read_text(encoding='utf-8'))

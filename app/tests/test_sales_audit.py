@@ -103,12 +103,56 @@ def test_bad_address_never_reaches_the_network(boss, probe, url):  # noqa: F811
     assert r.status_code == 422 and r.json() == {"error": "bad_url"} and probe.calls == []
 
 
-def test_same_site_is_not_listed_twice(boss, db, probe):  # noqa: F811
-    first = run(boss).json()["id"]
-    assert run(boss, "www.lead-site.ru").json()["id"] == first and len(items(boss)) == 1
-    db.execute(text("UPDATE audit_report SET finished_at = now() - interval '16 minutes'"))
+def age(db, days=0, minutes=0, where="true"):
+    db.execute(text("UPDATE audit_report SET finished_at = finished_at - make_interval(days => :d, mins => :m) WHERE "
+                    + where), {"d": days, "m": minutes})
     db.commit()
-    assert run(boss).json()["id"] != first and len(probe.calls) == 2
+
+
+def test_ready_report_serves_the_whole_team_for_a_month(boss, db, probe):  # noqa: F811
+    first = run(boss)
+    assert first.status_code == 202 and first.json()["saved_at"] is None
+    age(db, days=29)
+    for url in ("lead-site.ru", "https://www.Lead-Site.ru/a"):
+        r = run(boss, url)
+        assert r.status_code == 200 and r.json() == {
+            "id": first.json()["id"], "domain": "lead-site.ru", "saved_at": "2026-12-09T10:00:00Z"}
+    assert len(items(boss)) == 1 and len(probe.calls) == 1
+    assert boss.post("%s/%s/pdf" % (API, first.json()["id"]), headers=H).status_code == 200
+    age(db, days=1)
+    r = run(boss)
+    assert r.status_code == 202 and r.json()["id"] != first.json()["id"] and len(probe.calls) == 2
+
+
+def test_new_check_on_request(boss, db, probe):  # noqa: F811
+    def again():
+        return boss.post(API, json={"url": "lead-site.ru", "again": True}, headers=H).json()
+
+    first = run(boss).json()["id"]
+    assert again()["id"] == first and again()["saved_at"]  # моложе 15 минут: сайт не дергаем
+    age(db, minutes=16)
+    second = again()
+    assert second["id"] != first and second["saved_at"] is None and len(probe.calls) == 2
+    assert run(boss).json()["id"] == second["id"]  # дальше всем новый
+    for bad in ("да", 1, None):
+        assert boss.post(API, json={"url": "lead-site.ru", "again": bad}, headers=H).status_code == 422
+
+
+def test_failed_new_check_does_not_hide_the_ready_report(boss, db, probe):  # noqa: F811
+    first = run(boss).json()["id"]
+    age(db, minutes=16)
+    probe.result = {"status": "unavailable", "reason_code": "timeout", "checked_at": "2026-12-24T10:00:00Z"}
+    assert boss.post(API, json={"url": "lead-site.ru", "again": True}, headers=H).json()["id"] != first
+    assert run(boss).json()["id"] == first and len(probe.calls) == 2
+
+
+def test_running_new_check_goes_before_the_ready_report(boss, db, probe):  # noqa: F811
+    first = run(boss).json()["id"]
+    age(db, minutes=16)
+    app.dependency_overrides[audit_service.get_runner] = Deferred
+    second = boss.post(API, json={"url": "lead-site.ru", "again": True}, headers=H).json()["id"]
+    r = run(boss)
+    assert r.status_code == 202 and r.json()["id"] == second != first and r.json()["saved_at"] is None
 
 
 def test_running_check_is_returned_and_stale_one_is_restarted(boss, db, probe):  # noqa: F811
@@ -161,7 +205,7 @@ def test_two_employees_at_once_start_one_check(boss, db, probe, monkeypatch):  #
 
     def one(_n):
         with session_factory()() as session:
-            return sales_audit.start(session, session.get(AppUser, person), "lead-site.ru", probe, Deferred()).id
+            return sales_audit.start(session, session.get(AppUser, person), "lead-site.ru", probe, Deferred())[0].id
 
     monkeypatch.setattr(audit_service, "fresh_copy", slow)
     with ThreadPoolExecutor(2) as pool:
@@ -282,11 +326,16 @@ def issue(n=0, **kw):
 
 def test_pdf_says_what_was_not_measured_and_promises_nothing(draw):
     out = draw(pages=None)
-    assert "24.12.2026" in out and "Чего этот отчет не показывает" in out
+    assert "Проверено 24.12.2026, данные актуальны до 23.01.2027." in out and "Чего этот отчет не показывает" in out
     assert "Мест, трафика и упоминаний не обещаем" in out
     assert out.count("Нет данных") == 3 and "0 из 100" not in out  # обе оценки и страницы: пропуск не выдаем за ноль
     assert "СТРАНИЦЫ САЙТА" not in out and "Проверить удалось не все" in out and "в порядке." not in out
     assert "ё" not in out
+
+
+def test_pdf_without_a_date_names_no_term(words):
+    audit_sales_pdf.render("a.ru", None, {"checks": [check()], "totals": {"groups": {}}}, {}, None)
+    assert "актуальны" not in words()
 
 
 CLEAN = {"checked": 5, "total": 5, "partial": False, "issues": []}

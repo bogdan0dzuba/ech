@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import pytest
 from notify_support import (
+    BOT,
     HEADERS,
     TOKEN,
     channel_post,
@@ -148,7 +149,7 @@ def test_repeat_while_running_and_right_after(linked, tg):
     assert len(linked.queue.jobs) == 1
     linked.finish()
     assert len(tg.files()) == 1 and len(linked.probe.calls) == 1
-    assert linked.text("lead-site.ru") == site_bot.TEXT_READY % "lead-site.ru"
+    assert linked.text("lead-site.ru") == site_bot.TEXT_JUST % "lead-site.ru"
     assert len(tg.files()) == 2 and linked.queue.jobs == [] and len(linked.probe.calls) == 1
 
 
@@ -711,3 +712,141 @@ def test_pause_after_an_unclear_answer(linked, tg):
     linked.finish()
     send = linked.db.scalar(select(StaffAuditSend))
     assert send.status == "pending" and 59 <= (send.not_before - before).total_seconds() <= 70
+
+
+# ---------------------------------------------------------------- один сайт проверяем раз в месяц
+
+def aged(bot, days):
+    bot.db.execute(text("UPDATE audit_report SET finished_at = finished_at - make_interval(days => :d)"), {"d": days})
+    bot.db.commit()
+
+
+READY = site_bot.TEXT_READY % ("lead-site.ru", "09.12.2026", "lead-site.ru")
+
+
+def test_ready_report_comes_without_a_new_check(linked, tg):
+    linked.say("lead-site.ru")
+    linked.finish()
+    aged(linked, 29)
+    assert linked.text("lead-site.ru") == READY
+    assert linked.queue.jobs == [] and len(linked.probe.calls) == 1 and len(tg.files()) == 2
+    aged(linked, 1)
+    assert linked.text("lead-site.ru") == site_bot.TEXT_STARTED % "lead-site.ru" and len(linked.queue.jobs) == 1
+
+
+@pytest.mark.parametrize("message", ["lead-site.ru заново", "/diagnostika https://lead-site.ru Заново."])
+def test_new_check_on_request(linked, tg, message):
+    linked.say("lead-site.ru")
+    linked.finish()
+    assert linked.text(message) == site_bot.TEXT_JUST % "lead-site.ru" and linked.queue.jobs == []
+    aged(linked, 1)
+    assert linked.text("Мы начнем заново, вот lead-site.ru") == READY  # слово в чужом тексте не просьба
+    assert linked.text(message) == site_bot.TEXT_STARTED % "lead-site.ru"
+    linked.finish()
+    assert len(linked.probe.calls) == 2 and len(tg.files()) == 4
+
+
+# ---------------------------------------------------------------- группа
+
+GROUP = -1001234
+
+
+def ask(bot, message, sender=CHAT, thread=None, kind="supergroup"):
+    bot.uid += 1
+    return bot.post(group_msg(bot.uid, message, chat_id=GROUP, kind=kind, sender=sender, thread=thread))
+
+
+@pytest.mark.parametrize("message", ["@%s lead-site.ru" % BOT, "lead-site.ru, @%s" % BOT.upper(),
+                                     "/diagnostika@%s lead-site.ru" % BOT, "/diagnostika lead-site.ru"])
+def test_employee_calls_the_bot_in_a_group(linked, tg, message):
+    answer = ask(linked, message, thread=7)
+    assert answer["text"] == site_bot.TEXT_STARTED % "lead-site.ru" and "reply_markup" not in answer
+    assert (answer["chat_id"], answer["message_thread_id"]) == (GROUP, 7)
+    assert answer["reply_parameters"] == {"message_id": 1, "allow_sending_without_reply": True}
+    linked.finish()
+    [sent] = tg.files()
+    assert (sent["chat_id"], sent["message_thread_id"]) == (str(GROUP), "7") and linked.statuses() == ["sent"]
+
+
+def test_group_without_topics_and_words_for_the_employee(linked, tg):
+    name = "@" + BOT
+    assert ask(linked, name)["text"] == site_bot.TEXT_ASK_GROUP % name
+    assert ask(linked, name + " a.ru b.ru")["text"] == site_bot.TEXT_MANY
+    assert ask(linked, name + " lead-site.ru", kind="group")["text"] == site_bot.TEXT_STARTED % "lead-site.ru"
+    linked.finish()
+    assert tg.files()[0]["chat_id"] == str(GROUP) and "message_thread_id" not in tg.files()[0]
+    aged(linked, 1)
+    assert ask(linked, name + " lead-site.ru")["text"] == READY.replace(": lead", ": %s lead" % name)
+    assert ask(linked, name + " lead-site.ru заново")["text"] == site_bot.TEXT_STARTED % "lead-site.ru"
+    linked.probe.result = {"status": "unavailable", "reason_code": "timeout", "checked_at": "2026-12-24T10:00:00Z"}
+    linked.finish()
+    assert tg.sent()[-1]["text"] == site_bot.TEXT_SITE_DOWN % "lead-site.ru" and tg.sent()[-1]["chat_id"] == str(GROUP)
+
+
+def test_group_hears_only_the_employee_and_only_when_called(linked, db, tg):
+    name = "@" + BOT
+    for stranger in (777, None, True, "555"):
+        for message in (name + " lead-site.ru", "/diagnostika@%s lead-site.ru" % BOT, name):
+            assert ask(linked, message, sender=stranger) is None
+    for message in ("lead-site.ru", name + "2 lead-site.ru", "x" + name + " lead-site.ru", "@other_bot lead-site.ru",
+                    "/diagnostika@other_bot lead-site.ru"):
+        assert ask(linked, message) is None
+    post = channel_post(9300, name + " lead-site.ru", chat_id=GROUP)
+    post["channel_post"]["from"] = {"id": CHAT}
+    assert linked.post(post) is None
+    post = channel_post(9301, "/diagnostika lead-site.ru", chat_id=GROUP)
+    post["channel_post"]["from"] = {"id": CHAT}
+    assert linked.post(post) is None
+    db.get(AppUser, linked.person.id).disabled_at = now()
+    db.commit()
+    assert ask(linked, name + " lead-site.ru") is None
+    assert linked.queue.jobs == [] and linked.statuses() == []
+
+
+def test_right_is_checked_before_the_file_goes_to_the_group(linked, tg):
+    ask(linked, "@%s lead-site.ru" % BOT)
+    linked.staff.delete(URL, headers=HEADERS)
+    linked.finish()
+    assert tg.files() == [] and linked.statuses() == ["cancelled"]
+
+
+def test_file_goes_where_it_was_asked_last(linked, tg):
+    linked.say("lead-site.ru")
+    assert ask(linked, "@%s lead-site.ru" % BOT, thread=7)["text"] == site_bot.TEXT_ALREADY % "lead-site.ru"
+    linked.finish()
+    assert [f["chat_id"] for f in tg.files()] == [str(GROUP)]
+    ask(linked, "@%s other-site.ru" % BOT, thread=7)
+    linked.say("other-site.ru")
+    linked.finish()
+    assert tg.files()[-1]["chat_id"] == str(CHAT) and "message_thread_id" not in tg.files()[-1]
+
+
+@pytest.mark.parametrize("params,target", [({}, CHAT), ({"migrate_to_chat_id": -1009}, -1009)])
+def test_group_refused_the_file(linked, tg, params, target):
+    tg.on("sendDocument", (400, {"ok": False, "error_code": 400, "description": "x", "parameters": params}))
+    ask(linked, "@%s lead-site.ru" % BOT, thread=7)
+    linked.finish()
+    assert [f["chat_id"] for f in tg.files()] == [str(GROUP), str(target)] and "message_thread_id" not in tg.files()[1]
+    assert linked.statuses() == ["sent"] and tg.sent() == []
+
+
+def test_refusals_everywhere_end_after_three_attempts(linked, tg):
+    refused = (400, {"ok": False, "error_code": 400, "description": "x"})
+    tg.on("sendDocument", refused, refused, refused)
+    ask(linked, "@%s lead-site.ru" % BOT)
+    linked.finish()
+    assert [f["chat_id"] for f in tg.files()] == [str(GROUP), str(CHAT)] and linked.statuses() == ["failed"]
+    assert tg.sent()[-1]["chat_id"] == str(CHAT)
+
+
+def test_group_refusal_on_the_last_attempt_is_final(linked, db, tg):
+    silent = (502, {"ok": False, "error_code": 502, "description": "x"})
+    tg.on("sendDocument", silent, silent, (400, {"ok": False, "error_code": 400, "description": "x"}))
+    ask(linked, "@%s lead-site.ru" % BOT)
+    linked.finish()
+    for _ in range(2):
+        db.execute(text("UPDATE staff_audit_send SET not_before = NULL"))
+        db.commit()
+        linked.deliver()
+    assert len(tg.files()) == 3 and linked.statuses() == ["failed"]
+    assert tg.sent()[-1]["text"] == site_bot.TEXT_NO_FILE % "lead-site.ru"

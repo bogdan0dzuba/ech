@@ -10,6 +10,11 @@ on:
       order:
         description: 'Номер заказа ГГГГ-ММ-ДД-N (без имени компании: журнал публичный)'
         required: true
+      what:
+        description: 'data: данные отчета; compare: разовое сравнение дешевых ответов нейросети, до 60 руб. за все время (решение __PR__)'
+        type: choice
+        options: [data, compare]
+        default: data
 
 permissions:
   contents: read
@@ -29,6 +34,8 @@ jobs:
       CONTENT_REPO: bogdan0dzuba/ech-content
       SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
       ORDER: ${{ inputs.order }}
+      SCRIPT: ${{ inputs.what == 'compare' && 'gen_compare.py' || 'sales_data.py' }}
+      COMPARE: ${{ inputs.what == 'compare' && '--compare' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,6 +43,7 @@ jobs:
       - name: Заказ из ech-content
         env:
           CONTENT_WRITE_KEY: ${{ secrets.CONTENT_WRITE_KEY }}
+          YANDEX_AI_API_KEY: ${{ inputs.what == 'compare' && secrets.YANDEX_AI_API_KEY || '' }}  # на сервере не хранится
         run: |
           set +x
           [ -n "$CONTENT_WRITE_KEY" ] || { echo "::error::CONTENT_WRITE_KEY не задан (docs/CONTENT-REPO.md, раздел 6а)"; exit 1; }
@@ -46,7 +54,7 @@ jobs:
           echo "GIT_SSH_COMMAND=$GIT_SSH_COMMAND" >> "$GITHUB_ENV"
           git clone -q --no-tags --branch main "git@github.com:$CONTENT_REPO.git" "$RUNNER_TEMP/repo" >/dev/null 2>&1 \
             || { echo "::error::Не удалось клонировать ech-content"; exit 1; }
-          (umask 077; python3 -I scripts/sales_data.py request --repo "$RUNNER_TEMP/repo" --order "$ORDER" --out "$RUNNER_TEMP/request.json")
+          (umask 077; python3 -I scripts/sales_data.py request --repo "$RUNNER_TEMP/repo" --order "$ORDER" --out "$RUNNER_TEMP/request.json" $COMPARE)
       - name: Сбор на сервере (ключ сервера проверяется)
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -63,7 +71,7 @@ jobs:
            printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
           tar -czf - api/seo | ssh $SSH_OPTS echo "set -e; umask 077; d=\$HOME/echo-tools/$GITHUB_SHA; mkdir -p \$d; tar -xzf - -C \$d; ls -1dt \$HOME/echo-tools/*/ | tail -n +4 | xargs -r rm -rf --"
           # Ответ только в файл раннера; stderr это фиксированные слова без домена и фраз.
-          (umask 077; ssh $SSH_OPTS echo "python3 -I \$HOME/echo-tools/$GITHUB_SHA/api/seo/sales_data.py" < "$RUNNER_TEMP/request.json" > "$RUNNER_TEMP/answer.json") \
+          (umask 077; ssh $SSH_OPTS echo "python3 -I \$HOME/echo-tools/$GITHUB_SHA/api/seo/$SCRIPT" < "$RUNNER_TEMP/request.json" > "$RUNNER_TEMP/answer.json") \
             || { echo "::error::Сбор на сервере не выполнен"; exit 1; }
       - name: Результат в ech-content
-        run: python3 -I scripts/sales_data.py deliver --repo "$RUNNER_TEMP/repo" --order "$ORDER" --json "$RUNNER_TEMP/answer.json"
+        run: python3 -I scripts/sales_data.py deliver --repo "$RUNNER_TEMP/repo" --order "$ORDER" --json "$RUNNER_TEMP/answer.json" $COMPARE

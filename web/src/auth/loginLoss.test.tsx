@@ -227,7 +227,7 @@ describe("Начальная страница кабинета", () => {
     [{ ...me, platform_role: "admin", admin_sections: [], projects: sites("owner", "owner") }, "/sites"],
     [{ ...me, platform_role: "admin", projects: sites("owner", "owner"), support: { expires_at: "2030-01-01" } }, "/"],
     [{ ...owner, projects: sites("owner", "owner") }, "/admin/clients"],
-    [{ ...me, platform_role: "admin", admin_sections: ["finance"] }, "/admin/finance/business"],
+    [{ ...me, platform_role: "admin", admin_sections: ["finance"] }, "/admin/finance"],
     [{ ...me, platform_role: "admin", admin_sections: ["team"] }, "/"],
     [{ ...owner, support: { expires_at: "2030-01-01" } }, "/"],
     [me, "/"],

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -213,5 +213,28 @@ describe("Финансы (админка)", () => {
     expect(await screen.findByText("Для изменений подтвердите вход кодом из приложения.")).toBeTruthy();
     expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
     expect(screen.getByText(/Расчетный, RUB/)).toBeTruthy();
+  });
+
+  const ledger = (over = {}) => ({ total: 1, unlabeled: 0, sums: [], items: [tx("1", "in")], ...over });
+  const ops = (over: Partial<Api>) => at("/admin/finance/transactions", { listFinCategories: vi.fn().mockResolvedValue([cat("c1", "in")]), listPaymentClients: vi.fn().mockResolvedValue({ items: [] }),
+    getFinanceOverview: vi.fn().mockResolvedValue(overview()), listLedger: vi.fn().mockResolvedValue(ledger()), ...over });
+
+  it("операции: сбой банка и неподтвержденные выписки видны, без них предупреждений нет", async () => {
+    ops({ getFinanceOverview: vi.fn().mockResolvedValue(overview({ imports_parsed: 2, bank: { read_at: null, error: "rejected" } })) });
+    expect(await screen.findByText(/Банк не принимает токен/)).toBeTruthy();
+    expect(screen.getByText(/Выписок ждут подтверждения: 2/)).toBeTruthy();
+    cleanup();
+    ops({});
+    await screen.findByText("Контрагент 1");
+    expect(screen.queryByText(/Банк не|ждут подтверждения/)).toBeNull();
+  });
+
+  it("операции: вторая страница опустела после разметки, «Назад» остается", async () => {
+    const list = vi.fn().mockResolvedValueOnce(ledger({ total: 101 })).mockResolvedValueOnce(ledger({ total: 100, items: [] })).mockResolvedValue(ledger({ total: 100 }));
+    ops({ listLedger: list });
+    fireEvent.click(await screen.findByText("Дальше"));
+    expect(await screen.findByText(/остальные на предыдущей/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Назад"));
+    expect(await screen.findByText("Контрагент 1")).toBeTruthy();
   });
 });

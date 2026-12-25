@@ -155,6 +155,16 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
     }
   }
 
+  /** Тариф могли сменить в другом окне, или прошлый запрос прошел, а ответ потерялся: меняем только тот, что на экране. */
+  async function checked(fn: () => Promise<PackageView>) {
+    const now = await api.getClientPackage(clientId);
+    if (now.package?.id !== pkg?.id || now.package?.ends_on !== pkg?.ends_on) {
+      setView(now);
+      throw new ApiRequestError("package_appeared", 409);
+    }
+    return fn();
+  }
+
   function body(): AssignPackageBody | string {
     const out: AssignPackageBody = { plan_id: chosen, started_on: from, carry_over: carry, kind: k };
     if (k === "paid") {
@@ -178,15 +188,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   function assign() {
     const b = body();
     if (typeof b === "string") return setError(b);
-    void run(async () => {
-      // Тариф могли сменить в другом окне, или прошлый запрос прошел, а ответ потерялся: заменяем только тот, что на экране
-      const now = await api.getClientPackage(clientId);
-      if ((now.package?.id ?? null) !== (pkg?.id ?? null)) {
-        setView(now);
-        throw new ApiRequestError("package_appeared", 409);
-      }
-      return api.assignClientPackage(clientId, b);
-    }, "Тариф назначен. Оплату отметьте в «Финансы» → «Оплаты».").then(() => setAsk(null));
+    void run(() => checked(() => api.assignClientPackage(clientId, b)), "Тариф назначен. Оплату отметьте в «Финансы» → «Оплаты».").then(() => setAsk(null));
   }
 
   async function showHistory() {
@@ -326,7 +328,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
               <label htmlFor={`pkg-ext-${clientId}`}>На месяцев</label>
               <input id={`pkg-ext-${clientId}`} className="input" inputMode="numeric" value={extMonths} maxLength={2} onChange={(e) => setExtMonths(e.target.value)} />
             </div>
-            <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.extendClientPackage(clientId, { months: Number(extMonths) }), "Срок продлен.")}>
+            <button type="button" className="btn" disabled={busy} onClick={() => void run(() => checked(() => api.extendClientPackage(clientId, { months: Number(extMonths) })), "Срок продлен.")}>
               Продлить
             </button>
           </div>
@@ -340,7 +342,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
             >
               Снять тариф
             </button>
-            {ask === "end" && <button type="button" className="btn danger sm" disabled={busy} onClick={() => void run(() => api.endClientPackage(clientId), "Тариф снят.").then(() => setAsk(null))}>Да, снять тариф</button>}
+            {ask === "end" && <button type="button" className="btn danger sm" disabled={busy} onClick={() => void run(() => checked(() => api.endClientPackage(clientId)), "Тариф снят.").then(() => setAsk(null))}>Да, снять тариф</button>}
             {ask === "end" && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setAsk(null)}>Отмена</button>}
           </div>
         </Fold>
@@ -380,7 +382,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
       {pausedDays !== null && pausedDays > 0 && pkg && (
         <div className="row">
           <span className="small">Обслуживание стояло дней: {pausedDays}. Сроки сами не сдвигаются.</span>
-          <button type="button" className="btn sm" disabled={busy} onClick={() => void run(() => api.extendClientPackage(clientId, { days: pausedDays, reason: "продление на время приостановки" }), "Срок продлен.").then((out) => { if (out) setPausedDays(null); })}>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => void run(() => checked(() => api.extendClientPackage(clientId, { days: pausedDays, reason: "продление на время приостановки" })), "Срок продлен.").then((out) => { if (out) setPausedDays(null); })}>
             Продлить на {pausedDays} дн.
           </button>
         </div>

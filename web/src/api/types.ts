@@ -2080,6 +2080,11 @@ export interface FinClient {
   payment: PaymentState;
   /** Финансовый статус и договорные условия (решение 945, п. 4). null: сервер не прислал (старая версия). */
   commerce?: FinCommerce | null;
+  /** Открытый тариф клиента. null: не назначен; undefined: сервер не прислал (старая версия). */
+  plan?: AdminClientPlan | null;
+  /** Тестовый проект и наш собственный сайт: в списке оплат стоят отдельно от клиентов. */
+  test?: boolean;
+  internal?: boolean;
 }
 /** Финансовый статус: назначение тарифа не оплата (awaiting_payment, пока нет оплаты на сегодня). */
 export type FinanceStatus = "unissued" | "no_tariff" | "awaiting_payment" | "paid" | "expiring" | "overdue" | "free" | "ended";

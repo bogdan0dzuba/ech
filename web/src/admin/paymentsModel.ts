@@ -34,6 +34,9 @@ export function fmtMoney(minor: number, currency: string): string {
   return `${sign}${whole},${kop} ${currency === "RUB" ? "₽" : currency}`;
 }
 
+/** Рубли для списка: целая сумма без «,00», копейки показываются, если они есть. */
+export const fmtRub = (minor: number): string => fmtMoney(minor, "RUB").replace(/,00(?=\s)/, "");
+
 /** «2026-12-01» в «01.12.2026» без перевода часовых поясов. Нет даты: «нет данных». */
 export function fmtDay(iso: string | null | undefined): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? "");

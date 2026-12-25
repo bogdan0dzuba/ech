@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Navigate, NavLink, Outlet, Route, Routes } from "react-router-dom";
+import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { adminStartPath, staffStartPath, useMe } from "../auth/session";
 import { hasSection } from "../roles";
 import { ADMIN_NAV } from "../screens/Layout";
@@ -16,6 +16,8 @@ import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } 
 import Leads from "./Leads";
 import SalesAudit from "./SalesAudit";
 import NotifyBot from "./NotifyBot";
+import FinanceClients from "./FinanceClients";
+import FinanceMore, { FINANCE_MORE, FINANCE_MORE_PATH } from "./FinanceMore";
 import Payments, { Reconciliation } from "./Payments";
 import { Tariffs } from "./ServicePackage";
 import Team from "./Team";
@@ -23,8 +25,8 @@ import { Security, TotpGate } from "./Totp";
 
 // Разделы админки (docs/ADMIN.md, раздел 7). Этот файл и все, что он подключает, живет в отдельном чанке:
 // клиентам он не загружается, а доступ к данным всегда проверяет сервер (/api/admin/* с ролью на каждом запросе).
-// Финансы: «Обзор», «ДДС», «По клиентам», «Операции», «Загрузка», «Настройки» (Issue #69), «Оплаты клиентов» и
-// «Сверка оплат» (Issue #93).
+// Финансы: вкладки «Оплаты», «Операции», «Прибыль», «Тарифы»; редкие экраны (счета, ДДС, сверка, загрузка, настройки)
+// открываются со вкладки «Еще».
 
 /** Раздел открыт: суперадмину всегда, админу только если суперадмин его открыл. Закрытый раздел не грузит данные: экран даже не монтируется. */
 function Gate({ section, children }: { section: string; children: ReactNode }) {
@@ -74,36 +76,29 @@ function KeysAndBots() {
   );
 }
 
+/** Ежедневная работа. Остальные экраны собраны на вкладке «Еще» (FinanceMore.tsx), адреса у них прежние. */
 const FINANCE_TABS = [
-  { to: "/admin/finance/business", label: "Бизнес", end: false },
-  { to: "/admin/finance", label: "Обзор", end: true },
-  { to: "/admin/finance/dds", label: "ДДС", end: false },
-  { to: "/admin/finance/organizations", label: "Организации", end: false },
-  { to: "/admin/finance/profitability", label: "Прибыльность", end: false },
-  { to: "/admin/finance/clients", label: "По клиентам", end: false },
-  { to: "/admin/finance/transactions", label: "Операции", end: false },
-  { to: "/admin/finance/import", label: "Загрузка", end: false },
-  { to: "/admin/finance/settings", label: "Настройки", end: false },
-  { to: "/admin/finance/payments", label: "Оплаты клиентов", end: false },
-  { to: "/admin/finance/reconciliation", label: "Сверка оплат", end: false },
-  { to: "/admin/finance/tariffs", label: "Тарифы", end: false },
+  { to: "/admin/finance", label: "Оплаты", end: true, also: "/admin/finance/payments" },
+  { to: "/admin/finance/transactions", label: "Операции" },
+  { to: "/admin/finance/profitability", label: "Прибыль" },
+  { to: "/admin/finance/tariffs", label: "Тарифы" },
 ];
 
 /** «Финансы» с вкладками; раздел «finance» проверяет Gate, данные решает сервер на каждом запросе. */
 function Finance() {
-  const me = useMe();
-  const sales = hasSection(me, "leads") && hasSection(me, "clients");
+  const path = useLocation().pathname;
+  const extra = FINANCE_MORE.find((it) => path.startsWith(it.to));
+  const tab = (on: boolean) => (on ? { className: "active", "aria-current": "page" as const } : {});
   return (
     <div className="stack-lg">
       <PageHead title="Финансы" />
-      <nav className="tabs" aria-label="Финансы">
+      <nav className="tabs fin-tabs" aria-label="Финансы">
         {FINANCE_TABS.map((t) => (
-          <NavLink key={t.to} to={t.to} end={t.end}>
-            {t.label}
-          </NavLink>
+          <Link key={t.to} to={t.to} {...tab((t.end ? path.replace(/\/$/, "") === t.to : path.startsWith(t.to)) || (!!t.also && path.startsWith(t.also)))}>{t.label}</Link>
         ))}
-        {sales && <NavLink to="/admin/finance/lead-credit">Первые оплаты</NavLink>}
+        <Link to={FINANCE_MORE_PATH} {...tab(!!extra || path.startsWith(FINANCE_MORE_PATH))}>Еще</Link>
       </nav>
+      {extra && <div className="fin-crumb"><Link to={FINANCE_MORE_PATH}>← Еще</Link><h2 aria-hidden="true">{extra.label}</h2></div>}
       <InTabs.Provider value={true}>
         <Outlet />
       </InTabs.Provider>
@@ -191,7 +186,9 @@ export default function AdminApp() {
           </Gate>
         }
       >
-        <Route index element={<FinanceOverview />} />
+        <Route index element={<FinanceClients />} />
+        <Route path="more" element={<FinanceMore />} />
+        <Route path="accounts" element={<FinanceOverview />} />
         <Route path="business" element={<BusinessOverview />} />
         <Route path="dds" element={<Dds />} />
         <Route path="clients" element={<Income />} />

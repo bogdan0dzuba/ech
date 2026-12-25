@@ -267,7 +267,7 @@ export function Dds() {
       <PeriodPicker value={r.period} today={r.today} onChange={(key) => setSearch({ period: key })} />
       <span className="xs muted">{fmtDay(r.from)} – {fmtDay(r.to)}{r.previous ? `; сравнение: ${periodTitle(r.previous.period)}` : "; прошлого периода нет"}</span>
       {r.currencies.length === 0 ? (
-        <EmptyState title="Нет данных">Счетов и операций нет. Добавьте счет в «Настройках» и загрузите выписку.</EmptyState>
+        <EmptyState title="Нет данных">Счетов и операций нет. Добавьте счет на экране «Счета и статьи» и загрузите выписку.</EmptyState>
       ) : (
         r.currencies.map((b) => <DdsBlock key={b.currency} b={b} report={r} />)
       )}
@@ -470,11 +470,20 @@ function LabelPanel({ selected, categories, clients, onDone }: { selected: Ledge
   );
 }
 
-function Filters({ f, accounts, categories, clients, onChange }: { f: LedgerFilters; accounts: FinAccount[]; categories: FinCategory[]; clients: { id: string; name: string }[]; onChange: (f: LedgerFilters) => void }) {
+function Filters({ f, accounts, categories, clients, onChange, children }: { children?: ReactNode; f: LedgerFilters; accounts: FinAccount[]; categories: FinCategory[]; clients: { id: string; name: string }[]; onChange: (f: LedgerFilters) => void }) {
   const [text, setText] = useState(f.q ?? "");
   const set = (patch: LedgerFilters) => onChange({ ...f, ...patch });
+  // поиск и «Без статьи» видны всегда, остальное свернуто, пока не выбрано
+  const folded = Object.entries(f).filter(([k, v]) => v && k !== "q" && !(k === "category_id" && v === "none")).length;
   return (
-    <div className="kpis" aria-label="Фильтры">
+    <>
+    <div className="fin-line">
+      <input id="f-q" className="input" type="search" aria-label="Поиск: контрагент, ИНН, назначение" placeholder="Поиск: от кого, ИНН, назначение" value={text} maxLength={100} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && set({ q: text.trim() || undefined })} onBlur={() => (text.trim() || undefined) !== f.q && set({ q: text.trim() || undefined })} />
+      {children}
+    </div>
+    <details open={folded > 0 || undefined}>
+    <summary>Фильтры{folded > 0 && `: ${folded}`}</summary>
+    <div className="kpis" aria-label="Фильтры" style={{ marginTop: 12 }}>
       <div className="field">
         <label htmlFor="f-acc">Счет</label>
         <select id="f-acc" className="input" value={f.account_id ?? ""} onChange={(e) => set({ account_id: e.target.value || undefined })}>
@@ -514,11 +523,9 @@ function Filters({ f, accounts, categories, clients, onChange }: { f: LedgerFilt
           <option value="out">расходы</option>
         </select>
       </div>
-      <div className="field">
-        <label htmlFor="f-q">Поиск: контрагент, ИНН, назначение</label>
-        <input id="f-q" className="input" value={text} maxLength={100} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && set({ q: text.trim() || undefined })} onBlur={() => (text.trim() || undefined) !== f.q && set({ q: text.trim() || undefined })} />
-      </div>
     </div>
+    </details>
+    </>
   );
 }
 
@@ -534,14 +541,15 @@ export function Transactions() {
   const q = useAsync(() => api.listLedger(filters, page * 100), [api, key, page]);
   const meta = useAsync(async () => {
     const [ov, categories, clients] = await Promise.all([api.getFinanceOverview(), api.listFinCategories(), api.listPaymentClients(0)]);
-    return { accounts: ov.accounts, categories, clients: clients.items.map((c) => ({ id: c.id, name: c.name })) };
+    return { accounts: ov.accounts, problem: bankReadProblem(ov.bank), waiting: ov.imports_parsed, categories, clients: clients.items.map((c) => ({ id: c.id, name: c.name })) };
   }, [api]);
-  const head = <PageHead title="Операции" sub="Операции из выписок. Сумма, дата и направление не меняются: только статья, клиент и заметка." />;
+  const head = <PageHead title="Операции" />;
   if (q.status === "loading" || meta.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={6} label="Загружаем операции" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить операции" retry={q.retry} /></div>;
   if (meta.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={meta.error} title="Не удалось загрузить справочники" retry={meta.retry} /></div>;
   const d = q.data;
   const m = meta.data;
+  const many = m.accounts.length > 1;
   const selected = d.items.filter((t) => picked.has(t.id));
   const change = (f: LedgerFilters) => {
     setPage(0);
@@ -567,19 +575,23 @@ export function Transactions() {
   return (
     <div className="stack-lg">
       {head}
-      <Filters key={key} f={filters} accounts={m.accounts} categories={m.categories} clients={m.clients} onChange={change} />
+      {m.problem && <Banner kind="warn">{m.problem} <Link to="/admin/finance/accounts">Счета</Link></Banner>}
+      {m.waiting > 0 && <Banner kind="warn">Выписок ждут подтверждения: {m.waiting}. <Link to="/admin/finance/import">Открыть</Link></Banner>}
+      <Filters key={key} f={filters} accounts={m.accounts} categories={m.categories} clients={m.clients} onChange={change}>
+        {filters.category_id !== "none" && d.unlabeled > 0 && <button className="btn" onClick={() => change({ category_id: "none" })}>Разметить: {d.unlabeled}</button>}
+        {key && <button className="btn ghost" onClick={() => change({})}>Сбросить фильтры</button>}
+      </Filters>
       <div className="row">
-        <span>Найдено: {d.total}{d.sums.length ? ` (${d.sums.map((s) => `${s.direction === "in" ? "приходы" : "расходы"} ${fmtMoney(s.amount_minor, s.currency)}, ${s.count} шт.`).join("; ")})` : ""}. Без статьи всего: {d.unlabeled}.</span>
-        <button className="btn sm" disabled={exporting || d.total === 0} onClick={() => void exportCsv()}>{exporting ? "Готовим…" : "Выгрузить CSV"}</button>
-        {key && <button className="btn sm ghost" onClick={() => change({})}>Сбросить фильтры</button>}
+        <span className="small muted">Найдено: {d.total}{d.sums.map((s) => `, ${s.direction === "in" ? "приходы" : "расходы"} ${fmtMoney(s.amount_minor, s.currency)}`).join("")}</span>
+        <button className="btn sm ghost" disabled={exporting || d.total === 0} onClick={() => void exportCsv()}>{exporting ? "Готовим…" : "Выгрузить CSV"}</button>
       </div>
       {notice && <Banner kind="info">{notice}</Banner>}
-      {m.categories.length === 0 && <Banner kind="warn">Статей ДДС нет: создайте их в «Настройках» (есть стартовый набор).</Banner>}
+      {m.categories.length === 0 && <Banner kind="warn">Статей ДДС нет: создайте их на экране <Link to="/admin/finance/settings">«Счета и статьи»</Link> (есть стартовый набор).</Banner>}
       {selected.length > 0 && (
         <LabelPanel selected={selected} categories={m.categories} clients={m.clients} onDone={(n) => { setNotice(`Изменено операций: ${n}.`); setPicked(new Set()); q.reload(); }} />
       )}
       {d.items.length === 0 ? (
-        <EmptyState title="Нет данных">{d.total === 0 && !key ? "Операций нет: подключите банк или загрузите выписку." : "По фильтру операций нет."}</EmptyState>
+        <EmptyState title="Нет данных">{d.total === 0 && !key ? "Операций нет: подключите банк или загрузите выписку." : d.total > 0 ? "На этой странице операций больше нет, остальные на предыдущей." : "По фильтру операций нет."}</EmptyState>
       ) : (
         <div className="table-wrap">
           <table className="t">
@@ -593,7 +605,7 @@ export function Transactions() {
                 <th>Контрагент, назначение</th>
                 <th>Статья</th>
                 <th>Клиент</th>
-                <th>Счет</th>
+                {many && <th>Счет</th>}
               </tr>
             </thead>
             <tbody>
@@ -615,17 +627,17 @@ export function Transactions() {
                     {t.client_name ?? "—"}
                     {t.payment_id && <div className="xs"><Link to={`/admin/finance/payments/${encodeURIComponent(t.client_id ?? "")}`}>связана с оплатой</Link></div>}
                   </td>
-                  <td className="xs">{t.account_name}</td>
+                  {many && <td className="xs">{t.account_name}</td>}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      <div className="row">
+      {(d.total > 100 || page > 0) && <div className="row">
         <button className="btn" disabled={page === 0} onClick={() => { setPage(page - 1); setPicked(new Set()); }}>Назад</button>
         <button className="btn" disabled={(page + 1) * 100 >= d.total} onClick={() => { setPage(page + 1); setPicked(new Set()); }}>Дальше</button>
-      </div>
+      </div>}
     </div>
   );
 }

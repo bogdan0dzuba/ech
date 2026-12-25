@@ -193,6 +193,20 @@ describe("Тариф клиента (админка)", () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
+  it("продление после потерянного ответа: срок уже сдвинулся, второй раз не уходит", async () => {
+    const longer = { ...assigned, ends_on: "2027-03-28", package: { ...assigned.package!, ends_on: "2027-03-28" } } as typeof assigned;
+    const api = panel({
+      getClientPackage: vi.fn().mockResolvedValueOnce(assigned).mockResolvedValueOnce(assigned).mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue(longer),
+      extendClientPackage: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Продлить" }));
+    await waitFor(() => expect(api.getClientPackage).toHaveBeenCalledTimes(3)); // перечитать после обрыва тоже не вышло
+    await userEvent.click(screen.getByRole("button", { name: "Продлить" }));
+    expect(await screen.findByText(/тариф клиента уже поменялся/)).toBeTruthy();
+    expect(screen.getByText(/срок до 28\.03\.2027/)).toBeTruthy();
+    expect(api.extendClientPackage).toHaveBeenCalledTimes(1);
+  });
+
   it("двойное нажатие на «Заменить» и «Снять тариф» только спрашивает; правка условий сбрасывает вопрос", async () => {
     const api = panel({ getClientPackage: vi.fn().mockResolvedValue(assigned) });
     await userEvent.dblClick(await screen.findByRole("button", { name: "Снять тариф" }));

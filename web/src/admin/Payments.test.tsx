@@ -1,11 +1,18 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeClientPayment, normalizeFinClients } from "../api/client";
-import { ApiRequestError, type Api, type ClientPayment, type FinClientCard } from "../api/types";
+import { ApiRequestError, type Api, type ClientPayment, type FinanceStatus, type FinClient, type FinClientCard } from "../api/types";
+import FinanceMore from "./FinanceMore";
 import { BusinessFinance } from "./BusinessFinance";
+import FinanceClients, { payBadge } from "./FinanceClients";
 import Payments, { Reconciliation } from "./Payments";
+
+vi.mock("./ServicePackage", () => ({ default: ({ onClose }: { onClose: () => void }) => <button onClick={onClose}>Закрыть</button> }));
+const session = vi.hoisted(() => ({ sections: null as string[] | null }));
+vi.mock("../auth/session", async (real) => ({ ...(await real<typeof import("../auth/session")>()), useMe: () => ({ platform_role: "super_admin", admin_sections: [] }),
+  useSessionOptional: () => session.sections && { state: { status: "ready", me: { platform_role: "admin", admin_sections: session.sections } } } }));
 
 const noData = { state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null } as const;
 const pay = (over: Partial<ClientPayment> = {}): ClientPayment => ({
@@ -16,12 +23,16 @@ const card = (over: Partial<FinClientCard> = {}): FinClientCard => ({
   id: "c1", name: "Клиент 1", site_url: null, status: null, status_changed_at: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null,
   payment: { ...noData }, payments: [], candidates: [], today: "2026-12-11", ...over,
 });
+const Where = () => { const l = useLocation(); return <span data-testid="where">{l.pathname + l.search}</span>; };
 const at = (path: string, api: Partial<Api>) =>
   render(
     <ApiProvider api={api as Api}>
       <MemoryRouter initialEntries={[path]}>
+        <Where />
         <Routes>
+          <Route path="/admin/finance" element={<FinanceClients />} />
           <Route path="/admin/finance/payments/*" element={<Payments />} />
+          <Route path="/admin/finance/more" element={<FinanceMore />} />
           <Route path="/admin/finance/reconciliation" element={<Reconciliation />} />
         </Routes>
       </MemoryRouter>
@@ -31,13 +42,13 @@ const at = (path: string, api: Partial<Api>) =>
 describe("Оплаты клиентов (админка)", () => {
   it("без оплат и статуса: «Нет данных» и «Не задан», не ноль", async () => {
     const list = vi.fn().mockResolvedValue({ total: 1, active: 0, status_unset: 1, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 1, today: "2026-12-11",
-      items: [{ id: "c1", name: "Клиент 1", site_url: null, status: null, status_changed_at: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null, payment: { ...noData } }] });
+      items: [{ id: "c1", name: "Клиент 1", site_url: null, status: null, status_changed_at: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null, payment: { ...noData }, plan: null, commerce: { finance_status: "no_tariff", price_minor: null, paid_until: null, days_paid_left: null, next_payment_on: null, last_paid_on: null, paid_beyond_term_until: null } }] });
     at("/admin/finance/payments", { listPaymentClients: list });
-    expect(await screen.findByText("Не задан")).toBeTruthy();
-    expect(screen.getAllByText("Нет данных").length).toBe(2); // состояние оплаты и финансовый статус
-    expect(screen.getByText("не входил")).toBeTruthy();
-    expect(screen.getByText(/Без данных об оплате: 1/)).toBeTruthy();
-    expect(screen.getByText(/поступления по подготовленным или отмененным карточкам/)).toBeTruthy();
+    // прежний адрес списка ведет на первый экран «Финансов»
+    expect(await screen.findByText("Тариф не назначен")).toBeTruthy();
+    expect(screen.getByText("Оплат нет")).toBeTruthy();
+    expect(screen.queryByText(/₽/)).toBeNull();
+    expect(screen.queryByRole("link", { name: /Внести оплату/ })).toBeNull();
   });
 
   it.each(["pending", "cancelled"] as const)("отличает оплаченный период от доступа при переходе %s", async (domain_move) => {
@@ -60,9 +71,156 @@ describe("Оплаты клиентов (админка)", () => {
       items: [{ id: "c1", name: "Клиент 1", site_url: null, status: null, status_changed_at: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null, payment: { ...noData }, commerce }] });
     at("/admin/finance/payments", { listPaymentClients: list });
     expect(await screen.findByText("Ожидается оплата")).toBeTruthy();
-    expect(screen.getByText("Следующий платеж: 01.12.2026")).toBeTruthy();
-    expect(screen.getByText(/сумма договоров в месяц: 12\s300,00/)).toBeTruthy();
-    expect(screen.getByText(/цена не задана: 1, внутренних проектов вне расчета: 2/)).toBeTruthy();
+    expect(screen.getByText("Платеж с 01.12.2026")).toBeTruthy();
+    expect(screen.getByText("В месяц по тарифам").parentElement?.textContent).toMatch(/12\s300\s₽Без цены: 1$/);
+    expect(screen.getByText("Оплатили в этом месяце").parentElement?.textContent).toContain("нет данных");
+    expect(screen.getByRole("link", { name: "Внести оплату Клиент 1" }).getAttribute("href")).toBe("/admin/finance/payments/c1?pay=1");
+  });
+
+  const row = (id: string, finance_status: FinanceStatus, over: Partial<FinClient> = {}): FinClient => ({
+    id, name: id, site_url: null, status: null, status_changed_at: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null, payment: { ...noData },
+    plan: { title: "3 месяца", kind: "paid", ends_on: "2027-02-28" },
+    commerce: { finance_status, price_minor: 1_500_050, paid_until: "2027-02-28", days_paid_left: 1, next_payment_on: null, last_paid_on: null, paid_beyond_term_until: null }, ...over });
+  const listed = (items: FinClient[], total = items.length) => ({ total, active: 0, status_unset: 0, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 0, today: "2026-12-11", commerce: null, items });
+
+  it("список: сначала долги, наши и тестовые сайты отдельно, видны тариф, цена и срок", async () => {
+    at("/admin/finance", { listPaymentClients: vi.fn().mockResolvedValue(listed([
+      row("paid", "paid"), row("test", "overdue", { test: true }), row("late", "overdue"), row("own", "free", { internal: true }), row("wait", "awaiting_payment")])) });
+    const main = await screen.findByRole("table", { name: "Клиенты" });
+    expect(within(main).getAllByRole("row").slice(1).map((r) => r.querySelector("a")?.textContent)).toEqual(["late", "wait", "paid"]);
+    expect(within(main).getAllByText(/15\s000,50\s₽ в месяц, до 28.02.2027/)).toHaveLength(3);
+    const own = document.querySelector<HTMLDetailsElement>(".fin-own")!;
+    expect(own.open).toBe(false);
+    expect(own.textContent).toContain("Наши и тестовые сайты: 2");
+    expect(screen.queryByText("Дальше")).toBeNull();
+  });
+
+  it("больше ста клиентов: вторая страница запрашивается", async () => {
+    const list = vi.fn().mockResolvedValue(listed([row("a", "paid")], 101));
+    at("/admin/finance", { listPaymentClients: list });
+    fireEvent.click(await screen.findByText("Дальше"));
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(100));
+  });
+
+  it("деньги без тарифа не теряются: видна оплата, а не «Оплат нет»", () => {
+    const c = row("x", "no_tariff", { plan: null, payment: { ...noData, state: "expired", period_to: "2026-11-30" } });
+    expect(payBadge(c)).toMatchObject({ label: "Просрочен с 01.12.2026", tone: "crit" });
+  });
+
+  it("«Внести оплату» из списка сразу открывает форму, отмена и сохранение убирают ее и метку в адресе", async () => {
+    const where = () => screen.getByTestId("where").textContent;
+    at("/admin/finance/payments/c1?pay=1", { getPaymentClient: vi.fn().mockResolvedValue(card()) });
+    expect(await screen.findByLabelText("Сумма, рублей")).toBeTruthy();
+    fireEvent.click(screen.getByText("Отмена"));
+    expect(screen.queryByLabelText("Сумма, рублей")).toBeNull();
+    expect(screen.getByText("Внести оплату")).toBeTruthy();
+    expect(where()).toBe("/admin/finance/payments/c1");
+    cleanup();
+    at("/admin/finance/payments/c1?pay=1", { getPaymentClient: vi.fn().mockResolvedValue(card()), addClientPayment: vi.fn().mockResolvedValue(pay()) });
+    fireEvent.change(await screen.findByLabelText("Сумма, рублей"), { target: { value: "100" } });
+    fireEvent.click(screen.getByText("Сохранить оплату"));
+    await waitFor(() => expect(where()).toBe("/admin/finance/payments/c1"));
+    expect(screen.queryByLabelText("Сумма, рублей")).toBeNull();
+  });
+
+  // окно тарифа здесь подменено: проверяем, что с экраном «Финансов» происходит после него
+  it.each(["Закрыть", "повторное нажатие"])("список: после окна тарифа (%s) строка перечитана, список не мигает", async (way) => {
+    const list = vi.fn().mockResolvedValueOnce(listed([row("c1", "no_tariff", { plan: null }), row("c2", "paid")])).mockResolvedValue(listed([row("c1", "awaiting_payment"), row("c2", "paid")]));
+    at("/admin/finance", { listPaymentClients: list });
+    fireEvent.click(await screen.findByRole("button", { name: "Назначить тариф c1" }));
+    fireEvent.click(way === "Закрыть" ? await screen.findByRole("button", { name: "Закрыть" }) : screen.getByRole("button", { name: "Назначить тариф c1" }));
+    expect(screen.getByRole("table", { name: "Клиенты" })).toBeTruthy();
+    expect(await screen.findByText("Ожидается оплата")).toBeTruthy();
+    expect(screen.queryByText("Тариф не назначен")).toBeNull();
+  });
+
+  it.each(["Закрыть", "повторное нажатие", "Внести оплату"])("карточка: после окна тарифа (%s) новый срок, форма начинается с него", async (way) => {
+    const commerce = { ...row("c1", "awaiting_payment").commerce!, next_payment_on: "2026-12-01" };
+    const get = vi.fn().mockResolvedValueOnce(card({ plan: null })).mockResolvedValue(card({ commerce, plan: { title: "3 месяца", kind: "paid", ends_on: "2027-02-28" } }));
+    at("/admin/finance/payments/c1", { getPaymentClient: get });
+    fireEvent.click(await screen.findByRole("button", { name: "Назначить" }));
+    fireEvent.click(way === "повторное нажатие" ? screen.getByRole("button", { name: "Назначить" }) : await screen.findByRole("button", { name: way }));
+    expect(await screen.findByText("Ожидается оплата")).toBeTruthy();
+    if (way !== "Внести оплату") fireEvent.click(screen.getByRole("button", { name: "Внести оплату" }));
+    expect((screen.getByLabelText("Период с") as HTMLInputElement).value).toBe("2026-12-01");
+    // пока вводят оплату, окно тарифа не открыть: перечитывание стерло бы введенное
+    expect(screen.queryByRole("button", { name: "Изменить" })).toBeNull();
+    fireEvent.click(screen.getByText("Отмена"));
+    expect(screen.getByRole("button", { name: "Изменить" })).toBeTruthy();
+  });
+
+  it("форма открыта, выбрано поступление: сумма и связь берутся из него; ссылка на приглашение переживает сохранение", async () => {
+    const add = vi.fn().mockResolvedValue(pay());
+    const tx = { id: "t1", occurred_on: "2026-12-02", amount_minor: 1234505, currency: "RUB", deleted: false };
+    at("/admin/finance/payments/c1?from=invite&pay=1", { getPaymentClient: vi.fn().mockResolvedValue(card({ candidates: [tx] })), addClientPayment: add });
+    fireEvent.change(await screen.findByLabelText("Сумма, рублей"), { target: { value: "1" } });
+    fireEvent.click(screen.getByText("Создать запись оплаты"));
+    expect((screen.getByLabelText("Сумма, рублей") as HTMLInputElement).value).toBe("12345,05");
+    fireEvent.click(screen.getByText("Сохранить оплату"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/admin/finance/payments/c1?from=invite"));
+    expect(add.mock.calls[0][1]).toMatchObject({ fin_transaction_id: "t1" });
+    expect(await screen.findByText("← Вернуться к приглашению")).toBeTruthy();
+  });
+
+  it("ссылка на карточку клиента есть только с разделом «Клиенты»", async () => {
+    for (const sections of [["finance"], ["finance", "clients"]]) {
+      session.sections = sections;
+      at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card()) });
+      await screen.findByText("История оплат");
+      expect(screen.queryAllByRole("link", { name: "Карточка клиента" })).toHaveLength(sections.length - 1);
+      cleanup();
+    }
+    session.sections = null;
+  });
+
+  it("до первой статьи форма говорит, что даты предварительные, после нее нет", async () => {
+    for (const awaits_first_article of [true, false]) {
+      at("/admin/finance/payments/c1?pay=1", { getPaymentClient: vi.fn().mockResolvedValue(card({ commerce: { ...row("c1", "awaiting_payment").commerce!, awaits_first_article } })) });
+      await screen.findByLabelText("Сумма, рублей");
+      expect(screen.queryAllByText(/даты предварительные/)).toHaveLength(awaits_first_article ? 1 : 0);
+      cleanup();
+    }
+  });
+
+  it("история: у связанной оплаты видны сумма и дата операции, расхождение выделено", async () => {
+    const t = (amount_minor: number) => ({ id: "t", occurred_on: "2026-12-02", amount_minor, currency: "RUB", deleted: false });
+    at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card({ payments: [pay({ link: "ok", transaction: t(4500000) }), pay({ id: "p2", link: "mismatch", transaction: t(100) })] })) });
+    expect((await screen.findByText(/Подтверждена выпиской: операция 45\s000,00\s₽, 02.12.2026/)).className).not.toContain("crit");
+    expect(screen.getByText(/Расхождение с выпиской: операция 1,00\s₽, 02.12.2026/).className).toContain("crit");
+  });
+
+  it("одна метка оплаты не прячет внесенный период и оплату дольше договора", () => {
+    const paid = { ...noData, state: "paid" as const, period_from: "2026-12-05", period_to: "2027-01-04" };
+    const wait = row("x", "awaiting_payment", { payment: paid });
+    wait.commerce!.next_payment_on = "2026-12-01";
+    expect(payBadge(wait)).toMatchObject({ label: "Ожидается оплата", note: "Платеж с 01.12.2026. Оплачен до 04.01.2027" });
+    expect(payBadge(row("x", "free", { payment: paid })).note).toBe("Оплачен до 04.01.2027");
+    expect(payBadge(row("x", "paid", { payment: paid })).note).toBeUndefined();
+    const beyond = row("x", "paid");
+    beyond.commerce!.paid_beyond_term_until = "2027-03-31";
+    expect(payBadge(beyond).note).toContain("31.03.2027");
+  });
+
+  it("приостановленный клиент с долгом назван приостановленным, действующий без пометки", async () => {
+    at("/admin/finance", { listPaymentClients: vi.fn().mockResolvedValue(listed([row("a", "overdue", { status: "suspended" }), row("b", "overdue", { status: "active" })])) });
+    expect(await screen.findByText("Аккаунт: приостановлен")).toBeTruthy();
+    expect(screen.queryByText("Аккаунт: активен")).toBeNull();
+  });
+
+  it("суммы: неизвестное названо, тестовые сайты в сумме названы", async () => {
+    const business = { marked_count: 1, marked_minor: null, expected_missing: 2 };
+    at("/admin/finance", { listPaymentClients: vi.fn().mockResolvedValue({ ...listed([row("a", "paid", { test: true })]),
+      commerce: { paying: 2, mrr_minor: 0, avg_minor: null, price_missing: 2, expected_30d_minor: 0, internal: 0, business } }) });
+    const tile = async (label: string) => (await screen.findByText(label)).parentElement?.textContent;
+    expect(await tile("В месяц по тарифам")).toBe("В месяц по тарифамнет данныхБез цены: 2. Вместе с тестовыми сайтами");
+    expect(await tile("Оплатили в этом месяце")).toBe("Оплатили в этом месяценет данных");
+    expect(await tile("Ждем за 30 дней")).toBe("Ждем за 30 днейнет данныхБез цены: 2");
+  });
+
+  it("«Еще»: число у сверки складывает расхождения и приходы без периода, ожидание выписки не считает", async () => {
+    const q = (total: number) => ({ total, items: [] });
+    at("/admin/finance/more", { getReconciliation: vi.fn().mockResolvedValue({ waiting: q(7), no_period: q(2), mismatch: q(1) }) });
+    expect(await screen.findByText("Проверить: 3")).toBeTruthy();
   });
 
   it("раздел закрыт: «Раздел закрыт», данных нет", async () => {
@@ -108,7 +266,7 @@ describe("Оплаты клиентов (админка)", () => {
     const add = vi.fn().mockRejectedValue(new ApiRequestError("similar_project_payment", 409));
     at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card()), addClientPayment: add });
     fireEvent.click(await screen.findByText("Внести оплату"));
-    expect(screen.getByText(/проверьте соседние даты/).textContent).toContain("точное совпадение даты, валюты и суммы");
+    expect(screen.getByText(/проверьте соседние даты/).textContent).toContain("точном совпадении даты, валюты и суммы");
     const amount = screen.getByLabelText("Сумма, рублей");
     fireEvent.change(amount, { target: { value: "100" } });
     const save = screen.getByRole("button", { name: "Сохранить оплату" }) as HTMLButtonElement;
@@ -209,9 +367,11 @@ describe("Обзор бизнеса", () => {
   const commerce = { paying: 2, mrr_minor: 200_000, avg_minor: 100_000, price_missing: 0, expected_30d_minor: 100_000, internal: 0, business };
   const data = normalizeFinClients({ items: [], today: "2026-12-11", commerce });
 
+  const figures = (api: Partial<Api>) => render(<ApiProvider api={api as Api}><BusinessFinance /></ApiProvider>);
+
   it("отделяет покрытие от договоров и отметки от выписок независимо от страницы списка", async () => {
     const list = vi.fn().mockResolvedValue(data);
-    at("/admin/finance/payments", { listPaymentClients: list });
+    figures({ listPaymentClients: list });
     await screen.findByRole("region", { name: "Финансовая сводка" });
     const value = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
     expect(value("Сайтов с действующим договором")).toBe("2");
@@ -229,7 +389,7 @@ describe("Обзор бизнеса", () => {
   it("предупреждает о неизвестной дате паузы и не показывает нулевой долг", async () => {
     const paused = { ...business, pause_missing: 1, estimated_debt_minor: null };
     const response = normalizeFinClients({ items: [], today: "2026-12-11", commerce: { ...commerce, business: paused } });
-    at("/admin/finance/payments", { listPaymentClients: vi.fn().mockResolvedValue(response) });
+    figures({ listPaymentClients: vi.fn().mockResolvedValue(response) });
     expect(await screen.findByText(/неизвестных дат паузы пропущено договоров — 1/)).toBeTruthy();
     expect(screen.getByText("Долг на сегодня, оценка за весь срок").nextElementSibling?.textContent).toBe("нет данных");
     expect(screen.getByText(/День остановки исключаем/)).toBeTruthy();

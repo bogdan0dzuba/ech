@@ -94,7 +94,7 @@ describe("пункт «Ключи ИИ» в меню", () => {
 
   it("«Система» свернута, но раскрыта на своих экранах (Issue #1316)", async () => {
     const fold = () => document.querySelector<HTMLDetailsElement>("details.v10-nav-fold")!;
-    await show("admin");
+    await show("admin", undefined, undefined, "/analytics");
     expect(fold().open).toBe(false);
     cleanup();
     await show("admin", undefined, undefined, "/admin/telegram-bot");

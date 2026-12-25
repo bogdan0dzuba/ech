@@ -32,7 +32,8 @@ export default function ClientCard({ id }: { id: string }) {
   const api = useApi();
   const session = useSessionOptional();
   const me = session && session.state.status === "ready" ? session.state.me : null;
-  const payments = useClientPayments(me !== null && hasSection(me, "finance"));
+  const [planVersion, setPlanVersion] = useState(0);
+  const payments = useClientPayments(me !== null && hasSection(me, "finance"), planVersion);
   const q = useAsync(() => api.getClientOverview(id), [api, id]);
   const back = <Link to="/admin/clients?tab=all" className="cl-back">← Все клиенты</Link>;
 
@@ -63,7 +64,7 @@ export default function ClientCard({ id }: { id: string }) {
         {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
       </PageHead>
 
-      <ClientPlan c={c} payments={payments} canAssign={me !== null && hasSection(me, "finance")} onChanged={q.retry} />
+      <ClientPlan c={c} payments={payments} canAssign={me !== null && hasSection(me, "finance")} onChanged={() => { setPlanVersion((v) => v + 1); q.retry(); }} />
 
       <Section title="Ход работы" aside={c.progress ? <span className="small muted">Сделано шагов: {c.progress.done} из {c.progress.total}</span> : undefined}>
         <Progress p={c.progress} />

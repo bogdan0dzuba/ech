@@ -1,0 +1,28 @@
+/* «Финансы»: список оплат, страница клиента и вкладка «Еще». Рамки и отступы общие, из one-look.css */
+.fin-name { font-weight: 600; overflow-wrap: anywhere; }
+.fin-cell { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fin-tariff { display: grid; gap: 2px; }
+.fin-tariff b { font-weight: 500; }
+.v10-shell table.t td.fin-act { text-align: right; white-space: nowrap; }
+.fin-own > summary { color: var(--muted); }
+.fin-own > .table-wrap { margin-top: 12px; }
+.fin-crumb { display: grid; gap: 6px; }
+.fin-facts { display: grid; gap: 12px; margin: 0; }
+.fin-facts > div { display: grid; grid-template-columns: 90px 1fr; align-items: center; gap: 12px; }
+.fin-facts dt { color: var(--muted); }
+.fin-facts dd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; }
+.fin-status > .stack { margin-top: 14px; }
+.fin-more { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 10px var(--card-x); }
+.fin-more-text { display: grid; gap: 2px; }
+.fin-more-text a { font-weight: 500; }
+.fin-more-text a::after { content: ""; position: absolute; inset: 0; }
+.fin-more:hover { background: var(--surface-2, #f7f8fb); }
+.fin-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.fin-line .input { max-width: 360px; }
+@container (max-width: 899px) {
+  .v10-shell table.t td.fin-act { text-align: left; }
+}
+.fin-tabs + .stack-lg > .page-head:has(> div > h2.sr-only:only-child) { display: contents; }
+@media (max-width: 520px) { .v10-shell .fin-tabs a { padding-inline: 8px; } .v10-shell .fin-tabs { justify-content: space-between; } }
+.v10-shell .fin-edit { color: var(--accent); }
+.v10-shell .fin-more-list { padding: 0; list-style: none; }

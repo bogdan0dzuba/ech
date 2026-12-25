@@ -75,11 +75,16 @@ def has_invite(links) -> bool:
 
 
 _END = r"/?(?:[?#].*)?$"  # только страница площадки, не запись внутри нее
+# запись, товар или служебный адрес это не страница компании; photo24 и news-okna это имена компаний
+_VK_OTHER = (r"(?!(?:share|away|login|feed|terms|privacy|search|im|video|clips|market|groups|dev|business|widget_\w+"
+             r"|\w+\.php|app\d+)(?:[/?#]|$)|(?:wall|photo|clip|video|topic|album|market|doc|app|audio)s?(?:-\d|\d+_))")
+_DZEN_OTHER = (r"(?!(?:share|help|news|video|shorts|search|away|legal|articles|about|profile|editor|subscriptions|live)"
+               r"(?:[/?#]|$))")
 _PLATFORMS = (
-    ("vk", r"(?:m\.)?vk\.(?:com|ru|me)", r"(?!(?:share|away|login|feed|terms|search|im|widget_\w+|\w+\.php)\b"
-     r"|(?:wall|photo|clip|video|topic|album|market|doc|app|write|audio)s?-?\d)[a-z0-9_.]{2,}" + _END),
-    ("dzen", r"(?:m\.)?dzen\.ru|zen\.yandex\.(?:ru|com)", r"(?:id/\w+|(?!(?:share|help|news|video|shorts|search|away|legal"
-     r"|articles|about|profile)\b)[\w.-]{2,})" + _END),
+    ("vk", r"(?:m\.)?vk\.(?:com|ru|me)|vkontakte\.ru",
+     r"(?:write-\d+|im\?(?:.*&)?sel=-\d.*|" + _VK_OTHER + r"[a-z0-9_.]{2,})" + _END),  # write-1: написать сообществу
+    ("dzen", r"(?:m\.)?dzen\.ru|zen\.yandex\.(?:ru|com)",
+     r"(?:(?:media/)?id/\w+|(?:media/)?" + _DZEN_OTHER + r"[\w.-]{2,})" + _END),
     ("threads", r"threads\.(?:net|com)", r"@[\w.]+" + _END),
 )
 

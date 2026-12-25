@@ -78,10 +78,13 @@ def test_channels_from_links(links, names):
     (["https://vk.com/lead", "//dzen.ru/lead", "https://www.threads.net/@lead"], ["vk", "dzen", "threads"]),
     (["https://m.vk.ru/club1", "https://zen.yandex.ru/lead", "https://threads.com/@lead?x=1"], ["vk", "dzen", "threads"]),
     (["https://vk.me/lead", "https://dzen.ru/id/5f0a", "https://www.threads.net/@lead/#x"], ["vk", "dzen", "threads"]),
-    (["https://vk.com/shareholders", "https://vk.com/apple"], ["vk"]),
-    (["https://vk.com/" + x for x in ("wall-1_2", "photo-1_2", "topic-1_2", "app123", "write-1", "login", "feed", "away.php?to=x",
+    *((["https://vk.com/" + x], ["vk"]) for x in ("shareholders", "apple", "photo24", "market24", "video1", "doc24", "im.okna",
+                                                  "write-123", "im?sel=-123", "wallpaper")),
+    *((["https://dzen.ru/" + x], ["dzen"]) for x in ("news-okna", "help-stroy", "media/okna")),
+    (["https://vkontakte.ru/lead", "https://zen.yandex.ru/media/id/5f0a"], ["vk", "dzen"]),
+    (["https://vk.com/" + x for x in ("wall-1_2", "photo-1_2", "topic-1_2", "app123", "privacy", "market", "login", "feed", "away.php?to=x",
                                       "js/api/openapi.js", "video-1_2")], []),
-    (["https://dzen.ru/" + x for x in ("video/watch/1", "shorts/1", "news/story/1", "search?q=x", "lead/article", "legal")], []),
+    (["https://dzen.ru/" + x for x in ("video/watch/1", "shorts/1", "news/story/1", "search?q=x", "lead/article", "legal", "editor", "media/lead/article")], []),
     (["https://vk.com/share.php?url=x", "https://vk.com/", "https://dzen.ru/a/Zx1", "https://www.threads.net/@a/post/1",
       "https://threads.net/", "https://notvk.com/lead", "https://a.ru/vk.com/lead", "https://vk.com.evil.ru/lead", None], [])])
 def test_platforms_from_links(links, names):
@@ -265,6 +268,10 @@ def test_missing_platform_is_said_only_after_the_whole_home_page():
     for bad in ({"status": 403}, {"response_class": "blocked"}):
         out = aa.collect(crawled({**parsed(link), "url": "https://a.ru/", **bad}), None, DAY)
         assert set(out["platforms"].values()) == {None} and out["telegram"] == {"status": "unread"}
+    cut = audit_crawl.parse_page("https://a.ru/", Response("https://a.ru/", 200, [], link.encode(), True, [], 1))
+    assert (cut["links_whole"], cut["telegram"], cut["platforms"]) == (False, None, ["vk"])
+    shell = parsed('<div id="root"></div><script src="/a.js"></script>')
+    assert shell["js_shell"] is True and (shell["links_whole"], shell["telegram"]) == (False, None)
     assert places(link + many) == {"vk": True, "dzen": None, "threads": None}
 
 

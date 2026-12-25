@@ -354,6 +354,7 @@ def test_team_articles_are_scoped_read_only_and_revoked_live(boss, db, gw):
     assert set(articles) == {draft_id, published_id}
     assert articles[draft_id] == {
         "id": draft_id, "title": "Черновик", "status": "in_review", "publish_at": None,
+        "places": [],
     }
     assert articles[published_id]["status"] == "published"
     assert articles[published_id]["publish_at"] is not None
@@ -506,10 +507,54 @@ def test_team_articles_match_cabinet(boss, db, gw):
     assert seen["published_articles"] == 1
     cabinet = boss.get("/api/articles", headers={projects.HEADER: pid}).json()
     keys = ("id", "title", "status", "publish_at")
-    assert seen["articles"] == [{k: a[k] for k in keys} for a in cabinet]
+    assert [{k: a[k] for k in keys} for a in seen["articles"]] == [{k: a[k] for k in keys} for a in cabinet]
     for item in seen["articles"]:
         detail = admin.get(f"/api/projects/team/{pid}/articles/{item['id']}").json()
-        assert {k: detail[k] for k in keys} == item
+        assert {k: detail[k] for k in (*keys, "places")} == item
+
+
+def test_team_article_places_are_only_published_and_own(boss, db, gw):
+    """Метки площадок: только вышедшие строки этой статьи этого проекта, у каждой своя ссылка."""
+    from notify_support import make_article, make_published
+
+    from echo_api.models import ArticleVariant, Publication
+
+    pid = project(boss, "Рабочий", "work.example")
+    foreign = login(gw, "4004", "petr")
+    other = db.get(Client, uuid.UUID(project(foreign, "Чужой", "other.example")))
+    admin = staff(boss, gw)
+    c = db.get(Client, uuid.UUID(pid))
+
+    def channel(client, art, name, status, url):
+        variant = ArticleVariant(client_id=client.id, article_id=art.id, channel=name, body="Анонс", body_sha256="b" * 64,
+                                 content_sha256=art.content_sha256)
+        db.add(variant)
+        db.flush()
+        db.add(Publication(client_id=client.id, article_id=art.id, variant_id=variant.id, channel=name, status=status,
+                           url=url, published_at=now() if status == "published" else None,
+                           idempotency_key=f"{name}-{art.id}"))
+
+    first = make_published(db, c, "Первая", now() - timedelta(days=1))
+    second = make_published(db, c, "Вторая", now() - timedelta(days=1))
+    draft = make_article(db, c, "Черновик")
+    alien = make_published(db, other, "Чужая", now())
+    db.flush()
+    channel(c, first, "vk", "published", "https://vk.com/wall-1_1")
+    channel(c, first, "tg", "pending", None)
+    channel(c, second, "dzen", "failed", "https://dzen.ru/a/1")
+    channel(other, alien, "vk", "published", "https://vk.com/wall-2_2")
+    db.commit()
+    enroll(boss)
+    assert assign(boss, pid).status_code == 200
+    seen = {a["title"]: a["places"] for a in viewer(admin, pid).json()["articles"]}
+    assert set(seen) == {"Первая", "Вторая", "Черновик"}
+    assert [p["channel"] for p in seen["Первая"]] == ["site", "vk"]
+    assert seen["Первая"][1]["url"] == "https://vk.com/wall-1_1" and seen["Первая"][1]["published_at"]
+    assert [p["channel"] for p in seen["Вторая"]] == ["site"]
+    assert seen["Черновик"] == []
+    for art in (first, second, draft):
+        detail = admin.get(f"/api/projects/team/{pid}/articles/{art.id}").json()
+        assert detail["places"] == seen[detail["title"]]
 
 
 def test_paged_search_counts_only_memberships(boss, db, gw):

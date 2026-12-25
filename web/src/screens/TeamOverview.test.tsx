@@ -70,6 +70,66 @@ describe("общий сайт команды", () => {
   });
 });
 
+describe("список статей команды", () => {
+  const at = "2026-12-01T10:00:00Z";
+  const many: TeamSite = { ...site, articles: [
+    { id: "d", title: "Черновик без даты", status: "in_review", publish_at: null, places: [] },
+    { id: "o", title: "Старая", status: "published", publish_at: "2026-11-01T10:00:00Z", places: [
+      { channel: "dzen", url: "https://dzen.ru/a/1", published_at: at }, { channel: "site", url: "https://work.example/o", published_at: at }] },
+    { id: "n", title: "Новая", status: "published", publish_at: at, places: [
+      { channel: "site", url: "https://work.example/n", published_at: at }, { channel: "vk", url: "javascript:alert(1)", published_at: at }] },
+    { id: "p", title: "Плановая", status: "scheduled", publish_at: "2027-01-02T10:00:00Z", places: [] },
+    { id: "w", title: "Снятая", status: "withdrawn", publish_at: at, places: [] },
+  ] };
+  const titles = () => screen.getAllByRole("button").filter((b) => b.classList.contains("arow-title")).map((b) => b.textContent);
+  async function open(teamOverview = vi.fn(async () => many)) {
+    mount(<TeamOverview projectId="t1" />, { teamOverview, teamArticle: vi.fn(async () => ({ ...many.articles[1], text: "Текст статьи" })) });
+    await userEvent.click(await screen.findByRole("button", { name: "Статьи" }));
+    return teamOverview;
+  }
+
+  it("у каждой площадки своя ссылка, опасный адрес ссылкой не становится; дата говорит, вышла статья или в плане", async () => {
+    await open();
+    expect(screen.getByRole("link", { name: "Открыть: Дзен, «Старая»" }).getAttribute("href")).toBe("https://dzen.ru/a/1");
+    expect(screen.getByRole("link", { name: "Открыть: Сайт, «Старая»" }).getAttribute("href")).toBe("https://work.example/o");
+    expect(screen.queryByRole("link", { name: /ВКонтакте/ })).toBeNull();
+    expect(screen.getByText("ВКонтакте", { selector: "span.place-tag" })).toBeTruthy();
+    expect(screen.getByText("Вышла 01.12.2026")).toBeTruthy();
+    expect(screen.getByText("По плану 02.01.2027")).toBeTruthy();
+    expect(screen.getByText("Дата: 01.12.2026")).toBeTruthy();
+  });
+
+  it("порядок и отбор складываются, счетчики это показывают, сброс возвращает все", async () => {
+    await open();
+    expect(titles()).toEqual(["Плановая", "Новая", "Снятая", "Старая", "Черновик без даты"]);
+    await userEvent.selectOptions(screen.getByLabelText("Порядок"), "old");
+    expect(titles()).toEqual(["Старая", "Новая", "Снятая", "Плановая", "Черновик без даты"]);
+    await userEvent.click(screen.getByRole("button", { name: "Опубликованы 2" }));
+    expect(titles()).toEqual(["Старая", "Новая"]);
+    await userEvent.click(screen.getByRole("button", { name: "Дзен 1" }));
+    expect(titles()).toEqual(["Старая"]);
+    expect(screen.getByRole("button", { name: "Черновики 0" })).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Найти статью по названию"), "нов");
+    expect(titles()).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Показать все" }));
+    expect(titles()).toHaveLength(5);
+  });
+
+  it("возврат из статьи сохраняет отбор; пропавшая площадка не прячет список", async () => {
+    const teamOverview = await open();
+    await userEvent.click(screen.getByRole("button", { name: "Дзен 1" }));
+    await userEvent.click(screen.getByRole("button", { name: "Старая" }));
+    await screen.findByText("Текст статьи");
+    expect(screen.getByRole("link", { name: "Открыть: Дзен, «Старая»" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "К статьям" }));
+    expect(titles()).toEqual(["Старая"]);
+    teamOverview.mockResolvedValue({ ...many, articles: many.articles.map((a) => ({ ...a, places: undefined })) });
+    await returnToTab();
+    await waitFor(() => expect(titles()).toHaveLength(5));
+    expect(screen.queryByRole("group", { name: "Площадка" })).toBeNull();
+  });
+});
+
 describe("настройка общего сайта", () => {
   async function save(api: Partial<Api>, mfa?: Me["admin_mfa"]) {
     mount(<TeamSettings projects={[own]} onChanged={vi.fn()} />, { teamSetting: vi.fn(async () => ({ project_id: null })), ...api }, mfa);

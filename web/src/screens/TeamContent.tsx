@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useApi } from "../api/context";
 import type { Api, TeamArticleSummary } from "../api/types";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock } from "../ui/kit";
+import { byDate, byTitle, channelName, channelsOf, FindAndSort, ListTools, PickRow, PlaceTag, titleHas } from "./articles/ListTools";
 import "../styles/articles.css";
 import "../styles/v10-home.css";
 
@@ -24,31 +25,85 @@ function ArticleStatus({ status }: { status: string }) {
   return <Badge tone={value?.tone} plain={!value?.tone}>{value?.label ?? "Другой статус"}</Badge>;
 }
 
+/** Дата с пояснением: вышла или только стоит в плане. У снятой и отклоненной это не обещание, поэтому просто дата. */
 function publicationDate(article: TeamArticleSummary) {
-  return article.publish_at && Number.isFinite(Date.parse(article.publish_at))
-    ? `Дата: ${fmtDate(article.publish_at)}`
-    : null;
+  if (!article.publish_at || !Number.isFinite(Date.parse(article.publish_at))) return null;
+  const word = article.status === "published" ? "Вышла" : groupOf(article) === "inactive" ? "Дата:" : "По плану";
+  return `${word} ${fmtDate(article.publish_at)}`;
 }
 
-function ArticleList({ articles, onOpen }: { articles: TeamArticleSummary[]; onOpen: (id: string) => void }) {
-  if (!articles.length) return <EmptyState title="Статей пока нет">Здесь появятся статьи этого сайта.</EmptyState>;
+type Group = "published" | "ready" | "draft" | "failed" | "inactive" | "other";
+const GROUPS: { id: Group; label: string; statuses: string[] }[] = [
+  { id: "published", label: "Опубликованы", statuses: ["published"] },
+  { id: "ready", label: "Ждут выхода", statuses: ["approved", "scheduled", "awaiting_merge", "awaiting_page"] },
+  { id: "draft", label: "Черновики", statuses: ["draft", "in_review", "revision_requested"] },
+  { id: "failed", label: "С ошибкой", statuses: ["failed"] },
+  { id: "inactive", label: "Сняты и отклонены", statuses: ["withdrawn", "rejected"] },
+  { id: "other", label: "Другие", statuses: [] },
+];
+const groupOf = (a: TeamArticleSummary): Group => GROUPS.find((g) => g.statuses.includes(a.status))?.id ?? "other";
+
+type Sort = "new" | "old" | "title";
+interface Filters { group: Group | "all"; channel: string; query: string; sort: Sort }
+const NO_FILTERS: Filters = { group: "all", channel: "all", query: "", sort: "new" };
+
+function Places({ article }: { article: TeamArticleSummary }) {
+  if (!article.places?.length) return null;
+  return (
+    <ul className="place-tags" aria-label={`Где вышла «${article.title}»`}>
+      {article.places.map((p) => <li key={p.channel}><PlaceTag channel={p.channel} url={p.url} title={article.title} /></li>)}
+    </ul>
+  );
+}
+
+function ArticleRows({ articles, onOpen }: { articles: TeamArticleSummary[]; onOpen: (id: string) => void }) {
+  return (
+    <ul className="arows">
+      {articles.map((article) => (
+        <li key={article.id} className="arow brow">
+          <div className="wrow-main">
+            <button type="button" className="arow-title brow-open" onClick={() => onOpen(article.id)}>{article.title}</button>
+            {publicationDate(article) && <span className="small muted">{publicationDate(article)}</span>}
+          </div>
+          <Places article={article} />
+          <div className="brow-status"><ArticleStatus status={article.status} /></div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const nothingYet = <EmptyState title="Статей пока нет">Здесь появятся статьи этого сайта.</EmptyState>;
+
+function ArticleList({ articles, filters, onFilters, onOpen }: { articles: TeamArticleSummary[]; filters: Filters; onFilters: (f: Filters) => void; onOpen: (id: string) => void }) {
+  if (!articles.length) return nothingYet;
+  const set = (part: Partial<Filters>) => onFilters({ ...filters, ...part });
+  const channels = channelsOf(articles.flatMap((a) => (a.places ?? []).map((p) => p.channel)));
+  const groups = GROUPS.filter((g) => articles.some((a) => groupOf(a) === g.id));
+  // Список мог обновиться: пропавшая площадка или статус не должны прятать все статьи без видимой причины.
+  const channel = channels.includes(filters.channel) ? filters.channel : "all";
+  const group = groups.some((g) => g.id === filters.group) ? filters.group : "all";
+  const inGroup = (a: TeamArticleSummary, g: Group | "all") => g === "all" || groupOf(a) === g;
+  const inChannel = (a: TeamArticleSummary, c: string) => c === "all" || Boolean(a.places?.some((p) => p.channel === c));
+  const found = articles.filter((a) => titleHas(a.title, filters.query));
+  // Число на кнопке: сколько статей она покажет вместе с остальными условиями.
+  const groupCount = (g: Group | "all") => found.filter((a) => inGroup(a, g) && inChannel(a, channel)).length;
+  const channelCount = (c: string) => found.filter((a) => inGroup(a, group) && inChannel(a, c)).length;
+  const shown = found.filter((a) => inGroup(a, group) && inChannel(a, channel))
+    .sort((a, b) => (filters.sort === "title" ? byTitle(a, b) : byDate(a.publish_at, b.publish_at, filters.sort)));
   return (
     <section className="alist" aria-label="Статьи">
-      <ul className="arows">
-        {articles.map((article) => (
-          <li key={article.id} className="arow">
-            <div className="wrow">
-              <button type="button" className="wrow-link btn ghost" onClick={() => onOpen(article.id)}>
-                <span className="wrow-main">
-                  <span className="arow-title">{article.title}</span>
-                  {publicationDate(article) && <span className="small muted">{publicationDate(article)}</span>}
-                </span>
-                <ArticleStatus status={article.status} />
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
+      <ListTools>
+        <FindAndSort query={filters.query} onQuery={(query) => set({ query })} sort={filters.sort} onSort={(sort) => set({ sort })}
+          sorts={[{ id: "new", label: "Сначала новые" }, { id: "old", label: "Сначала старые" }, { id: "title", label: "По названию" }]} />
+        <PickRow label="Статус статьи" value={group} onChange={(g) => set({ group: g })}
+          options={[{ id: "all" as const, label: "Все", count: groupCount("all") }, ...groups.map((g) => ({ id: g.id, label: g.label, count: groupCount(g.id) }))]} />
+        {channels.length > 0 && <PickRow label="Площадка" value={channel} onChange={(c) => set({ channel: c })}
+          options={[{ id: "all", label: "Все площадки", count: channelCount("all") }, ...channels.map((c) => ({ id: c, label: channelName(c), count: channelCount(c) }))]} />}
+      </ListTools>
+      {shown.length ? <ArticleRows articles={shown} onOpen={onOpen} /> : (
+        <div className="alist-empty">По выбранным условиям статей нет. <button type="button" className="btn sm" onClick={() => set({ group: "all", channel: "all", query: "" })}>Показать все</button></div>
+      )}
     </section>
   );
 }
@@ -80,6 +135,7 @@ function ArticleDetail({ projectId, articleId, onBack }: { projectId: string; ar
             <ArticleStatus status={result.article.status} />
           </div>
           {publicationDate(result.article) && <p className="small muted">{publicationDate(result.article)}</p>}
+          <Places article={result.article} />
           <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{result.article.text}</div>
         </article>
       )}
@@ -100,6 +156,7 @@ export function TeamContent({ data, place, onPlace, children }: {
   children?: ReactNode;
 }) {
   const { view, article: selected } = place;
+  const [filters, setFilters] = useState(NO_FILTERS); // живут здесь: возврат из статьи не сбрасывает отбор
   const open = (id: string) => onPlace({ view: "articles", article: id });
   const change = (next: TeamPlace["view"]) => onPlace({ view: next, article: null });
   const available = selected !== null && data.articles.some((a) => a.id === selected);
@@ -117,13 +174,13 @@ export function TeamContent({ data, place, onPlace, children }: {
               <h2>Статьи</h2>
               <button type="button" className="btn ghost sm" onClick={() => change("articles")}>Все статьи</button>
             </div>
-            <ArticleList articles={data.articles.slice(0, 3)} onOpen={open} />
+            {data.articles.length ? <div className="alist"><ArticleRows articles={data.articles.slice(0, 3)} onOpen={open} /></div> : nothingYet}
           </section>
         </>
       )}
       {view === "articles" && (selected && available
         ? <ArticleDetail key={`${data.id}:${selected}`} projectId={data.id} articleId={selected} onBack={() => change("articles")} />
-        : <ArticleList articles={data.articles} onOpen={open} />)}
+        : <ArticleList articles={data.articles} filters={filters} onFilters={setFilters} onOpen={open} />)}
     </div>
   );
 }

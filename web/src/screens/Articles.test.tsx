@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -68,7 +68,7 @@ describe("список статей", () => {
     expect(screen.queryByText("Вышла")).toBeNull();
     expect(screen.getByText("Первый материал").closest("a")?.getAttribute("href")).toBe("/articles/d?section=drafts");
     await userEvent.click(screen.getByRole("tab", { name: "В работе" }));
-    await userEvent.selectOptions(await screen.findByLabelText("Статус статьи"), "all");
+    await userEvent.click(within(await screen.findByRole("group", { name: "Статус статьи" })).getByRole("button", { name: /^Все/ }));
     expect(await screen.findByText("Утвержденная")).toBeTruthy();
   });
   it.each([
@@ -90,7 +90,7 @@ describe("список статей", () => {
     } else {
       expect(await screen.findByText(/на согласовании у владельца проекта/)).toBeTruthy();
       expect(document.body.textContent).not.toMatch(/вашего решения|Ваше решение/i);
-      expect(screen.getByText("На согласовании")).toBeTruthy();
+      expect(screen.getByText("На согласовании", { selector: ".badge" })).toBeTruthy();
     }
   });
   it.each(["owner", "member"] as const)("автоматическое принятие, роль %s: решение не просим, владелец может взять его на себя", async (role) => {
@@ -253,7 +253,7 @@ describe("список статей", () => {
   });
   it("карточка результатов только у опубликованной статьи, загружается по запросу", async () => {
     const { getArticleCard, listPublished } = show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья")]);
-    await userEvent.selectOptions(await screen.findByLabelText("Статус статьи"), "all");
+    await userEvent.click(within(await screen.findByRole("group", { name: "Статус статьи" })).getByRole("button", { name: /^Все/ }));
     expect(screen.queryByText("Вышла")).toBeNull();
     expect(listPublished).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("tab", { name: "Опубликованы" }));
@@ -268,15 +268,35 @@ describe("список статей", () => {
 
   it("один ряд вкладок и фильтр со счетчиками без опубликованных, доступны отклоненные статьи", async () => {
     show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья"), a("a3", "rejected", "Отклоненная")]);
-    expect(await screen.findByRole("option", { name: "Ждут решения (1)" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Ждут решения 1" })).toBeTruthy();
     expect(screen.getAllByRole("tablist")).toHaveLength(1);
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["В работе", "Черновики", "Опубликованы"]);
-    expect(screen.getByRole("option", { name: "Все статусы (2)" })).toBeTruthy();
-    expect(screen.queryByRole("option", { name: /Вышедшие/ })).toBeNull();
-    await userEvent.selectOptions(screen.getByLabelText("Статус статьи"), "inactive");
+    expect(screen.getByRole("button", { name: "Все 2" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Вышедшие|Опубликованы/ })).toBeNull();
+    await userEvent.click(within(await screen.findByRole("group", { name: "Статус статьи" })).getByRole("button", { name: /^Сняты/ }));
     expect(screen.getByText("Отклоненная")).toBeTruthy();
-    await userEvent.selectOptions(screen.getByLabelText("Статус статьи"), "work");
+    await userEvent.click(within(await screen.findByRole("group", { name: "Статус статьи" })).getByRole("button", { name: /^Подготовка/ }));
     expect(screen.getByText("Нет статей с таким статусом")).toBeTruthy();
+  });
+
+  it("поиск и порядок: число на кнопке считает найденное, статья без даты всегда в конце", async () => {
+    show([
+      { ...a("n", "draft", "Без даты"), publish_at: null },
+      { ...a("l", "approved", "Бюджет на рекламу"), publish_at: "2027-01-10T09:00:00Z" },
+      { ...a("s", "approved", "Аудит сайта"), publish_at: "2027-01-02T09:00:00Z" },
+    ]);
+    await screen.findByText("Без даты");
+    const titles = () => [...document.querySelectorAll(".arow-title")].map((e) => e.textContent);
+    expect(titles()).toEqual(["Без даты", "Бюджет на рекламу", "Аудит сайта"]);
+    await userEvent.selectOptions(screen.getByLabelText("Порядок"), "date");
+    expect(titles()).toEqual(["Аудит сайта", "Бюджет на рекламу", "Без даты"]);
+    await userEvent.selectOptions(screen.getByLabelText("Порядок"), "title");
+    expect(titles()).toEqual(["Аудит сайта", "Без даты", "Бюджет на рекламу"]);
+    await userEvent.type(screen.getByLabelText("Найти статью по названию"), " АУДИТ ");
+    expect(titles()).toEqual(["Аудит сайта"]);
+    expect(screen.getByRole("button", { name: "Все 1" })).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Найти статью по названию"), "ъъ");
+    expect(screen.getByText("Такой статьи нет")).toBeTruthy();
   });
 
   it("вкладка публикаций открывает список, возвращение сохраняет согласование", async () => {
@@ -322,7 +342,7 @@ describe("список статей", () => {
       scheduled: /сохранены до начала работ/, paused: /сохранены на время паузы/, setup: /Согласование пока недоступно/,
       awaiting_payment: /только для просмотра/, completed: /сохранена история статей/,
     }[promotion])).toBeTruthy();
-    expect(screen.getByText("На согласовании")).toBeTruthy();
+    expect(screen.getByText("На согласовании", { selector: ".badge" })).toBeTruthy();
     expect(screen.getByText("Запланирована ранее")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Раздел сайта/ })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/вашего решения|Выйдет|Поставьте на сайт|Подключить блог/i);

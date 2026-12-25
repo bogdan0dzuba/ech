@@ -25,7 +25,7 @@ def get_monthly(month: str, cur: Current = Depends(current), db: Session = Depen
     if not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])", month):
         raise HTTPException(422, "bad_month")
     body = monthly_report.month_view(db, cur.client.id, date.fromisoformat(month + "-01"),
-                                     hide_google=cur.support is not None)
+                                     hide_google=cur.outsider)
     if body is None:
         raise HTTPException(404, "report_not_found")
     return body | {"project_id": str(cur.client.id)}

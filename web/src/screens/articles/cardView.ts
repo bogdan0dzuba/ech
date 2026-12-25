@@ -36,7 +36,7 @@ const REASON: Record<string, string> = {
   threshold_unset: "сбор еще не включен",
 };
 
-/** Число окна или слово: «рано судить», «ждем данных до 20.12.2026», «скрыто в режиме поддержки», «нет данных». */
+/** Число окна или слово: «рано судить», «ждем данных до 20.12.2026», «видит только тот, кто ведет сайт», «нет данных». */
 export function cell(w: AnyWindow | undefined, field: Field, fmtDate: (iso: string | null | undefined) => string, off = false): Cell {
   // сайт отключен: сроков и причин не называем (№1206, замечание 46)
   if (!w || (off && w.status !== "ok" && w.status !== "support_hidden")) return NO_DATA;
@@ -47,7 +47,7 @@ export function cell(w: AnyWindow | undefined, field: Field, fmtDate: (iso: stri
     }
     case "too_early": return { value: null, note: "рано судить" };
     case "pending": return { value: null, note: w.ready_on ? `ждем до ${fmtDate(w.ready_on)}` : "еще не собрано" };
-    case "support_hidden": return { value: null, note: "скрыто в режиме поддержки" };
+    case "support_hidden": return { value: null, note: "видит только тот, кто ведет сайт" };
     case "unavailable": return { value: null, note: REASON[w.reason ?? ""] ?? "нет данных", title: w.reason };
     case "error": return { value: null, note: "не получилось собрать, повторим" };
     default: return NO_DATA; // no_rows, gap: источник данных не дал
@@ -102,7 +102,7 @@ export function yandexIndexText(item: PublishedResultItem, fmtDate: (iso: string
 /** В Google отдельной проверки нет: показы страницы значит, что она в поиске, а нет показов не значит «не в поиске». */
 export function googleIndexText(item: PublishedResultItem, google: PublishedResults["google"] | undefined): string {
   const hidden = Object.values(item.windows).some((w) => w.status === "support_hidden");
-  if (hidden) return "скрыто в режиме поддержки";
+  if (hidden) return "видит только тот, кто ведет сайт";
   if (Object.values(item.windows).some((w) => w.status === "ok" && (w.impressions ?? 0) > 0)) return "страница получала показы";
   return google === "ok" ? "показов по странице пока нет данных" : "нет данных";
 }
@@ -119,7 +119,7 @@ export const BLOCK_REASON: Record<string, string> = {
   start_unknown: "дата начала работы не определена",
   too_early: "с начала работы прошло слишком мало дней",
   start_before_history: "период длиннее истории Search Console",
-  support_hidden: "скрыто в режиме поддержки",
+  support_hidden: "видит только тот, кто ведет сайт",
   not_connected: "источник не подключен",
   action_required: "подключение требует действия",
   no_permission: "нет права на Search Console",

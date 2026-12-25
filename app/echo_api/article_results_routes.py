@@ -15,4 +15,4 @@ router = APIRouter()
 
 @router.get("/api/published/results")
 def published_results(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    return article_results.build_view(db, cur.client.id, hide_google=cur.support is not None)
+    return article_results.build_view(db, cur.client.id, hide_google=cur.outsider)

@@ -151,7 +151,7 @@ Echo AI requests a META verification token, places it on the customer's website 
 | В нейросети не уходят, на выбор тем не влияют | `generation_input.py`; `page_improve.tasks` отдает тексты страниц подряд, без чисел и выбора; `article_review.topic_feedback` и `page_feedback` считают только по Метрике |
 | Чисел Google в Telegram нет | `notify/report.py` |
 | Ведущий сотрудник видит числа, если доступ дан по ссылке | владелец такого проекта сотрудник; слова согласия `googleSeen` в `access_page.py` |
-| Поддержка и другие администраторы чисел не видят | решения 110, 1404, 1442, `hide_google_numbers` |
+| Поддержка и другие администраторы чисел не видят | решения 110, 1404, 1442, 1666, `Current.outsider`, `hide_google_numbers`. Сайт компании (внутренний проект) ведут сами администраторы как участники, там числа видны |
 | Отключение стирает данные сразу, по ссылке у Google доступ не отзываем | `connections.revoke`, `erase_google_data` (вместе с числами в версиях стратегии, `strategy_service.erase_google`), `google_routes.py` |
 | Копии до 56 дней | docs/BACKUP.md, «Хранение» |
 

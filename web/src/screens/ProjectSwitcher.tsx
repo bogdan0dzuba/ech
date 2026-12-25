@@ -21,14 +21,8 @@ export const promotionLabel: Record<NonNullable<Project["promotion"]>, string> =
   paused: "Работы приостановлены",
 };
 
-/** Общий обзор открывается отдельно от проекта, выбранного для запросов кабинета. */
-export function viewedSite(me: Me, pathname: string, search: string) {
-  const id = pathname === "/sites" ? new URLSearchParams(search).get("team") : null;
-  const team = !me.support && id ? me.projects?.find((p) => p.id === id && p.role === "team_viewer") : undefined;
-  return team
-    ? { id: team.id, name: team.name, url: team.site_url, team: true }
-    : { id: me.client?.id ?? "", name: me.client?.name ?? "", url: me.site?.url ?? null, team: false };
-}
+/** Сайт, кабинет которого открыт. */
+export const viewedSite = (me: Me) => ({ id: me.client?.id ?? "", name: me.client?.name ?? "", url: me.site?.url ?? null });
 
 const domain = (p: Project) => readableSite(p.site_url);
 
@@ -39,7 +33,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   const navigate = useNavigate();
   const location = useLocation();
   useTrackMoves();
-  const selected = viewedSite(me, location.pathname, location.search);
+  const selected = viewedSite(me);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
@@ -109,12 +103,6 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   };
 
   async function choose(p: Project) {
-    if (p.role === "team_viewer") {
-      close(false);
-      navigate(`/sites?team=${encodeURIComponent(p.id)}`);
-      onNavigate?.();
-      return;
-    }
     // Остаемся в том же разделе: «Подключения» одного сайта открывают «Подключения» другого.
     const to = sectionFor(location.pathname, siteOverviewPath(me));
     if (p.id === me.client.id) {
@@ -176,7 +164,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
             // имя проекта только там, где без него два пункта не различить или сайта нет
             const extra = [
               !site ? "сайт не указан" : projects.filter((x) => domain(x) === site).length > 1 ? p.name : "",
-              p.lead ? "" : p.team_shared || p.role === "team_viewer" ? "общий сайт команды" : p.role === "member" ? "вы участник" : "",
+              p.lead ? "" : p.team_shared ? "наш сайт" : p.role === "member" ? "вы участник" : "",
             ].filter(Boolean).join(" · ");
             return (
             <button key={p.id} type="button" role="menuitemradio" aria-checked={p.id === selected.id} className="it proj-item" disabled={busy} onClick={() => void choose(p)}>

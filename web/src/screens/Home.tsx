@@ -15,7 +15,7 @@ import { google as googleConn, googleActive, googleAvailable, googleConnectError
 import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { needsDecision } from "../ui/status";
-import { isOwner, isTeam } from "../roles";
+import { isOwner, isTeam, readOnly } from "../roles";
 import { launchMode, launchProgress, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
 import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
@@ -241,12 +241,12 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const support = Boolean(me.support);
   // Google в числах Главной: экран Google есть и Search Console предлагается или уже выдана (иначе тупик «подключите» без кнопки).
   // Режим поддержки чисел Google не видит (решение 110): адреса google_* не запрашиваем вовсе.
-  const googleOn = googleVisible(me) && googleAvailable(me).gsc && !support;
+  const googleOn = googleVisible(me) && googleAvailable(me).gsc && !readOnly(me);
   // Плитки Google в сводке только у подключенного Google: Google по желанию (решение 110), а «не подключен» в трех рядах
   // повторял бы шаг запуска (аудит #865). Без подключения о нем говорят карточка запуска и «Подключения».
   const googleNums = googleOn && googleActive(googleConn(me));
   // «Сейчас на сайте» (решение 937): строки Google по тому же правилу, что в «Аналитике» (поддержке не показываются)
-  const freshGoogle = !googleVisible(me) || support ? { gsc: false, ga4: false } : { gsc: googleAvailable(me).gsc, ga4: googleAvailable(me).ga4 && Boolean(me.site?.ga4_property_id) };
+  const freshGoogle = !googleVisible(me) || readOnly(me) ? { gsc: false, ga4: false } : { gsc: googleAvailable(me).gsc, ga4: googleAvailable(me).ga4 && Boolean(me.site?.ga4_property_id) };
   // Один период на экран (Issue 865): сводка, весь сайт и выводы считаются за одни и те же 28, 90 дней или с начала работы.
   const [period, setPeriod] = useState<MetricPeriod>("28");
   const [metricRange, setMetricRange] = useState<HomeRange>({ choice: "28", period: "28", range: null });

@@ -9,6 +9,7 @@ import { BRIEF_CHANNELS } from "../api/types";
 import BriefPublicCard from "./BriefPublicCard";
 import { Group, Row } from "./SettingRows";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
+import { readOnly as onlyReads } from "../roles";
 
 function WhereTag({ where }: { where: FieldDef["where"] }) {
   return where === "cloud" ? <span className="where cloud" title="Попадет в облачный бриф для ИИ-автора статей">Читает ИИ-автор</span> : <span className="where" title="Хранится на сервере в России, в облако не уходит">Только у нас на сервере</span>;
@@ -260,8 +261,8 @@ export default function Brief() {
   // Режим поддержки (админ смотрит клиента): правки во вкладке не храним, иначе после закрытия поддержки они показались бы
   // вместо данных клиента (приемка PR 705, С3).
   const me = session?.state.status === "ready" ? session.state.me : null;
-  const owner = me && !me.support ? draftOwner(me.user.id, me.client.id) : null;
-  const readOnly = Boolean(me?.support); // бриф клиента только для просмотра (Issue #623); запись отклонит и сервер
+  const owner = me && !onlyReads(me) ? draftOwner(me.user.id, me.client.id) : null;
+  const readOnly = me !== null && onlyReads(me); // бриф клиента только для просмотра (Issue #623); запись отклонит и сервер
 
   if (q.status === "loading") return (<><PageHead title="Бриф о компании" /><LoadingBlock rows={5} label="Загружаем бриф" /></>);
   if (q.status === "error") return (<><PageHead title="Бриф о компании" /><ErrorState title="Не удалось загрузить бриф" hint={errorText(q.error)} onRetry={q.retry} /></>);
@@ -273,7 +274,7 @@ export default function Brief() {
   return (
     <div className="set">
       <PageHead title="Бриф о компании" sub="Факты для статей берутся только отсюда. Все, кроме контактов, читает ИИ-автор." />
-      {readOnly && <Banner kind="admin">Режим поддержки: бриф клиента только для просмотра, поля не редактируются.</Banner>}
+      {readOnly && <Banner kind="admin">Бриф клиента только для просмотра, поля не редактируются.</Banner>}
       <BriefPublicCard compact version={brief.updated_at} dirty={Object.values(dirtySections).some(Boolean)} />
       <Group title="Для статей">{rows(["company", "experience", "market", "rules"])}</Group>
       <Group title="Анонсы и связь">{rows(["channels", "contact"])}</Group>

@@ -43,7 +43,7 @@ const NO_DATA: Record<string, string> = {
   wm_not_loaded: "Яндекс еще собирает данные по сайту",
   wm_not_indexed: "Яндекс отвечает, что сайта нет в поиске",
   metrika_no_visits: "Метрика не зафиксировала визитов за период (это не ноль)",
-  support_hidden: "числа Google в режиме поддержки скрыты",
+  support_hidden: "числа Google видит только тот, кто ведет сайт",
   host_not_selected: "сайт в Вебмастере не выбран",
   counter_not_selected: "счетчик Метрики не выбран",
   site_missing: "адрес сайта не указан",

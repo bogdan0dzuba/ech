@@ -16,6 +16,7 @@ import CompanyDraftDownload from "./CompanyDraftDownload";
 import { Group, Row } from "./SettingRows";
 import { draftErrorText, useCompanyDraft, type SaveStatus } from "./companyProfile/useCompanyDraft";
 import "../styles/company.css";
+import { readOnly } from "../roles";
 
 type Draft = ReturnType<typeof useCompanyDraft>;
 type Edit = Draft["edit"];
@@ -29,7 +30,7 @@ export const COMPANY_EDITOR_ROLES: readonly MembershipRole[] = ["owner", "member
 export const EDITOR_ROLE_PENDING: "editor" extends MembershipRole ? never : true = true;
 
 /** Писать может роль из COMPANY_EDITOR_ROLES и не в режиме поддержки (сервер решает сам: 403 editor_only). */
-export const canWriteCompany = (me: Me) => !me.support && COMPANY_EDITOR_ROLES.includes(me.membership_role);
+export const canWriteCompany = (me: Me) => !readOnly(me) && COMPANY_EDITOR_ROLES.includes(me.membership_role);
 
 export const WIZARD_TITLE = "Проверьте информацию о вашей компании";
 export const LEAD =

@@ -193,13 +193,13 @@ describe("Клиенты: список", () => {
     expect((await line("own.example")).getByRole("button", { name: "Отчет own.example" })).toBeTruthy();
   });
 
-  it("сайт коллеги: «Кабинет» открывает просмотр, а не чужой кабинет", async () => {
-    const selectProject = vi.fn();
+  it("сайт коллеги: «Кабинет» открывает его кабинет", async () => {
+    const selectProject = vi.fn().mockResolvedValue(project("led"));
     mount({ me: vi.fn().mockResolvedValue({ ...helper, projects: [project("led", { role: "team_viewer", lead: "Дарина" })] }), selectProject,
       listClients: vi.fn().mockResolvedValue(list([item("led", { site_url: "https://led.example", owner: { ...owner, is_staff: true, name: "Дарина" }, summary: summary("led") })])) });
     fireEvent.click((await line("led.example")).getByRole("button", { name: "Кабинет led.example" }));
-    expect(screen.getByTestId("where").textContent).toBe("/sites?team=led");
-    expect(selectProject).not.toHaveBeenCalled();
+    await waitFor(() => expect(selectProject).toHaveBeenCalledWith("led"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/overview"));
   });
 
   it("тариф назначают окном под строкой, список перечитывается; без «Финансов» тариф ведет в карточку", async () => {

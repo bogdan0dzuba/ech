@@ -12,8 +12,7 @@ import { MySites, SitesScreen } from "./MySites";
 import { siteStep } from "./siteNext";
 import { siteHost } from "./siteSearch";
 
-vi.mock("./TeamOverview", () => ({
-  TeamOverview: ({ projectId }: { projectId: string }) => <div>Обзор {projectId}</div>,
+vi.mock("./TeamSettings", () => ({
   TeamSettings: () => <div>Настройка общего сайта</div>,
 }));
 
@@ -137,22 +136,26 @@ describe("Мои сайты", () => {
     });
   });
 
-  it("общий сайт стоит среди «Наших» и открывается без смены проекта", async () => {
+  it("общий сайт стоит среди «Наших» и открывает обычный кабинет", async () => {
     const api = fixture(10, "admin");
     const team: Project = { ...next, role: "team_viewer", team_shared: true };
-    api.listProjects.mockResolvedValueOnce({ projects: [own, shared, team], current: own.id, limit: 10 });
+    api.selectProject.mockResolvedValue(team);
+    api.me.mockImplementation(async () => ({ ...meOf(api.selectProject.mock.calls.length ? team : own), platform_role: "admin", admin_sections: ["leads"] }));
+    api.listProjects.mockResolvedValue({ projects: [own, shared, team], current: own.id, limit: 10 });
     mount(api, "/sites");
     const card = await screen.findByRole("article", { name: "Сайт new.ru" });
     expect(card.closest(".stack")!.contains(screen.getByRole("heading", { name: "Наши сайты" }))).toBe(true);
     await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
-    expect(await screen.findByText("Обзор p3")).toBeTruthy();
-    expect(api.selectProject).not.toHaveBeenCalled();
-    expect(activeProject()).toBe("p1");
+    await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/overview"));
+    expect(api.selectProject).toHaveBeenCalledWith("p3");
+    expect(activeProject()).toBe("p3");
   });
 
-  it("сайт другого администратора: видно состояние и кто ведет, управлять нельзя", async () => {
+  it("сайт другого администратора: видно состояние и кто ведет, кабинет открывается обычный", async () => {
     const api = fixture(10, "admin");
     const led: Project = { ...next, role: "team_viewer", lead: "Анна" };
+    api.selectProject.mockResolvedValue(led);
+    api.me.mockImplementation(async () => ({ ...meOf(api.selectProject.mock.calls.length ? led : own), platform_role: "admin", admin_sections: ["leads"] }));
     api.listProjects.mockResolvedValue({ projects: [own, led], current: own.id, limit: 10 });
     api.sitesOverview.mockResolvedValue([{ ...p3sum, group: "act", next: { code: "ask_access", who: "me", reason: null, count: null, date: null }, services: { ...p3sum.services, yandex: "act" } }]);
     mount(api, "/sites");
@@ -164,9 +167,9 @@ describe("Мои сайты", () => {
     expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual(["new.ru", "Открыть обзор"]);
     expect(screen.queryByRole("radio", { name: /Нужно действие/ }) ?? screen.queryByRole("button", { name: /Нужно действие/ })).toBeNull(); // чужое дело не в счет
     await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
-    expect(await screen.findByText("Обзор p3")).toBeTruthy();
-    expect(api.selectProject).not.toHaveBeenCalled();
-    expect(activeProject()).toBe("p1");
+    await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/overview"));
+    expect(api.selectProject).toHaveBeenCalledWith("p3");
+    expect(activeProject()).toBe("p3");
   });
 
   it("команде клиенты, наши и тестовые сайты стоят отдельно; тестовые свернуты, в дела не идут, поиск их находит", async () => {
@@ -744,8 +747,8 @@ describe("адрес /sites (Issue #1206)", () => {
     expect(await open("/sites", role, [...sections], support)).toBe(path);
   });
 
-  it("просмотр сайта коллеги остается на /sites", async () => {
-    expect(await open("/sites?team=p9", "admin", ["clients"])).toBe("/sites");
+  it("старая ссылка на просмотр сайта коллеги ведет в «Клиенты»", async () => {
+    expect(await open("/sites?team=p9", "admin", ["clients"])).toBe("/admin/clients");
   });
 
   it("заявка на удаление и публикация ведут прямо к своему разделу", () => {

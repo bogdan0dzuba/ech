@@ -71,15 +71,20 @@ def _members_query(user):
 
 def current_project(db, user, header, cookie):
     """Тот же порядок выбора, что у кабинета, с выборкой только одного членства."""
+    from echo_api import team_project
+
     query = _members_query(user)
     if header is not None and header.strip():
         wanted = parse_id(header.strip())
         row = db.execute(query.where(Client.id == wanted)).first() if wanted else None
+        row = row or team_project.role_in(db, user, wanted)
         if row is None:
             raise ProjectError("project_not_found" if db.execute(query.limit(1)).first() else "no_client")
         return row[0], row[1]
     hint = parse_id(cookie)
     row = db.execute(query.where(Client.id == hint)).first() if hint else None
+    if row is None:
+        row = team_project.role_in(db, user, hint)
     if row is None:
         row = db.execute(query.order_by(Client.created_at, Client.id).limit(1)).first()
     if row is None:
@@ -116,7 +121,14 @@ def view(client: Client, role: str, url: str | None, current_id: uuid.UUID | Non
 
 
 def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
-    from echo_api import team_project
+    from echo_api import team_project, work_access
+
+    def opened(client, role, url):
+        """Проект без членства. Допуск к работам считаем только у открытого: в списке сотрудника все клиенты."""
+        item = view(client, role, url, current_id)
+        if client.id == current_id and work_access.enforcing():
+            item.update(_promotion(db, client.id, role))
+        return item
 
     result = _listing_items(db, memberships(db, user), current_id)
     # Общий проект остается вне членств и выбора текущего проекта, поэтому поиск по страницам (page) его не считает.
@@ -126,17 +138,19 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
         client, url = shared
         own = next((item for item in result if item["id"] == str(client.id)), None)
         if own is None:
-            own = view(client, "team_viewer", url)
+            own = opened(client, "team_viewer", url)
         else:
             result.remove(own)
         top.append({**own, "team_shared": True})
-    # Внутренние проекты стоят рядом с общим сайтом, сайты коллег после своих (решение 1442)
-    for client, url, lead in team_project.led(db, user):
-        item = view(client, "team_viewer", url)
-        if lead is None:
+    # Внутренние проекты стоят рядом с общим сайтом, сайты клиентов после своих (решения 1442 и 1666)
+    for client, url, lead, role in team_project.led(db, user):
+        if shared is not None and client.id == shared[0].id:
+            continue
+        item = opened(client, "team_viewer" if role == "viewer" else role, url)
+        if client.internal:
             top.append({**item, "team_shared": True})
         else:
-            rest.append({**item, "lead": lead})
+            rest.append({**item, "lead": lead} if lead else item)
     items = [*top, *result, *rest]
     if user.platform_role in ("admin", "super_admin"):
         _mark(db, items)
@@ -178,14 +192,21 @@ def _listing_items(db, items, current_id):
         item = view(client, role, urls.get(client.id), current_id)
         if client.id in packaged:
             item["has_package"] = True
-        if strict and role == "owner":
-            item["promotion"] = work_access.project_state(db, client.id)
-        elif strict and role == "member" and client.id == current_id:
-            # Участнику сообщаем только об остановке. Сдача оплаченного остатка продолжается.
-            if work_access.project_state(db, client.id) not in {"enabled", "finishing"}:
-                item["promotion"] = "paused"
+        if strict and (role == "owner" or client.id == current_id):
+            item.update(_promotion(db, client.id, role))
         result.append(item)
     return result
+
+
+def _promotion(db, client_id, role) -> dict:
+    """Допуск к работам в строгом режиме. Участнику сообщаем только об остановке: сдача оплаченного остатка
+    продолжается. Сотрудник в чужом кабинете видит то же, что владелец."""
+    from echo_api import work_access
+
+    state = work_access.project_state(db, client_id)
+    if role == "member":
+        return {} if state in {"enabled", "finishing"} else {"promotion": "paused"}
+    return {"promotion": state}
 
 
 

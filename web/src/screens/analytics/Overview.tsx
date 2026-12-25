@@ -29,7 +29,7 @@ export type OverviewTab = "sources" | "pages";
  * визитов и лучшие статьи. Все блоки берут один период, одну систему и один охват; что фильтр не поддерживает,
  * сказано прямо, данные другой системы не подставляются.
  */
-export function Overview({ period, range, system, scope, google, support, openTab }: { period: AnalyticsPeriod; range: DateRange | null; system: System; scope: Scope; google: GoogleShown; support: boolean; openTab: (t: OverviewTab) => void }) {
+export function Overview({ period, range, system, scope, google, support, noGoogle, openTab }: { period: AnalyticsPeriod; range: DateRange | null; system: System; scope: Scope; google: GoogleShown; support: boolean; noGoogle: boolean; openTab: (t: OverviewTab) => void }) {
   const api = useApi();
   // свой диапазон (решение 879): даты идут в каждый запрос; ключ дат в зависимостях, чтобы смена дат перезапрашивала
   const r = period === "custom" && range ? range : undefined;
@@ -65,7 +65,7 @@ export function Overview({ period, range, system, scope, google, support, openTa
       {scope !== "site" ? (
         <p className="small muted" data-role="wc-note">«Что изменилось» считается по всему сайту: блок виден при «Весь сайт».</p>
       ) : (
-        <WhatChanged period={period} range={range} system={support ? "yandex" : system} />
+        <WhatChanged period={period} range={range} system={noGoogle ? "yandex" : system} />
       )}
       {scope === "site" && !off && (
         <Section title="Сейчас на сайте">

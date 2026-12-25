@@ -1,3 +1,4 @@
+import { SiteConnections } from "./SiteConnections";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
@@ -265,6 +266,19 @@ function ResourceBlock<T extends ResourceFlags & { id: string }>({
 /** Не владелец видит состояние, но не меняет: подключение и сайт настраивает владелец клиента. */
 export default function Connect() {
   const me = useMe();
+  // Сотруднику в кабинете, который он не ведет: те же строки, что в «Клиентах», а не выжимка для участника
+  if (!isOwner(me) && me.platform_role !== "client" && !me.support) {
+    return (
+      <>
+        <PageHead title="Подключения" />
+        <section className="card stack">
+          <p className="small muted">Подключает и меняет сервисы владелец сайта.</p>
+          <SiteConnections projectId={me.client.id} host={me.client.name} canAct={false} busy={false} onOpen={() => {}}
+            shown={(key) => key !== "google" || googleVisible(me)} />
+        </section>
+      </>
+    );
+  }
   if (!isOwner(me)) {
     return (
       <>

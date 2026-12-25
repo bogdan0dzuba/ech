@@ -53,7 +53,7 @@ def _fail(db: Session, exc: svc.StrategyError) -> JSONResponse:
 
 def _ok(db: Session, cur: Current, status: int = 200) -> JSONResponse:
     # режим «поддержка»: числа Google в «Текущем состоянии» не показываются, как в «Здоровье сайта» (решение 110, п. 4)
-    return JSONResponse(svc.view(db, cur.client.id, hide_google=cur.support is not None), status_code=status,
+    return JSONResponse(svc.view(db, cur.client.id, hide_google=cur.outsider), status_code=status,
                         headers=NO_STORE)
 
 

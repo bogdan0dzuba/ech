@@ -35,6 +35,7 @@ from echo_api import (
     site_off,
     site_plan_service,
     site_setup,
+    team_project,
     tg_channel,
     wp_credentials,
 )
@@ -63,6 +64,11 @@ class Current:
 
     def __init__(self, user, session, client, role):
         self.user, self.session, self.client, self.role = user, session, client, role
+
+    @property
+    def outsider(self) -> bool:
+        """Чужой кабинет на чтение: режим «поддержка» или просмотр сотрудником (решение 1666). Числа Google скрыты."""
+        return self.support is not None or self.role == "viewer"
 
 
 def _login(request: Request, db: Session, settings: Settings):
@@ -117,27 +123,38 @@ def _served(request: Request, client, support: bool) -> None:
     request.state.echo_served = (str(client.id), support)
 
 
-def _project_of(request: Request, db: Session, user) -> tuple:
-    """Проект запроса из членств человека (решение 107): заголовок вкладки, иначе cookie «по умолчанию», иначе самый
-    старый. Проект из заголовка, где человека нет, и несуществующий неразличимы: 404 project_not_found. Устаревший
-    id в cookie молча заменяется самым старым проектом: так бывает после выхода человека из проекта.
+def _project_of(request: Request, db: Session, user, verified: bool = True) -> tuple:
+    """Проект запроса из членств человека (решение 107) или открытый сотруднику (`team_project.role_in`): заголовок
+    вкладки, иначе cookie «по умолчанию», иначе самый старый. Проект из заголовка, где человека нет, и несуществующий
+    неразличимы: 404 project_not_found. Устаревший id в cookie молча заменяется самым старым проектом: так
+    бывает после выхода человека из проекта.
 
     Изменяющий запрос без заголовка (A10-01, Issue #623) у человека с несколькими проектами и у админа платформы
     (у него бывает режим «поддержка» в другой вкладке и его конец) получает 400 project_required: проект по cookie или
-    самый старый мог бы оказаться не тем, что показан на экране. У человека с одним проектом выбора нет."""
+    самый старый мог бы оказаться не тем, что показан на экране. У человека с одним проектом выбора нет.
+
+    verified=False: приложение подключено, а код в этой сессии не введен. Открыты только свои проекты (решение 1666)."""
+    role_in = team_project.role_in if verified else lambda *_: None
     items = projects.memberships(db, user)
-    if not items:
-        raise HTTPException(403, "no_client")
     asked = _asked(request)
+    hint = projects.parse_id(request.cookies.get(projects.COOKIE))
+    if not items and not asked:
+        # сотрудник без своих проектов: новая вкладка открывает сайт, выбранный в прежней
+        found = role_in(db, user, hint) if request.method in _READ else None
+        if found is None:
+            raise HTTPException(403, "no_client")
+        return found
     if asked:
-        found = projects.find(items, asked)  # непонятный id не равен «без заголовка»
+        # непонятный id не равен «без заголовка»
+        found = projects.find(items, asked) or role_in(db, user, projects.parse_id(asked))
+        if found is None and not items:
+            raise HTTPException(403, "no_client")
         if found is None:
             raise HTTPException(404, "project_not_found")
         return found
     if request.method not in _READ and (len(items) > 1 or user.platform_role in support_mod.ADMIN_ROLES):
         raise HTTPException(400, "project_required")
-    hint = projects.parse_id(request.cookies.get(projects.COOKIE))
-    return projects.pick(items, hint) or items[0]
+    return projects.pick(items, hint) or role_in(db, user, hint) or items[0]
 
 
 ACTIVE_EVERY = timedelta(minutes=10)
@@ -187,8 +204,12 @@ def current(
         # свой кабинет админа с подключенным приложением тоже только с кодом TOTP (приемка PR 325, решения 82 и 93): у
         # super_admin это клиент «Echo AI». /api/me отвечает всегда: по admin_mfa кабинет покажет ввод кода
         mfa.check_session(db, user, sess)
-    client, role = _project_of(request, db, user)
+    client, role = _project_of(request, db, user, mfa.session_ok(db, user, sess))
     _served(request, client, False)
+    if role == "viewer":
+        support_mod.restrict_viewer(request)
+        if not support_mod.outside_cabinet(request):  # /api/me грузит и управление: это еще не просмотр
+            team_project.note_view(db, user, client)
     if request.url.path != "/api/me":  # /api/me грузит и админка (SessionProvider): это не активность в кабинете
         mark_active(db, user.id, client.id)
     if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок
@@ -260,7 +281,8 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "admin_sections": access.sections_of(db, cur.user),  # разделы админки (решение 52); клиенту []
         # второй фактор админа (Issue #64, решение 93): null у клиента, off (не подключен, вход без кода), verify, ok
         "admin_mfa": mfa_state,
-        "membership_role": "member" if cur.role == "support" else cur.role,
+        "membership_role": "member" if cur.outsider else cur.role,
+        "view_only": cur.role == "viewer",  # кабинет клиента открыт сотруднику на чтение (решение 1666)
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
         "connections": connections.summary(connections.get(db, cur.client.id), google),
         "google_available": google_oauth.configured(),  # ключи приложения Google на сервере (Issue #332)

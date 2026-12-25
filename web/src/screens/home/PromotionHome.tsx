@@ -7,8 +7,8 @@ import { fmtDate, PageHead, useAsync } from "../../ui/kit";
 /** Только текущее состояние от сервера. Не делаем выводов о допуске по календарю или наличию тарифа. */
 export function currentPromotion(me: Me) {
   if (me.support) return undefined;
-  const project = me.projects?.find((p) => p.id === me.client.id && p.current && p.role === me.membership_role);
-  if (project?.role === "owner" || project?.promotion === "paused") return project.promotion;
+  const project = me.projects?.find((p) => p.id === me.client.id && p.current && (me.view_only || p.role === me.membership_role));
+  if (project?.role === "owner" || me.view_only || project?.promotion === "paused") return project?.promotion;
   return undefined;
 }
 

@@ -13,7 +13,7 @@ import { promotionLabel } from "./ProjectSwitcher";
 import { AddSite, siteLimit } from "./AddSite";
 import { emptyOwn, SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
 import { SiteColumns, SiteRow, StepActions, useStep } from "./SiteRow";
-import { TeamOverview, TeamSettings } from "./TeamOverview";
+import { TeamSettings } from "./TeamSettings";
 import { useSiteRows } from "./useSiteRows";
 import "./MySites.css";
 import { withContact } from "../ui/contact";
@@ -30,14 +30,12 @@ export function MySites() {
   return me.support ? null : <SitesForAccount key={me.user.id} />;
 }
 
-/** Адрес /sites. У сотрудника с разделом «Клиенты» его сайты стоят на том экране (Issue #1206); просмотр сайта коллеги остается здесь. */
+/** Адрес /sites. У сотрудника с разделом «Клиенты» его сайты стоят на том экране (Issue #1206). */
 export function SitesScreen() {
   const me = useMe();
   const location = useLocation();
-  if (!me.support && me.platform_role !== "client" && hasSection(me, "clients") && !new URLSearchParams(location.search).has("team"))
+  if (!me.support && me.platform_role !== "client" && hasSection(me, "clients"))
     return <Navigate to={{ pathname: "/admin/clients", search: location.search, hash: location.hash }} state={location.state} replace />;
-  // сайт коллеги показывает свой заголовок
-  if (new URLSearchParams(location.search).has("team")) return <MySites />;
   return <div className="stack-lg my-sites-page"><PageHead title="Мои сайты" /><MySites /></div>;
 }
 
@@ -50,7 +48,6 @@ function SitesForAccount() {
   const [attempt, setAttempt] = useState(0);
   const location = useLocation();
   const params = new URLSearchParams(location.search);
-  const teamId = params.get("team");
   const addRequested = params.get("add") === "1";
   const [adding, setAdding] = useState(addRequested);
   // null: еще читаем. Сбой сводки список не ломает: строки остаются без состояния.
@@ -125,7 +122,7 @@ function SitesForAccount() {
   // Команде нужны клиенты, а свои и тестовые сайты отдельно от них; владелец сайта видит прежние группы
   const staff = me.platform_role !== "client";
   const tests = projects.filter((p) => p.test);
-  const ours = projects.filter((p) => !p.test && (p.team_shared || p.internal || (p.role === "team_viewer" && !p.lead)));
+  const ours = projects.filter((p) => !p.test && (p.team_shared || p.internal));
   const clients = projects.filter((p) => !p.test && !ours.includes(p));
   const firstSite = me.platform_role === "client" && owned.length === 1 && owned[0].id === me.client.id &&
     !owned[0].site_url && !member.length;
@@ -189,23 +186,15 @@ function SitesForAccount() {
                   ? <>
                     {(host === null || twin) && <span className="small muted">{host === null ? "Адрес не указан" : p.name}</span>}
                     <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span>
-                    {staff && p.role === "member" && <span className="small muted">Вы участник</span>}
+                    {staff && p.role === "member" && !p.team_shared && <span className="small muted">Вы участник</span>}
                   </>
-                  : <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion, staff && p.role === "member" && "Вы участник"].filter(Boolean).join(" · ")}</span>}
+                  : <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion, staff && p.role === "member" && !p.team_shared && "Вы участник"].filter(Boolean).join(" · ")}</span>}
               </SiteRow>
             );
           })}
         </div>
       </div>
     );
-  }
-
-  if (teamId && list) {
-    const allowed = list.projects.some((p) => p.id === teamId && p.role === "team_viewer");
-    return <section className="stack">
-      <div>{hasSection(me, "clients") ? <Link className="btn sm" to="/admin/clients">Клиенты</Link> : <Link className="btn sm" to="/sites">Все мои сайты</Link>}</div>
-      {allowed ? <TeamOverview key={teamId} projectId={teamId} /> : <p role="alert">Сайт недоступен.</p>}
-    </section>;
   }
 
   return (

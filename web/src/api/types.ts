@@ -140,6 +140,8 @@ export interface Me {
   admin_sections: string[];
   /** Режим «поддержка»: админ смотрит кабинет этого клиента только на чтение (Issue #90). null = обычный вход. */
   support?: { expires_at: string } | null;
+  /** Кабинет клиента открыт сотруднику на чтение (решение 1666). */
+  view_only?: boolean;
   /**
    * Второй фактор админа (Issue #64, решение 93): null у клиента; off: приложение не подключено, вход без кода
    * (второй фактор добровольный); verify: приложение подключено, в этой сессии код еще не введен; ok: код введен.
@@ -172,29 +174,6 @@ export interface GoogleCapabilities {
   ga4_edit: boolean;
 }
 /** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
-/** Где статья уже вышла: площадка и ссылка на эту публикацию (null: ссылка не записана). */
-export interface ArticlePlace {
-  channel: string;
-  url: string | null;
-  published_at: string | null;
-}
-export interface TeamArticleSummary {
-  id: string;
-  title: string;
-  status: string;
-  publish_at: string | null;
-  /** Нет поля: старый ответ сервера, площадки неизвестны. */
-  places?: ArticlePlace[];
-}
-export interface TeamSite {
-  id: string;
-  name: string;
-  site_url: string;
-  published_articles: number;
-  articles: TeamArticleSummary[];
-  metrics: { visits_28d: number | null; visits_trend: { day: string; visits: number | null }[] };
-}
-
 export interface Project {
   promotion?: "enabled" | "finishing" | "completed" | "scheduled" | "setup" | "awaiting_payment" | "paused";
   id: string;
@@ -4501,8 +4480,6 @@ export interface Api {
   reportGroupState(id: string, linkId: string): Promise<ReportGroupState>;
   /** Отвязать чат этого сайта: бот в него больше не пишет. */
   disconnectReportChat(id: string, chatId: string): Promise<void>;
-  teamOverview(id: string): Promise<TeamSite>;
-  teamArticle(id: string, articleId: string): Promise<TeamArticleSummary & { text: string }>;
   teamSetting(): Promise<{ project_id: string | null }>;
   setTeamProject(id: string | null): Promise<{ project_id: string | null }>;
   /** POST /api/projects: новый проект, человек становится его владельцем. Ошибки: project_limit, project_exists, bad_name, bad_url. */

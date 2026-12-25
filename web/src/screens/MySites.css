@@ -18,7 +18,6 @@
 }
 @media (max-width: 620px) {
   .v10-managed .v10-header .v10-mobile-logo,
-  .v10-managed .v10-header .v10-tools,
   .v10-sites-button small {
     display: none;
   }

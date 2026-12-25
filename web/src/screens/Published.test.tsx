@@ -339,8 +339,8 @@ describe("вышедшие материалы", () => {
       show(list, { google: "ok", min_age_days: 14, items: [item({ windows: {
         before7: hid("2026-11-13", "2026-11-19"), after7: hid("2026-11-20", "2026-11-26"), before28: hid("2026-10-23", "2026-11-19"), after28: hid("2026-11-20", "2026-12-17") } })] });
       await screen.findByText("Расчет воздухообмена");
-      expect((await screen.findAllByText("скрыто в режиме поддержки")).length).toBe(4); // три клетки и плитка
-      expect(tile("impressions")).toContain("скрыто в режиме поддержки"); // причина названа верно, не «данные появятся»
+      expect((await screen.findAllByText("видит только тот, кто ведет сайт")).length).toBe(4); // три клетки и плитка
+      expect(tile("impressions")).toContain("видит только тот, кто ведет сайт"); // причина названа верно, не «данные появятся»
       expect(tile("impressions")).not.toContain("данные появятся");
     });
 

@@ -139,7 +139,7 @@ describe("Аналитика", () => {
   it("режим поддержки: числа Google скрыты с причиной", async () => {
     const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/analytics.readonly"] } as unknown as Connection;
     show({ state: st({ google, support: true }) });
-    await waitFor(() => expect(notes()).toMatch(/режиме поддержки/));
+    await waitFor(() => expect(notes()).toMatch(/только тот, кто ведет сайт/));
     expect(val("google_search", "clicks")).toBeNull();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
   });
@@ -914,18 +914,19 @@ describe("Аналитика в режиме поддержки", () => {
     expect(pages).toHaveBeenCalled(); // страницы сайта это числа Метрики: поддержке видны (решение 872)
   });
 
-  it("обзор: адреса Google не запрашиваются (решение 110), Яндекс виден", async () => {
+  it.each([false, true])("обзор: адреса Google не запрашиваются (решение 110), Яндекс виден; чужой кабинет на чтение: %s", async (viewOnly) => {
     const who = {
       user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
       client: { id: "c", name: "ВентПром", slug: "v" },
       platform_role: "admin",
       google_available: true,
       connections: [{ provider: "google", status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"], updated_at: null }],
-      support: { expires_at: new Date(Date.now() + 600_000).toISOString() },
+      ...(viewOnly ? { view_only: true, membership_role: "member" } : { support: { expires_at: new Date(Date.now() + 600_000).toISOString() } }),
     } as unknown as Me;
     const state = st();
     const api = {
       me: vi.fn().mockResolvedValue(who),
+      getTrafficSources: vi.fn().mockRejectedValue(new Error("нет")),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),
       getFreshNumbers: vi.fn(async () => demoFresh(state)),
       getInsights: vi.fn(async (p: AnalyticsPeriod, r?: DateRange) => {
@@ -952,8 +953,8 @@ describe("Аналитика в режиме поддержки", () => {
     expect(api.getMetricPeriods.mock.calls.map((c) => c[0]).filter((k) => String(k).startsWith("google"))).toEqual([]);
     // Google в переключателе выключен с причиной, разделение по материалам тоже
     fireEvent.click(screen.getByRole("button", { name: "Google" }));
-    expect(screen.getByText("В режиме поддержки числа Google не показываются.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Материалы Echo AI" }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("Числа Google видит только тот, кто ведет сайт.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Материалы Echo AI" }).getAttribute("aria-disabled") === "true").toBe(!viewOnly);
     expect(api.getMetricHistory.mock.calls.map((c) => c[0]).filter((k) => String(k).startsWith("google"))).toEqual([]);
   });
 });

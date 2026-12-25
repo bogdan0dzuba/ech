@@ -115,7 +115,10 @@ def get_state(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Что мы знаем о подтверждении (из базы, Яндекс не вызывается). state=None: данных нет, проверки не было."""
     site = _site(db, cur.client.id)
     doubt = unproven(db, connections.get(db, cur.client.id), site)
-    return {**wm.view(site), **({"unproven": True} if doubt else {})}
+    state = wm.view(site)
+    if cur.outsider:
+        state["instructions"] = None  # код подтверждения видит только тот, кто ведет сайт
+    return {**state, **({"unproven": True} if doubt else {})}
 
 
 @router.post("/add")

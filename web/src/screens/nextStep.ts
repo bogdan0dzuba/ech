@@ -5,12 +5,13 @@ import { useApi } from "../api/context";
 import type { Me, SiteSummary } from "../api/types";
 import { connectionMark } from "../siteSetup";
 import { brokenService, ownStep, type SiteStep, siteStep } from "./siteNext";
+import { readOnly } from "../roles";
 
 /** off: не сотрудник или ответ не получен, экран решает сам по прежним правилам. mine: дело за этим сотрудником, а не за клиентом или сборкой.
  * code: шаг сервера или service_broken, если своего дела у сотрудника нет, а подключение сломано. */
 export type NextStep = { status: "off" } | { status: "loading" } | { status: "ready"; code: string; group: SiteSummary["group"]; mine: boolean; step: SiteStep };
 
-export const isStaff = (me: Me): boolean => me.platform_role !== "client" && !me.support;
+export const isStaff = (me: Me): boolean => me.platform_role !== "client" && !readOnly(me);
 
 /** Заголовок шага: один на «Подключениях» и в «Дальше» на «Обзоре». ok с кнопкой: все работает, но есть что улучшить. */
 export function stepTitle({ group, mine, code, step }: Extract<NextStep, { status: "ready" }>): string {

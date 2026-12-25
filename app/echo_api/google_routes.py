@@ -373,7 +373,7 @@ def _refused(e: google_site.Refused) -> JSONResponse:
 def get_add(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Ход добавления сайта в Search Console. Код подтверждения поддержке не показываем, как в /api/site/setup."""
     out = google_site.view(db, cur.client.id)
-    return {**out, "tag": None} if cur.role == "support" else out
+    return {**out, "tag": None} if cur.outsider else out
 
 
 @router.post("/api/site/google/add")

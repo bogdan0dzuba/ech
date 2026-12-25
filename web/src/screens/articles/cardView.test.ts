@@ -8,7 +8,7 @@ const w = (over: Record<string, unknown>) => ({ status: "ok", from: "2026-11-20"
 describe("cell: нет данных не ноль", () => {
   it("сайт отключен: готовое число остается, срок и причина становятся «нет данных» (№1206, замечание 46)", () => {
     expect(cell(w({ clicks: 7 }), "clicks", fmtDate, true).value).toBe(7);
-    expect(cell(w({ status: "support_hidden" }), "clicks", fmtDate, true).note).toBe("скрыто в режиме поддержки");
+    expect(cell(w({ status: "support_hidden" }), "clicks", fmtDate, true).note).toBe("видит только тот, кто ведет сайт");
     for (const over of [{ status: "pending", ready_on: "2026-12-21" }, { status: "error" }, { status: "unavailable", reason: "not_connected" }, { status: "too_early" }])
       expect(cell(w(over as never), "clicks", fmtDate, true)).toEqual({ value: null, note: "нет данных" });
   });
@@ -22,7 +22,7 @@ describe("cell: нет данных не ноль", () => {
     expect(cell(w({ status: "too_early" }), "clicks", fmtDate).note).toBe("рано судить");
     expect(cell(w({ status: "pending", ready_on: "2026-12-21" }), "clicks", fmtDate).note).toBe("ждем до 21.12.2026");
     expect(cell(w({ status: "pending" }), "clicks", fmtDate).note).toBe("еще не собрано");
-    expect(cell(w({ status: "support_hidden" }), "clicks", fmtDate).note).toBe("скрыто в режиме поддержки");
+    expect(cell(w({ status: "support_hidden" }), "clicks", fmtDate).note).toBe("видит только тот, кто ведет сайт");
     expect(cell(w({ status: "unavailable", reason: "not_connected" }), "clicks", fmtDate).note).toBe("не подключено");
     expect(cell(w({ status: "error" }), "clicks", fmtDate).value).toBeNull();
     expect(cell(w({ status: "no_rows" }), "clicks", fmtDate).note).toBe("нет данных");

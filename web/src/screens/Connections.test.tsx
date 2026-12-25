@@ -348,6 +348,15 @@ describe("экран «Подключения»", () => {
     expect(await within(card("metrika")).findByText("В процессе")).toBeTruthy();
   });
 
+  it("сотрудник в кабинете, который он не ведет, видит настоящие состояния подключений, без кнопок", async () => {
+    const siteConnections = vi.fn().mockResolvedValue([{ key: "metrika", state: "on", name: "100", kind: null, url: null, autopost: null, checked_at: null, checked: null, note: null, optional: false }]);
+    await show({ ...baseMe, platform_role: "admin", membership_role: "member", view_only: true }, "/connect", { siteConnections });
+    expect(await screen.findByText("Яндекс Метрика")).toBeTruthy();
+    expect(screen.getByText("Подключено")).toBeTruthy();
+    expect(siteConnections).toHaveBeenCalledWith(baseMe.client.id);
+    expect(screen.queryByRole("button", { name: /Подключить|Исправить|Открыть|Закрыть/ })).toBeNull();
+  });
+
   it("не владелец видит только пояснение, без форм и кнопок", async () => {
     await show({ ...baseMe, membership_role: "member" });
     await screen.findByText(/настраивает владелец вашего клиента/);

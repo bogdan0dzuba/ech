@@ -73,7 +73,7 @@ def get_articles_contribution(
     try:
         custom = analytics_scope.parse_range(period, date_from, date_to)
         if custom is not None:
-            return article_days.view(db, cur.client.id, custom[0], custom[1], hide_google=cur.support is not None)
-        return article_contribution.view(db, cur.client.id, period, hide_google=cur.support is not None)
+            return article_days.view(db, cur.client.id, custom[0], custom[1], hide_google=cur.outsider)
+        return article_contribution.view(db, cur.client.id, period, hide_google=cur.outsider)
     except (article_contribution.PeriodError, analytics_scope.RangeError) as exc:
         raise HTTPException(422, str(exc)) from None

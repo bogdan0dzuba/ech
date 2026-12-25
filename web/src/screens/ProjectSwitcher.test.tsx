@@ -328,15 +328,13 @@ describe("переключатель проектов", () => {
     }
   });
 
-  it("открывает общий обзор без выбора проекта в сессии", async () => {
+  it("общий сайт команды открывается обычным переключением", async () => {
     const team: Project = { ...shared, role: "team_viewer", team_shared: true };
-    const api = { me: vi.fn().mockResolvedValue(meOf(own, [own, team])), selectProject: vi.fn() };
+    const api = { me: vi.fn().mockResolvedValue(meOf(own, [own, team])), selectProject: vi.fn().mockResolvedValue(team) };
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
-    await userEvent.click(screen.getByRole("menuitemradio", { name: /Общий сайт команды|общий сайт команды/ }));
-    expect(screen.getByTestId("path").textContent).toBe("/sites?team=p3");
-    expect(api.selectProject).not.toHaveBeenCalled();
-    expect(activeProject()).toBe("p1");
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /наш сайт/ }));
+    await waitFor(() => expect(api.selectProject).toHaveBeenCalledWith(team.id));
   });
 
   it("у сайтов видно, кто ведет и какой тестовый; тестовые внизу", async () => {

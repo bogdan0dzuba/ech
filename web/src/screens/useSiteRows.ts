@@ -25,12 +25,8 @@ export function useSiteRows() {
     if (!opened(id, what)) void switchProject(me.client.id).catch((e) => setError(projectErrorText(e)));
   };
 
-  /** Сделать сайт текущим и открыть `to` (без него обзор) или выполнить `then`. Сайт коллеги открывается только на просмотр. */
-  async function choose(project: Pick<Project, "id" | "role">, to = siteOverviewPath(me), then?: () => void) {
-    if (project.role === "team_viewer") {
-      navigate(`/sites?team=${encodeURIComponent(project.id)}`);
-      return;
-    }
+  /** Сделать сайт текущим и открыть `to` (без него обзор) или выполнить `then`. */
+  async function choose(project: Pick<Project, "id">, to = siteOverviewPath(me), then?: () => void) {
     if (busy) return;
     setBusy(true);
     setError(null);

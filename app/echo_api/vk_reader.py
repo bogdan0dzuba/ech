@@ -125,7 +125,7 @@ def _saved_key() -> str | None:
 
 def activity(name: str, today: date, window: int, zone, until: float | None = None, transport=None) -> dict:
     """status: no_key (ключа нет или он отозван), not_group (человек или такого адреса нет), deleted,
-    closed (записи закрыты), no_data (не ответил), ok. until: момент time.monotonic(), после которого ВКонтакте больше не ждем."""
+    closed (записи закрыты), no_data (не ответил), ok. until: момент time.monotonic(), после которого не ждем."""
     until = time.monotonic() + BUDGET if until is None else until
     try:
         key = _saved_key()

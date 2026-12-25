@@ -145,7 +145,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
   };
 
   const head = (
-    <PageHead title="Telegram-бот" sub="Публикует анонсы статей в каналы клиентов и присылает сводки. Админам с разделом «Клиенты» делает диагностику сайтов: каждый подключает ее себе в «Аудите для продаж»." />
+    <PageHead title="Telegram-бот" sub="Публикует анонсы статей в каналы клиентов, присылает сводки и делает диагностику сайтов." />
   );
 
   if (load.status === "loading")

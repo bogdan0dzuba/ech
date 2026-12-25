@@ -11,6 +11,7 @@ import SalesPanel, { SalesFilters, SalesSummary } from "./SalesPanel";
 import type { ActiveSales, SalesQuery } from "./salesTypes";
 import { needsReauth, TEAM_REAUTH_TEXT } from "./teamModel";
 import { TotpReauth } from "./Totp";
+import "../screens/Settings.css";
 
 const BOARD_KEY = "echo.admin.leads.view";
 
@@ -114,7 +115,7 @@ function ConsentCard({ consent, onChanged, onReauth, busy, setBusy, onRejected }
         <li>Версия согласия: {consent.source === "setting" ? "задана настройкой в админке" : "не задана"}.</li>
       </ul>
       {consent.env_ignored && (
-        <Banner kind="info">На сервере задана переменная ECHO_AUDIT_CONSENT_VERSION: она сбор не включает, включение только здесь.</Banner>
+        <Banner kind="info">На сервере осталась старая настройка версии согласия: она сбор не включает, включение только здесь.</Banner>
       )}
       {!consent.can_edit && <Banner kind="info">Включать и выключать сбор контактов может только суперадмин.</Banner>}
       {consent.can_edit && (
@@ -192,54 +193,61 @@ function RevokeCard({ limit, onDone, onRejected }: {
     }
   }
   return (
-    <section className="card stack" aria-labelledby="leads-revoke-h">
-      <div className="panel-title" style={{ marginBottom: 0 }}>
-        <h2 id="leads-revoke-h">Отзыв согласия</h2>
-      </div>
-      <p className="small faint" style={{ margin: 0 }}>
-        Человек написал, что отзывает согласие. Назовите его контакт, и все его заявки будут удалены безвозвратно. Срок: {limit} рабочих дней с получения отзыва.
-      </p>
-      <form
-        className="row"
-        style={{ alignItems: "flex-end", flexWrap: "wrap" }}
-        onSubmit={(e) => {
-          e.preventDefault();
-          setAsk(true);
-        }}
-      >
-        <div className="field">
-          <label htmlFor="revoke-kind">Тип контакта</label>
-          <select id="revoke-kind" className="input" value={kind} onChange={(e) => setKind(e.target.value as "telegram" | "phone")}>
-            <option value="telegram">Telegram</option>
-            <option value="phone">Телефон</option>
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="revoke-value">Контакт</label>
-          <input id="revoke-value" className="input" value={value} placeholder={kind === "telegram" ? "@имя" : "+79990000000"} maxLength={64} onChange={(e) => setValue(e.target.value)} />
-        </div>
-        <div className="field">
-          <label htmlFor="revoke-date">Отзыв получен</label>
-          <input id="revoke-date" className="input" type="date" value={received} max={todayIso()} onChange={(e) => setReceived(e.target.value)} />
-        </div>
-        <button className="btn" type="submit" disabled={busy || !value.trim() || !received}>
-          Найти и удалить
-        </button>
-      </form>
-      {ask && (
-        <Banner kind="warn">
-          Удалить все заявки с этим контактом? Это нельзя отменить.
-          <span className="row" style={{ marginTop: 10 }}>
-            <button className="btn danger sm" type="button" disabled={busy} onClick={() => void run()}>
-              Да, удалить
-            </button>
-            <button className="btn sm" type="button" disabled={busy} onClick={() => setAsk(false)}>
-              Отмена
-            </button>
+    <section className="set set-group" aria-labelledby="leads-revoke-h">
+      <details className="set-row">
+        <summary className="set-head set-only">
+          <span>
+            <h2 id="leads-revoke-h" className="set-name">Отзыв согласия</h2>
+            <span className="small muted">Человек просит удалить свои заявки. Срок: {limit} рабочих дней с получения отзыва.</span>
           </span>
-        </Banner>
-      )}
-      {error !== null && <Banner kind="crit">{leadErrorText(error)}</Banner>}
+        </summary>
+        <div className="set-body stack">
+          <p className="small faint" style={{ margin: 0 }}>
+            Человек написал, что отзывает согласие. Назовите его контакт, и все его заявки будут удалены безвозвратно.
+          </p>
+          <form
+            className="row"
+            style={{ alignItems: "flex-end", flexWrap: "wrap" }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              setAsk(true);
+            }}
+          >
+            <div className="field">
+              <label htmlFor="revoke-kind">Тип контакта</label>
+              <select id="revoke-kind" className="input" value={kind} onChange={(e) => setKind(e.target.value as "telegram" | "phone")}>
+                <option value="telegram">Telegram</option>
+                <option value="phone">Телефон</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="revoke-value">Контакт</label>
+              <input id="revoke-value" className="input" value={value} placeholder={kind === "telegram" ? "@имя" : "+79990000000"} maxLength={64} onChange={(e) => setValue(e.target.value)} />
+            </div>
+            <div className="field">
+              <label htmlFor="revoke-date">Отзыв получен</label>
+              <input id="revoke-date" className="input" type="date" value={received} max={todayIso()} onChange={(e) => setReceived(e.target.value)} />
+            </div>
+            <button className="btn" type="submit" disabled={busy || !value.trim() || !received}>
+              Найти и удалить
+            </button>
+          </form>
+          {ask && (
+            <Banner kind="warn">
+              Удалить все заявки с этим контактом? Это нельзя отменить.
+              <span className="row" style={{ marginTop: 10 }}>
+                <button className="btn danger sm" type="button" disabled={busy} onClick={() => void run()}>
+                  Да, удалить
+                </button>
+                <button className="btn sm" type="button" disabled={busy} onClick={() => setAsk(false)}>
+                  Отмена
+                </button>
+              </span>
+            </Banner>
+          )}
+          {error !== null && <Banner kind="crit">{leadErrorText(error)}</Banner>}
+        </div>
+      </details>
     </section>
   );
 }
@@ -566,11 +574,11 @@ export default function Leads() {
       {state === "loading" && <LoadingBlock rows={4} label="Загружаем заявки" />}
       {state === "error" && <ErrorState title="Не удалось загрузить заявки" hint={leadErrorText(error)} onRetry={() => void load()} />}
       {(state === "ready" || (state === "loading" && consent)) && (
-        <div className="row" role="tablist" aria-label="Разделы заявок аудита">
+        <div className="tabs" role="tablist" aria-label="Разделы заявок аудита">
           {(["work", "settings"] as const).map((id) => {
             const active = settings === (id === "settings");
             return (
-              <button key={id} type="button" className={active ? "btn admin" : "btn"} role="tab"
+              <button key={id} type="button" role="tab"
                 id={`leads-tab-${id}`} aria-controls={`leads-${id}`} aria-selected={active} tabIndex={active ? 0 : -1}
                 disabled={navigationBusy}
                 onClick={() => switchTab(id === "settings")}
@@ -589,21 +597,18 @@ export default function Leads() {
       )}
       {state === "ready" && !settings && (
         <section className="stack" role="tabpanel" id="leads-work" aria-labelledby="leads-tab-work">
-          <div className="panel-title" style={{ marginBottom: 0 }}>
-            <h2 id="leads-list-h">Заявки</h2>
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <div className="seg" role="group" aria-label="Вид заявок">
+              <button type="button" aria-pressed={!board}
+                disabled={navigationBusy} onClick={() => switchView(false)}>Список</button>
+              <button type="button" aria-pressed={board}
+                disabled={navigationBusy} onClick={() => switchView(true)}>Доска</button>
+            </div>
             {counts && (
               <span className="small faint">
                 Всего {counts.total}: новых {counts.new}, в работе {counts.in_work}, обработанных {counts.done}
               </span>
             )}
-          </div>
-          <div className="row" style={{ justifyContent: "space-between" }}>
-            <div className="row" role="group" aria-label="Вид заявок" style={{ gap: 6 }}>
-              <button type="button" className={board ? "btn sm" : "btn sm admin"} aria-pressed={!board}
-                disabled={navigationBusy} onClick={() => switchView(false)}>Список</button>
-              <button type="button" className={board ? "btn sm admin" : "btn sm"} aria-pressed={board}
-                disabled={navigationBusy} onClick={() => switchView(true)}>Доска</button>
-            </div>
             {!board && (
               <div className="row">
                 <label htmlFor="leads-filter">Показать</label>
@@ -630,8 +635,8 @@ export default function Leads() {
           ) : items.length === 0 ? (
             <EmptyState title="Нет данных">{(sales && (query.owner || query.due || query.result)) || (counts && counts.total > 0) ? "По этому условию заявок нет." : "Заявок пока нет: сбор контактов выключен или никто не оставил контакт."}</EmptyState>
           ) : (
-            <div className="table-wrap">
-              <table className="t">
+            <div className="table-wrap cards-sm">
+              <table className="t t-cards">
                 <thead>
                   <tr>
                     <th>Когда</th>
@@ -645,12 +650,12 @@ export default function Leads() {
                 <tbody>
                   {rows.map(({ lead: l, details, contact, expiry, actions }) => (
                     <tr key={l.id}>
-                      <td className="nowrap">{fmtDateTime(l.lead_at)}</td>
-                      <td>{l.domain}{details}</td>
-                      <td>{contact}</td>
-                      <td>{l.status ? <Badge tone={l.status === "new" ? "accent" : l.status === "done" ? "ok" : "warn"}>{STATUS_LABEL[l.status]}</Badge> : "нет данных"}</td>
-                      <td className="nowrap small">{expiry}</td>
-                      <td>{actions}</td>
+                      <td data-label="Когда" className="nowrap">{fmtDateTime(l.lead_at)}</td>
+                      <td data-label="Сайт">{l.domain}{details}</td>
+                      <td data-label="Контакт">{contact}</td>
+                      <td data-label="Статус">{l.status ? <Badge tone={l.status === "new" ? "accent" : l.status === "done" ? "ok" : "warn"}>{STATUS_LABEL[l.status]}</Badge> : "нет данных"}</td>
+                      <td data-label="Хранится до" className="nowrap small">{expiry}</td>
+                      <td className="wide" data-label="Действия">{actions}</td>
                     </tr>
                   ))}
                 </tbody>

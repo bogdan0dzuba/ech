@@ -83,31 +83,35 @@ function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "ow
 afterEach(() => vi.useRealTimers());
 
 describe("План оптимизации", () => {
-  it("таблица: срочность, что, где, что сделать, кто исправит, источник и дата", async () => {
+  it("список: срочность, что, где, что сделать, кто исправит, источник и дата", async () => {
     show();
-    const table = await screen.findByRole("table", { name: "План оптимизации" });
-    const row = table.querySelector('[data-item="broken_links"]') as HTMLElement;
+    const list = await screen.findByRole("list", { name: "Что исправить" });
+    const row = list.querySelector('[data-item="broken_links"]') as HTMLElement;
     expect(within(row).getByText("Срочно")).toBeTruthy();
     expect(within(row).getByText("/old (страницы нет, код 404), ссылки с /, /a")).toBeTruthy();
     expect(within(row).getByText("Исправить ссылку или вернуть страницу.")).toBeTruthy();
     expect(within(row).getByText("Вы вручную в админке сайта")).toBeTruthy();
-    expect(within(row).getByText("Обход сайта Echo AI")).toBeTruthy();
-    expect(within(row).getByText("15.12.2026")).toBeTruthy();
+    expect(within(row).getByText("Обход сайта Echo AI, 15.12.2026")).toBeTruthy();
+    // срочное раскрыто сразу, остальное по нажатию, но его срочность видна в строке
+    expect(row.querySelector("details")!.open).toBe(true);
+    const later = list.querySelector('[data-item="lang_missing"]') as HTMLElement;
+    expect(later.querySelector("details")!.open).toBe(false);
+    expect(within(later.querySelector("summary")!).getByText("Можно позже")).toBeTruthy();
     expect(screen.getByTestId("plan-summary").textContent).toContain("Найдено пунктов: 2 (срочно: 1, важно: 0, можно позже: 1)");
   });
 
   it("пункт под безопасную правку: в видимом тексте только материалы Echo AI, не вся страница", async () => {
     const it1 = item({ id: "title_missing", title: "Нет заголовка", adapter: { fits: true, available: false, note: "заметка" } });
     show({ getSitePlan: vi.fn().mockResolvedValue(state({ plan: plan({ items: [it1] }) })) });
-    const table = await screen.findByRole("table", { name: "План оптимизации" });
-    const row = table.querySelector('[data-item="title_missing"]') as HTMLElement;
+    const list = await screen.findByRole("list", { name: "Что исправить" });
+    const row = list.querySelector('[data-item="title_missing"]') as HTMLElement;
     expect(row.textContent).toContain("Для материалов, опубликованных Echo AI, подойдет безопасная правка (пока не включена)");
     expect(within(row).getByRole("link", { name: "безопасная правка" }).getAttribute("href")).toBe("/edit");
   });
 
   it("проверки без данных названы словами, не «в порядке»", async () => {
     show();
-    await screen.findByRole("table");
+    await screen.findByRole("list", { name: "Что исправить" });
     const li = document.querySelector('[data-check="speed_pagespeed"]') as HTMLElement;
     expect(li.dataset.status).toBe("no_data");
     expect(li.textContent).toContain("Нет данных");
@@ -122,12 +126,12 @@ describe("План оптимизации", () => {
     expect(screen.getByText(/Страниц проверено: 100 из 340/)).toBeTruthy();
   });
 
-  it("сайт недоступен: баннер «данных нет», таблицы нет", async () => {
+  it("сайт недоступен: баннер «данных нет», списка нет", async () => {
     const bad = state({ retry_at: "2020-01-01T00:00:00Z", plan: plan({ status: "no_data", reason: "Сайт закрыт проверкой от ботов", items: [], totals: { items: 0, high: 0, medium: 0, low: 0, checks: 0, ok: 0, no_data: 0 } }) });
     show({ getSitePlan: vi.fn().mockResolvedValue(bad) });
     expect(await screen.findByText(/Сайт проверить не удалось\. Сайт закрыт проверкой от ботов/)).toBeTruthy();
     expect(screen.getByText(/Данных нет: это не оценка сайта\. Повторим проверку сами в ближайшие минуты\./)).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Что исправить" })).toBeNull();
     expect(screen.queryByText("Замечаний не найдено.")).toBeNull();
   });
 
@@ -138,9 +142,9 @@ describe("План оптимизации", () => {
 
   it("не показывает обещаний позиций и трафика", async () => {
     show();
-    await screen.findByRole("table");
+    await screen.findByRole("list", { name: "Что исправить" });
     const text = document.body.textContent ?? "";
-    expect(text).toContain("План не обещает позиций и трафика");
+    expect(text).toContain("План не обещает ни позиций, ни трафика");
     expect(text).not.toMatch(/гарантир|вырастет|поднимет в топ/i);
   });
 
@@ -158,13 +162,13 @@ describe("План оптимизации", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5100);
     });
-    expect(await screen.findByRole("table", { name: "План оптимизации" })).toBeTruthy();
+    expect(await screen.findByRole("list", { name: "Что исправить" })).toBeTruthy();
     expect(getSitePlan).toHaveBeenCalledTimes(2);
   });
 
   it("участник без роли владельца видит план, но кнопки запуска нет", async () => {
     const api = show({}, "member");
-    await screen.findByRole("table");
+    await screen.findByRole("list", { name: "Что исправить" });
     await waitFor(() => expect(screen.getByText("Запускает проверку только владелец клиента.")).toBeTruthy());
     expect(screen.queryByRole("button", { name: /Проверить/ })).toBeNull();
     expect(api.runSitePlan).not.toHaveBeenCalled();

@@ -7,6 +7,7 @@ import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { retryText } from "../analysis";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, sentence } from "../ui/kit";
+import "./Settings.css";
 import { planErrorText, PRIORITY, ROLE, stopText, whereText } from "./sitePlanModel";
 
 const POLL_MS = 5000;
@@ -17,52 +18,57 @@ const COVER: Record<PlanCoverage["status"], { label: string; tone?: "ok" | "warn
   no_data: { label: "Нет данных" },
 };
 
+/** Замечание строкой: название и срочность сразу, подробности по нажатию. Срочное раскрыто. */
 function ItemRow({ item }: { item: PlanItem }) {
   const p = PRIORITY[item.priority];
   const where = whereText(item);
   return (
-    <tr data-item={item.id} data-priority={item.priority}>
-      <td>
-        <Badge tone={p.tone}>{p.label}</Badge>
-        {item.kind === "recommendation" && (
-          <div className="small muted" style={{ marginTop: 4 }}>
-            Рекомендация
-          </div>
-        )}
-      </td>
-      <td>
-        <strong>{item.title}</strong>
-        <div className="small">{item.what}</div>
-        {item.why && <div className="small muted">{item.why}</div>}
-      </td>
-      <td>
-        {where.shown.length === 0 ? (
-          <span className="small muted">весь сайт</span>
-        ) : (
-          <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>
-            {where.shown.map((w) => (
-              <li key={w}>{w}</li>
-            ))}
-          </ul>
-        )}
-        {where.more > 0 && <div className="small muted">и еще: {where.more}</div>}
-      </td>
-      <td>
-        <div className="small">{item.fix}</div>
-      </td>
-      <td>
-        <div className="small">{item.fix_by.length ? item.fix_by.map((r) => ROLE[r]).join("; ") : "нет данных"}</div>
-        {item.adapter.fits && (
-          <div className="small muted" title={item.adapter.note ?? undefined}>
-            Для материалов, опубликованных Echo AI, подойдет <Link to="/edit">безопасная правка</Link> ({item.adapter.available ? "включена" : "пока не включена"}); остальные страницы исправляете вы или разработчик
-          </div>
-        )}
-      </td>
-      <td>
-        <div className="small">{item.source.name}</div>
-        <div className="small muted">{item.source.checked_at ? fmtDate(item.source.checked_at) : "дата неизвестна"}</div>
-      </td>
-    </tr>
+    <li className="set-item" data-item={item.id} data-priority={item.priority}>
+      <details className="set-row" open={item.priority === "high"}>
+        <summary className="set-head">
+          <span className="set-name">{item.title}</span>
+          <span className="set-value"><Badge tone={p.tone}>{p.label}</Badge></span>
+        </summary>
+        <div className="set-body">
+          <dl className="plan-dl">
+            <div>
+              <dt>Что найдено</dt>
+              <dd>
+                {item.kind === "recommendation" && <span className="muted">Рекомендация. </span>}
+                {item.what}
+                {item.why && <div className="muted">{item.why}</div>}
+              </dd>
+            </div>
+            <div>
+              <dt>Где</dt>
+              <dd>
+                {where.shown.length === 0 ? <span className="muted">весь сайт</span> : where.shown.map((w) => <div key={w}>{w}</div>)}
+                {where.more > 0 && <div className="muted">и еще: {where.more}</div>}
+              </dd>
+            </div>
+            <div>
+              <dt>Что сделать</dt>
+              <dd>{item.fix}</dd>
+            </div>
+            <div>
+              <dt>Кто исправит</dt>
+              <dd>
+                <span>{item.fix_by.length ? item.fix_by.map((r) => ROLE[r]).join("; ") : "нет данных"}</span>
+                {item.adapter.fits && (
+                  <div className="muted" title={item.adapter.note ?? undefined}>
+                    Для материалов, опубликованных Echo AI, подойдет <Link to="/edit">безопасная правка</Link> ({item.adapter.available ? "включена" : "пока не включена"}); остальные страницы исправляете вы или разработчик
+                  </div>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Источник</dt>
+              <dd>{item.source.name}, {item.source.checked_at ? fmtDate(item.source.checked_at) : "дата неизвестна"}</dd>
+            </div>
+          </dl>
+        </div>
+      </details>
+    </li>
   );
 }
 
@@ -72,7 +78,7 @@ function Plan({ state }: { state: SitePlanState }) {
   const t = plan.totals;
   const again = retryText(state.retry_at);
   return (
-    <div className="stack-lg">
+    <div className="stack-lg set">
       {state.outdated && (
         <Banner kind="warn">
           Адрес сайта в кабинете изменился после этой проверки. План относится к прежнему адресу {plan.site_url ?? "нет данных"}: запустите проверку заново.
@@ -98,25 +104,12 @@ function Plan({ state }: { state: SitePlanState }) {
         </>
       )}
       {plan.items.length > 0 && (
-        <div className="table-wrap">
-          <table className="t" aria-label="План оптимизации">
-            <thead>
-              <tr>
-                <th>Срочность</th>
-                <th>Что найдено</th>
-                <th>Где</th>
-                <th>Что сделать</th>
-                <th>Кто исправит</th>
-                <th>Источник, дата</th>
-              </tr>
-            </thead>
-            <tbody>
-              {plan.items.map((i) => (
-                <ItemRow key={i.id} item={i} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <section className="set-group" aria-labelledby="plan-items">
+          <h2 id="plan-items" className="set-title">Что исправить</h2>
+          <ul className="set-list plan-items" aria-labelledby="plan-items">
+            {plan.items.map((i) => <ItemRow key={i.id} item={i} />)}
+          </ul>
+        </section>
       )}
       {plan.coverage.length > 0 && (
         <details className="card">
@@ -194,10 +187,7 @@ export default function SitePlan() {
 
   return (
     <>
-      <PageHead
-        title="План оптимизации"
-        sub="Что на сайте мешает поиску, где именно, почему и кто может это исправить. Сайт только читается, ничего на нем не меняется."
-      />
+      <PageHead title="План оптимизации" />
       {view.status === "loading" && <LoadingBlock rows={4} />}
       {view.status === "error" && <ErrorState title="Не удалось загрузить страницу" hint={errorText(view.error)} onRetry={() => void load()} />}
       {data && (
@@ -217,7 +207,7 @@ export default function SitePlan() {
           ) : (
             <div className="card stack">
               <p className="small">
-                Сайт: <strong>{data.site}</strong>. План не обещает позиций и трафика: это список найденных технических замечаний.
+                Сайт: <strong>{data.site}</strong>. Сайт только читается, ничего на нем не меняется.
               </p>
               {running && <Banner kind="info">Идет проверка сайта, обычно до нескольких минут. Страница обновится сама.</Banner>}
               {!owner && <Banner kind="info">Запускает проверку только владелец клиента.</Banner>}

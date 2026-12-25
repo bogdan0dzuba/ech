@@ -168,8 +168,8 @@ export function foundProblems(s: Pick<HealthSource, "items">): string {
     .join(" · ");
 }
 
-/** «Нет данных», за которым стоит неполадка или шаг человека: сайт не открылся, его нет в поиске, проверен другой адрес, карту не дали отправить. */
-const TROUBLE_REASONS = new Set(["site_unreachable", "wm_not_indexed", "other_site", "sitemap_permission_missing"]);
+/** «Нет данных», за которым стоит неполадка или шаг человека: сайт не открылся, его нет в поиске, проверен другой адрес. */
+const TROUBLE_REASONS = new Set(["site_unreachable", "wm_not_indexed", "other_site"]);
 
 /** Строка, на которую надо посмотреть: сбой, старые числа, найденная проблема, статьи не в поиске или шаг человека. Google подключают по желанию. */
 export function needsLook(s: HealthSource): boolean {

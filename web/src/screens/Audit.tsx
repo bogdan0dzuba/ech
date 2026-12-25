@@ -225,7 +225,7 @@ export default function Audit() {
   };
   return (
     <>
-      <PageHead title="Аудит сайта" sub="Бесплатная проверка сайта: что мешает индексации и что поправить в первую очередь. Ничего не обещаем про позиции и трафик: это состояние сайта на день проверки." />
+      <PageHead title="Аудит сайта" sub="Состояние сайта на день проверки. Позиции и трафик не обещаем." />
       <div className="stack-lg">
         {q.status === "loading" && <LoadingBlock rows={3} label="Загружаем отчеты" />}
         {q.status === "error" && <ErrorState title="Не удалось загрузить отчеты" hint={auditErrorText(q.error)} onRetry={q.retry} />}

@@ -299,6 +299,21 @@ describe("список статей", () => {
     expect(screen.getByText("Такой статьи нет")).toBeTruthy();
   });
 
+  it("запрос из «В работе» виден и в «Черновиках» с одной статьей: его можно стереть", async () => {
+    show([a("d", "draft", "Кровля"), a("p", "approved", "Вентиляция")]);
+    await userEvent.type(await screen.findByLabelText("Найти статью по названию"), "вент");
+    await userEvent.click(screen.getByRole("tab", { name: "Черновики" }));
+    expect(await screen.findByText("Измените запрос.")).toBeTruthy();
+    await userEvent.clear(screen.getByLabelText("Найти статью по названию"));
+    expect(screen.getByText("Кровля")).toBeTruthy();
+  });
+
+  it("ближайший выход: снятая и отклоненная после тех, что выйдут", async () => {
+    show([{ ...a("w", "withdrawn", "Снятая"), publish_at: "2026-10-01T09:00:00Z" }, { ...a("s", "scheduled", "Выйдет"), publish_at: "2027-01-02T09:00:00Z" }]);
+    await userEvent.selectOptions(await screen.findByLabelText("Порядок"), "date");
+    expect([...document.querySelectorAll(".arow-title")].map((e) => e.textContent)).toEqual(["Выйдет", "Снятая"]);
+  });
+
   it("вкладка публикаций открывает список, возвращение сохраняет согласование", async () => {
     show([a("a2", "in_review", "Ждет решения статья")]);
     await userEvent.click(await screen.findByRole("tab", { name: "Опубликованы" }));

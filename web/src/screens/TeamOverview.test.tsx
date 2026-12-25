@@ -93,7 +93,9 @@ describe("список статей команды", () => {
     expect(screen.getByRole("link", { name: "Открыть: Дзен, «Старая»" }).getAttribute("href")).toBe("https://dzen.ru/a/1");
     expect(screen.getByRole("link", { name: "Открыть: Сайт, «Старая»" }).getAttribute("href")).toBe("https://work.example/o");
     expect(screen.queryByRole("link", { name: /ВКонтакте/ })).toBeNull();
-    expect(screen.getByText("ВКонтакте", { selector: "span.place-tag" })).toBeTruthy();
+    expect(screen.getByText("ВКонтакте · без ссылки", { selector: "span.place-tag" })).toBeTruthy();
+    const tags = screen.getByRole("list", { name: "Где вышла «Старая»" });
+    expect([...tags.querySelectorAll("a")].map((e) => e.firstChild?.textContent)).toEqual(["Сайт", "Дзен"]); // сайт первым, как у кнопок
     expect(screen.getByText("Вышла 01.12.2026")).toBeTruthy();
     expect(screen.getByText("По плану 02.01.2027")).toBeTruthy();
     expect(screen.getByText("Дата: 01.12.2026")).toBeTruthy();
@@ -123,6 +125,10 @@ describe("список статей команды", () => {
     expect(screen.getByRole("link", { name: "Открыть: Дзен, «Старая»" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "К статьям" }));
     expect(titles()).toEqual(["Старая"]);
+    teamOverview.mockRejectedValueOnce(new Error("network"));
+    await returnToTab();
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(titles()).toEqual(["Старая"])); // сбой связи отбор не сбрасывает
     teamOverview.mockResolvedValue({ ...many, articles: many.articles.map((a) => ({ ...a, places: undefined })) });
     await returnToTab();
     await waitFor(() => expect(titles()).toHaveLength(5));

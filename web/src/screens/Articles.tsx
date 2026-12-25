@@ -108,7 +108,9 @@ export default function Articles() {
   const found = pool.filter((a) => titleHas(a.title, query));
   const shown = found.filter((a) => drafts || f.match(a));
   if (sort === "title") shown.sort(byTitle);
-  if (sort === "date") shown.sort((a, b) => byDate(a.publish_at, b.publish_at, "old"));
+  // Снятая и отклоненная не выйдут: они после тех, у кого выход впереди.
+  const out = (a: ArticleSummary) => Number(a.status === "withdrawn" || a.status === "rejected");
+  if (sort === "date") shown.sort((a, b) => out(a) - out(b) || byDate(a.publish_at, b.publish_at, "old"));
   const sub = hold
     ? {
       scheduled: "История статей и их статусы сохранены до начала работ.",
@@ -136,13 +138,13 @@ export default function Articles() {
         {problem && <Banner kind="crit">{problem}</Banner>}
       </section>}
       {pool.length > 0 && <ListTools>
-        {pool.length > 1 && <FindAndSort query={query} onQuery={setQuery} sort={sort} sorts={SORTS} onSort={setSort} />}
+        {(pool.length > 1 || query) && <FindAndSort query={query} onQuery={setQuery} sort={sort} sorts={SORTS} onSort={setSort} />}
         {!drafts && <PickRow label="Статус статьи" value={selected} onChange={setFilter}
           options={FILTERS.map((x) => ({ id: x.id, label: hold && x.id === "review" ? "На согласовании" : x.label, count: found.filter((a) => x.match(a)).length }))} />}
       </ListTools>}
       {shown.length === 0 ? (
         <EmptyState title={query.trim() && pool.length ? "Такой статьи нет" : drafts ? "Доступных черновиков пока нет" : items.length === 0 ? "В работе пока нет статей" : "Нет статей с таким статусом"}>
-          {query.trim() && pool.length ? "Измените запрос или выберите другой статус." : drafts ? "Утвержденные материалы доступны во вкладке «В работе»." : items.length === 0 ? !hold && "Новые статьи появятся здесь до выхода. Вышедшие смотрите во вкладке «Опубликованы»." : "Выберите другой статус."}
+          {query.trim() && pool.length ? drafts ? "Измените запрос." : "Измените запрос или выберите другой статус." : drafts ? "Утвержденные материалы доступны во вкладке «В работе»." : items.length === 0 ? !hold && "Новые статьи появятся здесь до выхода. Вышедшие смотрите во вкладке «Опубликованы»." : "Выберите другой статус."}
         </EmptyState>
       ) : (
         <section className="alist article-work-list" aria-label="Статьи">

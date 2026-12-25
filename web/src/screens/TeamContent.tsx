@@ -44,14 +44,15 @@ const GROUPS: { id: Group; label: string; statuses: string[] }[] = [
 const groupOf = (a: TeamArticleSummary): Group => GROUPS.find((g) => g.statuses.includes(a.status))?.id ?? "other";
 
 type Sort = "new" | "old" | "title";
-interface Filters { group: Group | "all"; channel: string; query: string; sort: Sort }
-const NO_FILTERS: Filters = { group: "all", channel: "all", query: "", sort: "new" };
+export interface Filters { group: Group | "all"; channel: string; query: string; sort: Sort }
+export const NO_FILTERS: Filters = { group: "all", channel: "all", query: "", sort: "new" };
 
 function Places({ article }: { article: TeamArticleSummary }) {
-  if (!article.places?.length) return null;
+  const places = article.places ?? [];
+  if (!places.length) return null;
   return (
     <ul className="place-tags" aria-label={`Где вышла «${article.title}»`}>
-      {article.places.map((p) => <li key={p.channel}><PlaceTag channel={p.channel} url={p.url} title={article.title} /></li>)}
+      {channelsOf(places.map((p) => p.channel)).map((c) => <li key={c}><PlaceTag channel={c} url={places.find((p) => p.channel === c)?.url ?? null} title={article.title} /></li>)}
     </ul>
   );
 }
@@ -148,15 +149,16 @@ export interface TeamPlace {
   article: string | null;
 }
 
-/** Просмотр статей общего сайта без действий владельца. Открытое место хранит родитель: оно переживает повторную проверку доступа. */
-export function TeamContent({ data, place, onPlace, children }: {
+/** Просмотр статей общего сайта без действий владельца. Открытое место и отбор хранит родитель: они переживают повторную проверку доступа. */
+export function TeamContent({ data, place, onPlace, filters, onFilters, children }: {
   data: Awaited<ReturnType<Api["teamOverview"]>>;
   place: TeamPlace;
   onPlace: (place: TeamPlace) => void;
+  filters: Filters;
+  onFilters: (filters: Filters) => void;
   children?: ReactNode;
 }) {
   const { view, article: selected } = place;
-  const [filters, setFilters] = useState(NO_FILTERS); // живут здесь: возврат из статьи не сбрасывает отбор
   const open = (id: string) => onPlace({ view: "articles", article: id });
   const change = (next: TeamPlace["view"]) => onPlace({ view: next, article: null });
   const available = selected !== null && data.articles.some((a) => a.id === selected);
@@ -180,7 +182,7 @@ export function TeamContent({ data, place, onPlace, children }: {
       )}
       {view === "articles" && (selected && available
         ? <ArticleDetail key={`${data.id}:${selected}`} projectId={data.id} articleId={selected} onBack={() => change("articles")} />
-        : <ArticleList articles={data.articles} filters={filters} onFilters={setFilters} onOpen={open} />)}
+        : <ArticleList articles={data.articles} filters={filters} onFilters={onFilters} onOpen={open} />)}
     </div>
   );
 }

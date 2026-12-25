@@ -9,7 +9,6 @@ import { KpiRow, KpiTile } from "../ui/KpiTile";
 import { Segmented } from "../ui/Segmented";
 import { Badge, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import "../styles/articles.css";
-import { safeHttps } from "./ManualPublishing";
 import ArticleCard from "./articles/ArticleCard";
 import { byDate, byTitle, channelName, channelsOf, FindAndSort, ListTools, PickRow, PlaceTag, titleHas } from "./articles/ListTools";
 import { cell, fmtInt, fmtPos, indexShort, SPAN_TEXT, systemState, SYSTEM_LABEL, totals, windowOf, type Cell, type Span, type System } from "./articles/cardView";
@@ -202,7 +201,6 @@ export function PublishedList() {
             <label>Дата выхода с <input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
             <label>Дата выхода по <input className="input" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
           </div>
-          {datesInvalid && <p role="alert">Дата начала должна быть не позже даты окончания.</p>}
           <p className="small muted">Даты по Москве. Итоги выше по всем публикациям, фильтры меняют только список.</p>
           <div className="article-visits" role="group" aria-label="Визиты из поиска по данным Метрики">
             <strong>Визиты из поиска на сайт</strong>
@@ -241,7 +239,7 @@ export function PublishedList() {
           <span className="num">Позиция</span>
           <span />
         </div>
-        {datesInvalid ? null : waitingForVisits ? <p className="small">{visitError || visits?.status === "no_data" ? "Фильтр визитов недоступен. Очистите минимум или повторите загрузку." : "Ждем данные для фильтра визитов."}</p> : ordered.length === 0 && <p className="small">По выбранным условиям публикаций нет.</p>}
+        {datesInvalid ? <p role="alert" className="alist-empty">Дата начала должна быть не позже даты окончания.</p> : waitingForVisits ? <p className="small">{visitError || visits?.status === "no_data" ? "Фильтр визитов недоступен. Очистите минимум или повторите загрузку." : "Ждем данные для фильтра визитов."}</p> : ordered.length === 0 && <p className="small">По выбранным условиям публикаций нет.</p>}
         <ul className="arows" aria-label="Вышедшие материалы">
           {[...groups.entries()].map(([articleId, publications]) => {
             const title = publications[0].title;
@@ -264,7 +262,7 @@ export function PublishedList() {
                       <div className="arow-main">
                         <div className="place-line small muted">
                           <PlaceTag channel={it.channel} url={it.url} title={title} />
-                          <span>{fmtDate(it.published_at)}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}{!safeHttps(it.url) && " · ссылка не указана"}</span>
+                          <span>{fmtDate(it.published_at)}{it.host ? ` · ${it.host}` : ""}{it.manual ? " · вручную" : ""}</span>
                           {it.withdrawn && <Badge tone="warn">Снята у нас</Badge>}
                         </div>
                         {visitsEnabled && <div className="small muted">Визиты из поиска: {visitCount(it) === null ? "нет данных" : fmtInt(visitCount(it)!)}</div>}

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, update
 
-from echo_api import alerts, mail, mfa, projects, totp
+from echo_api import alerts, mail, mfa, projects, team_project, totp
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import (
@@ -526,8 +526,8 @@ def test_team_article_places_are_only_published_and_own(boss, db, gw):
     c = db.get(Client, uuid.UUID(pid))
 
     def channel(client, art, name, status, url):
-        variant = ArticleVariant(client_id=client.id, article_id=art.id, channel=name, body="Анонс", body_sha256="b" * 64,
-                                 content_sha256=art.content_sha256)
+        variant = ArticleVariant(client_id=client.id, article_id=art.id, channel=name, body="Анонс",
+                                 body_sha256="b" * 64, content_sha256=art.content_sha256)
         db.add(variant)
         db.flush()
         db.add(Publication(client_id=client.id, article_id=art.id, variant_id=variant.id, channel=name, status=status,
@@ -552,6 +552,8 @@ def test_team_article_places_are_only_published_and_own(boss, db, gw):
     assert seen["Первая"][1]["url"] == "https://vk.com/wall-1_1" and seen["Первая"][1]["published_at"]
     assert [p["channel"] for p in seen["Вторая"]] == ["site"]
     assert seen["Черновик"] == []
+    assert set(team_project.article_places(db, c.id)) == {first.id, second.id}  # чужих строк нет и в самой выборке
+    assert set(team_project.article_places(db, c.id, second.id)) == {second.id}
     for art in (first, second, draft):
         detail = admin.get(f"/api/projects/team/{pid}/articles/{art.id}").json()
         assert detail["places"] == seen[detail["title"]]

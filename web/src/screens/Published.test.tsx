@@ -35,11 +35,11 @@ describe("вышедшие материалы", () => {
     });
     expect(await screen.findByText("Расчет воздухообмена")).toBeTruthy();
     expect(screen.getByText(/10\.12\.2026 · v\.example · вручную/)).toBeTruthy();
-    expect(screen.getByText(/нет данных · вручную · ссылка не указана/)).toBeTruthy(); // даты нет: так и пишем
+    expect(screen.getByText(/нет данных · вручную/)).toBeTruthy(); // даты нет: так и пишем
     const links = (screen.getAllByRole("link") as HTMLAnchorElement[]).filter((link) => link.href.startsWith("https://"));
     expect(links).toHaveLength(1);
     expect(links[0].href).toBe("https://v.example/raschet/");
-    expect(screen.getByText("Дзен", { selector: "span.place-tag" })).toBeTruthy(); // метка без ссылки
+    expect(screen.getByText("Дзен · без ссылки", { selector: "span.place-tag" })).toBeTruthy(); // метка без ссылки
     expect(screen.getByText("Снята у нас")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/позици(я|и) [0-9]|трафик: [0-9]|клики [0-9]/i);
   });

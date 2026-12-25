@@ -13,11 +13,11 @@ export function channelsOf(found: Iterable<string>): string[] {
   return [...new Set(found)].sort((a, b) => at(a) - at(b) || a.localeCompare(b));
 }
 
-/** Метка площадки. Есть адрес: ссылка на саму публикацию. Адрес не https: просто метка, с пояснением. */
+/** Метка площадки: ссылка на саму публикацию. Адреса https нет: просто метка, и это на ней написано. */
 export function PlaceTag({ channel, url, title }: { channel: string; url: string | null; title: string }) {
   const name = channelName(channel);
   const href = safeHttps(url);
-  if (!href) return <span className="place-tag" title="Ссылка не указана">{name}</span>;
+  if (!href) return <span className="place-tag">{name} · без ссылки</span>;
   return (
     <a className="place-tag" href={href} target="_blank" rel="noopener noreferrer" aria-label={`Открыть: ${name}, «${title}»`}>
       {name}<span aria-hidden="true">↗</span>

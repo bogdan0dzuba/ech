@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 import sales_data as sd
 import wordstat_keys as wk
@@ -75,6 +76,26 @@ class SalesDataTests(unittest.TestCase):
         self.assertIn("без изменений", self.run_main("deliver", "--json", path)[1])
         files = self.git("ls-tree", "-r", "--name-only", "main", cwd=self.root / "origin.git").split()
         self.assertEqual(files, ["new.txt", f"sales/{N}/data.json", f"sales/{N}/order.json"])
+
+    def test_compare_takes_key_from_environment_and_writes_its_own_file(self):
+        path = self.root / "request.json"
+        args = ["request", "--repo", str(self.repo), "--order", N, "--out", str(path), "--compare"]
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.dict(sd.os.environ, {"YANDEX_AI_API_KEY": ""}):
+            self.assertEqual(sd.main(args), 1)
+        self.assertFalse(path.exists())
+        with redirect_stdout(out), mock.patch.dict(sd.os.environ, {"YANDEX_AI_API_KEY": "тайна\n"}):
+            self.assertEqual(sd.main(args), 0)
+        self.assertNotIn("тайна", out.getvalue())
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                         {"order": {"schema": 1, "domain": "shop-a.example", "order": N}, "key": "тайна"})
+        data = {"schema": 1, "order": N, "stop": [], "spent": 5, "error": "", "compare": [{"key": "вопрос", "state": "done"}]}
+        self.assertEqual(sd.deliver(self.repo, data, N, compare=True), "записано, ответы 1 из 1")
+        files = self.git("ls-tree", "-r", "--name-only", "main", cwd=self.root / "origin.git").split()
+        self.assertEqual(files, [f"sales/{N}/compare.json", f"sales/{N}/order.json"])
+        for bad, compare in ((data, False), (DATA, True)):
+            with self.subTest(compare=compare), self.assertRaises(wk.Refuse):
+                sd.deliver(self.repo, bad, N, compare=compare)
 
     def test_stop_is_saved_and_red(self):
         path = self.root / "answer.json"

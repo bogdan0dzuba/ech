@@ -38,7 +38,7 @@ export function windowText(w: ResultWindow, fmtDate: (iso: string | null | undef
     case "pending": return w.ready_on ? `Ждем окончательных данных, будут с ${fmtDate(w.ready_on)}` : "Еще не получено, собираем раз в сутки";
     case "error": return "Не удалось получить данные, повторим";
     case "too_early": return "Рано судить";
-    case "support_hidden": return "Скрыто в режиме поддержки";
+    case "support_hidden": return "Видит только тот, кто ведет сайт";
     default: return REASON[w.reason ?? ""] ?? "Нет данных";
   }
 }

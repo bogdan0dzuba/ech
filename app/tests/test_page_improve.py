@@ -911,7 +911,7 @@ def test_support_does_not_learn_which_pages_are_weak(st, web):
     st.db.commit()
     sign_in(web)
     assert web.get("/api/site/page-edit", headers=H).json()["edits"][0]["auto"] is True
-    cur = type("Cur", (), {"support": object(), "client": type("Client", (), {"id": st.cid})})
+    cur = type("Cur", (), {"support": object(), "outsider": True, "client": type("Client", (), {"id": st.cid})})
     app.dependency_overrides[current] = lambda: cur
     try:
         assert web.get("/api/site/page-edit", headers=H).json()["edits"][0]["auto"] is False

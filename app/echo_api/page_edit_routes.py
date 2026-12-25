@@ -85,7 +85,7 @@ def _run(cur: Current, db: Session, fn, **kw):
 @router.get("")
 def get_page_edit(cur: Current = Depends(current), db: Session = Depends(get_db)):
     out = pe.view(db, cur.client.id)
-    if cur.support is not None:  # какие страницы слабые, вывод по числам Google: поддержка не видит (решение 110)
+    if cur.outsider:  # какие страницы слабые, вывод по числам Google: поддержка не видит (решение 110)
         out["edits"] = [{**e, "auto": False} for e in out["edits"]]
     return out
 

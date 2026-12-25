@@ -208,7 +208,7 @@ const SOURCE_REASON: Record<"google_search" | "metrika", Record<string, string>>
     no_permission: "Нет права читать Search Console: выдайте его при входе в Google.",
     no_site: "Сайт в Search Console не выбран.",
     start_before_history: "Search Console хранит около 16 месяцев: «С начала» длиннее не читается.",
-    support_hidden: "Числа Google в режиме поддержки не показываются.",
+    support_hidden: "Числа Google видит только тот, кто ведет сайт.",
   },
   metrika: {
     not_connected: "Яндекс не подключен.",

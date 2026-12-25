@@ -150,6 +150,14 @@ describe("настройки: способы входа", () => {
     expect(row("my-sites")).toBeNull();
   });
 
+  it("в чужом кабинете нет отключения и удаления сайта", async () => {
+    await show({ ...yandexUser, platform_role: "admin", membership_role: "member", view_only: true });
+    expect(screen.queryByText("Отключение и удаление")).toBeNull();
+    cleanup();
+    await show(yandexUser);
+    expect(screen.getByText("Отключение и удаление")).toBeTruthy();
+  });
+
   it("участнику отзыв доступа к Яндексу не показан", async () => {
     const connected = { provider: "yandex" as const, status: "connected" as const, scopes: [], checked_at: null, updated_at: "2026-12-21T10:00:00Z" };
     await show({ ...yandexUser, membership_role: "member", connections: [connected] });

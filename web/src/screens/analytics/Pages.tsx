@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import type { MetricPeriod } from "../../api/types";
-import { useTeam } from "../../auth/session";
+import { useSessionOptional, useTeam } from "../../auth/session";
 import { EmptyState } from "../../ui/kit";
 import { PERIOD_LABEL } from "../analyticsModel";
 import { PageEditPanel, type EditRequest } from "../PageEdit";
@@ -23,6 +23,8 @@ const TOOLS = "team-tools";
  */
 export function Pages({ period, custom = false, week = false, support }: { period: MetricPeriod; custom?: boolean; week?: boolean; support: boolean }) {
   const team = useTeam();
+  const session = useSessionOptional();
+  const me = session?.state.status === "ready" ? session.state.me : null;
   // закрыли инструменты: итог выше читаем заново, работа могла его изменить
   const [closed, setClosed] = useState(0);
   // кнопки «Предложить текст» и «Подобрать место» в очереди открывают страницу в форме правки (Issue #1359), если правка включена
@@ -36,7 +38,8 @@ export function Pages({ period, custom = false, week = false, support }: { perio
       {/* /api/site/pages считается за 28, 90 дней и с начала работы: за свои даты страниц нет, показан прежний период */}
       {custom && <p className="small" role="note">Страницы сайта за {week ? "7 дней" : "свои даты"} пока не считаются: показан период «{PERIOD_LABEL[period]}».</p>}
       {/* числа Google по страницам режиму поддержки не показываются (решение 110): маршрут ответил бы 403 */}
-      {!support && <PagesOutcome key={closed} />}
+      {!support && !me?.view_only && <PagesOutcome key={closed} />}
+      {me?.view_only && <p className="small muted" role="note">Страницы в поиске и что изменил Echo AI видит только тот, кто ведет сайт: там числа Google.</p>}
       <SitePagesPanel period={period} />
       <section className="stack" aria-label="Статьи Echo AI после выхода">
         <h2 className="an-h">Статьи Echo AI: что стало после выхода</h2>

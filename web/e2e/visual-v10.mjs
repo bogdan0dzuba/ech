@@ -104,6 +104,8 @@ async function journey(width, height, scenario) {
       await page.locator(".v10-chart svg").first().waitFor();
       await snap("site");
 
+      const leave = page.getByRole("link", { name: "В управление" }); // из кабинета сайта
+      assert.equal(await side.count(), 0, "В кабинете сайта бокового меню нет");
       // Корневой адрес администратора ведет в управление. Проверяем именно обзор выбранного домена.
       const siteOverview = async domain => {
         await heading(domain);
@@ -116,18 +118,18 @@ async function journey(width, height, scenario) {
         await page.waitForURL(url => url.pathname + url.hash === "/connect#access-invite");
       };
       const sites = page.getByRole("region", { name: "Список клиентов" });
-      await settings.click();
+      await leave.click();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
       await sites.getByLabel("Адрес сайта").fill("second.example");
       await sites.getByRole("button", { name: "Создать сайт" }).click();
       await siteAccess("second.example");
       await snap("settings-create");
-      await settings.click();
+      await leave.click();
       await sites.getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Кабинет ventprom.example" }).click();
       await siteOverview("ventprom.example");
       await snap("settings-switch");
       if (!mobile) { // на узком экране выбор сайта стоит над кабинетом сайта, в управлении его нет
-        await settings.click();
+        await leave.click();
         await sites.waitFor();
       }
       await page.getByRole("button", { name: /Сменить сайт/ }).click();
@@ -144,8 +146,7 @@ async function journey(width, height, scenario) {
       await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
       await siteAccess("third.example");
       await snap("switcher-create");
-      // на широком экране разделы управления в боковой панели, на узком «Клиенты» в шапке
-      await settings.click();
+      await leave.click();
       await heading("Клиенты");
     } else {
       await heading("ventprom.example");

@@ -3,7 +3,7 @@ import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { adminStartPath, isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
 import { beginConnect, beginGoogleConnect } from "../auth/login";
-import { hasSection } from "../roles";
+import { hasSection, isTeam } from "../roles";
 import { loadRest, needed } from "../screenLoad";
 import { ScreenApi, useApi } from "../api/context";
 import { onLeftUnsaved } from "../api/events";
@@ -176,19 +176,6 @@ function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
   </nav>;
 }
 
-function SiteTools({ onNavigate }: { onNavigate?: () => void }) {
-  const me = useMe();
-  // Правка страниц работает только у WordPress (Issue #1206)
-  const items = WORK_NAV.filter((item) => item.to !== "/edit" || me.site?.engine === "wordpress");
-  const ref = useRef<HTMLDetailsElement>(null);
-  return <details className="v10-tools" ref={ref}>
-    <summary>Работа по сайту</summary>
-    <div role="group" aria-label="Работа по сайту">
-      {items.map((item) => <NavigationLink key={item.to} item={item} onNavigate={() => { if (ref.current) ref.current.open = false; onNavigate?.(); }} />)}
-    </div>
-  </details>;
-}
-
 /** На всех экранах, пока подключение Яндекса или Google требует действия. Плашки отдельные: у каждого свои причины и своя кнопка. */
 export function ReconnectBanner() {
   const me = useMe();
@@ -245,8 +232,10 @@ export function ReconnectBanner() {
 const ROLE_LABEL: Partial<Record<Me["platform_role"], string>> = { admin: "Админ", super_admin: "Суперадмин" };
 
 /** Кнопка аккаунта внизу меню и всплывающее меню над ней: «Настройки аккаунта», смена аккаунта (AccountSwitcher) и «Выйти». */
-function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSignOut: () => void }) {
+function AccountMenu({ onNavigate, onSignOut, tools = false }: { onNavigate?: () => void; onSignOut: () => void; tools?: boolean }) {
   const me = useMe();
+  // «Работа по сайту» живет здесь, а не в шапке: шапка у команды та же, что у клиента. Правка страниц только у WordPress (Issue #1206)
+  const work = tools ? WORK_NAV.filter((item) => item.to !== "/edit" || me.site?.engine === "wordpress") : [];
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -316,6 +305,10 @@ function AccountMenu({ onNavigate, onSignOut }: { onNavigate?: () => void; onSig
             {ICONS.bell}
             Уведомления
           </Link>
+          {work.length > 0 && <div role="group" aria-label="Работа по сайту">
+            <hr />
+            {work.map((item) => <Link key={item.to} to={item.to} role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>{item.icon}{item.label}</Link>)}
+          </div>}
           <hr />
           <AccountSwitchItems onClose={() => setOpen(false)} onNavigate={onNavigate} />
           <button type="button" role="menuitem" className="it" onClick={() => { setOpen(false); onSignOut(); }}>
@@ -447,10 +440,13 @@ export default function Layout() {
   const sites = oneList ? { to: "/admin/clients", label: "Клиенты" } : { to: "/sites", label: "Мои сайты" };
   const onOverview = loc.pathname === "/" || loc.pathname === "/overview";
   const hasProject = Boolean(me.client?.id);
-  const selected = viewedSite(me, loc.pathname, loc.search);
-  const promotion = !hasProject || inAdmin || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
+  const selected = viewedSite(me);
+  // Боковое меню только в управлении; в кабинете сайта сотрудник видит тот же экран, что клиент (решение __PR__)
+  const manage = admin && (inAdmin || loc.pathname === "/sites" || !hasProject);
+  const promotion = !hasProject || inAdmin || manage || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
+  const lead = me.projects?.find((p) => p.id === me.client?.id)?.lead;
   const closeMenu = () => setMenu(false);
-  const sideSwitcher = admin && wide && hasProject;
+  const sideSwitcher = manage && wide && hasProject;
   const siteUrl = readableSite(selected.url) ?? "сайт не указан";
   const help = <Link className="btn sm v10-help" to={helpUrl(loc.pathname, loc.search)} aria-label="Нужна помощь">{ICONS.heart}<span>Нужна помощь</span></Link>;
   // У админа с подключенным приложением кабинет только после кода (решения 82 и 93): сервер без кода отвечает
@@ -469,8 +465,8 @@ export default function Layout() {
     </div>
   );
   return (
-    <div className={`v10-shell${admin ? " v10-managed" : ""}`}>
-      {admin && <aside className="v10-sidebar">
+    <div className={`v10-shell${manage ? " v10-managed" : ""}`}>
+      {manage && <aside className="v10-sidebar">
         <V10Logo to={adminHome} />
         {hasProject && <div className="v10-project">
           {!oneList && <Link to="/sites" className={loc.pathname === "/sites" ? "v10-site-link active" : "v10-site-link"}>
@@ -487,31 +483,31 @@ export default function Layout() {
       <div className="v10-main">
         <header className="v10-header">
           <div className="v10-brand">
-            {admin && <button ref={menuButton} type="button" className="v10-burger" onClick={() => setMenu(true)} aria-label="Открыть меню" aria-haspopup="dialog">{ICONS.more}</button>}
-            {!admin && <V10Logo to="/" />}
-            {admin && <span className="v10-mobile-logo"><V10Logo to={adminHome} /></span>}
+            {manage && <button ref={menuButton} type="button" className="v10-burger" onClick={() => setMenu(true)} aria-label="Открыть меню" aria-haspopup="dialog">{ICONS.more}</button>}
+            {!manage && <V10Logo to={siteOverviewPath(me)} />}
+            {manage && <span className="v10-mobile-logo"><V10Logo to={adminHome} /></span>}
           </div>
-          {!inAdmin && hasProject && !selected.team && <ClientNav />}
+          {!manage && !inAdmin && hasProject && <ClientNav />}
           <div className="v10-header-actions">
-            {/* на широком экране разделы управления уже в боковой панели */}
-            {admin && !inAdmin && !wide && !oneList && <Link className="btn sm" to={adminHome}>В управление</Link>}
             {/* На широком экране «Мои сайты» уже в боковой панели. Вторая кнопка вытесняла «Настройки» из меню. */}
-            {admin && hasProject && !sideSwitcher && <Link className="btn sm v10-sites-button" to={sites.to}>
+            {manage && hasProject && !sideSwitcher && <Link className="btn sm v10-sites-button" to={sites.to}>
               <span>{sites.label}<small>{selected.url ? siteUrl : selected.name}</small></span>
             </Link>}
-            {(admin || me.support) && hasProject && !selected.team && <SiteTools />}
             {IS_MOCK && inAdmin && <DemoTag label="Демо-режим: данные вымышленные" />}
             {help}
-            {!admin && <AccountMenu onSignOut={() => void signOut()} />}
+            {!manage && <AccountMenu tools={isTeam(me) && hasProject} onSignOut={() => void signOut()} />}
           </div>
         </header>
         <div className="content">
-          {!inAdmin && hasProject && !sideSwitcher && <div className="v10-project-bar">
-            {me.support ? <span>Сайт клиента</span> : <Link to={sites.to}>{sites.label}</Link>}<ProjectSwitcher />
+          {!manage && !inAdmin && hasProject && <div className="v10-project-bar">
+            {me.support ? <span>Сайт клиента</span> : admin ? <Link className="btn primary v10-to-manage" to={adminHome}>В управление</Link> : <Link to={sites.to}>{sites.label}</Link>}<ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}
             <>
               <SupportBanner />
+              {me.view_only && !manage && <Banner kind="info">
+                Вы видите то же, что клиент. {lead && `Сайт ведет ${lead}. `}Изменения вносит только тот, кто ведет сайт.
+              </Banner>}
               {unsaved && (
                 <Banner kind="warn">
                   Кабинет сменился, пока сохранялись изменения {unsavedSite ? `сайта «${unsavedSite}»` : "прежнего"}. Проверьте, все ли там сохранилось.{" "}
@@ -519,8 +515,8 @@ export default function Layout() {
                 </Banner>
               )}
               {/* Полосы об одном сайте в управлении не к месту: там все сайты сразу, и непонятно, о каком речь. */}
-              {hasProject && !inAdmin && !selected.team && <SiteOffBanner />}
-              {!selected.team && !onOverview && (promotion === "setup" || promotion === "awaiting_payment") && (
+              {hasProject && !manage && !inAdmin && <SiteOffBanner />}
+              {!onOverview && (promotion === "setup" || promotion === "awaiting_payment") && (
                 <Banner kind="info">
                   {promotion === "setup"
                     ? "Продвижение этого сайта пока не подключено. Для начала работы свяжитесь с менеджером."
@@ -528,16 +524,16 @@ export default function Layout() {
                   <Link to={helpUrl(loc.pathname, loc.search)}>Как связаться</Link>
                 </Banner>
               )}
-              {!selected.team && promotion === "finishing" && <Banner kind="info">Срок продвижения завершен. Оставшиеся оплаченные статьи выпустим без доплаты.</Banner>}
-              {!selected.team && !onOverview && promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
-              {!selected.team && !onOverview && promotion === "scheduled" && (
+              {promotion === "finishing" && <Banner kind="info">Срок продвижения завершен. Оставшиеся оплаченные статьи выпустим без доплаты.</Banner>}
+              {!onOverview && promotion === "completed" && <Banner kind="info">Продвижение завершено. История работ и аналитика сохранены.</Banner>}
+              {!onOverview && promotion === "scheduled" && (
                 <Banner kind="info">Начало работ запланировано. До старта новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
               )}
-              {!selected.team && !onOverview && promotion === "paused" && (
+              {!onOverview && promotion === "paused" && (
                 <Banner kind="warn">Продвижение приостановлено. Новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
               )}
-              {hasProject && !inAdmin && !selected.team && <ReconnectBanner />}
-              {!selected.team && <AuditPendingClaim />}
+              {hasProject && !manage && !inAdmin && <ReconnectBanner />}
+              {!me.view_only && <AuditPendingClaim />}
               {/* экраны другого проекта и вход в поддержку или выход из нее монтируют экраны заново: данные прежнего
                   кабинета не остаются на странице (решение 107, Issue #623) */}
               {/* Ключ проекта перемонтирует экраны при смене проекта: на нем держится и изоляция черновиков анкеты (Issue #694). */}
@@ -561,10 +557,8 @@ export default function Layout() {
             {hasProject && <div className="v10-project">
               {!oneList && <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}Мои сайты</Link>}
               <ProjectSwitcher onNavigate={closeMenu} />
-              {!selected.team && <ClientNav onNavigate={closeMenu} />}
-              {(admin || me.support) && !selected.team && <SiteTools onNavigate={closeMenu} />}
             </div>}
-            {admin && <AdminNav onNavigate={closeMenu} />}
+            {manage && <AdminNav onNavigate={closeMenu} />}
             <Link className="btn sm" to={helpUrl(loc.pathname, loc.search)} onClick={closeMenu}>Нужна помощь</Link>
             <AccountMenu onNavigate={closeMenu} onSignOut={() => { closeMenu(); void signOut(); }} />
           </div>

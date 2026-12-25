@@ -11,6 +11,7 @@ import { errorText } from "../errors";
 import { ErrorState, LoadingBlock, useAsync } from "../ui/kit";
 import { Section } from "./Brief";
 import { useCompanyOn } from "./companyProfile/useCompanyOn";
+import { readOnly } from "../roles";
 
 export function BriefPart({ section }: { section: "channels" | "contact" }) {
   const api = useApi();
@@ -18,11 +19,11 @@ export function BriefPart({ section }: { section: "channels" | "contact" }) {
   const [override, setOverride] = useState<BriefDto | null>(null);
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
-  const owner = me && !me.support ? draftOwner(me.user.id, me.client.id) : null;
+  const owner = me && !readOnly(me) ? draftOwner(me.user.id, me.client.id) : null;
   const def = BRIEF_SECTIONS.find((s) => s.id === section)!;
   if (q.status === "loading") return <LoadingBlock rows={2} label={`Загружаем: ${def.title}`} />;
   if (q.status === "error") return <ErrorState title={`Не удалось загрузить: ${def.title}`} hint={errorText(q.error)} onRetry={q.retry} />;
-  return <Section def={section === "contact" ? { ...def, title: "Контактное лицо" } : def} saved={(override ?? q.data).data} owner={owner} onSaved={setOverride} readOnly={Boolean(me?.support)} />;
+  return <Section def={section === "contact" ? { ...def, title: "Контактное лицо" } : def} saved={(override ?? q.data).data} owner={owner} onSaved={setOverride} readOnly={me !== null && readOnly(me)} />;
 }
 
 /** Раздел показывается здесь, только когда «О компании» включено для клиента; иначе он в прежней анкете. */

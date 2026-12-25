@@ -33,7 +33,7 @@ router = APIRouter(prefix="/api/site")
 @router.get("/health")
 def get_site_health(cur: Current = Depends(current), db: Session = Depends(get_db)):
     body = site_health.build(db, cur.client.id)
-    if cur.support is not None:
+    if cur.outsider:
         # режим «поддержка»: данных Google админ не видит (решение 110), только статус и причину
         body["sources"] = [site_health.hide_google_numbers(s) for s in body["sources"]]
     return body
@@ -46,7 +46,7 @@ def get_site_health_history(source: str, weeks: int = metric_history.WEEKS_DEFAU
         body = metric_history.safe_series(db, cur.client.id, source, weeks)
     except metric_history.HistoryError as exc:
         raise HTTPException(422, str(exc)) from None
-    if cur.support is not None:
+    if cur.outsider:
         body = metric_history.hide_google(body)  # режим «поддержка»: ряда Google админ не видит (решение 110)
     return body
 
@@ -58,10 +58,10 @@ def get_site_health_periods(source: str, period: str = "28", scope: str = "all",
     """period = 28, 90, start или custom (с from и to, YYYY-MM-DD по Москве); scope = all, echo, rest (решение 879)."""
     try:
         body = analytics_scope.view(db, cur.client.id, source, period, scope, date_from, date_to,
-                                    hide_google=cur.support is not None)
+                                    hide_google=cur.outsider)
     except (metric_days.DaysError, analytics_scope.RangeError) as exc:
         raise HTTPException(422, str(exc)) from None
-    if cur.support is not None:
+    if cur.outsider:
         body = metric_days.hide_google(body)  # режим «поддержка»: чисел Google админ не видит (решение 110)
     return body
 
@@ -73,7 +73,7 @@ def get_site_health_insights(period: str = "28", date_from: str | None = Query(N
     """period = 28, 90, start или custom (с from и to, YYYY-MM-DD по Москве, решение 879)."""
     try:
         custom = analytics_scope.parse_range(period, date_from, date_to)
-        return insights.build(db, cur.client.id, period, hide_google=cur.support is not None, custom=custom)
+        return insights.build(db, cur.client.id, period, hide_google=cur.outsider, custom=custom)
     except (metric_days.DaysError, analytics_scope.RangeError) as exc:
         raise HTTPException(422, str(exc)) from None
 
@@ -93,7 +93,7 @@ def get_site_health_markers(period: str = "28", date_from: str | None = Query(No
 def get_site_health_fresh(cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Оперативные числа: сегодня, вчера, последние 7 дней (предварительные), по каждому источнику дата обновления,
     дата, до которой идут числа для анализа, и причина, если чисел нет (решение 937)."""
-    if cur.support is None:
+    if not cur.outsider:
         try:
             due = fresh_numbers.needs_refresh(db, cur.client.id)
             db.rollback()
@@ -102,6 +102,6 @@ def get_site_health_fresh(cur: Current = Depends(current), db: Session = Depends
         except Exception:  # noqa: BLE001 - постановка обновления не должна ронять ответ
             db.rollback()
     body = fresh_numbers.view(db, cur.client.id)
-    if cur.support is not None:
+    if cur.outsider:
         body = fresh_numbers.hide_google(body)  # режим «поддержка»: чисел Google админ не видит (решение 110)
     return body

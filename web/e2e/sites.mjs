@@ -7,39 +7,36 @@ const clients = page => page.getByRole("region", { name: "Список клие�
 const card = (page, name) => page.getByRole("article", { name: `Сайт ${name}` });
 const heading = (page, name) => page.getByRole("heading", { name, exact: true });
 
+// Администратор открывает общий сайт команды и сайт коллеги: тот же кабинет, что у клиента, только на чтение.
 async function teamJourney(h, account) {
   const { page, start, check, go, noOverflow, noYo, shot } = h;
-  await start(account + "&mock_team=1", "/sites");
+  await start(account + "&mock_team=1&mock_led=1", "/sites");
   const team = card(page, "team.example");
   await team.waitFor();
   check(await team.getByText("Наш сайт", { exact: true }).isVisible(), "общий сайт команды помечен");
   await noOverflow("список сайтов команды");
   await noYo("список сайтов команды");
   await shot("01-team-sites");
-  await team.getByRole("button", { name: "Кабинет team.example" }).click();
-  await heading(page, "Обзор сайта команды").waitFor();
-  check(new URL(page.url()).searchParams.get("team") === "team-demo", "отдельный обзор общего сайта");
-  check(!(await page.getByRole("button", { name: /Опубликовать|Удалить сайт|Подключить сервис/ }).count()), "нет действий управления общим сайтом");
-  await noOverflow("обзор команды");
-  await shot("02-team-overview");
-  // Перезагрузка сохраняет выбранный обзор и повторно проверяет доступ.
-  await page.reload();
-  await heading(page, "Обзор сайта команды").waitFor();
-  await page.getByRole("button", { name: "Статьи", exact: true }).click();
-  for (const [title, status] of [["Первая публикация", "Опубликована"], ["Новый черновик", "Черновик"]]) {
-    const article = page.getByRole("button", { name: new RegExp(title) });
-    await article.waitFor();
-    await article.click();
-    await heading(page, title).waitFor();
-    await page.getByText("Текст материала для команды", { exact: true }).waitFor();
-    check(await page.getByText(status, { exact: true }).isVisible(), `статус материала «${title}»`);
-    check(await page.getByRole("button", { name: /Редактировать|Опубликовать|Удалить/ }).count() === 0, "материал доступен только для просмотра");
-    await noOverflow(`материал «${title}»`);
-    await shot(title === "Первая публикация" ? "03-published" : "04-draft");
-    await page.getByRole("button", { name: "К статьям" }).click();
+  for (const [host, note] of [["team.example", /Изменения вносит только тот/], ["colleague.example", /Сайт ведет Анна/]]) {
+    await card(page, host).getByRole("button", { name: `Кабинет ${host}` }).click();
+    await heading(page, host).waitFor();
+    check(new URL(page.url()).pathname === "/overview", `обычный обзор ${host}`);
+    await page.getByText(note).waitFor();
+    check(await page.locator(".v10-sidebar, .v10-burger").count() === 0, `в кабинете ${host} нет меню управления`);
+    await noOverflow(`кабинет ${host}`);
+    await noYo(`кабинет ${host}`);
+    await shot(`02-cabinet-${host}`);
+    // перезагрузка оставляет тот же кабинет
+    await page.reload();
+    await heading(page, host).waitFor();
+    for (const name of ["Аналитика", "Статьи", "Подключения", "Настройки"]) {
+      await page.getByRole("navigation", { name: "Разделы кабинета" }).getByRole("link", { name, exact: true }).click();
+      await page.getByText(note).waitFor();
+      await noOverflow(`${name} ${host}`);
+    }
+    await page.getByRole("link", { name: "В управление" }).click();
+    await team.waitFor();
   }
-  await page.locator(".content").getByRole("link", { name: "Клиенты", exact: true }).last().click();
-  await team.waitFor();
   await wideHeader(h, go);
 }
 
@@ -47,18 +44,22 @@ async function teamJourney(h, account) {
 async function wideHeader({ page, check, shot }, go) {
   const size = page.viewportSize();
   if (size.width <= 1050) return;
-  await go("/overview");
+  await card(page, "ventprom.example").getByRole("button", { name: "Кабинет ventprom.example" }).click();
   await heading(page, "ventprom.example").waitFor();
-  const choose = page.getByRole("button", { name: /Сменить сайт/ });
-  check(await choose.count() === 1 && await page.locator(".v10-sidebar .proj-btn").count() === 1, "выбор сайта только под логотипом");
-  for (const width of [1280, 1360, 1440]) {
+  check(await page.locator(".v10-sidebar").count() === 0, "в своем кабинете бокового меню нет");
+  for (const width of [1100, 1280, 1440]) {
     await page.setViewportSize({ width, height: size.height });
     const last = page.locator(".v10-header .v10-nav").getByRole("link", { name: "Настройки" });
     const [right, edge] = [await last.boundingBox(), await page.locator(".v10-header .v10-nav").boundingBox()];
     check(right.x + right.width <= edge.x + edge.width + 1, `пункт «Настройки» виден на ${width}`);
     check((await page.locator(".v10-header").boundingBox()).height < 80, `шапка в одну строку на ${width}`);
+    check(await page.getByRole("link", { name: "В управление" }).isVisible(), `выход в управление виден на ${width}`);
   }
   await page.setViewportSize({ width: 1280, height: size.height });
+  await go("/admin/clients");
+  const choose = page.getByRole("button", { name: /Сменить сайт/ });
+  await choose.waitFor();
+  check(await choose.count() === 1 && await page.locator(".v10-sidebar .proj-btn").count() === 1, "в управлении выбор сайта только под логотипом");
   await choose.click();
   await page.getByRole("menuitemradio", { name: /team\.example/ }).waitFor();
   const [pop, side] = [await page.locator(".proj-pop").boundingBox(), await page.locator(".v10-sidebar").boundingBox()];

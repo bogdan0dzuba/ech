@@ -23,6 +23,7 @@ import {
   blockedText, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, indexingNotes, lineChangeText, trafficBlocked, trafficNotes,
   type System,
 } from "./analyticsModel";
+import { GOOGLE_HIDDEN, readOnly } from "../roles";
 
 type Tab = "overview" | "sources" | "pages" | "indexing" | "months";
 const TABS: { id: Tab; label: string }[] = [
@@ -171,12 +172,14 @@ export default function Analytics() {
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
   const support = Boolean(me?.support);
+  // числа Google по политике видит только тот, кто ведет сайт
+  const noGoogle = me !== null && readOnly(me);
   const off = useSiteOff();
   // без сеанса (отдельный показ экрана) ничего не скрываем
   const av = me ? googleAvailable(me) : { gsc: true, ga4: true };
   // режим поддержки чисел Google не видит (решение 110): адреса google_* не запрашиваем вовсе
   // GA4 необязателен (решение 802): его плитки только у клиента, который выбрал ресурс GA4; остальным «выберите ресурс» не показываем
-  const shown: GoogleShown = me && (!googleVisible(me) || support) ? { gsc: false, ga4: false } : { gsc: av.gsc, ga4: av.ga4 && (!me || Boolean(me.site?.ga4_property_id)) };
+  const shown: GoogleShown = me && (!googleVisible(me) || noGoogle) ? { gsc: false, ga4: false } : { gsc: av.gsc, ga4: av.ga4 && (!me || Boolean(me.site?.ga4_property_id)) };
   const anyGoogle = shown.gsc || shown.ga4;
   const [params, setParams] = useSearchParams();
   const raw = params.get("tab");
@@ -192,7 +195,7 @@ export default function Analytics() {
   // без Google «Все системы» это только Яндекс; Google в переключателе выключен с причиной
   const system: System = anyGoogle ? picked : picked === "google" ? "all" : picked;
   const go = (id: Tab) => setParams(id === "overview" ? {} : { tab: id }, { replace: true });
-  const googleWhy = support ? "В режиме поддержки числа Google не показываются." : off ? "Google не подключен." : "Google не подключен: подключите его в «Подключениях».";
+  const googleWhy = noGoogle ? GOOGLE_HIDDEN : off ? "Google не подключен." : "Google не подключен: подключите его в «Подключениях».";
   const systemOptions: SegOption<System>[] = (["all", "yandex", "google"] as System[]).map((id) => ({
     id, label: id === "all" ? "Все системы" : SYSTEM_LABEL[id], short: id === "all" ? "Все" : undefined, unsupported: id === "google" && !anyGoogle ? googleWhy : undefined,
   }));
@@ -206,7 +209,7 @@ export default function Analytics() {
   const pending = tab === "overview" || tab === "sources" ? waiting : null;
   const filters = numbers && pending === null;
   // сервер Google не предлагает (и это не режим поддержки): переключателя систем нет, только Яндекс
-  const googleOffered = support || !me || googleVisible(me);
+  const googleOffered = noGoogle || !me || googleVisible(me);
   return (
     <>
       <header className="an-head">
@@ -228,7 +231,7 @@ export default function Analytics() {
         <div id="an-panel" role="tabpanel" aria-labelledby={`an-tab-${tab}`} className="stack-lg">
           {pending === "loading" && <LoadingBlock rows={4} label="Загружаем аналитику" />}
           {pending !== null && pending !== "loading" && <p className="muted" role="status">{NUMBERS_WAIT.setup} {!support && <Link to={pending.to}>{pending.label}</Link>}</p>}
-          {filters && tab === "overview" && <Overview period={shownPeriod} range={range} system={system} scope={support ? "site" : scope} google={shown} support={support} openTab={go} />}
+          {filters && tab === "overview" && <Overview period={shownPeriod} range={range} system={system} scope={support ? "site" : scope} google={shown} support={support} noGoogle={noGoogle} openTab={go} />}
           {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
               запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}
           {filters && tab === "sources" && (support ? <SupportClosed /> : <Sources period={shownPeriod} range={range} system={system} />)}

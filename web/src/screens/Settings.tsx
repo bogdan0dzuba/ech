@@ -242,14 +242,15 @@ export default function Settings() {
         <Row id="lead-goals" title="Заявки с сайта" value={goals ? `Целей: ${goals}` : "Цели не выбраны"}><LeadGoalsCard /></Row>
       </Group>
 
-      <Group title="Отключение и удаление">
+      {/* в чужом кабинете сервер это не отдает и не выполнит */}
+      {!me.view_only && <Group title="Отключение и удаление">
         {(me.site || off) && (
           <Row id="site-off" title={off ? "Сайт отключен" : "Отключить сайт"} value={off ? <Badge tone="warn">Отключен {fmtDate(off.at)}</Badge> : null}><SiteOffCard /></Row>
         )}
         <Row id="danger" title="Удалить аккаунт и данные" value={deletion === "error" ? "Нет данных" : deletion ? <Badge tone={DELETION_STATUS[deletion].tone}>{DELETION_STATUS[deletion].label}</Badge> : null}>
           <DeletionCard onStatus={setDeletion} />
         </Row>
-      </Group>
+      </Group>}
     </div>
   );
 }

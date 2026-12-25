@@ -141,7 +141,7 @@ def _summaries(db: Session, user: AppUser, ids: list, roles: dict) -> dict[str, 
     try:
         with db.begin_nested():
             shared = team_project.shared(db, user)
-            seen = set(roles) | {c.id for c, _url, _lead in team_project.led(db, user)}
+            seen = set(roles) | {c.id for c, *_ in team_project.led(db, user)}
             if shared:
                 seen.add(shared[0].id)
             clients = {c.id: c for c in db.scalars(select(Client).where(Client.id.in_(ids)))}

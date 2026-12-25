@@ -12,7 +12,7 @@ import { errorText } from "../errors";
 import { expectedEngine } from "../expectedSite";
 import { platformOf } from "../found";
 import { ENGINE_LABEL } from "../guides";
-import { hasSection, isOwner } from "../roles";
+import { hasSection, isOwner, readOnly } from "../roles";
 import { Badge, toast, type Tone as BadgeTone } from "../ui/kit";
 import { BlogCard } from "./BlogCard";
 import { BlogPlaceQuestion } from "./BlogPlace";
@@ -168,7 +168,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const blocked = blogBlocked(pc);
   const connected = pc?.state === "connected" || pc?.state === "team_pending" || blocked;
   // формат подтверждает сотрудник с разделом «Клиенты», а не безымянные «мы»
-  const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && !formatNeedsYou(pc) && !me.support && hasSection(me, "clients");
+  const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && !formatNeedsYou(pc) && !readOnly(me) && hasSection(me, "clients");
   // Блок WordPress на экране один: в панели способа, сразу под статусом или в свернутом разделе. Где ему быть, решает
   // статус, а сказанное блоком (wpSaid) переезжает вместе с ним.
   const wpInPanel = panel === "auto" && method === "wordpress";

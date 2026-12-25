@@ -91,7 +91,7 @@ export function ConnectionRows({ rows, canAct, busy, onOpen }: { rows: SiteConne
 
 /** Что именно подключено на сайте: раскрывается в строке списка, вкладка на сайт не переключается. */
 export function SiteConnections({ projectId, host, shown, canAct, busy, onOpen, onClose }: {
-  projectId: string; host: string; shown: (key: SiteService) => boolean; canAct: boolean; busy: boolean; onOpen: (to: string) => void; onClose: () => void;
+  projectId: string; host: string; shown: (key: SiteService) => boolean; canAct: boolean; busy: boolean; onOpen: (to: string) => void; onClose?: () => void;
 }) {
   const api = useApi();
   const [items, setItems] = useState<SiteConnection[] | null>(null);
@@ -110,7 +110,7 @@ export function SiteConnections({ projectId, host, shown, canAct, busy, onOpen, 
       {!rows && !error && <p role="status">Загружаем подключения…</p>}
       {error && <div className="err" role="alert">{error}</div>}
       {rows && <ConnectionRows rows={rows} canAct={canAct} busy={busy} onOpen={onOpen} />}
-      <div className="row"><button type="button" className="btn ghost sm" onClick={onClose}>Закрыть</button></div>
+      {onClose && <div className="row"><button type="button" className="btn ghost sm" onClick={onClose}>Закрыть</button></div>}
     </section>
   );
 }

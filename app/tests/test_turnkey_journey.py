@@ -100,7 +100,7 @@ def test_from_domain_to_published_article(team, ya, goo, db, monkeypatch, tmp_pa
     r = boss.post(admin + "/handoff", headers=H, json={
         "expected_url": site.url, "from_user_id": str(ids["olga"]), "to_user_id": str(ids["anna"])})
     assert r.status_code == 200, r.text
-    assert olga.get("/api/access-link", headers=project).status_code == 404
+    assert olga.get("/api/access-link", headers=project).status_code == 403  # остался кабинет на чтение
     assert (status(anna, project)["yandex"], status(anna, project)["google"]) == ("connected", "connected")
 
     monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")  # дальше без оплаты ничего не выходит
@@ -159,4 +159,4 @@ def test_several_clients_of_one_person_at_once(team, ya, db, gw):  # noqa: F811
         row = db.scalar(select(Site).where(Site.client_id == cid).execution_options(populate_existing=True))
         assert row.metrika_counter_id == hosts[host] and host in row.webmaster_host_id
         assert status(olga, project)["yandex"] == "connected"
-        assert anna.get("/api/access-link", headers=project).status_code == 404
+        assert anna.get("/api/access-link", headers=project).status_code == 403  # чужой кабинет только на чтение

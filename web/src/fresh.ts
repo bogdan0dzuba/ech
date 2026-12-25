@@ -2,6 +2,7 @@
  * Оперативные числа (решение 937): тексты блока «Сейчас на сайте». Числа последних дней предварительные: сервисы их
  * еще дорабатывают, поэтому в периоды для анализа (28, 90 дней) они не входят. Нет данных = текст, а не ноль.
  */
+import { GOOGLE_HIDDEN } from "./roles";
 import type { FreshNumbers, FreshSource, MetricDay } from "./api/types";
 
 export interface FreshRow {
@@ -116,7 +117,7 @@ export function freshReason(s: FreshSource): string | null {
     case "site_missing":
       return "Сайт еще не указан: укажите его на странице «Подключения».";
     case "support_hidden":
-      return "Числа Google видят участники аккаунта клиента: в режиме поддержки они скрыты.";
+      return GOOGLE_HIDDEN;
     default:
       break;
   }

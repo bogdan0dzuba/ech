@@ -1,4 +1,5 @@
 """Общий проект команды: выдача, отзыв и границы доступа (Issue #1194)."""
+import re
 import uuid
 from datetime import timedelta, timezone
 
@@ -76,6 +77,12 @@ def listed(session):
     return response.json()["projects"]
 
 
+def close_sections(boss, db, login_name):
+    """Без раздела «Клиенты» администратору открыт только общий сайт по назначению."""
+    r = boss.put(f"/api/admin/admins/{user_id(db, login_name)}/sections", json={"sections": []}, headers=H)
+    assert r.status_code == 200, r.text
+
+
 def viewer(session, pid):
     return session.get(f"/api/projects/team/{pid}")
 
@@ -116,7 +123,8 @@ def test_existing_and_new_admin_get_only_safe_view_and_revoke_live(boss, db, gw)
     existing = login(gw, "3003", "olga")
     client = login(gw, "4004", "petr")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
-    invited = boss.post("/api/admin/admins", json={"login": "anna"}, headers=H)
+    close_sections(boss, db, "olga")
+    invited = boss.post("/api/admin/admins", json={"login": "anna", "sections": []}, headers=H)
     assert invited.status_code == 201
     assert viewer(existing, pid).status_code == 404
     assert viewer(client, pid).status_code == 404
@@ -124,6 +132,7 @@ def test_existing_and_new_admin_get_only_safe_view_and_revoke_live(boss, db, gw)
     assert assign(boss, pid).status_code == 200
     assert viewer(client, pid).status_code == 404
     new_admin = login(gw, "5005", "anna")
+    close_sections(boss, db, "anna")
     for admin in (existing, new_admin):
         entry = listed(admin)[0]
         assert entry["id"] == pid and entry["role"] == "team_viewer" and entry["team_shared"] is True
@@ -133,11 +142,10 @@ def test_existing_and_new_admin_get_only_safe_view_and_revoke_live(boss, db, gw)
         assert view.json()["published_articles"] == 0
         assert view.json()["metrics"]["visits_28d"] is None
         headers = {**H, projects.HEADER: pid}
-        for method, path in (("GET", "/api/brief"), ("GET", "/api/connections/wordpress"),
-                             ("PUT", "/api/brief"), ("PUT", "/api/site"),
-                             ("GET", "/api/publishing"), ("POST", "/api/connections/yandex/start")):
-            r = admin.request(method, path, json={} if method != "GET" else None, headers=headers)
-            assert (r.status_code, r.json()) == (404, {"error": "project_not_found"}), (method, path)
+        assert admin.get("/api/brief", headers=headers).status_code == 200  # тот же кабинет, что у клиента
+        for method, path in (("PUT", "/api/brief"), ("PUT", "/api/site"), ("POST", "/api/connections/yandex/start")):
+            r = admin.request(method, path, json={}, headers=headers)
+            assert (r.status_code, r.json()) == (403, {"error": "view_only"}), (method, path)
         assert admin.patch(f"/api/projects/{pid}", json={"name": "Подмена"}, headers=H).status_code == 404
         assert assign(admin, None).status_code == 403
     assert assign(boss, None).status_code == 200
@@ -152,6 +160,7 @@ def test_independent_membership_survives_reassignment_and_cookie_fallback(boss, 
     admin = login(gw, "3003", "olga")
     own = admin.get("/api/me").json()["client"]["id"]
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    close_sections(boss, db, "olga")
     db.add(Membership(user_id=user_id(db, "olga"), client_id=uuid.UUID(pid), role="member"))
     db.commit()
     enroll(boss)
@@ -179,6 +188,7 @@ def test_unavailable_project_revokes_existing_view(boss, db, gw, state):
     pid = project(boss, "Рабочий", "work.example")
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    close_sections(boss, db, "olga")
     enroll(boss)
     assert assign(boss, pid).status_code == 200
     assert viewer(admin, pid).status_code == 200
@@ -269,6 +279,7 @@ def test_assignment_stops_when_assigning_owner_loses_authority(boss, db, gw, cha
     pid = project(boss, "Рабочий", "work.example")
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    close_sections(boss, db, "olga")
     enroll(boss)
     assert assign(boss, pid).status_code == 200
     assert viewer(admin, pid).status_code == 200
@@ -282,11 +293,6 @@ def test_assignment_stops_when_assigning_owner_loses_authority(boss, db, gw, cha
     else:
         owner.disabled_at = now()
     db.commit()
-    if change == "super_role":  # назначение снято, но теперь это сайт, который ведет администратор (решение 1442)
-        row = next(p for p in listed(admin) if p["id"] == pid)
-        assert "team_shared" not in row and row["lead"]
-        assert viewer(admin, pid).status_code == 200
-        return
     assert viewer(admin, pid).status_code == 404
     assert pid not in {p["id"] for p in listed(admin)}
 
@@ -324,6 +330,7 @@ def test_revoked_and_reinvited_admin_gets_only_current_assignment(boss, db, gw):
     assert viewer(client, pid).status_code == 404
     assert viewer(client, replacement).status_code == 404
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    close_sections(boss, db, "olga")
     assert viewer(client, pid).status_code == 404
     assert viewer(client, replacement).status_code == 200
 
@@ -336,6 +343,7 @@ def test_team_articles_are_scoped_read_only_and_revoked_live(boss, db, gw):
     admin = login(gw, "3003", "olga")
     client = login(gw, "4004", "petr")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    close_sections(boss, db, "olga")
     shared = db.get(Client, uuid.UUID(pid))
     foreign = db.get(Client, uuid.UUID(other))
     draft = make_article(db, shared, "Черновик")
@@ -374,7 +382,7 @@ def test_team_articles_are_scoped_read_only_and_revoked_live(boss, db, gw):
     assert client.get(path + draft_id).status_code == 404
     assert admin.post(path + draft_id, json={}, headers=H).status_code in (404, 405)
     assert admin.post(f"/api/articles/{draft_id}/decision", json={"decision": "approve"},
-                      headers={**H, projects.HEADER: pid}).status_code == 404
+                      headers={**H, projects.HEADER: pid}).status_code == 403
     assert assign(boss, None).status_code == 200
     assert admin.get(path + draft_id).status_code == 404
 
@@ -580,7 +588,7 @@ def test_plain_text_separates_table_cells():
 
 
 def test_staff_led_projects_are_visible_to_other_admins(boss, db, gw):
-    """Сайт, который ведет один администратор, остальные видят, но не управляют им (решение 1442)."""
+    """Кабинет клиента открыт каждому администратору целиком, но только на чтение (решение __PR__)."""
     from notify_support import make_article
 
     daria = staff(boss, gw)
@@ -593,26 +601,36 @@ def test_staff_led_projects_are_visible_to_other_admins(boss, db, gw):
     for session in (boss, anna):
         row = next(p for p in listed(session) if p["id"] == pid)
         assert (row["role"], row["lead"]) == ("team_viewer", "Тест") and "team_shared" not in row
-        assert outside not in {p["id"] for p in listed(session)}
+        alone = next(p for p in listed(session) if p["id"] == outside)  # сайт ведет сам клиент
+        assert alone["role"] == "team_viewer" and "lead" not in alone
         assert viewer(session, pid).status_code == 200
         assert session.get(f"/api/projects/team/{pid}/articles/{draft}").status_code == 200
         assert pid in {s["id"] for s in session.get("/api/projects/overview").json()["sites"]}
-        assert viewer(session, outside).status_code == 404
-        for method, path in (("GET", "/api/brief"), ("PUT", "/api/site"), ("POST", "/api/connections/yandex/start"),
-                             ("GET", "/api/articles")):
-            r = session.request(method, path, json={} if method != "GET" else None,
-                                headers={**H, projects.HEADER: pid})
-            assert (r.status_code, r.json()) == (404, {"error": "project_not_found"}), (method, path)
+        head = {**H, projects.HEADER: pid}
+        me = session.get("/api/me", headers=head).json()
+        assert (me["client"]["id"], me["membership_role"], me["view_only"]) == (pid, "member", True)
+        assert next(p for p in me["projects"] if p["current"])["id"] == pid
+        for path in ("/api/brief", "/api/articles", f"/api/articles/{draft}", "/api/connections/wordpress",
+                     "/api/publishing"):
+            assert session.get(path, headers=head).status_code == 200, path
+        for method, path in (("PUT", "/api/site"), ("PUT", "/api/brief"), ("POST", "/api/connections/yandex/start"),
+                             ("POST", f"/api/articles/{draft}/decision")):
+            r = session.request(method, path, json={}, headers=head)
+            assert (r.status_code, r.json()) == (403, {"error": "view_only"}), (method, path)
         assert session.patch(f"/api/projects/{pid}", json={"name": "Подмена"}, headers=H).status_code == 404
-        assert session.get(f"/api/projects/{pid}/connections").status_code == 404
-        assert session.get(f"/api/projects/{pid}/weekly-report").status_code == 404
-        assert session.put("/api/projects/current", json={"id": pid}, headers=H).status_code == 404
+        assert session.get(f"/api/projects/{pid}/connections").status_code == 200
+        assert session.get(f"/api/projects/{pid}/weekly-report").status_code == 404  # в отчете числа Google
+        assert session.put("/api/projects/current", json={"id": pid}, headers=H).status_code == 200
+        # следующая вкладка без заголовка открывает тот же кабинет, а запись без заголовка невозможна
+        assert session.get("/api/me").json()["client"]["id"] == pid
+        assert session.put("/api/brief", json={}, headers=H).json() == {"error": "project_required"}
     # У того, кто ведет сайт, строка обычная и одна; клиент чужого не видит.
     assert [p["role"] for p in listed(daria) if p["id"] == pid] == ["owner"]
     assert pid not in {p["id"] for p in listed(foreign)} and viewer(foreign, pid).status_code == 404
-    # Свои сайты суперадмина команде сами не открываются.
+    assert foreign.get("/api/me", headers={projects.HEADER: pid}).status_code == 404
+    # Сайты суперадмина открыты администраторам так же (выбор владельца 25.12.2026).
     bosses = project(boss, "Личный", "boss.example")
-    assert viewer(anna, bosses).status_code == 404 and bosses not in {p["id"] for p in listed(anna)}
+    assert next(p for p in listed(anna) if p["id"] == bosses)["role"] == "team_viewer"
 
 
 def test_marks_are_for_staff_only(boss, db, gw):
@@ -657,14 +675,15 @@ def test_staff_led_view_follows_rights_live(boss, db, gw):
     lead.disabled_at = now()  # коллега отключен: его клиентов команда не теряет
     db.commit()
     assert seen()
-    lead.platform_role = "client"
+    lead.platform_role = "client"  # ведет уже не сотрудник: сайт остался клиентским
     db.commit()
-    assert not seen()
+    assert seen()
     lead.platform_role = "admin"
     client = db.get(Client, uuid.UUID(pid))
-    client.site_off_at = now()
+    client.site_off_at = now()  # отключенный сайт клиент видит, видит и сотрудник
+    client.status = "suspended"
     db.commit()
-    assert not seen()
+    assert seen()
     client.site_off_at = None
     db.add(DeletionRequest(client_id=client.id, client_ref=pid, status="new"))
     db.commit()
@@ -686,7 +705,8 @@ def test_internal_project_is_shared_unless_super_admin_owns_it(boss, db, gw):
     db.commit()
     for session in (admin, boss):
         first = listed(session)[0]
-        assert (first["id"], first["role"], first["team_shared"]) == (pid, "team_viewer", True)
+        role = "member" if session is boss else "team_viewer"  # без раздела «Клиенты» только просмотр
+        assert (first["id"], first["role"], first["team_shared"]) == (pid, role, True)
         assert viewer(session, pid).status_code == 200
     assert "lead" not in listed(admin)[0]
     outsider = login(gw, "6006", "oleg")  # обычный клиент внутренний сайт не видит
@@ -695,26 +715,114 @@ def test_internal_project_is_shared_unless_super_admin_owns_it(boss, db, gw):
     assert pid not in {s["id"] for s in admin.get("/api/projects/overview").json()["sites"]}
     assert pid in {s["id"] for s in boss.get("/api/projects/overview").json()["sites"]}
     assert viewer(admin, bosses).status_code == 404 and bosses not in {p["id"] for p in listed(admin)}
+    head = {**H, projects.HEADER: pid}
+    assert boss.get("/api/me", headers=head).json()["view_only"] is False
+    saved = boss.put("/api/brief", json={"answers": {}}, headers=head)
+    assert saved.json() != {"error": "view_only"} and saved.status_code not in (403, 404), saved.text
+    assert admin.put("/api/brief", json={"answers": {}}, headers=head).json() == {"error": "view_only"}
     assert company.get("/api/projects").json()["projects"][0]["role"] == "owner"
     assert viewer(company, bosses).status_code == 404
 
 
-def test_only_ownership_by_admin_opens_project(boss, db, gw):
-    """Админ участником чужого проекта команде его не открывает; суперадмин участником сайт коллеги не прячет."""
+def test_lead_name_is_the_staff_owner(boss, db, gw):
+    """Админ участником чужого проекта его не ведет; из двух владельцев назван сотрудник."""
     admin = staff(boss, gw)
     assert boss.post("/api/admin/admins", json={"login": "anna"}, headers=H).status_code == 201
     anna = login(gw, "5005", "anna")
     outside = project(login(gw, "4004", "petr"), "Сам себе", "outside.example")
     pid = project(admin, "Клиент", "client.example")
     db.add(Membership(user_id=user_id(db, "olga"), client_id=uuid.UUID(outside), role="member"))
-    db.add(Membership(user_id=user_id(db, "ivan"), client_id=uuid.UUID(pid), role="member"))
+    db.add(Membership(user_id=user_id(db, "petr"), client_id=uuid.UUID(pid), role="owner"))
     db.commit()
-    assert viewer(anna, outside).status_code == 404 and outside not in {p["id"] for p in listed(anna)}
-    assert viewer(anna, pid).status_code == 200
-    db.query(Membership).filter(Membership.user_id == user_id(db, "ivan"),
-                                Membership.client_id == uuid.UUID(pid)).update({"role": "owner"})
+    rows = {p["id"]: p for p in listed(anna)}
+    assert "lead" not in rows[outside] and rows[pid]["lead"] == "Тест"
+    assert len([p for p in listed(anna) if p["id"] == pid]) == 1
+
+
+def test_viewer_changes_nothing_and_reads_only_listed(boss, db, gw):
+    """Каждый маршрут кабинета: запись закрыта, чтение только из списка. Новый маршрут сам остается закрытым."""
+    from echo_api.admin_routes import api_routes
+    from echo_api.api_routes import current
+    from echo_api.support import DENIED_GET, VIEWER_GET, _under
+
+    pid = project(staff(boss, gw), "Клиент", "client.example")
+    head = {**H, projects.HEADER: pid}
+
+    def uses(dep):
+        return dep.call is current or any(uses(d) for d in dep.dependencies)
+
+    checked = {"write": 0, "closed": 0}
+    for path, methods, dependant in api_routes(app):
+        if not uses(dependant):
+            continue
+        path = re.sub(r"\{[^}]+\}", str(uuid.uuid4()), path)
+        for method in methods - {"HEAD", "OPTIONS"}:
+            if method == "GET" and _under(path, VIEWER_GET) and not _under(path, DENIED_GET):
+                continue
+            r = boss.request(method, path, json={} if method != "GET" else None, headers=head)
+            want = "support_forbidden" if method == "GET" else "view_only"
+            assert (r.status_code, r.json()) == (403, {"error": want}), (method, path)
+            checked["closed" if method == "GET" else "write"] += 1
+    assert checked["write"] > 40 and checked["closed"] > 2, checked
+    db.expire_all()
+    assert db.get(Client, uuid.UUID(pid)).name == "Клиент"
+
+
+def test_viewer_sees_no_google_numbers_but_company_site_shows_them(boss, db, gw):
+    """Политика обещает числа Google только ведущему сотруднику; в сайте компании мы и есть участники."""
+    from echo_api import fresh_numbers
+    from echo_api.models import Connection
+
+    lead = staff(boss, gw)
+    pid = project(lead, "Клиент", "client.example")
+    ours = project(login(gw, "4004", "petr"), "Наш", "our.example")
+    day = now().astimezone(timezone(timedelta(hours=3))).date()
+    db.get(Client, uuid.UUID(ours)).internal = True
+    for cid in (uuid.UUID(pid), uuid.UUID(ours)):
+        site = db.scalar(select(Site).where(Site.client_id == cid))
+        site.gsc_site_url = "sc-domain:x.example"
+        db.add(Connection(client_id=cid, provider="google", provider_uid="", status="active",
+                          scopes="https://www.googleapis.com/auth/webmasters.readonly"))
+        db.commit()
+        fresh_numbers.remember(db, cid, "google_search", "sc-domain:x.example",
+                               {day: {"impressions": 3331, "clicks": 7, "ctr": 0.21, "avg_position": 4.0}}, now())
+        db.commit()
+
+    def seen(session, project_id):
+        r = session.get("/api/site/health/fresh", headers={projects.HEADER: project_id})
+        assert r.status_code == 200, r.text
+        return "3331" in r.text
+
+    assert seen(lead, pid) and not seen(boss, pid)
+    assert seen(boss, ours) and seen(lead, ours)
+
+
+def test_view_is_logged_once_a_day_per_person(boss, db, gw):
+    from echo_api.models import AuditLog
+
+    pid = project(staff(boss, gw), "Клиент", "client.example")
+    head = {projects.HEADER: pid}
+    logs = select(AuditLog).where(AuditLog.client_id == uuid.UUID(pid), AuditLog.action == "support.view")
+    for _ in range(3):
+        assert boss.get("/api/me", headers=head).status_code == 200
+    db.expire_all()
+    rows = db.scalars(logs).all()
+    assert [(row.actor_user_id, row.detail) for row in rows] == [(user_id(db, "ivan"), {"team": True})]
+    rows[0].created_at = now() - timedelta(hours=25)
     db.commit()
-    assert viewer(anna, pid).status_code == 404
+    assert boss.get("/api/me", headers=head).status_code == 200
+    db.expire_all()
+    assert len(db.scalars(logs).all()) == 2
+
+
+def test_viewer_needs_code_when_totp_is_on(boss, db, gw):
+    pid = project(login(gw, "4004", "petr"), "Клиент", "client.example")
+    admin = staff(boss, gw)
+    assert admin.get("/api/brief", headers={projects.HEADER: pid}).status_code == 200
+    enroll(admin)
+    second = login(gw, "3003", "olga")
+    r = second.get("/api/brief", headers={projects.HEADER: pid})
+    assert (r.status_code, r.json()) == (403, {"error": "totp_required"})
 
 
 def test_failed_colleague_row_keeps_own_summary(boss, db, gw, monkeypatch):

@@ -356,8 +356,8 @@ def test_mine_filter_counts_and_summary(web, db, gw, monkeypatch):
     assert b.get("/api/admin/clients", params={"view": "bogus"}).status_code == 422
 
 
-def test_visits_only_of_sites_open_to_the_employee(web, db, gw, monkeypatch):
-    """Числа клиента, которого сотрудник не ведет, без режима «поддержка» не отдаются."""
+def test_visits_of_every_site_are_shown_to_the_employee(web, db, gw, monkeypatch):
+    """Кабинет клиента открыт сотруднику целиком, поэтому и визиты в строке есть у всех (решение __PR__)."""
     b = boss(web, monkeypatch)
     own, led, foreign = (make(db, n, url=f"https://{n}.example.test") for n in ("own", "led", "foreign"))
     db.add(Membership(user_id=staff_id(db), client_id=own, role="owner"))
@@ -366,7 +366,7 @@ def test_visits_only_of_sites_open_to_the_employee(web, db, gw, monkeypatch):
     db.commit()
     monkeypatch.setattr(sites_overview, "_visits", lambda _db, _sites, ids: {i: {"count": 7} for i in ids})
     got = {i["name"]: i["summary"]["visits"] for i in views(b)["items"]}
-    assert got == {"own": {"count": 7}, "led": {"count": 7}, "foreign": None}
+    assert got == {"own": {"count": 7}, "led": {"count": 7}, "foreign": {"count": 7}}
     assert foreign
 
 

@@ -174,7 +174,7 @@ export function PublishedList() {
           value={tot.impressions === null ? "нет данных" : fmtInt(tot.impressions)}
           foot={state.ok ? `${SPAN_TEXT[span]}; статей с готовыми данными: ${tot.counted} из ${tot.total}` : off ? undefined : `${SYSTEM_LABEL[sys]}: ${state.reason}`}
           busy={pending}
-          warn={!pending && state.ok && tot.counted === 0 ? (failed ? "результаты не загрузились" : hidden && sys === "google" ? "скрыто в режиме поддержки" : off ? undefined : "данные появятся, когда закончится период после выхода") : undefined}
+          warn={!pending && state.ok && tot.counted === 0 ? (failed ? "результаты не загрузились" : hidden && sys === "google" ? "видит только тот, кто ведет сайт" : off ? undefined : "данные появятся, когда закончится период после выхода") : undefined}
           data={{ metric: "impressions" }}
         />
         <KpiTile

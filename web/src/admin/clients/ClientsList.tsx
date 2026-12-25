@@ -192,7 +192,7 @@ function ownerLine(c: AdminClient): string {
   return o?.name ? `${o.name}, ${/^[А-Я]/.test(mail) ? mail[0].toLowerCase() + mail.slice(1) : mail}` : mail;
 }
 
-/** Строка клиента. Имя ведет в карточку, «Кабинет» открывает сайт, который ведет сам сотрудник, или просмотр сайта коллеги. */
+/** Строка клиента. Имя ведет в карточку, «Кабинет» открывает кабинет сайта таким, каким его видит клиент. */
 function Row({ c, rows, stalls, byActivity, onChanged, onArchived, onInvite }: { c: AdminClient; rows: SiteRows; stalls: boolean; byActivity: boolean; onChanged: () => void; onArchived: (gone: { id: string; name: string } | null) => void; onInvite: () => void }) {
   const me = useMe();
   const stepOf = useStep(), gapsOf = useGaps();
@@ -236,7 +236,7 @@ function Row({ c, rows, stalls, byActivity, onChanged, onArchived, onInvite }: {
         <span className="site-next site-act">{g.text}</span>
         <StepActions project={project} site={undefined} step={{ text: g.text, action: g.action }} rows={rows} />
       </span>)}
-      {mine?.role === "member" && <span className="small muted">Вы участник</span>}
+      {mine?.role === "member" && !ours && <span className="small muted">Вы участник</span>}
     </SiteRow>
   );
 }

@@ -421,7 +421,7 @@ def test_support_does_not_learn_which_posts_are_weak(st, web):
     sent(st)
     seen = {}
     for support in (None, object()):
-        cur = SimpleNamespace(support=support, client=SimpleNamespace(id=st.cid))
+        cur = SimpleNamespace(support=support, outsider=support is not None, client=SimpleNamespace(id=st.cid))
         app.dependency_overrides[current] = lambda cur=cur: cur
         try:
             seen[support is None] = web.get("/api/site/edit", headers={"X-Echo-Client": str(st.cid)}).json()

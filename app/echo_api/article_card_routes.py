@@ -16,7 +16,7 @@ router = APIRouter()
 
 @router.get("/api/articles/{article_id}/card")
 def get_article_card(article_id: UUID, cur: Current = Depends(current), db: Session = Depends(get_db)):
-    body = article_card.build(db, cur.client.id, article_id, hide_google=cur.support is not None)
+    body = article_card.build(db, cur.client.id, article_id, hide_google=cur.outsider)
     if body is None:
         return JSONResponse({"error": "not_found"}, status_code=404)
     return body

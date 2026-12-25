@@ -94,7 +94,7 @@ describe("Нейросети: экран", () => {
       return { ...h, sources: h.sources.map((s) => (s.key === "google_genai" ? { ...s, ...over } : s)) };
     } });
     const item = { key: "impressions", label: "Показы в генеративном поиске", value: 180, unit: "шт." };
-    for (const [over, text] of [[{ status: "ok", reason: null, items: [item] }, /180/], [{ status: "no_data", reason: "support_hidden", items: [] }, /поддержки/], [{ status: "no_data", reason: "gsc_not_selected", items: [] }, /Search Console/]] as const) {
+    for (const [over, text] of [[{ status: "ok", reason: null, items: [item] }, /180/], [{ status: "no_data", reason: "support_hidden", items: [] }, /видит только тот, кто ведет сайт/], [{ status: "no_data", reason: "gsc_not_selected", items: [] }, /Search Console/]] as const) {
       const { unmount } = setup("connected", health(over));
       const card = await screen.findByRole("article", { name: "Показы и клики в генеративном поиске Google" });
       expect(card.textContent).toMatch(text);

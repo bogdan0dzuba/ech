@@ -256,8 +256,6 @@ import {
   type MailNotify,
   type NotifyPurpose,
   type Project,
-  type TeamArticleSummary,
-  type TeamSite,
   type ProjectInput,
   type ProjectList,
   type Ga4Property,
@@ -391,7 +389,7 @@ export function normalizeProject(raw: unknown): Project | null {
     current: r.current === true,
     ...(r.role === "owner" && r.has_package === true ? { has_package: true } : {}),
     ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
-      (r.role === "owner" && typeof r.promotion === "string" &&
+      ((r.role === "owner" || (r.role === "team_viewer" && r.current === true)) && typeof r.promotion === "string" &&
         ["enabled", "finishing", "completed", "scheduled", "setup", "awaiting_payment", "paused"].includes(r.promotion))
       ? { promotion: r.promotion as Project["promotion"] } : {}),
   };
@@ -535,6 +533,7 @@ export function normalizeMe(raw: unknown): Me {
     // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
     admin_sections: stringList(r.admin_sections),
     support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
+    ...(r.view_only === true ? { view_only: true } : {}),
     // Незнакомое значение не превращаем в «ok»: экран спросит код, а решение все равно у сервера.
     admin_mfa: r.admin_mfa === "off" || r.admin_mfa === "verify" || r.admin_mfa === "ok" ? r.admin_mfa : r.admin_mfa == null ? null : "verify",
   };
@@ -4146,9 +4145,6 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         clearTimeout(timer);
       }
     },
-    teamArticle: (id, articleId) => must<TeamArticleSummary & { text: string }>("GET",
-      "/api/projects/team/" + encodeURIComponent(id) + "/articles/" + encodeURIComponent(articleId)),
-    teamOverview: (id) => must<TeamSite>("GET", "/api/projects/team/" + encodeURIComponent(id)),
     teamSetting: () => must<{ project_id: string | null }>("GET", "/api/projects/team"),
     setTeamProject: (project_id) => must<{ project_id: string | null }>("PUT", "/api/projects/team", { project_id }),
     listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),

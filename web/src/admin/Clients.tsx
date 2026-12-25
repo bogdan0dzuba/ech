@@ -5,7 +5,7 @@ import type { AdminDeletionList, ProjectList } from "../api/types";
 import { useMe } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { AddSite, siteLimit } from "../screens/AddSite";
-import { TeamSettings } from "../screens/TeamOverview";
+import { TeamSettings } from "../screens/TeamSettings";
 import { useSiteRows } from "../screens/useSiteRows";
 import { Banner, LoadingBlock, PageHead, fmtDate } from "../ui/kit";
 import Attention from "./Attention";

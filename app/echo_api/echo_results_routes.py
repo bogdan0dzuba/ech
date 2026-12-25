@@ -16,6 +16,6 @@ router = APIRouter(prefix="/api/home")
 @router.get("/results")
 def get_home_results(period: str = "28", cur: Current = Depends(current), db: Session = Depends(get_db)):
     try:
-        return echo_results.view(db, cur.client.id, period, hide_google=cur.support is not None)
+        return echo_results.view(db, cur.client.id, period, hide_google=cur.outsider)
     except echo_results.PeriodError as exc:
         raise HTTPException(422, str(exc)) from None

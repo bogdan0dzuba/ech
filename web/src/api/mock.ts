@@ -402,6 +402,8 @@ interface State {
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
   /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
   teamId?: string | null;
+  /** Демо сайта, который ведет другой администратор (?mock_led=1). */
+  led?: boolean;
   extraProjects: { id: string; name: string; site_url: string | null }[];
   /** Выбранный проект: MAIN_ID это «ВентПром», остальные из extraProjects. */
   currentProject: string;
@@ -1587,6 +1589,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   // Демо экрана кода: до верного кода админ видит только его (admin_mfa verify).
   let codeNeeded = params.get("mock_mfa") === "verify";
   if (params.get("mock_team") === "1") state.teamId = "team-demo";
+  if (params.get("mock_led") === "1") state.led = true;
   state.currentProject ??= MAIN_ID;
   state.account ??= { email: null, yandexLinked: true };
   state.pendingEmail ??= null;
@@ -2294,7 +2297,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!state.signedIn) return null;
       const main = { id: MAIN_ID, name: state.projectNames?.c1 ?? "ВентПром", site_url: state.site?.url ?? null };
       const all = [main, ...state.extraProjects];
-      const now = all.find((p) => p.id === state.currentProject) ?? main;
+      // сайты, где у сотрудника членства нет: общий сайт команды и клиент коллеги
+      const staffDemo = state.scenario === "admin" || state.scenario === "staff";
+      const viewed = [...(staffDemo && state.teamId === "team-demo" ? [{ id: "team-demo", name: "Общий проект", site_url: "https://team.example" }] : []),
+        ...(staffDemo && state.led ? [{ id: "led-demo", name: "Клиент коллеги", site_url: "https://colleague.example" }] : [])]
+        .find((p) => p.id === state.currentProject);
+      const now = viewed ?? all.find((p) => p.id === state.currentProject) ?? main;
       const role = state.scenario === "member" ? "member" : "owner";
       const promotion = demoPromotion(params.get("mock_promotion"), role, now.id === main.id);
       const team = state.scenario === "admin" || state.scenario === "staff" ? state.teamId : null;
@@ -2304,17 +2312,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         ...(p.id === main.id && promotion ? { promotion } : {}),
       }));
       if (team === "team-demo") projects.unshift({ id: team, name: "Общий проект", slug: "team-demo",
-        site_url: "https://team.example", role: "team_viewer", team_shared: true, current: false });
+        site_url: "https://team.example", role: "team_viewer", team_shared: true, current: now.id === team });
       // ?mock_led=1: сайт другого администратора, только просмотр (решение 1442)
-      if (params.get("mock_led") === "1" && (state.scenario === "admin" || state.scenario === "staff"))
-        projects.push({ id: "led-demo", name: "Клиент коллеги", slug: "led-demo", site_url: "https://colleague.example", role: "team_viewer", lead: "Анна", current: false },
+      if (state.led && (state.scenario === "admin" || state.scenario === "staff"))
+        projects.push({ id: "led-demo", name: "Клиент коллеги", slug: "led-demo", site_url: "https://colleague.example", role: "team_viewer", lead: "Анна", current: now.id === "led-demo" },
           { id: "test-demo", name: "Проба", slug: "test-demo", site_url: "https://test.example", role: "owner", test: true, current: false });
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === MAIN_ID ? "ventprom" : now.id, site_off: now.id === MAIN_ID ? siteOff : null },
         projects,
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
-        membership_role: state.scenario === "member" ? "member" : "owner",
+        membership_role: state.scenario === "member" || viewed ? "member" : "owner",
+        ...(viewed ? { view_only: true } : {}),
         // много сайтов сотрудника: «Подключения» показывают то же, что строка сводки
         connections: params.get("mock_many") === "agency" && now.id !== main.id && DEMO_SITES[(all.indexOf(now) - 1) % DEMO_SITES.length].services.yandex === "off"
           ? [] : state.google ? [state.connection, state.google] : [state.connection],
@@ -2328,39 +2337,6 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
         admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? (codeNeeded ? "verify" : "ok") : null,
       };
-    },
-    async teamOverview(id) {
-      need();
-      const p = (await this.me())?.projects?.find((item) => item.id === id && (item.team_shared || item.lead));
-      if (!p?.site_url) throw new ApiRequestError("project_not_found", 404);
-      const visits_trend = Array.from({ length: 28 }, (_, i) => ({
-        day: new Date(Date.UTC(2026, 10, i + 1)).toISOString().slice(0, 10), visits: 35 + (i * 7) % 19 + i,
-      }));
-      const out = (id: string, title: string, day: string, ...channels: string[]) => {
-        const published_at = `${day}T10:00:00Z`;
-        const at: Record<string, string> = { site: `${p.site_url}/blog/${id}/`, tg: `https://t.me/example/${id.slice(1)}`, vk: `https://vk.com/wall-1_${id.slice(1)}`, dzen: `https://dzen.ru/a/${id}` };
-        return { id, title, status: "published", publish_at: published_at, places: channels.map((channel) => ({ channel, url: at[channel] ?? null, published_at })) };
-      };
-      const plan = (id: string, title: string, status: string, day: string | null) =>
-        ({ id, title, status, publish_at: day && `${day}T07:00:00Z`, places: [] });
-      const articles = [
-        out("a1", "Первая публикация", "2026-11-20", "site", "tg", "vk", "dzen"),
-        plan("a2", "Новый черновик", "in_review", null),
-        plan("a3", "Как подготовить кейс компании для цитирования в ответах нейросетей", "in_review", "2027-01-10"),
-        out("a4", "Блог на поддомене или в каталоге сайта: что выбрать", "2026-12-24", "site", "tg"),
-        plan("a5", "Как обновлять устаревшие сведения на страницах компании", "scheduled", "2027-01-02"),
-        out("a6", "Аудит сайта своими силами или с подрядчиком", "2026-12-18", "site", "vk"),
-        plan("a7", "Как найти дубли адресов на сайте", "revision_requested", "2027-01-06"),
-        out("a8", "Микроразметка организации: перечень полей", "2026-12-03", "site"),
-        plan("a9", "Старая тема без спроса", "rejected", null),
-      ];
-      return { id, name: p.name, site_url: p.site_url, published_articles: articles.filter((a) => a.status === "published").length,
-        metrics: { visits_trend, visits_28d: visits_trend.reduce((sum, row) => sum + row.visits, 0) }, articles };
-    },
-    async teamArticle(id, articleId) {
-      const article = (await this.teamOverview(id)).articles.find((a) => a.id === articleId);
-      if (!article) throw new ApiRequestError("article_not_found", 404);
-      return { ...article, text: "Текст материала для команды" };
     },
     async teamSetting() {
       need();
@@ -2405,7 +2381,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async siteConnections(id) {
       need();
       await delay(150);
-      const site = (await this.sitesOverview()).find((x) => x.id === id);
+      const site = (await this.sitesOverview()).find((x) => x.id === id) ?? (id === "team-demo" ? { id, ...DEMO_SITES[0] } : undefined);
       const project = ((await this.me()) as Me).projects?.find((p) => p.id === id);
       if (!site || !project) throw new ApiRequestError("project_not_found", 404);
       const host = project.site_url?.replace(/^https?:\/\//, "") ?? null, at = new Date(Date.now() - 86_400_000).toISOString(), s = site.services;

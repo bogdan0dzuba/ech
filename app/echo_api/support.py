@@ -51,6 +51,13 @@ ALLOWED_EXACT_GET = ("/api/site/articles-contribution", "/api/site/article-visit
 DENIED_GET = ("/api/me/deletion-request",)
 
 
+# Кабинет клиента у сотрудника без режима поддержки (решение __PR__): то, что видит клиент. Нет в списке: «Страницы в
+# поиске» и «Что изменили сами» (числа Google), заявка на удаление, личные выборы владельца.
+VIEWER_GET = (*ALLOWED_GET, *ALLOWED_EXACT_GET, "/api/ai-bots", "/api/ai-panel", "/api/audit/reports", "/api/blog",
+              "/api/connections", "/api/published", "/api/publishing", "/api/repo-access", "/api/site/articles",
+              "/api/site/articles-reading", "/api/site/google/add", "/api/site/webmaster")
+
+
 def start_session(db: Session, admin: AppUser, client: Client, reason: str) -> str:
     """Закрывает прежнюю сессию админа, создает новую. Возвращает токен для cookie; commit делает вызывающий."""
     moment = now()
@@ -110,13 +117,25 @@ def end_session(db: Session, sess: SupportSession, admin: AppUser) -> None:
                             object_id=str(sess.client_id), detail={"support_session_id": str(sess.id)}))
 
 
+def _under(path: str, prefixes) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in prefixes)
+
+
+def restrict_viewer(request: Request) -> None:
+    """Кабинет клиента, открытый сотрудником: только чтение и только разрешенные маршруты."""
+    if request.method not in ("GET", "HEAD"):
+        raise HTTPException(403, "view_only")
+    path = request.url.path.rstrip("/") or "/"
+    if _under(path, DENIED_GET) or not _under(path, VIEWER_GET):
+        raise HTTPException(403, "support_forbidden")
+
+
 def restrict(db: Session, request: Request, sess: SupportSession, admin: AppUser) -> None:
     """Только чтение и только разрешенные маршруты; каждый пропущенный запрос пишется в журнал."""
     if request.method not in ("GET", "HEAD"):
         raise HTTPException(403, "support_read_only")
     path = request.url.path.rstrip("/") or "/"
-    allowed = path in ALLOWED_EXACT_GET or any(path == p or path.startswith(p + "/") for p in ALLOWED_GET)
-    if any(path == p or path.startswith(p + "/") for p in DENIED_GET) or not allowed:
+    if _under(path, DENIED_GET) or not (path in ALLOWED_EXACT_GET or _under(path, ALLOWED_GET)):
         raise HTTPException(403, "support_forbidden")
     route = request.scope.get("route")
     template = getattr(route, "path", path)  # шаблон маршрута: идентификаторы статей в журнал не попадают

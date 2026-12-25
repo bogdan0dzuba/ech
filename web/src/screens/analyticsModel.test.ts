@@ -77,7 +77,7 @@ describe("причины", () => {
     expect(blockedText("no_data", "zzz", "search")).toBe("Данных пока нет.");
   });
   it("support_hidden и неподключенный Google словами", () => {
-    expect(blockedText("no_data", "support_hidden", "google_search")).toMatch(/режиме поддержки/);
+    expect(blockedText("no_data", "support_hidden", "google_search")).toMatch(/только тот, кто ведет сайт/);
     expect(blockedText("no_data", "google_not_connected", "google_traffic")).toMatch(/Google не подключен/);
   });
   it("periodNotes: числа есть, сравнения нет", () => {

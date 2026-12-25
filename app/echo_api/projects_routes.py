@@ -76,9 +76,19 @@ def sites_summary(acc: Account = Depends(account), db: Session = Depends(get_db)
     return JSONResponse({"sites": sites_overview.build(db, acc.user)}, headers=NO_STORE)
 
 
-def _member(db: Session, acc: Account, project_id: UUID) -> tuple:
-    found = projects.find(projects.memberships(db, acc.user), str(project_id))
+def _seen(db: Session, acc: Account, project_id) -> tuple:
+    """(клиент, роль) из членств или открытый сотруднику кабинет клиента (роль viewer, решение __PR__)."""
+    found = (projects.find(projects.memberships(db, acc.user), str(project_id))
+             or team_project.role_in(db, acc.user, projects.parse_id(str(project_id))))
     if found is None:
+        raise HTTPException(404, "project_not_found")
+    return found
+
+
+def _member(db: Session, acc: Account, project_id: UUID) -> tuple:
+    """Маршруты отчета и отправки: в отчете числа Google, поэтому просмотра кабинета мало."""
+    found = _seen(db, acc, project_id)
+    if found[1] == "viewer":
         raise HTTPException(404, "project_not_found")
     return found
 
@@ -86,13 +96,13 @@ def _member(db: Session, acc: Account, project_id: UUID) -> tuple:
 @router.get("/{project_id}/overview")
 def site_summary(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
     """Строка одного сайта из `/overview`: следующее действие для «Обзора» и «Подключений» сотрудника (№1206)."""
-    return JSONResponse({"sites": sites_overview.one(db, acc.user, _member(db, acc, project_id))}, headers=NO_STORE)
+    return JSONResponse({"sites": sites_overview.one(db, acc.user, _seen(db, acc, project_id))}, headers=NO_STORE)
 
 
 @router.get("/{project_id}/connections")
 def get_site_connections(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
     """Что именно подключено на сайте из списка (Issue #1316): названия и состояния, без ключей и чисел."""
-    client, role = _member(db, acc, project_id)
+    client, role = _seen(db, acc, project_id)
     return JSONResponse({"items": site_connections.view(db, client.id, role == "owner")}, headers=NO_STORE)
 
 
@@ -280,10 +290,7 @@ def select_project(
     settings: Settings = Depends(get_settings),
 ):
     """Сделать проект выбранным по умолчанию для этого браузера. Вкладка дальше шлет его заголовком."""
-    found = projects.find(projects.memberships(db, acc.user), body.id)
-    if found is None:
-        raise HTTPException(404, "project_not_found")
-    client, role = found
+    client, role = _seen(db, acc, body.id)
     urls = projects.site_urls(db, [client.id])
     response = JSONResponse(projects.view(client, role, urls.get(client.id), client.id), headers=NO_STORE)
     _remember(response, client.id, settings)

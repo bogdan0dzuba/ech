@@ -71,15 +71,20 @@ def _members_query(user):
 
 def current_project(db, user, header, cookie):
     """Тот же порядок выбора, что у кабинета, с выборкой только одного членства."""
+    from echo_api import team_project
+
     query = _members_query(user)
     if header is not None and header.strip():
         wanted = parse_id(header.strip())
         row = db.execute(query.where(Client.id == wanted)).first() if wanted else None
+        row = row or team_project.role_in(db, user, wanted)
         if row is None:
             raise ProjectError("project_not_found" if db.execute(query.limit(1)).first() else "no_client")
         return row[0], row[1]
     hint = parse_id(cookie)
     row = db.execute(query.where(Client.id == hint)).first() if hint else None
+    if row is None:
+        row = team_project.role_in(db, user, hint)
     if row is None:
         row = db.execute(query.order_by(Client.created_at, Client.id).limit(1)).first()
     if row is None:
@@ -126,17 +131,19 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
         client, url = shared
         own = next((item for item in result if item["id"] == str(client.id)), None)
         if own is None:
-            own = view(client, "team_viewer", url)
+            own = view(client, "team_viewer", url, current_id)
         else:
             result.remove(own)
         top.append({**own, "team_shared": True})
-    # Внутренние проекты стоят рядом с общим сайтом, сайты коллег после своих (решение 1442)
-    for client, url, lead in team_project.led(db, user):
-        item = view(client, "team_viewer", url)
-        if lead is None:
+    # Внутренние проекты стоят рядом с общим сайтом, сайты клиентов после своих (решения 1442 и __PR__)
+    for client, url, lead, role in team_project.led(db, user):
+        if shared is not None and client.id == shared[0].id:
+            continue
+        item = view(client, "team_viewer" if role == "viewer" else role, url, current_id)
+        if client.internal:
             top.append({**item, "team_shared": True})
         else:
-            rest.append({**item, "lead": lead})
+            rest.append({**item, "lead": lead} if lead else item)
     items = [*top, *result, *rest]
     if user.platform_role in ("admin", "super_admin"):
         _mark(db, items)

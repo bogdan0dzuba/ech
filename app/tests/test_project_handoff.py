@@ -128,7 +128,7 @@ def test_only_the_owner_changes(boss, db, world):  # noqa: F811
     assert str(client) in visible(world["anna"])
     assert str(client) not in visible(world["olga"])
     header = {projects.HEADER: str(client)}
-    assert world["olga"].get("/api/me", headers=header).status_code == 404
+    assert world["olga"].get("/api/me", headers=header).json()["view_only"] is True  # остался только просмотр
     assert world["anna"].get("/api/me", headers=header).json()["client"]["id"] == str(client)
     site = db.scalar(select(Site).where(Site.client_id == client))
     conn = db.scalar(select(Connection).where(Connection.client_id == client))

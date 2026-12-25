@@ -739,8 +739,8 @@ def test_support_does_not_see_the_code(web, staff, goo, monkeypatch):
     goo.engine = "tilda"
     web.get("/auth/google/callback", params={"code": "c", "state": state_of(google_start(web, staff, add=True))})
     assert web.get(ADD, headers=staff).json()["tag"]
-    seen_view = google_routes.get_add(SimpleNamespace(client=SimpleNamespace(id=cid(staff)), role="support"),
-                                      session_factory()())
+    outsider = SimpleNamespace(client=SimpleNamespace(id=cid(staff)), role="support", outsider=True)
+    seen_view = google_routes.get_add(outsider, session_factory()())
     assert seen_view["tag"] is None and seen_view["need"] == "install_code"
 
 

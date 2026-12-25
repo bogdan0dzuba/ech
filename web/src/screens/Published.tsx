@@ -193,6 +193,7 @@ export function PublishedList() {
           {(channel !== "all" || query || more) && (
             <button type="button" className="btn sm" onClick={() => { setChannel("all"); setQuery(""); setFrom(""); setTo(""); setMinVisits(""); }}>Сбросить фильтры</button>
           )}
+          <p className="small muted">Итоги выше по всем публикациям, фильтры меняют только список.</p>
         </ListTools>
         <details className="article-more">
           <summary>Дата выхода и визиты{more ? " · отбор включен" : ""}</summary>
@@ -201,7 +202,7 @@ export function PublishedList() {
             <label>Дата выхода с <input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
             <label>Дата выхода по <input className="input" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
           </div>
-          <p className="small muted">Даты по Москве. Итоги выше по всем публикациям, фильтры меняют только список.</p>
+          <p className="small muted">Даты по Москве.</p>
           <div className="article-visits" role="group" aria-label="Визиты из поиска по данным Метрики">
             <strong>Визиты из поиска на сайт</strong>
             <p className="small muted">Яндекс Метрика, без роботов, за общий период. Это не просмотры публикаций в каналах.</p>

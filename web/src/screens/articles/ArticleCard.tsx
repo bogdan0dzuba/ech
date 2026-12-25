@@ -102,7 +102,7 @@ function SearchBlock({ card, initialSystem }: { card: Card; initialSystem?: Syst
   const fetched = Object.values(item.windows).map((w) => w.fetched_at).filter((d): d is string => !!d).sort().at(-1) ?? null;
   const spans = system === "google" ? SPAN_ROWS : SPAN_ROWS.filter((r) => r.span.startsWith("after"));
   return (
-    <Block title="В поиске: показы и переходы" hint="Показы: сколько раз страницу показали в результатах. Переходы: сколько раз по ней нажали. Средняя позиция: меньше значит выше. Это наблюдение, а не вывод о причине. Яндекс и Google не складываются: у них разный способ счета.">
+    <Block title="В поиске: показы и переходы" hint={`Показы: сколько раз страницу показали в результатах. Переходы: сколько раз по ней нажали. Средняя позиция: меньше значит выше. Это наблюдение, а не вывод о причине.${hasYandex ? " Яндекс и Google не складываются: у них разный способ счета." : ""}`}>
       <div className="acard-line"><strong>Яндекс:</strong> {yandexIndexText(item, fmtDate)}</div>
       <div className="acard-line"><strong>Google:</strong> {googleIndexText(item, card.results.google)}</div>
       {hasYandex && (

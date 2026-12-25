@@ -284,7 +284,7 @@ describe("вышедшие материалы", () => {
       expect(tile("impressions")).toContain("Google: не подключено");
     });
 
-    it("Яндекс: отдельные числа из Вебмастера, не сумма с Google; без сбора так и сказано", async () => {
+    it("Яндекс: отдельные числа из Вебмастера, не сумма с Google", async () => {
       const y = (extra: Record<string, unknown>) => ({ ...win("ok", "2026-11-20", "2026-11-26"), source: "Яндекс Вебмастер", ...extra, status: (extra.status ?? "ok") as never }) as never;
       show(list, { google: "ok", yandex: "ok", min_age_days: 14, items: [item({ yandex_windows: { after7: y({ impressions: 96, clicks: 4, position: 8.1 }), after28: y({ status: "pending", ready_on: "2026-12-30" }) } })] });
       await screen.findByText("Расчет воздухообмена");

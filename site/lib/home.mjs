@@ -263,7 +263,7 @@ function heroVisual() {
 export function homePage(posts) {
   const body = html`
 <section class="hero-home"><div class="wrap hero-grid">
-<p class="pill">SEO и GEO для бизнеса · сервис запускается, набираем первых клиентов</p>
+<p class="pill">SEO и GEO для бизнеса</p>
 <h1>Продвижение сайта в поиске и <span class="grad">ответах нейросетей</span></h1>
 <p class="lead">Покупатели все чаще спрашивают Алису, ГигаЧат, ChatGPT и Claude. Echo AI готовит экспертные статьи для вашего сайта и Telegram-канала, публикует их и показывает, что меняется в поиске и приходят ли люди из ответов нейросетей.</p>
 ${auditForm('audit')}

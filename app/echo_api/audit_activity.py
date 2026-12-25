@@ -43,10 +43,11 @@ def blog_first(urls: list, probe=None) -> list:
     старых: по дню правки из карты сайта, а без него с обоих концов списка (новые бывают и в начале, и в конце)."""
     lastmod = (probe or {}).get("lastmod") or {}
     head, rest = urls[:1], urls[1:]
-    inside = [u for u in rest if in_blog(u)]
+    kind = {u: 0 if not (found := _blog(u)) else 2 if found.string[found.end():].strip("/") else 1 for u in rest}
+    inside = [u for u in rest if kind[u] == 2]
     ends = [u for pair in zip(inside, reversed(inside), strict=True) for u in pair][:len(inside)]
-    blog = [u for u in rest if _blog(u) and not in_blog(u)] + sorted(ends, key=lambda u: lastmod.get(u, ""), reverse=True)
-    other = [u for u in rest if not _blog(u)]
+    blog = [u for u in rest if kind[u] == 1] + sorted(ends, key=lambda u: lastmod.get(u, ""), reverse=True)
+    other = [u for u in rest if not kind[u]]
     out = list(head)
     for n in range(max(len(blog), len(other))):
         out += blog[n:n + 1] + other[n:n + 1]

@@ -923,11 +923,26 @@ def test_every_promise_of_a_file_asks_to_check_the_channel():
 
 @pytest.mark.parametrize("vk, said", [
     ({"status": "no_data", "code": 6}, "ВКонтакте не ответил, поэтому записей сообщества в файле нет (отказ 6)"),
-    ({"status": "no_data", "code": 0}, "записей сообщества в файле нет. Пришлите"),
+    ({"status": "no_data", "code": 0}, "записей сообщества в файле нет. Пришлите адрес"),
     ({"status": "no_key", "code": 5}, "не принял наш ключ (отказ 5)"),
     ({"status": "no_key"}, None), ({"status": "ok"}, None), (None, None)])
 def test_staff_is_told_why_vk_is_missing(vk, said):
-    note = site_bot._vk_note({"activity": {"vk": vk}})
+    note = site_bot._vk_note({"activity": {"vk": vk}}, "lead-site.ru")
     assert said in note if said else note == ""
-    assert site_bot._vk_note(None) == site_bot._vk_note({"activity": None}) == ""
-    assert len(site_bot.CAPTION % ("я" * 200) + note) <= 1024
+    assert site_bot._vk_note(None, "x") == site_bot._vk_note({"activity": None}, "x") == ""
+
+
+def test_note_about_vk_is_a_message_of_its_own(linked, tg, monkeypatch):
+    """Подпись файла при пересылке видит клиент: слова для сотрудника туда не попадают."""
+    probe = audit_service.get_prober()
+    lost = {"vk": {"status": "no_data", "code": 6}, "telegram": {"status": "no_link"}, "articles": None}
+    probe.staff_crawl = lambda result, progress=None: {**probe.crawl(result, progress), "activity": lost}
+    linked.text("lead-site.ru")
+    linked.finish()
+    [sent] = tg.files()
+    assert sent["caption"] == site_bot.CAPTION % "lead-site.ru"
+    [note] = [m for m in tg.sent() if "ВКонтакте" in m["text"]]
+    assert note["text"].startswith("Про lead-site.ru: ") and "(отказ 6)" in note["text"]
+    assert note["chat_id"] == str(CHAT)
+    linked.deliver()
+    assert len(tg.files()) == 1 and len(tg.sent()) == 1

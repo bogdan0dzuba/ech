@@ -67,6 +67,7 @@ LIMIT_SITEMAP = 1024 * 1024
 _DAY = re.compile(r"\d{4}-\d\d-\d\d(?!\d)")
 _BLOG_MAP = re.compile(r"blog|post|articl|news|stat[iy]|novost|journal", re.I)
 MAX_DATED_MAPS, MAX_DATED_URLS = 5, 5000  # режим dates: вложенных карт и адресов карты
+_MAP = re.compile(r"<(?:\w{1,16}:)?(?:urlset|sitemapindex)", re.I)
 _INDEX = re.compile(r"<(?:\w{1,16}:)?sitemapindex", re.I)
 SKIP_EXT = frozenset(
     "jpg jpeg png gif webp svg ico bmp avif pdf zip rar 7z gz tar doc docx xls xlsx ppt pptx csv txt xml json rss atom "
@@ -605,7 +606,7 @@ def _dated_locs(text, limit):
         if tag == "loc":
             if prefix not in ("image", "video"):
                 out.append([value, ""])
-        elif out and _DAY.match(value):
+        elif out and _DAY.match(value) and value >= "2000":  # 0001-01-01 и 1970 это заглушки, а не дни
             out[-1][1] = value[:10]
     return out[:limit]
 
@@ -616,15 +617,21 @@ def _blog_maps_first(locs):
     return sorted(fresh, key=lambda x: not _BLOG_MAP.search(x[0]))
 
 
-def _sitemap_urls(fetch, sitemap_url, hosts, home_host, info=None, dates=None):
+def _sitemap_urls(fetch, sitemap_url, hosts, home_host, info=None, dates=None, others=(), late=None):
     """Адреса страниц из sitemap (и до двух вложенных карт). XML-парсера нет (защита от «миллиарда смехов»): линейный разбор тегов loc, iter_locs.
     info (словарь, необязательно): info["complete"] = True, только если прочитаны все карты и все адреса помещены в список;
     иначе список неполный и вывод «страницы нет в карте» по нему делать нельзя (план оптимизации, Issue 364).
-    dates (словарь, необязательно): адрес -> день правки из lastmod; карт и адресов тогда читаем больше."""
+    dates (словарь, необязательно): адрес -> день правки из lastmod; карт и адресов тогда читаем больше. С ним же others:
+    остальные карты из robots.txt, late(): пора ли остановиться."""
     urls, queue, seen, have = [], [sitemap_url], 0, set()
     complete = True
+    if others:
+        extra = [normalize(sitemap_url, x, hosts, home_host, allow_xml=True) for x, _day in _blog_maps_first([(x, "") for x in others])]
+        complete = None not in extra  # карта на чужом сайте: не прочитаем
+        same = normalize(sitemap_url, sitemap_url, hosts, home_host, allow_xml=True)
+        queue += [x for x in dict.fromkeys(extra) if x and x != same]
     maps, cap = (2, MAX_SITEMAP_URLS) if dates is None else (MAX_DATED_MAPS, MAX_DATED_URLS)
-    while queue and seen < maps + 1 and len(urls) < cap:
+    while queue and seen < maps + 1 and len(urls) < cap and not (late and late()):
         address = queue.pop(0)
         seen += 1
         try:
@@ -638,6 +645,8 @@ def _sitemap_urls(fetch, sitemap_url, hosts, home_host, info=None, dates=None):
         if response.truncated:
             complete = False  # карта обрезана по LIMIT_SITEMAP: адреса после обреза не прочитаны
         text = response.text
+        if dates is not None and not _MAP.search(text):
+            complete = False  # ответ 200, а внутри не карта: заглушка или страница ошибки
         # линейный разбор без регулярных выражений
         locs = [(x, "") for x in iter_locs(text, cap * 3)] if dates is None else _dated_locs(text, cap * 3)
         if _INDEX.search(text):
@@ -809,7 +818,9 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     sitemap_list, sitemap_info = [], {}
     if sitemap.get("status") == "ok" and sitemap.get("exists") and sitemap.get("url"):
         lastmod = {} if dates else None
-        sitemap_list = _sitemap_urls(fetch, sitemap["url"], hosts, home_host, sitemap_info, lastmod)
+        others = (probe_result.get("robots") or {}).get("sitemaps") or () if dates else ()
+        sitemap_list = _sitemap_urls(fetch, sitemap["url"], hosts, home_host, sitemap_info, lastmod, others,
+                                     lambda: dates and clock() - started >= budget / 2)
         known = list(dict.fromkeys([home, *sitemap_list]))
         if dates:
             probe_result = {**probe_result, "lastmod": lastmod}
@@ -821,6 +832,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
     files, dropped = 0, 0  # свои адреса с файлом вместо страницы (RSS, PDF); ссылки, не взятые из-за предела списка
     excluded, exclude_rules = 0, exclude[0]
     closed = []  # закрытые robots.txt адреса
+    room = MAX_DATED_URLS if dates else max(MAX_SITEMAP_URLS, max_pages)  # сколько адресов держим в списке
     i = 0
     while i < len(known) and len(pages) < max_pages:
         if attempts >= max_pages * MAX_ATTEMPTS_FACTOR:
@@ -837,6 +849,9 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         if not rules.allowed(_target(url)):
             skipped_robots += 1
             closed.append(url)
+            if dates and len(closed) >= MAX_SITEMAP_URLS:
+                stop = "cap"  # дальше одна проверка правил robots.txt заняла бы весь срок
+                break
             continue
         if exclude_rules and i > 1 and any(_match(rule, canon(_target(url))) for rule in exclude_rules):
             excluded += 1  # путь исключен по заданию: не запрашивается и не расходует предел страниц (главная не исключается)
@@ -871,6 +886,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             files += 1
             continue  # не страница (файл по адресу без расширения): не считаем
         if response.url != url and not rules.allowed(_target(response.url)):
+            closed.append(url)
             skipped_robots += 1  # редирект внутри сайта привел на закрытый robots.txt адрес: страница не используется
             continue
         page = parse_page(response.url, response)
@@ -890,7 +906,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
         anchors = page.pop("anchors")
         targets, cut, target_anchors = [], set(), {}
-        if response.status < 400 and (detail or len(known) < max(MAX_SITEMAP_URLS, max_pages)):
+        if response.status < 400 and (detail or dates or len(known) < room):
             seen_targets = set()
             for href in links:
                 n = normalize(link_base, href, hosts, home_host, cut=cut)
@@ -917,7 +933,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         if errors_in_row >= MAX_ERRORS_IN_ROW:
             stop = "errors"
             break
-        if len(known) < max(MAX_SITEMAP_URLS, max_pages) and response.status < 400:
+        if len(known) < room and response.status < 400:
             for n in targets:
                 if n not in queued:
                     queued.add(n)

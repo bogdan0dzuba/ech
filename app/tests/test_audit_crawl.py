@@ -376,3 +376,41 @@ def test_staff_crawl_reads_dates_and_blog_maps_first():
     plain = FakeSite(pages)
     assert "unread" not in ac.crawl(found, fetch=plain, sleep=lambda _s: None, max_pages=5)
     assert [u for u in plain.calls if u.endswith(".xml")][1:] == ["https://shop.ru/goods0.xml", "https://shop.ru/goods1.xml"]
+
+
+def _dated(pages, robots=(), **kw):
+    found = {**OK_PROBE, "robots": {"sitemaps": list(robots)},
+             "sitemap": {"status": "ok", "exists": True, "url": "https://shop.ru/sitemap.xml"}}
+    kw = {"sleep": lambda _s: None, "max_pages": 5, **kw}
+    return ac.crawl(found, fetch=FakeSite(pages), dates=True, **kw)
+
+
+def _map(*paths, day="2026-01-01"):
+    return 200, [], "<urlset>%s</urlset>" % "".join(
+        "<url><loc>https://shop.ru%s</loc><lastmod>%s</lastmod></url>" % (p, day) for p in paths)
+
+
+def test_staff_crawl_never_calls_an_unread_part_complete():
+    """По sitemap_complete и unread отчет клиенту говорит «свежих статей мало»: любое непрочитанное должно быть видно."""
+    goods = ["/tovar/%d" % n for n in range(1200)]
+    out = _dated(linked(3, **{"https://shop.ru/sitemap.xml": _map(*goods)}))
+    lost = [u for u, day in out["unread"] if day is False]
+    assert out["sitemap_complete"] is True and (lost or len(out["pages"]) >= 4), "ссылки вне большой карты потеряны"
+    blog = {"https://shop.ru/sitemap.xml": _map("/a"), "https://shop.ru/blog.xml": _map("/blog/1", day="2026-12-20")}
+    both = ["https://shop.ru/sitemap.xml", "https://shop.ru/blog.xml"]
+    out = _dated(linked(0, **blog), both, max_pages=1)
+    assert out["sitemap_complete"] is True and ("https://shop.ru/blog/1", "2026-12-20") in out["unread"]
+    assert _dated(linked(0, **blog), [*both, "https://cdn.other.ru/s.xml"])["sitemap_complete"] is False
+    blog["https://shop.ru/blog.xml"] = (200, [], "<html>oops</html>")
+    assert _dated(linked(0, **blog), both)["sitemap_lost"] is True
+    out = _dated(linked(0, **{"https://shop.ru/sitemap.xml": _map("/blog/1", day="0001-01-01")}), max_pages=1)
+    assert out["unread"] == [("https://shop.ru/blog/1", None)]
+    ticks = iter(range(0, 10**6, 50))
+    assert _dated(linked(0, **{"https://shop.ru/sitemap.xml": _map("/a")}), clock=lambda: next(ticks))["sitemap_complete"] is False
+
+
+def test_staff_crawl_stops_checking_robots_rules_on_a_huge_closed_site():
+    pages = linked(0, **{"https://shop.ru/sitemap.xml": _map(*["/x/%d" % n for n in range(3000)]),
+                         "https://shop.ru/robots.txt": (200, [("content-type", "text/plain")], "User-agent: *\nDisallow: /x/")})
+    out = _dated(pages)
+    assert (out["stop"], out["skipped_by_robots"], len(out["unread"])) == ("cap", ac.MAX_SITEMAP_URLS, 3000)

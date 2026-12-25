@@ -10,8 +10,9 @@ import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } 
 import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeysModel";
 import ClientActions from "./ClientActions";
+import { ClientPlan } from "./ClientPlan";
 import { ContactsEditor, Duplicates } from "./ClientOwner";
-import { PlanCell, PublishBadge, sourceLines, StageBadge } from "./parts";
+import { PublishBadge, sourceLines, StageBadge } from "./parts";
 import { useClientPayments } from "./useClientPayments";
 import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, OWNER_STATE, ownerStateOf, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE, whenText } from "./view";
 
@@ -24,14 +25,15 @@ const WHO = { client: "Ждем клиента", team: "За Echo AI", none: "В
 
 /**
  * Карточка клиента: за несколько секунд понятно, кто клиент, как связаться, что подключено и что нет, какие данные
- * идут и когда обновлялись, где проблема и что делать дальше. Действия (вход как поддержка, пауза, срез, тариф) внизу.
+ * идут и когда обновлялись, где проблема и что делать дальше. Тариф сразу под шапкой, действия (вход как поддержка, пауза, срез) внизу.
  * Числа Google сюда не приходят вообще: админ видит только состояние (решение 110).
  */
 export default function ClientCard({ id }: { id: string }) {
   const api = useApi();
   const session = useSessionOptional();
   const me = session && session.state.status === "ready" ? session.state.me : null;
-  const payments = useClientPayments(me !== null && hasSection(me, "finance"));
+  const [planVersion, setPlanVersion] = useState(0);
+  const payments = useClientPayments(me !== null && hasSection(me, "finance"), planVersion);
   const q = useAsync(() => api.getClientOverview(id), [api, id]);
   const back = <Link to="/admin/clients?tab=all" className="cl-back">← Все клиенты</Link>;
 
@@ -61,6 +63,8 @@ export default function ClientCard({ id }: { id: string }) {
         {c.row.site_off && <Badge tone="warn">Сайт отключен клиентом {fmtDate(c.row.site_off.at)}</Badge>}
         {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
       </PageHead>
+
+      <ClientPlan c={c} payments={payments} canAssign={me !== null && hasSection(me, "finance")} onChanged={() => { setPlanVersion((v) => v + 1); q.retry(); }} />
 
       <Section title="Ход работы" aside={c.progress ? <span className="small muted">Сделано шагов: {c.progress.done} из {c.progress.total}</span> : undefined}>
         <Progress p={c.progress} />
@@ -93,7 +97,7 @@ export default function ClientCard({ id }: { id: string }) {
       )}
 
       <Section title="Кто клиент и как связаться">
-        <Who c={c} payments={payments} onChanged={q.retry} />
+        <Who c={c} onChanged={q.retry} />
       </Section>
 
       <Section title="Что подключено" aside={<UpdatedAt sources={c.sources} />}>
@@ -137,7 +141,7 @@ export default function ClientCard({ id }: { id: string }) {
         {me?.platform_role === "super_admin" && c.site && !c.row.domain_move && (
           <ProjectHandoff key={id + "|" + c.site.url} id={id} url={c.site.url} onChanged={q.retry} />
         )}
-        <ClientActions row={c.row} canRename={c.can_rename_slug} canManageFinance={me !== null && hasSection(me, "finance")} canManageService={me !== null && (hasSection(me, "finance") || hasSection(me, "service_packages"))} onChanged={q.retry} />
+        <ClientActions row={c.row} canRename={c.can_rename_slug} canManageService={me !== null && (hasSection(me, "finance") || hasSection(me, "service_packages"))} onChanged={q.retry} />
       </Section>
     </div>
   );
@@ -145,7 +149,7 @@ export default function ClientCard({ id }: { id: string }) {
 
 /**
  * Ход работы от сайта до вышедших статей (поручение владельца 18.12, направление 6). Сверху то, что мешает сейчас, и кто
- * действует; ниже все шаги по порядку. Слова и порядок дает сервер (client_progress), экран только показывает.
+ * действует; все шаги по порядку свернуты. Слова и порядок дает сервер (client_progress), экран только показывает.
  */
 function Progress({ p }: { p: ClientProgress | null | undefined }) {
   if (!p) return <p className="small muted">Ход работы не прочитался: нет данных. Откройте карточку позже.</p>;
@@ -165,17 +169,20 @@ function Progress({ p }: { p: ClientProgress | null | undefined }) {
                 {s.who && <Badge tone={PROGRESS_WHO[s.who].tone}>{PROGRESS_WHO[s.who].label}</Badge>}
               </div>
               <p className="small muted">{s.text}</p>
-              {s.since && <p className="xs muted">Мешает с {fmtDate(s.since)}. Порог оповещения команде, если настроен чат оповещений: 24 часа (за Echo AI или ждем сервер), 72 часа (ждем клиента).</p>}
+              {s.since && <p className="xs muted">Мешает с {fmtDate(s.since)}</p>}
             </li>
           ))}
         </ul>
         </>
       )}
-      <ol className="cl-progress" aria-label="Шаги">
-        {p.steps.map((s) => (
-          <StepRow key={s.key} s={s} />
-        ))}
-      </ol>
+      <details className="cl-steps">
+        <summary>Все шаги</summary>
+        <ol className="cl-progress" aria-label="Шаги">
+          {p.steps.map((s) => (
+            <StepRow key={s.key} s={s} />
+          ))}
+        </ol>
+      </details>
       <p className="xs muted">
         Статьи: {countsText(p.articles, ARTICLE_STATUS)}. Публикации на сайте: {countsText(p.pubs, PUB_STATUS)}.
       </p>
@@ -214,7 +221,7 @@ function NextRow({ id, title, text, who }: { id: string; title: string; text: { 
   );
 }
 
-function Who({ c, payments, onChanged }: { c: AdminClientCard; payments: ReturnType<typeof useClientPayments>; onChanged: () => void }) {
+function Who({ c, onChanged }: { c: AdminClientCard; onChanged: () => void }) {
   const [copied, setCopied] = useState<string | null>(null);
   const o = c.owner;
   const ownerState = ownerStateOf(c);
@@ -280,8 +287,6 @@ function Who({ c, payments, onChanged }: { c: AdminClientCard; payments: ReturnT
         <dd>{whenText(o?.last_login_at) ?? <span className="muted">Еще не входил</span>}</dd>
         <dt>Активность в кабинете</dt>
         <dd>{activityText(o?.last_activity_at, o?.last_login_at)}</dd>
-        <dt>Тариф и оплата</dt>
-        <dd><PlanCell c={{ id: c.id, plan: c.plan }} payments={payments} /></dd>
       </dl>
       <ContactsEditor c={c} onChanged={onChanged} />
       {o && !o.email && (

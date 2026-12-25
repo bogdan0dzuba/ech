@@ -208,4 +208,58 @@ export const siteScenarios = {
     await at("/connect#access-invite");
     await page.getByRole("button", { name: /Сайт: novyj\.example/ }).waitFor();
   },
+  // Тариф назначают под строкой сайта, не уходя со списка; тот же тариф виден в карточке, цена меняется в списке тарифов.
+  async adminPlanAssign({ page, start, check, noOverflow, noYo, shot }) {
+    await start("admin&mock_many=agency", "/admin/clients");
+    const row = card(page, "dental.example"), panel = row.getByRole("region", { name: "Тариф: dental.example" });
+    await row.getByRole("button", { name: "Тариф dental.example: не назначен" }).click();
+    const go = panel.getByRole("button", { name: "Назначить", exact: true });
+    await go.waitFor();
+    check(await go.isDisabled(), "пока тариф не выбран, назначить нельзя");
+    await panel.getByRole("radio", { name: /^Рост/ }).check();
+    await panel.getByText(/^Условия: платный, 10\s000 ₽ в месяц, 3 мес\./).waitFor();
+    await panel.getByText("Другие условия: цена, срок, пробный период").click();
+    await noOverflow("выбор тарифа");
+    // на телефоне окно не шире своей строки: noOverflow такое пропускает
+    const [box, line] = [await panel.boundingBox(), await row.boundingBox()];
+    check(box.x + box.width <= line.x + line.width + 1, `окно тарифа шире строки: ${box.width} > ${line.width}`);
+    await noYo("выбор тарифа");
+    await shot("01-choose");
+    await go.click();
+    await panel.getByText(/^Тариф назначен\./).waitFor();
+    await row.getByRole("button", { name: /^Тариф dental\.example: Рост/ }).waitFor();
+    check(new URL(page.url()).pathname === "/admin/clients", "назначение не уводит со списка");
+    await noOverflow("тариф назначен");
+    await shot("02-assigned");
+    // «Продлить» в строке открывает то же окно сразу с продлением
+    const kofe = card(page, "kofe.example");
+    await kofe.getByRole("button", { name: "Продлить" }).click();
+    const extend = kofe.getByRole("region", { name: "Тариф: kofe.example" });
+    await extend.getByLabel("На месяцев").waitFor();
+    await extend.getByRole("button", { name: "Продлить" }).click();
+    await extend.getByText("Срок продлен.").waitFor();
+    await extend.getByRole("button", { name: "Закрыть" }).click();
+    await row.getByRole("button", { name: /^Тариф dental/ }).click();
+    await row.getByRole("link", { name: "Карточка клиента" }).click();
+    const top = page.getByRole("region", { name: "Тариф клиента" });
+    await top.getByText("Рост: 30 статей, 3 месяца").waitFor();
+    await noOverflow("карточка с тарифом");
+    await shot("03-card");
+    await top.getByRole("button", { name: "Изменить тариф" }).click();
+    await top.getByText("Сменить тариф", { exact: true }).click();
+    await top.getByRole("button", { name: "Заменить" }).click();
+    await top.getByRole("button", { name: "Да, заменить" }).waitFor();
+    await top.getByRole("button", { name: "Отмена" }).click();
+    await noOverflow("смена тарифа в карточке");
+    await shot("04-change");
+    await top.getByRole("link", { name: "Список тарифов и цены" }).click();
+    await heading(page, "Новый тариф").waitFor();
+    await page.getByRole("button", { name: "Цена не задана, добавьте" }).click();
+    await page.getByLabel("Цена за месяц у тарифа, ₽").fill("12300");
+    await page.getByRole("button", { name: "Сохранить" }).click();
+    await page.getByText(/^12\s300 ₽$/).waitFor();
+    await noOverflow("список тарифов");
+    await noYo("список тарифов");
+    await shot("05-tariffs");
+  },
 };

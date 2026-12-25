@@ -9,7 +9,8 @@ import { fmtDate, plural } from "../ui/kit";
 export interface SiteStep {
   text: string;
   /** Одна кнопка к нужному месту. `account`: экран управления, а не кабинет сайта, переключать сайт не нужно. */
-  action?: { label: string; to: string; account?: boolean };
+  /** `plan`: дело решает окно тарифа; в «Моих сайтах» оно открывается под строкой, из других мест ведем в карточку. */
+  action?: { label: string; to: string; account?: boolean; plan?: boolean };
   /** Второй путь к тому же: подключить может не этот человек, а тот, у кого доступ. */
   other?: { label: string; to: string };
 }
@@ -62,7 +63,7 @@ function inAdmin(me: Me, section: string, label: string, to: string): SiteStep["
 
 /** Тариф назначает и продлевает раздел «Финансы»: без него кнопка вела бы в карточку, где этого действия нет. */
 function tariffStep(me: Me, text: string, label: string, card: string): SiteStep {
-  return hasSection(me, "clients") && hasSection(me, "finance") ? { text, action: { label, to: card, account: true } }
+  return hasSection(me, "clients") && hasSection(me, "finance") ? { text, action: { label, to: card, account: true, plan: true } }
     : { text: `${text} (решают в «Финансах»)` };
 }
 

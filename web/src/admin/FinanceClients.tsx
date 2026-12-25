@@ -84,7 +84,7 @@ function Row({ c, onChanged }: { c: FinClient; onChanged: () => void }) {
           : <Link className="btn sm ghost" to={to} aria-label={`История оплат ${host ?? c.name}`}>История</Link>}
       </td>
     </tr>
-    {open && <tr className="fin-panel"><td colSpan={4} data-label="Тариф клиента"><ServicePackagePanel clientId={c.id} name={host ?? c.name} onClose={close} /></td></tr>}
+    {open && <tr className="fin-panel"><td className="wide" colSpan={4} data-label="Тариф клиента"><ServicePackagePanel clientId={c.id} name={host ?? c.name} onClose={close} /></td></tr>}
   </>;
 }
 

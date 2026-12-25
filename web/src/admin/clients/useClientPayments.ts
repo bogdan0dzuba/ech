@@ -5,6 +5,7 @@ import type { FinClient } from "../../api/types";
 /**
  * Оплата и статус аккаунта клиентов из раздела «ДДС и финансы» (Issue #93). Деньги живут в схеме finance, поэтому список
  * клиентов их не отдает: экран берет их у маршрута финансов, только если раздел открыт этому админу (enabled).
+ * version: сменился, значит тариф меняли, и список читается заново.
  * off: раздела нет; ready: byId заполнен (клиента нет в byId: «нет данных»); error: не загрузилось, ничего не выдумываем.
  */
 export type PaymentsView = { status: "off" | "loading" | "error" } | { status: "ready"; byId: Record<string, FinClient> };
@@ -12,7 +13,7 @@ export type PaymentsView = { status: "off" | "loading" | "error" } | { status: "
 const PAGE = 100; // размер страницы маршрута финансов
 const MAX_PAGES = 10;
 
-export function useClientPayments(enabled: boolean): PaymentsView {
+export function useClientPayments(enabled: boolean, version = 0): PaymentsView {
   const api = useApi();
   const [view, setView] = useState<PaymentsView>({ status: enabled ? "loading" : "off" });
   useEffect(() => {
@@ -36,6 +37,6 @@ export function useClientPayments(enabled: boolean): PaymentsView {
     return () => {
       alive = false;
     };
-  }, [api, enabled]);
+  }, [api, enabled, version]);
   return view;
 }

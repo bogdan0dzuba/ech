@@ -303,11 +303,11 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
         return None  # команда другому боту в той же группе
     reply = None
     if name == "start":
-        reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "", thread)
+        reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "", bot, thread)
     elif name == "help" and chat_type == "private":  # в группе /help чаще зовет другого бота
         reply = profile.welcome()
         if site_bot.works_in(db, chat_id):
-            reply["text"] = site_bot.TEXT_HOW + "\n\n" + reply["text"]
+            reply["text"] = site_bot.how(site_bot.TEXT_HOW, bot) + "\n\n" + reply["text"]
     elif name == site_bot.COMMAND and chat_type == "private":
         reply = site_bot.on_text(db, chat_id, rest, command=True)
     elif name == site_bot.COMMAND and not channel:
@@ -326,12 +326,14 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
     return _say(chat_id, reply, thread)
 
 
-def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
+def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str, bot: str,
            thread: Optional[int] = None) -> str | dict:
     if not code:  # открыл бота сам, без ссылки из кабинета
-        return (site_bot.welcome(db, chat_id) if chat_type == "private" else None) or profile.welcome()
+        return (site_bot.welcome(db, chat_id, bot) if chat_type == "private" else None) or profile.welcome()
     if site_bot.is_code(code):  # диагностика сайтов, только личный чат сотрудника
-        return site_bot.say(site_bot.TEXT_OK) if site_bot.redeem(db, code, chat_id, chat_type) else site_bot.TEXT_BAD
+        if not site_bot.redeem(db, code, chat_id, chat_type):
+            return site_bot.TEXT_BAD
+        return site_bot.say(site_bot.how(site_bot.TEXT_OK, bot))
     if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 1228)
         if not team.redeem(db, code, chat_id, chat_type):
             return TEXT_TEAM_BAD

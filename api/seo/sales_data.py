@@ -64,8 +64,9 @@ def read_order(raw):
 
 
 def not_twice(number, site, about):
-    """Новый заказ на сайт, данные которого получены меньше месяца назад: отказ до платных запросов. Их отдает прежний
-    заказ, его фразы и вопросы можно дополнить. У файлов до этого правила есть только about."""
+    """Данные сайта меньше месяца назад получил другой заказ: отказ до платных запросов. Их отдает тот заказ, его фразы и
+    вопросы можно дополнить. Проверяется и продолжение прежнего заказа: пока он молчал, данные мог оплатить новый.
+    У файлов до этого правила есть только about."""
     for path in sorted(ic.state_dir('sales').glob('*.json')):
         if path.stem == number or time.time() - path.stat().st_mtime > REUSE.total_seconds():
             continue
@@ -87,8 +88,8 @@ class Store:
         self.path = ic.state_dir('sales') / (order['order'] + '.json')
         # Полученное относится к этому сайту и регионам: под тем же номером их менять нельзя, фразы и вопросы можно.
         about = hashlib.sha256(json.dumps([order['domain'], order['regions']]).encode()).hexdigest()
+        site = hashlib.sha256(order['domain'].removeprefix('www.').encode()).hexdigest()
         if not self.path.exists():
-            site = hashlib.sha256(order['domain'].removeprefix('www.').encode()).hexdigest()
             not_twice(order['order'], site, about)
             self.data = {'about': about, 'site': site, 'wordstat': {}, 'serp': {}, 'gen': {}}
             return
@@ -99,6 +100,7 @@ class Store:
             raise ic.CheckError('Файл хода заказа поврежден, платных запросов не было') from None
         if not same:
             raise ic.CheckError('Сайт или регионы заказа изменились: нужен новый номер')
+        not_twice(order['order'], site, about)
 
     def put(self, part, key, **entry):
         """entry без state убирает запись: запрос не был оплачен."""

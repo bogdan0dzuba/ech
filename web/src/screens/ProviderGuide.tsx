@@ -5,7 +5,7 @@ import {
   NO_DATA_PROVIDER_TITLE,
   PROVIDERS,
   recordsIntro,
-  resolveStep,
+  resolveSteps,
   SELECTEL_LEGACY_HELP,
   SELECTEL_LEGACY_WARNING,
   UNKNOWN_PROVIDER_HINT,
@@ -144,8 +144,8 @@ export function ProviderGuide({ access, fallback, mode = "full", recordCount }: 
           {variant.steps.length > 0 && mode === "full" && <p className="small" style={{ margin: 0 }}><b>{recordsIntro(recordCount)}</b></p>}
           {variant.steps.length > 0 && (
             <ol className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
-              {variant.steps.map((s) => (
-                <li key={s}>{resolveStep(s, mode)}</li>
+              {resolveSteps(variant.steps, mode, recordCount).map((s) => (
+                <li key={s}>{s}</li>
               ))}
             </ol>
           )}

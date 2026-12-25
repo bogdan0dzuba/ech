@@ -31,7 +31,7 @@ import ssl
 import time
 import urllib.parse
 
-from echo_api import page_capture, site_probe
+from echo_api import audit_activity, page_capture, site_probe
 from echo_api.site_probe import ProbeError
 
 MAX_PAGES = 100
@@ -193,6 +193,10 @@ class PageParser(html.parser.HTMLParser):
         self.title = None
         self._in_title = False
         self.meta = {}
+        self.published = None  # article:published_time, как написано
+        self.item_dates = []  # itemprop=datePublished: у статьи одна, несколько это лента или отзывы
+        self.item_types = set()  # последние слова itemtype
+        self.times = []  # разные <time datetime>, кроме даты правки
         self.canonical = None
         self.h1 = []
         self.h2 = 0
@@ -239,6 +243,15 @@ class PageParser(html.parser.HTMLParser):
             self._close_anchor()
             if a.get("href", "").strip():
                 self._a = [a["href"].strip(), ""]
+        if self.published is None and a.get("property", "").lower() == "article:published_time":
+            self.published = a.get("content") or None
+        if a.get("itemprop", "").lower() == "datepublished" and len(self.item_dates) < 2:
+            self.item_dates.append(a.get("content") or a.get("datetime") or "")
+        if a.get("itemtype") and len(self.item_types) < 20:
+            self.item_types.add(a["itemtype"].rstrip("/").rpartition("/")[2])
+        if (tag == "time" and a.get("datetime") and len(self.times) < 2 and a["datetime"][:10] not in self.times
+                and not re.search("updat|modif", a.get("class", "") + a.get("itemprop", ""), re.I)):
+            self.times.append(a["datetime"][:10])
         if tag == "html":
             self.lang = a.get("lang") or None
         elif tag == "title" and self.title is None:
@@ -361,6 +374,44 @@ def _ld_types(raws):
     return types, contacts
 
 
+ARTICLE_TYPES = frozenset(("Article", "BlogPosting", "NewsArticle", "TechArticle"))
+
+
+def _published(url, parser):
+    """Дата публикации статьи ГГГГ-ММ-ДД или None. Дата у WebPage не годится: ее ставят и страницам услуг. Несколько
+    статей это лента. Просто <time> годится только внутри блога: у товара это дата отзыва, у акции ее срок."""
+    found = []
+
+    def walk(node, depth):
+        if depth > 6 or len(found) > 1:
+            return
+        if isinstance(node, dict):
+            kinds = node.get("@type")
+            if ARTICLE_TYPES & {k for k in (kinds if isinstance(kinds, list) else [kinds]) if isinstance(k, str)}:
+                if isinstance(node.get("datePublished"), str):
+                    found.append(node["datePublished"])
+                return  # внутри статьи даты отзывов и связанных материалов
+        for v in (list(node.values()) if isinstance(node, dict) else node)[:50]:
+            if isinstance(v, (dict, list)):
+                walk(v, depth + 1)
+
+    for raw in parser.ld_raw if parser.published is None else ():
+        try:
+            data = json.loads(raw)
+            if isinstance(data, (dict, list)):
+                walk(data, 0)
+        except (ValueError, RecursionError):
+            continue
+    micro = parser.item_dates if ARTICLE_TYPES & parser.item_types else []
+    times = parser.times if audit_activity.in_blog(url) else []
+    for value in [parser.published, *(x[0] for x in (found, micro, times) if len(x) == 1)]:
+        if len(found) > 1 or len(micro) > 1:
+            break
+        if value and re.fullmatch(r"\d{4}-\d\d-\d\d", value.strip()[:10]):
+            return value.strip()[:10]
+    return None
+
+
 def _ld_invalid(raws):
     """Сколько блоков JSON-LD не разбираются как JSON. Блок, обрезанный по предельной длине, не считается: он мог быть исправным."""
     bad = 0
@@ -438,6 +489,11 @@ def parse_page(url, response):
         "lang": (parser.lang or "").strip()[:35] or None,
         "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links,
         "links_base": parser.base, "anchors": parser.anchors,
+        "published": _published(url, parser),
+        # None: прочитано не все или это приглашение без имени канала
+        "telegram": audit_activity.channels_of(parser.links) or (
+            None if parser.links_cut or response.truncated or parser.js_shell
+            or audit_activity.has_invite(parser.links) else []),
     }
 
 
@@ -845,7 +901,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         progress(len(pages), min(found, max_pages) if stop in (None, "cap") else len(pages))
     result = {"status": "ok" if pages else "no_data", "reason": None if pages else ("robots.txt сайта закрывает страницы от робота, они не проверялись" if skipped_robots
                                                   else "страницы не открылись"),
-              "pages": pages, "found": found, "stop": stop, "robots": robots,
+              "pages": pages, "found": found, "stop": stop, "robots": robots, "links_lost": bool(dropped),
               "skipped_by_robots": skipped_robots, "excluded": excluded, "exclude_paths": exclude[1]}
     if profile:
         result["captures"] = captures

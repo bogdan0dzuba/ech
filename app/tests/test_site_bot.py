@@ -23,7 +23,7 @@ from sqlalchemy import select, text
 from test_audit_api import Deferred
 from test_audit_v2 import CrawlingProber
 
-from echo_api import access, admin_routes, audit_sales_pdf, audit_service, sales_audit
+from echo_api import access, admin_routes, audit_offer_pdf, audit_service, sales_audit
 from echo_api.database import session_factory
 from echo_api.models import AppUser, AuditReport, NotifyTgUpdate, PlatformAuditLog, StaffAuditSend, StaffChat, now
 from echo_api.notify import bot as bot_mod
@@ -488,7 +488,7 @@ def test_check_lost_in_a_restart_is_explained(linked, db, tg):
 
 
 def test_broken_check_and_broken_pdf_are_explained(linked, tg, monkeypatch):
-    monkeypatch.setattr(audit_sales_pdf, "render", lambda *_a, **_k: 1 / 0)
+    monkeypatch.setattr(audit_offer_pdf, "render", lambda *_a, **_k: 1 / 0)
     linked.say("lead-site.ru")
     linked.finish()
     monkeypatch.setattr(linked.probe, "crawl", None, raising=False)
@@ -914,3 +914,8 @@ def test_words_refused_in_the_private_chat_are_not_repeated(linked, tg):
     linked.say("lead-site.ru")
     linked.finish()
     assert len(tg.sent()) == 1 and linked.statuses() == ["failed"]
+
+
+def test_every_promise_of_a_file_asks_to_check_the_channel():
+    for words in (site_bot.TEXT_STARTED, site_bot.TEXT_READY, site_bot.TEXT_JUST):
+        assert "тот ли Telegram-канал" in words

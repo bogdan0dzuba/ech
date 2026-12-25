@@ -340,7 +340,8 @@ def build(probe_result, crawl=None, final=True):
     site_status = status if status in ("ok", "bad_response", "bot_check", "unavailable") else "unavailable"
     ids = preview_ids(checks)
     return {"v": 2, "site_status": site_status, "checks": checks, "preview_ids": ids, "totals": totals(checks, ids),
-            "pages": audit_pages.build_pages(crawl) if crawl is not None else None, "final": bool(final)}
+            "pages": audit_pages.build_pages(crawl) if crawl is not None else None, "final": bool(final),
+            **({"activity": crawl["activity"]} if isinstance(crawl, dict) and "activity" in crawl else {})}
 
 
 def preview_ids(checks):

@@ -65,6 +65,14 @@ describe("Аудит для продаж", () => {
     expect(saveBlob).toHaveBeenCalledTimes(1);
   });
 
+  it("правки сайта это отдельный файл", async () => {
+    const getSiteAuditPdf = vi.fn().mockResolvedValue(new Blob(["%PDF-"]));
+    open({ listSiteAudits: vi.fn().mockResolvedValue([row()]), getSiteAuditPdf });
+    fireEvent.click(await screen.findByRole("button", { name: "Правки сайта: company.example" }));
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(expect.anything(), "pravki-company.example.pdf"));
+    expect(getSiteAuditPdf).toHaveBeenCalledWith("r1", true);
+  });
+
   it("список не загрузился после запуска: опрос повторяется сам, «проверок нет» не пишет", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const listSiteAudits = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(new ApiRequestError("network", 0))
@@ -179,6 +187,16 @@ describe("разбор ответа сервера", () => {
     const api = createHttpApi("https://api.example", send as unknown as typeof fetch);
     expect(await api.startSiteAudit("a.example", true)).toEqual({ id: "r1", domain: "a.example", saved_at: "2026-12-24T09:00:00+00:00" });
     expect(JSON.parse(String((send.mock.calls as unknown as [string, RequestInit][])[0][1].body))).toEqual({ url: "a.example", again: true });
+  });
+
+  it("правки просит отдельным признаком", async () => {
+    const fetcher = vi.fn().mockImplementation(async () => new Response("%PDF-", { headers: { "content-type": "application/pdf" } }));
+    vi.stubGlobal("fetch", fetcher);
+    const api = createHttpApi();
+    await api.getSiteAuditPdf("r1", true);
+    await api.getSiteAuditPdf("r1");
+    expect(fetcher.mock.calls.map((c) => String(c[0]).split("site-audits/")[1])).toEqual(["r1/pdf?fixes=true", "r1/pdf"]);
+    vi.unstubAllGlobals();
   });
 
   it("вместо PDF пришло другое: файл не сохраняется", async () => {

@@ -4550,8 +4550,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const r = asObj(await must<unknown>("POST", "/api/admin/site-audits", { url, again }));
       return { id: reqId(r.id), domain: str(r.domain), saved_at: strOrNull(r.saved_at) };
     },
-    getSiteAuditPdf: async (id: string) => {
-      const res = await raw("POST", `/api/admin/site-audits/${encodeURIComponent(id)}/pdf`, undefined, {}, "application/pdf, application/json");
+    getSiteAuditPdf: async (id: string, fixes = false) => {
+      const res = await raw("POST", `/api/admin/site-audits/${encodeURIComponent(id)}/pdf${fixes ? "?fixes=true" : ""}`, undefined, {}, "application/pdf, application/json");
       if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("not_ready", 409);
       return res.blob();
     },

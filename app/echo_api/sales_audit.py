@@ -3,14 +3,16 @@
 Проверка та же, что у открытой формы (audit_service): те же очередь, защита от SSRF, лимит домена и общий потолок.
 Отличие одно: отчет принадлежит сотруднику (staff_at, staff_by), виден в админке целиком и живет год. Ключ такого
 отчета никому не выдается, поэтому открыть его с лендинга или привязать к кабинету нельзя. Контактов в нем нет.
+К проверке сотрудника добавляются публикации компании (audit_activity), поэтому отчет посетителя ей не замена.
+Файлов два: клиенту (audit_offer_pdf) и подробный список правок сайта (audit_sales_pdf) для начала работы.
 """
 import hashlib
 import uuid
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, func, null, or_, select, text
 from sqlalchemy.orm import Session, defer
 
-from echo_api import access, audit_checks, audit_sales_pdf, audit_service
+from echo_api import access, audit_checks, audit_offer_pdf, audit_sales_pdf, audit_service
 from echo_api.audit_service import AuditError
 from echo_api.models import AppUser, AuditReport
 
@@ -37,13 +39,30 @@ class _ThenDeliver:
         self._runner.submit(job)
 
 
+class _StaffProber:
+    """Проба с обходом для отчета продаж. Поле activity есть всегда: по нему _repeat отличает отчеты нового вида."""
+
+    def __init__(self, prober):
+        self._prober = prober
+        self._crawler = getattr(prober, "staff_crawl", None) or getattr(prober, "crawl", None)
+        self.crawl = self._crawler and self._staff
+
+    def __call__(self, url):
+        return self._prober(url)
+
+    def _staff(self, result, **options):
+        return {"activity": None, **self._crawler(result, **options)}
+
+
 def _subject(user: AppUser) -> str:
     return hashlib.sha256(("staff|%s" % user.id).encode()).hexdigest()
 
 
 # Сайт открылся и страницы обошли. Неполную проверку сотрудник вправе повторить сразу.
 COMPLETE = and_(AuditReport.status == "done", AuditReport.site_status == "ok",
-                AuditReport.result[("pages", "status")].as_string() == "ok")
+                AuditReport.result[("pages", "status")].as_string() == "ok",
+                AuditReport.result["activity"].is_not(null()),
+                AuditReport.result[("activity", "telegram", "status")].as_string().is_distinct_from("no_data"))
 
 
 def _repeat(db: Session, host: str, again: bool) -> AuditReport | None:
@@ -67,11 +86,8 @@ def start(db: Session, user: AppUser, raw_url, prober, runner, again: bool = Fal
     row = _repeat(db, host, again)
     if row is not None:
         return row, row.status == "done"
-    fresh = audit_service.fresh_copy(db, host)
-    if fresh is not None and db.scalar(select(AuditReport.id).where(AuditReport.id == fresh.id, COMPLETE)) is None:
-        fresh = None
-    row = audit_service.accept(db, url, host, explicit, fresh, [("staff", "staff", _subject(user), LIMIT_STAFF)],
-                               prober, _ThenDeliver(runner), staff_at=func.now(), staff_by=user.id)
+    row = audit_service.accept(db, url, host, explicit, None, [("staff", "staff", _subject(user), LIMIT_STAFF)],
+                               _StaffProber(prober), _ThenDeliver(runner), staff_at=func.now(), staff_by=user.id)
     access.audit(db, user, "site_audit.create", row.id)
     db.commit()
     return row, False
@@ -99,7 +115,8 @@ def view(row: AuditReport, by: str | None) -> dict:
     }
 
 
-def pdf(db: Session, user: AppUser, report_id: uuid.UUID) -> bytes:
+def pdf(db: Session, user: AppUser, report_id: uuid.UUID, fixes: bool = False) -> bytes:
+    """fixes: подробный список правок сайта вместо отчета для клиента."""
     row = db.scalar(select(AuditReport).where(AuditReport.id == report_id, AuditReport.staff_at.is_not(None)))
     if row is None:
         raise AuditError("not_found", 404)
@@ -107,9 +124,17 @@ def pdf(db: Session, user: AppUser, report_id: uuid.UUID) -> bytes:
         raise AuditError("not_ready", 409)
     if row.site_status != "ok":
         raise AuditError("site_unavailable", 409)
-    content = audit_sales_pdf.render(
-        audit_service.display_domain(row.host), audit_service._iso(row.checked_at), audit_checks.full(row.result),
-        audit_checks.summary(row.result, True), audit_checks.pages(row.result, True))
+    host, day = audit_service.display_domain(row.host), audit_service._iso(row.checked_at)
+    summary = audit_checks.summary(row.result, True)
+    pages = audit_checks.pages(row.result, True)
+    if not fixes and "activity" not in row.result:
+        # до 25.12.2026 публикации не считали, а правки сайта клиенту до оплаты не даем
+        raise AuditError("old_report", 409)
+    if fixes:
+        content = audit_sales_pdf.render(host, day, audit_checks.full(row.result), summary, pages)
+    else:
+        content = audit_offer_pdf.render(host, day, row.result["activity"], summary["counts"],
+                                         (pages or {}).get("checked") or 0)
     access.audit(db, user, "site_audit.pdf", row.id)
     db.commit()
     return content

@@ -18,7 +18,7 @@ from test_audit_api import start as public_start
 from test_audit_pages import crawl_of, pg
 from test_audit_v2 import CrawlingProber
 
-from echo_api import access, audit_sales_pdf, audit_service, sales_audit
+from echo_api import access, audit_offer_pdf, audit_sales_pdf, audit_service, sales_audit
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AppUser, AuditReport, PlatformAuditLog
@@ -61,6 +61,7 @@ def words(monkeypatch):
         return real(value, style)
 
     monkeypatch.setattr(audit_sales_pdf, "Paragraph", paragraph)
+    monkeypatch.setattr(audit_offer_pdf, "Paragraph", paragraph)
     return lambda: " ".join(seen)
 
 
@@ -197,33 +198,80 @@ def test_list_does_not_read_results_while_polling(boss, db, probe):  # noqa: F81
 
 
 def test_two_employees_at_once_start_one_check(boss, db, probe, monkeypatch):  # noqa: F811
-    person, real = user(db, "ivan").id, audit_service.fresh_copy
+    person, real = user(db, "ivan").id, audit_service.accept
 
-    def slow(session, host):
+    def slow(*args, **kw):
         time.sleep(0.4)  # окно между «такой проверки нет» и записью новой
-        return real(session, host)
+        return real(*args, **kw)
 
     def one(_n):
         with session_factory()() as session:
             return sales_audit.start(session, session.get(AppUser, person), "lead-site.ru", probe, Deferred())[0].id
 
-    monkeypatch.setattr(audit_service, "fresh_copy", slow)
+    monkeypatch.setattr(audit_service, "accept", slow)
     with ThreadPoolExecutor(2) as pool:
         assert len(set(pool.map(one, range(2)))) == 1
     assert len(items(boss)) == 1
 
 
-def test_fresh_public_check_is_reused_only_when_complete(boss, db, probe):  # noqa: F811
+ACTIVITY = {"articles": {"d30": 2, "d90": 5, "last": "2026-12-20", "dated": 9, "whole": True},
+            "telegram": {"status": "ok", "channel": "lead", "d30": 1, "whole": True, "last": "2026-12-22",
+                         "views": [150, 260]}}
+
+
+def staff_crawl(probe, activity=ACTIVITY):
+    probe.staff_crawl = lambda result, progress=None: {**probe.crawl(result, progress), "activity": activity}
+
+
+def test_visitor_check_is_not_reused_it_knows_no_publications(boss, db, probe):  # noqa: F811
     visitor = TestClient(app, client=("203.0.113.9", 50000))
+    staff_crawl(probe)
     key = public_start(visitor, "lead-site.ru").json()["key"]
     run(boss)
-    assert len(probe.calls) == 1 and items(boss)[0]["pdf"] is True
+    assert len(probe.calls) == 2 and items(boss)[0]["pdf"] is True
     assert len(items(boss)) == 1  # отчет посетителя в списке сотрудника не появился
-    assert visitor.get("/public/audit/" + key).json()["locked"] is True
-    probe.crawl_result = {"status": "no_data", "reason": "не вышло", "pages": []}
-    public_start(visitor, "other-site.ru")
-    run(boss, "other-site.ru")
-    assert probe.calls.count("https://other-site.ru") == 2
+    public, staff = db.scalars(select(AuditReport).order_by(AuditReport.staff_at.is_not(None)))
+    assert "activity" not in public.result and staff.result["activity"] == ACTIVITY
+    seen = visitor.get("/public/audit/" + key)
+    assert seen.json()["locked"] is True and "activity" not in seen.text
+
+
+def test_client_gets_publications_and_fixes_are_a_separate_file(boss, db, probe, words):  # noqa: F811
+    staff_crawl(probe)
+    path = "%s/%s/pdf" % (API, run(boss).json()["id"])
+    assert boss.post(path, headers=H).content[:5] == b"%PDF-"
+    out = words()
+    assert "4 500 – 7 800 просмотров в месяц" in out and "Чего этот отчет не показывает" not in out
+    assert boss.post(path + "?fixes=true", headers=H).status_code == 200
+    assert "Чего этот отчет не показывает" in words()[len(out):]
+
+
+def test_report_of_the_old_kind_is_checked_again(boss, db, probe, words):  # noqa: F811
+    first = run(boss).json()["id"]
+    db.execute(text("UPDATE audit_report SET result = result - 'activity'"))
+    db.commit()
+    path = "%s/%s/pdf" % (API, first)
+    r = boss.post(path, headers=H)  # правки сайта вместо отчета клиенту не подсовываем
+    assert r.status_code == 409 and r.json() == {"error": "old_report"} and words() == ""
+    assert boss.post(path + "?fixes=true", headers=H).status_code == 200
+    r = run(boss)
+    assert r.status_code == 202 and r.json()["id"] != first
+
+
+def test_silent_telegram_does_not_freeze_the_report_for_a_month(boss, probe):  # noqa: F811
+    staff_crawl(probe, {**ACTIVITY, "telegram": {"status": "no_data"}})
+    first = run(boss).json()["id"]
+    staff_crawl(probe, {**ACTIVITY, "telegram": {"status": "closed"}})
+    second = run(boss).json()["id"]
+    assert second != first and run(boss).json()["id"] == second
+
+
+def test_unknown_publications_still_make_a_ready_report(boss, probe, words):  # noqa: F811
+    staff_crawl(probe, None)
+    first = run(boss).json()["id"]
+    assert run(boss).json()["id"] == first and len(probe.calls) == 1
+    assert boss.post("%s/%s/pdf" % (API, first), headers=H).status_code == 200
+    assert "Ваших публикаций мы не увидели" in words()
 
 
 def test_visitor_report_is_not_available_here(boss, db, probe):  # noqa: F811
@@ -463,7 +511,7 @@ def test_word_forms(n, word):
 def test_real_crawl_goes_into_the_pdf(boss, probe, words):  # noqa: F811
     probe.crawl_result = crawl_of([pg(n, h1=0) for n in range(12)], found=120)
     rid = run(boss).json()["id"]
-    assert boss.post("%s/%s/pdf" % (API, rid), headers=H).status_code == 200
+    assert boss.post("%s/%s/pdf?fixes=true" % (API, rid), headers=H).status_code == 200
     out = words()
     assert "12 из 12" in out and "Например:" in out
     assert access.ADMIN_DEFAULT >= {"clients"}

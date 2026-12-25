@@ -84,8 +84,8 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   const projects: Project[] = me.projects && me.projects.length > 0 ? me.projects : [{ id: me.client.id, name: me.client.name, slug: me.client.slug, role: me.membership_role, site_url: me.site?.url ?? null, current: true }];
-  // тестовые внизу: рука идет к рабочим сайтам
-  const listed = projects.filter((p) => p.id === selected.id || !emptyOwn(me, p)).sort((a, b) => Number(a.test ?? false) - Number(b.test ?? false));
+  // убранные командой в архив не показываем, тестовые внизу: рука идет к рабочим сайтам
+  const listed = projects.filter((p) => p.id === selected.id || (!emptyOwn(me, p) && !p.archived)).sort((a, b) => Number(a.test ?? false) - Number(b.test ?? false));
   const found = listed.filter((p) => siteMatches(p, query));
   const close = (refocus: boolean) => {
     setOpen(false);
@@ -183,7 +183,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
               <span className="proj-name">
                 <b>{site ?? p.name}</b>
                 {extra && <span>{extra}</span>}
-                <SiteTags test={p.test} lead={p.lead} />
+                <SiteTags test={p.test} tag={p.test_tag} lead={p.lead} />
                 {p.role === "owner" && p.promotion && <span>{promotionLabel[p.promotion]}</span>}
               </span>
               {p.id === selected.id && <span aria-hidden="true">✓</span>}

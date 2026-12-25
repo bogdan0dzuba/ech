@@ -3,7 +3,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AdminClient, AdminClientList, AdminClientsQuery, AdminClientStall, ClientStage, ClientsView, Project } from "../../api/types";
 import { siteOverviewPath, useMe } from "../../auth/session";
-import { SiteColumns, SiteRow, StepActions, useStep } from "../../screens/SiteRow";
+import { brokenService } from "../../screens/siteNext";
+import { SiteColumns, SiteRow, StepActions, useGaps, useStep } from "../../screens/SiteRow";
 import type { SiteRows } from "../../screens/useSiteRows";
 import { withContact } from "../../ui/contact";
 import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, useAsync } from "../../ui/kit";
@@ -11,6 +12,7 @@ import { Segmented } from "../../ui/Segmented";
 import { SiteTags } from "../../ui/SiteTags";
 import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeysModel";
+import { ClientMarks, useClientMarks } from "./ClientMarks";
 import { activityText, domainOf, OWNER_STATE, ownerStateOf, PROGRESS_WHO, STAGE, STAGES } from "./view";
 
 import "../../styles/clients.css";
@@ -31,7 +33,7 @@ const SORTS: Sort[] = [
 /** Поиск и отборы в адресе страницы: их сбрасывает одна кнопка. */
 const FILTERS = ["q", "stage", "problem", "no_email", "dup", "sort", "page"];
 /** Вкладки прежнего экрана: их адреса стоят в сообщениях Telegram и закладках. */
-const TAB_OF: Record<ClientsView, string> = { all: "all", mine: "sites", stalls: "stalls" };
+const TAB_OF: Record<ClientsView, string> = { all: "all", mine: "sites", stalls: "stalls", archive: "archive" };
 
 /** Возраст остановки: часы до двух суток, дальше дни. */
 export const stallAge = (hours: number): string => (hours < 1 ? "меньше часа" : hours < 48 ? `${hours} ч` : `${Math.floor(hours / 24)} дн.`);
@@ -88,13 +90,16 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
     if (past) patch({ page: null });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [past]);
+  // Убрали строку в архив: она сразу исчезает, поэтому говорим куда и даем вернуть
+  const [gone, setGone] = useState<{ id: string; name: string } | null>(null);
+  const back = useClientMarks(() => { setGone(null); q.reload(); });
   // Бота добавляют в группу в Telegram: вернулись в кабинет, перечитали список
   const invited = useRef(false), reload = useRef(q.reload);
   reload.current = q.reload;
   useEffect(() => {
-    const back = () => { if (invited.current) reload.current(); };
-    window.addEventListener("focus", back);
-    return () => window.removeEventListener("focus", back);
+    const onFocus = () => { if (invited.current) reload.current(); };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, []);
 
   if (q.status === "error" && isAdminOnly(q.error)) return <AdminOnlyNotice />;
@@ -126,6 +131,8 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
       <form className="site-filters" role="search" onSubmit={(e) => { e.preventDefault(); patch({ q: typed.trim() || null }); }}>
         <Segmented<ClientsView> label="Каких клиентов показать" value={view} onChange={(v) => patch({ tab: v === "all" ? null : TAB_OF[v], sort: null })} options={[
           tab("all", "Все"), tab("mine", "Мои"), tab("stalls", "Что стоит", "Стоит"),
+          // пока архив пуст, отбора нет
+          ...(view === "archive" || (counts?.views.archive ?? 0) > 0 ? [tab("archive", "Архив")] : []),
         ]} />
         <input className="input" type="search" aria-label="Поиск по названию, домену, имени, почте и телефону" value={typed} maxLength={100} placeholder="Домен, имя, почта или телефон" onChange={(e) => setTyped(e.target.value)} />
         {(data?.new ?? 0) > 0 && <Badge tone="warn">Новых за неделю: {data!.new}</Badge>}
@@ -155,6 +162,8 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
         {data && <span className="small muted">Найдено: {data.matched} из {data.total}</span>}
         <button type="button" className="btn ghost sm" onClick={reset}>Сбросить</button>
       </div>}
+      {gone && <Banner kind="info"><span role="status">{gone.name} убран в архив.</span> <button type="button" className="btn sm" disabled={back.busy} onClick={() => void back.archive(gone.id, false)}>Вернуть</button></Banner>}
+      {back.error && <div className="err" role="alert">{back.error}</div>}
       {rows.error && !quiet && <div className="err" role="alert">{withContact(rows.error)}</div>}
       {failed && (data
         ? <Banner kind="warn">Список не обновился: {aiKeyErrorText(q.error)} <button type="button" className="btn sm" onClick={q.retry}>Повторить</button></Banner>
@@ -163,10 +172,10 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
       {waiting ? !failed && <LoadingBlock rows={4} label="Загружаем клиентов" />
         : data.items.length === 0 ? (filtered
           ? <EmptyState title="Никого не нашли" action={<button type="button" className="btn" onClick={reset}>Сбросить поиск и фильтры</button>}>Под этот поиск и фильтры клиентов нет.</EmptyState>
-          : <p className="small muted" role="status">{view === "stalls" ? "По клиентам ничего не стоит." : view === "mine" ? "Сайтов, которые ведете вы, пока нет." : "Клиентов пока нет. Первый появится здесь после приглашения или регистрации."}</p>)
+          : <p className="small muted" role="status">{view === "stalls" ? "По клиентам ничего не стоит." : view === "mine" ? "Сайтов, которые ведете вы, пока нет." : view === "archive" ? "Архив пуст." : "Клиентов пока нет. Первый появится здесь после приглашения или регистрации."}</p>)
         : <div className="site-rows" aria-busy={q.status === "loading"}>
           {data.items.some((c) => c.summary) && <SiteColumns first="Клиент" />}
-          {data.items.map((c) => <Row key={c.id} c={c} rows={rows} stalls={view === "stalls"} byActivity={sort.sort === "activity"} onChanged={q.reload} onInvite={() => { invited.current = true; }} />)}
+          {data.items.map((c) => <Row key={c.id} c={c} rows={rows} stalls={view === "stalls"} byActivity={sort.sort === "activity"} onChanged={q.reload} onArchived={(x) => { setGone(x); rows.close(); q.reload(); }} onInvite={() => { invited.current = true; }} />)}
         </div>}
       {data && (page > 0 || data.matched > PAGE) && <div className="row">
         <button type="button" className="btn" disabled={page === 0} onClick={() => patch({ page: page > 1 ? String(page - 1) : null }, true)}>Назад</button>
@@ -184,9 +193,9 @@ function ownerLine(c: AdminClient): string {
 }
 
 /** Строка клиента. Имя ведет в карточку, «Кабинет» открывает сайт, который ведет сам сотрудник, или просмотр сайта коллеги. */
-function Row({ c, rows, stalls, byActivity, onChanged, onInvite }: { c: AdminClient; rows: SiteRows; stalls: boolean; byActivity: boolean; onChanged: () => void; onInvite: () => void }) {
+function Row({ c, rows, stalls, byActivity, onChanged, onArchived, onInvite }: { c: AdminClient; rows: SiteRows; stalls: boolean; byActivity: boolean; onChanged: () => void; onArchived: (gone: { id: string; name: string } | null) => void; onInvite: () => void }) {
   const me = useMe();
-  const stepOf = useStep();
+  const stepOf = useStep(), gapsOf = useGaps();
   const mine = me.projects?.find((p) => p.id === c.id);
   const domain = domainOf(c.site_url);
   const name = domain ?? c.name;
@@ -198,6 +207,8 @@ function Row({ c, rows, stalls, byActivity, onChanged, onInvite }: { c: AdminCli
   const project: Project = { id: c.id, name: c.name, slug: c.slug, role: mine?.role ?? "team_viewer", site_url: c.site_url, current: false, ...(lead && !ours ? { lead } : {}) };
   const site = c.summary ?? undefined;
   const step = stepOf(site, project);
+  const gaps = gapsOf(site, project);
+  const fine = site?.next.code === "ok" && !site.next.reason && !brokenService(site) && gaps.length === 0;
   const about = [domain !== null && domainOf(c.name) !== domain && c.name, !staffOwner && ownerLine(c),
     byActivity && `в кабинете: ${activityText(c.last_activity_at, c.owner?.last_login_at ?? c.last_login_at)}`].filter(Boolean).join(" · ");
   return (
@@ -205,18 +216,26 @@ function Row({ c, rows, stalls, byActivity, onChanged, onInvite }: { c: AdminCli
       actions={<>
         <StepActions project={project} site={site} step={step} rows={rows} />
         {mine && c.site_url && <button type="button" className="btn ghost sm" aria-label={`Кабинет ${name}`} disabled={rows.busy} onClick={() => void rows.choose(project, siteOverviewPath(me))}>Кабинет</button>}
+        <button type="button" className="btn ghost sm" aria-label={`Метка и архив ${name}`} aria-expanded={rows.opened(c.id, "marks")} onClick={() => rows.toggle(c.id, "marks")}>Еще</button>
       </>}
-      after={stalls && c.stalls && c.stalls.length > 0 ? <Stalls items={c.stalls} name={name} /> : null}>
+      after={<>
+        {stalls && c.stalls && c.stalls.length > 0 && <Stalls items={c.stalls} name={name} />}
+        {rows.opened(c.id, "marks") && <ClientMarks c={c} name={name} onChanged={(archived) => (archived === undefined ? onChanged() : onArchived(archived ? { id: c.id, name } : null))} />}
+      </>}>
       <span className="site-name">
         <Link className="cl-name" to={`/admin/clients/${encodeURIComponent(c.id)}`}>{name}</Link>
-        <SiteTags test={c.test} internal={ours} lead={ours ? undefined : lead} />
+        <SiteTags test={c.test} tag={c.test_tag} internal={ours} lead={ours ? undefined : lead} />
         {c.domain_move && <Badge tone="warn">{c.domain_move === "pending" ? "Ожидает выдачи" : "Переход отменен"}</Badge>}
         {/* шаг строки может назвать другое дело, тогда о паузе говорит метка */}
         {c.publishing_paused && site?.next.code !== "paused" && <Badge tone="warn">Публикации на паузе</Badge>}
         {(c.duplicates?.length ?? 0) > 0 && <Link to={`/admin/clients/${encodeURIComponent(c.id)}#dups`} title="Тот же сайт есть у другого клиента. Сравнение и как решить: в карточке."><Badge tone="warn">Возможный дубль</Badge></Link>}
       </span>
       {about && <span className="small muted">{about}</span>}
-      {step ? <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span> : !c.site_url && <span className="small muted">сайт не указан</span>}
+      {fine && step ? <Badge tone="ok">{step.text}</Badge> : step ? <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span> : !c.site_url && <span className="small muted">сайт не указан</span>}
+      {gaps.map((g) => <span key={g.text} className="site-gap">
+        <span className="site-next site-act">{g.text}</span>
+        <StepActions project={project} site={undefined} step={{ text: g.text, action: g.action }} rows={rows} />
+      </span>)}
       {mine?.role === "member" && <span className="small muted">Вы участник</span>}
     </SiteRow>
   );

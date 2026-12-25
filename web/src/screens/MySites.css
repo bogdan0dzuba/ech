@@ -194,8 +194,22 @@
   font-size: 0.875rem;
   color: var(--muted);
 }
+/* Дело, которое ждет человека: заметно в длинном списке, а не только цветом букв */
 .my-sites .site-next.site-act {
+  justify-self: start;
+  padding: 0.15rem 0.5rem;
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
   color: var(--warn);
+}
+.my-sites .site-row-text > .badge {
+  justify-self: start;
+}
+.my-sites .site-gap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
 }
 .my-sites .site-services {
   display: flex;

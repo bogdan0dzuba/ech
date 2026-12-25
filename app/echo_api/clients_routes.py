@@ -8,6 +8,7 @@
 import logging
 import re
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, StrictBool, StrictStr
@@ -102,6 +103,8 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
                 "title", "kind", "started_on", "ends_on", "days_left", "articles_per_month")},
             "internal": r["internal"],
             "test": r["test"],  # тестовый проект команды: метка для списков, работу проекта не меняет
+            "test_tag": r["test_tag"],  # training, not_client; null: просто «Тест» или метки нет
+            "archived": r["archived"],  # убран из списка: виден в отборе «Архив», работу проекта не меняет
             "commerce": ("registered" if unissued.get(_id) == "pending" else "ended")
             if _id in unissued else r["commerce"],
             **({"domain_move": unissued[_id]} if _id in unissued else {}),
@@ -159,7 +162,7 @@ def clients_list(
     problem: bool = False,  # только с проблемой: источник в сбое или публикация сломана
     no_email: bool = False,  # только без подтвержденной почты владельца
     dup: bool = False,  # только возможные дубли: тот же сайт у другого клиента (решение 949)
-    view: str = Query("all", pattern="^(all|mine|stalls)$"),  # все, проекты самого сотрудника, с открытыми остановками
+    view: str = Query("all", pattern="^(all|mine|stalls|archive)$"),  # все, свои, с открытыми остановками, архив
     sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email|waiting)$"),
     dir: str = Query("desc", pattern="^(asc|desc)$"),  # noqa: A002 - имя параметра запроса
     admin: Admin = Depends(require_clients),
@@ -174,7 +177,9 @@ def clients_list(
     # пустой проект сотрудника, по которому очередь все же напоминает (заполнен бриф), в списке остается
     empty = client_overview.empty_staff_ids(db) - set(stalls)
     roles = {client.id: role for client, role in projects.memberships(db, admin.user)}
-    total = db.scalar(select(func.count()).select_from(Client).where(Client.id.not_in(empty)))
+    archived = client_overview.archived_ids(db)
+    shown = Client.id.in_(archived) if view == "archive" else Client.id.not_in(empty | archived)
+    total = db.scalar(select(func.count()).select_from(Client).where(shown))
     rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc", dup, empty,
                                               view, set(roles), stalls)
     page = rows[offset:offset + limit]
@@ -191,7 +196,7 @@ def clients_list(
         .select_from(Client)
         .outerjoin(Site, Site.client_id == Client.id)
         .outerjoin(Connection, (Connection.client_id == Client.id) & (Connection.provider == "yandex"))
-        .where(Client.id.not_in(empty))
+        .where(shown)
     ).one()
     return {
         "total": total,
@@ -199,7 +204,7 @@ def clients_list(
         "with_site": summary[0],
         "yandex_connected": summary[1],
         "matched": len(rows),
-        "counts": counts,  # по поиску: views (все, мои, стоит); внутри отбора этапы, с проблемой, без почты
+        "counts": counts,  # по поиску: views (все, мои, стоит, архив); внутри отбора этапы, с проблемой, без почты
         "can_rename_slug": admin.user.platform_role == "super_admin",  # кнопка; решение всегда у сервера
         "items": items,
     }
@@ -250,6 +255,7 @@ def put_contacts(client_id: str, body: ContactsIn, admin: Admin = Depends(requir
 
 class TestIn(BaseModel):
     test: StrictBool
+    tag: Literal["training", "not_client"] | None = None  # вид метки; null: просто «Тест»
 
 
 @router.post("/clients/{client_id}/test")
@@ -259,11 +265,35 @@ def put_test(client_id: str, body: TestIn, admin: Admin = Depends(require_client
     client = _client(db, client_id, lock=True)
     if client.status == "deleted":
         raise HTTPException(409, "client_deleted")
-    if client.test != body.test:
-        client.test = body.test
-        access.audit(db, admin.user, "client.test", client.id, test=body.test)
+    tag = body.tag if body.test else None
+    if (client.test, client.test_tag) != (body.test, tag):
+        client.test, client.test_tag = body.test, tag
+        access.audit(db, admin.user, "client.test", client.id, test=body.test, **({"tag": tag} if tag else {}))
         db.commit()
-    return {"test": client.test}
+    return {"test": client.test, "tag": client.test_tag}
+
+
+class ArchiveIn(BaseModel):
+    archived: StrictBool
+
+
+@router.post("/clients/{client_id}/archive")
+def put_archive(client_id: str, body: ArchiveIn, admin: Admin = Depends(require_clients),
+                db: Session = Depends(get_db)):
+    """Убрать проект из списка «Клиенты» в архив или вернуть. Ничего не удаляет и работу проекта не останавливает:
+    проект уходит из списка, переключателя сайтов сотрудника, очереди застоев и ее оповещений. Клиента с действующим
+    платным тарифом в архив не убрать: о его остановках команда бы не узнала."""
+    client = _client(db, client_id, lock=True)
+    if client.status == "deleted":
+        raise HTTPException(409, "client_deleted")
+    plan = client_overview.plans(db, [client.id]).get(client.id)
+    if body.archived and not client.test and client_overview.pays(plan):
+        raise HTTPException(409, "client_pays")
+    if (client.archived_at is not None) != body.archived:
+        client.archived_at = now() if body.archived else None
+        access.audit(db, admin.user, "client.archive", client.id, archived=body.archived)
+        db.commit()
+    return {"archived": client.archived_at is not None}
 
 
 def _client(db: Session, client_id: str, lock: bool = False) -> Client:

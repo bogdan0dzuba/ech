@@ -5,9 +5,9 @@ import { useMe } from "../auth/session";
 import { googleVisible } from "../google";
 import { hasSection } from "../roles";
 import { needed } from "../screenLoad";
-import { fmtDate } from "../ui/kit";
+import { Badge, fmtDate } from "../ui/kit";
 import { SiteConnections } from "./SiteConnections";
-import { reportNote, SERVICE_STATE, SERVICES, servicesLine, type SiteStep, siteStep, siteTariff, visitsChange } from "./siteNext";
+import { ALL_CONNECTED, reportNote, SERVICE_STATE, SERVICES, servicesLine, siteGaps, type SiteStep, siteStep, siteTariff, visitsChange } from "./siteNext";
 import { SiteReport } from "./SiteReport";
 import type { SiteRows } from "./useSiteRows";
 import "./MySites.css";
@@ -25,11 +25,16 @@ export function SiteColumns({ first }: { first: string }) {
 /** Следующий шаг сайта. Чужой сайт только для просмотра: действия внутри его кабинета не предлагаем. */
 export function useStep() {
   const me = useMe();
-  return (site: SiteSummary | undefined, p: Project): SiteStep | undefined => {
-    const step = site && siteStep(site, p, me);
-    return step && p.role === "team_viewer" && !step.action?.account ? { text: step.text } : step;
-  };
+  return (site: SiteSummary | undefined, p: Project): SiteStep | undefined => site && forRole(siteStep(site, p, me), p);
 }
+
+/** Остальные дела сотрудника по сайту, те же правила. */
+export function useGaps() {
+  const me = useMe();
+  return (site: SiteSummary | undefined, p: Project): SiteStep[] => site ? siteGaps(site, p, me).map((s) => forRole(s, p)) : [];
+}
+
+const forRole = (step: SiteStep, p: Project): SiteStep => p.role === "team_viewer" && !step.action?.account ? { text: step.text } : step;
 
 /**
  * Строка сайта: кто, тариф, визиты, отчет, подключения и действия. Одна на «Мои сайты» и «Клиенты», отличается только началом
@@ -61,7 +66,8 @@ export function SiteRow({ project: p, site, name, rows, closed = false, children
   const shownService = (key: string, s: SiteSummary) => key !== "google" || googleVisible(me) || s.services.google !== "off";
   /** Подключения одной строкой: что именно, видно по нажатию. */
   const working = (s: SiteSummary) =>
-    servicesLine(SERVICES.filter((x) => shownService(x.key, s)).map((x) => ({ name: x.name, state: s.services[x.key] })));
+    servicesLine(SERVICES.filter((x) => shownService(x.key, s)).map((x) => ({ name: x.name, state: s.services[x.key] })), staff);
+  const connected = (s: SiteSummary) => working(s) === ALL_CONNECTED ? <Badge tone="ok">{ALL_CONNECTED}</Badge> : working(s);
 
   function facts(site: SiteSummary) {
     const plan = siteTariff(site.package);
@@ -86,8 +92,8 @@ export function SiteRow({ project: p, site, name, rows, closed = false, children
         {offer ? <button type="button" className="site-report-open" aria-label={`Подключить группу Telegram для отчета ${name}`} aria-expanded={opened(p.id, "report")}
           onClick={() => toggle(p.id, "report")}>+ Группа Telegram</button> : note && <small>{note.text}</small>}</div>
       <ul className="site-services" aria-label="Подключения">
-        <li>{view ? <span className="small">{working(site)}</span> : <button type="button" className="site-report-open" aria-expanded={opened(p.id, "links")} aria-label={`Подключения ${name}: ${working(site)}`}
-          onClick={() => toggle(p.id, "links")}>{working(site)}</button>}</li>
+        <li>{view ? <span className="small">{connected(site)}</span> : <button type="button" className="site-report-open" aria-expanded={opened(p.id, "links")} aria-label={`Подключения ${name}: ${working(site)}`}
+          onClick={() => toggle(p.id, "links")}>{connected(site)}</button>}</li>
         {SERVICES.filter((s) => shownService(s.key, site) && ["act", "unknown"].includes(site.services[s.key])).map((s) => {
           const state = SERVICE_STATE[site.services[s.key]];
           if (view) return <li key={s.key}><span className="small muted" title={`${s.name}: ${state.text}`}>{s.name}: {state.text}</span></li>;

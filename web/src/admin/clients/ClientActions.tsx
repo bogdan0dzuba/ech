@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { useApi } from "../../api/context";
-import { emitProjectChanged } from "../../api/events";
 import type { AdminClient } from "../../api/types";
 import { Badge, Banner } from "../../ui/kit";
 import { aiKeyErrorText, isReauth } from "../aiKeysModel";
@@ -12,13 +12,14 @@ import ServiceActivationPanel from "../ServiceActivation";
 import { SlugCell } from "../SlugCell";
 import StrategyTopicsPanel from "../StrategyTopics";
 import { TotpReauth } from "../Totp";
+import { ClientMarks } from "./ClientMarks";
 
 /**
  * Действия над клиентом в карточке (раньше стояли в строке таблицы): вход в кабинет на просмотр, пауза публикаций,
  * исходный срез, облачный бриф, стратегия, формат статьи, slug. Каждое действие проверяет сервер на своем
  * маршруте. Тариф стоит вверху карточки (ClientPlan) (раздел «Клиенты», режим поддержки закрыт для /api/admin).
  */
-export default function ClientActions({ row, canRename, canManageService, onChanged }: { row: AdminClient; canRename: boolean; canManageService: boolean; onChanged: () => void }) {
+export default function ClientActions({ row, name, canRename, canManageService, onChanged }: { row: AdminClient; name: string; canRename: boolean; canManageService: boolean; onChanged: () => void }) {
   const api = useApi();
   const c = row;
   const [asking, setAsking] = useState(false);
@@ -29,8 +30,13 @@ export default function ClientActions({ row, canRename, canManageService, onChan
   const [pauseAsk, setPauseAsk] = useState(false);
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState(false);
-  const [testBusy, setTestBusy] = useState(false);
-  const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(null);
+  // «Проверить» в строке списка ведет сразу к проверке сведений о компании
+  const asked = useLocation().hash === "#brief";
+  const brief = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (asked) brief.current?.scrollIntoView?.({ block: "start" });
+  }, [asked]);
+  const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(asked ? "brief" : null);
   const toggle = (what: NonNullable<typeof panel>) => setPanel((now) => (now === what ? null : what));
   const [baselineNow, setBaselineNow] = useState<AdminClient["baseline"] | null>(null);
   const baseline = baselineNow ?? c.baseline;
@@ -49,19 +55,6 @@ export default function ClientActions({ row, canRename, canManageService, onChan
       setError(aiKeyErrorText(e));
     } finally {
       setPauseBusy(false);
-    }
-  }
-  async function setTest(test: boolean) {
-    setTestBusy(true);
-    setError(null);
-    try {
-      await api.setClientTest(c.id, test);
-      emitProjectChanged(); // метки в переключателе сайтов берутся из данных входа
-      onChanged();
-    } catch (e) {
-      setError(aiKeyErrorText(e));
-    } finally {
-      setTestBusy(false);
     }
   }
   async function openSupport() {
@@ -107,12 +100,9 @@ export default function ClientActions({ row, canRename, canManageService, onChan
 
       <div className="cl-action">
         <div>
-          <b>Тестовый проект</b>
-          <p className="small muted">{c.test ? "Отмечен: стоит отдельно от клиентов, в «Что стоит» не попадает." : "Отметьте, если это не клиент: сайт встанет отдельно и не попадет в «Что стоит»."} Работу сайта метка не меняет.</p>
+          <b>Метка и архив</b>
+          <ClientMarks c={c} name={name} onChanged={() => onChanged()} />
         </div>
-        <button className="btn sm" disabled={testBusy} onClick={() => void setTest(!c.test)}>
-          {testBusy ? "Сохраняем…" : c.test ? "Снять метку" : "Отметить тестовым"}
-        </button>
       </div>
 
       <div className="cl-action">
@@ -173,7 +163,7 @@ export default function ClientActions({ row, canRename, canManageService, onChan
       )}
       {panel === "activation" && <ServiceActivationPanel key={c.id} clientId={c.id} name={c.name} onClose={() => { setPanel(null); onChanged(); }} />}
 
-      <div className="cl-action">
+      <div className="cl-action" id="brief" ref={brief}>
         <div>
           <b>Облачный бриф</b>
           <p className="small muted">Текст о клиенте для автора статей. Здесь его одобряют.</p>

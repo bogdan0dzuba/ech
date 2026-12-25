@@ -5,8 +5,8 @@ import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { useTrackMoves, watchMoves } from "./lastMove";
 
-/** Под строкой сайта раскрыто одно: отчет, подключения или тариф. */
-export type RowPanel = "report" | "links" | "plan";
+/** Под строкой сайта раскрыто одно: отчет, подключения, тариф или метка с архивом (только в «Клиентах»). */
+export type RowPanel = "report" | "links" | "plan" | "marks";
 export interface OpenPanel { id: string; what: RowPanel }
 
 /** Общее поведение строк сайтов («Мои сайты» и «Клиенты»): что раскрыто под строкой и переход в кабинет сайта. */

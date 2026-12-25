@@ -58,7 +58,8 @@ export default function ClientCard({ id }: { id: string }) {
     <div className="stack-lg">
       {back}
       <PageHead title={domain ?? c.name} sub={domain === null ? "Сайт не указан" : domainOf(c.name) === domain ? undefined : c.name}>
-        <SiteTags test={c.row.test} internal={c.row.internal} />
+        <SiteTags test={c.row.test} tag={c.row.test_tag} internal={c.row.internal} />
+        {c.row.archived && <Badge plain>В архиве</Badge>}
         <StageBadge stage={c.stage} ready={c.ready} />
         {c.row.site_off && <Badge tone="warn">Сайт отключен клиентом {fmtDate(c.row.site_off.at)}</Badge>}
         {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
@@ -141,7 +142,7 @@ export default function ClientCard({ id }: { id: string }) {
         {me?.platform_role === "super_admin" && c.site && !c.row.domain_move && (
           <ProjectHandoff key={id + "|" + c.site.url} id={id} url={c.site.url} onChanged={q.retry} />
         )}
-        <ClientActions row={c.row} canRename={c.can_rename_slug} canManageService={me !== null && (hasSection(me, "finance") || hasSection(me, "service_packages"))} onChanged={q.retry} />
+        <ClientActions row={c.row} name={domain ?? c.name} canRename={c.can_rename_slug} canManageService={me !== null && (hasSection(me, "finance") || hasSection(me, "service_packages"))} onChanged={q.retry} />
       </Section>
     </div>
   );

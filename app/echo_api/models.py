@@ -86,6 +86,10 @@ class Client(Base):
     internal: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # тестовый проект команды (миграция 0130): только метка в списках и вне очереди застоев, работу проекта не меняет
     test: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # вид этой метки (миграция 0140): training, not_client; NULL: просто «Тест»
+    test_tag: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # убран из списка «Клиенты» в архив (миграция 0140); действует по правилу `client_overview.archived_ids`
+    archived_at: Mapped[datetime | None] = _ts(nullable=True)
     # УСТАРЕЛО с миграции 0077 (PR #825 З3): прежний ручной потолок статей в месяц (Issue #452). Код его больше не
     # читает: потолок берется из тарифа (`service_package.month_cap`), отличие от тарифа это исключение ниже. Пишется
     # только зеркалом исключения (strategy_service.set_month) для отката релиза; стирается при удалении данных клиента.

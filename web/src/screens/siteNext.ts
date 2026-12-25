@@ -75,6 +75,10 @@ export function brokenService(site: SiteSummary) {
   return site.group === "stopped" || ownStep(site) ? undefined : SERVICES.find((s) => (site.next.code === "ok" || ["google", "telegram", "vk"].includes(s.key)) && site.services[s.key] === "act");
 }
 
+/** Дела сотрудника, которые не видны за следующим шагом: те же слова и места, что у самого шага. */
+export const siteGaps = (site: SiteSummary, project: Project, me: Me): SiteStep[] =>
+  (site.gaps ?? []).map((g) => siteStep({ ...site, group: "act", next: { reason: null, date: null, ...g } }, project, me));
+
 export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep {
   const staff = me.platform_role !== "client";
   const { code, reason, count, who, date } = site.next;
@@ -129,7 +133,9 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     publish_team_pending: () => ({ text: "Проверяем публикацию на сайте" }),
     fill_company: () => ({ text: "Не заполнены сведения о компании", action: { label: "Заполнить", to: "/brief" } }),
     fix_company: () => ({ text: "Уберите личные данные из сведений о компании", action: { label: "Исправить", to: "/brief" } }),
-    approve_brief: () => ({ text: "Сведения о компании не подтверждены", action: { label: "Проверить", to: "/brief" } }),
+    // чужую анкету одобряет только суперадмин, в карточке клиента; свою владелец проекта у себя в «О компании»
+    approve_brief: () => ({ text: staff ? "Сведения о компании ждут проверки" : "Сведения о компании не подтверждены",
+      action: me.platform_role === "super_admin" && project.role !== "owner" ? { label: "Проверить", to: `${card}#brief`, account: true } : { label: "Проверить", to: "/brief" } }),
     no_package: () => staff && hasSection(me, "clients") && hasSection(me, "service_packages") ? { text: "Тариф не назначен", action: { label: "Назначить", to: card, account: true } }
       : staff ? tariffStep(me, "Тариф не назначен", "Назначить", card) : { text: "Тариф не подключен, свяжитесь с менеджером" },
     no_access: () => staff ? tariffStep(me, "Работы стоят: у проекта нет допуска", "Проверить тариф", card) : { text: "Работы приостановлены, свяжитесь с менеджером" },
@@ -212,15 +218,19 @@ export const SERVICE_STATE: Record<SiteServiceState, { mark: string; text: strin
   unknown: { mark: "?", text: "нет данных" },
 };
 
+export const ALL_CONNECTED = "Все подключено";
+
 /**
  * Подключения сайта одной строкой. «Работает» и «сервисов», а не «Подключено N из M»: так считает экран «Подключения» у клиента, и
  * там другие строки (вход в Яндекс, счетчик и Вебмастер отдельно, без соцсетей; у сотрудника счета там нет). «Ждем»: клиенту нажать
- * нечего, ждем данных, ответа сервиса, разработчика сайта или нашу команду.
+ * нечего, ждем данных, ответа сервиса, разработчика сайта или нашу команду. `named`: сотруднику неподключенное называем по имени.
  */
-export function servicesLine(states: { name: string; state: SiteServiceState }[]): string {
+export function servicesLine(states: { name: string; state: SiteServiceState }[], named = false): string {
   const on = states.filter((s) => s.state === "on").length;
-  if (on === states.length) return "Все подключено";
+  if (on === states.length) return ALL_CONNECTED;
   const waits = states.filter((s) => s.state === "wait").map((s) => s.name).join(", ");
+  const off = named ? states.filter((s) => s.state === "off").map((s) => s.name).join(", ") : "";
+  if (on && off) return `Работает ${on} из ${states.length}, ${waits && `ждем: ${waits}, `}не подключено: ${off}`;
   if (on) return waits ? `Работает ${on} из ${states.length}, ждем: ${waits}` : `Работает ${on} из ${states.length} сервисов`;
   if (waits) return `Ждем: ${waits}`;
   if (states.some((s) => s.state === "act")) return "Пока не работает";

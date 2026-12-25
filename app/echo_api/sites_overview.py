@@ -350,6 +350,18 @@ def _stuck(db: Session, client, info: dict, count: dict, owner: bool) -> tuple[s
     return "act", {"code": "prepare_stuck", "who": who, "reason": reason}
 
 
+def _gaps(facts: dict, code: str) -> list[dict]:
+    """Дела сотрудника, которые не видны за следующим действием (`code`): сведения о компании и статьи на согласовании.
+    Тарифа и подключений здесь нет: у них в строке свои столбцы. У остановленного сайта и сайта без адреса дел нет."""
+    if facts["hold"] or not facts["has_site"]:
+        return []
+    count = facts["counts"]["articles"]["in_review"]
+    out = [{"code": facts["brief"], "who": "me"}] if facts["brief"] else []
+    if count and facts["access"] == "ok":
+        out.append({"code": "review_articles", "who": "me", "count": count})
+    return [g for g in out if g["code"] != code]
+
+
 def _paused(client, user_id) -> str | None:
     """Кто снимает паузу: сам человек, другой владелец проекта или команда (правило `content.resume_client`)."""
     if client.publishing_paused_at is None:
@@ -410,7 +422,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
         own_limit = client.strategy_month_override is not None  # объем задан вручную: статьи пишутся и без пакета
         access, informed = _access(db, cid), staff or cid in owned
         analytics = stage_mod.next_action(info["stage"], sources, info["setup"])
-        group, step = _next({
+        facts = {
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
             "analytics": analytics, "publish": publish, "dns": cid in dns,
             "paused": _paused(client, user.id),
@@ -418,7 +430,8 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
             "brief": _brief(db, cid, briefs.get(cid)),
             "package": _package(plan, own_limit, access, informed), "access": access,
             "starts": plan and plan["started_on"],
-        }, staff)
+        }
+        group, step = _next(facts, staff)
         # недостающий код на сайте подождет: аналитика уже есть, а готовая статья стоит
         later = step["code"] == "site_setup" and not analytics.get("urgent")
         if step["code"] == "ok" or step["code"] in _SYSTEM or later:
@@ -455,6 +468,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
             } if plan and (informed or access == "ok") else None,
             "visits": visits.get(cid),
             "report": reports[cid] if informed else None,
+            **({"gaps": _gaps(facts, step["code"])} if staff else {}),
         })
     return out
 

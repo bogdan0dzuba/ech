@@ -177,6 +177,7 @@ import {
   type AuditPage,
   type AuditQuery,
   type AdminClient,
+  type TestTag,
   type AdminClientCard,
   type AdminClientStall,
   type ClientContacts,
@@ -1505,7 +1506,7 @@ function demoFacts(site: Omit<SiteSummary, "id">, left: number | null, visits: n
 
 // Вымышленные состояния по кругу: на стенде видны все виды строк.
 const DEMO_SITES: Omit<SiteSummary, "id">[] = [
-  demoFacts(demoSite("act", "ask_access", "off", "off", "off"), null),
+  { ...demoFacts(demoSite("act", "ask_access", "off", "off", "off"), null), gaps: [{ code: "approve_brief", who: "me", count: null }] },
   demoFacts(demoSite("wait", "wait_access", "off", "off", "off"), 88),
   demoFacts(demoSite("act", "review_articles", "on", "on", "on", 3), 41, 1240, 12.4),
   demoFacts(demoSite("act", "publish_action_required", "on", "off", "off"), 63, 9),
@@ -1534,6 +1535,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     channel: null, channel_title: null, checked_at: null, pending: null, autopost: false, autopost_version: null, site: null, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
   });
   let demoAutoAccept = false;
+  const demoMarks: Record<string, Pick<AdminClient, "test" | "test_tag" | "archived">> = {};
   const vkStates = new Map<string, import("./types").VkAccess>();
   const vkEmpty = (): import("./types").VkAccess => ({
     status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null,
@@ -1723,18 +1725,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       publish: "action_required", ready: false, problem: false, owner_state: "verified", duplicates: [] },
     { id: "c1", name: "Echo AI (демо)", slug: "echo-ai", slug_locked: "slug_public_repo", site_url: "https://echo-ai.tech", created_at: "2026-12-08T09:00:00Z", last_login_at: null, yandex: null, publishing_paused: { at: "2026-12-10T10:00:00Z", reason: "демо: проверка", by: "admin" }, baseline: { state: "late", waiting: 0 },
       owner: { name: "Иван Петров", email: null, email_state: "no_email", yandex_email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, last_activity_at: null, plan: null, stage: "site_added",
-      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, source_details: NO_DETAILS, publish: null, ready: false, problem: false, owner_state: "no_email", duplicates: ["c3"] },
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, source_details: NO_DETAILS, publish: null, ready: false, problem: false, owner_state: "no_email", duplicates: [] },
     // возможный дубль (решение 949): тот же сайт во втором аккаунте, вход по почте; адрес в демо выдуманный
-    { id: "c3", name: "owner.check", slug: "c-7d21e0aa", slug_locked: null, site_url: "https://www.echo-ai.tech", created_at: "2026-12-10T12:00:00Z", last_login_at: "2026-12-17T15:42:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 0 },
+    { id: "c3", name: "owner.check", slug: "c-7d21e0aa", slug_locked: null, site_url: "https://www.flowers.example", created_at: "2026-12-10T12:00:00Z", last_login_at: "2026-12-17T15:42:00Z", yandex: "connected", publishing_paused: null, baseline: { state: "none", waiting: 0 },
       owner: { name: null, email: "owner.check@example.com", email_state: "verified", yandex_email: null, login_methods: ["email"], is_staff: false, members: 1 }, last_activity_at: "2026-12-17T15:42:00Z", plan: null, stage: "connecting",
-      sources: { metrika: "waiting", webmaster: "ok", gsc: "ok", ga4: "off" }, source_details: NO_DETAILS, publish: "manual", ready: false, problem: false, owner_state: "verified", duplicates: ["c1"] },
+      sources: { metrika: "waiting", webmaster: "ok", gsc: "ok", ga4: "off" }, source_details: NO_DETAILS, publish: "manual", ready: false, problem: false, owner_state: "verified", duplicates: ["c5"] },
     // состояния почты владельца (решение 949): ждет кода из письма и адрес только из Яндекс ID
     { id: "c4", name: "Пекарня (демо)", slug: "c-51b0c9de", slug_locked: null, site_url: null, created_at: "2026-12-16T10:00:00Z", last_login_at: "2026-12-18T09:00:00Z", yandex: null, publishing_paused: null, baseline: { state: "none", waiting: 0 },
       owner: { name: "Мария", email: null, email_state: "pending", yandex_email: null, login_methods: ["yandex"], is_staff: false, members: 1 }, last_activity_at: "2026-12-18T09:00:00Z", plan: null, stage: "registered",
       sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, source_details: NO_DETAILS, publish: null, ready: false, problem: false, owner_state: "pending", duplicates: [] },
-    { id: "c5", name: "Цветы (демо)", slug: "c-62c1dae0", slug_locked: null, site_url: null, created_at: "2026-12-17T10:00:00Z", last_login_at: "2026-12-18T08:00:00Z", yandex: null, publishing_paused: null, baseline: { state: "none", waiting: 0 },
-      owner: { name: "Олег", email: null, email_state: "yandex_only", yandex_email: "oleg.flowers@yandex.example", login_methods: ["yandex"], is_staff: false, members: 1 }, last_activity_at: "2026-12-18T08:00:00Z", plan: null, stage: "registered",
-      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, source_details: NO_DETAILS, publish: null, ready: false, problem: false, owner_state: "yandex_only", duplicates: [] },
+    { id: "c5", name: "Цветы (демо)", slug: "c-62c1dae0", slug_locked: null, site_url: "https://flowers.example", created_at: "2026-12-17T10:00:00Z", last_login_at: "2026-12-18T08:00:00Z", yandex: null, publishing_paused: null, baseline: { state: "none", waiting: 0 },
+      owner: { name: "Олег", email: null, email_state: "yandex_only", yandex_email: "oleg.flowers@yandex.example", login_methods: ["yandex"], is_staff: false, members: 1 }, last_activity_at: "2026-12-18T08:00:00Z", plan: null, stage: "site_added",
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, source_details: NO_DETAILS, publish: null, ready: false, problem: false, owner_state: "yandex_only", duplicates: ["c3"] },
   ];
   /** Что стоит у клиентов: самое давнее первым. */
   const DEMO_STALLS: Record<string, AdminClientStall[]> = {
@@ -4533,12 +4535,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       demoConsent.version = null;
       return consentView();
     },
-    async setClientTest(clientId: string, test: boolean): Promise<void> {
+    async setClientTest(clientId: string, test: boolean, tag: TestTag | null = null): Promise<void> {
       needAdmin();
       await delay(100);
-      const c = demoClients.find((x) => x.id === clientId);
-      if (!c) throw new ApiRequestError("not_found", 404);
-      c.test = test;
+      demoMarks[clientId] = { ...demoMarks[clientId], test, test_tag: test ? tag : null };
+    },
+    async setClientArchived(clientId: string, archived: boolean): Promise<void> {
+      needAdmin();
+      await delay(100);
+      demoMarks[clientId] = { ...demoMarks[clientId], archived };
     },
     async pauseClientPublishing(): Promise<void> {
       await delay(100);
@@ -4788,13 +4793,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const all: AdminClient[] = [...demoClients, ...own.filter((p) => !demoClients.some((c) => c.id === p.id)).map((p): AdminClient => ({
         ...demoClients[2], id: p.id, name: p.name, slug: `c-demo-${p.id}`, site_url: p.site_url, duplicates: [], plan: null, test: p.test === true, created_at: "2026-12-05T09:00:00Z", problem: false,
         owner: { ...demoClients[1].owner!, name: p.lead ?? "Иван Петров", is_staff: true }, ...(demoSiteRow(p.id) ? { stage: demoClient(p.id)!.stage } : {}),
-      }))].map((c) => ({ ...c, summary: summary(c), stalls: DEMO_STALLS[c.id] ?? [] }));
+      }))].map((c) => ({ ...c, ...demoMarks[c.id], summary: summary(c), stalls: DEMO_STALLS[c.id] ?? [] }));
       const q = (query.q ?? "").trim().toLowerCase();
-      const found = all.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? "", c.owner?.name ?? "", demoContacts[c.id]?.name ?? "", demoContacts[c.id]?.email ?? "", demoContacts[c.id]?.phone ?? ""].some((t) => t.toLowerCase().includes(q)));
+      const matched = all.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? "", c.owner?.name ?? "", demoContacts[c.id]?.name ?? "", demoContacts[c.id]?.email ?? "", demoContacts[c.id]?.phone ?? ""].some((t) => t.toLowerCase().includes(q)));
+      const found = matched.filter((c) => !c.archived), archive = matched.filter((c) => c.archived);
       const mine = found.filter((c) => own.some((p) => p.id === c.id && p.role !== "team_viewer")), stalls = found.filter((c) => (c.stalls?.length ?? 0) > 0);
-      const hit = query.view === "mine" ? mine : query.view === "stalls" ? stalls : found;
+      const hit = query.view === "mine" ? mine : query.view === "stalls" ? stalls : query.view === "archive" ? archive : found;
       const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length, dup: hit.filter((c) => (c.duplicates?.length ?? 0) > 0).length,
-        views: { all: found.length, mine: mine.length, stalls: stalls.length } };
+        views: { all: found.length, mine: mine.length, stalls: stalls.length, archive: archive.length } };
       for (const c of hit) counts[c.stage] += 1;
       const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email) && (!query.dup || (c.duplicates?.length ?? 0) > 0));
       const key = (c: (typeof all)[number]): string | null => (query.sort === "name" ? c.name.toLowerCase() : query.sort === "email" ? (c.owner?.email ?? null) : query.sort === "activity" ? c.last_activity_at
@@ -4802,7 +4808,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const sign = query.dir === "asc" ? 1 : -1;
       const have = rows.filter((c) => key(c) !== null).sort((a, b) => sign * String(key(a)).localeCompare(String(key(b))));
       const sorted = [...have, ...rows.filter((c) => key(c) === null)].sort((a, b) => Number(a.test === true) - Number(b.test === true));
-      return { total: all.length, new: 1, with_site: all.filter((c) => c.site_url).length, yandex_connected: 1, matched: sorted.length, counts, can_rename_slug: state.scenario === "admin", items: sorted.slice(query.offset ?? 0, (query.offset ?? 0) + 100) };
+      return { total: all.filter((c) => (query.view === "archive") === (c.archived === true)).length, new: 1, with_site: all.filter((c) => c.site_url).length, yandex_connected: 1, matched: sorted.length, counts, can_rename_slug: state.scenario === "admin", items: sorted.slice(query.offset ?? 0, (query.offset ?? 0) + 100) };
     },
     async getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile> {
       await delay(120);

@@ -206,7 +206,10 @@ export interface Project {
   lead?: string;
   /** Метки команды, клиенту не приходят: тестовый проект и внутренний проект компании. */
   test?: boolean;
+  test_tag?: TestTag;
   internal?: boolean;
+  /** Убран командой из списка «Клиенты» в архив. */
+  archived?: boolean;
   /** Свой проект без адреса, у которого есть или был тариф. */
   has_package?: boolean;
   site_url: string | null;
@@ -235,6 +238,8 @@ export interface SiteSummary {
   /** Недельный отчет в Telegram. auto: приходит сам; sent_at: когда бот отправил последний; problem: что с последней неделей, unknown: отправка не подтверждена. null: участнику не показываем. */
   report: { auto: boolean; sent_at: string | null; problem: "failed" | "unknown" | null } | null;
   articles: { published: number; in_review: number };
+  /** Что еще ждет сотрудника, кроме `next`: сведения о компании, статьи на согласовании. Клиенту не приходит. */
+  gaps?: { code: string; who: string; count: number | null }[];
 }
 /** GET /api/projects/{id}/connections: что именно подключено. name null: не подключено или имени нет. */
 export interface SiteConnection {
@@ -1639,6 +1644,10 @@ export interface AdminClient {
   internal?: boolean;
   /** Тестовый проект команды: метка в списках, вне очереди «Что стоит». */
   test?: boolean;
+  /** Вид метки: тренировка, не клиент; null: просто «Тест». */
+  test_tag?: TestTag | null;
+  /** Убран из списка в архив: виден только в отборе «Архив». */
+  archived?: boolean;
   /** Коммерческий статус (решение 945, п. 4). */
   commerce?: ClientCommerce;
   /** Этап подключения (docs/ADMIN.md, раздел 4а): от регистрации до готовности к работе. */
@@ -1712,8 +1721,10 @@ export interface AdminClientStall {
   who: "client" | "team" | "system";
   hours: number;
 }
-/** Отборы списка «Клиенты»: все, проекты самого сотрудника, с остановками. */
-export type ClientsView = "all" | "mine" | "stalls";
+/** Вид метки «тестовый проект». */
+export type TestTag = "training" | "not_client";
+/** Отборы списка «Клиенты»: все, проекты самого сотрудника, с остановками, архив. */
+export type ClientsView = "all" | "mine" | "stalls" | "archive";
 export interface AdminClientsQuery {
   offset?: number;
   view?: ClientsView;
@@ -2093,6 +2104,7 @@ export interface FinClient {
   plan?: AdminClientPlan | null;
   /** Тестовый проект и наш собственный сайт: в списке оплат стоят отдельно от клиентов. */
   test?: boolean;
+  test_tag?: TestTag | null;
   internal?: boolean;
 }
 /** Финансовый статус: назначение тарифа не оплата (awaiting_payment, пока нет оплаты на сегодня). */
@@ -4890,7 +4902,9 @@ export interface Api {
   /** Контакт для связи по клиенту (решение 949): переданные поля меняются, null стирает. Раздел clients. */
   setClientContacts(clientId: string, patch: Partial<Record<"name" | "email" | "phone", string | null>>): Promise<{ contacts: ClientContacts | null; changed: boolean }>;
   /** POST /api/admin/clients/{id}/test: метка «тестовый проект», работу проекта не меняет. Раздел clients. */
-  setClientTest(clientId: string, test: boolean): Promise<void>;
+  setClientTest(clientId: string, test: boolean, tag?: TestTag | null): Promise<void>;
+  /** Убрать из списка «Клиенты» в архив или вернуть; работу проекта не меняет. */
+  setClientArchived(clientId: string, archived: boolean): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */

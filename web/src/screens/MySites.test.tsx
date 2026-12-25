@@ -370,7 +370,7 @@ describe("Мои сайты", () => {
     ]);
     mount({ ...api, siteConnections } as typeof api, "/sites");
     const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
-    const open = await within(card).findByRole("button", { name: "Подключения shared.ru: Работает 1 из 5 сервисов" });
+    const open = await within(card).findByRole("button", { name: "Подключения shared.ru: Работает 1 из 5, не подключено: Telegram, ВКонтакте" });
     await userEvent.click(open);
     expect(await within(card).findByRole("alert")).toBeTruthy();
     await userEvent.click(open);
@@ -476,7 +476,7 @@ describe("Мои сайты", () => {
     await within(card).findByText(/^Тариф скоро закончится/);
     expect(card.textContent).toContain("Старт до 27.12.2026, осталось 6 дн.");
     expect(card.textContent).toContain("Визиты за неделю, без роботов: 312 +4%");
-    expect(within(card).getByText("Работает 2 из 5 сервисов")).toBeTruthy();
+    expect(within(card).getByText("Работает 2 из 5, не подключено: Telegram, ВКонтакте")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: /Яндекс/ })).toBeNull();
     expect(within(card).getByRole("button", { name: "Google: нужно действие" })).toBeTruthy();
     const empty = screen.getByRole("article", { name: "Сайт example.ru" });

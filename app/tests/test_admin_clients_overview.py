@@ -345,7 +345,7 @@ def test_mine_filter_counts_and_summary(web, db, gw, monkeypatch):
     db.commit()
     out = views(b)
     assert {i["name"] for i in out["items"]} == {"Свой", "Чужой"}
-    assert out["counts"]["views"] == {"all": 2, "mine": 1, "stalls": 0}
+    assert out["counts"]["views"] == {"all": 2, "mine": 1, "stalls": 0, "archive": 0}
     rows = {i["name"]: i["summary"] for i in out["items"]}
     assert rows["Свой"]["id"] == str(own) and rows["Свой"]["next"]["code"] and rows["Чужой"]["id"] == str(other)
     assert set(rows["Чужой"]["services"]) == {"yandex", "google", "site", "telegram", "vk"}

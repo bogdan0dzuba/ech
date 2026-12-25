@@ -289,7 +289,7 @@ export const siteScenarios = {
     await list.getByRole("button", { name: "Что стоит 2" }).click();
     await at("/admin/clients?tab=stalls");
     await count(2);
-    await page.getByRole("list", { name: "Что стоит: echo-ai.tech" }).getByText("Статьи ждут согласования клиента.").waitFor();
+    await page.getByRole("list", { name: "Что стоит: flowers.example" }).getByText("Статьи ждут согласования клиента.").waitFor();
     await noOverflow("что стоит");
     await noYo("что стоит");
     await shot("02-stalls");
@@ -337,6 +337,27 @@ export const siteScenarios = {
     await card(page, "colleague.example").getByRole("button", { name: "Кабинет colleague.example" }).click();
     await page.waitForURL(url => url.pathname === "/sites" && url.searchParams.has("team"));
     await page.locator(".content").getByRole("link", { name: "Клиенты", exact: true }).last().click();
+    await count(14);
+    // чего не хватает, видно в строке; метка и архив ставятся из нее же, из архива сайт возвращается
+    await card(page, "dental.example").getByText("Сведения о компании ждут проверки").waitFor();
+    const probe = card(page, "test.example");
+    await probe.getByRole("button", { name: "Метка и архив test.example" }).click();
+    await probe.getByRole("combobox", { name: "Метка" }).selectOption("training");
+    await probe.locator(".site-tags").getByText("Тренировка").waitFor();
+    await noOverflow("метка и архив");
+    await noYo("метка и архив");
+    await shot("06-marks");
+    await probe.getByRole("button", { name: "Убрать в архив" }).click();
+    await count(13);
+    await list.getByRole("button", { name: "Архив 1" }).click();
+    await at("/admin/clients?tab=archive");
+    await count(1);
+    await noOverflow("архив");
+    await shot("07-archive");
+    await probe.getByRole("button", { name: "Метка и архив test.example" }).click();
+    await probe.getByRole("button", { name: "Вернуть из архива" }).click();
+    await list.getByText("Архив пуст.").waitFor();
+    await list.getByRole("button", { name: "Все 14" }).click();
     await count(14);
     // раскрытое под строкой: одно за раз
     const avto = card(page, "avto.example");

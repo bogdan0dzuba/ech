@@ -24,7 +24,7 @@ from uuid import UUID
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import audit_checks, audit_crawl, audit_leads, crypto, site_probe
+from echo_api import audit_activity, audit_checks, audit_crawl, audit_leads, crypto, site_probe
 from echo_api.config import Settings
 from echo_api.database import session_factory
 from echo_api.db_locks import person_first
@@ -34,7 +34,7 @@ from echo_api.models import AuditHit, AuditLog, AuditReport, Client, PlatformSet
 LOCK_KEY = 55_001  # первый ключ advisory-блокировки (не пересекается с 110_001 из site_check)
 WORKERS = 3  # одновременных проверок сайтов этого процесса
 MAX_PENDING = 12  # ждущих и идущих проверок всего: больше busy (худшее ожидание около 4 проб по 25 секунд)
-STALE_SECONDS = 720  # дольше этого проверка оборвана: проба до ~50 с + обход до ~110 с (бюджет 90 с вместе с robots.txt и картами, плюс последняя страница) = ~160 с на проверку, до 4 кругов очереди по 3 потока (640 с); перезапуск службы теряет очередь
+STALE_SECONDS = 720  # дольше этого проверка оборвана: проба до ~50 с + обход до ~110 с (бюджет 90 с вместе с robots.txt и картами, плюс последняя страница) + Telegram у сотрудника до 15 с = ~175 с на проверку, до 4 кругов очереди по 3 потока (700 с); перезапуск службы теряет очередь
 CRAWL_LOCK_WAIT = 60  # секунд ждать, пока другой отчет закончит обход того же домена (один обход домена за раз)
 FRESH_SECONDS = 15 * 60  # свежую проверку того же сайта другому посетителю отдаем без нового обхода сайта
 CONSENT_SETTING = "audit_consent_version"
@@ -254,11 +254,22 @@ def run_probe(url: str) -> dict:
     return site_probe.probe(url, same_site_only=True)
 
 
-def run_crawl(result: dict, progress=None) -> dict:
+def run_crawl(result: dict, progress=None, order=None) -> dict:
     """Обход страниц того же сайта (audit_crawl): только введенный сайт, потолки и пауза между запросами там."""
-    return audit_crawl.crawl(result, progress=progress)
+    return audit_crawl.crawl(result, progress=progress, order=order)
 
 
+def run_staff_crawl(result: dict, progress=None) -> dict:
+    """Обход для отчета продаж: статьи раньше в очереди, затем публикации (audit_activity)."""
+    crawl = run_crawl(result, progress, audit_activity.blog_first)
+    try:
+        crawl["activity"] = audit_activity.collect(crawl)
+    except Exception:  # noqa: BLE001 - дополнение не должно ронять проверку сайта
+        crawl["activity"] = None
+    return crawl
+
+
+run_probe.staff_crawl = run_staff_crawl  # type: ignore[attr-defined]
 run_probe.crawl = run_crawl  # у подставных проб в тестах атрибута нет: страницы не обходятся, сети нет
 
 

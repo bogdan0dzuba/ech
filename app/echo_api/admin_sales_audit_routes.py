@@ -71,7 +71,8 @@ def site_bot_unlink(admin: Admin = Depends(require_clients), db: Session = Depen
 
 
 @router.post("/{report_id}/pdf")
-def site_audit_pdf(report_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+def site_audit_pdf(report_id: str, fixes: bool = False, admin: Admin = Depends(require_clients),
+                   db: Session = Depends(get_db)):
     try:
         number = uuid.UUID(report_id)
     except ValueError:
@@ -80,7 +81,7 @@ def site_audit_pdf(report_id: str, admin: Admin = Depends(require_clients), db: 
     if wait is not None:
         return reply({"error": "rate_limited"}, 429, {"Retry-After": str(wait)})
     try:
-        content = sales_audit.pdf(db, admin.user, number)
+        content = sales_audit.pdf(db, admin.user, number, fixes)
     except AuditError as exc:
         return fail(exc)
     return Response(content, media_type="application/pdf", headers={

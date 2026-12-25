@@ -95,13 +95,13 @@ export default function SalesAudit() {
     }
   }
 
-  async function download(a: Pick<SiteAudit, "id" | "domain">) {
+  async function download(a: Pick<SiteAudit, "id" | "domain">, fixes = false) {
     if (busy) return;
-    setBusy(a.id);
+    setBusy(fixes ? `${a.id}:fixes` : a.id);
     setError(null);
     try {
-      const file = await api.getSiteAuditPdf(a.id);
-      if (alive.current) saveBlob(file, `audit-${a.domain}.pdf`);
+      const file = await (fixes ? api.getSiteAuditPdf(a.id, true) : api.getSiteAuditPdf(a.id));
+      if (alive.current) saveBlob(file, `${fixes ? "pravki" : "audit"}-${a.domain}.pdf`);
     } catch (err) {
       if (alive.current) setError({ e: err, pdf: true });
     } finally {
@@ -122,8 +122,8 @@ export default function SalesAudit() {
           <button className="btn admin" type="submit" disabled={busy !== null || !url.trim()}>{busy === "start" ? "Запускаем" : "Проверить сайт"}</button>
         </form>
         <p className="small faint" style={{ margin: 0 }}>
-          Проверка идет до нескольких минут, страницу можно закрыть. В отчете: оценка сайта, что мешает поиску и нейросетям, что исправить.
-          Это технический отчет: спроса, мест в поиске, ответов нейросетей и конкурентов в нем нет.
+          Проверка идет до нескольких минут, страницу можно закрыть. В отчете: сколько статей на сайте и постов в Telegram-канале сейчас и сколько будет с нами.
+          Спроса, мест в поиске, ответов нейросетей и конкурентов в нем нет. «Правки сайта» это отдельный файл: его отдаем, когда клиент оплатил.
           Готовый отчет действует месяц: за это время тот же сайт второй раз не проверяем.
         </p>
         {saved && (
@@ -155,7 +155,8 @@ export default function SalesAudit() {
                   <tr key={a.id}>
                     <td>{a.domain}</td>
                     <td>{!a.pdf && <Badge tone={s.tone}>{s.label}</Badge>}{s.note && <div className="faint small">{s.note}</div>}
-                      {a.pdf && <button className="btn nowrap" type="button" aria-label={`Скачать PDF: ${a.domain}`} disabled={busy !== null} onClick={() => void download(a)}>{busy === a.id ? "Готовим" : "Скачать PDF"}</button>}</td>
+                      {a.pdf && <button className="btn nowrap" type="button" aria-label={`Скачать PDF: ${a.domain}`} disabled={busy !== null} onClick={() => void download(a)}>{busy === a.id ? "Готовим" : "Скачать PDF"}</button>}
+                      {a.pdf && <button className="btn ghost sm nowrap" type="button" aria-label={`Правки сайта: ${a.domain}`} disabled={busy !== null} onClick={() => void download(a, true)}>{busy === `${a.id}:fixes` ? "Готовим" : "Правки сайта"}</button>}</td>
                     <td className="nowrap">{fmtDateTime(a.created_at)}</td>
                     <td>{a.by ?? "нет данных"}</td>
                   </tr>

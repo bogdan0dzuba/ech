@@ -31,7 +31,7 @@ import ssl
 import time
 import urllib.parse
 
-from echo_api import page_capture, site_probe
+from echo_api import audit_activity, page_capture, site_probe
 from echo_api.site_probe import ProbeError
 
 MAX_PAGES = 100
@@ -193,6 +193,8 @@ class PageParser(html.parser.HTMLParser):
         self.title = None
         self._in_title = False
         self.meta = {}
+        self.published = None  # дата публикации из разметки страницы, как написана
+        self.times = []  # разные <time datetime>: одна на странице это дата статьи, несколько это список статей
         self.canonical = None
         self.h1 = []
         self.h2 = 0
@@ -239,6 +241,11 @@ class PageParser(html.parser.HTMLParser):
             self._close_anchor()
             if a.get("href", "").strip():
                 self._a = [a["href"].strip(), ""]
+        if self.published is None and (a.get("property", "").lower() == "article:published_time"
+                                       or a.get("itemprop", "").lower() == "datepublished"):
+            self.published = a.get("content") or a.get("datetime") or None
+        if tag == "time" and a.get("datetime") and len(self.times) < 2 and a["datetime"][:10] not in self.times:
+            self.times.append(a["datetime"][:10])
         if tag == "html":
             self.lang = a.get("lang") or None
         elif tag == "title" and self.title is None:
@@ -361,6 +368,39 @@ def _ld_types(raws):
     return types, contacts
 
 
+ARTICLE_TYPES = frozenset(("Article", "BlogPosting", "NewsArticle", "TechArticle"))
+
+
+def _published(parser):
+    """Дата публикации статьи ГГГГ-ММ-ДД или None. Дата у WebPage не годится: ее ставят и страницам услуг."""
+    found = [parser.published]
+
+    def walk(node, depth):
+        if depth > 6 or len(found) > 1:
+            return
+        if isinstance(node, dict):
+            kinds = node.get("@type")
+            if ARTICLE_TYPES & {k for k in (kinds if isinstance(kinds, list) else [kinds]) if isinstance(k, str)}:
+                if isinstance(node.get("datePublished"), str):
+                    found.append(node["datePublished"])
+                    return
+        for v in (list(node.values()) if isinstance(node, dict) else node)[:50]:
+            if isinstance(v, (dict, list)):
+                walk(v, depth + 1)
+
+    for raw in parser.ld_raw if parser.published is None else ():
+        try:
+            data = json.loads(raw)
+            if isinstance(data, (dict, list)):
+                walk(data, 0)
+        except (ValueError, RecursionError):
+            continue
+    for value in [*found, *(parser.times if len(parser.times) == 1 else ())]:
+        if value and re.fullmatch(r"\d{4}-\d\d-\d\d", value.strip()[:10]):
+            return value.strip()[:10]
+    return None
+
+
 def _ld_invalid(raws):
     """Сколько блоков JSON-LD не разбираются как JSON. Блок, обрезанный по предельной длине, не считается: он мог быть исправным."""
     bad = 0
@@ -438,6 +478,7 @@ def parse_page(url, response):
         "lang": (parser.lang or "").strip()[:35] or None,
         "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links,
         "links_base": parser.base, "anchors": parser.anchors,
+        "published": _published(parser), "telegram": audit_activity.channel_of(parser.links),
     }
 
 

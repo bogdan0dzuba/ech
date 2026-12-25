@@ -4838,7 +4838,7 @@ export interface Api {
    *  again: проверить все равно (отчет моложе 15 минут вернется и тогда). */
   startSiteAudit(url: string, again?: boolean): Promise<SiteAuditStart>;
   /** POST /api/admin/site-audits/{id}/pdf: отчет для отправки клиенту; скачивание пишется в журнал. */
-  getSiteAuditPdf(id: string): Promise<Blob>;
+  getSiteAuditPdf(id: string, fixes?: boolean): Promise<Blob>;
   /** /api/admin/site-audits/bot: свой чат с ботом для диагностики. */
   getSiteBot(): Promise<SiteBotState>;
   issueSiteBotCode(): Promise<{ link: string; expires_at: string }>;

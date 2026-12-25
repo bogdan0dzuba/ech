@@ -395,7 +395,7 @@ def test_staff_crawl_never_calls_an_unread_part_complete():
     goods = ["/tovar/%d" % n for n in range(1200)]
     out = _dated(linked(3, **{"https://shop.ru/sitemap.xml": _map(*goods)}))
     lost = [u for u, day in out["unread"] if day is False]
-    assert out["sitemap_complete"] is True and (lost or len(out["pages"]) >= 4), "ссылки вне большой карты потеряны"
+    assert out["sitemap_complete"] is True and "https://shop.ru/p0" in lost  # ссылка вне большой карты
     blog = {"https://shop.ru/sitemap.xml": _map("/a"), "https://shop.ru/blog.xml": _map("/blog/1", day="2026-12-20")}
     both = ["https://shop.ru/sitemap.xml", "https://shop.ru/blog.xml"]
     out = _dated(linked(0, **blog), both, max_pages=1)

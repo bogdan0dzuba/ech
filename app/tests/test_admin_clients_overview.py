@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in, stable_text
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from test_client_stage import CHOSEN, make, rec
 
 from echo_api import client_stall, sites_overview
@@ -415,8 +415,8 @@ def test_broken_summary_leaves_the_list(web, db, gw, monkeypatch):
     b = boss(web, monkeypatch)
     make(db, "Клиент")
 
-    def fail(*_a):
-        raise RuntimeError("сбой")
+    def fail(session, *_a):
+        session.execute(text("select 1 / 0"))  # именно ошибка базы: без вложенной транзакции упал бы и весь ответ
 
     monkeypatch.setattr(sites_overview, "_rows", fail)
     out = views(b)

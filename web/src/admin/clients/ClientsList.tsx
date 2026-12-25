@@ -82,6 +82,12 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
   const [last, setLast] = useState<{ key: string; data: AdminClientList } | null>(null);
   const got = q.status === "ready" ? q.data : null;
   useEffect(() => { if (got) setLast(got); }, [got]);
+  // Страница за концом списка (старая ссылка, «Дальше» до ответа нового отбора): строк нет, а клиенты есть. Возвращаем на первую
+  const past = got?.key === key && page > 0 && got.data.items.length === 0 && got.data.matched > 0;
+  useEffect(() => {
+    if (past) patch({ page: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [past]);
   // Бота добавляют в группу в Telegram: вернулись в кабинет, перечитали список
   const invited = useRef(false), reload = useRef(q.reload);
   reload.current = q.reload;
@@ -98,7 +104,7 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
   const failed = q.status === "error";
   const data = got ? got.data : failed && last?.key !== key ? undefined : last?.data;
   // Прежний ответ пуст, а новый отбор еще грузится: «клиентов нет» было бы сказано не о том
-  const waiting = !data || (!got && last?.key !== key && data.items.length === 0);
+  const waiting = !data || past || (!got && last?.key !== key && data.items.length === 0);
   const counts = (data ?? last?.data)?.counts;
   const extra = [stage !== null, problem, noEmail, dup, sort !== sorts[0]].filter(Boolean).length;
   const filtered = urlQ !== "" || stage !== null || problem || noEmail || dup;

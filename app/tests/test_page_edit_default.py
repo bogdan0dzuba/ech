@@ -1,5 +1,5 @@
-"""Правка вышедших страниц включается вместе с подключением репозитория (решение 1638): кнопку «Разрешить» нажимать не
-нужно, выключатель и возврат остаются. Прежние подключения: test_page_edit, test_page_improve."""
+"""Правка вышедших страниц включается вместе с подключением репозитория у всех (решения 1638 и __PR__): кнопку
+«Разрешить» нажимать не нужно, выключатель и возврат остаются. Кнопка и ее тексты: test_page_edit, test_page_improve."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -17,7 +17,7 @@ from echo_api import page_edit as pe
 from echo_api import page_improve as pi
 from echo_api import page_merge as pm
 from echo_api import repo_access, repo_reach
-from echo_api.models import AuditLog, Client, Membership, PageEditSetting, RepoAccess, Site
+from echo_api.models import AuditLog, Membership, PageEditSetting, RepoAccess, Site
 
 EARLIER = "2026-12-24.1"
 
@@ -49,7 +49,8 @@ def reconnect(e):
                         consent_version=repo_access.CONSENT_VERSION)
 
 
-@pytest.mark.parametrize("version", sorted(repo_access.PAGE_EDIT_CONSENTS))
+@pytest.mark.parametrize("version", [repo_access.CONSENT_VERSION, repo_access.APP_CONSENT_VERSION,
+                                     repo_access.LINK_CONSENT_VERSION, EARLIER, "2026-12-16.5", None])
 def test_connection_turns_the_edits_on(st, version):
     connected_with(st, version)
     assert allowed(st) == (True, True, True) and st.db.get(PageEditSetting, st.site) is None
@@ -61,23 +62,9 @@ def test_connection_turns_the_edits_on(st, version):
     assert fresh(st, edit).status == "verified"
 
 
-def test_every_new_consent_text_says_it():
-    assert repo_access.PAGE_EDIT_CONSENTS == {repo_access.CONSENT_VERSION, repo_access.APP_CONSENT_VERSION,
-                                              repo_access.LINK_CONSENT_VERSION}
-
-
-@pytest.mark.parametrize("version", [EARLIER, "2026-12-24.2", "2026-12-24.link1", None])
-def test_earlier_connection_was_promised_articles_only(st, version):
-    connected_with(st, version)
-    assert allowed(st) == (False, False, False) and not repo_reach._texts_allowed(st.db, st.cid)
-    st.db.execute(update(Client).values(internal=True))  # свой проект: клиенту ничего не обещали
-    st.db.commit()
-    assert allowed(st) == (True, True, True)
-
-
 @pytest.mark.parametrize("method,version", [("token", EARLIER), ("app", "2026-12-24.2"), ("app", "2026-12-24.link1")])
 def test_earlier_consent_to_the_connection_stays_valid(method, version):
-    """Правку страниц прежний текст не включает, а статьи по нему выходят дальше: подтверждать заново не просим."""
+    """Подтверждать новый текст прежних клиентов не просим."""
     assert repo_access.consent_valid(SimpleNamespace(method=method), version)
 
 
@@ -89,9 +76,6 @@ def test_switched_off_by_a_person_stays_off(st):
     st.db.commit()
     slot(st.db)
     reconnect(st)
-    assert allowed(st) == (False, False, False)
-    st.db.execute(update(Client).values(internal=True))
-    st.db.commit()
     assert allowed(st) == (False, False, False)
     repo_access.set_format(st.db, st.cid, FORMAT, None)
     pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
@@ -119,23 +103,17 @@ def test_lost_access_is_not_a_refusal_but_ends_earlier_agreements(st, by_button)
 def test_merge_agreement_is_not_a_choice_about_edits(st):
     pm.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pm.PERMISSION_VERSION, **SEEN)
     assert allowed(st) == (True, True, True)
-    connected_with(st, EARLIER)
-    assert allowed(st) == (False, False, False)
 
 
-def test_button_of_a_previous_owner_does_not_matter_after_the_new_text(st):
+def test_button_of_a_previous_owner_does_not_matter(st):
     pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     st.db.execute(update(Membership).values(role="member"))
     st.db.commit()
     assert allowed(st) == (True, True, True)
-    connected_with(st, EARLIER)
-    assert allowed(st) == (True, False, False)
 
 
 def test_site_without_a_repository_is_not_turned_on(db):
     cid = make_client(db, slug="kuhni", site="https://client.example")
-    db.execute(update(Client).values(internal=True))
-    db.commit()
     site = db.scalar(select(Site.id).where(Site.client_id == cid))
     assert db.scalar(select(RepoAccess.client_id)) is None
     assert not pe.enabled(db, site) and not pe.auto_allowed(db, site)

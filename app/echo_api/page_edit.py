@@ -5,9 +5,8 @@ Echo AI сам меняет `title` и `description` в файле уже выш
 репозиторий сайта, слияние, проверка живой страницы, откат.
 
 Правила:
-- Включена вместе с подключением репозитория, если о ней сказано в согласии на него или проект внутренний
-  (_by_connection, решение 1638). Подключенные раньше разрешают ее кнопкой (page_edit_setting, версии OWNER_VERSIONS);
-  отключение доступа, другой репозиторий и смена сайта это разрешение снимают. Выключенное человеком само не включается.
+- Включена вместе с подключением репозитория у всех (_by_connection, решения 1638 и __PR__). Выключенное человеком само
+  не включается: снова включает кнопка (page_edit_setting, версии OWNER_VERSIONS).
 - Правку согласует человек: владелец проекта или, если владелец это разрешил (staff_allowed), сотрудник Echo AI из
   админки. Согласие привязано к предпросмотру (preview_sha) и к версии файла (before_blob): файл изменился до согласия,
   до PR или до слияния: ничего не сливается, нужен новый предпросмотр.
@@ -293,12 +292,11 @@ def _choice(db: Session, site_id) -> PageEditSetting | None:
 
 
 def _by_connection(db: Session, site_id) -> bool:
-    """Правка включена вместе с подключением репозитория (решение 1638): о ней сказано в тексте, с которым его
-    подключили, или это внутренний проект. Подключенным раньше прежний текст обещал сливать только статьи."""
-    client = db.scalar(select(Client).join(Site, Site.client_id == Client.id).where(Site.id == site_id))
-    row = repo_access.get(db, client.id) if client is not None else None
-    return client is not None and row is not None and row.status != "revoked" and (
-        client.internal or repo_access.consent_version(db, client.id) in repo_access.PAGE_EDIT_CONSENTS)
+    """Правка включена вместе с подключением репозитория (решение 1638), с каким бы текстом его ни подключили: прежним
+    клиентам ее включил владелец Echo AI (решение __PR__)."""
+    client_id = db.scalar(select(Site.client_id).where(Site.id == site_id))
+    row = repo_access.get(db, client_id) if client_id is not None else None
+    return row is not None and row.status != "revoked"
 
 
 def enabled(db: Session, site_id) -> bool:

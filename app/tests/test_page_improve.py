@@ -22,8 +22,8 @@ from test_page_edit import (
     fresh,
     main_file,
     make_env,
+    only_the_button_decides,  # noqa: F401 - фикстура для всех тестов файла
     slot,
-    told_only_about_articles,  # noqa: F401 - фикстура для всех тестов файла
 )
 from test_page_edit import propose as human_propose
 

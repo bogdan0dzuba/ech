@@ -39,12 +39,12 @@ export function googlePolicy(email) {
 <li>При добавлении сайта: адрес, код подтверждения, ход работы и запись в журнале о том, что сайт подтвержден и добавлен.</li>
 </ul>
 <h3>Зачем</h3>
-<p>Чтобы показать результат вашего сайта в Google: в кабинете и отчетах в нем, с источником и датой, и подсказать, какие страницы исправить и на какие поставить ссылки. Если в проекте включен запрет новых статей при малой доле страниц в Google, по этим данным мы приостанавливаем выпуск. Если вы разрешили Echo AI самому менять заголовки и описания слабых страниц (при подключении сайта, где об этом сказано, или отдельно), по этим данным мы выбираем такие страницы, сравниваем показы и клики до и после правки и возвращаем прежнее, если стало хуже. Другого применения у данных Google нет.</p>
+<p>Чтобы показать результат вашего сайта в Google: в кабинете и отчетах в нем, с источником и датой, и подсказать, какие страницы исправить и на какие поставить ссылки. Если в проекте включен запрет новых статей при малой доле страниц в Google, по этим данным мы приостанавливаем выпуск. Если Echo AI сам меняет заголовки и описания слабых страниц (это включается при подключении сайта или отдельно, выключить можно в любой момент), по этим данным мы выбираем такие страницы, сравниваем показы и клики до и после правки и возвращаем прежнее, если стало хуже. Другого применения у данных Google нет.</p>
 <h3>Кто видит данные</h3>
 <ul class="check">
 <li>Участники вашего проекта в кабинете.</li>
 <li>Если вы дали доступ по ссылке от нашего сотрудника, числа Google по вашему сайту видит сотрудник Echo AI, который его ведет. Об этом сказано у кнопки, и, нажимая ее, вы на это соглашаетесь. Если вы подключились раньше и этих слов не видели, вы можете возразить письмом или отключить Google. Если сайт начнет вести другой сотрудник, их будет видеть он.</li>
-<li>Если вы разрешили нам править страницы сайта, наш сотрудник видит, какие страницы отобраны для ссылок, есть ли названная им страница в Google, участвует ли она в проверке ссылок, и какие страницы Echo AI изменил сам.</li>
+<li>Если правка страниц сайта включена, наш сотрудник видит, какие страницы отобраны для ссылок, есть ли названная им страница в Google, участвует ли она в проверке ссылок, и какие страницы Echo AI изменил сам.</li>
 <li>Остальные сотрудники видят только состояние подключения, выданные права, выбранные сайт и ресурс, число подсказок по данным Google без самих данных и то, что выпуск статей остановлен из-за малой доли страниц в Google.</li>
 </ul>
 <p>В других случаях люди данные Google не читают, кроме трех: вы согласились показать конкретные данные; это нужно для безопасности, например чтобы расследовать сбой или злоупотребление; этого требует закон.</p>
@@ -94,12 +94,12 @@ export function googlePolicy(email) {
 <li>When we add a website: its address, the verification tag, the progress, and a log record that the website was verified and added.</li>
 </ul>
 <h3>Why</h3>
-<p>To show how your website performs in Google, in the dashboard and the reports in it, with the source and date, and to suggest which pages to fix and which pages need links. If the project has the option to pause new articles while few pages are in Google turned on, we use this data to pause publishing. If you have allowed Echo AI to change titles and descriptions of weak pages on its own (when connecting your website, where this is stated, or separately), we use this data to select such pages, compare impressions and clicks before and after the edit, and restore the previous text if the results got worse. We use Google user data for nothing else.</p>
+<p>To show how your website performs in Google, in the dashboard and the reports in it, with the source and date, and to suggest which pages to fix and which pages need links. If the project has the option to pause new articles while few pages are in Google turned on, we use this data to pause publishing. If Echo AI changes titles and descriptions of weak pages on its own (this is turned on when your website is connected or separately, and you can turn it off at any time), we use this data to select such pages, compare impressions and clicks before and after the edit, and restore the previous text if the results got worse. We use Google user data for nothing else.</p>
 <h3>Who can see the data</h3>
 <ul class="check">
 <li>Members of your project in the dashboard.</li>
 <li>If you gave access through a link from our employee, the Echo AI employee who manages your website sees its Google numbers. The text next to the button says so, and by pressing it you agree. If you connected earlier and did not see this text, you can object by email or disconnect Google. If another employee takes over your website, they will see them.</li>
-<li>If you allowed us to edit pages of your website, our employee sees which pages were selected for links, whether a page they name is in Google, whether it takes part in a link check, and which pages Echo AI changed on its own.</li>
+<li>If editing of your website pages is turned on, our employee sees which pages were selected for links, whether a page they name is in Google, whether it takes part in a link check, and which pages Echo AI changed on its own.</li>
 <li>Other employees see only the connection state, the granted scopes, the selected site and property, the number of suggestions based on Google data without the data itself, and the fact that publishing is paused because few pages are in Google.</li>
 </ul>
 <p>Otherwise people do not read Google user data, with three exceptions: you agreed to show specific data; it is necessary for security, for example to investigate a failure or abuse; or the law requires it.</p>

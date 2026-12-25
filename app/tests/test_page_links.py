@@ -19,10 +19,10 @@ from test_page_edit import (  # noqa: F401
     fresh,
     main_file,
     make_env,
+    only_the_button_decides,  # noqa: F401 - фикстура для всех тестов файла
     refused,
     rollback,
     slot,
-    told_only_about_articles,  # noqa: F401 - фикстура для всех тестов файла
 )
 from test_publisher import make_client
 from test_site_repo_publisher import PATH, SITE

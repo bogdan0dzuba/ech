@@ -169,6 +169,16 @@ describe("Клиенты: список", () => {
     await waitFor(() => expect(selectProject).toHaveBeenLastCalledWith("own"));
   });
 
+  it("пауза публикаций видна меткой, если шаг строки говорит о другом, и не повторяется дважды", async () => {
+    const publishing_paused = { at: "2026-12-20T10:00:00Z", reason: "Отпуск", by: "client" };
+    mount({ listClients: vi.fn().mockResolvedValue(list([
+      item("1", { publishing_paused, summary: summary("1", { group: "act", next: { code: "publish_problem" } }) }),
+      item("2", { site_url: "https://two.example", publishing_paused, summary: summary("2", { group: "stopped", next: { code: "paused", who: "team" } }) })])) });
+    expect((await line("a.ru")).getByText("Публикации на паузе")).toBeTruthy();
+    expect((await line("two.example")).queryByText("Публикации на паузе")).toBeNull();
+    expect((await line("two.example")).getByText("Публикации приостановила команда Echo AI")).toBeTruthy();
+  });
+
   it("нет визитов: у чужого клиента они в его кабинете, у своего сайта данных пока нет", async () => {
     mount({ me: vi.fn().mockResolvedValue({ ...helper, projects: [project("own")] }), listClients: vi.fn().mockResolvedValue(list([
       item("own", { site_url: "https://own.example", summary: summary("own") }), item("1", { summary: summary("1") })])) });

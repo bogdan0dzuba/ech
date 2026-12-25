@@ -205,6 +205,8 @@ function Row({ c, rows, stalls, byActivity, onChanged, onInvite }: { c: AdminCli
         <Link className="cl-name" to={`/admin/clients/${encodeURIComponent(c.id)}`}>{name}</Link>
         <SiteTags test={c.test} internal={ours} lead={ours ? undefined : lead} />
         {c.domain_move && <Badge tone="warn">{c.domain_move === "pending" ? "Ожидает выдачи" : "Переход отменен"}</Badge>}
+        {/* шаг строки может назвать другое дело, тогда о паузе говорит метка */}
+        {c.publishing_paused && site?.next.code !== "paused" && <Badge tone="warn">Публикации на паузе</Badge>}
         {(c.duplicates?.length ?? 0) > 0 && <Link to={`/admin/clients/${encodeURIComponent(c.id)}#dups`} title="Тот же сайт есть у другого клиента. Сравнение и как решить: в карточке."><Badge tone="warn">Возможный дубль</Badge></Link>}
       </span>
       {about && <span className="small muted">{about}</span>}

@@ -137,8 +137,13 @@ def _project_of(request: Request, db: Session, user, verified: bool = True) -> t
     role_in = team_project.role_in if verified else lambda *_: None
     items = projects.memberships(db, user)
     asked = _asked(request)
+    hint = projects.parse_id(request.cookies.get(projects.COOKIE))
     if not items and not asked:
-        raise HTTPException(403, "no_client")
+        # сотрудник без своих проектов: новая вкладка открывает сайт, выбранный в прежней
+        found = role_in(db, user, hint) if request.method in _READ else None
+        if found is None:
+            raise HTTPException(403, "no_client")
+        return found
     if asked:
         # непонятный id не равен «без заголовка»
         found = projects.find(items, asked) or role_in(db, user, projects.parse_id(asked))
@@ -149,7 +154,6 @@ def _project_of(request: Request, db: Session, user, verified: bool = True) -> t
         return found
     if request.method not in _READ and (len(items) > 1 or user.platform_role in support_mod.ADMIN_ROLES):
         raise HTTPException(400, "project_required")
-    hint = projects.parse_id(request.cookies.get(projects.COOKIE))
     return projects.pick(items, hint) or role_in(db, user, hint) or items[0]
 
 
@@ -204,7 +208,8 @@ def current(
     _served(request, client, False)
     if role == "viewer":
         support_mod.restrict_viewer(request)
-        team_project.note_view(db, user, client)
+        if not support_mod.outside_cabinet(request):  # /api/me грузит и управление: это еще не просмотр
+            team_project.note_view(db, user, client)
     if request.url.path != "/api/me":  # /api/me грузит и админка (SessionProvider): это не активность в кабинете
         mark_active(db, user.id, client.id)
     if touched:  # срок в базе продлен: браузеру выдаем cookie на новый срок

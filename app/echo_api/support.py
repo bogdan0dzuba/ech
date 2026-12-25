@@ -121,6 +121,11 @@ def _under(path: str, prefixes) -> bool:
     return any(path == p or path.startswith(p + "/") for p in prefixes)
 
 
+def outside_cabinet(request: Request) -> bool:
+    """Запрос не о данных клиента: кто вошел и способы входа самого сотрудника."""
+    return request.url.path == "/api/me" or _under(request.url.path, ("/api/account",))
+
+
 def restrict_viewer(request: Request) -> None:
     """Кабинет клиента, открытый сотрудником: только чтение и только разрешенные маршруты. Способы входа сотрудника
     (`/api/account`) не относятся к клиенту: они работают из любого кабинета."""

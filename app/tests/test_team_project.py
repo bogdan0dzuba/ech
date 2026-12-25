@@ -804,13 +804,13 @@ def test_view_is_logged_once_a_day_per_person(boss, db, gw):
     head = {projects.HEADER: pid}
     logs = select(AuditLog).where(AuditLog.client_id == uuid.UUID(pid), AuditLog.action == "support.view")
     for _ in range(3):
-        assert boss.get("/api/me", headers=head).status_code == 200
+        assert boss.get("/api/brief", headers=head).status_code == 200
     db.expire_all()
     rows = db.scalars(logs).all()
     assert [(row.actor_user_id, row.detail) for row in rows] == [(user_id(db, "ivan"), {"team": True})]
     rows[0].created_at = now() - timedelta(hours=25)
     db.commit()
-    assert boss.get("/api/me", headers=head).status_code == 200
+    assert boss.get("/api/brief", headers=head).status_code == 200
     db.expire_all()
     assert len(db.scalars(logs).all()) == 2
 

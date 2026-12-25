@@ -38,8 +38,8 @@ def get_weekly(week_start: str, cur: Current = Depends(current), db: Session = D
         raise HTTPException(422, "bad_week") from None
     if week != weekly_report.monday(week):
         raise HTTPException(422, "bad_week")
-    support = cur.outsider  # админ в режиме «поддержка»: находки команды видны, числа Google нет (решение 110)
-    body = weekly_report.week_view(db, cur.client.id, week, hide_google=support, team=support)
+    # находки для команды видны только в режиме «поддержка» (решение 110): сотрудник в чужом кабинете видит то же, что клиент
+    body = weekly_report.week_view(db, cur.client.id, week, hide_google=cur.outsider, team=cur.support is not None)
     if body is None:
         raise HTTPException(404, "report_not_found")
     body["project_id"] = str(cur.client.id)

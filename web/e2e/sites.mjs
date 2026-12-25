@@ -336,8 +336,8 @@ export const siteScenarios = {
     }
     await home();
     await card(page, "colleague.example").getByRole("button", { name: "Кабинет colleague.example" }).click();
-    await page.waitForURL(url => url.pathname === "/sites" && url.searchParams.has("team"));
-    await page.locator(".content").getByRole("link", { name: "Клиенты", exact: true }).last().click();
+    await page.waitForURL(url => url.pathname === "/overview");
+    await page.getByRole("link", { name: "В управление" }).click();
     await count(14);
     // чего не хватает, видно в строке; метка и архив ставятся из нее же, из архива сайт возвращается
     await card(page, "dental.example").getByText("Сведения о компании ждут проверки").waitFor();

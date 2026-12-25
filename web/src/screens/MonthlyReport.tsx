@@ -7,6 +7,7 @@ import { SITE_URL } from "../brand";
 import { decodeHost } from "../domain";
 import { errorText } from "../errors";
 import { googleVisible } from "../google";
+import { GOOGLE_HIDDEN } from "../roles";
 import { Section } from "../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../ui/KpiTile";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
@@ -114,7 +115,7 @@ function Numbers({ r }: { r: MonthlyReport }) {
     <>
       <Block title="Визиты, заявки и поиск Яндекса" b={yandex} previous={r.previous} />
       {r.google_hidden ? (
-        <Section title="Поиск Google"><p className="small">В режиме поддержки числа Google не показываются.</p></Section>
+        <Section title="Поиск Google"><p className="small">{GOOGLE_HIDDEN}</p></Section>
       ) : offered ? (
         <Block title="Поиск Google" b={google} previous={r.previous} />
       ) : null}

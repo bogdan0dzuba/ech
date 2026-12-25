@@ -753,7 +753,7 @@ def test_viewer_changes_nothing_and_reads_only_listed(boss, db, gw):
 
     checked = {"write": 0, "closed": 0}
     for path, methods, dependant in api_routes(app):
-        if not uses(dependant):
+        if not uses(dependant) or path.startswith("/api/account"):  # способы входа самого сотрудника
             continue
         path = re.sub(r"\{[^}]+\}", str(uuid.uuid4()), path)
         for method in methods - {"HEAD", "OPTIONS"}:
@@ -823,6 +823,35 @@ def test_viewer_needs_code_when_totp_is_on(boss, db, gw):
     second = login(gw, "3003", "olga")
     r = second.get("/api/brief", headers={projects.HEADER: pid})
     assert (r.status_code, r.json()) == (403, {"error": "totp_required"})
+    # /api/me отвечает и без кода, но чужой кабинет не называет ни по заголовку, ни по cookie
+    r = second.get("/api/me", headers={projects.HEADER: pid})
+    assert r.status_code in (403, 404) and "client.example" not in r.text
+    second.cookies.set(projects.COOKIE, pid)
+    assert "client.example" not in second.get("/api/me").text
+
+
+def test_viewer_sees_no_webmaster_code_and_keeps_own_login_settings(boss, db, gw):
+    lead = staff(boss, gw)
+    pid = project(lead, "Клиент", "client.example")
+    db.scalar(select(Site).where(Site.client_id == uuid.UUID(pid))).wm_uin = "abc123code"
+    db.commit()
+    head = {**H, projects.HEADER: pid}
+    assert "abc123code" in lead.get("/api/site/webmaster", headers=head).text
+    r = boss.get("/api/site/webmaster", headers=head)
+    assert r.status_code == 200 and "abc123code" not in r.text and r.json()["instructions"] is None
+    r = boss.post("/api/account/email/start", json={"email": "bad"}, headers=head)
+    assert r.json() != {"error": "view_only"} and r.json() != {"error": "support_forbidden"}, r.text
+
+
+def test_viewer_weekly_report_hides_team_findings(boss, db, gw, monkeypatch):
+    """Сотрудник в чужом кабинете видит отчет клиента: без находок для команды и без чисел Google."""
+    from echo_api import weekly_report
+
+    pid = project(staff(boss, gw), "Клиент", "client.example")
+    seen = {}
+    monkeypatch.setattr(weekly_report, "week_view", lambda *a, **k: seen.update(k) or {})
+    assert boss.get("/api/reports/weekly/2026-12-21", headers={projects.HEADER: pid}).status_code == 200
+    assert seen == {"hide_google": True, "team": False}
 
 
 def test_failed_colleague_row_keeps_own_summary(boss, db, gw, monkeypatch):

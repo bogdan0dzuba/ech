@@ -197,7 +197,7 @@ describe("страница отчета", () => {
   });
   it("поддержка: чисел Google нет, сказано почему", async () => {
     page({ ...demo(), google: [], google_hidden: true });
-    expect(await screen.findByText("В режиме поддержки числа Google не показываются.")).toBeTruthy();
+    expect(await screen.findByText("Числа Google видит только тот, кто ведет сайт.")).toBeTruthy();
     expect(document.querySelector('[data-source^="google"]')).toBeNull();
   });
   it("сервер Google не предлагает: блока Google нет; предлагает: причина видна", async () => {

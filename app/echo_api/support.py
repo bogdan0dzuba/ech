@@ -122,7 +122,10 @@ def _under(path: str, prefixes) -> bool:
 
 
 def restrict_viewer(request: Request) -> None:
-    """Кабинет клиента, открытый сотрудником: только чтение и только разрешенные маршруты."""
+    """Кабинет клиента, открытый сотрудником: только чтение и только разрешенные маршруты. Способы входа сотрудника
+    (`/api/account`) не относятся к клиенту: они работают из любого кабинета."""
+    if _under(request.url.path, ("/api/account",)):
+        return
     if request.method not in ("GET", "HEAD"):
         raise HTTPException(403, "view_only")
     path = request.url.path.rstrip("/") or "/"

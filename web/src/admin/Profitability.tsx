@@ -60,7 +60,7 @@ function AmountsTable({ report, rows, companies = false }: {
     <div className="table-wrap cards-sm">
       <table className="t t-cards" aria-label={companies ? "По организациям" : "По сайтам"}>
         <thead><tr>
-          <th>{title}</th><th>Начислено, оценка</th><th>Прямые затраты</th><th>Маржинальная прибыль</th>
+          <th>{title}</th><th>Заработали</th><th>Потратили</th><th>Прибыль</th>
           {scenario && <><th>Доля подписки</th><th>До налогов по сценарию</th></>}
         </tr></thead>
         <tbody>
@@ -75,25 +75,28 @@ function AmountsTable({ report, rows, companies = false }: {
                   </details>
                 </> : <>
                   <strong>{siteLabel(s)}</strong>
-                  <div className="xs muted">{reason[s.accrual_state]}</div>
-                  {s.organization_state !== "internal" && <div className="xs muted">
-                    {s.organization_state === "linked" ? labels.get(s.organization_id ?? "") : separateReason[s.organization_state]}
-                  </div>}
+                  {s.accrued_minor === null && <div className="xs muted">{reason[s.accrual_state]}</div>}
                 </>}
-                <div className="xs muted">Подготовлено статей — {s.articles}</div>
+                <details className="xs muted">
+                  <summary>Из чего сложилось</summary>
+                  {!("site_ids" in s) && <div>{reason[s.accrual_state]}</div>}
+                  {!("site_ids" in s) && s.organization_state !== "internal" &&
+                    <div>{s.organization_state === "linked" ? labels.get(s.organization_id ?? "") : separateReason[s.organization_state]}</div>}
+                  <div>Подготовлено статей: {s.articles}</div>
+                  <div>Покрыто оплатой: {money(s.covered_minor)}</div>
+                  <div>Отмечено оплат: {money(s.marked_minor)}</div>
+                  <div>Затраты на модели: {money(s.models_minor)}</div>
+                </details>
               </td>
-              <td data-label="Начислено">
+              <td data-label="Заработали">
                 {money(s.accrued_minor)}
-                <div className="xs muted">Покрыто за период — {money(s.covered_minor)}</div>
-                <div className="xs muted">Отмечено оплат — {money(s.marked_minor)}</div>
               </td>
-              <td data-label="Прямые затраты">
+              <td data-label="Потратили">
                 {money(s.direct_minor)}
-                <div className="xs muted">Модели — {money(s.models_minor)}</div>
                 {s.unknown_probes > 0 && <div className="xs crit">Замеров без точной цены — {s.unknown_probes}</div>}
                 {s.conflict && <div className="xs crit">Нужна сверка с выпиской</div>}
               </td>
-              <td data-label="Маржинальная прибыль">
+              <td data-label="Прибыль">
                 {money(s.margin_minor)}
                 {s.margin_minor !== null && s.accrued_minor !== null && s.accrued_minor > 0 &&
                   <div className="xs muted">{(s.margin_minor / s.accrued_minor).toLocaleString("ru-RU", { style: "percent", maximumFractionDigits: 1 })}</div>}
@@ -327,12 +330,12 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
   return (
     <section className="stack" aria-label="Журнал затрат">
       <div className="row">
-        <h2>Журнал затрат</h2>
+        <h2>Расходы</h2>
         {!adding && <button className="btn primary" disabled={busy} onClick={() => { setAdding(true); setPending(null); setMatching(null); setError(null); }}>Внести расход</button>}
       </div>
       {adding && <RecordForm report={report} busy={busy} save={save} close={() => { setAdding(false); setError(null); }} />}
       <ActionError error={error} onReauthDone={() => setError(null)} />
-      <div className="row">
+      {report.entries.length > 0 && <div className="fin-line">
         <select className="input" aria-label="Фильтр по сайту" value={site} onChange={(e) => { setSite(e.target.value); resetPage(); }}>
           <option value="">Все сайты</option>
           {Array.from(sites, ([id, title]) => <option value={id} key={id}>{title}</option>)}
@@ -341,8 +344,8 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
           <option value="">Все модели</option>
           {models.map((m) => <option key={m} value={m}>{m}</option>)}
         </select>
-      </div>
-      {!entries.length ? <EmptyState title="Записей нет" /> : (
+      </div>}
+      {!entries.length ? <p className="muted">За этот месяц расходов не внесено.</p> : (
         <div className="table-wrap cards-sm">
           <table className="t t-cards">
             <thead><tr><th>Дата</th><th>Сайт</th><th>Назначение</th><th>Затраты</th><th>Источник</th><th>Действие</th></tr></thead>
@@ -420,34 +423,28 @@ export default function Profitability() {
   if (!d) return <EmptyState title="Нет данных для анализа прибыльности" />;
   return (
     <div className="stack-lg">
-      <PageHead title="Прибыльность" sub="Оценка по начислениям и учтенным расходам в рублях до налогов." />
-      <div className="row">
-        <label>Месяц <input type="month" className="input" min="2020-01" max={d.today.slice(0, 7)} value={d.month}
-          onChange={(e) => { if (e.target.validity.valid && e.target.value) setMonth(e.target.value); }} /></label>
-        <span className="muted">Начисления и расходы по {fmtDay(d.through)} включительно{d.today.slice(0, 7) === d.month ? " · месяц не завершен" : ""}</span>
-        <button className="btn sm" onClick={q.retry}>Обновить</button>
-      </div>
-      <Banner kind="warn">История расходов может быть неполной. Расчет учитывает только внесенные документы и подтвержденные замеры. Без прямых затрат, при спорных суммах или неполной истории договора прибыль не рассчитывается.</Banner>
-      <section className="card stack" aria-label="Распределение подписки">
-        <h2>Прямые затраты за месяц — {money(d.direct_minor)}</h2>
-        <div>Подписка Claude — {money(d.subscription_minor)}</div>
-        <label><input type="checkbox" checked={d.by_articles} onChange={(e) => setAllocate(e.target.checked)} /> Рассчитать долю подписки по подготовленным статьям</label>
-        {d.by_articles && <p>{d.allocated_minor === null
-          ? "Распределение недоступно. Проверьте запись подписки, сверку с выпиской и наличие статей."
-          : "Распределено по сценарию — " + money(d.allocated_minor) + ". Журнал расходов и цены договоров не меняются."}</p>}
-      </section>
-      <div className="row" role="group" aria-label="Группировка прибыльности">
-        <button className={grouped ? "btn" : "btn primary"} aria-pressed={!grouped} onClick={() => setGrouped(false)}>По сайтам</button>
-        <button className={grouped ? "btn primary" : "btn"} aria-pressed={grouped} onClick={() => setGrouped(true)}>По организациям</button>
+      <PageHead title="Прибыль" />
+      <div className="fin-line">
+        <input type="month" className="input" aria-label="Месяц" min="2020-01" max={d.today.slice(0, 7)} value={d.month}
+          onChange={(e) => { if (e.target.validity.valid && e.target.value) setMonth(e.target.value); }} />
+        <span className="small muted">Оценка до налогов по {fmtDay(d.through)}. Без внесенных расходов прибыль не считается.</span>
       </div>
       <Breakdown report={d} grouped={grouped} />
-      <details>
-        <summary>Как читать расчет</summary>
-        <p>Начисление — стоимость дней работы по тарифу. День остановки исключаем, день возобновления учитываем по московскому времени. При замене договора в выбранном месяце начисления и прибыль не показываем. Покрытие учитывает только дни работы с оплатой, полученной к концу периода. Непокрытая сумма может еще не быть просрочена. Авансы отражаются один раз на дату отметки.</p>
-        <p>Маржинальная прибыль равна начислению за вычетом прямых затрат. В сценарии дополнительно вычитается доля подписки. Статьи считаются по дате подготовки в Москве, без снятых и отклоненных. Сценарий предполагает, что вся подписка использована для статей. Он меняется по мере их подготовки.</p>
-        <p>Расходы по выписке используются только для сверки. Дополнительные возвраты, исторические паузы и изменение условий могут потребовать ручной проверки. Затраты без точной цены исключены из суммы.</p>
-      </details>
       <Journal report={d} reload={q.retry} />
+      <details className="card" open={allocate || grouped || undefined}>
+        <summary>Как считается и дополнительные расчеты</summary>
+        <div className="stack" style={{ marginTop: 14 }}>
+          <p>Прямые затраты за месяц: {money(d.direct_minor)}. Подписка Claude: {money(d.subscription_minor)}.</p>
+          <label className="row"><input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} /> Сложить сайты по организациям</label>
+          <label className="row"><input type="checkbox" checked={d.by_articles} onChange={(e) => setAllocate(e.target.checked)} /> Рассчитать долю подписки по подготовленным статьям</label>
+          {d.by_articles && <p>{d.allocated_minor === null
+            ? "Распределение недоступно. Проверьте запись подписки, сверку с выпиской и наличие статей."
+            : "Распределено по сценарию: " + money(d.allocated_minor) + ". Журнал расходов и цены договоров не меняются."}</p>}
+          <p>«Заработали» это стоимость дней работы по тарифу. День остановки исключаем, день возобновления учитываем по московскому времени. При замене договора в выбранном месяце начисления и прибыль не показываем. Покрытие учитывает только дни работы с оплатой, полученной к концу периода. Непокрытая сумма может еще не быть просрочена. Авансы отражаются один раз на дату отметки.</p>
+          <p>«Прибыль» это заработанное за вычетом прямых затрат. В сценарии дополнительно вычитается доля подписки. Статьи считаются по дате подготовки в Москве, без снятых и отклоненных. Сценарий предполагает, что вся подписка использована для статей. Он меняется по мере их подготовки.</p>
+          <p>История расходов может быть неполной: учитываем только внесенные документы и подтвержденные замеры. При спорных суммах или неполной истории договора прибыль не рассчитывается. Расходы по выписке используются только для сверки. Дополнительные возвраты, исторические паузы и изменение условий могут потребовать ручной проверки. Затраты без точной цены исключены из суммы.</p>
+        </div>
+      </details>
     </div>
   );
 }

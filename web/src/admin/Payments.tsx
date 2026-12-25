@@ -1,17 +1,20 @@
 import { useState } from "react";
-import { Link, Route, Routes, useParams } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { ClientPayment, ClientStatus, FinClientCard, FinTx, PaymentInput } from "../api/types";
-import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
-import { BusinessFigures } from "./BusinessFinance";
-import { financeText, fmtDay, fmtMoney, LINK_LABEL, nextPeriodFrom, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./paymentsModel";
+import { useSessionOptional } from "../auth/session";
+import { hasSection } from "../roles";
+import { hostOf, payBadge, TariffLine } from "./FinanceClients";
+import ServicePackagePanel from "./ServicePackage";
+import { financeText, fmtDay, fmtMoney, LINK_LABEL, nextPeriodFrom, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, STATUS_LABEL, STATUSES } from "./paymentsModel";
 
-// «Оплаты клиентов» (Issue #93, docs/ADMIN.md 4а): раздел «ДДС и финансы». Оплаты вносятся вручную, платежей и
+// Оплаты одного клиента и сверка (Issue #93, docs/ADMIN.md 4а), список в FinanceClients.tsx: раздел «ДДС и финансы». Оплаты вносятся вручную, платежей и
 // списаний здесь нет. Оплата описывает период и в ДДС не входит: деньги считаются только по операциям выписок.
 
 const errText = (e: unknown) => (isReauth(e) ? REAUTH_TEXT : paymentErrorText(e));
@@ -22,87 +25,9 @@ function Gatekeeper({ error, title, retry }: { error: unknown; title: string; re
   return <ErrorState title={title} hint={errText(error)} onRetry={retry} />;
 }
 
-function StateBadge({ s, c }: { s: Parameters<typeof stateText>[0]; c?: Parameters<typeof stateText>[1] }) {
-  const t = stateText(s, c);
-  return t.tone ? <Badge tone={t.tone}>{t.label}</Badge> : <Badge plain>{t.label}</Badge>;
-}
-
-function StatusBadge({ status }: { status: ClientStatus | null }) {
-  if (!status) return <Badge plain>Не задан</Badge>;
-  return <Badge tone={status === "active" ? "ok" : status === "suspended" ? "warn" : undefined}>{STATUS_LABEL[status]}</Badge>;
-}
-
-function FinanceCell({ c }: { c: Parameters<typeof financeText>[0] }) {
-  const t = financeText(c);
-  return (
-    <>
-      {t.tone ? <Badge tone={t.tone}>{t.label}</Badge> : <Badge plain>{t.label}</Badge>}
-      {c && c.price_minor !== null && c.finance_status !== "free" && <div className="xs muted">{fmtMoney(c.price_minor, "RUB")} в месяц</div>}
-      {t.next && <div className="xs muted">{t.next}</div>}
-      {t.beyond && <div className="xs muted">{t.beyond}</div>}
-    </>
-  );
-}
-
-function List() {
-  const api = useApi();
-  const [page, setPage] = useState(0);
-  const q = useAsync(() => api.listPaymentClients(page * 100), [api, page]);
-  const head = <PageHead title="Оплаты клиентов" sub="Статус аккаунта и оплаченный период. Оплаты вносятся вручную. Поступления учитываются по выпискам." />;
-  if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем клиентов" /></div>;
-  if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить оплаты" retry={q.retry} /></div>;
-  const d = q.data;
-  return (
-    <div className="stack-lg">
-      {head}
-      <Banner kind="admin">
-        Всего проектов: {d.total}. Активных: {d.active}. Статус не задан: {d.status_unset}. С периодом оплаты на сегодня без учета договора: {d.paid_now}. Истекает в ближайшие 14 дней: {d.expiring}. Просрочено: {d.expired}. Без данных об оплате: {d.no_data}.
-      </Banner>
-      <p className="xs muted">В периоды оплаты входят и поступления по подготовленным или отмененным карточкам. Доступ к работе проверяется отдельно по договору и выдаче сайта.</p>
-      <BusinessFigures summary={d.commerce} today={d.today} />
-      {d.items.length === 0 ? (
-        <EmptyState title="Нет данных">{page > 0 ? "На этой странице клиентов нет." : "Клиентов пока нет."}</EmptyState>
-      ) : (
-        <div className="table-wrap cards-sm">
-          <table className="t t-cards">
-            <thead>
-              <tr>
-                <th>Клиент</th>
-                <th>Статус</th>
-                <th>Последний заход</th>
-                <th>Оплачено с, по</th>
-                <th>Состояние оплаты</th>
-                <th>Последняя сумма</th>
-              </tr>
-            </thead>
-            <tbody>
-              {d.items.map((c) => (
-                <tr key={c.id}>
-                  <td className="card-title" data-label="Клиент">
-                    <Link to={`/admin/finance/payments/${encodeURIComponent(c.id)}`}>{c.name}</Link>
-                    <div className="xs muted">{c.site_url ? c.site_url.replace(/^https?:\/\//, "") : "сайт не указан"}</div>
-                  </td>
-                  <td data-label="Статус"><StatusBadge status={c.status} /></td>
-                  <td className="nowrap" data-label="Последний заход">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
-                  <td className="nowrap" data-label="Оплачено с, по">{c.commerce?.awaits_first_article ? "с первой статьи" : c.payment.period_from ? `${fmtDay(c.payment.period_from)} – ${fmtDay(c.payment.period_to)}` : "нет данных"}</td>
-                  <td data-label="Состояние оплаты">
-                    <StateBadge s={c.payment} c={c.commerce} />
-                    <div className="xs muted">Договор:</div>
-                    <FinanceCell c={c.commerce} />
-                  </td>
-                  <td className="nowrap" data-label="Последняя сумма">{c.payment.last ? fmtMoney(c.payment.last.amount_minor, c.payment.last.currency) : "нет данных"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <div className="row">
-        <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>Назад</button>
-        <button className="btn" disabled={(page + 1) * 100 >= d.total} onClick={() => setPage(page + 1)}>Дальше</button>
-      </div>
-    </div>
-  );
+function PayBadge({ c }: { c: FinClientCard }) {
+  const t = payBadge(c);
+  return <>{t.tone ? <Badge tone={t.tone}>{t.label}</Badge> : <Badge plain>{t.label}</Badge>}{t.note && <span className="small muted"> {t.note}</span>}</>;
 }
 
 interface Form {
@@ -178,10 +103,6 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
           <input id="pay-amount" className={`input ${f.amount && amount === null ? "invalid" : ""}`} inputMode="decimal" autoComplete="off" value={f.amount} onChange={(e) => set({ amount: e.target.value })} placeholder="15000 или 15000,50" />
         </div>
         <div className="field">
-          <label htmlFor="pay-currency">Валюта</label>
-          <input id="pay-currency" className="input" value={f.currency} maxLength={3} autoComplete="off" onChange={(e) => set({ currency: e.target.value })} />
-        </div>
-        <div className="field">
           <label htmlFor="pay-paid-on">Дата оплаты</label>
           <input id="pay-paid-on" className="input" type="date" value={f.paid_on} onChange={(e) => set({ paid_on: e.target.value })} />
         </div>
@@ -207,7 +128,7 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
       </span>
       {periodBad && <span className="xs crit">Дата «по» не раньше даты «с».</span>}
       <p className="small muted">
-        Сверьте поступление с выпиской и проверьте соседние даты. Предупреждение о повторе на другом сайте учитывает только точное совпадение даты, валюты и суммы. Укажите только оплаченные дни. Доступ к работам зависит от периода оплаты. При частичной оплате проверьте дату окончания. Пока первая статья не вышла, даты предварительные: в день ее выхода период перенесется вместе со сроком тарифа.
+        Сверьте поступление с выпиской и проверьте соседние даты: повтор на другом сайте замечаем только при точном совпадении даты, валюты и суммы. Укажите только оплаченные дни: от них зависит доступ к работам.{card.commerce?.awaits_first_article && " Пока первая статья не вышла, даты предварительные: в день ее выхода период перенесется вместе со сроком тарифа."}
       </p>
       {amount !== null && expected !== null && amount !== expected && (
         <Banner kind="warn">
@@ -215,6 +136,13 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
           Проверьте сумму, даты и согласованную скидку. Запись можно сохранить.
         </Banner>
       )}
+      <details open={f.currency !== "RUB" || undefined}>
+        <summary>Валюта, продукт и заметка</summary>
+        <div className="stack">
+        <div className="field">
+          <label htmlFor="pay-currency">Валюта</label>
+          <input id="pay-currency" className="input" value={f.currency} maxLength={3} autoComplete="off" onChange={(e) => set({ currency: e.target.value })} />
+        </div>
       <div className="field">
         <label htmlFor="pay-label">Продукт (необязательно)</label>
         <input id="pay-label" className="input" value={f.product_label} maxLength={200} onChange={(e) => set({ product_label: e.target.value })} />
@@ -223,6 +151,8 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
         <label htmlFor="pay-note">Заметка (необязательно)</label>
         <textarea id="pay-note" className="input" value={f.note} maxLength={2000} onChange={(e) => set({ note: e.target.value })} />
       </div>
+        </div>
+      </details>
       {similar !== "none" && (
         <Banner kind="warn">
           В другом проекте этого владельца уже отмечена такая сумма в тот же день. Сверьте обе записи с выпиской.
@@ -270,37 +200,31 @@ function PaymentRow({ p, candidates, onChanged, onError }: { p: ClientPayment; c
   const linkable = !p.voided_at && (p.link === "none" || p.link === "deleted") && candidates.length > 0;
   return (
     <tr className={p.voided_at ? "muted" : undefined}>
-      <td className="nowrap">{fmtDay(p.period_from)} – {fmtDay(p.period_to)}</td>
-      <td className="nowrap">
-        {fmtMoney(p.amount_minor, p.currency)}
+      <td className="card-title" data-label="Оплачен период">
+        <span className="nowrap">{fmtDay(p.period_from)} – {fmtDay(p.period_to)}</span>
+        {p.product_label && <div className="xs muted">{p.product_label}</div>}
+        {p.note && <div className="xs muted">{p.note}</div>}
+      </td>
+      <td data-label="Сумма">
+        <span className="nowrap">{fmtMoney(p.amount_minor, p.currency)}</span>
+        {p.voided_at ? (
+          <div className="xs muted">Аннулирована {fmtDate(p.voided_at)}: {p.void_reason}</div>
+        ) : p.link === "mismatch" ? (
+          <div className="xs crit">{LINK_LABEL.mismatch}{p.transaction && `: в выписке ${fmtMoney(p.transaction.amount_minor, p.transaction.currency)}, ${fmtDay(p.transaction.occurred_on)}`}</div>
+        ) : (
+          <div className="xs muted">{LINK_LABEL[p.link]}</div>
+        )}
         {p.monthly.length > 1 && (
           <details className="xs">
-            <summary>по месяцам (справочно)</summary>
+            <summary>По месяцам</summary>
             {p.monthly.map((m) => (
               <div key={m.from}>{fmtDay(m.from)} – {fmtDay(m.to)}: {fmtMoney(m.amount_minor, p.currency)}</div>
             ))}
           </details>
         )}
       </td>
-      <td className="nowrap">{fmtDay(p.paid_on)}</td>
-      <td>
-        {p.product_label ?? "—"}
-        {p.note && <div className="xs muted">{p.note}</div>}
-      </td>
-      <td>
-        {p.voided_at ? (
-          <span className="stack">
-            <Badge plain>Аннулирована {fmtDate(p.voided_at)}</Badge>
-            <span className="xs muted">{p.void_reason}</span>
-          </span>
-        ) : (
-          <span className="stack">
-            <Badge tone={p.link === "ok" ? "ok" : p.link === "mismatch" ? "crit" : undefined}>{LINK_LABEL[p.link]}</Badge>
-            {p.transaction && p.link !== "none" && <span className="xs muted">операция {fmtDay(p.transaction.occurred_on)}, {fmtMoney(p.transaction.amount_minor, p.transaction.currency)}</span>}
-          </span>
-        )}
-      </td>
-      <td>
+      <td className="nowrap" data-label="Дата оплаты">{fmtDay(p.paid_on)}</td>
+      <td data-label="Действия">
         {!p.voided_at && (voiding ? (
           <span className="stack">
             <label className="xs" htmlFor={`void-${p.id}`}>Причина аннулирования (обязательно)</label>
@@ -314,7 +238,7 @@ function PaymentRow({ p, candidates, onChanged, onError }: { p: ClientPayment; c
           </span>
         ) : (
           <span className="stack">
-            <button className="btn sm" onClick={() => { setVoiding(true); setReason(""); }}>Аннулировать</button>
+            <button className="btn sm ghost" onClick={() => { setVoiding(true); setReason(""); }}>Аннулировать</button>
             {linkable && (
               <span className="row">
                 <select aria-label="Операция выписки" className="input" value={txId} onChange={(e) => setTxId(e.target.value)}>
@@ -337,18 +261,29 @@ function Card() {
   const api = useApi();
   const { id = "" } = useParams();
   const q = useAsync(() => api.getPaymentClient(id), [api, id]);
+  const [search, setSearch] = useSearchParams();
   const [form, setForm] = useState<Form | null>(null);
+  const [tariff, setTariff] = useState(false);
+  const session = useSessionOptional();
+  const me = session?.state.status === "ready" ? session.state.me : null;
   const [status, setStatus] = useState<ClientStatus | "">("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const back = new URLSearchParams(window.location.search).get("from") === "invite"
+  const back = search.get("from") === "invite"
     ? <Link to={`/admin/clients?invite=${encodeURIComponent(id)}`}>← Вернуться к приглашению</Link>
-    : <Link to="/admin/finance/payments">← Все клиенты</Link>;
+    : <Link to="/admin/finance">← Все оплаты</Link>;
   if (q.status === "loading") return <div className="stack-lg">{back}<LoadingBlock rows={4} label="Загружаем карточку" /></div>;
   if (q.status === "error") return <div className="stack-lg">{back}<Gatekeeper error={q.error} title="Не удалось загрузить карточку" retry={q.retry} /></div>;
   const c = q.data;
-  const reload = () => {
+  // «Внести оплату» из списка открывает форму сразу. После сохранения и отмены метка из адреса уходит: обновление
+  // страницы не должно предлагать ту же оплату второй раз
+  const close = () => {
     setForm(null);
+    if (search.has("pay")) setSearch((p) => { p.delete("pay"); return p; }, { replace: true });
+  };
+  const shown = form ?? (search.get("pay") === "1" ? emptyForm(c.today, nextPeriodFrom(c)) : null);
+  const reload = () => {
+    close();
     setError(null);
     setBusy(false);
     q.reload();
@@ -369,42 +304,26 @@ function Card() {
   return (
     <div className="stack-lg">
       {back}
-      <div>
-        <h2>{c.name}</h2>
-        <p className="muted">{c.site_url ? c.site_url.replace(/^https?:\/\//, "") : "сайт не указан"}</p>
-      </div>
-      <div className="card stack">
-        <div>Статус аккаунта: <StatusBadge status={c.status} /> {c.status_changed_at && <span className="xs muted">изменен {fmtDate(c.status_changed_at)}</span>}</div>
-        <div className="xs muted">Статус пока только отметка для учета: доступ клиента к кабинету он не меняет.</div>
-        {c.status === "deleted" ? (
-          <div className="xs muted">Данные клиента удалены по заявке. Статус не меняется, оплаты хранятся для учета.</div>
-        ) : (
-        <span className="row">
-          <select aria-label="Новый статус" className="input" style={{ maxWidth: 280 }} value={status} onChange={(e) => setStatus(e.target.value as ClientStatus | "")}>
-            <option value="">Сменить статус…</option>
-            {STATUSES.filter((s) => s !== c.status).map((s) => (
-              <option key={s} value={s}>{STATUS_LABEL[s]}</option>
-            ))}
-          </select>
-          <button className="btn sm" disabled={busy || !status} onClick={() => void saveStatus()}>Сохранить статус</button>
-        </span>
-        )}
-        <div>Последний заход: {c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</div>
-        <div>Оплата: <StateBadge s={c.payment} c={c.commerce} /></div>
+      <section className="card stack fin-client">
+        <div className="panel-title">
+          <h2>{hostOf(c) ?? c.name}</h2>
+          {me && hasSection(me, "clients") && <Link to={`/admin/clients/${encodeURIComponent(c.id)}`}>Карточка клиента</Link>}
+        </div>
+        {hostOf(c) && hostOf(c) !== c.name && <p className="muted">{c.name}</p>}
+        <dl className="fin-facts">
+          <div><dt>Тариф</dt><dd><TariffLine c={c} /> <button type="button" className="btn sm ghost fin-edit" aria-expanded={tariff} onClick={() => setTariff((x) => !x)}>{c.plan ? "Изменить" : "Назначить"}</button></dd></div>
+          <div><dt>Оплата</dt><dd><PayBadge c={c} /></dd></div>
+        </dl>
         {c.commerce?.finance_status === "unissued" && (
           <Banner kind="warn">
             {financeText(c.commerce).label}. Запись об оплате сама по себе не открывает доступ к работе на этом сайте.
           </Banner>
         )}
-      </div>
+        {!shown && <span className="row"><button className="btn primary" onClick={() => setForm(emptyForm(c.today, nextPeriodFrom(c)))}>Внести оплату</button></span>}
+      </section>
+      {tariff && <ServicePackagePanel clientId={c.id} name={c.name} onClose={() => { setTariff(false); q.reload(); }} />}
       <ActionError error={error} onReauthDone={() => setError(null)} />
-      {form ? (
-        <PaymentForm card={c} initial={form} onDone={reload} onCancel={() => setForm(null)} />
-      ) : (
-        <span className="row">
-          <button className="btn primary" onClick={() => setForm(emptyForm(c.today, nextPeriodFrom(c)))}>Внести оплату</button>
-        </span>
-      )}
+      {shown && <PaymentForm key={shown.tx?.id ?? "new"} card={c} initial={shown} onDone={reload} onCancel={close} />}
       {c.candidates.length > 0 && (
         <div className="card stack">
           <h3>Поступления без записи оплаты</h3>
@@ -419,30 +338,49 @@ function Card() {
           ))}
         </div>
       )}
-      <h3>История оплат</h3>
-      {c.payments.length === 0 ? (
-        <EmptyState title="Нет данных">Оплат пока не вносили. Это не «просрочено» и не ноль.</EmptyState>
-      ) : (
-        <div className="table-wrap">
-          <table className="t">
-            <thead>
-              <tr>
-                <th>Период</th>
-                <th>Сумма</th>
-                <th>Дата оплаты</th>
-                <th>Продукт, заметка</th>
-                <th>Выписка</th>
-                <th>Действия</th>
-              </tr>
-            </thead>
-            <tbody>
-              {c.payments.map((p) => (
-                <PaymentRow key={p.id} p={p} candidates={c.candidates} onChanged={reload} onError={setError} />
-              ))}
-            </tbody>
-          </table>
+      <section className="card stack">
+        <h2>История оплат</h2>
+        {c.payments.length === 0 ? (
+          <p className="muted">Оплат пока не вносили.</p>
+        ) : (
+          <div className="table-wrap cards-sm">
+            <table className="t t-cards">
+              <thead>
+                <tr>
+                  <th>Оплачен период</th>
+                  <th>Сумма</th>
+                  <th>Дата оплаты</th>
+                  <th><span className="sr-only">Действия</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {c.payments.map((p) => (
+                  <PaymentRow key={p.id} p={p} candidates={c.candidates} onChanged={reload} onError={setError} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+      <details className="card fin-status">
+        <summary>Статус аккаунта: {c.status ? STATUS_LABEL[c.status] : "не задан"}</summary>
+        <div className="stack">
+          <p className="small muted">Отметка для учета.{c.status_changed_at && ` Изменена ${fmtDate(c.status_changed_at)}.`} Последний заход клиента: {c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}.</p>
+          {c.status === "deleted" ? (
+            <p className="small muted">Данные клиента удалены по заявке. Статус не меняется, оплаты хранятся для учета.</p>
+          ) : (
+            <span className="row">
+              <select aria-label="Новый статус" className="input" style={{ maxWidth: 280 }} value={status} onChange={(e) => setStatus(e.target.value as ClientStatus | "")}>
+                <option value="">Сменить статус…</option>
+                {STATUSES.filter((s) => s !== c.status).map((s) => (
+                  <option key={s} value={s}>{STATUS_LABEL[s]}</option>
+                ))}
+              </select>
+              <button className="btn sm" disabled={busy || !status} onClick={() => void saveStatus()}>Сохранить статус</button>
+            </span>
+          )}
         </div>
-      )}
+      </details>
     </div>
   );
 }
@@ -494,7 +432,7 @@ export function Reconciliation() {
 export default function Payments() {
   return (
     <Routes>
-      <Route index element={<List />} />
+      <Route index element={<Navigate to="/admin/finance" replace />} />
       <Route path=":id" element={<Card />} />
     </Routes>
   );

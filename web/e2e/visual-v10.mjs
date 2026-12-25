@@ -59,8 +59,11 @@ async function journey(width, height, scenario) {
       await page.getByRole("region", { name: "Мои сайты" }).getByRole("article").first().waitFor();
       await snap("clients");
       if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-      await (mobile ? page.getByRole("dialog") : side).getByRole("link", { name: "Финансы" }).click();
-      await page.getByRole("link", { name: "Бизнес", exact: true }).click();
+      const menu = mobile ? page.getByRole("dialog") : side;
+      await menu.locator("details.v10-nav-fold").evaluate((d) => { d.open = true; });
+      await menu.getByRole("link", { name: "Финансы" }).click();
+      await page.getByRole("link", { name: "Еще", exact: true }).click();
+      await page.getByRole("link", { name: "Сводка бизнеса", exact: true }).click();
       await heading("Финансы");
       await page.locator(".business-sales").waitFor();
       await page.locator(".business-chart").waitFor();

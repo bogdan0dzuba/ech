@@ -145,9 +145,9 @@ function ClientNav({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 const ADMIN_GROUPS = [
-  { name: "Управление", paths: ["/admin/clients", "/admin/finance"] },
+  { name: "Управление", paths: ["/admin/clients"] },
   { name: "Продажи", paths: ["/admin/site-audit", "/admin/leads"] },
-  { name: "Система", paths: ["/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
+  { name: "Система", paths: ["/admin/finance", "/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
 ];
 
 function SystemNav({ name, items, here, onNavigate }: { name: string; items: NavItem[]; here: boolean; onNavigate?: () => void }) {

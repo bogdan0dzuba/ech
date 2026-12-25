@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -34,6 +34,7 @@ async function open(path: string, role: Me["platform_role"], sections: string[],
     listClients: vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, matched: 0, counts: { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: 0, no_email: 0 }, items: [] }),
     listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
     listPaymentClients: vi.fn().mockResolvedValue({ total: 0, active: 0, status_unset: 0, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 0, today: "2026-12-11", items: [] }),
+    getReconciliation: vi.fn().mockResolvedValue({ waiting: { total: 0, items: [] }, no_period: { total: 0, items: [] }, mismatch: { total: 0, items: [] } }),
     listAiKeys: vi.fn().mockResolvedValue({ items: [], fresh_until: null }),
     getFinanceOverview: vi.fn().mockResolvedValue({ accounts: [], today: "2026-12-11", balances: [], month: { period: "2026-12", currencies: [] }, to_label: 0, imports_parsed: 0 }),
     listAdmins: vi.fn().mockResolvedValue({ items: [], invites: [], catalog: [], fresh_until: null }),
@@ -72,15 +73,28 @@ describe("закрытые разделы админки", () => {
   it("финансы закрыты админу без finance, запрос обзора не уходит", async () => {
     const api = await open("/admin/finance", "admin", ["audit"]);
     await screen.findByText("Раздел закрыт");
-    expect(api.getFinanceOverview).not.toHaveBeenCalled();
+    expect(api.listPaymentClients).not.toHaveBeenCalled();
   });
 
   it("открытый раздел показывается", async () => {
     await open("/admin/finance", "admin", ["finance"]);
     await screen.findByRole("heading", { name: "Финансы" });
     expect(screen.queryByText("Раздел закрыт")).toBeNull();
-    await screen.findByText("Счетов нет"); // обзор без счетов: пусто, не ноль
-    for (const tab of ["ДДС", "По клиентам", "Операции", "Загрузка", "Настройки"]) expect(screen.getAllByRole("link", { name: tab }).length).toBeGreaterThan(0);
+    await screen.findByText("Клиентов пока нет");
+    const tabs = within(screen.getByRole("navigation", { name: "Финансы" })).getAllByRole("link");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Оплаты", "Операции", "Прибыль", "Тарифы", "Еще"]);
+  });
+
+  it("редкие экраны открываются с «Еще», «Первые оплаты» только с заявками и клиентами", async () => {
+    await open("/admin/finance/more", "admin", ["finance"]);
+    expect((await screen.findByRole("link", { name: "Сверка оплат" })).getAttribute("href")).toBe("/admin/finance/reconciliation");
+    expect(screen.queryByRole("link", { name: "Первые оплаты" })).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Счета и остатки" }));
+    await screen.findByText("Счетов нет"); // без счетов: пусто, не ноль
+    expect(screen.getByRole("link", { name: "Еще" }).getAttribute("aria-current")).toBe("page");
+    cleanup();
+    await open("/admin/finance/more", "admin", ["finance", "leads", "clients"]);
+    expect(await screen.findByRole("link", { name: "Первые оплаты" })).toBeTruthy();
   });
 
   it("оплаты клиентов: только с разделом finance, запрос не уходит без него", async () => {
@@ -92,7 +106,7 @@ describe("закрытые разделы админки", () => {
   it("оплаты клиентов открыты вкладкой финансов", async () => {
     const api = await open("/admin/finance/payments", "admin", ["finance"]);
     await screen.findByRole("heading", { name: "Финансы" });
-    expect(screen.getByRole("link", { name: "Оплаты клиентов" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("link", { name: "Оплаты" }).getAttribute("aria-current")).toBe("page");
     await waitFor(() => expect(api.listPaymentClients).toHaveBeenCalled());
   });
 
@@ -130,7 +144,7 @@ describe("закрытые разделы админки", () => {
 
   it.each([
     ["super_admin", [], "/admin/clients"], ["admin", ["finance", "clients", "leads"], "/admin/clients"],
-    ["admin", ["finance", "leads"], "/admin/finance/business"], ["admin", ["leads"], "/admin/leads"], ["admin", ["audit"], "/admin/audit"],
+    ["admin", ["finance", "leads"], "/admin/finance"], ["admin", ["leads"], "/admin/leads"], ["admin", ["audit"], "/admin/audit"],
   ] as const)("%s с разделами %j: и /admin, и прежний «Обзор бизнеса» ведут на %s", async (role, sections, home) => {
     for (const path of ["/admin", "/admin/overview"]) {
       await open(path, role, [...sections]);

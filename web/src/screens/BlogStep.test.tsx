@@ -166,6 +166,34 @@ describe("шаг «Блог»: экран «Подключение блога»"
       expect(document.querySelectorAll("#wp-h")).toHaveLength(1);
     });
 
+    it.each([[false, /Отзовите пароль приложения в профиле/], [true, /удален на сайте и у нас/]] as const)("отключили WordPress (пароль на сайте удален: %s): блок переехал, итог остался", async (remote, text) => {
+      let on = true;
+      await show(wp, "/connect?step=access", {
+        getPublishConnection: vi.fn(async () => (on ? { ...blogNow, kind: "wordpress" } : blogNow)), getBlog: vi.fn().mockResolvedValue(readyBlog),
+        getWordPressAccess: vi.fn(async () => (on ? { status: "connected", version: "1" } : { status: "revoked", reason: "client" })),
+        disconnectWordPress: vi.fn(async () => { on = false; return { remote_revoked: remote }; }),
+      });
+      await userEvent.click(await screen.findByRole("button", { name: "Отключить", hidden: true }));
+      await userEvent.click(screen.getByRole("button", { name: /^Да, /, hidden: true }));
+      await screen.findByText(/Сейчас статьи выходят в блоге/);
+      expect(visibleText()).toMatch(text);
+      expect(document.querySelectorAll("#wp-h")).toHaveLength(1);
+    });
+
+    it("блог подтвержден, но не откроется, а доступа WordPress нет: шаги WordPress тоже сразу, помеха названа", async () => {
+      const broken = { ...blogNow, state: "error" as const, reason: "blog_dns", fix: "blog_dns" };
+      await show(wp, "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(broken), getBlog: vi.fn().mockResolvedValue(readyBlog) });
+      await screen.findByText("Разрешите доступ");
+      expect(visibleText()).toContain("Разрешите доступ");
+      expect(visibleText()).toContain("Блог не откроется");
+    });
+
+    it("доступа WordPress и блога нет: место статей не обещаем", async () => {
+      await show(wp, "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(pc({ kind: "wordpress", reason: "no_access", fix: "no_access", blog_place: "subdomain", blog_host: null })) });
+      await waitFor(() => expect(document.querySelector('[data-blog-connect="action_required"]')).toBeTruthy());
+      expect(document.querySelector('[data-blog-place="wordpress"]')).toBeNull();
+    });
+
     it("блог начат и не подтвержден, а доступ WordPress выдан: остается только выключить его", async () => {
       await show(wp, "/connect?step=access", {
         getPublishConnection: vi.fn().mockResolvedValue({ ...blogNow, kind: "wordpress", blog_host: null }), getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }),
@@ -174,6 +202,7 @@ describe("шаг «Блог»: экран «Подключение блога»"
       const rest = await waitFor(() => document.querySelector("[data-blog-leftover]") ?? Promise.reject(new Error("нет блока")));
       expect(rest.textContent).toContain("их место сам сайт");
       expect(rest.textContent).toContain("Выключить блог");
+      expect(document.querySelectorAll("#blog-h")).toHaveLength(0);
     });
   });
 

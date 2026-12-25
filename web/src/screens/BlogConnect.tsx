@@ -17,7 +17,7 @@ import { Badge, toast, type Tone as BadgeTone } from "../ui/kit";
 import { BlogCard } from "./BlogCard";
 import { BlogPlaceQuestion } from "./BlogPlace";
 import { RepoAccess } from "./RepoAccess";
-import { WordPressAccess } from "./WordPressAccess";
+import { WordPressAccess, type WordPressSaid } from "./WordPressAccess";
 import { WordPressSection } from "./WordPressSection";
 import { withContact } from "../ui/contact";
 
@@ -116,6 +116,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [cardKey, setCardKey] = useState(0);
+  const wpSaid = useRef<WordPressSaid>({});
 
   const load = useCallback(() => {
     let alive = true;
@@ -169,9 +170,8 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   // формат подтверждает сотрудник с разделом «Клиенты», а не безымянные «мы»
   const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && !formatNeedsYou(pc) && !me.support && hasSection(me, "clients");
   // Блок WordPress на экране один: в панели способа, сразу под статусом или в свернутом разделе. Где ему быть, решает
-  // статус: до него и пока панель открывается после возврата с сайта блока нет, иначе итог возврата пропал бы с ним.
+  // статус, а сказанное блоком (wpSaid) переезжает вместе с ним.
   const wpInPanel = panel === "auto" && method === "wordpress";
-  const wpSettled = (got !== null || loadError !== null) && !(method === "wordpress" && params.get("wordpress"));
   const cardInPanel = panel === "auto" && method === "subdomain";
   // блог начали и не подтвердили, а статьи уже идут на сам сайт: остается только выключить его
   const leftover = toWordpress && pc?.blog_host === null && site.blog_place !== "path";
@@ -334,7 +334,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           </button>
         </div>
       )}
-      {panel === "auto" && <AutoPanel method={method} onChange={load} onWordPress={wordpressChanged} />}
+      {panel === "auto" && <AutoPanel method={method} onChange={load} onWordPress={wordpressChanged} wpSaid={wpSaid} />}
       {panel === "agent" && (
         <div className="ai-task" data-handoff-panel="agent">
           <b>{copied ? "Задание скопировано" : "Скопируйте задание вручную"}</b>
@@ -366,7 +366,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       )}
 
       {/* в списке это «Доступ к сайту: подключить», поэтому шаги WordPress видны сразу, а не в свернутом разделе */}
-      {wpWaits && !wpInPanel && <WordPressAccess onChange={wordpressChanged} />}
+      {wpWaits && !wpInPanel && <WordPressAccess said={wpSaid} onChange={wordpressChanged} />}
 
       {/* проверять есть что, только когда доступ сохранен (пункт 5): иначе кнопки нет, а не ответ «проверять нечего» */}
       {owner && pc?.checkable && (
@@ -408,7 +408,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           )}
           <BlogPlaceQuestion wordpress={toWordpress} connected={toWordpress ? pc?.state === "connected" : pc?.kind === "blog" && (pc.state === "connected" || blocked)} />
           {(panel !== "auto" || method !== "github_app") && <RepoAccess hideWhenNone={method !== "github_app"} onChange={load} />}
-          {!wpWaits && !wpInPanel && wpSettled && site.engine === "wordpress" && <WordPressAccess onChange={wordpressChanged} />}
+          {!wpWaits && !wpInPanel && site.engine === "wordpress" && <WordPressAccess said={wpSaid} onChange={wordpressChanged} />}
           {site.blog_place === "path" && <BlogCard onlyIfEnabled onChange={load} />}
           {/* на адресе платформы карточка нужна, только чтобы выключить начатый раньше блог */}
           {!blocked && !cardInPanel && (!platform || (pc?.kind === "blog" && pc.checkable)) && (site.blog_place === "subdomain" || site.blog_place === "none") && !leftover && <BlogCard past={toWordpress} onChange={load} />}
@@ -428,9 +428,9 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 }
 
 /** Блок главного действия: только выбранный способ. */
-function AutoPanel({ method, onChange, onWordPress }: { method: ReturnType<typeof bestMethod>; onChange: () => void; onWordPress: () => void }) {
+function AutoPanel({ method, onChange, onWordPress, wpSaid }: { wpSaid: { current: WordPressSaid }; method: ReturnType<typeof bestMethod>; onChange: () => void; onWordPress: () => void }) {
   if (method === "github_app") return <RepoAccess onChange={onChange} />;
-  if (method === "wordpress") return <WordPressAccess onChange={onWordPress} />;
+  if (method === "wordpress") return <WordPressAccess said={wpSaid} onChange={onWordPress} />;
   if (method === "subdomain") return <BlogCard onChange={onChange} />;
   if (method === "tilda") return <TildaPanel />;
   return null;

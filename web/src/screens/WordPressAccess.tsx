@@ -58,6 +58,13 @@ function OldPosts({ open, owner, plugin }: { open: boolean; owner: boolean; plug
   );
 }
 
+/** Что блок сказал после последнего действия и открыт ли ручной ввод. Паролей здесь нет. */
+export interface WordPressSaid {
+  note?: string | null;
+  returned?: { ok: boolean; text: string } | null;
+  formOpen?: boolean;
+}
+
 /** Подкаталог установки из адреса сохраненного доступа (https://хост/blog даст /blog), чтобы заменить доступ на том же адресе. */
 function pathOf(siteUrl: string | null): string {
   try {
@@ -75,9 +82,11 @@ function pathOf(siteUrl: string | null): string {
  * Владелец подключает, проверяет, заменяет и отключает; остальные участники видят только статус.
  * Пароль ручного ввода живет в состоянии формы только до отправки: после нее поле очищается всегда, пароль никуда больше не пишется.
  * onChange: доступ сохранили, проверили или отключили, соседние блоки экрана перечитывают свое.
+ * said: что сказано после последнего действия, хранит экран: блок переезжает по экрану вместе со статусом, а просьба
+ * отозвать пароль на сайте и причина отказа пропасть не должны (№1206).
  * Возврат с сайта: ?wordpress=<ok или код ошибки> показывается один раз и убирается из адреса.
  */
-export function WordPressAccess({ onChange }: { onChange?: () => void }) {
+export function WordPressAccess({ onChange, said }: { onChange?: () => void; said?: { current: WordPressSaid } }) {
   const api = useApi();
   const me = useMe();
   const { refreshQuiet } = useSession();
@@ -87,13 +96,19 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [path, setPath] = useState("");
-  const [formOpen, setFormOpen] = useState(false);
+  const own = useRef<WordPressSaid>({});
+  const kept = said ?? own;
+  const [formOpen, setFormOpen] = useState(kept.current.formOpen ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const [returned, setReturned] = useState<{ ok: boolean; text: string } | null>(null);
+  const [note, setNote] = useState(kept.current.note ?? null);
+  const [returned, setReturned] = useState(kept.current.returned ?? null);
   const [params, setParams] = useSearchParams();
   const alive = useAlive();
+
+  useEffect(() => {
+    kept.current = { note, returned, formOpen };
+  }, [kept, note, returned, formOpen]);
 
   // Номер показанного состояния: чтение, начатое до сохранения или нового чтения, его не затирает
   const shown = useRef(0);
@@ -119,10 +134,11 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
     const r = wordpressReturnText(code);
     setReturned(r);
     if (MANUAL_ONLY.has(code)) setFormOpen(true);
+    kept.current = { returned: r, formOpen: MANUAL_ONLY.has(code) }; // экран может переставить блок в этом же обновлении
     const rest = new URLSearchParams(params);
     rest.delete("wordpress");
     setParams(rest, { replace: true });
-  }, [params, setParams]);
+  }, [kept, params, setParams]);
 
   async function authorize(sub: string) {
     setBusy(true);
@@ -199,8 +215,10 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
     setNote(null);
     try {
       const r = await api.disconnectWordPress(data?.version);
+      const done = r.remote_revoked ? REMOTE_OK : REMOTE_MANUAL;
+      kept.current = { note: done }; // и когда блок уже переехал: пароль на сайте может остаться действующим
       if (!alive.current) return;
-      setNote(r.remote_revoked ? REMOTE_OK : REMOTE_MANUAL);
+      setNote(done);
       setConfirm(false);
       setFormOpen(false);
       fetchState();

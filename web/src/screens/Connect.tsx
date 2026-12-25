@@ -559,7 +559,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const rights = webmasterRights(me.site);
   // «Яндекс проверяет» это прошлый ответ, а свежий список уже говорит «подтвержден». Настройка сайта перечитает его
   // сама, поэтому оба рядом не показываем (№1206). Без настройки кнопка «Проверить права» остается.
-  const rightsStale = rights === "checking" && wv.kind === "verified" && leads.webmaster !== null && leads.webmaster !== "loading" && leads.webmaster.self;
+  const rightsStale = rights === "checking" && wv.kind === "verified" && leads.webmaster !== null && (leads.webmaster === "loading" || leads.webmaster.self);
   const rightsProblem = rights && rights !== "ok" && !rightsStale ? rights : null;
   // Один вывод на экране: плашка о правах главнее общего «сайт подтвержден»; если «не подтвержден» уже сказано плашкой списка, не повторяем.
   const confirmed = wmStatus !== null && wmStatus.state !== "not_started" && wmStatus.state !== "failed";

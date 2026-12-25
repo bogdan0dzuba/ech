@@ -784,6 +784,22 @@ def test_blog_is_not_the_place_after_wordpress_access(web, owner, phone, db, dns
     assert record() is None
 
 
+@pytest.mark.parametrize("place, waits", [("subdomain", True), (None, False)])
+def test_blog_record_when_tilda_is_connected(web, owner, phone, db, dns, place, waits):  # noqa: F811
+    """Тильду подключил админ. Спорит с ответом «на поддомене»: статьи не идут никуда, запись блога просим, как раньше,
+    и сломанный блог прежним не называем. Спора нет: статьи идут в Тильду, блог им не нужен."""
+    engine(db, owner, "tilda")
+    token = issue(web, owner, WP_HOST)
+    assert web.put("/api/blog", json={"host": "blog"}, headers=owner).status_code == 200
+    change(db, text("UPDATE site SET tilda_project_id = '1', tilda_feed_url = 'https://tilda.cc/projects/feeds/?projectid=1', "
+                    "blog_url = NULL, blog_place = %s WHERE client_id IN (SELECT client_id FROM client_blog)" % ("'%s'" % place if place else "NULL")))
+    record = lambda: (seen(phone, token)["site"] or {}).get("dns")  # noqa: E731
+    assert (record() is not None) is waits
+    change(db, text("UPDATE client_blog SET verified_at = now(), verify_method = 'txt', dns_status = 'problem', "
+                    "dns_problems = '[\"a_missing\"]'"))
+    assert record()["past"] is not waits
+
+
 @pytest.mark.parametrize("days", [0, 3, 6])
 def test_added_record_is_checked_again_without_the_page(web, owner, phone, db, dns, days):  # noqa: F811
     """Раунд 8, п. 5: страница обещает проверить сама, значит проверки идут и тогда, когда первые двое суток прошли."""

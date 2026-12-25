@@ -304,12 +304,13 @@ DNS_RECORD = ("a_missing", "a_wrong", "cname_present")  # в этих случа
 def _dns(db, client_id, data) -> dict | None:
     """Запись домена для блога на поддомене: его завел сотрудник в кабинете или «Запросить доступы» (решение 1446).
     Статьи идут на сам сайт: блог местом статей не называем и новых записей для него не просим. Прежний блог, который
-    из-за записи не открывается, остается: в нем уже могут быть статьи."""
+    из-за записи не открывается, остается: в нем уже могут быть статьи. При споре места (place_conflict) статьи не
+    идут никуда, это не «на сам сайт»."""
     row, site = blog.get(db, client_id), site_setup.site_of(db, client_id)
     if row is None or not row.enabled or site.blog_place == "path" or blog.issues(row, site):
         return None
     target = site_target(db, client_id)  # туда же отправит статьи публикатор
-    elsewhere = target["kind"] != "blog" and target["reason"] != "no_access"
+    elsewhere = target["kind"] != "blog" and target["reason"] not in ("no_access", "place_conflict")
     names = {"host": row.host, "name": invites.readable(row.host)}
     found, extra = blog.view(row, site), {}
     if row.verified_at is None:

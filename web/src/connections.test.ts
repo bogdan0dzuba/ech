@@ -467,8 +467,8 @@ describe("строка итога «Статьи: …» (Issue #567)", () => {
     expect(publishingLine(m, {}, none)).toBe("Статьи: выходят на ваш сайт WordPress, состояние доступа: нет данных");
     expect(publishingLine(m, { wordpress: { status: "failed" } }, none)).toMatch(/нет данных/);
     expect(publishingLine(m, { wordpress: wp("not_connected") }, none)).toMatch(/доступ пока не выдан/);
-    const blog = { status: "ready", data: { state: "ready", host: "blog.site.example" } } as unknown as Extras["blog"];
-    expect(publishingLine(m, { wordpress: wp("not_connected"), blog }, none)).toBe("Статьи: сейчас выходят в блоге blog.site.example, доступ к сайту WordPress пока не выдан");
+    const blog = { status: "ready", data: { state: "ready", host: "blog.xn--e1aybc.example" } } as unknown as Extras["blog"];
+    expect(publishingLine(m, { wordpress: wp("not_connected"), blog }, none)).toBe("Статьи: идут в блог blog.тест.example, доступ к сайту WordPress пока не выдан");
     expect(publishingLine(m, { wordpress: wp("connected"), blog }, none)).toBe("Статьи: выходят на ваш сайт WordPress, доступ выдан");
     expect(publishingLine(me({ site: site({ blog_place: "path" }) }), { wordpress: wp("not_connected"), blog }, none)).toMatch(/без него статьи на сайт не выйдут/);
   });

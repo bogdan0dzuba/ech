@@ -339,6 +339,22 @@ describe("счетчик и сайт ведет «Настройка сайта�
     expect(screen.queryByText(/Как добавить сайт/)).toBeNull();
   });
 
+  it("Яндекс проверяет права, а список уже «подтвержден»: рядом не стоят, пока настройка идет или загружается (№1206, замечание 56)", async () => {
+    const m = { ...linked, site: { ...linked.site!, webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "checking" as const } };
+    const verified: DiscoverResponse = { ...empty, webmaster: { status: "ok", items: [{ id: "https:ventprom.example:443", url: "https://ventprom.example", verified: true, suggested: true, fits: true, selected: true }] } };
+    const seen = async (over: Partial<Api>) => {
+      const { unmount } = await show(m, "/connect?step=webmaster", verified, { sitePluginUrl: () => "#", ...over }).then(() => ({ unmount: cleanup }));
+      await screen.findByText("Сайты в Вебмастере");
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      const text = document.body.textContent!;
+      unmount();
+      return [text.includes("подтвержден."), /Яндекс (еще )?проверяет/.test(text), text.includes("Что сделать")];
+    };
+    expect(await seen({ getSiteSetup: vi.fn().mockResolvedValue(setup(null)) })).toEqual([true, false, false]);
+    expect((await seen({ getSiteSetup: vi.fn(() => new Promise<never>(() => undefined)) }))[1]).toBe(false);
+    expect((await seen({ getSiteSetup: vi.fn().mockResolvedValue(setup("check_account")) }))[2]).toBe(true);
+  });
+
   it("сайт не читается: ручной путь остается", async () => {
     await withSetup("/connect?step=metrika", "site_closed");
     expect(await screen.findByRole("link", { name: "как создать и поставить счетчик самому" })).toBeTruthy();

@@ -35,7 +35,7 @@ export default function ClientCard({ id }: { id: string }) {
   const [planVersion, setPlanVersion] = useState(0);
   const payments = useClientPayments(me !== null && hasSection(me, "finance"), planVersion);
   const q = useAsync(() => api.getClientOverview(id), [api, id]);
-  const back = <Link to="/admin/clients?tab=all" className="cl-back">← Все клиенты</Link>;
+  const back = <Link to="/admin/clients" className="cl-back">← Клиенты</Link>;
 
   if (q.status === "loading") return <div className="stack-lg">{back}<LoadingBlock rows={5} label="Загружаем карточку клиента" /></div>;
   if (q.status === "error") {

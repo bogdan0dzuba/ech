@@ -9,9 +9,10 @@ from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import delete, select, update
 from test_client_stage import CHOSEN, make, rec
 
+from echo_api import client_stall, sites_overview
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AppUser, Client, Membership, ServicePackage, Site, now
+from echo_api.models import AppUser, Brief, Client, Membership, ServicePackage, Site, now
 
 H = {"Origin": ORIGIN}
 
@@ -324,3 +325,99 @@ def test_activity_marked_only_by_own_cabinet_requests(web, db, gw, monkeypatch):
     web.get("/api/package")
     db.expire_all()
     assert db.scalar(select(Membership.last_active_at).where(Membership.client_id == cid)) == first  # не чаще
+
+
+def views(b, **params):
+    r = b.get("/api/admin/clients", params=params)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def staff_id(db):
+    return db.scalar(select(AppUser.id).where(AppUser.platform_role == "super_admin"))
+
+
+def test_mine_filter_counts_and_summary(web, db, gw, monkeypatch):
+    """Один список: «Мои» это членства сотрудника, строка несет ту же сводку, что «Мои сайты»."""
+    b = boss(web, monkeypatch)
+    own, other = make(db, "Свой"), make(db, "Чужой", url="https://other.example.test")
+    db.add(Membership(user_id=staff_id(db), client_id=own, role="owner"))
+    db.commit()
+    out = views(b)
+    assert {i["name"] for i in out["items"]} == {"Свой", "Чужой"}
+    assert out["counts"]["views"] == {"all": 2, "mine": 1, "stalls": 0}
+    rows = {i["name"]: i["summary"] for i in out["items"]}
+    assert rows["Свой"]["id"] == str(own) and rows["Свой"]["next"]["code"] and rows["Чужой"]["id"] == str(other)
+    assert set(rows["Чужой"]["services"]) == {"yandex", "google", "site", "telegram", "vk"}
+    mine = views(b, view="mine")
+    assert [i["name"] for i in mine["items"]] == ["Свой"] and mine["matched"] == 1
+    assert mine["counts"]["views"]["all"] == 2 and mine["counts"]["site_added"] == 1  # этапы внутри отбора
+    assert views(b, view="mine", q="other")["matched"] == 0
+    assert b.get("/api/admin/clients", params={"view": "bogus"}).status_code == 422
+
+
+def test_visits_only_of_sites_open_to_the_employee(web, db, gw, monkeypatch):
+    """Числа клиента, которого сотрудник не ведет, без режима «поддержка» не отдаются."""
+    b = boss(web, monkeypatch)
+    own, led, foreign = (make(db, n, url=f"https://{n}.example.test") for n in ("own", "led", "foreign"))
+    db.add(Membership(user_id=staff_id(db), client_id=own, role="owner"))
+    colleague = db.scalar(select(Membership.user_id).where(Membership.client_id == led))
+    db.execute(update(AppUser).where(AppUser.id == colleague).values(platform_role="admin"))
+    db.commit()
+    monkeypatch.setattr(sites_overview, "_visits", lambda _db, _sites, ids: {i: {"count": 7} for i in ids})
+    got = {i["name"]: i["summary"]["visits"] for i in views(b)["items"]}
+    assert got == {"own": {"count": 7}, "led": {"count": 7}, "foreign": None}
+    assert foreign
+
+
+def test_stalls_filter_oldest_first_and_empty_staff_project(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    fresh, old, calm = make(db, "Недавно"), make(db, "Давно"), make(db, "Идет")
+
+    def seen(cid, step, days, who="team"):
+        client_stall._log(db, client_stall.SEEN, cid, now() - timedelta(days=days), step=step, code="x", who=who,
+                          text="Причина")
+
+    seen(fresh, "site", 2)
+    seen(old, "company", 1)  # считается самая давняя остановка, а не последняя
+    seen(old, "site", 9, "client")
+    db.commit()
+    out = views(b, view="stalls", sort="waiting", dir="asc")
+    assert [i["name"] for i in out["items"]] == ["Давно", "Недавно"] and out["counts"]["views"]["stalls"] == 2
+    first = out["items"][0]["stalls"]
+    assert [s["step"] for s in first] == ["site", "company"]  # один клиент один раз, все шаги, давние первыми
+    assert first[0]["who"] == "client" and first[0]["text"] == "Причина" and first[0]["hours"] == 216
+    assert next(i for i in views(b)["items"] if i["id"] == str(calm))["stalls"] == []
+    # очередь напоминает и о проекте сотрудника с заполненным брифом: из списка он не пропадает
+    mine = db.scalar(select(Membership.client_id).where(Membership.user_id == staff_id(db)))
+    db.add(Brief(client_id=mine, data={"company": "Мы"}))
+    seen(mine, "site", 3)
+    db.commit()
+    assert str(mine) in {i["id"] for i in views(b, view="stalls")["items"]}
+    # метка «Тест» снимает клиента с очереди сразу
+    db.execute(update(Client).where(Client.id == old).values(test=True))
+    db.commit()
+    assert "Давно" not in names(b.get("/api/admin/clients", params={"view": "stalls"}))
+
+
+def test_test_projects_are_last_in_any_order(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    probe = make(db, "Абв")
+    make(db, "Где")
+    make(db, "Ежз")
+    db.execute(update(Client).where(Client.id == probe).values(test=True))
+    db.commit()
+    for params in ({}, {"sort": "name", "dir": "asc"}, {"sort": "name", "dir": "desc"}):
+        assert names(b.get("/api/admin/clients", params=params))[-1] == "Абв", params
+
+
+def test_broken_summary_leaves_the_list(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    make(db, "Клиент")
+
+    def fail(*_a):
+        raise RuntimeError("сбой")
+
+    monkeypatch.setattr(sites_overview, "_rows", fail)
+    out = views(b)
+    assert [i["name"] for i in out["items"]] == ["Клиент"] and out["items"][0]["summary"] is None

@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { AdminAttention, AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AttentionOutcome, BlogFileOutcome } from "../api/types";
 import { useMe } from "../auth/session";
@@ -10,6 +9,7 @@ import {
   BLOG_FILE_KIND,
   BLOG_FILES_NOTE,
   blogFileErrorText,
+  blogTextUrl,
   CONFIRM_BLOG_APPROVE,
   CONFIRM_BLOG_DELETE,
   CONFIRM_BLOG_REJECT,
@@ -103,7 +103,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
   // сервер прислал строки, которых эта версия кабинета не понимает: молчать нельзя, это не «решений нет»
   const partial = data.counts_incomplete && <Banner kind="warn">«Ждет решения» прочитано не полностью: могут быть строки, которых здесь не видно. <button className="btn sm" disabled={q.status !== "ready"} onClick={() => q.status === "ready" && q.retry()}>Повторить</button></Banner>;
   // по ссылке из оповещения пришли, а решать уже нечего: говорим об этом, а не молчим
-  if (count === 0) return partial || (fold.asked ? <p className="card" id="decisions" role="status">В «Ждет решения» сейчас пусто. <Link to="/admin/clients?tab=stalls">Что стоит по клиентам</Link></p> : null);
+  if (count === 0) return partial || (fold.asked ? <p className="card" id="decisions" role="status">Решать сейчас нечего.</p> : null);
   // список сервера обрезан пределом: точного числа нет
   const cut = [publications, articles, files, exhausted].some((rows) => rows.length >= data.limit);
   // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта
@@ -116,7 +116,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
         <Badge tone="warn">{cut ? `не менее ${count}` : count}</Badge>
       </summary>
       <div className="stack">
-      <p className="small muted">Здесь то, что система сама решить не может: публикатор не понял, вышла ли статья, или публикация не удалась; клиент вернул статью на правки или отказался. Проверьте площадку и отметьте результат.</p>
+      <p className="small muted">Здесь только то, что сервис не может решить сам.</p>
       {partial}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {exhausted.length > 0 && (
@@ -142,6 +142,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
             <h2 id="att-pub-h">Публикации</h2>
             <Badge tone="warn">{publications.length}</Badge>
           </div>
+          <p className="small muted">Неясно, вышла ли статья, или площадка отказала. Откройте площадку и отметьте, что увидели.</p>
           <div className="table-wrap cards">
             <table className="t t-cards">
               <thead>
@@ -256,6 +257,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
             <h2 id="att-art-h">Правки и отказы клиентов</h2>
             <Badge tone="warn">{articles.length}</Badge>
           </div>
+          <p className="small muted">Клиент вернул статью на правки или отказался от нее.</p>
           <div className="table-wrap cards">
             <table className="t t-cards">
               <thead>
@@ -305,7 +307,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
       {files.length > 0 && (
         <section className="card stack" aria-labelledby="att-files-h">
           <div className="panel-title">
-            <h2 id="att-files-h">Файлы блога из репозитория статей</h2>
+            <h2 id="att-files-h">Статьи, добавленные не через сервис</h2>
             <Badge tone="warn">{files.length}</Badge>
           </div>
           <p className="small muted">{BLOG_FILES_NOTE}</p>
@@ -314,7 +316,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
               <thead>
                 <tr>
                   <th>Клиент</th>
-                  <th>Файл</th>
+                  <th>Статья</th>
                   <th>Что изменилось</th>
                   <th>С какого времени</th>
                   <th>Решение</th>
@@ -327,12 +329,10 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
                   return (
                     <tr key={f.id}>
                       <td data-label="Клиент" className="card-title">{f.client_name}</td>
-                      <td data-label="Файл">
-                        <code>{f.path}</code>
-                        {f.repo && <div className="xs muted">{f.repo}</div>}
-                        <div className="xs">
-                          {safeHttpsUrl(f.history_url) ? <ExtLink href={f.history_url}>История файла</ExtLink> : <span className="muted">{NO_HISTORY_NOTE}</span>}
-                        </div>
+                      <td data-label="Статья">
+                        {/* у удаленной статьи текста уже нет: открываем историю */}
+                        {safeHttpsUrl(f.history_url) ? <ExtLink href={f.kind === "delete" ? f.history_url : blogTextUrl(f.history_url)}>{f.kind === "delete" ? "Посмотреть, что удалили" : "Прочитать текст"}</ExtLink> : <span className="xs muted">{NO_HISTORY_NOTE}</span>}
+                        <div className="xs muted">{f.path}{f.repo ? `, ${f.repo}` : ""}</div>
                       </td>
                       <td data-label="Что изменилось">
                         <Badge tone={k.tone}>{k.label}</Badge>

@@ -56,7 +56,7 @@ async function journey(width, height, scenario) {
     if (admin) {
       await heading("Клиенты");
       assert.equal(new URL(page.url()).pathname, "/admin/clients");
-      await page.getByRole("region", { name: "Мои сайты" }).getByRole("article").first().waitFor();
+      await page.getByRole("region", { name: "Список клиентов" }).getByRole("article").first().waitFor();
       await snap("clients");
       if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();
       const menu = mobile ? page.getByRole("dialog") : side;
@@ -98,7 +98,7 @@ async function journey(width, height, scenario) {
       // На широком экране список сайтов открывает боковая панель, на узком кнопка в шапке.
       const settings = mobile ? header.locator(".v10-sites-button") : side.getByRole("link", { name: "Клиенты" });
       await settings.click();
-      await page.getByRole("region", { name: "Мои сайты" }).getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Открыть обзор" }).click();
+      await page.getByRole("region", { name: "Список клиентов" }).getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Кабинет ventprom.example" }).click();
       await heading("ventprom.example");
       assert.equal(new URL(page.url()).pathname, "/overview");
       await page.locator(".v10-chart svg").first().waitFor();
@@ -115,7 +115,7 @@ async function journey(width, height, scenario) {
         await page.getByRole("button", { name: new RegExp(`Сайт: ${domain}`) }).waitFor();
         await page.waitForURL(url => url.pathname + url.hash === "/connect#access-invite");
       };
-      const sites = page.getByRole("region", { name: "Мои сайты" });
+      const sites = page.getByRole("region", { name: "Список клиентов" });
       await settings.click();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
       await sites.getByLabel("Адрес сайта").fill("second.example");
@@ -123,7 +123,7 @@ async function journey(width, height, scenario) {
       await siteAccess("second.example");
       await snap("settings-create");
       await settings.click();
-      await sites.getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Открыть обзор" }).click();
+      await sites.getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Кабинет ventprom.example" }).click();
       await siteOverview("ventprom.example");
       await snap("settings-switch");
       if (!mobile) { // на узком экране выбор сайта стоит над кабинетом сайта, в управлении его нет

@@ -53,7 +53,7 @@ def test_new_client_waits_for_site_company_and_package(web, db, gw, monkeypatch)
     assert s["company"]["code"] == "none" and s["package"]["code"] == "none" and "Нет тарифа" in s["package"]["text"]
     # шаг, который ждет другого шага, ни на кого не показывает и называет, чего ждет
     assert s["plan"]["state"] == "wait" and s["plan"]["who"] is None
-    assert s["plan"]["after"] == ["Стратегия готова", "Пакет назначен"]
+    assert s["plan"]["after"] == ["Стратегия готова", "Тариф назначен"]
     assert s["published"]["state"] == "wait" and p["articles"] == {} and p["pubs"] == {}
     assert "codes" not in p  # коды для сводки сервера, экрану не нужны
 

@@ -103,17 +103,19 @@ export function attentionErrorText(e: unknown): string {
 
 /** Файлы блога, которые держит выкладка (решение 895, часть 5в): что изменилось и что даст одобрение. */
 export const BLOG_FILE_KIND: Record<BlogFileKind, { label: string; tone: "warn" | "crit"; approve: string }> = {
-  new: { label: "Новый файл", tone: "warn", approve: "статья выйдет на сайт" },
+  new: { label: "Новая статья", tone: "warn", approve: "статья выйдет на сайт" },
   edit: { label: "Правка", tone: "warn", approve: "правка выйдет на сайт" },
   delete: { label: "Удаление", tone: "crit", approve: "статья пропадет с сайта" },
 };
 
 export const BLOG_FILES_NOTE =
-  "Эти файлы в репозитории статей изменил не наш публикатор. Пока вы не решите, на сайте остается прежняя версия (или файла нет). Текст читайте в репозитории по ссылке «История файла». Решение выходит со следующей сборкой блога, до 15 минут.";
-export const CONFIRM_BLOG_APPROVE = "Я прочитал текст в репозитории и согласен его выпустить";
-export const CONFIRM_BLOG_DELETE = "Я проверил в репозитории, что статью удалили намеренно, и согласен убрать ее с сайта";
-export const NO_HISTORY_NOTE = "Ссылки нет: подключение репозитория снято, откройте репозиторий клиента вручную";
-export const CONFIRM_BLOG_REJECT = "Файл останется в репозитории, но на сайт не выйдет, и спрашивать о нем больше не будем (новая правка файла придет сюда снова).";
+  "Статьи сервиса выходят в блог сами. Эти изменения внес кто-то другой, поэтому без вашего согласия на сайте ничего не меняется. Прочитайте текст и нажмите «Выпустить» или «Не выпускать»: выйдет в течение 15 минут.";
+/** Сам текст статьи вместо истории правок: сервер отдает только адрес истории вида .../commits/main/blog/<имя>.md. */
+export const blogTextUrl = (history: string | null) => history && history.replace("/commits/main/", "/blob/main/");
+export const CONFIRM_BLOG_APPROVE = "Текст прочитан, его можно выпустить";
+export const CONFIRM_BLOG_DELETE = "Статью удалили намеренно, ее можно убрать с сайта";
+export const NO_HISTORY_NOTE = "Ссылки на текст нет: хранилище статей клиента отключено";
+export const CONFIRM_BLOG_REJECT = "На сайт это не выйдет, и спрашивать больше не будем. Если текст поправят, он появится здесь снова.";
 
 export function blogFileErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {

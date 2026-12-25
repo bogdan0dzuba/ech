@@ -54,7 +54,7 @@ def _tariff(view: dict) -> dict:
     if tariff is not None:
         return _step("tariff", False, "admin", "Тариф «%s» начнется %s: до этого план не строится." % (
             tariff["title"], tariff["started_on"]), "month_override", code="future")
-    return _step("tariff", False, "admin", "Нет тарифа: план не строится. Тариф назначает раздел «Финансы».",
+    return _step("tariff", False, "admin", "Нет тарифа: план не строится. Назначьте тариф вверху карточки клиента.",
                  "month_override", code="none")
 
 

@@ -7,7 +7,8 @@ import { ApiProvider } from "../api/context";
 import { activeProject, setActiveProject } from "../api/project";
 import { ApiRequestError, type Api, type Me, type Project, type SiteConnection, type SiteSummary } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { existingSite, MySites, SitesScreen } from "./MySites";
+import { existingSite } from "./AddSite";
+import { MySites, SitesScreen } from "./MySites";
 import { siteStep } from "./siteNext";
 import { siteHost } from "./siteSearch";
 

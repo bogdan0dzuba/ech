@@ -4,6 +4,7 @@ import { Section } from "../../ui/Hint";
 import ServicePackagePanel from "../ServicePackage";
 import { PlanCell } from "./parts";
 import type { useClientPayments } from "./useClientPayments";
+import { domainOf } from "./view";
 
 /** Тариф клиента вверху карточки: что назначено и оплачено, назначить и изменить здесь же. Меняет только раздел «ДДС и финансы». */
 export function ClientPlan({ c, payments, canAssign, onChanged }: { c: AdminClientCard; payments: ReturnType<typeof useClientPayments>; canAssign: boolean; onChanged: () => void }) {
@@ -15,7 +16,7 @@ export function ClientPlan({ c, payments, canAssign, onChanged }: { c: AdminClie
   const show = (on: boolean) => { shown.current = on; setOpen(on); };
   if (open) return (
     <Section label="Тариф клиента" className="cl-plan">
-      <ServicePackagePanel clientId={c.id} name={c.name} onChanged={() => { if (shown.current) changed.current = true; else onChanged(); }}
+      <ServicePackagePanel clientId={c.id} name={domainOf(c.site?.url ?? null) ?? c.name} onChanged={() => { if (shown.current) changed.current = true; else onChanged(); }}
         onClose={() => { show(false); if (changed.current) { changed.current = false; onChanged(); } }} />
     </Section>
   );

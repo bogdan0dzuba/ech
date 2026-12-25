@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 
 const sites = page => page.getByRole("region", { name: "Мои сайты" });
-const card = (page, name) => sites(page).getByRole("article", { name: `Сайт ${name}` });
+// Сотрудник видит те же строки в разделе «Клиенты».
+const clients = page => page.getByRole("region", { name: "Список клиентов" });
+const card = (page, name) => page.getByRole("article", { name: `Сайт ${name}` });
 const heading = (page, name) => page.getByRole("heading", { name, exact: true });
 
 async function teamJourney(h, account) {
@@ -10,13 +12,11 @@ async function teamJourney(h, account) {
   await start(account + "&mock_team=1", "/sites");
   const team = card(page, "team.example");
   await team.waitFor();
-  await sites(page).getByRole("heading", { name: "Наши сайты" }).waitFor();
-  check(await team.getByText(/team\.example/).isVisible(), "домен общего сайта виден");
-  check(await sites(page).getByText(/Своих сайтов:/).isVisible(), "предел собственных сайтов виден");
+  check(await team.getByText("Наш сайт", { exact: true }).isVisible(), "общий сайт команды помечен");
   await noOverflow("список сайтов команды");
   await noYo("список сайтов команды");
   await shot("01-team-sites");
-  await team.getByRole("button", { name: "Открыть обзор" }).click();
+  await team.getByRole("button", { name: "Кабинет team.example" }).click();
   await heading(page, "Обзор сайта команды").waitFor();
   check(new URL(page.url()).searchParams.get("team") === "team-demo", "отдельный обзор общего сайта");
   check(!(await page.getByRole("button", { name: /Опубликовать|Удалить сайт|Подключить сервис/ }).count()), "нет действий управления общим сайтом");
@@ -38,7 +38,7 @@ async function teamJourney(h, account) {
     await shot(title === "Первая публикация" ? "03-published" : "04-draft");
     await page.getByRole("button", { name: "К статьям" }).click();
   }
-  await page.getByRole("link", { name: "Все мои сайты" }).click();
+  await page.locator(".content").getByRole("link", { name: "Клиенты", exact: true }).last().click();
   await team.waitFor();
   await wideHeader(h, go);
 }
@@ -157,7 +157,8 @@ export const siteScenarios = {
     await start("staff&mock_many=agency", "/");
     await at("/admin/clients");
     await card(page, "dental.example").getByText("Нет доступа к Яндексу").waitFor();
-    check(await sites(page).getByRole("article").count() === 8, "видны все сайты сотрудника");
+    await clients(page).getByRole("button", { name: "Мои 8" }).click();
+    await page.waitForFunction(() => document.querySelectorAll("article.site-row").length === 8);
     await noOverflow("много сайтов");
     await noYo("много сайтов");
     check((await card(page, "kofe.example").textContent()).includes("осталось 6 дн."), "конец тарифа виден заранее");
@@ -186,10 +187,9 @@ export const siteScenarios = {
     await noYo("подключения в списке");
     await shot("05-connections");
     await links.getByRole("button", { name: "Закрыть" }).click();
-    await sites(page).getByRole("button", { name: /^Нужно действие/ }).click();
-    check(await sites(page).getByRole("article").count() === 4, "отбор по действию");
-    await sites(page).getByRole("searchbox", { name: "Найти сайт" }).fill("dental");
-    check(await sites(page).getByRole("article").count() === 1, "поиск сайта");
+    await clients(page).getByRole("searchbox").fill("dental");
+    await clients(page).getByText(/^Найдено: 1 из/).waitFor();
+    check(await clients(page).getByRole("article").count() === 1, "поиск сайта");
     await card(page, "dental.example").getByRole("button", { name: "Запросить доступы" }).click();
     await at("/connect#access-invite");
     // Меню открыто раньше, чем загрузилась карточка ссылки: закрыться само оно не должно.
@@ -261,5 +261,115 @@ export const siteScenarios = {
     await noOverflow("список тарифов");
     await noYo("список тарифов");
     await shot("05-tariffs");
+  },
+  // Раздел «Клиенты» целиком: каждая кнопка, ссылка и фильтр списка нажаты и ведут туда, куда обещают.
+  async adminClientsEveryButton({ page, start, check, go, noOverflow, noYo, shot }) {
+    const at = (path) => page.waitForURL(now => {
+      const url = new URL(now);
+      url.searchParams.delete("mock_led"); // настройка демо, не адрес раздела
+      return url.pathname + url.search + url.hash === path;
+    });
+    const list = clients(page), rows = list.getByRole("article");
+    const count = (n) => page.waitForFunction(x => document.querySelectorAll("article.site-row").length === x, n);
+    const home = async (tail = "") => { await go("/admin/clients?mock_led=1" + tail); await rows.first().waitFor(); };
+    await start("admin&mock_many=agency&mock_led=1", "/");
+    await at("/admin/clients");
+    await count(14);
+    check(await page.getByRole("heading", { level: 1 }).textContent() === "Клиенты", "раздел называется «Клиенты»");
+    check(await list.getByRole("button", { name: "Все 14" }).getAttribute("aria-pressed") === "true", "первым открыт список всех клиентов");
+    check(await page.getByText(/Мои сайты|Все клиенты/).count() === 0, "прежних вкладок нет");
+    check((await rows.last().getAttribute("aria-label")) === "Сайт test.example", "тестовый сайт последним");
+    await noOverflow("клиенты");
+    await noYo("клиенты");
+    await shot("01-all");
+    // отборы
+    await list.getByRole("button", { name: "Мои 9" }).click();
+    await at("/admin/clients?tab=sites");
+    await count(9);
+    await list.getByRole("button", { name: "Что стоит 2" }).click();
+    await at("/admin/clients?tab=stalls");
+    await count(2);
+    await page.getByRole("list", { name: "Что стоит: echo-ai.tech" }).getByText("Статьи ждут согласования клиента.").waitFor();
+    await noOverflow("что стоит");
+    await noYo("что стоит");
+    await shot("02-stalls");
+    await list.getByRole("button", { name: "Все 14" }).click();
+    await at("/admin/clients");
+    await count(14);
+    // фильтры и сортировка
+    await list.getByText("Фильтры и сортировка").click();
+    await list.getByLabel("Этап аналитики").selectOption({ index: 1 });
+    await page.waitForURL(url => url.searchParams.has("stage"));
+    await list.getByRole("button", { name: "Сбросить", exact: true }).click();
+    await count(14);
+    for (const [name, key] of [[/^Нужно внимание/, "problem"], [/^Без почты/, "no_email"], [/^Возможные дубли/, "dup"]]) {
+      if (!(await list.getByRole("checkbox", { name }).isVisible())) await list.getByText("Фильтры и сортировка").click();
+      await list.getByRole("checkbox", { name }).check();
+      await page.waitForURL(url => url.searchParams.get(key) === "1");
+      await list.getByText(/^Найдено: \d+ из 14$/).waitFor();
+      await list.getByRole("button", { name: "Сбросить", exact: true }).click();
+      await at("/admin/clients");
+    }
+    if (!(await list.getByLabel("Сортировка").isVisible())) await list.getByText("Фильтры и сортировка").click();
+    await list.getByLabel("Сортировка").selectOption("activity:desc");
+    await rows.getByText(/в кабинете: /).first().waitFor();
+    await noOverflow("фильтры открыты");
+    await shot("03-filters");
+    // имя ведет в карточку, «Клиенты» обратно
+    await home();
+    await card(page, "ventprom.example").getByRole("link", { name: "ventprom.example" }).click();
+    await heading(page, "ventprom.example").waitFor();
+    await page.getByRole("link", { name: "← Клиенты" }).click();
+    await count(14);
+    await rows.getByRole("link", { name: "Возможный дубль" }).first().click();
+    await page.waitForURL(url => url.hash === "#dups");
+    // действия строк: у каждой свое место
+    for (const [site, button, path] of [
+      ["dental.example", "Запросить доступы", "/connect"], ["windows.example", "Передать клиенту", "/connect"], ["stroy.example", "Согласовать", "/articles"],
+      ["mebel.example", "Подключить сайт", "/connect"], ["yurist.example", "Снять паузу", "/settings"], ["avto.example", "Кабинет avto.example", "/overview"],
+    ]) {
+      await home();
+      await card(page, site).getByRole("button", { name: button }).click();
+      await page.waitForURL(url => url.pathname.startsWith(path));
+      await page.getByRole("button", { name: new RegExp(`Сайт: ${site.replace(".", "\\.")}`) }).waitFor();
+    }
+    await home();
+    await card(page, "colleague.example").getByRole("button", { name: "Кабинет colleague.example" }).click();
+    await page.waitForURL(url => url.pathname === "/sites" && url.searchParams.has("team"));
+    await page.locator(".content").getByRole("link", { name: "Клиенты", exact: true }).last().click();
+    await count(14);
+    // раскрытое под строкой: одно за раз
+    const avto = card(page, "avto.example");
+    for (const [button, region] of [[/^Тариф avto/, "Тариф: avto.example"], ["Отчет avto.example", "Отчет avto.example"], [/^Подключения avto/, "Подключения avto.example"]]) {
+      await avto.getByRole("button", { name: button }).click();
+      await avto.getByRole("region", { name: region }).waitFor();
+      check(await avto.locator("section[aria-label], .site-plan").count() >= 1 && await rows.locator("section.site-report, .site-plan").count() === 1, `${region}: под строкой раскрыто одно`);
+      await noOverflow(region);
+    }
+    await avto.getByRole("region", { name: "Подключения avto.example" }).getByRole("button", { name: "Закрыть" }).click();
+    // пригласить, добавить сайт, общий сайт команды
+    await list.getByRole("button", { name: "Пригласить клиента" }).click();
+    await list.getByRole("button", { name: "Отмена" }).first().waitFor();
+    await noOverflow("приглашение");
+    await shot("04-invite");
+    await list.getByRole("button", { name: "Отмена" }).first().click();
+    await list.getByRole("button", { name: "Добавить сайт" }).click();
+    await list.getByLabel("Адрес сайта", { exact: true }).fill("https://www.dental.example/");
+    await list.getByRole("button", { name: "Открыть карточку сайта" }).click();
+    await heading(page, "dental.example").waitFor();
+    await home("&add=1");
+    await list.getByRole("button", { name: "Отмена" }).click();
+    await at("/admin/clients");
+    await list.getByText("Настроить общий сайт команды").click();
+    await list.getByRole("combobox", { name: /сайт/i }).first().waitFor();
+    await noOverflow("общий сайт команды");
+    // заявка на удаление и решения раскрываются по ссылке; сами кнопки решений проверяют свои сценарии
+    await page.getByRole("link", { name: "Разобрать" }).first().click();
+    await page.waitForFunction(() => document.querySelector("#deletion").open);
+    await home("#decisions");
+    await page.waitForFunction(() => document.querySelector("#decisions").open);
+    await noYo("решения");
+    await noOverflow("решения");
+    await shot("05-decisions");
   },
 };

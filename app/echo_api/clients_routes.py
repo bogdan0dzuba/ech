@@ -5,6 +5,7 @@
 отдаются, чтобы админ знал, кто клиент и как с ним связаться; нет почты: null. Состояние четырех источников и этап
 подключения: `client_stage`, подробности в карточке: `client_overview`. Числа Google никогда (решение 110).
 """
+import logging
 import re
 import uuid
 
@@ -14,7 +15,18 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_contacts, client_overview, client_slug, domain_moves, index_gate
+from echo_api import (
+    access,
+    client_contacts,
+    client_overview,
+    client_slug,
+    client_stall,
+    domain_moves,
+    index_gate,
+    projects,
+    sites_overview,
+    team_project,
+)
 from echo_api import brief as brief_svc
 from echo_api import site_baseline as sb
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super, require_super_fresh
@@ -22,6 +34,7 @@ from echo_api.database import get_db
 from echo_api.models import AppUser, Client, Connection, Membership, Site, now
 from echo_api.publishing import content
 
+log = logging.getLogger("echo_api.clients")
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -109,6 +122,34 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
     return items
 
 
+def _stalls(db: Session) -> dict[uuid.UUID, list[dict]]:
+    """Открытые остановки по клиентам, самая давняя первой: тот же журнал, что у очереди оператора."""
+    out: dict[uuid.UUID, list[dict]] = {}
+    for x in client_stall.queue(db, now()):
+        out.setdefault(uuid.UUID(x["client_id"]), []).append(
+            {k: x[k] for k in ("step", "title", "text", "who", "since", "hours")})
+    return out
+
+
+def _summaries(db: Session, user: AppUser, ids: list, roles: dict) -> dict[str, dict]:
+    """Следующее действие, тариф, визиты, отчет и подключения каждой строки: расчет «Моих сайтов». Визиты только у
+    проектов, которые открыты сотруднику и в его кабинете (свои, коллег, общий, решения 1240 и 1442): числа остальных
+    клиентов видны через режим «поддержка» с записью в журнал. Сбой сводки список не роняет: у строк summary null."""
+    try:
+        with db.begin_nested():
+            shared = team_project.shared(db, user)
+            seen = set(roles) | {c.id for c, _url, _lead in team_project.led(db, user)}
+            if shared:
+                seen.add(shared[0].id)
+            clients = {c.id: c for c in db.scalars(select(Client).where(Client.id.in_(ids)))}
+            members = [(clients[i], roles.get(i, "none")) for i in ids if i in clients]
+            rows = sites_overview.for_clients(db, user, members)
+            return {r["id"]: r if uuid.UUID(r["id"]) in seen else {**r, "visits": None} for r in rows}
+    except Exception as exc:  # noqa: BLE001 - в журнале только тип ошибки
+        log.warning("сводка строк «Клиентов» не прочитана (%s)", type(exc).__name__)
+        return {}
+
+
 @router.get("/clients")
 def clients_list(
     limit: int = Query(100, ge=1, le=200),
@@ -118,7 +159,8 @@ def clients_list(
     problem: bool = False,  # только с проблемой: источник в сбое или публикация сломана
     no_email: bool = False,  # только без подтвержденной почты владельца
     dup: bool = False,  # только возможные дубли: тот же сайт у другого клиента (решение 949)
-    sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email)$"),
+    view: str = Query("all", pattern="^(all|mine|stalls)$"),  # все, проекты самого сотрудника, с открытыми остановками
+    sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email|waiting)$"),
     dir: str = Query("desc", pattern="^(asc|desc)$"),  # noqa: A002 - имя параметра запроса
     admin: Admin = Depends(require_clients),
     db: Session = Depends(get_db),
@@ -128,10 +170,19 @@ def clients_list(
     сайта, входов) в конце сортировки и в ответе null."""
     if re.search(r"[\x00-\x1f\x7f]", q):
         raise HTTPException(422, "bad_q")  # управляющие символы (NUL роняет базу) в поиске не нужны
-    empty = client_overview.empty_staff_ids(db)
+    stalls = _stalls(db)
+    # пустой проект сотрудника, по которому очередь все же напоминает (заполнен бриф), в списке остается
+    empty = client_overview.empty_staff_ids(db) - set(stalls)
+    roles = {client.id: role for client, role in projects.memberships(db, admin.user)}
     total = db.scalar(select(func.count()).select_from(Client).where(Client.id.not_in(empty)))
-    rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc", dup, empty)
-    items = _items(db, rows[offset:offset + limit])
+    rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc", dup, empty,
+                                              view, set(roles), stalls)
+    page = rows[offset:offset + limit]
+    items = _items(db, page)
+    summaries = _summaries(db, admin.user, [r["id"] for r in page], roles)
+    for item, row in zip(items, page, strict=True):
+        item["summary"] = summaries.get(item["id"])  # null: сводка не прочиталась
+        item["stalls"] = row["stalls"]
     summary = db.execute(
         select(
             func.count(Site.id),
@@ -148,7 +199,7 @@ def clients_list(
         "with_site": summary[0],
         "yandex_connected": summary[1],
         "matched": len(rows),
-        "counts": counts,  # по поиску: клиентов на каждом этапе, с проблемой, без почты
+        "counts": counts,  # по поиску: views (все, мои, стоит); внутри отбора этапы, с проблемой, без почты
         "can_rename_slug": admin.user.platform_role == "super_admin",  # кнопка; решение всегда у сервера
         "items": items,
     }

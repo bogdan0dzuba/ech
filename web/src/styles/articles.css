@@ -28,6 +28,7 @@
 .list-tools { display: grid; gap: 10px; min-width: 0; }
 .alist > .list-tools { padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .list-tools > .btn { justify-self: start; }
+.list-tools > p { margin: 0; }
 .find-sort { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 270px); gap: 10px; }
 .pick-row { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .pick-n { opacity: .65; font-variant-numeric: tabular-nums; }

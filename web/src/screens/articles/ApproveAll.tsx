@@ -25,9 +25,10 @@ const stops = (e: unknown) => e instanceof ApiRequestError && (e.status === 401 
  * Согласовать разом все статьи, которые ждут владельца. Решение то же, что у кнопки «Утвердить» в статье: по каждой отдельно и
  * по той версии, которая была в кабинете на момент вопроса. Статьи о медицине, праве, финансах и безопасности не согласуем, их
  * нужно прочитать (решение 33), а статьи без отметки о теме называем до согласия (решение 1277, п. 8).
+ * hidden: часть этих статей сейчас скрыта поиском или статусом, вопрос говорит об этом.
  * onDone получает сообщение о том, что не вышло: список после решений загружается заново, и сам компонент исчезает.
  */
-export function ApproveAll({ items, onDone }: { items: ArticleSummary[]; onDone: (problem: string | null) => void }) {
+export function ApproveAll({ items, hidden, onDone }: { items: ArticleSummary[]; hidden?: boolean; onDone: (problem: string | null) => void }) {
   const api = useApi();
   const [list, setList] = useState<ArticleDetail[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -85,7 +86,7 @@ export function ApproveAll({ items, onDone }: { items: ArticleSummary[]; onDone:
   }
   return (
     <div className="article-ask">
-      {ready.length > 0 && <p className="small">Вы согласуете {plural(ready.length, "статью", "статьи", "статей")}, не открывая. После этого они идут в публикацию.</p>}
+      {ready.length > 0 && <p className="small">Вы согласуете {plural(ready.length, "статью", "статьи", "статей")}, не открывая. После этого они идут в публикацию.{hidden && " Сюда входят и статьи, которых сейчас нет в списке: их скрыл поиск или статус."}</p>}
       {unmarked.length > 0 && <p className="small">Тема не отмечена, проверьте, нет ли здесь медицины, права, финансов или безопасности: {titles(unmarked)}.</p>}
       {sensitive.length > 0 && <p className="small">Медицина, право, финансы или безопасность, откройте и согласуйте отдельно: {titles(sensitive)}.</p>}
       {list.length === 0 && <p className="small">Статьи уже не ждут решения.</p>}

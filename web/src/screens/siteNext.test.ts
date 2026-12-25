@@ -56,7 +56,7 @@ describe("следующее действие по сайту", () => {
 
   it("кнопка в управление есть только у того, кому открыт раздел", () => {
     expect(siteStep(row("no_package"), project, me("admin")).action).toBeUndefined();
-    expect(siteStep(row("no_package"), project, me("admin", ["clients", "finance"])).action).toEqual({ label: "Назначить", to: "/admin/clients/p1", account: true });
+    expect(siteStep(row("no_package"), project, me("admin", ["clients", "finance"])).action).toEqual({ label: "Назначить", to: "/admin/clients/p1", account: true, plan: true });
     expect(siteStep(row("publish_problem"), project, me("client")).action).toBeUndefined();
   });
 

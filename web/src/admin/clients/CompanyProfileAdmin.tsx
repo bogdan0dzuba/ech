@@ -12,7 +12,7 @@ import { fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
 const DROPPED: Record<string, string> = { injection: "признаки указаний для ИИ", pii: "личные данные", hidden: "скрытый текст" };
 const TRIGGER: Record<string, string> = { site_saved: "после сохранения сайта", start: "первый запуск из кабинета", refresh: "«Заполнить с сайта»" };
 
-const OFF_TEXT = "Для клиента «О компании» с сайта не включено: у него прежняя анкета (выключатель ECHO_COMPANY_PROFILE).";
+const OFF_TEXT = "Заполнение с сайта у этого клиента выключено, действует прежняя анкета.";
 
 export function CompanyProfileAdmin({ id }: { id: string }) {
   const api = useApi();

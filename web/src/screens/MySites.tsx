@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, Navigate } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type Project, type ProjectList, type SiteGroup, type SiteSummary } from "../api/types";
@@ -8,6 +8,7 @@ import { projectErrorText } from "../errors";
 import { decodeHost } from "../domain";
 import { googleVisible } from "../google";
 import { hasSection } from "../roles";
+import { needed } from "../screenLoad";
 import { Badge, fmtDate, PageHead } from "../ui/kit";
 import { SiteTags } from "../ui/SiteTags";
 import { Segmented } from "../ui/Segmented";
@@ -20,6 +21,9 @@ import { SiteReport } from "./SiteReport";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
 import "./MySites.css";
 import { withContact } from "../ui/contact";
+
+// Окно тарифа только у сотрудника: клиенту его код не грузим
+const PlanPanel = lazy(() => needed(() => import("../admin/ServicePackage")));
 
 export function existingSite(projects: Project[], address: string): Project | undefined {
   const host = siteHost(address);
@@ -72,11 +76,11 @@ function SitesForAccount() {
   const [error, setError] = useState<string | null>(null);
   const [duplicate, setDuplicate] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
-  // Под строкой сайта раскрыто одно: отчет или подключения
-  const [open, setOpen] = useState<{ id: string; what: "report" | "links" } | null>(null);
-  const opened = (id: string, what: "report" | "links") => open?.id === id && open.what === what;
+  // Под строкой сайта раскрыто одно: отчет, подключения или тариф
+  const [open, setOpen] = useState<{ id: string; what: "report" | "links" | "plan" } | null>(null);
+  const opened = (id: string, what: "report" | "links" | "plan") => open?.id === id && open.what === what;
   // Раскрытый блок это новое действие: еще идущее переключение сайта отменяется, иначе оно закрыло бы его и увело на обзор
-  const toggle = (id: string, what: "report" | "links") => {
+  const toggle = (id: string, what: "report" | "links" | "plan") => {
     setOpen(opened(id, what) ? null : { id, what });
     if (!opened(id, what)) void switchProject(me.client.id).catch((e) => setError(projectErrorText(e)));
   };
@@ -108,6 +112,27 @@ function SitesForAccount() {
     window.addEventListener("focus", back);
     return () => window.removeEventListener("focus", back);
   }, []);
+  // Тариф назначили: в строке он виден сразу, а порядок строк меняем, когда окно закроют, иначе строка уехала бы из-под руки
+  const planChanged = useRef<string | null>(null);
+  const openNow = useRef(open);
+  openNow.current = open;
+  const showPlan = (id: string) => {
+    // ответ пришел, когда окно уже закрыли: перечитываем все сразу
+    if (openNow.current?.what !== "plan" || openNow.current.id !== id) return refresh.current();
+    planChanged.current = id;
+    api.sitesOverview().then((rows) => {
+      const fresh = rows.find((row) => row.id === id);
+      setSummary((now) => {
+        const row = now instanceof Map ? now.get(id) : undefined;
+        return row && fresh ? new Map(now as Map<string, SiteSummary>).set(id, { ...fresh, group: row.group }) : now;
+      });
+    }).catch(() => {}); // окно уже сказало, что тариф назначен; сводку перечитаем при закрытии
+  };
+  useEffect(() => {
+    if (!planChanged.current || (open?.what === "plan" && open.id === planChanged.current)) return;
+    planChanged.current = null;
+    refresh.current();
+  }, [open]);
   const ready = list !== null && (me.platform_role === "client" || summary !== null);
 
   useEffect(() => {
@@ -241,6 +266,9 @@ function SitesForAccount() {
   const working = (site: SiteSummary) =>
     servicesLine(SERVICES.filter((s) => shownService(s.key, site)).map((s) => ({ name: s.name, state: site.services[s.key] })));
 
+  // Тариф назначает раздел «ДДС и финансы»; без него ссылка ведет в карточку клиента
+  const canPlan = staff && hasSection(me, "clients") && hasSection(me, "finance");
+
   function facts(site: SiteSummary, p: Project) {
     const plan = siteTariff(site.package);
     // участнику сервер тариф может не показать; что его нет, говорит только шаг no_package
@@ -253,7 +281,9 @@ function SitesForAccount() {
     const offer = me.platform_role !== "client" && p.role === "owner" && site.report !== null && !site.report.auto && !site.report.sent_at && !site.report.problem;
     return <>
       <div className={`site-fact${plan?.warn ? " warn" : ""}`}><span>Тариф: </span>
-        {me.platform_role !== "client" && hasSection(me, "clients") ? <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{text}</Link> : text}</div>
+        {canPlan ? <button type="button" className="site-report-open" aria-label={`Тариф ${name}: ${plan ? `${plan.title}, ${plan.until}` : "не назначен"}`} aria-expanded={opened(p.id, "plan")}
+          onClick={() => toggle(p.id, "plan")}>{plan ? text : "Назначить тариф"}</button>
+          : me.platform_role !== "client" && hasSection(me, "clients") ? <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{text}</Link> : text}</div>
       <div className="site-fact site-visits" title={site.visits ? `Неделя с ${fmtDate(site.visits.week_start)}, без роботов` : undefined}><span>Визиты за неделю, без роботов: </span>
         {site.visits ? <><b>{site.visits.count.toLocaleString("ru-RU")}</b> {change && <small>{change}</small>}</> : <small>нет данных</small>}
       </div>
@@ -322,7 +352,8 @@ function SitesForAccount() {
                 </ul>}
                 <div className="site-card-actions">
                   {step?.action && <button type="button" className={`btn sm${site?.group === "act" ? " primary" : ""}`} disabled={busy}
-                    onClick={() => { if (step.action?.account) navigate(step.action.to); else void choose(p, false, step.action?.to); }}>{step.action.label}</button>}
+                    aria-expanded={step.action.plan ? opened(p.id, "plan") : undefined}
+                    onClick={() => { if (step.action?.plan) toggle(p.id, "plan"); else if (step.action?.account) navigate(step.action.to); else void choose(p, false, step.action?.to); }}>{step.action.label}</button>}
                   {step?.other && <button type="button" className="btn ghost sm" disabled={busy}
                     onClick={() => void choose(p, false, step.other?.to)}>{step.other.label}</button>}
                   {!step?.action && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void choose(p)}>Открыть обзор</button>}
@@ -331,6 +362,12 @@ function SitesForAccount() {
                 </div>
                 {site && opened(p.id, "links") && <SiteConnections projectId={p.id} host={shown ?? p.name} busy={busy}
                   canAct={me.platform_role !== "client" || p.role === "owner"} shown={(key) => shownService(key, site)} onOpen={(to) => void choose(p, false, to)} onClose={() => setOpen(null)} />}
+                {canPlan && opened(p.id, "plan") && <div className="site-plan">
+                  <Suspense fallback={<p role="status">Загружаем тариф…</p>}>
+                    <PlanPanel clientId={p.id} name={shown ?? p.name} onChanged={() => showPlan(p.id)} onClose={() => setOpen(null)} />
+                  </Suspense>
+                  <Link className="small" to={`/admin/clients/${encodeURIComponent(p.id)}`}>Карточка клиента</Link>
+                </div>}
                 {opened(p.id, "report") && <SiteReport projectId={p.id} host={shown ?? p.name} owner={p.role === "owner"}
                   onChats={refreshSummary} onInvite={() => { invited.current = true; }} onSetup={() => void choose(p, false, "/notifications")} onClose={() => setOpen(null)} />}
               </article>

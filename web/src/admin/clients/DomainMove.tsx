@@ -187,7 +187,7 @@ function Controls({ id, url, sourceDisplay, available, initial, reload }: Props 
               {available && pending.url ? <>
                 <p role="status">Карточка <Address value={pending.url} display={pending.display_url} /> подготовлена. Доступ владельцу еще не выдан.</p>
                 <ol className="stack">
-                  <li><a href={"/admin/clients/" + newId} target="_blank" rel="noopener noreferrer">Назначьте тариф в новой карточке</a> в разделе «Действия» → «Тариф».</li>
+                  <li><a href={"/admin/clients/" + newId} target="_blank" rel="noopener noreferrer">Назначьте тариф в новой карточке</a>: блок «Тариф» вверху.</li>
                   <li><a href={"/admin/finance/payments/" + newId} target="_blank" rel="noopener noreferrer">Запишите фактическую оплату</a> за новый сайт.</li>
                   <li>Вернитесь сюда и выдайте доступ. Система проверит оплату. Интеграции подключите заново.</li>
                 </ol>

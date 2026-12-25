@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { normalizePackageView } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type ServicePlan } from "../api/types";
-import ServicePackagePanel, { packageErrorText, Tariffs } from "./ServicePackage";
+import ServicePackagePanel, { packageErrorText, Tariffs, todayMsk } from "./ServicePackage";
 
 const plans: ServicePlan[] = [
   { id: "p1", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: 1_230_000, active: true },
@@ -20,7 +21,7 @@ const assigned = normalizePackageView({
   previous: [{ id: "o", title: "Старый", articles_per_month: 5, term_months: 1, started_on: "2026-10-01", opening_balance: 0, closed: true, closed_reason: "replaced", closed_at: "2026-12-01T10:00:00Z" }],
 });
 
-function panel(over: Record<string, unknown> = {}): Record<string, ReturnType<typeof vi.fn>> {
+function panel(over: Record<string, unknown> = {}, onChanged?: () => void): Record<string, ReturnType<typeof vi.fn>> {
   const api = {
     getClientPackage: vi.fn().mockResolvedValue(empty),
     assignClientPackage: vi.fn().mockResolvedValue(assigned),
@@ -29,7 +30,7 @@ function panel(over: Record<string, unknown> = {}): Record<string, ReturnType<ty
   };
   render(
     <ApiProvider api={api as unknown as Api}>
-      <ServicePackagePanel clientId="c1" name="Магазин" onClose={() => {}} />
+      <MemoryRouter><ServicePackagePanel clientId="c1" name="Магазин" onClose={() => {}} onChanged={onChanged} /></MemoryRouter>
     </ApiProvider>,
   );
   return api;
@@ -72,8 +73,8 @@ describe("Тариф клиента (админка)", () => {
 
   it("предлагает только включенные тарифы и назначает с датой", async () => {
     const api = panel();
-    const select = await screen.findByLabelText("Тариф");
-    expect(Array.from(select.querySelectorAll("option")).map((o) => o.textContent)).toEqual(["Старт: 10 в месяц, 3 мес."]);
+    const list = await screen.findByRole("group", { name: "Выберите тариф" });
+    expect(within(list).getAllByRole("radio").map((r) => r.parentElement!.textContent!.replace(/\s/g, " "))).toEqual(["Старт10 статей в месяц3 месяца12 300 ₽ в месяц"]);
     const date = screen.getByLabelText(/Дата начала/);
     await userEvent.clear(date);
     await userEvent.type(date, "2026-12-01");
@@ -81,7 +82,7 @@ describe("Тариф клиента (админка)", () => {
     expect(api.assignClientPackage).toHaveBeenCalledWith("c1", { plan_id: "p1", started_on: "2026-12-01", carry_over: true, kind: "paid" });
     expect(await screen.findByText(/Тариф назначен\. Оплату отметьте/)).toBeTruthy();
     expect(screen.getByText(/Перенесено при назначении: 4/)).toBeTruthy();
-    expect(screen.getByText(/Перенесено при назначении: 4/).textContent).toMatch(/мес\. Начало/); // одна точка, а не «мес.. Начало»
+    expect(screen.getByText(/, срок до /).textContent).toMatch(/мес\. Начало/); // одна точка, а не «мес.. Начало»
     expect(screen.getByText(/Старый: 5 в месяц, 1 мес\., начало .*заменен другим/)).toBeTruthy();
   });
 
@@ -133,6 +134,146 @@ describe("Тариф клиента (админка)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Да, снять тариф" }));
     expect(api.endClientPackage).toHaveBeenCalledWith("c1");
     expect(await screen.findByText("Тариф снят.")).toBeTruthy();
+  });
+
+  it("два тарифа: сам не выбран ни один, условия видны до нажатия, после назначения окно сообщает наружу", async () => {
+    const two = normalizePackageView({ plans: [plans[0], { ...plans[1], active: true }] });
+    const onChanged = vi.fn();
+    const api = panel({ getClientPackage: vi.fn().mockResolvedValue(two) }, onChanged);
+    const go = await screen.findByRole("button", { name: "Назначить" }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    await userEvent.click(screen.getByRole("radio", { name: /^Старый/ }));
+    expect(screen.getByText(/^Условия: платный, цена не задана, 1 мес\., начало /)).toBeTruthy();
+    await userEvent.click(go);
+    expect(api.assignClientPackage).toHaveBeenCalledWith("c1", expect.objectContaining({ plan_id: "p2", kind: "paid" }));
+    await screen.findByText(/Тариф назначен\./);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("у клиента с тарифом отмечен его тариф, а выбор другого сбрасывает вопрос о замене", async () => {
+    const view = { ...assigned, plans: [{ ...plans[1], active: true }, plans[0]] } as typeof assigned;
+    const api = panel({ getClientPackage: vi.fn().mockResolvedValue(view) });
+    expect((await screen.findByRole("radio", { name: /^Старт/ }) as HTMLInputElement).checked).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Заменить" }));
+    await userEvent.click(screen.getByRole("radio", { name: /^Старый/ }));
+    expect(screen.queryByRole("button", { name: "Да, заменить" })).toBeNull();
+    expect(api.assignClientPackage).not.toHaveBeenCalled();
+  });
+
+  it("тариф назначили в другом окне: чужое назначение не заменяется молча, показано, что есть", async () => {
+    const api = panel({ getClientPackage: vi.fn().mockResolvedValueOnce(empty).mockResolvedValue(assigned) });
+    await userEvent.click(await screen.findByRole("button", { name: "Назначить" }));
+    expect(await screen.findByText(/тариф клиента уже поменялся/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Заменить" })).toBeTruthy();
+    expect(api.assignClientPackage).not.toHaveBeenCalled();
+  });
+
+  it("тариф сменили в другом окне: замена не закрывает чужой, а показывает его и спрашивает заново", async () => {
+    const other = { ...assigned, package: { ...assigned.package!, id: "k2", title: "Рост" } } as typeof assigned;
+    const onChanged = vi.fn();
+    const api = panel({ getClientPackage: vi.fn().mockResolvedValueOnce(assigned).mockResolvedValue(other) }, onChanged);
+    await userEvent.click(await screen.findByRole("button", { name: "Заменить" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, заменить" }));
+    expect(await screen.findByText(/тариф клиента уже поменялся/)).toBeTruthy();
+    expect(screen.getByText(/^Рост/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Да, заменить" })).toBeNull();
+    expect(api.assignClientPackage).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("ответ на назначение потерялся: окно показывает, что сохранилось, и сообщает наружу", async () => {
+    const onChanged = vi.fn();
+    panel({
+      getClientPackage: vi.fn().mockResolvedValueOnce(empty).mockResolvedValueOnce(empty).mockResolvedValue(assigned),
+      assignClientPackage: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)),
+    }, onChanged);
+    await userEvent.click(await screen.findByRole("button", { name: "Назначить" }));
+    expect(await screen.findByText(/Ниже показано, что сохранилось\./)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Заменить" })).toBeTruthy(); // повтор уже спросит о замене
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("продление после потерянного ответа: срок уже сдвинулся, второй раз не уходит", async () => {
+    const longer = { ...assigned, ends_on: "2027-03-28", package: { ...assigned.package!, ends_on: "2027-03-28" } } as typeof assigned;
+    const api = panel({
+      getClientPackage: vi.fn().mockResolvedValueOnce(assigned).mockResolvedValueOnce(assigned).mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue(longer),
+      extendClientPackage: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Продлить" }));
+    await waitFor(() => expect(api.getClientPackage).toHaveBeenCalledTimes(3)); // перечитать после обрыва тоже не вышло
+    await userEvent.click(screen.getByRole("button", { name: "Продлить" }));
+    expect(await screen.findByText(/тариф клиента уже поменялся/)).toBeTruthy();
+    expect(screen.getByText(/срок до 28\.03\.2027/)).toBeTruthy();
+    expect(api.extendClientPackage).toHaveBeenCalledTimes(1);
+  });
+
+  it("тариф поправили в справочнике, пока окно открыто: по старой цене на экране не назначает", async () => {
+    const dearer = normalizePackageView({ plans: [{ ...plans[0], price_minor: 2_000_000 }, plans[1]] });
+    const api = panel({ getClientPackage: vi.fn().mockResolvedValueOnce(empty).mockResolvedValue(dearer) });
+    const note = await screen.findByLabelText(/Индивидуальные условия/) as HTMLInputElement;
+    await userEvent.type(note, "скидка");
+    await userEvent.click(screen.getByRole("button", { name: "Назначить" }));
+    expect(await screen.findByText(/тариф поменяли в списке тарифов/)).toBeTruthy();
+    expect(screen.getByText(/^Условия: платный, 20\s000 ₽ в месяц/)).toBeTruthy();
+    expect(api.assignClientPackage).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Назначить" }));
+    expect(api.assignClientPackage).toHaveBeenCalledWith("c1", expect.objectContaining({ note: "скидка" }));
+    await screen.findByText(/Тариф назначен\./);
+    expect((screen.getByLabelText(/Индивидуальные условия/) as HTMLInputElement).value).toBe(""); // в следующий тариф не перейдет
+  });
+
+  it("двойное нажатие на «Заменить» и «Снять тариф» только спрашивает; правка условий сбрасывает вопрос", async () => {
+    const api = panel({ getClientPackage: vi.fn().mockResolvedValue(assigned) });
+    await userEvent.dblClick(await screen.findByRole("button", { name: "Снять тариф" }));
+    await userEvent.dblClick(screen.getByRole("button", { name: "Заменить" }));
+    expect(screen.getByRole("button", { name: "Да, заменить" })).toBeTruthy();
+    await userEvent.click(screen.getByLabelText("Бесплатно"));
+    expect(screen.queryByRole("button", { name: "Да, заменить" })).toBeNull();
+    expect(api.assignClientPackage).not.toHaveBeenCalled();
+    expect(api.endClientPackage).not.toHaveBeenCalled();
+  });
+
+  it("двойное нажатие на «Назначить» отправляет один запрос", async () => {
+    const api = panel({ assignClientPackage: vi.fn(() => new Promise(() => {})) });
+    await userEvent.dblClick(await screen.findByRole("button", { name: "Назначить" }));
+    await waitFor(() => expect(api.assignClientPackage).toHaveBeenCalledTimes(1));
+    expect(api.getClientPackage).toHaveBeenCalledTimes(2); // открытие и одна сверка
+  });
+
+  it("срок с первой статьи: дата, набранная до возврата к «Платный», в запрос не идет", async () => {
+    const api = panel({ getClientPackage: vi.fn().mockResolvedValue({ ...empty, starts_with_article: true }) });
+    await userEvent.click(await screen.findByLabelText("Пробный период"));
+    fireEvent.change(screen.getByLabelText(/Дата начала/), { target: { value: "2027-02-20" } });
+    await userEvent.click(screen.getByLabelText("Платный"));
+    expect(screen.getByText(/срок начнется с первой статьи/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Назначить" }));
+    await waitFor(() => expect(api.assignClientPackage).toHaveBeenCalledWith("c1", expect.objectContaining({ started_on: todayMsk() })));
+  });
+
+  it("другой тариф не получает цену и срок прежнего; последний день и условия уходят в запрос", async () => {
+    const two = normalizePackageView({ plans: [plans[0], { ...plans[1], active: true }] });
+    const api = panel({ getClientPackage: vi.fn().mockResolvedValue(two) });
+    await userEvent.click(await screen.findByRole("radio", { name: /^Старт/ }));
+    fireEvent.change(screen.getByLabelText(/Стоимость в месяц/), { target: { value: "500" } });
+    fireEvent.change(screen.getByLabelText("Срок, мес."), { target: { value: "9" } });
+    await userEvent.click(screen.getByRole("radio", { name: /^Старый/ }));
+    expect(screen.getByText(/^Условия: платный, цена не задана, 1 мес\./)).toBeTruthy();
+    await userEvent.click(screen.getByLabelText("Срок до даты"));
+    fireEvent.change(screen.getByLabelText("Последний день"), { target: { value: "2027-06-30" } });
+    await userEvent.type(screen.getByLabelText(/Индивидуальные условия/), "скидка");
+    await userEvent.click(screen.getByRole("button", { name: "Назначить" }));
+    await waitFor(() => expect(api.assignClientPackage).toHaveBeenCalledWith("c1", { plan_id: "p2", started_on: todayMsk(), carry_over: true, kind: "paid", ends_on: "2027-06-30", note: "скидка" }));
+  });
+
+  it("отказ при смене обслуживания причину не стирает, наружу не сообщает", async () => {
+    const onChanged = vi.fn();
+    panel({ setClientService: vi.fn().mockRejectedValue(new ApiRequestError("status_suspended", 409)) }, onChanged);
+    const why = await screen.findByLabelText("Причина") as HTMLInputElement;
+    await userEvent.type(why, "отпуск");
+    await userEvent.click(screen.getByRole("button", { name: "Приостановить" }));
+    expect(await screen.findByText("Обслуживание уже приостановлено.")).toBeTruthy();
+    expect(why.value).toBe("отпуск");
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
   it("отказ сервера словами; закрытый раздел говорит про права", async () => {

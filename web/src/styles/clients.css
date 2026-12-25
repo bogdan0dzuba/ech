@@ -70,13 +70,48 @@ button.cl-chip:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .cl-assign-err { color: var(--crit, #b3261e); flex-basis: 100%; }
 
 /* Справочник тарифов: ровная таблица и форма одной сеткой */
-.tf-table td, .tf-table th { vertical-align: middle; }
-.tf-num { width: 72px; }
-.tf-price { width: 130px; }
+table.t.tf-table td, table.t.tf-table th { vertical-align: middle; }
+.input.tf-num { width: 88px; }
+.input.tf-price { width: 140px; }
 .tf-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .tf-form { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
-.tf-form .field { display: grid; gap: 4px; }
-.tf-form > .btn { align-self: flex-start; margin-top: 22px; }
+.tf-form .field:first-child { flex: 1 1 220px; max-width: 360px; }
+.tf-form > .btn { margin-top: 25px; }
+@container (max-width: 899px) { .tf-actions { justify-content: flex-start; } }
+
+/* Окно тарифа: тарифы строками, условия свернуты */
+.pkg, .pkg .stack { grid-template-columns: minmax(0, 1fr); }
+:is(.site-plan, .cl-plan) > .card.pkg { padding: 0; border: 0; background: none; box-shadow: none; }
+.pkg .pkg-close { margin-left: auto; }
+.pkg-now { gap: 4px; }
+.pkg-plans { display: grid; min-width: 0; margin: 0; padding: 0; border: 0; }
+.pkg-plans legend { padding: 0 0 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.pkg-plan { display: grid; grid-template-columns: 18px minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr); gap: 4px 12px; align-items: center; min-height: 48px; padding: 8px 12px; border: 1px solid var(--line); background: var(--surface); font-size: 14px; cursor: pointer; overflow-wrap: anywhere; }
+.pkg-plan + .pkg-plan { margin-top: -1px; }
+.pkg-plan:first-of-type { border-radius: var(--r-sm) var(--r-sm) 0 0; }
+.pkg-plan:last-of-type { border-radius: 0 0 var(--r-sm) var(--r-sm); }
+.pkg-plan:first-of-type:last-of-type { border-radius: var(--r-sm); }
+.pkg-plan:hover { background: var(--hover); }
+.pkg-plan:has(input:checked) { position: relative; border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.pkg-plan > span { color: var(--muted); }
+.pkg-kinds { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.pkg-kinds label, .pkg-check { display: flex; gap: 8px; align-items: center; }
+.pkg-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px 16px; max-width: 640px; }
+.pkg-fold > summary { font-size: 14px; }
+.pkg-fold[open] > summary { margin-bottom: 12px; }
+.pkg-line { align-items: flex-end; }
+.pkg-line .field { width: 110px; }
+.pkg-line .pkg-reason { flex: 1 1 200px; max-width: 420px; }
+.pkg-go { gap: 10px 16px; font-size: 14px; }
+/* Окно стоит в строке, карточке и в «Финансах»: раскладку решает его ширина, а не ширина экрана */
+.pkg { container: pkg / inline-size; }
+@container pkg (max-width: 600px) {
+  .pkg-plan { grid-template-columns: 18px minmax(0, 1fr); padding: 10px 12px; }
+  .pkg-plan > :not(input) { grid-column: 2; }
+}
+/* Действие раскрывается под своей строкой */
+.cl-actions > .card { margin-bottom: 14px; background: var(--surface-2); }
+.cl-steps > summary { font-size: 14px; }
 /* Заявки на удаление над списком занимают одну строку и раскрываются (Issue #1316) */
 /* ссылка на раздел: заголовок не прячется под закрепленной шапкой */
 .cl-fold { scroll-margin-top: 110px; }

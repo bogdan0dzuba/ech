@@ -1038,5 +1038,45 @@ it("переходит из списка клиента к обслуживан�
   expect(await screen.findByText("Сайт клиента: https://a.ru")).toBeTruthy();
   expect(getServicePackage).toHaveBeenCalledWith("service");
   expect(getServiceActivation).toHaveBeenCalledWith("service");
-  expect(screen.queryByRole("button", { name: "Тариф" })).toBeNull();
+  expect(within(screen.getByRole("region", { name: "Тариф клиента" })).queryByRole("button")).toBeNull();
+});
+
+it("тариф назначают вверху карточки: карточка перечитывается только после изменения и закрытия окна", async () => {
+  const row = item("plan");
+  const me = { user: { id: "u", display_name: "Помощник", yandex_login: "helper", email: null, yandex_linked: true }, client: { id: "c", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: ["clients", "finance"], connections: [], site: null };
+  const plans = [{ id: "p1", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: 1_000_000, active: true }];
+  const none = { package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: [], plans, client: { internal: false, status: null, status_changed_at: null } };
+  const given = { ...none, ends_on: "2027-03-24", package: { id: "k", title: "Старт", articles_per_month: 10, term_months: 3, started_on: "2026-12-25", ends_on: "2027-03-24", opening_balance: 0, closed: false, closed_reason: null, plan_id: "p1", kind: "paid", price_minor: 1_000_000 } };
+  const getClientOverview = vi.fn().mockResolvedValue(card(row));
+  const assignClientPackage = vi.fn().mockResolvedValue(given);
+  render(
+    <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(me), listPaymentClients: vi.fn().mockResolvedValue({ items: [] }), getClientOverview, getClientPackage: vi.fn().mockResolvedValue(none), assignClientPackage } as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter initialEntries={["/admin/clients/plan"]}>
+          <Routes><Route path="/admin/clients/*" element={<Clients />} /></Routes>
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  const top = async () => within(await screen.findByRole("region", { name: "Тариф клиента" }));
+  fireEvent.click(await (await top()).findByRole("button", { name: "Назначить тариф" }));
+  fireEvent.click(await (await top()).findByRole("button", { name: "Закрыть" }));
+  expect(getClientOverview).toHaveBeenCalledTimes(1);
+  fireEvent.click((await top()).getByRole("button", { name: "Назначить тариф" }));
+  fireEvent.click(await (await top()).findByRole("button", { name: "Назначить" }));
+  expect(await screen.findByText(/^Тариф назначен\./)).toBeTruthy();
+  expect(assignClientPackage).toHaveBeenCalledWith("plan", expect.objectContaining({ plan_id: "p1", kind: "paid" }));
+  expect(getClientOverview).toHaveBeenCalledTimes(1);
+  fireEvent.click((await top()).getByRole("button", { name: "Закрыть" }));
+  await waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(2));
+  // окно закрыли до ответа: карточка перечитывается, когда ответ придет
+  let answer: (v: unknown) => void = () => {};
+  assignClientPackage.mockReturnValue(new Promise((r) => { answer = r; }));
+  fireEvent.click(await (await top()).findByRole("button", { name: "Назначить тариф" }));
+  fireEvent.click(await (await top()).findByRole("button", { name: "Назначить" }));
+  await waitFor(() => expect(assignClientPackage).toHaveBeenCalledTimes(2));
+  fireEvent.click((await top()).getByRole("button", { name: "Закрыть" }));
+  expect(getClientOverview).toHaveBeenCalledTimes(2);
+  answer(given);
+  await waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(3));
 });

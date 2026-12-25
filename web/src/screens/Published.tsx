@@ -81,7 +81,9 @@ export function PublishedList() {
   const { items } = q.data;
   if (items.length === 0) return <EmptyState title="Пока ничего не вышло">{off ? null : <>Как только первая статья выйдет на сайт или в канал, она появится здесь со ссылкой.</>}</EmptyState>;
 
-  const sys: System = system ?? (results && systemState(results, "google").ok ? "google" : results && systemState(results, "yandex").ok ? "yandex" : "google");
+  // Пока по Яндексу чисел нет, выбирать не из чего: список показывает Google и называет его в колонках.
+  const hasYandex = systemState(results, "yandex").ok;
+  const sys: System = !hasYandex ? "google" : (system ?? (systemState(results, "google").ok ? "google" : "yandex"));
   const state = systemState(results, sys);
   // Результаты относятся к конкретному адресу, а не только к статье. Не переносим числа на другую публикацию.
   const rowResult = (it: PublishedItem): PublishedResultItem | undefined => {
@@ -148,11 +150,13 @@ export function PublishedList() {
     <div className="stack">
       <div className="article-search" role="group" aria-label="Показы и переходы из поиска">
           <div className="seg-group">
-            <span className="seg-cap">Система</span>
-            <Segmented label="Система поиска" size="sm" value={sys} onChange={setSystem} options={[{ id: "google", label: "Google" }, { id: "yandex", label: "Яндекс" }]} />
+            {hasYandex && <>
+              <span className="seg-cap">Система</span>
+              <Segmented label="Система поиска" size="sm" value={sys} onChange={setSystem} options={[{ id: "google", label: "Google" }, { id: "yandex", label: "Яндекс" }]} />
+            </>}
             <span className="seg-cap">После выхода каждой статьи</span>
             <Segmented label="Период после выхода" size="sm" value={span} onChange={setSpan} options={[{ id: "after7", label: "7 дней" }, { id: "after28", label: "28 дней" }]} />
-            <Hint>Числа считаются за первые 7 или 28 дней после выхода каждой статьи, поэтому статьи разного возраста сравнимы. Яндекс и Google не складываются: у них разный способ счета.</Hint>
+            <Hint>Числа считаются за первые 7 или 28 дней после выхода каждой статьи, поэтому статьи разного возраста сравнимы.{hasYandex ? " Яндекс и Google не складываются: у них разный способ счета." : ""}</Hint>
           </div>
       </div>
       <KpiRow label="Итоги по вышедшим статьям">
@@ -235,9 +239,9 @@ export function PublishedList() {
         <div className="arow-head" aria-hidden="true">
           <span>Статья</span>
           <span>В Яндексе</span>
-          <span className="num">Показы</span>
-          <span className="num">Переходы</span>
-          <span className="num">Позиция</span>
+          <span className="num">Показы {SYSTEM_LABEL[sys]}</span>
+          <span className="num">Переходы {SYSTEM_LABEL[sys]}</span>
+          <span className="num">Позиция {SYSTEM_LABEL[sys]}</span>
           <span />
         </div>
         {datesInvalid ? <p role="alert" className="alist-empty">Дата начала должна быть не позже даты окончания.</p> : waitingForVisits ? <p className="small">{visitError || visits?.status === "no_data" ? "Фильтр визитов недоступен. Очистите минимум или повторите загрузку." : "Ждем данные для фильтра визитов."}</p> : ordered.length === 0 && <p className="small">По выбранным условиям публикаций нет.</p>}
@@ -271,9 +275,9 @@ export function PublishedList() {
                       <div className="arow-cell" data-label="В Яндексе">
                         {r ? (indexShort(r) === "yes" ? <Badge tone="ok">в поиске</Badge> : indexShort(r) === "no" ? <Badge tone="warn">не найдена</Badge> : <span className="muted">нет данных</span>) : <span className="muted">нет данных</span>}
                       </div>
-                      <NumCell c={w ? cell(w, "impressions", fmtDate, off) : none} label="Показы" />
-                      <NumCell c={w ? cell(w, "clicks", fmtDate, off) : none} label="Переходы" />
-                      <NumCell c={w ? cell(w, "position", fmtDate, off) : none} label="Позиция" pos />
+                      <NumCell c={w ? cell(w, "impressions", fmtDate, off) : none} label={`Показы ${SYSTEM_LABEL[sys]}`} />
+                      <NumCell c={w ? cell(w, "clicks", fmtDate, off) : none} label={`Переходы ${SYSTEM_LABEL[sys]}`} />
+                      <NumCell c={w ? cell(w, "position", fmtDate, off) : none} label={`Позиция ${SYSTEM_LABEL[sys]}`} pos />
                     </div>
                   );
                 })}

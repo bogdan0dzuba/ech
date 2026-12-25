@@ -93,27 +93,32 @@ function CardBody({ card, initialSystem, returnToPublished }: { card: Card; init
 function SearchBlock({ card, initialSystem }: { card: Card; initialSystem?: System }) {
   const off = useSiteOff();
   const item = card.results.item!;
-  const [system, setSystem] = useState<System>(initialSystem ?? (card.results.google === "ok" || card.results.yandex !== "ok" ? "google" : "yandex"));
+  // Пока по Яндексу чисел нет, переключателя систем нет и таблица всегда про Google.
+  const hasYandex = card.results.yandex === "ok";
+  const [picked, setSystem] = useState<System>(initialSystem ?? (card.results.google === "ok" ? "google" : "yandex"));
+  const system: System = hasYandex ? picked : "google";
   const state = systemState({ google: card.results.google, yandex: card.results.yandex, min_age_days: card.results.min_age_days, items: [] }, system);
   const { shown, more } = item.too_early ? { shown: [], more: 0 } : updatesDuring(item);
   const fetched = Object.values(item.windows).map((w) => w.fetched_at).filter((d): d is string => !!d).sort().at(-1) ?? null;
   const spans = system === "google" ? SPAN_ROWS : SPAN_ROWS.filter((r) => r.span.startsWith("after"));
   return (
-    <Block title="В поиске: показы и переходы" hint="Показы: сколько раз страницу показали в результатах. Переходы: сколько раз по ней нажали. Средняя позиция: меньше значит выше. Это наблюдение, а не вывод о причине. Яндекс и Google не складываются: у них разный способ счета.">
+    <Block title="В поиске: показы и переходы" hint={`Показы: сколько раз страницу показали в результатах. Переходы: сколько раз по ней нажали. Средняя позиция: меньше значит выше. Это наблюдение, а не вывод о причине.${hasYandex ? " Яндекс и Google не складываются: у них разный способ счета." : ""}`}>
       <div className="acard-line"><strong>Яндекс:</strong> {yandexIndexText(item, fmtDate)}</div>
       <div className="acard-line"><strong>Google:</strong> {googleIndexText(item, card.results.google)}</div>
-      <div className="acard-tools">
-        <Segmented
-          label="Система поиска"
-          size="sm"
-          value={system}
-          onChange={setSystem}
-          options={[
-            { id: "google", label: "Google" },
-            { id: "yandex", label: "Яндекс" },
-          ]}
-        />
-      </div>
+      {hasYandex && (
+        <div className="acard-tools">
+          <Segmented
+            label="Система поиска"
+            size="sm"
+            value={system}
+            onChange={setSystem}
+            options={[
+              { id: "google", label: "Google" },
+              { id: "yandex", label: "Яндекс" },
+            ]}
+          />
+        </div>
+      )}
       {item.too_early && state.ok ? (
         <p className="small" data-state="too-early">
           Рано судить: с выхода прошло {plural(item.age_days, "день", "дня", "дней")}.{!off && <> Числа покажем через {plural(card.results.min_age_days, "день", "дня", "дней")} после выхода, с {fmtDate(new Date(Date.parse(item.published_on) + card.results.min_age_days * 86_400_000).toISOString())}.</>}
@@ -127,9 +132,9 @@ function SearchBlock({ card, initialSystem }: { card: Card; initialSystem?: Syst
             <thead>
               <tr>
                 <th scope="col">Период</th>
-                <th scope="col" className="num">Показы</th>
-                <th scope="col" className="num">Переходы</th>
-                <th scope="col" className="num">Позиция</th>
+                <th scope="col" className="num">Показы {PLATFORM[system]}</th>
+                <th scope="col" className="num">Переходы {PLATFORM[system]}</th>
+                <th scope="col" className="num">Позиция {PLATFORM[system]}</th>
               </tr>
             </thead>
             <tbody>

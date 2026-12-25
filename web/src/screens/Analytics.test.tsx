@@ -1149,10 +1149,10 @@ describe("Аналитика отключенного сайта (№1206, за�
       windows: { after7: win({ status: "ok", impressions: 4321, clicks: 7, position: 5 }), after28: win({ status: "pending", ready_on: "2027-01-07" }) }, yandex_windows: {} };
     const panel = await seen("pages", { listPublishedResults: vi.fn(async () => ({ google: "ok", yandex: "ok", min_age_days: 7, items: [item] })) });
     const list = panel.querySelector("[aria-label='Вышедшие материалы']")!;
-    expect(list.querySelector("[data-label='Показы']")!.textContent).toBe("нет данных");
+    expect(list.querySelector("[data-label='Показы Google']")!.textContent).toBe("нет данных");
     expect(list.textContent).not.toMatch(/ждем до|07\.01\.2027/);
     fireEvent.click(within(screen.getByRole("group", { name: "Период после выхода" })).getByRole("button", { name: "7 дней" }));
-    await waitFor(() => expect(list.querySelector("[data-label='Показы']")!.textContent!.replace(/\s/g, "")).toContain("4321"));
+    await waitFor(() => expect(list.querySelector("[data-label='Показы Google']")!.textContent!.replace(/\s/g, "")).toContain("4321"));
   });
 
   it("страницы сайта устарели: таблица на месте, без «обновятся», «проверьте» и «если укажете»", async () => {

@@ -57,6 +57,7 @@ def refused(code):
 @pytest.fixture()
 def saved(monkeypatch):
     monkeypatch.setattr(vk_reader, "_saved_key", lambda: KEY)
+    monkeypatch.setattr(vk_reader, "PAUSE", 0)
 
 
 def read(transport, name="lead"):
@@ -101,20 +102,21 @@ def test_unknown_is_not_a_zero(saved, group, wall, status):
     lambda _r: httpx.Response(200, content=b" " * vk_reader.LIMIT + json.dumps({"response": ONE}).encode()),
 ])
 def test_strange_answer_is_no_data(saved, handler):
-    assert read(httpx.MockTransport(handler)) == {"status": "no_data"}
+    assert read(httpx.MockTransport(handler)) == {"status": "no_data", "code": 0}
 
 
 def test_time_for_vk_is_common_for_all_requests(saved, monkeypatch):
     transport, calls = answer(("2026-12-24T10:00", False))
     late = time.monotonic() - 1
-    assert vk_reader.activity("lead", DAY, 30, audit_activity.MSK, late, transport) == {"status": "no_data"}
+    assert vk_reader.activity("lead", DAY, 30, audit_activity.MSK, late, transport) == {"status": "no_data", "code": 0}
     assert calls == []
     seen = []
     drip = httpx.MockTransport(lambda _r: httpx.Response(200, content=(seen.append(1) or b" " for _ in range(10**5))))
     ticks = itertools.count(0, 3)
-    monkeypatch.setattr(vk_reader, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(ticks))}))
-    assert vk_reader.activity("lead", DAY, 30, audit_activity.MSK, None, drip) == {"status": "no_data"}
-    assert len(seen) < 5
+    monkeypatch.setattr(vk_reader, "time", type("Clock", (), {
+        "monotonic": staticmethod(lambda: next(ticks)), "sleep": lambda _s: None}))
+    assert vk_reader.activity("lead", DAY, 30, audit_activity.MSK, None, drip) == {"status": "no_data", "code": 0}
+    assert len(seen) < 10
 
 
 @pytest.mark.parametrize("own, everyone, quiet", [
@@ -129,7 +131,8 @@ def test_silence_means_no_posts_from_anyone(saved, own, everyone, quiet):
     transport, calls = fake(ONE, lambda whose: {"owner": own, "all": everyone}[whose])
     seen = read(transport)
     assert (seen["status"], seen["quiet"], seen["whole"]) == ("ok", quiet, True)
-    assert len(calls) == (2 if seen["d30"] else 3)  # второй раз стену читаем, только когда своих записей нет
+    # второй раз стену читаем, только когда своих записей нет; отказ 6 спрашиваем дважды
+    assert len(calls) == (2 if seen["d30"] else 4 if everyone == 6 else 3)
 
 
 def test_members_may_be_hidden(saved):
@@ -185,3 +188,24 @@ def test_bad_key_does_not_replace_the_good_one(admin, db, transport, key, status
     assert put(admin, answer()[0]).status_code == 200
     reply = put(admin, transport, key)
     assert (reply.status_code, reply.json()) == (status, {"error": code}) and vk_reader._saved_key() == KEY
+
+
+@pytest.mark.parametrize("first, status, asked", [
+    (6, "ok", 3), (10, "ok", 3), (None, "ok", 3), (5, "no_key", 1), (100, "not_group", 1)])
+def test_a_lost_answer_is_asked_again_once(saved, first, status, asked):
+    """25.12.2026: один потерянный ответ оставил клиентский файл без ВКонтакте."""
+    good, calls = answer(("2026-12-24T10:00", False))[0], []
+
+    def handle(request):
+        calls.append(1)
+        if len(calls) > 1:
+            return good.handler(request)
+        if first is None:
+            raise httpx.ReadTimeout("t")
+        return httpx.Response(200, json={"error": {"error_code": first}})
+
+    seen = read(httpx.MockTransport(handle))
+    assert (seen["status"], len(calls)) == (status, asked)
+    assert status == "ok" or seen["code"] == first
+    always = read(refused(6))
+    assert always == {"status": "no_data", "code": 6}

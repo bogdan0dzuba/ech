@@ -919,3 +919,15 @@ def test_words_refused_in_the_private_chat_are_not_repeated(linked, tg):
 def test_every_promise_of_a_file_asks_to_check_the_channel():
     for words in (site_bot.TEXT_STARTED, site_bot.TEXT_READY, site_bot.TEXT_JUST):
         assert "те ли каналы компании" in words
+
+
+@pytest.mark.parametrize("vk, said", [
+    ({"status": "no_data", "code": 6}, "ВКонтакте не ответил, поэтому записей сообщества в файле нет (отказ 6)"),
+    ({"status": "no_data", "code": 0}, "записей сообщества в файле нет. Пришлите"),
+    ({"status": "no_key", "code": 5}, "не принял наш ключ (отказ 5)"),
+    ({"status": "no_key"}, None), ({"status": "ok"}, None), (None, None)])
+def test_staff_is_told_why_vk_is_missing(vk, said):
+    note = site_bot._vk_note({"activity": {"vk": vk}})
+    assert said in note if said else note == ""
+    assert site_bot._vk_note(None) == site_bot._vk_note({"activity": None}) == ""
+    assert len(site_bot.CAPTION % ("я" * 200) + note) <= 1024

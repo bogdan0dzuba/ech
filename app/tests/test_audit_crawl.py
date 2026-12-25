@@ -221,6 +221,7 @@ def test_hostile_sitemap_is_parsed_in_linear_time():
         site = FakeSite({"https://shop.ru/sitemap.xml": (200, [], body)})
         urls = timed(lambda site=site: ac._sitemap_urls(site, "https://shop.ru/sitemap.xml", hosts, home), 1.5)
         assert len(urls) <= ac.MAX_SITEMAP_URLS
+        timed(lambda site=site: ac._sitemap_urls(site, "https://shop.ru/sitemap.xml", hosts, home, None, {}), 3)
     ok = FakeSite({"https://shop.ru/sitemap.xml": (200, [], "<urlset><url><loc>\n https://shop.ru/a </loc></url>"
                                                           "<url><loc><![CDATA[https://shop.ru/b]]></loc></url>"
                                                           "<url><image:loc>https://shop.ru/c.jpg</image:loc></url></urlset>")})
@@ -346,3 +347,32 @@ def test_sitemap_whitespace_around_loc_is_linear_and_still_parsed():
 def test_sitemap_with_non_ascii_capitals_keeps_indexes_aligned():
     text = "İİİİİİİİİİ<loc>https://a.ru/x</loc>ΣΣ<LOC>https://a.ru/y</LOC>"  # lower() у İ удлиняет строку: сдвиг индексов
     assert list(ac.iter_locs(text, 10)) == ["https://a.ru/x", "https://a.ru/y"]
+
+
+def test_staff_crawl_reads_dates_and_blog_maps_first():
+    """Обход отчета продаж: свежие статьи находит по lastmod, даже когда карт много, а товаров больше предела страниц."""
+    def urls(kind, day):
+        return "<urlset>%s</urlset>" % "".join(
+            "<url><loc>https://shop.ru/%s/%d</loc><image:loc>https://shop.ru/i.jpg</image:loc><lastmod>%s</lastmod></url>"
+            % (kind, n, day(n)) for n in range(150))
+
+    maps = ["goods%d" % n for n in range(6)] + ["blog"]
+    pages = linked(0, **{"https://shop.ru/sitemap.xml": (200, [], "<sitemapindex>%s</sitemapindex>" % "".join(
+        "<sitemap><loc>https://shop.ru/%s.xml</loc><lastmod>2026-12-2%d</lastmod></sitemap>" % (m, n) for n, m in enumerate(maps)))})
+    pages.update({"https://shop.ru/%s.xml" % m: (200, [], urls(m, lambda n: "2026-%02d-10T01:00:00+03:00" % (n % 12 + 1)))
+                  for m in maps})
+    site, got = FakeSite(pages), {}
+
+    def order(known, probe):
+        got.update(probe["lastmod"])
+        return known
+
+    found = {**OK_PROBE, "sitemap": {"status": "ok", "exists": True, "url": "https://shop.ru/sitemap.xml"}}
+    out = ac.crawl(found, fetch=site, sleep=lambda _s: None, max_pages=5, order=order, dates=True)
+    read = [u for u in site.calls if u.endswith(".xml")][1:]
+    assert read == ["https://shop.ru/%s.xml" % m for m in ("blog", "goods5", "goods4", "goods3", "goods2")]
+    assert got["https://shop.ru/blog/11"] == "2026-12-10" and (out["sitemap_complete"], out["sitemap_lost"]) == (False, True)
+    assert ("https://shop.ru/blog/149", "2026-06-10") in out["unread"]
+    plain = FakeSite(pages)
+    assert "unread" not in ac.crawl(found, fetch=plain, sleep=lambda _s: None, max_pages=5)
+    assert [u for u in plain.calls if u.endswith(".xml")][1:] == ["https://shop.ru/goods0.xml", "https://shop.ru/goods1.xml"]

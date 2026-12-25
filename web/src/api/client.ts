@@ -2029,7 +2029,8 @@ export const normalizeSiteBotCode = (raw: unknown) => normalizeStartCode(raw, "s
 export function normalizeSiteBot(raw: unknown): SiteBotState {
   const r = asObj(raw);
   if (typeof r.linked !== "boolean") throw new ApiRequestError("bad_response", 502);
-  return { linked: r.linked, code_pending: r.code_pending === true };
+  const bot = typeof r.bot === "string" && /^[A-Za-z0-9_]+$/.test(r.bot) ? r.bot : null;
+  return { linked: r.linked, code_pending: r.code_pending === true, bot };
 }
 
 export function normalizeTeamAlertCode(raw: unknown): TeamAlertCode {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type SiteBotState } from "../api/types";
+import { CopyButton } from "../screens/ProviderGuide";
 import { Badge, Banner, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
 import { aiKeyErrorText } from "./aiKeysModel";
@@ -71,11 +72,24 @@ export default function SiteBot() {
         <h2 id="sb-h">Диагностика в Telegram</h2>
         {state && <Badge tone={state.linked ? "ok" : undefined}>{state.linked ? "Подключена" : "Не подключена"}</Badge>}
       </div>
+      {state?.bot && (
+        <a href={`https://t.me/${state.bot}`} target="_blank" rel="noreferrer noopener" style={{ fontSize: 20, fontWeight: 650, overflowWrap: "anywhere" }}>@{state.bot}</a>
+      )}
       <p className="small muted" style={{ margin: 0 }}>
         {state?.linked
-          ? "Пришлите боту адрес сайта: в ответ придет PDF, который можно сразу переслать клиенту. В группе с ботом упомяните его и напишите адрес."
-          : "Подключите бота к своему Telegram, и сюда можно не заходить: вы присылаете ему адрес сайта, он отвечает файлом PDF."}
+          ? "Пришлите боту адрес сайта: в ответ придет PDF, который можно сразу переслать клиенту."
+          : "Пришлите боту адрес сайта, и он ответит файлом PDF. Сначала подключите его к своему Telegram."}
+        {" "}Каждый админ подключает свой Telegram сам, один раз.
       </p>
+      {state?.linked && state.bot && (
+        <div className="stack small" style={{ gap: 6 }}>
+          <span>В группе: добавьте туда этого бота обычным участником, скопируйте команду и допишите адрес сайта. Бот ответит только подключенным админам, но отчет увидят все участники.</span>
+          <div className="row">
+            <code style={{ overflowWrap: "anywhere" }}>{`/diagnostika@${state.bot} адрес сайта`}</code>
+            <CopyButton value={`/diagnostika@${state.bot} `} what="команду для группы" />
+          </div>
+        </div>
+      )}
       {error && <Banner kind="crit">{error}{!state && <> <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button></>}</Banner>}
       {code ? (
         <Banner kind="info">

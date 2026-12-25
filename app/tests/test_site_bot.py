@@ -237,7 +237,7 @@ def test_right_is_checked_on_every_message_and_before_sending(linked, db, tg, cl
 
 def test_unlinked_chat_gets_no_file(linked, tg):
     linked.say("lead-site.ru")
-    assert linked.staff.delete(URL, headers=HEADERS).json() == {"linked": False, "code_pending": False}
+    assert linked.staff.delete(URL, headers=HEADERS).json() == {"linked": False, "code_pending": False, "bot": BOT}
     linked.finish()
     assert tg.files() == [] and linked.statuses() == ["cancelled"]
     assert linked.say("lead-site.ru") is None
@@ -273,10 +273,10 @@ def test_file_name_and_caption_fit_telegram(tg):
 
 def test_code_works_once_only_in_private_and_only_for_staff(bot, db):
     code = code_for(bot)
-    assert bot.staff.get(URL).json() == {"linked": False, "code_pending": True}
+    assert bot.staff.get(URL).json() == {"linked": False, "code_pending": True, "bot": BOT}
     assert bot.post(group_msg(9000, "/start " + code))["text"] == site_bot.TEXT_BAD
     assert bot.text("/start " + code) == site_bot.TEXT_OK
-    assert bot.staff.get(URL).json() == {"linked": True, "code_pending": False}
+    assert bot.staff.get(URL).json() == {"linked": True, "code_pending": False, "bot": BOT}
     assert bot.text("/start " + code, chat_id=777) == site_bot.TEXT_BAD
     stored = db.scalar(select(StaffChat))
     assert stored.tg_chat_id == CHAT and stored.code_sha256 is None
@@ -310,7 +310,7 @@ def test_one_telegram_belongs_to_one_employee(linked, db):
     assert linked.text("/start " + code) == site_bot.TEXT_OK
     linked.say("lead-site.ru")
     assert db.scalar(select(AuditReport.staff_by)) == mate.id
-    assert linked.staff.get(URL).json() == {"linked": False, "code_pending": False}
+    assert linked.staff.get(URL).json() == {"linked": False, "code_pending": False, "bot": BOT}
 
 
 def test_two_employees_get_their_own_files(linked, db, tg):
@@ -337,6 +337,7 @@ def test_screen_needs_bot_section_and_hides_ids(bot, db, tg):
     boss.platform_role = "super_admin"
     db.commit()
     bot_mod.remove(db, boss, tg.transport)
+    assert bot.staff.get(URL).json()["bot"] is None
     r = bot.staff.post(URL + "/code", headers=HEADERS)
     assert r.status_code == 409 and r.json() == {"error": "not_configured"}
 
@@ -344,7 +345,7 @@ def test_screen_needs_bot_section_and_hides_ids(bot, db, tg):
 def test_changed_removed_or_blocked_bot_unlinks(linked, db, tg):
     boss = make_user(db, "boss", role="super_admin")
     db.commit()
-    off = {"linked": False, "code_pending": False}
+    off = {"linked": False, "code_pending": False, "bot": BOT}
     linked.post(member_update(9100, 777, "kicked"))
     linked.post(member_update(9101, CHAT, "kicked", date=tg_now() - 3600))  # запоздавшая весть о прежней блокировке
     assert linked.staff.get(URL).json()["linked"] is True
@@ -358,7 +359,7 @@ def test_changed_removed_or_blocked_bot_unlinks(linked, db, tg):
             bot_mod.set_token(db, boss, TOKEN, "https://api.echo-ai.tech", tg.transport)
         else:
             bot_mod.remove(db, boss, tg.transport)
-        assert linked.staff.get(URL).json() == off
+        assert linked.staff.get(URL).json() == {**off, "bot": "other_echo_bot" if change == "other" else None}
     code_for_nobody = site_bot.issue(db, boss)[0]
     site_bot.unlink_chat(db)  # только выданный код: чата не было, в журнале отвязки нет
     db.commit()

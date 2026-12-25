@@ -49,6 +49,12 @@ const googleRowLayout = async (page, check, label) => {
   }
   if (orig) await page.setViewportSize(orig);
 };
+/** Раскрывает все строки списка: свернутое в них проверяется так же, как видимое. */
+const openRows = async (page, name) => {
+  const list = page.getByRole("list", { name });
+  await list.waitFor();
+  await list.evaluate((el) => el.querySelectorAll("details").forEach((d) => { d.open = true; }));
+};
 /** Меню админа: на узком экране открывается в диалоге, свернутая группа «Система» раскрывается. */
 const adminNav = async (page) => {
   const burger = await page.locator(".v10-burger").isVisible();
@@ -1435,9 +1441,12 @@ export const scenarios = {
     check(page.url().endsWith("/admin/team"), "пункт меню ведет на /admin/team");
     await page.getByText("anna.sidorova").waitFor();
     check(await page.getByText("это вы").isVisible(), "у текущего пользователя есть пометка «это вы»");
+    // строки свернуты: доступы видны сразу, действия по нажатию
+    check(await page.getByText("Открыто: ", { exact: false }).first().isVisible(), "доступы видны в свернутой строке");
+    await openRows(page, "Админы");
     check(await page.getByText("Последний вход: не входил").isVisible(), "«не входил» вместо пустой даты");
     check((await page.getByRole("button", { name: "Снять права у «ivan.petrov»" }).count()) === 0, "у себя «Снять права» нет");
-    check(await page.getByText("Сейчас режим задан на сервере (ECHO_SIGNUP); выбор здесь его заменит.").isVisible(), "подпись про режим с сервера");
+    check(await page.getByText("Сейчас режим задан на сервере, выбор здесь его заменит.").isVisible(), "подпись про режим с сервера");
     await noOverflow("админы и регистрация");
     await noYo("админы и регистрация");
     await shot("23-admin-team");
@@ -1517,6 +1526,7 @@ export const scenarios = {
     check(await page.getByRole("alert").filter({ hasText: "Ничего не изменено: сервер просит подтвердить вход" }).isVisible(), "рядом с кнопкой текст отказа, его слышит программа чтения");
     check(await page.getByRole("button", { name: "Добавить админа" }).isVisible(), "кнопка на месте, введенный логин не потерян");
     check((await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).inputValue()) === "new.person", "введенный логин остался в поле");
+    await openRows(page, "Админы");
     const accessBar = page.getByRole("group", { name: "Доступы: anna.sidorova" });
     await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
     await page.waitForTimeout(400); // проверка отказа после обработки запроса демо-API
@@ -2693,6 +2703,7 @@ export const scenarios = {
       try {
         await other.goto(new URL(path, page.url()).href);
         const revoke = other.getByRole("region", { name: "Отзыв согласия" });
+        await revoke.getByText("Отзыв согласия", { exact: true }).click(); // форма раскрывается строкой
         await revoke.getByLabel("Тип контакта").selectOption("phone");
         await revoke.getByLabel("Контакт", { exact: true }).fill("+79990000000");
         await revoke.getByRole("button", { name: "Найти и удалить" }).click();

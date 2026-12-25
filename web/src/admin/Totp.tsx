@@ -321,7 +321,7 @@ export function Security() {
     }
   }
 
-  const head = <PageHead title="Защита входа" sub="Второй фактор для входа в админку: код из приложения на телефоне. Добровольный, рекомендуем включить." />;
+  const head = <PageHead title="Защита входа" sub="Код из приложения на телефоне при входе. По желанию, советуем включить." />;
   if (loadError) {
     return (
       <div className="stack-lg">

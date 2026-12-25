@@ -72,9 +72,9 @@ describe("Здоровье сайта", () => {
   });
 
   it("в Google неполадка тоже первая", async () => {
-    show(health([src({ key: "google_search", title: "Показы в Google" }), src({ key: "google_pages", title: "Страницы в Google", status: "error", reason: "error" })]));
+    show(health([src({ key: "google_search", title: "Показы в Google" }), src({ key: "google_genai", title: "Страницы в Google", status: "error", reason: "error" })]));
     await screen.findByRole("article", { name: "Показы в Google" });
-    expect(screen.getAllByRole("article").map((a) => a.getAttribute("data-source"))).toEqual(["google_pages", "google_search"]);
+    expect(screen.getAllByRole("article").map((a) => a.getAttribute("data-source"))).toEqual(["google_genai", "google_search"]);
   });
 
   it.each([
@@ -87,7 +87,7 @@ describe("Здоровье сайта", () => {
     ["проверка не открыла сайт", src({ key: "probe", status: "no_data", reason: "site_unreachable", items: [] }), true],
     ["Яндекс говорит, что сайта нет в поиске", src({ status: "no_data", reason: "wm_not_indexed", items: [], observed_at: null }), true],
     ["проверен прежний адрес", src({ key: "probe", status: "no_data", reason: "other_site", items: [], observed_at: null }), true],
-    ["карту не дали отправить", src({ key: "sitemap", status: "no_data", reason: "sitemap_permission_missing", items: [] }), true],
+    ["карту отправить нельзя, от человека ничего не нужно", src({ key: "sitemap", status: "no_data", reason: "sitemap_permission_missing", items: [] }), false],
     ["карта сайта не найдена", src({ key: "sitemap", status: "action_required", reason: "sitemap_not_found", items: [] }), true],
     ["в коде другой счетчик", src({ key: "probe", items: [{ key: "metrika_in_code", label: "Метрика в коде главной", value: null, text: "В коде главной другой счетчик", unit: "" }] }), true],
     ["счетчик совпадает", src({ key: "probe", items: [{ key: "metrika_in_code", label: "Метрика в коде главной", value: null, text: "Счетчик в коде главной совпадает с выбранным", unit: "" }] }), false],

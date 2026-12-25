@@ -492,7 +492,6 @@ export default function Layout() {
             {admin && <span className="v10-mobile-logo"><V10Logo to={adminHome} /></span>}
           </div>
           {!inAdmin && hasProject && !selected.team && <ClientNav />}
-          {inAdmin && <div className="v10-crumb"><span>Управление</span> / <b>{visibleAdminItems(me).find((item) => loc.pathname === item.to || loc.pathname.startsWith(`${item.to}/`) || item.also?.includes(loc.pathname))?.label ?? "Начало"}</b></div>}
           <div className="v10-header-actions">
             {/* на широком экране разделы управления уже в боковой панели */}
             {admin && !inAdmin && !wide && !oneList && <Link className="btn sm" to={adminHome}>В управление</Link>}

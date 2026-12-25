@@ -59,6 +59,17 @@ function oddLook() {
     const look = `${s.backgroundColor} / ${s.color}`;
     if (look !== "rgb(237, 243, 255) / rgb(36, 81, 220)") bad.push(`выбранный фильтр «${b.textContent.trim()}» другого цвета: ${look}`);
   }
+  // соседний блок не сжал текст в столбик по букве в строке
+  for (const el of all("span, p, b, h2, h3, td, dd, label")) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 60 && r.height > 150 && el.textContent.trim().length > 8) { bad.push(`текст «${name(el)}» сжат в столбик`); break; }
+  }
+  // вступление под названием страницы короткое, служебных имен вроде ECHO_SIGNUP в тексте нет («Финансы» пока длиннее)
+  if (!location.pathname.startsWith("/admin/finance/")) for (const p of all(".page-head p")) if (p.textContent.trim().length > 130) bad.push(`вступление страницы длиннее 130 знаков: «${name(p)}»`);
+  const code = root.innerText.match(/\b[A-Z]{2,}(?:_[A-Z]+)+\b/);
+  if (code) bad.push(`служебное имя в тексте: ${code[0]}`);
+  // списки людей и событий на телефоне складываются в карточки; таблицам с числами можно прокручиваться вбок
+  if (innerWidth < 600 && ["/admin/leads", "/admin/audit"].includes(location.pathname)) for (const w of all(".table-wrap")) if (w.scrollWidth > w.clientWidth + 1) bad.push(`таблица «${name(w)}» на телефоне прокручивается вбок`);
   return bad;
 }
 
@@ -75,7 +86,24 @@ async function walkPages({ page, check, go, start, noOverflow, noYo }, paths) {
   }
 }
 
+/** «План оптимизации» после проверки: замечания строками, срочное раскрыто. Пустую страницу проходит oneLookSite. */
+async function planRows({ page, check, go, start, noOverflow, noYo }) {
+  await start("admin", "/admin/clients");
+  await go("/plan");
+  await page.getByRole("button", { name: "Проверить сайт" }).click();
+  const items = page.getByRole("list", { name: "Что исправить" }).getByRole("listitem");
+  await items.first().waitFor();
+  check(await items.first().getByText("Что сделать").isVisible(), "у срочного замечания видно, что сделать");
+  check(!(await items.last().getByText("Что сделать").isVisible()), "несрочное свернуто");
+  await items.last().locator("summary").click();
+  check(await items.last().getByText("Что сделать").isVisible(), "несрочное раскрывается нажатием");
+  for (const text of await page.evaluate(oddLook)) check(false, `план с замечаниями: ${text}`);
+  await noOverflow("план с замечаниями");
+  await noYo("план с замечаниями");
+}
+
 export const lookScenarios = {
+  oneLookPlan: planRows,
   oneLookSite: (h) => walkPages(h, SITE),
   oneLookAdmin: (h) => walkPages(h, ADMIN),
   oneLookFinance: (h) => walkPages(h, FINANCE),

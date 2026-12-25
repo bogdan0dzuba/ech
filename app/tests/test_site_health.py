@@ -268,11 +268,21 @@ def test_probe_source(web, db, gw):
     assert texts["engine"] == "WordPress" and "совпадает" in texts["metrika_in_code"]
 
 
+def test_probe_counter_without_working_script(web, db, gw):
+    sign_in(web)
+    make_site(db)
+    put_probe(db, counters={"status": "found", "ids": ["114964106"], "inactive": ["114964106"]})
+    s = src(get(web), "probe")
+    # по этим словам экран раскрывает строку: siteHealthModel.ts, needsLook
+    assert "не подтверждена" in {i["key"]: i["text"] for i in s["items"]}["metrika_in_code"]
+
+
 def test_probe_other_counter_and_other_site_and_failure(web, db, gw):
     sign_in(web)
     make_site(db)
     put_probe(db, counters={"status": "found", "ids": ["11111111"]})
     s = src(get(web), "probe")
+    # по этим словам экран раскрывает строку: siteHealthModel.ts, needsLook
     assert "другой счетчик" in {i["key"]: i["text"] for i in s["items"]}["metrika_in_code"]
     db.execute(text("UPDATE site_probe SET result = jsonb_set(result, '{url}', '\"https://old.ru\"')"))
     db.commit()

@@ -314,6 +314,21 @@ describe("Клиенты: список", () => {
     await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 50, q: "a" })));
   });
 
+  it("страница за концом списка: открывается первая, а не «клиентов нет»", async () => {
+    const listClients = vi.fn().mockImplementation(async ({ offset }) => (offset ? list([], { total: 2, matched: 2 }) : list([item("1")], { total: 2, matched: 2 })));
+    mount({ listClients }, "/admin/clients?tab=stalls&page=1");
+    expect(await line("a.ru")).toBeTruthy();
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients?tab=stalls");
+  });
+
+  it("смена отбора начинает с первой страницы и своей сортировки", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1")], { total: 120, matched: 120 }));
+    mount({ listClients }, "/admin/clients?page=1&sort=name:asc");
+    await line("a.ru");
+    fireEvent.click(screen.getByRole("button", { name: /^Что стоит/ }));
+    await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ view: "stalls", offset: 0, sort: "waiting" })));
+  });
+
   it("закрытый раздел и сбой", async () => {
     const { unmount } = mount({ listClients: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
     expect(await screen.findByText("Раздел закрыт")).toBeTruthy();

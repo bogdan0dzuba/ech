@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useApi } from "../api/context";
 import type { Api, ClientInvite, ClientInviteList, InviteStartMode, PackageKind } from "../api/types";
 import { Badge, Banner, toast } from "../ui/kit";
@@ -350,8 +350,8 @@ function InviteTable({ items, busyId, onResend, onCancel }: { items: ClientInvit
   );
 }
 
-/** Кнопка «Пригласить клиента» и список приглашений (раздел «Клиенты»). Ошибка загрузки списка не прячет кнопку. */
-export default function ClientInvites() {
+/** Кнопка «Пригласить клиента» и список приглашений (раздел «Клиенты»). Ошибка загрузки списка не прячет кнопку. children: соседняя кнопка в том же ряду. */
+export default function ClientInvites({ children }: { children?: ReactNode } = {}) {
   const api = useApi();
   const [data, setData] = useState<ClientInviteList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -477,13 +477,24 @@ export default function ClientInvites() {
         <h3>Подготовлено, клиент еще не вошел</h3>
         <ul>{data.prepared.map((card) => <li key={card.id}>{card.name} · {card.slug}</li>)}</ul>
       </section>}
-      {!open && (!data?.paid_only || (data.can_set_plan && !data.signup_closed)) && (
-        <div className="row">
+      <div className="row">
+        {!open && (!data?.paid_only || (data.can_set_plan && !data.signup_closed)) && (
           <button className="btn primary" disabled={!data} onClick={() => { setOpen(true); setFormError(null); setNotice(null); }}>
             Пригласить клиента
           </button>
-        </div>
-      )}
+        )}
+        {children}
+        {pending.length > 0 && (
+          <button className="btn ghost sm" aria-expanded={pendingOpen} onClick={() => setShowPending(!pendingOpen)}>
+            {pendingOpen ? "Скрыть приглашения" : `Приглашения без регистрации: ${pending.length}`}
+          </button>
+        )}
+        {registered.length > 0 && (
+          <button className="btn ghost sm" aria-expanded={showRegistered} onClick={() => setShowRegistered((x) => !x)}>
+            {showRegistered ? "Скрыть зарегистрированных по приглашению" : `Зарегистрированы по приглашению: ${registered.length}`}
+          </button>
+        )}
+      </div>
       {loadError && (
         <Banner kind="warn">
           {`Приглашения не загрузились: ${loadError}`}{" "}
@@ -505,20 +516,6 @@ export default function ClientInvites() {
         </Banner>
       )}
       {open && data && (!data.paid_only || (data.can_set_plan && !data.signup_closed)) && <InviteForm data={data} busy={busy} error={formError} onSubmit={create} onCancel={() => setOpen(false)} />}
-      {(pending.length > 0 || registered.length > 0) && (
-        <div className="row">
-          {pending.length > 0 && (
-            <button className="btn ghost sm" aria-expanded={pendingOpen} onClick={() => setShowPending(!pendingOpen)}>
-              {pendingOpen ? "Скрыть приглашения" : `Приглашения без регистрации: ${pending.length}`}
-            </button>
-          )}
-          {registered.length > 0 && (
-            <button className="btn ghost sm" aria-expanded={showRegistered} onClick={() => setShowRegistered((x) => !x)}>
-              {showRegistered ? "Скрыть зарегистрированных по приглашению" : `Зарегистрированы по приглашению: ${registered.length}`}
-            </button>
-          )}
-        </div>
-      )}
       {pending.length > 0 && pendingOpen && (
         <>
           <h2>Приглашения</h2>

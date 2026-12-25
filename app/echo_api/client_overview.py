@@ -29,7 +29,8 @@ from echo_api.models import (
     SiteMetricHistory,
 )
 
-SORTS = ("created", "activity", "name", "domain", "stage", "email")
+SORTS = ("created", "activity", "name", "domain", "stage", "email", "waiting")
+VIEWS = ("all", "mine", "stalls")
 _SEARCH_MAX = 100
 
 
@@ -298,11 +299,20 @@ def rows_for(db: Session, client_ids) -> list[dict]:
 
 def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
                sort: str = "created", desc: bool = True, dup: bool = False,
-               skip: Set[uuid.UUID] = frozenset()) -> tuple[list[dict], dict]:
-    """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики этапов по поиску.
+               skip: Set[uuid.UUID] = frozenset(), view: str = "all", mine: Set[uuid.UUID] = frozenset(),
+               stalls: dict[uuid.UUID, list[dict]] | None = None) -> tuple[list[dict], dict]:
+    """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики.
+    view: «Все», «Мои» (`mine`: проекты, где сотрудник состоит) или «Что стоит» (`stalls`: остановки по клиентам). Числа
+    отборов считаются по поиску, этапы и признаки по поиску внутри выбранного отбора. Тестовые проекты всегда последние.
     Размер ограничен числом клиентов. Проверка публикации (решение 926) идет у каждого клиента с сайтом, но строки
     читаются одним проходом: число запросов от числа клиентов не зависит (publish_connection.states, решение 1263)."""
-    rows = _derive(db, [r for r in _matching(db, q) if r[0] not in skip])
+    stalls = stalls or {}
+    base = [r for r in _matching(db, q) if r[0] not in skip]
+    member = {"mine": mine, "stalls": stalls}
+    views = {"all": len(base), **{k: sum(1 for r in base if r[0] in ids) for k, ids in member.items()}}
+    rows = _derive(db, [r for r in base if view == "all" or r[0] in member[view]])
+    for r in rows:
+        r["stalls"] = stalls.get(r["id"], [])
     counts = {k: 0 for k in stage_mod.STAGES}
     for r in rows:
         counts[r["stage"]] += 1
@@ -318,7 +328,8 @@ def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool
     if dup:
         rows = [r for r in rows if r["duplicates"]]
     rows = _sorted(rows, sort, desc)
-    return rows, {**counts, **counts_extra}
+    rows.sort(key=lambda r: r["test"])
+    return rows, {**counts, **counts_extra, "views": views}
 
 
 def _key(row: dict, sort: str):
@@ -332,6 +343,8 @@ def _key(row: dict, sort: str):
         return stage_mod.STAGES.index(row["stage"])
     if sort == "activity":
         return row["last_activity_at"]
+    if sort == "waiting":  # с какого времени стоит самая давняя остановка
+        return min((s["since"] for s in row["stalls"]), default=None)
     return row["created_at"].isoformat()
 
 

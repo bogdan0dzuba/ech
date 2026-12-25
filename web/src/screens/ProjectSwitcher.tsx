@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent
 import { useLocation, useNavigate } from "react-router-dom";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
+import { hasSection } from "../roles";
 import { SiteTags } from "../ui/SiteTags";
 import { toast } from "../ui/kit";
 import type { Me, Project } from "../api/types";
@@ -192,9 +193,9 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
           <hr />
           <button type="button" role="menuitem" className="it" onClick={() => {
             close(false);
-            navigate("/sites");
+            navigate(hasSection(me, "clients") ? "/admin/clients" : "/sites");
             onNavigate?.();
-          }}>Все мои сайты</button>
+          }}>{hasSection(me, "clients") ? "Все клиенты" : "Все мои сайты"}</button>
           <button type="button" role="menuitem" className="it" onClick={() => {
             close(false);
             const first = me.platform_role === "client" && projects.length === 1 && !me.site && me.membership_role === "owner";

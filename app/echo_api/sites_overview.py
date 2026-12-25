@@ -378,6 +378,11 @@ def one(db: Session, user: AppUser, member: tuple) -> list[dict]:
     return _rows(db, user, [member])
 
 
+def for_clients(db: Session, user: AppUser, members: list) -> list[dict]:
+    """Те же строки для списка «Клиенты» сотрудника (`clients_routes`). members: пары (клиент, роль в нем)."""
+    return _rows(db, user, members)
+
+
 def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
     clients, owned = {c.id: c for c, _ in members}, {c.id for c, role in members if role == "owner"}
     ids = list(clients)

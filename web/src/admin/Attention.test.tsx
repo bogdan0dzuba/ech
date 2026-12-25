@@ -58,16 +58,6 @@ describe("экран «Ждет решения»", () => {
     expect(a.getAttribute("target")).toBe("_blank");
   });
 
-  it("очередь по клиентам решением не считается: раздела нет, данные уходят вкладке «Что стоит»", async () => {
-    const row = { client_id: "c1", client_name: "Кухни на заказ", site_url: "https://kuhni.example", step: "published", title: "Статьи выходят на сайте", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 };
-    const response = normalizeAdminAttention({ ...data([]), queue: [row, { step: "broken" }] });
-    expect(response.queue).toEqual([row]);
-    const onLoaded = vi.fn();
-    render(<MemoryRouter><ApiProvider api={{ listAttention: vi.fn().mockResolvedValue({ ...response, counts_incomplete: false }) } as unknown as Api}><Attention onLoaded={onLoaded} /></ApiProvider></MemoryRouter>);
-    await waitFor(() => expect(onLoaded).toHaveBeenCalledWith(expect.objectContaining({ queue: [row] })));
-    expect(screen.queryByRole("heading", { name: "Ждет решения" })).toBeNull();
-  });
-
   it("пусто: раздела на экране нет", async () => {
     const api = show({}, data([]));
     await waitFor(() => expect(api.listAttention).toHaveBeenCalled());
@@ -76,8 +66,7 @@ describe("экран «Ждет решения»", () => {
 
   it("пришли по ссылке из оповещения, а решений уже нет: одна строка об этом", async () => {
     show({}, data([]), "/admin/clients#decisions");
-    expect((await screen.findByRole("status")).textContent).toBe("В «Ждет решения» сейчас пусто. Что стоит по клиентам");
-    expect(screen.getByRole("link", { name: "Что стоит по клиентам" }).getAttribute("href")).toBe("/admin/clients?tab=stalls");
+    expect((await screen.findByRole("status")).textContent).toBe("Решать сейчас нечего.");
   });
 
   it("сбой по ссылке #decisions: после «Повторить» раздел открыт, без ссылки свернут", async () => {
@@ -280,14 +269,15 @@ describe("файлы блога (решение 895, часть 5в)", () => {
   it("рисует путь, вид и ссылку на историю; выпуск только после отметки о прочтении", async () => {
     const decideBlogFile = vi.fn().mockResolvedValue({ status: "approved" });
     const api = show({ decideBlogFile }, data([], [], [file(), file({ id: "f2", path: "blog/staraya.md", kind: "delete", base_sha: "d".repeat(40), blob_sha: "", history_url: "javascript:alert(1)" })]));
-    expect(await screen.findByText("blog/novaya.md")).toBeTruthy();
-    expect(screen.getByText("Новый файл")).toBeTruthy();
+    expect(await screen.findByText("blog/novaya.md, owner/blog")).toBeTruthy();
+    expect(screen.getByText("Новая статья")).toBeTruthy();
     expect(screen.getByText("Удаление")).toBeTruthy();
     expect(screen.getByText(/статья пропадет с сайта/)).toBeTruthy();
     // ссылка только https: у второго файла ссылки нет, вместо нее подсказка
-    const links = screen.getAllByRole("link", { name: "История файла" });
+    const links = screen.getAllByRole("link", { name: "Прочитать текст" });
     expect(links).toHaveLength(1);
-    expect(screen.getByText(/Ссылки нет: подключение репозитория снято/)).toBeTruthy();
+    expect(screen.getByText(/Ссылки на текст нет/)).toBeTruthy();
+    expect(links[0].getAttribute("href")).toBe("https://github.com/owner/blog/blob/main/blog/novaya.md"); // сразу текст, а не список правок
     expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
     await userEvent.click(screen.getAllByRole("button", { name: "Выпустить" })[0]);
     const go = screen.getByRole("button", { name: "Подтвердить: выпустить" });
@@ -301,15 +291,16 @@ describe("файлы блога (решение 895, часть 5в)", () => {
   it("у удаления отметка про намеренное удаление, а не про прочтение текста", async () => {
     show({ decideBlogFile: vi.fn() }, data([], [], [file({ kind: "delete", base_sha: "d".repeat(40), blob_sha: "" })]));
     await userEvent.click(await screen.findByRole("button", { name: "Выпустить" }));
-    expect(screen.getByText(/статью удалили намеренно/)).toBeTruthy();
-    expect(screen.queryByText(/прочитал текст в репозитории/)).toBeNull();
+    expect(screen.getByText(/Статью удалили намеренно/)).toBeTruthy();
+    expect(screen.queryByText(/Текст прочитан/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Посмотреть, что удалили" }).getAttribute("href")).toContain("/commits/main/"); // самого файла уже нет
   });
 
   it("«Не выпускать» спрашивает подтверждение и шлет reject без подтверждения прочтения", async () => {
     const decideBlogFile = vi.fn().mockResolvedValue({ status: "rejected" });
     show({ decideBlogFile }, data([], [], [file()]));
     await userEvent.click(await screen.findByRole("button", { name: "Не выпускать" }));
-    expect(screen.getByText(/спрашивать о нем больше не будем/)).toBeTruthy();
+    expect(screen.getByText(/спрашивать больше не будем/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Подтвердить: не выпускать" }));
     await waitFor(() => expect(decideBlogFile).toHaveBeenCalledWith("f1", "reject", undefined));
   });

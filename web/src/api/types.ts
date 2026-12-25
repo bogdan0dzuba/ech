@@ -1639,6 +1639,10 @@ export interface AdminClient {
   stage: ClientStage;
   /** Состояние четырех источников чисел: подключение и свежесть, без чисел (числа Google админу не отдаются, решение 110). */
   sources: Record<ClientSourceKey, ClientSourceState>;
+  /** Строка сводки, как в «Моих сайтах». null или нет поля: сводка не прочиталась. visits null у сайта, который сотруднику не открыт. */
+  summary?: SiteSummary | null;
+  /** Открытые остановки, самая давняя первой. */
+  stalls?: AdminClientStall[];
   /** Причина, дата проверки и что делать по каждому значку (решение 946); старый ответ без них: пустые подробности. */
   source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
@@ -1694,15 +1698,27 @@ export interface AdminClientOwner {
   registered_at?: string | null;
   last_login_at?: string | null;
 }
+/** Остановка в работе клиента: что не сделано, почему, кто действует и сколько часов. */
+export interface AdminClientStall {
+  step: string;
+  title: string;
+  text: string;
+  who: "client" | "team" | "system";
+  hours: number;
+}
+/** Отборы списка «Клиенты»: все, проекты самого сотрудника, с остановками. */
+export type ClientsView = "all" | "mine" | "stalls";
 export interface AdminClientsQuery {
   offset?: number;
+  view?: ClientsView;
   q?: string;
   stage?: ClientStage | null;
   problem?: boolean;
   noEmail?: boolean;
   /** Только возможные дубли: тот же сайт у другого клиента. */
   dup?: boolean;
-  sort?: "created" | "activity" | "name" | "domain" | "stage" | "email";
+  /** waiting: по самой давней остановке. */
+  sort?: "created" | "activity" | "name" | "domain" | "stage" | "email" | "waiting";
   dir?: "asc" | "desc";
 }
 /** Карточка клиента (GET /api/admin/clients/{id}/overview). */
@@ -1999,18 +2015,6 @@ export interface AdminBlogFile {
 /** approve: файл или удаление выходит со следующей сборкой блога; reject: держится и больше не спрашивается. */
 export type BlogFileOutcome = "approve" | "reject";
 
-/** Пункт очереди оператора (Issue #626): что мешает по клиенту и сколько часов. */
-export interface AdminQueueItem {
-  client_id: string;
-  client_name: string;
-  site_url: string | null;
-  step: string;
-  title: string;
-  text: string;
-  who: "client" | "team" | "system";
-  hours: number;
-}
-
 /** Письма о том, что по проекту нужно действие (Issue #626). address: почта входа или null. */
 export interface MailNotify {
   available: boolean;
@@ -2024,7 +2028,6 @@ export interface MailNotify {
 
 export interface AdminAttention {
   counts_incomplete?: true;
-  queue?: AdminQueueItem[];
   exhausted?: { client_id: string; client_name: string; title: string; slug: string }[];
   publications: AdminAttentionPublication[];
   articles: AdminAttentionArticle[];
@@ -2042,8 +2045,8 @@ export interface AdminClientList {
   yandex_connected: number;
   /** Сколько клиентов подошло под поиск и фильтры (страница показывает часть). */
   matched: number;
-  /** По поиску, до фильтров: клиентов на каждом этапе, с проблемой, без почты. */
-  counts: Record<ClientStage, number> & { problem: number; no_email: number; dup: number };
+  /** views: по поиску; остальное по поиску внутри отбора: клиентов на каждом этапе, с проблемой, без почты. */
+  counts: Record<ClientStage, number> & { problem: number; no_email: number; dup: number; views: Record<ClientsView, number> };
   /** Кнопка «Переименовать slug» только у super_admin; решение всегда у сервера. */
   can_rename_slug: boolean;
   items: AdminClient[];

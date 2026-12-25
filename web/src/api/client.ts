@@ -249,7 +249,8 @@ import {
   type NotifyFrequency,
   type NotifyKind,
   type NotifyOverview,
-  type AdminQueueItem,
+  type AdminClientStall,
+  type ClientsView,
   type MailNotify,
   type NotifyPurpose,
   type Project,
@@ -1180,6 +1181,16 @@ function normalizeClientOwner(raw: unknown): AdminClientOwner | null {
   };
 }
 
+const STALL_WHO: AdminClientStall["who"][] = ["client", "team", "system"];
+const CLIENT_VIEWS: ClientsView[] = ["all", "mine", "stalls"];
+
+function normalizeStalls(raw: unknown): AdminClientStall[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((x) => {
+    const r = asObj(x), who = STALL_WHO.find((w) => w === r.who);
+    return str(r.step) && str(r.title) && who ? [{ step: str(r.step), title: str(r.title), text: str(r.text), who, hours: countOr0(r.hours) }] : [];
+  });
+}
+
 function normalizeAdminClient(x: unknown): AdminClient {
   const o = asObj(x);
   const YA = ["connected", "action_required", "revoked"];
@@ -1213,6 +1224,8 @@ function normalizeAdminClient(x: unknown): AdminClient {
     problem: o.problem === true,
     owner_state: OWNER_STATES.includes(o.owner_state as OwnerState) ? (o.owner_state as OwnerState) : o.owner ? emailState(asObj(o.owner).email_state, addr(asObj(o.owner).email)) : "absent",
     duplicates: Array.isArray(o.duplicates) ? o.duplicates.filter((d): d is string => typeof d === "string" && d !== "") : [],
+    summary: o.summary ? normalizeSites({ sites: [o.summary] })[0] ?? null : null,
+    stalls: normalizeStalls(o.stalls),
     site_off: normalizeSiteOff(o.site_off),
     publishing_paused: o.publishing_paused
       ? {
@@ -1239,6 +1252,7 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
       problem: countOr0(counts.problem),
       no_email: countOr0(counts.no_email),
       dup: countOr0(counts.dup),
+      views: Object.fromEntries(CLIENT_VIEWS.map((k) => [k, countOr0(asObj(counts.views ?? {})[k])])) as Record<ClientsView, number>,
     },
     can_rename_slug: r.can_rename_slug === true,
     items: r.items.map(normalizeAdminClient),
@@ -1927,15 +1941,6 @@ function normalizeBlogFile(raw: unknown): AdminBlogFile | null {
   };
 }
 
-const QUEUE_WHO: readonly AdminQueueItem["who"][] = ["client", "team", "system"];
-
-function normalizeQueueItem(raw: unknown): AdminQueueItem | null {
-  const r = asObj(raw);
-  const who = QUEUE_WHO.find((w) => w === r.who);
-  if (!str(r.client_id) || !str(r.step) || !str(r.title) || !who) return null;
-  return { client_id: str(r.client_id), client_name: str(r.client_name), site_url: strOrNull(r.site_url), step: str(r.step), title: str(r.title), text: str(r.text), who, hours: countOr0(r.hours) };
-}
-
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
   return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true, reports_on: r.reports_on === true };
@@ -1954,9 +1959,8 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const nonNullRows = <T,>(rows: unknown, one: (row: unknown) => T | null) => (Array.isArray(rows) ? rows.map(one).filter(nonNull) : []);
   const publications = nonNullRows(r.publications, normalizeAttentionPublication);
   const articles = nonNullRows(r.articles, normalizeAttentionArticle);
-  const queue = nonNullRows(r.queue, normalizeQueueItem);
   const files = nonNullRows(r.files, normalizeBlogFile);
-  const dropped = [[r.publications, publications], [r.articles, articles], [r.queue, queue], [r.files, files]]
+  const dropped = [[r.publications, publications], [r.articles, articles], [r.files, files]]
     .some(([from, to]) => from !== undefined && (!Array.isArray(from) || from.length !== (to as unknown[]).length));
   return {
     ...(dropped || !completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files"])
@@ -1964,7 +1968,6 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
     publications,
     articles,
     exhausted,
-    queue,
     files,
     counts: {
       unknown: countOr0(c.unknown),
@@ -4677,6 +4680,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const p = new URLSearchParams();
       if (query.offset && query.offset > 0) p.set("offset", String(Math.floor(query.offset)));
       if (query.q?.trim()) p.set("q", query.q.trim().slice(0, 100));
+      if (query.view && query.view !== "all") p.set("view", query.view);
       if (query.stage) p.set("stage", query.stage);
       if (query.problem) p.set("problem", "true");
       if (query.noEmail) p.set("no_email", "true");

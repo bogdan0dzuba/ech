@@ -1260,7 +1260,7 @@ export const scenarios = {
     await shot("32-admin-finance-operations");
   },
   async adminTablesWidths({ page, check, go, noYo }) {
-    // «Клиенты» (12 колонок) и «Оплаты клиентов»: на любой ширине окна без горизонтальной прокрутки рамки таблицы и без
+    // «Клиенты» и «Оплаты клиентов»: на любой ширине окна без горизонтальной прокрутки рамки таблицы и без
     // кнопок и подписей, вылезших за рамку; поля строки подписаны (карточки), шапка таблицы не показывается дважды.
     await go("/?mock=admin&mock_login=1");
     await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
@@ -1279,12 +1279,13 @@ export const scenarios = {
         const r = await page.evaluate(() => {
           const bad = [];
           let docOver = document.documentElement.scrollWidth - window.innerWidth;
-          for (const wrap of document.querySelectorAll(".table-wrap")) {
+          for (const wrap of document.querySelectorAll(".table-wrap, article.site-row")) {
             const wr = wrap.getBoundingClientRect();
+            const edge = wrap.matches("article") ? 6 : 1; // кнопки-ссылки строки сдвинуты влево на свой отступ
             if (wrap.scrollWidth > wrap.clientWidth + 1) bad.push(`рамка прокручивается ${wrap.scrollWidth} > ${wrap.clientWidth}`);
             for (const el of wrap.querySelectorAll("button, a, input, td")) {
               const e = el.getBoundingClientRect();
-              if (e.width > 0 && (e.right > wr.right + 1 || e.left < wr.left - 1)) bad.push(`${(el.textContent || el.tagName).trim().slice(0, 30)} вышло за рамку на ${Math.round(e.right - wr.right)} px`);
+              if (e.width > 0 && (e.right > wr.right + 1 || e.left < wr.left - edge)) bad.push(`${(el.textContent || el.tagName).trim().slice(0, 30)} вышло за рамку на ${Math.round(e.right - wr.right)} px`);
             }
           }
           const labels = [...document.querySelectorAll("table.t-cards td")].filter((td) => !td.getAttribute("data-label")).length;
@@ -1298,53 +1299,19 @@ export const scenarios = {
     }
   },
   async adminClients({ page, check, go, noYo, shot }) {
-    // «Клиенты» (18.12.2026): список с почтой владельца, этапом и источниками, поиск и фильтры, карточка клиента.
+    // «Клиенты» (18.12.2026): список с почтой владельца, поиск и фильтры, карточка клиента.
     // На любой ширине без горизонтальной прокрутки страницы и без элементов, вышедших за рамку.
     await go("/?mock=admin&mock_login=1");
     await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
     // Крупно в строке домен, он у дублей один: строку находим по имени проекта рядом
-    const clientRow = (name) => page.locator("tr", { hasText: name }).locator("a.cl-name");
+    const clientRow = (name) => page.locator("article.site-row", { hasText: name }).locator("a.cl-name");
     await go("/admin/clients?tab=all");
     await clientRow("ВентПром (демо)").waitFor();
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в списке видна почта владельца");
     // состояния почты владельца (решение 949): не указана, ждет кода, только из Яндекс ID
-    check((await page.getByText("Почта не указана").count()) >= 1, "у клиента без почты так и написано");
-    check((await page.getByText("Почта ждет подтверждения").count()) >= 1, "почта ждет кода из письма");
-    check(await page.getByText("oleg.flowers@yandex.example").first().isVisible(), "адрес из Яндекс ID виден");
-    check((await page.getByText("из Яндекс ID").count()) >= 1, "адрес из Яндекс ID подписан как неподтвержденный");
+    check((await page.getByText(/почта ждет подтверждения/i).count()) >= 1, "почта ждет кода из письма");
+    check(await page.getByText(/oleg\.flowers@yandex\.example \(из Яндекс ID\)/).first().isVisible(), "адрес из Яндекс ID виден и подписан");
     check((await page.getByText("Возможный дубль").count()) >= 2, "оба клиента с одним сайтом помечены");
-    // решение 946: Метрика без визитов в окне анализа нейтральна, нажатием (и с телефона) видны причина, дата, действие
-    const chip = page.getByRole("button", { name: "Яндекс Метрика: Подключено, визитов за период нет" }).first();
-    check((await chip.count()) >= 1, "состояние источника словами для чтения с экрана");
-    await chip.click();
-    const pop = page.getByRole("group", { name: "Яндекс Метрика: Подключено, визитов за период нет" }).first();
-    await pop.waitFor();
-    check((await pop.textContent()).includes("Последняя проверка данных"), "в окошке значка дата последней проверки");
-    await shot("clients-source-pop");
-    await page.keyboard.press("Escape");
-    // каждый значок: окошко в пределах экрана и не дает рамке таблицы прокрутки вбок (приемка PR 946, С1)
-    const chips = page.locator("button.cl-chip");
-    const n = await chips.count();
-    for (let i = 0; i < n; i++) {
-      const c = chips.nth(i);
-      await c.scrollIntoViewIfNeeded();
-      await c.click();
-      const id = await c.getAttribute("aria-controls");
-      const p = page.locator(`[id="${id}"]`);
-      await p.waitFor();
-      const r = await page.evaluate((pid) => {
-        const el = document.getElementById(pid);
-        const b = el.getBoundingClientRect();
-        const wraps = [...document.querySelectorAll(".table-wrap")].map((w) => w.scrollWidth - w.clientWidth);
-        return { left: b.left, right: b.right, vw: document.documentElement.clientWidth, over: Math.max(0, ...wraps), doc: document.documentElement.scrollWidth - document.documentElement.clientWidth };
-      }, id);
-      const name = await c.getAttribute("aria-label");
-      check(r.left >= 0 && r.right <= r.vw + 1, `окошко значка ${i + 1} (${name}) в пределах экрана: ${Math.round(r.left)}..${Math.round(r.right)} из ${r.vw}`);
-      check(r.over <= 1, `окошко значка ${i + 1} (${name}) дает рамке таблицы прокрутку вбок на ${r.over} px`);
-      check(r.doc <= 1, `окошко значка ${i + 1} (${name}) дает странице прокрутку вбок на ${r.doc} px`);
-      await page.keyboard.press("Escape");
-    }
-    await page.keyboard.press("Escape");
     await shot("clients-list");
     // поиск по почте оставляет одного клиента, счетчики и сброс работают
     const search = page.getByRole("searchbox");
@@ -1378,7 +1345,7 @@ export const scenarios = {
     check(await page.getByRole("list", { name: "Что мешает сейчас" }).isVisible(), "ход работы: что мешает сейчас");
     check(await page.getByText(/Сделано шагов: \d+ из \d+/).isVisible(), "ход работы: сколько шагов сделано");
     await page.getByText("Все шаги", { exact: true }).click();
-    check(await page.getByLabel("Шаги").getByText("Пакет назначен").isVisible(), "ход работы: шаги по порядку");
+    check(await page.getByLabel("Шаги").getByText("Тариф назначен").isVisible(), "ход работы: шаги по порядку");
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в карточке видна почта владельца");
     check(await page.getByText("Публикация статей не подключена").first().isVisible(), "следующее действие названо словами");
     // в демо у ВентПрома Google подключен (решение 946: GSC выбран, GA4 нет): пояснение про числа есть, GA4 нейтрально
@@ -1399,12 +1366,13 @@ export const scenarios = {
         const r = await page.evaluate(() => {
           const bad = [];
           const over = document.documentElement.scrollWidth - window.innerWidth;
-          for (const box of document.querySelectorAll(".table-wrap, .sec")) {
+          for (const box of document.querySelectorAll(".table-wrap, .sec, article.site-row")) {
             const b = box.getBoundingClientRect();
+            const edge = box.matches("article") ? 6 : 1; // кнопки-ссылки строки сдвинуты влево на свой отступ, чтобы текст стоял по краю
             if (box.scrollWidth > box.clientWidth + 1) bad.push(`рамка прокручивается ${box.scrollWidth} > ${box.clientWidth}`);
             for (const el of box.querySelectorAll("button, a, input, select")) {
               const e = el.getBoundingClientRect();
-              if (e.width > 0 && (e.right > b.right + 1 || e.left < b.left - 1)) bad.push(`${(el.textContent || el.tagName).trim().slice(0, 30)} вышло за рамку`);
+              if (e.width > 0 && (e.right > b.right + 1 || e.left < b.left - edge)) bad.push(`${(el.textContent || el.tagName).trim().slice(0, 30)} вышло за рамку`);
             }
           }
           return { over, bad };

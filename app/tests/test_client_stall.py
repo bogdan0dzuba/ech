@@ -64,13 +64,13 @@ def test_team_after_24h_client_after_72h_once_per_reason(web, db, gw, monkeypatc
     go(box, T0 + timedelta(hours=25))  # пакет за командой: порог 24 часа; сайт и анкета за клиентом еще ждут
     assert len(box.sent) == 1
     text = box.sent[0]
-    assert slug in text and "«Пакет назначен», за Echo AI, 25 ч" in text and "Нет тарифа" in text
+    assert slug in text and "«Тариф назначен», за Echo AI, 25 ч" in text and "Нет тарифа" in text
     assert "«Сайт добавлен»" not in text and "Секретная" not in text and "@" not in text
     go(box, T0 + timedelta(hours=30))
     assert len(box.sent) == 1  # одна причина: одно сообщение
     go(box, T0 + timedelta(hours=73))
     assert len(box.sent) == 2 and "«Сайт добавлен», ждем клиента, 3 дн." in box.sent[1]
-    assert "«Пакет назначен»" not in box.sent[1]
+    assert "«Тариф назначен»" not in box.sent[1]
     go(box, T0 + timedelta(days=10))
     assert len(box.sent) == 2
 

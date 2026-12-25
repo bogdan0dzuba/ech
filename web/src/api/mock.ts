@@ -177,6 +177,7 @@ import {
   type AuditQuery,
   type AdminClient,
   type AdminClientCard,
+  type AdminClientStall,
   type ClientContacts,
   type ClientProgress,
   type ClientProgressStep,
@@ -400,7 +401,7 @@ interface State {
   /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
   teamId?: string | null;
   extraProjects: { id: string; name: string; site_url: string | null }[];
-  /** Выбранный проект: "c1" это «ВентПром», остальные из extraProjects. */
+  /** Выбранный проект: MAIN_ID это «ВентПром», остальные из extraProjects. */
   currentProject: string;
   /** Переименованный первый проект. */
   projectNames?: { c1?: string };
@@ -983,7 +984,7 @@ function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
   const left = v.review.topics.filter((t) => t.rule_decision === "check" && !t.review).length;
   const raw: Omit<AdminStrategyStep, "state">[] = [
     v.month_articles_source === "none"
-      ? { key: "tariff", title: "Тариф и объем", done: false, who: "admin", text: "Нет тарифа: план не строится. Тариф назначает раздел «Финансы».", action: "month_override", at: null }
+      ? { key: "tariff", title: "Тариф и объем", done: false, who: "admin", text: "Нет тарифа: план не строится. Назначьте тариф вверху карточки клиента.", action: "month_override", at: null }
       : { key: "tariff", title: "Тариф и объем", done: true, who: null, text: `${v.month_articles} статей в месяц.`, action: "month_override", at: null },
     { key: "brief", title: "Облачный бриф", done: true, who: null, text: "Облачный бриф одобрен.", action: null, at: null },
     { key: "site", title: "Анализ сайта", done: true, who: null, text: "Список страниц сайта собран.", action: null, at: null },
@@ -1127,7 +1128,7 @@ function initial(scenario: MockScenario): State {
     notifyChats: notifyChatsInitial(scenario),
     notifyPending: null,
     extraProjects: [],
-    currentProject: "c1",
+    currentProject: MAIN_ID,
   };
 }
 
@@ -1512,6 +1513,9 @@ const DEMO_SITES: Omit<SiteSummary, "id">[] = [
   demoFacts(demoSite("stopped", "paused", "on", "off", "on"), 30, 150, 0),
 ];
 
+/** Свой проект демо-кабинета: тот же «ВентПром», что в списке клиентов. */
+const MAIN_ID = "c2";
+
 function demoPromotion(state: string | null, role: Project["role"], current: boolean): Project["promotion"] {
   if (state === "enabled" || state === "finishing") return role === "owner" ? state : undefined;
   if (state === "scheduled" || state === "paused" || state === "setup" || state === "awaiting_payment" || state === "completed") {
@@ -1580,7 +1584,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   // Демо экрана кода: до верного кода админ видит только его (admin_mfa verify).
   let codeNeeded = params.get("mock_mfa") === "verify";
   if (params.get("mock_team") === "1") state.teamId = "team-demo";
-  state.currentProject ??= "c1";
+  state.currentProject ??= MAIN_ID;
   state.account ??= { email: null, yandexLinked: true };
   state.pendingEmail ??= null;
   state.google ??= null;
@@ -1730,6 +1734,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       owner: { name: "Олег", email: null, email_state: "yandex_only", yandex_email: "oleg.flowers@yandex.example", login_methods: ["yandex"], is_staff: false, members: 1 }, last_activity_at: "2026-12-18T08:00:00Z", plan: null, stage: "registered",
       sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, source_details: NO_DETAILS, publish: null, ready: false, problem: false, owner_state: "yandex_only", duplicates: [] },
   ];
+  /** Что стоит у клиентов: самое давнее первым. */
+  const DEMO_STALLS: Record<string, AdminClientStall[]> = {
+    c3: [
+      { step: "published", title: "Статьи выходят на сайте", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 },
+      { step: "topics", title: "Темы статей выбраны", text: "Подберите темы статей.", who: "team", hours: 30 },
+    ],
+    c2: [{ step: "strategy", title: "Стратегия согласована", text: "Стратегия ждет ответа клиента.", who: "client", hours: 20 }],
+  };
   const demoContacts: Record<string, ClientContacts> = {
     c2: { name: "Сергей (директор, демо)", email: "office@ventprom.example", phone: "+7 000 555-01-23", updated_at: "2026-12-11T09:00:00Z" },
   };
@@ -2276,14 +2288,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async me(): Promise<Me | null> {
       await delay(120);
       if (!state.signedIn) return null;
-      const main = { id: "c1", name: state.projectNames?.c1 ?? "ВентПром", site_url: state.site?.url ?? null };
+      const main = { id: MAIN_ID, name: state.projectNames?.c1 ?? "ВентПром", site_url: state.site?.url ?? null };
       const all = [main, ...state.extraProjects];
       const now = all.find((p) => p.id === state.currentProject) ?? main;
       const role = state.scenario === "member" ? "member" : "owner";
       const promotion = demoPromotion(params.get("mock_promotion"), role, now.id === main.id);
       const team = state.scenario === "admin" || state.scenario === "staff" ? state.teamId : null;
       const projects: Project[] = all.map((p) => ({
-        id: p.id, name: p.name, slug: p.id === "c1" ? "ventprom" : p.id, role, site_url: p.site_url,
+        id: p.id, name: p.name, slug: p.id === MAIN_ID ? "ventprom" : p.id, role, site_url: p.site_url,
         current: p.id === now.id, ...(team === p.id ? { team_shared: true } : {}),
         ...(p.id === main.id && promotion ? { promotion } : {}),
       }));
@@ -2295,7 +2307,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           { id: "test-demo", name: "Проба", slug: "test-demo", site_url: "https://test.example", role: "owner", test: true, current: false });
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
-        client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
+        client: { id: now.id, name: now.name, slug: now.id === MAIN_ID ? "ventprom" : now.id, site_off: now.id === MAIN_ID ? siteOff : null },
         projects,
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
@@ -2306,7 +2318,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         google_site_add: state.googleMode === "add",
         google_offered: state.googleMode === "off" ? [] : state.googleMode === "gsc" ? ["gsc"] : ["gsc", "ga4"],
         google_capabilities: googleCapabilities(state.google),
-        site: now.id === "c1" ? (state.site ? { ...state.site, repo_kept: repoAccess.status !== "none" } : null) : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
+        site: now.id === MAIN_ID ? (state.site ? { ...state.site, repo_kept: repoAccess.status !== "none" } : null) : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
@@ -2516,7 +2528,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const clean = name.trim();
       if (!clean || clean.length > 200) throw new ApiRequestError("bad_name", 422);
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
-      if (id === "c1") (state.projectNames ??= {}).c1 = clean;
+      if (id === MAIN_ID) (state.projectNames ??= {}).c1 = clean;
       else {
         const p = state.extraProjects.find((x) => x.id === id);
         if (!p) throw new ApiRequestError("project_not_found", 404);
@@ -2583,11 +2595,6 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         articles: demoAttentionArticles,
         files: demoBlogFiles,
         exhausted: [],
-        queue: [
-          { client_id: "demo-queue", client_name: "Кухни на заказ", site_url: "https://kuhni.example", step: "published", title: "Статьи выходят на сайте", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 },
-          { client_id: "demo-queue", client_name: "Кухни на заказ", site_url: "https://kuhni.example", step: "topics", title: "Темы статей выбраны", text: "Подберите темы статей.", who: "team", hours: 30 },
-          { client_id: "c1", client_name: "ВентПром", site_url: "https://ventprom.example", step: "strategy", title: "Стратегия согласована", text: "Стратегия ждет ответа клиента.", who: "client", hours: 20 },
-        ],
         counts: {
           unknown: c("unknown").length,
           unknown_needs_human: c("unknown").filter((p) => p.needs_human).length,
@@ -2982,18 +2989,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getAccessLink() {
       need();
-      const siteUrl = state.currentProject && state.currentProject !== "c1" ? state.extraProjects.find((p) => p.id === state.currentProject)?.site_url : state.site?.url;
+      const siteUrl = state.currentProject && state.currentProject !== MAIN_ID ? state.extraProjects.find((p) => p.id === state.currentProject)?.site_url : state.site?.url;
       const domain = siteUrl ? new URL(siteUrl).hostname : "";
-      return accessLinks.get(state.currentProject ?? "c1") ?? { active: false, domain, yandex: "missing", google: "missing", telegram: "missing", wordpress: "missing", reasons: { yandex: null, google: null }, expires_at: null };
+      return accessLinks.get(state.currentProject ?? MAIN_ID) ?? { active: false, domain, yandex: "missing", google: "missing", telegram: "missing", wordpress: "missing", reasons: { yandex: null, google: null }, expires_at: null };
     },
     async issueAccessLink(domain, _link, _forget, setup) {
       need();
-      const siteUrl = state.currentProject && state.currentProject !== "c1" ? state.extraProjects.find((p) => p.id === state.currentProject)?.site_url : state.site?.url;
+      const siteUrl = state.currentProject && state.currentProject !== MAIN_ID ? state.extraProjects.find((p) => p.id === state.currentProject)?.site_url : state.site?.url;
       if (!siteUrl || new URL(siteUrl).hostname !== domain) throw new ApiRequestError("site_changed", 409);
       const result: import("./types").AccessLink = { active: true, domain, yandex: "pending", google: "pending", telegram: "pending", wordpress: "pending", reasons: { yandex: null, google: null }, expires_at: new Date(Date.now() + 7 * 86400000).toISOString() };
-      accessLinks.set(state.currentProject ?? "c1", result);
+      accessLinks.set(state.currentProject ?? MAIN_ID, result);
       if (setup && setupDemo.status === "off") setupDemo = { ...setupDemo, status: "active", actions: setup.actions, checks: 0 };
-      return { ...result, url: `https://api.echo-ai.tech/access-link#demo-${encodeURIComponent(state.currentProject ?? "c1")}` };
+      return { ...result, url: `https://api.echo-ai.tech/access-link#demo-${encodeURIComponent(state.currentProject ?? MAIN_ID)}` };
     },
     async addAccessBlog() {
       need();
@@ -3001,7 +3008,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async revokeAccessLink(domain) {
       need();
-      accessLinks.delete(state.currentProject ?? "c1");
+      accessLinks.delete(state.currentProject ?? MAIN_ID);
       return { active: false, domain, yandex: "missing", google: "missing", telegram: "missing", wordpress: "missing", reasons: { yandex: null, google: null }, expires_at: null };
     },
     async getProbe() {
@@ -3231,7 +3238,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(100);
       // демо: у клиента с числами есть начатый пакет (для сверки блока «Ваш пакет и ход работы» на Главной); у нового клиента тарифа нет
-      const id = state.currentProject ?? "c1";
+      const id = state.currentProject ?? MAIN_ID;
       if (!demoPackages[id] && ["connected", "expired", "failing"].includes(state.scenario)) {
         const started = new Date(Date.now() - 18 * 86_400_000).toISOString().slice(0, 10);
         demoPackages[id] = [{ id: "k0", title: "Рост", articles_per_month: 4, term_months: 6, started_on: started, opening_balance: 0, closed: false, closed_reason: null, plan_id: "p2" }];
@@ -3452,7 +3459,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSiteSetup(): Promise<SiteSetup | null> {
       need();
       await delay(80);
-      return setupView(state.site, state.connection.status === "connected", accessLinks.get(state.currentProject ?? "c1")?.active === true);
+      return setupView(state.site, state.connection.status === "connected", accessLinks.get(state.currentProject ?? MAIN_ID)?.active === true);
     },
     async startSiteSetup(_version: string, actions: string[]): Promise<SiteSetup | null> {
       need();
@@ -4772,16 +4779,28 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listClients(query = {}): Promise<AdminClientList> {
       await delay(150);
       needAdmin();
+      const own = ((await this.me()) as Me).projects ?? [];
+      const summaries = await this.sitesOverview().catch(() => null);
+      const summary = (c: AdminClient): SiteSummary | null => summaries && (summaries.find((x) => x.id === c.id)
+        ?? withPackage({ id: c.id, ...(!c.site_url ? demoSite("act", "add_site", "off", "off", "off") : c.yandex ? demoSite("run", "wait_first_data", "wait", "off", "on") : demoSite("act", "ask_access", "off", "off", "off")) }));
+      const all: AdminClient[] = [...demoClients, ...own.filter((p) => !demoClients.some((c) => c.id === p.id)).map((p): AdminClient => ({
+        ...demoClients[2], id: p.id, name: p.name, slug: `c-demo-${p.id}`, site_url: p.site_url, duplicates: [], plan: null, test: p.test === true, created_at: "2026-12-05T09:00:00Z", problem: false,
+        owner: { ...demoClients[1].owner!, name: p.lead ?? "Иван Петров", is_staff: true }, ...(demoSiteRow(p.id) ? { stage: demoClient(p.id)!.stage } : {}),
+      }))].map((c) => ({ ...c, summary: summary(c), stalls: DEMO_STALLS[c.id] ?? [] }));
       const q = (query.q ?? "").trim().toLowerCase();
-      const hit = demoClients.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? "", c.owner?.name ?? "", demoContacts[c.id]?.name ?? "", demoContacts[c.id]?.email ?? "", demoContacts[c.id]?.phone ?? ""].some((t) => t.toLowerCase().includes(q)));
-      const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length, dup: hit.filter((c) => (c.duplicates?.length ?? 0) > 0).length };
+      const found = all.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? "", c.owner?.name ?? "", demoContacts[c.id]?.name ?? "", demoContacts[c.id]?.email ?? "", demoContacts[c.id]?.phone ?? ""].some((t) => t.toLowerCase().includes(q)));
+      const mine = found.filter((c) => own.some((p) => p.id === c.id && p.role !== "team_viewer")), stalls = found.filter((c) => (c.stalls?.length ?? 0) > 0);
+      const hit = query.view === "mine" ? mine : query.view === "stalls" ? stalls : found;
+      const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length, dup: hit.filter((c) => (c.duplicates?.length ?? 0) > 0).length,
+        views: { all: found.length, mine: mine.length, stalls: stalls.length } };
       for (const c of hit) counts[c.stage] += 1;
       const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email) && (!query.dup || (c.duplicates?.length ?? 0) > 0));
-      const key = (c: AdminClient): string | null => (query.sort === "name" ? c.name.toLowerCase() : query.sort === "email" ? (c.owner?.email ?? null) : query.sort === "activity" ? c.last_activity_at : c.created_at);
+      const key = (c: (typeof all)[number]): string | null => (query.sort === "name" ? c.name.toLowerCase() : query.sort === "email" ? (c.owner?.email ?? null) : query.sort === "activity" ? c.last_activity_at
+        : query.sort === "waiting" ? String(100_000 - (c.stalls?.[0]?.hours ?? 0)) : c.created_at);
       const sign = query.dir === "asc" ? 1 : -1;
       const have = rows.filter((c) => key(c) !== null).sort((a, b) => sign * String(key(a)).localeCompare(String(key(b))));
-      const sorted = [...have, ...rows.filter((c) => key(c) === null)];
-      return { total: demoClients.length, new: 1, with_site: 2, yandex_connected: 1, matched: sorted.length, counts, can_rename_slug: state.scenario === "admin", items: sorted.slice(query.offset ?? 0, (query.offset ?? 0) + 100).map((c) => ({ ...c })) };
+      const sorted = [...have, ...rows.filter((c) => key(c) === null)].sort((a, b) => Number(a.test === true) - Number(b.test === true));
+      return { total: all.length, new: 1, with_site: all.filter((c) => c.site_url).length, yandex_connected: 1, matched: sorted.length, counts, can_rename_slug: state.scenario === "admin", items: sorted.slice(query.offset ?? 0, (query.offset ?? 0) + 100) };
     },
     async getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile> {
       await delay(120);
@@ -5289,7 +5308,7 @@ function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
     hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
     analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Яндекс не подключен.", hasSite ? [] : ["Сайт добавлен"]),
     step("company", "Информация о компании подтверждена", "blocked", "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» (блок «Бриф для ИИ-автора»). При прежней анкете это «Бриф о компании». Команда также может одобрить бриф в карточке клиента."),
-    step("package", "Пакет назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
+    step("package", "Тариф назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
     step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),
     step("published", "Статьи выходят на сайте", "wait", null, "", ["Статьи подготовлены"]),
   ];

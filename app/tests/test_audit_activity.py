@@ -364,7 +364,7 @@ def test_offer_compares_now_and_with_us(draw):
     out = draw()
     assert "Мы нашли немного ваших публикаций" in out and "Посты во ВКонтакте, Дзене и Threads мы не считали" in out
     assert "Последняя: 20.12.2026" in out and "@lead" in out
-    assert "90 публикаций" in out and "до 30" not in out and "до 90" not in out and "4 500 – 7 800 просмотров в месяц" in out and "а не обещание" in out
+    assert "+90 публикаций" in out and "+30 статей" in out and out.count("+30 анонсов") == 2 and "до 30" not in out and "до 90" not in out and "4 500 – 7 800 просмотров в месяц" in out and "а не обещание" in out
     assert "видов ошибок 2, предупреждений 3" in out and "Мест в поиске и ответов нейросетей в этом файле нет" in out
 
 
@@ -413,12 +413,12 @@ def test_offer_survives_foreign_host(draw):
 
 @pytest.mark.parametrize("vk, linked, said, not_said", [
     ({"status": "ok", "d30": 0, "whole": True, "quiet": True, "name": "lead", "last": "2026-02-03", "members": 1250}, True,
-     ["Площадки у вас есть, но не все работают", "Во ВКонтакте (vk.com/lead) последняя запись от имени сообщества была 03.02.2026", "Остальное обновляется: статьи на сайте, Telegram.", "vk.com/lead, от имени сообщества: нет записей, последняя 03.02.2026. Подписчиков: 1 250"], []),
+     ["Площадки у вас есть, но не все работают", "Во ВКонтакте (vk.com/lead) последняя запись от имени сообщества была 03.02.2026", "Остальное обновляется: статьи на сайте, Telegram.", "vk.com/lead, записей от имени сообщества: нет, последняя 03.02.2026. Подписчиков: 1 250"], []),
     ({"status": "ok", "d30": 0, "whole": True, "quiet": True, "name": "lead", "last": None, "members": None}, True, ["Во ВКонтакте (vk.com/lead) записей от имени сообщества нет."], ["Подписчиков", "совсем", "она молчит", "статья в день"]),
     ({"status": "ok", "d30": 0, "whole": True, "quiet": False, "name": "lead", "last": None, "members": None}, True,
-     ["vk.com/lead, от имени сообщества: нет записей"], ["не все работают", "тишину"]),
+     ["vk.com/lead, записей от имени сообщества: нет"], ["не все работают", "тишину"]),
     ({"status": "ok", "d30": 2, "whole": True, "name": "lead", "last": "2026-12-20", "members": 5}, True, ["2, последняя 20.12.2026", "Посты в Дзене и Threads мы не считали"], ["не все работают"]),
-    ({"status": "ok", "d30": 0, "whole": False, "name": "lead", "last": "2026-02-03", "members": 5}, True, ["vk.com/lead, от имени сообщества: не нашли, последняя"], ["не все работают"]),
+    ({"status": "ok", "d30": 0, "whole": False, "name": "lead", "last": "2026-02-03", "members": 5}, True, ["vk.com/lead, записей от имени сообщества: не нашли, последняя"], ["не все работают"]),
     ({"status": "no_key"}, True, ["Ссылка есть, записи не считали"], ["не все работают"]),
     ({"status": "not_group"}, True, ["сообщества по ней не нашли"], []),
     ({"status": "closed", "name": "lead"}, True, ["записи закрыты"], []),
@@ -437,3 +437,17 @@ def test_silent_channel_is_not_the_whole_company(draw):
     assert "Остальное обновляется: статьи на сайте, Telegram." in busy and "В тарифе на 30 статей" in busy
     quiet = draw(articles={**ARTICLES, "d30": 0}, telegram={**CHANNEL, "d30": 0, "whole": True}, vk=vk)
     assert "не все работают" in quiet and "Остальное обновляется" not in quiet
+
+
+@pytest.mark.parametrize("site, channel, vk_posts, busy", [
+    (5, 0, 31, "ВКонтакте 31, статей на сайте 5"), (0, 0, 8, "ВКонтакте 8, статей на сайте ни одной"),
+    (5, 20, 31, "Telegram 20, ВКонтакте 31"), (1, 7, 0, None), (11, 0, 31, None),
+])
+def test_busy_channel_needs_articles(draw, site, channel, vk_posts, busy):
+    """Канал живой: «30 постов» ему не новость, говорим о статьях."""
+    vk = {"status": "ok", "d30": vk_posts, "whole": True, "quiet": False, "name": "lead", "last": "2026-12-24", "members": 5}
+    telegram = {**CHANNEL, "d30": channel} if channel else {"status": "none"}
+    out = draw(articles={**ARTICLES, "d30": site}, telegram=telegram, vk=vk)
+    assert ("Каналы вы ведете, а статей на сайте нашли мало" in out) is bool(busy) and (busy or "") in out
+    assert ("Записей во ВКонтакте за 30 дней" in out) is not bool(channel)
+    assert not draw(articles=None, telegram=telegram, vk=vk).count("статей на сайте нашли мало")  # дат нет: не знаем

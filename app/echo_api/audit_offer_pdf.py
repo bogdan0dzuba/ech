@@ -55,7 +55,10 @@ def _article_card(a: dict | None, checked: int) -> tuple[str, str, str]:
     return _least(a["d90"], a["whole"] and a["d90"]), ARTICLES, note if a["whole"] else note + ". Среди %d проверенных страниц" % checked
 
 
-def _tg_card(tg: dict) -> tuple[str, str, str]:
+def _channel_card(tg: dict, vk: dict) -> tuple[str, str, str]:
+    """Telegram, а если его не прочитали, живой ВКонтакте: «нет данных» рядом с живым сообществом сбивает."""
+    if tg.get("status") != "ok" and vk.get("status") == "ok":
+        return _least(vk["d30"], vk["whole"]), "Записей во ВКонтакте за 30 дней", "vk.com/%s, от имени сообщества" % vk["name"]
     name = "Постов в Telegram за 30 дней"
     if tg.get("status") == "ok":
         return _least(tg["d30"], tg["whole"]), name, "Канал @%s, последний пост: %s" % (tg["channel"], _short(tg["last"]))
@@ -79,9 +82,9 @@ def _vk_now(vk: dict, link: bool | None) -> str:
         return {"closed": "vk.com/%s: записи закрыты" % vk.get("name"), "deleted": "vk.com/%s: сообщество удалено или заблокировано" % vk.get("name"),
                 "not_group": "Ссылка есть, сообщества по ней не нашли"}.get(
             vk.get("status", ""), UNKNOWN if link is None else "Ссылка есть, записи не считали" if link else "На главной не нашли")
-    said = _least(vk["d30"], vk["whole"]) if vk["d30"] or not vk["whole"] else "Нет записей"
+    said = _least(vk["d30"], vk["whole"]) if vk["d30"] or not vk["whole"] else "Нет"
     people = "" if vk.get("members") is None else ". Подписчиков: %s" % _num(vk["members"])
-    return "vk.com/%s, от имени сообщества: " % vk["name"] + said[0].lower() + said[1:] + (", последняя %s" % _short(vk["last"]) if vk["last"] else "") + people
+    return "vk.com/%s, записей от имени сообщества: " % vk["name"] + said[0].lower() + said[1:] + (", последняя %s" % _short(vk["last"]) if vk["last"] else "") + people
 
 
 def _verdict(a: dict | None, tg: dict, vk: dict) -> tuple[str, str]:
@@ -97,6 +100,12 @@ def _verdict(a: dict | None, tg: dict, vk: dict) -> tuple[str, str]:
     if not known:
         return ("Ваших публикаций мы не увидели", "Ни дат статей на сайте, ни открытых постов найти не удалось. Возможно, вы "
                 "пишете там, куда мы не заглянули: ответьте тому, кто прислал отчет, посмотрим вместе.")
+    channels = [(name, x["d30"]) for name, x in (("Telegram", tg), ("ВКонтакте", vk)) if x.get("status") == "ok"]
+    if a and sum(n for _name, n in channels) >= max(8, 3 * a["d30"]):
+        return ("Каналы вы ведете, а статей на сайте нашли мало",
+                "За 30 дней нашли: %s, статей на сайте %s. Канал читают подписчики. Новый покупатель сначала спрашивает у поиска и "
+                "нейросети, а они отвечают по страницам сайтов. Мы пишем %d статей в месяц, и каждая дает готовый анонс для канала." % (
+                    ", ".join("%s %s" % (name, _num(n)) for name, n in channels if n), _num(a["d30"]) if a["d30"] else "ни одной", PER_MONTH))
     if sum(known) < 8:
         return ("Мы нашли немного ваших публикаций",
                 "Посты %s мы не считали. Поиск и нейросети отвечают покупателям по тем материалам, которые "
@@ -141,28 +150,28 @@ def render(host: str, checked_at: str | None, activity: dict | None, counts: dic
     seen = (activity or {}).get("platforms") or {}
     dzen, threads = (UNKNOWN if seen.get(k) is None else "Ссылка есть" if seen[k] else "На главной не нашли"
                          for k in ("dzen", "threads"))
-    rows = [("Статьи с датой на сайте", now_site, "%d статей" % PER_MONTH), ("Telegram-канал", now_tg, "%d постов" % PER_MONTH),
-            ("ВКонтакте", _vk_now(vk, seen.get("vk")), "%d постов" % PER_MONTH),
+    rows = [("Статьи с датой на сайте", now_site, "+%d статей" % PER_MONTH), ("Telegram-канал", now_tg, "+%d анонсов" % PER_MONTH),
+            ("ВКонтакте", _vk_now(vk, seen.get("vk")), "+%d анонсов" % PER_MONTH),
             ("Дзен", dzen, LATER), ("Threads", threads, LATER)]
     sections = [
         ("Главный вывод", [
             Paragraph(_t(head), H1),
             Paragraph("Посмотрели на %s глазами покупателя: что вы публикуете на сайте и в каналах.%s" % (_t(host), base._valid(checked_at)), LEAD),
-            base._cards([_article_card(a, checked), _tg_card(tg)]),
+            base._cards([_article_card(a, checked), _channel_card(tg, vk)]),
             _box([Paragraph("Что это значит", H2), Paragraph(_t(text), BODY)]), Spacer(1, 12),
             _box([Paragraph("Видят ли вас нейросети", H2),
                   Paragraph("Мест в поиске и ответов нейросетей в этом файле нет. Их показывает подробный отчет: какие компании "
                             "советует нейросеть Яндекса на вопросы ваших покупателей, на каких вы местах в Яндексе и на какие темы у вас "
                             "нет статьи. Попросите его у того, кто прислал этот файл.", BODY)])]),
         ("Публикации", [
-            Paragraph("Сколько сейчас и сколько будет с нами", H1),
-            Paragraph("Слева то, что нашли сейчас. Справа темп, в котором работаем мы.", LEAD),
-            base._table(("Площадка", "Сейчас за 30 дней", "С Echo AI за 30 дней"),
+            Paragraph("Сколько сейчас и сколько добавим мы", H1),
+            Paragraph("Слева то, что нашли сейчас. Справа то, что добавим мы к вашим публикациям.", LEAD),
+            base._table(("Площадка", "Сейчас за 30 дней", "Echo AI добавит за 30 дней"),
                         [[Paragraph(_t(x), CELL_B), Paragraph(_t(y), CELL), base._tone(z, "ok") if z != LATER else Paragraph(z, SMALL)] for x, y, z in
-                         [*rows, ("Всего", "", "%d публикаций" % (PER_MONTH * sum(z != LATER for _x, _y, z in rows)))]], (0.3, 0.35, 0.35)),
+                         [*rows, ("Всего", "", "+%d публикаций" % (PER_MONTH * sum(z != LATER for _x, _y, z in rows)))]], (0.3, 0.35, 0.35)),
             Spacer(1, 14), *_forecast(tg), Spacer(1, 6),
             Paragraph("Посещаемость чужого сайта снаружи не видна, поэтому охвата статей здесь нет: покажем его по вашей Метрике после "
-                      "подключения. Темп указан для тарифа на 30 статей в месяц, посты выходят в каналы, которые вы подключите.", SMALL)]),
+                      "подключения. Число указано для тарифа на 30 статей в месяц: анонс каждой статьи выходит в каналы, которые вы подключите.", SMALL)]),
         ("Как мы поможем", [
             Paragraph("Берем это на себя", H1), Paragraph("От вас нужны доступы и ответы о ваших услугах и ценах.", LEAD),
             base._table(("Шаг", "Что вы получаете"), [[Paragraph("%d. %s" % (n, _t(x)), CELL_B), Paragraph(_t(y), CELL)]

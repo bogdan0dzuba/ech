@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { waitFor, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -296,11 +296,18 @@ describe("вышедшие материалы", () => {
       expect(document.querySelector(".arow")!.textContent).toMatch(/8,1/);
     });
 
-    it("Яндекс не собирается: причина вместо чисел", async () => {
-      show(list, { google: "ok", yandex: "not_collected", min_age_days: 14, items: [item()] });
+    it("Яндекс не собирается: переключателя нет, колонки и итоги названы Google, состояние в поиске Яндекса осталось", async () => {
+      show(list, { google: "ok", yandex: "not_collected", min_age_days: 14, items: [item()] }, vi.fn().mockResolvedValue({ ...card(), results: { ...card().results, google: "ok", yandex: "not_collected" } }));
       await screen.findByText("Расчет воздухообмена");
-      await userEvent.click(screen.getByRole("button", { name: "Яндекс" }));
-      expect(await screen.findByText(/Яндекс: сбор еще не включен\. Чисел по этой системе пока нет/)).toBeTruthy();
+      await waitFor(() => expect(tile("impressions")).toContain("Показы Google"));
+      expect(screen.queryByRole("group", { name: "Система поиска" })).toBeNull();
+      expect(tile("yandex-index")).toContain("В поиске Яндекса");
+      expect([...document.querySelectorAll(".arow-head span")].map((e) => e.textContent)).toEqual(["Статья", "В Яндексе", "Показы Google", "Переходы Google", "Позиция Google", ""]);
+      expect([...document.querySelectorAll(".arow-line .arow-cell")].map((e) => e.getAttribute("data-label"))).toEqual(["В Яндексе", "Показы Google", "Переходы Google", "Позиция Google"]);
+      await userEvent.click(screen.getByRole("button", { name: /Подробнее/ }));
+      await screen.findByRole("region", { name: "В поиске: показы и переходы" });
+      expect(screen.queryByRole("group", { name: "Система поиска" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Яндекс" })).toBeNull();
     });
 
     it("нет результатов по статье и сбой загрузки результатов не прячут сам список", async () => {

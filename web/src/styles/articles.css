@@ -55,7 +55,9 @@ a.place-tag:hover { text-decoration: underline; }
 .alist-empty { padding: 20px 18px; }
 
 .arows { list-style: none; margin: 0; padding: 0; }
-.arow-head, .arow-line { display: grid; grid-template-columns: minmax(0, 1fr) 130px 92px 92px 76px 112px; gap: 10px 14px; align-items: start; padding: 12px 18px; }
+.acard .acard-table thead th { white-space: normal; }
+.acard .acard-table tbody th .block { overflow-wrap: normal; word-break: normal; }
+.arow-head, .arow-line { display: grid; grid-template-columns: minmax(0, 1fr) 130px 100px 112px 100px 112px; gap: 10px 14px; align-items: start; padding: 12px 18px; }
 .arow-head { font-size: 12px; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--line); background: var(--surface-2); padding-top: 8px; padding-bottom: 8px; }
 .arow-head .num, .arow .num { text-align: right; font-variant-numeric: tabular-nums; }
 .arow { border-top: 1px solid var(--line); }

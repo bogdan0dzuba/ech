@@ -439,15 +439,18 @@ def test_silent_channel_is_not_the_whole_company(draw):
     assert "не все работают" in quiet and "Остальное обновляется" not in quiet
 
 
-@pytest.mark.parametrize("site, channel, vk_posts, busy", [
-    (5, 0, 31, "ВКонтакте 31, статей на сайте 5"), (0, 0, 8, "ВКонтакте 8, статей на сайте ни одной"),
-    (5, 20, 31, "Telegram 20, ВКонтакте 31"), (1, 7, 0, None), (11, 0, 31, None),
+@pytest.mark.parametrize("site, whole, channel, vk_posts, busy", [
+    (5, True, 0, 31, "За 30 дней записей во ВКонтакте: 31, статей с датой на сайте: 5."),
+    (5, False, 0, 31, "статей с датой на сайте: не меньше 5."),
+    (0, False, 0, 8, "статей с датой на сайте: не нашли."),
+    (10, True, 0, 30, "статей с датой на сайте: 10."), (10, True, 0, 29, None), (11, True, 0, 90, None),
+    (5, True, 20, 31, "записей в Telegram: 20, записей во ВКонтакте: 31"), (1, True, 7, 0, None),
 ])
-def test_busy_channel_needs_articles(draw, site, channel, vk_posts, busy):
-    """Канал живой: «30 постов» ему не новость, говорим о статьях."""
+def test_busy_channel_needs_articles(draw, site, whole, channel, vk_posts, busy):
+    """Канал живой: «30 постов» ему не новость, говорим о статьях. Прочитали не все: число «не меньше»."""
     vk = {"status": "ok", "d30": vk_posts, "whole": True, "quiet": False, "name": "lead", "last": "2026-12-24", "members": 5}
     telegram = {**CHANNEL, "d30": channel} if channel else {"status": "none"}
-    out = draw(articles={**ARTICLES, "d30": site}, telegram=telegram, vk=vk)
-    assert ("Каналы вы ведете, а статей на сайте нашли мало" in out) is bool(busy) and (busy or "") in out
-    assert ("Записей во ВКонтакте за 30 дней" in out) is not bool(channel)
-    assert not draw(articles=None, telegram=telegram, vk=vk).count("статей на сайте нашли мало")  # дат нет: не знаем
+    out = draw(articles={**ARTICLES, "d30": site, "whole": whole}, telegram=telegram, vk=vk)
+    assert ("свежих статей на сайте нашли мало" in out) is bool(busy) and (busy or "") in out, out
+    assert ("Записей во ВКонтакте за 30 дней" in out) is (not channel)
+    assert "нашли мало" not in draw(articles=None, telegram=telegram, vk=vk)  # дат нет: не знаем

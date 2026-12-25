@@ -56,8 +56,8 @@ def _article_card(a: dict | None, checked: int) -> tuple[str, str, str]:
 
 
 def _channel_card(tg: dict, vk: dict) -> tuple[str, str, str]:
-    """Telegram, а если его не прочитали, живой ВКонтакте: «нет данных» рядом с живым сообществом сбивает."""
-    if tg.get("status") != "ok" and vk.get("status") == "ok":
+    """Telegram, а если его не прочитали, ВКонтакте: «нет данных» рядом с живым сообществом сбивает."""
+    if tg.get("status") != "ok" and vk.get("status") == "ok" and vk["d30"]:
         return _least(vk["d30"], vk["whole"]), "Записей во ВКонтакте за 30 дней", "vk.com/%s, от имени сообщества" % vk["name"]
     name = "Постов в Telegram за 30 дней"
     if tg.get("status") == "ok":
@@ -100,12 +100,14 @@ def _verdict(a: dict | None, tg: dict, vk: dict) -> tuple[str, str]:
     if not known:
         return ("Ваших публикаций мы не увидели", "Ни дат статей на сайте, ни открытых постов найти не удалось. Возможно, вы "
                 "пишете там, куда мы не заглянули: ответьте тому, кто прислал отчет, посмотрим вместе.")
-    channels = [(name, x["d30"]) for name, x in (("Telegram", tg), ("ВКонтакте", vk)) if x.get("status") == "ok"]
-    if a and sum(n for _name, n in channels) >= max(8, 3 * a["d30"]):
-        return ("Каналы вы ведете, а статей на сайте нашли мало",
-                "За 30 дней нашли: %s, статей на сайте %s. Канал читают подписчики. Новый покупатель сначала спрашивает у поиска и "
-                "нейросети, а они отвечают по страницам сайтов. Мы пишем %d статей в месяц, и каждая дает готовый анонс для канала." % (
-                    ", ".join("%s %s" % (name, _num(n)) for name, n in channels if n), _num(a["d30"]) if a["d30"] else "ни одной", PER_MONTH))
+    channels = [(name, x) for name, x in (("в Telegram", tg), ("во ВКонтакте", vk)) if x.get("status") == "ok" and x["d30"]]
+    if a and a["d30"] <= PER_MONTH // 3 and sum(x["d30"] for _name, x in channels) >= max(8, 3 * a["d30"]):
+        found = [("записей %s" % name, _least(x["d30"], x["whole"])) for name, x in channels]
+        found.append(("статей с датой на сайте", _least(a["d30"], a["whole"] and a["d30"])))
+        return ("Каналы вы ведете, а свежих статей на сайте нашли мало",
+                "За 30 дней %s. Канал читают в основном подписчики. Новый покупатель часто начинает с поиска или вопроса нейросети, и "
+                "там нужны страницы вашего сайта. В тарифе на %d статей в месяц каждая статья дает и готовый анонс для канала." % (
+                    ", ".join("%s: %s" % (name, n[0].lower() + n[1:]) for name, n in found), PER_MONTH))
     if sum(known) < 8:
         return ("Мы нашли немного ваших публикаций",
                 "Посты %s мы не считали. Поиск и нейросети отвечают покупателям по тем материалам, которые "

@@ -5,7 +5,7 @@ Echo AI сам меняет `title` и `description` в файле уже выш
 репозиторий сайта, слияние, проверка живой страницы, откат.
 
 Правила:
-- Включена вместе с подключением репозитория у всех (_by_connection, решения 1638 и __PR__). Выключенное человеком само
+- Включена вместе с подключением репозитория у всех (_by_connection, решения 1638 и 1639). Выключенное человеком само
   не включается: снова включает кнопка (page_edit_setting, версии OWNER_VERSIONS).
 - Правку согласует человек: владелец проекта или, если владелец это разрешил (staff_allowed), сотрудник Echo AI из
   админки. Согласие привязано к предпросмотру (preview_sha) и к версии файла (before_blob): файл изменился до согласия,
@@ -293,7 +293,7 @@ def _choice(db: Session, site_id) -> PageEditSetting | None:
 
 def _by_connection(db: Session, site_id) -> bool:
     """Правка включена вместе с подключением репозитория (решение 1638), с каким бы текстом его ни подключили: прежним
-    клиентам ее включил владелец Echo AI (решение __PR__)."""
+    клиентам ее включил владелец Echo AI (решение 1639)."""
     client_id = db.scalar(select(Site.client_id).where(Site.id == site_id))
     row = repo_access.get(db, client_id) if client_id is not None else None
     return row is not None and row.status != "revoked"

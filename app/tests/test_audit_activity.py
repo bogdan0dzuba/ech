@@ -290,7 +290,7 @@ def test_missing_platform_is_said_only_after_the_whole_home_page():
 @pytest.mark.parametrize("links, names", [
     (["https://vk.com/Lead?from=site", "https://m.vk.com/lead/", "https://vk.com/wall-1_2", "https://t.me/lead"], ["lead"]),
     (["https://vk.com/write-123", "https://vk.com/im?a=1&sel=-45", "https://vk.com/club7"], ["club123", "club45", "club7"]),
-    ([None, "https://vk.com/share?url=1", "https://dzen.ru/lead", "https://vk.com/id5", "https://vk.com/write5"], []),
+    ([None, "https://vk.com/share?url=1", "https://dzen.ru/lead", "https://vk.com/id5", "https://vk.com/write5", "https://vk.com/blog"], []),
 ])
 def test_community_names_from_links(links, names):
     assert aa.vk_names(links) == names
@@ -308,6 +308,8 @@ def test_vk_goes_to_the_next_link_only_when_the_first_is_not_a_community():
 
     assert vk({"lead_ru": "ok"}) == {"status": "ok", "asked": ("lead_ru", DAY, 30, aa.MSK)}  # похожее на домен первым
     assert vk({"lead_ru": "not_group", "studio": "ok"})["asked"][0] == "studio"
+    noisy = lambda name, *_a: {"status": "not_group"} if name == "lead_ru" else {"status": "ok", "quiet": True}  # noqa: E731
+    assert aa.collect(crawled(home), None, DAY, noisy)["vk"]["quiet"] is False  # не первая ссылка: вдруг студия
     for own in ("no_data", "closed"):  # чужое вместо своего не ставим
         assert vk({"lead_ru": own})["asked"][0] == "lead_ru"
     assert vk({}) == {"status": "no_data"}  # сбой чтения не стирает статьи и Telegram
@@ -410,9 +412,11 @@ def test_offer_survives_foreign_host(draw):
 
 
 @pytest.mark.parametrize("vk, linked, said, not_said", [
-    ({"status": "ok", "d30": 0, "whole": True, "name": "lead", "last": "2026-02-03", "members": 1250}, True,
+    ({"status": "ok", "d30": 0, "whole": True, "quiet": True, "name": "lead", "last": "2026-02-03", "members": 1250}, True,
      ["Площадки у вас есть, но не все работают", "Во ВКонтакте (vk.com/lead) последняя запись от имени сообщества была 03.02.2026", "Остальное обновляется: статьи на сайте, Telegram.", "vk.com/lead, от имени сообщества: нет записей, последняя 03.02.2026. Подписчиков: 1 250"], []),
-    ({"status": "ok", "d30": 0, "whole": True, "name": "lead", "last": None, "members": None}, True, ["Во ВКонтакте (vk.com/lead) записей от имени сообщества нет."], ["Подписчиков", "совсем", "она молчит", "статья в день"]),
+    ({"status": "ok", "d30": 0, "whole": True, "quiet": True, "name": "lead", "last": None, "members": None}, True, ["Во ВКонтакте (vk.com/lead) записей от имени сообщества нет."], ["Подписчиков", "совсем", "она молчит", "статья в день"]),
+    ({"status": "ok", "d30": 0, "whole": True, "quiet": False, "name": "lead", "last": None, "members": None}, True,
+     ["vk.com/lead, от имени сообщества: нет записей"], ["не все работают", "тишину"]),
     ({"status": "ok", "d30": 2, "whole": True, "name": "lead", "last": "2026-12-20", "members": 5}, True, ["2, последняя 20.12.2026", "Посты в Дзене и Threads мы не считали"], ["не все работают"]),
     ({"status": "ok", "d30": 0, "whole": False, "name": "lead", "last": "2026-02-03", "members": 5}, True, ["vk.com/lead, от имени сообщества: не нашли, последняя"], ["не все работают"]),
     ({"status": "no_key"}, True, ["Ссылка есть, записи не считали"], ["не все работают"]),
@@ -428,7 +432,7 @@ def test_client_file_says_what_is_in_the_community(draw, vk, linked, said, not_s
 
 
 def test_silent_channel_is_not_the_whole_company(draw):
-    vk = {"status": "ok", "d30": 0, "whole": True, "name": "lead", "last": None, "members": None}
+    vk = {"status": "ok", "d30": 0, "whole": True, "quiet": True, "name": "lead", "last": None, "members": None}
     busy = draw(articles={**ARTICLES, "d30": 28}, telegram={**CHANNEL, "d30": 30}, vk=vk)
     assert "Остальное обновляется: статьи на сайте, Telegram." in busy and "В тарифе на 30 статей" in busy
     quiet = draw(articles={**ARTICLES, "d30": 0}, telegram={**CHANNEL, "d30": 0, "whole": True}, vk=vk)

@@ -66,10 +66,11 @@ def _tg_card(tg: dict) -> tuple[str, str, str]:
 
 def _silent(tg: dict, vk: dict) -> str:
     """Каналы, которые компания завела и забросила: по ним за 30 дней нет ни одной записи. Во ВКонтакте читаем записи
-    только от имени сообщества: администратор мог писать от себя, поэтому «записей нет» без этих слов не говорим."""
+    только от имени сообщества: администратор мог писать от себя, поэтому «записей нет» без этих слов не говорим,
+    а тишиной называем только стену, где нет свежих записей ни от кого (quiet)."""
     out = ["%s последняя запись%s была %s" % (name, whose, _short(x["last"])) if x["last"] else "%s записей%s нет" % (name, whose)
            for name, whose, x in (("в Telegram (@%s)" % tg.get("channel"), "", tg),
-                                  ("во ВКонтакте (vk.com/%s)" % vk.get("name"), " от имени сообщества", vk)) if x.get("status") == "ok" and x["whole"] and not x["d30"]]
+                                  ("во ВКонтакте (vk.com/%s)" % vk.get("name"), " от имени сообщества", vk)) if x.get("status") == "ok" and x["whole"] and not x["d30"] and x.get("quiet", x is not vk)]
     return ", ".join(out)
 
 

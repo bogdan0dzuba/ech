@@ -123,6 +123,24 @@ def _saved_key() -> str | None:
         return crypto.decrypt(row.key_enc, AAD_CLIENT, KIND, FIELD) if row is not None else None
 
 
+def _wall(key: str, number: int, whose: str, today: date, since: date, zone, transport, until):
+    """(ok, дни записей по порядку, дошли ли до начала месяца) или (no_key, closed, no_data; [], False)."""
+    ask = {"owner_id": "-%d" % number, "count": str(PAGE), "filter": whose}
+    wall, code = _call(key, "wall.get", ask, transport, until)
+    if code is not None:
+        return "no_key" if code in BAD_KEY else "closed" if code in CLOSED else "no_data", [], False
+    try:
+        items, total = wall["items"], int(wall["count"])
+        days = sorted(datetime.fromtimestamp(int(x["date"]), UTC).astimezone(zone).date() for x in items)
+        pinned = sum(1 for x in items if x.get("is_pinned"))
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError, OSError):
+        return "no_data", [], False
+    if days and days[-1] > today + timedelta(days=1) or total > 0 and not days:
+        return "no_data", [], False  # даты из будущего или записи не отданы: такому ответу не верим
+    # закрепленная запись стоит первой и бывает старой: по ней нельзя судить, дошли ли мы до начала месяца
+    return "ok", days, total <= len(items) or sum(d <= since for d in days) > pinned
+
+
 def activity(name: str, today: date, window: int, zone, until: float | None = None, transport=None) -> dict:
     """status: no_key (ключа нет или он отозван), not_group (человек или такого адреса нет), deleted,
     closed (записи закрыты), no_data (не ответил), ok. until: момент time.monotonic(), после которого не ждем."""
@@ -147,22 +165,14 @@ def activity(name: str, today: date, window: int, zone, until: float | None = No
         return {"status": "no_data"}
     if group.get("deactivated") or group.get("is_closed"):
         return {"status": "deleted" if group.get("deactivated") else "closed", "name": name}
-    ask = {"owner_id": "-%d" % number, "count": str(PAGE), "filter": "owner"}
-    wall, code = _call(key, "wall.get", ask, transport, until)
-    if code in BAD_KEY:
-        return {"status": "no_key"}
-    if code is not None:
-        return {"status": "closed" if code in CLOSED else "no_data", "name": name}
-    try:
-        items, total = wall["items"], int(wall["count"])
-        days = sorted(datetime.fromtimestamp(int(x["date"]), UTC).astimezone(zone).date() for x in items)
-        pinned = sum(1 for x in items if x.get("is_pinned"))
-    except (KeyError, TypeError, ValueError, OverflowError, AttributeError, OSError):
-        return {"status": "no_data", "name": name}
-    if days and days[-1] > today + timedelta(days=1) or total > 0 and not days:
-        return {"status": "no_data", "name": name}  # даты из будущего или записи не отданы: такому ответу не верим
     since, members = today - timedelta(days=window), group.get("members_count")
-    # закрепленная запись стоит первой и бывает старой: по ней нельзя судить, дошли ли мы до начала месяца
-    whole = total <= len(items) or sum(d <= since for d in days) > pinned
-    return {"status": "ok", "name": name, "d30": sum(d > since for d in days), "whole": whole,
+    said, days, whole = _wall(key, number, "owner", today, since, zone, transport, until)
+    if said != "ok":
+        return {"status": said} if said == "no_key" else {"status": said, "name": name}
+    fresh = sum(d > since for d in days)
+    quiet = whole and not fresh
+    if quiet:  # администратор мог писать от себя: «тишина» только тогда, когда свежих записей нет ни от кого
+        said, everyone, whole_ = _wall(key, number, "all", today, since, zone, transport, until)
+        quiet = said == "ok" and whole_ and not any(d > since for d in everyone)
+    return {"status": "ok", "name": name, "d30": fresh, "whole": whole, "quiet": quiet,
             "last": days[-1].isoformat() if days else None, "members": members if type(members) is int else None}

@@ -99,6 +99,9 @@ def platforms_of(links) -> list[str]:
 _VK_NAME = re.compile(r"(?:https?:)?//(?:www\.)?(?:%s)/(?:write-(\d+)|im\?(?:.*&)?sel=-(\d+)|([a-z0-9_.]+))" % _PLATFORMS[0][1], re.I)
 
 
+_VK_PAGES = frozenset(("about", "apps", "blog", "support", "rtrg", "terms", "privacy", "feed", "dev", "business"))  # самого ВКонтакте
+
+
 def vk_names(links) -> list[str]:
     """Адреса сообществ из ссылок. Кнопка «Написать» называет номер сообщества: это club<номер>."""
     out: list[str] = []
@@ -106,7 +109,7 @@ def vk_names(links) -> list[str]:
         found = _VK_NAME.match(href.strip()) if isinstance(href, str) and platforms_of([href]) == ["vk"] else None
         if found:
             name = found[3].lower() if found[3] else "club" + (found[1] or found[2])
-            if name not in out and not re.fullmatch(r"(?:id|write)\d+", name):  # это человек
+            if name not in out and name not in _VK_PAGES and not re.fullmatch(r"(?:id|write)\d+", name):  # это человек
                 out.append(name)
     return out[:20]
 
@@ -251,10 +254,11 @@ def _vk(names: list[str], url: str, today: date, read) -> dict:
     следующее бывает студии. Пропускаем только личные страницы."""
     out, until = {"status": "none"}, time.monotonic() + vk_reader.BUDGET
     try:
-        for name in _own_first(names, url):
+        for n, name in enumerate(_own_first(names, url)):
             out = read(name, today, WINDOWS[0], MSK, until)
             if out["status"] != "not_group":
-                break
+                # сообщество не по первой ссылке бывает студии: числа с его адресом покажем, вывода о тишине не делаем
+                return {**out, "quiet": False} if n and "quiet" in out else out
     except Exception:  # noqa: BLE001 - дополнение не должно стирать статьи и Telegram
         return {"status": "no_data"}
     return out

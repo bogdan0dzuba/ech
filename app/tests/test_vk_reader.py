@@ -31,7 +31,7 @@ def fake(group, wall):
     def handle(request):
         method = request.url.path.rpartition("/")[2]
         calls.append((method, dict(urllib.parse.parse_qsl(request.content.decode()))))
-        said = group if method == "groups.getById" else wall
+        said = group if method == "groups.getById" else wall(calls[-1][1]["filter"]) if callable(wall) else wall
         if type(said) is int:
             return httpx.Response(200, json={"error": {"error_code": said, "error_msg": KEY}})
         return httpx.Response(200, json={"response": said})
@@ -39,11 +39,15 @@ def fake(group, wall):
     return httpx.MockTransport(handle), calls
 
 
-def answer(*items, total=None, **group):
+def posts(*items, total=None):
     """items: (день, закреплена ли)."""
     rows = [{"is_pinned": int(p), "date": int(datetime.fromisoformat(d).replace(tzinfo=UTC).timestamp())}
             for d, p in items]
-    return fake({"groups": [{**GROUP, **group}]}, {"count": len(rows) if total is None else total, "items": rows})
+    return {"count": len(rows) if total is None else total, "items": rows}
+
+
+def answer(*items, total=None, **group):
+    return fake({"groups": [{**GROUP, **group}]}, posts(*items, total=total))
 
 
 def refused(code):
@@ -61,8 +65,8 @@ def read(transport, name="lead"):
 
 def test_posts_of_the_month_and_the_last_day(saved):
     transport, calls = answer(("2024-01-01T10:00", True), ("2026-12-24T22:30", False), ("2026-11-26T10:00", False),
-                              ("2026-11-20T10:00", False), total=900)
-    assert read(transport) == {"status": "ok", "name": "lead", "d30": 2, "whole": True,
+                              ("2026-11-25T10:00", False), total=900)
+    assert read(transport) == {"status": "ok", "name": "lead", "d30": 2, "whole": True, "quiet": False,
                                "last": "2026-12-25", "members": 1250}  # день по Москве
     assert calls[0][1]["group_id"] == "lead" and (calls[1][1]["owner_id"], calls[1][1]["filter"]) == ("-7", "owner")
     transport, calls = answer()
@@ -111,6 +115,21 @@ def test_time_for_vk_is_common_for_all_requests(saved, monkeypatch):
     monkeypatch.setattr(vk_reader, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(ticks))}))
     assert vk_reader.activity("lead", DAY, 30, audit_activity.MSK, None, drip) == {"status": "no_data"}
     assert len(seen) < 5
+
+
+@pytest.mark.parametrize("own, everyone, quiet", [
+    (posts(), posts(), True),
+    (posts(("2026-10-01T10:00", False)), posts(("2026-11-01T10:00", False), ("2026-10-01T10:00", False)), True),
+    (posts(), posts(("2026-12-24T10:00", False)), False),  # администратор пишет от себя: тишины нет
+    (posts(), 6, False), (posts(), [], False),  # не ответил: о тишине не говорим
+    (posts(), posts(("2024-01-01T10:00", True), total=900), False),  # прочитали не все
+    (posts(("2026-12-24T10:00", False)), 6, False),
+])
+def test_silence_means_no_posts_from_anyone(saved, own, everyone, quiet):
+    transport, calls = fake(ONE, lambda whose: {"owner": own, "all": everyone}[whose])
+    seen = read(transport)
+    assert (seen["status"], seen["quiet"], seen["whole"]) == ("ok", quiet, True)
+    assert len(calls) == (2 if seen["d30"] else 3)  # второй раз стену читаем, только когда своих записей нет
 
 
 def test_members_may_be_hidden(saved):

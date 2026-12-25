@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeAuditPage } from "../api/client";
 import { ApiRequestError, type Api, type AuditEntry } from "../api/types";
-import Audit, { detailText } from "./Audit";
+import Audit, { actionText, detailText } from "./Audit";
 
 const entry = (id: string, over: Partial<AuditEntry> = {}): AuditEntry => ({
   id,
@@ -66,8 +66,17 @@ describe("разбор ответа журнала", () => {
     expect(p.items[0].detail).toEqual({ k: null, l: [1, null], s: "v" });
     expect(() => normalizeAuditPage({})).toThrow();
   });
+  it("действие словами: известное, шаг раздела и незнакомое", () => {
+    expect(actionText("admin.enable")).toBe("Админу включен вход");
+    expect(actionText("page_edit.approved")).toBe("Правка страницы: approved");
+    expect(actionText("новое.действие")).toBe("новое.действие");
+    expect(detailText({ before: "suspended", after: null }, "client.status")).toBe("было: приостановлен; стало: статус не задан");
+  });
   it("detailText", () => {
     expect(detailText({})).toBe("нет данных");
     expect(detailText({ a: true, l: [], n: null })).toBe("a: да; l: пусто; n: нет данных");
+    expect(detailText({ before: "in_work", after: "done" }, "audit_lead.status")).toBe("было: в работе; стало: обработана");
+    expect(detailText({ added: ["finance"], removed: ["api"] }, "admin.sections")).toBe("открыто: ДДС и финансы; закрыто: API и интеграции");
+    expect(detailText({ added: ["новый_раздел"] }, "admin.sections")).toBe("открыто: новый_раздел");
   });
 });

@@ -194,8 +194,10 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
             <input id="bi-token" type="password" className="input" value={token} onChange={(e) => setToken(e.target.value)}
               autoComplete="new-password" spellCheck={false} data-lpignore="true" data-1p-ignore="true" aria-describedby="bi-token-h" />
             <span id="bi-token-h" className="hint">
-              Т-Бизнес, «Интеграции», T-API, «Выпустить токен». Отметьте только просмотр счетов и выписки, платежи не разрешайте.
-              {feed.server_ip && <> Банк спросит IP-адрес: впишите адрес сервера Echo AI <b>{feed.server_ip}</b>, а не свой.</>} Токен никому не пересылайте: вставьте только сюда.
+              <span>
+                Т-Бизнес, «Интеграции», T-API, «Выпустить токен». Отметьте только просмотр счетов и выписки, платежи не разрешайте.
+                {feed.server_ip && <> Банк спросит IP-адрес: впишите адрес сервера Echo AI <b>{feed.server_ip}</b>, а не свой.</>} Токен никому не пересылайте: вставьте только сюда.
+              </span>
             </span>
           </div>
           <div className="row">

@@ -85,10 +85,7 @@ export default function SiteEdit() {
 
   return (
     <>
-      <PageHead
-        title="Безопасная правка"
-        sub="Исправляем заголовок и краткое описание записей, опубликованных Echo AI на вашем сайте WordPress: только по вашему разрешению, с предпросмотром, проверкой после записи и откатом."
-      />
+      <PageHead title="Безопасная правка" />
       {view.status === "loading" && <LoadingBlock rows={4} />}
       {view.status === "error" && <ErrorState title="Не удалось загрузить страницу" hint={errorText(view.error)} onRetry={() => void load()} />}
       {data && (
@@ -126,8 +123,9 @@ export default function SiteEdit() {
               {!owner && <Banner kind="info">Включает и согласует правки только владелец клиента.</Banner>}
               {owner && !data.enabled && (
                 <div className="stack">
-                  <label className="row small">
-                    <input type="checkbox" checked={confirm} onChange={(e) => setAgreed(e.target.checked ? site : null)} /> Я разрешаю Echo AI менять на сайте {shown} заголовок и краткое описание записей, опубликованных Echo AI, после моего согласия на каждую правку
+                  <label className="check-row">
+                    <input type="checkbox" checked={confirm} onChange={(e) => setAgreed(e.target.checked ? site : null)} />
+                    <span>Я разрешаю Echo AI менять на сайте {shown} заголовок и краткое описание записей, опубликованных Echo AI, после моего согласия на каждую правку</span>
                   </label>
                   <div className="row">
                     <button className="btn primary" disabled={busy || !confirm} onClick={() => {

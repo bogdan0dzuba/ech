@@ -8,7 +8,7 @@ import { takeReturn, clearReturn } from "../auth/returnTo";
 import { SessionProvider, useSession } from "../auth/session";
 import AdminApp from "./AdminApp";
 import Team from "./Team";
-import { serverAllowlistText, teamErrorText } from "./teamModel";
+import { openedText, serverAllowlistText, teamErrorText } from "./teamModel";
 
 const FUTURE = () => new Date(Date.now() + 10 * 60_000).toISOString();
 
@@ -402,7 +402,7 @@ describe("экран «Команда»: регистрация", () => {
 
   it("режим задан на сервере: подпись и число логинов из настроек сервера", async () => {
     await show(makeApi({}, FUTURE(), { mode_source: "server", server_allowlist_count: 3 }));
-    expect(screen.getByText("Сейчас режим задан на сервере (ECHO_SIGNUP); выбор здесь его заменит.")).toBeTruthy();
+    expect(screen.getByText("Сейчас режим задан на сервере, выбор здесь его заменит.")).toBeTruthy();
     expect(screen.getByText("Еще 3 логина разрешены в настройках сервера.")).toBeTruthy();
   });
 
@@ -736,4 +736,11 @@ it("обязательная оплата исключает самостоят�
   expect(screen.queryByRole("radio", { name: "Открыта всем" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Добавить в список" })).toBeNull();
   expect(screen.getByRole("radio", { name: "Только суперадмин" })).toBeTruthy();
+});
+
+it("доступы видны в свернутой строке: закрытое не названо открытым", () => {
+  const all = [{ key: "clients", label: "Клиенты" }, { key: "finance", label: "ДДС и финансы" }];
+  expect(openedText(all, [])).toBe("Разделы не открыты");
+  expect(openedText(all, ["finance"])).toBe("Открыто: ДДС и финансы");
+  expect(openedText(all, ["clients", "finance"])).toBe("Открыты все разделы, которые можно выдать");
 });

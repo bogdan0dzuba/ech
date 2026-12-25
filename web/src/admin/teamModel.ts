@@ -19,7 +19,7 @@ export const SIGNUP_MODES: { mode: SignupMode; label: string; hint: string }[] =
   { mode: "open", label: "Открыта всем", hint: "Зарегистрироваться может любой человек с Яндекс ID или e-mail." },
 ];
 export const OPEN_WARNING = "Открывайте, когда готовы тексты согласия и оферты.";
-export const SERVER_SOURCE_TEXT = "Сейчас режим задан на сервере (ECHO_SIGNUP); выбор здесь его заменит.";
+export const SERVER_SOURCE_TEXT = "Сейчас режим задан на сервере, выбор здесь его заменит.";
 
 export const GRANTED_TEXT = "Права выданы, действуют сразу.";
 export const INVITED_TEXT = "Пользователя еще нет. Приглашение на 7 дней: права появятся при первом входе.";
@@ -131,3 +131,10 @@ export const GRANT_RESULT_UNKNOWN_TEXT = "Не удалось подтверди
 
 /** Свежий вход: fresh_until пуст или уже прошел. */
 export const needsReauth = (fresh: string | null) => fresh === null || !(Date.parse(fresh) > Date.now());
+
+/** Что открыто админу, одной строкой: в свернутом виде доступы видны без раскрытия. */
+export function openedText(grantable: { key: string; label: string }[], sections: string[]): string {
+  const open = grantable.filter((c) => sections.includes(c.key)).map((c) => c.label);
+  if (open.length === 0) return "Разделы не открыты";
+  return open.length === grantable.length ? "Открыты все разделы, которые можно выдать" : `Открыто: ${open.join(", ")}`;
+}

@@ -4,7 +4,9 @@
 сотруднику, разбор сообщения и доставка файла.
 
 - Чат привязывает сам сотрудник кодом `site-…` с экрана. Право (раздел «Клиенты», вход не отключен) сверяется на каждом
-  сообщении и еще раз перед отправкой файла. Группа, канал и чужой чат ничего не запускают.
+  сообщении и еще раз перед отправкой файла. Канал и чужой чат ничего не запускают.
+- В группе бот отвечает тому же сотруднику (автор сообщения и личный чат это один id), когда его упомянули или дали
+  команду, и присылает файл туда же. Остальным участникам молчит. В группу не пустили: файл придет в личный чат.
 - Просьба прислать отчет лежит в `staff_audit_send`: пока она не выполнена, второй такой же нет. Доставку зовет конец
   проверки (sales_audit.start), а потерянное при перезапуске и отложенное досылает echo-notify раз в 5 минут.
 - Команду в меню видит только чат сотрудника (setMyCommands с областью «один чат»), клиентам она не показана.
@@ -51,19 +53,22 @@ TEXT_HOW = ("Как получить диагностику сайта:\n"
             "1. Пришлите сюда адрес, например company.ru.\n"
             "2. Подождите несколько минут: бот проверит сайт и соберет отчет.\n"
             "3. Перешлите готовый PDF клиенту.\n\n"
-            "Подсказка всегда под рукой: кнопка «%s» внизу или команда /%s в меню." % (BUTTON, COMMAND))
+            "Подсказка всегда под рукой: кнопка «%s» внизу или команда /%s в меню.\n"
+            "Работает и в группе, где есть бот: упомяните его и напишите адрес." % (BUTTON, COMMAND))
 TEXT_OK = "Готово, диагностика подключена.\n\n" + TEXT_HOW
 TEXT_BAD = "Код не подошел или устарел. Получите новый: %s, «Подключить бота»." % WHERE
 TEXT_MOVED = ("Echo AI: диагностика сайтов теперь подключена к другому чату. Если это были не вы: %s, "
               "«Отключить бота», затем завершите чужие сеансы в настройках." % WHERE)
 TEXT_ASK = "Пришлите адрес сайта, например company.ru. Проверю его и пришлю PDF."
+TEXT_ASK_GROUP = "Напишите адрес сайта вместе с упоминанием: %s company.ru"
 TEXT_NO_SITE = "Не вижу адреса сайта. Пришлите его одним сообщением, например company.ru, без порта и логина."
 TEXT_MANY = "Вижу несколько адресов. Пришлите один: на каждый сайт свое сообщение."
 TEXT_NOT_LINKED = "Диагностика работает у сотрудников Echo AI. Подключить этот чат: %s, «Подключить бота»." % WHERE
 TEXT_CLOSED = "Диагностика вам больше не открыта: нужен доступ к разделу «Клиенты» админки Echo AI."
 TEXT_STATUS = "В этом чате работает диагностика сайтов: пришлите адрес, в ответ придет PDF. Отключить: %s." % WHERE
 TEXT_STARTED = "Проверяю %s. Обычно это несколько минут, PDF пришлю сюда."
-TEXT_READY = "%s проверяли только что, присылаю готовый отчет."
+TEXT_READY = "%s уже проверяли %s, присылаю готовый отчет. Если сайт с тех пор изменился, напишите: %s заново"
+TEXT_JUST = "%s проверяли только что, присылаю готовый отчет."
 TEXT_ALREADY = "%s уже в работе, PDF пришлю сюда."
 TEXT_BUSY = "Сейчас проверяется много сайтов. Пришлите адрес еще раз через несколько минут."
 TEXT_LIMIT_DOMAIN = "Этот сайт уже проверяли три раза за час. Пришлите адрес еще раз %s."
@@ -82,6 +87,7 @@ CAPTION = ("Диагностика сайта %s от Echo AI: наскольк�
 # Адрес внутри любого текста: пересланного сообщения, ссылки из браузера. Почта (…@site.ru) адресом сайта не считается.
 # Хвост ссылки пропускаем целиком: точки в нем (index.php, utm_source=ads.google.com) это не второй сайт.
 _SITE = re.compile(r"(?<![\w@.-])((?:https?://)?(?:[\w-]+\.)+([^\W\d_][\w-]+)(?![\w@+-])(?::\d+)?)(?:[/?#]\S*)?", re.I)
+_AGAIN = re.compile(r"\S+\s+заново[.!]?", re.I)  # «company.ru заново»: проверить, хотя готовый отчет есть
 # Русские слова через точку («ул.Ленина», «спасибо.Пока») не адрес: кириллица только у настоящих зон.
 FILE_ZONES = frozenset("pdf doc docx xls xlsx ppt pptx txt csv jpg jpeg png webp".split())  # «отчет.pdf» это имя файла
 CYRILLIC_ZONES = frozenset("рф рус дети москва онлайн сайт орг ком бел укр срб мкд мон бг қаз".split())
@@ -273,13 +279,40 @@ def on_text(db: Session, chat_id: int, message: str, command: bool = False) -> O
         return None
     if len(sites) != 1:
         return say(TEXT_MANY if sites else TEXT_NO_SITE)
-    return say(_request(db, person.id, sites[0]))
+    return say(_request(db, person.id, sites[0], bool(_AGAIN.fullmatch(message))))
 
 
-def _request(db: Session, user_id: uuid.UUID, site: str) -> str:
+def mentioned(message: str, bot: str) -> Optional[str]:
+    """Слова сообщения без упоминания бота или None, если бота не звали."""
+    rest, count = re.subn(r"(?<!\w)@%s(?!\w)" % re.escape(bot.lstrip("@")), " ", message, flags=re.I)
+    return rest.strip() if count else None
+
+
+def on_group(db: Session, message: dict, asked: str, bot: str, thread: Optional[int]) -> Optional[dict]:
+    """Бота позвали в группе: упоминанием или командой. Отвечаем только сотруднику с подключенным личным чатом (у
+    личного чата тот же id, что у человека), остальным молчим: в группе могут быть клиенты."""
+    sender = message.get("from")
+    user_id = sender.get("id") if isinstance(sender, dict) else None
+    if not isinstance(user_id, int) or isinstance(user_id, bool):
+        return None
+    person = _person(db, user_id)
+    if person is None or not allowed(db, person):
+        return None
+    sites, call = find_sites(asked), "@%s " % bot.lstrip("@")
+    if len(sites) != 1:
+        answer = TEXT_MANY if sites else TEXT_ASK_GROUP % call.strip()
+    else:
+        answer = _request(db, person.id, sites[0], bool(_AGAIN.fullmatch(asked)), (message["chat"]["id"], thread), call)
+    return {"text": answer, "reply_parameters": {"message_id": message.get("message_id"),
+                                                 "allow_sending_without_reply": True}}
+
+
+def _request(db: Session, user_id: uuid.UUID, site: str, again: bool,
+             place: tuple[Optional[int], Optional[int]] = (None, None), call: str = "") -> str:
     """Запустить проверку и записать просьбу. Своя сессия: sales_audit.start фиксирует и откатывает сам, а в сессии
-    webhook лежит отметка update_id. Сбой после старта повторит Telegram, и повтор найдет уже идущую проверку."""
-    from echo_api import sales_audit
+    webhook лежит отметка update_id. Сбой после старта повторит Telegram, и повтор найдет уже идущую проверку.
+    place: группа и тема, куда прислать; пусто: личный чат. Просили дважды: файл придет в последнее место."""
+    from echo_api import audit_sales_pdf, sales_audit
     from echo_api.database import session_factory
 
     wait = sales_audit.pdf_limiter.allow(str(user_id))
@@ -288,18 +321,29 @@ def _request(db: Session, user_id: uuid.UUID, site: str) -> str:
     with session_factory()() as own:
         user = own.get(AppUser, user_id)
         try:
-            report = sales_audit.start(own, user, site, audit_service.get_prober(), audit_service.get_runner())
+            report, _saved = sales_audit.start(own, user, site, audit_service.get_prober(), audit_service.get_runner(),
+                                               again)
         except AuditError as e:
             return _refusal(e)
         name, ready = audit_service.display_domain(report.host), report.status == "done"
-        fresh = own.execute(pg_insert(StaffAuditSend).values(id=uuid.uuid4(), report_id=report.id, user_id=user_id)
+        ended = report.finished_at or now()
+        seen, old = report.checked_at or ended, ended < now() - timedelta(seconds=audit_service.FRESH_SECONDS)
+        fresh = own.execute(pg_insert(StaffAuditSend).values(id=uuid.uuid4(), report_id=report.id, user_id=user_id,
+                                                               tg_chat_id=place[0], tg_thread_id=place[1])
                             .on_conflict_do_nothing().returning(StaffAuditSend.id)).first()
+        if fresh is None:
+            own.execute(update(StaffAuditSend)
+                        .where(StaffAuditSend.report_id == report.id, StaffAuditSend.user_id == user_id,
+                               StaffAuditSend.status == "pending")
+                        .values(tg_chat_id=place[0], tg_thread_id=place[1]))
         own.commit()
     # проверка могла кончиться раньше, чем записана просьба
     db.info.setdefault("after_commit", []).append(deliver_async)
     if fresh is None:
         return TEXT_ALREADY % name
-    return (TEXT_READY if ready else TEXT_STARTED) % name
+    if old:
+        return TEXT_READY % (name, seen.astimezone(audit_sales_pdf.MSK).strftime("%d.%m.%Y"), call + name)
+    return (TEXT_JUST if ready else TEXT_STARTED) % name
 
 
 def _later(seconds: int) -> str:
@@ -363,7 +407,8 @@ def _deliver_one(factory, telegram: TelegramApi, send_id: uuid.UUID) -> Optional
                              .where(StaffAuditSend.id == send_id, StaffAuditSend.status == "pending")
                              .values(status="sending", attempts=StaffAuditSend.attempts + 1, claimed_at=now())
                              .returning(StaffAuditSend.report_id, StaffAuditSend.user_id,
-                                        StaffAuditSend.attempts)).first()
+                                        StaffAuditSend.attempts, StaffAuditSend.tg_chat_id,
+                                        StaffAuditSend.tg_thread_id)).first()
         db.commit()
         if claimed is None:
             return None  # взял другой проход
@@ -373,28 +418,34 @@ def _deliver_one(factory, telegram: TelegramApi, send_id: uuid.UUID) -> Optional
             return None  # удалены вместе с просьбой
         if chat is None or chat.tg_chat_id is None or not allowed(db, user):
             return _finish(factory, send_id, claimed.attempts, "cancelled")
-        target, host = str(chat.tg_chat_id), report.host
+        group = claimed.tg_chat_id
+        target, host = str(group or chat.tg_chat_id), report.host
         name = audit_service.display_domain(host)
         content, problem = _content(db, user, report, name)
     # соединение с базой на время запроса к Telegram не держим
-    reply = _send(telegram, target, host, name, content, problem)
+    reply = _send(telegram, target, host, name, content, problem, claimed.tg_thread_id)
     if reply.kind == OK:
         return _finish(factory, send_id, claimed.attempts, "sent")
     revoked = reply.code == 401  # токен бота отозван: ждем новый, как у сводок
     if claimed.attempts < MAX_ATTEMPTS and (reply.kind != REJECTED or revoked):
         pause = REVOKED_AFTER if revoked else reply.retry_after or RETRY_AFTER
         return _finish(factory, send_id, claimed.attempts, "pending", now() + timedelta(seconds=pause))
+    if group is not None and claimed.attempts < MAX_ATTEMPTS:
+        # группа сменила id либо не принимает файл (бота убрали, нет права, тема закрыта): тогда в личный чат
+        _finish(factory, send_id, claimed.attempts, "pending", move=(reply.migrate_to_chat_id,))
+        return _deliver_one(factory, telegram, send_id)
     if content is not None and reply.code != 403:
         telegram.send_message(target, TEXT_NO_FILE % name)
     return _finish(factory, send_id, claimed.attempts, "failed")
 
 
-def _send(telegram: TelegramApi, chat: str, host: str, name: str, content: Optional[bytes], problem: str) -> Reply:
+def _send(telegram: TelegramApi, chat: str, host: str, name: str, content: Optional[bytes], problem: str,
+          thread: Optional[int] = None) -> Reply:
     if content is None:
-        return telegram.send_message(chat, problem)
+        return telegram.send_message(chat, problem, thread=thread)
     short = host.isascii() and "xn--" not in host and len(host) <= 80
     return telegram.send_document(chat, content, "audit-%s.pdf" % host if short else "echo-ai-audit.pdf",
-                                  "application/pdf", CAPTION % name[:200])
+                                  "application/pdf", CAPTION % name[:200], thread)
 
 
 def _content(db: Session, user: AppUser, report: AuditReport, name: str) -> tuple[Optional[bytes], str]:
@@ -412,10 +463,15 @@ def _content(db: Session, user: AppUser, report: AuditReport, name: str) -> tupl
         return None, TEXT_FAILED % name
 
 
-def _finish(factory, send_id: uuid.UUID, attempt: int, status: str, not_before: Optional[datetime] = None) -> str:
+def _finish(factory, send_id: uuid.UUID, attempt: int, status: str, not_before: Optional[datetime] = None,
+            move: Optional[tuple[Optional[int]]] = None) -> str:
+    """move: (новая группа,) или (None,), тогда файл уйдет в личный чат."""
+    values: dict[str, Any] = {"status": status, "not_before": not_before}
+    if move is not None:
+        values.update(tg_chat_id=move[0], tg_thread_id=None)
     with factory() as db, db.begin():
         db.execute(update(StaffAuditSend)
                    .where(StaffAuditSend.id == send_id, StaffAuditSend.status == "sending",
                           StaffAuditSend.attempts == attempt)
-                   .values(status=status, not_before=not_before))
+                   .values(**values))
     return "retry" if status == "pending" else status

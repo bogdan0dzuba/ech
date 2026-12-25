@@ -5,7 +5,7 @@
 - тело не больше 64 КБ; update_id пишется (ON CONFLICT DO NOTHING) в той же транзакции, что и обработка: сбой
   обработки откатывает отметку, Telegram повторит доставку; повтор уже принятого update_id ничего не делает;
 - ответ на команду уходит в теле ответа webhook (method sendMessage), исходящих запросов обработчик не делает;
-- в личном чате сотрудника адрес сайта запускает диагностику (notify.site_bot);
+- адрес сайта от сотрудника запускает диагностику (notify.site_bot): в личном чате или в группе с упоминанием бота;
 - остальные сообщения бот игнорирует: в группах он не шумит.
 """
 import hmac
@@ -289,14 +289,19 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
             tg_channel.redeem(db, code, chat_id, title, message["chat"].get("username"))
         return None
     found = _COMMAND.fullmatch(text.strip()) if isinstance(text, str) else None
+    thread = _thread(message, chat_type)
     if found is None:
-        ask = site_bot.on_text(db, chat_id, site_bot.words(message)) if chat_type == "private" else None
-        return _say(chat_id, ask) if ask else None
+        words = site_bot.words(message)
+        if chat_type == "private":
+            ask = site_bot.on_text(db, chat_id, words)
+        else:
+            called = None if channel else site_bot.mentioned(words, bot)
+            ask = site_bot.on_group(db, message, called, bot, thread) if called is not None else None
+        return _say(chat_id, ask, thread) if ask else None
     name, target, rest = found.group(1).lower(), found.group(2), (found.group(3) or "").strip()
     if target is not None and target.lower() != bot.lstrip("@").lower():
         return None  # команда другому боту в той же группе
     reply = None
-    thread = _thread(message, chat_type)
     if name == "start":
         reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "", thread)
     elif name == "help" and chat_type == "private":  # в группе /help чаще зовет другого бота
@@ -305,6 +310,8 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
             reply["text"] = site_bot.TEXT_HOW + "\n\n" + reply["text"]
     elif name == site_bot.COMMAND and chat_type == "private":
         reply = site_bot.on_text(db, chat_id, rest, command=True)
+    elif name == site_bot.COMMAND and not channel:
+        reply = site_bot.on_group(db, message, rest, bot, thread)
     elif name == "stop":
         since = _date(message)
         reply = _stop(db, chat_id, since, thread) if since is not None else None

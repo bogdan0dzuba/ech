@@ -1407,6 +1407,13 @@ export interface AuditQuery {
 }
 
 /** Аудит для продаж (раздел «clients»): проверка сайта потенциального клиента, которую запустил сотрудник. */
+export interface SiteAuditStart {
+  id: string;
+  domain: string;
+  /** Когда проверяли сайт, если отчет уже готов. null: проверка запущена. */
+  saved_at: string | null;
+}
+
 export interface SiteAudit {
   id: string;
   domain: string;
@@ -4820,8 +4827,9 @@ export interface Api {
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/site-audits (раздел «clients»): последние 100 проверок сотрудников. */
   listSiteAudits(): Promise<SiteAudit[]>;
-  /** POST /api/admin/site-audits: проверить сайт. Свежая проверка того же сайта повторно не запускается. */
-  startSiteAudit(url: string): Promise<void>;
+  /** POST /api/admin/site-audits: проверить сайт. Готовый отчет не старше месяца отдается вместо новой проверки;
+   *  again: проверить все равно (отчет моложе 15 минут вернется и тогда). */
+  startSiteAudit(url: string, again?: boolean): Promise<SiteAuditStart>;
   /** POST /api/admin/site-audits/{id}/pdf: отчет для отправки клиенту; скачивание пишется в журнал. */
   getSiteAuditPdf(id: string): Promise<Blob>;
   /** /api/admin/site-audits/bot: свой чат с ботом для диагностики. */

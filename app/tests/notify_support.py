@@ -211,9 +211,14 @@ def private_msg(uid, text, chat_id=555, mid=1, date=None):
                                 "from": {"id": chat_id, "first_name": "Имя", "username": "login"}})
 
 
-def group_msg(uid, text, chat_id=-777, title="Наша группа", kind="group", date=None):
-    return update(uid, message={"message_id": 1, "chat": {"id": chat_id, "type": kind, "title": title}, "text": text,
-                                "date": date or tg_now()})
+def group_msg(uid, text, chat_id=-777, title="Наша группа", kind="group", date=None, sender=None, thread=None):
+    message = {"message_id": 1, "chat": {"id": chat_id, "type": kind, "title": title}, "text": text,
+               "date": date or tg_now()}
+    if sender is not None:
+        message["from"] = {"id": sender, "first_name": "Имя"}
+    if thread is not None:
+        message.update(message_thread_id=thread, is_topic_message=True)
+    return update(uid, message=message)
 
 
 def channel_post(uid, text, chat_id=-1001234567890, title="Канал", date=None):

@@ -4319,12 +4319,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       for (const a of demoSiteAudits) if (a.status === "running") Object.assign(a, { status: "done", site_status: "ok", checked_at: NOW, pages_checked: null, pages_total: null, pdf: true });
       return shown;
     },
-    async startSiteAudit(url) {
+    async startSiteAudit(url, again = false) {
       needAdmin();
       await delay(120);
       const domain = url.replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase();
       if (!/^[^\s:@]+\.[^\s:@\d][^\s:@]*$/.test(domain)) throw new ApiRequestError("bad_url", 422);
-      demoSiteAudits.unshift({ id: `s${demoSiteAudits.length}`, domain, status: "running", site_status: null, by: "Вы", created_at: NOW, checked_at: null, pages_checked: 12, pages_total: 40, error: null, pdf: false });
+      const saved = demoSiteAudits.find((a) => a.domain === domain && a.pdf);
+      if (saved && !again) return { id: saved.id, domain, saved_at: saved.checked_at };
+      const id = `s${demoSiteAudits.length}`;
+      demoSiteAudits.unshift({ id, domain, status: "running", site_status: null, by: "Вы", created_at: NOW, checked_at: null, pages_checked: 12, pages_total: 40, error: null, pdf: false });
+      return { id, domain, saved_at: null };
     },
     async getSiteAuditPdf() {
       needAdmin();

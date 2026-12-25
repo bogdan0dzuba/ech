@@ -15,6 +15,8 @@ const row = (over: Partial<SiteAudit> = {}): SiteAudit => ({
   checked_at: "2026-12-24T15:01:00Z", pages_checked: null, pages_total: null, error: null, pdf: true, ...over,
 });
 
+const STARTED = { id: "r1", domain: "company.example", saved_at: null };
+
 function open(api: Partial<Api>) {
   return render(<ApiProvider api={api as Api}><MemoryRouter><SalesAudit /></MemoryRouter></ApiProvider>);
 }
@@ -29,7 +31,7 @@ describe("Аудит для продаж", () => {
       .mockResolvedValueOnce([row({ status: "running", site_status: null, pdf: false, pages_checked: 5, pages_total: 40 })])
       .mockRejectedValueOnce(new ApiRequestError("network", 0))
       .mockResolvedValue([row()]);
-    const startSiteAudit = vi.fn().mockResolvedValue(undefined);
+    const startSiteAudit = vi.fn().mockResolvedValue(STARTED);
     open({ listSiteAudits, startSiteAudit });
     await screen.findByText("Проверок пока нет");
     const button = screen.getByRole("button", { name: "Проверить сайт" }) as HTMLButtonElement;
@@ -37,7 +39,7 @@ describe("Аудит для продаж", () => {
     fireEvent.change(screen.getByLabelText("Сайт"), { target: { value: " company.example " } });
     fireEvent.click(button);
     await screen.findByText("Страниц: 5 из 40");
-    expect(startSiteAudit).toHaveBeenCalledWith("company.example");
+    expect(startSiteAudit).toHaveBeenCalledWith("company.example", false);
     expect((screen.getByLabelText("Сайт") as HTMLInputElement).value).toBe("");
     expect(screen.queryByRole("button", { name: /Скачать PDF/ })).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(3000));
@@ -67,7 +69,7 @@ describe("Аудит для продаж", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const listSiteAudits = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(new ApiRequestError("network", 0))
       .mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue([row()]);
-    open({ listSiteAudits, startSiteAudit: vi.fn().mockResolvedValue(undefined) });
+    open({ listSiteAudits, startSiteAudit: vi.fn().mockResolvedValue(STARTED) });
     await screen.findByText("Проверок пока нет");
     fireEvent.change(screen.getByLabelText("Сайт"), { target: { value: "company.example" } });
     fireEvent.click(screen.getByRole("button", { name: "Проверить сайт" }));
@@ -85,7 +87,7 @@ describe("Аудит для продаж", () => {
     const listSiteAudits = vi.fn().mockResolvedValueOnce([old])
       .mockImplementationOnce(() => new Promise<SiteAudit[]>((done) => { late = done; }))
       .mockResolvedValue([row({ id: "new", domain: "new.example", status: "queued", pdf: false }), old]);
-    open({ listSiteAudits, startSiteAudit: vi.fn().mockResolvedValue(undefined) });
+    open({ listSiteAudits, startSiteAudit: vi.fn().mockResolvedValue(STARTED) });
     await screen.findByText("old.example");
     await act(() => vi.advanceTimersByTimeAsync(3000));
     fireEvent.change(screen.getByLabelText("Сайт"), { target: { value: "new.example" } });
@@ -127,6 +129,31 @@ describe("Аудит для продаж", () => {
     expect(screen.queryByRole("button", { name: /Скачать PDF/ })).toBeNull();
   });
 
+  it("готовый отчет предлагает сразу, новую проверку только по кнопке", async () => {
+    const startSiteAudit = vi.fn().mockResolvedValueOnce({ id: "r7", domain: "company.example", saved_at: "2026-12-24T09:00:00Z" })
+      .mockResolvedValueOnce(STARTED).mockResolvedValue({ id: "r8", domain: "company.example", saved_at: "2026-12-25T09:00:00Z" });
+    const getSiteAuditPdf = vi.fn().mockResolvedValue(new Blob(["%PDF-"]));
+    open({ listSiteAudits: vi.fn().mockResolvedValue([]), startSiteAudit, getSiteAuditPdf });
+    const check = async () => {
+      fireEvent.change(await screen.findByLabelText("Сайт"), { target: { value: "http://company.example" } });
+      fireEvent.click(screen.getByRole("button", { name: "Проверить сайт" }));
+    };
+    await check();
+    await screen.findByText(/company\.example уже проверяли 24\.12\.2026/);
+    fireEvent.click(screen.getByRole("button", { name: "Скачать готовый PDF" }));
+    await waitFor(() => expect(getSiteAuditPdf).toHaveBeenCalledWith("r7"));
+    const again = screen.getByRole("button", { name: "Проверить заново" }) as HTMLButtonElement;
+    await waitFor(() => expect(again.disabled).toBe(false));
+    fireEvent.click(again);
+    await waitFor(() => expect(screen.queryByText(/уже проверяли/)).toBeNull());
+    expect(startSiteAudit).toHaveBeenLastCalledWith("http://company.example", true);
+    await waitFor(() => expect((screen.getByLabelText("Сайт") as HTMLInputElement).value).toBe(""));
+    await check();
+    fireEvent.click(await screen.findByRole("button", { name: "Проверить заново" }));
+    await screen.findByText(/проверяли меньше 15 минут назад/);
+    expect(screen.queryByRole("button", { name: "Проверить заново" })).toBeNull();
+  });
+
   it("закрытый раздел и сбой загрузки", async () => {
     open({ listSiteAudits: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
     await screen.findByText("Раздел закрыт");
@@ -145,6 +172,13 @@ describe("разбор ответа сервера", () => {
     expect(normalizeSiteAudits({ items: [{ id: "x", domain: "a.example", status: "новое", pdf: "да" }] })[0])
       .toMatchObject({ status: "failed", pdf: false, by: null, pages_checked: null });
     expect(() => normalizeSiteAudits({})).toThrow();
+  });
+
+  it("запуск проверки: ответ настоящего клиента", async () => {
+    const send = vi.fn(async () => new Response(JSON.stringify({ id: "r1", domain: "a.example", saved_at: "2026-12-24T09:00:00+00:00" }), { status: 200, headers: { "content-type": "application/json" } }));
+    const api = createHttpApi("https://api.example", send as unknown as typeof fetch);
+    expect(await api.startSiteAudit("a.example", true)).toEqual({ id: "r1", domain: "a.example", saved_at: "2026-12-24T09:00:00+00:00" });
+    expect(JSON.parse(String((send.mock.calls as unknown as [string, RequestInit][])[0][1].body))).toEqual({ url: "a.example", again: true });
   });
 
   it("вместо PDF пришло другое: файл не сохраняется", async () => {

@@ -1814,6 +1814,30 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     d.setUTCDate(Math.min(day, last));
     return d.toISOString().slice(0, 10);
   };
+  // Сайты из «Мои сайты» (p2, p3 и дальше) в demoClients не входят: карточку и тариф собираем из строки сводки
+  const demoSiteRow = (id: string) => {
+    const at = state.extraProjects.findIndex((x) => x.id === id);
+    return at < 0 ? null : { project: state.extraProjects[at], site: DEMO_SITES[at % DEMO_SITES.length] };
+  };
+  const demoClient = (id: string): AdminClient | undefined => {
+    const c = demoClients.find((x) => x.id === id), extra = c ? null : demoSiteRow(id);
+    if (!extra) return c;
+    const open = (demoPackages[id] ?? []).find((p) => !p.closed);
+    return { ...demoClients[2], id, name: extra.project.name, slug: `c-demo-${id}`, site_url: extra.project.site_url, yandex: null, stage: "site_added", publish: null, duplicates: [], plan: open ? { title: open.title } : null,
+      sources: { metrika: "off", webmaster: "off", gsc: "off", ga4: "off" }, source_details: NO_DETAILS };
+  };
+  const seedPackage = (id: string) => {
+    const plan = demoPackages[id] ? null : demoSiteRow(id)?.site.package;
+    if (plan) demoPackages[id] = [{ id: "k0", title: plan.title, articles_per_month: 10, term_months: 3, started_on: plan.started_on, ends_on: plan.ends_on, opening_balance: 0, closed: false, closed_reason: null, plan_id: "p1", kind: plan.kind, price_minor: null }];
+  };
+  /** Тариф строки «Мои сайты» после назначения, замены или снятия в окне тарифа. */
+  const withPackage = (row: SiteSummary): SiteSummary => {
+    if (!demoPackages[row.id]) return row;
+    const v = demoPackageView(row.id, true), p = v.package;
+    if (!p || !v.ends_on) return { ...row, package: null };
+    const left = Math.round((Date.parse(v.ends_on) - Date.parse(new Date().toISOString().slice(0, 10))) / 86_400_000) + 1;
+    return { ...row, package: { title: p.title, kind: p.kind ?? "paid", started_on: p.started_on, ends_on: v.ends_on, days_left: left, renew: left <= 14 } };
+  };
   const demoPackageView = (clientId: string, admin: boolean): PackageView => {
     const list = demoPackages[clientId] ?? [];
     const open = list.find((p) => !p.closed) ?? null;
@@ -2329,13 +2353,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       // подключенная в демо группа видна и в строке списка
       const bot = <T extends SiteSummary>(row: T): T => typeof state.reportGroups?.[row.id] === "string"
         ? { ...row, report: { auto: state.reportGroups[row.id] === "on", sent_at: null, problem: null } } : row;
-      return (me.projects ?? []).filter((p) => p.role !== "team_viewer" || p.lead).map((p) => bot(((): SiteSummary => {
+      return (me.projects ?? []).filter((p) => p.role !== "team_viewer" || p.lead).map((p) => withPackage(bot(((): SiteSummary => {
         if (p.lead) return { id: p.id, ...DEMO_SITES[0] };
         const other = state.extraProjects.findIndex((x) => x.id === p.id);
         if (!p.site_url) return { id: p.id, ...demoSite("act", "add_site", "off", "off", "off") };
         if (other >= 0) return { id: p.id, ...DEMO_SITES[other % DEMO_SITES.length] };
         return { id: p.id, ...(main ? demoFacts(demoSite("run", "ok", "on", google ? "on" : "off", "on"), 71, 820, 5.2) : demoSite("act", "ask_access", "off", "off", "off")) };
-      })()));
+      })())));
     },
     async siteSummary(id) {
       return (await this.sitesOverview()).find((x) => x.id === id) ?? null;
@@ -3261,11 +3285,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getClientPackage(clientId: string): Promise<PackageView> {
       needAdmin();
+      seedPackage(clientId);
       await delay(80);
       return demoPackageView(clientId, true);
     },
     async assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView> {
       needAdmin();
+      seedPackage(clientId);
       await delay(100);
       const plan = demoPlans.find((p) => p.id === body.plan_id);
       if (!plan) throw new ApiRequestError("plan_not_found", 404);
@@ -3290,6 +3316,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async endClientPackage(clientId: string): Promise<PackageView> {
       needAdmin();
+      seedPackage(clientId);
       await delay(100);
       const list = demoPackages[clientId] ?? [];
       if (!list.some((p) => !p.closed)) throw new ApiRequestError("no_package", 404);
@@ -3299,6 +3326,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async extendClientPackage(clientId: string, body: { months?: number; days?: number; until?: string }): Promise<PackageView> {
       needAdmin();
+      seedPackage(clientId);
       await delay(80);
       const open = (demoPackages[clientId] ?? []).find((p) => !p.closed);
       if (!open) throw new ApiRequestError("no_package", 404);
@@ -4735,7 +4763,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile> {
       await delay(120);
       needAdmin();
-      if (!demoClients.some((x) => x.id === clientId)) throw new ApiRequestError("not_found", 404);
+      if (!demoClient(clientId)) throw new ApiRequestError("not_found", 404);
       // Демо: «О компании» включено у первого клиента (ВентПром) в выбранном виде ?mock_company=, у остальных выключено.
       const s = clientId === demoClients[0]?.id ? demoGet() : "off";
       // Вне выключателя сервер отвечает 200 с enabled: false (решение 967, п. 12).
@@ -4786,7 +4814,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getClientOverview(clientId: string): Promise<AdminClientCard> {
       await delay(120);
       needAdmin();
-      const c = demoClients.find((x) => x.id === clientId);
+      seedPackage(clientId);
+      const c = demoClient(clientId);
       if (!c) throw new ApiRequestError("not_found", 404);
       const part = (key: string, title: string, status: string, observed: string | null, have: number, total: number) => ({ key, title, status, reason: null, observed_at: observed, have, total });
       return {

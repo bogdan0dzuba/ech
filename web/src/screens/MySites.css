@@ -125,6 +125,18 @@
   border-radius: var(--r-sm);
   background: var(--hover);
 }
+/* Окно тарифа под строкой: фон как у отчета, своей рамки нет */
+.my-sites .site-plan {
+  display: grid;
+  flex: 1 1 100%;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 1rem;
+  border-radius: var(--r-sm);
+  background: var(--hover);
+}
 .my-sites .site-report-lines {
   margin: 0;
   padding: 0;

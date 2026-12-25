@@ -8,7 +8,6 @@ import BaselinePanel, { baselineBadge } from "../Baseline";
 import BriefPublicPanel from "../BriefPublic";
 import ClientPagesPanel from "../ClientPages";
 import RepoFormatPanel from "../RepoFormat";
-import ServicePackagePanel from "../ServicePackage";
 import ServiceActivationPanel from "../ServiceActivation";
 import { SlugCell } from "../SlugCell";
 import StrategyTopicsPanel from "../StrategyTopics";
@@ -16,10 +15,10 @@ import { TotpReauth } from "../Totp";
 
 /**
  * Действия над клиентом в карточке (раньше стояли в строке таблицы): вход в кабинет на просмотр, пауза публикаций,
- * исходный срез, тариф, облачный бриф, стратегия, формат статьи, slug. Каждое действие проверяет сервер на своем
- * маршруте (раздел «Клиенты», режим поддержки закрыт для /api/admin).
+ * исходный срез, облачный бриф, стратегия, формат статьи, slug. Каждое действие проверяет сервер на своем
+ * маршруте. Тариф стоит вверху карточки (ClientPlan) (раздел «Клиенты», режим поддержки закрыт для /api/admin).
  */
-export default function ClientActions({ row, canRename, canManageFinance, canManageService, onChanged }: { row: AdminClient; canRename: boolean; canManageFinance: boolean; canManageService: boolean; onChanged: () => void }) {
+export default function ClientActions({ row, canRename, canManageService, onChanged }: { row: AdminClient; canRename: boolean; canManageService: boolean; onChanged: () => void }) {
   const api = useApi();
   const c = row;
   const [asking, setAsking] = useState(false);
@@ -31,7 +30,8 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
-  const [panel, setPanel] = useState<"brief" | "package" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(null);
+  const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(null);
+  const toggle = (what: NonNullable<typeof panel>) => setPanel((now) => (now === what ? null : what));
   const [baselineNow, setBaselineNow] = useState<AdminClient["baseline"] | null>(null);
   const baseline = baselineNow ?? c.baseline;
   const bl = baselineBadge(baseline);
@@ -90,7 +90,7 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
         {asking ? (
           <span className="stack">
             <label className="xs" htmlFor={`why-${c.id}`}>Причина входа (обязательно)</label>
-            <input id={`why-${c.id}`} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+            <input className="input" id={`why-${c.id}`} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
             <span className="row">
               <button className="btn primary sm" disabled={opening || !reason.trim()} onClick={() => void openSupport()}>
                 {opening ? "Открываем…" : "Войти"}
@@ -134,7 +134,7 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
         ) : pauseAsk ? (
           <span className="stack">
             <label className="xs" htmlFor={`pause-${c.id}`}>Причина паузы (обязательно)</label>
-            <input id={`pause-${c.id}`} value={pauseReason} maxLength={500} onChange={(e) => setPauseReason(e.target.value)} />
+            <input className="input" id={`pause-${c.id}`} value={pauseReason} maxLength={500} onChange={(e) => setPauseReason(e.target.value)} />
             <span className="row">
               <button className="btn danger sm" disabled={pauseBusy || !pauseReason.trim()} onClick={() => void setPause(true)}>
                 {pauseBusy ? "Ставим…" : "Поставить"}
@@ -154,20 +154,13 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
           <b>Исходный срез</b>
           <p className="small"><Badge tone={bl.tone} plain={!bl.tone}>{bl.label}</Badge></p>
         </div>
+      {panel === "baseline" && <BaselinePanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onChanged={(b) => setBaselineNow(b)} />}
         {baseline.state !== "no_site" && baseline.state !== "unknown" ? (
-          <button className="btn sm" onClick={() => setPanel("baseline")}>Срез</button>
+          <button className="btn sm" aria-expanded={panel === "baseline"} onClick={() => toggle("baseline")}>Срез</button>
         ) : (
           <span />
         )}
       </div>
-
-      {canManageFinance && <div className="cl-action">
-        <div>
-          <b>Тариф</b>
-          <p className="small muted">{c.plan ? `Назначен: ${c.plan.title}` : "Не назначен"}</p>
-        </div>
-        <button className="btn sm" onClick={() => setPanel("package")}>Тариф</button>
-      </div>}
 
       {canManageService && (
         <div className="cl-action">
@@ -175,16 +168,18 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
             <b>Автопубликация по тарифу</b>
             <p className="small muted">Выбрать сайт и оплаченный пакет для ежедневных статей.</p>
           </div>
-          <button className="btn sm" onClick={() => setPanel("activation")}>Настроить</button>
+          <button className="btn sm" aria-expanded={panel === "activation"} onClick={() => toggle("activation")}>Настроить</button>
         </div>
       )}
+      {panel === "activation" && <ServiceActivationPanel key={c.id} clientId={c.id} name={c.name} onClose={() => { setPanel(null); onChanged(); }} />}
 
       <div className="cl-action">
         <div>
           <b>Облачный бриф</b>
           <p className="small muted">Текст о клиенте для автора статей. Здесь его одобряют.</p>
         </div>
-        <button className="btn sm" onClick={() => setPanel("brief")}>Открыть</button>
+      {panel === "brief" && <BriefPublicPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
+        <button className="btn sm" aria-expanded={panel === "brief"} onClick={() => toggle("brief")}>Открыть</button>
       </div>
 
       <div className="cl-action">
@@ -192,7 +187,8 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
           <b>Стратегия</b>
           <p className="small muted">Темы статей и потолок статей в месяц.</p>
         </div>
-        <button className="btn sm" onClick={() => setPanel("strategy")}>Стратегия</button>
+      {panel === "strategy" && <StrategyTopicsPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onOpenBrief={() => setPanel("brief")} />}
+        <button className="btn sm" aria-expanded={panel === "strategy"} onClick={() => toggle("strategy")}>Стратегия</button>
       </div>
 
       {c.site_url && (
@@ -201,9 +197,10 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
             <b>Формат статьи</b>
             <p className="small muted">Для сайта с публикацией через репозиторий.</p>
           </div>
-          <button className="btn sm" onClick={() => setPanel("repo")}>Формат статьи</button>
+          <button className="btn sm" aria-expanded={panel === "repo"} onClick={() => toggle("repo")}>Формат статьи</button>
         </div>
       )}
+      {panel === "repo" && <RepoFormatPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
 
       {c.site_url && (
         <div className="cl-action">
@@ -211,9 +208,10 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
             <b>Правка страниц</b>
             <p className="small muted">Заголовки, описания и ссылки на вышедших страницах. Согласуете вы, если клиент это разрешил.</p>
           </div>
-          <button className="btn sm" onClick={() => setPanel("pages")}>Править страницы</button>
+          <button className="btn sm" aria-expanded={panel === "pages"} onClick={() => toggle("pages")}>Править страницы</button>
         </div>
       )}
+      {panel === "pages" && <ClientPagesPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
 
       <div className="cl-action">
         <div>
@@ -223,13 +221,6 @@ export default function ClientActions({ row, canRename, canManageFinance, canMan
         <SlugCell client={c} canRename={canRename} onRenamed={onChanged} />
       </div>
 
-      {panel === "activation" && <ServiceActivationPanel key={c.id} clientId={c.id} name={c.name} onClose={() => { setPanel(null); onChanged(); }} />}
-      {panel === "brief" && <BriefPublicPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
-      {panel === "repo" && <RepoFormatPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
-      {panel === "pages" && <ClientPagesPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
-      {panel === "package" && <ServicePackagePanel key={c.id} clientId={c.id} name={c.name} onClose={() => { setPanel(null); onChanged(); }} />}
-      {panel === "baseline" && <BaselinePanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onChanged={(b) => setBaselineNow(b)} />}
-      {panel === "strategy" && <StrategyTopicsPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onOpenBrief={() => setPanel("brief")} />}
     </div>
   );
 }

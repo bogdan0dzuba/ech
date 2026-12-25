@@ -1354,6 +1354,7 @@ export const scenarios = {
     // ход работы (client_progress): что мешает сейчас и кто действует, шаги по порядку
     check(await page.getByRole("list", { name: "Что мешает сейчас" }).isVisible(), "ход работы: что мешает сейчас");
     check(await page.getByText(/Сделано шагов: \d+ из \d+/).isVisible(), "ход работы: сколько шагов сделано");
+    await page.getByText("Все шаги", { exact: true }).click();
     check(await page.getByLabel("Шаги").getByText("Пакет назначен").isVisible(), "ход работы: шаги по порядку");
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в карточке видна почта владельца");
     check(await page.getByText("Публикация статей не подключена").first().isVisible(), "следующее действие названо словами");

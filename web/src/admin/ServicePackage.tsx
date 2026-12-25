@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useId, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AssignPackageBody, type PackageEvent, type PackageKind, type PackageView, type PendingActivation, type ServicePlan } from "../api/types";
 import { PackageMonths } from "../screens/PackageCard";
-import { AWAITS_ARTICLE, awaitsText, PACKAGE_ERROR_TEXT, planLabel, remainingText } from "../screens/packageText";
+import { awaitsText, PACKAGE_ERROR_TEXT, planLabel, remainingText } from "../screens/packageText";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, plural, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeysModel";
 import "../styles/clients.css";
@@ -73,9 +74,18 @@ export function PendingActivationBlock({ p, internal = false, busy, onActivate }
   );
 }
 
-/** Тариф и пакет одного клиента (Issue #601, решение 945): назначить, изменить, продлить, пробный период, приостановить
- * и возобновить обслуживание, внутренний проект, история изменений. Раздел «Финансы»; назначение оплату не подтверждает. */
-export default function ServicePackagePanel({ clientId, name, onClose }: { clientId: string; name: string; onClose: () => void }) {
+const Fold = ({ title, open, children }: { title: string; open?: boolean; children: ReactNode }) => (
+  <details className="pkg-fold" open={open}>
+    <summary>{title}</summary>
+    <div className="stack">{children}</div>
+  </details>
+);
+
+/** Тариф одного клиента (Issue #601, решение 945), одно окно для «Моих сайтов», карточки клиента и «Финансов»: сверху что
+ * назначено, ниже тарифы строками и одна кнопка. Пробный период, свои цена и срок, продление, пауза и история свернуты.
+ * Раздел «Финансы»; назначение оплату не подтверждает. onChanged: на сервере что-то изменилось, окно остается открытым. */
+export default function ServicePackagePanel({ clientId, name, onClose, onChanged }: { clientId: string; name: string; onClose: () => void; onChanged?: () => void }) {
+  const titleId = useId();
   const api = useApi();
   const q = useAsync(() => api.getClientPackage(clientId), [api, clientId]);
   const [view, setView] = useState<PackageView | null>(null);
@@ -101,14 +111,15 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
   if (q.status === "error") return <ErrorState title="Не удалось загрузить тариф" hint={packageErrorText(q.error)} onRetry={q.retry} />;
   const v = view ?? q.data;
   const active = v.plans.filter((p) => p.active);
-  const chosen = planId || active[0]?.id || "";
+  const pkg = v.package;
+  // Тариф выбирает человек. Сам отмечен только действующий тариф клиента или единственный в списке
+  const chosen = planId || active.find((p) => p.id === pkg?.plan_id)?.id || (active.length === 1 ? active[0].id : "");
   const plan = active.find((p) => p.id === chosen);
   const internal = v.client?.internal === true;
   const suspended = v.client?.status === "suspended";
   const k: PackageKind = kind || (internal ? "free" : "paid");
   const priceText = price ?? (plan?.price_minor ? String(plan.price_minor / 100) : "");
   const monthsText = months ?? String(plan?.term_months ?? 1);
-  const pkg = v.package;
   // сколько перенесет замена: те же правила, что у service_package.assign. Вышедшее с даты начала нового тарифа считает уже он
   const owed = pkg ? pkg.opening_balance + pkg.term_months * pkg.articles_per_month : 0;
   const rest = Math.max(0, owed - (v.totals?.published_days ?? []).filter((d) => d < start.trim()).length);
@@ -124,7 +135,9 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
       const out = await fn();
       setView(out);
       setDone(ok);
-      if (history) setHistory(await api.getClientPackageChanges(clientId));
+      onChanged?.();
+      // История вторична: ее сбой не выдает сделанное за отказ
+      if (history) setHistory(await api.getClientPackageChanges(clientId).catch(() => null));
       return out;
     } catch (e) {
       setError(packageErrorText(e));
@@ -158,7 +171,15 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
     if (pkg && ask !== "replace") return setAsk("replace");
     const b = body();
     if (typeof b === "string") return setError(b);
-    void run(() => api.assignClientPackage(clientId, b), "Тариф назначен. Оплату отметьте в «Финансы» → «Оплаты клиентов».").then(() => setAsk(null));
+    void run(async () => {
+      // Тариф могли назначить в другом окне: без вопроса о замене чужое назначение не трогаем
+      const now = pkg ? null : await api.getClientPackage(clientId);
+      if (now?.package) {
+        setView(now);
+        throw new ApiRequestError("package_appeared", 409);
+      }
+      return api.assignClientPackage(clientId, b);
+    }, "Тариф назначен. Оплату отметьте в «Финансы» → «Оплаты».").then(() => setAsk(null));
   }
 
   async function showHistory() {
@@ -172,173 +193,194 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
     }
   }
 
+  const fromArticle = v.starts_with_article && k === "paid" && termMode === "months";
+  const minor = toMinor(priceText);
+  // Что именно назначит кнопка: условия могли поменять в свернутом блоке
+  const terms = plan && [
+    KIND_LABEL[k].toLowerCase(),
+    k === "paid" && (minor === undefined ? "цена с ошибкой" : minor === null ? "цена не задана" : `${rub(minor)} в месяц`),
+    k === "trial" || termMode === "date" ? (until ? `до ${fmtDate(until)}` : "последний день не выбран") : `${monthsText} мес.`,
+    fromArticle ? "срок начнется с первой статьи" : `начало ${fmtDate(start)}`,
+  ].filter(Boolean).join(", ");
+
+  const choice = (
+    <>
+      {active.length === 0 ? (
+        <p className="small muted">Нет тарифов для выбора: добавьте тариф или верните его из архива в списке тарифов.</p>
+      ) : (
+        <fieldset className="pkg-plans">
+          <legend>Выберите тариф</legend>
+          {active.map((p) => (
+            <label key={p.id} className="pkg-plan">
+              <input type="radio" name={`pkg-plan-${clientId}`} checked={chosen === p.id} disabled={busy} onChange={() => { setPlanId(p.id); setPrice(null); setMonths(null); setAsk(null); }} />
+              <b>{p.title}</b>
+              <span>{plural(p.articles_per_month, "статья", "статьи", "статей")} в месяц</span>
+              <span>{plural(p.term_months, "месяц", "месяца", "месяцев")}</span>
+              <span>{p.price_minor === null ? "цена не задана" : `${rub(p.price_minor)} в месяц`}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {plan && (
+        <Fold title="Другие условия: цена, срок, пробный период">
+          <div className="pkg-kinds" role="radiogroup" aria-label="Вид">
+            {(["paid", "trial", "free"] as PackageKind[]).map((x) => (
+              <label key={x} className="small">
+                <input type="radio" name={`pkg-kind-${clientId}`} checked={k === x} disabled={internal && x !== "free"} onChange={() => setKind(x)} /> {KIND_LABEL[x]}
+              </label>
+            ))}
+          </div>
+          <div className="pkg-fields">
+            {k === "paid" && (
+              <div className="field">
+                <label htmlFor={`pkg-price-${clientId}`}>Стоимость в месяц, ₽</label>
+                <input id={`pkg-price-${clientId}`} className="input" inputMode="decimal" value={priceText} onChange={(e) => setPrice(e.target.value)} />
+              </div>
+            )}
+            {!fromArticle && (
+              <div className="field">
+                <label htmlFor={`pkg-start-${clientId}`}>Дата начала работы</label>
+                <input id={`pkg-start-${clientId}`} className="input" type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+              </div>
+            )}
+            {k !== "trial" && termMode === "months" ? (
+              <div className="field">
+                <label htmlFor={`pkg-months-${clientId}`}>Срок, мес.</label>
+                <input id={`pkg-months-${clientId}`} className="input" inputMode="numeric" value={monthsText} maxLength={2} onChange={(e) => setMonths(e.target.value)} />
+              </div>
+            ) : (
+              <div className="field">
+                <label htmlFor={`pkg-until-${clientId}`}>Последний день</label>
+                <input id={`pkg-until-${clientId}`} className="input" type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
+              </div>
+            )}
+          </div>
+          {k !== "trial" && (
+            <label className="small pkg-check">
+              <input type="checkbox" checked={termMode === "date"} onChange={(e) => setTermMode(e.target.checked ? "date" : "months")} /> Срок до даты
+            </label>
+          )}
+          <div className="field">
+            <label htmlFor={`pkg-note-${clientId}`}>Индивидуальные условия (видит только раздел «Финансы»)</label>
+            <input id={`pkg-note-${clientId}`} className="input" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
+          </div>
+        </Fold>
+      )}
+      {pkg && plan && (
+        <label className="small pkg-check">
+          <input type="checkbox" checked={carry} onChange={(e) => setCarry(e.target.checked)} /> Перенести остаток прежнего тарифа в новый: {plural(carried, "статья", "статьи", "статей")}
+        </label>
+      )}
+      {terms && <p className="small muted">{pkg ? "Новые условия" : "Условия"}: {terms}.</p>}
+      {ask === "replace" && <Banner kind="warn">Текущий пакет закроется как замененный{carry ? `, в новый перенесется ${plural(carried, "статья", "статьи", "статей")}` : ", остаток не переносится"}. Нажмите «Да, заменить» еще раз.</Banner>}
+      <div className="row pkg-go">
+        <button type="button" className="btn primary" disabled={busy || !chosen} onClick={assign}>
+          {busy ? "Сохраняем…" : pkg ? (ask === "replace" ? "Да, заменить" : "Заменить") : "Назначить"}
+        </button>
+        {ask === "replace" && <button type="button" className="btn ghost" disabled={busy} onClick={() => setAsk(null)}>Отмена</button>}
+        <Link to="/admin/finance/tariffs">Список тарифов и цены</Link>
+      </div>
+    </>
+  );
+
   return (
-    <section className="card stack" aria-labelledby="pkg-title">
+    <section className="card stack pkg" aria-labelledby={titleId}>
       <div className="panel-title">
-        <h2 id="pkg-title">Тариф и пакет: {name}</h2>
+        <h2 id={titleId}>Тариф: {name}</h2>
         {pkg ? <Badge tone="ok">{KIND_LABEL[pkg.kind ?? "paid"]}</Badge> : <Badge tone="warn">Не назначен</Badge>}
         {internal && <Badge>Внутренний проект</Badge>}
         {suspended && <Badge tone="warn">Приостановлен</Badge>}
-        <button className="btn ghost sm" onClick={onClose}>
+        <button type="button" className="btn ghost sm pkg-close" onClick={onClose}>
           Закрыть
         </button>
       </div>
       {error && <Banner kind="crit">{error}</Banner>}
       {done && <Banner kind="info">{done}</Banner>}
       {pkg ? (
-        <>
-          <p className="small">
-            {planLabel(pkg.title, pkg.articles_per_month, pkg.term_months)} {pkg.awaits_first_article ? awaitsText(pkg.started_on) : `Начало ${fmtDate(pkg.started_on)}, срок до ${fmtDate(pkg.ends_on ?? v.ends_on)}${left === null ? "" : left >= 0 ? `, осталось дней: ${left + 1}` : ", срок прошел"}.`} Перенесено при назначении: {pkg.opening_balance}.
+        <div className="stack pkg-now">
+          <p>
+            <b>{planLabel(pkg.title, pkg.articles_per_month, pkg.term_months)}</b> {pkg.awaits_first_article ? awaitsText(pkg.started_on) : `Начало ${fmtDate(pkg.started_on)}, срок до ${fmtDate(pkg.ends_on ?? v.ends_on)}${left === null ? "" : left >= 0 ? `, осталось дней: ${left + 1}` : ", срок прошел"}.`}
           </p>
-          <p className="small">
-            {pkg.kind === "paid" || !pkg.kind ? `Стоимость в месяц: ${rub(pkg.price_minor)}.` : "Без оплаты, в выручку не входит."}
+          <p className="small muted">
+            {pkg.kind === "paid" || !pkg.kind ? `Стоимость в месяц: ${rub(pkg.price_minor)}.` : "Без оплаты, в выручку не входит."} {remainingText(v)}
+            {pkg.opening_balance > 0 ? ` Перенесено при назначении: ${pkg.opening_balance}.` : ""}
             {pkg.note ? ` Условия: ${pkg.note}` : ""}
           </p>
-          <p>{remainingText(v)}</p>
-          {!pkg.awaits_first_article && <PackageMonths view={v} />}
-        </>
+        </div>
       ) : v.pending_activation ? (
-        <PendingActivationBlock p={v.pending_activation} internal={internal} busy={busy} onActivate={() => void run(() => api.activateClientPackage(clientId), "Тариф активирован с сегодняшнего дня. Оплату отметьте в «Финансы» → «Оплаты клиентов».")} />
-      ) : (
-        <p className="small">Тариф не назначен. Клиент видит это в «Настройках».</p>
-      )}
-      <div className="stack">
-        <h3>{pkg ? "Изменить тариф" : "Назначить тариф"}</h3>
-        {active.length === 0 ? (
-          <p className="small muted">Нет тарифов для выбора: добавьте тариф или верните его из архива на вкладке «Тарифы» раздела «Финансы».</p>
-        ) : (
-          <>
-            <div className="row">
-              <label className="small" htmlFor={`pkg-plan-${clientId}`}>Тариф</label>
-              <select id={`pkg-plan-${clientId}`} value={chosen} onChange={(e) => { setPlanId(e.target.value); setPrice(null); setMonths(null); }}>
-                {active.map((p) => (
-                  <option key={p.id} value={p.id}>{planLabel(p.title, p.articles_per_month, p.term_months)}</option>
-                ))}
-              </select>
-              {v.starts_with_article && k === "paid" && termMode === "months" ? <span className="small muted">{AWAITS_ARTICLE}</span> : (
-                <>
-                  <label className="small" htmlFor={`pkg-start-${clientId}`}>Дата начала работы</label>
-                  <input id={`pkg-start-${clientId}`} type="date" value={start} onChange={(e) => setStart(e.target.value)} />
-                </>
-              )}
+        <PendingActivationBlock p={v.pending_activation} internal={internal} busy={busy} onActivate={() => void run(() => api.activateClientPackage(clientId), "Тариф активирован с сегодняшнего дня. Оплату отметьте в «Финансы» → «Оплаты».")} />
+      ) : null}
+      {pkg ? <Fold title="Сменить тариф">{choice}</Fold> : choice}
+      {pkg && (
+        <Fold title="Продлить или снять" open={(left !== null && left < 14) || undefined}>
+          <div className="row pkg-line">
+            <div className="field">
+              <label htmlFor={`pkg-ext-${clientId}`}>На месяцев</label>
+              <input id={`pkg-ext-${clientId}`} className="input" inputMode="numeric" value={extMonths} maxLength={2} onChange={(e) => setExtMonths(e.target.value)} />
             </div>
-            <div className="row" role="radiogroup" aria-label="Вид">
-              {(["paid", "trial", "free"] as PackageKind[]).map((x) => (
-                <label key={x} className="small">
-                  <input type="radio" name={`pkg-kind-${clientId}`} checked={k === x} disabled={internal && x !== "free"} onChange={() => setKind(x)} /> {KIND_LABEL[x]}
-                </label>
-              ))}
-            </div>
-            <div className="row">
-              {k === "paid" && (
-                <>
-                  <label className="small" htmlFor={`pkg-price-${clientId}`}>Стоимость в месяц, ₽</label>
-                  <input id={`pkg-price-${clientId}`} inputMode="decimal" value={priceText} style={{ width: 110 }} onChange={(e) => setPrice(e.target.value)} />
-                </>
-              )}
-              {k !== "trial" && (
-                <label className="small">
-                  <input type="checkbox" checked={termMode === "date"} onChange={(e) => setTermMode(e.target.checked ? "date" : "months")} /> Срок до даты
-                </label>
-              )}
-              {k !== "trial" && termMode === "months" ? (
-                <>
-                  <label className="small" htmlFor={`pkg-months-${clientId}`}>Срок, мес.</label>
-                  <input id={`pkg-months-${clientId}`} inputMode="numeric" value={monthsText} maxLength={2} style={{ width: 56 }} onChange={(e) => setMonths(e.target.value)} />
-                </>
-              ) : (
-                <>
-                  <label className="small" htmlFor={`pkg-until-${clientId}`}>Последний день</label>
-                  <input id={`pkg-until-${clientId}`} type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
-                </>
-              )}
-            </div>
-            <label className="small" htmlFor={`pkg-note-${clientId}`}>Индивидуальные условия (видит только раздел «Финансы»)</label>
-            <input id={`pkg-note-${clientId}`} value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
-          </>
-        )}
-        {pkg && (
-          <label className="small">
-            <input type="checkbox" checked={carry} onChange={(e) => setCarry(e.target.checked)} /> Перенести остаток прежнего тарифа в новый: {plural(carried, "статья", "статьи", "статей")}
-          </label>
-        )}
-        <div className="row">
-          <button className="btn primary sm" disabled={busy || !chosen} onClick={assign}>
-            {busy ? "Сохраняем…" : pkg ? (ask === "replace" ? "Да, заменить" : "Заменить") : "Назначить"}
-          </button>
-          {pkg && (
+            <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api.extendClientPackage(clientId, { months: Number(extMonths) }), "Срок продлен.")}>
+              Продлить
+            </button>
+          </div>
+          {ask === "end" && <Banner kind="warn">Пакет закроется, остаток никуда не перенесется. Нажмите «Да, снять тариф» еще раз.</Banner>}
+          <div className="row">
             <button
+              type="button"
               className="btn danger sm"
               disabled={busy}
               onClick={() => (ask !== "end" ? setAsk("end") : void run(() => api.endClientPackage(clientId), "Тариф снят.").then(() => setAsk(null)))}
             >
               {ask === "end" ? "Да, снять тариф" : "Снять тариф"}
             </button>
-          )}
-          {ask && (
-            <button className="btn ghost sm" disabled={busy} onClick={() => setAsk(null)}>
-              Отмена
-            </button>
-          )}
-        </div>
-        {ask === "replace" && <Banner kind="warn">Текущий пакет закроется как замененный{carry ? `, в новый перенесется ${plural(carried, "статья", "статьи", "статей")}` : ", остаток не переносится"}. Нажмите «Да, заменить» еще раз.</Banner>}
-        {ask === "end" && <Banner kind="warn">Пакет закроется, остаток никуда не перенесется. Нажмите «Да, снять тариф» еще раз.</Banner>}
-        <p className="small muted">Назначение тарифа не подтверждает оплату: оплату вносят в «Финансы» → «Оплаты клиентов». Клиент тариф не выбирает и цену не видит. Правка справочника уже назначенные пакеты не меняет.</p>
-      </div>
-      {pkg && (
-        <div className="stack">
-          <h3>Продлить</h3>
-          <div className="row">
-            <label className="small" htmlFor={`pkg-ext-${clientId}`}>На месяцев</label>
-            <input id={`pkg-ext-${clientId}`} inputMode="numeric" value={extMonths} maxLength={2} style={{ width: 56 }} onChange={(e) => setExtMonths(e.target.value)} />
-            <button className="btn sm" disabled={busy} onClick={() => void run(() => api.extendClientPackage(clientId, { months: Number(extMonths) }), "Срок продлен.")}>
-              Продлить
-            </button>
+            {ask === "end" && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setAsk(null)}>Отмена</button>}
           </div>
-        </div>
+        </Fold>
       )}
-      <div className="stack">
-        <h3>Обслуживание</h3>
-        <div className="row">
-          <label className="small" htmlFor={`pkg-reason-${clientId}`}>Причина</label>
-          <input id={`pkg-reason-${clientId}`} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+      {pkg && !pkg.awaits_first_article && v.months.length > 0 && <Fold title="Статьи по месяцам"><PackageMonths view={v} /></Fold>}
+      <Fold title="Приостановить обслуживание, внутренний проект">
+        <div className="row pkg-line">
+          <div className="field pkg-reason">
+            <label htmlFor={`pkg-reason-${clientId}`}>Причина</label>
+            <input id={`pkg-reason-${clientId}`} className="input" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+          </div>
           {suspended ? (
             <button
-              className="btn sm"
+              type="button"
+              className="btn"
               disabled={busy || !reason.trim()}
               onClick={() =>
                 void run(() => api.setClientService(clientId, "resume", reason.trim()), "Обслуживание возобновлено.").then((out) => {
+                  if (!out) return;
                   setReason("");
-                  setPausedDays(out?.paused_days ?? null);
+                  setPausedDays(out.paused_days ?? null);
                 })
               }
             >
               Возобновить
             </button>
           ) : (
-            <button className="btn sm" disabled={busy || !reason.trim()} onClick={() => void run(() => api.setClientService(clientId, "suspend", reason.trim()), "Обслуживание приостановлено: публикации и подготовка статей стоят.").then(() => setReason(""))}>
+            <button type="button" className="btn" disabled={busy || !reason.trim()} onClick={() => void run(() => api.setClientService(clientId, "suspend", reason.trim()), "Обслуживание приостановлено: публикации и подготовка статей стоят.").then((out) => { if (out) setReason(""); })}>
               Приостановить
             </button>
           )}
         </div>
-        {pausedDays !== null && pausedDays > 0 && pkg && (
-          <div className="row">
-            <span className="small">Обслуживание стояло дней: {pausedDays}. Сроки сами не сдвигаются.</span>
-            <button className="btn sm" disabled={busy} onClick={() => void run(() => api.extendClientPackage(clientId, { days: pausedDays, reason: "продление на время приостановки" }), "Срок продлен.").then(() => setPausedDays(null))}>
-              Продлить на {pausedDays} дн.
-            </button>
-          </div>
-        )}
-        <label className="small">
+        <label className="small pkg-check">
           <input type="checkbox" checked={internal} disabled={busy} onChange={(e) => void run(() => api.setClientInternal(clientId, e.target.checked), e.target.checked ? "Отмечен внутренним проектом." : "Отметка снята.")} /> Внутренний проект компании (не входит в выручку; меняет только суперадмин)
         </label>
-      </div>
-      <div className="stack">
-        <h3>История изменений</h3>
-        {history === null ? (
-          <button className="btn ghost sm" disabled={busy} onClick={() => void showHistory()}>
-            Показать историю
+      </Fold>
+      {pausedDays !== null && pausedDays > 0 && pkg && (
+        <div className="row">
+          <span className="small">Обслуживание стояло дней: {pausedDays}. Сроки сами не сдвигаются.</span>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => void run(() => api.extendClientPackage(clientId, { days: pausedDays, reason: "продление на время приостановки" }), "Срок продлен.").then((out) => { if (out) setPausedDays(null); })}>
+            Продлить на {pausedDays} дн.
           </button>
+        </div>
+      )}
+      <Fold title="История">
+        {history === null ? (
+          <div><button type="button" className="btn sm" disabled={busy} onClick={() => void showHistory()}>
+            Показать историю
+          </button></div>
         ) : history.length === 0 ? (
           <p className="small muted">Изменений еще не было (история ведется с 18.12.2026).</p>
         ) : (
@@ -356,19 +398,17 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
             ))}
           </ul>
         )}
-      </div>
-      {v.previous.length > 0 && (
-        <div className="stack">
-          <h3>Прежние назначения</h3>
-          <ul className="plain">
+        {v.previous.length > 0 && (
+          <ul className="plain" aria-label="Прежние назначения">
             {v.previous.map((p) => (
               <li key={p.id} className="small">
                 {planLabel(p.title, p.articles_per_month, p.term_months)}, начало {fmtDate(p.started_on)}, {REASON_CLOSED[p.closed_reason ?? ""] ?? "закрыт"} {fmtDate(p.closed_at)}
               </li>
             ))}
           </ul>
-        </div>
-      )}
+        )}
+      </Fold>
+      <p className="xs muted">Оплату отмечают отдельно, в «Финансы» → «Оплаты». Клиент цену не видит.</p>
     </section>
   );
 }
@@ -468,18 +508,18 @@ export function Tariffs() {
   const row = (p: ServicePlan) =>
     editing(p) ? (
       <tr key={p.id}>
-        <td data-label="Название"><input aria-label="Название тарифа" value={draft.title} maxLength={80} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></td>
-        <td data-label="Статей в месяц"><input aria-label="Статей в месяц у тарифа" inputMode="numeric" value={draft.per} maxLength={2} className="tf-num" onChange={(e) => setDraft({ ...draft, per: e.target.value })} /></td>
-        <td data-label="На сколько месяцев"><input aria-label="Месяцев у тарифа" inputMode="numeric" value={draft.term} maxLength={2} className="tf-num" onChange={(e) => setDraft({ ...draft, term: e.target.value })} /></td>
-        <td data-label="Цена за месяц, ₽"><input aria-label="Цена за месяц у тарифа, ₽" inputMode="decimal" value={draft.price} maxLength={14} className="tf-price" placeholder="не задана" onChange={(e) => setDraft({ ...draft, price: e.target.value })} /></td>
-        <td className="tf-actions">
+        <td data-label="Название"><input aria-label="Название тарифа" className="input" value={draft.title} maxLength={80} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></td>
+        <td data-label="Статей в месяц"><input aria-label="Статей в месяц у тарифа" inputMode="numeric" value={draft.per} maxLength={2} className="input tf-num" onChange={(e) => setDraft({ ...draft, per: e.target.value })} /></td>
+        <td data-label="На сколько месяцев"><input aria-label="Месяцев у тарифа" inputMode="numeric" value={draft.term} maxLength={2} className="input tf-num" onChange={(e) => setDraft({ ...draft, term: e.target.value })} /></td>
+        <td data-label="Цена за месяц, ₽"><input aria-label="Цена за месяц у тарифа, ₽" inputMode="decimal" value={draft.price} maxLength={14} className="input tf-price" placeholder="не задана" onChange={(e) => setDraft({ ...draft, price: e.target.value })} /></td>
+        <td><div className="tf-actions">
           <button className="btn primary sm" disabled={busy || !draft.title.trim()} onClick={() => void save(p)}>Сохранить</button>
           <button className="btn ghost sm" disabled={busy} onClick={() => setEditId(null)}>Отмена</button>
-        </td>
+        </div></td>
       </tr>
     ) : (
       <tr key={p.id}>
-        <td data-label="Название">{p.title}</td>
+        <td className="card-title" data-label="Название">{p.title}</td>
         <td data-label="Статей в месяц">{p.articles_per_month}</td>
         <td data-label="На сколько месяцев">{p.term_months}</td>
         <td data-label="Цена за месяц">
@@ -489,19 +529,19 @@ export function Tariffs() {
             rub(p.price_minor)
           )}
         </td>
-        <td className="tf-actions">
+        <td><div className="tf-actions">
           <button className="btn sm" disabled={busy} onClick={() => startEdit(p)}>Изменить</button>
           {p.active ? (
             <button className="btn ghost sm" disabled={busy} title="Тариф пропадет из выбора. Назначенным клиентам копия условий остается." onClick={() => void run(() => api.updateTariff(p.id, { active: false }), `Тариф «${p.title}» в архиве. Вернуть можно в блоке «Архив» ниже.`)}>В архив</button>
           ) : (
             <button className="btn sm" disabled={busy} onClick={() => void run(() => api.updateTariff(p.id, { active: true }), `Тариф «${p.title}» снова в списке.`)}>Вернуть из архива</button>
           )}
-        </td>
+        </div></td>
       </tr>
     );
   const table = (rows: ServicePlan[], label: string) => (
-    <div className="table-wrap">
-      <table className="table tf-table" aria-label={label}>
+    <div className="table-wrap cards-sm">
+      <table className="t t-cards tf-table" aria-label={label}>
         <thead>
           <tr>
             <th>Название</th>
@@ -520,8 +560,7 @@ export function Tariffs() {
     <section className="card stack" aria-labelledby="tariffs-h">
       <h2 id="tariffs-h">Тарифы</h2>
       <p className="small muted">
-        Здесь условия, из которых выбирают тариф для клиента. Назначается тариф в разделе «Клиенты»: в строке клиента, столбец «Тариф и оплата», выберите тариф и нажмите «Назначить».
-        При назначении условия копируются клиенту, поэтому правка тарифа уже назначенных клиентов не меняет. Клиент цену в кабинете не видит.
+        Здесь меняют цену и условия. Клиенту тариф назначают в «Клиентах»: нажмите на тариф в строке сайта. У кого тариф уже назначен, у того условия не изменятся.
       </p>
       {error && <Banner kind="crit">{error}</Banner>}
       {note && <Banner kind="info">{note}</Banner>}
@@ -529,26 +568,26 @@ export function Tariffs() {
       <h3>Новый тариф</h3>
       <div className="tf-form">
         <div className="field">
-          <label className="small" htmlFor="tariff-title">Название</label>
-          <input id="tariff-title" value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} />
+          <label htmlFor="tariff-title">Название</label>
+          <input id="tariff-title" className="input" value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} />
           <span className="xs muted">Как тариф увидят в списке выбора</span>
         </div>
         <div className="field">
-          <label className="small" htmlFor="tariff-articles">Статей в месяц</label>
-          <input id="tariff-articles" inputMode="numeric" value={perMonth} maxLength={2} className="tf-num" onChange={(e) => setPerMonth(e.target.value)} />
+          <label htmlFor="tariff-articles">Статей в месяц</label>
+          <input id="tariff-articles" inputMode="numeric" value={perMonth} maxLength={2} className="input tf-num" onChange={(e) => setPerMonth(e.target.value)} />
           <span className="xs muted">От 1 до 60</span>
         </div>
         <div className="field">
-          <label className="small" htmlFor="tariff-term">На сколько месяцев</label>
-          <input id="tariff-term" inputMode="numeric" value={term} maxLength={2} className="tf-num" onChange={(e) => setTerm(e.target.value)} />
+          <label htmlFor="tariff-term">На сколько месяцев</label>
+          <input id="tariff-term" inputMode="numeric" value={term} maxLength={2} className="input tf-num" onChange={(e) => setTerm(e.target.value)} />
           <span className="xs muted">Срок работы, от 1 до 36</span>
         </div>
         <div className="field">
-          <label className="small" htmlFor="tariff-price">Цена за месяц, ₽</label>
-          <input id="tariff-price" inputMode="decimal" value={priceRub} maxLength={14} className="tf-price" onChange={(e) => setPriceRub(e.target.value)} />
+          <label htmlFor="tariff-price">Цена за месяц, ₽</label>
+          <input id="tariff-price" inputMode="decimal" value={priceRub} maxLength={14} className="input tf-price" onChange={(e) => setPriceRub(e.target.value)} />
           <span className="xs muted">Можно добавить позже</span>
         </div>
-        <button className="btn primary sm" disabled={busy || !title.trim()} onClick={create}>
+        <button type="button" className="btn primary" disabled={busy || !title.trim()} onClick={create}>
           Добавить
         </button>
       </div>

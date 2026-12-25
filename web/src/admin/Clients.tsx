@@ -88,7 +88,7 @@ function ClientsHome() {
           </div>
           <ClientInvites />
           <ClientsList onLoaded={setList} />
-          <p className="small muted">Вход в кабинет клиента открывается только для просмотра на 30 минут и записывается в журнал. Статусы аккаунтов и оплаты: «Финансы» → «Оплаты клиентов».</p>
+          <p className="small muted">Вход в кабинет клиента открывается только для просмотра на 30 минут и записывается в журнал. Статусы аккаунтов и оплаты: «Финансы» → «Оплаты».</p>
         </section>
       </div>
       <DeletionRequests onLoaded={setDeletions} />

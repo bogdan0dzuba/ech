@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizePackageView } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { activeProject, setActiveProject } from "../api/project";
 import { ApiRequestError, type Api, type Me, type Project, type SiteConnection, type SiteSummary } from "../api/types";
@@ -482,6 +483,42 @@ describe("Мои сайты", () => {
     expect(empty.textContent).toContain("Визиты за неделю, без роботов: нет данных");
     await userEvent.click(within(card).getByRole("button", { name: "shared.ru" }));
     await waitFor(() => expect(activeProject()).toBe("p2"));
+  });
+
+  it("тариф назначают под строкой: виден сразу, строка не уходит из-под руки до закрытия окна", async () => {
+    const api = fixture(10, "admin");
+    api.me = vi.fn(async () => ({ ...meOf(own), platform_role: "admin" as const, admin_sections: ["clients", "finance"] }));
+    api.listProjects.mockResolvedValue({ projects: [own, { ...shared, role: "owner" }], current: own.id, limit: 10 });
+    const before = [site("p1", "run", "ok"), site("p2", "act", "no_package")];
+    const pack = { title: "Старт", kind: "paid" as const, started_on: "2026-12-25", ends_on: "2027-03-24", days_left: 90, renew: false };
+    api.sitesOverview.mockResolvedValueOnce(before).mockResolvedValue([before[0], { ...site("p2", "run", "ok"), package: pack }]);
+    const plans = [{ id: "s", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: null, active: true }];
+    const none = normalizePackageView({ plans });
+    const assignClientPackage = vi.fn().mockResolvedValue(normalizePackageView({ plans, ends_on: pack.ends_on, package: { id: "k", title: "Старт", articles_per_month: 10, term_months: 3, started_on: pack.started_on, opening_balance: 0, closed: false, closed_reason: null, plan_id: "s" } }));
+    mount({ ...api, getClientPackage: vi.fn().mockResolvedValue(none), assignClientPackage } as unknown as Partial<Api>, "/admin/clients");
+    const names = () => screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"));
+    const row = await screen.findByRole("article", { name: "Сайт shared.ru" });
+    // оба места строки открывают одно окно, а не уводят в карточку
+    await userEvent.click(await within(row).findByRole("button", { name: "Назначить" }));
+    expect(screen.getByTestId("path").textContent).toBe("/admin/clients");
+    expect(within(row).getByRole("button", { name: "Тариф shared.ru: не назначен" }).getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(within(await within(row).findByRole("region", { name: "Тариф: shared.ru" })).getByRole("button", { name: "Назначить" }));
+    expect(assignClientPackage).toHaveBeenCalledWith("p2", expect.objectContaining({ plan_id: "s" }));
+    expect(await within(row).findByRole("button", { name: "Тариф shared.ru: Старт, до 24.03.2027" })).toBeTruthy();
+    expect(screen.getByTestId("path").textContent).toBe("/admin/clients"); // со списка не увели
+    expect(names()[0]).toBe("Сайт shared.ru");
+    await userEvent.click(within(row).getByRole("button", { name: "Закрыть" }));
+    await waitFor(() => expect(names()[0]).toBe("Сайт example.ru")); // теперь порядок по новой сводке
+  });
+
+  it("без раздела «ДДС и финансы» тариф ведет в карточку клиента, назначить его нельзя", async () => {
+    const api = fixture(10, "admin");
+    api.me = vi.fn(async () => ({ ...meOf(own), platform_role: "admin" as const, admin_sections: ["clients"] }));
+    api.sitesOverview.mockResolvedValue([site("p1", "run", "ok")]);
+    mount(api, "/admin/clients");
+    const row = await screen.findByRole("article", { name: "Сайт example.ru" });
+    expect((await within(row).findByRole("link", { name: "не назначен" })).getAttribute("href")).toBe("/admin/clients/p1");
+    expect(within(row).queryByRole("button", { name: /Тариф/ })).toBeNull();
   });
 
   it("участнику не выдает скрытый тариф за отсутствующий", async () => {

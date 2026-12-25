@@ -214,7 +214,7 @@ function PlanAssign({ c, tariffs, onAssigned }: { c: Pick<AdminClient, "id" | "n
   }
   return (
     <span className="cl-assign">
-      <select aria-label={`Тариф для клиента ${c.name}`} value={planId} disabled={busy} onChange={(e) => setPlanId(e.target.value)}>
+      <select className="input" aria-label={`Тариф для клиента ${c.name}`} value={planId} disabled={busy} onChange={(e) => setPlanId(e.target.value)}>
         <option value="">Выберите тариф</option>
         {options.map((p) => (
           <option key={p.id} value={p.id}>
@@ -262,7 +262,7 @@ export function PlanCell({ c, payments, tariffs }: { c: Pick<AdminClient, "id" |
       ))}
       {!c.plan && assigned && (
         <span className="xs muted">
-          Тариф назначен. {assigned.noPrice ? "В тарифе цена не задана: добавьте ее в «Финансы» → «Тарифы». " : ""}Оплату отметьте в «Финансы» → «Оплаты клиентов».{" "}
+          Тариф назначен. {assigned.noPrice ? "В тарифе цена не задана: добавьте ее в «Финансы» → «Тарифы». " : ""}Оплату отметьте в «Финансы» → «Оплаты».{" "}
           <Link to={`/admin/clients/${c.id}`}>Изменить в карточке</Link>
         </span>
       )}

@@ -133,6 +133,18 @@ class SalesTests(unittest.TestCase):
             self.assertIsInstance(self.run_order(**again), dict)
         self.assertLess(s.REUSE, s.KEEP)
 
+    def test_old_order_is_not_continued_when_a_new_one_has_paid(self):
+        path = s.ic.state_dir('sales') / (ORDER['order'] + '.json')
+        self.run_order()
+        moment = s.time.time() - 31 * 86400
+        s.os.utime(path, (moment, moment))
+        with mock.patch.object(s, 'APPROVED', (ORDER['order'], '2026-12-25-1')):
+            self.run_order(order='2026-12-25-1', serp=[], questions=['Новый вопрос?'])
+            paid = self.calls()
+            self.assertIn('заказ 2026-12-25-1', self.run_order(questions=['Новый вопрос?']))
+            self.assertIsInstance(self.run_order(order='2026-12-25-1', serp=[], questions=['Новый вопрос?']), dict)
+        self.assertEqual(self.calls(), paid)
+
     def test_order_that_paid_nothing_does_not_hold_the_site(self):
         s.Store(ORDER).put('gen', 'x')
         with mock.patch.object(s, 'APPROVED', ('2026-12-25-1',)):

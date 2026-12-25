@@ -427,7 +427,7 @@ export default function Profitability() {
       <div className="fin-line">
         <input type="month" className="input" aria-label="Месяц" min="2020-01" max={d.today.slice(0, 7)} value={d.month}
           onChange={(e) => { if (e.target.validity.valid && e.target.value) setMonth(e.target.value); }} />
-        <span className="small muted">Оценка до налогов по {fmtDay(d.through)}. Без внесенных расходов прибыль не считается.</span>
+        <span className="small muted">Оценка до налогов по {fmtDay(d.through)}. Учтены только внесенные расходы, без них прибыль не считается.</span>
       </div>
       <Breakdown report={d} grouped={grouped} />
       <Journal report={d} reload={q.retry} />

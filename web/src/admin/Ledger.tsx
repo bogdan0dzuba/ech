@@ -267,7 +267,7 @@ export function Dds() {
       <PeriodPicker value={r.period} today={r.today} onChange={(key) => setSearch({ period: key })} />
       <span className="xs muted">{fmtDay(r.from)} – {fmtDay(r.to)}{r.previous ? `; сравнение: ${periodTitle(r.previous.period)}` : "; прошлого периода нет"}</span>
       {r.currencies.length === 0 ? (
-        <EmptyState title="Нет данных">Счетов и операций нет. Добавьте счет в «Настройках» и загрузите выписку.</EmptyState>
+        <EmptyState title="Нет данных">Счетов и операций нет. Добавьте счет на экране «Счета и статьи» и загрузите выписку.</EmptyState>
       ) : (
         r.currencies.map((b) => <DdsBlock key={b.currency} b={b} report={r} />)
       )}
@@ -591,7 +591,7 @@ export function Transactions() {
         <LabelPanel selected={selected} categories={m.categories} clients={m.clients} onDone={(n) => { setNotice(`Изменено операций: ${n}.`); setPicked(new Set()); q.reload(); }} />
       )}
       {d.items.length === 0 ? (
-        <EmptyState title="Нет данных">{d.total === 0 && !key ? "Операций нет: подключите банк или загрузите выписку." : "По фильтру операций нет."}</EmptyState>
+        <EmptyState title="Нет данных">{d.total === 0 && !key ? "Операций нет: подключите банк или загрузите выписку." : d.total > 0 ? "На этой странице операций больше нет, остальные на предыдущей." : "По фильтру операций нет."}</EmptyState>
       ) : (
         <div className="table-wrap">
           <table className="t">
@@ -634,7 +634,7 @@ export function Transactions() {
           </table>
         </div>
       )}
-      {d.total > 100 && <div className="row">
+      {(d.total > 100 || page > 0) && <div className="row">
         <button className="btn" disabled={page === 0} onClick={() => { setPage(page - 1); setPicked(new Set()); }}>Назад</button>
         <button className="btn" disabled={(page + 1) * 100 >= d.total} onClick={() => { setPage(page + 1); setPicked(new Set()); }}>Дальше</button>
       </div>}

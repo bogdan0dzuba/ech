@@ -60,7 +60,7 @@ function Sales() {
   return q.data.enabled ? <LeadNumbers counts={q.data.counts} refresh={q.retry} sales /> : <AuditLeads refresh={q.retry} />;
 }
 
-/** Вкладка «Бизнес» в «Финансах»: деньги и заявки. Клиенты и решения стоят на экране «Клиенты» (Issue #1206). */
+/** «Сводка бизнеса» на «Еще» в «Финансах»: деньги и заявки. Клиенты и решения стоят на экране «Клиенты» (Issue #1206). */
 export default function BusinessOverview() {
   const me = useMe();
   return (

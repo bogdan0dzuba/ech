@@ -1,12 +1,12 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { FinanceStatus, FinClient, FinClientList } from "../api/types";
+import type { ClientStatus, FinanceStatus, FinClient, FinClientList } from "../api/types";
 import { Badge, EmptyState, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { SiteTags } from "../ui/SiteTags";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isSectionClosed } from "./aiKeysModel";
-import { financeText, fmtDay, fmtRub, paymentErrorText, stateText } from "./paymentsModel";
+import { financeText, fmtDay, fmtRub, paymentErrorText, stateText, STATUS_LABEL } from "./paymentsModel";
 import ServicePackagePanel from "./ServicePackage";
 
 import "../styles/finance.css";
@@ -27,7 +27,9 @@ export function payBadge(c: Pick<FinClient, "payment" | "commerce">): { label: s
   // доступ к новому домену не выдан, но деньги уже пришли: оплаченный период не теряем
   if (f.finance_status === "unissued") return { ...t, note: c.payment.state === "no_data" ? undefined : stateText(c.payment, f).label };
   const due = f.finance_status === "overdue" || f.finance_status === "awaiting_payment" ? f.next_payment_on : null;
-  return { label: t.label, tone: t.tone, note: t.beyond ?? (due ? `Платеж с ${fmtDay(due)}` : undefined) };
+  // внесенный период, который не закрывает первый день договора, остается виден: деньги пришли
+  const got = f.finance_status !== "paid" && f.finance_status !== "expiring" && c.payment.state === "paid" ? stateText(c.payment, f).label : null;
+  return { label: t.label, tone: t.tone, note: t.beyond ?? ([due && `Платеж с ${fmtDay(due)}`, got].filter(Boolean).join(". ") || undefined) };
 }
 
 export function TariffLine({ c }: { c: Pick<FinClient, "plan" | "commerce"> }) {
@@ -47,6 +49,8 @@ const ORDER: FinanceStatus[] = ["overdue", "awaiting_payment", "expiring", "no_t
 const rank = (c: FinClient) => (c.commerce ? ORDER.indexOf(c.commerce.finance_status) : ORDER.length);
 /** Кому предлагаем внести оплату прямо из списка; остальным она доступна в строке клиента. */
 const PAYS: FinanceStatus[] = ["overdue", "awaiting_payment", "expiring", "paid"];
+/** Статусы, при которых долг в строке читается иначе: клиент остановлен. */
+const STOPPED: ClientStatus[] = ["suspended", "closed", "deleted"];
 
 function Row({ c, onChanged }: { c: FinClient; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
@@ -54,6 +58,8 @@ function Row({ c, onChanged }: { c: FinClient; onChanged: () => void }) {
   const to = `/admin/finance/payments/${encodeURIComponent(c.id)}`;
   const pay = payBadge(c);
   const status = c.commerce?.finance_status;
+  // тариф мог смениться при любом способе закрыть окно, поэтому строка перечитывается всегда
+  const close = () => { setOpen(false); onChanged(); };
   return <>
     <tr>
       <td className="card-title" data-label="Клиент">
@@ -64,12 +70,13 @@ function Row({ c, onChanged }: { c: FinClient; onChanged: () => void }) {
       <td data-label="Тариф">
         <span className="fin-cell">
           <TariffLine c={c} />
-          <button type="button" className="btn sm ghost fin-edit" aria-expanded={open} aria-label={`${c.plan ? "Изменить" : "Назначить"} тариф ${host ?? c.name}`} onClick={() => setOpen((x) => !x)}>{c.plan ? "Изменить" : "Назначить"}</button>
+          <button type="button" className="btn sm ghost fin-edit" aria-expanded={open} aria-label={`${c.plan ? "Изменить" : "Назначить"} тариф ${host ?? c.name}`} onClick={() => (open ? close() : setOpen(true))}>{c.plan ? "Изменить" : "Назначить"}</button>
         </span>
       </td>
       <td data-label="Оплата">
         {pay.tone ? <Badge tone={pay.tone}>{pay.label}</Badge> : <Badge plain>{pay.label}</Badge>}
         {pay.note && <div className="small muted">{pay.note}</div>}
+        {c.status && STOPPED.includes(c.status) && <div className="small muted">Аккаунт: {STATUS_LABEL[c.status].toLowerCase()}</div>}
       </td>
       <td data-label="Действие" className="fin-act">
         {status && PAYS.includes(status)
@@ -77,7 +84,7 @@ function Row({ c, onChanged }: { c: FinClient; onChanged: () => void }) {
           : <Link className="btn sm ghost" to={to} aria-label={`История оплат ${host ?? c.name}`}>История</Link>}
       </td>
     </tr>
-    {open && <tr className="fin-panel"><td colSpan={4} data-label="Тариф клиента"><ServicePackagePanel clientId={c.id} name={host ?? c.name} onClose={() => { setOpen(false); onChanged(); }} /></td></tr>}
+    {open && <tr className="fin-panel"><td colSpan={4} data-label="Тариф клиента"><ServicePackagePanel clientId={c.id} name={host ?? c.name} onClose={close} /></td></tr>}
   </>;
 }
 
@@ -96,8 +103,10 @@ function Totals({ d }: { d: FinClientList }) {
   const s = d.commerce;
   if (!s) return null;
   const b = s.business;
+  // сервер считает договоры тестовых сайтов вместе с остальными, а в списке они стоят отдельно
+  const tests = d.items.some((c) => c.test && !c.internal && c.plan?.kind === "paid") ? "Вместе с тестовыми сайтами" : null;
   const tiles: [string, string, string | null][] = [
-    ["В месяц по тарифам", s.paying > 0 && s.price_missing === s.paying ? "нет данных" : fmtRub(s.mrr_minor), s.price_missing > 0 ? `Без цены: ${s.price_missing}` : null],
+    ["В месяц по тарифам", s.paying > 0 && s.price_missing === s.paying ? "нет данных" : fmtRub(s.mrr_minor), [s.price_missing > 0 && `Без цены: ${s.price_missing}`, tests].filter(Boolean).join(". ") || null],
     ["Оплатили в этом месяце", !b ? "нет данных" : b.marked_count === 0 ? "пока нет" : b.marked_minor === null ? "нет данных" : fmtRub(b.marked_minor), null],
     ["Ждем за 30 дней", b && b.expected_missing > 0 && !s.expected_30d_minor ? "нет данных" : fmtRub(s.expected_30d_minor), b && b.expected_missing > 0 ? `Без цены: ${b.expected_missing}` : null],
   ];
@@ -113,15 +122,19 @@ function Totals({ d }: { d: FinClientList }) {
 export default function FinanceClients() {
   const api = useApi();
   const [page, setPage] = useState(0);
-  const q = useAsync(() => api.listPaymentClients(page * PAGE), [api, page]);
+  const q = useAsync(() => api.listPaymentClients(page * PAGE).then((data) => ({ page, data })), [api, page]);
   const head = <PageHead title="Оплаты" />;
-  if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем клиентов" /></div>;
+  // пока строка перечитывается после смены тарифа, список остается на месте вместе с открытыми окнами тарифа
+  const kept = useRef<{ page: number; data: FinClientList } | null>(null);
+  if (q.status === "ready") kept.current = q.data;
+  const d = q.status !== "error" && kept.current?.page === page ? kept.current.data : null;
+  if (q.status !== "error" && !d) return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем клиентов" /></div>;
   if (q.status === "error") {
     if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(q.error)) return <SectionClosedNotice />;
     return <div className="stack-lg">{head}<ErrorState title="Не удалось загрузить оплаты" hint={paymentErrorText(q.error)} onRetry={q.retry} /></div>;
   }
-  const d = q.data;
+  if (!d) return null;
   const sorted = [...d.items].sort((a, b) => rank(a) - rank(b));
   const clients = sorted.filter((c) => !c.test && !c.internal);
   const own = sorted.filter((c) => c.test || c.internal);
@@ -137,8 +150,9 @@ export default function FinanceClients() {
           <Table items={own} label="Наши и тестовые сайты" onChanged={q.reload} />
         </details>
       )}
-      {d.total > PAGE && (
+      {(d.total > PAGE || page > 0) && (
         <div className="row">
+          <span className="small muted">Всего клиентов: {d.total}. Должники сверху на каждой странице.</span>
           <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>Назад</button>
           <button className="btn" disabled={(page + 1) * PAGE >= d.total} onClick={() => setPage(page + 1)}>Дальше</button>
         </div>

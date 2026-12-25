@@ -42,6 +42,11 @@ interface Form {
 }
 /** Период с первого неоплаченного дня договора: после первой статьи начало срока выбрал сервер, а не сотрудник. */
 const emptyForm = (today: string, from: string): Form => ({ amount: "", currency: "RUB", paid_on: today, period_from: from, period_to: plusMonthsMinusDay(from, 1) ?? from, product_label: "", note: "", tx: null });
+/** Форма для карточки; по поступлению из выписки сумма, валюта и дата уже известны. */
+function startForm(c: FinClientCard, t: FinTx | null): Form {
+  const f = emptyForm(c.today, nextPeriodFrom(c));
+  return t ? { ...f, amount: `${Math.floor(t.amount_minor / 100)},${String(t.amount_minor % 100).padStart(2, "0")}`, currency: t.currency, paid_on: t.occurred_on, tx: t } : f;
+}
 
 function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard; initial: Form; onDone: () => void; onCancel: () => void }) {
   const api = useApi();
@@ -209,10 +214,8 @@ function PaymentRow({ p, candidates, onChanged, onError }: { p: ClientPayment; c
         <span className="nowrap">{fmtMoney(p.amount_minor, p.currency)}</span>
         {p.voided_at ? (
           <div className="xs muted">Аннулирована {fmtDate(p.voided_at)}: {p.void_reason}</div>
-        ) : p.link === "mismatch" ? (
-          <div className="xs crit">{LINK_LABEL.mismatch}{p.transaction && `: в выписке ${fmtMoney(p.transaction.amount_minor, p.transaction.currency)}, ${fmtDay(p.transaction.occurred_on)}`}</div>
         ) : (
-          <div className="xs muted">{LINK_LABEL[p.link]}</div>
+          <div className={p.link === "mismatch" ? "xs crit" : "xs muted"}>{LINK_LABEL[p.link]}{p.transaction && p.link !== "none" && `: операция ${fmtMoney(p.transaction.amount_minor, p.transaction.currency)}, ${fmtDay(p.transaction.occurred_on)}`}</div>
         )}
         {p.monthly.length > 1 && (
           <details className="xs">
@@ -262,7 +265,7 @@ function Card() {
   const { id = "" } = useParams();
   const q = useAsync(() => api.getPaymentClient(id), [api, id]);
   const [search, setSearch] = useSearchParams();
-  const [form, setForm] = useState<Form | null>(null);
+  const [form, setForm] = useState<{ tx: FinTx | null } | null>(null);
   const [tariff, setTariff] = useState(false);
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
@@ -281,7 +284,14 @@ function Card() {
     setForm(null);
     if (search.has("pay")) setSearch((p) => { p.delete("pay"); return p; }, { replace: true });
   };
-  const shown = form ?? (search.get("pay") === "1" ? emptyForm(c.today, nextPeriodFrom(c)) : null);
+  const shown = form ?? (search.get("pay") === "1" ? { tx: null } : null);
+  // Окно тарифа и форма оплаты открыты по очереди: после смены тарифа карточка перечитывается, и форма начинает
+  // с нового срока, а введенная оплата не пропадает
+  const closeTariff = () => { setTariff(false); q.reload(); };
+  const openForm = (tx: FinTx | null) => {
+    setForm({ tx });
+    if (tariff) closeTariff();
+  };
   const reload = () => {
     close();
     setError(null);
@@ -311,7 +321,7 @@ function Card() {
         </div>
         {hostOf(c) && hostOf(c) !== c.name && <p className="muted">{c.name}</p>}
         <dl className="fin-facts">
-          <div><dt>Тариф</dt><dd><TariffLine c={c} /> <button type="button" className="btn sm ghost fin-edit" aria-expanded={tariff} onClick={() => setTariff((x) => !x)}>{c.plan ? "Изменить" : "Назначить"}</button></dd></div>
+          <div><dt>Тариф</dt><dd><TariffLine c={c} /> {!shown && <button type="button" className="btn sm ghost fin-edit" aria-expanded={tariff} onClick={() => (tariff ? closeTariff() : setTariff(true))}>{c.plan ? "Изменить" : "Назначить"}</button>}</dd></div>
           <div><dt>Оплата</dt><dd><PayBadge c={c} /></dd></div>
         </dl>
         {c.commerce?.finance_status === "unissued" && (
@@ -319,11 +329,11 @@ function Card() {
             {financeText(c.commerce).label}. Запись об оплате сама по себе не открывает доступ к работе на этом сайте.
           </Banner>
         )}
-        {!shown && <span className="row"><button className="btn primary" onClick={() => setForm(emptyForm(c.today, nextPeriodFrom(c)))}>Внести оплату</button></span>}
+        {!shown && <span className="row"><button className="btn primary" onClick={() => openForm(null)}>Внести оплату</button></span>}
       </section>
-      {tariff && <ServicePackagePanel clientId={c.id} name={c.name} onClose={() => { setTariff(false); q.reload(); }} />}
+      {tariff && <ServicePackagePanel clientId={c.id} name={c.name} onClose={closeTariff} />}
       <ActionError error={error} onReauthDone={() => setError(null)} />
-      {shown && <PaymentForm key={shown.tx?.id ?? "new"} card={c} initial={shown} onDone={reload} onCancel={close} />}
+      {shown && <PaymentForm key={shown.tx?.id ?? "new"} card={c} initial={startForm(c, shown.tx)} onDone={reload} onCancel={close} />}
       {c.candidates.length > 0 && (
         <div className="card stack">
           <h3>Поступления без записи оплаты</h3>
@@ -331,7 +341,7 @@ function Card() {
           {c.candidates.map((t) => (
             <span key={t.id} className="row">
               {fmtDay(t.occurred_on)}, {fmtMoney(t.amount_minor, t.currency)}
-              <button className="btn sm" onClick={() => setForm({ ...emptyForm(c.today, nextPeriodFrom(c)), amount: `${Math.floor(t.amount_minor / 100)},${String(t.amount_minor % 100).padStart(2, "0")}`, currency: t.currency, paid_on: t.occurred_on, tx: t })}>
+              <button className="btn sm" onClick={() => openForm(t)}>
                 Создать запись оплаты
               </button>
             </span>

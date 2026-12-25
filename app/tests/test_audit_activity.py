@@ -115,7 +115,9 @@ def test_unread_part_of_the_home_page_is_not_a_missing_link():
 def test_articles_are_counted_by_date():
     pages = [page("2026-12-25"), page("2026-11-26"), page("2026-11-25"), page("2026-09-27"), page("2026-09-26"),
              page("2026-12-27"), page("2026-12-20", status=404), page("2026-13-45"), page()]
-    assert aa.articles(crawled(*pages), DAY) == {"d30": 2, "d90": 4, "last": "2026-12-25", "dated": 5, "whole": True}
+    assert aa.articles(crawled(*pages), DAY) == {"d30": 2, "d90": 4, "last": "2026-12-25", "dated": 5, "whole": True, "read_all": True}
+    cut = aa.articles({**crawled(*pages), "stop": "cap"}, DAY)
+    assert (cut["whole"], cut["read_all"]) == (False, False)  # предел 100 страниц: свежие могли остаться
     assert aa.articles(crawled(page("2026-12-20"), stop="limit"), DAY)["whole"] is False
     assert aa.articles(crawled(page()), DAY) is None  # дат нет: не узнали, а не ноль
     assert aa.articles(crawled(page("2026-12-26")), DAY)["d30"] == 1  # на востоке страны уже завтра
@@ -129,7 +131,9 @@ def test_articles_are_counted_by_date():
     (page(), {"skipped_by_robots": 1}), (page(), {"links_lost": True}), (page(), {"stop": "cap"})])
 def test_number_is_a_minimum_when_something_was_not_read(extra, crawl):
     assert aa.articles(crawled(page("2020-01-01"), page()), DAY)["whole"] is True
-    assert aa.articles({**crawled(page("2020-01-01"), extra), **crawl}, DAY)["whole"] is False
+    part = aa.articles({**crawled(page("2020-01-01"), extra), **crawl}, DAY)
+    assert part["whole"] is False
+    assert part["read_all"] is (extra["url"] == POST)  # страница открылась, но без даты: остальное прочитали
 
 
 def test_crawl_tells_that_some_links_were_not_read():
@@ -364,7 +368,7 @@ def test_offer_compares_now_and_with_us(draw):
     out = draw()
     assert "Мы нашли немного ваших публикаций" in out and "Посты во ВКонтакте, Дзене и Threads мы не считали" in out
     assert "Последняя: 20.12.2026" in out and "@lead" in out
-    assert "90 публикаций" in out and "до 30" not in out and "до 90" not in out and "4 500 – 7 800 просмотров в месяц" in out and "а не обещание" in out
+    assert "+90 публикаций" in out and "+30 статей" in out and out.count("+30 анонсов") == 2 and "до 30" not in out and "до 90" not in out and "4 500 – 7 800 просмотров в месяц" in out and "а не обещание" in out
     assert "видов ошибок 2, предупреждений 3" in out and "Мест в поиске и ответов нейросетей в этом файле нет" in out
 
 
@@ -413,12 +417,12 @@ def test_offer_survives_foreign_host(draw):
 
 @pytest.mark.parametrize("vk, linked, said, not_said", [
     ({"status": "ok", "d30": 0, "whole": True, "quiet": True, "name": "lead", "last": "2026-02-03", "members": 1250}, True,
-     ["Площадки у вас есть, но не все работают", "Во ВКонтакте (vk.com/lead) последняя запись от имени сообщества была 03.02.2026", "Остальное обновляется: статьи на сайте, Telegram.", "vk.com/lead, от имени сообщества: нет записей, последняя 03.02.2026. Подписчиков: 1 250"], []),
+     ["Площадки у вас есть, но не все работают", "Во ВКонтакте (vk.com/lead) последняя запись от имени сообщества была 03.02.2026", "Остальное обновляется: статьи на сайте, Telegram.", "vk.com/lead, записей от имени сообщества: нет, последняя 03.02.2026. Подписчиков: 1 250"], []),
     ({"status": "ok", "d30": 0, "whole": True, "quiet": True, "name": "lead", "last": None, "members": None}, True, ["Во ВКонтакте (vk.com/lead) записей от имени сообщества нет."], ["Подписчиков", "совсем", "она молчит", "статья в день"]),
     ({"status": "ok", "d30": 0, "whole": True, "quiet": False, "name": "lead", "last": None, "members": None}, True,
-     ["vk.com/lead, от имени сообщества: нет записей"], ["не все работают", "тишину"]),
+     ["vk.com/lead, записей от имени сообщества: нет"], ["не все работают", "тишину"]),
     ({"status": "ok", "d30": 2, "whole": True, "name": "lead", "last": "2026-12-20", "members": 5}, True, ["2, последняя 20.12.2026", "Посты в Дзене и Threads мы не считали"], ["не все работают"]),
-    ({"status": "ok", "d30": 0, "whole": False, "name": "lead", "last": "2026-02-03", "members": 5}, True, ["vk.com/lead, от имени сообщества: не нашли, последняя"], ["не все работают"]),
+    ({"status": "ok", "d30": 0, "whole": False, "name": "lead", "last": "2026-02-03", "members": 5}, True, ["vk.com/lead, записей от имени сообщества: не нашли, последняя"], ["не все работают"]),
     ({"status": "no_key"}, True, ["Ссылка есть, записи не считали"], ["не все работают"]),
     ({"status": "not_group"}, True, ["сообщества по ней не нашли"], []),
     ({"status": "closed", "name": "lead"}, True, ["записи закрыты"], []),
@@ -437,3 +441,22 @@ def test_silent_channel_is_not_the_whole_company(draw):
     assert "Остальное обновляется: статьи на сайте, Telegram." in busy and "В тарифе на 30 статей" in busy
     quiet = draw(articles={**ARTICLES, "d30": 0}, telegram={**CHANNEL, "d30": 0, "whole": True}, vk=vk)
     assert "не все работают" in quiet and "Остальное обновляется" not in quiet
+
+
+@pytest.mark.parametrize("site, whole, channel, vk_posts, busy", [
+    (5, True, 0, 31, "За 30 дней записей во ВКонтакте (vk.com/lead): 31, статей с датой на сайте: 5."),
+    (5, False, 0, 31, "статей с датой на сайте: не меньше 5."),
+    (0, True, 0, 8, "статей с датой на сайте: не нашли."), (0, False, 0, 8, None),
+    (10, True, 0, 30, "статей с датой на сайте: 10."), (10, True, 0, 29, None), (11, True, 0, 90, None),
+    (5, True, 20, 31, "записей в Telegram: 20, записей во ВКонтакте (vk.com/lead): 31"), (1, True, 7, 0, None),
+])
+def test_busy_channel_needs_articles(draw, site, whole, channel, vk_posts, busy):
+    """Канал живой: «30 постов» ему не новость, говорим о статьях. Прочитали не все: число «не меньше»."""
+    vk = {"status": "ok", "d30": vk_posts, "whole": True, "quiet": False, "name": "lead", "last": "2026-12-24", "members": 5}
+    telegram = {**CHANNEL, "d30": channel} if channel else {"status": "none"}
+    partly = {**ARTICLES, "d30": site, "whole": False}  # обход оборван или прежний отчет без read_all
+    assert "нашли мало" not in draw(articles=partly, telegram=telegram, vk=vk)
+    out = draw(articles={**ARTICLES, "d30": site, "whole": whole, "read_all": True}, telegram=telegram, vk=vk)
+    assert ("свежих статей на сайте нашли мало" in out) is bool(busy) and (busy or "") in out, out
+    assert ("Записей во ВКонтакте за 30 дней" in out) is (not channel)
+    assert "нашли мало" not in draw(articles=None, telegram=telegram, vk=vk)  # дат нет: не знаем

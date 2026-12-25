@@ -74,6 +74,20 @@ def has_invite(links) -> bool:
     return any(isinstance(href, str) and _INVITE.fullmatch(href.strip()) for href in links or ())
 
 
+_PLATFORMS = (
+    ("vk", r"(?:m\.)?vk\.(?:com|ru)", r"(?!share\b|widget|away\b|video)[a-z0-9_.]{2,}"),
+    ("dzen", r"(?:m\.)?dzen\.ru|zen\.yandex\.(?:ru|com)", r"(?!a/|b/|share\b|help\b)[\w.-]{2,}"),  # a/ и b/ это одна статья
+    ("threads", r"threads\.(?:net|com)", r"@[\w.]+/?(?:\?.*)?$"),  # @имя/post/… это чужой или один пост
+)
+
+
+def platforms_of(links) -> list[str]:
+    """Площадки, на которые ведут ссылки: сами адреса не храним, посты там не считаем."""
+    texts = [href.strip() for href in links or () if isinstance(href, str)]
+    return [name for name, host, path in _PLATFORMS
+            if any(re.match(r"(?:https?:)?//(?:www\.)?(?:%s)/%s" % (host, path), x, re.I) for x in texts)]
+
+
 def _own_first(names: list[str], url: str) -> list[str]:
     """Сначала похожие на домен: в подвале бывает и канал студии, сделавшей сайт."""
     host = (urllib.parse.urlsplit(url).hostname or "").removeprefix("www.").rpartition(".")[0]
@@ -214,6 +228,9 @@ def collect(crawl: dict, fetch=default_fetch, today: date | None = None) -> dict
     day = today or datetime.now(MSK).date()
     home = (crawl.get("pages") or [{}])[0]
     names = home.get("telegram") if (home.get("status") or 999) < 400 else None
+    seen, whole = home.get("platforms") or [], home.get("links_whole")
     return {"articles": articles(crawl, day),
+            # True: ссылка на главной есть, False: нет, None: главную прочитали не всю
+            "platforms": {name: name in seen or (False if whole else None) for name, _host, _path in _PLATFORMS},
             "telegram": {"status": "unread"} if names is None
             else telegram(_own_first(names, home.get("url") or ""), day, fetch)}

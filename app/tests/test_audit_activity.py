@@ -74,6 +74,15 @@ def test_channels_from_links(links, names):
     assert aa.channels_of(links) == names
 
 
+@pytest.mark.parametrize("links, names", [
+    (["https://vk.com/lead", "//dzen.ru/lead", "https://www.threads.net/@lead"], ["vk", "dzen", "threads"]),
+    (["https://m.vk.ru/club1", "https://zen.yandex.ru/lead", "https://threads.com/@lead?x=1"], ["vk", "dzen", "threads"]),
+    (["https://vk.com/share.php?url=x", "https://vk.com/", "https://dzen.ru/a/Zx1", "https://www.threads.net/@a/post/1",
+      "https://threads.net/", "https://notvk.com/lead", "https://a.ru/vk.com/lead", "https://vk.com.evil.ru/lead", None], [])])
+def test_platforms_from_links(links, names):
+    assert aa.platforms_of(links) == names
+
+
 def test_unread_part_of_the_home_page_is_not_a_missing_link():
     assert parsed("<a href='/x'>x</a><a href='https://t.me/share?url=x'>x</a>")["telegram"] == []
     for invite in ("https://t.me/+AbCdEf12345", "//t.me/joinchat/AAAA", "https://t.me/c/123/4", "tg://join?invite=AAAA"):
@@ -241,12 +250,23 @@ def test_collect_takes_the_channel_from_the_home_page():
         assert aa.collect(bad, fetch, DAY)["telegram"] == {"status": "unread"}
 
 
+def test_missing_platform_is_said_only_after_the_whole_home_page():
+    def places(html):
+        return aa.collect(crawled({**parsed(html), "url": "https://a.ru/"}), None, DAY)["platforms"]
+
+    link = "<a href='https://vk.com/lead'>x</a>"
+    many = "".join("<a href='/%d'>x</a>" % n for n in range(audit_crawl.MAX_LINKS_PER_PAGE + 1))
+    assert places(link) == {"vk": True, "dzen": False, "threads": False}
+    assert places(link + many) == {"vk": True, "dzen": None, "threads": None}
+
+
 def test_staff_crawl_survives_a_failure(monkeypatch):
     assert sales_audit._StaffProber(audit_service.get_prober())._crawler is audit_service.run_staff_crawl
     assert sales_audit._StaffProber(lambda _url: {}).crawl is None  # проба без обхода так и остается без него
     seen = {}
     monkeypatch.setattr(audit_crawl, "crawl", lambda result, **kw: seen.update(kw) or crawled(page(telegram=[])))
-    assert audit_service.run_staff_crawl({})["activity"] == {"articles": None, "telegram": {"status": "none"}}
+    assert audit_service.run_staff_crawl({})["activity"] == {"articles": None, "telegram": {"status": "none"},
+                                                             "platforms": dict.fromkeys(("vk", "dzen", "threads"))}
     assert seen["order"] is aa.blog_first
     monkeypatch.setattr(aa, "collect", lambda _crawl: 1 / 0)
     assert audit_service.run_staff_crawl({})["activity"] is None
@@ -271,9 +291,9 @@ def draw(monkeypatch):
     monkeypatch.setattr(audit_offer_pdf, "Paragraph", paragraph)
     monkeypatch.setattr(audit_offer_pdf.base, "Paragraph", paragraph)
 
-    def run(articles=ARTICLES, telegram=CHANNEL, checked=40, counts=None, host="a.ru"):
+    def run(articles=ARTICLES, telegram=CHANNEL, checked=40, counts=None, host="a.ru", platforms=None):
         seen.clear()
-        activity = {"articles": articles, "telegram": telegram}
+        activity = {"articles": articles, "telegram": telegram, **({"platforms": platforms} if platforms else {})}
         assert audit_offer_pdf.render(host, "2026-12-24T10:00:00Z", activity, counts or {"errors": 2, "warnings": 3},
                                       checked)[:5] == b"%PDF-"
         out = " ".join(seen)
@@ -284,10 +304,10 @@ def draw(monkeypatch):
 
 def test_offer_compares_now_and_with_us(draw):
     out = draw()
-    assert "Мы нашли немного ваших публикаций" in out and "ВКонтакте и другие площадки мы не смотрели" in out
+    assert "Мы нашли немного ваших публикаций" in out and "Посты во ВКонтакте, Дзене и Threads мы не считали" in out
     assert "Последняя: 20.12.2026" in out and "@lead" in out
-    assert "до 90 публикаций" in out and "4 500 – 7 800 просмотров в месяц" in out and "а не обещание" in out
-    assert "видов ошибок 2, предупреждений 3" in out and "Что мы не измеряли" in out and "места сайт занимает в поиске" in out
+    assert "90 публикаций" in out and "до 30" not in out and "до 90" not in out and "4 500 – 7 800 просмотров в месяц" in out and "а не обещание" in out
+    assert "видов ошибок 2, предупреждений 3" in out and "Мест в поиске и ответов нейросетей в этом файле нет" in out
 
 
 @pytest.mark.parametrize("telegram, words", [
@@ -312,6 +332,13 @@ def test_offer_is_careful_when_not_everything_was_read(draw):
     assert "Не нашли Статей с датой" in whole and whole.count("Не нашли") == 2  # статей без даты не видно: не ноль
     same = draw(telegram={**CHANNEL, "views": [100, 100]})
     assert "Около 3 000 просмотров" in same and "набирал около 100 просмотров" in same
+
+
+def test_offer_shows_every_platform(draw, monkeypatch):
+    out = draw(platforms={"vk": True, "dzen": False, "threads": None})
+    assert out.count("Обсудим отдельно") == 2 and "Ссылка есть, посты не считали" in out and "На главной не нашли" in out
+    assert out.count("Не удалось узнать") == 1
+    assert draw().count("Не удалось узнать") == 3  # отчет без площадок
 
 
 def test_offer_praises_an_active_company(draw):

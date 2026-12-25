@@ -160,6 +160,27 @@ export function needsConnectLink(s: Pick<HealthSource, "status" | "reason">): bo
   return ["site_missing", "host_not_selected", "counter_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected"].includes(s.reason ?? ""); // GA4 необязателен: «выберите ресурс GA4» не зовем (решение 802)
 }
 
+/** Найденные Вебмастером фатальные и критические проблемы: «данные свежие» не значит, что с сайтом все в порядке. */
+export function foundProblems(s: Pick<HealthSource, "items">): string {
+  return (s.items ?? [])
+    .filter((i) => (i.key === "problems_fatal" || i.key === "problems_critical") && (i.value ?? 0) > 0)
+    .map((i) => `${i.label}: ${i.value}`)
+    .join(" · ");
+}
+
+/** «Нет данных», за которым стоит неполадка или шаг человека: сайт не открылся, его нет в поиске, проверен другой адрес. */
+const TROUBLE_REASONS = new Set(["site_unreachable", "wm_not_indexed", "other_site"]);
+
+/** Строка, на которую надо посмотреть: сбой, старые числа, найденная проблема, статьи не в поиске или шаг человека. Google подключают по желанию. */
+export function needsLook(s: HealthSource): boolean {
+  if (s.status === "error" || s.status === "action_required" || s.status === "stale" || foundProblems(s)) return true;
+  if (s.items.some((i) => i.key === "articles_not_in_search_14d" && (i.value ?? 0) > 0)) return true;
+  if (TROUBLE_REASONS.has(s.reason ?? "")) return true;
+  // проверка сайта прошла, но счетчик в коде не тот или не подтвержден: числам Метрики верить рано
+  if (s.items.some((i) => i.key === "metrika_in_code" && /другой счетчик|не подтверждена/.test(i.text ?? ""))) return true;
+  return needsConnectLink(s) && s.reason !== "google_not_connected";
+}
+
 const nf = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 
 /** Значение показателя. Нет данных = «нет данных», не 0. */

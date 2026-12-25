@@ -36,9 +36,6 @@
   .v10-shell .content { padding: 20px 13px 36px; }
   .v10-shell h1 { font-size: 25px; }
 }
-.v10-home-head .seg { background: var(--surface); border: 1px solid var(--line); }
-.v10-home-head .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
-.v10-home-head .seg button:not([aria-pressed="true"]) { color: var(--fg); }
 
 /* Кабинет сайта. Карточки и графики на широком экране. */
 .v10-chart-empty {
@@ -71,8 +68,6 @@
   .v10-home .hm-need h2 { font-size: 14px; color: var(--accent); letter-spacing: 0; }
   .v10-home .hm-need .list-item { grid-column: 2; padding: 4px 0 4px 14px; }
   .v10-shell .v10-home-head { margin-bottom: 0; }
-  .an-head .seg { background: var(--surface); border: 1px solid var(--line); }
-  .an-head .seg button[aria-pressed="true"] { background: var(--accent); color: white; }
   .v10-shell .an-page .kpi-grid {
     gap: 10px;
     border: none;

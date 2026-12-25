@@ -73,6 +73,94 @@ export const ACTION_LABEL: Record<string, string> = {
   "bank_feed.code": "Выдан код для чата приходов",
   "bank_feed.linked": "Подключен чат приходов",
   "bank_feed.unlinked": "Чат приходов отключен",
+  "admin.disable": "Админу отключен вход",
+  "ai_panel.aliases": "Изменены названия бренда для нейросетей",
+  "ai_panel.approve": "Утвержден набор вопросов нейросетям",
+  "ai_panel.discard": "Удален черновик вопросов нейросетям",
+  "ai_panel.draft": "Создан черновик вопросов нейросетям",
+  "ai_panel.question": "Изменен вопрос нейросетям",
+  "audit_proposal.approve": "Утверждено коммерческое предложение",
+  "audit_proposal.create": "Создано коммерческое предложение",
+  "brief.approve": "Утвержден бриф",
+  "brief.copy_deleted": "Отмечено удаление копии брифа",
+  "brief.export": "Выгружен бриф",
+  "client.invite_used": "Клиент вошел по приглашению",
+  "content_input.export": "Выгружены материалы для статей",
+  "cost.link": "Расход привязан к операции",
+  "cost.create": "Добавлен расход",
+  "cost.void": "Расход отменен",
+  "deletion.reopen": "Заявка на удаление открыта снова",
+  "finance.bank_sync": "Обновлены операции банка",
+  "index_gate.settings": "Изменена проверка индексации перед выпуском статей",
+  "organization.create": "Создана организация",
+  "organization.link": "Сайт привязан к организации",
+  "organization.rename": "Организация переименована",
+  "organization.unlink": "Сайт отвязан от организации",
+  "package.assign": "Назначен тариф",
+  "package.end": "Тариф завершен",
+  "package.extend": "Тариф продлен",
+  "package.start": "Тариф начат",
+  "payment.create": "Добавлена оплата",
+  "payment.link": "Оплата привязана к операции",
+  "payment.void": "Оплата отменена",
+  "publication.decision": "Принято решение по публикации",
+  "publication.retry": "Повторена публикация",
+  "publication.revisions_export": "Выгружены правки статей",
+  "repo.format": "Изменен формат статей репозитория",
+  "repo.format_suggest": "Предложен формат статей репозитория",
+  "repo_blob.decision": "Принято решение по файлу репозитория",
+  "sales.credit": "Изменен учет продажи",
+  "strategy.generation_export": "Выгружен план для написания статей",
+  "strategy.month": "Изменено число статей в месяц",
+  "strategy.topic_review": "Тема проверена",
+  "strategy.topic_unreview": "Снята проверка темы",
+  "strategy.topic_ymyl": "Изменена отметка чувствительной темы",
+  "strategy.topics_import": "Загружены темы",
+  "strategy.topics_input_export": "Выгружены данные для тем",
+  "tariff.create": "Добавлен тариф",
+  "tariff.update": "Изменен тариф",
+  "tilda.connect": "Подключена Tilda",
+  "tilda.disconnect": "Tilda отключена",
+  "admin.enable": "Админу включен вход",
+  "account.password_changed": "Изменен пароль",
+  "account.password_set": "Задан пароль",
+  "account.password_removed": "Пароль удален",
+  "account.yandex_unlinked": "Отвязан вход через Яндекс",
+  "account.email_unlinked": "Отвязан вход по e-mail",
+  "account.session_ended": "Закрыта сессия",
+  "support.request": "Открыта страница кабинета клиента",
+  "weekly_report.rebuild": "Недельный отчет собран заново",
+  "strategy.topics_delivery": "Доставка тем стратегии",
+  "account.switch": "Переход в другой аккаунт",
+  "support.start": "Открыт кабинет клиента",
+  "support.end": "Закрыт кабинет клиента",
+  "deletion.executed": "Данные клиента удалены",
+  "publisher_hold": "Публикация остановлена",
+  "publisher_release": "Публикация снова разрешена",
+  "ai_probe.limit": "Изменен лимит расходов на вопросы нейросетям",
+  "ai_probe.live": "Переключены платные вопросы нейросетям",
+  "client.contacts": "Изменены контакты клиента",
+  "client.pause": "Клиент поставлен на паузу",
+  "client.resume": "Пауза клиента снята",
+  "client.slug": "Изменен короткий адрес клиента",
+  "client.status": "Изменен статус клиента",
+  "client.internal": "Изменена метка «Наш сайт»",
+  "client.invite": "Выдано приглашение клиенту",
+  "client.invite_resend": "Приглашение клиенту отправлено повторно",
+  "client.invite_cancel": "Приглашение клиенту отменено",
+  "admin.totp_disable": "Отключено приложение для кодов",
+  "audit_lead.sales": "Изменены переговоры по заявке",
+  "audit_lead.pdf": "Скачан полный отчет по заявке",
+  "finance.account_create": "Добавлен счет",
+  "finance.account_update": "Изменен счет",
+  "finance.category_create": "Добавлена статья учета",
+  "finance.category_update": "Изменена статья учета",
+  "finance.category_seed": "Добавлены начальные статьи учета",
+  "finance.import_upload": "Загружена выписка",
+  "finance.import_confirm": "Выписка подтверждена",
+  "finance.import_reject": "Загрузка выписки отменена",
+  "finance.export": "Выгружены операции",
+  "finance.label": "Размечены операции",
   "bank_feed.remove": "Приходы на счет отключены, токен банка стерт",
 };
 
@@ -98,6 +186,39 @@ const ROLE_LABEL: Record<string, string> = { super_admin: "суперадмин"
 
 const showValue = (v: AuditValue): string => (v === null ? "нет данных" : v === true ? "да" : v === false ? "нет" : String(v));
 
+/** Подписи и значения в «Подробностях». Незнакомое показываем как есть. */
+const DETAIL_LABEL: Record<string, string> = {
+  before: "было", after: "стало", old: "было", new: "стало", sections: "разделы", added: "открыто", removed: "закрыто", fields: "поля",
+  reason: "причина", source: "откуда", status: "состояние", error: "ошибка", method: "способ", failures: "неверных попыток", minutes: "минут",
+  sessions_ended: "закрыто сессий", login_restored: "вход включен снова", totp_removed: "приложение снято", replaced: "замена прежнего", recovery_left: "осталось кодов",
+  mail_status: "письмо", mail_attempted: "отправляли письмо", accounts: "счетов", picked: "выбрано", on: "включено", test: "тестовый", internal: "наш сайт",
+  rows: "строк", rows_new: "новых строк", rows_removed: "удалено строк", errors: "ошибок", count: "количество", company: "компания", site: "сайт", plan: "тариф",
+  key_changed: "ключ заменен", is_primary: "основной", was_primary: "был основным", bot: "бот", ok: "успешно", version: "версия", package: "номер тарифа", outcome: "решение", decision: "решение", min_share: "нужная доля в поиске",
+  client: "номер клиента", client_id: "номер клиента", topics: "тем", files: "файлы", articles_per_month: "статей в месяц", system: "нейросеть", direction: "куда изменен", route: "страница", enabled: "включено", webhook_deleted: "связь с Telegram снята",
+};
+const SECTION_VALUE: Record<string, string> = {
+  clients: "клиенты", articles: "статьи", ai_keys: "ключи ИИ", service_packages: "тарифы и автопубликация", finance: "ДДС и финансы", api: "API и интеграции",
+  audit: "журнал действий", leads: "заявки аудита", settings: "настройки платформы", team: "команда",
+};
+const LEAD_VALUE: Record<string, string> = { new: "новая", in_work: "в работе", done: "обработана" };
+const DETAIL_VALUE: Record<string, Record<string, string>> = {
+  "admin.grant": SECTION_VALUE, "admin.sections": SECTION_VALUE, "admin.invite_used": SECTION_VALUE,
+  "client.status": { trial: "пробный", suspended: "приостановлен", closed: "закрыт", deleted: "удален", active: "работает" },
+  "signup.mode": { closed: "закрыта", allowlist: "по списку", open: "открыта всем", interface: "выбран в кабинете", server: "настройки сервера" },
+  "audit_lead.status": LEAD_VALUE,
+  "admin.invite_cancel": { role_changed: "сменилась роль пригласившего" },
+};
+
+/** Действия с множеством шагов: раздел словами, шаг как в журнале. */
+const ACTION_GROUP: Record<string, string> = {
+  page_edit: "Правка страницы", site_edit: "Безопасная правка", page_merge: "Объединение страниц", deletion: "Заявка на удаление", support: "Просмотр кабинета клиента",
+};
+export function actionText(action: string): string {
+  if (Object.prototype.hasOwnProperty.call(ACTION_LABEL, action)) return ACTION_LABEL[action];
+  const [group, step] = action.split(".");
+  return step && Object.prototype.hasOwnProperty.call(ACTION_GROUP, group) ? `${ACTION_GROUP[group]}: ${step}` : action;
+}
+
 export function detailText(d: AuditEntry["detail"], action = ""): string {
   if (action === "ai_probe.work_unavailable") return "Нет допуска к работе. Система — " + (d.system ?? "нет данных");
   const reasons: Record<string, string> = {
@@ -106,13 +227,14 @@ export function detailText(d: AuditEntry["detail"], action = ""): string {
   };
   const labels: Record<string, string> = { cancel_reason: "Причина отмены" };
   if (action.startsWith("domain_move.")) labels.reason = "Причина перехода";
-  const safe = (v: AuditValue) => typeof v === "string" && /^[a-f0-9]{32,}$/i.test(v) ? "" : showValue(v);
+  const known = DETAIL_VALUE[action] ?? {};
+  const safe = (v: AuditValue) => action === "client.status" && v === null ? "статус не задан" : typeof v === "string" && Object.prototype.hasOwnProperty.call(known, v) ? known[v] : typeof v === "string" && /^[a-f0-9]{32,}$/i.test(v) ? "" : showValue(v);
   const parts = Object.entries(d)
     .filter(([k]) => !/(^|_)(hash|digest|stamp|sha1|sha256|sha512)(_|$)/i.test(k))
     .map(([k, v]) => {
       const value = typeof v === "string" && Object.prototype.hasOwnProperty.call(labels, k) ? reasons[v] ?? safe(v)
         : Array.isArray(v) ? v.map(safe).filter(Boolean).join(", ") || "пусто" : safe(v);
-      return value ? `${labels[k] ?? k}: ${value}` : "";
+      return value ? `${labels[k] ?? DETAIL_LABEL[k] ?? k}: ${value}` : "";
     }).filter(Boolean);
   return parts.length ? parts.join("; ") : "нет данных";
 }
@@ -156,7 +278,7 @@ export default function Audit() {
   }
   return (
     <div className="stack-lg">
-      <PageHead title="Журнал действий" sub="Кто и что менял в админке: ключи, роли, допуск регистрации. Значений ключей, логинов и адресов здесь нет." />
+      <PageHead title="Журнал действий" />
       <div className="field" style={{ maxWidth: 280 }}>
         <label htmlFor="audit-group">Показать</label>
         <select id="audit-group" className="input" value={group} onChange={(e) => setGroup(e.target.value)}>
@@ -171,8 +293,8 @@ export default function Audit() {
       {state === "error" && <ErrorState title="Не удалось загрузить журнал" hint={aiKeyErrorText(error)} onRetry={() => void load()} />}
       {state === "ready" && items.length === 0 && <EmptyState title="Нет данных">Записей по этому условию пока нет.</EmptyState>}
       {state === "ready" && items.length > 0 && (
-        <div className="table-wrap">
-          <table className="t">
+        <div className="table-wrap cards-sm">
+          <table className="t t-cards">
             <thead>
               <tr>
                 <th>Когда</th>
@@ -184,15 +306,14 @@ export default function Audit() {
             <tbody>
               {items.map((e) => (
                 <tr key={e.id}>
-                  <td className="nowrap">{fmtDateTime(e.at)}</td>
-                  <td>
+                  <td className="nowrap" data-label="Когда">{fmtDateTime(e.at)}</td>
+                  <td data-label="Кто">
                     {e.actor_name ?? "нет данных"} <span className="faint small">({ROLE_LABEL[e.actor_role] ?? e.actor_role})</span>
                   </td>
-                  <td>
-                    {ACTION_LABEL[e.action] ?? e.action}
-                    <div className="faint small mono">{e.action}</div>
+                  <td data-label="Что">
+                    {actionText(e.action)}
                   </td>
-                  <td className="small">{detailText(e.detail, e.action)}</td>
+                  <td className="small" data-label="Подробности">{detailText(e.detail, e.action)}</td>
                 </tr>
               ))}
             </tbody>

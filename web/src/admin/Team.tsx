@@ -24,6 +24,7 @@ import {
   isSuperOnly,
   isStale,
   needsReauth,
+  openedText,
   OPEN_WARNING,
   serverAllowlistText,
   SERVER_SOURCE_TEXT,
@@ -37,6 +38,7 @@ import {
   toggleSection,
 } from "./teamModel";
 import { TotpReauth } from "./Totp";
+import "../screens/Settings.css";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
 type Notice = { kind: "info" | "warn" | "crit"; text: string };
@@ -356,7 +358,7 @@ export default function Team() {
   }
 
   const head = (
-    <PageHead title="Команда" sub="Кто может заходить в админку и кто может регистрироваться в кабинете. Раздел виден только суперадмину." />
+    <PageHead title="Команда" />
   );
 
   if (load.status === "loading") {
@@ -394,60 +396,29 @@ export default function Team() {
           <h2 id="t-admins-h">Админы</h2>
         </div>
         {adminNotice && <Banner kind={adminNotice.kind}>{adminNotice.text}</Banner>}
-        <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0 }} aria-label="Админы">
+        <ul className="set team-list" aria-label="Админы">
           {admins.map((u) => {
+            const superAdmin = u.platform_role === "super_admin";
             const canRevoke = u.platform_role === "admin" && !u.is_me;
             return (
-              <li key={u.id} className="stack">
-                <div className="team-person">
-                <div className="row-between team-card">
-                  <div className="stack" style={{ gap: 2 }}>
-                    <span>
-                      <b className="mono">{u.login}</b>
+              <li key={u.id} className="set-item">
+                <details className="set-row">
+                  <summary className="set-head">
+                    <span className="set-name">
+                      <span className="mono">{u.login}</span>
                       {u.display_name ? ` · ${u.display_name}` : ""}
+                      <span className="small muted team-access">{superAdmin ? ALL_SECTIONS_TEXT : grantable.length > 0 ? openedText(grantable, u.sections) : ""}</span>
                     </span>
+                    <span className="set-value team-tags">
+                      {u.is_me && <Badge plain>это вы</Badge>}
+                      {u.disabled && <Badge tone="warn">Вход отключен</Badge>}
+                      {!u.totp && <Badge tone="warn">Приложение для кодов не подключено</Badge>}
+                      <Badge tone={superAdmin ? "accent" : undefined}>{superAdmin ? "Суперадмин" : "Админ"}</Badge>
+                    </span>
+                  </summary>
+                  <div className="set-body stack">
                     <span className="small muted">Последний вход: {u.last_login_at ? fmtDateTime(u.last_login_at) : "не входил"}</span>
-                  </div>
-                  <span className="row" style={{ gap: 8 }}>
-                    {u.is_me && <Badge plain>это вы</Badge>}
-                    {u.disabled && <Badge tone="warn">Вход отключен</Badge>}
-                    {!u.totp && <Badge tone="warn">Приложение для кодов не подключено</Badge>}
-                    <Badge tone={u.platform_role === "super_admin" ? "accent" : undefined}>{u.platform_role === "super_admin" ? "Суперадмин" : "Админ"}</Badge>
-                    {canRevoke && (
-                      <button className="btn sm" disabled={disablingId !== null} onClick={() => void toggleDisabled(u)} aria-label={`${u.disabled ? "Включить" : "Отключить"} вход у «${u.login}»`}>
-                        {disablingId === u.id ? "Сохраняем…" : u.disabled ? "Включить вход" : "Отключить вход"}
-                      </button>
-                    )}
-                    {canRevoke && u.totp && resetAsk !== u.id && (
-                      <button className="btn sm" disabled={disablingId !== null} onClick={() => setResetAsk(u.id)} aria-label={`Сбросить приложение для кодов у «${u.login}»`}>
-                        Сбросить приложение
-                      </button>
-                    )}
-                    {canRevoke && resetAsk === u.id && (
-                      <span className="row" style={{ gap: 6 }} role="group" aria-label={`Подтверждение сброса у «${u.login}»`}>
-                        <span className="small">Админ выйдет везде и подключит новое приложение после входа.</span>
-                        <button className="btn sm danger" disabled={disablingId !== null} onClick={() => void resetTotp(u)}>
-                          Да, сбросить
-                        </button>
-                        <button className="btn sm ghost" disabled={disablingId !== null} onClick={() => setResetAsk(null)}>
-                          Отмена
-                        </button>
-                      </span>
-                    )}
-                    {canRevoke && confirmId !== u.id && (
-                      <button className="btn sm danger" onClick={() => setConfirmId(u.id)} aria-label={`Снять права у «${u.login}»`}>
-                        Снять права
-                      </button>
-                    )}
-                  </span>
-                </div>
-                {u.platform_role === "super_admin" ? (
-                  <div className="access access-all" aria-label={`${ACCESS_TITLE}: ${u.login}`}>
-                    <span className="access-title">{ACCESS_TITLE}</span>
-                    <span className="small muted">{ALL_SECTIONS_TEXT}</span>
-                  </div>
-                ) : (
-                  grantable.length > 0 && (
+                    {!superAdmin && grantable.length > 0 && (
                     <fieldset className="access" disabled={busySections !== null} aria-busy={busySections === u.id} aria-label={`${ACCESS_TITLE}: ${u.login}`}>
                       <legend className="access-title">{ACCESS_TITLE}</legend>
                       {grantable.map((sec) => (
@@ -471,34 +442,64 @@ export default function Team() {
                         </span>
                       )}
                     </fieldset>
-                  )
-                )}
-                </div>
-                {confirmId === u.id && (
-                  <Banner kind="warn">
-                    <b>Снять права админа у «{u.login}»?</b> Доступ к админке пропадет сразу. Вернуть права можно, выдав их заново.
-                    {u.projects.length > 0 && (
-                      <>
-                        <p>За этим человеком сайты клиентов. Без прав админа он останется их владельцем: сможет войти и видеть их данные. Если человек уходит, отключите ему вход и передайте каждый сайт: откройте его и нажмите «Передать другому сотруднику». Передать нельзя: оставьте вход отключенным, а права не снимайте.</p>
-                        <ul aria-label="Сайты этого человека">
-                          {u.projects.map((p) => (
-                            <li key={p.id}>
-                              <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{p.url || `${p.name} (адреса сайта нет)`}</Link>
-                            </li>
-                          ))}
-                        </ul>
-                      </>
                     )}
-                    <span className="row" style={{ marginTop: 10 }}>
-                      <button className="btn danger sm" onClick={() => void revoke(u)} disabled={revoking}>
-                        {revoking ? "Снимаем…" : u.projects.length > 0 ? "Снять права, сайты оставить ему" : "Да, снять права"}
-                      </button>
-                      <button className="btn ghost sm" onClick={() => setConfirmId(null)} disabled={revoking}>
-                        Не снимать
-                      </button>
-                    </span>
-                  </Banner>
-                )}
+                    {canRevoke && (
+                      <div className="row" style={{ gap: 8 }}>
+                        {canRevoke && (
+                          <button className="btn sm" disabled={disablingId !== null} onClick={() => void toggleDisabled(u)} aria-label={`${u.disabled ? "Включить" : "Отключить"} вход у «${u.login}»`}>
+                            {disablingId === u.id ? "Сохраняем…" : u.disabled ? "Включить вход" : "Отключить вход"}
+                          </button>
+                        )}
+                        {canRevoke && u.totp && resetAsk !== u.id && (
+                          <button className="btn sm" disabled={disablingId !== null} onClick={() => setResetAsk(u.id)} aria-label={`Сбросить приложение для кодов у «${u.login}»`}>
+                            Сбросить приложение
+                          </button>
+                        )}
+                        {canRevoke && resetAsk === u.id && (
+                          <span className="row" style={{ gap: 6 }} role="group" aria-label={`Подтверждение сброса у «${u.login}»`}>
+                            <span className="small">Админ выйдет везде и подключит новое приложение после входа.</span>
+                            <button className="btn sm danger" disabled={disablingId !== null} onClick={() => void resetTotp(u)}>
+                              Да, сбросить
+                            </button>
+                            <button className="btn sm ghost" disabled={disablingId !== null} onClick={() => setResetAsk(null)}>
+                              Отмена
+                            </button>
+                          </span>
+                        )}
+                        {canRevoke && confirmId !== u.id && (
+                          <button className="btn sm danger" onClick={() => setConfirmId(u.id)} aria-label={`Снять права у «${u.login}»`}>
+                            Снять права
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {confirmId === u.id && (
+                      <Banner kind="warn">
+                        <b>Снять права админа у «{u.login}»?</b> Доступ к админке пропадет сразу. Вернуть права можно, выдав их заново.
+                        {u.projects.length > 0 && (
+                          <>
+                            <p>За этим человеком сайты клиентов. Без прав админа он останется их владельцем: сможет войти и видеть их данные. Если человек уходит, отключите ему вход и передайте каждый сайт: откройте его и нажмите «Передать другому сотруднику». Передать нельзя: оставьте вход отключенным, а права не снимайте.</p>
+                            <ul aria-label="Сайты этого человека">
+                              {u.projects.map((p) => (
+                                <li key={p.id}>
+                                  <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{p.url || `${p.name} (адреса сайта нет)`}</Link>
+                                </li>
+                              ))}
+                            </ul>
+                          </>
+                        )}
+                        <span className="row" style={{ marginTop: 10 }}>
+                          <button className="btn danger sm" onClick={() => void revoke(u)} disabled={revoking}>
+                            {revoking ? "Снимаем…" : u.projects.length > 0 ? "Снять права, сайты оставить ему" : "Да, снять права"}
+                          </button>
+                          <button className="btn ghost sm" onClick={() => setConfirmId(null)} disabled={revoking}>
+                            Не снимать
+                          </button>
+                        </span>
+                      </Banner>
+                    )}
+                  </div>
+                </details>
               </li>
             );
           })}

@@ -71,3 +71,48 @@
 .v10-shell .article .table { width: 100%; border-collapse: collapse; }
 .v10-shell .article .table :is(th, td) { padding: 9px 14px; text-align: left; vertical-align: top; }
 .v10-shell .article .table tr + tr :is(th, td), .v10-shell .article .table tbody td { border-top: 1px solid var(--line); }
+
+/* Промежуток между блоками страницы один, 16 px */
+.v10-shell :is(.stack-lg, .stack[role="tabpanel"]) { gap: 16px; }
+/* Блоки в одном ряду одной высоты */
+.v10-shell .v10-home .v10-secondary { align-items: stretch; }
+/* Пустое состояние: заголовок как у блока */
+.v10-shell .state h3 { font-size: 18px; letter-spacing: -.3px; }
+/* Отдельная таблица: крайние ячейки на той же линии, что текст блока */
+.v10-shell .stack-lg > .table-wrap table.t :is(th, td):first-child { padding-left: var(--edge, var(--card-x)); }
+.v10-shell .stack-lg > .table-wrap table.t :is(th, td):last-child { padding-right: var(--edge, var(--card-x)); }
+
+/* Выбранное значение фильтра одного вида: как выбранный пункт меню */
+.v10-shell .seg { background: var(--surface); border: 1px solid var(--line); }
+.v10-shell .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); box-shadow: none; }
+.v10-shell .chip[aria-pressed="true"], .v10-shell .btn:is([aria-pressed="true"], [aria-selected="true"]) { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+
+/* Галочка с подписью: подпись цветом текста, пояснение серое */
+.v10-shell .check-row { color: var(--fg); }
+
+/* Подзаголовок страницы одной строкой, если помещается */
+.v10-shell .page-head p { max-width: none; }
+
+/* «План оптимизации»: подпись слева, текст справа */
+.plan-items { list-style: none; margin: 0; padding: 0; }
+.plan-dl { display: grid; gap: 10px; margin: 0; font-size: 14px; }
+.plan-dl > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 4px 16px; }
+.plan-dl dt { color: var(--muted); }
+.plan-dl dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 700px) { .plan-dl > div { grid-template-columns: 1fr; } }
+
+/* «Команда»: админы такими же строками, как «Настройки» */
+.set.team-list { gap: 0; list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r); }
+.team-list .set-row > .set-head { grid-template-columns: minmax(0, 1fr) minmax(0, auto) 16px; }
+/* строка из названия с пояснением, без значения справа */
+.set .set-row > .set-only { grid-template-columns: minmax(0, 1fr) 16px; }
+.set-only .set-name { display: block; margin: 0; }
+@media (max-width: 700px) {
+  .team-list .set-row > .set-head { grid-template-columns: minmax(0, 1fr) 16px; gap: 6px 12px; }
+  .team-list .team-tags { grid-row: 2; justify-self: start; justify-content: flex-start; }
+  .team-list .set-row > .set-head::after { grid-column: 2; grid-row: 1; }
+}
+.team-list .set-row:not([open]) > .set-head { border-radius: var(--r); }
+.team-access { display: block; font-weight: 400; }
+.team-tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; }
+.team-tags .badge { max-width: 100%; height: auto; min-height: 24px; white-space: normal; }

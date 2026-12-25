@@ -29,6 +29,17 @@ function oddLook() {
     const gap = Math.round(next.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
     if (gap >= 0 && gap !== 16) bad.push(`между «${name(el)}» и «${name(next)}» ${gap} px, нужно 16`);
   }
+  // ничего не вылезает за рамку блока; то, что прокручивается внутри, не считается
+  const scrolls = (el, stop) => { for (let e = el; e; e = e === stop ? null : e.parentElement) if (getComputedStyle(e).overflowX !== "visible") return true; return false; };
+  for (const el of all(block)) {
+    if (el.parentElement.closest(block)) continue;
+    const r = el.getBoundingClientRect();
+    const out = [...el.querySelectorAll("a, button, input, select, textarea, .badge, p, td, dd")].filter(seen).find((x) => {
+      const e = x.getBoundingClientRect();
+      return (Math.max(e.right, e.left + x.scrollWidth) > r.right + 1 || e.left < r.left - 1) && !x.closest(".sr-only, .pop, [role='tooltip']") && !scrolls(x, el);
+    });
+    if (out) bad.push(`«${name(out)}» вылезает за рамку блока «${name(el)}»`);
+  }
   // название блока одного размера
   for (const h of all(".card > h2, .card > .panel-title h2, .sec-head h2, .set-title, .state h3")) {
     const size = getComputedStyle(h).fontSize;

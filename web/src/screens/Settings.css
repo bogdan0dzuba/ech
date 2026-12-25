@@ -35,7 +35,7 @@ details.set-row[open] > .set-head::after { transform: rotate(45deg); }
 .set-name { min-width: 0; font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
 .set-value { min-width: 0; justify-self: end; text-align: right; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
 .set .set-plain > .set-head { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
-.set .health-off { grid-template-columns: minmax(0, 1fr) auto; }
+.set .set-plain > .health-off { grid-template-columns: minmax(0, 1fr) auto; }
 .health-off .set-name { display: block; }
 .set-clip { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .set-body { padding: 4px var(--card-x, 22px) 20px; }

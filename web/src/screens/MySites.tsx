@@ -114,13 +114,17 @@ function SitesForAccount() {
   }, []);
   // Тариф назначили: в строке он виден сразу, а порядок строк меняем, когда окно закроют, иначе строка уехала бы из-под руки
   const planChanged = useRef<string | null>(null);
+  const openNow = useRef(open);
+  openNow.current = open;
   const showPlan = (id: string) => {
+    // ответ пришел, когда окно уже закрыли: перечитываем все сразу
+    if (openNow.current?.what !== "plan" || openNow.current.id !== id) return refresh.current();
     planChanged.current = id;
     api.sitesOverview().then((rows) => {
-      const plan = rows.find((row) => row.id === id)?.package ?? null;
+      const fresh = rows.find((row) => row.id === id);
       setSummary((now) => {
         const row = now instanceof Map ? now.get(id) : undefined;
-        return row ? new Map(now as Map<string, SiteSummary>).set(id, { ...row, package: plan }) : now;
+        return row && fresh ? new Map(now as Map<string, SiteSummary>).set(id, { ...fresh, group: row.group }) : now;
       });
     }).catch(() => {}); // окно уже сказало, что тариф назначен; сводку перечитаем при закрытии
   };

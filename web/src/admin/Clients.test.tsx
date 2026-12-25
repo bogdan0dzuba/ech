@@ -1069,4 +1069,14 @@ it("тариф назначают вверху карточки: карточк�
   expect(getClientOverview).toHaveBeenCalledTimes(1);
   fireEvent.click((await top()).getByRole("button", { name: "Закрыть" }));
   await waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(2));
+  // окно закрыли до ответа: карточка перечитывается, когда ответ придет
+  let answer: (v: unknown) => void = () => {};
+  assignClientPackage.mockReturnValue(new Promise((r) => { answer = r; }));
+  fireEvent.click(await (await top()).findByRole("button", { name: "Назначить тариф" }));
+  fireEvent.click(await (await top()).findByRole("button", { name: "Назначить" }));
+  await waitFor(() => expect(assignClientPackage).toHaveBeenCalledTimes(2));
+  fireEvent.click((await top()).getByRole("button", { name: "Закрыть" }));
+  expect(getClientOverview).toHaveBeenCalledTimes(2);
+  answer(given);
+  await waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(3));
 });

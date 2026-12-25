@@ -505,10 +505,44 @@ describe("Мои сайты", () => {
     await userEvent.click(within(await within(row).findByRole("region", { name: "Тариф: shared.ru" })).getByRole("button", { name: "Назначить" }));
     expect(assignClientPackage).toHaveBeenCalledWith("p2", expect.objectContaining({ plan_id: "s" }));
     expect(await within(row).findByRole("button", { name: "Тариф shared.ru: Старт, до 24.03.2027" })).toBeTruthy();
+    expect(within(row).queryByText("Тариф не назначен")).toBeNull();
     expect(screen.getByTestId("path").textContent).toBe("/admin/clients"); // со списка не увели
     expect(names()[0]).toBe("Сайт shared.ru");
     await userEvent.click(within(row).getByRole("button", { name: "Закрыть" }));
     await waitFor(() => expect(names()[0]).toBe("Сайт example.ru")); // теперь порядок по новой сводке
+  });
+
+  it("окно тарифа закрыли до ответа сервера: строка все равно обновляется", async () => {
+    const api = fixture(10, "admin");
+    api.me = vi.fn(async () => ({ ...meOf(own), platform_role: "admin" as const, admin_sections: ["clients", "finance"] }));
+    api.listProjects.mockResolvedValue({ projects: [own, { ...shared, role: "owner" }], current: own.id, limit: 10 });
+    const plans = [{ id: "s", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: null, active: true }];
+    const none = normalizePackageView({ plans });
+    let answer: (v: unknown) => void = () => {};
+    const assignClientPackage = vi.fn(() => new Promise((r) => { answer = r; }));
+    api.sitesOverview.mockResolvedValue([site("p1", "run", "ok"), site("p2", "act", "no_package")]);
+    mount({ ...api, getClientPackage: vi.fn().mockResolvedValue(none), assignClientPackage } as unknown as Partial<Api>, "/admin/clients");
+    const row = await screen.findByRole("article", { name: "Сайт shared.ru" });
+    await userEvent.click(await within(row).findByRole("button", { name: "Тариф shared.ru: не назначен" }));
+    const box = within(await within(row).findByRole("region", { name: "Тариф: shared.ru" }));
+    await userEvent.click(box.getByRole("button", { name: "Назначить" }));
+    await waitFor(() => expect(assignClientPackage).toHaveBeenCalled());
+    await userEvent.click(box.getByRole("button", { name: "Закрыть" }));
+    api.sitesOverview.mockResolvedValue([site("p1", "run", "ok"), { ...site("p2", "run", "ok"), package: { title: "Старт", kind: "paid" as const, started_on: "2026-12-25", ends_on: "2027-03-24", days_left: 90, renew: false } }]);
+    answer(none);
+    expect(await within(row).findByRole("button", { name: "Тариф shared.ru: Старт, до 24.03.2027" })).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "Назначить" })).toBeNull();
+    expect(screen.getAllByRole("article")[0].getAttribute("aria-label")).toBe("Сайт example.ru"); // и порядок строк уже новый
+  });
+
+  it("раздел «ДДС и финансы» без раздела «Клиенты»: кнопки тарифа в строке нет", async () => {
+    const api = fixture(10, "admin");
+    api.me = vi.fn(async () => ({ ...meOf(own), platform_role: "admin" as const, admin_sections: ["finance"] }));
+    api.sitesOverview.mockResolvedValue([site("p1", "run", "ok")]);
+    mount(api, "/sites");
+    const row = await screen.findByRole("article", { name: "Сайт example.ru" });
+    await waitFor(() => expect(row.textContent).toContain("Тариф: не назначен"));
+    expect(within(row).queryByRole("button", { name: /Тариф/ })).toBeNull();
   });
 
   it("без раздела «ДДС и финансы» тариф ведет в карточку клиента, назначить его нельзя", async () => {

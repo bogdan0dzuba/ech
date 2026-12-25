@@ -10,17 +10,20 @@ export function ClientPlan({ c, payments, canAssign, onChanged }: { c: AdminClie
   const [open, setOpen] = useState(false);
   // Карточка перечитывается целиком, поэтому после закрытия окна и только если тариф меняли
   const changed = useRef(false);
+  // Ответ пришел, когда окно уже закрыли: ждать закрытия незачем
+  const shown = useRef(false);
+  const show = (on: boolean) => { shown.current = on; setOpen(on); };
   if (open) return (
     <Section label="Тариф клиента" className="cl-plan">
-      <ServicePackagePanel clientId={c.id} name={c.name} onChanged={() => { changed.current = true; }}
-        onClose={() => { setOpen(false); if (changed.current) onChanged(); }} />
+      <ServicePackagePanel clientId={c.id} name={c.name} onChanged={() => { if (shown.current) changed.current = true; else onChanged(); }}
+        onClose={() => { show(false); if (changed.current) { changed.current = false; onChanged(); } }} />
     </Section>
   );
   return (
     <Section title="Тариф" label="Тариф клиента">
       <div className="row-between">
         <PlanCell c={{ id: c.id, plan: c.plan }} payments={payments} />
-        {canAssign && <button type="button" className={`btn${c.plan ? "" : " primary"}`} onClick={() => setOpen(true)}>{c.plan ? "Изменить тариф" : "Назначить тариф"}</button>}
+        {canAssign && <button type="button" className={`btn${c.plan ? "" : " primary"}`} onClick={() => show(true)}>{c.plan ? "Изменить тариф" : "Назначить тариф"}</button>}
       </div>
     </Section>
   );

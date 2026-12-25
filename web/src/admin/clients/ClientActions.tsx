@@ -154,13 +154,13 @@ export default function ClientActions({ row, canRename, canManageService, onChan
           <b>Исходный срез</b>
           <p className="small"><Badge tone={bl.tone} plain={!bl.tone}>{bl.label}</Badge></p>
         </div>
-      {panel === "baseline" && <BaselinePanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onChanged={(b) => setBaselineNow(b)} />}
         {baseline.state !== "no_site" && baseline.state !== "unknown" ? (
           <button className="btn sm" aria-expanded={panel === "baseline"} onClick={() => toggle("baseline")}>Срез</button>
         ) : (
           <span />
         )}
       </div>
+      {panel === "baseline" && <BaselinePanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onChanged={(b) => setBaselineNow(b)} />}
 
       {canManageService && (
         <div className="cl-action">
@@ -178,18 +178,18 @@ export default function ClientActions({ row, canRename, canManageService, onChan
           <b>Облачный бриф</b>
           <p className="small muted">Текст о клиенте для автора статей. Здесь его одобряют.</p>
         </div>
-      {panel === "brief" && <BriefPublicPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
         <button className="btn sm" aria-expanded={panel === "brief"} onClick={() => toggle("brief")}>Открыть</button>
       </div>
+      {panel === "brief" && <BriefPublicPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
 
       <div className="cl-action">
         <div>
           <b>Стратегия</b>
           <p className="small muted">Темы статей и потолок статей в месяц.</p>
         </div>
-      {panel === "strategy" && <StrategyTopicsPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onOpenBrief={() => setPanel("brief")} />}
         <button className="btn sm" aria-expanded={panel === "strategy"} onClick={() => toggle("strategy")}>Стратегия</button>
       </div>
+      {panel === "strategy" && <StrategyTopicsPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onOpenBrief={() => setPanel("brief")} />}
 
       {c.site_url && (
         <div className="cl-action">

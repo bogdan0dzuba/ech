@@ -120,9 +120,12 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   const k: PackageKind = kind || (internal ? "free" : "paid");
   const priceText = price ?? (plan?.price_minor ? String(plan.price_minor / 100) : "");
   const monthsText = months ?? String(plan?.term_months ?? 1);
+  // срок пойдет с первой статьи: поле даты скрыто, прежде набранная дата в запрос не идет
+  const fromArticle = v.starts_with_article && k === "paid" && termMode === "months";
+  const from = fromArticle ? todayMsk() : start.trim();
   // сколько перенесет замена: те же правила, что у service_package.assign. Вышедшее с даты начала нового тарифа считает уже он
   const owed = pkg ? pkg.opening_balance + pkg.term_months * pkg.articles_per_month : 0;
-  const rest = Math.max(0, owed - (v.totals?.published_days ?? []).filter((d) => d < start.trim()).length);
+  const rest = Math.max(0, owed - (v.totals?.published_days ?? []).filter((d) => d < from).length);
   const gift = pkg !== null && (pkg.kind === "trial" || pkg.kind === "free") && k === "paid";
   const carried = !pkg ? 0 : pkg.awaits_first_article ? pkg.opening_balance : gift ? Math.min(rest, pkg.opening_balance) : rest;
   const left = daysLeft(pkg?.ends_on ?? v.ends_on);
@@ -140,7 +143,12 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
       if (history) setHistory(await api.getClientPackageChanges(clientId).catch(() => null));
       return out;
     } catch (e) {
-      setError(packageErrorText(e));
+      // Ответ потерялся: на сервере могло сохраниться. Показываем, что есть, чтобы повтор не сделал то же второй раз
+      const lost = !(e instanceof ApiRequestError) || e.status === 0 || e.status >= 500;
+      const now = lost ? await api.getClientPackage(clientId).catch(() => null) : null;
+      if (now) setView(now);
+      if (lost || (e as ApiRequestError).code === "package_appeared") onChanged?.();
+      setError(packageErrorText(e) + (now ? " Ниже показано, что сохранилось." : ""));
       return null;
     } finally {
       setBusy(false);
@@ -148,7 +156,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   }
 
   function body(): AssignPackageBody | string {
-    const out: AssignPackageBody = { plan_id: chosen, started_on: start.trim(), carry_over: carry, kind: k };
+    const out: AssignPackageBody = { plan_id: chosen, started_on: from, carry_over: carry, kind: k };
     if (k === "paid") {
       const m = toMinor(priceText);
       if (m === undefined) return PACKAGE_ERROR_TEXT.bad_price;
@@ -168,13 +176,12 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   }
 
   function assign() {
-    if (pkg && ask !== "replace") return setAsk("replace");
     const b = body();
     if (typeof b === "string") return setError(b);
     void run(async () => {
-      // Тариф могли назначить в другом окне: без вопроса о замене чужое назначение не трогаем
-      const now = pkg ? null : await api.getClientPackage(clientId);
-      if (now?.package) {
+      // Тариф могли сменить в другом окне, или прошлый запрос прошел, а ответ потерялся: заменяем только тот, что на экране
+      const now = await api.getClientPackage(clientId);
+      if ((now.package?.id ?? null) !== (pkg?.id ?? null)) {
         setView(now);
         throw new ApiRequestError("package_appeared", 409);
       }
@@ -193,7 +200,6 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
     }
   }
 
-  const fromArticle = v.starts_with_article && k === "paid" && termMode === "months";
   const minor = toMinor(priceText);
   // Что именно назначит кнопка: условия могли поменять в свернутом блоке
   const terms = plan && [
@@ -204,7 +210,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   ].filter(Boolean).join(", ");
 
   const choice = (
-    <>
+    <div className="stack" onChange={() => { if (ask === "replace") setAsk(null); }}>
       {active.length === 0 ? (
         <p className="small muted">Нет тарифов для выбора: добавьте тариф или верните его из архива в списке тарифов.</p>
       ) : (
@@ -212,7 +218,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
           <legend>Выберите тариф</legend>
           {active.map((p) => (
             <label key={p.id} className="pkg-plan">
-              <input type="radio" name={`pkg-plan-${clientId}`} checked={chosen === p.id} disabled={busy} onChange={() => { setPlanId(p.id); setPrice(null); setMonths(null); setAsk(null); }} />
+              <input type="radio" name={`pkg-plan-${clientId}`} checked={chosen === p.id} disabled={busy} onChange={() => { setPlanId(p.id); setPrice(null); setMonths(null); }} />
               <b>{p.title}</b>
               <span>{plural(p.articles_per_month, "статья", "статьи", "статей")} в месяц</span>
               <span>{plural(p.term_months, "месяц", "месяца", "месяцев")}</span>
@@ -272,15 +278,17 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
         </label>
       )}
       {terms && <p className="small muted">{pkg ? "Новые условия" : "Условия"}: {terms}.</p>}
-      {ask === "replace" && <Banner kind="warn">Текущий пакет закроется как замененный{carry ? `, в новый перенесется ${plural(carried, "статья", "статьи", "статей")}` : ", остаток не переносится"}. Нажмите «Да, заменить» еще раз.</Banner>}
+      {ask === "replace" && <Banner kind="warn">Текущий пакет закроется как замененный{carry ? `, в новый перенесется ${plural(carried, "статья", "статьи", "статей")}` : ", остаток не переносится"}.</Banner>}
       <div className="row pkg-go">
-        <button type="button" className="btn primary" disabled={busy || !chosen} onClick={assign}>
-          {busy ? "Сохраняем…" : pkg ? (ask === "replace" ? "Да, заменить" : "Заменить") : "Назначить"}
+        {/* подтверждение отдельной кнопкой: двойное нажатие на «Заменить» тариф не меняет */}
+        <button type="button" className={`btn${ask === "replace" ? "" : " primary"}`} disabled={busy || !chosen || ask === "replace"} onClick={() => (pkg ? setAsk("replace") : assign())}>
+          {busy ? "Сохраняем…" : pkg ? "Заменить" : "Назначить"}
         </button>
+        {ask === "replace" && <button type="button" className="btn primary" disabled={busy} onClick={assign}>Да, заменить</button>}
         {ask === "replace" && <button type="button" className="btn ghost" disabled={busy} onClick={() => setAsk(null)}>Отмена</button>}
         <Link to="/admin/finance/tariffs">Список тарифов и цены</Link>
       </div>
-    </>
+    </div>
   );
 
   return (
@@ -322,16 +330,17 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
               Продлить
             </button>
           </div>
-          {ask === "end" && <Banner kind="warn">Пакет закроется, остаток никуда не перенесется. Нажмите «Да, снять тариф» еще раз.</Banner>}
+          {ask === "end" && <Banner kind="warn">Пакет закроется, остаток никуда не перенесется.</Banner>}
           <div className="row">
             <button
               type="button"
               className="btn danger sm"
-              disabled={busy}
-              onClick={() => (ask !== "end" ? setAsk("end") : void run(() => api.endClientPackage(clientId), "Тариф снят.").then(() => setAsk(null)))}
+              disabled={busy || ask === "end"}
+              onClick={() => setAsk("end")}
             >
-              {ask === "end" ? "Да, снять тариф" : "Снять тариф"}
+              Снять тариф
             </button>
+            {ask === "end" && <button type="button" className="btn danger sm" disabled={busy} onClick={() => void run(() => api.endClientPackage(clientId), "Тариф снят.").then(() => setAsk(null))}>Да, снять тариф</button>}
             {ask === "end" && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setAsk(null)}>Отмена</button>}
           </div>
         </Fold>

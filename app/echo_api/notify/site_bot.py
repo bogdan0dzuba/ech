@@ -112,10 +112,13 @@ def allowed(db: Session, user: Optional[AppUser]) -> bool:
 
 
 def view(db: Session, user: AppUser) -> dict:
-    """Без id чата и кода."""
-    row = db.get(StaffChat, user.id)
+    """Без id чата и кода. bot: имя без @, чтобы на экране не путали с другими ботами; None: бот не настроен."""
+    from echo_api.notify import bot
+
+    row, name = db.get(StaffChat, user.id), bot.bot_username(db)
     return {"linked": row is not None and row.tg_chat_id is not None,
-            "code_pending": row is not None and row.code_expires_at is not None and row.code_expires_at > now()}
+            "code_pending": row is not None and row.code_expires_at is not None and row.code_expires_at > now(),
+            "bot": name.lstrip("@") if name else None}
 
 
 def issue(db: Session, user: AppUser) -> tuple[str, datetime]:

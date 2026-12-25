@@ -1632,7 +1632,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "s1", domain: "ventprom.example", status: "done", site_status: "ok", by: "Анна", created_at: "2026-12-10T09:10:00Z", checked_at: "2026-12-10T09:11:00Z", pages_checked: null, pages_total: null, error: null, pdf: true },
     { id: "s0", domain: "closed-site.example", status: "done", site_status: "unavailable", by: "Анна", created_at: "2026-12-10T08:00:00Z", checked_at: "2026-12-10T08:01:00Z", pages_checked: null, pages_total: null, error: null, pdf: false },
   ];
-  let demoSiteBot = { linked: false, code_pending: false };
+  let demoSiteBot = { linked: false, code_pending: false, bot: "echo_demo_bot" };
   const leadCounts = () => ({
     new: demoLeads.filter((l) => l.status === "new").length,
     in_work: demoLeads.filter((l) => l.status === "in_work").length,
@@ -4322,7 +4322,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSiteBot() {
       needAdmin();
       await delay(120);
-      if (demoSiteBot.code_pending) demoSiteBot = { linked: true, code_pending: false };
+      if (demoSiteBot.code_pending) demoSiteBot = { linked: true, code_pending: false, bot: "echo_demo_bot" };
       return { ...demoSiteBot };
     },
     async issueSiteBotCode() {
@@ -4334,7 +4334,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async unlinkSiteBot() {
       needAdmin();
       await delay(120);
-      demoSiteBot = { linked: false, code_pending: false };
+      demoSiteBot = { linked: false, code_pending: false, bot: "echo_demo_bot" };
       return { ...demoSiteBot };
     },
     async listAuditLeads(q = {}): Promise<AuditLeadPage> {

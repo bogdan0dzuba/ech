@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeSites } from "../api/client";
 import type { Me, Project, SiteServiceState, SiteSummary } from "../api/types";
-import { sectionFor, servicesLine, siteStep, siteTariff, visitsChange } from "./siteNext";
+import { sectionFor, servicesLine, siteGaps, siteStep, siteTariff, visitsChange } from "./siteNext";
 import { siteMatches } from "./siteSearch";
 
 const project = { id: "p1", name: "Сайт", slug: "s", role: "owner", site_url: "https://example.ru", current: true } as Project;
@@ -38,6 +38,23 @@ describe("следующее действие по сайту", () => {
     expect(line("off", "off", "off")).toBe("Не подключено");
     expect(line("act", "off", "unknown")).toBe("Пока не работает");
     expect(line("off", "off", "unknown")).toBe("Нет данных");
+    // сотруднику неподключенное названо: по «2 из 5» не видно, чего не хватает
+    const named = (...states: SiteServiceState[]) => servicesLine(states.map((state, i) => ({ name: ["Яндекс", "Google", "Публикация"][i], state })), true);
+    expect(named("on", "off", "off")).toBe("Работает 1 из 3, не подключено: Google, Публикация");
+    expect(named("on", "wait", "off")).toBe("Работает 1 из 3, ждем: Google, не подключено: Публикация");
+    expect(named("on", "on", "on")).toBe("Все подключено");
+  });
+
+  it("анкету ждет проверка: свою владелец одобряет у себя, чужую суперадмин в карточке", () => {
+    expect(siteStep(row("approve_brief"), project, me("super_admin")).action).toEqual({ label: "Проверить", to: "/brief" });
+    expect(siteStep(row("approve_brief"), { ...project, role: "team_viewer" }, me("super_admin"))).toEqual({ text: "Сведения о компании ждут проверки", action: { label: "Проверить", to: "/admin/clients/p1#brief", account: true } });
+    expect(siteStep(row("approve_brief"), project, me("client")).text).toBe("Сведения о компании не подтверждены");
+  });
+
+  it("дела, которые шаг не назвал, говорят теми же словами и ведут туда же", () => {
+    const site = { ...row("ask_access"), gaps: [{ code: "fill_company", who: "me", count: null }, { code: "review_articles", who: "me", count: 2 }] };
+    expect(siteGaps(site, project, me("admin"))).toEqual([siteStep(row("fill_company"), project, me("admin")), siteStep(row("review_articles", { count: 2 }), project, me("admin"))]);
+    expect(siteGaps(row("ok"), project, me("admin"))).toEqual([]);
   });
 
   it("ждем данные: слова по причине Яндекса (№1206, замечание 50)", () => {

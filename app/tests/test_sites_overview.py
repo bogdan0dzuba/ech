@@ -122,6 +122,18 @@ def test_next_step(over, group, code, who):
     assert (got, step["code"], step["who"]) == (group, code, who)
 
 
+def test_gaps_name_what_the_next_step_hides():
+    def gaps(code, **over):
+        return [(g["code"], g.get("count")) for g in so._gaps(facts(**over), code)]
+
+    both = {"brief": "approve_brief", "articles": {"in_review": 2}}
+    assert gaps("ask_access", **both) == [("approve_brief", None), ("review_articles", 2)]
+    assert gaps("approve_brief", **both) == [("review_articles", 2)]  # названное шагом второй раз не говорим
+    assert gaps("ok") == []
+    assert gaps("no_access", access="blocked", articles={"in_review": 2}) == []  # согласование сервер не примет
+    assert gaps("site_off", hold="site_off", **both) == [] and gaps("add_site", has_site=False, **both) == []
+
+
 def test_waiting_step_names_yandex_reason_only_while_waiting():
     """Причину Вебмастера несет только ожидание первых данных: у прочих шагов сервиса ее нет (№1206, замечание 50)."""
     def reason(code):
@@ -206,7 +218,10 @@ def test_overview_lists_only_memberships_with_state(web, db):
     assert got[str(asked)]["group"] == "wait" and got[str(asked)]["next"] == {
         "code": "wait_access", "who": "client", "reason": "waiting"}
     # ни адреса доступа, ни имен ресурсов в ответе нет
-    assert set(row) == {"id", "group", "next", "services", "articles", "package", "visits", "report"}
+    assert set(row) == {"id", "group", "next", "services", "articles", "package", "visits", "report", "gaps"}
+    db.get(AppUser, user).platform_role = "client"
+    db.commit()
+    assert all("gaps" not in r for r in by_id(web).values())  # дела команды клиенту не отдаются
     assert row["package"] is None and row["visits"] is None
 
 

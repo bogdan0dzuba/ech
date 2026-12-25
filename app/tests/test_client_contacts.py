@@ -14,6 +14,7 @@ from test_password_login import box  # noqa: F401  фикстура ящика �
 from test_support_mode import go
 
 from echo_api import client_contacts as cc
+from echo_api import client_overview
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import (
@@ -306,6 +307,32 @@ def test_duplicates_flag_filter_and_card_compare(web, db, gw, monkeypatch):
                           "site_off", "created_at"}
     assert "@" not in str(card["duplicates"])  # сравнение без адресов
     assert b.get(f"/api/admin/clients/{alone}/overview").json()["duplicates"] == []
+
+
+@pytest.mark.parametrize("change", [{"internal": True}, {"test": True}, {"archived_at": now()}, {"status": "deleted"}])
+def test_our_test_and_archived_sites_are_not_duplicates(web, db, gw, monkeypatch, change):
+    """Echo AI нарочно ведут под отдельным аккаунтом (владелец, 25.12.2026): это не дубль ни в строке, ни в карточке."""
+    b = boss(web, monkeypatch)
+    a = make(db, "Первый", url="https://echo.example.test")
+    c = make(db, "Второй", url="https://www.echo.example.test")
+    for key, value in change.items():
+        setattr(db.get(Client, a), key, value)
+    db.commit()
+    assert client_overview.duplicates(db, [a, c]) == {}
+    out = b.get("/api/admin/clients").json()
+    assert out["counts"]["dup"] == 0 and all(i["duplicates"] == [] for i in out["items"])
+    assert b.get(f"/api/admin/clients/{c}/overview").json()["duplicates"] == []
+
+
+def test_team_site_is_not_a_duplicate(web, db, gw, monkeypatch):
+    from echo_api import team_project
+
+    boss(web, monkeypatch)
+    a = make(db, "Общий", url="https://echo.example.test")
+    c = make(db, "Второй", url="https://echo.example.test")
+    assert set(client_overview.duplicates(db, [a, c])) == {a, c}
+    monkeypatch.setattr(team_project, "configured_id", lambda s: a)
+    assert client_overview.duplicates(db, [a, c]) == {}
 
 
 def test_duplicate_host_ignores_port_and_trailing_dot():

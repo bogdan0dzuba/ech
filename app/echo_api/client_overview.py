@@ -157,12 +157,34 @@ def empty_staff_ids(db: Session) -> set[uuid.UUID]:
 
 
 def not_client_ids(db: Session) -> set[uuid.UUID]:
-    """Проекты, по которым команде нечего делать: пустые проекты сотрудников и тестовые. С заполненным брифом проект
-    сотрудника не пустой, как и в «Команде» (`team_routes._projects`): очередь о нем напоминает."""
+    """Проекты, по которым команде нечего делать: пустые проекты сотрудников, тестовые и убранные в архив.
+    С заполненным брифом проект сотрудника не пустой, как и в «Команде» (`team_routes._projects`): очередь о нем
+    напоминает."""
     empty = empty_staff_ids(db)
     briefs = db.execute(select(Brief.client_id, Brief.data).where(Brief.client_id.in_(empty)))
     started = {cid for cid, data in briefs if data}
-    return (empty - started) | set(db.scalars(select(Client.id).where(Client.test.is_(True))))
+    return (empty - started) | set(db.scalars(select(Client.id).where(Client.test.is_(True)))) | archived_ids(db)
+
+
+def pays(plan: dict | None) -> bool:
+    """Платный тариф назначен и не закончился (в том числе еще не начался)."""
+    return plan is not None and plan["kind"] == "paid" and plan["days_left"] > 0
+
+
+def archived_ids(db: Session) -> set[uuid.UUID]:
+    """Проекты в архиве списка «Клиенты». Клиент, у которого после отметки действовал платный тариф, в архиве не
+    числится: иначе он пропал бы и из списка, и из оповещений о застое. Тариф закончился, снят или заменен, а клиент
+    все в списке: продлить или снова убрать решает человек. Тестовому проекту тариф не мешает."""
+    from echo_api import service_package as sp
+
+    marked = {cid: at for cid, at in db.execute(
+        select(Client.id, Client.archived_at).where(Client.archived_at.is_not(None))).all() if at}
+    paid = db.scalars(select(ServicePackage).join(Client, Client.id == ServicePackage.client_id).where(
+        Client.archived_at.is_not(None), Client.test.is_(False), ServicePackage.kind == "paid",
+        or_(ServicePackage.closed_at.is_(None), ServicePackage.closed_at > Client.archived_at)))
+    # тариф, который ждал первой статьи, действовал до самого закрытия: его срок не начинался
+    return set(marked) - {p.client_id for p in paid if p.awaits_first_article
+                          or sp.last_day(p) >= marked[p.client_id].astimezone(sp.MSK).date()}
 
 
 NEW_DAYS = 7
@@ -170,14 +192,14 @@ NEW_DAYS = 7
 
 def new_clients(db: Session) -> int:
     """Сколько проектов клиентов создано за последние NEW_DAYS дней: среди владельцев есть не сотрудник, проект не
-    внутренний, не тестовый и не закрыт. Правило то же, что у `client_progress._staff_runs`: клиент со вторым
-    владельцем-сотрудником остается клиентом. Число стоит в заголовке списка (Issue #1206, замечание 31), от поиска не
-    зависит."""
+    внутренний, не тестовый, не в архиве и не закрыт. Правило то же, что у `client_progress._staff_runs`: клиент со
+    вторым владельцем-сотрудником остается клиентом. Число стоит в заголовке списка (Issue #1206, замечание 31), от
+    поиска не зависит."""
     return db.scalar(
         select(func.count(Client.id.distinct())).join(Membership, Membership.client_id == Client.id)
         .join(AppUser, AppUser.id == Membership.user_id)
         .where(Client.created_at >= datetime.now(UTC) - timedelta(days=NEW_DAYS), Client.internal.is_(False),
-               Client.test.is_(False),
+               Client.test.is_(False), Client.id.not_in(archived_ids(db)),
                or_(Client.status.is_(None), Client.status.not_in(("closed", "deleted"))),
                Membership.role == "owner", AppUser.platform_role == "client")) or 0
 
@@ -231,18 +253,28 @@ def _domain(url: str | None) -> str | None:
 def duplicates(db: Session, client_ids) -> dict[uuid.UUID, list[uuid.UUID]]:
     """Возможные дубли: другие клиенты с тем же сайтом (имя хоста без www). Только подсказка админу: одна компания может
     законно вести сайт из двух аккаунтов (агентство и владелец), поэтому ничего не объединяется и не скрывается.
+    Тестовые, архивные и удаленные проекты не в счет. Свой сайт команды (внутренний проект или общий сайт) дублем не
+    бывает: его нарочно ведут под отдельным аккаунтом, второй проект на том же адресе это наш же.
     Сравнение по всем клиентам, а не по странице или поиску: дубль виден, даже если второй клиент не нашелся поиском."""
+    from echo_api import team_project  # на уровне модуля был бы цикл
+
     wanted = set(client_ids)
     if not wanted:
         return {}
     by_host: dict[str, list[uuid.UUID]] = {}
-    for cid, url in db.execute(select(Site.client_id, Site.url)).all():
+    ours: set[str] = set()
+    shared, archived = team_project.configured_id(db), archived_ids(db)
+    for cid, url, internal, test, status in db.execute(
+            select(Site.client_id, Site.url, Client.internal, Client.test, Client.status)
+            .join(Client, Client.id == Site.client_id)).all():
         host = _domain(url)
-        if host:
+        if host and (internal or cid == shared):
+            ours.add(host)
+        if host and not test and status != "deleted" and cid not in archived:
             by_host.setdefault(host, []).append(cid)
     out: dict[uuid.UUID, list[uuid.UUID]] = {}
-    for ids in by_host.values():
-        if len(ids) < 2:
+    for host, ids in by_host.items():
+        if len(ids) < 2 or host in ours:
             continue
         for cid in ids:
             if cid in wanted:
@@ -270,8 +302,9 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
     infos = stage_mod.stages(db, ids, pc.states)
     pack = plans(db, ids)
     dups = duplicates(db, ids)
-    marks = {cid: (internal, test) for cid, internal, test in db.execute(
-        select(Client.id, Client.internal, Client.test).where(Client.id.in_(ids)))} if ids else {}
+    marks = {cid: (internal, test, tag) for cid, internal, test, tag in db.execute(
+        select(Client.id, Client.internal, Client.test, Client.test_tag).where(Client.id.in_(ids)))} if ids else {}
+    archived = archived_ids(db) if ids else set()
     rows = []
     for cid, name, slug, created, status, url in base:
         info = infos[cid]
@@ -284,6 +317,7 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
             "owner_state": owner["email_state"] if owner else cc.OWNER_ABSENT,
             "duplicates": [str(d) for d in dups.get(cid, [])],
             "internal": marks[cid][0], "test": marks[cid][1],
+            "test_tag": marks[cid][2] if marks[cid][1] else None, "archived": cid in archived,
             "commerce": commerce_of(status, marks[cid][0], pack.get(cid)),
         })
     return rows
@@ -302,15 +336,18 @@ def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool
                skip: Set[uuid.UUID] = frozenset(), view: str = "all", mine: Set[uuid.UUID] = frozenset(),
                stalls: dict[uuid.UUID, list[dict]] | None = None) -> tuple[list[dict], dict]:
     """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики.
-    view: «Все», «Мои» (`mine`: проекты, где сотрудник состоит) или «Что стоит» (`stalls`: остановки по клиентам). Числа
+    view: «Все», «Мои» (`mine`: проекты, где сотрудник состоит), «Что стоит» (`stalls`: остановки по клиентам) или
+    «Архив» (`archive`): убранное в архив видно только там. Числа
     отборов считаются по поиску, этапы и признаки по поиску внутри выбранного отбора. Тестовые проекты всегда последние.
     Размер ограничен числом клиентов. Проверка публикации (решение 926) идет у каждого клиента с сайтом, но строки
     читаются одним проходом: число запросов от числа клиентов не зависит (publish_connection.states, решение 1263)."""
     stalls = stalls or {}
-    base = [r for r in _matching(db, q) if r[0] not in skip]
-    member = {"mine": mine, "stalls": stalls}
-    views = {"all": len(base), **{k: sum(1 for r in base if r[0] in ids) for k, ids in member.items()}}
-    rows = _derive(db, [r for r in base if view == "all" or r[0] in member[view]])
+    found, archived = _matching(db, q), archived_ids(db)
+    base = [r for r in found if r[0] not in skip and r[0] not in archived]
+    by_view = {"all": base, "mine": [r for r in base if r[0] in mine], "stalls": [r for r in base if r[0] in stalls],
+               "archive": [r for r in found if r[0] in archived]}
+    views = {k: len(v) for k, v in by_view.items()}
+    rows = _derive(db, by_view[view])
     for r in rows:
         r["stalls"] = stalls.get(r["id"], [])
     counts = {k: 0 for k in stage_mod.STAGES}

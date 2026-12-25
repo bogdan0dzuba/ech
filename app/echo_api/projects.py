@@ -145,12 +145,20 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
 
 def _mark(db: Session, items: list[dict]) -> None:
     """Команда отличает тестовый и внутренний проект от клиента. Клиенту эти метки не отдаются."""
-    marks = {str(cid): (test, internal) for cid, test, internal in db.execute(
-        select(Client.id, Client.test, Client.internal).where(Client.id.in_([i["id"] for i in items])))}
+    from echo_api import client_overview  # на уровне модуля был бы цикл
+
+    archived = {str(cid) for cid in client_overview.archived_ids(db)}
+    ids = [i["id"] for i in items]
+    marks = {str(cid): (test, tag, internal) for cid, test, tag, internal in db.execute(
+        select(Client.id, Client.test, Client.test_tag, Client.internal).where(Client.id.in_(ids)))}
     for item in items:
-        test, internal = marks.get(item["id"], (False, False))  # проект мог исчезнуть между запросами
+        test, tag, internal = marks.get(item["id"], (False, None, False))  # проект мог исчезнуть между запросами
         if test:
             item["test"] = True
+            if tag:
+                item["test_tag"] = tag
+        if item["id"] in archived:
+            item["archived"] = True
         if internal:
             item["internal"] = True
 

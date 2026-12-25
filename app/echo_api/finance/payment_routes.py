@@ -195,7 +195,7 @@ def clients(
     summary["commerce"] = money
     rows = db.execute(
         select(Client.id, Client.name, Client.status, Client.status_changed_at, Client.created_at, pay.site_sq(),
-               pay.last_login_sq(), Client.test, Client.internal)
+               pay.last_login_sq(), Client.test, Client.test_tag, Client.internal)
         .order_by(Client.created_at.desc(), Client.id).limit(limit).offset(offset)).all()
     last = pay.last_payments(db, [r[0] for r in rows]) if rows else {}
     plans = client_overview.plans(db, [r[0] for r in rows])
@@ -207,8 +207,9 @@ def clients(
              "created_at": created.isoformat(),
              "last_login_at": login.isoformat() if login else None,  # нет входов: null, «не входил»
              "payment": _payment_state(periods.get(cid, []), last.get(cid), on),
-             "commerce": per.get(cid), "plan": plans.get(cid), "test": test, "internal": internal}
-            for cid, name, status, changed, created, url, login, test, internal in rows
+             "commerce": per.get(cid), "plan": plans.get(cid), "test": test,
+             "test_tag": tag, "internal": internal}
+            for cid, name, status, changed, created, url, login, test, tag, internal in rows
         ],
     }
 
@@ -232,7 +233,7 @@ def client_card(client_id: str, admin: Admin = Depends(require_finance), db: Ses
         "candidates": [_tx_view(t) for t in pay.candidate_transactions(db, client.id)],
         "commerce": commerce.build(db, on, [client.id])[1].get(client.id),
         "plan": client_overview.plans(db, [client.id]).get(client.id), "test": client.test,
-        "internal": client.internal,
+        "test_tag": client.test_tag, "internal": client.internal,
         "today": on.isoformat(),
     }
 

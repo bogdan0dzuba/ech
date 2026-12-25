@@ -65,7 +65,7 @@ function Row({ c, onChanged }: { c: FinClient; onChanged: () => void }) {
       <td className="card-title" data-label="Клиент">
         <Link to={to} className="fin-name">{host ?? c.name}</Link>
         {host && host !== c.name && <div className="small muted">{c.name}</div>}
-        <SiteTags test={c.test} internal={c.internal} />
+        <SiteTags test={c.test} tag={c.test_tag} internal={c.internal} />
       </td>
       <td data-label="Тариф">
         <span className="fin-cell">

@@ -184,7 +184,7 @@ function SitesForAccount() {
                 </>}>
                 <span className="site-name">{site
                   ? <button type="button" className="site-open" title="Открыть обзор" disabled={busy} onClick={() => void rowsOf.choose(p)}>{shown ?? p.name}</button>
-                  : <b>{shown ?? p.name}</b>}{p.id === me.client.id && <Badge tone="ok">Выбран</Badge>}<SiteTags test={p.test} lead={p.lead} /></span>
+                  : <b>{shown ?? p.name}</b>}{p.id === me.client.id && <Badge tone="ok">Выбран</Badge>}<SiteTags test={p.test} tag={p.test_tag} lead={p.lead} /></span>
                 {step
                   ? <>
                     {(host === null || twin) && <span className="small muted">{host === null ? "Адрес не указан" : p.name}</span>}

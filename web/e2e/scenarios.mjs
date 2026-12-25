@@ -1358,6 +1358,9 @@ export const scenarios = {
     await go("/admin/clients/c1");
     await page.getByRole("heading", { name: "echo-ai.tech", level: 1 }).waitFor();
     check(await page.getByText(/Почты владельца у нас нет/).first().isVisible(), "нет почты: честное предупреждение");
+    check(await page.getByText("Возможный дубль").count() === 0, "свой сайт дублем не назван");
+    await go("/admin/clients/c3");
+    await page.getByRole("heading", { name: "flowers.example", level: 1 }).waitFor();
     check(await page.getByText("Как решить").first().isVisible(), "дубль: сравнение и порядок решения в карточке");
     for (const w of [375, 768, 1024, 1440]) {
       await page.setViewportSize({ width: w, height: 900 });

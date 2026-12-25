@@ -666,25 +666,39 @@ describe("Клиенты: действия в карточке", () => {
     await vi.waitFor(() => expect(resume).toHaveBeenCalledWith("7"));
   });
 
-  it("метка «Тест»: ставится одной кнопкой, видна в карточке и так же снимается", async () => {
+  it("метка в карточке: выбирается вид, видна в шапке и так же снимается", async () => {
     const setClientTest = vi.fn().mockResolvedValue(undefined);
-    const getClientOverview = vi.fn().mockResolvedValueOnce(card(row())).mockResolvedValue(card(row({ test: true })));
+    const getClientOverview = vi.fn().mockResolvedValueOnce(card(row())).mockResolvedValue(card(row({ test: true, test_tag: "training" })));
     const reread = vi.fn();
     const off = onProjectChanged(reread);
     mount({ getClientOverview, setClientTest }, "/admin/clients/7");
-    fireEvent.click(await screen.findByRole("button", { name: "Отметить тестовым" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Снять метку" }));
+    fireEvent.change(await screen.findByRole("combobox", { name: "Метка" }), { target: { value: "training" } });
+    await waitFor(() => expect((screen.getByRole("combobox", { name: "Метка" }) as HTMLSelectElement).value).toBe("training"));
+    expect(document.querySelector(".site-tags")?.textContent).toBe("Тренировка");
+    fireEvent.change(screen.getByRole("combobox", { name: "Метка" }), { target: { value: "" } });
     await waitFor(() => expect(reread).toHaveBeenCalledTimes(2)); // переключатель сайтов перечитывает метки
     off();
-    expect(setClientTest.mock.calls).toEqual([["7", true], ["7", false]]);
-    expect(screen.getByText("Тест")).toBeTruthy();
+    expect(setClientTest.mock.calls).toEqual([["7", true, "training"], ["7", false, null]]);
   });
 
-  it("метку сохранить не удалось: ошибка словами, кнопка снова доступна", async () => {
+  it("метку сохранить не удалось: ошибка словами, выбор снова доступен", async () => {
     openCard(row(), { setClientTest: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
-    fireEvent.click(await screen.findByRole("button", { name: "Отметить тестовым" }));
+    fireEvent.change(await screen.findByRole("combobox", { name: "Метка" }), { target: { value: "test" } });
     expect((await screen.findAllByText(/связ/i)).length).toBeGreaterThan(0);
-    expect((screen.getByRole("button", { name: "Отметить тестовым" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("combobox", { name: "Метка" }) as HTMLSelectElement).disabled).toBe(false);
+  });
+
+  it("«Проверить» из списка открывает в карточке сразу проверку сведений", async () => {
+    const getClientBriefPublic = vi.fn().mockReturnValue(new Promise(() => {}));
+    const getClientOverview = vi.fn().mockResolvedValue(card(row()));
+    mount({ getClientOverview, setClientTest: vi.fn().mockResolvedValue(undefined), getClientBriefPublic, getClientBriefExports: getClientBriefPublic }, "/admin/clients/7#brief");
+    await waitFor(() => expect(getClientBriefPublic).toHaveBeenCalledWith("7"));
+    // после действия карточка перечитывается, но к проверке второй раз не уводит
+    getClientBriefPublic.mockClear();
+    fireEvent.change(screen.getByRole("combobox", { name: "Метка" }), { target: { value: "test" } });
+    await waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(2));
+    await screen.findByRole("combobox", { name: "Метка" });
+    expect(getClientBriefPublic).not.toHaveBeenCalled();
   });
 
   it("slug виден, у обычного админа кнопки переименования нет", async () => {
@@ -917,6 +931,56 @@ describe("Клиенты: отборы одного списка", () => {
     expect(await tags("two.example")).toEqual(["Наш сайт"]);
     expect(await tags("three.example")).toEqual([]);
     expect(await tags("four.example")).toEqual(["Ведет helper"]); // имени нет: начало почты, как в «Моих сайтах»
+  });
+
+  it("чего не хватает, видно в строке вместе с переходом; все хорошо горит зеленым", async () => {
+    const all = { yandex: "on", google: "on", site: "on", telegram: "on", vk: "on" };
+    const rows = [item("1", { site_url: "https://one.example", summary: summary("1", { group: "act", next: { code: "ask_access" }, gaps: [{ code: "approve_brief", who: "me" }] }) }),
+      item("2", { site_url: "https://two.example", summary: summary("2", { services: all }) }),
+      item("3", { site_url: "https://three.example", summary: summary("3", { services: all, gaps: [{ code: "approve_brief", who: "me" }] }) })];
+    open("/admin/clients", { me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }), listClients: vi.fn().mockResolvedValue(list(rows)),
+      getClientOverview: vi.fn().mockReturnValue(new Promise(() => {})) });
+    const two = await line("two.example"), three = await line("three.example");
+    for (const text of ["Все работает", "Все подключено"]) expect(two.getByText(text).className).toContain("badge ok");
+    expect(three.getByText("Все работает").className).not.toContain("badge"); // есть незакрытое дело: зеленого шага нет
+    const one = await line("one.example");
+    expect(one.getByText("Сведения о компании ждут проверки").className).toContain("site-act");
+    fireEvent.click(one.getByRole("button", { name: "Проверить" }));
+    expect(await screen.findByLabelText("Загружаем карточку клиента")).toBeTruthy();
+  });
+
+  it("из строки: метка и архив, после архива «Вернуть»; платящего клиента не убрать", async () => {
+    const setClientTest = vi.fn().mockResolvedValue(undefined);
+    const setClientArchived = vi.fn().mockRejectedValueOnce(new ApiRequestError("client_pays", 409)).mockResolvedValue(undefined);
+    const listClients = vi.fn().mockResolvedValue(list([item("1")]));
+    open("/admin/clients", { listClients, setClientTest, setClientArchived });
+    fireEvent.click((await line("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
+    const box = () => within(screen.getByRole("group", { name: "Метка и архив a.ru" }));
+    fireEvent.change(box().getByRole("combobox"), { target: { value: "not_client" } });
+    await waitFor(() => expect(listClients).toHaveBeenCalledTimes(2));
+    expect(setClientTest).toHaveBeenCalledWith("1", true, "not_client");
+    fireEvent.click(box().getByRole("button", { name: "Убрать в архив" }));
+    expect(await screen.findByText(/действует платный тариф/)).toBeTruthy();
+    expect(screen.queryByText(/убран в архив/)).toBeNull();
+    fireEvent.click(box().getByRole("button", { name: "Убрать в архив" }));
+    expect(await screen.findByText("a.ru убран в архив.")).toBeTruthy();
+    expect(listClients).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole("button", { name: "Вернуть" }));
+    await waitFor(() => expect(screen.queryByText("a.ru убран в архив.")).toBeNull());
+    expect(setClientArchived.mock.calls).toEqual([["1", true], ["1", true], ["1", false]]);
+  });
+
+  it("отбор «Архив» есть, только когда в нем кто-то есть или он открыт", async () => {
+    const { unmount } = open("/admin/clients");
+    await line("a.ru");
+    expect(screen.queryByRole("button", { name: /^Архив/ })).toBeNull();
+    unmount();
+    const listClients = vi.fn().mockResolvedValue(list([item("1", { archived: true })], { counts: { ...counts, views: { all: 3, mine: 0, stalls: 0, archive: 1 } } }));
+    open("/admin/clients", { listClients });
+    fireEvent.click(await screen.findByRole("button", { name: "Архив 1" }));
+    await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ view: "archive" })));
+    fireEvent.click((await line("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
+    expect(screen.getByRole("button", { name: "Вернуть из архива" })).toBeTruthy();
   });
 
   it("новая заявка на удаление видна сверху ссылкой, одобренная только у срока удаления", async () => {

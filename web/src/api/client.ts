@@ -252,6 +252,7 @@ import {
   type NotifyOverview,
   type AdminClientStall,
   type ClientsView,
+  type TestTag,
   type MailNotify,
   type NotifyPurpose,
   type Project,
@@ -369,6 +370,8 @@ export function isGithubUrl(u: string): boolean {
   }
 }
 
+const testTag = (v: unknown): TestTag | null => (v === "training" || v === "not_client" ? v : null);
+
 /** Приводит ответ /api/me к типу Me: принимает форму PR 82 (роли сверху) и PR 77 (роли внутри user и client). */
 export function normalizeProject(raw: unknown): Project | null {
   if (!raw || typeof raw !== "object") return null;
@@ -381,7 +384,8 @@ export function normalizeProject(raw: unknown): Project | null {
     role: r.role === "team_viewer" ? "team_viewer" : r.role === "owner" ? "owner" : "member",
     ...(r.team_shared === true ? { team_shared: true } : {}),
     ...(r.role === "team_viewer" && str(r.lead) ? { lead: str(r.lead) } : {}),
-    ...(r.test === true ? { test: true } : {}),
+    ...(r.test === true ? { test: true, ...(testTag(r.test_tag) ? { test_tag: testTag(r.test_tag)! } : {}) } : {}),
+    ...(r.archived === true ? { archived: true } : {}),
     ...(r.internal === true ? { internal: true } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
@@ -431,6 +435,7 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
       services: { yandex: state("yandex"), google: state("google"), site: state("site"), telegram: state("telegram"), vk: state("vk") },
       report: report && { auto: report.auto === true, sent_at: strOrNull(report.sent_at), problem: report.problem === "failed" || report.problem === "unknown" ? report.problem : null },
       articles: { published: count(articles.published), in_review: count(articles.in_review) },
+      ...(Array.isArray(r.gaps) ? { gaps: r.gaps.map(asObj).filter((g) => str(g.code)).map((g) => ({ code: str(g.code), who: str(g.who), count: count(g.count) || null })) } : {}),
     }];
   });
 }
@@ -1183,7 +1188,7 @@ function normalizeClientOwner(raw: unknown): AdminClientOwner | null {
 }
 
 const STALL_WHO: AdminClientStall["who"][] = ["client", "team", "system"];
-const CLIENT_VIEWS: ClientsView[] = ["all", "mine", "stalls"];
+const CLIENT_VIEWS: ClientsView[] = ["all", "mine", "stalls", "archive"];
 
 function normalizeStalls(raw: unknown): AdminClientStall[] {
   return (Array.isArray(raw) ? raw : []).flatMap((x) => {
@@ -1212,6 +1217,8 @@ function normalizeAdminClient(x: unknown): AdminClient {
     plan: normalizeClientPlan(o.plan),
     internal: o.internal === true,
     test: o.test === true,
+    test_tag: testTag(o.test_tag),
+    archived: o.archived === true,
     ...(o.domain_move === "pending" || o.domain_move === "cancelled" ? { domain_move: o.domain_move } : {}),
     ...(o.domain_move === "pending" && typeof o.domain_move_source_id === "string" ? {
       domain_move_source_id: o.domain_move_source_id, domain_move_source_deleted: o.domain_move_source_deleted === true,
@@ -1465,6 +1472,7 @@ function normalizeFinClientBase(o: Record<string, unknown>) {
     commerce: normalizeFinCommerce(o.commerce),
     ...("plan" in o ? { plan: normalizeClientPlan(o.plan) } : {}),
     test: o.test === true,
+    test_tag: testTag(o.test_tag),
     internal: o.internal === true,
   };
 }
@@ -4610,8 +4618,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getAuditConsent: async () => normalizeAuditConsent(await must<unknown>("GET", "/api/admin/audit-consent")),
     setAuditConsent: async (version: string, confirmed: string[]) => normalizeAuditConsent(await must<unknown>("PUT", "/api/admin/audit-consent", { version, confirmed })),
     disableAuditConsent: async () => normalizeAuditConsent(await must<unknown>("POST", "/api/admin/audit-consent/off")),
-    setClientTest: async (clientId: string, test: boolean) => {
-      await must("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/test`, { test });
+    setClientTest: async (clientId: string, test: boolean, tag: TestTag | null = null) => {
+      await must("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/test`, { test, tag });
+    },
+    setClientArchived: async (clientId: string, archived: boolean) => {
+      await must("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/archive`, { archived });
     },
     pauseClientPublishing: async (clientId: string, reason: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/pause`, { reason });

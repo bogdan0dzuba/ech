@@ -7,7 +7,7 @@
 import hashlib
 import uuid
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session, defer
 
 from echo_api import access, audit_checks, audit_sales_pdf, audit_service
@@ -41,39 +41,40 @@ def _subject(user: AppUser) -> str:
     return hashlib.sha256(("staff|%s" % user.id).encode()).hexdigest()
 
 
-def _repeat(db: Session, host: str) -> AuditReport | None:
-    """Тот же сайт уже проверяется сотрудником или проверен меньше 15 минут назад: вторая строка в списке не нужна.
+# Сайт открылся и страницы обошли. Неполную проверку сотрудник вправе повторить сразу.
+COMPLETE = and_(AuditReport.status == "done", AuditReport.site_status == "ok",
+                AuditReport.result[("pages", "status")].as_string() == "ok")
+
+
+def _repeat(db: Session, host: str, again: bool) -> AuditReport | None:
+    """Идущая проверка того же сайта, иначе последний полный отчет любого сотрудника не старше VALID_DAYS: один сайт
+    вся команда проверяет один раз. again: сотрудник просит новую, тогда годится только отчет моложе 15 минут.
     Блокировка живет до записи нового отчета в accept: два сотрудника разом не обойдут один сайт дважды."""
     audit_service._lock(db, "staff_host", host)
-    row = db.scalar(select(AuditReport).where(
+    keep = audit_service.FRESH_SECONDS if again else audit_sales_pdf.VALID_DAYS * 86400
+    return db.scalar(select(AuditReport).where(
         AuditReport.host == host, AuditReport.staff_at.is_not(None), or_(
             AuditReport.status.in_(ACTIVE),
-            AuditReport.finished_at > func.now() - text("interval '%d seconds'" % audit_service.FRESH_SECONDS)))
-        .order_by(AuditReport.staff_at.desc()).limit(1))
-    return row if row is not None and (row.status in ACTIVE or _complete(row)) else None
+            and_(COMPLETE, AuditReport.finished_at > func.now() - text("interval '%d seconds'" % keep))))
+        .order_by(AuditReport.status.in_(ACTIVE).desc(), AuditReport.finished_at.desc()).limit(1))
 
 
-def _complete(row: AuditReport) -> bool:
-    """Сайт открылся и страницы обошли. Неполную проверку сотрудник вправе повторить сразу."""
-    pages = (row.result or {}).get("pages") or {}
-    return row.status == "done" and row.site_status == "ok" and pages.get("status") == "ok"
-
-
-def start(db: Session, user: AppUser, raw_url, prober, runner) -> AuditReport:
+def start(db: Session, user: AppUser, raw_url, prober, runner, again: bool = False) -> tuple[AuditReport, bool]:
+    """(отчет, готовый ли он): готовый взят из прежних, сайт не открывали, лимиты не тронуты."""
     url, host, explicit = audit_service.parse_site(raw_url)
     audit_service.maybe_housekeeping(db)
     audit_service.reap(db)  # до блокировки: зависшая проверка не должна выдаваться за идущую
-    row = _repeat(db, host)
+    row = _repeat(db, host, again)
     if row is not None:
-        return row
+        return row, row.status == "done"
     fresh = audit_service.fresh_copy(db, host)
-    if fresh is not None and not _complete(fresh):
+    if fresh is not None and db.scalar(select(AuditReport.id).where(AuditReport.id == fresh.id, COMPLETE)) is None:
         fresh = None
     row = audit_service.accept(db, url, host, explicit, fresh, [("staff", "staff", _subject(user), LIMIT_STAFF)],
                                prober, _ThenDeliver(runner), staff_at=func.now(), staff_by=user.id)
     access.audit(db, user, "site_audit.create", row.id)
     db.commit()
-    return row
+    return row, False
 
 
 def listing(db: Session) -> list[dict]:

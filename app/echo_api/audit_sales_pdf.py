@@ -46,6 +46,7 @@ MARGIN, BAND, FOOT = 18 * mm, 17 * mm, 12 * mm
 WIDTH = A4[0] - 2 * MARGIN
 MAX_TEXT = 600
 MSK = timezone(timedelta(hours=3))
+VALID_DAYS = 30  # столько отчет считается актуальным и столько же отдается вместо новой проверки (sales_audit)
 KEY_CHECKS = ("robots", "noindex", "response")  # без них нельзя сказать, что настройки поиску не мешают
 KEY_GEO = ("geo_ai_bots", "geo_text_in_html")  # без них нельзя сказать, что нейросети прочитают сайт
 MAX_URL = 120  # длинный адрес с параметрами обрезаем: пример нужен, чтобы узнать страницу
@@ -102,6 +103,14 @@ def _word(n: int, one: str, few: str, many: str) -> str:
     if n % 10 == 1 and n % 100 != 11:
         return one
     return few if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else many
+
+
+def _valid(checked_at: str | None) -> str:
+    """«Проверено 24.12.2026, данные актуальны до 23.01.2027.» Без даты проверки срока нет."""
+    if not checked_at:
+        return ""
+    end = datetime.fromisoformat(checked_at.replace("Z", "+00:00")) + timedelta(days=VALID_DAYS)
+    return " Проверено %s, данные актуальны до %s." % (_day(checked_at), _day(end.isoformat()))
 
 
 def _day(checked_at: str | None) -> str:
@@ -295,7 +304,7 @@ def render(host: str, checked_at: str | None, data: dict, summary: dict, pages: 
     findings = _findings(checks, issues)
     total = (pages or {}).get("total") or checked
     body = [Paragraph("Как получать больше клиентов из поиска и нейросетей", H1),
-            Paragraph("Диагностика сайта %s: что мешает поиску и нейросетям и с чего начать." % _t(host), LEAD),
+            Paragraph("Диагностика сайта %s: что мешает поиску и нейросетям и с чего начать.%s" % (_t(host), _valid(checked_at)), LEAD),
             Paragraph(_t(head), H2), Paragraph(_t(text), BODY), Spacer(1, 12),
             _cards([
                 (score("seo"), "Техническая оценка для поиска", "Оценка Echo AI, не Яндекса и не Google"),

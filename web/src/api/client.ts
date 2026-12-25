@@ -4542,8 +4542,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return normalizeAuditPage(await must<unknown>("GET", `/api/admin/audit${qs ? `?${qs}` : ""}`));
     },
     listSiteAudits: async () => normalizeSiteAudits(await must<unknown>("GET", "/api/admin/site-audits")),
-    startSiteAudit: async (url: string) => {
-      await must<unknown>("POST", "/api/admin/site-audits", { url });
+    startSiteAudit: async (url: string, again = false) => {
+      const r = asObj(await must<unknown>("POST", "/api/admin/site-audits", { url, again }));
+      return { id: reqId(r.id), domain: str(r.domain), saved_at: strOrNull(r.saved_at) };
     },
     getSiteAuditPdf: async (id: string) => {
       const res = await raw("POST", `/api/admin/site-audits/${encodeURIComponent(id)}/pdf`, undefined, {}, "application/pdf, application/json");

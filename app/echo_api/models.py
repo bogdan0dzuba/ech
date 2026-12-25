@@ -2407,7 +2407,7 @@ class StaffChat(Base):
 
 class StaffAuditSend(Base):
     """Просьба сотрудника прислать отчет в Telegram (миграция 0135). Незакрытая просьба на отчет у человека одна.
-    Удаляется вместе с отчетом или сотрудником."""
+    Удаляется вместе с отчетом или сотрудником. tg_chat_id: группа, где просили (миграция 0138), пусто: личный чат."""
 
     __tablename__ = "staff_audit_send"
     __table_args__ = (
@@ -2425,6 +2425,8 @@ class StaffAuditSend(Base):
     created_at: Mapped[datetime] = _ts(default=now, server_default=sa.func.now())
     claimed_at: Mapped[datetime | None] = _ts(nullable=True)
     not_before: Mapped[datetime | None] = _ts(nullable=True)
+    tg_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    tg_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class AccessGrant(Base):

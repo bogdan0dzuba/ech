@@ -49,7 +49,7 @@ export interface ProviderInfo {
 export const VALUES_PLACEHOLDER = "{v}";
 export const VALUES_FULL = "берите из шага 2 ниже";
 export const VALUES_PREVIEW = "покажет кабинет Echo AI на шаге блога";
-/** Метка {each}: «каждая запись»; схема записей может смениться (две записи A и TXT сейчас, одна в #497), поэтому шаги говорят про каждую запись. */
+/** Метка {each}: «каждая запись»; записей бывает две (A и TXT) или одна (CNAME), при одной повтор убирает resolveSteps. */
 export const EACH_PLACEHOLDER = "{each}";
 export const EACH_FULL = "каждой записи из шага 2 (имена у них разные)";
 export const EACH_PREVIEW = "каждой записи, которую покажет кабинет";
@@ -57,6 +57,12 @@ export const resolveStep = (step: string, mode: "full" | "preview") =>
   step
     .replace(VALUES_PLACEHOLDER, mode === "full" ? VALUES_FULL : VALUES_PREVIEW)
     .replace(EACH_PLACEHOLDER, mode === "full" ? EACH_FULL : EACH_PREVIEW);
+/** Шаги варианта. count: сколько записей в шаге 2; запись одна, повторять нечего (№1206, замечание 58). */
+export const resolveSteps = (steps: string[], mode: "full" | "preview", count?: number) =>
+  (mode === "full" && count === 1
+    ? steps.map((s) => s.replace(` и повторите для ${EACH_PLACEHOLDER}`, "")).filter((s) => !s.includes(EACH_PLACEHOLDER))
+    : steps
+  ).map((s) => resolveStep(s, mode));
 
 /** Вступление полного режима: сколько записей в шаге 2 карточки блога. count неизвестен: без числа, через «каждую запись». */
 export function recordsIntro(count: number | undefined): string {

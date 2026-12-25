@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { CHECKED_ON, isProviderId, PROVIDER_IDS, PROVIDERS, providerHasSteps, recordsIntro, resolveStep, SELECTEL_LEGACY_HELP, SELECTEL_LEGACY_WARNING } from "./providers";
+import { CHECKED_ON, isProviderId, PROVIDER_IDS, PROVIDERS, providerHasSteps, recordsIntro, resolveStep, resolveSteps, SELECTEL_LEGACY_HELP, SELECTEL_LEGACY_WARNING } from "./providers";
 
 /** Ссылки справок только из исследования #498 от 15.12.2026 (клиентские страницы справки, не API и не сторонние источники). */
 const ALLOWED = new Set([
@@ -118,6 +118,16 @@ describe("Таблица провайдеров домена (#498)", () => {
     expect(resolveStep("Повторите для {each}.", "full")).toContain("каждой записи из шага 2");
     expect(resolveStep("Повторите для {each}.", "preview")).toContain("каждой записи, которую покажет кабинет");
     expect(resolveStep("Повторите для {each}.", "preview")).not.toContain("{each}");
+  });
+
+  it("запись одна: повторять шаги не просим, остальные шаги на месте; записей две или число неизвестно: просим", () => {
+    for (const id of PROVIDER_IDS) for (const v of PROVIDERS[id].variants) {
+      const one = resolveSteps(v.steps, "full", 1);
+      expect(one.join(" ")).not.toMatch(/овторите|каждой записи|\{/);
+      expect(one).toHaveLength(v.steps.length - (id === "beget" ? 1 : 0));
+      for (const [mode, count] of [["full", 2], ["full", undefined], ["preview", 1]] as const) expect(resolveSteps(v.steps, mode, count)).toEqual(v.steps.map((s) => resolveStep(s, mode)));
+    }
+    expect(PROVIDERS.timeweb.variants.flatMap((v) => resolveSteps(v.steps, "full", 1))).toContain("Нажмите «Сохранить».");
   });
 
   it("шаги есть у шести провайдеров; у REG.RU хостинга и RU-CENTER нет", () => {

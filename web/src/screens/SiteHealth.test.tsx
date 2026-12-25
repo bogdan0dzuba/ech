@@ -71,6 +71,12 @@ describe("Здоровье сайта", () => {
     ]);
   });
 
+  it("в Google неполадка тоже первая", async () => {
+    show(health([src({ key: "google_search", title: "Показы в Google" }), src({ key: "google_pages", title: "Страницы в Google", status: "error", reason: "error" })]));
+    await screen.findByRole("article", { name: "Показы в Google" });
+    expect(screen.getAllByRole("article").map((a) => a.getAttribute("data-source"))).toEqual(["google_pages", "google_search"]);
+  });
+
   it.each([
     ["критическая проблема Вебмастера при свежих данных", src({ items: [{ key: "problems_critical", label: "Критические", value: 1, text: null, unit: "" }] }), true],
     ["проблем Вебмастера ноль", src({ items: [{ key: "problems_critical", label: "Критические", value: 0, text: null, unit: "" }] }), false],
@@ -78,6 +84,14 @@ describe("Здоровье сайта", () => {
     ["сайт в Вебмастере не выбран", src({ status: "no_data", reason: "host_not_selected", items: [], observed_at: null }), true],
     ["Google по желанию не подключен", src({ key: "google_search", status: "no_data", reason: "google_not_connected", items: [], observed_at: null }), false],
     ["данных еще нет, ждать нечего", src({ status: "no_data", reason: "no_numbers", items: [], observed_at: null }), false],
+    ["проверка не открыла сайт", src({ key: "probe", status: "no_data", reason: "site_unreachable", items: [] }), true],
+    ["Яндекс говорит, что сайта нет в поиске", src({ status: "no_data", reason: "wm_not_indexed", items: [], observed_at: null }), true],
+    ["проверен прежний адрес", src({ key: "probe", status: "no_data", reason: "other_site", items: [], observed_at: null }), true],
+    ["карту не дали отправить", src({ key: "sitemap", status: "no_data", reason: "sitemap_permission_missing", items: [] }), true],
+    ["карта сайта не найдена", src({ key: "sitemap", status: "action_required", reason: "sitemap_not_found", items: [] }), true],
+    ["в коде другой счетчик", src({ key: "probe", items: [{ key: "metrika_in_code", label: "Метрика в коде главной", value: null, text: "В коде главной другой счетчик", unit: "" }] }), true],
+    ["счетчик совпадает", src({ key: "probe", items: [{ key: "metrika_in_code", label: "Метрика в коде главной", value: null, text: "Счетчик в коде главной совпадает с выбранным", unit: "" }] }), false],
+    ["Яндекс еще собирает данные", src({ status: "no_data", reason: "wm_not_loaded", items: [], observed_at: null }), false],
   ])("раскрыта ли строка: %s", async (_name, s, open) => {
     show(health([s]));
     expect((await screen.findByRole("article")).querySelector("details")!.open).toBe(open);

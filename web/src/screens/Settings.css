@@ -71,3 +71,9 @@ details.set-row[open] > .set-head::after { transform: rotate(45deg); }
   .set-long .set-row > .set-head { grid-template-columns: 1fr; gap: 2px; }
   .set-long .set-value { justify-self: start; text-align: left; }
 }
+/* самый узкий экран: метка состояния под названием, слово не рвется */
+@media (max-width: 360px) {
+  .set .set-item > .set-row > .set-head { grid-template-columns: minmax(0, 1fr) 16px; gap: 6px 12px; }
+  .set .set-item > .set-row > .set-head > .set-value { grid-row: 2; justify-self: start; text-align: left; }
+  .set .set-item > .set-row > .set-head::after { grid-column: 2; grid-row: 1; }
+}

@@ -168,10 +168,16 @@ export function foundProblems(s: Pick<HealthSource, "items">): string {
     .join(" · ");
 }
 
+/** «Нет данных», за которым стоит неполадка или шаг человека: сайт не открылся, его нет в поиске, проверен другой адрес, карту не дали отправить. */
+const TROUBLE_REASONS = new Set(["site_unreachable", "wm_not_indexed", "other_site", "sitemap_permission_missing"]);
+
 /** Строка, на которую надо посмотреть: сбой, старые числа, найденная проблема, статьи не в поиске или шаг человека. Google подключают по желанию. */
 export function needsLook(s: HealthSource): boolean {
   if (s.status === "error" || s.status === "action_required" || s.status === "stale" || foundProblems(s)) return true;
   if (s.items.some((i) => i.key === "articles_not_in_search_14d" && (i.value ?? 0) > 0)) return true;
+  if (TROUBLE_REASONS.has(s.reason ?? "")) return true;
+  // проверка сайта прошла, но счетчик в коде не тот или не подтвержден: числам Метрики верить рано
+  if (s.items.some((i) => i.key === "metrika_in_code" && /другой счетчик|не подтверждена/.test(i.text ?? ""))) return true;
   return needsConnectLink(s) && s.reason !== "google_not_connected";
 }
 

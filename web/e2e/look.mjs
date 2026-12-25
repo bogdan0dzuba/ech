@@ -6,7 +6,7 @@ const SITE = [
   "/health", "/plan", "/edit", "/audit", "/help", "/guides/wordpress",
 ];
 const ADMIN = [
-  "/admin/clients", "/admin/clients?tab=all", 
+  "/admin/clients", "/admin/clients?tab=all", "/sites",
   "/admin/site-audit", "/admin/team", "/admin/leads", "/admin/audit",
   "/admin/ai-keys", "/admin/telegram-bot", "/admin/security",
 ];
@@ -32,8 +32,10 @@ function oddLook() {
   for (const el of all(block)) {
     const next = el.nextElementSibling;
     if (el.parentElement.closest(block) || !next?.matches(block) || !seen(next)) continue;
-    const gap = Math.round(next.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
-    if (gap >= 0 && gap !== 16) bad.push(`между «${name(el)}» и «${name(next)}» ${gap} px, нужно 16`);
+    const [a, b] = [el.getBoundingClientRect(), next.getBoundingClientRect()];
+    if (b.left >= a.right || b.right <= a.left) continue; // соседи в одном ряду
+    const gap = Math.round(b.top - a.bottom);
+    if (gap !== 16) bad.push(`между «${name(el)}» и «${name(next)}» ${gap} px, нужно 16`);
   }
   // ничего не вылезает за рамку блока; то, что прокручивается внутри, не считается
   const scrolls = (el, stop) => { for (let e = el; e; e = e === stop ? null : e.parentElement) if (getComputedStyle(e).overflowX !== "visible") return true; return false; };

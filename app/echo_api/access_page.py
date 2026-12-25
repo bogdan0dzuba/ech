@@ -611,7 +611,7 @@ GITHUBSCRIPT // состояние без действия человека: о�
      add(own, 'button', 'Код вставлен, проверить').onclick = siteCheck;
    }
    if (dns) {
-     const item = card('Адрес для статей');
+     const item = card(dns.past ? 'Прежний блог' : 'Адрес для статей');
      const dnsName = dns.name || dns.host, readable = last.name || last.domain;
      if (dns.status === 'done') { add(item, 'p', 'Подключено: ' + dnsName, 'status'); connected += 1; }
      else if (dns.status === 'wait') {
@@ -622,7 +622,8 @@ GITHUBSCRIPT // состояние без действия человека: о�
        const fix = (dns.fix || []).join(' ');
        const many = dns.records.length > 1;
        later.push((fix ? 'исправить ' : 'добавить ') + (many ? 'записи домена' : 'запись домена'));
-       add(item, 'p', fix ? 'Домен ' + dnsName + ' подтвержден, но статьи на нем не откроются. ' + fix +
+       add(item, 'p', fix ? (dns.past ? 'Место для новых статей теперь сам сайт, но прежний блог ' + dnsName + ' не открывается. '
+        : 'Домен ' + dnsName + ' подтвержден, но статьи на нем не откроются. ') + fix +
          ' Это делают там, где управляют доменом ' + readable + '.'
          : 'Статьи будут выходить по адресу ' + dnsName + ', это отдельный адрес внутри вашего домена. ' +
          'Чтобы он открылся, там, где управляют доменом ' + readable + ', ' +

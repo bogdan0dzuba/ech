@@ -381,6 +381,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
     const set = (k: "wordpress" | "blog" | "repo") => (r: Extras[typeof k]) => alive && setExtras((x) => ({ ...x, [k]: r }));
     if (kind === "wordpress") {
       setExtras({ wordpress: { status: "loading" } });
+      api.getBlog().then((d) => set("blog")({ status: "ready", data: d }), () => set("blog")({ status: "failed" }));
       api.getWordPressAccess().then((d) => set("wordpress")({ status: "ready", data: d }), () => set("wordpress")({ status: "failed" }));
     } else if (kind === "repo") {
       setExtras({ repo: { status: "loading" } });

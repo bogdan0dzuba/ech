@@ -323,7 +323,7 @@ def _dns(db, client_id, data) -> dict | None:
         if not problems:
             # резолверы не ответили или чинить нам
             return None if elsewhere else {"status": "wait", **names}
-        extra = {"fix": [DNS_FIX[p] for p in problems]}
+        extra = {"fix": [DNS_FIX[p] for p in problems], "past": elsewhere}
         kinds = ["cname" if row.verify_method == "cname" else "a"] if set(problems) & set(DNS_RECORD) else []
     tail = "." + blog.site_domain(site.url)
     records = [found["records"][k] for k in kinds]

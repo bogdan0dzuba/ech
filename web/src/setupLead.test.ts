@@ -102,6 +102,9 @@ describe("Вебмастер ведет настройка", () => {
     const m = added({ webmaster_rights: "checking" });
     expect(webmasterLead(m, setup())).toMatchObject({ self: true, note: expect.stringContaining("Итог узнаем сами") });
     expect(webmasterLead(m, setup([], { status: "expired" }))).toBeNull();
+    expect(webmasterLead(m, setup([need("choose_counter")]))).toMatchObject({ self: true });
+    // настройка остановилась на человеке: «от вас ничего не нужно» было бы неправдой
+    for (const code of ["check_account", "site_closed", "install_code"]) expect(webmasterLead(m, setup([need(code)])), code).toMatchObject({ self: false, label: "Что сделать" });
     const load = { status: "ready" as const, data: setup() };
     const steps = (on: boolean) => computeSteps(m, { briefFilled: true, ...(on ? { leads: setupLeads(m, load) } : {}) });
     const wm = (on: boolean) => steps(on).filter((s) => s.id === "webmaster");

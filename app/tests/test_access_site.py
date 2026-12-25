@@ -776,7 +776,7 @@ def test_blog_is_not_the_place_after_wordpress_access(web, owner, phone, db, dns
     change(db, text(verified % ("NULL", "[]")))
     assert record() is None
     change(db, text(verified % ("'problem'", '["a_missing"]')))
-    assert record()["fix"] and status(web, owner)["blog"]["status"] == "fix"
+    assert record()["fix"] and record()["past"] is True and status(web, owner)["blog"]["status"] == "fix"
     change(db, text("UPDATE client_blog SET verified_at = NULL"))
     assert record() is None  # новых записей для ненужного блога не просим
     change(db, text(verified % ("'ok'", "[]")))

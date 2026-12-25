@@ -626,7 +626,7 @@ def test_articles_export_gives_db_html_of_rows_in_the_blog(db):
 
 
 def test_day_for_platforms_is_moscow_day():
-    """Статьи дня уходят сразу после полуночи по Москве, по UTC это еще вчера."""
+    """День у площадок тот же, что в кабинете: после полуночи по Москве по UTC еще вчера."""
     assert _day(datetime(2026, 12, 24, 21, 1, tzinfo=timezone.utc)) == "2026-12-25"
 
 

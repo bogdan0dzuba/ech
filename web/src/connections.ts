@@ -540,6 +540,10 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
   }
   if (site.engine === "wordpress") {
     const wp = accessState(me, extras.wordpress);
+    // доступ еще не выдан, а блог на поддомене работает: публикатор ставит статьи в него (№1206, замечание 54)
+    const blog = extras.blog?.status === "ready" ? extras.blog.data : null;
+    if (wp.state === "not_connected" && blog?.state === "ready" && site.blog_place !== "path")
+      return `Статьи: сейчас выходят в блоге ${blog.host}, доступ к сайту WordPress пока не выдан`;
     const tail: Record<ConnState, string> = {
       connected: "доступ выдан",
       configured: "доступ настроен",

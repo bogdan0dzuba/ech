@@ -6,6 +6,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { Api, BlogPlace, Engine, Me, PublishConnection, SiteProbe } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
+import { wordpressReturnText } from "../errors";
 import { BlogConnect, BlogStatusLine } from "./BlogConnect";
 import Connect from "./Connect";
 
@@ -140,11 +141,39 @@ describe("шаг «Блог»: экран «Подключение блога»"
         getPublishConnection: vi.fn().mockResolvedValue({ ...blogNow, kind: "wordpress" }),
         getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }), getBlog: vi.fn().mockResolvedValue({ ...readyBlog, records: { cname: { type: "CNAME", name: "blog", value: "x" }, a: { type: "A", name: "blog", value: "1.1.1.1" }, txt: { type: "TXT", name: "t", value: "y" } } }),
       });
-      await screen.findByText(/Новые статьи выходят на самом сайте/);
+      await screen.findByText(/Место для новых статей теперь сам сайт/);
       const all = document.querySelector("[data-blog-connect]")!.textContent!;
       expect(all).toContain("Статьи выходят: на вашем сайте, через WordPress");
       expect(all).not.toContain("в блоге на поддомене вашего домена");
       expect(all).not.toContain("открывается с выхода первой статьи");
+    });
+
+    it("доступ WordPress перестал работать: чинить его, а не подключать блог, и не писать, что статьи выходят", async () => {
+      const lost = { ...blogNow, kind: "wordpress" as const, state: "error" as const, reason: "needs_attention", fix: "wp_needs_attention" };
+      await show(wp, "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(lost), getWordPressAccess: vi.fn().mockResolvedValue({ status: "action_required" }), getBlog: vi.fn().mockResolvedValue(readyBlog) });
+      expect(await screen.findByRole("button", { name: "Разрешить доступ на сайте" })).toBeTruthy();
+      const all = document.querySelector("[data-blog-connect]")!.textContent!;
+      expect(all).toContain("Место для статей: на вашем сайте, через WordPress");
+      expect(all).not.toContain("Статьи выходят:");
+      expect(all).not.toContain("Подключить блог на поддомене");
+    });
+
+    it.each(["subdomain", null] as const)("возврат с сайта с отказом (ответ о блоге %s), статус пришел позже: причина на экране, блок WordPress один", async (place) => {
+      const late = vi.fn(() => new Promise<PublishConnection>((ok) => setTimeout(() => ok(blogNow), 60)));
+      await show(meWith("wordpress", place), "/connect?step=access&wordpress=no_authorize", { getPublishConnection: late, getBlog: vi.fn().mockResolvedValue(readyBlog) });
+      await screen.findByText(/Сейчас статьи выходят в блоге/);
+      expect(await screen.findByText(wordpressReturnText("no_authorize").text)).toBeTruthy();
+      expect(document.querySelectorAll("#wp-h")).toHaveLength(1);
+    });
+
+    it("блог начат и не подтвержден, а доступ WordPress выдан: остается только выключить его", async () => {
+      await show(wp, "/connect?step=access", {
+        getPublishConnection: vi.fn().mockResolvedValue({ ...blogNow, kind: "wordpress", blog_host: null }), getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }),
+        getBlog: vi.fn().mockResolvedValue(blogView({ configured: true, enabled: true, state: "unverified", host: "blog.ventprom.example" })),
+      });
+      const rest = await waitFor(() => document.querySelector("[data-blog-leftover]") ?? Promise.reject(new Error("нет блока")));
+      expect(rest.textContent).toContain("их место сам сайт");
+      expect(rest.textContent).toContain("Выключить блог");
     });
   });
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BlogView, Connection, GoogleSiteAdd, Me, WordPressAccess } from "./api/types";
-import { badgeOf, blogState, connectionsSummary, firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
+import { badgeOf, blogState, connectionsSummary, firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type Extras, type ServiceId } from "./connections";
 import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE } from "./google";
 
 const site = (over: Partial<NonNullable<Me["site"]>> = {}): Me["site"] => ({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, ...over });
@@ -467,6 +467,10 @@ describe("строка итога «Статьи: …» (Issue #567)", () => {
     expect(publishingLine(m, {}, none)).toBe("Статьи: выходят на ваш сайт WordPress, состояние доступа: нет данных");
     expect(publishingLine(m, { wordpress: { status: "failed" } }, none)).toMatch(/нет данных/);
     expect(publishingLine(m, { wordpress: wp("not_connected") }, none)).toMatch(/доступ пока не выдан/);
+    const blog = { status: "ready", data: { state: "ready", host: "blog.site.example" } } as unknown as Extras["blog"];
+    expect(publishingLine(m, { wordpress: wp("not_connected"), blog }, none)).toBe("Статьи: сейчас выходят в блоге blog.site.example, доступ к сайту WordPress пока не выдан");
+    expect(publishingLine(m, { wordpress: wp("connected"), blog }, none)).toBe("Статьи: выходят на ваш сайт WordPress, доступ выдан");
+    expect(publishingLine(me({ site: site({ blog_place: "path" }) }), { wordpress: wp("not_connected"), blog }, none)).toMatch(/без него статьи на сайт не выйдут/);
   });
   it("блог: нет ответа это «нет данных»", () => {
     const m = me({ site: site({ engine: "bitrix", blog_place: "subdomain" }) });

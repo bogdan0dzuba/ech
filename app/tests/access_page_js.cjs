@@ -544,6 +544,12 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   assert.match(last(broken).children[1].textContent, /подтвержден, но статьи на нем не откроются\. Записи, которая/);
   assert.match(broken.elements.done.textContent, /Осталось исправить запись домена:/);
+  // статьи уже идут на сам сайт: сломанный прежний блог местом для статей не называем
+  const past = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:{status:'pending', host:'blog.example.org', checked:true, past:true,
+    fix:['Записи, которая ведет на наш сервер, нет. Добавьте ее.'], records:[{type:'A', name:'blog.example.org', short:'blog', value:'192.0.2.1'}]}}}]});
+  await settle();
+  assert.equal(last(past).children[0].textContent, 'Прежний блог');
+  assert.match(last(past).children[1].textContent, /^Место для новых статей теперь сам сайт, но прежний блог blog\.example\.org не открывается\. Записи, которая/);
   await button(last(broken), 'Скопировать задание с записью').onclick();
   assert.match(broken.copied[0], /^Исправить адрес blog\.example\.org[^]*Тип: A\n[^]*192\.0\.2\.1$/);
   assert.ok(button(last(broken), 'Исправлено, проверить'));

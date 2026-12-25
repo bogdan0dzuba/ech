@@ -83,7 +83,7 @@ export function BlogPlaceQuestion({ connected = false, wordpress = false }: { co
   if (wordpress && saved !== "path") {
     return (
       <p style={{ margin: 0 }} data-blog-place="wordpress">
-        Статьи выходят: <b>{placeSummary(site, connected, true)}</b>
+        {connected ? "Статьи выходят" : "Место для статей"}: <b>{placeSummary(site, connected, true)}</b>
       </p>
     );
   }

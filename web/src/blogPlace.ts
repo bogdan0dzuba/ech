@@ -56,7 +56,7 @@ export function placeExamples(siteUrl: string | null | undefined): { path: strin
 }
 
 /** Короткий итог ответа для строки «Статьи выходят: …». connected: блог на поддомене работает; без него блога не обещаем.
- * wordpress: публикатор ставит статьи на сам сайт, прежний ответ о блоге на поддомене уже не действует (№1206). */
+ * wordpress: место статей сам сайт, прежний ответ о блоге на поддомене уже не действует (№1206). */
 export function placeSummary(site: Site | null, connected = false, wordpress = false): string | null {
   if (site && wordpress && site.blog_place !== "path") return "на вашем сайте, через WordPress";
   switch (site?.blog_place) {

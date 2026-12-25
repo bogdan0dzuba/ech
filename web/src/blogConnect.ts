@@ -44,17 +44,19 @@ export function generatorOf(site: Site | null, probe: SiteProbe | null): string 
  * а главная кнопка не должна вести в тупик, решение 911), иначе «section» (подключает помощник).
  * Сайт на адресе платформы (client.tilda.ws, name.github.io) своего домена не имеет: записи добавить негде, поддомен не
  * предлагаем при любом ответе (№1206). Другого способа нет: null.
+ * wordpress: доступ WordPress уже выдавали, место статей сам сайт (viaWordpress), прежний ответ о блоге способа не меняет.
  */
-export function bestMethod(site: Site | null, probe: SiteProbe | null, tildaReady = false): ConnectMethod | null {
-  const own = ownMethod(site, probe, tildaReady);
+export function bestMethod(site: Site | null, probe: SiteProbe | null, tildaReady = false, wordpress = false): ConnectMethod | null {
+  const own = ownMethod(site, probe, tildaReady, wordpress);
   // Битрикс и самописный без найденного раздела: своего канала нет, а блог на поддомене ведем сами. Помощник и
   // раздел сайта остаются рядом (№1206).
   return own ?? (site && platformOf(site.url) === null && !engineUnknown(effectiveEngine(site, probe)) ? "subdomain" : null);
 }
 
 /** То же без запасного поддомена: помощнику его не навязываем, он может поставить статьи в раздел сайта. */
-function ownMethod(site: Site | null, probe: SiteProbe | null, tildaReady: boolean): ConnectMethod | null {
+function ownMethod(site: Site | null, probe: SiteProbe | null, tildaReady: boolean, wordpress: boolean): ConnectMethod | null {
   if (!site) return null;
+  if (wordpress) return "wordpress";
   const engine = effectiveEngine(site, probe);
   const place = site.blog_place ?? null;
   const platform = platformOf(site.url) !== null;
@@ -79,7 +81,7 @@ export function blogAddress(site: Site | null, probe: SiteProbe | null): { url: 
 }
 
 /** Контекст для задания ИИ-агенту и ТЗ разработчику (connectPrompts.ts): только несекретные значения. */
-export function connectContext(site: Site, probe: SiteProbe | null, origin: string, tildaReady = false): ConnectContext {
+export function connectContext(site: Site, probe: SiteProbe | null, origin: string, tildaReady = false, wordpress = false): ConnectContext {
   const addr = blogAddress(site, probe);
   return {
     siteUrl: site.url,
@@ -87,7 +89,7 @@ export function connectContext(site: Site, probe: SiteProbe | null, origin: stri
     engine: effectiveEngine(site, probe),
     engineBy: engineSource(site, probe),
     generator: generatorOf(site, probe),
-    method: ownMethod(site, probe, tildaReady),
+    method: ownMethod(site, probe, tildaReady, wordpress),
     cabinetUrl: `${origin}/connect?step=access`,
   };
 }

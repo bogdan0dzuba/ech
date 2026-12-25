@@ -75,12 +75,13 @@ export function webmasterLead(me: Me, s: SiteSetup | null): SetupLead | null {
   if (!going(me, s) || s.steps.webmaster) return null;
   const rights = webmasterRights(me.site);
   const added = Boolean(me.site?.webmaster_host_id);
-  // Яндекс уже проверяет код: итог настройка прочитает сама (№1206, замечание 56)
-  if (added && rights === "checking" && s.status === "active") return wait("Яндекс проверяет права на сайт, это обычно недолго. Итог узнаем сами");
-  if (added && rights !== "needs_confirm" && rights !== "setup") return null;
+  const need = s.needs.find((n) => ![...COUNTER, ...ASIDE].includes(n.code));
+  const checking = rights === "checking" && s.status === "active";
+  // Яндекс уже проверяет код: итог настройка прочитает сама (№1206, замечание 56). Ждет человека: говорим его шаг, как обычно
+  if (added && checking && !need) return wait("Яндекс проверяет права на сайт, это обычно недолго. Итог узнаем сами");
+  if (added && !checking && rights !== "needs_confirm" && rights !== "setup") return null;
   if (s.status === "expired") return act(setupLine("expired"), true);
   const ours = added ? "Сайт есть в Вебмастере, осталось подтвердить" : may(me, s, "webmaster_add", "webmaster:verify") ? "Сайт добавим в Вебмастер сами" : "Ищем сайт в Вебмастере";
-  const need = s.needs.find((n) => ![...COUNTER, ...ASIDE].includes(n.code));
   if (!need) return wait(ours);
   if (byHand(need)) return null;
   if (CODE.includes(need.code)) return act(join(ours, added ? "Ждем код на сайте" : ""), true);

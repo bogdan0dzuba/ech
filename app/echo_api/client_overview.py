@@ -180,8 +180,8 @@ def archived_ids(db: Session) -> set[uuid.UUID]:
     marked = db.execute(select(Client.id, Client.test, Client.archived_at)
                         .where(Client.archived_at.is_not(None))).all()
     pack = plans(db, [cid for cid, test, _at in marked if not test])
-    return {cid for cid, _test, at in marked if cid not in pack or pack[cid]["kind"] != "paid"
-            or pack[cid]["ends_on"] < at.astimezone(MSK).date().isoformat()}
+    return {cid for cid, _test, at in marked if at and (
+        cid not in pack or pack[cid]["kind"] != "paid" or pack[cid]["ends_on"] < at.astimezone(MSK).date().isoformat())}
 
 
 NEW_DAYS = 7

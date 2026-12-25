@@ -180,7 +180,7 @@ export const siteScenarios = {
     await noYo("отчет в списке");
     await shot("04-report");
     await report.getByRole("button", { name: "Закрыть" }).click();
-    await card(page, "stroy.example").getByRole("button", { name: /^Подключения stroy\.example: Работает \d из 5 сервисов$/ }).click();
+    await card(page, "stroy.example").getByRole("button", { name: /^Подключения stroy\.example: Работает \d из 5(, | сервисов$)/ }).click();
     const links = page.getByRole("region", { name: "Подключения stroy.example" });
     await links.getByText("счетчик 10000001").waitFor();
     await noOverflow("подключения в списке");

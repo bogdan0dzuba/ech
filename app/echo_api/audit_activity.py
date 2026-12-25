@@ -27,7 +27,7 @@ BUDGET = 15.0  # все запросы к Telegram вместе: больше н
 LIMIT = 1024 * 1024
 BLOG = re.compile(r"/(blog|blogs|articles?|stati|statii|statji|news|novosti|journal|zhurnal|posts?|tpost|media|poleznoe|sovety"
                   r"|блог|статьи|новости|советы|полезное)(/|$)", re.I)
-_LISTING = re.compile(r"/(page|tag|tags|category|author|rubric)(/|$)|\?", re.I)  # листание и рубрики: не статьи
+_LISTING = re.compile(r"/page/\d+/?$|[?&](page|paged|pagen_\d+)=\d+", re.I)  # листание: не статья
 log = logging.getLogger(__name__)
 MSK = timezone(timedelta(hours=3))
 _CHANNEL = re.compile(r"(?:https?:)?//(?:www\.)?(?:t\.me|telegram\.me)/(?:s/)?([a-z][a-z0-9_]{3,31})(/\d+)?/?(?:[?#].*)?", re.I)
@@ -65,11 +65,15 @@ def in_blog(url: str) -> bool:
 
 
 def _nothing_fresh_left(crawl: dict, today: date) -> bool:
-    """Обход остановился на пределе, но карта сайта прочитана вся и свежих статей среди непрочитанного нет."""
+    """Обход остановился на пределе, но карта сайта прочитана вся и свежих статей среди непрочитанного нет. Адрес вне
+    карты может быть статьей, даже если не похож на блог. Дням карты верим, пока прочитанные статьи им не противоречат."""
     if crawl.get("status") != "ok" or crawl.get("stop") not in (None, "cap", "budget") or not crawl.get("sitemap_complete"):
         return False
     since = (today - timedelta(days=WINDOWS[0] + 1)).isoformat()
-    return all(day < since if day else day is False and not (in_blog(url) and not _LISTING.search(url))
+    lastmod = crawl.get("lastmod") or {}
+    if any((_date(p.get("published")) or date.min).isoformat() > lastmod.get(p.get("url"), "9") for p in crawl.get("pages") or ()):
+        return False  # вышла позже дня своей «правки»: карту собрали однажды, и дни в ней застыли
+    return all(day < since if day else day is False and _LISTING.search(url)
                for url, day in crawl.get("unread") or ())
 
 

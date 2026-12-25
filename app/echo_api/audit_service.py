@@ -266,7 +266,8 @@ def run_staff_crawl(result: dict, progress=None) -> dict:
         crawl["activity"] = audit_activity.collect(crawl)
     except Exception:  # noqa: BLE001 - дополнение не должно ронять проверку сайта
         crawl["activity"] = None
-    crawl.pop("unread", None)  # до пяти тысяч адресов: в базе они не нужны
+    for name in ("unread", "lastmod"):  # до пяти тысяч адресов: в базе они не нужны
+        crawl.pop(name, None)
     return crawl
 
 

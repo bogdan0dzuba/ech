@@ -962,6 +962,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
               "skipped_by_robots": skipped_robots, "excluded": excluded, "exclude_paths": exclude[1]}
     if dates:
         lastmod, listed = probe_result.get("lastmod") or {}, set(sitemap_list)
+        result["lastmod"] = lastmod
         result["unread"] = [(u, lastmod.get(u) if u in listed else False) for u in [*known[i:], *closed]]
         result["sitemap_complete"] = bool(sitemap_info.get("complete")) and bool(sitemap_list)
         result["sitemap_lost"] = sitemap_info.get("complete") is False  # карта есть, но прочитана не вся

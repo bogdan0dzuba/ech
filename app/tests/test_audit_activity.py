@@ -174,10 +174,13 @@ def test_blog_goes_every_other_page_and_nothing_is_lost():
     ([("https://a.ru/blog/1", "2026-11-23"), ("https://a.ru/tovar", "2026-11-23")], {}, True),
     ([("https://a.ru/blog/1", "2026-11-24")], {}, False), ([("https://a.ru/x", None)], {}, False),  # свежая; без даты
     ([("https://a.ru/blog/9", False)], {}, False),  # статьи нет в карте: карта могла отстать
-    ([("https://a.ru/blog/page/2/", False), ("https://a.ru/blog/x?a=1", False), ("https://a.ru/tovar", False)], {}, True),
+    ([("https://a.ru/blog/page/2/", False), ("https://a.ru/news?PAGEN_1=3", False)], {}, True),
+    ([("https://a.ru/kak-vybrat", False)], {}, False), ([("https://a.ru/blog/category/x/y", False)], {}, False),
+    ([("https://a.ru/?p=7", False)], {}, False), ([], {"lastmod": {"https://a.ru/1": "2026-12-19"}}, False),  # дни карты застыли
+    ([], {"lastmod": {"https://a.ru/1": "2026-12-20"}}, True),
     ([], {"sitemap_complete": False}, False), ([], {"stop": "errors"}, False), ([], {"stop": "budget"}, True)])
 def test_cut_crawl_is_enough_when_nothing_fresh_is_left(unread, extra, ready):
-    crawl = {**crawled(page("2026-12-20")), "stop": "cap", "links_lost": True, "sitemap_complete": True, "unread": unread}
+    crawl = {**crawled(page("2026-12-20", url="https://a.ru/1")), "stop": "cap", "links_lost": True, "sitemap_complete": True, "unread": unread}
     out = aa.articles({**crawl, **extra}, DAY)
     assert (out["whole"], out["read_all"]) == (False, ready)
 
@@ -346,8 +349,8 @@ def test_staff_crawl_survives_a_failure(monkeypatch):
                                                              "platforms": dict.fromkeys(("vk", "dzen", "threads")),
                                                              "vk": {"status": "unread"}}
     assert seen["order"] is aa.blog_first and seen["dates"] is True
-    monkeypatch.setattr(audit_crawl, "crawl", lambda _r, **kw: seen.update(kw) or {**crawled(page()), "unread": [("u", None)]})
-    assert "unread" not in audit_service.run_staff_crawl({})  # тысячи адресов в базу не кладем
+    monkeypatch.setattr(audit_crawl, "crawl", lambda _r, **kw: seen.update(kw) or {**crawled(page()), "unread": [("u", None)], "lastmod": {}})
+    assert not {"unread", "lastmod"} & set(audit_service.run_staff_crawl({}))  # тысячи адресов в базу не кладем
     monkeypatch.setattr(aa, "collect", lambda _crawl: 1 / 0)
     assert audit_service.run_staff_crawl({})["activity"] is None
     audit_service.run_crawl({})

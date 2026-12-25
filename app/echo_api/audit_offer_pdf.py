@@ -24,6 +24,7 @@ from echo_api.audit_sales_pdf import BODY, CELL, CELL_B, H1, H2, LABEL, LEAD, MA
 
 PER_MONTH = 30  # на площадке: не больше одной статьи в день, анонс каждой в каналы
 UNKNOWN = "Не удалось узнать"
+ARTICLES = "Статей с датой на сайте за 3 месяца"  # статьи без даты не видны: ноль всегда «не нашли»
 STEPS = (("Вопросы покупателей", "Собираем, о чем спрашивают в поиске и у нейросетей, и выбираем то, что приносит вам деньги."),
          ("Статьи на вашем сайте", "Каждая отвечает на один вопрос покупателя. Факты и цены только ваши."),
          ("Анонсы в каналах", "Каждая статья сама уходит в ваш Telegram-канал и сообщество ВКонтакте."),
@@ -38,7 +39,7 @@ def _short(day: str) -> str:
     return date.fromisoformat(day).strftime("%d.%m.%Y")
 
 
-def _least(n: int, whole: bool) -> str:
+def _least(n: int, whole) -> str:
     if whole:
         return _num(n)
     return "Не меньше %s" % _num(n) if n else "Не нашли"  # прочитали не все: ноль был бы выдумкой
@@ -47,10 +48,10 @@ def _least(n: int, whole: bool) -> str:
 
 def _article_card(a: dict | None, checked: int) -> tuple[str, str, str]:
     if not a:
-        return "Нет данных", "Статей на сайте за 3 месяца", ("Прочитали %d %s, дат публикации не нашли" % (
+        return "Нет данных", ARTICLES, ("Прочитали %d %s, дат публикации не нашли" % (
             checked, _word(checked, "страницу", "страницы", "страниц")) if checked else "Страницы сайта прочитать не удалось")
     note = "Последняя: %s" % _short(a["last"])
-    return _least(a["d90"], a["whole"]), "Статей на сайте за 3 месяца", note if a["whole"] else note + ". Среди %d проверенных страниц" % checked
+    return _least(a["d90"], a["whole"] and a["d90"]), ARTICLES, note if a["whole"] else note + ". Среди %d проверенных страниц" % checked
 
 
 def _tg_card(tg: dict) -> tuple[str, str, str]:
@@ -69,9 +70,9 @@ def _verdict(a: dict | None, tg: dict) -> tuple[str, str]:
         return ("Ваших публикаций мы не увидели", "Ни дат статей на сайте, ни открытых постов найти не удалось. Возможно, вы "
                 "пишете там, куда мы не заглянули: ответьте тому, кто прислал отчет, посмотрим вместе.")
     if sum(known) < 8:
-        sure = a and a["whole"] and posts is not None and tg["whole"]
-        return ("Вы мало рассказываете о себе" if sure else "Мы нашли немного ваших публикаций", "Поиск и нейросети отвечают покупателям по тем материалам, которые смогли найти. "
-                "Чем меньше ваших ответов на вопросы покупателей, тем чаще вместо вас находят других.")
+        return ("Мы нашли немного ваших публикаций",
+                "ВКонтакте и другие площадки мы не смотрели. Поиск и нейросети отвечают покупателям по тем материалам, которые "
+                "смогли найти. Чем меньше ваших ответов на вопросы покупателей, тем меньше у них поводов назвать вас.")
     return ("Вы рассказываете о себе, это можно усилить", "Публикации у вас выходят. Следующий шаг: чтобы каждая отвечала на вопрос, который "
             "покупатель задает перед покупкой, и чтобы ее находили поиск и нейросети.")
 
@@ -80,10 +81,12 @@ def _forecast(tg: dict) -> list:
     if tg.get("status") != "ok" or not tg.get("views"):
         return [Paragraph("Вилку охвата не считаем: по открытым данным ваших просмотров не видно. Покажем настоящие числа после подключения.", SMALL)]
     low, high = tg["views"]
+    month, usual = [("%s – %s" if low < high else "около %s") % ((x, y) if low < high else x) for x, y in (
+        (_num(low * PER_MONTH), _num(high * PER_MONTH)), (_num(low), _num(high)))]
     return [_box([Paragraph("Какой охват это может дать в Telegram", H2),
-                  Paragraph("%s – %s просмотров в месяц" % (_num(low * PER_MONTH), _num(high * PER_MONTH)), base.BIG), Spacer(1, 5),
-                  Paragraph("Обычный пост вашего канала набирает от %s до %s просмотров. %d постов с таким же результатом дадут столько за месяц." % (
-                      _num(low), _num(high), PER_MONTH), BODY)]), Spacer(1, 10),
+                  Paragraph("%s просмотров в месяц" % month.capitalize(), base.BIG), Spacer(1, 5),
+                  Paragraph("Обычный пост вашего канала за последние 3 месяца набирал %s просмотров. %d постов с таким же результатом дадут столько за месяц." % (
+                      usual, PER_MONTH), BODY)]), Spacer(1, 10),
             Paragraph("Это расчет по вашим нынешним просмотрам, а не обещание.", SMALL)]
 
 
@@ -103,18 +106,18 @@ def render(host: str, checked_at: str | None, activity: dict | None, counts: dic
     a, tg = (activity or {}).get("articles"), (activity or {}).get("telegram") or {"status": "unread"}
     head, text = _verdict(a, tg)
     source = "Источник: открытые страницы сайта и канала, %s. Статьи считаем по дате публикации на странице. Закрытые разделы и статистику мы не видим." % base._day(checked_at)
-    now_site = _least(a["d30"], a["whole"]) if a else UNKNOWN
+    now_site = _least(a["d30"], a["whole"] and a["d30"]) if a else UNKNOWN
     now_tg = {"ok": _least(tg.get("d30", 0), tg.get("whole", True)), "none": "Ссылки на канал на главной нет", "closed": "Открытых постов нет"}.get(tg["status"], UNKNOWN)
-    rows = [("Статьи на сайте", now_site, "до %d" % PER_MONTH), ("Telegram-канал", now_tg, "до %d анонсов" % PER_MONTH),
+    rows = [("Статьи с датой на сайте", now_site, "до %d" % PER_MONTH), ("Telegram-канал", now_tg, "до %d анонсов" % PER_MONTH),
             ("ВКонтакте", "Не проверяли", "до %d анонсов" % PER_MONTH)]
     sections = [
         ("Главный вывод", [
             Paragraph(_t(head), H1),
-            Paragraph("Посмотрели на %s глазами покупателя: что вы публикуете и легко ли вас найти.%s" % (_t(host), base._valid(checked_at)), LEAD),
+            Paragraph("Посмотрели на %s глазами покупателя: что вы публикуете на сайте и в Telegram.%s" % (_t(host), base._valid(checked_at)), LEAD),
             base._cards([_article_card(a, checked), _tg_card(tg)]),
             _box([Paragraph("Что это значит", H2), Paragraph(_t(text), BODY)]), Spacer(1, 12),
-            _box([Paragraph("Кого советуют нейросети", H2),
-                  Paragraph("Советуют ли вас Алиса и другие нейросети и кого называют вместо вас, здесь не измеряли. Это отдельный замер "
+            _box([Paragraph("Что мы не измеряли", H2),
+                  Paragraph("Какие места сайт занимает в поиске, советуют ли вас Алиса и другие нейросети и кого называют вместо вас. Это отдельный замер "
                             "по вопросам ваших покупателей, попросите его у того, кто прислал отчет.", BODY)])]),
         ("Публикации", [
             Paragraph("Сколько сейчас и сколько будет с нами", H1),

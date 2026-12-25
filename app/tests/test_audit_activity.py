@@ -50,6 +50,8 @@ POST = "https://a.ru/blog/okna"
     ("/x", LD % '[{"@type":[{"a":1},"Article"],"datePublished":"2026-12-06"}]', "2026-12-06"),
     ("/blog/okna", '<time datetime="2026-12-04T09:00">4 декабря</time>', "2026-12-04"),
     ("/blog/okna", '<time class="updated" datetime="2026-12-09">9</time><time datetime="2026-12-04">4</time>', "2026-12-04"),
+    ("/blog/okna", '<time class="modified" datetime="2026-12-09">9</time>', None),
+    ("/%D0%B1%D0%BB%D0%BE%D0%B3/okna", '<time datetime="2026-12-04">4</time>', "2026-12-04"),  # /блог/
     ("/blog/okna", '<time datetime="2026-12-04">4</time><time datetime="2026-12-05">5</time>', None),
     ("/blog/okna", LD % '[{"@type":"Article","datePublished":"2026-12-03"},{"@type":"Article","datePublished":"2026-12-04"}]'
      + '<time datetime="2026-12-04">4</time>', None),
@@ -65,14 +67,17 @@ def test_publication_date_of_a_page(url, html, day):
     (["/a", "https://t.me/Lead_Site"], ["lead_site"]), (["https://t.me/s/leadsite?before=5"], ["leadsite"]),
     (["//telegram.me/leadsite/"], ["leadsite"]),
     (["https://t.me/lead_bot", "https://t.me/ivan", "https://t.me/leadsite", "https://t.me/ivan/"], ["ivan", "leadsite"]),
-    (["https://t.me/share", "https://t.me/+AbCdEf12345", "https://t.me/joinchat/AAAA", "https://t.me/leadsite/15"], []),
+    (["https://t.me/share", "https://t.me/+AbCdEf12345", "https://t.me/joinchat/AAAA"], []),
+    (["https://t.me/partner/15", "tg://resolve?domain=LeadSite", "tg://resolve?phone=79990000000"], ["leadsite", "partner"]),
     (["https://evil.ru/t.me/leadsite", "https://t.me.evil.ru/leadsite", "https://t.me/a'b--", None], []), ([], [])])
 def test_channels_from_links(links, names):
     assert aa.channels_of(links) == names
 
 
 def test_unread_part_of_the_home_page_is_not_a_missing_link():
-    assert parsed("<a href='/x'>x</a>")["telegram"] == []
+    assert parsed("<a href='/x'>x</a><a href='https://t.me/share?url=x'>x</a>")["telegram"] == []
+    for invite in ("https://t.me/+AbCdEf12345", "//t.me/joinchat/AAAA", "https://t.me/c/123/4", "tg://join?invite=AAAA"):
+        assert parsed("<a href='%s'>x</a>" % invite)["telegram"] is None
     many = "".join("<a href='/%d'>x</a>" % n for n in range(audit_crawl.MAX_LINKS_PER_PAGE + 1))
     assert parsed(many)["telegram"] is None
     assert parsed("<a href='https://t.me/leadsite'>x</a>" + many)["telegram"] == ["leadsite"]
@@ -85,6 +90,7 @@ def test_articles_are_counted_by_date():
     assert aa.articles(crawled(page("2026-12-20"), stop="limit"), DAY)["whole"] is False
     assert aa.articles(crawled(page()), DAY) is None  # дат нет: не узнали, а не ноль
     assert aa.articles(crawled(page("2026-12-26")), DAY)["d30"] == 1  # на востоке страны уже завтра
+    assert aa.articles(crawled(page("2026-12-20", url="https://a.ru/"), page("2026-12-20")), DAY)["d30"] == 1  # главная
 
 
 @pytest.mark.parametrize("extra, crawl", [
@@ -165,7 +171,18 @@ def test_person_first_then_the_channel():
     out = aa.telegram(["ivan", "company_news"], DAY, fetch)
     assert out["channel"] == "company_news" and len(asked) == 2
     assert "ivan" not in str(aa.telegram(["ivan"], DAY, fetch))
+    def own_is_silent(url):
+        if url.endswith("okna_msk"):
+            raise ProbeError("timeout", "долго")
+        return post(1, "2026-12-20")
+
+    assert aa.telegram(["okna_msk", "web_studio"], DAY, own_is_silent) == {"status": "no_data"}
     assert aa._own_first(["studio", "ivan", "partner", "a_company"], "https://www.company.ru/") == ["a_company", "studio", "ivan"]
+
+
+def test_old_posts_give_no_range():
+    out = aa.telegram(["lead"], DAY, lambda _url: "".join(post(n, "2022-12-07", "4K") for n in range(1, 9)))
+    assert (out["d30"], out["views"], out["last"]) == (0, None, "2022-12-07")
 
 
 def test_post_day_is_moscow_and_an_empty_page_is_not_the_end():
@@ -200,12 +217,12 @@ def test_post_without_a_date_is_not_counted_and_page_with_an_error_is_not_read(m
     asked = []
 
     def get(self, url, limit):
-        asked.append((url, limit, self.allowed_hosts, self.deadline is not None))
+        asked.append((url, limit, self.allowed_hosts, self.max_redirects))
         return Response(url, 302 if "lead" in url else 200, [], b"text", "cut" in url, [], 1)
 
     monkeypatch.setattr(aa.site_probe.Fetcher, "get", get)
     assert aa.default_fetch("https://t.me/s/ok") == "text" and asked == [
-        ("https://t.me/s/ok", aa.LIMIT, frozenset(("t.me",)), True)]
+        ("https://t.me/s/ok", aa.LIMIT, frozenset(("t.me",)), 1)]
     for bad in ("lead", "cut"):
         with pytest.raises(ProbeError):
             aa.default_fetch("https://t.me/s/" + bad)
@@ -263,9 +280,10 @@ def draw(monkeypatch):
 
 def test_offer_compares_now_and_with_us(draw):
     out = draw()
-    assert "Вы мало рассказываете о себе" in out and "Последняя: 20.12.2026" in out and "@lead" in out
+    assert "Мы нашли немного ваших публикаций" in out and "ВКонтакте и другие площадки мы не смотрели" in out
+    assert "Последняя: 20.12.2026" in out and "@lead" in out
     assert "до 90 публикаций" in out and "4 500 – 7 800 просмотров в месяц" in out and "а не обещание" in out
-    assert "видов ошибок 2, предупреждений 3" in out and "здесь не измеряли" in out
+    assert "видов ошибок 2, предупреждений 3" in out and "Что мы не измеряли" in out and "места сайт занимает в поиске" in out
 
 
 @pytest.mark.parametrize("telegram, words", [
@@ -274,7 +292,7 @@ def test_offer_compares_now_and_with_us(draw):
 def test_offer_does_not_call_unknown_a_zero(draw, telegram, words):
     out = draw(None, telegram, checked=0)
     assert words in out and "Ваших публикаций мы не увидели" in out and "Не удалось узнать" in out
-    assert "Вилку охвата не считаем" in out and "Вы мало рассказываете" not in out and "проверить не удалось" in out
+    assert "Вилку охвата не считаем" in out and "Мы нашли немного" not in out and "проверить не удалось" in out
 
 
 def test_offer_is_careful_when_not_everything_was_read(draw):
@@ -286,12 +304,16 @@ def test_offer_is_careful_when_not_everything_was_read(draw):
     assert "Мы нашли немного" in draw(telegram={"status": "none"})
     assert "Мы нашли немного" in draw(telegram={**CHANNEL, "whole": False})
     assert "Вилку охвата не считаем" in draw(telegram={**CHANNEL, "views": None})
+    whole = draw({**ARTICLES, "d30": 0, "d90": 0}, {**CHANNEL, "d30": 0})
+    assert "Не нашли Статей с датой" in whole and whole.count("Не нашли") == 2  # статей без даты не видно: не ноль
+    same = draw(telegram={**CHANNEL, "views": [100, 100]})
+    assert "Около 3 000 просмотров" in same and "набирал около 100 просмотров" in same
 
 
 def test_offer_praises_an_active_company(draw):
     out = draw({**ARTICLES, "d30": 7})
-    assert "это можно усилить" in out and "Вы мало" not in out
-    assert "Вы мало" in draw({**ARTICLES, "d30": 6})
+    assert "это можно усилить" in out and "немного" not in out
+    assert "немного" in draw({**ARTICLES, "d30": 6})
     assert "ошибок не нашли" not in draw(counts={"errors": 0, "warnings": 1})
     assert "ошибок не нашли" in draw(counts={"errors": 0, "warnings": 0})
 

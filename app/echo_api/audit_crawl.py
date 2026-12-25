@@ -490,9 +490,10 @@ def parse_page(url, response):
         "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links,
         "links_base": parser.base, "anchors": parser.anchors,
         "published": _published(url, parser),
-        # None: ссылка на канал не видна, но прочитано не все
+        # None: прочитано не все или это приглашение без имени канала
         "telegram": audit_activity.channels_of(parser.links) or (
-            None if parser.links_cut or response.truncated or parser.js_shell else []),
+            None if parser.links_cut or response.truncated or parser.js_shell
+            or audit_activity.has_invite(parser.links) else []),
     }
 
 

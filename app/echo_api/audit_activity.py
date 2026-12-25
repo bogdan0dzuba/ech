@@ -24,9 +24,12 @@ MAX_CHANNELS = 3  # ссылок с главной: первая бывает н
 TIMEOUT = 5.0
 BUDGET = 15.0  # все запросы к Telegram вместе: больше не вмещает audit_service.STALE_SECONDS
 LIMIT = 1024 * 1024
-BLOG = re.compile(r"/(blog|blogs|articles?|stati|statii|statji|news|novosti|journal|zhurnal|posts?|tpost|media|poleznoe)(/|$)", re.I)
+BLOG = re.compile(r"/(blog|blogs|articles?|stati|statii|statji|news|novosti|journal|zhurnal|posts?|tpost|media|poleznoe|sovety"
+                  r"|блог|статьи|новости|советы|полезное)(/|$)", re.I)
 MSK = timezone(timedelta(hours=3))
-_CHANNEL = re.compile(r"(?:https?:)?//(?:www\.)?(?:t\.me|telegram\.me)/(?:s/)?([a-z][a-z0-9_]{3,31})/?(?:[?#].*)?", re.I)
+_CHANNEL = re.compile(r"(?:https?:)?//(?:www\.)?(?:t\.me|telegram\.me)/(?:s/)?([a-z][a-z0-9_]{3,31})(/\d+)?/?(?:[?#].*)?", re.I)
+_RESOLVE = re.compile(r"tg://resolve/?\?(?:.*&)?domain=([a-z][a-z0-9_]{3,31})(?:&.*)?", re.I)
+_INVITE = re.compile(r"(?:(?:https?:)?//(?:www\.)?(?:t\.me|telegram\.me)/(?:\+|joinchat/|c/\d)|tg://join\?).*", re.I)
 _RESERVED = frozenset(("share", "joinchat", "addstickers", "proxy", "socks", "login", "contact", "addlist", "iv", "invoice"))
 _VIEWS = re.compile(r"(\d+(?:\.\d+)?)([KM]?)", re.I)
 
@@ -35,30 +38,40 @@ def blog_first(urls: list, _probe=None) -> list:
     """Порядок обхода: главная, затем через одну страницы похожих на блог разделов и остальные. Дат без статей не
     увидеть, а отчету нужны и обычные страницы."""
     head, rest = urls[:1], urls[1:]
-    blog = [u for u in rest if BLOG.search(u)]
-    other = [u for u in rest if not BLOG.search(u)]
+    blog = [u for u in rest if _blog(u)]
+    other = [u for u in rest if not _blog(u)]
     out = list(head)
     for n in range(max(len(blog), len(other))):
         out += blog[n:n + 1] + other[n:n + 1]
     return out
 
 
+def _blog(url: str) -> re.Match | None:
+    return BLOG.search(urllib.parse.unquote(url))
+
+
 def in_blog(url: str) -> bool:
     """Страница внутри раздела статей, а не сам раздел."""
-    found = BLOG.search(url)
-    return bool(found and url[found.end():].strip("/"))
+    found = _blog(url)
+    return bool(found and found.string[found.end():].strip("/"))
 
 
 def channels_of(links) -> list[str]:
     """Похожие на канал адреса из ссылок. Боты и служебные адреса пропускаются; чат это, канал или человек, по
-    ссылке не видно: у человека на странице не будет постов."""
+    ссылке не видно: у человека на странице не будет постов. Ссылки на отдельный пост в конце: пост бывает чужой."""
     out: list[str] = []
-    for href in links or ():
-        found = _CHANNEL.fullmatch(href.strip()) if isinstance(href, str) else None
+    texts = [href.strip() for href in links or () if isinstance(href, str)]
+    matches = [_CHANNEL.fullmatch(x) or _RESOLVE.fullmatch(x) for x in texts]
+    for found in sorted(matches, key=lambda m: bool(m and m.re is _CHANNEL and m.group(2))):
         name = found.group(1).lower() if found else ""
         if name and name not in _RESERVED and not name.endswith("bot") and name not in out:
             out.append(name)
     return out[:20]
+
+
+def has_invite(links) -> bool:
+    """Приглашение без имени канала: ссылка на Telegram есть, но постов по ней снаружи не посмотреть."""
+    return any(isinstance(href, str) and _INVITE.fullmatch(href.strip()) for href in links or ())
 
 
 def _own_first(names: list[str], url: str) -> list[str]:
@@ -98,6 +111,8 @@ def articles(crawl: dict, today: date) -> dict | None:
     whole = whole and not crawl.get("skipped_by_robots") and not crawl.get("links_lost")
     for p in pages:
         code = p.get("status") or 999
+        if code < 400 and not urllib.parse.urlsplit(p.get("url") or "").path.strip("/"):
+            continue  # главная не статья, даже с такой разметкой
         day = _date(p.get("published")) if code < 400 else None
         if day and day <= today + timedelta(days=1):  # на востоке страны уже завтра
             dated[_address(p)] = day
@@ -156,13 +171,12 @@ def telegram(names: list[str], today: date, fetch=default_fetch, clock=time.mono
     """status: none (ссылки на канал на главной нет), closed (открытых постов нет), no_data (не ответил), ok."""
     if not names:
         return {"status": "none"}
-    started, left, failed = clock(), MAX_REQUESTS, False
+    started, left = clock(), MAX_REQUESTS
     for name in names:
         out, left = _channel(name, today, fetch, clock, started, left)
-        if out["status"] == "ok":
-            return out
-        failed = failed or out["status"] == "no_data"
-    return {"status": "no_data" if failed else "closed"}
+        if out["status"] != "closed":
+            return out  # не ответил: следующий канал бывает чужим, вместо своего его не ставим
+    return {"status": "closed"}
 
 
 def _channel(name: str, today: date, fetch, clock, started, left: int) -> tuple[dict, int]:
@@ -185,9 +199,10 @@ def _channel(name: str, today: date, fetch, clock, started, left: int) -> tuple[
             break
     if not posts:
         return {"status": "closed" if asked else "no_data"}, left
-    recent = [v for d, v in posts.values() if since < d <= today]
-    # у свежего поста просмотры еще копятся, а вилку портит один вирусный: берем середину, от 25 до 75 %
-    views = sorted(v for d, v in posts.values() if v is not None and d < today - timedelta(days=1))
+    recent = [v for d, v in posts.values() if since < d]
+    # просмотры старых постов копились годами, нынешними их не назвать; у свежего поста просмотры еще копятся, а вилку портит один вирусный: берем середину, от 25 до 75 %
+    views = sorted(v for d, v in posts.values() if v is not None
+                   and today - timedelta(days=WINDOWS[1]) < d < today - timedelta(days=1))
     return {"status": "ok", "channel": name, "d30": len(recent), "whole": whole,
             "last": max(d for d, _v in posts.values()).isoformat(),
             "views": [views[len(views) // 4], views[len(views) * 3 // 4]] if len(views) >= 5 else None}, left

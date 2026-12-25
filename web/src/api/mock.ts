@@ -1897,6 +1897,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       paid_beyond_term_until: null,
     };
   };
+  /** Тариф и метка в «Финансах»: назначенный в демо пакет, иначе выдуманный. */
+  const demoTariff = (clientId: string): Pick<FinClient, "plan" | "test" | "internal"> => {
+    if (clientId === "c1") return { plan: { title: "Без оплаты (демо)", kind: "free", ends_on: "2027-12-10" }, internal: true };
+    const v = demoPackageView(clientId, true);
+    return { plan: v.package && v.ends_on
+      ? { title: v.package.title, kind: v.package.kind, started_on: v.package.started_on, ends_on: v.ends_on }
+      : { title: "Три месяца (демо)", kind: "paid", started_on: "2026-12-01", ends_on: "2027-02-28" } };
+  };
   const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());
   const teamFreshUntil = () => (state.reauth ? null : new Date(Date.now() + 30 * 86400_000).toISOString());
   // Приглашения клиентов (раздел «Клиенты»): только в памяти вкладки, как настоящий сервер их не хранит в демо.
@@ -4856,7 +4864,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listPaymentClients(): Promise<FinClientList> {
       needSuper();
       await delay(150);
-      const items = demoFin.clients.map((c) => ({ ...c, payment: demoState(c.id), commerce: demoCommerce(c.id) }));
+      const items = demoFin.clients.map((c) => ({ ...c, ...demoTariff(c.id), payment: demoState(c.id), commerce: demoCommerce(c.id) }));
       const count = (k: string) => items.filter((c) => c.payment.state === k).length;
       const priced = items.filter((c) => c.commerce.price_minor !== null && c.commerce.finance_status !== "free");
       const marked = demoFin.payments.filter((p) => p.client_id !== "c1" && !p.voided_at &&
@@ -4909,7 +4917,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(120);
       const c = demoFin.clients.find((x) => x.id === clientId);
       if (!c) throw new ApiRequestError("not_found", 404);
-      return { ...c, payment: demoState(c.id), payments: demoFin.payments.filter((p) => p.client_id === c.id).map((p) => ({ ...p })), candidates: [], today: DEMO_TODAY };
+      return { ...c, ...demoTariff(c.id), commerce: demoCommerce(c.id), payment: demoState(c.id), payments: demoFin.payments.filter((p) => p.client_id === c.id).map((p) => ({ ...p })), candidates: [], today: DEMO_TODAY };
     },
     async setClientStatus(clientId: string, status: ClientStatus): Promise<void> {
       needFresh();

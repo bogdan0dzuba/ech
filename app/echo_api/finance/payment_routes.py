@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, domain_moves
+from echo_api import access, client_overview, domain_moves
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.database import get_db
@@ -195,9 +195,10 @@ def clients(
     summary["commerce"] = money
     rows = db.execute(
         select(Client.id, Client.name, Client.status, Client.status_changed_at, Client.created_at, pay.site_sq(),
-               pay.last_login_sq())
+               pay.last_login_sq(), Client.test, Client.internal)
         .order_by(Client.created_at.desc(), Client.id).limit(limit).offset(offset)).all()
     last = pay.last_payments(db, [r[0] for r in rows]) if rows else {}
+    plans = client_overview.plans(db, [r[0] for r in rows])
     return {
         **summary,
         "items": [
@@ -206,8 +207,8 @@ def clients(
              "created_at": created.isoformat(),
              "last_login_at": login.isoformat() if login else None,  # нет входов: null, «не входил»
              "payment": _payment_state(periods.get(cid, []), last.get(cid), on),
-             "commerce": per.get(cid)}
-            for cid, name, status, changed, created, url, login in rows
+             "commerce": per.get(cid), "plan": plans.get(cid), "test": test, "internal": internal}
+            for cid, name, status, changed, created, url, login, test, internal in rows
         ],
     }
 
@@ -230,6 +231,8 @@ def client_card(client_id: str, admin: Admin = Depends(require_finance), db: Ses
         "payments": [_payment_view(p, txs.get(p.fin_transaction_id)) for p in history],
         "candidates": [_tx_view(t) for t in pay.candidate_transactions(db, client.id)],
         "commerce": commerce.build(db, on, [client.id])[1].get(client.id),
+        "plan": client_overview.plans(db, [client.id]).get(client.id), "test": client.test,
+        "internal": client.internal,
         "today": on.isoformat(),
     }
 

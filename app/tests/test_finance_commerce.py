@@ -14,7 +14,7 @@ from echo_api import service_package as sp
 from echo_api.finance import business, commerce
 from echo_api.finance import payments as pay
 from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinImport, FinTransaction
-from echo_api.models import AuditLog, ServicePackageEvent
+from echo_api.models import AuditLog, Client, ServicePackage, ServicePackageEvent, now
 
 pytestmark = pytest.mark.usefixtures("dated_tariffs")
 
@@ -554,3 +554,32 @@ def test_unpaired_resume_does_not_create_debt(db, action):
     db.commit()
     b = commerce.build(db, ON)[0]["business"]
     assert b["pause_missing"] == 1 and b["estimated_month_minor"] is None and b["estimated_debt_minor"] is None
+
+
+def test_list_and_card_name_the_tariff_and_marks(boss, petr, db, monkeypatch):  # noqa: F811
+    """Первый экран «Финансов»: тариф со сроком и метки «Тест» и «Наш сайт»; закрытый пакет тарифом не считается."""
+    monkeypatch.setattr(pay, "today", lambda: ON)
+    client_id = cid(petr)
+
+    def seen():
+        items = boss.get("/api/admin/finance/clients").json()["items"]
+        card = boss.get(f"/api/admin/finance/clients/{client_id}").json()
+        item = next(i for i in items if i["id"] == client_id)
+        assert [item[k] for k in ("plan", "test", "internal")] == [card[k] for k in ("plan", "test", "internal")]
+        return item
+
+    bare = seen()
+    assert (bare["plan"], bare["test"], bare["internal"]) == (None, False, False)
+    client = db.get(Client, uuid.UUID(client_id))
+    client.test, client.internal = True, True
+    pkg = ServicePackage(client_id=client.id, plan_title="Три месяца", articles_per_month=30, term_months=3,
+                         start_day=date(2026, 12, 1), kind="paid", price_minor=PRICE)
+    db.add(pkg)
+    db.commit()
+    row = seen()
+    assert (row["plan"]["title"], row["plan"]["ends_on"], row["test"], row["internal"]) == (
+        "Три месяца", "2027-02-28", True, True)
+    assert "price_minor" not in row["plan"]  # цена остается в commerce
+    pkg.closed_at, pkg.closed_reason = now(), "ended"
+    db.commit()
+    assert seen()["plan"] is None

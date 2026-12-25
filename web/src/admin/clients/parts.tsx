@@ -262,7 +262,7 @@ export function PlanCell({ c, payments, tariffs }: { c: Pick<AdminClient, "id" |
       ))}
       {!c.plan && assigned && (
         <span className="xs muted">
-          Тариф назначен. {assigned.noPrice ? "В тарифе цена не задана: добавьте ее в «Финансы» → «Тарифы». " : ""}Оплату отметьте в «Финансы» → «Оплаты клиентов».{" "}
+          Тариф назначен. {assigned.noPrice ? "В тарифе цена не задана: добавьте ее в «Финансы» → «Тарифы». " : ""}Оплату отметьте в «Финансы» → «Оплаты».{" "}
           <Link to={`/admin/clients/${c.id}`}>Изменить в карточке</Link>
         </span>
       )}

@@ -126,7 +126,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
         <h2 id="bi-h">Приходы на счет</h2>
         {feed && <Badge tone={problem ? "crit" : on ? "ok" : undefined}>{problem ? "Есть ошибка" : on ? "Включены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Когда на счет компании в Т-Банке приходят деньги, бот пишет вам в личные сообщения. Переводы между своими счетами не считаются. Приходы и расходы по выбранным счетам сами попадают в <Link to="/admin/finance">«Финансы»</Link>: их видит и сотрудник, которому открыт этот раздел.</p>
+      <p className="small muted">Когда на счет компании в Т-Банке приходят деньги, бот пишет вам в личные сообщения. Переводы между своими счетами не считаются. Приходы и расходы по выбранным счетам сами попадают в <Link to="/admin/finance/transactions">«Финансы»</Link>: их видит и сотрудник, которому открыт этот раздел.</p>
       {loadError && (
         <Banner kind="warn">
           {loadError} <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button>

@@ -158,7 +158,7 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
     if (pkg && ask !== "replace") return setAsk("replace");
     const b = body();
     if (typeof b === "string") return setError(b);
-    void run(() => api.assignClientPackage(clientId, b), "Тариф назначен. Оплату отметьте в «Финансы» → «Оплаты клиентов».").then(() => setAsk(null));
+    void run(() => api.assignClientPackage(clientId, b), "Тариф назначен. Оплату отметьте в «Финансы» → «Оплаты».").then(() => setAsk(null));
   }
 
   async function showHistory() {
@@ -198,7 +198,7 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
           {!pkg.awaits_first_article && <PackageMonths view={v} />}
         </>
       ) : v.pending_activation ? (
-        <PendingActivationBlock p={v.pending_activation} internal={internal} busy={busy} onActivate={() => void run(() => api.activateClientPackage(clientId), "Тариф активирован с сегодняшнего дня. Оплату отметьте в «Финансы» → «Оплаты клиентов».")} />
+        <PendingActivationBlock p={v.pending_activation} internal={internal} busy={busy} onActivate={() => void run(() => api.activateClientPackage(clientId), "Тариф активирован с сегодняшнего дня. Оплату отметьте в «Финансы» → «Оплаты».")} />
       ) : (
         <p className="small">Тариф не назначен. Клиент видит это в «Настройках».</p>
       )}
@@ -283,7 +283,7 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
         </div>
         {ask === "replace" && <Banner kind="warn">Текущий пакет закроется как замененный{carry ? `, в новый перенесется ${plural(carried, "статья", "статьи", "статей")}` : ", остаток не переносится"}. Нажмите «Да, заменить» еще раз.</Banner>}
         {ask === "end" && <Banner kind="warn">Пакет закроется, остаток никуда не перенесется. Нажмите «Да, снять тариф» еще раз.</Banner>}
-        <p className="small muted">Назначение тарифа не подтверждает оплату: оплату вносят в «Финансы» → «Оплаты клиентов». Клиент тариф не выбирает и цену не видит. Правка справочника уже назначенные пакеты не меняет.</p>
+        <p className="small muted">Назначение тарифа не подтверждает оплату: оплату вносят в «Финансы» → «Оплаты». Клиент тариф не выбирает и цену не видит. Правка справочника уже назначенные пакеты не меняет.</p>
       </div>
       {pkg && (
         <div className="stack">

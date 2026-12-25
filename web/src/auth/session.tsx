@@ -349,7 +349,7 @@ export function siteOverviewPath(me: Me) {
 
 /** Начало управления: «Клиенты», где стоит и своя работа (Issue #1206), без этого раздела финансы или заявки. null: таких разделов нет. */
 export function adminStartPath(me: Me): string | null {
-  return hasSection(me, "clients") ? "/admin/clients" : hasSection(me, "finance") ? "/admin/finance/business" : hasSection(me, "leads") ? "/admin/leads" : null;
+  return hasSection(me, "clients") ? "/admin/clients" : hasSection(me, "finance") ? "/admin/finance" : hasSection(me, "leads") ? "/admin/leads" : null;
 }
 
 /** Первый экран сотрудника: без раздела «Клиенты» тот, кто ведет несколько сайтов, начинает со своего списка (Issue #1316). null: сайт. */

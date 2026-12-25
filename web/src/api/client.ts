@@ -163,6 +163,7 @@ import {
   type AuditValue,
   type AdminClient,
   type AdminClientCard,
+  type AdminClientPlan,
   type ClientProgress,
   type ClientProgressState,
   type ClientProgressWho,
@@ -1184,7 +1185,6 @@ function normalizeAdminClient(x: unknown): AdminClient {
   const YA = ["connected", "action_required", "revoked"];
   const src = o.sources && typeof o.sources === "object" ? asObj(o.sources) : {};
   const det = o.source_details && typeof o.source_details === "object" ? asObj(o.source_details) : {};
-  const plan = o.plan && typeof o.plan === "object" ? asObj(o.plan) : null;
   return {
     id: reqId(o.id),
     name: str(o.name),
@@ -1197,16 +1197,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
     baseline: normalizeClientBaseline(o.baseline),
     owner: normalizeClientOwner(o.owner),
     last_activity_at: strOrNull(o.last_activity_at),
-    plan: plan && typeof plan.title === "string" && plan.title
-      ? {
-          title: plan.title,
-          ...(plan.kind === "paid" || plan.kind === "trial" || plan.kind === "free" ? { kind: plan.kind } : {}),
-          ...(typeof plan.started_on === "string" ? { started_on: plan.started_on } : {}),
-          ...(typeof plan.ends_on === "string" ? { ends_on: plan.ends_on } : {}),
-          ...(typeof plan.days_left === "number" && Number.isInteger(plan.days_left) ? { days_left: plan.days_left } : {}),
-          ...(plan.awaits_first_article === true ? { awaits_first_article: true } : {}),
-        }
-      : null,
+    plan: normalizeClientPlan(o.plan),
     internal: o.internal === true,
     test: o.test === true,
     ...(o.domain_move === "pending" || o.domain_move === "cancelled" ? { domain_move: o.domain_move } : {}),
@@ -1431,6 +1422,21 @@ export function normalizeClientPayment(raw: unknown): ClientPayment {
   };
 }
 
+/** Открытый тариф клиента в списках «Клиенты» и «Финансы». Нет названия: тарифа нет. */
+function normalizeClientPlan(raw: unknown): AdminClientPlan | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const plan = raw as Record<string, unknown>;
+  if (typeof plan.title !== "string" || !plan.title) return null;
+  return {
+    title: plan.title,
+    ...(plan.kind === "paid" || plan.kind === "trial" || plan.kind === "free" ? { kind: plan.kind } : {}),
+    ...(typeof plan.started_on === "string" ? { started_on: plan.started_on } : {}),
+    ...(typeof plan.ends_on === "string" ? { ends_on: plan.ends_on } : {}),
+    ...(typeof plan.days_left === "number" && Number.isInteger(plan.days_left) ? { days_left: plan.days_left } : {}),
+    ...(plan.awaits_first_article === true ? { awaits_first_article: true } : {}),
+  };
+}
+
 function normalizeFinClientBase(o: Record<string, unknown>) {
   return {
     id: reqId(o.id),
@@ -1442,6 +1448,9 @@ function normalizeFinClientBase(o: Record<string, unknown>) {
     last_login_at: strOrNull(o.last_login_at),
     payment: normalizePaymentState(o.payment),
     commerce: normalizeFinCommerce(o.commerce),
+    ...("plan" in o ? { plan: normalizeClientPlan(o.plan) } : {}),
+    test: o.test === true,
+    internal: o.internal === true,
   };
 }
 

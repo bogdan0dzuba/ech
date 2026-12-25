@@ -41,8 +41,8 @@ describe("Прибыльность", () => {
 
   it("сценарий по статьям меняет только запрос отчета", async () => {
     const api = show();
-    const checkbox = await screen.findByRole("checkbox");
-    expect(screen.getByText(/Модели — нет данных/)).toBeTruthy();
+    const checkbox = await screen.findByRole("checkbox", { name: /долю подписки/ });
+    expect(screen.getByText(/Затраты на модели: нет данных/)).toBeTruthy();
     expect(screen.getByText(/^-1,00\s₽/)).toBeTruthy();
     expect(screen.queryByText("До налогов по сценарию")).toBeNull();
     fireEvent.click(checkbox);
@@ -149,8 +149,8 @@ describe("Прибыльность", () => {
       unknown_probes: 0, conflict: false, margin_minor: null, share_minor: null, result_minor: null,
     }];
     const api = show({ getProfitability: vi.fn().mockResolvedValue(data) });
-    fireEvent.click(await screen.findByRole("button", { name: "По организациям" }));
-    expect(screen.getByText(/Начисления и расходы по .* включительно/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("checkbox", { name: /по организациям/ }));
+    expect(screen.getByText(/Оценка до налогов по/)).toBeTruthy();
     expect(screen.getByText(/Состав проверен на .*13:00/)).toBeTruthy();
     const grouped = within(screen.getByRole("table", { name: "По организациям" }));
     expect(grouped.getByText("Компания")).toBeTruthy();

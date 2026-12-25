@@ -1189,36 +1189,53 @@ export const scenarios = {
     await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
     await go("/admin/finance");
     await page.getByRole("heading", { name: "Финансы", level: 1 }).waitFor();
-    await page.getByText("Расчетный счет (демо)").first().waitFor();
+    const clients = page.getByRole("table", { name: "Клиенты" });
+    await clients.getByRole("link", { name: "ventprom.example", exact: true }).waitFor();
     const tabs = page.getByRole("navigation", { name: "Финансы" });
-    check((await tabs.getByRole("link").count()) === 13, "полный доступ открывает тринадцать вкладок финансов");
-    check(await tabs.getByRole("link", { name: "Тарифы" }).isVisible(), "вкладка «Тарифы» есть");
-    for (const name of ["Организации", "Прибыльность", "Первые оплаты"]) {
-      check(await tabs.getByRole("link", { name, exact: true }).isVisible(), "доступна вкладка " + name);
-    }
-    await noOverflow("обзор финансов");
-    await noYo("обзор финансов");
+    check((await tabs.getByRole("link").allTextContents()).join() === "Оплаты,Операции,Прибыль,Тарифы,Еще", "в «Финансах» пять вкладок");
+    check(await clients.getByText(/в месяц, до/).isVisible(), "у клиента видны тариф, цена и срок");
+    await noOverflow("оплаты");
+    await noYo("оплаты");
     await shot("30-admin-finance");
-    await tabs.getByRole("link", { name: "Организации" }).click();
+    await clients.getByRole("button", { name: /Изменить тариф/ }).click();
+    await page.getByRole("heading", { name: /ventprom\.example/ }).waitFor();
+    check(new URL(page.url()).pathname === "/admin/finance", "тариф открывается под строкой, без перехода");
+    await noOverflow("окно тарифа в списке оплат");
+    await clients.getByRole("button", { name: /Изменить тариф/ }).click();
+    await clients.getByRole("link", { name: /Внести оплату/ }).click();
+    await page.getByLabel("Сумма, рублей").fill("12300");
+    await page.getByRole("button", { name: "Сохранить оплату" }).click();
+    await page.getByRole("button", { name: "Внести оплату" }).waitFor();
+    check(await page.getByRole("table").getByText(/12.300,00/).first().isVisible(), "внесенная оплата видна в истории");
+    await noOverflow("оплаты клиента");
+    await noYo("оплаты клиента");
+    await page.getByRole("link", { name: "← Все оплаты" }).click();
+    await clients.waitFor();
+    const more = async (name) => { await tabs.getByRole("link", { name: "Еще" }).click(); await page.getByRole("link", { name, exact: true }).click(); };
+    await more("Счета и остатки");
+    await page.getByText("Расчетный счет (демо)").first().waitFor();
+    await noOverflow("счета и остатки");
+    await more("Организации");
     await page.getByText(/сайтов без подтвержденной организации — 1/).waitFor();
     await noOverflow("сайты без подтвержденной организации");
     await shot("1047-organizations");
-    await tabs.getByRole("link", { name: "Бизнес", exact: true }).click();
+    await more("Сводка бизнеса");
     await page.locator(".business-kpis").getByRole("link", { name: /Выручка в месяц/ }).waitFor();
-    check(new URL(page.url()).pathname === "/admin/finance/business", "вкладка «Бизнес» открывает сводку");
+    check(new URL(page.url()).pathname === "/admin/finance/business", "«Сводка бизнеса» открывается по прежнему адресу");
     await noOverflow("сводка бизнеса");
-    await tabs.getByRole("link", { name: "Прибыльность" }).click();
-    await page.getByRole("heading", { name: /Прямые затраты за месяц — нет данных/ }).waitFor();
-    await page.getByRole("button", { name: "По организациям" }).click();
+    await tabs.getByRole("link", { name: "Прибыль" }).click();
+    await page.getByRole("table", { name: "По сайтам" }).waitFor();
+    await page.getByText("Как считается и дополнительные расчеты").click();
+    await page.getByRole("checkbox", { name: /по организациям/ }).check();
     await page.getByText("Сайты вне группировки — 2").waitFor();
     await page.getByRole("checkbox", { name: /Рассчитать долю подписки/ }).check();
     await page.getByText(/Распределение недоступно/).waitFor();
-    await noOverflow("прибыльность и неполные затраты");
+    await noOverflow("прибыль и неполные затраты");
     await shot("1047-profitability");
-    await tabs.getByRole("link", { name: "Первые оплаты" }).click();
+    await more("Первые оплаты");
     await page.getByText(/Привязка первых оплат к заявкам пока выключена/).waitFor();
     await noOverflow("первые оплаты");
-    await tabs.getByRole("link", { name: "ДДС" }).click();
+    await more("Движение денег");
     await page.getByText("Остаток на начало").first().waitFor();
     check(await page.getByText(/в итоги не входят/).first().isVisible(), "переводы между счетами вынесены из итогов");
     check(await page.getByText(/Данные неполные/).first().isVisible(), "неполные выписки видны");
@@ -1244,7 +1261,7 @@ export const scenarios = {
     const widths = [375, 768, 1024, 1280, 1440, 1920];
     for (const [path, head, hold] of [
       ["/admin/clients?tab=all", "Клиенты", "ventprom.example"],
-      ["/admin/finance/payments", "Финансы", "ВентПром (демо)"],
+      ["/admin/finance", "Финансы", "ventprom.example"],
     ]) {
       await go(path);
       await page.getByRole("heading", { name: head, level: 1 }).waitFor();
@@ -1875,9 +1892,12 @@ export const scenarios = {
     const caption = await group.locator(".v10-caption").evaluate((el) => getComputedStyle(el).color);
     const link = await group.getByRole("link").first().evaluate((el) => getComputedStyle(el).color);
     check(caption !== link, `подпись группы визуально отличается от ссылок: ${caption}, ${link}`);
-    await group.getByRole("link", { name: "Финансы" }).click();
+    await nav.locator("details.v10-nav-fold").evaluate((d) => { d.open = true; });
+    await nav.getByRole("link", { name: "Финансы" }).click();
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
-    await page.getByRole("link", { name: /^Разметить: \d+$/ }).waitFor(); // обзор финансов вместо заглушки (Issue #69)
+    await page.getByRole("table", { name: "Клиенты" }).waitFor(); // первый экран: клиент, тариф, оплата
+    await go("/admin/finance/accounts");
+    await page.getByText(/на конец \d{2}\.\d{2}\.\d{4}/).first().waitFor();
     check(await page.getByText(/на конец \d{2}\.\d{2}\.\d{4}/).first().isVisible(), "остаток показан с датой, на которую он известен");
     await noOverflow("админка");
     await noYo("админка");

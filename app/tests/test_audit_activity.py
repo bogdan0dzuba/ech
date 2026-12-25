@@ -131,7 +131,9 @@ def test_articles_are_counted_by_date():
     (page(), {"skipped_by_robots": 1}), (page(), {"links_lost": True}), (page(), {"stop": "cap"})])
 def test_number_is_a_minimum_when_something_was_not_read(extra, crawl):
     assert aa.articles(crawled(page("2020-01-01"), page()), DAY)["whole"] is True
-    assert aa.articles({**crawled(page("2020-01-01"), extra), **crawl}, DAY)["whole"] is False
+    part = aa.articles({**crawled(page("2020-01-01"), extra), **crawl}, DAY)
+    assert part["whole"] is False
+    assert part["read_all"] is (extra["url"] == POST)  # страница открылась, но без даты: остальное прочитали
 
 
 def test_crawl_tells_that_some_links_were_not_read():
@@ -444,7 +446,7 @@ def test_silent_channel_is_not_the_whole_company(draw):
 @pytest.mark.parametrize("site, whole, channel, vk_posts, busy", [
     (5, True, 0, 31, "За 30 дней записей во ВКонтакте (vk.com/lead): 31, статей с датой на сайте: 5."),
     (5, False, 0, 31, "статей с датой на сайте: не меньше 5."),
-    (0, False, 0, 8, "статей с датой на сайте: не нашли."),
+    (0, True, 0, 8, "статей с датой на сайте: не нашли."), (0, False, 0, 8, None),
     (10, True, 0, 30, "статей с датой на сайте: 10."), (10, True, 0, 29, None), (11, True, 0, 90, None),
     (5, True, 20, 31, "записей в Telegram: 20, записей во ВКонтакте (vk.com/lead): 31"), (1, True, 7, 0, None),
 ])

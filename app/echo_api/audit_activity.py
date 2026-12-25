@@ -145,7 +145,7 @@ def _address(page: dict) -> tuple:
 
 def articles(crawl: dict, today: date) -> dict | None:
     """Число статей по датам на прочитанных страницах. None: ни на одной странице нет даты публикации. whole: прочитан
-    весь сайт и в блоге нет страниц без даты; иначе число это «не меньше». read_all: обход ничем не оборван, могли остаться только страницы без даты."""
+    весь сайт и в блоге нет страниц без даты; иначе число это «не меньше». read_all: прочитано все, что открывали, могли остаться только страницы без даты."""
     pages = crawl.get("pages") or []
     dated, whole = {}, crawl.get("status") == "ok" and crawl.get("stop") is None
     whole = whole and not crawl.get("skipped_by_robots") and not crawl.get("links_lost")
@@ -160,6 +160,7 @@ def articles(crawl: dict, today: date) -> dict | None:
             dated[_address(p)] = day
         elif code not in (404, 410) and (code >= 400 or in_blog(p.get("url") or "") or p.get("js_shell")):
             whole = False
+            read_all = read_all and code < 400 and not p.get("js_shell")
     dates = list(dated.values())
     if not dates:
         return None

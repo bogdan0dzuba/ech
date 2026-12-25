@@ -1,6 +1,7 @@
 """Публикации компании для отчета продаж: даты статей, канал Telegram, PDF клиенту. Без сети."""
 import itertools
 import re
+import time
 from datetime import date
 from xml.sax.saxutils import unescape
 
@@ -68,10 +69,38 @@ def test_publication_date_of_a_page(url, html, day):
     (["//telegram.me/leadsite/"], ["leadsite"]),
     (["https://t.me/lead_bot", "https://t.me/ivan", "https://t.me/leadsite", "https://t.me/ivan/"], ["ivan", "leadsite"]),
     (["https://t.me/share", "https://t.me/+AbCdEf12345", "https://t.me/joinchat/AAAA"], []),
-    (["https://t.me/partner/15", "tg://resolve?domain=LeadSite", "tg://resolve?phone=79990000000"], ["leadsite", "partner"]),
+    (["https://t.me/partner/15", "tg://resolve?a=1&domain=LeadSite&post=2", "tg://resolve?domain=abcd-e", "tg://resolve?phone=79990000000"], ["leadsite", "partner"]),
     (["https://evil.ru/t.me/leadsite", "https://t.me.evil.ru/leadsite", "https://t.me/a'b--", None], []), ([], [])])
 def test_channels_from_links(links, names):
     assert aa.channels_of(links) == names
+
+
+@pytest.mark.parametrize("links, names", [
+    (["https://vk.com/lead", "//dzen.ru/lead", "https://www.threads.net/@lead"], ["vk", "dzen", "threads"]),
+    (["https://m.vk.ru/club1", "https://zen.yandex.ru/lead", "https://threads.com/@lead?x=1"], ["vk", "dzen", "threads"]),
+    (["https://vk.me/lead", "https://dzen.ru/id/5f0a", "https://www.threads.net/@lead/#x"], ["vk", "dzen", "threads"]),
+    *((["https://vk.com/" + x], ["vk"]) for x in ("shareholders", "apple", "photo24", "market24", "video1", "doc24", "im.okna",
+                                                  "write-123", "im?sel=-123", "im?a=1&sel=-5&b=2", "market2_shop")),
+    *((["https://dzen.ru/" + x], ["dzen"]) for x in ("news-okna", "help-stroy", "media/okna")),
+    (["https://vkontakte.ru/lead", "https://zen.yandex.ru/media/id/5f0a"], ["vk", "dzen"]),
+    (["https://vk.com/" + x for x in ("wall-1_2", "photo-1_2", "topic-1_2", "app123", "privacy", "market", "login", "feed", "away.php?to=x",
+                                      "js/api/openapi.js", "video-1_2")], []),
+    (["https://dzen.ru/" + x for x in ("video/watch/1", "shorts/1", "news/story/1", "search?q=x", "lead/article", "legal", "editor", "media/lead/article")], []),
+    (["https://vk.com/share.php?url=x", "https://vk.com/", "https://dzen.ru/a/Zx1", "https://www.threads.net/@a/post/1",
+      "https://threads.net/", "https://notvk.com/lead", "https://a.ru/vk.com/lead", "https://vk.com.evil.ru/lead", None], [])])
+def test_platforms_from_links(links, names):
+    assert aa.platforms_of(links) == names
+
+
+@pytest.mark.parametrize("head, part", [("https://vk.com/im?", "&sel=-1#"), ("tg://resolve?", "&domain=abcd"),
+                                        ("https://vk.com/", "photo1_"), ("https://dzen.ru/", "media/"), ("https://t.me/", "s/a")])
+def test_long_link_is_read_fast(head, part):
+    """Адрес берется с чужой страницы и разбирается в процессе API: перебор вариантов подвесил бы сервер."""
+    links, started = [head + part * (30_000 // len(part)) + "\n!"], time.monotonic()
+    aa.platforms_of(links)
+    aa.channels_of(links)
+    aa.has_invite(links)
+    assert time.monotonic() - started < 1
 
 
 def test_unread_part_of_the_home_page_is_not_a_missing_link():
@@ -241,12 +270,30 @@ def test_collect_takes_the_channel_from_the_home_page():
         assert aa.collect(bad, fetch, DAY)["telegram"] == {"status": "unread"}
 
 
+def test_missing_platform_is_said_only_after_the_whole_home_page():
+    def places(html):
+        return aa.collect(crawled({**parsed(html), "url": "https://a.ru/"}), None, DAY)["platforms"]
+
+    link = "<a href='https://vk.com/lead'>x</a>"
+    many = "".join("<a href='/%d'>x</a>" % n for n in range(audit_crawl.MAX_LINKS_PER_PAGE + 1))
+    assert places(link) == {"vk": True, "dzen": False, "threads": False}
+    for bad in ({"status": 403}, {"response_class": "blocked"}):
+        out = aa.collect(crawled({**parsed(link), "url": "https://a.ru/", **bad}), None, DAY)
+        assert set(out["platforms"].values()) == {None} and out["telegram"] == {"status": "unread"}
+    cut = audit_crawl.parse_page("https://a.ru/", Response("https://a.ru/", 200, [], link.encode(), True, [], 1))
+    assert (cut["links_whole"], cut["telegram"], cut["platforms"]) == (False, None, ["vk"])
+    shell = parsed('<div id="root"></div><script src="/a.js"></script>')
+    assert shell["js_shell"] is True and (shell["links_whole"], shell["telegram"]) == (False, None)
+    assert places(link + many) == {"vk": True, "dzen": None, "threads": None}
+
+
 def test_staff_crawl_survives_a_failure(monkeypatch):
     assert sales_audit._StaffProber(audit_service.get_prober())._crawler is audit_service.run_staff_crawl
     assert sales_audit._StaffProber(lambda _url: {}).crawl is None  # проба без обхода так и остается без него
     seen = {}
     monkeypatch.setattr(audit_crawl, "crawl", lambda result, **kw: seen.update(kw) or crawled(page(telegram=[])))
-    assert audit_service.run_staff_crawl({})["activity"] == {"articles": None, "telegram": {"status": "none"}}
+    assert audit_service.run_staff_crawl({})["activity"] == {"articles": None, "telegram": {"status": "none"},
+                                                             "platforms": dict.fromkeys(("vk", "dzen", "threads"))}
     assert seen["order"] is aa.blog_first
     monkeypatch.setattr(aa, "collect", lambda _crawl: 1 / 0)
     assert audit_service.run_staff_crawl({})["activity"] is None
@@ -271,9 +318,9 @@ def draw(monkeypatch):
     monkeypatch.setattr(audit_offer_pdf, "Paragraph", paragraph)
     monkeypatch.setattr(audit_offer_pdf.base, "Paragraph", paragraph)
 
-    def run(articles=ARTICLES, telegram=CHANNEL, checked=40, counts=None, host="a.ru"):
+    def run(articles=ARTICLES, telegram=CHANNEL, checked=40, counts=None, host="a.ru", platforms=None):
         seen.clear()
-        activity = {"articles": articles, "telegram": telegram}
+        activity = {"articles": articles, "telegram": telegram, **({"platforms": platforms} if platforms else {})}
         assert audit_offer_pdf.render(host, "2026-12-24T10:00:00Z", activity, counts or {"errors": 2, "warnings": 3},
                                       checked)[:5] == b"%PDF-"
         out = " ".join(seen)
@@ -284,10 +331,10 @@ def draw(monkeypatch):
 
 def test_offer_compares_now_and_with_us(draw):
     out = draw()
-    assert "Мы нашли немного ваших публикаций" in out and "ВКонтакте и другие площадки мы не смотрели" in out
+    assert "Мы нашли немного ваших публикаций" in out and "Посты во ВКонтакте, Дзене и Threads мы не считали" in out
     assert "Последняя: 20.12.2026" in out and "@lead" in out
-    assert "до 90 публикаций" in out and "4 500 – 7 800 просмотров в месяц" in out and "а не обещание" in out
-    assert "видов ошибок 2, предупреждений 3" in out and "Что мы не измеряли" in out and "места сайт занимает в поиске" in out
+    assert "90 публикаций" in out and "до 30" not in out and "до 90" not in out and "4 500 – 7 800 просмотров в месяц" in out and "а не обещание" in out
+    assert "видов ошибок 2, предупреждений 3" in out and "Мест в поиске и ответов нейросетей в этом файле нет" in out
 
 
 @pytest.mark.parametrize("telegram, words", [
@@ -312,6 +359,13 @@ def test_offer_is_careful_when_not_everything_was_read(draw):
     assert "Не нашли Статей с датой" in whole and whole.count("Не нашли") == 2  # статей без даты не видно: не ноль
     same = draw(telegram={**CHANNEL, "views": [100, 100]})
     assert "Около 3 000 просмотров" in same and "набирал около 100 просмотров" in same
+
+
+def test_offer_shows_every_platform(draw, monkeypatch):
+    out = draw(platforms={"vk": True, "dzen": False, "threads": None})
+    assert out.count("Обсудим отдельно") == 2 and "Ссылка есть, посты не считали" in out and "На главной не нашли" in out
+    assert out.count("Не удалось узнать") == 1
+    assert draw().count("Не удалось узнать") == 3  # отчет без площадок
 
 
 def test_offer_praises_an_active_company(draw):

@@ -472,6 +472,7 @@ def parse_page(url, response):
     robots_meta = parser.meta.get("robots", "").lower()
     x_robots = " ".join(response.header("x-robots-tag")).lower()
     types, ld_contacts = _ld_types(parser.ld_raw)
+    links_whole = not (parser.links_cut or response.truncated or parser.js_shell)
     return {
         "url": url, "status": response.status, "elapsed_ms": response.elapsed_ms, "truncated": response.truncated,
         "response_class": response_class(response, text),
@@ -492,8 +493,8 @@ def parse_page(url, response):
         "published": _published(url, parser),
         # None: прочитано не все или это приглашение без имени канала
         "telegram": audit_activity.channels_of(parser.links) or (
-            None if parser.links_cut or response.truncated or parser.js_shell
-            or audit_activity.has_invite(parser.links) else []),
+            [] if links_whole and not audit_activity.has_invite(parser.links) else None),
+        "platforms": audit_activity.platforms_of(parser.links), "links_whole": links_whole,
     }
 
 

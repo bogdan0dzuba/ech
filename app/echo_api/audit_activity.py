@@ -28,7 +28,7 @@ BLOG = re.compile(r"/(blog|blogs|articles?|stati|statii|statji|news|novosti|jour
                   r"|блог|статьи|новости|советы|полезное)(/|$)", re.I)
 MSK = timezone(timedelta(hours=3))
 _CHANNEL = re.compile(r"(?:https?:)?//(?:www\.)?(?:t\.me|telegram\.me)/(?:s/)?([a-z][a-z0-9_]{3,31})(/\d+)?/?(?:[?#].*)?", re.I)
-_RESOLVE = re.compile(r"tg://resolve/?\?(?:.*&)?domain=([a-z][a-z0-9_]{3,31})(?:&.*)?", re.I)
+_RESOLVE = re.compile(r"tg://resolve/?\?(?:.*&)?domain=([a-z][a-z0-9_]{3,31})(?=&|$)", re.I)  # без хвоста: иначе перебор
 _INVITE = re.compile(r"(?:(?:https?:)?//(?:www\.)?(?:t\.me|telegram\.me)/(?:\+|joinchat/|c/\d)|tg://join\?).*", re.I)
 _RESERVED = frozenset(("share", "joinchat", "addstickers", "proxy", "socks", "login", "contact", "addlist", "iv", "invoice"))
 _VIEWS = re.compile(r"(\d+(?:\.\d+)?)([KM]?)", re.I)
@@ -61,7 +61,7 @@ def channels_of(links) -> list[str]:
     ссылке не видно: у человека на странице не будет постов. Ссылки на отдельный пост в конце: пост бывает чужой."""
     out: list[str] = []
     texts = [href.strip() for href in links or () if isinstance(href, str)]
-    matches = [_CHANNEL.fullmatch(x) or _RESOLVE.fullmatch(x) for x in texts]
+    matches = [_CHANNEL.fullmatch(x) or _RESOLVE.match(x) for x in texts]
     for found in sorted(matches, key=lambda m: bool(m and m.re is _CHANNEL and m.group(2))):
         name = found.group(1).lower() if found else ""
         if name and name not in _RESERVED and not name.endswith("bot") and name not in out:
@@ -72,6 +72,28 @@ def channels_of(links) -> list[str]:
 def has_invite(links) -> bool:
     """Приглашение без имени канала: ссылка на Telegram есть, но постов по ней снаружи не посмотреть."""
     return any(isinstance(href, str) and _INVITE.fullmatch(href.strip()) for href in links or ())
+
+
+_END = r"/?(?:[?#].*)?$"  # только страница площадки, не запись внутри нее
+# запись, товар или служебный адрес это не страница компании; photo24 и news-okna это имена компаний
+_VK_OTHER = (r"(?!(?:share|away|login|feed|terms|privacy|search|im|video|clips|market|groups|dev|business|widget_\w+"
+             r"|\w+\.php|app\d+)(?:[/?#]|$)|(?:wall|photo|clip|video|topic|album|market|doc|app|audio)s?(?:-\d|\d+_\d))")
+_DZEN_OTHER = (r"(?!(?:share|help|news|video|shorts|search|away|legal|articles|about|profile|editor|subscriptions|live)"
+               r"(?:[/?#]|$))")
+_PLATFORMS = (
+    ("vk", r"(?:m\.)?vk\.(?:com|ru|me)|vkontakte\.ru",
+     r"(?:im\?(?:.*&)?sel=-\d|(?:write-\d+|" + _VK_OTHER + r"[a-z0-9_.]{2,})" + _END + ")"),  # write-1: написать сообществу
+    ("dzen", r"(?:m\.)?dzen\.ru|zen\.yandex\.(?:ru|com)",
+     r"(?:(?:media/)?id/\w+|(?:media/)?" + _DZEN_OTHER + r"[\w.-]{2,})" + _END),
+    ("threads", r"threads\.(?:net|com)", r"@[\w.]+" + _END),
+)
+
+
+def platforms_of(links) -> list[str]:
+    """Площадки, на которые ведут ссылки: сами адреса не храним, посты там не считаем."""
+    texts = [href.strip() for href in links or () if isinstance(href, str)]
+    return [name for name, host, path in _PLATFORMS
+            if any(re.match(r"(?:https?:)?//(?:www\.)?(?:%s)/%s" % (host, path), x, re.I) for x in texts)]
 
 
 def _own_first(names: list[str], url: str) -> list[str]:
@@ -213,7 +235,12 @@ def collect(crawl: dict, fetch=default_fetch, today: date | None = None) -> dict
     """telegram.status еще бывает unread: главную прочитать не удалось или не всю, ссылки на канал не увидели."""
     day = today or datetime.now(MSK).date()
     home = (crawl.get("pages") or [{}])[0]
-    names = home.get("telegram") if (home.get("status") or 999) < 400 else None
+    if (home.get("status") or 999) >= 400 or home.get("response_class", "ok") != "ok":
+        home = {}  # ошибка или заглушка защиты: ссылок на настоящей главной мы не видели
+    names = home.get("telegram")
+    seen, whole = home.get("platforms") or [], home.get("links_whole")
     return {"articles": articles(crawl, day),
+            # True: ссылка на главной есть, False: нет, None: главную прочитали не всю
+            "platforms": {name: name in seen or (False if whole else None) for name, _host, _path in _PLATFORMS},
             "telegram": {"status": "unread"} if names is None
             else telegram(_own_first(names, home.get("url") or ""), day, fetch)}

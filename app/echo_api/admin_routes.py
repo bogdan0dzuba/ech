@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, account_switch, ai_keys, crypto, mfa
+from echo_api import access, account_switch, ai_keys, crypto, mfa, vk_reader
 from echo_api import auth_service as svc
 from echo_api import support as support_mod
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
@@ -333,6 +333,34 @@ def bot_remove(admin: Admin = Depends(require_super_fresh), db: Session = Depend
                transport=Depends(get_notify_transport)):
     """deleteWebhook и удаление токена: все сводки стоят (бот не настроен)."""
     notify_bot.remove(db, admin.user, transport)
+    return {"configured": False}
+
+
+# Сервисный ключ ВКонтакте: только читать записи открытых сообществ для отчета продаж (решение 1661).
+
+class VkKeyIn(BaseModel):
+    key: SecretStr = Field(max_length=600)
+
+
+@router.get("/vk-key")
+def vk_key(admin: Admin = Depends(require_ai_keys), db: Session = Depends(get_db)):
+    return vk_reader.view(db)
+
+
+@router.put("/vk-key")
+def vk_key_set(body: VkKeyIn, response: Response, admin: Admin = Depends(require_super_fresh),
+               db: Session = Depends(get_db), transport=Depends(get_notify_transport)):
+    """Ключ проверяется чтением открытой стены и только потом сохраняется."""
+    try:
+        return vk_reader.set_key(db, admin.user, body.key.get_secret_value(), transport)
+    except vk_reader.KeyRefused as e:
+        db.rollback()
+        return _error(response, e.code, 502 if e.code == "vk_unavailable" else 400)
+
+
+@router.delete("/vk-key")
+def vk_key_remove(admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
+    vk_reader.remove(db, admin.user)
     return {"configured": False}
 
 

@@ -1212,7 +1212,9 @@ export const scenarios = {
     await page.getByLabel("Сумма, рублей").fill("12300");
     await page.getByRole("button", { name: "Сохранить оплату" }).click();
     await page.getByRole("button", { name: "Внести оплату" }).waitFor();
-    check(await page.getByRole("table").getByText(/12.300,00/).first().isVisible(), "внесенная оплата видна в истории");
+    const paid = page.getByRole("table").getByText(/12.300,00/).first();
+    await paid.waitFor({ timeout: 5000 }).catch(() => {}); // форма закрывается раньше, чем перечитана история
+    check(await paid.isVisible(), "внесенная оплата видна в истории");
     await noOverflow("оплаты клиента");
     await noYo("оплаты клиента");
     await page.getByRole("link", { name: "← Все оплаты" }).click();

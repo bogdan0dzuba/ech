@@ -96,7 +96,7 @@ def test_platforms_from_links(links, names):
                                         ("https://vk.com/", "photo1_"), ("https://dzen.ru/", "media/"), ("https://t.me/", "s/a")])
 def test_long_link_is_read_fast(head, part):
     """Адрес берется с чужой страницы и разбирается в процессе API: перебор вариантов подвесил бы сервер."""
-    links, started = [head + part * (30_000 // len(part)) + "\n!"], time.monotonic()
+    links, started = [head + part * (300_000 // len(part)) + "\n!"], time.monotonic()
     aa.platforms_of(links)
     aa.channels_of(links)
     aa.has_invite(links)
@@ -272,7 +272,7 @@ def test_collect_takes_the_channel_from_the_home_page():
 
 def test_missing_platform_is_said_only_after_the_whole_home_page():
     def places(html):
-        return aa.collect(crawled({**parsed(html), "url": "https://a.ru/"}), None, DAY)["platforms"]
+        return aa.collect(crawled({**parsed(html), "url": "https://a.ru/"}), None, DAY, lambda *_a: {"status": "no_key"})["platforms"]
 
     link = "<a href='https://vk.com/lead'>x</a>"
     many = "".join("<a href='/%d'>x</a>" % n for n in range(audit_crawl.MAX_LINKS_PER_PAGE + 1))
@@ -287,13 +287,44 @@ def test_missing_platform_is_said_only_after_the_whole_home_page():
     assert places(link + many) == {"vk": True, "dzen": None, "threads": None}
 
 
+@pytest.mark.parametrize("links, names", [
+    (["https://vk.com/Lead?from=site", "https://m.vk.com/lead/", "https://vk.com/wall-1_2", "https://t.me/lead"], ["lead"]),
+    (["https://vk.com/write-123", "https://vk.com/im?a=1&sel=-45", "https://vk.com/club7"], ["club123", "club45", "club7"]),
+    ([None, "https://vk.com/share?url=1", "https://dzen.ru/lead", "https://vk.com/id5", "https://vk.com/write5", "https://vk.com/blog"], []),
+])
+def test_community_names_from_links(links, names):
+    assert aa.vk_names(links) == names
+
+
+def test_vk_goes_to_the_next_link_only_when_the_first_is_not_a_community():
+    def read(answers):
+        return lambda name, day, window, zone, _until: {"status": answers[name], "asked": (name, day, window, zone)}
+
+    home = {**parsed("<a href='https://vk.com/studio'>x</a><a href='https://vk.com/ivanov'>x</a><a href='https://vk.com/lead_ru'>x</a>"),
+            "url": "https://lead.ru/"}
+
+    def vk(answers, page_=home):
+        return aa.collect(crawled(page_), None, DAY, read(answers))["vk"]
+
+    assert vk({"lead_ru": "ok"}) == {"status": "ok", "asked": ("lead_ru", DAY, 30, aa.MSK)}  # похожее на домен первым
+    assert vk({"lead_ru": "not_group", "studio": "ok"})["asked"][0] == "studio"
+    noisy = lambda name, *_a: {"status": "not_group"} if name == "lead_ru" else {"status": "ok", "quiet": True}  # noqa: E731
+    assert aa.collect(crawled(home), None, DAY, noisy)["vk"]["quiet"] is False  # не первая ссылка: вдруг студия
+    for own in ("no_data", "closed"):  # чужое вместо своего не ставим
+        assert vk({"lead_ru": own})["asked"][0] == "lead_ru"
+    assert vk({}) == {"status": "no_data"}  # сбой чтения не стирает статьи и Telegram
+    assert vk({}, {**parsed("<p>x</p>"), "url": "https://lead.ru/"}) == {"status": "none"}
+    assert vk({}, {**home, "status": 503}) == {"status": "unread"}
+
+
 def test_staff_crawl_survives_a_failure(monkeypatch):
     assert sales_audit._StaffProber(audit_service.get_prober())._crawler is audit_service.run_staff_crawl
     assert sales_audit._StaffProber(lambda _url: {}).crawl is None  # проба без обхода так и остается без него
     seen = {}
     monkeypatch.setattr(audit_crawl, "crawl", lambda result, **kw: seen.update(kw) or crawled(page(telegram=[])))
     assert audit_service.run_staff_crawl({})["activity"] == {"articles": None, "telegram": {"status": "none"},
-                                                             "platforms": dict.fromkeys(("vk", "dzen", "threads"))}
+                                                             "platforms": dict.fromkeys(("vk", "dzen", "threads")),
+                                                             "vk": {"status": "unread"}}
     assert seen["order"] is aa.blog_first
     monkeypatch.setattr(aa, "collect", lambda _crawl: 1 / 0)
     assert audit_service.run_staff_crawl({})["activity"] is None
@@ -318,9 +349,9 @@ def draw(monkeypatch):
     monkeypatch.setattr(audit_offer_pdf, "Paragraph", paragraph)
     monkeypatch.setattr(audit_offer_pdf.base, "Paragraph", paragraph)
 
-    def run(articles=ARTICLES, telegram=CHANNEL, checked=40, counts=None, host="a.ru", platforms=None):
+    def run(articles=ARTICLES, telegram=CHANNEL, checked=40, counts=None, host="a.ru", platforms=None, vk=None):
         seen.clear()
-        activity = {"articles": articles, "telegram": telegram, **({"platforms": platforms} if platforms else {})}
+        activity = {"articles": articles, "telegram": telegram, **({"platforms": platforms} if platforms else {}), **({"vk": vk} if vk else {})}
         assert audit_offer_pdf.render(host, "2026-12-24T10:00:00Z", activity, counts or {"errors": 2, "warnings": 3},
                                       checked)[:5] == b"%PDF-"
         out = " ".join(seen)
@@ -363,7 +394,7 @@ def test_offer_is_careful_when_not_everything_was_read(draw):
 
 def test_offer_shows_every_platform(draw, monkeypatch):
     out = draw(platforms={"vk": True, "dzen": False, "threads": None})
-    assert out.count("Обсудим отдельно") == 2 and "Ссылка есть, посты не считали" in out and "На главной не нашли" in out
+    assert out.count("Обсудим отдельно") == 2 and "Ссылка есть, записи не считали" in out and "Ссылка есть" in draw(platforms={"dzen": True}) and "На главной не нашли" in out
     assert out.count("Не удалось узнать") == 1
     assert draw().count("Не удалось узнать") == 3  # отчет без площадок
 
@@ -378,3 +409,31 @@ def test_offer_praises_an_active_company(draw):
 
 def test_offer_survives_foreign_host(draw):
     assert "<b>" in draw(host="<b>&a.ru")
+
+
+@pytest.mark.parametrize("vk, linked, said, not_said", [
+    ({"status": "ok", "d30": 0, "whole": True, "quiet": True, "name": "lead", "last": "2026-02-03", "members": 1250}, True,
+     ["Площадки у вас есть, но не все работают", "Во ВКонтакте (vk.com/lead) последняя запись от имени сообщества была 03.02.2026", "Остальное обновляется: статьи на сайте, Telegram.", "vk.com/lead, от имени сообщества: нет записей, последняя 03.02.2026. Подписчиков: 1 250"], []),
+    ({"status": "ok", "d30": 0, "whole": True, "quiet": True, "name": "lead", "last": None, "members": None}, True, ["Во ВКонтакте (vk.com/lead) записей от имени сообщества нет."], ["Подписчиков", "совсем", "она молчит", "статья в день"]),
+    ({"status": "ok", "d30": 0, "whole": True, "quiet": False, "name": "lead", "last": None, "members": None}, True,
+     ["vk.com/lead, от имени сообщества: нет записей"], ["не все работают", "тишину"]),
+    ({"status": "ok", "d30": 2, "whole": True, "name": "lead", "last": "2026-12-20", "members": 5}, True, ["2, последняя 20.12.2026", "Посты в Дзене и Threads мы не считали"], ["не все работают"]),
+    ({"status": "ok", "d30": 0, "whole": False, "name": "lead", "last": "2026-02-03", "members": 5}, True, ["vk.com/lead, от имени сообщества: не нашли, последняя"], ["не все работают"]),
+    ({"status": "no_key"}, True, ["Ссылка есть, записи не считали"], ["не все работают"]),
+    ({"status": "not_group"}, True, ["сообщества по ней не нашли"], []),
+    ({"status": "closed", "name": "lead"}, True, ["записи закрыты"], []),
+    ({"status": "deleted", "name": "lead"}, True, ["сообщество удалено или заблокировано"], ["записи закрыты"]),
+    ({"status": "none"}, False, ["ВКонтакте На главной не нашли", "во ВКонтакте, Дзене и Threads мы не считали"], []),
+    ({"status": "unread"}, None, ["Не удалось узнать"], []),
+])
+def test_client_file_says_what_is_in_the_community(draw, vk, linked, said, not_said):
+    text = draw(platforms={"vk": linked, "dzen": False, "threads": False}, vk=vk)
+    assert all(x in text for x in said) and not any(x in text for x in not_said), text
+
+
+def test_silent_channel_is_not_the_whole_company(draw):
+    vk = {"status": "ok", "d30": 0, "whole": True, "quiet": True, "name": "lead", "last": None, "members": None}
+    busy = draw(articles={**ARTICLES, "d30": 28}, telegram={**CHANNEL, "d30": 30}, vk=vk)
+    assert "Остальное обновляется: статьи на сайте, Telegram." in busy and "В тарифе на 30 статей" in busy
+    quiet = draw(articles={**ARTICLES, "d30": 0}, telegram={**CHANNEL, "d30": 0, "whole": True}, vk=vk)
+    assert "не все работают" in quiet and "Остальное обновляется" not in quiet

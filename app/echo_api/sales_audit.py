@@ -62,7 +62,8 @@ def _subject(user: AppUser) -> str:
 COMPLETE = and_(AuditReport.status == "done", AuditReport.site_status == "ok",
                 AuditReport.result[("pages", "status")].as_string() == "ok",
                 AuditReport.result["activity"].is_not(null()),
-                AuditReport.result[("activity", "telegram", "status")].as_string().is_distinct_from("no_data"))
+                AuditReport.result[("activity", "telegram", "status")].as_string().is_distinct_from("no_data"),
+                AuditReport.result[("activity", "vk", "status")].as_string().is_distinct_from("no_data"))
 
 
 def _repeat(db: Session, host: str, again: bool) -> AuditReport | None:

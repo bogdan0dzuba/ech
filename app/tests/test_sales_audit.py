@@ -258,10 +258,11 @@ def test_report_of_the_old_kind_is_checked_again(boss, db, probe, words):  # noq
     assert r.status_code == 202 and r.json()["id"] != first
 
 
-def test_silent_telegram_does_not_freeze_the_report_for_a_month(boss, probe):  # noqa: F811
-    staff_crawl(probe, {**ACTIVITY, "telegram": {"status": "no_data"}})
+@pytest.mark.parametrize("channel", ["telegram", "vk"])
+def test_silent_channel_does_not_freeze_the_report_for_a_month(boss, probe, channel):  # noqa: F811
+    staff_crawl(probe, {**ACTIVITY, channel: {"status": "no_data"}})
     first = run(boss).json()["id"]
-    staff_crawl(probe, {**ACTIVITY, "telegram": {"status": "closed"}})
+    staff_crawl(probe, {**ACTIVITY, channel: {"status": "closed"}})
     second = run(boss).json()["id"]
     assert second != first and run(boss).json()["id"] == second
 

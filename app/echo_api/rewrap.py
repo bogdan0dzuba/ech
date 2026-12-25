@@ -8,6 +8,7 @@ from echo_api import (
     passwords,
     repo_access,
     vk_access,
+    vk_reader,
     wp_credentials,
 )
 from echo_api.database import session_factory
@@ -26,9 +27,11 @@ def main() -> int:
         vk_done, vk_unreadable = vk_access.rewrap_all(db)  # ключи сообществ ВКонтакте (Issue #1131)
         pw_done, pw_unreadable = passwords.rewrap_all(db)  # строки хеша паролей входа (Issue #889)
         bank_done, bank_unreadable = bank_income.rewrap_all(db)  # токен банка (Issue #1595)
-    done = done + keys_done + bot_done + lead_done + totp_done + wp_done + repo_done + vk_done + pw_done + bank_done
+        reader_done, reader_unreadable = vk_reader.rewrap_all(db)  # сервисный ключ ВКонтакте (решение 1661)
+    done = (reader_done + done + keys_done + bot_done + lead_done + totp_done + wp_done + repo_done + vk_done + pw_done
+            + bank_done)
     unreadable = (unreadable + keys_unreadable + bot_unreadable + lead_unreadable + totp_unreadable + wp_unreadable
-                  + repo_unreadable + vk_unreadable + pw_unreadable + bank_unreadable)
+                  + reader_unreadable + repo_unreadable + vk_unreadable + pw_unreadable + bank_unreadable)
     print(f"перешифровано полей: {done}, нечитаемых: {unreadable}")  # значения токенов не печатаются
     return 1 if unreadable else 0
 

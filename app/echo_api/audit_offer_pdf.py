@@ -64,16 +64,44 @@ def _tg_card(tg: dict) -> tuple[str, str, str]:
                                 "no_data": "Telegram не ответил"}.get(tg.get("status", ""), "Ссылку на канал проверить не удалось")
 
 
-def _verdict(a: dict | None, tg: dict) -> tuple[str, str]:
-    site, posts = a["d30"] if a else None, tg["d30"] if tg.get("status") == "ok" else None
-    known = [n for n in (site, posts) if n is not None]
+def _silent(tg: dict, vk: dict) -> str:
+    """Каналы, которые компания завела и забросила: по ним за 30 дней нет ни одной записи. Во ВКонтакте читаем записи
+    только от имени сообщества: администратор мог писать от себя, поэтому «записей нет» без этих слов не говорим,
+    а тишиной называем только стену, где нет свежих записей ни от кого (quiet)."""
+    out = ["%s последняя запись%s была %s" % (name, whose, _short(x["last"])) if x["last"] else "%s записей%s нет" % (name, whose)
+           for name, whose, x in (("в Telegram (@%s)" % tg.get("channel"), "", tg),
+                                  ("во ВКонтакте (vk.com/%s)" % vk.get("name"), " от имени сообщества", vk)) if x.get("status") == "ok" and x["whole"] and not x["d30"] and x.get("quiet", x is not vk)]
+    return ", ".join(out)
+
+
+def _vk_now(vk: dict, link: bool | None) -> str:
+    if vk.get("status") != "ok":
+        return {"closed": "vk.com/%s: записи закрыты" % vk.get("name"), "deleted": "vk.com/%s: сообщество удалено или заблокировано" % vk.get("name"),
+                "not_group": "Ссылка есть, сообщества по ней не нашли"}.get(
+            vk.get("status", ""), UNKNOWN if link is None else "Ссылка есть, записи не считали" if link else "На главной не нашли")
+    said = _least(vk["d30"], vk["whole"]) if vk["d30"] or not vk["whole"] else "Нет записей"
+    people = "" if vk.get("members") is None else ". Подписчиков: %s" % _num(vk["members"])
+    return "vk.com/%s, от имени сообщества: " % vk["name"] + said[0].lower() + said[1:] + (", последняя %s" % _short(vk["last"]) if vk["last"] else "") + people
+
+
+def _verdict(a: dict | None, tg: dict, vk: dict) -> tuple[str, str]:
+    silent = _silent(tg, vk)
+    if silent:
+        alive = [name for name, x in (("статьи на сайте", a), ("Telegram", tg), ("ВКонтакте", vk))
+                 if x and x.get("status", "ok") == "ok" and x["d30"]]
+        works = " Остальное обновляется: %s." % ", ".join(alive) if alive else ""
+        return ("Площадки у вас есть, но не все работают", "%s. Покупатель заходит туда проверить компанию и видит тишину.%s "
+                "В тарифе на %d статей в месяц анонс каждой статьи сам выходит в Telegram и ВКонтакте." % (
+                    silent[0].upper() + silent[1:], works, PER_MONTH))
+    known = [x["d30"] for x in (a, *(y for y in (tg, vk) if y.get("status") == "ok")) if x is not None]
     if not known:
         return ("Ваших публикаций мы не увидели", "Ни дат статей на сайте, ни открытых постов найти не удалось. Возможно, вы "
                 "пишете там, куда мы не заглянули: ответьте тому, кто прислал отчет, посмотрим вместе.")
     if sum(known) < 8:
         return ("Мы нашли немного ваших публикаций",
-                "Посты во ВКонтакте, Дзене и Threads мы не считали. Поиск и нейросети отвечают покупателям по тем материалам, которые "
-                "смогли найти. Чем меньше ваших ответов на вопросы покупателей, тем меньше у них поводов назвать вас.")
+                "Посты %s мы не считали. Поиск и нейросети отвечают покупателям по тем материалам, которые "
+                "смогли найти. Чем меньше ваших ответов на вопросы покупателей, тем меньше у них поводов назвать вас." % (
+                    "в Дзене и Threads" if vk.get("status") == "ok" else "во ВКонтакте, Дзене и Threads"))
     return ("Вы рассказываете о себе, это можно усилить", "Публикации у вас выходят. Следующий шаг: чтобы каждая отвечала на вопрос, который "
             "покупатель задает перед покупкой, и чтобы ее находили поиск и нейросети.")
 
@@ -105,20 +133,21 @@ def render(host: str, checked_at: str | None, activity: dict | None, counts: dic
     """activity: audit_activity.collect или None; counts: audit_checks.summary()['counts']; checked: прочитано страниц."""
     base._fonts()
     a, tg = (activity or {}).get("articles"), (activity or {}).get("telegram") or {"status": "unread"}
-    head, text = _verdict(a, tg)
-    source = "Источник: открытые страницы сайта и канала, %s. Статьи считаем по дате публикации на странице. Закрытые разделы и статистику мы не видим." % base._day(checked_at)
+    vk = (activity or {}).get("vk") or {"status": "unread"}
+    head, text = _verdict(a, tg, vk)
+    source = "Источник: открытые страницы сайта и каналов, %s. Статьи считаем по дате публикации на странице. Закрытые разделы и статистику мы не видим." % base._day(checked_at)
     now_site = _least(a["d30"], a["whole"] and a["d30"]) if a else UNKNOWN
     now_tg = {"ok": _least(tg.get("d30", 0), tg.get("whole", True)), "none": "Ссылки на канал на главной нет", "closed": "Открытых постов нет"}.get(tg["status"], UNKNOWN)
     seen = (activity or {}).get("platforms") or {}
-    vk, dzen, threads = (UNKNOWN if seen.get(k) is None else "Ссылка есть, посты не считали" if seen[k] else "На главной не нашли"
-                         for k in ("vk", "dzen", "threads"))
+    dzen, threads = (UNKNOWN if seen.get(k) is None else "Ссылка есть" if seen[k] else "На главной не нашли"
+                         for k in ("dzen", "threads"))
     rows = [("Статьи с датой на сайте", now_site, "%d статей" % PER_MONTH), ("Telegram-канал", now_tg, "%d постов" % PER_MONTH),
-            ("ВКонтакте", vk, "%d постов" % PER_MONTH),
+            ("ВКонтакте", _vk_now(vk, seen.get("vk")), "%d постов" % PER_MONTH),
             ("Дзен", dzen, LATER), ("Threads", threads, LATER)]
     sections = [
         ("Главный вывод", [
             Paragraph(_t(head), H1),
-            Paragraph("Посмотрели на %s глазами покупателя: что вы публикуете на сайте и в Telegram.%s" % (_t(host), base._valid(checked_at)), LEAD),
+            Paragraph("Посмотрели на %s глазами покупателя: что вы публикуете на сайте и в каналах.%s" % (_t(host), base._valid(checked_at)), LEAD),
             base._cards([_article_card(a, checked), _tg_card(tg)]),
             _box([Paragraph("Что это значит", H2), Paragraph(_t(text), BODY)]), Spacer(1, 12),
             _box([Paragraph("Видят ли вас нейросети", H2),

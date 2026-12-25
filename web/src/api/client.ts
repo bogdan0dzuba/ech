@@ -239,6 +239,7 @@ import {
   type LoginMethods,
   type Me,
   type NotifyBot,
+  type VkKeyState,
   type NotifyBotWebhook,
   type BankIncome,
   type TeamAlertChat,
@@ -2051,6 +2052,11 @@ export function normalizeTeamAlertCode(raw: unknown): TeamAlertCode {
   const expires = strOrNull(r.expires_at);
   if (!ok(r.link) || !ok(r.group_link) || !expires) throw new ApiRequestError("bad_response", 502);
   return { link: r.link as string, group_link: r.group_link as string, expires_at: expires };
+}
+
+export function normalizeVkKey(raw: unknown): VkKeyState {
+  const r = asObj(raw);
+  return { configured: r.configured === true, key_hint: str(r.key_hint), updated_at: strOrNull(r.updated_at) };
 }
 
 /** Ответ админки бота. Копирует только известные поля: даже если сервер по ошибке пришлет токен, до экрана он не дойдет. */
@@ -4498,6 +4504,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("DELETE", `/api/admin/ai-keys/${encodeURIComponent(id)}`);
     },
     checkAiKey: async (id: string) => normalizeAiKeyCheck(await must<unknown>("POST", `/api/admin/ai-keys/${encodeURIComponent(id)}/check`)),
+    getVkKey: async () => normalizeVkKey(await must<unknown>("GET", "/api/admin/vk-key")),
+    setVkKey: async (key: string) => normalizeVkKey(await must<unknown>("PUT", "/api/admin/vk-key", { key })),
+    removeVkKey: async () => normalizeVkKey(await must<unknown>("DELETE", "/api/admin/vk-key")),
     getNotifyBot: async () => normalizeNotifyBot(await must<unknown>("GET", "/api/admin/telegram-bot")),
     setNotifyBotToken: async (token: string) => normalizeNotifyBot(await must<unknown>("PUT", "/api/admin/telegram-bot", { token })),
     removeNotifyBot: async () => {

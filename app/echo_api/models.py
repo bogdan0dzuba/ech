@@ -2256,6 +2256,18 @@ class DeletionRequest(Base):
     revoke_state: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
 
+class VkReaderKey(Base):
+    """Сервисный ключ приложения Echo AI во ВКонтакте: только чтение открытых сообществ (vk_reader, миграция 0139)."""
+
+    __tablename__ = "vk_reader_key"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_vk_reader_key_single"),)
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    key_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    key_hint: Mapped[str] = mapped_column(String(8))
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    updated_at: Mapped[datetime] = _ts()
+
+
 class PlatformSecret(Base):
     """Ключ внешнего сервиса компании (не клиента), который админ вводит в кабинете: сейчас только шлюз ИИ
     (OpenAI-совместимый: шлюз Beget, routerai.ru). Решение 48, миграция 0009. С миграции 0012 еще токен бота

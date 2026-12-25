@@ -494,7 +494,7 @@ def parse_page(url, response):
         # None: прочитано не все или это приглашение без имени канала
         "telegram": audit_activity.channels_of(parser.links) or (
             [] if links_whole and not audit_activity.has_invite(parser.links) else None),
-        "platforms": audit_activity.platforms_of(parser.links), "links_whole": links_whole,
+        "platforms": audit_activity.platforms_of(parser.links), "vk": audit_activity.vk_names(parser.links), "links_whole": links_whole,
     }
 
 

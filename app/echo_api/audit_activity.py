@@ -4,7 +4,7 @@
 прочитал обход (audit_crawl): новых запросов к сайту нет. Канал берется из ссылок на главной (до MAX_CHANNELS), посты и просмотры с
 открытой страницы `t.me/s/<канал>`: до MAX_REQUESTS запросов только к t.me, вход и ключ не нужны.
 Ноль и «не узнали» это разное: страниц с датой нет, канал закрыт или не ответил: данных нет, а не «не публикуют».
-Имя без открытых постов не хранится: это может быть человек.
+Имя без открытых постов не хранится: это может быть человек. Записи ВКонтакте читает vk_reader.
 Тексты постов не хранятся: остаются имя канала, числа и дата последнего поста.
 """
 import html.parser
@@ -14,7 +14,7 @@ import time
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 
-from echo_api import site_probe
+from echo_api import site_probe, vk_reader
 from echo_api.site_probe import ProbeError
 
 HOST = "t.me"
@@ -94,6 +94,24 @@ def platforms_of(links) -> list[str]:
     texts = [href.strip() for href in links or () if isinstance(href, str)]
     return [name for name, host, path in _PLATFORMS
             if any(re.match(r"(?:https?:)?//(?:www\.)?(?:%s)/%s" % (host, path), x, re.I) for x in texts)]
+
+
+_VK_NAME = re.compile(r"(?:https?:)?//(?:www\.)?(?:%s)/(?:write-(\d+)|im\?(?:.*&)?sel=-(\d+)|([a-z0-9_.]+))" % _PLATFORMS[0][1], re.I)
+
+
+_VK_PAGES = frozenset(("about", "apps", "blog", "support", "rtrg", "terms", "privacy", "feed", "dev", "business"))  # самого ВКонтакте
+
+
+def vk_names(links) -> list[str]:
+    """Адреса сообществ из ссылок. Кнопка «Написать» называет номер сообщества: это club<номер>."""
+    out: list[str] = []
+    for href in links or ():
+        found = _VK_NAME.match(href.strip()) if isinstance(href, str) and platforms_of([href]) == ["vk"] else None
+        if found:
+            name = found[3].lower() if found[3] else "club" + (found[1] or found[2])
+            if name not in out and name not in _VK_PAGES and not re.fullmatch(r"(?:id|write)\d+", name):  # это человек
+                out.append(name)
+    return out[:20]
 
 
 def _own_first(names: list[str], url: str) -> list[str]:
@@ -231,16 +249,33 @@ def _channel(name: str, today: date, fetch, clock, started, left: int) -> tuple[
             "views": [views[len(views) // 4], views[len(views) * 3 // 4]] if len(views) >= 5 else None}, left
 
 
-def collect(crawl: dict, fetch=default_fetch, today: date | None = None) -> dict:
+def _vk(names: list[str], url: str, today: date, read) -> dict:
+    """status: none и статусы vk_reader.activity. Дальше первого сообщества не идем: если оно закрыто или не ответило,
+    следующее бывает студии. Пропускаем только личные страницы."""
+    out, until = {"status": "none"}, time.monotonic() + vk_reader.BUDGET
+    try:
+        for n, name in enumerate(_own_first(names, url)):
+            out = read(name, today, WINDOWS[0], MSK, until)
+            if out["status"] != "not_group":
+                # сообщество не по первой ссылке бывает студии: числа с его адресом покажем, вывода о тишине не делаем
+                return {**out, "quiet": False} if n and "quiet" in out else out
+    except Exception:  # noqa: BLE001 - дополнение не должно стирать статьи и Telegram
+        return {"status": "no_data"}
+    return out
+
+
+def collect(crawl: dict, fetch=default_fetch, today: date | None = None, read_vk=None) -> dict:
     """telegram.status еще бывает unread: главную прочитать не удалось или не всю, ссылки на канал не увидели."""
     day = today or datetime.now(MSK).date()
     home = (crawl.get("pages") or [{}])[0]
     if (home.get("status") or 999) >= 400 or home.get("response_class", "ok") != "ok":
         home = {}  # ошибка или заглушка защиты: ссылок на настоящей главной мы не видели
-    names = home.get("telegram")
+    names, communities = home.get("telegram"), home.get("vk")
     seen, whole = home.get("platforms") or [], home.get("links_whole")
     return {"articles": articles(crawl, day),
             # True: ссылка на главной есть, False: нет, None: главную прочитали не всю
             "platforms": {name: name in seen or (False if whole else None) for name, _host, _path in _PLATFORMS},
             "telegram": {"status": "unread"} if names is None
-            else telegram(_own_first(names, home.get("url") or ""), day, fetch)}
+            else telegram(_own_first(names, home.get("url") or ""), day, fetch),
+            "vk": _vk(communities, home.get("url") or "", day, read_vk or vk_reader.activity)
+            if communities or home.get("links_whole") else {"status": "unread"}}

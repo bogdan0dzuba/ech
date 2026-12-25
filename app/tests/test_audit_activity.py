@@ -77,6 +77,11 @@ def test_channels_from_links(links, names):
 @pytest.mark.parametrize("links, names", [
     (["https://vk.com/lead", "//dzen.ru/lead", "https://www.threads.net/@lead"], ["vk", "dzen", "threads"]),
     (["https://m.vk.ru/club1", "https://zen.yandex.ru/lead", "https://threads.com/@lead?x=1"], ["vk", "dzen", "threads"]),
+    (["https://vk.me/lead", "https://dzen.ru/id/5f0a", "https://www.threads.net/@lead/#x"], ["vk", "dzen", "threads"]),
+    (["https://vk.com/shareholders", "https://vk.com/apple"], ["vk"]),
+    (["https://vk.com/" + x for x in ("wall-1_2", "photo-1_2", "topic-1_2", "app123", "write-1", "login", "feed", "away.php?to=x",
+                                      "js/api/openapi.js", "video-1_2")], []),
+    (["https://dzen.ru/" + x for x in ("video/watch/1", "shorts/1", "news/story/1", "search?q=x", "lead/article", "legal")], []),
     (["https://vk.com/share.php?url=x", "https://vk.com/", "https://dzen.ru/a/Zx1", "https://www.threads.net/@a/post/1",
       "https://threads.net/", "https://notvk.com/lead", "https://a.ru/vk.com/lead", "https://vk.com.evil.ru/lead", None], [])])
 def test_platforms_from_links(links, names):
@@ -257,6 +262,9 @@ def test_missing_platform_is_said_only_after_the_whole_home_page():
     link = "<a href='https://vk.com/lead'>x</a>"
     many = "".join("<a href='/%d'>x</a>" % n for n in range(audit_crawl.MAX_LINKS_PER_PAGE + 1))
     assert places(link) == {"vk": True, "dzen": False, "threads": False}
+    for bad in ({"status": 403}, {"response_class": "blocked"}):
+        out = aa.collect(crawled({**parsed(link), "url": "https://a.ru/", **bad}), None, DAY)
+        assert set(out["platforms"].values()) == {None} and out["telegram"] == {"status": "unread"}
     assert places(link + many) == {"vk": True, "dzen": None, "threads": None}
 
 

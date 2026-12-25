@@ -74,10 +74,13 @@ def has_invite(links) -> bool:
     return any(isinstance(href, str) and _INVITE.fullmatch(href.strip()) for href in links or ())
 
 
+_END = r"/?(?:[?#].*)?$"  # только страница площадки, не запись внутри нее
 _PLATFORMS = (
-    ("vk", r"(?:m\.)?vk\.(?:com|ru)", r"(?!share\b|widget|away\b|video)[a-z0-9_.]{2,}"),
-    ("dzen", r"(?:m\.)?dzen\.ru|zen\.yandex\.(?:ru|com)", r"(?!a/|b/|share\b|help\b)[\w.-]{2,}"),  # a/ и b/ это одна статья
-    ("threads", r"threads\.(?:net|com)", r"@[\w.]+/?(?:\?.*)?$"),  # @имя/post/… это чужой или один пост
+    ("vk", r"(?:m\.)?vk\.(?:com|ru|me)", r"(?!(?:share|away|login|feed|terms|search|im|widget_\w+|\w+\.php)\b"
+     r"|(?:wall|photo|clip|video|topic|album|market|doc|app|write|audio)s?-?\d)[a-z0-9_.]{2,}" + _END),
+    ("dzen", r"(?:m\.)?dzen\.ru|zen\.yandex\.(?:ru|com)", r"(?:id/\w+|(?!(?:share|help|news|video|shorts|search|away|legal"
+     r"|articles|about|profile)\b)[\w.-]{2,})" + _END),
+    ("threads", r"threads\.(?:net|com)", r"@[\w.]+" + _END),
 )
 
 
@@ -227,7 +230,9 @@ def collect(crawl: dict, fetch=default_fetch, today: date | None = None) -> dict
     """telegram.status еще бывает unread: главную прочитать не удалось или не всю, ссылки на канал не увидели."""
     day = today or datetime.now(MSK).date()
     home = (crawl.get("pages") or [{}])[0]
-    names = home.get("telegram") if (home.get("status") or 999) < 400 else None
+    if (home.get("status") or 999) >= 400 or home.get("response_class", "ok") != "ok":
+        home = {}  # ошибка или заглушка защиты: ссылок на настоящей главной мы не видели
+    names = home.get("telegram")
     seen, whole = home.get("platforms") or [], home.get("links_whole")
     return {"articles": articles(crawl, day),
             # True: ссылка на главной есть, False: нет, None: главную прочитали не всю

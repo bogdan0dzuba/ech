@@ -744,7 +744,7 @@ GA4 дополнительный: доступ к нему просится вм
   заголовки слабых записей без человека: Issue #1605, решение [1631](decisions/1631.md), миграция 0137)**
   Безопасная правка сайта.
   `site_edit_setting`: site_id (ключ), client_id NOT NULL, enabled (по умолчанию false), changed_by, changed_at;
-  отдельное разрешение на старые записи: old_version (версия принятого текста), old_by, old_at, все три пусты, пока владелец не разрешил.
+  отдельное разрешение на старые записи: old_version (версия принятого текста), old_by, old_at. Все три пусты: человек не решал, действует отметка в плагине; `none` в old_version: то же после смены доступа; версии нет, а old_at есть: человек выключил (решение [1639](decisions/1639.md)).
   `site_edit`: одна правка заголовка, краткого описания или (только у старой записи) внутренней ссылки в тексте записи WordPress, опубликованной нами или старой (у старой publication_id пуст): client_id и site_id (составной ключ на `site(id, client_id)`), publication_id, post_id, post_url, field (title, excerpt, link), link (только у ссылки: url, title, style, at, words, before, after и хеши текста записи до и после;
   сам текст не храним), before_value и after_value (было и станет), before_modified (метка записи в предпросмотре), before_sha (что видел согласующий), before_state (хеш всей прочитанной записи: правка в ту же секунду видна), snapshot (состояние записи до правки: статус, slug, адрес, хеш тела, рубрики, второе поле), basis (пункт плана или manual), status (proposed, applying, verified, failed, unknown, stale, rolling_back, rolled_back, rejected, expired), phase, error (короткий код), кто предложил и согласовал, времена.
   auto: заголовок изменил Echo AI сам, по разрешению владельца (docs/PAGE-IMPROVE.md, раздел 2а).

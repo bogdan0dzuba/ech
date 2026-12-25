@@ -188,7 +188,7 @@ def accept(db: Session, client_id, items: list[dict]) -> Counter:
         if row is None or not _claim(db, row, "asked"):
             counts["unknown"] += 1
             continue
-        if not _allowed(db, row.site_id, row.wp):  # проект передали: новый владелец еще не разрешил
+        if not _allowed(db, row.site_id, row.wp):  # выключили или отключили доступ
             db.rollback()
             counts["auto_not_allowed"] += 1
             continue

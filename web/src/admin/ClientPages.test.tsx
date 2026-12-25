@@ -37,7 +37,7 @@ describe("Правка страниц в карточке клиента", () =>
     expect(screen.queryByRole("button", { name: "Выключить правку страниц" })).toBeNull();
   });
 
-  it.each([[false, "Клиент еще не разрешил правку страниц."], [true, "согласует ее только владелец проекта"]] as const)("не разрешил (включено: %s): просьба к клиенту, кнопок записи и галочки нет", async (enabled, text) => {
+  it.each([[false, "Правка страниц у клиента выключена."], [true, "согласует ее только владелец проекта"]] as const)("не разрешил (включено: %s): просьба к клиенту, кнопок записи и галочки нет", async (enabled, text) => {
     show(demoPageEdit({ enabled, staff: false, edits: [proposed, demoEdit({ can_rollback: true })] }));
     expect((await screen.findByText(/Попросите его один раз/)).textContent).toContain(text);
     for (const name of ["Согласовать и внести на сайт", "Вернуть прежний текст", "Разрешить правку страниц", "Выключить правку страниц"]) expect(screen.queryByRole("button", { name })).toBeNull();

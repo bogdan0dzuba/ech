@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AdminClient } from "../../api/types";
 import { Badge, Banner } from "../../ui/kit";
@@ -31,11 +31,16 @@ export default function ClientActions({ row, name, canRename, canManageService, 
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState(false);
   // «Проверить» в строке списка ведет сразу к проверке сведений о компании
-  const asked = useLocation().hash === "#brief";
+  const loc = useLocation(), navigate = useNavigate();
+  const [asked] = useState(loc.hash === "#brief");
   const brief = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (asked) brief.current?.scrollIntoView?.({ block: "start" });
-  }, [asked]);
+    if (!asked) return;
+    brief.current?.scrollIntoView?.({ block: "start" });
+    // карточка перечитывается после каждого действия: второй раз к проверке не уводим
+    navigate(loc.pathname + loc.search, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(asked ? "brief" : null);
   const toggle = (what: NonNullable<typeof panel>) => setPanel((now) => (now === what ? null : what));
   const [baselineNow, setBaselineNow] = useState<AdminClient["baseline"] | null>(null);

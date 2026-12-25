@@ -172,11 +172,16 @@ def pays(plan: dict | None) -> bool:
 
 
 def archived_ids(db: Session) -> set[uuid.UUID]:
-    """Проекты в архиве списка «Клиенты». Клиент с действующим платным тарифом в архиве не числится, даже если отметка
-    осталась: иначе он пропал бы и из списка, и из оповещений о застое. Тестовому проекту тариф не мешает."""
-    marked = dict(db.execute(select(Client.id, Client.test).where(Client.archived_at.is_not(None))).all())
-    pack = plans(db, [cid for cid, test in marked.items() if not test])
-    return {cid for cid in marked if not pays(pack.get(cid))}
+    """Проекты в архиве списка «Клиенты». Клиент, у которого платный тариф действовал в день отметки или позже, в архиве
+    не числится: иначе он пропал бы и из списка, и из оповещений о застое. Тариф закончился, а клиент все в списке:
+    продлить или снова убрать решает человек. Тестовому проекту тариф не мешает."""
+    from echo_api.site_health import MSK
+
+    marked = db.execute(select(Client.id, Client.test, Client.archived_at)
+                        .where(Client.archived_at.is_not(None))).all()
+    pack = plans(db, [cid for cid, test, _at in marked if not test])
+    return {cid for cid, _test, at in marked if cid not in pack or pack[cid]["kind"] != "paid"
+            or pack[cid]["ends_on"] < at.astimezone(MSK).date().isoformat()}
 
 
 NEW_DAYS = 7

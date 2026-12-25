@@ -1,5 +1,6 @@
 """Список клиентов для админов, только чтение (Issue #192)."""
 import uuid
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
@@ -9,7 +10,8 @@ from test_client_stage import make
 from echo_api import client_overview
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AppUser, Client, PlatformAuditLog, Site
+from echo_api.models import AppUser, Client, PlatformAuditLog, Site, now
+from echo_api.service_package import today
 
 H = {"Origin": ORIGIN}
 
@@ -151,24 +153,40 @@ def test_archive_hides_everywhere_and_comes_back(web, db, gw, monkeypatch):
 
 
 def test_paying_client_never_disappears_in_archive(web, db, gw, monkeypatch):
-    """Иначе о его остановках команда бы не узнала. Порядок действий не важен: тариф мог появиться и после архива."""
+    """Иначе о его остановках и конце тарифа команда бы не узнала. Порядок действий не важен."""
     b = boss(web, monkeypatch)
     cid = make(db, "Клиент")
     url = f"/api/admin/clients/{cid}/archive"
-    plan = {"title": "Старт", "kind": "paid", "days_left": 5}
+    plan = {"title": "Старт", "kind": "paid", "articles_per_month": 1, "term_months": 1, "started_on": "2026-12-01",
+            "awaits_first_article": False}
+
+    def term(days):  # последний день тарифа через days дней от сегодня
+        plan.update(ends_on=(today() + timedelta(days=days)).isoformat(), days_left=days + 1)
+
     real = client_overview.plans
-    monkeypatch.setattr(client_overview, "plans", lambda s, ids: {
-        **real(s, ids), **({cid: {**{"articles_per_month": 1, "term_months": 1, "started_on": "2026-12-01",
-                                     "ends_on": "2099-01-01", "awaits_first_article": False}, **plan}}
-                           if cid in list(ids) else {})})
-    assert b.post(url, json={"archived": True}, headers=H).json() == {"error": "client_pays"}
-    plan["days_left"] = 0  # тариф закончился: убрать можно
+    monkeypatch.setattr(client_overview, "plans",
+                        lambda s, ids: {**real(s, ids), **({cid: plan} if cid in ids else {})})
+    term(0)
+    assert b.post(url, json={"archived": True}, headers=H).json() == {"error": "client_pays"}  # последний день
+    term(-1)  # тариф закончился: убрать можно
     assert b.post(url, json={"archived": True}, headers=H).status_code == 200
     assert client_overview.archived_ids(db) == {cid}
-    plan["days_left"] = 90  # тариф назначили снова: клиент вернулся в список сам
+    term(90)  # тариф назначили снова: клиент вернулся в список сам
     assert client_overview.archived_ids(db) == set() and cid not in client_overview.not_client_ids(db)
+    # новый тариф тоже кончился: в архив сам не уходит, пока не уберут снова
+    client = db.get(Client, cid, populate_existing=True)
+    client.archived_at = now() - timedelta(days=30)
+    db.commit()
+    term(-1)
+    assert client_overview.archived_ids(db) == set()
+    assert b.post(url, json={"archived": True}, headers=H).json() == {"archived": True}
+    assert client_overview.archived_ids(db) == {cid}
+    term(90)
     b.post(f"/api/admin/clients/{cid}/test", json={"test": True}, headers=H)
     assert client_overview.archived_ids(db) == {cid}  # тестовому проекту тариф не мешает
+    plan["kind"] = "free"
+    b.post(f"/api/admin/clients/{cid}/test", json={"test": False}, headers=H)
+    assert client_overview.archived_ids(db) == {cid}  # бесплатный тариф тоже
 
 
 def test_no_connection_is_null(web, db, gw, monkeypatch):

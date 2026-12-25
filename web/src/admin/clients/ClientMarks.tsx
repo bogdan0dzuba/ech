@@ -20,7 +20,7 @@ export function useClientMarks(onChanged: (archived?: boolean) => void) {
     } catch (e) {
       setError((e as { code?: string }).code === "client_pays"
         ? "У клиента действует платный тариф, из списка его не убрать. Если это не клиент, сначала поставьте метку."
-        : aiKeyErrorText(e));
+        : (e as { code?: string }).code === "client_deleted" ? "Данные этого клиента удалены, метка и архив для него не нужны." : aiKeyErrorText(e));
     } finally {
       setBusy(false);
     }

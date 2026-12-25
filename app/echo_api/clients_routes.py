@@ -289,11 +289,12 @@ def put_archive(client_id: str, body: ArchiveIn, admin: Admin = Depends(require_
     plan = client_overview.plans(db, [client.id]).get(client.id)
     if body.archived and not client.test and client_overview.pays(plan):
         raise HTTPException(409, "client_pays")
-    if (client.archived_at is not None) != body.archived:
+    # сравниваем с действующим архивом, а не с отметкой: ее мог пересилить тариф, тогда день отметки нужен новый
+    if (client.id in client_overview.archived_ids(db)) != body.archived:
         client.archived_at = now() if body.archived else None
         access.audit(db, admin.user, "client.archive", client.id, archived=body.archived)
         db.commit()
-    return {"archived": client.archived_at is not None}
+    return {"archived": body.archived}
 
 
 def _client(db: Session, client_id: str, lock: bool = False) -> Client:

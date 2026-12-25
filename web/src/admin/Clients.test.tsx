@@ -690,8 +690,15 @@ describe("Клиенты: действия в карточке", () => {
 
   it("«Проверить» из списка открывает в карточке сразу проверку сведений", async () => {
     const getClientBriefPublic = vi.fn().mockReturnValue(new Promise(() => {}));
-    mount({ getClientOverview: vi.fn().mockResolvedValue(card(row())), getClientBriefPublic, getClientBriefExports: getClientBriefPublic }, "/admin/clients/7#brief");
+    const getClientOverview = vi.fn().mockResolvedValue(card(row()));
+    mount({ getClientOverview, setClientTest: vi.fn().mockResolvedValue(undefined), getClientBriefPublic, getClientBriefExports: getClientBriefPublic }, "/admin/clients/7#brief");
     await waitFor(() => expect(getClientBriefPublic).toHaveBeenCalledWith("7"));
+    // после действия карточка перечитывается, но к проверке второй раз не уводит
+    getClientBriefPublic.mockClear();
+    fireEvent.change(screen.getByRole("combobox", { name: "Метка" }), { target: { value: "test" } });
+    await waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(2));
+    await screen.findByRole("combobox", { name: "Метка" });
+    expect(getClientBriefPublic).not.toHaveBeenCalled();
   });
 
   it("slug виден, у обычного админа кнопки переименования нет", async () => {

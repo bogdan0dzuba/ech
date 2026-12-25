@@ -70,7 +70,8 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 4)
 
     def test_price_by_the_published_rates(self):
-        own = len(g.PROMPT) + 5
+        self.assertEqual((g.CAP, g.PAUSE), (6000, 20))
+        own = len(g.PROMPT) + 5 + g.SERVICE
         self.assertEqual(g.price(FLASH, 'x' * 5, own + 10_000, 1000, 1), g.math.ceil(91.5 + own / 100 + 25 + 20))
         self.assertEqual(g.price(FULL, 'x' * 5, own + 10_000, 1000, 2), g.math.ceil(183 + own / 20 + 130 + 120))
         self.assertEqual(g.price(FULL, 'x' * 5, 100, 0, 0), 5)
@@ -124,8 +125,10 @@ class CompareTests(unittest.TestCase):
         self.answer = lambda body: reply(text='')
         data = self.run_main()
         self.assertEqual((data['stop'], data['compare'][0]['state']), (['Ответ нейросети не разобран'], 'unparsed'))
-        self.assertEqual(self.run_main()['stop'], data['stop'])
         self.assertEqual(len(self.sent), 1)
+        self.answer = lambda body: reply()
+        again = self.run_main()  # остальные вопросы заданы, оплаченный ответ ждет исправленного разбора
+        self.assertEqual((again['stop'], [r['state'] for r in again['compare']]), (data['stop'], ['unparsed', 'done', 'done', 'done']))
         fixed = {'text': 'ок', 'sources': [], 'searches': 1, 'tokens': [1, 1], 'status': 'completed'}
         with mock.patch.object(g, 'parse', return_value=fixed):
             self.assertEqual(self.run_main()['compare'][0]['text'], 'ок')
@@ -142,6 +145,20 @@ class CompareTests(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.run_main()['stop'], ['Вопрос обошелся дороже резерва'])
         self.assertEqual(len(self.sent), 1)
+
+    def test_last_question_above_the_reserve_is_named_at_once(self):
+        self.answer = lambda body: reply(searches=9 if len(self.sent) == 4 else 1)
+        self.assertEqual(self.run_main()['stop'], ['Вопрос обошелся дороже резерва'])
+        self.assertEqual(len(self.sent), 4)
+
+    def test_key_does_not_follow_redirects(self):
+        handler = g._NoRedirect()
+        self.assertIsNone(handler.redirect_request(None, None, 302, '', {}, 'https://other.example/'))
+        with mock.patch.object(g.urllib.request, 'build_opener') as build:
+            build.return_value.open.side_effect = OSError()
+            with self.assertRaises(g.ic.CheckError):
+                g._http({}, KEY)
+        build.assert_called_once_with(g._NoRedirect)
 
     def test_bad_requests_and_damaged_file_are_refused(self):
         for change in ({'order': '2026-12-25-1'}, {'questions': ['х' * 401]}, {'key': 'bad key'}, {'key': None}):

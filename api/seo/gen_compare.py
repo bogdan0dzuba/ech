@@ -32,6 +32,8 @@ CAP = 6000  # коп. за все время, согласие владельц�
 SEARCH = 91.5  # коп. за один вызов поиска
 MAX_SEARCHES = 1
 MAX_OUTPUT = 2000
+PAUSE = 20  # выдача 24.12.2026 отвечала 429 при паузе 2 с, а отказ держит резерв
+SERVICE = 500  # служебные токены запроса сверх нашего текста, с запасом: по цене входа
 # имя: коп. за 1000 токенов на вход, токенов инструментов, на выход; окно модели
 MODELS = {'aliceai-llm-flash': (10, 2.5, 20, 65_536), 'aliceai-llm': (50, 13, 120, 131_072)}
 FLASH, FULL = MODELS
@@ -40,6 +42,7 @@ MAX_TEXT = 8000
 UNPAID = (401, 403)  # отказ авторизации: до модели запрос не дошел
 KEY_RE = re.compile(r'[A-Za-z0-9_-]{20,200}')
 FOLDER_RE = re.compile(r'[A-Za-z0-9]{1,50}')
+OVER = 'Вопрос обошелся дороже резерва'
 PROMPT = ('Ответь на вопрос пользователя по результатам поиска в интернете. Сначала обязательно выполни поиск. '
           'Если спрашивают, где купить или кого выбрать, назови конкретные компании и чем они подходят. '
           'Пиши только то, что есть в найденных страницах, ничего не додумывай. После каждого факта поставь ссылку на страницу, '
@@ -55,12 +58,12 @@ class Refused(RuntimeError):
 def price(model, question, tokens_in, tokens_out, searches):
     """Коп., вверх до целой. Свой текст идет по цене входа (не больше токена на знак), остальное это токены инструментов."""
     rate_in, rate_tool, rate_out, _ = MODELS[model]
-    own = min(tokens_in, len(PROMPT) + len(question))
+    own = min(tokens_in, len(PROMPT) + len(question) + SERVICE)
     return math.ceil(searches * SEARCH + (own * rate_in + (tokens_in - own) * rate_tool + tokens_out * rate_out) / 1000)
 
 
 def worst(model, question):
-    own = len(PROMPT) + len(question)
+    own = len(PROMPT) + len(question) + SERVICE
     return price(model, question, own + MODELS[model][3], MAX_OUTPUT, MAX_SEARCHES)
 
 
@@ -147,26 +150,31 @@ def settle(progress, name, model, question):
     return None
 
 
+def over(progress):
+    """Расчету цены верить нельзя, предел тоже под вопросом: сравнение остановлено насовсем."""
+    return any(e.get('over') for e in progress.data['ask'].values())
+
+
 def compare(questions, folder, key, progress, transport=_http):
-    """Причина остановки или None. Первый сбой останавливает: контракт живьем не сверен."""
-    held = None
+    """Причина остановки или None. Первый сбой останавливает запуск: контракт живьем не сверен. Старый неразобранный ответ
+    следующий запуск не держит: деньги за него уже учтены."""
+    held = old = None
     # Первый вопрос дешевой модели проверяет контракт. Дальше основная: ее большой резерв к концу предела не поместился бы.
     for model, asked in ((FLASH, questions[:1]), (FULL, questions), (FLASH, questions[1:])):
         for question in asked:
             name = model + ' ' + question
             entry = progress.data['ask'].get(name)
             if entry and 'raw' in entry and entry['state'] != 'done':
-                if reason := settle(progress, name, model, question):
-                    return reason
-            if any(e.get('over') for e in progress.data['ask'].values()):  # расчету верить нельзя, предел тоже под вопросом
-                return 'Вопрос обошелся дороже резерва'
+                old = settle(progress, name, model, question) or old
+            if over(progress):
+                return OVER
             if entry:
                 continue
             reserve = worst(model, question)
             if progress.spent() + reserve > CAP:
                 held = 'Предел 60 руб.: часть вопросов не задана'
                 continue
-            time.sleep(2)
+            time.sleep(PAUSE)
             progress.put('ask', name, state='sent', cost=reserve)
             body = {'model': f'gpt://{folder}/{model}', 'instructions': PROMPT, 'input': question, 'temperature': 0.3,
                     'max_output_tokens': MAX_OUTPUT, 'max_tool_calls': MAX_SEARCHES, 'store': False, 'tools': [{'type': 'web_search'}]}
@@ -183,7 +191,7 @@ def compare(questions, folder, key, progress, transport=_http):
             progress.put('ask', name, state='unparsed', cost=reserve, raw=raw)
             if reason := settle(progress, name, model, question):
                 return reason
-    return held
+    return OVER if over(progress) else held or old
 
 
 def run(raw):

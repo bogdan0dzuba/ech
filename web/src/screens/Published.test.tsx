@@ -34,12 +34,12 @@ describe("вышедшие материалы", () => {
       ],
     });
     expect(await screen.findByText("Расчет воздухообмена")).toBeTruthy();
-    expect(screen.getByText(/10\.12\.2026 · Сайт · v\.example · вручную/)).toBeTruthy();
-    expect(screen.getByText(/нет данных · Дзен · вручную/)).toBeTruthy(); // даты нет: так и пишем
+    expect(screen.getByText(/10\.12\.2026 · v\.example · вручную/)).toBeTruthy();
+    expect(screen.getByText(/нет данных · вручную/)).toBeTruthy(); // даты нет: так и пишем
     const links = (screen.getAllByRole("link") as HTMLAnchorElement[]).filter((link) => link.href.startsWith("https://"));
     expect(links).toHaveLength(1);
     expect(links[0].href).toBe("https://v.example/raschet/");
-    expect(screen.getByText("Ссылка не указана")).toBeTruthy();
+    expect(screen.getByText("Дзен · без ссылки", { selector: "span.place-tag" })).toBeTruthy(); // метка без ссылки
     expect(screen.getByText("Снята у нас")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/позици(я|и) [0-9]|трафик: [0-9]|клики [0-9]/i);
   });
@@ -72,8 +72,8 @@ describe("вышедшие материалы", () => {
     ] });
     const title = await screen.findByRole("link", { name: "Общий материал" });
     const row = title.closest("li")!;
-    expect(within(row).getByRole("link", { name: "Открыть: Сайт" }).getAttribute("href")).toBe("https://v.example/a");
-    expect(within(row).getByRole("link", { name: "Открыть: Telegram" }).getAttribute("href")).toBe("https://t.me/example/1");
+    expect(within(row).getByRole("link", { name: /^Открыть: Сайт/ }).getAttribute("href")).toBe("https://v.example/a");
+    expect(within(row).getByRole("link", { name: /^Открыть: Telegram/ }).getAttribute("href")).toBe("https://t.me/example/1");
     expect(row.textContent).toContain("01.12.2026");
     expect(row.textContent).toContain("02.12.2026");
     expect(screen.getByText("Только пост")).toBeTruthy();
@@ -90,14 +90,34 @@ describe("вышедшие материалы", () => {
     await screen.findByText("Материал");
     expect(document.querySelectorAll(".arow")).toHaveLength(2);
     expect(screen.getByRole("link", { name: "Материал" }).getAttribute("href")).toBe("/articles/a1?section=published");
-    expect(screen.getByRole("link", { name: "Открыть: Telegram" }).getAttribute("href")).toBe("https://t.me/example/1");
-    await userEvent.selectOptions(screen.getByLabelText("Площадка"), "tg");
-    expect(screen.queryByRole("link", { name: "Открыть: Сайт" })).toBeNull();
+    expect(screen.getByRole("link", { name: /^Открыть: Telegram/ }).getAttribute("href")).toBe("https://t.me/example/1");
+    await userEvent.click(screen.getByRole("button", { name: "Telegram 2" }));
+    expect(screen.queryByRole("link", { name: /^Открыть: Сайт/ })).toBeNull();
     expect(screen.getByText("Без даты")).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Дата выхода с"), "2026-12-11");
     expect(screen.queryByText("Без даты")).toBeNull();
     expect(screen.getByText("Материал")).toBeTruthy();
     expect(screen.getByText(/Это не просмотры публикаций в каналах/)).toBeTruthy();
+  });
+
+  it("поиск, старые сначала и сброс: счетчики площадок считают разные статьи", async () => {
+    const it0 = { manual: false, host: null, withdrawn: false };
+    show({ site_host: "v.example", items: [
+      { ...it0, article_id: "a", title: "Новая", channel: "site", published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a" },
+      { ...it0, article_id: "a", title: "Новая", channel: "vk", published_at: "2026-12-10T10:00:00Z", url: "https://vk.com/wall-1_1" },
+      { ...it0, article_id: "b", title: "Старая", channel: "site", published_at: "2026-11-10T09:00:00Z", url: "https://v.example/b" },
+    ] });
+    await screen.findByText("Новая");
+    const titles = () => [...document.querySelectorAll(".arow .arow-title")].map((e) => e.textContent);
+    expect(screen.getByRole("button", { name: "Все площадки 2" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Сбросить фильтры" })).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("Порядок"), "old");
+    expect(titles()).toEqual(["Старая", "Новая"]);
+    await userEvent.type(screen.getByLabelText("Найти статью по названию"), "стар");
+    expect(titles()).toEqual(["Старая"]);
+    expect(screen.getByRole("button", { name: "ВКонтакте 0" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Сбросить фильтры" }));
+    expect(titles()).toEqual(["Старая", "Новая"]);
   });
 
   it("фильтрует визиты только сайта, отличает ноль от отсутствия и не переносит число в канал", async () => {
@@ -115,11 +135,11 @@ describe("вышедшие материалы", () => {
     expect(await screen.findByText("Визиты из поиска: 4")).toBeTruthy();
     expect(screen.getByText("Визиты из поиска: 0")).toBeTruthy();
     expect(screen.getAllByText("Визиты из поиска: нет данных")).toHaveLength(2);
-    await userEvent.click(screen.getByRole("button", { name: "по визитам" }));
+    await userEvent.selectOptions(screen.getByLabelText("Порядок"), "visits");
     expect([...document.querySelectorAll(".arow .arow-title")].map((e) => e.textContent)).toEqual(["Сайт", "Ноль", "Неизвестно"]);
-    expect(screen.getByRole("link", { name: "Открыть: Telegram" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /^Открыть: Telegram/ })).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Минимум визитов"), "0");
-    expect(screen.queryByRole("link", { name: "Открыть: Telegram" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /^Открыть: Telegram/ })).toBeNull();
     expect(screen.getByText("Ноль")).toBeTruthy();
     expect(screen.queryByText("Неизвестно")).toBeNull();
     expect(getVisits).toHaveBeenCalledWith("28");
@@ -327,7 +347,7 @@ describe("вышедшие материалы", () => {
         item({ article_id: "a2", url: "https://v.example/b/", windows: { ...item().windows, after28: win("ok", "2026-11-20", "2026-12-17", { impressions: 50, clicks: 7, position: 12.2 }) } }),
       ] });
       await screen.findByText("Первая без чисел");
-      await userEvent.click(screen.getByRole("button", { name: "по переходам" }));
+      await userEvent.selectOptions(screen.getByLabelText("Порядок"), "clicks");
       const titles = [...document.querySelectorAll(".arow .arow-title")].map((e) => e.textContent);
       expect(titles).toEqual(["Вторая с числами", "Первая без чисел"]);
     });

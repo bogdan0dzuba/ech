@@ -172,11 +172,19 @@ export interface GoogleCapabilities {
   ga4_edit: boolean;
 }
 /** Проект человека (клиент в базе): название, роль в нем и адрес сайта (null: сайт еще не указан). */
+/** Где статья уже вышла: площадка и ссылка на эту публикацию (null: ссылка не записана). */
+export interface ArticlePlace {
+  channel: string;
+  url: string | null;
+  published_at: string | null;
+}
 export interface TeamArticleSummary {
   id: string;
   title: string;
   status: string;
   publish_at: string | null;
+  /** Нет поля: старый ответ сервера, площадки неизвестны. */
+  places?: ArticlePlace[];
 }
 export interface TeamSite {
   id: string;
@@ -1428,6 +1436,8 @@ export interface SiteBotState {
   linked: boolean;
   /** Выдана ссылка, которую еще не открыли. */
   code_pending: boolean;
+  /** Имя бота без @; null: не настроен или пришло негодным. */
+  bot: string | null;
 }
 
 /** Заявки бесплатного аудита (Issue #202, раздел «leads»). Контакт в списке только замаскирован (@iv***); целиком он

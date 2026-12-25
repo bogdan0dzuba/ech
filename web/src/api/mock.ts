@@ -1632,7 +1632,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "s1", domain: "ventprom.example", status: "done", site_status: "ok", by: "Анна", created_at: "2026-12-10T09:10:00Z", checked_at: "2026-12-10T09:11:00Z", pages_checked: null, pages_total: null, error: null, pdf: true },
     { id: "s0", domain: "closed-site.example", status: "done", site_status: "unavailable", by: "Анна", created_at: "2026-12-10T08:00:00Z", checked_at: "2026-12-10T08:01:00Z", pages_checked: null, pages_total: null, error: null, pdf: false },
   ];
-  let demoSiteBot = { linked: false, code_pending: false };
+  let demoSiteBot = { linked: false, code_pending: false, bot: "echo_demo_bot" };
   const leadCounts = () => ({
     new: demoLeads.filter((l) => l.status === "new").length,
     in_work: demoLeads.filter((l) => l.status === "in_work").length,
@@ -2312,12 +2312,26 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const visits_trend = Array.from({ length: 28 }, (_, i) => ({
         day: new Date(Date.UTC(2026, 10, i + 1)).toISOString().slice(0, 10), visits: 35 + (i * 7) % 19 + i,
       }));
-      return { id, name: p.name, site_url: p.site_url, published_articles: 1,
-        metrics: { visits_trend, visits_28d: visits_trend.reduce((sum, row) => sum + row.visits, 0) },
-        articles: [
-          { id: "a1", title: "Первая публикация", status: "published", publish_at: "2026-11-20T10:00:00Z" },
-          { id: "a2", title: "Новый черновик", status: "in_review", publish_at: null },
-        ] };
+      const out = (id: string, title: string, day: string, ...channels: string[]) => {
+        const published_at = `${day}T10:00:00Z`;
+        const at: Record<string, string> = { site: `${p.site_url}/blog/${id}/`, tg: `https://t.me/example/${id.slice(1)}`, vk: `https://vk.com/wall-1_${id.slice(1)}`, dzen: `https://dzen.ru/a/${id}` };
+        return { id, title, status: "published", publish_at: published_at, places: channels.map((channel) => ({ channel, url: at[channel] ?? null, published_at })) };
+      };
+      const plan = (id: string, title: string, status: string, day: string | null) =>
+        ({ id, title, status, publish_at: day && `${day}T07:00:00Z`, places: [] });
+      const articles = [
+        out("a1", "Первая публикация", "2026-11-20", "site", "tg", "vk", "dzen"),
+        plan("a2", "Новый черновик", "in_review", null),
+        plan("a3", "Как подготовить кейс компании для цитирования в ответах нейросетей", "in_review", "2027-01-10"),
+        out("a4", "Блог на поддомене или в каталоге сайта: что выбрать", "2026-12-24", "site", "tg"),
+        plan("a5", "Как обновлять устаревшие сведения на страницах компании", "scheduled", "2027-01-02"),
+        out("a6", "Аудит сайта своими силами или с подрядчиком", "2026-12-18", "site", "vk"),
+        plan("a7", "Как найти дубли адресов на сайте", "revision_requested", "2027-01-06"),
+        out("a8", "Микроразметка организации: перечень полей", "2026-12-03", "site"),
+        plan("a9", "Старая тема без спроса", "rejected", null),
+      ];
+      return { id, name: p.name, site_url: p.site_url, published_articles: articles.filter((a) => a.status === "published").length,
+        metrics: { visits_trend, visits_28d: visits_trend.reduce((sum, row) => sum + row.visits, 0) }, articles };
     },
     async teamArticle(id, articleId) {
       const article = (await this.teamOverview(id)).articles.find((a) => a.id === articleId);
@@ -4017,6 +4031,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         const m = state.manual[a.id];
         const url = m?.url ?? `https://ventprom.example/${a.slug}/`;
         items.push({ article_id: a.id, title: a.title, channel: "site", manual: !!m, published_at: m?.at ?? a.publish_at, url, host: new URL(url).hostname, withdrawn: false });
+        items.push({ article_id: a.id, title: a.title, channel: "tg", manual: false, published_at: m?.at ?? a.publish_at, url: "https://t.me/ventprom_demo/12", host: "t.me", withdrawn: false });
       }
       items.sort((x, y) => (y.published_at ?? "").localeCompare(x.published_at ?? ""));
       return { site_host: "ventprom.example", items };
@@ -4350,7 +4365,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSiteBot() {
       needAdmin();
       await delay(120);
-      if (demoSiteBot.code_pending) demoSiteBot = { linked: true, code_pending: false };
+      if (demoSiteBot.code_pending) demoSiteBot = { linked: true, code_pending: false, bot: "echo_demo_bot" };
       return { ...demoSiteBot };
     },
     async issueSiteBotCode() {
@@ -4362,7 +4377,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async unlinkSiteBot() {
       needAdmin();
       await delay(120);
-      demoSiteBot = { linked: false, code_pending: false };
+      demoSiteBot = { linked: false, code_pending: false, bot: "echo_demo_bot" };
       return { ...demoSiteBot };
     },
     async listAuditLeads(q = {}): Promise<AuditLeadPage> {

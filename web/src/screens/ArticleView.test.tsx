@@ -254,7 +254,7 @@ describe("утвержденная статья без площадки (Issue #
 
   it("список: у статьи без площадки «Не выйдет», у статьи с площадкой дата", async () => {
     open("/articles", <Articles />, "/articles");
-    await userEvent.selectOptions(await screen.findByLabelText("Статус статьи"), "work");
+    await userEvent.click(await screen.findByRole("button", { name: /^Подготовка \d/ }));
     const blocked = (await screen.findByText(/Как проверить вентиляцию склада/)).closest("a")!;
     expect(blocked.textContent).toContain("Не выйдет, пока нет доступа к сайту");
     expect(blocked.textContent).toContain("Ждет доступа к сайту");

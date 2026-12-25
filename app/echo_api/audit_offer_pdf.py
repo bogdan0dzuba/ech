@@ -79,7 +79,7 @@ def _verdict(a: dict | None, tg: dict) -> tuple[str, str]:
 
 def _forecast(tg: dict) -> list:
     if tg.get("status") != "ok" or not tg.get("views"):
-        return [Paragraph("Вилку охвата не считаем: по открытым данным ваших просмотров не видно. Покажем настоящие числа после подключения.", SMALL)]
+        return [Paragraph("Вилку охвата не считаем: свежих постов с открытыми просмотрами мало или не видно. Покажем настоящие числа после подключения.", SMALL)]
     low, high = tg["views"]
     month, usual = [("%s – %s" if low < high else "около %s") % ((x, y) if low < high else x) for x, y in (
         (_num(low * PER_MONTH), _num(high * PER_MONTH)), (_num(low), _num(high)))]

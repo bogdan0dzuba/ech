@@ -914,3 +914,8 @@ def test_words_refused_in_the_private_chat_are_not_repeated(linked, tg):
     linked.say("lead-site.ru")
     linked.finish()
     assert len(tg.sent()) == 1 and linked.statuses() == ["failed"]
+
+
+def test_every_promise_of_a_file_asks_to_check_the_channel():
+    for words in (site_bot.TEXT_STARTED, site_bot.TEXT_READY, site_bot.TEXT_JUST):
+        assert "тот ли Telegram-канал" in words

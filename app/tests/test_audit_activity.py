@@ -91,6 +91,8 @@ def test_articles_are_counted_by_date():
     assert aa.articles(crawled(page()), DAY) is None  # дат нет: не узнали, а не ноль
     assert aa.articles(crawled(page("2026-12-26")), DAY)["d30"] == 1  # на востоке страны уже завтра
     assert aa.articles(crawled(page("2026-12-20", url="https://a.ru/"), page("2026-12-20")), DAY)["d30"] == 1  # главная
+    plain = [page("2026-12-20", url="https://a.ru/?p=%d" % n) for n in range(5)]  # простые ссылки WordPress
+    assert aa.articles(crawled(page("2026-12-20", url="https://a.ru/"), *plain), DAY)["d30"] == 5
 
 
 @pytest.mark.parametrize("extra, crawl", [
@@ -183,6 +185,8 @@ def test_person_first_then_the_channel():
 def test_old_posts_give_no_range():
     out = aa.telegram(["lead"], DAY, lambda _url: "".join(post(n, "2022-12-07", "4K") for n in range(1, 9)))
     assert (out["d30"], out["views"], out["last"]) == (0, None, "2022-12-07")
+    for day, views in (("2026-09-26", None), ("2026-09-27", [4000, 4000])):  # граница 90 дней
+        assert aa.telegram(["lead"], DAY, lambda _url, d=day: "".join(post(n, d, "4K") for n in range(1, 9)))["views"] == views
 
 
 def test_post_day_is_moscow_and_an_empty_page_is_not_the_end():

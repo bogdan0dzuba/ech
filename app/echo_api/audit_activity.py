@@ -111,7 +111,8 @@ def articles(crawl: dict, today: date) -> dict | None:
     whole = whole and not crawl.get("skipped_by_robots") and not crawl.get("links_lost")
     for p in pages:
         code = p.get("status") or 999
-        if code < 400 and not urllib.parse.urlsplit(p.get("url") or "").path.strip("/"):
+        address = urllib.parse.urlsplit(p.get("url") or "")
+        if code < 400 and not address.path.strip("/") and not address.query:  # /?p=123 это статья WordPress
             continue  # главная не статья, даже с такой разметкой
         day = _date(p.get("published")) if code < 400 else None
         if day and day <= today + timedelta(days=1):  # на востоке страны уже завтра

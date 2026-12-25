@@ -47,7 +47,8 @@ def _least(n: int, whole: bool) -> str:
 
 def _article_card(a: dict | None, checked: int) -> tuple[str, str, str]:
     if not a:
-        return "Нет данных", "Статей на сайте за 3 месяца", "На %s страницах сайта не нашли дат публикации" % (checked or "проверенных")
+        return "Нет данных", "Статей на сайте за 3 месяца", ("Прочитали %d %s, дат публикации не нашли" % (
+            checked, _word(checked, "страницу", "страницы", "страниц")) if checked else "Страницы сайта прочитать не удалось")
     note = "Последняя: %s" % _short(a["last"])
     return _least(a["d90"], a["whole"]), "Статей на сайте за 3 месяца", note if a["whole"] else note + ". Среди %d проверенных страниц" % checked
 
@@ -57,7 +58,8 @@ def _tg_card(tg: dict) -> tuple[str, str, str]:
     if tg.get("status") == "ok":
         return _least(tg["d30"], tg["whole"]), name, "Канал @%s, последний пост: %s" % (tg["channel"], _short(tg["last"]))
     return "Нет данных", name, {"none": "На главной странице нет ссылки на канал",
-                                "closed": "По ссылке @%s открытых постов нет" % tg.get("channel")}.get(tg.get("status", ""), "Telegram не ответил")
+                                "closed": "По ссылке с главной открытых постов нет",
+                                "no_data": "Telegram не ответил"}.get(tg.get("status", ""), "Ссылку на канал проверить не удалось")
 
 
 def _verdict(a: dict | None, tg: dict) -> tuple[str, str]:
@@ -98,9 +100,9 @@ def _site(counts: dict, checked: int) -> str:
 def render(host: str, checked_at: str | None, activity: dict | None, counts: dict, checked: int) -> bytes:
     """activity: audit_activity.collect или None; counts: audit_checks.summary()['counts']; checked: прочитано страниц."""
     base._fonts()
-    a, tg = (activity or {}).get("articles"), (activity or {}).get("telegram") or {"status": "no_data"}
+    a, tg = (activity or {}).get("articles"), (activity or {}).get("telegram") or {"status": "unread"}
     head, text = _verdict(a, tg)
-    source = "Источник: открытые страницы сайта и канала, %s. Закрытые разделы и статистику мы не видим." % base._day(checked_at)
+    source = "Источник: открытые страницы сайта и канала, %s. Статьи считаем по дате публикации на странице. Закрытые разделы и статистику мы не видим." % base._day(checked_at)
     now_site = _least(a["d30"], a["whole"]) if a else UNKNOWN
     now_tg = {"ok": _least(tg.get("d30", 0), tg.get("whole", True)), "none": "Ссылки на канал на главной нет", "closed": "Открытых постов нет"}.get(tg["status"], UNKNOWN)
     rows = [("Статьи на сайте", now_site, "до %d" % PER_MONTH), ("Telegram-канал", now_tg, "до %d анонсов" % PER_MONTH),

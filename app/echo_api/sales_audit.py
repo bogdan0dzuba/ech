@@ -61,7 +61,8 @@ def _subject(user: AppUser) -> str:
 # Сайт открылся и страницы обошли. Неполную проверку сотрудник вправе повторить сразу.
 COMPLETE = and_(AuditReport.status == "done", AuditReport.site_status == "ok",
                 AuditReport.result[("pages", "status")].as_string() == "ok",
-                AuditReport.result["activity"].is_not(null()))
+                AuditReport.result["activity"].is_not(null()),
+                AuditReport.result[("activity", "telegram", "status")].as_string().is_distinct_from("no_data"))
 
 
 def _repeat(db: Session, host: str, again: bool) -> AuditReport | None:
@@ -126,7 +127,10 @@ def pdf(db: Session, user: AppUser, report_id: uuid.UUID, fixes: bool = False) -
     host, day = audit_service.display_domain(row.host), audit_service._iso(row.checked_at)
     summary = audit_checks.summary(row.result, True)
     pages = audit_checks.pages(row.result, True)
-    if fixes or "activity" not in row.result:  # отчеты до 25.12.2026 публикаций не знают
+    if not fixes and "activity" not in row.result:
+        # до 25.12.2026 публикации не считали, а правки сайта клиенту до оплаты не даем
+        raise AuditError("old_report", 409)
+    if fixes:
         content = audit_sales_pdf.render(host, day, audit_checks.full(row.result), summary, pages)
     else:
         content = audit_offer_pdf.render(host, day, row.result["activity"], summary["counts"],

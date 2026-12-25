@@ -246,14 +246,24 @@ def test_client_gets_publications_and_fixes_are_a_separate_file(boss, db, probe,
     assert "Чего этот отчет не показывает" in words()[len(out):]
 
 
-def test_report_of_the_old_kind_is_not_ready_but_downloads(boss, db, probe, words):  # noqa: F811
+def test_report_of_the_old_kind_is_checked_again(boss, db, probe, words):  # noqa: F811
     first = run(boss).json()["id"]
     db.execute(text("UPDATE audit_report SET result = result - 'activity'"))
     db.commit()
-    assert boss.post("%s/%s/pdf" % (API, first), headers=H).status_code == 200
-    assert "Чего этот отчет не показывает" in words()  # прежний вид
+    path = "%s/%s/pdf" % (API, first)
+    r = boss.post(path, headers=H)  # правки сайта вместо отчета клиенту не подсовываем
+    assert r.status_code == 409 and r.json() == {"error": "old_report"} and words() == ""
+    assert boss.post(path + "?fixes=true", headers=H).status_code == 200
     r = run(boss)
     assert r.status_code == 202 and r.json()["id"] != first
+
+
+def test_silent_telegram_does_not_freeze_the_report_for_a_month(boss, probe):  # noqa: F811
+    staff_crawl(probe, {**ACTIVITY, "telegram": {"status": "no_data"}})
+    first = run(boss).json()["id"]
+    staff_crawl(probe, {**ACTIVITY, "telegram": {"status": "closed"}})
+    second = run(boss).json()["id"]
+    assert second != first and run(boss).json()["id"] == second
 
 
 def test_unknown_publications_still_make_a_ready_report(boss, probe, words):  # noqa: F811

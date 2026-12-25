@@ -306,7 +306,7 @@ def test_planned_month_queue_and_revising(web, db, genv, ggw, started_on):  # no
     assert sorted(states) == ["awaiting_merge", "in_progress", "in_progress", "in_progress", "scheduled"]
     assert p["queue_total"] == 5
     assert p["revising"] == 1
-    assert p["queue"][0]["after"] == (TODAY + timedelta(days=4)).isoformat()
+    assert [q["after"] for q in p["queue"] if q["state"] == "scheduled"] == [(TODAY + timedelta(days=4)).isoformat()]
     assert sched is not None
 
 

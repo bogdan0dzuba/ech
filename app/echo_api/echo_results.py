@@ -325,7 +325,8 @@ def _planned(db: Session, client_id, today: date) -> dict:
         .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
                or_(Article.status == "approved", and_(Article.status == "in_review", Article.id.in_(auto))),
                Article.withdrawn_at.is_(None), Publication.status.in_(OPEN_PUB))
-        .order_by(Article.publish_after.asc().nulls_last(), Article.approved_at.asc(), Article.title)
+        # тот же порядок, в котором статьи берет публикатор (publishing/publisher.py)
+        .order_by(func.coalesce(Article.publish_after, Article.approved_at), Article.created_at, Article.title)
     ).all()
     held = [client_progress.held_by_numbers(pub, after, t0) for _, after, pub in rows]
     client = db.get(Client, client_id) if any(held) else None

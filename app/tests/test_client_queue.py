@@ -265,3 +265,20 @@ def test_article_accepted_without_client_is_in_home_queue(db, monkeypatch):
     assert cabinet(db, client) == ({"auto": False}, {})
     activate(db, monkeypatch, cid)
     assert cabinet(db, client) == ({"auto": True}, {"auto": True})
+
+
+def test_home_queue_goes_in_publisher_order_and_counts_hidden_rows(db):
+    """«Обзор» ставит статьи так же, как их берет публикатор: статья с датой идет после согласованной раньше этой даты,
+    а при равных сроках решает порядок загрузки, а не заголовок. Строки сверх предела показа остаются в queue_total."""
+    cid = make_client(db)
+    start = now() - timedelta(hours=1)
+    slugs = ["dated", "z-first", "y-second", "x-third", "w-fourth", "v-fifth"]
+    for n, slug in enumerate(slugs):
+        article = db.get(Article, imp(db, cid, slug=slug).article_id)
+        approve(db, cid, article.id)
+        article.title, article.approved_at, article.created_at = slug, start, start + timedelta(minutes=n)
+    db.scalar(select(Article).where(Article.slug == "dated")).publish_after = now() + timedelta(days=2)
+    db.flush()
+    planned = echo_results._planned(db, cid, now().date())
+    assert [q["title"] for q in planned["queue"]] == slugs[1:]
+    assert len(planned["queue"]) == echo_results.QUEUE_LIMIT and planned["queue_total"] == len(slugs)

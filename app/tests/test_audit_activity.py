@@ -115,7 +115,9 @@ def test_unread_part_of_the_home_page_is_not_a_missing_link():
 def test_articles_are_counted_by_date():
     pages = [page("2026-12-25"), page("2026-11-26"), page("2026-11-25"), page("2026-09-27"), page("2026-09-26"),
              page("2026-12-27"), page("2026-12-20", status=404), page("2026-13-45"), page()]
-    assert aa.articles(crawled(*pages), DAY) == {"d30": 2, "d90": 4, "last": "2026-12-25", "dated": 5, "whole": True}
+    assert aa.articles(crawled(*pages), DAY) == {"d30": 2, "d90": 4, "last": "2026-12-25", "dated": 5, "whole": True, "read_all": True}
+    cut = aa.articles({**crawled(*pages), "stop": "cap"}, DAY)
+    assert (cut["whole"], cut["read_all"]) == (False, False)  # предел 100 страниц: свежие могли остаться
     assert aa.articles(crawled(page("2026-12-20"), stop="limit"), DAY)["whole"] is False
     assert aa.articles(crawled(page()), DAY) is None  # дат нет: не узнали, а не ноль
     assert aa.articles(crawled(page("2026-12-26")), DAY)["d30"] == 1  # на востоке страны уже завтра
@@ -440,17 +442,19 @@ def test_silent_channel_is_not_the_whole_company(draw):
 
 
 @pytest.mark.parametrize("site, whole, channel, vk_posts, busy", [
-    (5, True, 0, 31, "За 30 дней записей во ВКонтакте: 31, статей с датой на сайте: 5."),
+    (5, True, 0, 31, "За 30 дней записей во ВКонтакте (vk.com/lead): 31, статей с датой на сайте: 5."),
     (5, False, 0, 31, "статей с датой на сайте: не меньше 5."),
     (0, False, 0, 8, "статей с датой на сайте: не нашли."),
     (10, True, 0, 30, "статей с датой на сайте: 10."), (10, True, 0, 29, None), (11, True, 0, 90, None),
-    (5, True, 20, 31, "записей в Telegram: 20, записей во ВКонтакте: 31"), (1, True, 7, 0, None),
+    (5, True, 20, 31, "записей в Telegram: 20, записей во ВКонтакте (vk.com/lead): 31"), (1, True, 7, 0, None),
 ])
 def test_busy_channel_needs_articles(draw, site, whole, channel, vk_posts, busy):
     """Канал живой: «30 постов» ему не новость, говорим о статьях. Прочитали не все: число «не меньше»."""
     vk = {"status": "ok", "d30": vk_posts, "whole": True, "quiet": False, "name": "lead", "last": "2026-12-24", "members": 5}
     telegram = {**CHANNEL, "d30": channel} if channel else {"status": "none"}
-    out = draw(articles={**ARTICLES, "d30": site, "whole": whole}, telegram=telegram, vk=vk)
+    partly = {**ARTICLES, "d30": site, "whole": False}  # обход оборван или прежний отчет без read_all
+    assert "нашли мало" not in draw(articles=partly, telegram=telegram, vk=vk)
+    out = draw(articles={**ARTICLES, "d30": site, "whole": whole, "read_all": True}, telegram=telegram, vk=vk)
     assert ("свежих статей на сайте нашли мало" in out) is bool(busy) and (busy or "") in out, out
     assert ("Записей во ВКонтакте за 30 дней" in out) is (not channel)
     assert "нашли мало" not in draw(articles=None, telegram=telegram, vk=vk)  # дат нет: не знаем

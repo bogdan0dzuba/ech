@@ -100,8 +100,10 @@ def _verdict(a: dict | None, tg: dict, vk: dict) -> tuple[str, str]:
     if not known:
         return ("Ваших публикаций мы не увидели", "Ни дат статей на сайте, ни открытых постов найти не удалось. Возможно, вы "
                 "пишете там, куда мы не заглянули: ответьте тому, кто прислал отчет, посмотрим вместе.")
-    channels = [(name, x) for name, x in (("в Telegram", tg), ("во ВКонтакте", vk)) if x.get("status") == "ok" and x["d30"]]
-    if a and a["d30"] <= PER_MONTH // 3 and sum(x["d30"] for _name, x in channels) >= max(8, 3 * a["d30"]):
+    channels = [(name, x) for name, x in (("в Telegram", tg), ("во ВКонтакте (vk.com/%s)" % vk.get("name"), vk))
+                if x.get("status") == "ok" and x["d30"]]
+    # обход оборван (100 страниц, время): свежие статьи могли остаться непрочитанными, «мало» не говорим
+    if a and (a["whole"] or a.get("read_all")) and a["d30"] <= PER_MONTH // 3 and sum(x["d30"] for _name, x in channels) >= max(8, 3 * a["d30"]):
         found = [("записей %s" % name, _least(x["d30"], x["whole"])) for name, x in channels]
         found.append(("статей с датой на сайте", _least(a["d30"], a["whole"] and a["d30"])))
         return ("Каналы вы ведете, а свежих статей на сайте нашли мало",

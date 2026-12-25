@@ -67,6 +67,17 @@ describe("переключатель проектов", () => {
     }
   });
 
+  it("сотруднику архивный сайт виден, только пока он открыт (решение 1665)", async () => {
+    const old: Project = { ...own, id: "p0", site_url: "https://old.example", archived: true };
+    const site: Project = { ...own, id: "p1", site_url: "https://a.example" };
+    for (const [current, count] of [[site, 1], [old, 2]] as const) {
+      await show({ me: vi.fn().mockResolvedValue(meOf(current, [old, site], { platform_role: "admin" })) });
+      await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+      expect(screen.getAllByRole("menuitemradio")).toHaveLength(count);
+      cleanup();
+    }
+  });
+
   it("каждый сайт показывает свое состояние, участнику условия продвижения не видны", async () => {
     await show({ me: vi.fn().mockResolvedValue(meOf(own, [
       { ...own, promotion: "finishing" }, { ...lida, promotion: "setup" }, { ...shared, promotion: "awaiting_payment" },

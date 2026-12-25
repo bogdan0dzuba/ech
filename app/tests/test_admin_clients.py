@@ -2,16 +2,17 @@
 import uuid
 from datetime import timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
 from test_client_stage import make
 
 from echo_api import client_overview
+from echo_api import service_package as sp
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AppUser, Client, PlatformAuditLog, Site, now
-from echo_api.service_package import today
+from echo_api.models import AppUser, Client, PlatformAuditLog, ServicePlan, Site, now
 
 H = {"Origin": ORIGIN}
 
@@ -152,41 +153,93 @@ def test_archive_hides_everywhere_and_comes_back(web, db, gw, monkeypatch):
     assert b.post(url, json={"archived": True}, headers=H).json() == {"error": "client_deleted"}
 
 
+def _plan(db):
+    plan = ServicePlan(title="Старт", articles_per_month=30, term_months=1, price_minor=1_000_000)
+    db.add(plan)
+    db.commit()
+    return plan.id
+
+
 def test_paying_client_never_disappears_in_archive(web, db, gw, monkeypatch):
     """Иначе о его остановках и конце тарифа команда бы не узнала. Порядок действий не важен."""
-    b = boss(web, monkeypatch)
+    b, plan = boss(web, monkeypatch), _plan(db)
     cid = make(db, "Клиент")
     url = f"/api/admin/clients/{cid}/archive"
-    plan = {"title": "Старт", "kind": "paid", "articles_per_month": 1, "term_months": 1, "started_on": "2026-12-01",
-            "awaits_first_article": False}
 
-    def term(days):  # последний день тарифа через days дней от сегодня
-        plan.update(ends_on=(today() + timedelta(days=days)).isoformat(), days_left=days + 1)
+    def archive():
+        return b.post(url, json={"archived": True}, headers=H).json()
 
-    real = client_overview.plans
-    monkeypatch.setattr(client_overview, "plans",
-                        lambda s, ids: {**real(s, ids), **({cid: plan} if cid in ids else {})})
-    term(0)
-    assert b.post(url, json={"archived": True}, headers=H).json() == {"error": "client_pays"}  # последний день
-    term(-1)  # тариф закончился: убрать можно
-    assert b.post(url, json={"archived": True}, headers=H).status_code == 200
-    assert client_overview.archived_ids(db) == {cid}
-    term(90)  # тариф назначили снова: клиент вернулся в список сам
-    assert client_overview.archived_ids(db) == set() and cid not in client_overview.not_client_ids(db)
-    # новый тариф тоже кончился: в архив сам не уходит, пока не уберут снова
-    client = db.get(Client, cid, populate_existing=True)
-    client.archived_at = now() - timedelta(days=30)
+    def hidden():
+        db.expire_all()
+        assert (cid in client_overview.not_client_ids(db)) == (cid in client_overview.archived_ids(db))
+        return cid in client_overview.archived_ids(db)
+
+    pkg = sp.assign(db, cid, None, plan, sp.today() - timedelta(days=5), ends_on=sp.today())[0]
     db.commit()
-    term(-1)
-    assert client_overview.archived_ids(db) == set()
+    assert archive() == {"error": "client_pays"}  # последний день тарифа еще оплачен
+    pkg.ends_on = sp.today() - timedelta(days=1)  # срок вышел вчера
+    db.commit()
+    assert archive() == {"archived": True} and hidden()
+    sp.end(db, cid)  # старый законченный тариф сняли уже из архива: клиент не возвращается
+    db.commit()
+    assert hidden()
+    pkg = sp.assign(db, cid, None, plan, sp.today() - timedelta(days=5), ends_on=sp.today() + timedelta(days=9))[0]
+    db.commit()
+    assert not hidden() and archive() == {"error": "client_pays"}  # тариф назначили снова: вернулся сам
+    # и этот срок вышел: в архив сам не уходит, пока не уберут снова
+    db.get(Client, cid).archived_at = now() - timedelta(days=3)
+    pkg.ends_on = sp.today() - timedelta(days=1)
+    db.commit()
+    assert not hidden() and archive() == {"archived": True} and hidden()
+
+
+@pytest.mark.parametrize("how", ["end", "free", "trial"])
+@pytest.mark.parametrize("waits", [True, False])
+def test_plan_removed_early_keeps_client_in_list(web, db, gw, monkeypatch, how, waits):
+    """Тариф сняли раньше срока или заменили: проект не уходит в архив сам, решает человек (решение 1665, п. 5)."""
+    b, plan = boss(web, monkeypatch), _plan(db)
+    cid = make(db, "Клиент")
+    url = f"/api/admin/clients/{cid}/archive"
     assert b.post(url, json={"archived": True}, headers=H).json() == {"archived": True}
+    term = {} if waits else {"ends_on": sp.today() + timedelta(days=9)}
+    assert sp.assign(db, cid, None, plan, sp.today(), **term)[0].awaits_first_article is waits
+    db.commit()
+    if how == "end":
+        sp.end(db, cid)
+    else:
+        sp.assign(db, cid, None, plan, sp.today(), kind=how, ends_on=sp.today() + timedelta(days=5))
+    db.commit()
+    assert client_overview.archived_ids(db) == set() and cid not in client_overview.not_client_ids(db)
+    assert b.post(url, json={"archived": True}, headers=H).json() == {"archived": True}  # убрать снова можно
     assert client_overview.archived_ids(db) == {cid}
-    term(90)
+
+
+def test_plan_of_the_same_day_and_long_wait_count(web, db, gw):
+    """Границы: последний день тарифа совпал с днем отметки; тариф ждал первую статью дольше своего срока."""
+    plan, one, two = _plan(db), make(db, "День"), make(db, "Ожидание")
+    for cid in (one, two):
+        db.get(Client, cid).archived_at = now()
+    db.commit()
+    sp.assign(db, one, None, plan, sp.today(), ends_on=sp.today())
+    wait = sp.assign(db, two, None, plan, sp.today())[0]
+    wait.start_day = sp.today() - timedelta(days=45)
+    db.commit()
+    assert client_overview.archived_ids(db) == set()
+    sp.end(db, two)
+    db.commit()
+    assert client_overview.archived_ids(db) == set()
+
+
+def test_plan_does_not_pull_test_project_out_of_archive(web, db, gw, monkeypatch):
+    b, plan = boss(web, monkeypatch), _plan(db)
+    cid = make(db, "Проба")
     b.post(f"/api/admin/clients/{cid}/test", json={"test": True}, headers=H)
-    assert client_overview.archived_ids(db) == {cid}  # тестовому проекту тариф не мешает
-    plan["kind"] = "free"
-    b.post(f"/api/admin/clients/{cid}/test", json={"test": False}, headers=H)
-    assert client_overview.archived_ids(db) == {cid}  # бесплатный тариф тоже
+    sp.assign(db, cid, None, plan, sp.today())
+    db.commit()
+    assert b.post(f"/api/admin/clients/{cid}/archive", json={"archived": True}, headers=H).json() == {"archived": True}
+    assert client_overview.archived_ids(db) == {cid}
+    b.post(f"/api/admin/clients/{cid}/test", json={"test": False}, headers=H)  # метку сняли: платящий клиент виден
+    assert client_overview.archived_ids(db) == set()
 
 
 def test_no_connection_is_null(web, db, gw, monkeypatch):

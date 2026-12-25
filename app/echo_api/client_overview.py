@@ -172,16 +172,19 @@ def pays(plan: dict | None) -> bool:
 
 
 def archived_ids(db: Session) -> set[uuid.UUID]:
-    """Проекты в архиве списка «Клиенты». Клиент, у которого платный тариф действовал в день отметки или позже, в архиве
-    не числится: иначе он пропал бы и из списка, и из оповещений о застое. Тариф закончился, а клиент все в списке:
-    продлить или снова убрать решает человек. Тестовому проекту тариф не мешает."""
-    from echo_api.site_health import MSK
+    """Проекты в архиве списка «Клиенты». Клиент, у которого после отметки действовал платный тариф, в архиве не
+    числится: иначе он пропал бы и из списка, и из оповещений о застое. Тариф закончился, снят или заменен, а клиент
+    все в списке: продлить или снова убрать решает человек. Тестовому проекту тариф не мешает."""
+    from echo_api import service_package as sp
 
-    marked = db.execute(select(Client.id, Client.test, Client.archived_at)
-                        .where(Client.archived_at.is_not(None))).all()
-    pack = plans(db, [cid for cid, test, _at in marked if not test])
-    return {cid for cid, _test, at in marked if at and (
-        cid not in pack or pack[cid]["kind"] != "paid" or pack[cid]["ends_on"] < at.astimezone(MSK).date().isoformat())}
+    marked = {cid: at for cid, at in db.execute(
+        select(Client.id, Client.archived_at).where(Client.archived_at.is_not(None))).all() if at}
+    paid = db.scalars(select(ServicePackage).join(Client, Client.id == ServicePackage.client_id).where(
+        Client.archived_at.is_not(None), Client.test.is_(False), ServicePackage.kind == "paid",
+        or_(ServicePackage.closed_at.is_(None), ServicePackage.closed_at > Client.archived_at)))
+    # тариф, который ждал первой статьи, действовал до самого закрытия: его срок не начинался
+    return set(marked) - {p.client_id for p in paid if p.awaits_first_article
+                          or sp.last_day(p) >= marked[p.client_id].astimezone(sp.MSK).date()}
 
 
 NEW_DAYS = 7

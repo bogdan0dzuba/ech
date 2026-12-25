@@ -411,16 +411,25 @@ def test_offer_survives_foreign_host(draw):
 
 @pytest.mark.parametrize("vk, linked, said, not_said", [
     ({"status": "ok", "d30": 0, "whole": True, "name": "lead", "last": "2026-02-03", "members": 1250}, True,
-     ["Площадки у вас есть, но не все работают", "Во ВКонтакте (vk.com/lead) последняя запись была 03.02.2026", "vk.com/lead: нет записей, последняя 03.02.2026. Подписчиков: 1 250"], []),
-    ({"status": "ok", "d30": 0, "whole": True, "name": "lead", "last": None, "members": None}, True, ["Во ВКонтакте (vk.com/lead) записей нет совсем"], ["Подписчиков"]),
+     ["Площадки у вас есть, но не все работают", "Во ВКонтакте (vk.com/lead) последняя запись от имени сообщества была 03.02.2026", "Остальное обновляется: статьи на сайте, Telegram.", "vk.com/lead, от имени сообщества: нет записей, последняя 03.02.2026. Подписчиков: 1 250"], []),
+    ({"status": "ok", "d30": 0, "whole": True, "name": "lead", "last": None, "members": None}, True, ["Во ВКонтакте (vk.com/lead) записей от имени сообщества нет."], ["Подписчиков", "совсем", "она молчит", "статья в день"]),
     ({"status": "ok", "d30": 2, "whole": True, "name": "lead", "last": "2026-12-20", "members": 5}, True, ["2, последняя 20.12.2026", "Посты в Дзене и Threads мы не считали"], ["не все работают"]),
-    ({"status": "ok", "d30": 0, "whole": False, "name": "lead", "last": "2026-02-03", "members": 5}, True, ["vk.com/lead: не нашли, последняя"], ["не все работают"]),
+    ({"status": "ok", "d30": 0, "whole": False, "name": "lead", "last": "2026-02-03", "members": 5}, True, ["vk.com/lead, от имени сообщества: не нашли, последняя"], ["не все работают"]),
     ({"status": "no_key"}, True, ["Ссылка есть, записи не считали"], ["не все работают"]),
     ({"status": "not_group"}, True, ["сообщества по ней не нашли"], []),
     ({"status": "closed", "name": "lead"}, True, ["записи закрыты"], []),
+    ({"status": "deleted", "name": "lead"}, True, ["сообщество удалено или заблокировано"], ["записи закрыты"]),
     ({"status": "none"}, False, ["ВКонтакте На главной не нашли", "во ВКонтакте, Дзене и Threads мы не считали"], []),
     ({"status": "unread"}, None, ["Не удалось узнать"], []),
 ])
 def test_client_file_says_what_is_in_the_community(draw, vk, linked, said, not_said):
     text = draw(platforms={"vk": linked, "dzen": False, "threads": False}, vk=vk)
     assert all(x in text for x in said) and not any(x in text for x in not_said), text
+
+
+def test_silent_channel_is_not_the_whole_company(draw):
+    vk = {"status": "ok", "d30": 0, "whole": True, "name": "lead", "last": None, "members": None}
+    busy = draw(articles={**ARTICLES, "d30": 28}, telegram={**CHANNEL, "d30": 30}, vk=vk)
+    assert "Остальное обновляется: статьи на сайте, Telegram." in busy and "В тарифе на 30 статей" in busy
+    quiet = draw(articles={**ARTICLES, "d30": 0}, telegram={**CHANNEL, "d30": 0, "whole": True}, vk=vk)
+    assert "не все работают" in quiet and "Остальное обновляется" not in quiet

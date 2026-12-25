@@ -27,7 +27,7 @@ def main() -> int:
         vk_done, vk_unreadable = vk_access.rewrap_all(db)  # ключи сообществ ВКонтакте (Issue #1131)
         pw_done, pw_unreadable = passwords.rewrap_all(db)  # строки хеша паролей входа (Issue #889)
         bank_done, bank_unreadable = bank_income.rewrap_all(db)  # токен банка (Issue #1595)
-        reader_done, reader_unreadable = vk_reader.rewrap_all(db)  # сервисный ключ ВКонтакте (решение __PR__)
+        reader_done, reader_unreadable = vk_reader.rewrap_all(db)  # сервисный ключ ВКонтакте (решение 1661)
     done = (reader_done + done + keys_done + bot_done + lead_done + totp_done + wp_done + repo_done + vk_done + pw_done
             + bank_done)
     unreadable = (unreadable + keys_unreadable + bot_unreadable + lead_unreadable + totp_unreadable + wp_unreadable

@@ -81,7 +81,7 @@ ONE = {"groups": [GROUP]}
     (100, {}, "not_group"), ({"groups": []}, {}, "not_group"), (5, {}, "no_key"), (6, {}, "no_data"),
     ([], {}, "no_data"), ({"groups": [None]}, {}, "no_data"), ({"groups": [{}]}, {}, "no_data"),
     ({"groups": [{**GROUP, "is_closed": 1}]}, {}, "closed"),
-    ({"groups": [{**GROUP, "deactivated": "banned"}]}, {}, "closed"),
+    ({"groups": [{**GROUP, "deactivated": "banned"}]}, {}, "deleted"),
     (ONE, 15, "closed"), (ONE, 28, "no_key"), (ONE, 6, "no_data"), (ONE, [], "no_data"),
     (ONE, {"count": 1, "items": [{}]}, "no_data"), (ONE, {"count": 1, "items": [{"date": 10**18}]}, "no_data"),
     (ONE, {"count": 1, "items": [{"date": 10**10}]}, "no_data"), (ONE, {"count": 5, "items": []}, "no_data"),

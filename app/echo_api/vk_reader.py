@@ -1,4 +1,4 @@
-"""Записи открытого сообщества ВКонтакте для отчета продаж: сколько вышло за месяц и когда последняя (решение __PR__).
+"""Записи открытого сообщества ВКонтакте для отчета продаж: сколько вышло за месяц и когда последняя (решение 1661).
 
 Читает сервисным ключом приложения Echo AI: схема ВКонтакте называет его годным для wall.get, ключ сообщества стену не
 читает. Ключ вводит суперадмин в «Ключи и боты», он хранится зашифрованным (таблица vk_reader_key):
@@ -124,8 +124,8 @@ def _saved_key() -> str | None:
 
 
 def activity(name: str, today: date, window: int, zone, until: float | None = None, transport=None) -> dict:
-    """status: no_key (ключа нет или он отозван), not_group (человек или такого адреса нет), closed (записи закрыты),
-    no_data (не ответил), ok. until: момент time.monotonic(), после которого ВКонтакте больше не ждем."""
+    """status: no_key (ключа нет или он отозван), not_group (человек или такого адреса нет), deleted,
+    closed (записи закрыты), no_data (не ответил), ok. until: момент time.monotonic(), после которого ВКонтакте больше не ждем."""
     until = time.monotonic() + BUDGET if until is None else until
     try:
         key = _saved_key()
@@ -146,7 +146,7 @@ def activity(name: str, today: date, window: int, zone, until: float | None = No
     if type(number) is not int or number <= 0:
         return {"status": "no_data"}
     if group.get("deactivated") or group.get("is_closed"):
-        return {"status": "closed", "name": name}
+        return {"status": "deleted" if group.get("deactivated") else "closed", "name": name}
     ask = {"owner_id": "-%d" % number, "count": str(PAGE), "filter": "owner"}
     wall, code = _call(key, "wall.get", ask, transport, until)
     if code in BAD_KEY:

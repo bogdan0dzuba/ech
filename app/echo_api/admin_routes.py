@@ -336,7 +336,7 @@ def bot_remove(admin: Admin = Depends(require_super_fresh), db: Session = Depend
     return {"configured": False}
 
 
-# Сервисный ключ ВКонтакте: только читать записи открытых сообществ для отчета продаж (решение __PR__).
+# Сервисный ключ ВКонтакте: только читать записи открытых сообществ для отчета продаж (решение 1661).
 
 class VkKeyIn(BaseModel):
     key: SecretStr = Field(max_length=600)

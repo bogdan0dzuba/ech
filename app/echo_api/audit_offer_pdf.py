@@ -65,26 +65,33 @@ def _tg_card(tg: dict) -> tuple[str, str, str]:
 
 
 def _silent(tg: dict, vk: dict) -> str:
-    """Каналы, которые компания завела и забросила: по ним за 30 дней нет ни одной записи."""
-    out = ["%s последняя запись была %s" % (name, _short(x["last"])) if x["last"] else "%s записей нет совсем" % name
-           for name, x in (("в Telegram (@%s)" % tg.get("channel"), tg), ("во ВКонтакте (vk.com/%s)" % vk.get("name"), vk)) if x.get("status") == "ok" and x["whole"] and not x["d30"]]
+    """Каналы, которые компания завела и забросила: по ним за 30 дней нет ни одной записи. Во ВКонтакте читаем записи
+    только от имени сообщества: администратор мог писать от себя, поэтому «записей нет» без этих слов не говорим."""
+    out = ["%s последняя запись%s была %s" % (name, whose, _short(x["last"])) if x["last"] else "%s записей%s нет" % (name, whose)
+           for name, whose, x in (("в Telegram (@%s)" % tg.get("channel"), "", tg),
+                                  ("во ВКонтакте (vk.com/%s)" % vk.get("name"), " от имени сообщества", vk)) if x.get("status") == "ok" and x["whole"] and not x["d30"]]
     return ", ".join(out)
 
 
 def _vk_now(vk: dict, link: bool | None) -> str:
     if vk.get("status") != "ok":
-        return {"closed": "vk.com/%s: записи закрыты" % vk.get("name"), "not_group": "Ссылка есть, сообщества по ней не нашли"}.get(
+        return {"closed": "vk.com/%s: записи закрыты" % vk.get("name"), "deleted": "vk.com/%s: сообщество удалено или заблокировано" % vk.get("name"),
+                "not_group": "Ссылка есть, сообщества по ней не нашли"}.get(
             vk.get("status", ""), UNKNOWN if link is None else "Ссылка есть, записи не считали" if link else "На главной не нашли")
     said = _least(vk["d30"], vk["whole"]) if vk["d30"] or not vk["whole"] else "Нет записей"
     people = "" if vk.get("members") is None else ". Подписчиков: %s" % _num(vk["members"])
-    return "vk.com/%s: " % vk["name"] + said[0].lower() + said[1:] + (", последняя %s" % _short(vk["last"]) if vk["last"] else "") + people
+    return "vk.com/%s, от имени сообщества: " % vk["name"] + said[0].lower() + said[1:] + (", последняя %s" % _short(vk["last"]) if vk["last"] else "") + people
 
 
 def _verdict(a: dict | None, tg: dict, vk: dict) -> tuple[str, str]:
     silent = _silent(tg, vk)
     if silent:
-        return ("Площадки у вас есть, но не все работают", "%s. Покупатель заходит проверить компанию и видит, что она молчит. "
-                "Одна статья в день на сайте с анонсом в каналы это меняет." % (silent[0].upper() + silent[1:]))
+        alive = [name for name, x in (("статьи на сайте", a), ("Telegram", tg), ("ВКонтакте", vk))
+                 if x and x.get("status", "ok") == "ok" and x["d30"]]
+        works = " Остальное обновляется: %s." % ", ".join(alive) if alive else ""
+        return ("Площадки у вас есть, но не все работают", "%s. Покупатель заходит туда проверить компанию и видит тишину.%s "
+                "В тарифе на %d статей в месяц анонс каждой статьи сам выходит в Telegram и ВКонтакте." % (
+                    silent[0].upper() + silent[1:], works, PER_MONTH))
     known = [x["d30"] for x in (a, *(y for y in (tg, vk) if y.get("status") == "ok")) if x is not None]
     if not known:
         return ("Ваших публикаций мы не увидели", "Ни дат статей на сайте, ни открытых постов найти не удалось. Возможно, вы "

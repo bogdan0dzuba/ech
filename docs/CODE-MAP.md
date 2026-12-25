@@ -120,11 +120,11 @@
 
 Открытый аудит сайта на лендинге, отчет и PDF, аудит для продаж в админке, заявки и срок их хранения, привязка отчета к кабинету.
 
-- Сервер: `audit_*` `admin_leads_routes` `sales_audit` `admin_sales_audit_routes`
-- Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*` `admin/SalesAudit.*` `admin/SiteBot*`
+- Сервер: `audit_*` `admin_leads_routes` `sales_audit` `vk_reader` `admin_sales_audit_routes`
+- Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*` `admin/SalesAudit.*` `admin/SiteBot*` `admin/VkKey*`
 - Документы: `CABINET.md` `AUDIT-PUBLIC.md` `AUDIT-AI.md`
-- Тесты сервера: `cd app && pytest -q tests/test_audit_*.py tests/test_sales_audit.py tests/test_site_bot.py`
-- Тесты кабинета: `cd web && npx vitest run src/screens/Audit src/auditKey src/admin/Leads. src/admin/leads. src/admin/SalesAudit. src/admin/SiteBot`
+- Тесты сервера: `cd app && pytest -q tests/test_audit_*.py tests/test_sales_audit.py tests/test_site_bot.py tests/test_vk_reader.py`
+- Тесты кабинета: `cd web && npx vitest run src/screens/Audit src/auditKey src/admin/Leads. src/admin/leads. src/admin/SalesAudit. src/admin/SiteBot src/admin/VkKey`
 
 ## [Отчеты и оповещения](code-map/reports.md)
 

@@ -1205,7 +1205,10 @@ Slug клиента это имя его папки статей `content/<slug>
   менять только super_admin.
   Блок «Приходы на счет» (решение 1599): токен Т-Банка на просмотр, личный чат, показ плательщика; виден и доступен только super_admin
 - **/admin/vk-key**
-  «ВКонтакте» (раздел «Ключи ИИ», решение __PR__): сервисный ключ для чтения открытых сообществ в отчете продаж. `GET`, `PUT`, `DELETE /api/admin/vk-key`; отказы `bad_key`, `key_invalid`, `not_service_key`, `vk_unavailable` (502); менять только super_admin
+  «ВКонтакте» (раздел «Ключи ИИ», решение 1661): сервисный ключ для чтения открытых сообществ в отчете продаж.
+  `GET`, `PUT`, `DELETE /api/admin/vk-key`;
+  отказы `bad_key`, `key_invalid`, `not_service_key`, `vk_unavailable` (502);
+  менять только super_admin
 - **/admin/audit**
   Журнал действий
 - **/admin/site-audit**

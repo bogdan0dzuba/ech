@@ -4,11 +4,11 @@ Issue #620 (A12-02, решение 1229): итог публикации в бл�
 тексты статей для доставки (`blog.articles`) из базы.
 
 База настоящая (PostgreSQL), WordPress и площадки поддельные, сети нет, настоящие адреса клиентов не используются."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 from test_publisher import (
     SECRET,
@@ -37,7 +37,7 @@ from echo_api.publishing import live_page
 from echo_api.publishing.channels import BlogChannel, WordPressChannel, blog_target
 from echo_api.publishing.live import LiveSource
 from echo_api.publishing.marker import sha256_text
-from echo_api.publishing.publisher import blog_export_map
+from echo_api.publishing.publisher import _day, blog_export_map
 from echo_api.publishing.wordpress import WordPressAdapter
 from echo_api.site_health import MSK
 
@@ -612,10 +612,22 @@ def test_articles_export_gives_db_html_of_rows_in_the_blog(db):
     [item] = data["items"]
     assert item["slug"] == "kak-vybrat" and item["html"] == art.html and item["sha256"] == art.content_sha256
     assert item["title"] == art.title and item["description"] == art.meta_description
-    assert item["date"] == (art.publish_after or pub(db, aid).attempt_started_at).astimezone(MSK).date().isoformat()
+    assert item["date"] == pub(db, aid).attempt_started_at.astimezone(MSK).date().isoformat()
+    # статья вышла позже дня календаря и после полуночи по Москве: дата та же, что в кабинете (№1206, замечание 57)
+    db.execute(update(Article).where(Article.id == aid).values(publish_after=datetime(2026, 12, 23, 21, tzinfo=timezone.utc)))
+    db.execute(update(Publication).where(Publication.article_id == aid, Publication.channel == "site").values(
+        attempt_started_at=datetime(2026, 12, 24, 20, 59, tzinfo=timezone.utc),
+        published_at=datetime(2026, 12, 24, 21, 5, tzinfo=timezone.utc)))
+    db.commit()
+    assert b.articles(db, "kuhni")[0]["items"][0]["date"] == "2026-12-25"
     assert set(item) == {"slug", "title", "description", "date", "html", "sha256"}
     # карта и тексты из одних строк
     assert {i["slug"]: i["sha256"] for i in data["items"]} == b.export(db, "kuhni")[0]["approved"]
+
+
+def test_day_for_platforms_is_moscow_day():
+    """День у площадок тот же, что в кабинете: после полуночи по Москве по UTC еще вчера."""
+    assert _day(datetime(2026, 12, 24, 21, 1, tzinfo=timezone.utc)) == "2026-12-25"
 
 
 def test_articles_export_skips_html_changed_past_import(db):

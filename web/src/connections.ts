@@ -2,6 +2,7 @@
 // Чистые функции без экрана, чтобы каждый случай проверялся тестом. Состояние берется только из ответов сервера;
 // пометка «пропущено» это выбор клиента, она хранится в браузере и никогда не выдается за факт подключения.
 // Правило честности: нет данных = «нет данных», а не «не подключено» и не ноль.
+import { decodeHost } from "./domain";
 import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, GoogleSiteAdd, Me, RepoAccess, SiteSetup, WordPressAccess } from "./api/types";
 import { addText } from "./googleSite";
@@ -540,6 +541,10 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
   }
   if (site.engine === "wordpress") {
     const wp = accessState(me, extras.wordpress);
+    // доступ еще не выдан, а блог на поддомене работает: публикатор ставит статьи в него (№1206, замечание 54)
+    const blog = extras.blog?.status === "ready" ? extras.blog.data : null;
+    if (wp.state === "not_connected" && blog?.state === "ready" && site.blog_place !== "path")
+      return `Статьи: идут в блог ${decodeHost(blog.host ?? "")}, доступ к сайту WordPress пока не выдан`;
     const tail: Record<ConnState, string> = {
       connected: "доступ выдан",
       configured: "доступ настроен",

@@ -95,7 +95,21 @@ describe("Вебмастер ведет настройка", () => {
   it("права были и потеряны, сайта нет, Яндекс проверяет или молчит: эти состояния важнее", () => {
     const steps = { counter: true, webmaster: true, code: false, data: false };
     expect(webmasterLead(added(), setup([need("site_closed")], { steps }))).toBeNull();
-    for (const webmaster_rights of ["host_missing", "checking", "unavailable", "ok", null] as const) expect(webmasterLead(added({ webmaster_rights }), setup())).toBeNull();
+    for (const webmaster_rights of ["host_missing", "unavailable", "ok", null] as const) expect(webmasterLead(added({ webmaster_rights }), setup())).toBeNull();
+  });
+
+  it("Яндекс проверяет код: пока настройка идет, шага от человека не просим (замечание 56)", () => {
+    const m = added({ webmaster_rights: "checking" });
+    expect(webmasterLead(m, setup())).toMatchObject({ self: true, note: expect.stringContaining("Итог узнаем сами") });
+    expect(webmasterLead(m, setup([], { status: "expired" }))).toBeNull();
+    expect(webmasterLead(m, setup([need("choose_counter")]))).toMatchObject({ self: true });
+    // настройка остановилась на человеке: «от вас ничего не нужно» было бы неправдой
+    for (const code of ["check_account", "site_closed", "install_code"]) expect(webmasterLead(m, setup([need(code)])), code).toMatchObject({ self: false, label: "Что сделать" });
+    const load = { status: "ready" as const, data: setup() };
+    const steps = (on: boolean) => computeSteps(m, { briefFilled: true, ...(on ? { leads: setupLeads(m, load) } : {}) });
+    const wm = (on: boolean) => steps(on).filter((s) => s.id === "webmaster");
+    expect(needFromYou(wm(true), { status: "ready", data: [] }, false)).toBeNull();
+    expect(needFromYou(wm(false), { status: "ready", data: [] }, false)).toMatchObject({ stepId: "webmaster" });
   });
 });
 

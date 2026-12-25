@@ -381,6 +381,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
     const set = (k: "wordpress" | "blog" | "repo") => (r: Extras[typeof k]) => alive && setExtras((x) => ({ ...x, [k]: r }));
     if (kind === "wordpress") {
       setExtras({ wordpress: { status: "loading" } });
+      api.getBlog().then((d) => set("blog")({ status: "ready", data: d }), () => set("blog")({ status: "failed" }));
       api.getWordPressAccess().then((d) => set("wordpress")({ status: "ready", data: d }), () => set("wordpress")({ status: "failed" }));
     } else if (kind === "repo") {
       setExtras({ repo: { status: "loading" } });
@@ -556,7 +557,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const wv = webmasterVerdict(disc.status === "ready" ? disc.data.webmaster : null, siteHost);
   // Последняя проверка или сбор не подтвердили права на сайт (Issue #454): кнопка «Проверить права» нужна, даже если в списке сайт отмечен подтвержденным.
   const rights = webmasterRights(me.site);
-  const rightsProblem = rights && rights !== "ok" ? rights : null;
+  // «Яндекс проверяет» это прошлый ответ, а свежий список уже говорит «подтвержден». Настройка сайта перечитает его
+  // сама, поэтому оба рядом не показываем (№1206). Без настройки кнопка «Проверить права» остается.
+  const rightsStale = rights === "checking" && wv.kind === "verified" && leads.webmaster !== null && (leads.webmaster === "loading" || leads.webmaster.self);
+  const rightsProblem = rights && rights !== "ok" && !rightsStale ? rights : null;
   // Один вывод на экране: плашка о правах главнее общего «сайт подтвержден»; если «не подтвержден» уже сказано плашкой списка, не повторяем.
   const confirmed = wmStatus !== null && wmStatus.state !== "not_started" && wmStatus.state !== "failed";
   const rightsRead = rightsProblem === "needs_confirm" && wv.kind === "verified" && confirmed;
@@ -593,7 +597,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const foreign = mv.kind === "foreign" || (mv.kind === "no_data" && Boolean(mv.installed || mv.maybe));
   const mk = leads.metrika !== "loading" ? leads.metrika : null;
   const counterLead = metrikaNoFit && mk && !(foreign && mk.self) ? (foreign ? { ...mk, note: mk.ask } : mk) : null;
-  const wmLead = leads.webmaster !== "loading" ? leads.webmaster : null;
+  const wmLead = leads.webmaster !== "loading" && !rightsStale ? leads.webmaster : null;
   const hostLead = webmasterNoFit ? wmLead : null;
   // Кто ведет шаг, еще не знаем: инструкция «создайте сами» не мелькает.
   const counterWait = metrikaNoFit && leads.metrika === "loading";

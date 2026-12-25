@@ -126,7 +126,7 @@ def test_no_site(web):
     assert state(web) == {"state": "action_required", "kind": None, "reason": "no_site", "fix": "no_site",
                           "handoff": None, "handoff_at": None, "blog_place": None, "blog_url": None,
                           "publisher": "off", "merge": None, "checkable": False, "tilda_ready": False,
-                          "format_wait": None}
+                          "format_wait": None, "blog_host": None}
 
 
 def test_requires_login(web):
@@ -177,7 +177,7 @@ def test_handoff_on_manual_section_waits_for_helper_never_connected(web, db, rem
 def test_dns_pending_for_unconfirmed_subdomain_blog(web, db, dns):
     site(web)
     enable_blog(web, db, dns, verify=False)
-    assert pair(web) == ("action_required", "dns_pending")
+    assert pair(web) == ("action_required", "dns_pending") and state(web)["blog_host"] is None
     web.put(URL + "/handoff", json={"mode": "developer"}, headers=H)
     assert pair(web) == ("developer_pending", "dns_pending")
 
@@ -186,7 +186,23 @@ def test_connected_blog(web, db, dns):
     site(web)
     enable_blog(web, db, dns)
     j = state(web)
-    assert (j["state"], j["kind"], j["fix"]) == ("connected", "blog", None)
+    assert (j["state"], j["kind"], j["fix"], j["blog_host"]) == ("connected", "blog", None, BLOG_HOST)
+
+
+def test_site_became_wordpress_after_blog(web, db, dns):
+    """№1206, замечания 54 и 55: статьи идут в блог, пока нет доступа WordPress, потом на сайт."""
+    site(web)
+    enable_blog(web, db, dns)
+    db.execute(text("UPDATE site SET engine = 'wordpress'"))
+    db.commit()
+    j = state(web)
+    assert (j["state"], j["kind"], j["blog_host"]) == ("connected", "blog", BLOG_HOST)
+    connect_wp(db)
+    j = state(web)
+    assert (j["state"], j["kind"], j["blog_host"]) == ("connected", "wordpress", BLOG_HOST)
+    db.execute(text("UPDATE client_blog SET enabled = false"))
+    db.commit()
+    assert state(web)["blog_host"] is None  # выключенный блог не работает
 
 
 @pytest.mark.parametrize("problems, want", [

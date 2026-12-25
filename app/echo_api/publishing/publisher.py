@@ -552,7 +552,7 @@ class Publisher:
                 self._unknown_needs_human(pub, now, "target_changed_since_attempt", report)
                 continue
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=slug, title=title, body=" ",
-                            published_on=now.date().isoformat(), repo_round=pub.repo_round or 0)
+                            published_on=_day(now), repo_round=pub.repo_round or 0)
             try:
                 result = adapter.reconcile(item, attempt_started_at=pub.attempt_started_at, now=now)
             except ReconcileTooEarly:
@@ -600,7 +600,7 @@ class Publisher:
                 self._restore_to_human(pub, now, since, "restore_window: target_changed_since_attempt", report)
                 continue
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=slug, title=title, body=" ",
-                            published_on=now.date().isoformat(), repo_round=pub.repo_round or 0)
+                            published_on=_day(now), repo_round=pub.repo_round or 0)
             try:
                 result = adapter.reconcile(item, attempt_started_at=since, now=now)
             except ReconcileTooEarly:
@@ -728,7 +728,7 @@ class Publisher:
             if adapter is not None and (not _follows(adapter) or (pub.target and pub.target != fit_target(adapter.target()))):
                 adapter = None  # другая площадка или сменили репозиторий: только адрес, PR этого доступа не наш
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title, body=art.html,
-                            published_on=now.date().isoformat(), repo_round=pub.repo_round or 0)
+                            published_on=_day(now), repo_round=pub.repo_round or 0)
             try:
                 if _blog_row(pub):  # блог: подтверждение только живой страницей (Issue #620), адаптер не нужен
                     self._follow_blog(pub, art, now, report)
@@ -1286,7 +1286,7 @@ class Publisher:
 
     def _build(self, db, client_id, pub, art, var, now):
         """(Outgoing, sha256) или None (вариант ждет статью на сайте) или строка причины failed."""
-        published_on = now.date().isoformat()
+        published_on = _day(now)
         if pub.channel == "site":
             if sha256_text(art.html) != art.html_sha256:  # текст в базе изменен мимо импорта: это не согласованная версия
                 return "html_hash_mismatch"
@@ -1715,6 +1715,11 @@ class Publisher:
             db.execute(update(PublisherGuard).where(PublisherGuard.id == 1, PublisherGuard.hold_since == g.hold_since)
                        .values(alert_pending=False))
         report.add("alert_sent")
+
+
+def _day(moment: datetime) -> str:
+    """День выхода статьи по Москве: сразу после полуночи по UTC еще вчера (№1206, замечание 57)."""
+    return moment.astimezone(publish_pace.MSK).date().isoformat()
 
 
 BLOG_EXPORTED = ("published", "awaiting")  # строки блога в выгрузке: вышедшие и ждущие живой проверки (Issue #620)

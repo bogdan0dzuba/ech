@@ -4,6 +4,7 @@
 import type { Engine, PublishConnection, PublishConnectionCheck, Site, SiteProbe } from "./api/types";
 import type { ConnectContext, ConnectMethod } from "./connectPrompts";
 import { placeHint } from "./blogPlace";
+import { decodeHost } from "./domain";
 import { platformOf } from "./found";
 import { repoReasonText, WORDPRESS_SILENT, wordpressReasonText } from "./errors";
 import { engineFromProbe, probeIsFor } from "./wizard";
@@ -43,17 +44,19 @@ export function generatorOf(site: Site | null, probe: SiteProbe | null): string 
  * а главная кнопка не должна вести в тупик, решение 911), иначе «section» (подключает помощник).
  * Сайт на адресе платформы (client.tilda.ws, name.github.io) своего домена не имеет: записи добавить негде, поддомен не
  * предлагаем при любом ответе (№1206). Другого способа нет: null.
+ * wordpress: доступ WordPress уже выдавали, место статей сам сайт (viaWordpress), прежний ответ о блоге способа не меняет.
  */
-export function bestMethod(site: Site | null, probe: SiteProbe | null, tildaReady = false): ConnectMethod | null {
-  const own = ownMethod(site, probe, tildaReady);
+export function bestMethod(site: Site | null, probe: SiteProbe | null, tildaReady = false, wordpress = false): ConnectMethod | null {
+  const own = ownMethod(site, probe, tildaReady, wordpress);
   // Битрикс и самописный без найденного раздела: своего канала нет, а блог на поддомене ведем сами. Помощник и
   // раздел сайта остаются рядом (№1206).
   return own ?? (site && platformOf(site.url) === null && !engineUnknown(effectiveEngine(site, probe)) ? "subdomain" : null);
 }
 
 /** То же без запасного поддомена: помощнику его не навязываем, он может поставить статьи в раздел сайта. */
-function ownMethod(site: Site | null, probe: SiteProbe | null, tildaReady: boolean): ConnectMethod | null {
+function ownMethod(site: Site | null, probe: SiteProbe | null, tildaReady: boolean, wordpress: boolean): ConnectMethod | null {
   if (!site) return null;
+  if (wordpress) return "wordpress";
   const engine = effectiveEngine(site, probe);
   const place = site.blog_place ?? null;
   const platform = platformOf(site.url) !== null;
@@ -78,7 +81,7 @@ export function blogAddress(site: Site | null, probe: SiteProbe | null): { url: 
 }
 
 /** Контекст для задания ИИ-агенту и ТЗ разработчику (connectPrompts.ts): только несекретные значения. */
-export function connectContext(site: Site, probe: SiteProbe | null, origin: string, tildaReady = false): ConnectContext {
+export function connectContext(site: Site, probe: SiteProbe | null, origin: string, tildaReady = false, wordpress = false): ConnectContext {
   const addr = blogAddress(site, probe);
   return {
     siteUrl: site.url,
@@ -86,7 +89,7 @@ export function connectContext(site: Site, probe: SiteProbe | null, origin: stri
     engine: effectiveEngine(site, probe),
     engineBy: engineSource(site, probe),
     generator: generatorOf(site, probe),
-    method: ownMethod(site, probe, tildaReady),
+    method: ownMethod(site, probe, tildaReady, wordpress),
     cabinetUrl: `${origin}/connect?step=access`,
   };
 }
@@ -175,6 +178,20 @@ export function autoLimits(pc: PublishConnection): string[] {
 
 /** Владение доменом подтверждено, а адрес блога не откроется (решение 1411): помеха видна сразу, подключать заново нечего. */
 export const blogBlocked = (pc: PublishConnection | null): boolean => pc?.fix === "blog_dns" || pc?.reason === "blog_address";
+
+/** Сайт на WordPress, а статьи пока идут в прежний блог на поддомене: доступ к самому сайту еще не выдан (№1206, замечание 54). */
+export const wordpressWaits = (site: Site | null, pc: PublishConnection | null): boolean =>
+  site?.engine === "wordpress" && pc?.kind === "blog" && (pc.state === "connected" || blogBlocked(pc));
+
+/** Новые статьи идут на сам сайт через WordPress, что бы ни отвечали раньше о блоге (site_target на сервере). */
+export const viaWordpress = (pc: PublishConnection | null): boolean => pc?.kind === "wordpress" && pc.reason !== "no_access";
+
+/** Статус, пока доступ WordPress не выдан: где статьи выходят сейчас и что изменится. */
+export function wordpressWaitsView(pc: PublishConnection): StatusView {
+  const limits = autoLimits(pc);
+  const host = pc.blog_host ? decodeHost(pc.blog_host) : "на поддомене";
+  return { tone: "warn", title: "Доступ к сайту не подключен", text: [limits.length ? `Место для статей сейчас: блог ${host}.` : `Сейчас статьи выходят в блоге ${host}.`, ...limits, "Чтобы новые статьи выходили на самом сайте, подключите WordPress."].join(" ") };
+}
 
 /** Статьи выходят сами: канал рабочий и ничто из autoLimits не мешает. */
 export const autoAvailable = (pc: PublishConnection): boolean => pc.state === "connected" && autoLimits(pc).length === 0;

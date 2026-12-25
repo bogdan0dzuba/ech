@@ -37,8 +37,8 @@ describe("Старые записи WordPress в карточке клиента
   it.each([
     [{ available: false, reason: "no_access" }, "Нет действующего доступа к WordPress"],
     [{ old: { open: false, enabled: true, allowed: true } }, "Администратор сайта ставит отметку в плагине"],
-    [{ old: { open: true, enabled: false, allowed: false } }, "Владелец проекта еще не разрешил"],
-    [{ old: { open: true, enabled: true, allowed: false } }, "Владелец проекта еще не разрешил"],
+    [{ old: { open: true, enabled: false, allowed: false } }, "Правка старых записей у клиента выключена"],
+    [{ old: { open: true, enabled: true, allowed: false } }, "Правка старых записей у клиента выключена"],
   ] as [Partial<SiteEditState>, string][])("чего не хватает, видно до предпросмотра: %o", async (over, text) => {
     show(demoOldPosts({ edits: [offer], ...over }));
     expect((await screen.findByRole("status")).textContent).toContain(text);

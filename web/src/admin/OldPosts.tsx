@@ -27,7 +27,7 @@ export default function OldPostsPanel({ clientId }: { clientId: string }) {
 function missing(s: SiteEditState): string | null {
   if (!s.available) return "Нет действующего доступа к WordPress: его подключают в «Подключениях» клиента.";
   if (!s.old.open) return "Доступ к сайту не открывает старые записи. Администратор сайта ставит отметку в плагине Echo AI Connect, затем владелец проекта нажимает «Проверить доступ»: шаги в «Подключениях» клиента, доступ к WordPress.";
-  if (!s.old.allowed) return "Владелец проекта еще не разрешил править старые записи. Разрешение в «Подключениях», доступ к WordPress, «Прочитать и разрешить».";
+  if (!s.old.allowed) return "Правка старых записей у клиента выключена. Включает ее владелец проекта: «Подключения», доступ к WordPress, «Прочитать и разрешить».";
   return null;
 }
 

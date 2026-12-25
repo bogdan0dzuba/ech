@@ -20,9 +20,9 @@ from test_page_edit import (
     approve,
     fresh,
     make_env,
+    only_the_button_decides,  # noqa: F401 - фикстура для всех тестов файла
     propose,
     slot,
-    told_only_about_articles,  # noqa: F401 - фикстура для всех тестов файла
 )
 from test_page_link_list import agree, listed, states, sweep
 from test_page_link_list import st as links  # noqa: F401

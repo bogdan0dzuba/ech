@@ -14,7 +14,7 @@ from test_page_improve import TITLE as NEW
 from test_page_improve import rows as rows_of
 from test_publisher import new_article, pub
 from test_site_edit import PLAIN, SITE, editor_for, refused
-from test_site_edit_old import OldSite, World
+from test_site_edit_old import OldSite, World, only_the_text_decides  # noqa: F401 - фикстура для всего файла
 
 from echo_api import echo_results, page_watch_gate
 from echo_api import improve_wp as iw

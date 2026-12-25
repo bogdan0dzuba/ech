@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from echo_api import page_edit as pe
 from echo_api import page_watch
 from echo_api import site_edit as se
-from echo_api.models import PageImprove, PageTask, Site, SiteEdit, SiteEditSetting, now
+from echo_api.models import PageImprove, PageTask, Site, SiteEdit, SiteEditSetting, WpCredential, now
 from echo_api.publishing import live_page, restore_guard
 from echo_api.publishing.page_links import page_id
 
@@ -65,11 +65,11 @@ def require_on(db: Session, client_id) -> Site:
         se._require_paid_edit(db, client_id)
         if restore_guard.held_readonly(db):
             raise se.Refused("restore_hold")
+        access = se._access_row(db, client_id, site)
+        if access is None:  # раньше разрешения: включенное отметкой в плагине без доступа выглядит выключенным
+            raise se.Refused("no_access")
         if not se.auto_allowed(db, site.id):
             raise se.Refused("auto_not_allowed")
-        access = se._access_row(db, client_id, site)
-        if access is None:
-            raise se.Refused("no_access")
         if not access.can_reconcile:
             raise se.Refused("no_right")
         return site
@@ -302,4 +302,6 @@ def lost(db: Session, site_id) -> set:
 
 
 def clients():
-    return select(SiteEditSetting.client_id).where(SiteEditSetting.old_version == se.OLD_VERSION)
+    """Кому открыты старые записи: кнопкой или отметкой в плагине. Можно ли править сейчас, решает require_on."""
+    return select(SiteEditSetting.client_id).where(SiteEditSetting.old_version == se.OLD_VERSION).union(
+        select(WpCredential.client_id).where(WpCredential.can_reconcile, WpCredential.status == "active"))

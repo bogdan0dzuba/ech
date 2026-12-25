@@ -14,9 +14,9 @@ from test_page_edit import (
     again,
     approve,
     make_env,
+    only_the_button_decides,  # noqa: F401 - фикстура для всех тестов файла
     propose,
     refused,
-    told_only_about_articles,  # noqa: F401 - фикстура для всех тестов файла
 )
 from test_page_merge import Env as MergeEnv
 from test_repo_reach import NOW, Repo, article, deleted, edited

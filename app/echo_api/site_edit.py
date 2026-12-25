@@ -21,14 +21,15 @@
 - Откат одной кнопкой: возвращает прежнее значение, только если поле все еще такое, каким сделали его мы.
 
 Старые записи сайта (Issue #1590, решение 1598): те же правка, сверка и возврат для записи, которую опубликовали не мы.
-Отличия: отдельное разрешение владельца со своей версией текста (OLD_VERSION); предлагает и согласует сотрудник Echo AI,
+Отличия: свое разрешение, это отметка «старые записи» в плагине при подключении (_old_by_access, решение 1639) или текст
+OLD_VERSION в кабинете, выключенное человеком само не включается; предлагает и согласует сотрудник Echo AI,
 запись находит по адресу; только post и publish, без пароля; перед каждой записью плагин на сайте подтверждает, что
 правка заголовка не вырежет часть текста (adapter.keeps_text). Такая правка: publication_id пуст.
 Только у старых записей есть третье поле, link: одна внутренняя ссылка в тексте (этап 2). Место подбирает
 сервер (publishing/wp_links.py), а вставляет и убирает ссылку плагин на сайте: сам текст мы не отправляем никогда.
 
 Без человека (Issue #1605, page_improve): заголовок слабой записи меняет и при нужде возвращает сам Echo AI. Признак
-auto, согласием служит нынешний текст разрешения (auto_allowed). Он касается и старых записей, и статей Echo AI на сайте;
+auto, согласием служит та же отметка или нынешний текст разрешения (auto_allowed). Он касается и старых записей, и статей Echo AI на сайте;
 пределы, сверка, плагин и защита чужих изменений те же, что у правок сотрудника.
 """
 import hashlib
@@ -75,7 +76,9 @@ log = logging.getLogger("echo_api.site_edit")
 
 # версия текста разрешения на старые записи (блок old-posts-text в web/src/oldPosts.ts): меняется вместе с текстом
 OLD_VERSION = "2026-12-24.3"
-OLD_VERSIONS = ("2026-12-24.2", OLD_VERSION)  # прежний текст действует в своем объеме: каждую правку согласует сотрудник
+# прежний текст сам по себе разрешал только правки с согласия сотрудника; с отметкой в плагине это не важно (_old_by_access)
+OLD_VERSIONS = ("2026-12-24.2", OLD_VERSION)
+NO_CHOICE = "none"  # доступ меняли, о старых записях человек не решал: действует отметка в плагине
 LINK = "link"  # поле правки: внутренняя ссылка в тексте старой записи
 LOCK_KEY = 365_001  # первый ключ advisory-блокировки (364_001, 55_001, 110_001, 55_202 заняты другими модулями)
 LIMITS = {"title": 200, "excerpt": 500}  # знаков в новом значении
@@ -370,13 +373,27 @@ def _reject_open(db: Session, client_id, site_id, user_id, reason: str, which) -
         _event(db, client_id, site_id, edit_id, "rejected", "ok", user_id=user_id, reason=reason)
 
 
+def _old_off(row: SiteEditSetting | None) -> bool:
+    """Правку старых записей выключил человек (или прежний код при смене доступа: он писал то же самое)."""
+    return row is not None and row.old_version is None and row.old_at is not None
+
+
+def _old_by_access(db: Session, site_id) -> bool:
+    """Включена вместе с подключением (решение 1639): в плагине на сайте стоит отметка «Разрешить Echo AI исправлять старые
+    записи». Ставит ее только администратор сайта, без нее WordPress такую правку не примет."""
+    site = db.get(Site, site_id)
+    row = _access_row(db, site.client_id, site) if site is not None and site.engine == "wordpress" else None
+    return row is not None and row.can_reconcile
+
+
 def old_enabled(db: Session, site_id) -> bool:
-    """Владелец разрешил править старые записи: принял нынешний или прежний текст."""
-    return db.scalar(select(SiteEditSetting.old_version).where(SiteEditSetting.site_id == site_id)) in OLD_VERSIONS
+    """Старые записи править можно: так подключен сайт или владелец принял нынешний или прежний текст."""
+    row = db.get(SiteEditSetting, site_id, populate_existing=True)
+    return not _old_off(row) and (_old_by_access(db, site_id) or row is not None and row.old_version in OLD_VERSIONS)
 
 
 def old_allowed(db: Session, site_id) -> bool:
-    """То же, и принявший до сих пор владеет проектом: новый владелец разрешает сам (как page_edit.staff_allowed)."""
+    """То же, но принятое кнопкой действует, пока принявший владеет проектом (как page_edit.staff_allowed)."""
     return _old_accepted(db, site_id, OLD_VERSIONS)
 
 
@@ -393,8 +410,11 @@ def _auto_on(db: Session, site_id) -> bool:
 
 def _old_accepted(db: Session, site_id, versions: tuple[str, ...]) -> bool:
     row = db.get(SiteEditSetting, site_id, populate_existing=True)
-    return (row is not None and row.old_version in versions and row.old_by is not None
-            and db.scalar(select(Membership.role).where(Membership.client_id == row.client_id,
+    if _old_off(row):
+        return False
+    return _old_by_access(db, site_id) or (
+        row is not None and row.old_version in versions and row.old_by is not None
+        and db.scalar(select(Membership.role).where(Membership.client_id == row.client_id,
                                                         Membership.user_id == row.old_by)) == "owner")
 
 
@@ -430,9 +450,14 @@ def set_old_permission(db: Session, *, client_id, site: Site | None, user_id, on
 
 
 def _drop_old(db: Session, client_id, site_id, user_id, reason: str) -> None:
-    row = db.get(SiteEditSetting, site_id, populate_existing=True)
-    if row is not None and row.old_version is not None:
-        row.old_version, row.old_by, row.old_at = None, user_id, now()
+    row, off = db.get(SiteEditSetting, site_id, populate_existing=True), reason == "permission_off"
+    was = row is not None and row.old_version in OLD_VERSIONS or off and old_enabled(db, site_id)
+    if row is None:
+        row = SiteEditSetting(site_id=site_id, client_id=client_id, enabled=False)
+        db.add(row)
+    if not _old_off(row):  # согласованное до этой даты больше не действует, даже если доступ вернут
+        row.old_version, row.old_by, row.old_at = None if off else NO_CHOICE, user_id, now()
+    if was:
         _event(db, client_id, site_id, None, "old_off", "ok", user_id=user_id, reason=reason)
     _reject_open(db, client_id, site_id, user_id, reason, or_(SiteEdit.publication_id.is_(None), SiteEdit.auto))
     from echo_api import page_improve  # page_improve -> site_edit: импорт на месте, без цикла
@@ -454,8 +479,7 @@ def _old_still_on(db: Session, edit: SiteEdit) -> bool:
     if not (_auto_on if edit.auto else old_allowed)(db, edit.site_id):
         return False
     row = db.get(SiteEditSetting, edit.site_id)
-    return (row is not None and row.old_at is not None and edit.approved_at is not None
-            and row.old_at <= edit.approved_at)
+    return edit.approved_at is not None and (row is None or row.old_at is None or row.old_at <= edit.approved_at)
 
 
 def on_site_changed(db: Session, client_id, site: Site, new_url: str, new_engine: str, user_id) -> bool:

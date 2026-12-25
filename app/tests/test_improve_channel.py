@@ -11,7 +11,7 @@ from test_page_edit import (
     TITLE,
     URL,
     main_file,
-    told_only_about_articles,  # noqa: F401 - фикстура для всех тестов файла
+    only_the_button_decides,  # noqa: F401 - фикстура для всех тестов файла
 )
 from test_page_improve import BODY, DESCRIPTION, OTHERS, ago, off, rows, st, step  # noqa: F401 - st это фикстура
 from test_service_hold import hold

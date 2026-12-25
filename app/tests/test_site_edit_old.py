@@ -76,6 +76,12 @@ class OldSite(EditSite):
         return answer
 
 
+@pytest.fixture(autouse=True)
+def only_the_text_decides(monkeypatch):
+    """Здесь решает принятый текст, отметка в плагине сама ничего не включает. Как включает: test_site_edit_default."""
+    monkeypatch.setattr(se, "_old_by_access", lambda db, site_id: False)
+
+
 @pytest.fixture
 def fake():
     return OldSite()

@@ -82,10 +82,9 @@ def st(db):
 
 
 @pytest.fixture(autouse=True)
-def told_only_about_articles(monkeypatch):
-    """Подключились с прежним текстом: он обещал сливать только статьи, поэтому здесь все решает кнопка. Правка,
-    которая включается вместе с подключением: test_page_edit_default."""
-    monkeypatch.setattr(repo_access, "PAGE_EDIT_CONSENTS", frozenset())
+def only_the_button_decides(monkeypatch):
+    """Здесь решает кнопка и ее тексты, подключение само ничего не включает. Как включает: test_page_edit_default."""
+    monkeypatch.setattr(pe, "_by_connection", lambda db, site_id: False)
 
 
 class Env:

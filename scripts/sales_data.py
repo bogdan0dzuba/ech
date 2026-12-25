@@ -10,7 +10,7 @@
   request --repo R --order N --out F   взять заказ из репозитория
   deliver --repo R --order N --json F  записать результат в main
 
-С --compare (решение __PR__): request добавляет к заказу ключ из YANDEX_AI_API_KEY, deliver пишет compare.json.
+С --compare (docs/CONTENT-REPO.md, раздел 6в): request добавляет к заказу ключ из YANDEX_AI_API_KEY, deliver пишет compare.json.
 """
 from __future__ import annotations
 

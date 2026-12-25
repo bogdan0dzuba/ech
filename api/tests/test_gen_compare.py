@@ -1,4 +1,4 @@
-"""Разовое сравнение ответов нейросети (решение __PR__): предел 60 руб., повтор без второй оплаты, разбор. Сети нет."""
+"""Разовое сравнение ответов нейросети (docs/CONTENT-REPO.md, раздел 6в): предел 60 руб., повтор без второй оплаты, разбор. Сети нет."""
 import contextlib
 import io
 import json
@@ -58,6 +58,7 @@ class CompareTests(unittest.TestCase):
         data = self.run_main()
         self.assertEqual((data['stop'], len(self.sent)), ([], 4))
         self.assertEqual(self.sent[:2], [(FLASH, 'Где купить стол?'), (FULL, 'Где купить стол?')])
+        self.assertEqual(self.sent[2:], [(FULL, 'Кто делает столы?'), (FLASH, 'Кто делает столы?')])
         self.assertEqual((self.body['max_tool_calls'], self.body['tools'], self.body['store'], self.body['max_output_tokens']),
                          (1, [{'type': 'web_search'}], False, 2000))
         row = data['compare'][0]
@@ -102,20 +103,21 @@ class CompareTests(unittest.TestCase):
         reserve = g.worst(FLASH, 'Где купить стол?')
         for code, spent in ((403, 0), (400, reserve), (429, 2 * reserve)):
             def refuse(body):
-                raise g.Refused(code, 'причина')
+                raise g.Refused(code, 'причина ' + KEY)
             self.answer = refuse
             data = self.run_main()
             self.assertEqual((data['stop'], data['spent'], data['error'], data['compare'][0]['state']),
-                             ([f'Нейросеть Алисы: HTTP {code}'], spent, 'причина', 'missing'))
+                             ([f'Нейросеть Алисы: HTTP {code}'], spent, 'причина ***', 'missing'))
         self.assertEqual(len(self.sent), 3)
 
     def test_server_error_is_not_repeated(self):
         def fail(body):
-            raise g.Refused(500, '')
+            raise g.Refused(500, 'сбой')
         self.answer = fail
-        self.assertEqual(self.run_main()['compare'][0]['state'], 'sent')
+        data = self.run_main()
+        self.assertEqual((data['compare'][0]['state'], data['error']), ('sent', 'сбой'))
         self.answer = lambda body: reply()
-        self.run_main()
+        self.assertEqual(self.run_main()['error'], '')
         self.assertEqual(self.sent.count((FLASH, 'Где купить стол?')), 1)
 
     def test_unparsed_reply_is_read_again_for_free(self):
@@ -128,6 +130,12 @@ class CompareTests(unittest.TestCase):
         with mock.patch.object(g, 'parse', return_value=fixed):
             self.assertEqual(self.run_main()['compare'][0]['text'], 'ок')
         self.assertEqual(self.sent.count((FLASH, 'Где купить стол?')), 1)
+
+    def test_ordinary_answers_fit_for_both_models(self):
+        questions = [f'Вопрос {i}?' for i in range(10)]
+        self.answer = lambda body: reply(15_000)
+        data = self.run_main(questions=questions)
+        self.assertEqual((data['stop'], len(self.sent)), ([], 20))
 
     def test_question_above_the_reserve_stops_for_good(self):
         self.answer = lambda body: reply(searches=9)
@@ -142,10 +150,16 @@ class CompareTests(unittest.TestCase):
         with mock.patch.object(g.sales_data, 'APPROVED', (g.ORDER, '2026-12-25-1')):  # новый отчет согласован, сравнение нет
             self.assertIn('не по формату', self.run_main(order='2026-12-25-1'))
         g.ic.state_dir()
-        for text in ('{', '[]', '{"ask": {"x": {}}}'):
+        for text in ('{', '[]', '{"ask": {"x": {}}}', '{"ask": {"x": {"cost": NaN}}}', '{"ask": {}, "refused": -5}'):
             (self.state / 'gen-compare.json').write_text(text, encoding='utf-8')
             self.assertIn('Файл сравнения поврежден', self.run_main())
         self.assertEqual(self.sent, [])
+
+    def test_odd_characters_do_not_break_delivery(self):
+        raw = reply(text='Мастер https://xn--e1aybc.xn--p1ai/a, https://столы.рф и https://a\ud800b.example \ud800')
+        answer = g.parse(raw)
+        json.dumps(answer, ensure_ascii=False).encode()
+        self.assertEqual(len(answer['sources']), 3)
 
     def test_two_runs_at_once(self):
         with mock.patch.object(g.ic, 'STATE', self.state), g.sales_data.alone():

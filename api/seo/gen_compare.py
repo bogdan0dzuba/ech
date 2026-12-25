@@ -1,4 +1,4 @@
-"""Разовое сравнение: ответы Alice AI LLM с поиском против дорогого gen/search на тех же вопросах (решение __PR__).
+"""Разовое сравнение: ответы Alice AI LLM с поиском против дорогого gen/search на тех же вопросах (docs/CONTENT-REPO.md, раздел 6в).
 Только стандартная библиотека. Запускает работа sales-data.yml (что собрать: compare): на stdin {order, key}, в stdout результат.
 
 Контракт (документация Yandex AI Studio, Responses API и инструмент Web Search; живьем не сверен): POST
@@ -8,7 +8,8 @@ https://ai.api.cloud.yandex.net/v1/responses, модель gpt://<каталог
 
 Деньги. Владелец согласовал до 60 руб. один раз. CAP считается за все время по файлу хода; он и есть журнал расхода, его
 не удаляют. До вызова в файл пишется резерв: самая высокая цена вопроса при полном окне модели. После ответа резерв
-заменяет цена по числу токенов из ответа. Неясный исход держит весь резерв и не повторяется.
+заменяет цена по числу токенов из ответа. Предел верен, пока сервис соблюдает max_tool_calls и окно модели: проверить это
+можно только после ответа, и первый вопрос дороже резерва останавливает сравнение насовсем. Неясный исход держит весь резерв и не повторяется.
 """
 import contextlib
 import http.client
@@ -33,6 +34,7 @@ MAX_SEARCHES = 1
 MAX_OUTPUT = 2000
 # имя: коп. за 1000 токенов на вход, токенов инструментов, на выход; окно модели
 MODELS = {'aliceai-llm-flash': (10, 2.5, 20, 65_536), 'aliceai-llm': (50, 13, 120, 131_072)}
+FLASH, FULL = MODELS
 MAX_REPLY = 2_000_000
 MAX_TEXT = 8000
 UNPAID = (401, 403)  # отказ авторизации: до модели запрос не дошел
@@ -83,7 +85,7 @@ def _http(body, key):
 
 
 def _count(value):
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10 ** 8
 
 
 def parse(raw):
@@ -106,7 +108,7 @@ def parse(raw):
     clean = CONTROL.sub('', '\n'.join(text)).encode('utf-8', 'replace').decode().strip()
     if not clean:
         raise ValueError('нет текста')
-    return {'text': clean[:MAX_TEXT], 'sources': [h for h in dict.fromkeys(hosts) if h], 'searches': searches,
+    return {'text': clean[:MAX_TEXT], 'sources': [h for h in dict.fromkeys(hosts) if h and h.isprintable()], 'searches': searches,
             'tokens': [usage['input_tokens'], usage['output_tokens']], 'status': str(reply.get('status'))[:20]}
 
 
@@ -119,17 +121,17 @@ class Progress(sales_data.Store):
         if self.path.exists():
             try:
                 self.data = json.loads(self.path.read_text(encoding='utf-8'))
-                self.spent()
+                if not all(_count(n) for n in [e['cost'] for e in self.data['ask'].values()] + [self.data.get('refused', 0)]):
+                    raise ValueError
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise ic.CheckError('Файл сравнения поврежден, платных запросов не было') from None
 
     def spent(self):
         return sum(e['cost'] for e in self.data['ask'].values()) + self.data.get('refused', 0)
 
-    def refuse(self, name, cost, body):
+    def refuse(self, name, cost):
         """Сервис отклонил запрос: спросить можно снова, но резерв остается в расходе, пока счет не сверен."""
         self.data['refused'] = self.data.get('refused', 0) + cost
-        self.data['error'] = body
         self.put('ask', name)
 
 
@@ -148,8 +150,9 @@ def settle(progress, name, model, question):
 def compare(questions, folder, key, progress, transport=_http):
     """Причина остановки или None. Первый сбой останавливает: контракт живьем не сверен."""
     held = None
-    for question in questions:
-        for model in MODELS:
+    # Первый вопрос дешевой модели проверяет контракт. Дальше основная: ее большой резерв к концу предела не поместился бы.
+    for model, asked in ((FLASH, questions[:1]), (FULL, questions), (FLASH, questions[1:])):
+        for question in asked:
             name = model + ' ' + question
             entry = progress.data['ask'].get(name)
             if entry and 'raw' in entry and entry['state'] != 'done':
@@ -170,9 +173,13 @@ def compare(questions, folder, key, progress, transport=_http):
             try:
                 raw = transport(body, key)
             except Refused as error:
+                progress.data['error'] = error.body.replace(key, '***')
                 if 400 <= error.code < 500:
-                    progress.refuse(name, 0 if error.code in UNPAID else reserve, error.body)
+                    progress.refuse(name, 0 if error.code in UNPAID else reserve)
+                else:
+                    progress.put('ask', name, **progress.data['ask'][name])
                 return str(error)
+            progress.data.pop('error', None)
             progress.put('ask', name, state='unparsed', cost=reserve, raw=raw)
             if reason := settle(progress, name, model, question):
                 return reason

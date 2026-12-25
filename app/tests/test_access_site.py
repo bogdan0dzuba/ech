@@ -791,8 +791,9 @@ def test_blog_record_when_tilda_is_connected(web, owner, phone, db, dns, place, 
     engine(db, owner, "tilda")
     token = issue(web, owner, WP_HOST)
     assert web.put("/api/blog", json={"host": "blog"}, headers=owner).status_code == 200
-    change(db, text("UPDATE site SET tilda_project_id = '1', tilda_feed_url = 'https://tilda.cc/projects/feeds/?projectid=1', "
-                    "blog_url = NULL, blog_place = %s WHERE client_id IN (SELECT client_id FROM client_blog)" % ("'%s'" % place if place else "NULL")))
+    change(db, text("UPDATE site SET tilda_project_id = '1', blog_url = NULL, blog_place = %s, "
+                    "tilda_feed_url = 'https://tilda.cc/projects/feeds/?projectid=1' "
+                    "WHERE client_id IN (SELECT client_id FROM client_blog)" % ("'%s'" % place if place else "NULL")))
     record = lambda: (seen(phone, token)["site"] or {}).get("dns")  # noqa: E731
     assert (record() is not None) is waits
     change(db, text("UPDATE client_blog SET verified_at = now(), verify_method = 'txt', dns_status = 'problem', "

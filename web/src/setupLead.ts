@@ -43,7 +43,7 @@ export function setupMatters(me: Me): boolean {
   const s = me.site;
   if (!s || yandex(me)?.status !== "connected") return false;
   const rights = webmasterRights(s);
-  return !s.metrika_counter_id || !s.webmaster_host_id || rights === "needs_confirm" || rights === "setup";
+  return !s.metrika_counter_id || !s.webmaster_host_id || rights === "needs_confirm" || rights === "setup" || rights === "checking";
 }
 
 /** Настройка этого сайта, если она идет или остановилась по сроку. Остановленное обслуживание и чужой ответ не в счет. */
@@ -75,6 +75,8 @@ export function webmasterLead(me: Me, s: SiteSetup | null): SetupLead | null {
   if (!going(me, s) || s.steps.webmaster) return null;
   const rights = webmasterRights(me.site);
   const added = Boolean(me.site?.webmaster_host_id);
+  // Яндекс уже проверяет код: итог настройка прочитает сама (№1206, замечание 56)
+  if (added && rights === "checking" && s.status === "active") return wait("Яндекс проверяет права на сайт, это обычно недолго. Итог узнаем сами");
   if (added && rights !== "needs_confirm" && rights !== "setup") return null;
   if (s.status === "expired") return act(setupLine("expired"), true);
   const ours = added ? "Сайт есть в Вебмастере, осталось подтвердить" : may(me, s, "webmaster_add", "webmaster:verify") ? "Сайт добавим в Вебмастер сами" : "Ищем сайт в Вебмастере";
@@ -94,6 +96,6 @@ export function setupLeads(me: Me, load: Loadable<SiteSetup | null> | undefined)
   if (!load || load.status === "failed" || !setupMatters(me)) return { metrika: null, webmaster: null };
   if (load.status === "ready") return { metrika: metrikaLead(me, load.data), webmaster: webmasterLead(me, load.data) };
   const rights = webmasterRights(me.site);
-  return { metrika: me.site?.metrika_counter_id ? null : "loading", webmaster: !me.site?.webmaster_host_id || rights === "needs_confirm" || rights === "setup" ? "loading" : null };
+  return { metrika: me.site?.metrika_counter_id ? null : "loading", webmaster: !me.site?.webmaster_host_id || rights === "needs_confirm" || rights === "setup" || rights === "checking" ? "loading" : null };
 }
 export const LEAD_LOADING = "Проверяем ход настройки сайта";

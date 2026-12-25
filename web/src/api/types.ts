@@ -4043,6 +4043,8 @@ export interface PublishConnection {
   tilda_ready?: boolean;
   /** Только при reason format_pending: чего ждет формат статьи. article: в репозитории нет ни одной статьи, адрес проверить не на чем. */
   format_wait?: FormatWait | null;
+  /** Имя работающего блога на поддомене, даже если новые статьи идут уже на сам сайт. null: такого блога нет. */
+  blog_host?: string | null;
 }
 /** Итог «Проверить подключение»: ran = живая проверка выполнилась; error: код, почему не выполнилась; problem: временный сбой. */
 export type PublishConnectionCheck = PublishConnection & {

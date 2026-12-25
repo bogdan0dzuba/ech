@@ -24,6 +24,8 @@
 (ECHO_TILDA_SERVER=on); нет, кабинет говорит, что в Тильду сами мы пока не публикуем, и главным действием предлагает
 блог на поддомене. `format_wait`: только при причине `format_pending`, чего ждет формат статьи (study, confirm, article,
 team, `repo_access.format_wait`): при confirm и article ход за клиентом, и «от вас ничего не нужно» было бы неправдой.
+`blog_host`: имя работающего блога на поддомене, куда бы ни шли новые статьи: сайт мог стать WordPress уже после блога
+(№1206, замечания 54 и 55).
 
 Правило честности: сохраненный адрес блога подключением не считается (раздел сайта без доступа = manual), подключено
 только то, что `site_target` признал рабочим. Кнопка «Проверить подключение» (`check`) перечитывает сохраненный доступ
@@ -114,6 +116,12 @@ def publisher_state(db: Session) -> str:
     return "on" if now() - last <= PUBLISHER_STALE else "off"
 
 
+def _blog_host(db: Session, client_id) -> str | None:
+    """Имя подтвержденного и включенного блога."""
+    row = blog_mod.get(db, client_id)
+    return row.host if row is not None and row.enabled and row.verified_at is not None else None
+
+
 def _checkable(db: Session, client_id, site: Site | None, kind: str | None) -> bool:
     """Есть ли что проверять кнопкой «Проверить подключение»: тот же выбор, что у check(); без сохраненного доступа
     кнопку не показываем (поручение владельца 18.12, пункт 5: не «Проверять нечего»)."""
@@ -164,7 +172,8 @@ def status(db: Session, client_id, publisher: str | None = None) -> dict:
     if site is None:
         return {"state": "action_required", "kind": None, "reason": "no_site", "fix": "no_site", "handoff": None,
                 "handoff_at": None, "blog_place": None, "blog_url": None, "publisher": publisher, "merge": None,
-                "checkable": False, "tilda_ready": get_settings().tilda_server, "format_wait": None}
+                "checkable": False, "tilda_ready": get_settings().tilda_server, "format_wait": None,
+                "blog_host": None}
     target = site_target(db, client_id)
     kind, reason = target["kind"], target["reason"]
     fix = None
@@ -195,6 +204,7 @@ def status(db: Session, client_id, publisher: str | None = None) -> dict:
             "handoff_at": _iso(site.publish_handoff_at), "blog_place": site.blog_place, "blog_url": site.blog_url,
             "publisher": publisher, "merge": _merge(db, client_id, kind),
             "checkable": _checkable(db, client_id, site, kind), "tilda_ready": get_settings().tilda_server,
+            "blog_host": _blog_host(db, client_id),
             "format_wait": (repo_access.format_wait(repo_access.get(db, client_id))
                             if reason == "format_pending" else None)}
 

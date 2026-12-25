@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { Engine, PublishConnection, PublishHandoff, SiteProbe } from "../api/types";
 import { useMe, useSession } from "../auth/session";
-import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, blogBlocked, checkNote, connectContext, effectiveEngine, engineSource, formatNeedsYou, leadText, primaryAction, statusView, type Tone } from "../blogConnect";
+import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, blogBlocked, checkNote, connectContext, effectiveEngine, engineSource, formatNeedsYou, leadText, primaryAction, statusView, type Tone, viaWordpress, wordpressWaits, wordpressWaitsView } from "../blogConnect";
 import { placeHint } from "../blogPlace";
 import { agentConnectPrompt, developerSpec, HANDOFF_NO_LINK, handoffLink, selfSteps } from "../connectPrompts";
 import { githubChoosePending } from "../connectReturn";
@@ -149,13 +149,15 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
     if ((method === "github_app" && githubChoosePending()) || (method === "wordpress" && params.get("wordpress"))) setPanel("auto");
   }, [method, params]);
 
-  const shown = site && pc ? statusView(pc, Date.now(), effectiveEngine(site, probe), platformOf(site.url)) : null;
+  const wpWaits = wordpressWaits(site ?? null, pc);
+  const shown = site && pc ? wpWaits && pc.state === "connected" ? wordpressWaitsView(pc) : statusView(pc, Date.now(), effectiveEngine(site, probe), platformOf(site.url)) : null;
   const shownTitle = shown?.title ?? (loadError ? "Нет данных" : null);
   const shownTone = shown ? BADGE[shown.tone] : undefined;
   useEffect(() => onStatus?.(shownTitle ? { title: shownTitle, tone: shownTone } : null), [onStatus, shownTitle, shownTone]);
 
   if (!site) return null;
 
+  const toWordpress = viaWordpress(pc);
   const addr = blogAddress(site, probe);
   const ctx = connectContext(site, probe, window.location.origin, tildaReady);
   const devLink = handoffLink(window.location.origin, ctx, "dev");
@@ -357,6 +359,9 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
         </div>
       )}
 
+      {/* в списке это «Доступ к сайту: подключить», поэтому шаги WordPress видны сразу, а не в свернутом разделе */}
+      {wpWaits && <WordPressAccess onChange={wordpressChanged} />}
+
       {/* проверять есть что, только когда доступ сохранен (пункт 5): иначе кнопки нет, а не ответ «проверять нечего» */}
       {owner && pc?.checkable && (
         <div className="row">
@@ -395,12 +400,12 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
               </ol>
             </div>
           )}
-          <BlogPlaceQuestion connected={pc?.kind === "blog" && (pc.state === "connected" || blocked)} />
+          <BlogPlaceQuestion wordpress={toWordpress} connected={pc?.kind === "blog" && (pc.state === "connected" || blocked)} />
           {(panel !== "auto" || method !== "github_app") && <RepoAccess hideWhenNone={method !== "github_app"} onChange={load} />}
-          {(panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess onChange={wordpressChanged} />}
+          {!wpWaits && (panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess onChange={wordpressChanged} />}
           {site.blog_place === "path" && <BlogCard onlyIfEnabled onChange={load} />}
           {/* на адресе платформы карточка нужна, только чтобы выключить начатый раньше блог */}
-          {!blocked && !cardInPanel && (!platform || (pc?.kind === "blog" && pc.checkable)) && (site.blog_place === "subdomain" || site.blog_place === "none") && <BlogCard onChange={load} />}
+          {!blocked && !cardInPanel && (!platform || (pc?.kind === "blog" && pc.checkable)) && (site.blog_place === "subdomain" || site.blog_place === "none") && (!toWordpress || pc?.blog_host) && <BlogCard past={toWordpress} onChange={load} />}
           {pc && !autoAvailable(pc) && (
             <div className="stack" style={{ gap: 4 }} data-manual-publishing>
               <b className="small">Ручная публикация</b>

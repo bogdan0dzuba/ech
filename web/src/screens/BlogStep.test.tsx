@@ -119,6 +119,35 @@ function visibleText(): string {
 describe("шаг «Блог»: экран «Подключение блога»", () => {
   beforeEach(() => window.localStorage.clear());
 
+  describe("блог на поддомене работал, потом сайт стал WordPress (№1206, замечания 54 и 55)", () => {
+    const wp = meWith("wordpress", "subdomain");
+    const readyBlog = blogView({ configured: true, enabled: true, state: "ready", host: "blog.ventprom.example", ownership: { verified: true, verified_at: null, method: "txt" } });
+    const blogNow = pc({ state: "connected", reason: null, fix: null, blog_place: "subdomain", publisher: "on", checkable: true, blog_host: "blog.ventprom.example" });
+
+    it("доступа еще нет: шаги WordPress видны сразу, сказано, где статьи сейчас", async () => {
+      await show(wp, "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(blogNow), getBlog: vi.fn().mockResolvedValue(readyBlog) });
+      await screen.findByText(/Сейчас статьи выходят в блоге blog\.ventprom\.example/);
+      await screen.findByRole("heading", { name: /WordPress/ });
+      expect(visibleText()).toMatch(/WordPress/);
+      expect(visibleText()).toContain("Доступ к сайту не подключен");
+      expect(visibleText()).not.toContain("Автопубликация доступна");
+      expect(screen.getAllByRole("heading", { name: /WordPress/ })).toHaveLength(1);
+      expect(document.querySelector("[data-blog-more]")!.textContent).toContain("Статьи выходят: в блоге на поддомене");
+    });
+
+    it("доступ выдан: место одно, сайт; прежний блог назван прежним", async () => {
+      await show(wp, "/connect?step=access", {
+        getPublishConnection: vi.fn().mockResolvedValue({ ...blogNow, kind: "wordpress" }),
+        getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }), getBlog: vi.fn().mockResolvedValue({ ...readyBlog, records: { cname: { type: "CNAME", name: "blog", value: "x" }, a: { type: "A", name: "blog", value: "1.1.1.1" }, txt: { type: "TXT", name: "t", value: "y" } } }),
+      });
+      await screen.findByText(/Новые статьи выходят на самом сайте/);
+      const all = document.querySelector("[data-blog-connect]")!.textContent!;
+      expect(all).toContain("Статьи выходят: на вашем сайте, через WordPress");
+      expect(all).not.toContain("в блоге на поддомене вашего домена");
+      expect(all).not.toContain("открывается с выхода первой статьи");
+    });
+  });
+
   it("сайт как у Лиды (Astro, раздел /blog/ найден): адрес, «Мы нашли блог», главное действие «Подключить через GitHub», без технических слов", async () => {
     await show(meWith("unknown", null), "/connect?step=access", { getProbe: vi.fn().mockResolvedValue(astroProbe) });
     await screen.findByRole("heading", { name: "Подключение блога" });

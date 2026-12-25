@@ -58,7 +58,7 @@ function wantedRows(view: BlogView) {
  * у каждой записи), как проверить и что делать, если не вышло. Сверху блок «Скопировать задание» с тем же содержимым
  * текстом-заданием. Значения только из ответа API; проверка DNS по кнопке, а после первой проверки и сама (Issue #499).
  */
-function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; access: ProviderAccess; owner: boolean; busy: string | null; onCheck: () => void }) {
+function DnsSteps({ view, access, owner, busy, past, onCheck }: { view: BlogView; past: boolean; access: ProviderAccess; owner: boolean; busy: string | null; onCheck: () => void }) {
   const wanted = wantedRows(view);
   const zone = zoneFor(view.host, access.kind === "provider" ? access.zone : null, view.site_url);
   const rows = guideRecords(wanted.rows, zone);
@@ -146,7 +146,9 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
     return (
       <div className="stack">
         <Banner kind="info">
-          Домен подтвержден. Статьи выкладываем мы, блог по адресу https://{view.host}/ открывается с выхода первой статьи. Ссылку «Блог» на основной сайт добавляйте, когда эта страница открывается.
+          {past
+            ? `Новые статьи выходят на самом сайте. Те, что уже вышли в блоге https://${view.host}/, остаются там, пока блог включен.`
+            : `Домен подтвержден. Статьи выкладываем мы, блог по адресу https://${view.host}/ открывается с выхода первой статьи. Ссылку «Блог» на основной сайт добавляйте, когда эта страница открывается.`}
         </Banner>
         <details className="small">
           <summary>Записи домена</summary>
@@ -196,7 +198,7 @@ const CHECK_LIMIT_MS = 11_000; // предел сервера: проверка 
  * публикатор ждет (place_conflict), а не ставит статью на два адреса.
  * onChange: карточка сохранила или проверила блог, статус подключения над ней надо перечитать.
  */
-export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: boolean; onChange?: () => void } = {}) {
+export function BlogCard({ onlyIfEnabled = false, past = false, onChange }: { onlyIfEnabled?: boolean; past?: boolean; onChange?: () => void } = {}) {
   const api = useApi();
   const me = useMe();
   const { refreshQuiet } = useSession();
@@ -535,7 +537,7 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
           {access.kind === "platform" && <ProviderGuide access={access} />}
 
           {active && view.records && access.kind !== "platform" && (
-            <DnsSteps view={view} access={access} owner={owner} busy={busy} onCheck={() => void run("check", checkByButton)} />
+            <DnsSteps view={view} access={access} owner={owner} busy={busy} past={past} onCheck={() => void run("check", checkByButton)} />
           )}
 
           {view.state === "disabled" && <Banner kind="info">Блог выключен. Чтобы подключить его снова, нажмите «Подключить блог» и добавьте записи заново.</Banner>}

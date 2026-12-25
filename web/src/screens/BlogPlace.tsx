@@ -14,7 +14,7 @@ import { withContact } from "../ui/contact";
  * предлагаем. Подсказка берется из последней проверки сайта (блог найден в разделе, на поддомене или не найден) и
  * только отмечает вариант: сохраняет его клиент. Ответ сохранен: короткая строка и «Изменить».
  */
-export function BlogPlaceQuestion({ connected = false }: { connected?: boolean } = {}) {
+export function BlogPlaceQuestion({ connected = false, wordpress = false }: { connected?: boolean; wordpress?: boolean } = {}) {
   const api = useApi();
   const me = useMe();
   const { refresh } = useSession();
@@ -77,6 +77,15 @@ export function BlogPlaceQuestion({ connected = false }: { connected?: boolean }
     } finally {
       setBusy(false);
     }
+  }
+
+  // Место выбрал доступ WordPress: ответ про блог его не меняет, поэтому и не спрашиваем (№1206)
+  if (wordpress && saved !== "path") {
+    return (
+      <p style={{ margin: 0 }} data-blog-place="wordpress">
+        Статьи выходят: <b>{placeSummary(site, connected, true)}</b>
+      </p>
+    );
   }
 
   if (!editing && saved) {

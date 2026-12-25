@@ -40,6 +40,7 @@ from echo_api.auth_routes import _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import Client, Membership, Site
+from echo_api.publishing.live import site_target
 from echo_api.wp_routes import BeginError, begin, drop_issued, outcome
 
 log = logging.getLogger("echo_api.access")
@@ -301,20 +302,27 @@ DNS_RECORD = ("a_missing", "a_wrong", "cname_present")  # в этих случа
 
 
 def _dns(db, client_id, data) -> dict | None:
-    """Запись домена для блога на поддомене: его завел сотрудник в кабинете или «Запросить доступы» (решение 1446)."""
+    """Запись домена для блога на поддомене: его завел сотрудник в кабинете или «Запросить доступы» (решение 1446).
+    Статьи идут на сам сайт: блог местом статей не называем и новых записей для него не просим. Прежний блог, который
+    из-за записи не открывается, остается: в нем уже могут быть статьи."""
     row, site = blog.get(db, client_id), site_setup.site_of(db, client_id)
     if row is None or not row.enabled or site.blog_place == "path" or blog.issues(row, site):
         return None
+    target = site_target(db, client_id)  # туда же отправит статьи публикатор
+    elsewhere = target["kind"] != "blog" and target["reason"] != "no_access"
     names = {"host": row.host, "name": invites.readable(row.host)}
     found, extra = blog.view(row, site), {}
     if row.verified_at is None:
+        if elsewhere:
+            return None
         kinds = ["cname"] if found["primary_records"] == "cname" else ["a", "txt"]
     else:  # владение подтверждено и второй раз не спрашивается, но без рабочего адреса блог не откроется
         if row.dns_status == "ok":
-            return {"status": "done", **names}
+            return {"status": "done", **names} if target["ready"] and not elsewhere else None
         problems = [p for p in DNS_FIX if p in (row.dns_problems or ())]
         if not problems:
-            return {"status": "wait", **names}  # резолверы не ответили или чинить нам
+            # резолверы не ответили или чинить нам
+            return None if elsewhere else {"status": "wait", **names}
         extra = {"fix": [DNS_FIX[p] for p in problems]}
         kinds = ["cname" if row.verify_method == "cname" else "a"] if set(problems) & set(DNS_RECORD) else []
     tail = "." + blog.site_domain(site.url)

@@ -445,8 +445,8 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
     """(выгрузка текстов статей блога клиента, код). 0: блог готов (state ready); 3: выгружать нечего (не готов,
     выключен, нет клиента или блога: причина в reason). Только статьи `blog_export_rows` (в блоге или ждут живой
     проверки) с html, чей хеш совпал с хешем при импорте (как перед отправкой у публикатора); несовпавшие
-    не выгружаются, их число в `skipped`. Дата статьи: день календаря (`date` файла) по Москве, без нее день
-    начала попытки публикации."""
+    не выгружаются, их число в `skipped`. Дата статьи: день, когда она вышла, по Москве, как в кабинете; пока живой
+    проверки не было, день отправки. День календаря (`date` файла) не годится: статья могла выйти позже него."""
     from echo_api.publishing.marker import sha256_text
     from echo_api.publishing.publisher import blog_export_rows
 
@@ -463,8 +463,8 @@ def articles(db: Session, slug: str) -> tuple[dict, int]:
             skipped += 1  # текст в базе изменен мимо импорта: не согласованная версия, в блог не идет
             continue
         items.append({"slug": art.slug, "title": art.title, "description": art.meta_description or "",
-                      "date": _moscow_day(art.publish_after) or _moscow_day(pub.attempt_started_at)
-                      or _moscow_day(pub.published_at),
+                      "date": _moscow_day(pub.published_at) or _moscow_day(pub.attempt_started_at)
+                      or _moscow_day(art.publish_after),
                       "html": art.html, "sha256": art.content_sha256})
     return {"schema": 1, "state": "ready", "client_id": client.slug, "items": items, "skipped": skipped}, 0
 

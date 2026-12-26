@@ -112,6 +112,18 @@ describe("закрытые разделы админки", () => {
     await waitFor(() => expect(api.listPaymentClients).toHaveBeenCalled());
   });
 
+  it("ссылка «Регистрация» из «Настроек» прокручивает к карточке в «Команде»", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      await open("/admin/team#registration", "super_admin", []);
+      await waitFor(() => expect(scroll).toHaveBeenCalled());
+      expect((scroll.mock.contexts[0] as HTMLElement).getAttribute("aria-labelledby")).toBe("t-signup-h");
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
   it("ключи ИИ открыты админу с ai_keys", async () => {
     const api = await open("/admin/ai-keys", "admin", ["ai_keys"]);
     await screen.findByRole("heading", { name: "Ключи ИИ" });

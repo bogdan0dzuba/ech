@@ -546,7 +546,7 @@ export default function Team() {
       </section>
 
       {signup && (
-        <section ref={signupRef} className="card stack" aria-labelledby="t-signup-h">
+        <section ref={signupRef} className="card stack page-anchor" aria-labelledby="t-signup-h">
           <div className="panel-title" style={{ marginBottom: 0 }}>
             <h2 id="t-signup-h">Регистрация</h2>
           </div>

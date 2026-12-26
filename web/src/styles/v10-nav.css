@@ -133,6 +133,8 @@
 /* Ссылка на раздел, из которого открыт экран управления. */
 .page-crumb { justify-self: start; font-size: 14px; }
 .v10-demo { justify-self: end; }
+/* Карточка, к которой ведет ссылка из «Настроек»: заголовок не уходит под шапку, на узком экране она выше. */
+.page-anchor { scroll-margin-top: 150px; }
 /* Пять разделов управления помещаются на телефоне от 390 px, на узком меню прокручивается. */
 @media (max-width: 620px) {
   .v10-managed .v10-header .v10-nav { gap: 0; justify-content: space-between; }

@@ -110,7 +110,7 @@ describe("меню управления (Issue #1671)", () => {
   });
 
   it.each([
-    ["/admin/leads", "Продажи"], ["/admin/site-audit", "Продажи"], ["/admin/telegram-bot", "Настройки"], ["/admin/audit", "Настройки"],
+    ["/admin/leads", "Продажи"], ["/admin/site-audit", "Продажи"], ["/admin/telegram-bot", "Настройки"], ["/admin/vk-key", "Настройки"], ["/admin/audit", "Настройки"],
     ["/admin/security", "Настройки"], ["/admin/settings", "Настройки"], ["/admin/finance/tariffs", "Финансы"], ["/admin/team", "Команда"],
   ])("на %s подсвечен пункт «%s»", async (path, label) => {
     await show("super_admin", [], undefined, path);

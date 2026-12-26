@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -12,14 +12,18 @@ const me = (role: Me["platform_role"], sections: string[], client = "c"): Me => 
   platform_role: role, membership_role: "owner", admin_sections: sections, connections: [], site: null,
 });
 
-async function show(who: Me, path = "/admin/settings") {
+function draw(who: Me, path: string, more: Record<string, unknown> = {}) {
   render(
-    <ApiProvider api={{ me: vi.fn().mockResolvedValue(who), listTariffs: vi.fn().mockResolvedValue([]), getReceipts: vi.fn(() => new Promise(() => {})) } as unknown as Api}>
+    <ApiProvider api={{ me: vi.fn().mockResolvedValue(who), listTariffs: vi.fn().mockResolvedValue([]), getReceipts: vi.fn(() => new Promise(() => {})), ...more } as unknown as Api}>
       <SessionProvider><MemoryRouter initialEntries={[path]}><Routes>
         <Route element={<RequireAuth />}><Route path="admin/*" element={<AdminApp />} /></Route>
       </Routes></MemoryRouter></SessionProvider>
     </ApiProvider>,
   );
+}
+
+async function show(who: Me, path = "/admin/settings", more: Record<string, unknown> = {}) {
+  draw(who, path, more);
   return (await screen.findAllByRole("link")).map((x) => [x.textContent, x.getAttribute("href")]);
 }
 
@@ -51,5 +55,20 @@ describe("«Настройки» управления (Issue #1671)", () => {
     [["clients", "receipts"], "/admin/finance/receipts", "← Клиенты", "/admin/clients"],
   ])("%s: с %s есть путь назад", async (sections, path, label, to) => {
     expect((await show(me("admin", sections), path))[0]).toEqual([label, to]);
+  });
+
+  it("«Продажи»: заявки и аудит ссылаются друг на друга, только если открыты оба", async () => {
+    const audit = { listAuditLeads: vi.fn(() => new Promise(() => {})), getSales: vi.fn(() => new Promise(() => {})) };
+    expect(await show(me("admin", ["clients", "leads"]), "/admin/leads", audit)).toContainEqual(["Аудит для продаж", "/admin/site-audit"]);
+    cleanup();
+    expect((await show(me("admin", ["clients", "leads"]), "/admin/site-audit", audit))[0]).toEqual(["← Продажи", "/admin/leads"]);
+    cleanup();
+    draw(me("admin", ["leads"]), "/admin/leads", audit);
+    expect(await screen.findByRole("heading", { name: "Заявки аудита" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Аудит для продаж" })).toBeNull();
+    cleanup();
+    draw(me("admin", ["clients"]), "/admin/site-audit", audit);
+    expect(await screen.findByRole("heading", { level: 1, name: "Аудит для продаж" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "← Продажи" })).toBeNull();
   });
 });

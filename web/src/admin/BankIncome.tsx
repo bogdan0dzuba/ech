@@ -136,7 +136,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   const on = feed?.configured === true && feed.linked;
   const showForm = feed !== null && (!feed.configured || editing);
   return (
-    <section ref={root} className="card stack" aria-labelledby="bi-h">
+    <section ref={root} className="card stack page-anchor" aria-labelledby="bi-h">
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id="bi-h">Приходы на счет</h2>
         {feed && <Badge tone={problem ? "crit" : on ? "ok" : undefined}>{problem ? "Есть ошибка" : on ? "Включены" : "Не подключены"}</Badge>}

@@ -106,7 +106,7 @@ export default function BriefPublicPanel({ clientId, onClose }: { clientId: stri
       {(v.approved || (v.ready && !v.deletion_pending)) && (
         <p className="small">
           {v.approved
-            ? `Одобрены ${v.approved_at ? fmtDate(v.approved_at) : ""}. ${v.deletion_pending || !v.ready ? "" : v.exported_at && !changed ? "По ним пишутся статьи." : "Уходят автору статей сами, обычно в течение часа."}`
+            ? `Одобрены ${v.approved_at ? fmtDate(v.approved_at) : ""}. ${v.deletion_pending ? "" : v.exported_at && !changed ? "По ним пишутся статьи." : !v.ready ? "" : "Уходят автору статей сами, обычно в течение часа."}`
             : "По этому тексту автор будет писать статьи. Одобряя, вы разрешаете передать текст автору за пределы России. Проверьте, что в нем нет имен людей, чужих компаний и адресов."}
           {changed && " Пока статьи пишутся по прежней версии."}
         </p>

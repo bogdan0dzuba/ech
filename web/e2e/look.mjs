@@ -109,7 +109,7 @@ async function briefReview({ page, check, go, start, noOverflow, noYo }) {
   await page.getByRole("heading", { name: "Сведения о компании" }).waitFor();
   const approve = page.getByRole("button", { name: "Одобрить", exact: true });
   check((await approve.count()) === 0, "пока текст закрыт, одобрить нельзя");
-  check((await page.getByRole("combobox", { name: "Метка" }).count()) === 0, "остальной карточки на экране нет");
+  check((await page.getByRole("button", { name: /^Метка и архив/ }).count()) === 0, "остальной карточки на экране нет");
   await page.getByRole("button", { name: "Прочитать и одобрить" }).click();
   check(await page.getByLabel("Текст о компании").isVisible(), "текст открыт");
   for (const text of await page.evaluate(oddLook)) check(false, `проверка сведений: ${text}`);
@@ -119,7 +119,7 @@ async function briefReview({ page, check, go, start, noOverflow, noYo }) {
   await page.getByText(/Уходят автору статей сами/).waitFor();
   check((await approve.count()) === 0, "одобренное второй раз не просим");
   await page.getByRole("button", { name: "Карточка клиента" }).click();
-  await page.getByRole("combobox", { name: "Метка" }).waitFor();
+  await page.getByRole("button", { name: /^Метка и архив/ }).waitFor();
 }
 
 export const lookScenarios = {

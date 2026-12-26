@@ -127,6 +127,7 @@ it("после удаления источника позволяет тольк
 /** Сводка сайта, как ее отдает сервер вместе со строкой. */
 const summary = (id: string, over = {}) => ({ id, group: "run", next: { code: "ok" }, services: { yandex: "on", google: "off", site: "on", telegram: "off", vk: "off" }, package: null, visits: null, report: { sent_at: null, problem: null, auto: true, connected: true }, ...over });
 const project = (id: string, over = {}) => ({ id, name: id, slug: id, role: "owner", site_url: `https://${id}.example`, current: false, ...over });
+const dup = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, slug: `c-${id}`, created_at: "2026-12-09T00:00:00Z", owner: { login_methods: ["yandex"], is_staff: true, email_state: "no_email", members: 1, last_activity_at: null }, stage: "connecting", sources: { metrika: "problem", webmaster: "ok", gsc: "ok", ga4: "off" }, publish: "action_required", plan: null, history_days: 90, articles: 0, published: 0, brief: true, site_off: false, ...over });
 const line = async (site: string) => within(await screen.findByRole("article", { name: `Сайт ${site}` }));
 /** Строка с раскрытым «Еще». */
 const more = async (site: string) => {
@@ -922,9 +923,26 @@ describe("Клиенты: владелец, почта, контакт и дуб
     expect(screen.queryByRole("checkbox", { name: /Возможные дубли/ })).toBeNull();
   });
 
+  it("ссылка на дубль прокручивает к нему, когда карточка загрузилась; без якоря страница остается сверху", async () => {
+    const scroll = vi.fn(function (this: Element) { return this.id; });
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll as unknown as typeof before;
+    try {
+      const api = { getClientOverview: vi.fn().mockResolvedValue(card(item("7"), { duplicates: [dup("7"), dup("8")] })) };
+      const { unmount } = mount(api, "/admin/clients/7");
+      await screen.findByText("Возможный дубль");
+      expect(scroll).not.toHaveBeenCalled();
+      unmount();
+      mount(api, "/admin/clients/7#dups");
+      await screen.findByText("Возможный дубль");
+      expect(scroll.mock.results.map((r) => r.value)).toEqual(["dups"]);
+    } finally {
+      Element.prototype.scrollIntoView = before;
+    }
+  });
+
   it("карточка: сравнение дублей фактами и порядок решения без удаления", async () => {
     const row = item("41", { duplicates: ["42"] });
-    const dup = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, slug: `c-${id}`, created_at: "2026-12-09T00:00:00Z", owner: { login_methods: ["yandex"], is_staff: true, email_state: "no_email", members: 1, last_activity_at: null }, stage: "connecting", sources: { metrika: "problem", webmaster: "ok", gsc: "ok", ga4: "off" }, publish: "action_required", plan: null, history_days: 90, articles: 0, published: 0, brief: true, site_off: false, ...over });
     openCard(row, {}, { duplicates: [dup("41"), dup("42", { owner: null, history_days: 3, brief: false })] });
     const table = await screen.findByRole("table", { name: "Сравнение клиентов с одним сайтом" });
     expect(within(table).getByText("Дней истории чисел: 90")).toBeTruthy();

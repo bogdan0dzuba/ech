@@ -2538,6 +2538,7 @@ export const scenarios = {
     await go("/admin/clients/c2?mock=admin&mock_login=1&mock_domain_move=1");
     const panel = page.getByRole("region", { name: "Переход на другой домен" });
     const button = (name) => panel.getByRole("button", { name, exact: true });
+    await page.getByText("Техническое", { exact: true }).click();
     await button("Сменить домен").click();
     await panel.getByRole("combobox").selectOption("relocation");
     await panel.getByLabel("Новый домен").fill("www.ventprom.example");
@@ -2593,11 +2594,11 @@ export const scenarios = {
   },
 
   async projectHandoff({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/admin/clients/c2?mock=admin&mock_login=1");
+    await go("/admin/clients/c1?mock=admin&mock_login=1");
+    await page.getByRole("button", { name: "Передать сотруднику echo-ai.tech" }).click();
     const panel = page.getByRole("region", { name: "Передача проекта" });
     const button = (name) => panel.getByRole("button", { name, exact: true });
     await panel.getByText("Проект ведет Ольга (olga)").waitFor();
-    await button("Передать другому сотруднику").click();
     check(await button("Проверить и передать").isDisabled(), "без выбора сотрудника передать нельзя");
     await panel.getByLabel("Кому передать").selectOption({ label: "Анна (anna)" });
     await button("Проверить и передать").click();

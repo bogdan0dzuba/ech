@@ -1,4 +1,4 @@
-"""Приходы на счет компании в личный Telegram (Issue #1595). Поддельные банк и Telegram, без сети."""
+"""Приходы на счет компании в Telegram (Issue #1595). Поддельные банк и Telegram, без сети."""
 import hashlib
 import http.client
 import json
@@ -16,9 +16,11 @@ from helpers import sign_in
 from notify_support import (
     HEADERS,
     TOKEN,
+    channel_post,
     configure_bot,
     fail,
     group_msg,
+    make_client,
     make_user,
     member_update,
     post_update,
@@ -27,7 +29,17 @@ from notify_support import (
 )
 from sqlalchemy import select, text, update
 
-from echo_api import admin_bank_routes, admin_routes, alerts, backup_check, bank_api, bank_ca, bank_income, rewrap
+from echo_api import (
+    admin_bank_routes,
+    admin_routes,
+    alerts,
+    backup_check,
+    bank_api,
+    bank_ca,
+    bank_income,
+    rewrap,
+    tg_channel,
+)
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AppUser, BankFeed, BankIncomeSeen, now
@@ -1156,11 +1168,12 @@ def test_screen_flow(admin, db, tg):
     assert r.status_code == 200 and [a["last4"] for a in r.json()["accounts"]] == ["1111", "2222"]
     assert BANK_TOKEN not in r.text and RS not in r.text
     code = admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
-    # в группе код не гасится: суммы увидели бы посторонние
-    assert "не подошел" in post_update(admin, group_msg(1, "/start " + code, chat_id=-5)).json()["text"]
+    post_update(admin, channel_post(1, "/start " + code))  # канал видят посторонние: код не гасится
+    assert admin.get(URL).json()["linked"] is False
     assert "поступлениях" in post_update(admin, private_msg(2, "/start " + code, chat_id=5)).json()["text"]
     assert "не подошел" in post_update(admin, private_msg(3, "/start " + code, chat_id=6)).json()["text"]
-    assert admin.get(URL).json()["linked"] is True
+    seen = admin.get(URL).json()
+    assert (seen["linked"], seen["group"], seen["topic"]) == (True, False, None)
     assert admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True}
     assert admin.patch(URL, json={"show_payer": True}, headers=HEADERS).json()["show_payer"] is True
     assert "поступлениях" in post_update(admin, private_msg(7, "/status", chat_id=5)).json()["text"]
@@ -1181,12 +1194,19 @@ def test_screen_flow(admin, db, tg):
 
 def test_previous_chat_is_told_about_the_move(admin, monkeypatch):
     told = []
-    monkeypatch.setattr(alerts, "send_async_to", lambda chat, body: told.append((chat, body)))
+    monkeypatch.setattr(alerts, "send_async_to", lambda *args: told.append(args))
     put_token(admin)
     for uid, chat in ((1, 5), (2, 5), (3, 6)):
         code = admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
         post_update(admin, private_msg(uid, "/start " + code, chat_id=chat))
-    assert told == [("5", bank_income.TEXT_MOVED)]
+    assert told == [("5", bank_income.TEXT_MOVED, None)]
+    for uid, chat, thread in ((4, SUPER, 77), (6, SUPER, None), (5, SUPER, 77), (7, 5, None)):
+        code = admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
+        text_ = "/start " + code
+        post_update(admin, private_msg(uid, text_, chat_id=chat) if chat > 0 else
+                    group_msg(uid, text_, chat_id=chat, kind="supergroup", thread=thread))
+    # смена темы той же группы не перенос; прощание уходит в ту тему, где были приходы
+    assert told[1:] == [("6", bank_income.TEXT_MOVED, None), (str(SUPER), bank_income.TEXT_MOVED, 77)]
 
 
 def test_bad_tokens(admin, bank):
@@ -1209,3 +1229,226 @@ def test_only_super_admin(admin, gw, db):
     assert other.get(URL).json() == {"error": "super_admin_only"}
     assert put_token(other).status_code == 403
     assert other.delete(URL, headers=HEADERS).status_code == 403
+
+
+# ---------- группа и тема ----------
+SUPER = -1001234567890
+TOPIC_LINK = "https://t.me/c/1234567890/77"
+
+
+def link_group(db, boss, chat=SUPER, kind="supergroup", thread=None):
+    code, _ = bank_income.issue(db, boss)
+    assert bank_income.redeem(db, code, chat, kind, thread)
+    db.commit()
+
+
+def forum(thread=77, **extra):
+    """Ответы Telegram на проверку темы."""
+    return ((200, {"ok": True, "result": {"id": SUPER, "type": "supergroup", "is_forum": True, **extra}}),
+            (200, {"ok": True, "result": {"message_id": 5, "message_thread_id": thread}}))
+
+
+def where(tg):
+    return [(m["chat_id"], m.get("message_thread_id")) for m in tg.sent()]
+
+
+def test_incomes_go_to_the_topic_of_the_group(db, tg, bank, feed):
+    link_group(db, feed, thread=77)
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    assert go(db, tg, bank)["sent"] == 1
+    bank.status["accounts"] = 401
+    go(db, tg, bank)
+    assert where(tg) == [(str(SUPER), 77)] * 2 and texts(tg)[1] == bank_income.TEXT_REJECTED
+
+
+def test_group_does_not_inherit_the_payer_choice(db, tg, bank, feed):
+    bank_income.set_show_payer(db, feed, True)
+    link_group(db, feed)
+    assert bank_income.view(db)["show_payer"] is False
+    bank_income.set_show_payer(db, feed, True)
+    link_group(db, feed, thread=77)  # та же группа, тот же круг людей
+    assert bank_income.view(db)["show_payer"] is True
+    link_group(db, feed, 777, "private")
+    assert bank_income.view(db)["show_payer"] is True
+
+
+def test_group_screen_flow(admin, db, tg):
+    put_token(admin)
+    links = admin.post(URL + "/code", headers=HEADERS).json()
+    base, code = links["group_link"].split("=", 1)
+    assert base.endswith("?startgroup") and links["link"].endswith("?start=" + code)
+    r = post_update(admin, group_msg(1, "/start " + code, chat_id=SUPER, kind="supergroup")).json()
+    assert r["text"] == bank_income.TEXT_OK_GROUP and "message_thread_id" not in r
+    seen = admin.get(URL).json()
+    assert (seen["linked"], seen["group"], seen["topic"]) == (True, True, None)
+    tg.on("getChat", forum()[0])
+    tg.on("sendMessage", forum()[1])
+    r = admin.put(URL + "/topic", json={"link": TOPIC_LINK}, headers=HEADERS)
+    assert r.status_code == 200 and r.json()["topic"] == 77 and str(SUPER) not in r.text
+    assert admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True}
+    assert where(tg) == [(SUPER, 77), (str(SUPER), 77)]
+    assert admin.put(URL + "/topic", json={"link": " "}, headers=HEADERS).json()["topic"] is None
+    code = admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
+    r = post_update(admin, group_msg(2, "/start " + code, chat_id=SUPER, kind="supergroup", thread=78)).json()
+    assert r["text"] == bank_income.TEXT_OK_TOPIC and r["message_thread_id"] == 78
+    assert admin.get(URL).json()["topic"] == 78
+
+
+def test_stop_in_the_group(admin, db):
+    put_token(admin)
+
+    def stop(uid, linked, thread):
+        code = admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
+        post_update(admin, group_msg(uid, "/start " + code, chat_id=SUPER, kind="supergroup", thread=linked))
+        post_update(admin, group_msg(uid + 1, "/stop", chat_id=SUPER, kind="supergroup", thread=thread))
+        return not admin.get(URL).json()["linked"]
+
+    assert stop(10, 77, 77) and stop(20, 77, None) and stop(30, None, 77)
+    assert not stop(40, 77, 78)  # в чужой теме о приходах не говорили
+    db.expire_all()
+    post_update(admin, member_update(50, SUPER, "kicked", "supergroup"))
+    db.expire_all()
+    row = db.get(BankFeed, "bank")
+    assert (row.tg_chat_id, row.tg_thread_id) == (None, None)
+
+
+@pytest.mark.parametrize(("raw", "answers", "code"), [
+    ("https://example.ru/1", (), "topic_link_bad"),
+    ("https://t.me/c/1999999999/77", (), "topic_other_group"),
+    (TOPIC_LINK, (forum(is_forum=False)[0],), "no_topics"),
+    (TOPIC_LINK, (forum()[0], fail(400, "Bad Request: message thread not found")), "topic_not_found"),
+    (TOPIC_LINK, (forum()[0], fail(400, "Bad Request: TOPIC_CLOSED")), "topic_closed"),
+    (TOPIC_LINK, forum(thread=5), "topic_not_found"),
+])
+def test_wrong_topic_changes_nothing(admin, db, tg, raw, answers, code):
+    put_token(admin)
+    link_group(db, db.scalar(select(AppUser)), thread=12)
+    for method, answer in zip(("getChat", "sendMessage"), answers, strict=False):
+        tg.on(method, answer)
+    r = admin.put(URL + "/topic", json={"link": raw}, headers=HEADERS)
+    assert (r.status_code, r.json()) == (409, {"error": code})
+    assert admin.get(URL).json()["topic"] == 12
+
+
+@pytest.mark.parametrize(("chat", "kind", "code"), [(None, "", "not_linked"), (777, "private", "no_topics"),
+                                                    (-5, "group", "no_topics")])
+def test_topic_needs_a_supergroup(admin, db, chat, kind, code):
+    put_token(admin)
+    if chat is not None:
+        link_group(db, db.scalar(select(AppUser)), chat, kind)
+    assert admin.put(URL + "/topic", json={"link": TOPIC_LINK}, headers=HEADERS).json() == {"error": code}
+
+
+@pytest.mark.parametrize("step", ["before_message", "after_message"])
+def test_chat_changed_while_the_topic_is_checked(db, tg, bank, feed, step):
+    link_group(db, feed)
+    said = []
+
+    def telegram(path, body, content_type=None):
+        method = path.rsplit("/", 1)[1]
+        said.append(method)
+        if (method == "getChat") == (step == "before_message"):
+            other_session(lambda s: link_group(s, s.merge(feed), -1009999999999))
+        status, reply = forum()[method != "getChat"]
+        return status, json.dumps(reply).encode()
+
+    with pytest.raises(bank_income.FeedError, match="chat_moved"):
+        bank_income.choose_topic(db, feed, TOPIC_LINK, telegram)
+    db.rollback()
+    db.expire_all()
+    assert bank_income.target(db) == ("-1009999999999", None)
+    assert said == ["getChat"] + ["sendMessage"] * (step == "after_message")
+
+
+@pytest.mark.parametrize("words", ["message thread not found", "TOPIC_CLOSED"])
+def test_lost_topic_keeps_the_incomes(db, tg, bank, feed, words):
+    link_group(db, feed, thread=77)
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    tg.on("sendMessage", fail(400, "Bad Request: " + words))
+    assert go(db, tg, bank)["sent"] == 0
+    assert bank_income.view(db)["error"] == "topic" and bank_income.view(db)["linked"]
+    bank_income.choose_topic(db, feed, "")
+    assert bank_income.view(db)["error"] is None
+    assert go(db, tg, bank)["sent"] == 1 and where(tg)[-1] == (str(SUPER), None)
+
+
+def test_topic_changed_mid_run_stops_the_old_one(db, tg, bank, feed):
+    link_group(db, feed, thread=77)
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a"), op("b")]
+    tg.gate = once(lambda: other_session(lambda s: bank_income.choose_topic(s, s.merge(feed), "")))
+    assert go(db, tg, bank)["sent"] == 1
+    go(db, tg, bank)
+    assert where(tg) == [(str(SUPER), 77), (str(SUPER), None)]
+
+
+@pytest.mark.parametrize(("words", "linked"), [("Forbidden: bot was kicked from the supergroup chat", False),
+                                               ("Forbidden: CHAT_WRITE_FORBIDDEN", True)])
+def test_refusal_of_the_group(db, tg, bank, feed, words, linked):
+    link_group(db, feed)
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    tg.on("sendMessage", fail(403, words))
+    go(db, tg, bank)
+    assert bank_income.view(db)["linked"] is linked
+
+
+def test_group_becomes_a_supergroup(db, tg, bank, feed):
+    link_group(db, feed, -5, "group")
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    tg.on("sendMessage", fail(400, "Bad Request: group chat was upgraded", migrate_to_chat_id=SUPER))
+    assert go(db, tg, bank)["sent"] == 0
+    assert go(db, tg, bank)["sent"] == 1 and where(tg)[-1] == (str(SUPER), None)
+
+
+def test_group_becomes_a_supergroup_by_webhook(admin, db):
+    put_token(admin)
+    boss = db.scalar(select(AppUser))
+    for old, new, now_at in ((-5, SUPER, SUPER), (-6, -7, -6)):
+        link_group(db, boss, old, "group")
+        post_update(admin, {"update_id": -old, "message": {"message_id": 5, "chat": {"id": old, "type": "group"},
+                                                           "date": 1, "migrate_to_chat_id": new}})
+        db.rollback()
+        db.expire_all()
+        assert bank_income.chat_id(db) == now_at
+
+
+def test_topic_refusal_does_not_blame_the_new_place(db, tg, bank, feed):
+    link_group(db, feed, thread=77)
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    tg.on("sendMessage", fail(400, "Bad Request: message thread not found"))
+    tg.gate = once(lambda: other_session(lambda s: bank_income.choose_topic(s, s.merge(feed), "")))
+    go(db, tg, bank)
+    assert bank_income.view(db)["error"] is None
+
+
+def test_topic_does_not_hide_the_trouble_with_the_bank(db, tg, bank, feed):
+    link_group(db, feed)
+    db.execute(update(BankFeed).values(error="rejected"))
+    db.commit()
+    assert bank_income.choose_topic(db, feed, "")["error"] == "rejected"
+
+
+def test_topic_number_is_ignored_outside_a_supergroup(db, tg, bank, feed):
+    """Прежний код после отката номер темы не стирает."""
+    db.execute(update(BankFeed).values(tg_thread_id=77))
+    db.commit()
+    assert bank_income.target(db) == ("777", None) and bank_income.view(db)["topic"] is None
+
+
+def test_foreign_group_does_not_move_the_link(db, tg, bank, feed):
+    link_group(db, feed, -5, "group")
+    bank_income.migrate(db, -6, SUPER)
+    assert bank_income.chat_id(db) == -5
+
+
+def test_bot_stays_in_the_group_of_incomes_when_a_client_is_deleted(db, tg, bank, feed):
+    client, _ = make_client(db)
+    assert not tg_channel.used_by_others(db, client.id, SUPER)
+    link_group(db, feed, thread=77)
+    assert tg_channel.used_by_others(db, client.id, SUPER)
+    assert not tg_channel.used_by_others(db, client.id, str(SUPER - 1))

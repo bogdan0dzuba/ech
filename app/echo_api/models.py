@@ -2376,6 +2376,8 @@ class BankFeed(Base):
     code_sha256: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     code_expires_at: Mapped[datetime | None] = _ts(nullable=True)
     tg_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # тема супергруппы (миграция 0141); у личного чата и обычной группы не читается (bank_income.Target)
+    tg_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     linked_at: Mapped[datetime | None] = _ts(nullable=True)
     # чей это чат: перестал быть суперадмином, приходы туда больше не идут
     linked_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)

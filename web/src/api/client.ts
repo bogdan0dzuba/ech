@@ -241,6 +241,7 @@ import {
   type NotifyBot,
   type VkKeyState,
   type NotifyBotWebhook,
+  type BankCode,
   type BankIncome,
   type TeamAlertChat,
   type TeamAlertCode,
@@ -2022,6 +2023,8 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
     configured: r.configured,
     key_hint: strOrNull(r.key_hint) ?? "",
     linked: r.linked === true,
+    group: r.group === true,
+    topic: countOrNull(r.topic),
     code_pending: r.code_pending === true,
     show_payer: r.show_payer === true,
     error: strOrNull(r.error),
@@ -2043,7 +2046,12 @@ function normalizeStartCode(raw: unknown, prefix: string): { link: string; expir
   return { link: m[0], expires_at: expires };
 }
 
-export const normalizeBankCode = (raw: unknown) => normalizeStartCode(raw, "bank-");
+export function normalizeBankCode(raw: unknown): BankCode {
+  const code = normalizeStartCode(raw, "bank-");
+  const group_link = code.link.replace("?start=", "?startgroup=");
+  if (asObj(raw).group_link !== group_link) throw new ApiRequestError("bad_response", 502);
+  return { ...code, group_link };
+}
 export const normalizeSiteBotCode = (raw: unknown) => normalizeStartCode(raw, "site-");
 
 export function normalizeSiteBot(raw: unknown): SiteBotState {
@@ -4527,6 +4535,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setBankShowPayer: async (on: boolean) => normalizeBankIncome(await must<unknown>("PATCH", "/api/admin/bank-income", { show_payer: on })),
     setBankAccounts: async (keys: string[]) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/accounts", { keys })),
     issueBankCode: async () => normalizeBankCode(await must<unknown>("POST", "/api/admin/bank-income/code")),
+    setBankTopic: async (link: string) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/topic", { link })),
     testBankChat: async () => ({ sent: asObj(await must<unknown>("POST", "/api/admin/bank-income/test")).sent === true }),
     removeBankIncome: async () => {
       await call("DELETE", "/api/admin/bank-income");

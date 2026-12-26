@@ -268,6 +268,7 @@ def migrate(db: Session, old_id: int, new_id: int) -> int:
             db.execute(update(NotifyChat).where(NotifyChat.id == chat_id)
                        .values(status="blocked", status_reason="chat_not_found"))
             link.cancel_pending(db, [chat_id], "blocked")
+    bank_income.migrate(db, old_id, new_id)  # последними, как в on_member
     return len(rows)
 
 
@@ -315,7 +316,7 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
     elif name == "stop":
         since = _date(message)
         reply = _stop(db, chat_id, since, thread) if since is not None else None
-        if since is not None and bank_income.unlink(db, chat_id, since):
+        if since is not None and bank_income.unlink(db, chat_id, since, thread):
             reply = " ".join(filter(None, (reply, bank_income.TEXT_STOPPED)))
         if reply is None and chat_type == "private" and site_bot.works_in(db, chat_id):
             reply = site_bot.TEXT_STATUS  # сводок нет, а диагностику отключают на экране
@@ -341,8 +342,12 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
             return TEXT_TEAM_OK + TEXT_HELP
         # тему мы не храним (Issue #1239): подтверждение отвечает в ней, а оповещения идут в общий чат группы
         return TEXT_TEAM_OK + (TEXT_TEAM_TOPIC if thread is not None else "")
-    if bank_income.is_code(code):  # приходы на счет компании, только личный чат суперадмина (Issue #1595)
-        return bank_income.TEXT_OK if bank_income.redeem(db, code, chat_id, chat_type) else bank_income.TEXT_BAD
+    if bank_income.is_code(code):  # приходы на счет компании: личный чат или группа (Issue #1595)
+        if not bank_income.redeem(db, code, chat_id, chat_type, thread):
+            return bank_income.TEXT_BAD
+        if chat_type == "private":
+            return bank_income.TEXT_OK
+        return bank_income.TEXT_OK_GROUP if thread is None else bank_income.TEXT_OK_TOPIC
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "group_busy":
         return TEXT_GROUP_BUSY

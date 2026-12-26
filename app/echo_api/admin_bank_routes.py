@@ -40,6 +40,11 @@ class AccountsIn(BaseModel):
     keys: list[Annotated[str, Field(max_length=16)]] = Field(max_length=200)
 
 
+class TopicIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    link: str = Field(max_length=300)
+
+
 def get_bank_transport():
     """Подменяется в тестах. None: настоящий банк."""
     return None
@@ -83,7 +88,7 @@ def bank_accounts(body: AccountsIn, response: Response, admin: Admin = Depends(r
 
 @router.post("/code")
 def bank_code(response: Response, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
-    """Одноразовая ссылка на 30 минут в личный чат с ботом."""
+    """Одноразовый код на 30 минут: ссылка в личный чат с ботом и ссылка для группы."""
     username = notify_bot.bot_username(db)
     if username is None:
         return _error(response, "not_configured", 409)
@@ -92,16 +97,29 @@ def bank_code(response: Response, admin: Admin = Depends(require_super_fresh), d
     except bank_income.FeedError as e:
         db.rollback()
         return _error(response, e.code, 409)
-    return {"link": "https://t.me/%s?start=%s" % (username.lstrip("@"), code), "expires_at": expires.isoformat()}
+    base = "https://t.me/%s?" % username.lstrip("@")
+    return {"link": base + "start=" + code, "group_link": base + "startgroup=" + code,
+            "expires_at": expires.isoformat()}
+
+
+@router.put("/topic")
+def bank_topic(body: TopicIn, response: Response, admin: Admin = Depends(require_super_fresh),
+               db: Session = Depends(get_db), transport=Depends(get_notify_transport)):
+    """Тема подключенной группы по ссылке из Telegram; пустая строка: общий чат группы."""
+    try:
+        return bank_income.choose_topic(db, admin.user, body.link, transport)
+    except bank_income.FeedError as e:
+        db.rollback()
+        return _error(response, e.code, 409)
 
 
 @router.post("/test")
 def bank_test(response: Response, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
               transport=Depends(get_notify_transport)):
-    row, chat = notify_bot.get_row(db), bank_income.chat_id(db)
+    row, chat = notify_bot.get_row(db), bank_income.target(db)
     if row is None or chat is None:
         return _error(response, "not_configured" if row is None else "not_linked", 409)
-    reply = notify_bot.api_for(row, transport).send_message(str(chat), bank_income.TEXT_TEST)
+    reply = bank_income.send(notify_bot.api_for(row, transport), chat, bank_income.TEXT_TEST)
     return {"sent": reply.kind == OK}
 
 

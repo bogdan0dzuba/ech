@@ -1999,7 +1999,7 @@ export const scenarios = {
     check(!page.url().includes("SECRET"), "токена нет в адресе");
     await noYo("после сохранения токена");
     await shot("35-admin-telegram-bot-saved");
-    // приходы на счет (Issue #1595): отказ банка, токен, личный чат; токена на странице нет
+    // приходы на счет (Issue #1595): отказ банка, токен, группа с темой; токена на странице нет
     const bank = page.getByRole("region", { name: "Приходы на счет" });
     await bank.getByLabel("Токен Т-Банка").fill("t.bad-e2eBANK-0123456789");
     await bank.getByRole("button", { name: "Подключить банк" }).click();
@@ -2010,6 +2010,13 @@ export const scenarios = {
     check(!(await page.content()).includes("e2eBANK"), "токена банка нет в DOM после сохранения");
     await bank.getByRole("button", { name: "Подключить чат" }).click();
     await bank.getByText("Включены").waitFor();
+    await bank.getByRole("button", { name: "Указать тему" }).click();
+    await bank.getByLabel("Ссылка на тему").fill("не ссылка");
+    await bank.getByRole("button", { name: "Сохранить тему" }).click();
+    await bank.getByText(/не похоже на ссылку темы/).waitFor();
+    await bank.getByLabel("Ссылка на тему").fill("https://t.me/c/1234567890/77");
+    await bank.getByRole("button", { name: "Сохранить тему" }).click();
+    await bank.getByText("Бот пишет в тему № 77 группы.").waitFor();
     await noOverflow("приходы на счет");
     await noYo("приходы на счет");
     // удаление с подтверждением, потом форма добавления

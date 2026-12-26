@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { BankIncome as Feed } from "../api/types";
+import type { BankCode, BankIncome as Feed } from "../api/types";
 import { ConfirmOff } from "../ui/ConfirmOff";
 import { Badge, Banner, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
@@ -19,6 +19,8 @@ export function bankProblem(f: Feed): string | null {
   if (f.error === "refused") return "Банк не дает выписку. Проверьте, что токену открыт просмотр выписки, или выпустите новый.";
   const lost = "Банк перестал давать выписку по одному из счетов ниже: о приходах на него мы не узнаем. Если вы сами закрыли счет, ничего делать не нужно.";
   if (f.error === "account_refused") return lost;
+  if (f.error === "topic") return "Темы, куда пишет бот, больше нет или она закрыта. Приходы ждут: откройте тему или нажмите «Указать тему».";
+  if (f.error === "telegram" && f.group) return "Telegram не принял сообщение о приходе. Повторяем каждые 5 минут. Проверьте, что в группе боту разрешено писать, и нажмите «Отправить проверку».";
   if (f.error === "telegram") return "Telegram не принял сообщение о приходе. Повторяем каждые 5 минут. Нажмите «Отправить проверку» или подключите чат заново.";
   const unclear = "Банк прислал операцию или ответ, которые мы не смогли разобрать: часть приходов может не прийти. Проверьте выписку в Т-Бизнесе и напишите разработчику.";
   if (f.error === "bad_answer") return unclear;
@@ -35,7 +37,7 @@ function accountProblem(a: Feed["accounts"][number]): string {
   return "банк не дает выписку по этому счету";
 }
 
-/** Приходы на счет компании в личный Telegram (Issue #1595). Токен живет только в поле формы, обратно сервер его не отдает. */
+/** Приходы на счет компании в Telegram: личный чат, группа или ее тема (Issue #1595). Токен живет только в поле формы, обратно сервер его не отдает. */
 export default function BankIncome({ onReauth, botReady }: { onReauth: () => void; botReady: boolean }) {
   const api = useApi();
   const alive = useAlive();
@@ -45,7 +47,8 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [token, setToken] = useState("");
-  const [code, setCode] = useState<{ link: string; expires_at: string } | null>(null);
+  const [code, setCode] = useState<BankCode | null>(null);
+  const [topic, setTopic] = useState<string | null>(null); // открытое поле ссылки на тему
   const [confirmOff, setConfirmOff] = useState(false);
   const [pick, setPick] = useState<string[] | null>(null); // несохраненные галочки счетов
   const [checked, setChecked] = useState<Feed["checked"] | null>(null);
@@ -114,6 +117,14 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
     });
   };
 
+  const toTopic = (link: string) => void act(async () => {
+    const f = await api.setBankTopic(link);
+    if (!alive.current) return;
+    setFeed(f);
+    setTopic(null);
+    toast(f.topic === null ? "Бот пишет в общий чат группы" : "Тема сохранена");
+  });
+
   const problem = feed ? bankProblem(feed) : null;
   const saved = (feed?.accounts ?? []).filter((a) => a.picked).map((a) => a.key);
   const picked = pick ?? saved;
@@ -126,7 +137,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
         <h2 id="bi-h">Приходы на счет</h2>
         {feed && <Badge tone={problem ? "crit" : on ? "ok" : undefined}>{problem ? "Есть ошибка" : on ? "Включены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Когда на счет компании в Т-Банке приходят деньги, бот пишет вам в личные сообщения. Переводы между своими счетами не считаются. Приходы и расходы по выбранным счетам сами попадают в <Link to="/admin/finance/transactions">«Финансы»</Link>: их видит и сотрудник, которому открыт этот раздел.</p>
+      <p className="small muted">Когда на счет компании в Т-Банке приходят деньги, бот пишет в личный чат, группу или тему группы: куда, выбираете вы. Переводы между своими счетами не считаются. Приходы и расходы по выбранным счетам сами попадают в <Link to="/admin/finance/transactions">«Финансы»</Link>: их видит и сотрудник, которому открыт этот раздел.</p>
       {loadError && (
         <Banner kind="warn">
           {loadError} <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button>
@@ -173,6 +184,24 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
               {checked.shape && ` ${checked.unclear ? `Операций, которые не смогли разобрать: ${checked.unclear}.` : "Выписку по одному из счетов не смогли разобрать."} Пришлите разработчику снимок этой строки, сумм и номеров в ней нет: ${checked.shape}`}
             </Banner>
           )}
+          {feed.linked && (
+            <p className="small">{!feed.group ? "Бот пишет в личный чат." : feed.topic === null ? "Бот пишет в общий чат группы." : `Бот пишет в тему № ${feed.topic} группы.`}</p>
+          )}
+          {feed.linked && feed.group && topic !== null && (
+            <form className="stack" aria-label="Тема группы" onSubmit={(e) => { e.preventDefault(); toTopic(topic.trim()); }}>
+              <div className="field">
+                <label htmlFor="bi-topic">Ссылка на тему</label>
+                <input id="bi-topic" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={300}
+                  placeholder="https://t.me/c/1234567890/77" value={topic} disabled={busy} onChange={(e) => setTopic(e.target.value)} aria-describedby="bi-topic-h" />
+                <span id="bi-topic-h" className="hint">В Telegram откройте меню темы, «Копировать ссылку». Бот напишет в тему сообщение для проверки. Команда /stop от любого участника группы отключит приходы.</span>
+              </div>
+              <div className="row">
+                <button type="submit" className="btn admin sm" disabled={busy || !topic.trim()}>Сохранить тему</button>
+                {feed.topic !== null && <button type="button" className="btn sm" disabled={busy} onClick={() => toTopic("")}>Писать в общий чат</button>}
+                <button type="button" className="btn ghost sm" disabled={busy} onClick={() => { setTopic(null); setNotice(null); }}>Отмена</button>
+              </div>
+            </form>
+          )}
           {on && <p className="small muted">{feed.ok_at ? `Проверено ${fmtDateTime(feed.ok_at)}.` : "Первая проверка пройдет в течение 5 минут. Придут приходы с этой минуты. Если банк не указывает время, то все сегодняшние."}</p>}
           <label className="check-row">
             <input type="checkbox" checked={feed.show_payer} disabled={busy} onChange={(e) => {
@@ -182,7 +211,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
                 if (alive.current) setFeed(f);
               });
             }} />
-            <span>Писать, кто заплатил и за что. Имя и назначение платежа уйдут в Telegram, это зарубежный сервис.</span>
+            <span>Писать, кто заплатил и за что. Имя и назначение платежа уйдут в Telegram, это зарубежный сервис.{feed.group && feed.linked && " Их увидят все участники группы."}</span>
           </label>
         </>
       )}
@@ -212,10 +241,11 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
       {code && (
         <Banner kind="info">
           <span className="row">
-            <a className="btn sm" href={code.link} target="_blank" rel="noreferrer noopener">Открыть бота</a>
+            <a className="btn sm" href={code.link} target="_blank" rel="noreferrer noopener">В личный чат</a>
+            <a className="btn sm" href={code.group_link} target="_blank" rel="noreferrer noopener">В группу</a>
             <button className="btn ghost sm" type="button" onClick={() => setCode(null)}>Отмена</button>
           </span>
-          <span className="small" style={{ display: "block", marginTop: 10 }}>В Telegram нажмите Start и вернитесь сюда: чат появится сам.</span>
+          <span className="small" style={{ display: "block", marginTop: 10 }}>Личный чат: нажмите Start. Группа: выберите ее в Telegram, суммы увидят все участники. Затем вернитесь сюда: чат появится сам, тему группы укажете здесь же.</span>
         </Banner>
       )}
       {confirmOff && (
@@ -234,14 +264,19 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
         <div className="row">
           <button className={feed.linked ? "btn sm" : "btn admin sm"} disabled={busy || !botReady} onClick={() => void act(async () => {
             const c = await api.issueBankCode();
-            if (alive.current) setCode(c);
+            if (!alive.current) return;
+            setCode(c);
+            setTopic(null);
           })}>{feed.linked ? "Подключить другой чат" : "Подключить чат"}</button>
+          {feed.linked && feed.group && topic === null && (
+            <button className="btn sm" disabled={busy || !botReady} onClick={() => { setTopic(""); setNotice(null); }}>{feed.topic === null ? "Указать тему" : "Сменить тему"}</button>
+          )}
           {feed.linked && (
             <button className="btn sm" disabled={busy} onClick={() => void act(async () => {
               const r = await api.testBankChat();
               if (!alive.current) return;
               if (r.sent) toast("Проверочное сообщение отправлено: посмотрите в Telegram");
-              else setNotice("Telegram не принял сообщение. Подключите чат заново.");
+              else setNotice(!feed.group ? "Telegram не принял сообщение. Подключите чат заново." : `Telegram не принял сообщение. Проверьте, что бот в группе и ему разрешено писать${feed.topic === null ? "." : ", а тема открыта."}`);
             })}>Отправить проверку</button>
           )}
           <button className="btn sm" disabled={busy} onClick={() => { setEditing(true); setNotice(null); }}>Заменить токен банка</button>

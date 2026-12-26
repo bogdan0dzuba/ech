@@ -64,9 +64,10 @@ def _refused(reply) -> str:
     return "topic_refused"
 
 
-def _check(api: TelegramApi, tg_chat_id: int, link: tuple, host: str,
-           confirm: Callable[[], None]) -> Optional[int]:
-    """Номер темы, которую принял Telegram, или None для общего чата. Иначе SendError."""
+def check(api: TelegramApi, tg_chat_id: int, link: tuple, said_text: str,
+          confirm: Callable[[], None]) -> Optional[int]:
+    """Номер темы, которую принял Telegram (в нее ушло said_text), или None для общего чата. Иначе SendError.
+    Так же проверяет тему bank_income."""
     link_chat, name, thread = link
     if link_chat is not None and link_chat != tg_chat_id:
         raise SendError("topic_other_group")
@@ -81,7 +82,7 @@ def _check(api: TelegramApi, tg_chat_id: int, link: tuple, host: str,
     if thread == GENERAL:
         return None
     confirm()  # группу могли отдать другому сайту, пока Telegram отвечал: имя этого сайта туда уже не пишем
-    reply = api.call("sendMessage", {"chat_id": tg_chat_id, "message_thread_id": thread, "text": SAID % host,
+    reply = api.call("sendMessage", {"chat_id": tg_chat_id, "message_thread_id": thread, "text": said_text,
                                      "link_preview_options": {"is_disabled": True}})
     if reply.kind != OK:
         raise SendError(_refused(reply))
@@ -132,7 +133,7 @@ def choose(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, raw: str, 
             db.rollback()  # на время отправки блокировок нет
 
         try:
-            thread = _check(TelegramApi(TelegramConfig(token), transport), tg_chat_id, link, host, confirm)
+            thread = check(TelegramApi(TelegramConfig(token), transport), tg_chat_id, link, SAID % host, confirm)
         finally:
             tg_channel._SLOTS.release()
         chat = same_chat()

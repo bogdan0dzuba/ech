@@ -467,7 +467,7 @@ const signupInitial = (): State["signup"] => ({
 /** Как на сервере: без регистра, без @yandex.ru и @ya.ru; пустой результат или лишние знаки = неверный логин. */
 /** Ключ для сравнения, как на сервере: регистр не важен, точка равна дефису, @yandex.ru и @ya.ru сводятся к логину. */
 const bankOff = (): BankIncome => ({
-  server_ip: "159.194.252.11", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [],
+  server_ip: "159.194.252.11", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [],
 });
 function canon(raw: string): string {
   const v = raw.trim().toLowerCase();
@@ -5140,7 +5140,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       await delay(150);
       const b = (state.bankIncome ??= bankOff());
-      if (b.code_pending) Object.assign(b, { code_pending: false, linked: true, ok_at: new Date().toISOString() });
+      if (b.code_pending) Object.assign(b, { code_pending: false, linked: true, group: true, topic: null, show_payer: false, ok_at: new Date().toISOString() });
       save();
       return { ...b };
     },
@@ -5186,7 +5186,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!state.bankIncome?.configured) throw new ApiRequestError("bank_not_configured", 409);
       state.bankIncome = { ...state.bankIncome, code_pending: true };
       save();
-      return { link: "https://t.me/echo_demo_bot?start=bank-demo", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
+      return { link: "https://t.me/echo_demo_bot?start=bank-demo", group_link: "https://t.me/echo_demo_bot?startgroup=bank-demo", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
+    },
+    async setBankTopic(link: string) {
+      needFresh();
+      await delay(200);
+      if (!state.bankIncome?.linked) throw new ApiRequestError("not_linked", 409);
+      const found = /^(?:https:\/\/)?t\.me\/(?:c\/\d+|[A-Za-z]\w+)\/(\d+)/.exec(link.trim());
+      if (link.trim() && !found) throw new ApiRequestError("topic_link_bad", 409);
+      state.bankIncome = { ...state.bankIncome, topic: found ? Number(found[1]) : null };
+      save();
+      return { ...state.bankIncome };
     },
     async testBankChat() {
       needFresh();

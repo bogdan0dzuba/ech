@@ -73,8 +73,10 @@ def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_
     return send_to(resolve_chat(), text, api_provider)
 
 
-def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[TelegramApi]]] = None) -> bool:
-    """То же в указанный чат (прежний чат при замене, решение 1228). api_provider None: бот из кабинета."""
+def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[TelegramApi]]] = None,
+            thread: Optional[int] = None) -> bool:
+    """То же в указанный чат (прежний чат при замене, решение 1228).
+    thread: тема группы, только для простого текста. api_provider None: бот из кабинета."""
     if api_provider is None:
         api_provider = cabinet_api
     try:
@@ -106,7 +108,8 @@ def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[T
             log.warning("Оформленное оповещение не принято (%s): шлю простым текстом", reply.reason)
             reply = None
     if reply is None:
-        reply = api.send_message(chat, str(text[:MAX_TEXT]))
+        plain = str(text[:MAX_TEXT])
+        reply = api.send_message(chat, plain) if thread is None else api.send_message(chat, plain, thread=thread)
     if reply.kind != OK:
         log.error("Оповещение не отправлено: %s. Текст: %s", reply.reason, text)
         return False
@@ -126,9 +129,10 @@ def check_message() -> str:
         ("Открыть настройки бота", "/admin/telegram-bot"))
 
 
-def send_async_to(chat: str, text: str) -> None:
+def send_async_to(chat: str, text: str, thread: Optional[int] = None) -> None:
     """send_to из отдельного потока (после commit webhook: обработчик сам исходящих запросов не делает)."""
-    threading.Thread(target=send_to, args=(chat, text), name="echo-alert-moved", daemon=True).start()
+    threading.Thread(target=send_to, args=(chat, text), kwargs={"thread": thread}, name="echo-alert-moved",
+                     daemon=True).start()
 
 
 def send_async(text: str) -> None:

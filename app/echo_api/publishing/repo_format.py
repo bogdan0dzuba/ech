@@ -151,10 +151,12 @@ class RepoFormat:
         for key, value in self.static:
             lines.append("%s: %s" % (key, _yaml_scalar(value)))
         lines.append("---")
-        body = markdown_body(markdown) if self.body == "markdown" else inert_body(html)
+        body = _normalized(markdown) if self.body == "markdown" else inert_body(html)
         data = ("\n".join(lines) + "\n\n" + body + "\n").encode("utf-8")
         if len(data) > MAX_FILE_BYTES:
             raise FormatError("too_big")
+        if self.body == "markdown":
+            _validate_markdown(body)
         return data
 
     def body_html(self, body: str) -> str:
@@ -228,7 +230,16 @@ def markdown_body(markdown: str) -> str:
     другой текст, чем согласован (правило «один текст для людей и роботов»). И литералы шаблонизатора `{{`, `{%`, `{#`
     (решение 809 (5)), вставки кода `<%`, `${` и списки атрибутов `{...}` где угодно (Issue 925). Текст не чистится: правка
     изменила бы согласованную статью."""
-    text = (markdown or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    text = _normalized(markdown)
+    _validate_markdown(text)
+    return text
+
+
+def _normalized(markdown: str) -> str:
+    return (markdown or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+
+
+def _validate_markdown(text: str) -> None:
     if not text.strip():
         raise FormatError("no_markdown")
     if _bad_chars(text):
@@ -241,7 +252,6 @@ def markdown_body(markdown: str) -> str:
         raise FormatError("attr_list")
     if _unsafe_link(text):
         raise FormatError("unsafe_link")
-    return text
 
 
 def _unsafe_link(text: str) -> bool:

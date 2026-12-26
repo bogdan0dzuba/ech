@@ -635,3 +635,21 @@ def test_norm_text_typographer_quotes_and_dashes():
     assert live_page.norm_text(src) == live_page.norm_text(page)
     assert live_page.norm_text("a - b") == live_page.norm_text("a – b")
     assert live_page.norm_text("Кухня") != live_page.norm_text("Кухни")
+
+
+def test_markdown_limit_before_parse(monkeypatch):
+    from echo_api.publishing import repo_format
+
+    def render(body):
+        return fmt(**CUSTOM).render(slug="s", title="Тема", description="", when=NOW, html="", markdown=body)
+
+    expected = render("я\nтекст")
+    monkeypatch.setattr(repo_format, "MAX_FILE_BYTES", len(expected))
+    assert render("\r\nя\r\nтекст\r") == expected
+    monkeypatch.setattr(repo_format, "_has_raw_html", lambda _: pytest.fail("начался разбор"))
+    with pytest.raises(FormatError, match="too_big"):
+        render("я\nтекст!")
+    monkeypatch.undo()
+    monkeypatch.setattr(repo_format, "_has_raw_html", lambda _: pytest.fail("начался разбор"))
+    with pytest.raises(FormatError, match="too_big"):
+        render("я" * 2_000_000)

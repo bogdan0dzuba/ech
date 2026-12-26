@@ -2,10 +2,11 @@
 // Экран входа настоящий (Login), маршруты как в App.tsx.
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { emitProjectChanged, emitUnauthorized } from "../api/events";
+import { activeProject } from "../api/project";
 import { ApiRequestError, type Api, type Me, type Project } from "../api/types";
 import Login from "../screens/Login";
 import { clearReturn, rememberReturn } from "./returnTo";
@@ -22,8 +23,10 @@ const me: Me = {
   site: null,
 };
 
+let step: (by: number) => void;
 function Where() {
   const l = useLocation();
+  step = useNavigate();
   return <output aria-label="адрес">{l.pathname + l.search}</output>;
 }
 function Home() {
@@ -31,12 +34,12 @@ function Home() {
   return <button onClick={() => void logout().catch(() => {})}>выйти</button>;
 }
 
-function setup(path: string, api: Partial<Api>) {
+function setup(path: string | string[], api: Partial<Api>) {
   const full = { authMethods: vi.fn().mockResolvedValue({ yandex: true, email: false }), ...api };
   render(
     <ApiProvider api={full as Api}>
       <SessionProvider>
-        <MemoryRouter initialEntries={[path]}>
+        <MemoryRouter initialEntries={[path].flat()}>
           <Where />
           <Routes>
             <Route path="/login" element={<Login />} />
@@ -229,6 +232,8 @@ describe("Начальная страница кабинета", () => {
     [{ ...owner, projects: sites("owner", "owner") }, "/admin/clients"],
     [{ ...me, platform_role: "admin", admin_sections: ["finance"] }, "/admin/finance"],
     [{ ...me, platform_role: "admin", admin_sections: ["team"] }, "/"],
+    // страницы дальше шестой только на выбор: сами при входе не открываются
+    [{ ...me, platform_role: "admin", admin_sections: ["ai_keys", "audit"] }, "/"],
     [{ ...owner, support: { expires_at: "2030-01-01" } }, "/"],
     [me, "/"],
   ] as const)("выбирает маршрут по разрешенным разделам %#", async (user, home) => {
@@ -290,6 +295,57 @@ describe("Начальная страница кабинета", () => {
         expect(where()).toBe("/admin/clients");
         await act(async () => answer());
         expect(where()).toBe("/admin/clients");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // selectProject: молчит выбор сайта; me: выбор прошел, молчит чтение кабинета
+    it.each(["selectProject", "me"] as const)("поздний ответ %s сайт уже не переключает, сервер возвращен к показанному", async (silent) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        let answer: () => void = () => {};
+        const later = <T,>(value: T) => new Promise<T>((r) => (answer = () => r(value)));
+        const meFor = (project?: string) => ({ ...boss, start_page: "site", client: { ...me.client, id: project ?? "c" } });
+        const api = {
+          me: vi.fn().mockImplementation((project?: string) => (silent === "me" && project === "ours" ? later(meFor(project)) : Promise.resolve(meFor(project)))),
+          selectProject: vi.fn().mockImplementation((id: string) => (silent === "selectProject" && id === "ours" ? later(ours) : Promise.resolve(ours))),
+        };
+        setup("/", api);
+        await waitFor(() => expect(api[silent]).toHaveBeenCalledWith("ours"));
+        await act(async () => vi.advanceTimersByTime(15_500));
+        expect(where()).toBe("/admin/clients");
+        await act(async () => answer());
+        await waitFor(() => expect(api.selectProject.mock.calls).toEqual([["ours"], ["c"]]));
+        expect(activeProject()).toBe("c");
+        expect(where()).toBe("/admin/clients");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([true, false])("«Назад» и «Вперед», пока сайт открывается: прежнее ожидание не уводит и сайт не переключает (первый ответ пришел: %s)", async (early) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const answers: (() => void)[] = [];
+        const selectProject = vi.fn().mockImplementation((id: string) => (id === "ours" ? new Promise((r) => answers.push(() => r(ours))) : Promise.resolve(ours)));
+        setup(["/admin/team", "/"], { me: vi.fn().mockImplementation(async (project?: string) => ({ ...boss, start_page: "site", client: { ...me.client, id: project ?? "c" } })), selectProject });
+        await waitFor(() => expect(answers).toHaveLength(1));
+        await act(async () => vi.advanceTimersByTime(5_000));
+        act(() => step(-1));
+        expect(where()).toBe("/admin/team");
+        if (early) {
+          await act(async () => answers[0]());
+          await waitFor(() => expect(selectProject).toHaveBeenLastCalledWith("c"));
+          expect(activeProject()).toBe("c");
+        }
+        act(() => step(1));
+        await waitFor(() => expect(answers).toHaveLength(2));
+        await act(async () => vi.advanceTimersByTime(11_000)); // предел первого ожидания прошел, второго еще нет
+        expect(where()).toBe("/");
+        await act(async () => answers[1]());
+        await waitFor(() => expect(where()).toBe("/overview"));
+        expect(activeProject()).toBe("ours");
       } finally {
         vi.useRealTimers();
       }

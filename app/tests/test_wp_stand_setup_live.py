@@ -769,6 +769,14 @@ def test_our_post_gets_a_description_only_when_the_page_has_none(plugin, tmp_pat
             assert shown(ours) == ["Другое"]
         finally:
             other.unlink()
+    # плагин сжатия забирает страницу в самом конце: описание в ней уже есть
+    other = mu / ("echo-stand-%s.php" % uuid.uuid4().hex)
+    try:
+        other.write_text("<?php add_action('template_redirect', 'ob_start', 0, 0);"
+                         "add_action('shutdown', function () { echo ob_get_clean(); }, 0);", "utf-8")
+        assert shown(ours) == [text]
+    finally:
+        other.unlink()
     assert shown(ours) == [text]
     php("deactivate_plugins('echo-ai-connect/echo-ai-connect.php');")
     assert shown(ours) == []

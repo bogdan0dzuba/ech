@@ -103,13 +103,20 @@ if (isset($in['posts'])) {
     $out = array(echo_ai_connect_keep($in['save'], $in['sent'], $in['raw'] ?? array()),
         echo_ai_connect_no_trash($in['empty'] ?? false, $in['sent']));
 } elseif (isset($in['page'])) {
-    $out = echo_ai_connect_describe(str_replace('{place}', ECHO_AI_CONNECT_PLACE, $in['page']), 'О &quot;статье&quot;');
+    $page = str_replace('{place}', ECHO_AI_CONNECT_PLACE, $in['page']);
+    $out = echo_ai_connect_describe($page, 'О &quot;статье&quot;', true);
 } elseif (isset($in['single'])) {
     $GLOBALS['hooks']['template_redirect']();
     echo '<head>';
-    if ($GLOBALS['hooks']['wp_head'] === 'echo_ai_connect_place') { echo_ai_connect_place(); }
-    echo $in['head'] . '</head>';
-    if (ob_get_level() > 1) { ob_end_flush(); }
+    $ours = $GLOBALS['hooks']['wp_head'] === 'echo_ai_connect_place';
+    foreach ($in['head'] as $part) { // wp_head: место, где тема зовет wp_head(); flush: отдает готовый кусок
+        if ($part === 'flush' && $ours) { ob_flush(); }
+        elseif ($part === 'end' && $ours) { ob_end_flush(); }
+        elseif ($part === 'wp_head') { if ($ours) { echo_ai_connect_place(); } }
+        elseif (!in_array($part, array('flush', 'end'), true)) { echo $part; }
+    }
+    echo '</head>';
+    if ($ours) { $GLOBALS['hooks']['shutdown'](); }
 } elseif (isset($in['hook'])) {
     try { $GLOBALS['hooks'][$in['hook']](); } catch (Stop $e) { $out = $e->getMessage(); }
 } else {
@@ -197,7 +204,8 @@ def test_version_is_the_same_everywhere():
 
 # ---------- описание для поиска у записи Echo AI (Issue #1206, замечание 59) ----------
 
-MINE = '<meta name="description" content="О &quot;статье&quot;" />\n'
+THEIRS = '<meta name="description" content="x">'
+MINE = '<meta name="description" content="О &quot;статье&quot;" />'
 
 
 @pytest.mark.parametrize("other", [
@@ -217,7 +225,7 @@ def test_description_of_a_theme_or_plugin_is_never_doubled(other):
 def test_description_is_added_once_when_there_is_no_other(near):
     page_ = "<head>{place}" + near + "</head><p>{place}</p>"  # такая же строка в тексте статьи остается текстом
     out = php(page=page_)["out"]
-    assert out == "<head>" + MINE + near + "</head><p><!-- echo-ai-connect: description -->\n</p>"
+    assert out == "<head>" + MINE + near + "</head><p><!-- echo-ai-connect: description --></p>"
 
 
 @pytest.mark.parametrize("post, says", [
@@ -225,10 +233,20 @@ def test_description_is_added_once_when_there_is_no_other(near):
     ({"post_excerpt": " <b></b> "}, False),
 ])
 def test_description_only_at_open_posts_of_our_user(post, says):
-    post = {"post_status": "publish", "post_password": "", "post_author": "7", "post_excerpt": ' <b>О "кухне"</b> ', **post}
+    post = {"post_status": "publish", "post_password": "", "post_author": "7",
+            "post_excerpt": ' <b>О "кухне"</b> ', **post}
     line = '<meta name="description" content="О &quot;кухне&quot;" />\n' if says else ""
-    assert php(single=post, head="")["html"] == "<head>" + line + "</head>"
-    assert php(single=post, head='<meta name="description" content="x">')["html"].count("description") == 1
+    assert php(single=post, head=["wp_head"])["html"] == "<head>" + line + "</head>"
+
+
+@pytest.mark.parametrize("head", [
+    ["wp_head", THEIRS], [THEIRS, "wp_head"], [THEIRS, "flush", "wp_head"], ["wp_head", "flush", THEIRS],
+    ["wp_head", "end", THEIRS],
+])
+def test_theme_that_sends_the_page_in_parts_gets_no_second_description(head):
+    post = {"post_status": "publish", "post_password": "", "post_author": "7", "post_excerpt": "Кухня"}
+    html = php(single=post, head=head)["html"]
+    assert html.replace("\n", "") == "<head>" + THEIRS + "</head>"
 
 
 def test_page_without_our_place_is_not_touched():

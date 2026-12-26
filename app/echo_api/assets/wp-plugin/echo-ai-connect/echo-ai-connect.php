@@ -426,9 +426,9 @@ ym(<?php echo esc_js($id); ?>,"init",{clickmap:true,trackLinks:true,accurateTrac
  * Описание для поиска у записи, которую создал наш пользователь: ее краткое описание (отрывок). Без SEO-плагина WordPress
  * его в код страницы не выводит. Описание может стоять и в шаблоне темы, поэтому список известных плагинов не поможет:
  * в начале страницы оставляем метку, а когда страница собрана целиком, смотрим, есть ли на ней другое описание.
- * Последними в очереди: плагины кеша и сжатия получают страницу уже с описанием.
+ * Начинаем последними и заканчиваем первыми: плагины кеша и сжатия получают страницу уже с описанием.
  */
-const ECHO_AI_CONNECT_PLACE = "<!-- echo-ai-connect: description -->\n";
+const ECHO_AI_CONNECT_PLACE = '<!-- echo-ai-connect: description -->';
 
 add_action('template_redirect', 'echo_ai_connect_description', PHP_INT_MAX);
 function echo_ai_connect_description() {
@@ -441,23 +441,33 @@ function echo_ai_connect_description() {
         return;
     }
     add_action('wp_head', 'echo_ai_connect_place', 1);
-    ob_start(function ($page) use ($text) {
-        return echo_ai_connect_describe($page, $text);
+    ob_start(function ($page, $phase) use ($text) {
+        return echo_ai_connect_describe($page, $text, $phase === (PHP_OUTPUT_HANDLER_START | PHP_OUTPUT_HANDLER_FINAL));
     });
+    $level = ob_get_level();
+    add_action('shutdown', function () use ($level) {
+        if (ob_get_level() === $level) { // иначе плагин сжатия заберет страницу с меткой мимо нас
+            ob_end_flush();
+        }
+    }, PHP_INT_MIN);
 }
 
 function echo_ai_connect_place() {
-    echo ECHO_AI_CONNECT_PLACE;
+    echo ECHO_AI_CONNECT_PLACE . "\n";
 }
 
-/** Страница с описанием на месте метки; другое описание есть или разобрать страницу не вышло: метка просто убирается. */
-function echo_ai_connect_describe($page, $text) {
+/**
+ * Страница с описанием на месте метки. Метка просто убирается, если другое описание есть, страницу разобрать не вышло
+ * или видна только ее часть ($whole, </head>): тема отдает страницу по кускам, и описание может стоять в другом куске.
+ */
+function echo_ai_connect_describe($page, $text, $whole) {
     $parts = explode(ECHO_AI_CONNECT_PLACE, $page, 2);
     if (count($parts) < 2) {
         return $page;
     }
+    $whole = $whole && stripos($parts[1], '</head') !== false;
     $other = preg_match('~<meta\s(?:[^>"\']|"[^"]*"|\'[^\']*\')*?(?<![\w-])name\s*=\s*["\']?\s*description(?![\w:.-])~i', $page);
-    return $parts[0] . ($other === 0 ? '<meta name="description" content="' . $text . "\" />\n" : '') . $parts[1];
+    return $parts[0] . ($whole && $other === 0 ? '<meta name="description" content="' . $text . '" />' : '') . $parts[1];
 }
 
 function echo_ai_connect_reply($status = 200, $extra = array()) {
@@ -780,5 +790,5 @@ function echo_ai_connect_page() {
     echo '<p class="description">Выберите пользователя, доступ которого подключен в кабинете Echo AI. Он сможет менять только эти три значения, другие настройки сайта ему не открываются. Пользователю «Echo AI», которого создала кнопка «Разрешить», это уже можно.</p>';
     echo '</td></tr></table>';
     submit_button('Сохранить');
-    echo '</form><p>Пустое поле ничего не выводит на сайт. Удаление плагина стирает и код, и настройки. Старые записи для Echo AI закрываются, когда плагин выключают. Доступ к своим записям остается: чтобы закрыть и его, удалите пользователя «Echo AI».</p></div>';
+    echo '</form><p>Пустое поле ничего не выводит на сайт. Удаление плагина стирает и код, и настройки. Описание для поиска плагин добавляет только к записям пользователя «Echo AI»: смените у записи автора, и описание пропадет. Старые записи для Echo AI закрываются, когда плагин выключают. Доступ к своим записям остается: чтобы закрыть и его, удалите пользователя «Echo AI».</p></div>';
 }

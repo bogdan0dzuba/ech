@@ -2006,6 +2006,7 @@ export function normalizeTeamAlertChat(raw: unknown): TeamAlertChat {
   return {
     linked,
     chat_type: linked ? type : null,
+    topic: linked ? countOrNull(r.topic) : null,
     linked_at: linked ? strOrNull(r.linked_at) : null,
     code_pending: r.code_pending === true,
     code_expires_at: r.code_pending === true ? strOrNull(r.code_expires_at) : null,
@@ -4527,6 +4528,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getTeamAlertChat: async () => normalizeTeamAlertChat(await must<unknown>("GET", "/api/admin/telegram-bot/team-chat")),
     issueTeamAlertCode: async () => normalizeTeamAlertCode(await must<unknown>("POST", "/api/admin/telegram-bot/team-chat/code")),
     testTeamAlertChat: async () => ({ sent: asObj(await must<unknown>("POST", "/api/admin/telegram-bot/team-chat/test")).sent === true }),
+    setTeamAlertTopic: async (link: string) => normalizeTeamAlertChat(await must<unknown>("PUT", "/api/admin/telegram-bot/team-chat/topic", { link })),
     unlinkTeamAlertChat: async () => {
       await call("DELETE", "/api/admin/telegram-bot/team-chat");
     },

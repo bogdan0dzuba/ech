@@ -22,6 +22,7 @@ from echo_api.notify.report import site_host
 from echo_api.publishing.content import audit
 from echo_api.site_report import SendError, _chat_to_write
 from echo_api.telegram_publisher import OK, REJECTED, TelegramApi, TelegramConfig
+from echo_api.tg_target import SUPERGROUP_MAX_ID, Target
 
 GENERAL = 1  # «General»: общий чат форум-группы, отправка туда идет без message_thread_id
 SAID = "Отчеты по сайту %s будут приходить в эту тему."
@@ -67,7 +68,7 @@ def _refused(reply) -> str:
 def check(api: TelegramApi, tg_chat_id: int, link: tuple, said_text: str,
           confirm: Callable[[], None]) -> Optional[int]:
     """Номер темы, которую принял Telegram (в нее ушло said_text), или None для общего чата. Иначе SendError.
-    Так же проверяет тему bank_income."""
+    Так же тему проверяет prove."""
     link_chat, name, thread = link
     if link_chat is not None and link_chat != tg_chat_id:
         raise SendError("topic_other_group")
@@ -90,6 +91,35 @@ def check(api: TelegramApi, tg_chat_id: int, link: tuple, said_text: str,
     if said.get("message_thread_id") != thread:
         raise SendError("topic_not_found")
     return thread
+
+
+def prove(db: Session, raw: str, current: Callable[[], Optional[Target]], said_text: str,
+          transport=None) -> tuple[Target, Optional[int]]:
+    """Тема чата компании (приходы, оповещения команды) по ссылке; пустая строка: общий чат. Возвращает чат, каким он
+    был до запросов, и новую тему: перед записью вызывающий под своим замком сверяет, что чат тот же. current читает
+    привязку заново. На время запросов к Telegram замков в базе нет. Отказ: SendError."""
+    link = parse(raw) if raw.strip() else None
+    if raw.strip() and link is None:
+        raise SendError("topic_link_bad")
+    was = current()
+    if was is None:
+        raise SendError("not_linked")
+    if link is None:
+        return was, None
+    if int(was.chat) >= SUPERGROUP_MAX_ID:
+        raise SendError("no_topics")
+    row = bot_mod.get_row(db)
+    if row is None:
+        raise SendError("not_configured")
+    api = bot_mod.api_for(row, transport)
+    db.rollback()
+
+    def confirm() -> None:
+        if current() != was:
+            raise SendError("chat_moved")
+        db.rollback()
+
+    return was, check(api, int(was.chat), link, said_text, confirm)
 
 
 def choose(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, raw: str, moment: datetime,

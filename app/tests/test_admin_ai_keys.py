@@ -245,6 +245,7 @@ SUPER_ONLY = {
     ("/api/admin/bank-income/code", "POST"), ("/api/admin/bank-income/test", "POST"),
     ("/api/admin/bank-income", "DELETE"),
     ("/api/admin/telegram-bot/team-chat/code", "POST"), ("/api/admin/telegram-bot/team-chat/test", "POST"),
+    ("/api/admin/telegram-bot/team-chat/topic", "PUT"),
     ("/api/admin/telegram-bot/team-chat", "DELETE"),  # привязка чата оповещений команды (решение 1228)
     ("/api/admin/audit-consent", "PUT"), ("/api/admin/audit-consent/off", "POST"),  # сбор контактов (Issue #202)
     ("/api/admin/clients/{client_id}/brief-public/approve", "POST"),  # просмотр и выгрузка облачного брифа:

@@ -6,10 +6,13 @@ import { Badge, Banner, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
 import { fmtDateTime } from "./aiKeysModel";
 import { isReauth, notifyBotErrorText } from "./notifyBotModel";
+import TopicForm from "./TopicForm";
 
 const POLL_MS = 3000;
 const CODE_TTL_MS = 30 * 60_000; // срок кода на сервере (notify.team.CODE_TTL)
-const CHAT_LABEL: Record<string, string> = { private: "личный чат", group: "группа", supergroup: "группа" };
+/** Куда приходят, винительный падеж: «Приходят в личный чат». */
+const place = (s: TeamAlertChat) =>
+  s.chat_type === "private" ? "личный чат" : s.topic !== null ? `тему № ${s.topic} группы` : "общий чат группы";
 const connectLabel = (linked: boolean) => (linked ? "Подключить другой чат" : "Подключить оповещения");
 
 /**
@@ -22,7 +25,8 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
   const [state, setState] = useState<TeamAlertChat | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [code, setCode] = useState<TeamAlertCode | null>(null);
-  const [busy, setBusy] = useState<null | "code" | "test" | "unlink">(null);
+  const [busy, setBusy] = useState<null | "code" | "test" | "topic" | "unlink">(null);
+  const [topic, setTopic] = useState(false); // открыто поле ссылки на тему
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const alive = useAlive();
@@ -76,6 +80,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
     setBusy("code");
     setNotice(null);
     setConfirmUnlink(false);
+    setTopic(false);
     try {
       const c = await api.issueTeamAlertCode();
       if (alive.current) setCode(c);
@@ -93,6 +98,21 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
       if (!alive.current) return;
       if (r.sent) toast("Проверочное сообщение отправлено: посмотрите в Telegram");
       else setNotice(`Telegram не принял сообщение. Проверьте бота выше; если с ботом все в порядке, подключите чат заново: «${connectLabel(true)}» и Start.`);
+    } catch (e) {
+      if (alive.current) fail(e);
+    } finally {
+      if (alive.current) setBusy(null);
+    }
+  }
+  async function saveTopic(link: string) {
+    setBusy("topic");
+    setNotice(null);
+    try {
+      const s = await api.setTeamAlertTopic(link);
+      if (!alive.current) return;
+      setState(s);
+      setTopic(false);
+      toast(s.topic === null ? "Бот пишет в общий чат группы" : "Тема сохранена");
     } catch (e) {
       if (alive.current) fail(e);
     } finally {
@@ -120,6 +140,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
   }
 
   const linked = state?.linked === true;
+  const inGroup = linked && state.chat_type !== "private";
   return (
     <section className="card stack" aria-labelledby="ta-h">
       <div className="panel-title" style={{ marginBottom: 0 }}>
@@ -131,8 +152,12 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
       {notice && <Banner kind="crit">{notice}</Banner>}
       {state && linked && (
         <p className="small">
-          Приходят в <b>{CHAT_LABEL[state.chat_type ?? ""] ?? "чат"}</b>, подключено {fmtDateTime(state.linked_at)}.
+          Приходят в <b>{place(state)}</b>, подключено {fmtDateTime(state.linked_at)}.
         </p>
+      )}
+      {canEdit && inGroup && topic && !code && !confirmUnlink && (
+        <TopicForm topic={state.topic} busy={busy !== null} note="Если тему закроют или удалят, оповещения пойдут в общий чат группы."
+          onSave={(link) => void saveTopic(link)} onCancel={() => { setTopic(false); setNotice(null); }} />
       )}
       {state && !linked && (
         <p className="small">
@@ -150,7 +175,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
             <button className="btn ghost sm" type="button" onClick={() => setCode(null)}>Отмена</button>
           </span>
           <span className="small" style={{ display: "block", marginTop: 10 }}>
-            В Telegram нажмите Start или выберите группу и вернитесь сюда: чат появится сам.
+            В Telegram нажмите Start или выберите группу и вернитесь сюда: чат появится сам. Тему группы укажете здесь же.
           </span>
         </Banner>
       )}
@@ -168,6 +193,9 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
           <button className={linked ? "btn sm" : "btn admin sm"} onClick={() => void connect()} disabled={busy !== null}>
             {busy === "code" ? "Готовим ссылку…" : connectLabel(linked)}
           </button>
+          {inGroup && !topic && (
+            <button className="btn sm" onClick={() => { setTopic(true); setNotice(null); }} disabled={busy !== null}>{state.topic === null ? "Указать тему" : "Сменить тему"}</button>
+          )}
           {linked && (
             <button className="btn sm" onClick={() => void test()} disabled={busy !== null}>
               {busy === "test" ? "Отправляем…" : "Отправить проверку"}

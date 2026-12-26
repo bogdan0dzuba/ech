@@ -8,6 +8,7 @@ from notify_support import (
     HEADERS,
     TOKEN,
     channel_post,
+    fail,
     group_msg,
     member_update,
     post_update,
@@ -21,9 +22,12 @@ from sqlalchemy import select, text
 from echo_api import admin_routes, alerts
 from echo_api.main import app
 from echo_api.models import NotifyChat, TeamAlertChat
+from echo_api.notify import bot as bot_mod
 from echo_api.notify import team, webhook
 
 URL = "/api/admin/telegram-bot/team-chat"
+SUPER = -1001234567890
+TOPIC_LINK = "https://t.me/c/1234567890/77"
 BOT_URL = "/api/admin/telegram-bot"
 
 
@@ -34,13 +38,13 @@ def admin(web, gw, monkeypatch, tg):
     sign_in(web)
     app.dependency_overrides[admin_routes.get_notify_transport] = lambda: tg.transport
 
-    def deliver(chat, text):  # вместо потока с настоящей сетью: тот же путь, поддельный Telegram, сразу
+    def deliver(chat, text, thread=None):  # вместо потока с настоящей сетью: тот же путь, поддельный Telegram, сразу
         from echo_api.database import session_factory
         from echo_api.notify import bot as bot_mod
 
         with session_factory()() as s:
             row = bot_mod.get_row(s)
-            return alerts.send_to(chat, text, api_provider=lambda: bot_mod.api_for(row, tg.transport))
+            return alerts.send_to(chat, text, api_provider=lambda: bot_mod.api_for(row, tg.transport), thread=thread)
 
     monkeypatch.setattr(alerts, "send_async_to", deliver)
     return web
@@ -64,8 +68,8 @@ def link_chat(admin, tg, uid=1, chat_id=555):
 
 
 def test_state_is_off_by_default(admin):
-    assert admin.get(URL).json() == {"linked": False, "chat_type": None, "linked_at": None, "code_pending": False,
-                                     "code_expires_at": None, "env_fallback": False}
+    assert admin.get(URL).json() == {"linked": False, "chat_type": None, "topic": None, "linked_at": None,
+                                     "code_pending": False, "code_expires_at": None, "env_fallback": False}
 
 
 def test_code_needs_bot_and_super_admin(admin, db, gw):
@@ -364,13 +368,146 @@ def test_outsider_block_does_not_report_to_fallback(admin, db, tg, monkeypatch):
 
 
 @pytest.mark.parametrize("topic", (True, False))
-def test_topic_link_says_alerts_go_to_the_general_chat(admin, db, tg, topic):
+def test_code_in_a_topic_links_the_topic(admin, db, tg, topic):
     admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
     code = code_of(issue(admin)["group_link"])
-    message = {"message_id": 5, "chat": {"id": -1001555, "type": "supergroup"}, "date": 1,
+    message = {"message_id": 5, "chat": {"id": SUPER, "type": "supergroup"}, "date": 1,
                "text": "/start@%s %s" % (BOT, code)}
     if topic:
         message.update(is_topic_message=True, message_thread_id=7)
     reply = post_update(admin, update(1, message=message)).json()
     assert reply["text"] == webhook.TEXT_TEAM_OK + (webhook.TEXT_TEAM_TOPIC if topic else "")
     assert reply.get("message_thread_id") == (7 if topic else None)
+    assert admin.get(URL).json()["topic"] == (7 if topic else None)
+
+
+# ---------- тема группы ----------
+def link_group(admin, uid=1, chat=SUPER, thread=None, kind="supergroup"):
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    code = code_of(issue(admin)["group_link"])
+    post_update(admin, group_msg(uid, "/start@%s %s" % (BOT, code), chat_id=chat, kind=kind, thread=thread))
+
+
+def topic_ok(tg, thread=77):
+    tg.on("getChat", (200, {"ok": True, "result": {"id": SUPER, "type": "supergroup", "is_forum": True}}))
+    tg.on("sendMessage", (200, {"ok": True, "result": {"message_id": 5, "message_thread_id": thread}}))
+
+
+def choose(admin, raw=TOPIC_LINK):
+    return admin.put(URL + "/topic", json={"link": raw}, headers=HEADERS)
+
+
+def where(tg):
+    return [(m, str(b["chat_id"]), b.get("message_thread_id")) for m, b in tg.calls if m.startswith("send")]
+
+
+def alert(db, tg, text="проверка"):
+    real = bot_mod.api_for(bot_mod.get_row(db), tg.transport)
+    return alerts.send(text, api_provider=lambda: real)
+
+
+def test_alerts_go_to_the_chosen_topic(admin, db, tg):
+    link_group(admin)
+    topic_ok(tg)
+    tg.calls.clear()
+    r = choose(admin)
+    assert r.status_code == 200 and r.json()["topic"] == 77 and str(SUPER) not in r.text
+    assert alert(db, tg) and admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True}
+    assert where(tg) == [("sendMessage", str(SUPER), 77), ("sendMessage", str(SUPER), 77),
+                         ("sendRichMessage", str(SUPER), 77)]
+    audit = db.execute(text("SELECT string_agg(a::text, ' ') FROM platform_audit_log a")).scalar_one()
+    assert "team_alert.topic" in audit and str(SUPER) not in audit
+    assert choose(admin, "").json()["topic"] is None
+    tg.calls.clear()
+    assert alert(db, tg) and where(tg) == [("sendMessage", str(SUPER), None)]
+
+
+@pytest.mark.parametrize("words", ["message thread not found", "TOPIC_CLOSED"])
+@pytest.mark.parametrize("rich", [False, True])
+def test_alert_is_not_lost_with_the_topic(admin, db, tg, words, rich):
+    link_group(admin, thread=77)
+    tg.calls.clear()
+    refusal = fail(400, "Bad Request: " + words)
+    if rich:
+        tg.on("sendRichMessage", refusal)
+    tg.on("sendMessage", refusal)
+    assert alert(db, tg, alerts.check_message() if rich else "проверка")
+    assert where(tg)[-1] == ("sendRichMessage" if rich else "sendMessage", str(SUPER), None)
+
+
+def test_other_refusal_does_not_go_to_the_general_chat(admin, db, tg):
+    link_group(admin, thread=77)
+    tg.calls.clear()
+    tg.on("sendMessage", fail(400, "Bad Request: not enough rights"))
+    assert not alert(db, tg)
+    assert where(tg) == [("sendMessage", str(SUPER), 77)]
+
+
+@pytest.mark.parametrize(("chat", "kind", "raw", "code"), [
+    (None, "", TOPIC_LINK, "not_linked"), (-777, "group", TOPIC_LINK, "no_topics"),
+    (SUPER, "supergroup", "https://example.ru/1", "topic_link_bad"),
+    (SUPER, "supergroup", "https://t.me/c/1999999999/77", "topic_other_group")])
+def test_wrong_topic_changes_nothing(admin, db, chat, kind, raw, code):
+    if chat is not None:
+        link_group(admin, chat=chat, kind=kind, thread=12 if chat == SUPER else None)
+    r = choose(admin, raw)
+    assert (r.status_code, r.json()) == (409, {"error": code})
+    assert admin.get(URL).json()["topic"] == (12 if chat == SUPER else None)
+
+
+@pytest.mark.parametrize("step", ["getChat", "sendMessage"])
+def test_chat_changed_while_the_topic_is_checked(admin, db, tg, step):
+    from echo_api.database import session_factory
+
+    link_group(admin)
+    topic_ok(tg)
+    boss = db.get(TeamAlertChat, "team").updated_by
+    db.rollback()
+
+    def telegram(path, body, content_type=None):
+        answer = tg.transport(path, body)
+        if path.endswith(step):
+            with session_factory()() as other:
+                other.execute(text("UPDATE team_alert_chat SET tg_chat_id = -1009999999999"))
+                other.commit()
+        return answer
+
+    from echo_api.models import AppUser
+
+    with pytest.raises(team.TopicError, match="chat_moved"):
+        team.choose_topic(db, db.get(AppUser, boss), TOPIC_LINK, telegram)
+    db.rollback()
+    db.expire_all()
+    assert team.target(db) == ("-1009999999999", None)
+
+
+def test_farewells_go_to_the_topic(admin, db, tg):
+    link_group(admin, thread=77)
+    tg.calls.clear()
+    code = code_of(issue(admin)["link"])
+    post_update(admin, private_msg(5, "/start " + code, chat_id=222))
+    assert where(tg) == [("sendMessage", str(SUPER), 77)]
+    assert admin.get(URL).json()["topic"] is None
+    link_group(admin, uid=6, thread=77)
+    tg.calls.clear()
+    admin.delete(URL, headers=HEADERS)
+    assert where(tg) == [("sendMessage", str(SUPER), 77)]
+    link_group(admin, uid=7, thread=77)
+    tg.calls.clear()
+    admin.delete(BOT_URL, headers=HEADERS)
+    assert where(tg) == [("sendMessage", str(SUPER), 77)]
+
+
+def test_removed_bot_forgets_the_topic(admin, db):
+    link_group(admin, thread=77)
+    post_update(admin, member_update(9, SUPER, "kicked", "supergroup"))
+    db.expire_all()
+    assert db.get(TeamAlertChat, "team").tg_thread_id is None
+
+
+def test_choosing_a_topic_keeps_the_pending_code(admin, db, tg):
+    """Выданный код действует: чат сменят по нему, как и обещано."""
+    link_group(admin)
+    code = code_of(issue(admin)["link"])
+    choose(admin, "")
+    assert "Готово" in post_update(admin, private_msg(5, "/start " + code, chat_id=222)).json()["text"]

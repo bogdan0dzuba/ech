@@ -1105,6 +1105,8 @@ export interface NotifyBot {
 export interface TeamAlertChat {
   linked: boolean;
   chat_type: "private" | "group" | "supergroup" | null;
+  /** Номер темы группы; null: общий чат. */
+  topic: number | null;
   linked_at: string | null;
   /** Выдан код, который еще не погашен и не истек. */
   code_pending: boolean;
@@ -4803,6 +4805,8 @@ export interface Api {
   issueTeamAlertCode(): Promise<TeamAlertCode>;
   /** POST /api/admin/telegram-bot/team-chat/test: пробное сообщение в привязанный чат; sent=false: Telegram не принял. */
   testTeamAlertChat(): Promise<{ sent: boolean }>;
+  /** PUT /api/admin/telegram-bot/team-chat/topic: тема группы по ссылке; пустая строка: общий чат. */
+  setTeamAlertTopic(link: string): Promise<TeamAlertChat>;
   /** DELETE /api/admin/telegram-bot/team-chat: отвязать чат. */
   unlinkTeamAlertChat(): Promise<void>;
   /** /api/admin/bank-income: только super_admin (Issue #1595). */

@@ -9,7 +9,7 @@ import uuid
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, SecretStr, StrictBool, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -402,6 +402,23 @@ def team_chat_test(response: Response, admin: Admin = Depends(require_super_fres
     return {"sent": sent}
 
 
+class TopicIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    link: str = Field(max_length=300)
+
+
+@router.put("/telegram-bot/team-chat/topic")
+def team_chat_topic(body: TopicIn, response: Response, admin: Admin = Depends(require_super_fresh),
+                    db: Session = Depends(get_db), transport=Depends(get_notify_transport)):
+    """Тема подключенной группы по ссылке из Telegram; пустая строка: общий чат группы."""
+    try:
+        notify_team.choose_topic(db, admin.user, body.link, transport)
+    except notify_team.TopicError as e:
+        db.rollback()
+        return _error(response, e.code, 409)
+    return team_chat(response, admin, db)
+
+
 @router.delete("/telegram-bot/team-chat")
 def team_chat_unlink(admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
                      transport=Depends(get_notify_transport)):
@@ -414,7 +431,8 @@ def team_chat_unlink(admin: Admin = Depends(require_super_fresh), db: Session = 
     db.commit()
     if old is not None and row is not None:
         try:
-            alerts.send_to(str(old), notify_team.UNLINKED_TEXT, api_provider=lambda: notify_bot.api_for(row, transport))
+            alerts.send_to(old.chat, notify_team.UNLINKED_TEXT,
+                           api_provider=lambda: notify_bot.api_for(row, transport), thread=old.thread)
         except Exception:  # noqa: BLE001 - отвязка уже выполнена, сообщение о ней вторично
             pass
     return {"linked": False}

@@ -27,7 +27,7 @@ function makeApi(bot: Bot = ready, over: Record<string, unknown> = {}, fresh: st
     setNotifyBotToken: vi.fn().mockResolvedValue(ready),
     removeNotifyBot: vi.fn().mockResolvedValue(undefined),
     getBankIncome: vi.fn().mockResolvedValue({ configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, started: false, error: null, ok_at: null, accounts: [] }),
-    getTeamAlertChat: vi.fn().mockResolvedValue({ linked: false, chat_type: null, linked_at: null, code_pending: false, code_expires_at: null, env_fallback: false }),
+    getTeamAlertChat: vi.fn().mockResolvedValue({ linked: false, chat_type: null, topic: null, linked_at: null, code_pending: false, code_expires_at: null, env_fallback: false }),
     listAiKeys: vi.fn().mockResolvedValue({ items: [], fresh_until: fresh }),
     startLogin: vi.fn().mockResolvedValue("https://oauth.yandex.ru/authorize?x=1"),
     ...over,

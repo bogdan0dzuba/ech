@@ -25,7 +25,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Callable, NamedTuple, Optional, cast
+from typing import Any, Callable, Optional, cast
 
 from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -36,6 +36,8 @@ from echo_api import crypto
 from echo_api.bank_api import TOKEN_RE, Account, BankApi, BankError, Income
 from echo_api.models import AppUser, BankFeed, BankIncomeSeen, PlatformAuditLog, now
 from echo_api.telegram_publisher import OK, REJECTED, Reply, TelegramApi
+from echo_api.tg_target import SUPERGROUP_MAX_ID, Target
+from echo_api.tg_target import make as make_target
 
 NAME = "bank"
 PREFIX = "bank-"
@@ -81,25 +83,11 @@ TEXT_SILENT = ("Echo AI: не получается прочитать выпис
 
 
 CHAT_TYPES = ("private", "group", "supergroup")
-SUPERGROUP_MAX_ID = -1000000000000  # id супергрупп: -100XXXXXXXXXX, у обычных больше, у личных чатов > 0
-
-
-class Target(NamedTuple):
-    """Куда писать. thread: тема супергруппы, None: сам чат."""
-
-    chat: str
-    thread: Optional[int]
-
-
-def _target(tg_chat_id: Optional[int], thread: Optional[int]) -> Optional[Target]:
-    if tg_chat_id is None:
-        return None
-    return Target(str(tg_chat_id), thread if tg_chat_id < SUPERGROUP_MAX_ID else None)
 
 
 def target(db: Session) -> Optional[Target]:
     row = db.get(BankFeed, NAME)
-    return _target(row.tg_chat_id, row.tg_thread_id) if row is not None else None
+    return make_target(row.tg_chat_id, row.tg_thread_id) if row is not None else None
 
 
 def send(telegram: TelegramApi, to: Target, body: str) -> Reply:
@@ -156,7 +144,7 @@ def view(db: Session) -> dict:
         return {"server_ip": server_ip, "configured": False, "key_hint": "", "linked": False, "group": False,
                 "topic": None, "code_pending": False, "show_payer": False, "error": None, "ok_at": None,
                 "accounts": []}
-    to = _target(row.tg_chat_id, row.tg_thread_id)
+    to = make_target(row.tg_chat_id, row.tg_thread_id)
     return {"server_ip": server_ip, "configured": True, "key_hint": "…" + row.token_hint,
             "linked": to is not None, "group": row.tg_chat_id is not None and row.tg_chat_id < 0,
             "topic": to.thread if to is not None else None,
@@ -347,46 +335,22 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, thread: Opti
 
 def choose_topic(db: Session, actor, raw: str, transport=None) -> dict:
     """Тема группы по ссылке из Telegram; пустая строка возвращает в общий чат. Тему доказывает сообщение бота в нее
-    (report_topic.check), на время запросов к Telegram замков в базе нет."""
+    (report_topic.prove), на время запросов к Telegram замков в базе нет."""
     from echo_api import report_topic
-    from echo_api.notify import bot
     from echo_api.site_report import SendError
 
-    link = report_topic.parse(raw) if raw.strip() else None
-    if raw.strip() and link is None:
-        raise FeedError("topic_link_bad")
-
-    def current() -> BankFeed:
+    def current() -> Optional[Target]:
         row = _need(db)
-        if row.tg_chat_id is None:
-            raise FeedError("not_linked")
-        return row
+        return make_target(row.tg_chat_id, row.tg_thread_id)
 
-    row = current()
-    chat, was, thread = cast(int, row.tg_chat_id), row.tg_thread_id, None
-    if link is not None:
-        if chat >= SUPERGROUP_MAX_ID:  # темы бывают только у супергрупп
-            raise FeedError("no_topics")
-        bot_row = bot.get_row(db)
-        if bot_row is None:
-            raise FeedError("not_configured")
-        telegram = bot.api_for(bot_row, transport)
-        db.rollback()
-
-        def confirm() -> None:
-            again = current()
-            if (again.tg_chat_id, again.tg_thread_id) != (chat, was):
-                raise FeedError("chat_moved")
-            db.rollback()
-
-        try:
-            thread = report_topic.check(telegram, chat, link, TEXT_TOPIC, confirm)
-        except SendError as e:
-            raise FeedError(e.code) from None
+    try:
+        was, thread = report_topic.prove(db, raw, current, TEXT_TOPIC, transport)
+    except SendError as e:
+        raise FeedError(e.code) from None
     _lock(db)
-    row = current()
-    if (row.tg_chat_id, row.tg_thread_id) != (chat, was):  # чат сменили, пока Telegram отвечал
+    if current() != was:  # чат сменили, пока Telegram отвечал
         raise FeedError("chat_moved")
+    row = _need(db)
     row.tg_thread_id = thread
     if row.error in ("telegram", "topic"):
         row.error = None
@@ -501,7 +465,7 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
     telegram = telegram or _telegram(db)
     if telegram is None:
         return counts
-    chat = cast(Target, _target(row.tg_chat_id, row.tg_thread_id))
+    chat = cast(Target, make_target(row.tg_chat_id, row.tg_thread_id))
     sealed, since_at, moment = bytes(row.token_enc), row.since_at, now()
     only = row.only
     before = {a["key"]: a for a in row.accounts if a.get("read_at") and is_picked(only, a["key"])}
@@ -662,7 +626,7 @@ def _current(db: Session, sealed: bytes, chat: Target) -> bool:
                        .where(BankFeed.name == NAME)).first()
     db.commit()
     return (found is not None and bytes(found.token_enc) == sealed
-            and _target(found.tg_chat_id, found.tg_thread_id) == chat)
+            and make_target(found.tg_chat_id, found.tg_thread_id) == chat)
 
 
 def _save(db: Session, sealed: bytes, values: dict) -> None:

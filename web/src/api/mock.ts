@@ -391,7 +391,7 @@ interface State {
   /** Бот Telegram: настроен ли, имя и маска токена (сам токен в демо нигде не хранится). */
   notifyBot: { bot: string; key_hint: string; status: NotifyBot["status"]; updated_at: string } | null;
   /** Чат оповещений команды (демо): привязан ли и сколько раз после выдачи кода опрошено состояние (после двух «привязался»). */
-  teamAlert?: { linked_at: string | null; polls: number | null };
+  teamAlert?: { linked_at: string | null; polls: number | null; topic?: number | null };
   bankIncome?: BankIncome;
   notifyChats: NotifyChat[];
   /** Отправленные из списка отчеты по сайтам. */
@@ -466,6 +466,11 @@ const signupInitial = (): State["signup"] => ({
 });
 /** Как на сервере: без регистра, без @yandex.ru и @ya.ru; пустой результат или лишние знаки = неверный логин. */
 /** Ключ для сравнения, как на сервере: регистр не важен, точка равна дефису, @yandex.ru и @ya.ru сводятся к логину. */
+function mockTopic(link: string): number | null {
+  const found = /^(?:https:\/\/)?t\.me\/(?:c\/\d+|[A-Za-z]\w+)\/(\d+)/.exec(link.trim());
+  if (link.trim() && !found) throw new ApiRequestError("topic_link_bad", 409);
+  return found ? Number(found[1]) : null;
+}
 const bankOff = (): BankIncome => ({
   server_ip: "159.194.252.11", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [],
 });
@@ -5104,7 +5109,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const linked = t.linked_at !== null;
       return {
         linked,
-        chat_type: linked ? "private" : null,
+        chat_type: linked ? "supergroup" : null,
+        topic: linked ? (t.topic ?? null) : null,
         linked_at: t.linked_at,
         code_pending: t.polls !== null && !linked,
         code_expires_at: t.polls !== null && !linked ? new Date(Date.now() + 25 * 60_000).toISOString() : null,
@@ -5129,6 +5135,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(300);
       if (!state.teamAlert?.linked_at) throw new ApiRequestError("not_linked", 409);
       return { sent: true };
+    },
+    async setTeamAlertTopic(link: string) {
+      needFresh();
+      await delay(200);
+      if (!state.teamAlert?.linked_at) throw new ApiRequestError("not_linked", 409);
+      state.teamAlert.topic = mockTopic(link);
+      save();
+      return this.getTeamAlertChat();
     },
     async unlinkTeamAlertChat() {
       needFresh();
@@ -5192,9 +5206,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needFresh();
       await delay(200);
       if (!state.bankIncome?.linked) throw new ApiRequestError("not_linked", 409);
-      const found = /^(?:https:\/\/)?t\.me\/(?:c\/\d+|[A-Za-z]\w+)\/(\d+)/.exec(link.trim());
-      if (link.trim() && !found) throw new ApiRequestError("topic_link_bad", 409);
-      state.bankIncome = { ...state.bankIncome, topic: found ? Number(found[1]) : null };
+      state.bankIncome = { ...state.bankIncome, topic: mockTopic(link) };
       save();
       return { ...state.bankIncome };
     },

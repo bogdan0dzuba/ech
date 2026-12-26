@@ -49,12 +49,6 @@ const googleRowLayout = async (page, check, label) => {
   }
   if (orig) await page.setViewportSize(orig);
 };
-/** Раскрывает все строки списка: свернутое в них проверяется так же, как видимое. */
-const openRows = async (page, name) => {
-  const list = page.getByRole("list", { name });
-  await list.waitFor();
-  await list.evaluate((el) => el.querySelectorAll("details").forEach((d) => { d.open = true; }));
-};
 /** Меню управления в шапке, одно на любой ширине. */
 const adminNav = (page) => page.getByRole("navigation", { name: "Управление" });
 const clientNav = (page) => page.getByRole("navigation", { name: "Разделы кабинета" });
@@ -1420,7 +1414,9 @@ export const scenarios = {
     check(await page.getByText("это вы").isVisible(), "у текущего пользователя есть пометка «это вы»");
     // строки свернуты: доступы видны сразу, действия по нажатию
     check(await page.getByText("Открыто: ", { exact: false }).first().isVisible(), "доступы видны в свернутой строке");
-    await openRows(page, "Админы");
+    await noOverflow("свернутая команда");
+    await shot("22-admin-team-rows");
+    for (const name of ["Права: anna.sidorova", "Еще: anna.sidorova", "Еще: maksim.kuznetsov", "＋ Добавить администратора", "Настроить регистрацию"]) await page.getByRole("button", { name }).click();
     check(await page.getByText("Последний вход: не входил").isVisible(), "«не входил» вместо пустой даты");
     check((await page.getByRole("button", { name: "Снять права у «ivan.petrov»" }).count()) === 0, "у себя «Снять права» нет");
     check(await page.getByText("Сейчас режим задан на сервере, выбор здесь его заменит.").isVisible(), "подпись про режим с сервера");
@@ -1428,31 +1424,38 @@ export const scenarios = {
     await noYo("админы и регистрация");
     await shot("23-admin-team");
     // доступы: у суперадмина «Все разделы» без переключателей, у админа полоса; раздел включается и выключается
-    const items = page.getByRole("list", { name: "Админы" }).getByRole("listitem");
+    const items = page.getByRole("list", { name: "Сотрудники" }).getByRole("listitem");
     check(await items.first().getByText("Все разделы").isVisible(), "у суперадмина подпись «Все разделы»");
     check((await items.first().getByRole("checkbox").count()) === 0, "у суперадмина переключателей нет");
     const bar = page.getByRole("group", { name: "Доступы: anna.sidorova" });
     check(await bar.isVisible(), "у админа есть полоса «Доступы»");
     check((await bar.getByRole("checkbox", { name: "Команда" }).count()) === 0, "«Команда» не переключатель");
-    check(await page.getByText("Только у суперадмина, не выдается: «Команда».").isVisible(), "«Команда» отмечена в легенде");
-    check(!(await bar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked()), "финансы у Анны закрыты");
-    await bar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
-    await bar.getByRole("checkbox", { name: "ДДС и финансы", checked: true }).waitFor();
+    const money = bar.getByLabel("Финансы компании");
+    check((await money.inputValue()) === "", "финансы у Анны закрыты");
+    await bar.getByLabel("Уровень прав").selectOption({ label: "Совладелец" });
+    check((await money.inputValue()) === "finance_view", "уровень открывает просмотр прибыли");
     await noOverflow("доступы админа");
     await noYo("доступы админа");
     await shot("28-admin-team-access");
-    await bar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
-    await bar.getByRole("checkbox", { name: "ДДС и финансы", checked: false }).waitFor();
-    check(await bar.getByRole("checkbox", { name: "Клиенты", checked: true }).isVisible(), "остальные разделы Анны не изменились");
+    await page.getByRole("button", { name: "Сохранить права: anna.sidorova" }).click();
+    await bar.waitFor({ state: "detached" });
+    await items.filter({ hasText: "anna.sidorova" }).getByText("Совладелец").waitFor();
+    await page.getByRole("button", { name: "Права: anna.sidorova" }).click();
+    await bar.getByLabel("Уровень прав").selectOption({ label: "Только клиенты" });
+    await page.getByRole("button", { name: "Сохранить права: anna.sidorova" }).click();
+    await items.filter({ hasText: "anna.sidorova" }).getByText("Открыто: Клиенты", { exact: true }).waitFor();
     // права существующему пользователю
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("Existing.User@yandex.ru");
     await page.getByRole("button", { name: "Добавить админа" }).click();
     await page.getByText("Права выданы, действуют сразу.").waitFor();
+    check(await page.getByRole("group", { name: "Доступы: existing.user" }).isVisible(), "у нового человека сразу открыты права");
+    await page.getByRole("button", { name: "＋ Добавить администратора" }).click();
     // приглашение
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
     await page.getByRole("button", { name: "Добавить админа" }).click();
     await page.getByText(/Приглашение на 7 дней/).waitFor();
     await page.getByRole("list", { name: "Приглашения админов" }).getByText("new.person").waitFor();
+    await page.getByRole("button", { name: "＋ Добавить администратора" }).click();
     // ошибки по-русски
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
     await page.getByRole("button", { name: "Добавить админа" }).click();
@@ -1469,7 +1472,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Снять права у «anna.sidorova»" }).click();
     await page.getByText(/Снять права админа у «anna.sidorova»\?/).waitFor();
     await page.getByRole("button", { name: "Да, снять права" }).click();
-    await page.getByRole("list", { name: "Админы" }).getByText("anna.sidorova", { exact: true }).waitFor({ state: "detached" });
+    await page.getByRole("list", { name: "Сотрудники" }).getByText("anna.sidorova", { exact: true }).waitFor({ state: "detached" });
     // регистрация: режим и список логинов
     await page.getByRole("radio", { name: "Открыта всем" }).click();
     await page.locator('input[name="signup-mode"][value="open"]:checked').waitFor();
@@ -1497,24 +1500,27 @@ export const scenarios = {
     check(await page.getByLabel("Код из приложения").isVisible(), "есть поле кода");
     await noYo("повторный ввод кода в команде");
     await shot("26-admin-team-reauth");
+    await page.getByRole("button", { name: "＋ Добавить администратора" }).click();
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
     await page.getByRole("button", { name: "Добавить админа" }).click();
     check(await page.getByLabel("Код из приложения").isVisible(), "после отказа плашка остается");
     check(await page.getByRole("alert").filter({ hasText: "Ничего не изменено: сервер просит подтвердить вход" }).isVisible(), "рядом с кнопкой текст отказа, его слышит программа чтения");
     check(await page.getByRole("button", { name: "Добавить админа" }).isVisible(), "кнопка на месте, введенный логин не потерян");
     check((await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).inputValue()) === "new.person", "введенный логин остался в поле");
-    await openRows(page, "Админы");
+    await page.getByRole("button", { name: "Права: anna.sidorova" }).click();
     const accessBar = page.getByRole("group", { name: "Доступы: anna.sidorova" });
-    await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
-    await page.waitForTimeout(400); // проверка отказа после обработки запроса демо-API
-    check(!(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked()), "без свежего кода раздел не включился");
+    const save = page.getByRole("button", { name: "Сохранить права: anna.sidorova" });
+    await accessBar.getByLabel("Финансы компании").selectOption({ label: "ДДС и финансы" });
+    await save.click();
+    await accessBar.getByRole("alert").waitFor();
+    check((await accessBar.getByLabel("Финансы компании").inputValue()) === "finance", "отказ не стирает отмеченное");
     check(await page.getByLabel("Код из приложения").isVisible(), "после отказа в доступах плашка остается");
     await page.getByLabel("Код из приложения").fill("123456");
     await page.getByRole("button", { name: "Подтвердить" }).click();
     await page.getByLabel("Код из приложения").waitFor({ state: "detached" });
-    await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).click();
-    await accessBar.getByRole("checkbox", { name: "ДДС и финансы", checked: true }).waitFor();
-    check(await accessBar.getByRole("checkbox", { name: "ДДС и финансы" }).isChecked(), "после кода раздел включается");
+    await save.click();
+    await accessBar.waitFor({ state: "detached" });
+    check(await page.getByText("Открыто: Клиенты, ДДС и финансы").isVisible(), "после кода раздел открыт");
   },
 
   async adminStaff({ page, check, go, noOverflow, noYo, shot }) {

@@ -50,9 +50,37 @@ export function toggleSection(current: string[], key: string, on: boolean, catal
   return [...known, ...rest];
 }
 
-/** Действия «Команды», которым нужен вход не старше 10 минут: раздел сверх умолчаний и режим «open». */
-export const isStrictSection = (catalog: { key: string; default_for_admin: boolean }[], key: string, on: boolean) =>
-  on && catalog.some((c) => c.key === key && !c.default_for_admin);
+type Catalog = { key: string; default_for_admin: boolean; grantable: boolean }[];
+/** Разделы, за которыми пока нет ни экрана, ни данных: выдавать нечего. Выданные раньше видны, пока их не снимут. */
+const NO_SCREEN = ["articles", "api", "settings"];
+/** «Статьи» открыты всем по умолчанию: о них на экране не говорим вовсе, в наборе они остаются как были. */
+const SILENT = "articles";
+/** Деньги компании выбирают одним списком: шире просмотра только весь раздел. */
+export const FINANCE_KEYS = ["finance", "finance_view"];
+export const OWN_LEVEL = "Свои права";
+interface Level { key: string; label: string; sections: string[] }
+/** Готовые наборы. Уровень нигде не хранится: его узнаем по набору разделов. */
+const LEVELS: Level[] = [
+  { key: "manager", label: "Менеджер", sections: ["clients", "service_packages", "tariffs", "receipts", "leads"] },
+  { key: "partner", label: "Совладелец", sections: ["clients", "finance_view", "leads"] },
+  { key: "clients", label: "Только клиенты", sections: ["clients"] },
+  { key: "tech", label: "Технический специалист", sections: ["clients", "ai_keys", "audit"] },
+];
+export const rightsOnScreen = <T extends { key: string; grantable: boolean }>(catalog: T[], granted: string[] = []): T[] =>
+  catalog.filter((c) => c.grantable && (!NO_SCREEN.includes(c.key) || (c.key !== SILENT && granted.includes(c.key))));
+/** Уровни, все разделы которых сервер умеет выдать. */
+export const levelsFor = (catalog: Catalog) => LEVELS.filter((l) => l.sections.every((k) => catalog.some((c) => c.key === k && c.grantable)));
+export const sameRights = (a: string[], b: string[]) => a.length === b.length && a.every((k) => b.includes(k));
+export const levelOf = (sections: string[], levels: Level[] = LEVELS) => levels.find((l) => sameRights(l.sections, sections.filter((k) => k !== SILENT)));
+const ordered = (next: string[], catalog: { key: string }[]) => [...catalog.map((c) => c.key).filter((k) => next.includes(k)), ...next.filter((k) => !catalog.some((c) => c.key === k))];
+export const setLevel = (current: string[], level: Level | undefined, catalog: Catalog) =>
+  level ? ordered([...level.sections, ...current.filter((k) => k === SILENT)], catalog) : current;
+export const setFinance = (current: string[], key: string, catalog: Catalog) =>
+  ordered([...current.filter((k) => !FINANCE_KEYS.includes(k)), ...(key ? [key] : [])], catalog);
+
+/** Действия «Команды», которым нужен вход не старше 10 минут: новый раздел сверх умолчаний и режим «open». */
+export const isStrictRights = (catalog: Catalog, before: string[], after: string[]) =>
+  after.some((k) => !before.includes(k) && catalog.some((c) => c.key === k && !c.default_for_admin));
 /** Включить вход админу с уже выданным разделом сверх умолчаний: вход не старше 10 минут (отключение хранит разделы). */
 export const isStrictEnable = (catalog: { key: string; default_for_admin: boolean }[], sections: string[], disabled: boolean) =>
   disabled && sections.some((k) => catalog.some((c) => c.key === k && !c.default_for_admin));

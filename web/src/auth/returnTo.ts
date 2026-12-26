@@ -42,6 +42,9 @@ export function registerDraft(key: string, read: () => string): () => void {
   };
 }
 
+/** Есть ли введенное для этого поля: поле, спрятанное за кнопкой, после возврата открывают сразу. */
+export const hasDraft = (key: string, nowMs: number = Date.now()): boolean => Boolean(pending?.drafts[key]) && nowMs - (pending?.at ?? 0) <= TTL_MS;
+
 /** Введенное до ухода на вход: отдается один раз при открытии поля, потом забывается. */
 export function takeDraft(key: string, nowMs: number = Date.now()): string {
   if (!pending || nowMs - pending.at > TTL_MS) return "";

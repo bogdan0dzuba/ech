@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import domain_moves
+from echo_api import domain_moves, hidden_projects
 from echo_api.brief import PUBLIC_REPO_CLIENTS
 from echo_api.models import Article, BriefExport, Client, ClientBlog, PlatformAuditLog, Site
 
@@ -187,7 +187,7 @@ def _free(db: Session, client_id, slug: str) -> bool:
         check_format(slug)
     except SlugError:
         return False
-    if db.scalar(select(Client.id).where(Client.slug == slug)) is not None:
+    if db.scalar(select(Client.id).where(Client.slug == slug), execution_options=hidden_projects.SEE) is not None:
         return False
     return not _was_used_by_other(db, client_id, slug)
 

@@ -9,7 +9,7 @@ from datetime import date, datetime, time
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, load_only
 
-from echo_api import domain_moves
+from echo_api import domain_moves, hidden_projects
 from echo_api import service_package as sp
 from echo_api.finance import business, commerce, payments
 from echo_api.finance.cost_models import MODEL_KINDS, SiteCost
@@ -30,6 +30,18 @@ def split_articles(amount: int, counts: dict) -> dict:
     return shares
 
 
+def hidden_operations(db: Session) -> frozenset:
+    """Операции банка проектов, скрытых от этого сотрудника (решение 1687). Списание бывает связано с проектом только
+    через действующий расход: в самой операции клиента тогда нет."""
+    hidden = hidden_projects.of(db)
+    if not hidden:
+        return frozenset()
+    marked = select(FinTransaction.id).where(FinTransaction.client_id.in_(hidden))
+    spent = select(SiteCost.fin_transaction_id).where(
+        SiteCost.client_id.in_(hidden), SiteCost.voided_at.is_(None), SiteCost.fin_transaction_id.is_not(None))
+    return frozenset(db.scalars(marked.union(spent), execution_options=hidden_projects.SEE))
+
+
 def matches(cost: SiteCost, tx: FinTransaction, category: FinCategory | None) -> bool:
     """Сверка повторяется при чтении, так как импорт могут отменить или сменить разметку."""
     return (tx is not None and tx.deleted_at is None and not tx.is_manual and tx.direction == "out"
@@ -47,7 +59,8 @@ def _journal(db, start, end, ids):
         .where(tx.occurred_on.between(start, end), tx.currency == "RUB", tx.direction == "out",
                tx.deleted_at.is_(None), tx.is_manual.is_(False), FinCategory.direction.is_distinct_from("transfer"))
         .order_by(tx.occurred_on.desc(), tx.id))}
-    entries, linked = [], set()
+    # операция скрытого проекта занята его расходом: среди свободных она показала бы, что такой расход есть
+    entries, linked = [], set(hidden_operations(db))
     for c in db.scalars(select(SiteCost).where(SiteCost.occurred_on.between(start, end))
                         .order_by(SiteCost.occurred_on.desc(), SiteCost.id)):
         if c.client_id is not None and c.client_id not in ids:

@@ -29,7 +29,9 @@ from echo_api.models import AppUser, AuditReport, Client, PlatformAuditLog, Site
 
 KEY = "hidden_projects"
 MASK = "Скрытый проект"
-SEE = {"see_hidden": True}  # execution_options запроса, которому правило не нужно
+# execution_options запроса, которому правило не нужно. Проверки «такое уже есть» читают только с ним: скрытый проект
+# занимает адрес, предел и оплату наравне с видимым, а отказ его не называет
+SEE = {"see_hidden": True}
 # операции нужны для остатка; без события связи заявка выглядела бы свободной, поэтому прячем ее целиком (_linked_leads)
 KEPT = {"FinTransaction", "SalesEvent"}
 
@@ -78,6 +80,14 @@ def _skip(state) -> None:
         state.statement = state.statement.options(*state.session.info[KEY + "_criteria"])
 
 
+def _number(raw) -> uuid.UUID | None:
+    """Номер в любой записи, которую понимает и маршрут: со скобками, без дефисов, с приставкой urn:uuid."""
+    try:
+        return uuid.UUID(str(raw).strip())
+    except ValueError:
+        return None
+
+
 def hide(db: Session, request: Request, user: AppUser) -> None:
     """Включить правило для обращения сотрудника. Номер скрытого проекта в адресе или в фильтре: 404 до маршрута."""
     if user.platform_role == "super_admin":
@@ -86,8 +96,7 @@ def hide(db: Session, request: Request, user: AppUser) -> None:
     if not hidden:
         return
     db.info[KEY], db.info[KEY + "_criteria"] = hidden, _criteria(hidden)
-    named = {str(v).strip().lower() for v in (*request.path_params.values(), *request.query_params.values())}
-    if named & {form for cid in hidden for form in (str(cid), cid.hex)}:
+    if any(_number(v) in hidden for v in (*request.path_params.values(), *request.query_params.values())):
         raise HTTPException(404, "not_found")
 
 

@@ -308,7 +308,8 @@ def put_hidden(client_id: str, body: HiddenIn, admin: Admin = Depends(require_su
     """Скрыть проект от остальных администраторов или показать снова (Issue #1671, `hidden_projects`). Работу проекта не
     меняет. Общий сайт команды и сайт самой компании не скрыть: в них команда работает. Платящего клиента тоже: его
     некому было бы вести; своему тестовому проекту тариф не мешает."""
-    client = _client(db, client_id, lock=True)
+    # key_share: вход в поддержку держит свой прежний сеанс и ссылается на клиента, а мы дальше ждем этот сеанс
+    client = _client(db, client_id, lock={"key_share": True})
     if client.hidden != body.hidden and domain_moves.open_for(db, client.id):
         raise HTTPException(409, "domain_move_pending")  # пара карточек видна или скрыта только вместе
     if body.hidden:
@@ -329,7 +330,7 @@ def put_hidden(client_id: str, body: HiddenIn, admin: Admin = Depends(require_su
     return {"hidden": client.hidden}
 
 
-def _client(db: Session, client_id: str, lock: bool = False) -> Client:
+def _client(db: Session, client_id: str, lock: bool | dict = False) -> Client:
     try:
         cid = uuid.UUID(client_id)
     except ValueError:

@@ -19,7 +19,7 @@ from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.db_locks import client_first
 from echo_api.finance import categories as starter
-from echo_api.finance import reports
+from echo_api.finance import costs, reports
 from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinImport, FinTransaction
 from echo_api.finance.payment_routes import (
     _CONTROL,
@@ -276,8 +276,7 @@ class Filters:
     def hide(self, db: Session) -> None:
         """Поиск по тексту не находит операции скрытых проектов: совпадение выдало бы, чей это платеж."""
         if self.by_text and hidden_projects.of(db):
-            self.conds.append(or_(FinTransaction.client_id.is_(None),
-                                  FinTransaction.client_id.not_in(hidden_projects.of(db))))
+            self.conds.append(FinTransaction.id.not_in(costs.hidden_operations(db)))
 
 
 def _names(db: Session):
@@ -293,10 +292,10 @@ def _linked(db: Session, ids) -> dict:
         ClientPayment.fin_transaction_id.in_(ids), ClientPayment.voided_at.is_(None))).all())
 
 
-def _tx_row(t: FinTransaction, accounts, cats, clients, linked) -> dict:
+def _tx_row(t: FinTransaction, accounts, cats, clients, linked, gone) -> dict:
     acc, cat = accounts.get(t.account_id), cats.get(t.category_id)
     # скрытый проект: сумма и статья нужны для остатка, а плательщик и назначение назвали бы его
-    hidden = clients.get(t.client_id) == hidden_projects.MASK
+    hidden = t.id in gone
     return {
         "id": str(t.id), "account_id": str(t.account_id), "account_name": acc.name if acc else "",
         "account_currency": acc.currency if acc else None, "import_id": str(t.import_id) if t.import_id else None,
@@ -306,7 +305,7 @@ def _tx_row(t: FinTransaction, accounts, cats, clients, linked) -> dict:
         "bank_ref": "" if hidden else t.bank_ref,
         "category_id": str(t.category_id) if t.category_id else None, "category_name": cat.name if cat else None,
         "client_id": str(t.client_id) if t.client_id and not hidden else None,
-        "client_name": clients.get(t.client_id) if t.client_id else None,
+        "client_name": hidden_projects.MASK if hidden else clients.get(t.client_id) if t.client_id else None,
         "status": t.status, "note": "" if hidden else t.note, "is_manual": t.is_manual,
         "payment_id": str(linked[t.id]) if t.id in linked else None,
     }
@@ -332,14 +331,14 @@ def transactions(
     accounts, cats = _names(db)
     clients = dict(db.execute(select(Client.id, Client.name).where(
         Client.id.in_({t.client_id for t in rows if t.client_id}))).all()) if rows else {}
-    clients |= hidden_projects.names(db)
+    gone = costs.hidden_operations(db)
     linked = _linked(db, [t.id for t in rows])
     unlabeled = db.scalar(select(func.count()).select_from(FinTransaction).where(
         FinTransaction.deleted_at.is_(None), FinTransaction.category_id.is_(None)))
     return {
         "total": total, "unlabeled": unlabeled,
         "sums": [{"currency": c, "direction": d, "amount_minor": int(s), "count": n} for c, d, s, n in sums],
-        "items": [_tx_row(t, accounts, cats, clients, linked) for t in rows],
+        "items": [_tx_row(t, accounts, cats, clients, linked, gone) for t in rows],
     }
 
 
@@ -368,13 +367,14 @@ def export_csv(f: Filters = Depends(), admin: Admin = Depends(require_finance), 
     rows = list(db.scalars(select(FinTransaction).where(*f.conds)
                            .order_by(FinTransaction.occurred_on, FinTransaction.created_at, FinTransaction.id)))
     accounts, cats = _names(db)
-    clients = dict(db.execute(select(Client.id, Client.name)).all()) | hidden_projects.names(db)
+    clients = dict(db.execute(select(Client.id, Client.name)).all())
+    gone = costs.hidden_operations(db)
     buf = io.StringIO()
     out = csv.writer(buf, delimiter=";", lineterminator="\r\n")
     out.writerow(["date", "account", "direction", "amount", "currency", "counterparty_name", "counterparty_inn",
                   "purpose", "bank_ref", "category", "client", "status", "note"])
     for t in rows:
-        row = _tx_row(t, accounts, cats, clients, {})
+        row = _tx_row(t, accounts, cats, clients, {}, gone)
         out.writerow([_cell(v) for v in (
             row["occurred_on"], row["account_name"], t.direction, _rubles(t.amount_minor), t.currency,
             row["counterparty_name"], row["counterparty_inn"], row["purpose"], row["bank_ref"],
@@ -437,7 +437,7 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
     if cat is not None and cat.direction != "transfer" and any(t.direction != cat.direction for t in rows):
         db.rollback()
         raise HTTPException(409, "category_direction")
-    if any(t.client_id in hidden_projects.of(db) for t in rows):
+    if costs.hidden_operations(db) & set(ids):
         db.rollback()  # заметки и клиента сотрудник не видит и перезаписал бы их вслепую
         raise HTTPException(409, "transaction_hidden")
     if "client_id" in fields and body.only_without_client and any(t.client_id not in (None, client_id) for t in rows):

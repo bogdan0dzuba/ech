@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import client_slug, domain_moves
+from echo_api import client_slug, domain_moves, hidden_projects
 from echo_api.models import AppUser, AuditLog, Client, Membership, ServicePackage, Site
 
 HEADER = "X-Echo-Project"  # выбор проекта вкладкой: приоритетный, на каждый запрос
@@ -276,8 +276,10 @@ def team_site(db, user, site_url) -> bool:
 
 
 def existing_site(db, user, site_url, own_id=None) -> bool:
-    mine = [c.id for c, _ in memberships(db, user) if c.id != own_id]
-    return any(_host(u) == _host(site_url) for u in site_urls(db, mine).values())
+    """Скрытый проект (решение 1687) адрес тоже занимает: иначе сотрудник завел бы владельцу вторую карточку."""
+    mine = db.execute(select(Site.client_id, Site.url).join(Membership, Membership.client_id == Site.client_id)
+                      .where(Membership.user_id == user.id), execution_options=hidden_projects.SEE)
+    return any(cid != own_id and _host(url) == _host(site_url) for cid, url in mine)
 
 
 def create(db: Session, user: AppUser, name: str, site_url: str | None) -> Client:

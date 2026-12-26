@@ -273,13 +273,14 @@ def _similar_receipt(db, client_id, paid_on, amount, currency):
     db.execute(select(func.pg_advisory_xact_lock(1047, func.hashtext(key))))
     other = set(db.scalars(select(ClientPayment.client_id).where(
         ClientPayment.client_id != client_id, ClientPayment.voided_at.is_(None),
-        ClientPayment.paid_on == paid_on, ClientPayment.amount_minor == amount, ClientPayment.currency == currency)))
+        ClientPayment.paid_on == paid_on, ClientPayment.amount_minor == amount, ClientPayment.currency == currency),
+        execution_options=hidden_projects.SEE))
     if not other:
         return False
     ids = other | {client_id}
     owners = {cid: set() for cid in ids}
     for cid, uid in db.execute(select(Membership.client_id, Membership.user_id).where(
-            Membership.client_id.in_(ids), Membership.role == "owner")):
+            Membership.client_id.in_(ids), Membership.role == "owner"), execution_options=hidden_projects.SEE):
         owners[cid].add(str(uid))
     # После выдачи приоритет у фактического владельца, прежнего владельца сюда не подмешиваем.
     pending = set(domain_moves.unissued_ids(db)).intersection(ids)

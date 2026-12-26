@@ -10,13 +10,14 @@ from test_admin_ai_keys import NEEDS, staff_user
 from test_audit_cabinet import SECRET_CONTACT, report
 from test_finance_view import add as operation
 from test_finance_view import bank_account, category, feed
+from test_person_locks import meet
 from test_projects_isolation import H, at, world  # noqa: F401
 from test_service_package import plan_of
 
-from echo_api import access, alerts, client_stall, hidden_projects, team_project, tg_format
+from echo_api import access, alerts, client_slug, client_stall, hidden_projects, team_project, tg_format
 from echo_api import service_package as sp
 from echo_api.finance import business
-from echo_api.finance.models import ClientPayment, FinTransaction
+from echo_api.finance.models import ClientPayment, FinAccount, FinTransaction
 from echo_api.finance.org_models import Organization, OrganizationLink
 from echo_api.models import (
     AccessGrant,
@@ -125,9 +126,13 @@ def test_filter_by_the_project_is_refused(case, db):
     seen = case.staff.get(url, params={"client_ref": case.secret}).json()
     assert len(seen["items"]) == 1
     hide(case)
-    for value in (case.secret, case.secret.upper(), case.secret.replace("-", "")):
-        r = case.staff.get(url, params={"client_ref": value})
-        assert (r.status_code, r.json()) == (404, {"error": "not_found"})
+    secret = case.secret
+    for value in (secret, secret.upper(), secret.replace("-", ""), secret.replace("-", "", 1), "urn:uuid:" + secret,
+                  "{%s}" % secret):
+        for address, name in ((url, "client_ref"), ("/api/admin/finance/transactions", "client_id"),
+                              ("/api/admin/finance/transactions.csv", "client_id")):
+            r = case.staff.get(address, params={name: value})
+            assert (r.status_code, r.json()) == (404, {"error": "not_found"}), (address, value)
     assert len(case.web.get(url, params={"client_ref": case.secret}).json()["items"]) == 1
 
 
@@ -269,6 +274,63 @@ def test_bank_rows_stay_without_the_name(case, db):
     assert '"marked_minor":1400' in seen.replace(" ", "")
 
 
+def test_search_still_finds_an_unbound_receipt(case, db):
+    today = now().date()
+    operation(db, db.scalar(select(FinAccount)), (today.month, today.day), "in", 5, purpose="Свободный приход")
+    hide(case)
+    found = case.staff.get("/api/admin/finance/transactions", params={"q": "свободный"}).json()
+    assert [x["purpose"] for x in found["items"]] == ["Свободный приход"]
+
+
+@pytest.mark.parametrize("hide_first", [False, True])
+def test_hiding_while_support_starts_again(case, db, hide_first):
+    """Сотрудник снова входит в тот же проект в момент скрытия: оба действия проходят, кабинет закрыт."""
+    def start():
+        return case.staff.post("/api/support/start", json={"client_id": case.secret, "reason": "проверка"}, headers=H)
+
+    assert start().status_code == 200
+    if hide_first:
+        pair = meet(db, lambda: hide(case), r"^UPDATE support_session", start)
+    else:
+        pair = meet(db, start, r"^INSERT INTO support_session", lambda: hide(case))
+    assert [r.status_code for r in pair] == [200, 200]
+    assert case.staff.get("/api/me").json()["support"] is None
+
+
+def test_cost_paid_from_the_bank_account(case, db):
+    """Списание связано с проектом только расходом: клиента в самой операции нет, а назначение называет сайт."""
+    url, today = "/api/admin/finance/transactions", now().date()
+    operation(db, db.scalar(select(FinAccount)), (today.month, today.day), "out", 555, purpose="Домен mark-p3.example",
+              category=category(db, "Домены"))
+    tx = str(db.scalar(select(FinTransaction.id).where(FinTransaction.amount_minor == 555)))
+    cost = {"fin_transaction_id": tx, "kind": "acquisition", "occurred_on": today.isoformat(), "amount_minor": 555}
+
+    def spend(who, project, key):
+        return who.post("/api/admin/finance/costs", json=cost | {"client_id": project, "operation_key": key}, headers=H)
+
+    def profit(who):
+        return who.get("/api/admin/finance/profitability").json()
+
+    added = spend(case.web, case.secret, "domain-1").json()["id"]
+    hide(case)
+    row = next(x for x in case.staff.get(url).json()["items"] if x["id"] == tx)
+    assert (row["counterparty_name"], row["client_name"], row["purpose"], row["amount_minor"]) == (
+        "Скрытый проект", "Скрытый проект", "", 555)
+    assert case.staff.get(url, params={"q": "mark-p3"}).json()["total"] == 0
+    assert "mark-p3" not in case.staff.get(url + ".csv").text.lower()
+    assert "ООО Хостер" not in case.staff.get("/api/admin/finance/view/account").text
+    assert tx not in str(profit(case.staff))
+    r = case.staff.post(url + "/label", json={"ids": [tx], "client_id": case.shown}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "transaction_hidden"})
+    r = spend(case.staff, case.shown, "domain-2")
+    assert (r.status_code, r.json()) == (409, {"error": "cost_mismatch"})
+    assert [x["state"] for x in profit(case.web)["entries"] if x["id"] == added] == ["matched"]
+    # расход отменен: операция снова ни с чьим проектом не связана
+    assert case.web.post(f"/api/admin/finance/costs/{added}/void", headers=H).status_code == 200
+    assert case.staff.get(url, params={"q": "mark-p3"}).json()["total"] == 1
+    assert [t["id"] for t in profit(case.staff)["transactions"]] == [tx]
+
+
 def test_team_chat_does_not_name_the_project(case, db, monkeypatch):
     client = db.get(Client, uuid.UUID(case.secret))
     client.slug = "secret-shop"
@@ -283,6 +345,10 @@ def test_team_chat_does_not_name_the_project(case, db, monkeypatch):
     assert (str(sent[1]), sent[1].rich, sent[1].button) == (
         "скрытый проект стоит", "<b>скрытый проект</b>", ("Открыть", "/admin"))
     assert sent[2] == "https://secret-shop.com/a и скрытый проект."
+    client.name = 'ООО "Рога & Копыта"'
+    db.commit()
+    alerts.send(tg_format.Alert("стоит", tg_format.table(["Клиент"], [[client.name]]), ("Открыть", "/admin")))
+    assert "Копыта" not in sent.pop().rich
     client.name = "Echo AI"
     client.slug = db.get(Client, uuid.UUID(case.shown)).name  # так же зовут видимого клиента
     db.commit()
@@ -409,3 +475,32 @@ def test_used_invite_of_a_hidden_client_is_replaced(case, db):
     hide(case)
     r = case.staff.post("/api/admin/client-invites", json={"email": "mark-p3@mail.example"}, headers=H)
     assert r.status_code in (200, 201), r.text
+
+
+def test_invite_used_by_an_existing_person(case, db):
+    """Номера проекта в таком приглашении нет: узнаем по владельцу. Есть у него и видимый проект, строка остается."""
+    grant = db.scalar(select(AccessGrant).where(AccessGrant.invited_client_id == uuid.UUID(case.secret)))
+    owner = db.scalar(select(Membership.user_id).where(
+        Membership.client_id == uuid.UUID(case.secret), Membership.role == "owner"))
+    grant.invited_client_id, grant.used_at, grant.used_by = None, now(), owner
+    db.commit()
+    url = "/api/admin/client-invites"
+    assert "mark-p3" in case.staff.get(url).text.lower()
+    hide(case)
+    left = case.staff.get(url).text.lower()
+    assert "mark-p3" not in left and "mark-p2" in left
+    assert "mark-p3" in case.web.get(url).text.lower()
+    db.add(Membership(client_id=uuid.UUID(case.shown), user_id=owner, role="owner"))
+    db.commit()
+    assert "MARK-P3" in case.staff.get(url).text
+
+
+def test_folder_name_of_the_hidden_project_is_taken(case, db):
+    slug = db.get(Client, uuid.UUID(case.secret)).slug = "secret-shop"
+    db.commit()
+    db.info[hidden_projects.KEY] = frozenset({uuid.UUID(case.secret)})
+    db.info[hidden_projects.KEY + "_criteria"] = hidden_projects._criteria(db.info[hidden_projects.KEY])
+    try:
+        assert not client_slug._free(db, uuid.UUID(case.shown), slug)
+    finally:
+        del db.info[hidden_projects.KEY], db.info[hidden_projects.KEY + "_criteria"]

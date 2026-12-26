@@ -14,6 +14,7 @@ from echo_api import (
     auth_service,
     client_slug,
     domain_moves,
+    hidden_projects,
     projects,
     service_activation,
     service_hold,
@@ -165,7 +166,7 @@ def _limit_error(db, owner, url, *, exclude=None):
                 any(e.detail.get("host_stamp") == _digest(projects._host(url)) for e in pending)):
         return "project_exists"
     owned = db.scalar(select(func.count()).select_from(Membership).where(
-        Membership.user_id == owner.id, Membership.role == "owner"))
+        Membership.user_id == owner.id, Membership.role == "owner"), execution_options=hidden_projects.SEE)
     return "project_limit" if owned + len(pending) >= projects.MAX_OWNED else None
 
 

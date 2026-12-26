@@ -104,6 +104,7 @@ def _lines(db: Session, account: FinAccount, start: date, until: date) -> list[d
                     FinTransaction.currency == account.currency,
                     FinTransaction.occurred_on.between(start, until))
              .order_by(FinTransaction.occurred_on.desc(), FinTransaction.created_at.desc(), FinTransaction.id))
+    gone = costs.hidden_operations(db)
     lines: list[dict] = []
     owner: dict[tuple[str, str], int] = {}
     for tx, category, client, status in db.execute(query):
@@ -111,7 +112,7 @@ def _lines(db: Session, account: FinAccount, start: date, until: date) -> list[d
             title = OWNER_LINE[tx.direction] if category.direction == "transfer" else category.name
             owner[tx.direction, title] = owner.get((tx.direction, title), 0) + tx.amount_minor
             continue
-        if tx.client_id in hidden_projects.of(db):
+        if tx.id in gone:
             client = hidden_projects.MASK  # и без имени плательщика: по нему проект узнали бы
         name = DELETED if status == "deleted" else client or tx.counterparty_name or "Без названия"
         marked = category is not None or client is not None

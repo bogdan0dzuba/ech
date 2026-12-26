@@ -492,3 +492,33 @@ def test_hidden_project_and_its_new_card_stay_together(boss, source, gw, db, mon
     for side in (source, card):
         assert put(side, True).json() == {"error": "domain_move_pending"}
     assert staff.get(path(source)).json()["pending"]["id"] == card
+
+
+def test_hidden_project_still_takes_its_address_quota_and_payment(boss, source, gw, db, monkeypatch):  # noqa: F811
+    """Сотрудник скрытого проекта не видит, но второй карточки на тот же адрес и ту же оплату не заведет."""
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
+    staff = staff_user(gw, db, sections=("clients", "finance", "service_packages"))
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    other = Client(name="Второй", slug="second-hidden", hidden=True, test=True)
+    db.add(other)
+    db.flush()
+    db.add_all([Site(client_id=other.id, url=NEW), Membership(client_id=other.id, user_id=owner(db, source),
+                                                              role="owner")])
+    db.commit()
+
+    def ask(url):
+        r = staff.post(path(source), json={**BODY, "url": url}, headers=H)
+        return r.status_code, r.json().get("error")
+
+    assert ask(NEW) == (409, "project_exists")
+    monkeypatch.setattr(projects, "MAX_OWNED", 2)
+    assert ask("https://third.example") == (409, "project_limit")
+    monkeypatch.setattr(projects, "MAX_OWNED", 3)
+    assert ask("https://third.example") == (201, None)
+    fields = {"amount_minor": 156000, "paid_on": DAY.isoformat(), "period_from": DAY.isoformat(),
+              "period_to": (DAY + timedelta(days=10)).isoformat()}
+    assert add(boss, other.id, **fields).status_code == 200
+    pay = f"/api/admin/finance/clients/{source}/payments"
+    r = staff.post(pay, headers=H, json=fields)
+    assert (r.status_code, r.json()) == (409, {"error": "similar_project_payment"})
+    assert staff.post(pay, headers=H, json={**fields, "confirm_other_project": True}).status_code == 200

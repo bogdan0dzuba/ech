@@ -125,6 +125,7 @@ def lead_view(row: AuditReport) -> dict:
         "contact_readable": readable,
         "consent_version": row.consent_version,
         "report_status": row.status,
+        "site_status": row.site_status,
         "checked_at": row.checked_at.isoformat() if row.checked_at else None,
         "claimed": row.client_id is not None,
     }

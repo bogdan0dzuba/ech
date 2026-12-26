@@ -136,7 +136,7 @@ def test_no_client_access_sales_scope_and_conflict(boss, db, gw):
     assert staff.post(url, headers=H, json=body).status_code == 403
     target = now().astimezone(MSK).date() + timedelta(days=1)
     contact = {"kind": "contact", "revision": None, "owner_id": index["me"], "result": "callback",
-               "next_on": None, "expected_lead_at": stamp}
+               "next_on": None, "step": None, "expected_lead_at": stamp}
     assert staff.post(url, headers=H, json=contact).status_code == 422
     contact["next_on"] = target.isoformat()
     result = staff.post(url, headers=H, json=contact)
@@ -163,7 +163,7 @@ def test_replaced_lead_cannot_receive_another_link_or_plan_even_with_empty_histo
     db.commit()
     assert boss.get(url).json()["events"] == []
     for action in ({"kind": "link", "project_id": str(cid)},
-                   {"kind": "plan", "owner_id": boss.get(URL).json()["me"], "next_on": None}):
+                   {"kind": "plan", "owner_id": boss.get(URL).json()["me"], "next_on": None, "step": None}):
         body = {**action, "revision": None, "expected_lead_at": detail["lead_at"]}
         reply = boss.post(url, headers=H, json=body)
         assert reply.status_code == 409 and reply.json() == {"error": "lead_changed"}

@@ -5,6 +5,7 @@ audit_report.client_id. Заявку оставляют на сайте или �
 журнал не пишется и уходит вместе с заявкой (каскад и функция erase_audit_lead_history).
 """
 import os
+import re
 import uuid
 from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
@@ -24,8 +25,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from echo_api import access, audit_leads, audit_service, crypto, domain_moves, sales_audit
+from echo_api import access, audit_leads, audit_service, crypto, domain_moves, hidden_projects, sales_audit
 from echo_api.audit_leads import LeadError
+from echo_api.audit_service import AuditError
 from echo_api.database import Base
 from echo_api.models import AdminAccess, AppUser, AuditReport, Client, DeletionRequest, Site, now
 
@@ -144,7 +146,8 @@ def _staff(db: Session) -> list[str]:
 
 
 def _names(db: Session, *ids) -> dict[str, str]:
-    """Имена для экрана: почты и логины не отдаем, без имени остается пусто."""
+    """Имена для экрана. Почты и логины не отдаем; у вошедшего по почте имя это часть адреса до @, пока он его не
+    сменил."""
     wanted = {uuid.UUID(str(i)) for i in ids if i}
     rows = db.execute(select(AppUser.id, AppUser.display_name).where(AppUser.id.in_(wanted))) if wanted else ()
     return {str(uid): name for uid, name in rows if name}
@@ -162,7 +165,7 @@ def _notes(db: Session, report_ids) -> dict[uuid.UUID, list[SalesNote]]:
 def _matching(db: Session, q: str) -> list[uuid.UUID]:
     """Поиск по сайту, ответственному и тексту. Заметки и шаги зашифрованы, поэтому сверяем здесь, а не в базе:
     заявок за год хранения немного."""
-    needle = q.strip().casefold()
+    needle = re.sub(r"^(https?://)?(www\.)?", "", q.strip().casefold()).rstrip("/")
     rows = db.execute(select(AuditReport.id, AuditReport.host, SalesEvent.owner_id, SalesEvent.step_enc)
                       .outerjoin(SalesEvent, SalesEvent.id == _latest_id()).where(*_active())).all()
     names = _names(db, *(r.owner_id for r in rows))
@@ -188,6 +191,7 @@ def _summary(event: SalesEvent) -> dict:
 def index(db: Session, actor: AppUser, status, before, owner, due, result, *, kind=None, q=None) -> dict:
     if not enabled():
         return {"enabled": False}
+    audit_service.reap(db)  # служба перезапускалась: «не удалось» вместо вечного «проверяем»
     staff = _staff(db)
     today = now().astimezone(MSK).date()
     # Отбор до пагинации. В списке и счетчиках одна и та же область данных.
@@ -409,19 +413,57 @@ def add(db: Session, actor: AppUser, site: str, kind: str, value: str, source: s
     if contact.startswith("+7") and len(contact) != 12:
         raise LeadError("bad_contact", 422)
     audit_service.maybe_housekeeping(db)
-    audit_service._lock(db, "lead_host", host)  # двойное нажатие не заводит вторую заявку
-    for other in db.scalars(select(AuditReport).where(AuditReport.host == host, *_active())):
-        if (_plain(other.contact_enc, other.id, "contact") or "").casefold() == contact.casefold():
-            raise LeadError("lead_exists", 409)
-    rid = uuid.uuid4()
-    access.audit(db, actor, "audit_lead.add", rid, kind=kind, source=source)  # запишет accept вместе с заявкой
-    row = audit_service.accept(
-        db, url, host, explicit, sales_audit.ready(db, host), [("staff", "staff", sales_audit._subject(actor),
-                                                               sales_audit.LIMIT_STAFF)],
-        sales_audit._StaffProber(prober), runner, id=rid, contact_kind=kind,
-        contact_enc=_seal(contact, rid, "contact"), consent_version=audit_leads.MANUAL, lead_at=now(),
-        lead_status="in_work", also=(SalesEvent(report_id=rid, kind="start", actor_id=actor.id, owner_id=actor.id,
-                                                source=source),))
+
+    def prepare() -> tuple[dict, SalesEvent]:
+        """Поля заявки и первое событие; журнал запишется той же транзакцией."""
+        audit_service._lock(db, "lead_host", host)  # двойное нажатие не заводит вторую заявку
+        for other in db.scalars(select(AuditReport).where(AuditReport.host == host, *_active()),
+                                execution_options=hidden_projects.SEE):
+            # старую заявку с Telegram вести нельзя, поэтому и новой она не мешает
+            if audit_leads.workable(other) and (
+                    _plain(other.contact_enc, other.id, "contact") or "").casefold() == contact.casefold():
+                raise LeadError("lead_exists", 409)
+        rid = uuid.uuid4()
+        access.audit(db, actor, "audit_lead.add", rid, kind=kind, source=source)
+        return dict(id=rid, contact_kind=kind, contact_enc=_seal(contact, rid, "contact"),
+                    consent_version=audit_leads.MANUAL, lead_at=now(), lead_status="in_work"), SalesEvent(
+                        report_id=rid, kind="start", actor_id=actor.id, owner_id=actor.id, source=source)
+
+    fields, event = prepare()
+    try:
+        row = audit_service.accept(db, url, host, explicit, sales_audit.ready(db, host), _limits(actor),
+                                   sales_audit._StaffProber(prober), runner, also=(event,), **fields)
+    except AuditError as exc:
+        if exc.extra.get("scope") == "visitor":  # предел самого сотрудника
+            raise
+        # Сайт сейчас не проверить (очередь, предел домена): человека не теряем, проверку повторят (recheck)
+        db.rollback()
+        fields, event = prepare()
+        row = AuditReport(key_sha256=audit_service.key_hash(audit_service.new_key()), host=host, url=url[:300],
+                          status="failed", error_code="busy", finished_at=now(), **fields)
+        db.add_all([row, event])
+        db.commit()
+    return audit_leads.lead_view(row)
+
+
+def _limits(actor: AppUser) -> list:
+    return [("staff", "staff", sales_audit._subject(actor), sales_audit.LIMIT_STAFF)]
+
+
+def recheck(db: Session, actor: AppUser, report_id: uuid.UUID, expected_lead_at: str, prober, runner) -> dict:
+    """Проверить сайт еще раз, если у внесенной вручную заявки отчета нет: проверка сорвалась или сайт не открылся.
+    Готовый отчет не трогаем: по нему уже могли составить предложение."""
+    audit_service.reap(db)  # зависшая проверка не выдается за идущую
+    row = _lead(db, report_id)
+    if expected_lead_at != row.lead_at.isoformat():
+        raise LeadError("lead_changed", 409)
+    if row.consent_version != audit_leads.MANUAL or (row.status == "done" and row.site_status == "ok"):
+        raise LeadError("already_checked", 409)
+    if row.status in sales_audit.ACTIVE:
+        raise LeadError("check_running", 409)
+    access.audit(db, actor, "audit_lead.recheck", row.id)
+    audit_service.rerun(db, row, sales_audit.ready(db, row.host), _limits(actor), sales_audit._StaffProber(prober),
+                        runner)
     return audit_leads.lead_view(row)
 
 

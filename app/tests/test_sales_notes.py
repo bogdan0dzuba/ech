@@ -12,6 +12,7 @@ from test_audit_leads import make_lead
 from test_sales_audit import probe as probe
 
 from echo_api import audit_leads, audit_service, backup_check, client_delete, crypto, sales
+from echo_api.main import app
 from echo_api.models import AppUser, AuditReport, Client, PlatformAuditLog, now
 from echo_api.sales import SalesEvent, SalesNote
 
@@ -119,11 +120,11 @@ def test_same_person_for_the_same_site_is_one_lead(boss, db, probe):
 def test_double_click_waits_and_finds_the_first_lead(boss, db, probe):
     audit_service._lock(db, "lead_host", "shop.ru")  # noqa: SLF001  первое нажатие еще пишет заявку
     got = []
-    second = threading.Thread(target=lambda: got.append(add(boss)))
+    second = threading.Thread(target=lambda: got.append(add(boss, contact_kind="phone", contact="89990000000")))
     second.start()
     second.join(1)
     waited = second.is_alive()
-    make_lead(db, "shop.ru", "telegram", "@ivan_seo", status="in_work")  # записала и отпустила
+    make_lead(db, "shop.ru", "phone", "+79990000000", status="in_work")  # записала и отпустила
     second.join(20)
     assert waited and (got[0].status_code, got[0].json()) == (409, {"error": "lead_exists"})
 
@@ -144,6 +145,117 @@ def test_limit_refuses_the_lead_whole(boss, db, probe, monkeypatch):
     r = add(boss, contact="petr_seo")
     assert r.status_code == 429 and r.json()["error"] == "rate_limited" and "Retry-After" in r.headers
     assert len(rows(db, AuditReport)) == len(rows(db, SalesEvent)) == 1
+
+
+def test_person_is_kept_when_the_site_cannot_be_checked_now(boss, db, probe, monkeypatch):
+    monkeypatch.setattr(audit_service, "LIMIT_HOST", ((3600, 1),))
+    assert add(boss).status_code == 201
+    r = add(boss, contact="petr_seo")
+    assert (r.status_code, r.json()["report_status"], len(probe.calls)) == (201, "failed", 1)
+    assert add(boss, contact="petr_seo").json() == {"error": "lead_exists"}
+    rid = uuid.UUID(r.json()["id"])
+    assert crypto.decrypt(db.get(AuditReport, rid).contact_enc, rid, "audit", "contact") == "@petr_seo"
+    assert [e.source for e in rows(db, SalesEvent)] == ["referral"] * 2
+    assert len([x for x in rows(db, PlatformAuditLog) if x.action == "audit_lead.add"]) == 2
+    assert again(boss, db, rid).status_code == 429 and db.get(AuditReport, rid).status == "failed"
+    monkeypatch.setattr(audit_service, "LIMIT_HOST", ((3600, 9),))
+    r = again(boss, db, rid)
+    assert (r.status_code, r.json()["report_status"], r.json()["site_status"]) == (202, "done", "ok")
+    assert len(probe.calls) == 2 and again(boss, db, rid).json() == {"error": "already_checked"}
+
+
+def test_busy_queue_keeps_the_person_and_logs_once(boss, db, probe, monkeypatch):
+    monkeypatch.setattr(audit_service, "MAX_PENDING", 0)
+    r = add(boss)
+    assert (r.status_code, r.json()["report_status"], probe.calls) == (201, "failed", [])
+    assert len([x for x in rows(db, PlatformAuditLog) if x.action == "audit_lead.add"]) == 1
+    assert (len(rows(db, AuditReport)), len(rows(db, SalesEvent))) == (1, 1)
+    r = again(boss, db, uuid.UUID(r.json()["id"]))
+    assert (r.status_code, r.json()["error"]) == (503, "busy")
+
+
+def test_recheck_tries_http_when_https_is_silent(boss, db, probe, monkeypatch):
+    monkeypatch.setattr(audit_service, "MAX_PENDING", 0)
+    rid = uuid.UUID(add(boss, site="shop.ru").json()["id"])
+    monkeypatch.setattr(audit_service, "MAX_PENDING", 12)
+    monkeypatch.setattr(probe, "result", {"status": "unavailable", "reason_code": "connection"}, raising=False)
+    again(boss, db, rid)
+    assert [u.split("://")[0] for u in probe.calls] == ["https", "http"]
+
+
+def again(who, db, rid, **over):
+    return who.post(f"{URL}/{rid}/recheck", headers=H, json={"expected_lead_at": stamp(db, rid), **over})
+
+
+@pytest.mark.parametrize("how", ["failed", "unavailable", "stuck", "stuck_seen", "ready"])
+def test_recheck_replaces_a_failed_check(boss, db, probe, how):
+    if how == "ready":
+        boss.post("/api/admin/site-audits", json={"url": "shop.ru"}, headers=H)
+    rid = uuid.UUID(add(boss).json()["id"])
+    note(boss, db, rid)
+    values = {"failed": dict(status="failed", error_code="internal", site_status=None),
+              "ready": dict(status="failed", error_code="timeout", site_status=None),
+              "unavailable": dict(site_status="unavailable"),
+              "stuck": dict(status="running", created_at=now() - timedelta(hours=1))}[how.removesuffix("_seen")]
+    db.execute(update(AuditReport).where(AuditReport.id == rid).values(**values))
+    db.commit()
+    if how == "stuck_seen":
+        assert boss.get(URL).json()["page"]["items"][0]["report_status"] == "failed"
+    before = len(probe.calls)
+    assert again(boss, db, rid).status_code == 202
+    assert [x.object_id for x in rows(db, PlatformAuditLog) if x.action == "audit_lead.recheck"] == [str(rid)]
+    row = db.get(AuditReport, rid, populate_existing=True)
+    assert (row.status, row.site_status, row.error_code) == ("done", "ok", None) and row.result
+    assert len(probe.calls) == before + (how != "ready") and len(rows(db, SalesNote)) == 1
+    pdf = boss.post(f"/api/admin/audit-leads/{rid}/pdf", headers=H, json={"expected_lead_at": stamp(db, rid)})
+    assert pdf.status_code == 200
+
+
+def test_recheck_waits_for_the_running_one_and_leaves_site_leads(boss, db, probe):
+    rid = uuid.UUID(add(boss).json()["id"])
+    assert again(boss, db, rid).json() == {"error": "already_checked"}
+    db.execute(update(AuditReport).values(status="running", created_at=now()))
+    db.commit()
+    assert again(boss, db, rid).json() == {"error": "check_running"}
+    assert again(boss, db, rid, expected_lead_at="2020-01-01T00:00:00+00:00").json() == {"error": "lead_changed"}
+    site = lead(db)
+    db.execute(update(AuditReport).where(AuditReport.id == site).values(status="failed"))
+    db.commit()
+    assert again(boss, db, site).json() == {"error": "already_checked"} and len(probe.calls) == 1
+
+
+def test_queued_recheck_starts_clean(boss, db, probe):
+    class Later:
+        def submit(self, job):
+            self.job = job
+
+    rid = uuid.UUID(add(boss).json()["id"])
+    db.execute(update(AuditReport).values(status="failed", created_at=now() - timedelta(days=2)))
+    db.commit()
+    later = Later()
+    app.dependency_overrides[audit_service.get_runner] = lambda: later
+    assert again(boss, db, rid).json()["report_status"] == "queued"
+    left = db.execute(text("SELECT result IS NULL AND progress IS NULL AND checked_at IS NULL FROM audit_report"))
+    assert left.scalar() is True
+    assert boss.get(URL).json()["page"]["items"][0]["report_status"] == "queued"  # свежая, зависшей не считается
+    later.job()
+    assert db.get(AuditReport, rid, populate_existing=True).status == "done"
+
+
+def test_old_telegram_lead_of_the_site_does_not_block_the_new_one(boss, db, probe):
+    make_lead(db, "shop.ru", "telegram", "@ivan_seo", status="new")
+    assert add(boss).status_code == 201 and add(boss).json() == {"error": "lead_exists"}
+
+
+def test_lead_of_a_hidden_project_still_counts_as_taken(boss, db, gw, probe):
+    client = Client(name="К", slug="k-1", hidden=True)
+    db.add(client)
+    db.commit()
+    rid = uuid.UUID(add(boss).json()["id"])
+    assert act(boss, db, rid, "link", project_id=str(client.id)).status_code == 200
+    anna = staff_user(gw, db, "4004", "anna", sections=("leads",))
+    assert anna.get(URL).json()["page"]["items"] == []
+    assert add(anna).json() == {"error": "lead_exists"}
 
 
 def test_only_the_leads_section_and_only_when_on(boss, db, gw, probe, monkeypatch):
@@ -286,6 +398,9 @@ def test_next_step_is_kept_until_the_stage_changes(boss, db):
     client = Client(name="К", slug="k-1")
     db.add(client)
     db.commit()
+    assert act(boss, db, rid, "plan", owner_id=me, next_on=day).status_code == 422  # без step прежний шаг бы стерся
+    silent = {"owner_id": me, "next_on": day, "result": "no_answer"}
+    assert act(boss, db, rid, "contact", **silent).status_code == 422
     linked = act(boss, db, rid, "link", project_id=str(client.id)).json()["events"][0]
     assert (linked["step"], linked["next_on"]) == ("Прислать смету", day)  # связь с проектом шаг не трогает
     assert act(boss, db, rid, "plan", owner_id=me, next_on=None, step="я" * 201).json() == {"error": "bad_step"}
@@ -320,14 +435,14 @@ def test_reopen_returns_to_work_and_keeps_history(boss, db):
     rid = lead(db)
     me = boss.get(URL).json()["me"]
     assert act(boss, db, rid, "reopen").json() == {"error": "bad_transition"}
-    act(boss, db, rid, "contact", owner_id=me, next_on=None, result="declined", reason="budget")
+    act(boss, db, rid, "contact", owner_id=me, next_on=None, step=None, result="declined", reason="budget")
     r = act(boss, db, rid, "reopen")
     assert (r.status_code, r.json()["status"]) == (200, "in_work")
     top, before = r.json()["events"][:2]
     assert (top["kind"], top["result"], top["owner_id"]) == ("start", None, me) and before["result"] == "declined"
     log = [x.detail for x in rows(db, PlatformAuditLog) if x.action == "audit_lead.status"]
     assert log[-1] == {"before": "done", "after": "in_work"}
-    act(boss, db, rid, "contact", owner_id=me, next_on=None, result="interested", reason=None)
+    act(boss, db, rid, "contact", owner_id=me, next_on=None, step=None, result="interested", reason=None)
     done = {"status": "done", "expected_lead_at": stamp(db, rid)}
     assert boss.post(f"/api/admin/audit-leads/{rid}/status", headers=H, json=done).status_code == 200
     assert act(boss, db, rid, "reopen").json()["events"][0]["result"] == "interested"  # не отказ: итог разговора верен
@@ -352,6 +467,7 @@ def test_search_and_filters(boss, db, gw, probe):
         return {uuid.UUID(x["id"]) for x in page["items"]}
 
     assert found({"q": "КАФЕ-сад"}) == {first} and found({"q": "скидк"}) == {second}
+    assert found({"q": "https://www.Shop.ru/"}) == {second} and found({"q": "www.shop"}) == {second}
     assert found({"q": "договор"}) == {first} and found({"q": "катя пров"}) == {first, second}
     assert found({"q": "9990000"}) == set() and found({"q": " "}) == {first, second, new}
     assert found({"kind": "telegram"}) == {first} and found({"kind": "phone"}) == {second, new}

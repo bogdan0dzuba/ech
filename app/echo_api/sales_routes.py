@@ -28,14 +28,14 @@ class Plan(Revision):
     kind: Literal["plan"]
     owner_id: uuid.UUID
     next_on: date | None
-    step: StrictStr | None = Field(None, max_length=1000)
+    step: StrictStr | None = Field(max_length=1000)  # обязателен: пропуск молча стер бы записанный шаг
 
 
 class Contact(Revision):
     kind: Literal["contact"]
     owner_id: uuid.UUID
     next_on: date | None
-    step: StrictStr | None = Field(None, max_length=1000)
+    step: StrictStr | None = Field(max_length=1000)  # обязателен: пропуск молча стер бы записанный шаг
     result: Literal["no_answer", "callback", "interested", "report_sent", "declined"]
     reason: Literal["budget", "timing", "no_need", "other_supplier", "not_given"] | None = None
 
@@ -53,12 +53,12 @@ class Reopen(Revision):
     kind: Literal["reopen"]
 
 
-class NoteIn(BaseModel):
+class LeadRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_lead_at: StrictStr = Field(min_length=1, max_length=64)
 
 
-class NoteText(NoteIn):
+class NoteText(LeadRef):
     text: StrictStr = Field(max_length=8000)
 
 
@@ -124,6 +124,18 @@ def sale_record(
         return fail(exc)
 
 
+@router.post("/{report_id}/recheck")
+def sale_recheck(report_id: str, body: LeadRef, admin: Admin = Depends(require_leads), db: Session = Depends(get_db),
+                 prober=Depends(audit_service.get_prober), runner=Depends(audit_service.get_runner)):
+    """Повторить проверку сайта внесенной вручную заявки."""
+    try:
+        return reply(sales.recheck(db, admin.user, _id(report_id), body.expected_lead_at, prober, runner), 202)
+    except LeadError as exc:
+        return fail(exc)
+    except AuditError as exc:
+        return audit_fail(exc)
+
+
 @router.post("/{report_id}/notes")
 def sale_note_add(report_id: str, body: NoteText, admin: Admin = Depends(require_leads),
                   db: Session = Depends(get_db)):
@@ -137,12 +149,12 @@ def sale_note_edit(report_id: str, note_id: str, body: NoteText, admin: Admin = 
 
 
 @router.post("/{report_id}/notes/{note_id}/delete")
-def sale_note_delete(report_id: str, note_id: str, body: NoteIn, admin: Admin = Depends(require_leads),
+def sale_note_delete(report_id: str, note_id: str, body: LeadRef, admin: Admin = Depends(require_leads),
                      db: Session = Depends(get_db)):
     return _note(db, admin, report_id, body, None, note_id)
 
 
-def _note(db: Session, admin: Admin, report_id: str, body: NoteIn, text: str | None, note_id: str | None = None):
+def _note(db: Session, admin: Admin, report_id: str, body: LeadRef, text: str | None, note_id: str | None = None):
     try:
         return reply(sales.note(db, admin.user, _id(report_id), body.expected_lead_at, text,
                                 _id(note_id) if note_id is not None else None))

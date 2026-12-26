@@ -100,7 +100,7 @@ def lead_contact(report_id: str, body: LeadActionIn | None = None,
 @router.post("/audit-leads/{report_id}/pdf")
 def lead_pdf(report_id: str, body: LeadActionIn | None = None,
              admin: Admin = Depends(require_leads), db: Session = Depends(get_db)):
-    """Полный отчет по телефонной заявке. В работу ее берут до скачивания, чтобы посетитель
+    """Полный отчет по телефонной или внесенной вручную заявке. В работу ее берут до скачивания, чтобы посетитель
     уже не мог заменить контакт. Для PDF достаточно результатов публичной проверки сайта.
     """
     try:

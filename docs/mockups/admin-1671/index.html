@@ -157,11 +157,55 @@ button.danger{color:var(--red)}
 }
 .highlight{background:var(--soft);border-radius:8px}
 
+/* Возврат в кабинет остается в шапке при смене раздела. */
+.resume{color:var(--blue);background:var(--soft);border:0;max-width:245px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;padding:7px 11px}
+.profile .role{max-width:204px}
+.sitePicker{max-width:min(550px,52vw)}
+#dateFields[hidden],#monthFields[hidden],#advance[hidden],#invitation[hidden]{display:none}
+#advance .stack{margin:0}
+#invitation label{display:flex}
+#copytext{min-height:210px}
+.lead,.board{display:grid;align-items:center;gap:12px;padding:17px 22px;border-top:1px solid var(--line);grid-template-columns:1.2fr 1fr .8fr 1.4fr}
+.lead>*{min-width:0;overflow-wrap:anywhere;justify-self:start}
+.lead .link{padding:0}
+.lead>.row{justify-self:end}
+.board{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:20px}
+.board h3{margin:0 0 14px}
+.board .lead{display:grid;grid-template-columns:1fr;padding:15px 0}
+.board .lead>.row{justify-self:start}
+@media(max-width:1180px){
+ .profile .demo{display:none}
+ .bar .row.profile{max-width:calc(100% - 130px)}
+}
+@media(max-width:800px){
+ .bar{position:relative}
+ .profile .role{max-width:min(170px,41vw);font-size:13px}
+ .bar:has(.resume){padding-bottom:54px}
+ .bar .resume{position:absolute;bottom:10px;left:14px;max-width:calc(100vw - 28px);font-size:13px}
+ main:has(+ #viewer:not([hidden])) .between>div{width:100%}
+ .sitePicker{min-width:0;max-width:100%;width:100%;font-size:13px}
+ .lead,.board{grid-template-columns:1fr;gap:10px;padding:14px}
+ .lead>.row{justify-self:start}
+ .board>div+div{border-top:1px solid var(--line);padding-top:14px}
+ .card .item .tabs{max-width:100%}
+}
+
+dialog.adding form{gap:10px}
+.adding .formbox{padding:10px;gap:6px}
+.adding #conditions:empty,.adding #validation:empty{display:none}
+.adding label.check{align-items:center}
+.adding .payment{font-size:13px}
+@media(min-width:720px){
+ dialog.adding{max-width:710px;padding:20px}
+ .adding .payment{grid-template-columns:1fr 170px;align-items:center;gap:0 12px}
+ .adding .payment label{grid-column:2;grid-row:1/3}
+ .adding .payment small{grid-column:1}
+}
 </style>
 <body><header id="top"></header><main id="main"></main><div hidden id="viewer"><iframe id="screen" sandbox title="Кабинет клиента"></iframe></div><dialog id="dialog"></dialog>
 <script>
 const $=s=>document.querySelector(s), m=$('#main'), d=$('#dialog');
-const names=['Менеджер','Совладелец','Владелец'], status=['В работе','За командой','Ждем клиента','На паузе'], colors=['','warn','wait','bad'], marks=['✓','!','◷', '<svg width="14" height="14" viewBox="0 0 14 14"><path stroke="currentColor" stroke-width="3" d="M4 2v10M10 2v10"/></svg>' ];
+const names=['Дарина','Кирилл','Вера'], status=['В работе','За командой','Ждем клиента','На паузе'], colors=['','warn','wait','bad'], marks=['✓','!','◷', '<svg width="14" height="14" viewBox="0 0 14 14"><path stroke="currentColor" stroke-width="3" d="M4 2v10M10 2v10"/></svg>' ];
 let role=0, page='clients',filter=0,q='',active=-1;
 const sites=[
 ['ВентПром','ventprom.example',1,'Подключить WordPress','Статья ждет публикации · 3 дня',0,'Открыт',36,18],
@@ -202,7 +246,7 @@ const profiles=[
  {name:'Свои права',access:[],finance:'none'}
 ]
 const staff=[
- {name:names[0],level:'Менеджер',access:[...profiles[0].access],finance:'none',login:'manager@example.com'},
+ {name:names[0],level:'Менеджер',access:[...profiles[0].access],finance:'none',login:'darina@example.com'},
  {name:names[1],level:'Совладелец',access:['clients','add','audit','leads'],finance:'echo',login:'partner@example.com'},
  {name:names[2],level:'Владелец',access:Object.keys(rights),finance:'all',login:'owner@example.com'}
 ]
@@ -260,6 +304,7 @@ sites[2].pause='По просьбе клиента'
 sites[5].end='31.12.2026'
 sites[5].renew=true
 sites.forEach((s,i)=>{
+ s.broughtBy=s[5]
  s.id='c'+(i+2)
  s.phone=i<6?'+7 000 000-00-0'+(i+1):''
  s.plan??=-1
@@ -305,34 +350,51 @@ function switchTab(i){sub=i;render()}
 function openStart(){enter(role)}
 function enter(i,initial=false){
  if(!enabled(i))return
+ if(role!==i||!signed){
+  $('#viewer').replaceChildren()
+  leads.forEach(l=>l.shown=false)
+ }
  signed=true;role=i;filter=0;resetSearch();month=0;backY=0;cardIndex=-1;active=-1;sub=0
  if(i<3)savePref('echo.mockup.1671.role',String(i))
  const dest=landing()
  page=({shared:can('clients')?'clients':'settings',keys:'settings',bank:'finance',tests:'clients'})[dest]||dest
  if(dest==='bank'||dest==='keys')sub=1
  if(dest==='tests')filter=4
+ if(dest==='shared')staff[i].last={i:sites.indexOf(shared),key:'overview'}
  peek=dest==='shared'?sites.indexOf(shared):-1
  d.close()
  if(!initial)setPath('',true)
  render();scrollTo(0,0)
 }
+function lastView(){
+ const last=staff[role].last
+ return last&&visible(sites[last.i])&&!sites[last.i].archived?last:null
+}
+function resumeSite(){
+ const last=lastView()
+ if(last)cabinet(last.i,last.key)
+ else cabinet(sites.indexOf(shared))
+}
 function render(){
- $('#viewer').hidden=true;$('#viewer').replaceChildren()
+ $('#viewer').hidden=true
+ const last=lastView()
  const menu=[['clients','Клиенты',can('clients')],['finance','Финансы',staff[role].finance!=='none'],
   ['sales','Продажи',salesAccess()],['team','Команда',owner()],['settings','Настройки',true]]
  $('#top').innerHTML=`<div class="bar"><button class="logo" title="Стартовая страница" onclick="openStart()"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round"><path d="m7 15 2-8m3 12 3-14m2 12 2-8"/></svg>Echo AI</button>
  <nav>${menu.filter(a=>a[2]).map(([k,l])=>nav(k,l)).join('')}</nav>
- <div class="row profile"><span class="demo">МАКЕТ 4</span>
- <select class="role" aria-label="Роль в макете" onchange="enter(+this.value)">${names.map((n,i)=>enabled(i)?opt(i,n,role):'').join('')}</select>
+ <div class="row profile">
+ ${peek<0&&last?`<button class="resume" onclick="resumeSite()" title="Вернуться в кабинет · ${esc(sampleNav[last.key])}">← В кабинет · ${esc(sites[last.i][1])}</button>`:''}
+ <span class="demo">МАКЕТ 4</span>
+ <select class="role" aria-label="Роль в макете" onchange="enter(+this.value)">${names.map((n,i)=>enabled(i)?opt(i,i<3?['Менеджер','Совладелец','Владелец'][i]+' · '+n:n,role):'').join('')}</select>
  <button class="avatar" aria-label="Меню аккаунта" title="Меню аккаунта" onclick="account()">${esc(names[role][0])}</button></div></div>`
- if(peek>=0)return overview(peek)
+ if(peek>=0)return overview(peek,last?.i===peek?last.key:'overview')
  if(page==='card')return card(cardIndex)
  if(!menu.some(([k,,ok])=>k===page&&ok))page='settings'
  ;({clients,finance,sales,team,settings})[page]()
 }
 function account(){
  modal(names[role],`<small>${esc(staff[role].login)}</small><div class="stack dialogmenu">
- ${btn('Работа по сайту','cabinet('+(peek>=0?peek:cardIndex>=0&&sites[cardIndex][1]?cardIndex:sites.indexOf(shared))+')')}
+ ${btn('Работа по сайту',peek>=0?'d.close()':cardIndex>=0&&sites[cardIndex][1]?'cabinet('+cardIndex+')':'resumeSite()')}
  ${btn('При входе','startDialog()')}${btn('Настройки',"go('settings')")}
  ${btn('Уведомления','notifications()')}${btn('Помощь','helpDialog()')}
  ${btn('Сменить аккаунт','accounts()')}${btn('Выйти','logout()','danger')}</div>`)
@@ -354,10 +416,10 @@ function notifications(){
 function helpDialog(){
  modal('Помощь','<p>Нажмите на имя клиента, чтобы увидеть его кабинет. Адрес под именем открывает карточку. В «Еще» можно отправить инструкцию, найти отчет или передать работу.</p><small>Макет работает на вымышленных данных. Перезагрузка сбрасывает изменения, кроме выбора роли и старта.</small>')
 }
-function cabinet(i){
+function cabinet(i,key='overview'){
  if(!visible(sites[i])||!sites[i][1])return
  if(peek<0)backY=scrollY
- d.close();peek=i;render();scrollTo(0,0)
+ d.close();peek=i;staff[role].last={i,key};render();scrollTo(0,0)
 }
 function back(){peek=-1;render();scrollTo(0,backY)}
 function route(){
@@ -435,16 +497,19 @@ function startDialog(){
 }
 function sitePicker(i){
 
- const available=sites.map((site,index)=>[site,index]).filter(([s])=>visible(s)&&s[1]&&!s.archived)
- return `<select class="sitePicker" aria-label="Сменить сайт" onchange="peek=+this.value;overview(peek)">${available.map(([site,index])=>`<option value="${index}" ${index===i?'selected':''}>${esc(site[1])} · ${esc(site[0])}</option>`).join('')}</select>`
+ const available=sites.map((site,index)=>[site,index]).filter(([s])=>visible(s)&&(s[1]&&(!s.archived||sites.indexOf(s)===i)))
+ return `<select class="sitePicker" aria-label="Сменить сайт" onchange="peek=+this.value;overview(peek)">${available.map(([site,index])=>`<option value="${index}" ${index===i?'selected':''}>${esc(site[1])} · ${site===shared?'Наш сайт':'Клиент — '+esc(site[0])} · Ведет ${esc(names[site[5]])}</option>`).join('')}</select>`
 }
 function overview(i,key='overview'){
  const s=sites[i]||shared
+ staff[role].last={i,key}
  $('#top nav').innerHTML=Object.entries(sampleNav).map(([k,l])=>btn(l,"overview("+i+",'"+k+"')",key===k?'active':'')).join('')
 
  m.innerHTML=`<div class="between"><div class="row wrap">${btn('← В управление','back()','primary')}${sitePicker(i)}</div><span class="topnote">${s===shared?'Общий сайт · демоданные':'Только просмотр · числа Google скрыты, их видит только клиент'}</span></div>`
  $('#viewer').hidden=false
- $('#viewer').innerHTML='<iframe id="screen" sandbox title="Кабинет клиента"></iframe>'
+ const token=role+'-'+i+'-'+key
+ if($('#screen')?.dataset.view===token)return
+ $('#viewer').innerHTML=`<iframe id="screen" data-view="${token}" sandbox title="Кабинет клиента"></iframe>`
  frame(key,s)
 }
 
@@ -454,25 +519,62 @@ function shot(key){
  frame(key)
 }
 function guideURL(s){return 'https://echo-ai.tech/podklyuchenie/'+(s.engine||'drugoy')+'/'}
-function messageFor(s){
- const url='https://demo.example/access-link/'+encodeURIComponent(s[1])
- const sender='Пишет команда Echo AI.'
- return `Здравствуйте! ${sender} Чтобы мы начали работу с сайтом ${s[1]}, откройте ссылку и пройдите короткие шаги. Чего у вас нет, пропустите. Регистрация в Echo AI не нужна, пароли мы не просим.
+const platforms={wordpress:'WordPress',tilda:'Tilda',drugoy:'Другая или неизвестна'}
+const platformOptions=selected=>Object.entries(platforms).map(([v,n])=>opt(v,n,selected)).join('')
+// Только имитация определения платформы. Запросов к введенным доменам нет.
+function demoEngine(url){
+ if(/tilda|тильда|flowers\.example/.test(url))return 'tilda'
+ if(/wordpress|(?:^|[-.])wp(?:[-.]|$)|ventprom\.example/.test(url))return 'wordpress'
+ return 'drugoy'
+}
+function suggestEngine(el){
+ const url=domainOf(el.value),key=demoEngine(url)
+ el.form.engine.value=key
+ $('#detect').textContent=!url?'Введите домен, например shop.tilda.ws или demo.wordpress.com.':
+ key==='drugoy'?'Платформа неизвестна. Выберите ее вручную или оставьте общую инструкцию.':
+ 'В демо определена платформа '+platforms[key]+'. Проверьте ее перед отправкой.'
+}
+function messageFor(s,mail=false){
+ const steps={
+ wordpress:'В разделе «Сайт» выберите WordPress. Скачайте плагин Echo AI и установите его в разделе «Плагины» вашей панели WordPress. Затем вернитесь к подключению и проверьте связь.',
+ tilda:'В разделе «Сайт» выберите Tilda. Откройте настройки нужного проекта в Tilda, выполните шаги из инструкции с картинками, опубликуйте изменения и вернитесь к проверке подключения.',
+ drugoy:'В разделе «Сайт» укажите вашу платформу. Если ее нет в списке, выберите «Другой сайт» и передайте инструкцию специалисту, который ведет сайт.'
+ }
+ const intro=`Здравствуйте${s.contact?', '+s.contact:''}! Ваш проект «${s[0]}» в Echo AI ведет ${names[s[5]]}.`
+ const access=mail?`\n\nДля входа подтвердите почту ${s.login} кодом из письма по ссылке https://demo.example/invite/${s.id}. В кабинете вы увидите результаты и сможете согласовывать статьи. Только вы можете разрешить правки сайта.`:''
+ if(!s[1])return intro+access+'\n\nДобавьте адрес сайта в кабинете, чтобы получить инструкцию по подключению.'
+ return `${intro}${access}
 
-Ссылка для подключения, действует 7 дней:
-${url}
+Как подключить ${s[1]}
+1. Откройте персональную ссылку. Она действует 7 дней, вход в кабинет для подключения не требуется.
+https://demo.example/access-link/${s.id}/${encodeURIComponent(s[1])}
+2. Выберите счетчик Метрики и сайт в Яндекс Вебмастере. Если доступа нет, пропустите этот шаг.
+3. ${steps[s.engine]||steps.drugoy}
+4. Проверьте статусы подключений. При затруднениях ответьте менеджеру. Не присылайте пароли или коды.
 
-Инструкция с картинками:
+Инструкция с картинками
 ${guideURL(s)}`
+}
+function showLetter(i,created=false){
+ const s=sites[i],mail=s[6]==='Приглашен'
+ modal(created?'Клиент добавлен':mail?'Письмо клиенту':'Инструкция клиенту',`
+ <p><b>${esc(s[0])} · ${esc(s[1])}</b>Ведет ${esc(names[s[5]])}${paidNote(s)}</p>
+ <p>${mail?'Приглашение и инструкция → '+esc(s.login):'Инструкция для Telegram'}<small>Демо · реальной отправки нет</small></p>
+ <textarea id="copytext" aria-label="Инструкция клиенту" rows="11" readonly></textarea>
+ <div class="row wrap bottom">${btn('Скопировать инструкцию','copyText(false)','primary')}
+ ${mail&&s[1]?btn('Для Telegram','telegram('+i+')'):''}${btn('К карточке','openCard('+i+')','link')}</div>
+ <small id="copied" role="status"></small>`)
+ d.className='wide'
+ $('#copytext').value=messageFor(s,mail)
 }
 function telegram(i){
  const s=sites[i]
- modal('Инструкция для Telegram',`<p><b>${esc(s[1])}</b></p>
- <label>Тип сайта в демо<select onchange="sites[${i}].engine=this.value;refreshGuide(${i})">${[['wordpress','WordPress'],['tilda','Тильда'],['drugoy','Другой или неизвестен']].map(([k,v])=>`<option value="${k}" ${(s.engine||'drugoy')===k?'selected':''}>${v}</option>`).join('')}</select></label>
+ modal('Инструкция для Telegram',`<p><b>${esc(s[1])}</b>${esc(s.telegram||'Telegram клиента не указан')}</p>
+ <label>Платформа сайта<select onchange="sites[${i}].engine=this.value;refreshGuide(${i})">${platformOptions(s.engine)}</select></label>
  <p><textarea id="copytext" aria-label="Сообщение клиенту" readonly rows="10"></textarea></p>
- <div class="row wrap">${btn('Скопировать сообщение','copyText(false)','primary')}${btn('Скопировать инструкцию','copyText(true)')}</div>
- <p role="status" id="copied"></p><small>Демо. Ссылка подключения вымышленная. Инструкция с картинками общедоступна. Макет ничего не отправляет.</small>
- ${s[6]==='Не выдан'&&can('add')?'<p>'+btn('Отдельно пригласить в кабинет','invite('+i+')','link')+'</p>':''}`)
+ <div class="row wrap">${btn('Скопировать инструкцию','copyText(false)','primary')}${btn('Только ссылку','copyText(true)')}</div>
+ <p role="status" id="copied"></p><small>Демо. Персональная ссылка вымышленная. Макет ничего не отправляет.</small>
+ ${s[6]==='Не выдан'&&can('add')?'<p>'+btn('Пригласить в кабинет по почте','invite('+i+')','link')+'</p>':''}`)
  d.className='wide';refreshGuide(i)
 }
 function refreshGuide(i){$('#copytext').value=messageFor(sites[i]);$('#copied').textContent=''}
@@ -483,14 +585,13 @@ async function copyText(guide){
  let success=false
  try{await navigator.clipboard.writeText(el.value.slice(start));success=true}
  catch{try{success=document.execCommand('copy')}catch{}}
- msg.textContent=success?(guide?'Ссылка на инструкцию скопирована':'Сообщение скопировано'):'Текст выделен. Скопируйте его вручную.'
+ msg.textContent=success?(guide?'Ссылка скопирована':'Инструкция скопирована'):'Текст выделен. Скопируйте его вручную.'
 }
-
 
 // Предложение для очереди менеджера. Только вымышленные поступления Echo AI.
 const unmatched=[
  {payer:'ООО «Демо Вентиляция»',day:'23 декабря',amount:36000,purpose:'По счету № 104 за ведение ventprom.example'},
- {payer:'ООО «Демо Сад»',day:'22 декабря',amount:30000,purpose:'Услуги за декабрь, счет № 103'}
+ {payer:'ООО «Демо Сад»',day:'22 декабря',amount:30000,purpose:'Предоплата за новый сайт, счет № 103'}
 ]
 
 let filters={}
@@ -550,7 +651,7 @@ function cardLink(s,label,anchor=''){
 }
 const visits=s=>s.visits==null?'Нет данных':s.visits.toLocaleString('ru-RU')
 const planName=s=>s.plan<0?'Без тарифа':esc(plans[s.plan][0])+' · '+plans[s.plan][1]+' ст./мес.'
-const planNote=s=>s.suspended?'Приостановлен':s.plan<0?'':(s.mode&&s.mode!=='Платный'?s.mode+' · ':'')+(s.end?'до '+s.end:'С первой статьи')
+const planNote=s=>s.suspended?'Приостановлен':s.plan<0?'':(s.mode&&s.mode!=='Платный'?s.mode+' · ':'')+(s.end?'до '+s.end:'С первой публикации')
 function row(s){
  const i=sites.indexOf(s),st=state(s),expanded=active===i
  return `<div class="clientrow ${expanded?'open':''}" data-id="${s.id}">
@@ -573,7 +674,7 @@ function nextStep(i){
  if(paused(s))return action('Снять паузу','pauseSite')
  if(!s[1])return action('Запросить доступы','askSite')
  if(s.renew&&can('plan'))return action('Продлить','planAt')
- if(s===sites[4]&&!s.approved)return action('Согласовать','approval')
+ if(s===sites[4])return action('Согласовать','approval')
  if(s[2]===2)return action('Запросить доступы','telegram')
  if(s[2]===1&&s.stage!==2&&!hasDup(s))return action('Подключить сайт','connectSite')
  return action('Проверить','connections')
@@ -618,14 +719,30 @@ function handoff(i){
 function report(i){
  const s=sites[i]
  modal('Недельный отчет',`<p><b>${esc(s[0])} · 19–25 декабря</b></p>${item('Визиты','Яндекс Метрика',visits(s))}${item('Опубликовано статей','За неделю',s.visits==null?'Нет данных':'2')}
- ${item('Группа Telegram',esc(s.group||'Не подключена')+(s.reported?' · Отчет отправлен':''),btn('Настроить','groupDialog('+i+')'))}
- ${s.group?btn('Отправить в группу','sentReport('+i+')','primary'):''}`)
+ ${item('Группа Telegram',esc(s.group||'Не подключена')+(s.reported?' · Отчет отправлен':''),btn('Настроить','groupDialog('+i+',true)'))}
+ <div class="stack">${s.group?btn('Отправить отчет через бота','sentReport('+i+')','primary'):''}
+ ${btn('Отчет о подключениях','connectionReport('+i+')')}</div>`)
 }
-function sentReport(i){sites[i].reported=true;info('Отчет отмечен как отправленный','Демо. Сообщение в Telegram не отправлялось.')}
-function groupDialog(i){
+function connectionReport(i){
  const s=sites[i]
- form('Группа Telegram',`<b>${esc(s[0])}</b><label>Куда отправлять недельный отчет<select name="group"><option value="">Без группы</option>${options(['Клиент и Echo AI','Проект · отчеты'],s.group)}</select></label><small>Отчет увидят все участники группы.</small>`,'Сохранить',v=>{s.group=v.group;done()})
+ modal('Отчет о подключениях',`<p><b>${esc(s[1])}</b>Бот @echo_demo_bot · ${esc(s.group||'Нужна группа Telegram')}</p>
+ ${connectionRows(s)}
+ ${s.group?btn('Отправить через бота','sentReport('+i+',true)','primary'):btn('Подключить группу','groupDialog('+i+',true)')}`)
 }
+function sentReport(i,connectionsOnly=false){
+ const s=sites[i]
+ if(!s.group)return
+ if(!connectionsOnly)s.reported=true
+ info('Демо · отчет отправлен',(connectionsOnly?'Отчет о подключениях':'Недельный отчет')+' · '+s.group+'. Макет не отправляет реальные сообщения.')
+}
+function groupDialog(i,returnToReport=false){
+ const s=sites[i]
+ form('Группа Telegram',`<b>${esc(s[0])}</b><label>Куда отправлять отчеты<select name="group"><option value="">Без группы</option>${options(['Клиент и Echo AI','Проект · отчеты'],s.group)}</select></label><small>Отчет увидят все участники группы.</small>`,'Сохранить',v=>{
+ if(s.group!==v.group)s.reported=false
+ s.group=v.group;done();if(returnToReport)report(i)
+ })
+}
+
 function support(i){
  if(sites[i][1])return
  form('Войти как поддержка',input('Причина входа','reason','','text','required')+'<small>Только чтение на 30 минут. Вход фиксируется в журнале.</small>','Войти',v=>{
@@ -637,7 +754,7 @@ function askSite(i){
  form('Запросить доступы',input('Адрес сайта','domain','','text','required placeholder="company.example"'),'Подготовить сообщение',v=>{
  const url=domainOf(v.domain)
  if(!url||sites.some(s=>s[1]===url))return 'Укажите новый домен.'
- const s=sites[i];s[1]=url;s.stage=1;s[3]='Подключить сайт';s[4]='Адрес получен';render();telegram(i)
+ const s=sites[i];s[1]=url;s.engine=demoEngine(url);s.stage=1;s[3]='Подключить сайт';s[4]='Адрес получен';render();telegram(i)
  })
 }
 function connectSite(i){
@@ -648,15 +765,17 @@ function checkSite(i){
  const s=sites[i]
  s.stage=3;s[2]=0;s[3]='Сайт подключен';s[4]='Проверено в макете';render();connections(i)
 }
-function connections(i){
- const s=sites[i]
- modal('Подключения · '+s[0],['Яндекс Метрика','Яндекс Вебмастер','Публикация на сайте','Telegram'].map((l,j)=>{
+function connectionRows(s){
+ return ['Яндекс Метрика','Яндекс Вебмастер','Публикация на сайте','Telegram'].map((l,j)=>{
  const missing=j===3?!s.group:j===2?s[3]==='Подключить WordPress'||s.stage<2:s.stage!==3
  return item(l,'',missing?tag('Нет доступа','warn'):tag('Подключено'))
- }).join('')+`<div class="row">${s[1]?btn('Открыть кабинет','cabinet('+i+')')+btn('Запросить доступы','telegram('+i+')','primary'):btn('Указать сайт','askSite('+i+')')}</div>`)
+ }).join('')
 }
-
-
+function connections(i){
+ const s=sites[i]
+ modal('Подключения · '+s[0],connectionRows(s)+`<div class="row">
+ ${s[1]?btn('Открыть кабинет','cabinet('+i+')')+btn('Запросить доступы','telegram('+i+')','primary')+btn('Отчет о подключениях','connectionReport('+i+')','link'):btn('Указать сайт','askSite('+i+')')}</div>`)
+}
 
 function openCard(i,anchor='',push=true){
  const s=sites[i]
@@ -689,7 +808,7 @@ function card(i){
  </details>`
  m.innerHTML=`<div class="cardview">${btn('← Клиенты','toList()','link back')}
  ${title(esc(s[0]),s[1]?btn('Открыть кабинет','cabinet('+i+')'):'')}
- <small>${esc(s[1]||'Нет адреса сайта')} · Ведет ${esc(names[s[5]])}${s.archived?' · В архиве':''}${s.hidden?' · Скрыт от команды':''}</small>
+ <small>${esc(s[1]||'Нет адреса сайта')} · Ведет ${esc(names[s[5]])}${s===shared?'':' · Кто привел клиента — '+esc(names[s.broughtBy])}${s.archived?' · В архиве':''}${s.hidden?' · Скрыт от команды':''}</small>
  ${block('Что мешает',item(current,esc(s.pause||s[4]),nextStep(i))+duplicateRow)}
  ${block('Контакты и доступы',item(esc(s.contact||'Контакты'),contact?'<span class="contacts">'+contact+'</span>':'Не указаны',btn('Изменить','contacts('+i+')'))+
  (s===shared?'':item('Вход клиента · '+s[6],esc(s.login)+(s.resent?' · Письмо отправлено повторно':''),inviteButton(i)))+
@@ -710,56 +829,44 @@ const techSections=[
 ]
 function tech(i,j){
  const s=sites[i], [t,text]=techSections[j]
- const value=[s[0],s.visits==null?'Нет данных':'740 за неделю','Markdown',planName(s),s.consent?'Согласие получено':'Согласия пока нет',s.id,s.auto?'Включена':'Выключена',s[1]][j]
+ const value=[s[0],s.visits==null?'Нет данных':'740 за неделю','Markdown',planName(s),'Согласие дает клиент в своем кабинете',s.id,s.auto?'Включена':'Выключена',s[1]][j]
  modal(t,`<p>${text}</p><p><b>${j===3?value:esc(value)}</b></p>`+
  (j===6&&can('plan')?btn(s.auto?'Выключить':'Включить','sites['+i+'].auto=!sites['+i+'].auto;tech('+i+',6)'):'')+btn('К карточке','d.close()','link'))
 }
 function contacts(i){
  const s=sites[i]
  form('Контакты · '+s[0],input('Контактное лицо','contact',s.contact)+input('Почта','email',s.email,'email')+
- input('Телефон','phone',s.phone,'tel')+input('Telegram','telegram',s.telegram)+input('Комментарий','comment',s.comment),'Сохранить',v=>{
+ input('Телефон','phone',s.phone,'tel')+input('Telegram клиента','telegram',s.telegram)+input('Комментарий','comment',s.comment),'Сохранить',v=>{
  Object.assign(s,v);done()
  })
 }
 function inviteButton(i){
  const s=sites[i]
- if(!can('add')||s===shared)return ''
- if(s[6]==='Открыт')return btn('Что видит клиент','clientDemo('+i+')')
+ if(s===shared)return ''
+ if(s[6]==='Открыт')return s[1]?btn('Что видит клиент','cabinet('+i+')'):''
+ if(!can('add'))return ''
  return s[6]==='Приглашен'?btn('Приглашение','pending('+i+')'):btn('Пригласить клиента','invite('+i+')')
 }
 function invite(i){
  const s=sites[i]
- form('Пригласить клиента',`<b>${esc(s[0])} · ${esc(s[1]||'Без сайта')}</b>Вести сайт продолжит ${esc(names[s[5]])}. Клиент увидит результаты и сможет согласовать статьи. Только он разрешает правки сайта.
+ form('Пригласить клиента',`<b>${esc(s[0])} · ${esc(s[1]||'Без сайта')}</b>Вести сайт продолжит ${esc(names[s[5]])}. Клиент увидит результаты и сможет согласовать статьи. В письмо войдут ссылка на кабинет и инструкция по подключению. Только он разрешает правки сайта.
  ${input('Почта клиента','login',s.email,'email','required')}<small>Только этот кабинет. Макет не отправляет письма.</small>`,'Отправить приглашение',v=>{
- s.login=v.login;s[6]='Приглашен';s.resent=false;render();pending(i)
+ s.login=v.login;s[6]='Приглашен';s.resent=false;render();showLetter(i)
  })
 }
 function pending(i){
  const s=sites[i]
  modal('Приглашение · '+s[0],`<p>${esc(s.login)}<small>${s.resent?'Отправлено повторно':'Письмо отправлено'} · ждем подтверждения почты</small></p>
- <div class="stack">${btn('Отправить повторно','sites['+i+'].resent=true;render();pending('+i+')','primary')}
+ <div class="stack">${btn('Посмотреть письмо','showLetter('+i+')')}
+ ${btn('Отправить повторно','sites['+i+'].resent=true;render();pending('+i+')','primary')}
  ${btn('Отменить приглашение',"sites["+i+"][6]='Не выдан';sites["+i+"].login='';sites["+i+"].resent=false;done()")}
- ${btn('Демо · клиент подтвердил почту',"sites["+i+"][6]='Открыт';sites["+i+"].resent=false;render();clientDemo("+i+")",'link')}</div>`)
+ ${btn('Демо · клиент подтвердил почту',"sites["+i+"][6]='Открыт';sites["+i+"].resent=false;done()",'link')}</div>`)
 }
 function approval(i){
  const s=sites[i]
  modal('Согласование статей',`<p>${esc(s[0])} · две статьи ждут решения клиента. Сотрудник может напомнить о них.</p>
  ${s.reminded?tag('Напоминание подготовлено'):btn('Подготовить напоминание','sites['+i+'].reminded=true;approval('+i+')','primary')}
- <p>${btn('Что видит клиент','clientDemo('+i+')','link')}</p>`)
-}
-function clientDemo(i){
- const s=sites[i]
- if(s[6]!=='Открыт')return
- modal('Демо · со стороны клиента',`<p><b>${esc(s[0])}</b>Ваш сайт ведет ${esc(names[s[5]])}.</p>
- ${item('Визиты за неделю','Яндекс Метрика',visits(s))}
- ${item('Статьи','Два материала о ваших услугах',s.approved?tag('Согласовано'):btn('Согласовать статьи','approveDemo('+i+')'))}
- ${item('Правка сайта','Разрешение менять заголовки и описания страниц',btn(s.consent?'Отозвать согласие':'Дать согласие','sites['+i+'].consent=!sites['+i+'].consent;clientDemo('+i+')'))}
- <small>Это пример отдельного входа клиента. В управлении этих кнопок нет.</small>${btn('Вернуться в управление','done()','link')}`)
-}
-function approveDemo(i){
- const s=sites[i];s.approved=true
- if(i===4){s[2]=0;s[3]='Статьи согласованы';s[4]='Готовы к публикации'}
- render();clientDemo(i)
+ <p>${btn('Что видит клиент','cabinet('+i+')','link')}</p>`)
 }
 
 function planOptions(selected){return '<option value="">Выберите тариф</option>'+plans.map(([n,c,t],i)=>`<option value="${i}" ${selected===i?'selected':''}>${esc(n)} · ${c} ст./мес. · ${t} мес.</option>`).join('')}
@@ -778,21 +885,21 @@ function termEnd(start,months){
  return new Date(Date.UTC(year,month-1+months,Math.min(last+1,day)-1)).toLocaleDateString('ru-RU',{timeZone:'UTC'})
 }
 function terms(s={}){
- return `<label>Условия<select name="mode">${options(['Платный','Пробный','Бесплатный'],s.mode)}</select></label>
- <div class="pair">${input('Своя цена за месяц, ₽','price',s.price,'number','min="0" step="0.01" placeholder="По тарифу"')}
- ${input('Дата начала','start',s.start,'date','min="2020-01-01" max="2099-12-31"')}</div>
- <small>Без даты срок идет с первой статьи. У пробного и бесплатного периода цена 0 ₽.</small>`
+ return `<div class="pair"><label>Условия<select name="mode" onchange="this.form.price.disabled=this.value!=='Платный'">${options(['Платный','Пробный','Бесплатный'],s.mode)}</select></label>
+ ${input('Своя цена за месяц, ₽','price',s.price,'number','min="0" step="0.01" placeholder="По тарифу"'+(s.mode&&s.mode!=='Платный'?' disabled':''))}</div>
+ <small>${s.end?'Текущий срок до '+s.end+'.':'Срок тарифа начнется с первой публикации.'} Пробный и бесплатный периоды стоят 0 ₽.</small>`
 }
 function assign(s,v){
- s.plan=+v.plan;s.start=v.start;s.mode=v.mode;s.price=v.mode==='Платный'?v.price:'0'
- s.end=v.start?termEnd(v.start,plans[s.plan][2]):'';s.suspended=false;s.renew=false
+ s.plan=+v.plan;s.mode=v.mode;s.price=v.mode==='Платный'?v.price:'0'
+ s.suspended=false;s.renew=false
  if(s===sites[5]){s[3]='Все подключено';s[4]='Тариф назначен'}
  s.history.unshift('Назначен · '+plans[s.plan][0]+' · '+planNote(s))
 }
+
 function planAt(i){
  const s=sites[i],t=plans[s.plan],has=s.plan>=0
  modal('Тариф · '+s[0],`<p><b>${planName(s)}</b>${planNote(s)}${s.price!==undefined&&s.price!==''?' · '+money(+s.price)+'/мес.':''}
- <small>${s.start?'Начало '+dateRu(s.start):''}${paidNote(s)}</small></p>`+
+ <small>${s.extraMonths?'Продление на '+s.extraMonths+' мес.':''}${paidNote(s)}</small></p>`+
  (!can('plan')?'<small>Только просмотр</small>':`
  ${has&&!s.suspended?btn('Продлить','extend('+i+')','primary'):''}
  <details class="terms bottom" ${!has||s.suspended?'open':''}><summary>Другие условия</summary>
@@ -806,23 +913,25 @@ function planAt(i){
   e.preventDefault()
   const v=Object.fromEntries(new FormData(e.target))
   if(!has){assign(s,v);return done()}
-  form('Заменить тариф?',`${esc(t[0])} → ${esc(plans[v.plan][0])}<small>${v.mode} · ${v.start?dateRu(v.start):'С первой статьи'}</small>`,'Да, заменить',()=>{assign(s,v);done()})
+  form('Заменить тариф?',`${esc(t[0])} → ${esc(plans[v.plan][0])}<small>${v.mode} · ${s.end?'до '+s.end:'С первой публикации'}</small>`,'Да, заменить',()=>{assign(s,v);done()})
  }
 }
 function extend(i){
  const s=sites[i],start=s.end?s.end.split('.').reverse().join('-'):'2026-12-26'
  const date=new Date(start);date.setUTCDate(date.getUTCDate()+1)
  form('Продлить тариф',`<b>${esc(s[0])} · ${planName(s)}</b>${input('На сколько месяцев','months',plans[s.plan][2],'number','required min="1" max="36"')}<small>Продление не отмечает оплату.</small>`,'Продлить',v=>{
- s.end=termEnd(date.toISOString().slice(0,10),+v.months);s.renew=false
+ if(s.end)s.end=termEnd(date.toISOString().slice(0,10),+v.months)
+ else s.extraMonths=(s.extraMonths||0)+Number(v.months)
+ s.renew=false
  if(i===5){s[3]='Все подключено';s[4]='Тариф продлен'}
- s.history.unshift('Продлен до '+s.end);render();planAt(i)
+ s.history.unshift(s.end?'Продлен до '+s.end:'Продление на '+v.months+' мес. после основного срока');render();planAt(i)
  })
 }
 function planChange(i,remove){
  const s=sites[i],label=remove?'Снять тариф':s.suspended?'Возобновить':'Приостановить'
  form(label+'?',esc(s[0])+' · '+planName(s),label,()=>{
  s.history.unshift(label+' · '+plans[s.plan][0])
- if(remove){if(i===5){s[3]='Нет тарифа';s[4]='Назначьте условия'}s.plan=-1;s.end=s.start=s.price='';s.suspended=s.renew=false}
+ if(remove){if(i===5){s[3]='Нет тарифа';s[4]='Назначьте условия'}s.plan=-1;s.extraMonths=0;s.end=s.price='';s.suspended=s.renew=false}
  else s.suspended=!s.suspended
  render();planAt(i)
  })
@@ -831,24 +940,71 @@ function domainOf(value){
  const url=value.trim().toLowerCase().replace(/^https?:\/\//,'').split('/')[0]
  return /^[\p{L}\d-]+(?:\.[\p{L}\d-]+)+$/u.test(url)?url:''
 }
-function add(){
+const validDuration=n=>Number.isInteger(+n)&&+n>=1&&+n<=36
+function durationField(){
+ return `<label>Оплачено месяцев<input name="months" type="number" value="1" min="1" max="36" required></label>
+ <small>Период отсчитывается с первой публикации. Предоплата не запускает тариф.</small>`
+}
+function paymentFields(select){
+ const s=select.value===''?null:sites[select.value]
+ $('#dates').hidden=!s
+ for(const [id,show] of [['#monthFields',s&&!s.end],['#dateFields',s&&s.end]]){
+  $(id).hidden=!show
+  $(id).querySelectorAll('input').forEach(el=>el.disabled=!show)
+ }
+}
+function paymentPreview(select){
+ const p=select.value===''?null:receipts()[select.value]
+ $('#advance').hidden=!p
+ select.form.months.disabled=!p
+ $('#purpose').textContent=p?p.purpose+' · '+(p.account||mainAccount):''
+}
+function advanceField(selected){
+ if(!can('match')||!openReceipts().length)return ''
+ return `<label>Поступление без клиента<select name="receipt" onchange="paymentPreview(this)">
+ <option value="">Не привязывать оплату</option>
+ ${receipts().map((p,i)=>p.site?'':opt(i,p.day+' · '+money(p.amount)+' · '+p.payer,selected)).join('')}</select></label>
+ <div id="advance" hidden><div class="formbox payment"><span id="purpose"></span>${durationField()}</div></div>`
+}
+function add(selected=-1){
+ if(!can('add'))return
  form('Добавить клиента',`<div class="pair">${input('Компания','company','','text','required placeholder="Название клиента"')}
-${input('Адрес сайта','domain','','text','required placeholder="company.example"')}</div>
- <div class="pair"><label>Кто ведет<select name="lead">${candidates(role)}</select></label>${input('Телефон','phone','','tel')}</div>
- <div class="pair">${input('Telegram','telegram','','text','placeholder="@username"')}${input('Комментарий','comment')}</div>
+ ${input('Адрес сайта','domain','','text','required placeholder="company.example" oninput="suggestEngine(this)"')}</div>
+ <div class="pair"><label>Кто ведет<select name="lead">${candidates(role)}</select></label>
+ <label>Платформа сайта<select name="engine">${platformOptions('drugoy')}</select></label></div>
+ <small id="detect">Примеры для проверки — demo.wordpress.com и shop.tilda.ws.</small>
+ <div class="pair">${input('Почта клиента','email','','email','placeholder="client@example.com" oninput="updateInvitation(this)"')}
+ ${input('Telegram клиента','telegram','','text','placeholder="@username"')}</div>
+ <div id="invitation" hidden>${check('Отправить приглашение и инструкцию на почту','invite',true)}</div>
+ <small id="inviteNote">Без почты можно скопировать инструкцию для Telegram.</small>
+ <details><summary>Телефон, комментарий и кто привел клиента</summary>
+ <div class="stack"><div class="pair">${input('Телефон клиента','phone','','tel')}<label>Кто привел клиента<select name="source">${candidates(role)}</select></label></div>
+ ${input('Комментарий','comment')}</div></details>
+ ${advanceField(selected)}
  ${can('plan')?picker()+terms():'<small>Тариф назначит сотрудник с правом на тарифы.</small>'}
- <label>Вход клиента<select name="access" onchange="this.form.email.required=this.value==='now'"><option value="later">Выдать позже</option><option value="now">Пригласить по почте</option></select></label>
- ${input('Почта клиента','email','','email')}<small>Макет не отправляет письма. Клиент подтверждает почту, менеджер продолжает вести сайт.</small>`,'Добавить клиента',v=>{
+
+ <small>Демо. Письма и сообщения не отправляются.</small>`,'Добавить клиента',v=>{
  const url=domainOf(v.domain)
  if(!v.company.trim()||!url)return 'Укажите компанию и домен сайта.'
  if(sites.some(s=>s[1]===url))return 'Этот сайт уже в списке.'
- const now=v.access==='now'
+ const now=Boolean(v.email&&v.invite)
+ const payment=v.receipt?receipts()[v.receipt]:null
+ if(v.receipt&&(!can('match')||!payment||payment.site||!validDuration(v.months)))return 'Проверьте поступление и период.'
  const s=[v.company.trim(),url,1,'Подключить сайт','Новый клиент',+v.lead,now?'Приглашен':'Не выдан']
- Object.assign(s,{id:'c'+(sites.length+2),phone:v.phone,email:v.email,telegram:v.telegram,comment:v.comment,login:now?v.email:'',stage:1,history:[],created:sites.length,plan:-1})
+ Object.assign(s,{id:'c'+(sites.length+2),phone:v.phone,email:v.email,telegram:v.telegram,comment:v.comment,login:now?v.email:'',stage:1,history:[],created:sites.length,plan:-1,engine:v.engine,broughtBy:+v.source})
  if(can('plan'))assign(s,v)
- sites.push(s);resetSearch();filter=0;active=sites.length-1;render();scrollTo(0,0);telegram(active)
+ if(payment)Object.assign(payment,{site:s,months:+v.months})
+ sites.push(s);resetSearch();filter=0;active=sites.length-1
+ openCard(active)
+ showLetter(active,true)
  })
- d.className='wide'
+ d.className='wide adding'
+ const f=$('#edit')
+ if(f.receipt)paymentPreview(f.receipt)
+}
+function updateInvitation(el){
+ $('#invitation').hidden=!el.value
+ $('#inviteNote').textContent=el.value?'Без галочки почта останется только для связи.':'Без почты можно скопировать инструкцию для Telegram.'
 }
 
 const ledger=[['28.11','Сервисы публикации','Подписки',-12000],['25.11','ВентПром','Оплата за декабрь',36000],['24.11','Студия Формы','Оплата за ноябрь',18000],['20.11','Север Строй','Оплата за ноябрь',24000],['17.11','Линия света','Оплата за ноябрь',20000],['15.11','Редакция','Работа команды',-65000],['09.11','Сад и цветы','Оплата за ноябрь',30000],['05.11','Пекарня','Оплата за ноябрь',32000],['02.11','Хостинг','Сервисы',-5000]]
@@ -862,7 +1018,7 @@ const bank={account:mainAccount,group:'Финансы Echo AI',topic:'Посту
 const reserve={payer:'ООО «Демо Плюс»',day:'21 декабря',amount:15000,purpose:'Услуги за декабрь',account:'Резерв · •• 1940'}
 const receipts=()=>owner()&&(bank.account===reserve.account||reserve.site)?[...unmatched,reserve]:unmatched
 const openReceipts=()=>receipts().filter(p=>!p.site)
-const period=p=>dateRu(p.from)+' — '+dateRu(p.to)
+const period=p=>p.months?p.months+' мес. с первой публикации':dateRu(p.from)+' — '+dateRu(p.to)
 function paidNote(s){
  if(!can('match')&&!owner())return ''
  return receipts().filter(p=>p.site===s).map(p=>' · Оплачено '+period(p)).join('')
@@ -878,9 +1034,10 @@ function assignReceipt(pos=0){
  const index=receipts().indexOf(p)
  form('Чей это платеж?',`<small>${p.account||mainAccount} · ${p.day} · ${pos+1} из ${queue.length}</small>
  <div class="formbox"><strong>${p.payer} · ${money(p.amount)}</strong><span>${p.purpose}</span></div>
- <label>Клиент<select name="client" required onchange="document.getElementById('dates').hidden=!this.value"><option value="">Выберите клиента</option>
+ <button type="button" class="link" onclick="add(${index})" ${can('add')?'':'hidden'}>＋ Добавить клиента с этой оплатой</button>
+ <label>Клиент<select name="client" required onchange="paymentFields(this)"><option value="">Выберите клиента</option>
  ${sites.map((s,i)=>visible(s)&&s!==shared&&!s.archived&&!s.hidden?opt(i,s[0]+' · '+(s[1]||'без сайта')):'').join('')}</select></label>
- <div id="dates" hidden><b>Оплаченный период</b><div class="pair bottom">
+ <div id="dates" hidden><b>Оплаченный период</b><div id="monthFields" hidden>${durationField()}</div><div id="dateFields" class="pair bottom">
  ${input('С','from','2026-12-01','date','required min="2020-01-01" max="2099-12-31"')}
  ${input('По','to','2026-12-31','date','required min="2020-01-01" max="2099-12-31"')}</div></div>
  <small>Только этот платеж. Отменить привязку и отметку периода может только владелец.</small>
@@ -888,8 +1045,9 @@ function assignReceipt(pos=0){
  'Привязать и отметить оплату',v=>{
  const s=sites[v.client]
  if(!can('match')||p.site||!s||!visible(s))return 'Проверьте платеж и клиента.'
- if(v.to<v.from)return 'Конец периода раньше начала.'
- Object.assign(p,{site:s,from:v.from,to:v.to})
+ if(s.end&&v.to<v.from)return 'Конец периода раньше начала.'
+ if(!s.end&&!validDuration(v.months))return 'Укажите оплаченный период.'
+ Object.assign(p,s.end?{site:s,from:v.from,to:v.to}:{site:s,months:+v.months})
  render()
  modal('Оплата отмечена',`<p><b>${esc(s[0])} · ${money(p.amount)}</b>Оплачено ${period(p)}</p><div class="row">
  ${openReceipts().length?btn('Следующее · '+openReceipts().length,'assignReceipt()','primary'):btn('Готово','d.close()','primary')}
@@ -900,7 +1058,7 @@ function undoReceipt(i){
  const p=receipts()[i]
  if(!owner()||!p.site)return
  form('Отменить привязку?',`<b>${esc(p.site[0])} · ${money(p.amount)}</b>Отметка об оплате за ${period(p)} будет снята. Поступление вернется в очередь.`,'Отменить привязку',()=>{
- delete p.site;delete p.from;delete p.to;done()
+ delete p.site;delete p.months;delete p.from;delete p.to;done()
  })
 }
 function receiptLink(id){
@@ -932,7 +1090,7 @@ function finance(){
  if(sub===0)return profit(data)
  if(sub===1)return movement()
  if(!owner())return
- if(sub===2)m.innerHTML+=block('Поступления',receiptsList())+block('Оплаты',data.map(s=>item(esc(s[0]),esc(s[1])+paidNote(s),btn('История оплат','historyPay('+sites.indexOf(s)+')'))).join('')+item('Внести оплату','Пример действующей формы',photo('finance-payments-c2?pay=1')))
+ if(sub===2)m.innerHTML+=block('Поступления',receiptsList())+block('Оплаты',sites.filter(s=>visible(s)&&(s.length>7||paidNote(s))).map(s=>item(esc(s[0]),esc(s[1])+paidNote(s),btn('История оплат','historyPay('+sites.indexOf(s)+')'))).join('')+item('Внести оплату','Пример действующей формы',photo('finance-payments-c2?pay=1')))
  if(sub===3)m.innerHTML+=block('Тарифы',plans.map(([l,n,t,price])=>item(esc(l),n+' ст./мес. · '+t+' мес.',price?money(price):'')).join('')+item('Изменение цены, срока и архив','Действующий справочник',photo('finance-tariffs')))
  if(sub===4)m.innerHTML+=directory('Отчеты',{'finance-accounts':'Счета и остатки','finance-dds':'Движение денег','finance-clients':'Приходы по клиентам','finance-business':'Сводка бизнеса'})+
  block('Учет',item('Сверка оплат',openReceipts().length?'Поступления без периода оплаты':'Расхождений нет',btn('Расхождения · '+openReceipts().length,'reconcile()','subtle'))+
@@ -947,8 +1105,8 @@ function reconcile(){
 }
 function historyPay(i){
  const s=sites[i]
- modal(s[0],item('Ноябрь 2026','Начислено',money(s[7]*1000))+ledger.filter(l=>l[1]===s[0]).map(l=>item(l[0],l[2],money(l[3]))).join('')+
- receipts().filter(p=>p.site===s).map(p=>item('Оплачено',period(p),money(p.amount))).join('')+photo('finance-payments-c2','Пример полной истории оплат'))
+ modal(s[0],(s.length>7?item('Ноябрь 2026','Начислено',money(s[7]*1000)):'')+ledger.filter(l=>l[1]===s[0]).map(l=>item(l[0],l[2],money(l[3]))).join('')+
+ receipts().filter(p=>p.site===s).map(p=>item('Оплачено',period(p),money(p.amount))).join('')+(s.length>7?photo('finance-payments-c2','Пример полной истории оплат'):''))
 }
 function profit(data){
  const inc=data.reduce((a,s)=>a+s[7]*1000,0),cost=data.reduce((a,s)=>a+s[8]*1000,0)
@@ -999,7 +1157,7 @@ function team(){
  m.innerHTML=title('Команда',btn('＋ Добавить администратора','editPerson(-1)','primary'))+
  block('Сотрудники',staff.map((a,i)=>{
  const state=a.cancelled?'Приглашение отменено':a.revoked?'Права сняты':a.disabled?'Вход отключен':a.pending?'Приглашение · письмо '+(a.resent?'отправлено повторно':'отправлено'):a.reset?'Приложение сброшено':'Вход открыт'
- return `<div class="item person"><div class="icon"><span class="avatar">${esc(a.name[0])}</span><div><b>${esc(a.name)}</b><small>${esc(a.login)}</small></div></div>
+ return `<div class="item person"><div class="icon"><span class="avatar">${esc(a.name[0])}</span><div><b>${esc(a.name)}</b><small>${esc(a.level)} · ${esc(a.login)}</small></div></div>
  <div>${i===2?'Все разделы':a.revoked||a.cancelled?'Нет доступа':a.access.map(k=>({clients:'Клиенты',add:'Добавление',plan:'Тарифы',create:'Создание тарифов',match:'Поступления',audit:'Аудит',leads:'Заявки',keys:'Проверка ключей',log:'Журнал'})[k]).join(' · ')||'Только общий сайт'}
  <small>${!a.revoked&&!a.cancelled?financeNames[a.finance]+' · ':''}${state}</small></div>
  <div class="row wrap">${i===2?tag('Вы','wait'):a.cancelled?'':btn(a.revoked?'Вернуть права':'Права','editPerson('+i+')')+btn('Еще','staffMenu('+i+')','link')}</div></div>`
@@ -1026,10 +1184,50 @@ function staffConfirm(i,key){
  a[key]=key==='disabled'?!a.disabled:true;done()
  })
 }
+const leads=[
+ {name:'ventprom.example',date:'10 декабря',contact:'@demo_vent',mask:'Telegram · @de***',stage:0},
+ {name:'old-ventprom.example',date:'8 декабря',contact:'+7 000 000-00-00',mask:'Телефон · +7***00',stage:1}
+]
+const stagesOfSale=['Новые','В работе','Обработанные']
+function leadRow(lead,board){
+ const i=leads.indexOf(lead),step=lead.stage
+ return `<div class="lead">
+ <div><b>${lead.name}</b><small>${lead.date}</small></div>
+ <div>${lead.shown?lead.contact:lead.mask}<small>${btn(lead.shown?'Скрыть контакт':'Показать контакт','leads['+i+'].shown=!leads['+i+'].shown;sales()','link')}</small></div>
+ ${board?'':tag(['Новая','В работе','Обработана'][step],['warn','wait',''][step])}
+ <div class="row wrap">${step<2?btn(step?'Отметить обработанной':'Взять в работу','advanceLead('+i+')','slim'):''}
+ ${btn('Еще','leadMenu('+i+')','link')}</div></div>`
+}
+function advanceLead(i){
+ if(can('leads')&&leads[i].stage<2){leads[i].stage++;sales()}
+}
+function leadMenu(i){
+ const l=leads[i]
+ modal(l.name,`<p>${l.date} · ${stagesOfSale[l.stage]}</p><div class="stack">
+ ${l.stage?photo('site-audit','Полный отчет'):''}
+ ${btn('Удалить заявку','removeLead('+i+')','danger')}</div>`)
+}
+function removeLead(i){
+ form('Удалить заявку?',esc(leads[i].name),'Удалить',()=>{leads.splice(i,1);done()})
+}
 function sales(){
- m.innerHTML=title('Продажи')+(can('leads')?block('Заявки',item('Заявки · 2','Новая · 1, в работе · 1',photo('leads','Список'))+item('Доска','По этапам работы',photo('leadboard','Доска'))):'')+
+ const board=staff[role].board||false
+ const list=leads.map(l=>leadRow(l,false)).join('')||'<div class="panel">Нет заявок</div>'
+ const columns=stagesOfSale.map((label,j)=>{
+ const part=leads.filter(l=>l.stage===j)
+ return `<div><h3>${label} · ${part.length}</h3>${part.map(l=>leadRow(l,true)).join('')||'<small>Нет заявок</small>'}</div>`
+ }).join('')
+ m.innerHTML=title('Продажи')+(can('leads')?`<section class="card">
+ <div class="between item"><h2>Заявки · ${leads.length}</h2><div class="tabs">
+ ${btn('Список','switchLeads(false)',board?'':'active')}${btn('Доска','switchLeads(true)',board?'active':'')}</div></div>
+ ${board?'<div class="board">'+columns+'</div>':list}
+ <div class="foot">${photo('leads','Настройки и отзыв согласия')}</div></section>`:'')+
  (can('audit')?block('Аудит',item('Проверить сайт','PDF для клиента, история проверок и Telegram',photo('site-audit'))):'')
 }
+function switchLeads(board){
+ staff[role].board=board;sales()
+}
+
 const services=[['Ключи ИИ','Шлюз ИИ · …a1b2',true,'ai-keys'],['Telegram-бот','@echo_demo_bot',true,'bot2'],['ВКонтакте','Сервисный ключ VK ID',false,'vk-key']]
 function settings(){
  m.innerHTML=title('Настройки')

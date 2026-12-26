@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeClientInvite, normalizeClientInviteList } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { ApiRequestError, type Api, type ClientInvite } from "../api/types";
+import { ApiRequestError, type Api, type ClientInvite, type Me } from "../api/types";
+import { SessionProvider } from "../auth/session";
 import ClientInvites from "./ClientInvites";
 import { cabinetLoginUrl, inviteCopyText, inviteErrorText, mailText, resendWait, SIGNUP_CLOSED_NOTE, splitInvites } from "./clientInvitesModel";
 
@@ -33,7 +34,29 @@ function mount(over: Record<string, unknown> = {}) {
   return api;
 }
 
+const manager: Me = {
+  user: { id: "u", display_name: "Менеджер", yandex_login: "m", email: null, yandex_linked: true }, client: { id: "c", name: "К", slug: "k" },
+  platform_role: "admin", membership_role: "owner", admin_sections: ["clients", "service_packages", "tariffs"], connections: [], site: null,
+};
+
 describe("Пригласить клиента (админка)", () => {
+  it("менеджеру без «Финансов» после подготовки карточки не дает кнопку в закрытый раздел", async () => {
+    const api = {
+      me: vi.fn().mockResolvedValue(manager),
+      listClientInvites: vi.fn().mockResolvedValue(list([], { paid_only: true, prepared: [] })),
+      prepareClient: vi.fn().mockResolvedValue({ id: "c1", name: "Компания", slug: "c-test" }),
+    };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><ClientInvites /></SessionProvider></ApiProvider>);
+    await userEvent.click(await screen.findByText("Создать карточку для оплаты"));
+    await userEvent.type(screen.getByLabelText("Почта нового клиента"), "new@mail.ru");
+    await userEvent.type(screen.getByLabelText("Компания"), "Компания");
+    await userEvent.selectOptions(screen.getByLabelText("Платный тариф"), "p1");
+    await userEvent.type(screen.getByLabelText("Дата начала тарифа"), "2026-12-20");
+    await userEvent.click(screen.getByRole("button", { name: "Создать карточку без доступа" }));
+    expect(await screen.findByText(/Оплату отметит сотрудник с доступом к финансам/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Внести оплату" })).toBeNull();
+  });
+
   it("подготовка карточки не отправляет письмо, приглашение связано с карточкой", async () => {
     const card = { id: "c1", name: "Компания", slug: "c-test" };
     const api = mount({ listClientInvites: vi.fn().mockResolvedValue(list([], { paid_only: true, prepared: [card] })) });

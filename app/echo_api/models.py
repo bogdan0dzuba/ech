@@ -3125,8 +3125,8 @@ class ServicePlan(Base):
     title: Mapped[str] = mapped_column(String(80))
     articles_per_month: Mapped[int] = mapped_column(SmallInteger)
     term_months: Mapped[int] = mapped_column(SmallInteger)
-    # цена в месяц в копейках (решение 945, миграция 0092): null = цена не задана, а не ноль. Видна только с разделом
-    # «finance»; клиенту цена не отдается
+    # цена в месяц в копейках (решение 945, миграция 0092): null = цена не задана, а не ноль. Видна только с правом на
+    # тарифы (service_packages, tariffs, finance); клиенту цена не отдается
     price_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)

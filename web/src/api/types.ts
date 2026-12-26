@@ -1275,7 +1275,7 @@ export interface ClientInvite {
   contact_name: string | null;
   contact_phone: string | null;
   note: string | null;
-  /** Условия пакета из приглашения (null без тарифа); цена только разделу «finance», иначе поля нет (undefined). */
+  /** Условия пакета из приглашения (null без тарифа); цена только тому, кто назначает тарифы, иначе поля нет (undefined). */
   kind: PackageKind | null;
   price_minor?: number | null;
   term_months: number | null;
@@ -4704,7 +4704,7 @@ export interface Api {
   assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView>;
   /** POST /api/admin/clients/{id}/package/end: снять тариф. 404 no_package. */
   endClientPackage(clientId: string): Promise<PackageView>;
-  /** Решение 945, п. 7: создать пакет по условиям приглашения с сегодняшнего дня (раздел «finance»). */
+  /** Решение 945, п. 7: создать пакет по условиям приглашения с сегодняшнего дня. */
   activateClientPackage(clientId: string): Promise<PackageView>;
   /** POST .../package/extend (решение 945): продлить на месяцы, дни или до даты. 409 extend_not_longer. */
   extendClientPackage(clientId: string, body: { months?: number; days?: number; until?: string; reason?: string }): Promise<PackageView>;

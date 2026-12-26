@@ -178,7 +178,7 @@ def _require_paid_admin(db, admin, settings):
 @router.post("/client-invites/prepare", status_code=201)
 def prepare(body: PrepareIn, response: Response, admin: Admin = Depends(require_clients),
             db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
-    """Карточка для учета оплаты. Имя, тариф и начало задает администратор с финансовыми правами."""
+    """Карточка для учета оплаты. Имя, тариф и начало задает администратор, который назначает тарифы."""
     if not enforcing():
         raise HTTPException(409, "mode_changed")
     _require_paid_admin(db, admin, settings)

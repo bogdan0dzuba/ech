@@ -93,6 +93,8 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
   const payHint = me === null || hasSection(me, "finance") ? "Оплату отметьте в «Финансы» → «Оплаты»." : "Оплату отметит сотрудник с доступом к финансам.";
+  // отметку «Внутренний проект» сервер разрешает только суперадмину
+  const owner = me === null || me.platform_role === "super_admin";
   const q = useAsync(() => api.getClientPackage(clientId), [api, clientId]);
   const [view, setView] = useState<PackageView | null>(null);
   const [planId, setPlanId] = useState("");
@@ -365,7 +367,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
         </Fold>
       )}
       {pkg && !pkg.awaits_first_article && v.months.length > 0 && <Fold title="Статьи по месяцам"><PackageMonths view={v} /></Fold>}
-      <Fold title="Приостановить обслуживание, внутренний проект">
+      <Fold title={owner ? "Приостановить обслуживание, внутренний проект" : "Приостановить обслуживание"}>
         <div className="row pkg-line">
           <div className="field pkg-reason">
             <label htmlFor={`pkg-reason-${clientId}`}>Причина</label>
@@ -392,9 +394,11 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
             </button>
           )}
         </div>
-        <label className="small pkg-check">
-          <input type="checkbox" checked={internal} disabled={busy} onChange={(e) => void run(() => api.setClientInternal(clientId, e.target.checked), e.target.checked ? "Отмечен внутренним проектом." : "Отметка снята.")} /> Внутренний проект компании (не входит в выручку; меняет только суперадмин)
-        </label>
+        {owner && (
+          <label className="small pkg-check">
+            <input type="checkbox" checked={internal} disabled={busy} onChange={(e) => void run(() => api.setClientInternal(clientId, e.target.checked), e.target.checked ? "Отмечен внутренним проектом." : "Отметка снята.")} /> Внутренний проект компании (не входит в выручку; меняет только суперадмин)
+          </label>
+        )}
       </Fold>
       {pausedDays !== null && pausedDays > 0 && pkg && (
         <div className="row">

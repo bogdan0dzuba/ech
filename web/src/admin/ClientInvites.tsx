@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useApi } from "../api/context";
+import { useSessionOptional } from "../auth/session";
 import type { Api, ClientInvite, ClientInviteList, InviteStartMode, PackageKind } from "../api/types";
 import { Badge, Banner, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
@@ -30,6 +31,7 @@ import {
   splitInvites,
   STATUS,
 } from "./clientInvitesModel";
+import { hasSection } from "../roles";
 import { rub } from "./ServicePackage";
 import { TotpReauth } from "./Totp";
 
@@ -92,7 +94,7 @@ function PrepareForm({ data, onSave }: {
             {data.plans.map((p) => <option key={p.id} value={p.id}>{p.title} · {p.articles_per_month} в месяц</option>)}
           </select>
         </label>
-        {!data.plans.length && <p>Добавьте тариф в разделе «Финансы» → «Тарифы».</p>}
+        {!data.plans.length && <p>Сначала добавьте тариф в список «Тарифы».</p>}
         <div className="row">
           <label>Цена в месяц, ₽
             <input className="input" inputMode="decimal" placeholder={plan?.price_minor ? rub(plan.price_minor) : "по тарифу"} value={values.price} onChange={(e) => set({ ...values, price: e.target.value })} />
@@ -353,6 +355,9 @@ function InviteTable({ items, busyId, onResend, onCancel }: { items: ClientInvit
 /** Кнопка «Пригласить клиента» и список приглашений (раздел «Клиенты»). Ошибка загрузки списка не прячет кнопку. children: соседняя кнопка в том же ряду. */
 export default function ClientInvites({ children }: { children?: ReactNode } = {}) {
   const api = useApi();
+  // Без сеанса (отдельный показ) ничего не скрываем
+  const session = useSessionOptional();
+  const finance = session?.state.status !== "ready" || hasSection(session.state.me, "finance");
   const [data, setData] = useState<ClientInviteList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState(() => new URLSearchParams(window.location.search).has("invite"));
@@ -505,9 +510,9 @@ export default function ClientInvites({ children }: { children?: ReactNode } = {
       {notice && (
         <Banner kind={notice.kind}>
           {notice.text}
-          {notice.cardId && <div className="row">
-            <a className="btn sm" href={`/admin/finance/payments/${encodeURIComponent(notice.cardId)}?from=invite`}>Внести оплату</a>
-          </div>}
+          {notice.cardId && (finance
+            ? <div className="row"><a className="btn sm" href={`/admin/finance/payments/${encodeURIComponent(notice.cardId)}?from=invite`}>Внести оплату</a></div>
+            : " Оплату отметит сотрудник с доступом к финансам.")}
           {notice.copy && (
             <div className="row" style={{ marginTop: 8 }}>
               <button className="btn sm" onClick={() => void copy(inviteCopyText(notice.copy!))}>Скопировать текст приглашения</button>

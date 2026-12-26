@@ -554,7 +554,7 @@ export default function Team() {
             {(signup.paid_only
             ? [
                 { mode: "closed" as const, label: "Только суперадмин", hint: "Приглашения других администраторов временно не действуют." },
-                { mode: "allowlist" as const, label: "Администраторы с финансовыми правами", hint: "Приглашение можно выдать в разделе «Клиенты» после оплаты." },
+                { mode: "allowlist" as const, label: "Администраторы, которые назначают тарифы", hint: "Приглашение можно выдать в разделе «Клиенты» после оплаты." },
               ]
             : SIGNUP_MODES).map((m) => (
               <label key={m.mode} className="check-row">

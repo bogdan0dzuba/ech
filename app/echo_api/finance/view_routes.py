@@ -80,9 +80,11 @@ def profit(month: str = Query("", max_length=7), admin: Admin = Depends(require_
 
 def _account(db: Session) -> FinAccount:
     """Единственный счет, который владелец выбрал сам. Иначе 409: лишний счет показать хуже, чем не показать ничего.
-    Без сохраненного выбора (only пусто) ведутся все счета: новый токен привел бы сюда чужой счет."""
+    Без сохраненного выбора (only пусто) ведутся все счета: новый токен привел бы сюда чужой счет. Считаем сам выбор, а
+    не то, что от него осталось в банке: выбрал два, один пропал, значит единственным второй никто не называл."""
     feed = db.get(BankFeed, "bank")
-    keys = [a["key"] for a in feed.accounts if a["key"] in feed.only] if feed and feed.only else []
+    only = feed.only if feed and feed.only and len(feed.only) == 1 else []
+    keys = [a["key"] for a in feed.accounts if a["key"] in only] if feed else []
     account = db.scalar(select(FinAccount).where(
         FinAccount.bank_key == keys[0], FinAccount.hidden_at.is_(None))) if len(keys) == 1 else None
     if account is None:
@@ -141,8 +143,12 @@ def movement(month: str = Query("", max_length=7), admin: Admin = Depends(requir
         return sum(x["amount_minor"] for x in lines if x["direction"] == direction) if known else None
 
     closing = balance(until + payments.ONE_DAY)
-    # банк называет остаток только на сейчас: прошлый месяц сравнить не с чем
-    mismatch = (period.end >= today and account.bank_error is None
+    # банк называет остаток только на сейчас: прошлый месяц сравнить не с чем. Завтрашняя операция в его остатке уже
+    # может быть, а в нашем ее еще нет: расхождением это не называем
+    ahead = db.scalar(select(FinTransaction.id).where(
+        FinTransaction.account_id == account.id, FinTransaction.deleted_at.is_(None),
+        FinTransaction.occurred_on > today).limit(1))
+    mismatch = (period.end >= today and account.bank_error is None and ahead is None
                 and None not in (account.bank_balance_minor, closing["amount_minor"])
                 and account.bank_balance_minor != closing["amount_minor"])
     return {"month": period.key, "today": today.isoformat(),

@@ -129,13 +129,16 @@ def test_only_one_chosen_account_opens_the_movement(partner, db):
         row.only = only
         db.commit()
         answers.append(partner.get(ACCOUNT))
+    row.only, row.accounts = ["echo", "tax"], row.accounts[:1]  # выбрано два, после смены токена один пропал из банка
+    db.commit()
+    answers.append(partner.get(ACCOUNT))
     row.only = ["echo"]
     db.commit()
     assert partner.get(ACCOUNT).status_code == 200
     db.execute(text("UPDATE finance.fin_account SET hidden_at = now()"))
     db.commit()
     answers.append(partner.get(ACCOUNT))
-    assert [(r.status_code, r.json()) for r in answers] == [closed] * 7
+    assert [(r.status_code, r.json()) for r in answers] == [closed] * 8
 
 
 def test_no_statement_is_unknown_not_zero(partner, db):
@@ -263,3 +266,9 @@ def test_bank_mismatch_and_deleted_client_are_named(partner, db):
     account.bank_error = None
     db.commit()
     assert partner.get(ACCOUNT, params={"month": "2026-11"}).json()["mismatch"] is False
+    # завтрашняя операция: банк уже учел ее в остатке, мы еще нет; расхождения не выдумываем
+    account.bank_balance_minor, account.bank_error = 1, None
+    db.commit()
+    assert partner.get(ACCOUNT).json()["mismatch"] is True
+    add(db, account, (12, 20), "out", 5_000)
+    assert partner.get(ACCOUNT).json()["mismatch"] is False

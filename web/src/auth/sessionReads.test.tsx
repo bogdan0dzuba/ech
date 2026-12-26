@@ -59,17 +59,19 @@ afterEach(() => {
 describe("переключение сайта и другие чтения /api/me", () => {
   it.each([true, false])("отмена по времени не трогает сайт, который человек выбрал сам (новый выбор: %s)", async (newer) => {
     const late = gate();
-    const select = vi.fn(async (id: string) => (id === "B" ? late.wait : undefined));
+    const select = vi.fn(async (id: string) => (id === "A" ? undefined : late.wait));
     show({ me: async (project?: string) => me(asked(project)), selectProject: select });
     await waitFor(() => expect(at()).toBe("A"));
     const giveUp = new AbortController();
     let sw: Promise<unknown> = Promise.resolve();
     act(() => void (sw = session.switchProject("B", giveUp.signal)));
-    if (newer) await act(async () => session.switchProject("C"));
+    let own: Promise<unknown> = Promise.resolve();
+    if (newer) act(() => void (own = session.switchProject("C")));
     act(() => giveUp.abort());
     await act(async () => {
       late.open();
       expect(await sw).toBe(false);
+      await own;
     });
     const kept = newer ? "C" : "A";
     expect(at()).toBe(kept);

@@ -378,6 +378,8 @@ export function RequireAuth() {
   const startPath = chosen?.to ?? byRights;
   const startSite = chosen?.site && chosen.site !== me?.client?.id ? chosen.site : null;
   const handled = useRef<string | null>(null);
+  /** Переключение на сайт стартовой страницы, пока вход его ждет. */
+  const opening = useRef<AbortController | null>(null);
   // Проект последнего ответа /api/me: при потере входа состояние его уже не помнит, а шаг мастера относится к нему (№1206).
   const clientId = state.status === "ready" ? (state.me.client?.id ?? null) : null;
   // Начальное значение читаем до первого ответа: 401 на перезагруженной странице стирает проект вкладки раньше эффекта ниже.
@@ -388,6 +390,9 @@ export function RequireAuth() {
   useEffect(() => {
     if (!ready || location.pathname !== "/") {
       handled.current = null;
+      // ушли, не дождавшись сайта (вышел предел или «Назад»): под человеком на другом экране он уже не переключится
+      opening.current?.abort();
+      opening.current = null;
       return;
     }
     if (handled.current === location.key) return;
@@ -401,13 +406,11 @@ export function RequireAuth() {
     const back = takeReturn(sessionStorage, Date.now(), clientId);
     if (back) navigate(back, { replace: true });
     else if (startPath && startSite) {
-      const key = location.key;
-      // человек мог уйти кнопкой «Назад», пока сайт открывался: тогда на другой экран не уводим
-      const go = (to: string) => { if (handled.current === key) navigate(to, { replace: true }); };
-      // на «/» только заставка: ответа нет слишком долго, открываем страницу по правам. Человек на ней уже работает,
-      // поэтому и само переключение отменяем
+      // на «/» только заставка: ответа нет слишком долго, открываем страницу по правам, уход с «/» отменит переключение
       const giveUp = new AbortController();
-      const late = setTimeout(() => { giveUp.abort(); go(byRights ?? "/overview"); }, START_WAIT_MS);
+      opening.current = giveUp;
+      const go = (to: string) => { if (opening.current === giveUp) navigate(to, { replace: true }); };
+      const late = setTimeout(() => go(byRights ?? "/overview"), START_WAIT_MS);
       void switchProject(startSite, giveUp.signal).then(() => go(startPath), (e) => { toast(projectErrorText(e)); go(byRights ?? "/overview"); }).finally(() => clearTimeout(late));
     } else if (startPath) navigate(startPath, { replace: true });
   }, [ready, startPath, startSite, byRights, clientId, location.pathname, location.search, location.key, navigate, switchProject]);

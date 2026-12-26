@@ -762,6 +762,35 @@ describe("Клиенты: действия в карточке", () => {
     expect(screen.getByText("Все работает")).toBeTruthy();
   });
 
+  it("проверка перехода домена не удалась: повтор стоит сверху; нет доступа к ней, ничего не выдумываем", async () => {
+    const me = vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "finance"] });
+    const extra = (status: number) => ({ me, listPaymentClients: vi.fn().mockResolvedValue({ total: 0, items: [] }), getDomainMove: vi.fn().mockRejectedValue(new ApiRequestError("x", status)) });
+    const done = { progress: { done: 1, total: 1, steps: [{ key: "site", title: "Сайт добавлен", state: "done", who: null, text: "", after: [] }], articles: {}, pubs: {} } };
+    const { unmount } = openCard(row(), extra(500), done);
+    const again = await screen.findByRole("button", { name: /^Повторить проверку перехода/ });
+    expect(screen.getByRole("region", { name: "Что мешает" }).contains(again)).toBe(true);
+    expect(screen.queryByText("Все шаги пройдены.")).toBeNull();
+    unmount();
+    const none = extra(403);
+    openCard(row(), none, done);
+    await waitFor(() => expect(none.getDomainMove).toHaveBeenCalled());
+    expect(await screen.findByText("Все шаги пройдены.")).toBeTruthy();
+  });
+
+  it("новая карточка перехода: пока исходная есть, управляют из нее; сбой источника не соседствует с «все хорошо»", async () => {
+    const getDomainMove = vi.fn().mockResolvedValue({ available: false, pending: { id: "7", url: "" } });
+    const api = { getDomainMove, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "finance"] }), listPaymentClients: vi.fn().mockResolvedValue({ total: 0, items: [] }) };
+    const { unmount } = openCard(row({ domain_move: "pending", domain_move_source_id: "5", domain_move_source_deleted: false }), api);
+    expect((await screen.findByRole("link", { name: "Открыть исходную карточку" })).getAttribute("href")).toBe("/admin/clients/5");
+    expect(getDomainMove).not.toHaveBeenCalled();
+    unmount();
+    const done = { done: 1, total: 1, steps: [{ key: "site", title: "Сайт добавлен", state: "done", who: null, text: "", after: [] }], articles: {}, pubs: {} };
+    openCard(row({ summary: summary("7") }), {}, { progress: done, problems: [{ where: "metrika", reason: "refresh_rejected" }] });
+    expect(await screen.findByRole("list", { name: "Где проблема" })).toBeTruthy();
+    expect(screen.queryByText("Все работает")).toBeNull();
+    expect(screen.queryByText("Все шаги пройдены.")).toBeNull();
+  });
+
   it("пауза с причиной и автором видна сразу и названа один раз, кодов нет; сводка не прочиталась, так и сказано", async () => {
     openCard(row({ summary: null, site_url: "https://a.ru", publishing_paused: { at: "2026-12-10T10:00:00Z", by: "client", reason: "Ждем до января" } }), {}, { problems: [{ where: "paused", reason: "client" }] });
     const now = within(await screen.findByRole("region", { name: "Что мешает" }));
@@ -772,6 +801,7 @@ describe("Клиенты: действия в карточке", () => {
     cleanup();
     openCard(row({ summary: summary("7"), publishing_paused: { at: "2026-12-10T10:00:00Z", by: "admin", reason: null } }));
     expect(await screen.findByText(/поставила команда\. Причина не указана/)).toBeTruthy();
+    expect(screen.queryByText("Все работает")).toBeNull();
     expect(screen.getAllByText(/Публикации на паузе/)).toHaveLength(1);
   });
 

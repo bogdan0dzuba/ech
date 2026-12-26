@@ -22,7 +22,7 @@ import { useClientPayments } from "./useClientPayments";
 import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, OWNER_STATE, ownerStateOf, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE, whenText } from "./view";
 
 import "../../styles/clients.css";
-import { MoveState, useDomainMove } from "./DomainMove";
+import { MoveState, moveWaits, useDomainMove } from "./DomainMove";
 import { ClientPanels, ClientTodo, ClientTools, useClientFacts } from "./ClientTools";
 import { CompanyProfileAdmin } from "./CompanyProfileAdmin";
 
@@ -94,10 +94,11 @@ function Card({ c, rows, back, payments, acted, onChanged, onPlan }: { c: AdminC
   const orphan = c.row.domain_move === "pending" && (c.row.domain_move_source_deleted || !c.row.domain_move_source_id);
   const moveId = hasSection(me, "clients") && hasSection(me, "finance") && (orphan || !c.row.domain_move) ? (orphan && c.row.domain_move_source_id) || id : null;
   const move = useDomainMove(moveId);
-  const moving = move.status === "ready" && move.data?.pending != null;
+  const moving = moveWaits(move);
   const moveUrl = orphan ? "" : c.site?.url ?? "";
   const domainMove = moveId !== null && <MoveState key={`${moveId}|${moveUrl}`} id={moveId} url={moveUrl} q={move} />;
   const paused = c.row.publishing_paused, problems = c.problems.filter((p) => p.where !== "paused");
+  const trouble = moving || Boolean(paused) || problems.length > 0; // рядом с этим «ничего не мешает» и «Все работает» были бы неправдой
   const next = nextActionText(c.next_action);
   // connected означает подключенный канал (публикатор, слияние: решение 911), manual ставит клиент: нейтрально
   const nextPub = c.next_publish.code === "none" ? { title: "Канал публикации", hint: publishLabel(c.publish?.state).label } : nextActionText(c.next_publish);
@@ -122,7 +123,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onPlan }: { c: AdminC
       <Section title="Что мешает" aside={c.progress ? <span className="small muted">Сделано шагов: {c.progress.done} из {c.progress.total}</span> : undefined}>
         <div className="stack">
           {f.site ? <div className="cl-now">
-            <ClientTodo c={c.row} f={f} rows={one} paused={null} quiet={moving || paused !== null || problems.length > 0 || c.progress?.steps.some((s) => s.state === "blocked")} />
+            <ClientTodo c={c.row} f={f} rows={one} paused={null} quiet={trouble || c.progress?.steps.some((s) => s.state === "blocked")} />
             <div className="cl-go"><StepActions project={f.project} site={f.site} step={step} rows={stepRows} /></div>
           </div> : <div className="stack cl-tight">{c.row.summary === null && <p className="small muted">Сводка сайта не прочиталась: недельный отчет и подключения появятся здесь, когда вы откроете карточку позже.</p>}{states}</div>}
           {paused && <p className="small"><b>Публикации на паузе</b>: {paused.by === "client" ? "поставил клиент" : paused.by === "admin" ? "поставила команда" : "кто поставил, неизвестно"}. {paused.reason ? `Причина: ${paused.reason}` : "Причина не указана."}</p>}
@@ -146,7 +147,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onPlan }: { c: AdminC
               ))}
             </ul>
           )}
-          <Blockers p={c.progress} />
+          <Blockers p={c.progress} trouble={trouble} />
           {(c.duplicates?.length ?? 0) > 0 && <><h3>Возможный дубль</h3><Duplicates c={c} /></>}
         </div>
       </Section>
@@ -205,10 +206,10 @@ function Part({ title, aside, children }: { title: string; aside?: ReactNode; ch
 }
 
 /** Что мешает сейчас и кто действует (client_progress). Слова и порядок дает сервер, экран только показывает. */
-function Blockers({ p }: { p: ClientProgress | null | undefined }) {
+function Blockers({ p, trouble }: { p: ClientProgress | null | undefined; trouble: boolean }) {
   if (!p) return <p className="small muted">Ход работы не прочитался: нет данных. Откройте карточку позже.</p>;
   const blockers = p.steps.filter((s) => s.state === "blocked");
-  if (blockers.length === 0) return <p className="small">{p.steps.every((s) => s.state === "done") ? "Все шаги пройдены." : "Сейчас ничего не мешает: следующий шаг ждет даты."}</p>;
+  if (blockers.length === 0) return trouble ? null : <p className="small">{p.steps.every((s) => s.state === "done") ? "Все шаги пройдены." : "Сейчас ничего не мешает: следующий шаг ждет даты."}</p>;
   return (
     <ul className="cl-problems" aria-label="Что мешает сейчас">
       {blockers.map((s) => (

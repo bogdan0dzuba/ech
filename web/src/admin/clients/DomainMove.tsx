@@ -87,10 +87,15 @@ export function useDomainMove(id: string | null) {
   return useAsync(() => (id !== null && api.getDomainMove ? api.getDomainMove(id) : Promise.resolve(null)), [api, id]);
 }
 
+const closed = (e: Error) => e instanceof ApiRequestError && [401, 403, 404].includes(e.status);
+
+/** Переход ждет человека: подготовлен или проверка не удалась и есть ли он, неизвестно. */
+export const moveWaits = (q: ReturnType<typeof useDomainMove>) => (q.status === "ready" ? q.data?.pending != null : q.status === "error" && !closed(q.error));
+
 export function MoveState({ id, url, q }: Props & { q: ReturnType<typeof useDomainMove> }) {
   if (q.status === "loading") return null;
   if (q.status === "error") {
-    if (q.error instanceof ApiRequestError && [401, 403, 404].includes(q.error.status)) return null;
+    if (closed(q.error)) return null;
     return <button type="button" className="btn sm" style={buttonStyle} onClick={q.retry}>Повторить проверку перехода на другой домен</button>;
   }
   if (!q.data?.available && !q.data?.pending) return null;

@@ -129,7 +129,7 @@ jobs:
           # Документы, которые читает код тестов: их правка идет с полной проверкой.
           read_by_code='^docs/ADMIN\.md$'
           # Без досрочного выхода из конвейера (grep -q): при pipefail SIGPIPE первого grep дал бы ложное «только документы».
-          nondoc=$(printf '%s\n' "$files" | grep -Ev '^(docs/.+|[^/]+)\.md$' | grep -Ev "$page" || true)
+          nondoc=$(printf '%s\n' "$files" | grep -Ev '^((docs/.+|[^/]+|\.claude/.+)\.md|\.claude/settings\.json)$' | grep -Ev "$page" || true)
           readdoc=$(printf '%s\n' "$files" | grep -E "$read_by_code" || true)
           if [ -n "$nondoc" ] || [ -n "$readdoc" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -402,8 +402,7 @@ jobs:
           ECHO_PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
           ECHO_DOCS_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: |
-          python3 -I scripts/agent_check.py
-          node --test scripts/check-docs.test.mjs
+          python3 -I scripts/agent_check.py --tests
           # решение из базы (HEAD^1: у PR вершина main, у push в main прежний коммит), пропавшее здесь, ошибка (PR 727)
           git show HEAD^1:docs/DECISIONS.md > "$RUNNER_TEMP/base-decisions.md"
           node scripts/check-docs.mjs --base-decisions "$RUNNER_TEMP/base-decisions.md"

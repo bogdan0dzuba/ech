@@ -56,6 +56,13 @@ def section_errors(agents, source, label, document):
     heads = re.findall(r'(?m)^## (\d+[а-я]?)\.', source)
     errors = []
     for refs in re.findall(label + r'\w*\s+§+\s*([\dа-я, –—-]+)', part, re.I):
+        for start, end in re.findall(r'(\d+)[а-я]?\s*[–—-]\s*(\d+)', refs):
+            if int(end) < int(start) or int(end) - int(start) > len(heads):
+                errors.append(f'AGENTS.md: неверный диапазон {document} §§{start}–{end}')
+            else:
+                for number in range(int(start), int(end) + 1):
+                    if str(number) not in heads:
+                        errors.append(f'AGENTS.md: нет {document} §{number}')
         for ref in re.findall(r'\d+[а-я]?', refs):
             if ref not in heads:
                 errors.append(f'AGENTS.md: нет {document} §{ref}')
@@ -71,7 +78,8 @@ def self_test():
     assert route_errors('## Другое\n', procedures)
     routes = good.replace('процедуры', 'уровни §§1, 1а; координация §§1–4а, 6; процедуры')
     assert not section_errors(routes, '## 1. А\n## 1а. Б', 'уровн', 'Тест')
-    assert len(section_errors(routes, '## 1. А\n## 6. Б', 'координаци', 'Тест')) == 1
+    assert section_errors(routes, '## 1. А\n## 3. В\n## 4. Г\n## 4а. Д\n## 6. Е', 'координаци', 'Тест') == [
+        'AGENTS.md: нет Тест §2']
     return 0
 
 

@@ -47,6 +47,9 @@ def decide(files, event="pull_request", git_fails=False, base="main", shell=SHEL
 
 class DecideTests(unittest.TestCase):
     def test_docs_only_skips(self):
+        self.assertEqual(decide([".claude/skills/x/SKILL.md", ".claude/settings.json", "CLAUDE.md",
+                                 "docs/AGENT-PROCEDURES.md"]), "false")
+        self.assertEqual(decide([".claude/hooks/x.mjs"]), "true")
         self.assertEqual(decide(["docs/STATUS.md", "docs/reviews/x/y.md", "README.md", "AGENTS.md"]), "false")
 
     def test_any_code_runs(self):

@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Echo AI Connect
  * Plugin URI: https://echo-ai.tech/
- * Description: Подключает сайт к Echo AI: по кнопке администратора создает отдельного пользователя с ролью «Автор», ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google. Исправлять старые записи сайта разрешает только отдельная отметка администратора. Произвольный код не принимает.
- * Version: 1.3.0
+ * Description: Подключает сайт к Echo AI: по кнопке администратора создает отдельного пользователя с ролью «Автор», ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google, добавляет описание для поиска к записям Echo AI, если его на странице нет. Исправлять старые записи сайта разрешает только отдельная отметка администратора. Произвольный код не принимает.
+ * Version: 1.4.0
  * Requires at least: 5.6
  * Requires PHP: 7.2
  * Author: Echo AI
@@ -422,10 +422,58 @@ ym(<?php echo esc_js($id); ?>,"init",{clickmap:true,trackLinks:true,accurateTrac
     <?php
 }, 1);
 
+/**
+ * Описание для поиска у записи, которую создал наш пользователь: ее краткое описание (отрывок). Без SEO-плагина WordPress
+ * его в код страницы не выводит. Описание может стоять и в шаблоне темы, поэтому список известных плагинов не поможет:
+ * в начале страницы оставляем метку, а когда страница собрана целиком, смотрим, есть ли на ней другое описание.
+ * Начинаем последними и заканчиваем первыми: плагины кеша и сжатия получают страницу уже с описанием.
+ */
+const ECHO_AI_CONNECT_PLACE = '<!-- echo-ai-connect: description -->';
+
+add_action('template_redirect', 'echo_ai_connect_description', PHP_INT_MAX);
+function echo_ai_connect_description() {
+    $post = is_singular('post') ? get_queried_object() : null;
+    if (!$post || $post->post_status !== 'publish' || $post->post_password !== '' || !echo_ai_connect_is_marked((int) $post->post_author)) {
+        return;
+    }
+    $text = esc_attr(trim(wp_strip_all_tags($post->post_excerpt, true)));
+    if ($text === '') {
+        return;
+    }
+    add_action('wp_head', 'echo_ai_connect_place', 1);
+    ob_start(function ($page, $phase) use ($text) {
+        return echo_ai_connect_describe($page, $text, $phase === (PHP_OUTPUT_HANDLER_START | PHP_OUTPUT_HANDLER_FINAL));
+    });
+    $level = ob_get_level();
+    add_action('shutdown', function () use ($level) {
+        if (ob_get_level() === $level) { // иначе плагин сжатия заберет страницу с меткой мимо нас
+            ob_end_flush();
+        }
+    }, PHP_INT_MIN);
+}
+
+function echo_ai_connect_place() {
+    echo ECHO_AI_CONNECT_PLACE . "\n";
+}
+
+/**
+ * Страница с описанием на месте метки. Метка просто убирается, если другое описание есть, страницу разобрать не вышло
+ * или видна только ее часть ($whole, </head>): тема отдает страницу по кускам, и описание может стоять в другом куске.
+ */
+function echo_ai_connect_describe($page, $text, $whole) {
+    $parts = explode(ECHO_AI_CONNECT_PLACE, $page, 2);
+    if (count($parts) < 2) {
+        return $page;
+    }
+    $whole = $whole && stripos($parts[1], '</head') !== false;
+    $other = preg_match('~<meta\s(?:[^>"\']|"[^"]*"|\'[^\']*\')*?(?<![\w-])name\s*=\s*["\']?\s*description(?![\w:.-])~i', $page);
+    return $parts[0] . ($whole && $other === 0 ? '<meta name="description" content="' . $text . '" />' : '') . $parts[1];
+}
+
 function echo_ai_connect_reply($status = 200, $extra = array()) {
     $data = array(
         'plugin' => 'echo-ai-connect',
-        'version' => '1.3.0',
+        'version' => '1.4.0',
         'can_write' => echo_ai_connect_can_write(),
         'keeps_text' => echo_ai_connect_is_marked(get_current_user_id()), // правка заголовка не портит текст записи (echo_ai_connect_unchanged)
         'values' => echo_ai_connect_values(),
@@ -441,7 +489,7 @@ add_action('rest_api_init', function () {
         'methods' => 'GET',
         'permission_callback' => '__return_true',
         'callback' => function () {
-            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.3.0'));
+            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.4.0'));
         },
     ));
     register_rest_route('echo-ai-connect/v1', '/link/(?P<post>\d+)', array(
@@ -742,5 +790,5 @@ function echo_ai_connect_page() {
     echo '<p class="description">Выберите пользователя, доступ которого подключен в кабинете Echo AI. Он сможет менять только эти три значения, другие настройки сайта ему не открываются. Пользователю «Echo AI», которого создала кнопка «Разрешить», это уже можно.</p>';
     echo '</td></tr></table>';
     submit_button('Сохранить');
-    echo '</form><p>Пустое поле ничего не выводит на сайт. Удаление плагина стирает и код, и настройки. Старые записи для Echo AI закрываются, когда плагин выключают. Доступ к своим записям остается: чтобы закрыть и его, удалите пользователя «Echo AI».</p></div>';
+    echo '</form><p>Пустое поле ничего не выводит на сайт. Удаление плагина стирает и код, и настройки. Описание для поиска плагин добавляет только к записям пользователя «Echo AI»: смените у записи автора, и описание пропадет. Старые записи для Echo AI закрываются, когда плагин выключают. Доступ к своим записям остается: чтобы закрыть и его, удалите пользователя «Echo AI».</p></div>';
 }

@@ -10,11 +10,13 @@ import html
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import uuid
 import zipfile
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -726,3 +728,55 @@ def test_weak_post_is_improved_without_a_person_and_brought_back(db, plugin, mon
     row = step()
     assert (row.status, row.result, row.reason) == ("done", "worse", "returned")
     assert title() == old and text_of(post) == text
+
+
+def shown(post):
+    r = httpx.get(php("echo get_permalink(%d);" % post).strip(), verify=_ctx(), timeout=30)
+    assert r.status_code == 200 and "echo-ai-connect: description" not in r.text
+    head, body = r.text.split("</head>", 1)
+    assert "<h1>" in body and r.text.rstrip().endswith("</html>")
+    return [html.unescape(x) for x in re.findall(r'<meta name="description" content="([^"]*)"', head)]
+
+
+def test_our_post_gets_a_description_only_when_the_page_has_none(plugin, tmp_path):
+    """Замечание 59 (Issue #1206): без SEO-плагина отрывок нашей записи виден поиску, второго описания не бывает."""
+    creds = creds_of(allow()[1])
+    text = 'Размеры & цены: "кухня" <5 м'
+
+    def post(**fields):
+        r = rest(creds, "POST", "/posts", json={"title": "Кухня", "content": "Текст", "status": "publish", **fields})
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+
+    ours = post(excerpt=text)
+    assert shown(ours) == [text]
+    assert shown(post(excerpt="")) == [] and shown(post(excerpt=text, password="x")) == []
+    assert shown(made_by_admin(post_status="publish", post_excerpt="Чужая")) == []
+    assert '<meta name="description"' not in home()
+    # описание выводит плагин через wp_head или тема прямо в шаблоне после него. Каждый раз новые файлы: PHP стенда
+    # помнит прежний текст файла две секунды
+    mu = Path(WWW, "wp-content/mu-plugins")
+    mu.mkdir(exist_ok=True)
+    line = "echo '<meta name=\"description\" content=\"Другое\">';"
+    theme = Path(WWW, "wp-content/themes/echo-stand/index.php").read_text("utf-8")
+    template = tmp_path / "single.php"
+    template.write_text(theme.replace("</head>", "<?php %s ?></head>" % line), "utf-8")
+    for code in ("add_action('wp_head', function () { %s }, 99);" % line,
+                 "add_filter('template_include', function () { return '%s'; });" % template):
+        other = mu / ("echo-stand-%s.php" % uuid.uuid4().hex)
+        try:
+            other.write_text("<?php " + code, "utf-8")
+            assert shown(ours) == ["Другое"]
+        finally:
+            other.unlink()
+    # плагин сжатия забирает страницу в самом конце: описание в ней уже есть
+    other = mu / ("echo-stand-%s.php" % uuid.uuid4().hex)
+    try:
+        other.write_text("<?php add_action('template_redirect', 'ob_start', 0, 0);"
+                         "add_action('shutdown', function () { echo ob_get_clean(); }, 0);", "utf-8")
+        assert shown(ours) == [text]
+    finally:
+        other.unlink()
+    assert shown(ours) == [text]
+    php("deactivate_plugins('echo-ai-connect/echo-ai-connect.php');")
+    assert shown(ours) == []

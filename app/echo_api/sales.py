@@ -1,6 +1,8 @@
-"""Переговоры по заявке аудита. Каждое событие содержит состояние после действия.
+"""Переговоры по заявке. Каждое событие содержит состояние после действия.
 Текущая связь с проектом определяется последним событием, не дает членства и не меняет
-audit_report.client_id. Имена, адреса, контакты и свободный текст здесь не хранятся.
+audit_report.client_id. Заявку оставляют на сайте или вносит сотрудник (add).
+Свободный текст (заметки, следующий шаг) может назвать человека: он зашифрован, виден только разделу «Заявки», в
+журнал не пишется и уходит вместе с заявкой (каскад и функция erase_audit_lead_history).
 """
 import os
 import uuid
@@ -15,13 +17,14 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    LargeBinary,
     String,
     func,
     select,
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from echo_api import access, audit_leads, domain_moves
+from echo_api import access, audit_leads, audit_service, crypto, domain_moves, sales_audit
 from echo_api.audit_leads import LeadError
 from echo_api.database import Base
 from echo_api.models import AdminAccess, AppUser, AuditReport, Client, DeletionRequest, Site, now
@@ -29,6 +32,9 @@ from echo_api.models import AdminAccess, AppUser, AuditReport, Client, DeletionR
 MSK = ZoneInfo("Europe/Moscow")
 RESULTS = ("no_answer", "callback", "interested", "report_sent", "declined")
 REASONS = ("budget", "timing", "no_need", "other_supplier", "not_given")
+SOURCES = ("call", "telegram", "referral", "event", "other")  # откуда пришла заявка, которую внес сотрудник
+NOTE_MAX = 2000
+STEP_MAX = 200
 KINDS = ("start", "finish", "plan", "contact", "link", "unlink")
 
 
@@ -57,6 +63,38 @@ class SalesEvent(Base):
     next_on: Mapped[date | None] = mapped_column(Date)
     result: Mapped[str | None] = mapped_column(String(20))
     reason: Mapped[str | None] = mapped_column(String(20))
+    step_enc: Mapped[bytes | None] = mapped_column(LargeBinary)  # следующий шаг словами, привязан к заявке
+    source: Mapped[str | None] = mapped_column(String(12))  # пусто: заявка с сайта
+
+
+class SalesNote(Base):
+    """Заметка сотрудника по заявке. Меняет и удаляет ее автор."""
+
+    __tablename__ = "sales_note"
+    __table_args__ = (Index("ix_sales_note_report", "report_id", "created_at"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    report_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("audit_report.id", ondelete="CASCADE"))
+    author_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"))
+    body_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+def _plain(blob: bytes | None, bound, field: str) -> str | None:
+    """Текст или None: пусто либо ключ не подошел. Из-за одной нечитаемой строки раздел не закрываем."""
+    if blob is None:
+        return None
+    try:
+        return crypto.decrypt(blob, bound, "audit", field)
+    except crypto.CryptoError:
+        return None
+
+
+def _seal(text: str, bound, field: str) -> bytes:
+    try:
+        return crypto.encrypt(text, bound, "audit", field)
+    except crypto.KeyUnavailable:
+        raise LeadError("key_unavailable", 503) from None
 
 
 def _latest_id():
@@ -97,7 +135,7 @@ def linked_project_id(db: Session, report_id: uuid.UUID) -> uuid.UUID | None:
 
 
 def _staff(db: Session) -> list[str]:
-    # Без каталога команды, имен, почты и логинов. Исключаем уволенных и лишенных раздела.
+    # Кому можно поручить заявку. Исключаем уволенных и лишенных раздела.
     grants = select(AdminAccess.user_id).where(AdminAccess.section == "leads")
     ids = db.scalars(select(AppUser.id).where(
         AppUser.disabled_at.is_(None), (AppUser.platform_role == "super_admin") |
@@ -105,13 +143,49 @@ def _staff(db: Session) -> list[str]:
     return [str(i) for i in ids]
 
 
+def _names(db: Session, *ids) -> dict[str, str]:
+    """Имена для экрана: почты и логины не отдаем, без имени остается пусто."""
+    wanted = {uuid.UUID(str(i)) for i in ids if i}
+    rows = db.execute(select(AppUser.id, AppUser.display_name).where(AppUser.id.in_(wanted))) if wanted else ()
+    return {str(uid): name for uid, name in rows if name}
+
+
+def _notes(db: Session, report_ids) -> dict[uuid.UUID, list[SalesNote]]:
+    """{заявка: заметки}, последние сверху."""
+    out: dict[uuid.UUID, list[SalesNote]] = {}
+    for note in db.scalars(select(SalesNote).where(SalesNote.report_id.in_(report_ids))
+                           .order_by(SalesNote.created_at.desc(), SalesNote.id)):
+        out.setdefault(note.report_id, []).append(note)
+    return out
+
+
+def _matching(db: Session, q: str) -> list[uuid.UUID]:
+    """Поиск по сайту, ответственному и тексту. Заметки и шаги зашифрованы, поэтому сверяем здесь, а не в базе:
+    заявок за год хранения немного."""
+    needle = q.strip().casefold()
+    rows = db.execute(select(AuditReport.id, AuditReport.host, SalesEvent.owner_id, SalesEvent.step_enc)
+                      .outerjoin(SalesEvent, SalesEvent.id == _latest_id()).where(*_active())).all()
+    names = _names(db, *(r.owner_id for r in rows))
+    notes = _notes(db, [r.id for r in rows])
+
+    def texts(r):
+        yield audit_service.display_domain(r.host)
+        yield names.get(str(r.owner_id), "")
+        yield _plain(r.step_enc, r.id, "step") or ""
+        for note in notes.get(r.id, ()):
+            yield _plain(note.body_enc, note.id, "note") or ""
+
+    return [r.id for r in rows if any(needle in t.casefold() for t in texts(r))]
+
+
 def _summary(event: SalesEvent) -> dict:
-    return {"revision": str(event.id), "owner_id": str(event.owner_id) if event.owner_id else None,
+    return {"step": _plain(event.step_enc, event.report_id, "step"), "source": event.source,
+            "revision": str(event.id), "owner_id": str(event.owner_id) if event.owner_id else None,
             "result": event.result, "reason": event.reason,
             "next_on": event.next_on.isoformat() if event.next_on else None}
 
 
-def index(db: Session, actor: AppUser, status, before, owner, due, result) -> dict:
+def index(db: Session, actor: AppUser, status, before, owner, due, result, *, kind=None, q=None) -> dict:
     if not enabled():
         return {"enabled": False}
     staff = _staff(db)
@@ -127,7 +201,8 @@ def index(db: Session, actor: AppUser, status, before, owner, due, result) -> di
         else:
             raise LeadError("bad_owner", 422)
     if due:
-        conditions = {"overdue": SalesEvent.next_on < today, "today": SalesEvent.next_on == today,
+        conditions = {"now": SalesEvent.next_on <= today, "overdue": SalesEvent.next_on < today,
+                      "today": SalesEvent.next_on == today,
                       "later": SalesEvent.next_on > today, "none": SalesEvent.next_on.is_(None)}
         if due not in conditions:
             raise LeadError("bad_date", 422)
@@ -136,11 +211,20 @@ def index(db: Session, actor: AppUser, status, before, owner, due, result) -> di
         if result not in RESULTS:
             raise LeadError("bad_result", 422)
         scope = scope.where(SalesEvent.result == result)
+    if kind:
+        if kind not in ("phone", "telegram"):
+            raise LeadError("bad_kind", 422)
+        scope = scope.where(AuditReport.contact_kind == kind)
+    if q and q.strip():
+        scope = scope.where(AuditReport.id.in_(_matching(db, q)))
     page = audit_leads.list_leads(db, status, before, 50, scope=scope)
     ids = [uuid.UUID(item["id"]) for item in page["items"]]
-    latest = db.scalars(select(SalesEvent).select_from(AuditReport)
-                        .join(SalesEvent, SalesEvent.id == _latest_id()).where(AuditReport.id.in_(ids), *_active()))
-    return {"enabled": True, "staff": staff, "me": str(actor.id), "today": today.isoformat(),
+    latest = list(db.scalars(select(SalesEvent).select_from(AuditReport).join(
+        SalesEvent, SalesEvent.id == _latest_id()).where(AuditReport.id.in_(ids), *_active())))
+    notes = _notes(db, ids)
+    return {"enabled": True, "staff": staff, "names": _names(db, *staff, *(e.owner_id for e in latest)),
+            "notes": {str(rid): {"count": len(found), "last": _plain(found[0].body_enc, found[0].id, "note")}
+                      for rid, found in notes.items()}, "me": str(actor.id), "today": today.isoformat(),
             "summaries": {str(e.report_id): _summary(e) for e in latest},
             "page": {**page, "counts": audit_leads.counts(db, scope=scope),
                      "retention_days": audit_leads.RETENTION_DAYS,
@@ -156,39 +240,47 @@ def _event(db: Session, row: AuditReport, actor: AppUser, kind: str) -> SalesEve
     last = _current(db, row.id)
     event = SalesEvent(report_id=row.id, kind=kind, actor_id=actor.id, owner_id=actor.id)
     if last:
-        event.owner_id, event.next_on = last.owner_id, last.next_on
+        event.owner_id, event.next_on, event.step_enc = last.owner_id, last.next_on, last.step_enc
+        event.source = last.source
         event.result, event.reason = last.result, last.reason
         event.client_id, event.linked_at = last.client_id, last.linked_at
     return event
 
 
 def stage_changed(db: Session, actor: AppUser, row: AuditReport) -> None:
-    """В той же транзакции под блокировкой заявки. Старые контакты Telegram не расширяем."""
-    if not enabled() or row.contact_kind != "phone" or not row.consent_version or row.consent_version == "off":
+    """В той же транзакции под блокировкой заявки."""
+    if not enabled() or not audit_leads.workable(row) or not row.consent_version or row.consent_version == "off":
         return
     if row.lead_at + timedelta(days=audit_leads.RETENTION_DAYS) <= now():
         raise LeadError("not_found", 404)
     event = _event(db, row, actor, "start" if row.lead_status == "in_work" else "finish")
-    event.next_on = None
+    event.next_on = event.step_enc = None
     db.add(event)
 
 
-def _phone(db, report_id):
+def _lead(db, report_id):
     if not enabled():
         raise LeadError("not_found", 404)
     row = audit_leads.active_lead(db, report_id)
-    if row.contact_kind != "phone" or row.lead_status not in ("in_work", "done"):
+    if not audit_leads.workable(row) or row.lead_status not in ("in_work", "done"):
         raise LeadError("not_found", 404)
     return row
 
 
 def detail(db: Session, actor: AppUser, report_id: uuid.UUID) -> dict:
-    row = _phone(db, report_id)
-    history = db.scalars(select(SalesEvent).where(SalesEvent.report_id == row.id).order_by(SalesEvent.id.desc()))
+    row = _lead(db, report_id)
+    history = list(db.scalars(select(SalesEvent).where(SalesEvent.report_id == row.id).order_by(SalesEvent.id.desc())))
+    notes = _notes(db, [row.id]).get(row.id, [])
+    staff = _staff(db)
     events = [{**_summary(e), "kind": e.kind, "at": e.created_at.isoformat(),
                "actor_id": str(e.actor_id) if e.actor_id else None} for e in history]
     can_link = "clients" in access.sections_of(db, actor)
-    out = {"events": events, "can_link": can_link, "status": row.lead_status, "lead_at": row.lead_at.isoformat()}
+    out = {"notes": [{"id": str(n.id), "author_id": str(n.author_id) if n.author_id else None,
+                      "at": n.created_at.isoformat(), "edited_at": n.edited_at.isoformat() if n.edited_at else None,
+                      "text": _plain(n.body_enc, n.id, "note"), "mine": n.author_id == actor.id} for n in notes],
+           "staff": staff, "names": _names(db, *staff, *(x for e in history for x in (e.owner_id, e.actor_id)),
+                                           *(n.author_id for n in notes)),
+           "events": events, "can_link": can_link, "status": row.lead_status, "lead_at": row.lead_at.isoformat()}
     if can_link:
         query = _projects().add_columns(Site.url).outerjoin(Site, Site.client_id == Client.id)
         if row.client_id is not None:
@@ -206,7 +298,7 @@ def detail(db: Session, actor: AppUser, report_id: uuid.UUID) -> dict:
 
 
 def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dict:
-    row = _phone(db, report_id)
+    row = _lead(db, report_id)
     kind = data["kind"]
     if kind in ("link", "unlink") and "clients" not in access.sections_of(db, actor):
         raise LeadError("section_closed", 403)
@@ -216,8 +308,16 @@ def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dic
     latest = _current(db, row.id)
     if data["revision"] != (str(latest.id) if latest else None):
         raise LeadError("stale_sale", 409)
-    event = _event(db, row, actor, kind)
-    if kind in ("link", "unlink"):
+    event = _event(db, row, actor, "start" if kind == "reopen" else kind)
+    if kind == "reopen":  # закрыли по ошибке или человек вернулся: отказ снимаем, история остается
+        if row.lead_status != "done":
+            raise LeadError("bad_transition", 409)
+        row.lead_status = "in_work"
+        event.next_on = event.step_enc = None
+        if event.result == "declined":
+            event.result = event.reason = None
+        access.audit(db, actor, "audit_lead.status", row.id, before="done", after="in_work")
+    elif kind in ("link", "unlink"):
         if kind == "link":
             project_id = data["project_id"]
             if row.client_id is not None and row.client_id != project_id:
@@ -242,10 +342,13 @@ def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dic
                            (row.lead_at + timedelta(days=audit_leads.RETENTION_DAYS)).astimezone(MSK).date()):
             raise LeadError("bad_next_date", 422)
         event.next_on = target
+        step = _text(data["step"], STEP_MAX, "bad_step") if data["step"] else None
+        event.step_enc = _seal(step, row.id, "step") if step else None
         if kind == "contact":
             event.result, event.reason = data["result"], data["reason"]
             declined = event.result == "declined"
-            if declined != bool(event.reason) or (declined and target) or (event.result == "callback" and not target):
+            if (declined != bool(event.reason) or (declined and (target or step))
+                    or (event.result == "callback" and not target)):
                 raise LeadError("bad_result", 422)
             if declined:
                 row.lead_status = "done"
@@ -256,6 +359,79 @@ def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dic
     result = detail(db, actor, report_id)
     db.commit()
     return result
+
+
+def _text(raw: str, limit: int, error: str) -> str:
+    text = raw.replace("\r\n", "\n").strip()
+    if not text or len(text) > limit or "\x00" in text:
+        raise LeadError(error, 422)
+    return text
+
+
+def note(db: Session, actor: AppUser, report_id: uuid.UUID, expected_lead_at: str, text: str | None,
+         note_id: uuid.UUID | None = None) -> dict:
+    """Добавить заметку, изменить свою или удалить свою (text None). Чужую не меняет никто: под ней другое имя."""
+    row = _lead(db, report_id)
+    if expected_lead_at != row.lead_at.isoformat():
+        raise LeadError("lead_changed", 409)
+    if note_id is None:
+        item = SalesNote(id=uuid.uuid4(), report_id=row.id, author_id=actor.id)
+        db.add(item)
+        done = "add"
+    else:
+        found = db.scalar(select(SalesNote).where(SalesNote.id == note_id, SalesNote.report_id == row.id))
+        if found is None:
+            raise LeadError("note_not_found", 404)
+        item = found
+        if item.author_id != actor.id:
+            raise LeadError("not_your_note", 403)
+        done = "delete" if text is None else "edit"
+    if text is None:
+        db.delete(item)
+    else:
+        item.body_enc = _seal(_text(text, NOTE_MAX, "bad_note"), item.id, "note")
+        item.edited_at = now() if note_id else None
+    access.audit(db, actor, "audit_lead.note", row.id, note_id=str(item.id), done=done)
+    db.flush()
+    result = detail(db, actor, report_id)
+    db.commit()
+    return result
+
+
+def add(db: Session, actor: AppUser, site: str, kind: str, value: str, source: str, prober, runner) -> dict:
+    """Заявка от человека, который обратился сам: позвонил, написал, пришел по совету. Срок хранения, показ контакта и
+    удаление по отзыву те же, что у заявки с сайта. Сразу в работе у того, кто ее внес.
+    Сайт проверяем как для продаж: есть готовый полный отчет команды, берем его, иначе запускаем проверку."""
+    if not enabled():
+        raise LeadError("not_found", 404)
+    url, host, explicit = audit_service.parse_site(site)
+    contact = audit_service.normalize_contact(kind, value)
+    if contact.startswith("+7") and len(contact) != 12:
+        raise LeadError("bad_contact", 422)
+    audit_service.maybe_housekeeping(db)
+    audit_service._lock(db, "lead_host", host)  # двойное нажатие не заводит вторую заявку
+    for other in db.scalars(select(AuditReport).where(AuditReport.host == host, *_active())):
+        if (_plain(other.contact_enc, other.id, "contact") or "").casefold() == contact.casefold():
+            raise LeadError("lead_exists", 409)
+    rid = uuid.uuid4()
+    row = audit_service.accept(
+        db, url, host, explicit, sales_audit.ready(db, host), [("staff", "staff", sales_audit._subject(actor),
+                                                               sales_audit.LIMIT_STAFF)],
+        sales_audit._StaffProber(prober), runner, id=rid, contact_kind=kind,
+        contact_enc=_seal(contact, rid, "contact"), consent_version=audit_leads.MANUAL, lead_at=now(),
+        lead_status="in_work", also=(SalesEvent(report_id=rid, kind="start", actor_id=actor.id, owner_id=actor.id,
+                                                source=source),))
+    access.audit(db, actor, "audit_lead.add", rid, kind=kind, source=source)
+    db.commit()
+    return audit_leads.lead_view(row)
+
+
+def rewrap_all(db: Session) -> tuple[int, int]:
+    """После смены TOKEN_ENC_KEY: заметки и следующие шаги (как audit_service.rewrap_all)."""
+    notes = crypto.rewrap_rows(db, select(SalesNote), lambda n: [("body_enc", n.id, "audit", "note")])
+    steps = crypto.rewrap_rows(db, select(SalesEvent).where(SalesEvent.step_enc.is_not(None)),
+                               lambda e: [("step_enc", e.report_id, "audit", "step")])
+    return notes[0] + steps[0], notes[1] + steps[1]
 
 
 def reports_for_deletion(client_id):

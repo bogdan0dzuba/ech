@@ -40,6 +40,7 @@ CHECKLIST = (
     ("revocation", "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву (экран «Заявки аудита»)"),
 )
 CHECKLIST_KEYS = tuple(k for k, _ in CHECKLIST)
+MANUAL = "manual"  # вместо версии согласия: человек обратился сам, заявку внес сотрудник (sales.add)
 
 
 class LeadError(Exception):
@@ -192,6 +193,11 @@ def active_lead(db: Session, report_id) -> AuditReport:
             or not row.contact_enc or not row.consent_version or row.consent_version == "off"):
         raise LeadError("not_found", 404)
     return row
+
+
+def workable(row: AuditReport) -> bool:
+    """По заявке ведут переговоры. Старые контакты Telegram с сайта собирали без этой цели, их не расширяем."""
+    return row.contact_kind == "phone" or row.consent_version == MANUAL
 
 
 def lead_for_action(db: Session, report_id, expected_lead_at: str | None, *, active: bool = True) -> AuditReport:

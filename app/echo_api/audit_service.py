@@ -435,9 +435,10 @@ def fresh_copy(db: Session, host: str) -> AuditReport | None:
 
 
 def accept(db: Session, url: str, host: str, explicit: bool, fresh: AuditReport | None, items: list, prober: Prober,
-           runner, **fields) -> AuditReport:
+           runner, also: tuple = (), **fields) -> AuditReport:
     """Общая часть открытой формы и проверки сотрудника (sales_audit): лимиты, потолок очереди, отчет и его запуск.
-    items: лимиты того, кто просит; лимит домена и общий потолок добавляются здесь и действуют для всех."""
+    items: лимиты того, кто просит; лимит домена и общий потолок добавляются здесь и действуют для всех.
+    also: строки, которые пишутся той же транзакцией."""
     items = list(items)
     if fresh is None:
         if _pending(db) >= MAX_PENDING:  # дешевый отказ; точная проверка ниже под блокировками (guard)
@@ -454,7 +455,7 @@ def accept(db: Session, url: str, host: str, explicit: bool, fresh: AuditReport 
     # Потолок очереди и вставка отчета в той же транзакции под блокировкой общего потолка: параллельные запросы
     # не обгоняют друг друга (иначе счетчик читается до вставки и предел не держится).
     refused = hit_many(db, items, guard=(lambda: _pending(db) >= MAX_PENDING) if fresh is None else None,
-                       on_accept=lambda: db.add(row))
+                       on_accept=lambda: db.add_all([row, *also]))
     if refused is not None:
         name, wait = refused
         if name == "busy_queue":

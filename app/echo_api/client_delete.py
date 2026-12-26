@@ -188,6 +188,8 @@ def _project_rows(name: str, cid):
     table = _table(name)
     if name == "audit_proposal":
         return table.c.audit_report_id.in_(sales.reports_for_deletion(cid))
+    if name == "sales_note":
+        return table.c.report_id.in_(sales.reports_for_deletion(cid))
     if name == "sales_event":
         return (table.c.client_id == cid) | table.c.report_id.in_(sales.reports_for_deletion(cid))
     return table.c.client_id == cid

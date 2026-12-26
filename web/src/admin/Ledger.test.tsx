@@ -196,7 +196,7 @@ describe("Финансы (админка)", () => {
     fireEvent.click(button);
     expect(await screen.findByText("Привязано платежей: 2. Клиент: ВентПром.")).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: "Клиент для «ООО Ромашка»" })).toBeNull();
-    expect(getIncome).toHaveBeenCalledTimes(3); // открытие, отказ, привязка
+    await waitFor(() => expect(getIncome).toHaveBeenCalledTimes(3)); // открытие, отказ, привязка
   });
 
   it("приходы по клиентам: другое имя или валюта не объединяются, читаются все страницы приходов и клиентов", async () => {

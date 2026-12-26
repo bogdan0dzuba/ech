@@ -32,13 +32,14 @@ from echo_api.models import (
     WpCredential,
 )
 from echo_api.notify import bot as notify_bot
+from echo_api.sales import SalesEvent, SalesNote
 
 
 def check(db) -> dict:
     """Счетчики {вид: (проверено, нечитаемо)}. KeyUnavailable поднимается наружу."""
     db.execute(text("SET TRANSACTION READ ONLY"))
     out = {"yandex": [0, 0], "google": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "vk_service": [0, 0],
-           "audit_contact": [0, 0],
+           "audit_contact": [0, 0], "sales_note": [0, 0], "sales_step": [0, 0],
            "wordpress": [0, 0], "repo_token": [0, 0], "password": [0, 0], "vk_group": [0, 0],
            "totp": [0, 0], "bank": [0, 0]}
 
@@ -62,6 +63,10 @@ def check(db) -> dict:
                 probe(conn.provider, blob, conn.client_id, conn.provider, field)
     for rep in db.scalars(select(AuditReport).where(AuditReport.contact_enc.is_not(None))):  # контакты заявок аудита
         probe("audit_contact", rep.contact_enc, rep.id, "audit", "contact")
+    for note in db.scalars(select(SalesNote)):  # заметки по заявкам (Issue #1671)
+        probe("sales_note", note.body_enc, note.id, "audit", "note")
+    for sale in db.scalars(select(SalesEvent).where(SalesEvent.step_enc.is_not(None))):  # следующий шаг по заявке
+        probe("sales_step", sale.step_enc, sale.report_id, "audit", "step")
     for row in db.scalars(select(WpCredential).where(WpCredential.app_password_enc.is_not(None))):  # решение 76
         probe("wordpress", row.app_password_enc, row.client_id, wp_credentials.PROVIDER,
               wp_credentials._aad_field(row.site_url, row.username))

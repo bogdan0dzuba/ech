@@ -105,7 +105,7 @@ def lead_pdf(report_id: str, body: LeadActionIn | None = None,
     """
     try:
         row = audit_leads.lead_for_action(db, _id(report_id), body.expected_lead_at if body else None)
-        if row.contact_kind != "phone" or row.lead_status not in ("in_work", "done"):
+        if not audit_leads.workable(row) or row.lead_status not in ("in_work", "done"):
             raise LeadError("pdf_unavailable", 409)
         if row.status != "done" or not row.result:
             raise LeadError("not_ready", 409)

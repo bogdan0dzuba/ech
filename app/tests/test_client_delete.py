@@ -85,6 +85,8 @@ def test_delete_order_is_explicit_and_children_first():
     for name in DELETE_ORDER + FINANCE_DELETE:
         if name == "audit_proposal":
             assert {fk.target_fullname for fk in tables[name].foreign_keys} == {"audit_report.id"}
+        elif name == "sales_note":  # проекта в ней нет, только заявка
+            assert "report_id" in tables[name].c
         else:
             assert "client_id" in tables[name].c, name
     pos = {n: i for i, n in enumerate(DELETE_ORDER)}

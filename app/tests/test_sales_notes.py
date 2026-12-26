@@ -1,0 +1,296 @@
+"""«Продажи» (Issue #1671): заявка вручную, заметки, следующий шаг, возврат в работу, поиск."""
+import uuid
+from datetime import timedelta
+
+import pytest
+from helpers import ORIGIN
+from sqlalchemy import select, text, update
+from test_admin_ai_keys import staff_user
+from test_audit_leads import boss as boss
+from test_audit_leads import make_lead
+from test_sales_audit import probe as probe
+
+from echo_api import audit_leads, client_delete, crypto, sales
+from echo_api.models import AppUser, AuditReport, Client, PlatformAuditLog, now
+from echo_api.sales import SalesEvent, SalesNote
+
+URL = "/api/admin/sales"
+H = {"Origin": ORIGIN}
+SECRET = "Иван просил перезвонить"
+
+
+@pytest.fixture(autouse=True)
+def workspace(monkeypatch):
+    monkeypatch.setenv("ECHO_SALES_WORKSPACE", "on")
+
+
+def add(who, **over):
+    return who.post(URL, headers=H, json={"site": "https://Shop.ru/catalog", "contact_kind": "telegram",
+                                          "contact": "t.me/ivan_seo", "source": "referral", "asked": True, **over})
+
+
+def lead(db, **kw):
+    return make_lead(db, "shop.ru", "phone", "+79990000000", status="in_work", **kw)
+
+
+def stamp(db, rid):
+    return db.get(AuditReport, rid, populate_existing=True).lead_at.isoformat()
+
+
+def note(who, db, rid, words=SECRET, nid=None, **over):
+    body = {"expected_lead_at": stamp(db, rid), "text": words, **over}
+    url = f"{URL}/{rid}/notes"
+    return who.put(f"{url}/{nid}", headers=H, json=body) if nid else who.post(url, headers=H, json=body)
+
+
+def drop(who, db, rid, nid):
+    return who.post(f"{URL}/{rid}/notes/{nid}/delete", headers=H, json={"expected_lead_at": stamp(db, rid)})
+
+
+def act(who, db, rid, kind, **over):
+    seen = who.get(f"{URL}/{rid}").json()
+    return who.post(f"{URL}/{rid}", headers=H, json={
+        "kind": kind, "expected_lead_at": stamp(db, rid),
+        "revision": seen["events"][0]["revision"] if seen["events"] else None, **over})
+
+
+def rows(db, model):
+    db.expire_all()
+    return list(db.scalars(select(model)))
+
+
+def test_manual_lead_is_at_once_in_work_and_checks_the_site(boss, db, probe):
+    r = add(boss)
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert (body["domain"], body["status"], body["contact_kind"], body["contact_masked"], body["consent_version"]) == (
+        "shop.ru", "in_work", "telegram", "@iv***", "manual")
+    assert "ivan_seo" not in r.text and len(probe.calls) == 1
+    page = boss.get(URL).json()
+    me = page["me"]
+    assert [x["id"] for x in page["page"]["items"]] == [body["id"]] and page["page"]["counts"]["in_work"] == 1
+    assert (page["summaries"][body["id"]]["owner_id"], page["summaries"][body["id"]]["source"]) == (me, "referral")
+    assert me in page["names"]
+    rid = uuid.UUID(body["id"])
+    row = db.get(AuditReport, rid, populate_existing=True)
+    assert (row.status, row.staff_at, row.client_id) == ("done", None, None) and row.lead_at is not None
+    assert crypto.decrypt(row.contact_enc, rid, "audit", "contact") == "@ivan_seo"
+    # Telegram из ручной заявки открывает то же, что телефон
+    for path in ("contact", "pdf"):
+        got = boss.post(f"/api/admin/audit-leads/{rid}/{path}", headers=H, json={"expected_lead_at": stamp(db, rid)})
+        assert got.status_code == 200, path
+    assert boss.get(f"/api/admin/audit-leads/{rid}/proposals").status_code == 200
+    log = [r for r in rows(db, PlatformAuditLog) if r.action == "audit_lead.add"]
+    assert len(log) == 1 and "ivan" not in str(log[0].detail) and "shop" not in str(log[0].detail)
+
+
+def test_ready_report_of_the_team_is_reused(boss, db, probe):
+    first = boss.post("/api/admin/site-audits", json={"url": "shop.ru"}, headers=H).json()["id"]
+    r = add(boss)
+    assert r.status_code == 201 and len(probe.calls) == 1  # сайт второй раз не открывали
+    assert str(db.get(AuditReport, uuid.UUID(r.json()["id"])).copied_from) == first
+    db.execute(text("UPDATE audit_report SET finished_at = finished_at - interval '30 days'"))
+    db.commit()
+    assert add(boss, contact="petr_seo").status_code == 201 and len(probe.calls) == 2
+
+
+def test_same_person_for_the_same_site_is_one_lead(boss, db, probe):
+    assert add(boss).status_code == 201
+    r = add(boss, contact="@Ivan_SEO", site="www.shop.ru")
+    assert (r.status_code, r.json()) == (409, {"error": "lead_exists"})
+    assert add(boss, contact_kind="phone", contact="8 999 000-00-00").status_code == 201  # другой человек
+    assert add(boss, site="other.ru").status_code == 201
+    assert len(rows(db, AuditReport)) == 3
+
+
+@pytest.mark.parametrize("over, error", [
+    ({"contact": "не имя"}, "bad_contact"), ({"contact_kind": "phone", "contact": "+7999"}, "bad_contact"),
+    ({"contact_kind": "phone", "contact": "+799900000001"}, "bad_contact"), ({"site": "127.0.0.1"}, "bad_url"),
+    ({"asked": False}, None), ({"source": "база"}, None)])
+def test_bad_lead_is_not_written(boss, db, probe, over, error):
+    r = add(boss, **over)
+    assert r.status_code == 422 and (error is None or r.json() == {"error": error})
+    assert rows(db, AuditReport) == [] and rows(db, SalesEvent) == [] and probe.calls == []
+
+
+def test_limit_refuses_the_lead_whole(boss, db, probe, monkeypatch):
+    monkeypatch.setattr(sales.sales_audit, "LIMIT_STAFF", ((3600, 1),))
+    assert add(boss).status_code == 201
+    r = add(boss, contact="petr_seo")
+    assert r.status_code == 429 and r.json()["error"] == "rate_limited" and "Retry-After" in r.headers
+    assert len(rows(db, AuditReport)) == len(rows(db, SalesEvent)) == 1
+
+
+def test_only_the_leads_section_and_only_when_on(boss, db, gw, probe, monkeypatch):
+    rid = lead(db)
+    helper = staff_user(gw, db, "4004", "anna", sections=("clients",))
+    calls = [lambda w: add(w), lambda w: note(w, db, rid), lambda w: act(boss if w is boss else w, db, rid, "reopen")
+             if w is boss else w.get(f"{URL}/{rid}"), lambda w: drop(w, db, rid, uuid.uuid4())]
+    assert [c(helper).json() for c in calls] == [{"error": "section_closed"}] * 4
+    monkeypatch.setenv("ECHO_SALES_WORKSPACE", "off")
+    assert (add(boss).status_code, note(boss, db, rid).status_code) == (404, 404)
+    assert rows(db, SalesNote) == [] and len(rows(db, AuditReport)) == 1
+
+
+def test_notes_are_encrypted_named_and_belong_to_the_author(boss, db, gw):
+    rid = lead(db)
+    r = note(boss, db, rid)
+    [mine] = r.json()["notes"]
+    assert (mine["text"], mine["mine"], mine["edited_at"]) == (SECRET, True, None)
+    assert r.json()["names"][mine["author_id"]]
+    [stored] = rows(db, SalesNote)
+    assert SECRET.encode() not in stored.body_enc
+    anna = staff_user(gw, db, "4004", "anna", sections=("leads",))
+    seen = anna.get(f"{URL}/{rid}").json()["notes"][0]
+    assert (seen["text"], seen["mine"]) == (SECRET, False)
+    for r in (note(anna, db, rid, "чужое", mine["id"]), drop(anna, db, rid, mine["id"])):
+        assert (r.status_code, r.json()) == (403, {"error": "not_your_note"})
+    second = note(anna, db, rid, "Вторая").json()["notes"]
+    assert [n["text"] for n in second] == ["Вторая", SECRET]
+    assert boss.get(URL).json()["notes"] == {str(rid): {"count": 2, "last": "Вторая"}}
+    changed = note(boss, db, rid, "Новый текст", mine["id"]).json()["notes"][1]
+    assert changed["text"] == "Новый текст" and changed["edited_at"] and changed["at"] == mine["at"]
+    assert [n["text"] for n in drop(boss, db, rid, mine["id"]).json()["notes"]] == ["Вторая"]
+    log = " ".join(str(x.detail) for x in rows(db, PlatformAuditLog) if x.action == "audit_lead.note")
+    assert log.count("note_id") == 4 and SECRET not in log and "Вторая" not in log
+
+
+def test_note_of_another_lead_and_bad_text(boss, db):
+    rid, other = lead(db), lead(db)
+    nid = note(boss, db, rid).json()["notes"][0]["id"]
+    for r in (note(boss, db, other, "x", nid), drop(boss, db, other, nid)):
+        assert (r.status_code, r.json()) == (404, {"error": "note_not_found"})
+    for bad in ("", "  \n ", "я" * 2001, "a\x00b"):
+        assert note(boss, db, rid, bad).json() == {"error": "bad_note"}
+    assert note(boss, db, rid, "я" * 2000).status_code == 200
+    r = note(boss, db, rid, "x", expected_lead_at="2020-01-01T00:00:00+00:00")
+    assert (r.status_code, r.json()) == (409, {"error": "lead_changed"})
+    new = make_lead(db, "new.ru", "phone", "+79990000001")  # не взята в работу
+    old = make_lead(db, "old.ru", "telegram", status="in_work")  # Telegram со старой формы не расширяем
+    gone = lead(db, days=audit_leads.RETENTION_DAYS)
+    assert [note(boss, db, x).status_code for x in (new, old, gone)] == [404] * 3
+    assert len(rows(db, SalesNote)) == 2
+
+
+@pytest.mark.parametrize("how", ["erase", "claimed", "expire", "replace", "contact"])
+def test_notes_leave_with_the_lead(boss, db, how):
+    client = Client(name="К", slug="k-1")
+    db.add(client)
+    db.commit()
+    rid, stays = lead(db, client=client.id if how != "erase" else None), make_lead(
+        db, "b.ru", "phone", "+79990000009", status="in_work")
+    note(boss, db, rid)
+    act(boss, db, rid, "plan", owner_id=boss.get(URL).json()["me"], next_on=None, step=SECRET)
+    note(boss, db, stays)
+    if how in ("erase", "claimed"):
+        r = boss.post(f"/api/admin/audit-leads/{rid}/erase", headers=H, json={"expected_lead_at": stamp(db, rid)})
+        assert r.status_code == 200
+    elif how == "expire":
+        db.execute(update(AuditReport).where(AuditReport.id == rid).values(finished_at=now()))
+        db.execute(text("ALTER TABLE audit_report DISABLE TRIGGER audit_lead_history_reset"))
+        db.execute(update(AuditReport).where(AuditReport.id == rid).values(lead_at=now() - timedelta(days=400)))
+        db.execute(text("ALTER TABLE audit_report ENABLE TRIGGER audit_lead_history_reset"))
+        db.commit()
+        assert audit_leads.purge_expired(db) == 1
+    elif how == "replace":
+        db.execute(update(AuditReport).where(AuditReport.id == rid).values(lead_at=now()))
+        db.commit()
+    else:
+        r = boss.post("/api/admin/audit-leads/erase-by-contact", headers=H,
+                      json={"kind": "phone", "value": "+79990000000"})
+        assert r.json()["erased"] == 1
+    assert [n.report_id for n in rows(db, SalesNote)] == [stays]
+    assert [e for e in rows(db, SalesEvent) if e.report_id == rid] == []
+
+
+def test_project_deletion_counts_and_takes_notes(boss, db):
+    client = Client(name="К", slug="k-1")
+    db.add(client)
+    db.commit()
+    rid = lead(db)
+    note(boss, db, rid)
+    assert act(boss, db, rid, "link", project_id=str(client.id)).status_code == 200
+    note(boss, db, lead(db))
+    held = client_delete._project_rows("sales_note", client.id)  # noqa: SLF001
+    assert [n.report_id for n in db.scalars(select(SalesNote).where(held))] == [rid]
+
+
+def test_next_step_is_kept_until_the_stage_changes(boss, db):
+    rid = lead(db)
+    me = boss.get(URL).json()["me"]
+    day = (now() + timedelta(days=2)).date().isoformat()
+    r = act(boss, db, rid, "plan", owner_id=me, next_on=day, step=" Прислать смету ")
+    assert (r.json()["events"][0]["step"], r.json()["events"][0]["next_on"]) == ("Прислать смету", day)
+    assert SECRET.encode() not in rows(db, SalesEvent)[0].step_enc
+    assert boss.get(URL).json()["summaries"][str(rid)]["step"] == "Прислать смету"
+    assert act(boss, db, rid, "plan", owner_id=me, next_on=None, step="я" * 201).json() == {"error": "bad_step"}
+    declined = {"owner_id": me, "next_on": None, "result": "declined", "reason": "budget"}
+    assert act(boss, db, rid, "contact", step="Позвонить", **declined).json() == {"error": "bad_result"}
+    r = act(boss, db, rid, "contact", step=None, **declined)
+    assert (r.json()["status"], r.json()["events"][0]["step"]) == ("done", None)
+
+
+def test_reopen_returns_to_work_and_keeps_history(boss, db):
+    rid = lead(db)
+    me = boss.get(URL).json()["me"]
+    assert act(boss, db, rid, "reopen").json() == {"error": "bad_transition"}
+    act(boss, db, rid, "contact", owner_id=me, next_on=None, result="declined", reason="budget")
+    r = act(boss, db, rid, "reopen")
+    assert (r.status_code, r.json()["status"]) == (200, "in_work")
+    top, before = r.json()["events"][:2]
+    assert (top["kind"], top["result"], top["owner_id"]) == ("start", None, me) and before["result"] == "declined"
+    act(boss, db, rid, "contact", owner_id=me, next_on=None, result="interested", reason=None)
+    done = {"status": "done", "expected_lead_at": stamp(db, rid)}
+    assert boss.post(f"/api/admin/audit-leads/{rid}/status", headers=H, json=done).status_code == 200
+    assert act(boss, db, rid, "reopen").json()["events"][0]["result"] == "interested"  # не отказ: итог разговора верен
+
+
+def test_search_and_filters(boss, db, gw, probe):
+    first = uuid.UUID(add(boss, site="кафе-сад.рф").json()["id"])
+    second = make_lead(db, "shop.ru", "phone", "+79990000000", status="in_work")
+    new = make_lead(db, "new.ru", "phone", "+79990000001")
+    note(boss, db, second, "Просила Скидку")
+    me = boss.get(URL).json()["me"]
+    today = now().astimezone(sales.MSK).date()
+    act(boss, db, first, "plan", owner_id=me, next_on=today.isoformat(), step="Отправить договор")
+    db.execute(update(AppUser).where(AppUser.id == uuid.UUID(me)).values(display_name="Катя Проверка"))
+    db.commit()
+
+    def found(query):
+        page = boss.get(URL, params=query).json()["page"]
+        assert page["counts"]["total"] == len(page["items"])
+        return {uuid.UUID(x["id"]) for x in page["items"]}
+
+    assert found({"q": "КАФЕ-сад"}) == {first} and found({"q": "скидк"}) == {second}
+    assert found({"q": "договор"}) == {first} and found({"q": "катя пров"}) == {first}
+    assert found({"q": "9990000"}) == set() and found({"q": " "}) == {first, second, new}
+    assert found({"kind": "telegram"}) == {first} and found({"kind": "phone"}) == {second, new}
+    assert found({"due": "now"}) == {first} and found({"owner": "none"}) == {second, new}
+    assert found({"q": "ru", "kind": "phone", "owner": "none"}) == {second, new}
+    assert boss.get(URL, params={"kind": "email"}).json() == {"error": "bad_kind"}
+
+
+def test_one_unreadable_note_does_not_close_the_section(boss, db, monkeypatch):
+    rid = lead(db)
+    note(boss, db, rid)
+    act(boss, db, rid, "plan", owner_id=boss.get(URL).json()["me"], next_on=None, step="шаг")
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
+    assert boss.get(f"{URL}/{rid}").json()["notes"][0]["text"] is None
+    page = boss.get(URL, params={"q": "shop"}).json()
+    assert page["notes"][str(rid)] == {"count": 1, "last": None} and page["summaries"][str(rid)]["step"] is None
+    monkeypatch.setenv("TOKEN_ENC_KEY", "")
+    assert (note(boss, db, rid).status_code, note(boss, db, rid).json()) == (503, {"error": "key_unavailable"})
+
+
+def test_rewrap_covers_notes_and_steps(boss, db, monkeypatch):
+    rid = lead(db)
+    note(boss, db, rid)
+    act(boss, db, rid, "plan", owner_id=boss.get(URL).json()["me"], next_on=None, step="шаг")
+    import os
+
+    old = os.environ["TOKEN_ENC_KEY"]
+    monkeypatch.setenv("TOKEN_ENC_KEY_PREV", old)
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
+    assert sales.rewrap_all(db) == (2, 0) and sales.rewrap_all(db) == (0, 0)
+    monkeypatch.delenv("TOKEN_ENC_KEY_PREV")
+    assert boss.get(f"{URL}/{rid}").json()["notes"][0]["text"] == SECRET

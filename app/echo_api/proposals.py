@@ -135,7 +135,7 @@ def _snapshot(row: AuditReport) -> dict:
 
 def _lead(db: Session, report_id: uuid.UUID) -> AuditReport:
     row = audit_leads.active_lead(db, report_id)
-    if row.contact_kind != "phone" or row.lead_status not in ("in_work", "done"):
+    if not audit_leads.workable(row) or row.lead_status not in ("in_work", "done"):
         raise LeadError("proposal_unavailable", 409)
     if row.status != "done" or not isinstance(row.result, dict) or not row.result:
         raise LeadError("not_ready", 409)

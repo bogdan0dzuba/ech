@@ -24,6 +24,8 @@ export function useSiteRows() {
     setOpen(opened(id, what) ? null : { id, what });
     if (!opened(id, what)) void switchProject(me.client.id).catch((e) => setError(projectErrorText(e)));
   };
+  /** Закрыть именно этот блок: поздний ответ не закрывает то, что человек успел открыть вместо него. */
+  const closeOnly = (id: string, what: RowPanel) => setOpen((now) => (now?.id === id && now.what === what ? null : now));
 
   /** Сделать сайт текущим и открыть `to` (без него обзор) или выполнить `then`. */
   async function choose(project: Pick<Project, "id">, to = siteOverviewPath(me), then?: () => void) {
@@ -47,6 +49,6 @@ export function useSiteRows() {
       setBusy(false);
     }
   }
-  return { open, opened, toggle, close: () => setOpen(null), choose, busy, setBusy, error, setError };
+  return { open, opened, toggle, close: () => setOpen(null), closeOnly, choose, busy, setBusy, error, setError };
 }
 export type SiteRows = ReturnType<typeof useSiteRows>;

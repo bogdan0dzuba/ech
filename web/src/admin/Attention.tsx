@@ -61,7 +61,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
     if (q.status !== "loading") onLoaded?.(q.status === "ready" ? q.data : null);
   }, [q, onLoaded]);
   // ссылки из оповещений и со строки сайта ведут на #decisions: раздел открыт сразу
-  const fold = useHashFold("decisions", last !== null);
+  const fold = useHashFold("decisions", last !== null || q.status === "error");
 
   const isSuper = me.platform_role === "super_admin";
 
@@ -95,7 +95,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
     setError(null);
   };
 
-  if (q.status === "error") return <div id="decisions"><Banner kind="crit">«Ждет решения» не загрузилось: {attentionErrorText(q.error)} <button className="btn sm" onClick={() => { fold.ask(); q.retry(); }}>Повторить</button></Banner></div>;
+  if (q.status === "error") return <div id="decisions" ref={fold.failed}><Banner kind="crit">«Ждет решения» не загрузилось: {attentionErrorText(q.error)} <button className="btn sm" onClick={() => { fold.ask(); q.retry(); }}>Повторить</button></Banner></div>;
   // пока список перечитывается после решения, прежний остается на экране: раздел не сворачивается под рукой
   const data = q.status === "ready" ? q.data : last;
   if (!data) return null;

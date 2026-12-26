@@ -1060,8 +1060,11 @@ describe("Клиенты: отборы одного списка", () => {
     expect(box.queryByRole("button", { name: "Еще a.ru" })).toBeNull();
     unmount();
     open("/admin/clients");
-    expect((await line("a.ru")).getByRole("group", { name: "Действия a.ru" })).toBeTruthy();
+    const box2 = await line("a.ru");
+    expect(box2.getByRole("group", { name: "Действия a.ru" })).toBeTruthy();
+    fireEvent.click(box2.getByRole("button", { name: "Пауза a.ru" }));
     fireEvent.click(screen.getByRole("button", { name: "Простой" }));
+    expect(screen.queryByRole("region", { name: "Пауза a.ru" })).toBeNull(); // без кнопки открытого блока не остается
     expect(localStorage.length).toBe(0);
   });
 
@@ -1072,10 +1075,10 @@ describe("Клиенты: отборы одного списка", () => {
     const last = (sort: string, dir: string) => waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ sort, dir })));
     const columns = () => within(screen.getByRole("group", { name: "Сортировка по столбцу" }));
     for (const [name, sort, first, second] of [["Клиент", "domain", "asc", "desc"], ["Что дальше", "waiting", "asc", "desc"], ["Визиты / 7 дн.", "visits", "desc", "asc"], ["Тариф", "plan", "desc", "asc"], ["Ведет", "lead", "asc", "desc"]]) {
-      fireEvent.click(columns().getByRole("button", { name }));
+      fireEvent.click(columns().getByRole("button", { name: name as string }));
       await last(sort, first);
       expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Сортировка" }).value).toBe(`${sort}:${first}`);
-      fireEvent.click(await waitFor(() => columns().getByRole("button", { name, pressed: true })));
+      fireEvent.click(await waitFor(() => columns().getByRole("button", { name: new RegExp(`^${name}.*по ${first === "asc" ? "возрастанию" : "убыванию"}$`), pressed: true })));
       await last(sort, second);
     }
   });
@@ -1134,6 +1137,44 @@ describe("Клиенты: отборы одного списка", () => {
     const box = await line("a.ru");
     expect(box.getByText("Telegram: нужно действие")).toBeTruthy();
     expect(box.getByText("Отчет: последняя отправка не прошла")).toBeTruthy();
+  });
+
+  it("сбой Яндекса или публикации назван, если шаг говорит о другом, и не повторяет сам шаг", async () => {
+    const services = { yandex: "act", google: "unknown", site: "act", telegram: "off", vk: "off" };
+    open("/admin/clients", { listClients: vi.fn().mockResolvedValue(list([
+      item("1", { site_url: "https://one.example", summary: summary("1", { group: "act", next: { code: "no_package" }, services }) }),
+      item("2", { site_url: "https://two.example", summary: summary("2", { group: "act", next: { code: "fix_metrika" }, services }) }),
+      item("3", { site_url: "https://three.example", summary: summary("3", { group: "act", next: { code: "publish_error" }, services }) })])) });
+    const said = async (site: string) => { const box = await line(site); return ["Яндекс", "Публикация"].filter((x) => box.queryByText(`${x}: нужно действие`)); };
+    expect(await said("one.example")).toEqual(["Яндекс", "Публикация"]);
+    expect(await said("two.example")).toEqual(["Публикация"]);
+    expect(await said("three.example")).toEqual(["Яндекс"]);
+    expect((await line("one.example")).getByText("Google: нет данных")).toBeTruthy();
+  });
+
+  it("поздний ответ на паузу не закрывает блок, который открыли у другого клиента", async () => {
+    let done!: () => void;
+    open("/admin/clients", { pauseClientPublishing: vi.fn().mockReturnValue(new Promise<void>((r) => { done = r; })), listClients: vi.fn().mockResolvedValue(list([item("1"), item("2", { site_url: "https://two.example" })])) });
+    fireEvent.click((await more("a.ru")).getByRole("button", { name: "Пауза a.ru" }));
+    fireEvent.change(screen.getByLabelText("Причина паузы (обязательно)"), { target: { value: "Отпуск" } });
+    fireEvent.click(screen.getByRole("button", { name: "Поставить" }));
+    fireEvent.click((await more("two.example")).getByRole("button", { name: "Пауза two.example" }));
+    fireEvent.change(screen.getByLabelText("Причина паузы (обязательно)"), { target: { value: "Другая" } });
+    await act(async () => done());
+    expect(screen.getByLabelText<HTMLInputElement>("Причина паузы (обязательно)").value).toBe("Другая");
+  });
+
+  it("проект без людей не назван клиентским; при порядке по почте и отборе «Без почты» владелец виден сразу", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1", { owner: null })]));
+    const { unmount } = open("/admin/clients", { listClients });
+    expect((await line("a.ru")).getByText("Владельца нет")).toBeTruthy();
+    expect((await line("a.ru")).queryByText("Сам клиент")).toBeNull();
+    unmount();
+    for (const tail of ["?sort=email:asc", "?no_email=1"]) {
+      const next = open("/admin/clients" + tail);
+      expect((await line("a.ru")).getByText("owner@example.test")).toBeTruthy();
+      next.unmount();
+    }
   });
 
   it("«Ждет решения» сверху: поступления, публикации с числом; сбой назван, а не спрятан", async () => {

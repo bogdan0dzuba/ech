@@ -370,6 +370,8 @@ def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool
         rows = [r for r in rows if r["owner"] is None or r["owner"]["email"] is None]
     if dup:
         rows = [r for r in rows if r["duplicates"]]
+    for r in rows:  # с какого времени ждем: в «Ждем клиента» только его шаги, иначе самая давняя остановка
+        r["waiting"] = min((s["since"] for s in r["stalls"] if view != "wait" or s["who"] == "client"), default=None)
     if sort == "visits":
         known = visits([r["id"] for r in rows]) if visits else {}
         for r in rows:
@@ -390,8 +392,8 @@ def _key(row: dict, sort: str):
         return stage_mod.STAGES.index(row["stage"])
     if sort == "activity":
         return row["last_activity_at"]
-    if sort == "waiting":  # с какого времени стоит самая давняя остановка
-        return min((s["since"] for s in row["stalls"]), default=None)
+    if sort == "waiting":
+        return row["waiting"]
     if sort == "visits":  # нуль это число, пропуск стоит в конце
         return row["visits"]
     if sort == "plan":  # статей в месяц по тарифу

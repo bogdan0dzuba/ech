@@ -30,8 +30,8 @@ export function DeletionRequests({ onLoaded }: { onLoaded?: (data: AdminDeletion
     if (q.status !== "loading") onLoaded?.(q.status === "ready" ? q.data : null);
   }, [q, onLoaded]);
 
-  const fold = useHashFold("deletion", !!last?.items.length);
-  if (q.status === "error") return <div id="deletion"><Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)} <button className="btn sm" onClick={() => { fold.ask(); q.retry(); }}>Повторить</button></Banner></div>;
+  const fold = useHashFold("deletion", !!last?.items.length || q.status === "error");
+  if (q.status === "error") return <div id="deletion" ref={fold.failed}><Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)} <button className="btn sm" onClick={() => { fold.ask(); q.retry(); }}>Повторить</button></Banner></div>;
   const data = q.status === "ready" ? q.data : last;
   if (!data?.items.length) return null;
   const { counts, items, response_working_days, can_decide: canDecide } = data;

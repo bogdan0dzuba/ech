@@ -406,12 +406,16 @@ def test_waiting_for_client_and_tests_filters(web, db, gw, monkeypatch):
     theirs, both, ours, probe, gone = (make(db, n) for n in ("Клиент", "Оба", "Команда", "Тест", "Архив"))
     for cid, step, who in ((theirs, "site", "client"), (both, "site", "team"), (both, "company", "client"),
                            (ours, "site", "team")):
-        client_stall._log(db, client_stall.SEEN, cid, now() - timedelta(days=1), step=step, code="x", who=who, text="")
+        days = 9 if who == "team" else 2 if cid == theirs else 1
+        client_stall._log(db, client_stall.SEEN, cid, now() - timedelta(days=days), step=step, code="x", who=who, text="")
     db.execute(update(Client).where(Client.id.in_([probe, gone])).values(test=True))
     db.execute(update(Client).where(Client.id == gone).values(archived_at=now()))
     db.commit()
     wait, tests = views(b, view="wait"), views(b, view="tests")
     assert {i["name"] for i in wait["items"]} == {"Клиент", "Оба"} and [i["name"] for i in tests["items"]] == ["Тест"]
+    # ждем клиента дольше там, где дольше стоит его шаг, а не шаг команды
+    assert [i["name"] for i in views(b, view="wait", sort="waiting", dir="asc")["items"]] == ["Клиент", "Оба"]
+    assert [i["name"] for i in views(b, view="stalls", sort="waiting", dir="asc")["items"]][-1] == "Клиент"
     assert wait["counts"]["views"] == {"all": 4, "mine": 0, "stalls": 3, "wait": 2, "tests": 1, "archive": 1}
 
 
@@ -438,6 +442,11 @@ def test_order_by_visits_plan_and_lead(web, db, gw, monkeypatch):
         db.execute(update(AppUser).where(AppUser.id == user).values(platform_role="admin", display_name=person))
     db.commit()
     assert order("lead", "asc")[:2] == ["two", "one"] and order("lead", "desc")[:2] == ["one", "two"]
+    # имя неизвестно (client_contacts.name_known): сотрудник стоит по началу почты, как подписан
+    nameless = db.scalar(select(Membership.user_id).where(Membership.client_id == ids["one"]))
+    db.execute(update(AppUser).where(AppUser.id == nameless).values(display_name="aa", email="aa@example.test"))
+    db.commit()
+    assert order("lead", "asc")[:2] == ["one", "two"]
 
 
 def test_visits_order_hides_numbers_of_a_closed_site(web, db, gw, monkeypatch):

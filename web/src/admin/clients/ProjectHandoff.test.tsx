@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../../api/context";
+import { onProjectChanged } from "../../api/events";
 import { ApiRequestError, type Api, type ProjectHandoff as State } from "../../api/types";
 import ProjectHandoff, { handoffProblem } from "./ProjectHandoff";
 
@@ -37,7 +38,7 @@ describe("Передача проекта сотруднику", () => {
   });
 
   it("передает только после подтверждения и перечитывает карточку", async () => {
-    const { api, onChanged } = show(free);
+    const { api, onChanged } = show(free), told = vi.fn(), off = onProjectChanged(told);
     await click("Передать другому сотруднику");
     expect((screen.getByRole("button", { name: "Проверить и передать" }) as HTMLButtonElement).disabled).toBe(true);
     const busyPerson = screen.getByRole("option", { name: /Петр.*предел проектов/ }) as HTMLOptionElement;
@@ -49,6 +50,8 @@ describe("Передача проекта сотруднику", () => {
     await click("Передать проект");
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
     expect(api.handoffProject).toHaveBeenCalledWith("c1", { expected_url: url, from_user_id: "u1", to_user_id: "u2", disconnect: [] });
+    await waitFor(() => expect(told).toHaveBeenCalledTimes(1)); // «Ведет» и права строки берутся из данных входа
+    off();
     expect(screen.queryByText(/личное подключение/)).toBeNull();
     await waitFor(() => expect(api.getProjectHandoff).toHaveBeenCalledTimes(2));
   });

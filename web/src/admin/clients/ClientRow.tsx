@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { AdminClient, AdminClientStall, Project } from "../../api/types";
 import { ACCESS_INVITE_PATH } from "../../accessLink";
@@ -30,12 +30,13 @@ const MARK = { act: "!", wait: "◷", run: "✓", stopped: "‖", none: "·" } a
  * Строка клиента (Issue #1671): кто, что дальше, визиты, тариф, кто ведет и одна кнопка следующего шага. Имя открывает кабинет сайта
  * таким, каким его видит клиент, строка под именем карточку. Остальные действия под «Еще», в развернутом списке видны сразу.
  */
-export function ClientRow({ c, rows, stalls, byActivity, full, onChanged, onArchived, onInvite }: {
+export function ClientRow({ c, rows, stalls, about, full, onChanged, onArchived, onInvite }: {
   c: AdminClient;
   rows: SiteRows;
   /** Показать каждую остановку: отборы «Что стоит» и «Ждем клиента». */
   stalls: boolean;
-  byActivity: boolean;
+  /** Чем список упорядочен или отобран, если этого нет в столбцах. */
+  about?: "activity" | "owner";
   full: boolean;
   onChanged: () => void;
   onArchived: (gone: { id: string; name: string } | null) => void;
@@ -44,6 +45,7 @@ export function ClientRow({ c, rows, stalls, byActivity, full, onChanged, onArch
   const { me, staff, working, shownService } = useSiteFacts();
   const stepOf = useStep(), gapsOf = useGaps(), run = useStepRun(rows);
   const [more, setMore] = useState(false);
+  const row = useRef<HTMLElement>(null);
   const owner = me.platform_role === "super_admin";
   const mine = me.projects?.find((p) => p.id === c.id);
   const domain = domainOf(c.site_url);
@@ -54,7 +56,7 @@ export function ClientRow({ c, rows, stalls, byActivity, full, onChanged, onArch
   const ours = c.internal === true || mine?.team_shared === true;
   const staffOwner = c.owner?.is_staff === true;
   const person = c.owner?.name ?? c.owner?.email?.split("@")[0] ?? "коллега";
-  const lead = !staffOwner ? (ours ? "Команда" : "Сам клиент") : mine?.role === "owner" ? "Вы" : person;
+  const lead = !staffOwner ? (ours ? "Команда" : c.owner ? "Сам клиент" : "Владельца нет") : mine?.role === "owner" ? "Вы" : person;
   const project: Project = { id: c.id, name: c.name, slug: c.slug, role: mine?.role ?? "team_viewer", site_url: c.site_url, current: false, ...(staffOwner && mine?.role !== "owner" && !ours ? { lead: person } : {}) };
   const opens = mine !== undefined && c.site_url !== null;
   const view = project.role === "team_viewer";
@@ -62,8 +64,9 @@ export function ClientRow({ c, rows, stalls, byActivity, full, onChanged, onArch
   const step = stepOf(site, project);
   const gaps = gapsOf(site, project);
   const fine = site?.next.code === "ok" && !site.next.reason && !brokenService(site) && gaps.length === 0;
-  // Необязательный сервис сломан, а шаг строки говорит о другом: иначе сбой остался бы под «Еще»
-  const broken = site ? SERVICES.filter((s) => ["google", "telegram", "vk"].includes(s.key) && shownService(s.key, site) && site.services[s.key] === "act" && !step?.text.includes(s.name)) : [];
+  // Сервис сломан или молчит, а шаг строки говорит о другом: иначе сбой остался бы под «Еще»
+  const services = site ? SERVICES.filter((s) => shownService(s.key, site) && !named(s.key, s.name, site.next.code, step?.text ?? "")) : [];
+  const broken = services.filter((s) => site?.services[s.key] === "act"), silent = services.filter((s) => site?.services[s.key] === "unknown");
   const note = site?.report ? reportNote(site.report) : null;
   // Самая давняя остановка: без ее имени «Стоит» рядом с «Все работает» непонятно
   const oldest = (c.stalls ?? []).reduce<AdminClientStall | null>((a, x) => (a && a.hours >= x.hours ? a : x), null);
@@ -75,8 +78,15 @@ export function ClientRow({ c, rows, stalls, byActivity, full, onChanged, onArch
   const panel = (what: "report" | "links" | "marks" | "pause" | "handoff", label: string) =>
     <button type="button" className="cl-act" aria-label={`${label} ${name}`} aria-expanded={rows.opened(c.id, what)} onClick={() => rows.toggle(c.id, what)}>{label}</button>;
 
+  // Ответ пришел: закрываем только свою панель (человек мог открыть другую) и не теряем место для клавиатуры
+  const pauseDone = () => {
+    if (row.current?.contains(document.activeElement)) row.current.focus();
+    rows.closeOnly(c.id, "pause");
+    onChanged();
+  };
+
   return (
-    <article className="cl-row" tabIndex={-1} aria-label={`Сайт ${name}`}>
+    <article className="cl-row" ref={row} tabIndex={-1} aria-label={`Сайт ${name}`}>
       <div className="cl-who">
         <span className={`cl-mark cl-mark-${mark}`} aria-hidden="true">{MARK[mark]}</span>
         <div>
@@ -87,8 +97,9 @@ export function ClientRow({ c, rows, stalls, byActivity, full, onChanged, onArch
             {c.domain_move && <Badge tone="warn">{c.domain_move === "pending" ? "Ожидает выдачи" : "Переход отменен"}</Badge>}
             {(c.duplicates?.length ?? 0) > 0 && <Link to={`${to}#dups`} title="Тот же сайт есть у другого клиента. Сравнение и как решить: в карточке."><Badge tone="warn">Возможный дубль</Badge></Link>}
           </span>
-          {(company !== null || opens) && <Link className="small cl-sub" to={to} aria-label={company !== null ? `Карточка клиента: ${company}` : undefined}>{company ?? "Карточка клиента"}</Link>}
-          {byActivity && <span className="small muted">в кабинете: {activityText(c.last_activity_at, c.owner?.last_login_at ?? c.last_login_at)}</span>}
+          {(company !== null || opens) && <Link className="small cl-sub" to={to} aria-label={company !== null ? `Карточка клиента: ${company}` : `Карточка клиента ${name}`}>{company ?? "Карточка клиента"}</Link>}
+          {about === "owner" && <span className="small muted">{ownerLine(c)}</span>}
+          {about === "activity" && <span className="small muted">в кабинете: {activityText(c.last_activity_at, c.owner?.last_login_at ?? c.last_login_at)}</span>}
         </div>
       </div>
       <div className="cl-todo">
@@ -99,6 +110,7 @@ export function ClientRow({ c, rows, stalls, byActivity, full, onChanged, onArch
         {!stalls && oldest && <small>«{oldest.title}» стоит {stallAge(oldest.hours)}</small>}
         {gaps.map((g) => <Todo key={g.text} text={g.text} busy={rows.busy} go={g.action && (() => run(project, g.action!))} />)}
         {broken.map((s) => <Todo key={s.key} text={`${s.name}: ${SERVICE_STATE.act.text}`} busy={rows.busy} go={view ? undefined : () => void rows.choose(project, s.to)} />)}
+        {silent.length > 0 && <small>{silent.map((s) => s.name).join(", ")}: {SERVICE_STATE.unknown.text}</small>}
         {note?.warn && <Todo text={`Отчет: ${note.text}`} busy={false} go={canReport ? () => rows.toggle(c.id, "report") : undefined} />}
       </div>
       {site ? <><VisitsFact site={site} closed={!mine} /><PlanFact project={project} site={site} name={name} rows={rows} /></> : <><span /><span /></>}
@@ -117,15 +129,21 @@ export function ClientRow({ c, rows, stalls, byActivity, full, onChanged, onArch
         {panel("pause", paused ? "Снять паузу" : "Пауза")}
         {owner && staffOwner && c.site_url && !ours && !c.domain_move && panel("handoff", "Передать сотруднику")}
         {site && <span className="small muted">{working(site) === ALL_CONNECTED ? <Badge tone="ok">{ALL_CONNECTED}</Badge> : `Сервисы: ${lower(working(site))}`}</span>}
+        {note?.text && !note.warn && <span className="small muted">Отчет: {note.text}</span>}
         {!staffOwner && <span className="small muted">Владелец: {ownerLine(c)}</span>}
       </div>}
       {rows.opened(c.id, "marks") && <ClientMarks c={c} name={name} canHide={owner && (!ours || c.hidden === true)} onChanged={(archived) => (archived === undefined ? onChanged() : onArchived(archived ? { id: c.id, name } : null))} />}
-      {rows.opened(c.id, "pause") && <Panel label={`Пауза ${name}`}><ClientPause c={c} start onChanged={() => { rows.close(); onChanged(); }} /></Panel>}
+      {rows.opened(c.id, "pause") && <Panel label={`Пауза ${name}`}><ClientPause c={c} start onChanged={pauseDone} /></Panel>}
       {rows.opened(c.id, "handoff") && c.site_url && <Panel label={`Передача ${name}`}><ProjectHandoff id={c.id} url={c.site_url} onChanged={onChanged} start /></Panel>}
       <RowPanels project={project} site={site} name={name} rows={rows} onPlan={onChanged} onChats={onChanged} onInvite={onInvite} />
     </article>
   );
 }
+
+/** Шаг строки уже говорит об этом сервисе. */
+const named = (key: string, name: string, code: string, text: string) =>
+  key === "yandex" ? /Яндекс|Метрик|Вебмастер/.test(text) : key === "site" ? SITE_STEPS.includes(code) : text.includes(name);
+const SITE_STEPS = ["publish_action_required", "publish_error", "publish_unknown", "publish_team_pending", "wait_helper", "wait_merge"];
 
 const lower = (text: string) => text[0].toLowerCase() + text.slice(1);
 

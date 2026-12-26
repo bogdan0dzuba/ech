@@ -163,7 +163,7 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
         <select className="input cl-order" aria-label="Сортировка" value={sort.id} onChange={(e) => order(e.target.value)}>
           {sorts.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
         </select>
-        <Segmented<"short" | "full"> label="Вид списка" size="sm" value={full ? "full" : "short"} onChange={(v) => setFull(v === "full")} options={[{ id: "short", label: "Простой" }, { id: "full", label: "Развернутый" }]} />
+        <Segmented<"short" | "full"> label="Вид списка" size="sm" value={full ? "full" : "short"} onChange={(v) => { rows.close(); setFull(v === "full"); }} options={[{ id: "short", label: "Простой" }, { id: "full", label: "Развернутый" }]} />
         {(data?.new ?? 0) > 0 && <Badge tone="warn">Новых за неделю: {data!.new}</Badge>}
       </form>
       <details className="cl-more" open={extra > 0 || undefined}>
@@ -200,10 +200,10 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
           <div className="cl-columns" role="group" aria-label="Сортировка по столбцу">
             {COLUMNS.map((x) => {
               const on = sort.sort === x.sort, next = on && sort.dir === x.dir ? (x.dir === "asc" ? "desc" : "asc") : x.dir;
-              return <button key={x.sort} type="button" aria-pressed={on} onClick={() => order(`${x.sort}:${next}`)}>{x.label}{on && <span aria-hidden="true"> {sort.dir === "asc" ? "↑" : "↓"}</span>}</button>;
+              return <button key={x.sort} type="button" aria-pressed={on} onClick={() => order(`${x.sort}:${next}`)}>{x.label}{on && <><span aria-hidden="true"> {sort.dir === "asc" ? "↑" : "↓"}</span><span className="sr-only">, по {sort.dir === "asc" ? "возрастанию" : "убыванию"}</span></>}</button>;
             })}
           </div>
-          {data.items.map((c) => <ClientRow key={c.id} c={c} rows={rows} full={full} stalls={waits} byActivity={sort.sort === "activity"} onChanged={q.reload} onArchived={(x) => { setGone(x); rows.close(); q.reload(); }} onInvite={() => { invited.current = true; }} />)}
+          {data.items.map((c) => <ClientRow key={c.id} c={c} rows={rows} full={full} stalls={waits} about={sort.sort === "activity" ? "activity" : sort.sort === "email" || noEmail ? "owner" : undefined} onChanged={q.reload} onArchived={(x) => { setGone(x); rows.close(); q.reload(); }} onInvite={() => { invited.current = true; }} />)}
         </div>}
       {data && (page > 0 || data.matched > PAGE) && <div className="row">
         <button type="button" className="btn" disabled={page === 0} onClick={() => patch({ page: page > 1 ? String(page - 1) : null }, true)}>Назад</button>

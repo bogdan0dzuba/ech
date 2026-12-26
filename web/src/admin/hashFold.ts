@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 const SETTLE_MS = 3000;
@@ -52,5 +52,5 @@ export function useHashFold(id: string, ready = true, was?: boolean) {
     return stop;
   }, [hash, key, id, ready]);
   const asked = hash === `#${id}`;
-  return { ref: box, asked, ask: () => { if (asked) setOpen(true); }, open, setOpen, onToggle: (e: { currentTarget: HTMLDetailsElement }) => setOpen(e.currentTarget.open) };
+  return { ref: box, /** Место раздела, который не загрузился: ссылка ведет к сообщению о сбое. */ failed: box as unknown as RefObject<HTMLDivElement>, asked, ask: () => { if (asked) setOpen(true); }, open, setOpen, onToggle: (e: { currentTarget: HTMLDetailsElement }) => setOpen(e.currentTarget.open) };
 }

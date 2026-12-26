@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { useApi } from "../../api/context";
+import { emitProjectChanged } from "../../api/events";
 import { ApiRequestError, type HandoffPerson, type ProjectHandoff as State } from "../../api/types";
 import { Banner, useAsync } from "../../ui/kit";
 import { TotpReauth } from "../Totp";
@@ -73,6 +74,7 @@ function Controls({ id, url, state, owner, start = false, reload }: { start?: bo
     setError("");
     try {
       await api.handoffProject(id, { expected_url: url, from_user_id: owner.id, to_user_id: target.id, disconnect: personal });
+      emitProjectChanged(); // кто ведет сайт, экраны берут из данных входа
       reload();
     } catch (e) {
       const code = e instanceof ApiRequestError ? e.code : "network";

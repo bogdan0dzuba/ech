@@ -112,7 +112,7 @@ def _suggest(rows: list[FinTransaction], payers: dict, known: list) -> dict[uuid
             host = ascii_domain((urlsplit(url or "").hostname or "").removeprefix("www."))
         except ValueError:
             continue
-        if host != OWN_DOMAIN and not is_social(host):
+        if not is_social(host):
             hosts[cid] = (host, name_forms(host))
     by_payer = defaultdict(set)
     for cid, inn, name in known:

@@ -1579,8 +1579,8 @@ def test_same_file_in_other_project_does_not_block_or_lose_its_proposal(st):
     assert st.propose(("a", "silnaya")) == [None]
     foreign, = st.items("a")
     other = make_client(st.db, slug="other-merge", site="https://other.example")
-    foreign.client_id = other
     foreign.site_id = st.db.scalar(select(Site.id).where(Site.client_id == other))
+    foreign.client_id = other
     foreign.url = "https://other.example/blog/a/"
     foreign.target_url = "https://other.example/blog/silnaya/"
     st.db.commit()
@@ -1589,9 +1589,14 @@ def test_same_file_in_other_project_does_not_block_or_lose_its_proposal(st):
     own, = st.items("a")
     assert own.path == foreign.path and own.status == "verified"
     foreign.status = "moving"
+    previous = PageMergeItem(client_id=other, site_id=foreign.site_id, status="failed", url=foreign.url,
+                             slug=foreign.slug, repo=foreign.repo, path=foreign.path, blob=foreign.blob,
+                             title=foreign.title, info={}, preview_sha=foreign.preview_sha, expires_at=foreign.expires_at)
+    st.db.add(previous)
     st.db.commit()
     assert own.id not in pm._replaced(st.db, st.site)
-    assert foreign.id not in pm._replaced(st.db, st.site)
+    assert previous.id in pm._replaced(st.db, foreign.site_id)
+    assert previous.id not in pm._replaced(st.db, st.site)
     foreign.status = "proposed"
     st.db.commit()
     st.back("a")

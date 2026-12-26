@@ -1,7 +1,7 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { DdsCurrency, DdsReport, FinAccount, FinAccountKind, FinCategory, FinCategoryDirection, FinImportPreview, LedgerFilters, LedgerTx } from "../api/types";
+import type { DdsCurrency, DdsReport, FinAccount, FinAccountKind, FinCategory, FinCategoryDirection, FinImportPreview, IncomeReport, LedgerFilters, LedgerTx } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime, isAdminOnly, isSectionClosed } from "./aiKeysModel";
@@ -316,15 +316,129 @@ export function Dds() {
 
 // --- приходы по клиентам -------------------------------------------------------------------------------------
 
+/** Откуда цифры (ADMIN.md, раздел 6): одна строка, выписки по счетам под раскрытием. */
+function IncomeSources({ accounts, year }: { accounts: IncomeReport["accounts"]; year: number }) {
+  const used = accounts.filter((a) => a.sources.length > 0);
+  if (used.length === 0) return null;
+  const until = used.map((a) => a.last_statement ?? "").sort().at(-1);
+  return (
+    <details className="small muted">
+      <summary>Источник: выписки банка{until ? ` по ${fmtDay(until)}` : ""}, счетов: {used.length}</summary>
+      {used.map((a) => (
+        <div key={a.id}>
+          <Link to={ledgerLink({ account_id: a.id, date_from: `${year}-01-01`, date_to: `${year}-12-31` })}>{a.name}</Link>, выписок: {a.sources.length}
+          {a.sources.filter((s) => s.rows_error > 0).map((s) => (
+            <span key={s.id} className="crit">; непринятые строки: <Link to={ledgerLink({ import_id: s.id })}>{s.filename}</Link> ({s.rows_error})</span>
+          ))}
+        </div>
+      ))}
+    </details>
+  );
+}
+
+/** Сколько приходов без клиента показываем разом: не больше предела одной разметки на сервере (500). */
+const LINK_PAGES = 5;
+
+/** Приходы без клиента по плательщикам: один плательщик обычно один клиент, поэтому выбор сразу на все его приходы.
+ * Приход без имени и ИНН плательщика стоит отдельной строкой: чужие деньги вместе не привязываются. */
+function byPayer(items: LedgerTx[]) {
+  const groups = new Map<string, LedgerTx[]>();
+  for (const t of items) {
+    const who = t.counterparty_inn || t.counterparty_name.trim().toLowerCase();
+    const key = who ? `${t.currency}|${who}` : t.id;
+    groups.set(key, [...(groups.get(key) ?? []), t]);
+  }
+  return [...groups.entries()].map(([key, txs]) => ({ key, txs, sum: txs.reduce((n, t) => n + t.amount_minor, 0) }));
+}
+
+function LinkIncome({ year, onDone }: { year: number; onDone: () => void }) {
+  const api = useApi();
+  const range = { client_id: "none", direction: "in", date_from: `${year}-01-01`, date_to: `${year}-12-31` };
+  const q = useAsync(async () => {
+    const [first, categories, clients] = await Promise.all([api.listLedger(range, 0), api.listFinCategories(), api.listPaymentClients(0)]);
+    // Все страницы сразу: кнопка обещает привязать все платежи плательщика, а переводы отсеиваются уже здесь.
+    const items = [...first.items];
+    for (let p = 1; p < LINK_PAGES && items.length < first.total; p++) items.push(...(await api.listLedger(range, p * 100)).items);
+    const transfers = new Set(categories.filter((c) => c.direction === "transfer").map((c) => c.id));
+    return {
+      items: items.filter((t) => !t.category_id || !transfers.has(t.category_id)),
+      more: first.total > items.length,
+      clients: clients.items.map((c) => ({ id: c.id, name: c.name })),
+    };
+  }, [api, year]);
+  const [choice, setChoice] = useState<Record<string, string>>({});
+  const [linked, setLinked] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  if (q.status === "loading") return null;
+  if (q.status === "error") return <ErrorState title="Не удалось загрузить приходы без клиента" hint={ledgerErrorText(q.error)} onRetry={q.retry} />;
+  const d = q.data;
+  const groups = byPayer(d.items.filter((t) => !linked.has(t.id)));
+  if (groups.length === 0 && !d.more && !notice && !error) return null;
+  async function link(txs: LedgerTx[], clientId: string) {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const ids = txs.map((t) => t.id);
+      const n = await api.labelLedger(ids, { client_id: clientId });
+      setLinked((prev) => new Set([...prev, ...ids]));
+      setNotice(`Привязано платежей: ${n}. Клиент: ${d.clients.find((c) => c.id === clientId)?.name ?? ""}.`);
+      onDone();
+    } catch (e) {
+      setError(ledgerErrorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="card stack" aria-label="Привязать приходы к клиентам">
+      <h3>Привязать приходы к клиентам</h3>
+      <span className="small muted">Выберите клиента напротив плательщика и нажмите «Привязать»: привяжутся все показанные платежи этого плательщика. Деньги не от клиента оставьте как есть. Исправить можно в <Link to={ledgerLink(range)}>операциях</Link>.</span>
+      {notice && <Banner kind="info">{notice}</Banner>}
+      <ActionError error={error} onReauthDone={() => setError(null)} />
+      {d.clients.length === 0 && <Banner kind="warn">Клиентов пока нет: привязывать не к кому.</Banner>}
+      {groups.length > 0 && (
+        <ul className="list fin-link-list">
+          {groups.map(({ key, txs, sum }) => {
+            const t = txs[0];
+            const name = t.counterparty_name || "плательщик не указан";
+            return (
+              <li key={key} className="fin-link">
+                <span className="fin-more-text">
+                  <span>{name}: <strong className="nowrap">{fmtMoney(sum, t.currency)}</strong></span>
+                  <span className="xs muted">{txs.length > 1 ? `платежей: ${txs.length}, последний ` : ""}{fmtDay(t.occurred_on)}{t.purpose ? `. ${t.purpose}` : ""}</span>
+                </span>
+                <span className="row">
+                  <select className="input" aria-label={`Клиент для «${name}»`} value={choice[key] ?? ""} disabled={busy} onChange={(e) => setChoice({ ...choice, [key]: e.target.value })}>
+                    <option value="">выберите клиента</option>
+                    {d.clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                  <button type="button" className="btn sm primary" disabled={busy || !choice[key]} onClick={() => void link(txs, choice[key])}>Привязать</button>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {d.more && <span className="xs muted">Приходов без клиента больше {LINK_PAGES * 100}, здесь последние. Остальные в <Link to={ledgerLink(range)}>операциях</Link>.</span>}
+    </section>
+  );
+}
+
 export function Income() {
   const api = useApi();
   const [search, setSearch] = useSearchParams();
   const year = Number(search.get("year")) || undefined;
   const q = useAsync(() => api.getIncome(year), [api, year]);
+  const last = useRef<IncomeReport | null>(null);
+  if (q.status === "ready") last.current = q.data;
   const head = <PageHead title="Приходы по клиентам" sub="Поступления по выпискам с меткой клиента, по месяцам. Переводы между своими счетами не входят." />;
-  if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={5} label="Загружаем приходы" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить приходы" retry={q.retry} /></div>;
-  const r = q.data;
+  // После привязки отчет перечитывается, а прежний остается на экране: иначе список привязки пропадает под рукой.
+  const r = q.status === "ready" ? q.data : year === undefined || last.current?.year === year ? last.current : null;
+  if (!r) return <div className="stack-lg">{head}<LoadingBlock rows={5} label="Загружаем приходы" /></div>;
   const incomplete = r.accounts.filter((a) => a.coverage.state !== "full");
   return (
     <div className="stack-lg">
@@ -337,13 +451,8 @@ export function Income() {
       {incomplete.length > 0 && (
         <Banner kind="warn">Данные неполные: {incomplete.map((a) => `${a.name} (${coverageText(a.coverage).label})`).join("; ")}.</Banner>
       )}
-      {r.accounts.some((a) => a.sources.length > 0) && (
-        <span className="xs muted">
-          Источник: {r.accounts.flatMap((a) => a.sources.map((s) => (
-            <span key={s.id}><Link to={ledgerLink({ import_id: s.id })}>{s.filename}</Link> ({a.name}, {fmtDay(s.period_from)} – {fmtDay(s.period_to)}) </span>
-          )))}
-        </span>
-      )}
+      <IncomeSources accounts={r.accounts} year={r.year} />
+      {r.currencies.length > 0 && <LinkIncome key={r.year} year={r.year} onDone={q.reload} />}
       {r.currencies.length === 0 && <EmptyState title="Нет данных">Поступлений за {r.year} год в загруженных выписках нет.</EmptyState>}
       {r.currencies.map((c) => {
         const pct = share(c.unlabeled_minor, c.total_minor);

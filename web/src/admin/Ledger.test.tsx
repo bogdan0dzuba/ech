@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -152,6 +152,9 @@ describe("Финансы (админка)", () => {
   it("приходы по клиентам: строка «Без клиента» и доля", async () => {
     const months = (m: number, v: number) => Array.from({ length: 12 }, (_, i) => (i === m ? v : 0));
     at("/admin/finance/clients", {
+      listLedger: vi.fn().mockResolvedValue({ total: 0, unlabeled: 0, sums: [], items: [] }),
+      listFinCategories: vi.fn().mockResolvedValue([]),
+      listPaymentClients: vi.fn().mockResolvedValue({ items: [] }),
       getIncome: vi.fn().mockResolvedValue({
         year: 2026, today: "2026-12-14", accounts: [{ id: "a1", name: "Расчетный", currency: "RUB", coverage: { ...cov, state: "full", gaps: [] }, last_statement: "2026-12-13", sources: [{ id: "i1", filename: "год.csv", period_from: "2026-01-01", period_to: "2026-12-13", rows_error: 0 }] }],
         currencies: [{ currency: "RUB", rows: [{ client_id: "c1", client_name: "ВентПром", months: months(2, 30000), total_minor: 30000, count: 2, last_on: "2026-03-01" }],
@@ -160,8 +163,37 @@ describe("Финансы (админка)", () => {
     });
     expect(await screen.findByText(/Без клиента: 100,00 ₽ \(25,0 % всех поступлений\)/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "ВентПром" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "год.csv" }).getAttribute("href")).toBe("/admin/finance/transactions?import_id=i1"); // источник цифр
+    expect(screen.getByRole("link", { name: "Расчетный" }).getAttribute("href")).toBe("/admin/finance/transactions?account_id=a1&date_from=2026-01-01&date_to=2026-12-31"); // источник цифр
+    expect(screen.queryByRole("link", { name: "год.csv" })).toBeNull(); // не стена выписок
     expect(screen.getByRole("link", { name: "Без клиента" }).getAttribute("href")).toContain("client_id=none");
+  });
+
+  it("приходы по клиентам: платежи одного плательщика привязываются разом, переводы и безымянные не смешиваются", async () => {
+    const months = Array.from({ length: 12 }, () => 0);
+    const report = { year: 2026, today: "2026-12-14", accounts: [], currencies: [{ currency: "RUB", rows: [], unlabeled: { client_id: null, client_name: null, months, total_minor: 1, count: 1, last_on: "2026-03-02" }, months, total_minor: 1, unlabeled_minor: 1 }] };
+    const pay = (id: string, over: Partial<LedgerTx> = {}) => ({ ...tx(id, "in"), counterparty_name: "ООО Ромашка", counterparty_inn: "7700000000", ...over });
+    const getIncome = vi.fn().mockResolvedValue(report);
+    const label = vi.fn().mockRejectedValueOnce(new ApiRequestError("transaction_linked", 409)).mockResolvedValue(2);
+    at("/admin/finance/clients", {
+      getIncome,
+      labelLedger: label,
+      listLedger: vi.fn().mockResolvedValue({ total: 5, unlabeled: 5, sums: [], items: [pay("t1"), pay("t2"), pay("t3", { counterparty_name: "", counterparty_inn: "" }), pay("t4", { counterparty_name: "", counterparty_inn: "" }), pay("t5", { category_id: "move", counterparty_inn: "1" })] }),
+      listFinCategories: vi.fn().mockResolvedValue([cat("move", "transfer")]),
+      listPaymentClients: vi.fn().mockResolvedValue({ items: [{ id: "cl1", name: "ВентПром" }] }),
+    });
+    expect(await screen.findByText(/платежей: 2, последний 01\.12\.2026/)).toBeTruthy();
+    expect(screen.getAllByRole("combobox")).toHaveLength(3); // Ромашка и два безымянных по одному; перевод не показан
+    const button = screen.getAllByRole("button", { name: "Привязать" })[0] as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByRole("combobox", { name: "Клиент для «ООО Ромашка»" }), { target: { value: "cl1" } });
+    fireEvent.click(button);
+    await waitFor(() => expect(label).toHaveBeenCalledWith(["t1", "t2"], { client_id: "cl1" }));
+    await waitFor(() => expect(button.disabled).toBe(false)); // отказ: строка на месте
+    expect(screen.getByRole("combobox", { name: "Клиент для «ООО Ромашка»" })).toBeTruthy();
+    fireEvent.click(button);
+    expect(await screen.findByText("Привязано платежей: 2. Клиент: ВентПром.")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Клиент для «ООО Ромашка»" })).toBeNull();
+    expect(getIncome).toHaveBeenCalledTimes(2);
   });
 
   it("операции: разметка выбранных, статьи по направлению, ошибка сервера показана", async () => {

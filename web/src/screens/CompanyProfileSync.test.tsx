@@ -132,6 +132,7 @@ async function until<T>(check: () => T): Promise<T> {
 }
 
 // При таймауте Vitest завершает тест до его finally. Восстанавливаем часы и в afterEach.
+let generation = 0;
 async function restoreClock() {
   if (!vi.isFakeTimers()) return;
   try {
@@ -142,7 +143,10 @@ async function restoreClock() {
     setActiveProject(null);
   }
 }
-afterEach(restoreClock);
+afterEach(async () => {
+  generation++;
+  await restoreClock();
+});
 
 function clockIt(
   name: string,
@@ -151,13 +155,15 @@ function clockIt(
   kind = "ready",
 ) {
   it(name, async () => {
+    const own = ++generation;
     // Подготовка поддельного сервера использует реальные задержки.
     const srv = await fakeServer(kind);
+    if (own !== generation) return;
     vi.useFakeTimers();
     try {
       await run(srv);
     } finally {
-      await restoreClock();
+      if (own === generation) await restoreClock();
     }
   }, timeout);
 }
@@ -449,6 +455,7 @@ describe("«О компании»: синхронизация с серверо�
     await until(() => screen.getByLabelText("Чем занимается компания"));
     fireEvent.change(box(), { target: { value: "В" } });
     fireEvent.change(box(), { target: { value: "Ве" } });
+    await advance(500);
     fireEvent.change(box(), { target: { value: "Вен" } });
     await advance(SAVE_DELAY_MS - 1);
     expect(srv.patches()).toHaveLength(0);

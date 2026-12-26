@@ -356,6 +356,18 @@ describe("экран «Команда»: доступы", () => {
     expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["clients", "finance"]);
   });
 
+  it("открыты и просмотр, и весь раздел: показан весь; в строке то, что ответил сервер", async () => {
+    const api = team(["clients", "finance", "finance_view"]);
+    api.setAdminSections.mockResolvedValue({ ...anna, sections: ["clients"] });
+    await show(api);
+    expect(money("anna.sidorova").value).toBe("finance");
+    await userEvent.selectOptions(money("anna.sidorova"), "Нет доступа");
+    await userEvent.click(box("anna.sidorova", "Раздел audit"));
+    await save("anna.sidorova");
+    expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["clients", "audit"]);
+    expect(await screen.findByText("Открыто: Клиенты")).toBeTruthy();
+  });
+
   it("уровня, который сервер не умеет выдать, в списке нет", async () => {
     await show(makeApi());
     expect([...level("anna.sidorova").options].map((o) => o.text)).toEqual(["Только клиенты"]);
@@ -736,6 +748,16 @@ describe("отказ по повторному входу (решение 112)",
     await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/сервер просит подтвердить вход/));
   });
 
+  it("деньги уже открыты, меняют другое: про 10 минут не пугаем", async () => {
+    const api = makeApi({ listAdmins: vi.fn().mockResolvedValue({ items: [boss, { ...anna, sections: ["finance"] }], invites: [], catalog, fresh_until: FUTURE() }) });
+    api.setAdminSections.mockRejectedValue(new ApiRequestError("reauth_required", 403));
+    await show(api);
+    const row = within(screen.getByRole("group", { name: "Доступы: anna.sidorova" }));
+    await userEvent.click(row.getByRole("checkbox", { name: "Клиенты" }));
+    await save("anna.sidorova");
+    expect((await row.findByRole("alert")).textContent).toMatch(/сервер просит подтвердить вход/);
+  });
+
   it("сброс приложения админа при отказе: текст про 10 минут", async () => {
     const api = makeApi({ resetAdminTotp: vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403)) });
     await show(api);
@@ -761,6 +783,8 @@ describe("отказ по повторному входу (решение 112)",
     await screen.findByRole("heading", { name: "Команда" });
     await userEvent.click(await screen.findByRole("button", { name: "＋ Добавить администратора" }));
     await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "new.person@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Настроить регистрацию" }));
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail для списка"), "client.login");
     expect((await screen.findByText(/вы вернетесь на эту страницу/)).textContent).toMatch(/не старше 10 минут/);
     await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
@@ -775,6 +799,7 @@ describe("отказ по повторному входу (решение 112)",
       </ApiProvider>,
     );
     await waitFor(() => expect((screen.getByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe("new.person@example.com"));
+    expect((screen.getByLabelText("Логин Яндекса или e-mail для списка") as HTMLInputElement).value).toBe("client.login");
     unmount();
     render(
       <ApiProvider api={makeApi()}>

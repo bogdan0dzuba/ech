@@ -26,3 +26,9 @@
 @media (max-width: 520px) { .v10-shell .fin-tabs a { padding-inline: 8px; } .v10-shell .fin-tabs { justify-content: space-between; } }
 .v10-shell .fin-edit { color: var(--accent); }
 .v10-shell .fin-more-list { padding: 0; list-style: none; }
+
+/* «Приходы по клиентам»: плательщик и выбор клиента в строку, на узком экране друг под другом. */
+.v10-shell .fin-link-list { padding: 0; list-style: none; }
+.fin-link { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px var(--card-x); }
+.fin-link > .fin-more-text { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.fin-link select.input { width: 220px; max-width: 100%; }

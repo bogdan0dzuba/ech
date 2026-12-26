@@ -241,6 +241,7 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
       write();
       const rows = txs.filter((t) => ids.includes(t.id));
       const cat = input.category_id ? categories.find((c) => c.id === input.category_id) : null;
+      if (input.only_without_client && rows.some((t) => t.client_id && t.client_id !== input.client_id)) throw new ApiRequestError("client_already_set", 409);
       if (cat && cat.direction !== "transfer" && rows.some((t) => t.direction !== cat.direction)) throw new ApiRequestError("category_direction", 409);
       for (const t of rows) {
         if ("category_id" in input) {

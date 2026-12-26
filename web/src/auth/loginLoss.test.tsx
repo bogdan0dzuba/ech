@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { emitProjectChanged, emitUnauthorized } from "../api/events";
+import { activeProject } from "../api/project";
 import { ApiRequestError, type Api, type Me, type Project } from "../api/types";
 import Login from "../screens/Login";
 import { clearReturn, rememberReturn } from "./returnTo";
@@ -229,6 +230,8 @@ describe("Начальная страница кабинета", () => {
     [{ ...owner, projects: sites("owner", "owner") }, "/admin/clients"],
     [{ ...me, platform_role: "admin", admin_sections: ["finance"] }, "/admin/finance"],
     [{ ...me, platform_role: "admin", admin_sections: ["team"] }, "/"],
+    // страницы дальше шестой только на выбор: сами при входе не открываются
+    [{ ...me, platform_role: "admin", admin_sections: ["ai_keys", "audit"] }, "/"],
     [{ ...owner, support: { expires_at: "2030-01-01" } }, "/"],
     [me, "/"],
   ] as const)("выбирает маршрут по разрешенным разделам %#", async (user, home) => {
@@ -289,6 +292,30 @@ describe("Начальная страница кабинета", () => {
         await act(async () => vi.advanceTimersByTime(1_500));
         expect(where()).toBe("/admin/clients");
         await act(async () => answer());
+        expect(where()).toBe("/admin/clients");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // selectProject: молчит выбор сайта; me: выбор прошел, молчит чтение кабинета
+    it.each(["selectProject", "me"] as const)("поздний ответ %s сайт уже не переключает, сервер возвращен к показанному", async (silent) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        let answer: () => void = () => {};
+        const later = <T,>(value: T) => new Promise<T>((r) => (answer = () => r(value)));
+        const meFor = (project?: string) => ({ ...boss, start_page: "site", client: { ...me.client, id: project ?? "c" } });
+        const api = {
+          me: vi.fn().mockImplementation((project?: string) => (silent === "me" && project === "ours" ? later(meFor(project)) : Promise.resolve(meFor(project)))),
+          selectProject: vi.fn().mockImplementation((id: string) => (silent === "selectProject" && id === "ours" ? later(ours) : Promise.resolve(ours))),
+        };
+        setup("/", api);
+        await waitFor(() => expect(api[silent]).toHaveBeenCalledWith("ours"));
+        await act(async () => vi.advanceTimersByTime(15_500));
+        expect(where()).toBe("/admin/clients");
+        await act(async () => answer());
+        await waitFor(() => expect(api.selectProject.mock.calls).toEqual([["ours"], ["c"]]));
+        expect(activeProject()).toBe("c");
         expect(where()).toBe("/admin/clients");
       } finally {
         vi.useRealTimers();

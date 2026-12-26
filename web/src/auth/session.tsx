@@ -34,8 +34,8 @@ interface Ctx {
   /** Сменить аккаунт без повторного входа (docs/ACCOUNT-SWITCH.md): кабинет загружается заново под другим человеком. */
   switchAccount: (key: string) => Promise<void>;
   /** Выбрать проект (решение 107): сервер запоминает выбор для браузера, вкладка шлет его заголовком; экраны перечитываются. */
-  /** false: пока шло переключение, человек выбрал другое; показывать и открывать нужно не это. */
-  switchProject: (id: string) => Promise<boolean>;
+  /** false: пока шло переключение, человек выбрал другое или его отменил signal; показывать и открывать нужно не это. */
+  switchProject: (id: string, signal?: AbortSignal) => Promise<boolean>;
   /** Создать проект и сразу выбрать его. Ошибки сервера (project_limit, project_exists, bad_name, bad_url) пробрасываются. */
   addProject: (input: ProjectInput) => Promise<Project>;
   /** Переименовать проект (только владелец проекта). */
@@ -193,7 +193,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const shownProject = useRef<string | undefined>(undefined);
   shownProject.current = state.status === "ready" ? state.me.client.id : undefined;
   const switchProject = useCallback(
-    async (id: string) => {
+    async (id: string, signal?: AbortSignal) => {
       // уже показан и менять его никто не собирается
       if (id === shownProject.current && !pick.current.pending) return true;
       // идущее чтение прежнего выбора кабинет уже не меняет
@@ -202,6 +202,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       pick.current.id = id;
       pick.current.pending += 1;
       let sent = mine;
+      // отмена это выбор показанного сайта: поздний ответ экран не меняет, а сервер catchUp возвращает к нему.
+      // Более новый выбор человека она не трогает
+      const cancel = () => {
+        const stay = shownProject.current;
+        if (mine !== pick.current.n || !stay) return;
+        forgetReads();
+        pick.current.n += 1;
+        pick.current.id = stay;
+      };
+      signal?.addEventListener("abort", cancel);
       // наш запрос мог прийти на сервер позже более нового: повторяем за ним последний выбор
       const catchUp = async () => {
         while (sent !== pick.current.n) {
@@ -228,6 +238,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         await catchUp();
         return mine === pick.current.n;
       } finally {
+        signal?.removeEventListener("abort", cancel);
         pick.current.pending -= 1;
       }
     },
@@ -393,9 +404,11 @@ export function RequireAuth() {
       const key = location.key;
       // человек мог уйти кнопкой «Назад», пока сайт открывался: тогда на другой экран не уводим
       const go = (to: string) => { if (handled.current === key) navigate(to, { replace: true }); };
-      // на «/» только заставка: ответа нет слишком долго, открываем страницу по правам
-      const late = setTimeout(() => go(byRights ?? "/overview"), START_WAIT_MS);
-      void switchProject(startSite).then(() => go(startPath), (e) => { toast(projectErrorText(e)); go(byRights ?? "/overview"); }).finally(() => clearTimeout(late));
+      // на «/» только заставка: ответа нет слишком долго, открываем страницу по правам. Человек на ней уже работает,
+      // поэтому и само переключение отменяем
+      const giveUp = new AbortController();
+      const late = setTimeout(() => { giveUp.abort(); go(byRights ?? "/overview"); }, START_WAIT_MS);
+      void switchProject(startSite, giveUp.signal).then(() => go(startPath), (e) => { toast(projectErrorText(e)); go(byRights ?? "/overview"); }).finally(() => clearTimeout(late));
     } else if (startPath) navigate(startPath, { replace: true });
   }, [ready, startPath, startSite, byRights, clientId, location.pathname, location.search, location.key, navigate, switchProject]);
   // Сеанс закончился посреди работы или страницу открыли без входа: после входа вернем на этот экран (Issue #575).

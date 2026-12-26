@@ -57,6 +57,26 @@ afterEach(() => {
 });
 
 describe("переключение сайта и другие чтения /api/me", () => {
+  it.each([true, false])("отмена по времени не трогает сайт, который человек выбрал сам (новый выбор: %s)", async (newer) => {
+    const late = gate();
+    const select = vi.fn(async (id: string) => (id === "B" ? late.wait : undefined));
+    show({ me: async (project?: string) => me(asked(project)), selectProject: select });
+    await waitFor(() => expect(at()).toBe("A"));
+    const giveUp = new AbortController();
+    let sw: Promise<unknown> = Promise.resolve();
+    act(() => void (sw = session.switchProject("B", giveUp.signal)));
+    if (newer) await act(async () => session.switchProject("C"));
+    act(() => giveUp.abort());
+    await act(async () => {
+      late.open();
+      expect(await sw).toBe(false);
+    });
+    const kept = newer ? "C" : "A";
+    expect(at()).toBe(kept);
+    expect(activeProject()).toBe(kept);
+    expect(select.mock.lastCall).toEqual([kept]);
+  });
+
   it("refresh() экрана прежнего сайта, начатый во время переключения, не отменяет выбор", async () => {
     const late = gate();
     let first = true;

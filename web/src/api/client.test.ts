@@ -223,6 +223,12 @@ describe("форма /api/me", () => {
     expect(normalizeMe({ ...raw, platform_role: "admin", admin_sections: "finance" }).admin_sections).toEqual([]);
     expect(normalizeMe({ ...raw, platform_role: "admin", admin_sections: ["audit", 5, null] }).admin_sections).toEqual(["audit"]);
   });
+  it("start_page: ключ берется как есть, нет поля или не строка = не выбрана", () => {
+    const raw = { ...base, user: { id: "1", display_name: "И", yandex_login: "i" }, client: { id: "c", name: "К", slug: "k" } };
+    expect(normalizeMe({ ...raw, start_page: "receipts" }).start_page).toBe("receipts");
+    expect(normalizeMe(raw).start_page).toBeNull();
+    expect(normalizeMe({ ...raw, start_page: 5 }).start_page).toBeNull();
+  });
   it("создание подключения тоже ведет только на адрес Яндекса", async () => {
     const f = vi.fn().mockResolvedValue(json({ url: "https://evil.example/" }));
     await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startConnect()).rejects.toMatchObject({ code: "bad_login_url" });

@@ -6,6 +6,7 @@ import pytest
 from helpers import ORIGIN, sign_in
 from notify_support import make_user
 from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import OperationalError
 from test_bank_income import BANK_TOKEN, BOX, OWN_INN, RS, FakeBank, op
 
 from echo_api import bank_api, bank_income
@@ -952,6 +953,42 @@ def test_new_twin_does_not_take_the_client_of_the_renamed_one(db, bank):
     assert whose(db) == {"x": None, "y": None}
 
 
+def test_row_left_to_a_person_does_not_give_its_client_later(db, bank):
+    a, b = owners(db, "A", "B")
+    ops = twins(db, bank, a, clocks=("00:00:00",), accts=("8",))
+    bank.ops[RS] = [{**ops[0], "operationId": n} for n in "xy"]
+    go(db, bank)
+    for name, client in (("x", a), ("y", b)):
+        db.execute(update(FinTransaction).where(FinTransaction.bank_ref == name).values(client_id=client))
+    db.commit()
+    bank.ops[RS].append({**ops[0], "operationId": "z", "operationDate": day(0, "00:00:00")})
+    go(db, bank)
+    assert whose(db) == {"x": a, "y": b, "z": None}
+
+
+def test_row_with_a_wrong_sum_does_not_give_its_client_later(db, bank):
+    [a] = owners(db, "A")
+    ops = twins(db, bank, a, clocks=("00:00:00",), accts=("8",))
+    bank.ops[RS] = [{**ops[0], "accountAmount": 7}]
+    go(db, bank)
+    bank.ops[RS].append({**ops[0], "operationId": "z"})
+    go(db, bank)
+    assert whose(db) == {"n0": None, "z": None}
+
+
+def test_doubtful_rows_at_the_edge_of_the_window_are_not_counted_twice(db, bank):
+    a, b = owners(db, "A", "B")
+    ops = [came(f"n{i}", operationDate=day(9, "00:00:00")) for i in range(2)]
+    bank.ops[RS] = ops
+    go(db, bank)
+    for i, client in enumerate((a, b)):
+        db.execute(update(FinTransaction).where(FinTransaction.bank_ref == f"n{i}").values(client_id=client))
+    db.commit()
+    bank.ops[RS] = [{**o, "operationId": "new" + o["operationId"]} for o in ops]
+    go(db, bank)
+    assert whose(db) == {"newn0": None, "newn1": None}
+
+
 def test_same_client_twins_are_not_doubtful(db, bank):
     [a] = owners(db, "A")
     ops = twins(db, bank, a, a, clocks=("00:00:00", "00:00:00"), accts=("8", "8"))
@@ -1129,6 +1166,13 @@ def test_new_encryption_key_does_not_look_like_new_details(db, bank, monkeypatch
     assert live(db)[0].status == "categorized"
 
 
+def test_receiver_that_was_not_named_for_a_while(db, bank):
+    for receiver in ({"inn": OWN_INN, "acct": BOX}, {"inn": OWN_INN}, {"inn": OWN_INN, "acct": CARD}):
+        bank.ops[RS] = [spent("t", "500", receiver=receiver)]
+        go(db, bank)
+    assert live(db)[0].category_id is None
+
+
 OTHER = "4080281000000000" + "5555"
 
 
@@ -1246,3 +1290,47 @@ def test_cancelled_cost_does_not_make_twins_doubtful(db, bank):
     db.commit()
     bank.ops[RS] = [{**o, "operationId": "new" + o["operationId"]} for o in bank.ops[RS]]
     assert go(db, bank)["doubtful"] == 0
+
+
+@pytest.mark.parametrize("step", [0, 1, 2, 3])
+def test_company_changed_at_any_step_of_the_pass(db, bank, monkeypatch, step):
+    bank.ops[RS], bank.ops[OTHER] = [came("a", "100")], [came("c", "200")]
+    go(db, bank)
+    real, seen = bank_sync._same, []
+
+    def then_change(*args, **kw):
+        if len(seen) == step:
+            with session_factory()() as other:
+                another_company(other, bank, OTHER)
+        seen.append(1)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(bank_sync, "_same", then_change)
+    go(db, bank)
+    monkeypatch.setattr(bank_sync, "_same", real)
+    go(db, bank)
+    go(db, bank)
+    assert [t.bank_ref for t in live(db)] == ["c"] and account(db).hidden_at is not None
+
+
+@pytest.mark.parametrize("where", ["_bank_accounts", "_reconcile"])
+def test_company_cannot_change_between_the_check_and_the_write(db, bank, monkeypatch, where):
+    bank.ops[RS] = [came("a", "100")]
+    go(db, bank)
+    real, blocked = getattr(bank_sync, where), []
+
+    def probe(*args, **kw):
+        with session_factory()() as other:
+            other.execute(text("SET lock_timeout = '100ms'"))
+            try:
+                other.execute(text("UPDATE bank_feed SET ledger_at = NULL"))
+            except OperationalError:
+                blocked.append(1)
+            else:
+                blocked.append(0)
+            other.rollback()
+        return real(*args, **kw)
+
+    monkeypatch.setattr(bank_sync, where, probe)
+    go(db, bank)
+    assert blocked and all(blocked)

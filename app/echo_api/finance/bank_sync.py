@@ -72,7 +72,8 @@ def _run(db: Session, transport) -> Counter:
     if row is None or not _due(row, moment):  # новый выбор счетов срок обнуляет
         return counts
     sealed, only = bytes(row.token_enc), row.only
-    _choose(db, only, {a["key"] for a in row.accounts}, moment)
+    if not _choose(db, sealed, only, {a["key"] for a in row.accounts}, moment):
+        return counts
     try:
         api = BankApi(crypto.decrypt(sealed, *bank_income.AAD), transport, time.monotonic() + DEADLINE)
     except crypto.KeyUnavailable:
@@ -149,10 +150,14 @@ def detach(db: Session, keys: set[str]) -> None:
         _switch(db, fin, False, now())
 
 
-def _choose(db: Session, only: Optional[list], listed: set[str], moment: datetime) -> None:
+def _choose(db: Session, sealed: bytes, only: Optional[list], listed: set[str], moment: datetime) -> bool:
     """Скрыть счета, с которых сняли галочку, и вернуть те, на которые поставили. Месяцы снятого счета больше не
     считаются прочитанными: вернут его, и до первого удачного чтения в отчетах «нет выписки», а не полный ноль.
-    listed: счета этого подключения. Скрытый счет не из них принадлежит другой компании и сам не возвращается."""
+    listed: счета этого подключения. Скрытый счет не из них принадлежит другой компании и сам не возвращается.
+    False: токен или выбор уже сменили. Порядок замков как у set_token: подключение, потом счета."""
+    if not _same(db, sealed, only, lock=True):
+        db.rollback()
+        return False
     for fin in _bank_accounts(db):
         picked = bank_income.is_picked(only, fin.bank_key or "") and (fin.hidden_at is None or fin.bank_key in listed)
         if not picked:  # каждый раз: прежний код после отката мог вернуть операции скрытого счета
@@ -160,6 +165,7 @@ def _choose(db: Session, only: Optional[list], listed: set[str], moment: datetim
         if picked != (fin.hidden_at is None):
             _switch(db, fin, picked, moment)
     db.commit()
+    return True
 
 
 def _finish(db: Session, sealed: bytes, only: Optional[list], moment: datetime, error: Optional[str],
@@ -191,7 +197,7 @@ def _currency(account: Account) -> str:
 def _open(db: Session, sealed: bytes, only: Optional[list], accounts: list[Account], moment: datetime) -> bool:
     """Завести новые счета до чтения выписок: счет, который банк не дал прочитать, виден в отчетах без выписок, и они
     неполные. Валюту не поняли: пока рубли, поправит первое чтение. False: токен или выбор счетов уже сменили."""
-    if not _same(db, sealed, only):
+    if not _same(db, sealed, only, lock=True):
         db.rollback()
         return False
     known = set()
@@ -238,7 +244,7 @@ def _account(db: Session, api: BankApi, sealed: bytes, only: Optional[list], acc
     # остаток годится, только если он один и тот же до и после чтения: иначе между запросами прошла операция
     after = {a.number: a.balance for a in api.accounts()}.get(account.number)
     balance = _minor(account.balance) if after == account.balance else None
-    if not _same(db, sealed, only):
+    if not _same(db, sealed, only, lock=True):  # до записи: чужая компания не вернется посреди прохода
         db.rollback()
         return False
     transfer = categories.transfer(db)
@@ -408,7 +414,6 @@ def _renamed(db: Session, fresh: dict[str, Operation], spare: list[FinTransactio
                     break
                 some += more
                 ops = [x for x in ops if x not in more]
-            rows = [t for t in rows if t not in mine]
             if mine:
                 settle(some, mine)
     return pairs, doubtful, len(waiting)
@@ -442,7 +447,7 @@ def _reconcile(db: Session, fin: FinAccount, ops: dict[str, Operation], disputed
     tx = FinTransaction
     window = tx.occurred_on >= start
     rows = {t.dedup_key: t for t in db.scalars(
-        select(tx).where(tx.account_id == fin.id, tx.is_manual.is_(False), or_(tx.dedup_key.in_(ops), window))
+        select(tx).where(tx.account_id == fin.id, tx.is_manual.is_(False), tx.dedup_key.not_like("del:%"), or_(tx.dedup_key.in_(ops), window))
         .order_by(tx.id).with_for_update().execution_options(populate_existing=True))}
     # и удаленные: номер мог смениться, пока операции не было. Строку со спорной суммой не трогаем
     spare = [t for key, t in rows.items() if key not in ops and (t.bank_ref, t.direction) not in disputed]
@@ -468,9 +473,12 @@ def _reconcile(db: Session, fin: FinAccount, ops: dict[str, Operation], disputed
     edge = start if start == LEDGER_FROM else start + EDGE
     numbers = {(op.operation_id[:120], op.direction) for op in ops.values()}
     # тот же номер пришел с другой суммой: прежняя неверна, в какой бы день окна она ни стояла
-    gone = [t for t in lost if t.occurred_on >= edge or t in doubtful or (t.bank_ref, t.direction) in numbers]
+    wrong = [t for t in spare if t.id not in taken and (t in doubtful or (t.bank_ref, t.direction) in numbers)]
+    gone = [t for t in lost if t.occurred_on >= edge or t in wrong]
     for t in gone:
         t.deleted_at = moment
+    for t in wrong:  # решение о ней уже у человека: своего клиента новой похожей операции она отдать не должна
+        t.dedup_key = f"del:{t.id}"
     counts["removed"] = len(gone)
     db.flush()
     if start == LEDGER_FROM:  # прочитано все: остались строки со спорной суммой, второй раз ради них не перечитываем

@@ -218,7 +218,8 @@ class BankApi:
                 continue
             first = found.setdefault(income.operation_id, income)
             if first.amount != income.amount:
-                disputed.setdefault(income.operation_id, [(first.at, first.has_time)]).append((income.at, income.has_time))
+                disputed.setdefault(income.operation_id, [(first.at, first.has_time)]).append(
+                    (income.at, income.has_time))
         for op_id, moments in disputed.items():
             del found[op_id]
             unclear.append(max(moments, key=lambda m: (m[0] is None, m[0] or since)))

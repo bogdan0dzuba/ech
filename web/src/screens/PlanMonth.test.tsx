@@ -181,7 +181,7 @@ describe("План месяца клиента", () => {
     const items = [item("a", { stage: "review", article_id: "art-1", needs_client: true }), item("b")];
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, planView({ items, swap: false }), true)) });
     await screen.findByRole("table", { name: "План месяца" });
-    expect(row("a").textContent).toContain("Статья готова и ждет вашего решения");
+    expect(row("a").textContent).toContain("Статья готова и ждет согласования");
   });
 
   it("путь темы: от темы до опубликованной страницы со ссылками", async () => {

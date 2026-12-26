@@ -134,6 +134,8 @@ export interface Me {
   platform_role: PlatformRole;
   /** Роль в клиенте: подключение, отключение и сайт меняет только owner. */
   membership_role: MembershipRole;
+  /** Согласует статьи и разрешает менять сайт (Issue #1671). Нет поля (старый ответ): решает владелец, см. decides в roles. */
+  decides?: boolean;
   connections: Connection[];
   /** null = сайт еще не указан. */
   site: Site | null;
@@ -1753,6 +1755,8 @@ export interface AdminClientCard {
   /** Строка списка с полями для действий: пауза, срез, slug. */
   row: AdminClient;
   can_rename_slug: boolean;
+  /** Вход клиента в кабинет, который ведет сотрудник (Issue #1671). null: сервер его не назвал. */
+  login: ClientLogin | null;
   owner_state?: OwnerState;
   /** Контакт для связи по клиенту (решение 949): задает админ. null или нет поля: не задан. */
   contacts?: ClientContacts | null;
@@ -1761,6 +1765,12 @@ export interface AdminClientCard {
   /** Ход работы от сайта до вышедших статей и что мешает дальше (client_progress, поручение 18.12). null: не прочитался. */
   progress: ClientProgress | null;
 }
+/** own: клиент сам владеет кабинетом; joined: вошел в кабинет сотрудника; invited и expired: приглашение; none: входа нет. */
+export type ClientLogin =
+  | { status: "own" }
+  | { status: "none"; can_invite: boolean }
+  | { status: "joined"; user_id: string; login: string | null; disabled: boolean; last_activity_at: string | null }
+  | { status: "invited" | "expired"; invite_id: string; login: string | null; expires_at: string; mail_status: ClientInviteMailStatus | null; can_resend: boolean; resend_after: string | null };
 /** done: сделан; blocked: не сделан, а все нужные ему шаги сделаны (он и мешает); wait: ждет другого шага. */
 export type ClientProgressState = "done" | "blocked" | "wait";
 /** client: ждем клиента; team: действие команды Echo AI; system: сделает сервер сам. */
@@ -4905,6 +4915,9 @@ export interface Api {
   activateDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** Пригласить клиента в его готовый кабинет; у кого аккаунт уже есть, получает сайт сразу. */
+  openClientLogin(clientId: string, email: string): Promise<ClientLogin>;
+  closeClientLogin(clientId: string, userId: string): Promise<ClientLogin>;
   /** GET /api/admin/clients/{id}/company-profile (решение 935, раздел 6.6): «О компании» клиента для админа и поддержки. 404 feature_off: не включено для клиента. */
   getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile>;
   /** Контакт для связи по клиенту (решение 949): переданные поля меняются, null стирает. Раздел clients. */

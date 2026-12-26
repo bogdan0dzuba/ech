@@ -24,7 +24,7 @@ export function EditCard({ item, owner, enabled, busy, onAct }: { item: SiteEdit
     <li className="card stack" data-edit={item.id} data-status={item.status}>
       <div className="panel-title">
         <strong>{FIELD[item.field]}{item.old ? ", старая запись сайта" : ""}</strong>
-        <Badge tone={st.tone}>{st.label}</Badge>
+        <Badge tone={st.tone}>{item.status === "proposed" && !owner ? "Ждет согласия" : st.label}</Badge>
       </div>
       <p className="small muted" style={{ margin: 0, overflowWrap: "anywhere" }}>
         {item.post_url}

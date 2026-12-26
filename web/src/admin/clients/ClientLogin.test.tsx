@@ -1,0 +1,114 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { normalizeClientInvite, normalizeClientLogin } from "../../api/client";
+import { ApiProvider } from "../../api/context";
+import { ApiRequestError, type Api, type ClientLogin as Login } from "../../api/types";
+import ClientLogin, { loginCopyText } from "./ClientLogin";
+
+const none: Login = { status: "none", can_invite: true };
+const invited: Extract<Login, { status: "invited" | "expired" }> = { status: "invited", invite_id: "g1", login: "shop@mail.ru", expires_at: "2027-01-09T10:00:00Z", mail_status: "accepted", can_resend: true, resend_after: null };
+const joined: Login = { status: "joined", user_id: "u7", login: "shop@mail.ru", disabled: false, last_activity_at: null };
+
+function show(first: Login, over: Record<string, unknown> = {}) {
+  const api = {
+    openClientLogin: vi.fn().mockResolvedValue(invited), closeClientLogin: vi.fn().mockResolvedValue(none),
+    resendClientInvite: vi.fn().mockResolvedValue(normalizeClientInvite({ id: "g1", email: "shop@mail.ru", status: "invited", expires_at: "2027-01-20T10:00:00Z", mail_status: "accepted", can_resend: false, resend_after: null })),
+    cancelClientInvite: vi.fn().mockResolvedValue(undefined), ...over,
+  };
+  render(<ApiProvider api={api as unknown as Api}><ClientLogin id="c1" site="shop.ru" first={first} /></ApiProvider>);
+  return api;
+}
+const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+const invite = async (email: string) => { await userEvent.type(screen.getByLabelText("Почта клиента"), email); await userEvent.click(button("Пригласить в кабинет")); };
+
+describe("Вход клиента в карточке (Issue #1671)", () => {
+  it("приглашает по почте и показывает, что письмо ушло и кто пока согласует", async () => {
+    const api = show(none);
+    expect(button("Пригласить в кабинет").disabled).toBe(true);
+    await invite(" shop@mail.ru ");
+    expect(api.openClientLogin).toHaveBeenCalledWith("c1", "shop@mail.ru");
+    expect(await screen.findByText("shop@mail.ru")).toBeTruthy();
+    expect(screen.getByText(/приглашение до 09\.01\.2027/)).toBeTruthy();
+    expect(screen.getByText(/Пока клиент не вошел, статьи согласует сотрудник/)).toBeTruthy();
+    expect(screen.queryByLabelText("Почта клиента")).toBeNull();
+  });
+
+  it("аккаунт с этим адресом уже есть: кабинет открыт сразу, без письма", async () => {
+    show(none, { openClientLogin: vi.fn().mockResolvedValue(joined) });
+    await invite("shop@mail.ru");
+    expect(await screen.findByText("Доступ открыт")).toBeTruthy();
+    expect(screen.getByText("еще не заходил")).toBeTruthy();
+  });
+
+  it.each([
+    ["staff_account", /адрес сотрудника Echo AI/], ["invited_elsewhere", /уже приглашен в другой проект/], ["account_disabled", /отключен/],
+    ["client_owns", /сам владеет/], ["already_joined", /уже вошел/], ["project_unavailable", /пригласить нельзя/],
+  ])("отказ %s назван, введенный адрес остается", async (code, said) => {
+    show(none, { openClientLogin: vi.fn().mockRejectedValue(new ApiRequestError(code, 409)) });
+    await invite("shop@mail.ru");
+    expect((await screen.findByRole("alert")).textContent).toMatch(said);
+    expect((screen.getByLabelText("Почта клиента") as HTMLInputElement).value).toBe("shop@mail.ru");
+  });
+
+  it("повторное письмо и отмена идут по номеру приглашения", async () => {
+    const api = show(invited);
+    await userEvent.click(button("Отправить заново"));
+    expect(api.resendClientInvite).toHaveBeenCalledWith("g1");
+    expect(await screen.findByText(/приглашение до 20\.01\.2027/)).toBeTruthy();
+    expect(button("Отправить заново").disabled).toBe(true); // письма кончились
+    expect(screen.getByText(/передайте текст сами/)).toBeTruthy();
+    await userEvent.click(button("Отменить приглашение"));
+    expect(api.cancelClientInvite).toHaveBeenCalledWith("g1");
+    expect(await screen.findByLabelText("Почта клиента")).toBeTruthy();
+  });
+
+  it("рано повторять письмо: кнопка ждет; истекшее приглашение не копируют", () => {
+    show({ ...invited, status: "expired", resend_after: new Date(Date.now() + 5 * 60_000).toISOString() });
+    expect(button("Отправить заново").disabled).toBe(true);
+    expect(screen.getByText(/приглашение истекло/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Скопировать текст" })).toBeNull();
+  });
+
+  it("текст для клиента называет сайт, адрес и срок", () => {
+    const text = loginCopyText("shop.ru", invited, "https://app.example/login");
+    for (const part of ["shop.ru", "https://app.example/login", "shop@mail.ru", "09.01.2027"]) expect(text).toContain(part);
+  });
+
+  it("закрыть вход: после вопроса и именно тому, кого видит сотрудник; сбой не меняет экран", async () => {
+    const api = show(joined, { closeClientLogin: vi.fn().mockRejectedValueOnce(new ApiRequestError("not_found", 404)).mockResolvedValue(none) });
+    await userEvent.click(button("Закрыть вход"));
+    expect(api.closeClientLogin).not.toHaveBeenCalled();
+    expect(screen.getByText(/Разрешения менять сайт, которые дал клиент, перестанут действовать/)).toBeTruthy();
+    await userEvent.click(button("Нет"));
+    await userEvent.click(button("Закрыть вход"));
+    await userEvent.click(button("Да, закрыть вход"));
+    expect(api.closeClientLogin).toHaveBeenCalledWith("c1", "u7");
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText("Доступ открыт")).toBeTruthy();
+    await userEvent.click(button("Да, закрыть вход"));
+    expect(await screen.findByLabelText("Почта клиента")).toBeTruthy();
+  });
+
+  it("отключенный аккаунт: согласует снова сотрудник; пригласить нельзя: форма не показана", () => {
+    show({ ...joined, disabled: true } as Login);
+    expect(screen.getByText("Аккаунт отключен")).toBeTruthy();
+    expect(screen.getByText(/статьи согласует сотрудник/)).toBeTruthy();
+    show({ status: "none", can_invite: false });
+    expect(screen.queryByLabelText("Почта клиента")).toBeNull();
+  });
+
+  it("клиент сам владелец: блока нет", () => {
+    show({ status: "own" });
+    expect(document.querySelector("[data-login]")).toBeNull();
+  });
+});
+
+describe("ответ сервера о входе клиента", () => {
+  it("незнакомое и неполное это «нет данных», а не «пригласить»", () => {
+    for (const raw of [undefined, null, "own", [], {}, { status: "new" }, { status: "joined" }, { status: "invited" }]) expect(normalizeClientLogin(raw)).toBeNull();
+    expect(normalizeClientLogin({ status: "none" })).toEqual({ status: "none", can_invite: false });
+    expect(normalizeClientLogin({ ...invited, mail_status: "odd" })).toEqual({ ...invited, mail_status: null });
+    expect(normalizeClientLogin(joined)).toEqual(joined);
+  });
+});

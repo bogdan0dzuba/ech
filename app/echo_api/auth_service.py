@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, alerts, mfa
+from echo_api import access, alerts, client_seat, mfa
 from echo_api import yandex_oauth as y
 from echo_api.config import CONSENT_KINDS, Settings
 from echo_api.database import Base, session_factory
@@ -142,12 +142,23 @@ def _record_consents(db: Session, user: AppUser, version: str):
             db.add(Consent(user_id=user.id, kind=kind, version=version))
 
 
+def _first_project(db: Session, user: AppUser, target: Client | None, name: str) -> None:
+    """Новый человек владеет своим проектом. Проект, который ведет сотрудник, свой кабинет не заводит: место в нем
+    дает приглашение (client_seat.take в _finish_login)."""
+    client = target or Client(name=name, slug=_new_slug(db))
+    seat = target is not None and client_seat.owned(db, target.id)
+    db.add_all([user, client])
+    db.flush()
+    if not seat:
+        db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
+
+
 def _finish_login(db, user, created, target):
     """Исключение для сотрудника действительно, только если роль фактически выдана до фиксации входа."""
     from echo_api.work_access import enforcing
 
     invited = access.apply_on_login(db, user, created)
-    if created and user.platform_role == "client" and enforcing():
+    if created and user.platform_role == "client" and (enforcing() or target is not None):
         # Приглашение могло истечь между проверкой и погашением. Незаконченный вход откатываем целиком.
         if target is None or not db.scalar(select(AccessGrant.id).where(
                 AccessGrant.kind == "client_invite", AccessGrant.used_by == user.id,
@@ -172,10 +183,7 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
             user = AppUser(yandex_uid=info.uid, yandex_login=info.login, display_name=info.display_name)
             # владелец платформы получает такой же клиент, как любой человек: Echo AI и Лида это его обычные проекты
             # (решение 99, Issue #440), особого клиента и сайта при входе нет
-            client = target or Client(name=info.display_name, slug=_new_slug(db))
-            db.add_all([user, client])
-            db.flush()
-            db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
+            _first_project(db, user, target, info.display_name)
         elif user.disabled_at is not None:
             raise AuthError("disabled")
         user.yandex_login, user.display_name, user.last_login_at = info.login, info.display_name, now()
@@ -219,10 +227,7 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
                 raise AuthError("signup_closed")
             name = _name_from_email(email)
             user = AppUser(email=email, email_verified_at=now(), display_name=name)
-            client = target or Client(name=name, slug=_new_slug(db))
-            db.add_all([user, client])
-            db.flush()
-            db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
+            _first_project(db, user, target, name)
             created = True
         elif user.disabled_at is not None:
             raise AuthError("disabled")

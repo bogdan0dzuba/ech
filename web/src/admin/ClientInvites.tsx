@@ -302,7 +302,7 @@ function InviteRow({ inv, busy, onResend, onCancel }: { inv: ClientInvite; busy:
       </td>
       <td data-label="Действия">
         {inv.status === "registered" ? (
-          <span className="xs muted">Дальше клиент подключает сайт сам</span>
+          <span className="xs muted">Клиент вошел в кабинет</span>
         ) : asking ? (
           <span className="stack">
             <span className="xs">Отменить приглашение? Регистрация для этого адреса закроется.</span>

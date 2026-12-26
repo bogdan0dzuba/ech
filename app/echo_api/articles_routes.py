@@ -23,7 +23,7 @@ from echo_api import (
     service_package,
     work_access,
 )
-from echo_api.api_routes import Current, current, owner
+from echo_api.api_routes import Current, current, decider, owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
 from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
@@ -413,9 +413,9 @@ class AutoAccept(BaseModel):
 
 
 @router.put("/auto-accept")
-def put_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Владелец проекта берет согласование статей на себя или отдает его системе. Выключенное сотрудником он включить не
-    может. Уже начатую отправку выключение не отменяет."""
+def put_auto_accept(body: AutoAccept, cur: Current = Depends(decider), db: Session = Depends(get_db)):
+    """Тот, кто согласует статьи (client_seat), берет их на себя или отдает системе. Выключенное сотрудником он включить
+    не может. Уже начатую отправку выключение не отменяет."""
     # строка человека первой: журнал ссылается на нее, порядок общий (db_locks). Только KEY SHARE: решение по статье
     # держит блокировку клиента и тоже пишет журнал с этим человеком
     person_first(db, cur.user.id)
@@ -470,8 +470,8 @@ class Decision(BaseModel):
 
 
 @router.post("/{article_id}/decision")
-def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Согласовать, попросить правки или отклонить. Ответ: карточка статьи. Решение владельца клиента."""
+def decide(article_id: str, body: Decision, cur: Current = Depends(decider), db: Session = Depends(get_db)):
+    """Согласовать, попросить правки или отклонить. Ответ: карточка статьи. Решает клиент, а до его входа сотрудник."""
     if not body.content_sha256:
         return _error("version_required", 400)  # решение только по версии, которую клиент видел
     comment = (body.comment or "").strip()

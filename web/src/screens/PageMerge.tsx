@@ -4,7 +4,7 @@ import { ApiRequestError, type PageMergeBatch, type PageMergeItem, type PageMerg
 import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { PAGE_MERGE_LABEL, PAGE_MERGE_STATUS, PAGE_MERGE_TERMS, PAGE_MERGE_VERSION, pageMergeBusy, pageMergeError, pageMergeReason, parseMergeRows } from "../pageMerge";
-import { isOwner } from "../roles";
+import { clientDecides, decides, isOwner } from "../roles";
 import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
 import { fmtValue } from "./analyticsModel";
@@ -158,6 +158,27 @@ function Consent({ state, onState }: { state: PageMergeState; onState: (s: PageM
   );
 }
 
+/** Разрешение для клиента в кабинете, который ведет сотрудник: самого списка страниц он не видит (Issue #1671). */
+export function PageMergeAsk({ first }: { first: PageMergeState }) {
+  const api = useApi();
+  const [state, setState] = useState(first);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const off = async () => {
+    setBusy(true); setProblem(null);
+    try { setState(await api.setPageMergePermission(false)); } catch (e) { setProblem(pageMergeError(e)); }
+    setBusy(false);
+  };
+  if (!state.enabled) return <Consent state={state} onState={setState} />;
+  return (
+    <div className="stack" data-role="merge-permission">
+      <p className="small">Объединение слабых страниц разрешено: список согласует ваш менеджер Echo AI.</p>
+      <div><button type="button" className="btn sm" disabled={busy} onClick={() => void off()}>Выключить объединение страниц</button></div>
+      {problem && <p className="small" role="alert">{problem}</p>}
+    </div>
+  );
+}
+
 /**
  * «Объединение страниц» (Issue #1359, этап 3): слабые страницы уходят с сайта с переадресацией на сильные или без нее.
  * staff: сотрудник в карточке клиента. Действует, только пока это разрешил нынешний владелец; разрешение включает не он.
@@ -180,6 +201,7 @@ function Body({ first, staff }: { first: PageMergeState; staff: boolean }) {
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
   const owner = staff || (me !== null && isOwner(me) && !me.support);
+  const may = me !== null && decides(me);
   const [s, setS] = useState(first);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -217,7 +239,7 @@ function Body({ first, staff }: { first: PageMergeState; staff: boolean }) {
       <p className="small">Слабая страница уходит с сайта, а ее адрес постоянно ведет на сильную. Список согласует человек один раз, дальше страницы уходят на сайт частями, каждую часть проверяем на живом сайте.</p>
       {blocked && <p className="small" role="status">{blocked}</p>}
       <SiteReachNote reach={s.reach} what="merges" />
-      {s.available && !s.enabled && (staff ? <p className="small" role="status">Владелец проекта еще не разрешил объединение страниц. Включить его может владелец с ролью сотрудника Echo AI: «Аналитика», «Страницы и статьи», «Инструменты команды».</p> : owner ? <Consent state={s} onState={setS} /> : <p className="small">Разрешить объединение страниц может владелец проекта.</p>)}
+      {s.available && !s.enabled && (staff ? <p className="small" role="status">Владелец проекта еще не разрешил объединение страниц. Клиент, который вошел в кабинет сотрудника, включает его в «Подключениях». Пока клиент не вошел, это делает сам сотрудник: «Аналитика», «Страницы и статьи», «Инструменты команды».</p> : may ? <Consent state={s} onState={setS} /> : <p className="small">{me !== null && clientDecides(me) ? "Разрешить объединение страниц может только клиент: он вошел в кабинет и увидит просьбу в «Подключениях»." : "Разрешить объединение страниц может владелец проекта."}</p>)}
       {can && <Form state={s} onState={(next) => { polls.current = 0; setS(next); }} />}
       {problem && <p className="small" role="alert">{problem}</p>}
       {s.paused && (

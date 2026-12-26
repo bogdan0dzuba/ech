@@ -136,6 +136,8 @@ CLIENTS = {("/api/admin/clients", "GET"),
            ("/api/admin/clients/{client_id}/test", "POST"),  # метка «тестовый проект»: раздел «clients»
            ("/api/admin/clients/{client_id}/archive", "POST"),  # архив списка клиентов: раздел «clients»
            ("/api/admin/clients/{client_id}/contacts", "PUT"),  # контакт клиента: раздел «clients» (решение 949)
+           ("/api/admin/clients/{client_id}/login", "POST"),  # вход клиента в кабинет сотрудника (Issue #1671)
+           ("/api/admin/clients/{client_id}/login/{user_id}", "DELETE"),
            ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
            ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
            ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)

@@ -29,6 +29,7 @@ from echo_api import (
     access_providers,
     client_overview,
     client_progress,
+    client_seat,
     client_slug,
     projects,
     service_hold,
@@ -296,8 +297,9 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("act", "publish_" + publish, "me", reason="dns_pending" if facts.get("dns") else None)
     if facts["brief"]:
         return step("act", facts["brief"], "me")
-    if articles["in_review"] and facts["access"] == "ok":  # раньше пакета: остаток закончившегося выходит без доплаты
-        return step("act", "review_articles", "me", count=articles["in_review"])
+    review = articles["in_review"] and facts["access"] == "ok"
+    if review and facts["reviewer"] != "seat":  # раньше пакета: остаток закончившегося выходит без доплаты
+        return step("act", "review_articles", facts["reviewer"], count=articles["in_review"])
     if facts["package"] != "ok":
         return step(ours, facts["package"], "team")
     if publish == "developer_pending":
@@ -306,6 +308,8 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("act", code, "me", reason=analytics["reason"])
     if code == "check_counter":
         return step("act", "check_counter", "me")
+    if review:  # согласует вошедший клиент (client_seat): это ожидание, дела сотрудника раньше него
+        return step("wait", "review_articles", "seat", count=articles["in_review"])
     if facts["merge"]:  # статья отправлена, ее слияние или сборка на стороне сайта клиента
         return step("wait", "wait_merge", "client")
     if facts["counts"]["index_wait"]:  # PR открыт, но держим его мы: запрет новых статей (решение 1344)
@@ -357,8 +361,8 @@ def _gaps(facts: dict, code: str) -> list[dict]:
         return []
     count = facts["counts"]["articles"]["in_review"]
     out = [{"code": facts["brief"], "who": "me"}] if facts["brief"] else []
-    if count and facts["access"] == "ok":
-        out.append({"code": "review_articles", "who": "me", "count": count})
+    if count and facts["access"] == "ok" and facts["reviewer"] != "seat":  # после входа клиента статьи согласует он
+        out.append({"code": "review_articles", "who": facts["reviewer"], "count": count})
     return [g for g in out if g["code"] != code]
 
 
@@ -415,6 +419,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
     links, holds = _links(db, sites) if staff else {}, _holds(db, clients)
     no_google = _google_missing(db, sites) if staff else set()
     unsettled = _google_unsettled(db, sites) if staff else set()
+    seats = client_seat.people(db, ids)
     out = []
     for cid in ids:
         client, info, count = clients[cid], infos[cid], counts[cid]
@@ -430,19 +435,29 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
             "brief": _brief(db, cid, briefs.get(cid)),
             "package": _package(plan, own_limit, access, informed), "access": access,
             "starts": plan and plan["started_on"],
+            # статьи согласует этот человек (me), вошедший клиент сотрудника (seat) или владелец своего кабинета
+            "reviewer": "me" if user.id in seats.get(cid, ()) else "seat" if cid in seats
+            else "me" if cid in owned else "client",
         }
         group, step = _next(facts, staff)
         # недостающий код на сайте подождет: аналитика уже есть, а готовая статья стоит
         later = step["code"] == "site_setup" and not analytics.get("urgent")
-        if step["code"] == "ok" or step["code"] in _SYSTEM or later:
+        asked = step["code"] == "review_articles" and step["who"] == "seat"  # ждем клиента, но свои дела важнее
+        if step["code"] == "ok" or step["code"] in _SYSTEM or later or asked:
             queue = _queue(db, client, publish, publisher, "act" if staff else "run")
             # ожидание данных важнее обещания «выйдет такого-то числа», но не важнее остановленной публикации
             if queue and (step["code"] == "ok" or queue[1]["code"] in ("manual_ready", "queue_stopped")):
                 group, step = queue
         # план месяца согласует система; если владелец взял это на себя, без него следующие статьи не напишут
-        before = _PLAN_AFTER + (("site_setup",) if later else ())
+        before = _PLAN_AFTER + (("site_setup",) if later else ()) + (("review_articles",) if asked else ())
         if step["code"] in before and strategy_service.awaits_approval(db, cid):
             group, step = "act", {"code": "approve_plan", "who": "me"}
+        if user.id in seats.get(cid, ()):  # сайт ведет сотрудник: у вошедшего клиента одно дело, согласовать статьи
+            if count["articles"]["in_review"] and access == "ok" and not facts["hold"]:
+                group, step = "act", {"code": "review_articles", "who": "me", "count": count["articles"]["in_review"]}
+            elif step["who"] == "me":  # остановку не прячем, но снимает ее сотрудник
+                group, step = (group, {**step, "who": "team"}) if group == "stopped" else (
+                    "run", {"code": "managed", "who": "team"})
         google = _google(sources)
         if step["code"] == "ok" and google == "off" and cid in no_google:
             step = {**step, "reason": "google_missing"}

@@ -8,14 +8,14 @@ import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYand
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
 import { setupLeads, setupMatters } from "../setupLead";
 import { useNextStep } from "./nextStep";
-import { type ArticlesLoad, headline, calmText, needFromNext, needFromYou, publishNotes, PUBLISHING_SETUP_NOTE, STEP_LINKS } from "../overview";
+import { type ArticlesLoad, headline, calmText, needFromNext, needFromYou, needReview, publishNotes, PUBLISHING_SETUP_NOTE, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText, githubConnectErrorText } from "../errors";
 import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { needsDecision } from "../ui/status";
-import { isOwner, isTeam, readOnly } from "../roles";
+import { decides, isOwner, isSeat, isTeam, readOnly } from "../roles";
 import { launchMode, launchProgress, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
 import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
@@ -224,19 +224,21 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     return v && st.state !== "not_offered" && st.state !== "skipped" ? connBadge(v) : STATE_LABEL[st.state];
   };
   const pending = briefLoading || setup?.status === "loading" || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading" || pc.status === "loading"));
-  const canDecide = isOwner(me) && !me.support;
-  const firstSite = !me.site && canDecide;
+  const owner = isOwner(me) && !me.support;
+  const canDecide = decides(me);
+  const seat = isSeat(me); // кабинет ведет сотрудник: от клиента нужно только согласие
+  const firstSite = !me.site && owner;
   // Сотруднику дело называет сервер, то же, что в «Моих сайтах» и в «Подключениях»; клиенту и при сбое решает экран.
   const fromNext = needFromNext(next);
-  const suggested = fromNext === undefined ? needFromYou(steps, articles, pending, canDecide, me.site?.url) : fromNext;
+  const suggested = seat ? needReview(articles) : fromNext === undefined ? needFromYou(steps, articles, pending, canDecide, me.site?.url) : fromNext;
   // Адрес уже запрашиваем отдельной кнопкой в начале обзора.
   const need = firstSite && suggested && suggested !== "loading" && (suggested.stepId === "site" || suggested.code === "add_site") ? null : suggested;
   const sum = connectionsSummary(me, views);
-  const mode = launchMode(steps, pending);
+  const mode = seat ? "line" : launchMode(steps, pending);
   const progress = launchProgress(steps);
   // Сайт отключен: работа стоит, просить нечего. О паузе и «Включить сайт» говорит плашка на всех экранах (№1206, замечание 41)
   const off = useSiteOff();
-  const head = off ? "" : headline(steps, articles, pending);
+  const head = off ? "" : seat ? "Подключения и настройку ведет ваш менеджер Echo AI." : headline(steps, articles, pending);
   const host = decodeHost(siteHost(me.site?.url) ?? "") || null;
   const support = Boolean(me.support);
   // Google в числах Главной: экран Google есть и Search Console предлагается или уже выдана (иначе тупик «подключите» без кнопки).
@@ -278,21 +280,21 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   // «Нужно от вас» одним блоком (аудит #865: одно и то же не повторяется в трех местах): шаг запуска или статьи (need),
   // цели-заявки из блока выводов (решение 871, DO-2; переподключение DO-1 уже есть в шагах), правки, ждущие согласия.
   const extra: { key: string; title: string; note: string; link: string; linkText: string }[] = [];
-  if (insights.status === "ready") {
+  if (insights.status === "ready" && !seat) {
     for (const a of insights.data.actions.filter((x) => x.kind === "client" && x.code === "lead_goals").slice(0, 1)) {
       extra.push({ key: a.code, title: "Отметьте цели-заявки", note: a.text, link: a.link ?? "/settings#lead-goals", linkText: a.link_text ?? "Открыть" });
     }
   }
   // Пока сервер повторяет проверку сам, человека не беспокоим; повторы кончились: открыть сайт и запустить проверку может только он (№1206, замечание 33)
-  const siteRun = useBlock(() => api.getSitePlan(), [api], Boolean(me.site) && canDecide);
+  const siteRun = useBlock(() => api.getSitePlan(), [api], Boolean(me.site) && owner);
   const gaveUp = siteRun.status === "ready" ? siteGaveUp(siteRun.data) : null;
   if (gaveUp !== null && need !== "loading" && need?.link !== "/plan") extra.push({ key: "site_check", title: "Проверить сайт не удалось", note: `Причина: ${midSentence(gaveUp).replace(/[.!?]$/, "")}. Убедитесь, что сайт открывается, и запустите проверку заново.`, link: "/plan", linkText: "К проверке сайта" });
-  if (canDecide && res && res.planned.edits_waiting > 0) {
+  if (owner && res && res.planned.edits_waiting > 0) {
     const n = res.planned.edits_waiting;
     extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
   }
   // Сервер сначала просит доступы: готовая статья, которая из-за площадки не выйдет, остается отдельной строкой.
-  const stuck = need !== "loading" && fromNext !== undefined && !["publish_action_required", "publish_error"].includes(need?.code ?? "") ? needFromYou([], articles, false, canDecide, me.site?.url) : null;
+  const stuck = !seat && need !== "loading" && fromNext !== undefined && !["publish_action_required", "publish_error"].includes(need?.code ?? "") ? needFromYou([], articles, false, canDecide, me.site?.url) : null;
   if (stuck && stuck !== "loading" && stuck.kind === "blocked") extra.push({ key: "blocked", title: stuck.title, note: stuck.note, link: stuck.link, linkText: stuck.linkText });
   // Статьи на согласовании не прячутся в раскрытии: если первым действием стоит другое, они идут отдельной строкой.
   const inReview = articles.status === "ready" ? articles.data.filter(needsDecision).length : 0;
@@ -300,7 +302,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     extra.push({ key: "review", title: `Статьи ждут вашего решения: ${inReview}`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" });
   }
   // План тем без согласования не дает писать статьи: когда согласует клиент (не система, решение 1267), это его действие и оно не прячется в раскрытии.
-  const strategy = useBlock(() => api.getStrategy(), [api], Boolean(me.site) && canDecide);
+  const strategy = useBlock(() => api.getStrategy(), [api], Boolean(me.site) && owner);
   const planSaid = need !== "loading" && need?.code === "approve_plan";
   const plan = strategy.status === "ready" ? planSummary(strategy.data) : null;
   const unapproved = strategy.status === "ready" && strategy.data.auto_approve !== true && strategy.data.strategy && !strategy.data.strategy.approved;
@@ -313,8 +315,8 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const pub = useBlock(() => api.getPublishing(), [api], Boolean(me.site) && !support);
   const stop = stopReason({ siteOff: false, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : undefined, reasons: undefined });
   const stopNote = stop && ["publishing_paused", "publishing_paused_client", "publisher_hold", "publisher_off"].includes(stop) ? nextFact(null, "", stop).note : null;
-  const notes = pending || articles.status === "loading" ? [] : publishNotes(steps, articles);
-  const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading" && !(canDecide && me.site && (strategy.status === "loading" || siteRun.status === "loading"));
+  const notes = seat || pending || articles.status === "loading" ? [] : publishNotes(steps, articles);
+  const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading" && !(owner && me.site && (strategy.status === "loading" || siteRun.status === "loading"));
   // выводы или сводка не ответили: нужно ли что-то от клиента, неизвестно (нет данных), «ничего не нужно» не пишем
   const needFailed = needResolved && (insights.status === "error" || results.status === "error" || strategy.status === "error" || siteRun.status === "error");
   const needCount = needResolved && !needFailed ? (need ? 1 : 0) + extra.length : null;
@@ -546,7 +548,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         ) : (
           <Section title="Работа и результаты">
             <p className="small muted" data-testid="results-no-site">
-              Укажите сайт, чтобы здесь появились показатели визитов и заявок при наличии данных. <Link to="/connect?step=site">Указать сайт</Link>
+              {seat ? "Показатели появятся, когда ваш менеджер укажет сайт." : <>Укажите сайт, чтобы здесь появились показатели визитов и заявок при наличии данных. <Link to="/connect?step=site">Указать сайт</Link></>}
             </p>
           </Section>
         )}
@@ -556,7 +558,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           resultsFailed={results.status === "error"}
           resultsLoading={results.status === "loading" && !res}
           waiting={articles.status === "ready" ? articles.data.filter(needsDecision).length : articles.status === "failed" ? null : "loading"}
-          edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
+          edits={!me.site || canDecide !== owner ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
           periodLabel={PERIOD_LABEL[period]}
           siteOff={Boolean(me.client.site_off)}
           connection={!me.site ? undefined : pc.status === "loading" ? "loading" : pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : null}

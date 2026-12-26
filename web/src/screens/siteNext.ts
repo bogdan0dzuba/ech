@@ -140,9 +140,10 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     no_access: () => staff ? tariffStep(me, "Работы стоят: у проекта нет допуска", "Проверить тариф", card) : { text: "Работы приостановлены, свяжитесь с менеджером" },
     approve_plan: () => ({ text: "План статей на месяц ждет согласования", action: { label: "Открыть план", to: "/strategy" } }),
     review_articles: () => ({
-      text: count ? `${plural(count, "статья", "статьи", "статей")} на согласовании` : "Статьи на согласовании",
-      action: { label: "Согласовать", to: "/articles" },
+      text: `${count ? `${plural(count, "статья", "статьи", "статей")} на согласовании` : "Статьи на согласовании"}${who === "seat" ? " у клиента" : ""}`,
+      action: { label: who === "seat" ? "Посмотреть" : "Согласовать", to: "/articles" },
     }),
+    managed: () => ({ text: "Подключения и настройку ведет ваш менеджер" }),
     package_ended: () => staff ? tariffStep(me, "Тариф закончился", "Продлить", card) : { text: "Срок тарифа закончился, свяжитесь с менеджером" },
     renew_package: () => tariffStep(me, (site.package?.days_left ?? 1) > 0 ? "Тариф скоро закончится" : "Тариф закончился", "Продлить", card),
     manual_ready: () => ({ text: "Статья готова, ее нужно выложить на сайт", action: { label: "Открыть статьи", to: "/articles" } }),
@@ -170,10 +171,10 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
         : { text: "Все работает" },
   };
   const usual = Object.prototype.hasOwnProperty.call(steps, code) ? steps[code]() : { text: "Нет данных о следующем шаге" };
-  const broken = brokenService(site);
+  const broken = code === "managed" ? undefined : brokenService(site); // клиенту чинить нечего: сайт ведет сотрудник (Issue #1671)
   const step: SiteStep = broken ? { text: `${broken.name}: нужно действие${code === "ok" ? "" : `. ${usual.text}`}`, action: { label: "Проверить", to: broken.to } } : usual;
-  // Менять подключения и согласовывать может только владелец проекта: участнику остается текст.
-  return project.role === "owner" || step.action?.account ? step : { text: step.text };
+  // Менять подключения может только владелец проекта: участнику остается текст. Согласует тот, кого назвал сервер.
+  return project.role === "owner" || (code === "review_articles" && who === "me") || step.action?.account ? step : { text: step.text };
 }
 
 /** Тариф строкой: название и до какого дня. `warn`: пора продлевать или уже закончился. */

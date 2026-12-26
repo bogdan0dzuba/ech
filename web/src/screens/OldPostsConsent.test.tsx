@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -10,9 +10,9 @@ import { OldPostsConsent } from "./OldPostsConsent";
 const off = { open: true, enabled: false, allowed: false, auto: false };
 const on = { open: true, enabled: true, allowed: true, auto: true };
 
-function show(first: SiteEditState, setOldPosts = vi.fn(async (enabled: boolean) => demoOldPosts({ old: enabled ? on : off }))) {
+function show(first: SiteEditState, setOldPosts = vi.fn(async (enabled: boolean) => demoOldPosts({ old: enabled ? on : off })), may?: boolean) {
   const getSiteEdit = vi.fn(async () => first);
-  render(<MemoryRouter><ApiProvider api={{ getSiteEdit, setOldPosts } as unknown as Api}><OldPostsConsent /></ApiProvider></MemoryRouter>);
+  render(<MemoryRouter><ApiProvider api={{ getSiteEdit, setOldPosts } as unknown as Api}><OldPostsConsent may={may} /></ApiProvider></MemoryRouter>);
   return { getSiteEdit, setOldPosts };
 }
 
@@ -27,6 +27,16 @@ describe("Разрешение на старые записи", () => {
     await waitFor(() => expect(setOldPosts).toHaveBeenCalledWith(true, { version: OLD_POSTS_VERSION, site: "https://example.ru" }));
     fireEvent.click(await screen.findByRole("button", { name: "Выключить правку старых записей" }));
     await waitFor(() => expect(setOldPosts).toHaveBeenLastCalledWith(false, undefined));
+  });
+
+  it("клиент вошел в кабинет: сотрудник может только выключить (Issue #1671)", async () => {
+    show(demoOldPosts({ old: off }), undefined, false);
+    expect(await screen.findByText(/правку старых записей может только клиент/)).toBeTruthy();
+    expect(screen.queryByText("Разрешить правку старых записей")).toBeNull();
+    cleanup();
+    const { setOldPosts } = show(demoOldPosts({ old: { ...on, auto: false } }), undefined, false);
+    fireEvent.click(await screen.findByRole("button", { name: "Выключить правку старых записей" }));
+    await waitFor(() => expect(setOldPosts).toHaveBeenCalledWith(false, undefined));
   });
 
   it("доступ старые записи не открывает: клиенту ничего не показываем", async () => {

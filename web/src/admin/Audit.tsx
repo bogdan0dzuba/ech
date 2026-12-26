@@ -8,7 +8,9 @@ import { aiKeyErrorText, fmtDateTime, isAdminOnly, isSectionClosed } from "./aiK
 /** Понятные названия действий. Незнакомое действие показываем как есть: журнал не прячет записи. */
 export const ACTION_LABEL: Record<string, string> = {
   "client.prepare": "Создана карточка для оплаты",
-  "client.invite_link": "Приглашение связано с оплаченной карточкой",
+  "client.invite_link": "Приглашение связано с карточкой клиента",
+  "client.login_opened": "Клиенту открыт вход в кабинет",
+  "client.login_closed": "Клиенту закрыт вход в кабинет",
   "client.test": "Изменена метка «Тест» у проекта",
   "client.archive": "Проект убран в архив или возвращен",
   "client.hidden": "Проект скрыт от администраторов или показан",
@@ -201,7 +203,7 @@ const DETAIL_LABEL: Record<string, string> = {
   entered_before: "была внесена вручную", other_project_confirmed: "похожая оплата другого сайта подтверждена", transaction_id: "номер операции",
   rows: "строк", rows_new: "новых строк", rows_removed: "удалено строк", errors: "ошибок", count: "количество", company: "компания", site: "сайт", plan: "тариф",
   key_changed: "ключ заменен", is_primary: "основной", was_primary: "был основным", bot: "бот", ok: "успешно", version: "версия", package: "номер тарифа", outcome: "решение", decision: "решение", min_share: "нужная доля в поиске",
-  client: "номер клиента", client_id: "номер клиента", topics: "тем", files: "файлы", articles_per_month: "статей в месяц", system: "нейросеть", direction: "куда изменен", route: "страница", enabled: "включено", webhook_deleted: "связь с Telegram снята",
+  client: "номер клиента", client_id: "номер клиента", user_id: "номер человека", seat: "готовый кабинет", topics: "тем", files: "файлы", articles_per_month: "статей в месяц", system: "нейросеть", direction: "куда изменен", route: "страница", enabled: "включено", webhook_deleted: "связь с Telegram снята",
 };
 const SECTION_VALUE: Record<string, string> = {
   clients: "клиенты", articles: "статьи", ai_keys: "ключи ИИ", service_packages: "тарифы и автопубликация", tariffs: "создание тарифов", finance: "ДДС и финансы", finance_view: "прибыль и счет Echo AI", receipts: "поступления", api: "API и интеграции",

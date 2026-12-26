@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { ArticleStatus, ArticleSummary } from "../api/types";
 import { useSessionOptional } from "../auth/session";
-import { isOwner } from "../roles";
+import { clientDecides as clientReviews, decides, isSeat } from "../roles";
 import { errorText } from "../errors";
 import { articleSiteNote } from "../repoAccess";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
@@ -98,7 +98,8 @@ export default function Articles() {
   const mine = items.filter(needsDecision);
   const waiting = mine.length;
   const hold = session?.state.status === "ready" ? promotionHold(session.state.me) : null;
-  const canDecide = session?.state.status === "ready" && isOwner(session.state.me) && !session.state.me.support;
+  const canDecide = session?.state.status === "ready" && decides(session.state.me);
+  const byClient = session?.state.status === "ready" && clientReviews(session.state.me);
   const autoOn = auto.status === "ready" && auto.data?.enabled === true;
   const canEnable = auto.status === "ready" && auto.data?.can_enable === true;
   const clientDecides = canEnable || (auto.status === "ready" && auto.data?.turned_off === true);
@@ -125,12 +126,12 @@ export default function Articles() {
     : waiting > 0
         ? canDecide
           ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения.${clientDecides ? " Без вашего согласия ничего не публикуется." : ""}`
-          : `${plural(waiting, "статья", "статьи", "статей")} на согласовании у владельца проекта.`
+          : `${plural(waiting, "статья", "статьи", "статей")} на согласовании у ${byClient ? "клиента" : "владельца проекта"}.`
         : autoOn ? "Статьи выходят на сайт сами после проверки."
         : canDecide ? "Вы утверждаете статью, потом она выходит по расписанию." : "Здесь видны статьи и их статусы.";
   return (
     <>
-      {!hold && <BlogStatusLine />}
+      {!hold && !(session?.state.status === "ready" && isSeat(session.state.me)) && <BlogStatusLine />}
       <PageHead title={drafts ? "Черновики" : "Статьи на согласовании и в работе"} />
       {!drafts && <section className="article-bar" aria-label="Согласование статей">
         <p>{sub}</p>

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from echo_api import (
     access,
     account_switch,
+    client_seat,
     client_slug,
     connections,
     crypto,
@@ -224,6 +225,20 @@ def owner(cur: Current = Depends(current)) -> Current:
     return cur
 
 
+def decider(cur: Current = Depends(current), db: Session = Depends(get_db)) -> Current:
+    """Согласие клиента: статьи и разрешение менять его сайт. Пока клиент не вошел в кабинет, который завел сотрудник,
+    решает сотрудник, после входа только клиент (client_seat)."""
+    if not client_seat.decides(db, cur.user, cur.role, cur.client.id):
+        raise HTTPException(403, "client_decides" if cur.role == "owner" else "owner_only")
+    return cur
+
+
+def permits(on: bool, cur: Current, db: Session) -> None:
+    """Разрешение менять сайт: включает тот, кто решает (decider), выключить может и ведущий сотрудник."""
+    if on or cur.role != "owner":
+        decider(cur, db)
+
+
 def _site_view(site, db=None):
     if site is None:
         return None
@@ -282,6 +297,8 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         # второй фактор админа (Issue #64, решение 93): null у клиента, off (не подключен, вход без кода), verify, ok
         "admin_mfa": mfa_state,
         "membership_role": "member" if cur.outsider else cur.role,
+        # согласует ли человек статьи и дает ли разрешение менять сайт: false у сотрудника, когда клиент уже вошел
+        "decides": client_seat.decides(db, cur.user, cur.role, cur.client.id),
         "view_only": cur.role == "viewer",  # кабинет клиента открыт сотруднику на чтение (решение 1666)
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
         "connections": connections.summary(connections.get(db, cur.client.id), google),

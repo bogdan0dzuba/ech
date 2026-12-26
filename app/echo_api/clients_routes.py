@@ -20,6 +20,7 @@ from echo_api import (
     access,
     client_contacts,
     client_overview,
+    client_seat,
     client_slug,
     client_stall,
     domain_moves,
@@ -220,6 +221,7 @@ def client_overview_card(client_id: str, admin: Admin = Depends(require_clients)
     data = client_overview.card(db, client)
     data["row"] = _items(db, client_overview.rows_for(db, [client.id]))[0]  # поля строки списка: паузы, срез, slug
     data["can_rename_slug"] = admin.user.platform_role == "super_admin"
+    data["login"] = client_seat.state(db, client)  # вход клиента в кабинет, который ведет сотрудник
     return data
 
 
@@ -321,10 +323,10 @@ def put_hidden(client_id: str, body: HiddenIn, admin: Admin = Depends(require_su
             raise HTTPException(409, "client_pays")
     if client.hidden != body.hidden:
         client.hidden = body.hidden
-        if body.hidden:
-            for uid in db.scalars(select(SupportSession.admin_user_id).where(
-                    SupportSession.client_id == client.id, SupportSession.ended_at.is_(None))).all():
-                support.end_open(db, uid, "project_hidden", client.id)
+        # и при показе тоже: сеанс, начатый в миг скрытия, не должен ожить
+        for uid in db.scalars(select(SupportSession.admin_user_id).where(
+                SupportSession.client_id == client.id, SupportSession.ended_at.is_(None))).all():
+            support.end_open(db, uid, "project_hidden", client.id)
         access.audit(db, admin.user, "client.hidden", client.id, hidden=body.hidden)
         db.commit()
     return {"hidden": client.hidden}

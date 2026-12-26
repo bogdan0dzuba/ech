@@ -12,13 +12,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_invite_mail
+from echo_api import access, client_invite_mail, client_seat
 from echo_api import client_invites as ci
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.models import AppUser, ServicePlan
+from echo_api.models import AppUser, Client, Membership, ServicePlan
 from echo_api.work_access import enforcing
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
@@ -84,6 +84,15 @@ def _fail(response: Response, e: ci.InviteError) -> dict:
     return {"error": e.code}
 
 
+def _projects(db: Session, grants) -> dict:
+    """Проект, в который человек вошел по приглашению: свой новый или готовый кабинет, который ведет сотрудник."""
+    used = {g.id: g.invited_client_id for g in grants if g.used_by and g.invited_client_id}
+    rows = db.execute(select(Client.id, Client.name).join(Membership, Membership.client_id == Client.id).where(
+        Client.id.in_(set(used.values())), Membership.role == "owner")).all() if used else []
+    names = {cid: name for cid, name in rows}
+    return {gid: (cid, names[cid]) for gid, cid in used.items() if cid in names}
+
+
 def _view(grant, plans: dict, clients: dict, names: dict, money: bool = False) -> dict:
     status = ci.status_of(grant)
     owned = clients.get(grant.used_by) if grant.used_by else None
@@ -132,7 +141,8 @@ def _views(db: Session, grants, money: bool = False) -> list[dict]:
     names = dict(db.execute(select(AppUser.id, AppUser.display_name).where(AppUser.id.in_(users))).all()) \
         if users else {}
     clients = ci.owner_clients(db, {g.used_by for g in grants if g.used_by})
-    return [_view(g, plans, clients, names, money) for g in grants]
+    entered = _projects(db, grants)
+    return [_view(g, plans, {g.used_by: entered[g.id]} if g.id in entered else clients, names, money) for g in grants]
 
 
 @router.get("/client-invites")
@@ -149,12 +159,10 @@ def list_invites(limit: int = Query(200, ge=1, le=500), admin: Admin = Depends(r
             "paid_only": enforcing(), "prepared": ci.prepared_clients(db) if can_plan and enforcing() else [],
             "ttl_days": ci.TTL.days, "fresh_until": _iso(fresh_until(admin.session)),
             "strict_fresh_until": _iso(fresh_until(admin.session)),
-            # режим «закрыта»: приглашение этого админа регистрацию не откроет, пока режим не сменят (решение 894)
-            "signup_closed": access.signup_mode(db, settings)[0] == "closed"
-            and admin.user.platform_role != "super_admin"}
+            "signup_closed": ci.closed_for(db, admin.user, settings)}
 
 
-def _send(db: Session, grant, settings: Settings, sender, renew=None, money: bool = False) -> dict:
+def send(db: Session, grant, settings: Settings, sender, renew=None, money: bool = False) -> dict:
     """Резерв попытки, commit, затем одно письмо. Вид строки собирается до commit: отмена между commit и письмом
     удалит строку, а ответ все равно опишет, что произошло (письмо не ушло, статус inactive)."""
     status, attempt = client_invite_mail.reserve(db, grant, settings.admin_invite_mail, renew)
@@ -171,7 +179,7 @@ def _send(db: Session, grant, settings: Settings, sender, renew=None, money: boo
 def _require_paid_admin(db, admin, settings):
     if not _can_plan(db, admin):
         raise HTTPException(403, "section_closed")
-    if access.signup_mode(db, settings)[0] == "closed" and admin.user.platform_role != "super_admin":
+    if ci.closed_for(db, admin.user, settings):
         raise HTTPException(403, "signup_closed")
 
 
@@ -243,7 +251,7 @@ def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(req
             grant.term_months, grant.package_applied_at = package.term_months, package.created_at
             grant.start_mode, grant.start_on = "date", package.start_day
             access.audit(db, admin.user, "client.invite_link", grant.id, client_id=str(client.id))
-        view = _send(db, grant, settings, sender, money=can_plan)
+        view = send(db, grant, settings, sender, money=can_plan)
     except ci.InviteError as e:
         db.rollback()
         return _fail(response, e)
@@ -260,12 +268,14 @@ def resend_invite(invite_id: str, response: Response, admin: Admin = Depends(req
                   sender=Depends(client_invite_mail.get_mailer)):
     try:
         grant = ci.prepare_resend(db, admin.user, invite_id)
-        if enforcing() or grant.invited_client_id is not None:
+        if client_seat.is_seat(db, grant):
+            client_seat.check_resend(db, grant, closed=ci.closed_for(db, db.get(AppUser, grant.created_by), settings))
+        elif enforcing() or grant.invited_client_id is not None:
             _require_paid_admin(db, admin, settings)
             ci.paid_client(db, grant.invited_client_id, grant.id)
             if access.signup_mode(db, settings)[0] == "closed" and grant.created_by != admin.user.id:
                 raise ci.InviteError("signup_closed", 403)
-        view = _send(db, grant, settings, sender, renew=ci.TTL, money=_can_plan(db, admin))
+        view = send(db, grant, settings, sender, renew=ci.TTL, money=_can_plan(db, admin))
     except ci.InviteError as e:
         db.rollback()
         return _fail(response, e)

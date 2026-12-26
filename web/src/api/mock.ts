@@ -60,6 +60,7 @@ import {
   type AdminGrantResult,
   type AdminInvite,
   type ClientInvite,
+  type ClientLogin,
   type ClientInviteInput,
   type ClientInviteList,
   type AdminTeam,
@@ -1965,6 +1966,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const teamFreshUntil = () => (state.reauth ? null : new Date(Date.now() + 30 * 86400_000).toISOString());
   // Приглашения клиентов (раздел «Клиенты»): только в памяти вкладки, как настоящий сервер их не хранит в демо.
   let clientInvites: ClientInvite[] = [];
+  /** Вход клиента в кабинет сотрудника: ?mock_seat=1 показывает уже вошедшего. */
+  const demoLogins: Record<string, ClientLogin> = {};
+  const demoLogin = (id: string, led: boolean): ClientLogin => demoLogins[id] ?? (!led ? { status: "own" }
+    : params.get("mock_seat") === "1" ? { status: "joined", user_id: "u-shop", login: "shop@mail.example", disabled: false, last_activity_at: "2026-12-25T09:00:00Z" }
+      : { status: "none", can_invite: true });
   const keyById = (id: string) => {
     const k = state.aiKeys.find((x) => x.id === id);
     if (!k) throw new ApiRequestError("not_found", 404);
@@ -2336,6 +2342,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         projects,
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" || viewed ? "member" : "owner",
+        // ?mock_seat=1: клиент вошел в кабинет, который ведет сотрудник (member смотрит глазами клиента, staff глазами сотрудника)
+        ...(params.get("mock_seat") === "1" ? { decides: state.scenario === "member" } : {}),
         ...(viewed ? { view_only: true } : {}),
         // много сайтов сотрудника: «Подключения» показывают то же, что строка сводки
         connections: params.get("mock_many") === "agency" && now.id !== main.id && DEMO_SITES[(all.indexOf(now) - 1) % DEMO_SITES.length].services.yandex === "off"
@@ -4328,6 +4336,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async cancelClientInvite(inviteId: string) {
       needFresh();
       await delay();
+      if (inviteId.startsWith("seat-")) return void delete demoLogins[inviteId.slice(5)];
       if (!clientInvites.some((i) => i.id === inviteId)) throw new ApiRequestError("not_found", 404);
       clientInvites = clientInvites.filter((i) => i.id !== inviteId);
     },
@@ -4926,6 +4935,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
         row: { ...c, ...demoMarks[c.id] },
         can_rename_slug: state.scenario === "admin",
+        login: demoLogin(c.id, c.owner?.is_staff === true),
         owner_state: c.owner_state,
         contacts: demoContacts[c.id] ?? null,
         duplicates: !c.duplicates?.length ? [] : [c, ...demoClients.filter((x) => c.duplicates?.includes(x.id))].map((x) => ({
@@ -4936,6 +4946,19 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         })),
         progress: demoProgress(c.site_url !== null, c.stage === "analytics_connected"),
       };
+    },
+    async openClientLogin(clientId, email) {
+      await delay();
+      needAdmin();
+      if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(email)) throw new ApiRequestError("invalid_email", 400);
+      const at = Date.now();
+      return (demoLogins[clientId] = { status: "invited", invite_id: `seat-${clientId}`, login: email.toLowerCase(), expires_at: new Date(at + 14 * 86_400_000).toISOString(),
+        mail_status: "accepted", can_resend: true, resend_after: new Date(at + 10 * 60_000).toISOString() });
+    },
+    async closeClientLogin(clientId) {
+      await delay();
+      needAdmin();
+      return (demoLogins[clientId] = { status: "none", can_invite: true });
     },
     async setClientContacts(clientId, patch) {
       await delay(100);

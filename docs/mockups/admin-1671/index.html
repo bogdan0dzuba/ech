@@ -266,6 +266,20 @@ dialog:is(.reportprint,.dealmodal)>.between:first-child .close{flex-shrink:0}
  .reportprint .item{break-inside:avoid}
 }
 
+.reportlinks{background:#f4f7fc;padding:9px 14px;border-radius:10px}
+.reportlinks .between,#contactLine{flex-wrap:wrap;gap:4px}
+.reportlinks a,#contactLine a{color:var(--blue);text-decoration:none;font-weight:500}
+.reportlinks a:hover,#contactLine a:hover{text-decoration:underline}
+#contactLine .row{width:100%;gap:12px}
+#contactLine span{min-width:0;overflow-wrap:anywhere}
+.reportlinks button,#contactLine button{padding-inline:0}
+.dealmodal textarea[readonly]{width:100%;font:inherit}
+.publicAudit{max-width:760px;margin:12px auto;overflow-wrap:anywhere}
+.publicAudit h1{margin-top:22px}
+.publicAudit .card{padding:18px 22px}
+.publicAudit .item{padding:16px 0}
+.publicAudit .tag{flex-shrink:0}
+@media print{.publicAudit button{display:none}}
 </style>
 <body><header id="top"></header><main id="main"></main><div hidden id="viewer"><iframe id="screen" sandbox title="Кабинет клиента"></iframe></div><dialog id="dialog"></dialog>
 <script>
@@ -489,6 +503,7 @@ function cabinet(i,key='overview'){
 }
 function back(){peek=-1;render();scrollTo(0,backY)}
 function route(){
+ if(location.hash.startsWith('#audit/'))return showDiagnostic()
  if(!signed)return
  if(location.hash==='#sales'&&salesAccess())return go('sales')
  const path=local?location.hash.slice(1):location.pathname+location.hash
@@ -1282,6 +1297,9 @@ const leads=[
  leadRecord('parket.example','@demo_parket',3,1,1,'Уточнить сроки запуска',salesDay(-1),'Отправил отчет. Сайт на Tilda, правки делает подрядчик.'),
  leadRecord('klen.example','+70000000003',4,2,0,'','','Пока продвигают сайт сами.','Отчет отправлен')
 ]
+for(const l of [leads[3],leads[4]]){
+ l.history.push({system:true,sent:true,body:'Полный отчет отправлен',by:l.rep,time:dateRu(l.day)})
+}
 const leadKind=l=>l.contact.startsWith('@')?'Telegram':'Телефон'
 const masked=l=>leadKind(l)==='Telegram'?l.contact.slice(0,3)+'•••':l.contact.slice(0,2)+' ••• ••• •• '+l.contact.slice(-2)
 const crmView=()=>(staff[role].crm??={board:true,search:'',filter:'all'})
@@ -1374,6 +1392,7 @@ function advanceLead(i,detail=false){
 function closeLead(l,result){
  l.stage=2;l.result=result;l.task=l.due=''
  logLead(l,'Заявка обработана · '+result)
+ if(result==='Отчет отправлен'&&!l.history.some(e=>e.sent))l.history[0].sent=true
 }
 function finishLead(i){
  const l=leads[i]
@@ -1394,14 +1413,71 @@ function clientAction(l,i){
  if(l.stage===2)return ''
  return `<button type="button" onclick="add(-1,${i})">Добавить клиента</button>`
 }
+// Ссылка содержит только домен и дату демонстрационной диагностики.
+const reportLink=l=>root+'#audit/v1/'+l.day+'/'+encodeURIComponent(l.name)
+function showDiagnostic(){
+ const [,version,day,encoded]=location.hash.split('/')
+ let domain=''
+ try{domain=decodeURIComponent(encoded||'')}catch{}
+ d.close()
+ $('#top').innerHTML='';$('#viewer').hidden=true
+ document.title='Echo AI · Диагностика сайта'
+ if(version!=='v1'||!/^\d{4}-\d\d-\d\d$/.test(day)||!domainOf(domain)||domainOf(domain)!==domain){
+  m.innerHTML=title('Диагностика недоступна');return
+ }
+ m.innerHTML=`<div class="publicAudit"><div class="between"><b>Echo AI · Демо</b>${btn('Печать / PDF','window.print()')}</div>
+ <h1>Диагностика сайта</h1><p>${esc(domain)} · ${dateRu(day)}</p>
+ <section class="card">${auditResults(true)}</section></div>`
+}
+const externalIcon='<svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.7"><path d="M3 13 13 3M4 3h9v9"/></svg>'
 const contactLine=(l,i)=>`<span>${leadKind(l)} · ${esc(l.shown?l.contact:masked(l))}</span>
- ${btn(l.shown?'Скрыть':'Показать контакт','toggleContact('+i+',true)','link')}`
+ ${btn(l.shown?'Скрыть':'Показать контакт','toggleContact('+i+',true)','link')}
+ ${l.shown?`<div class="row wrap">${btn('Скопировать контакт','copyLead(this,'+i+')','link')}
+ ${leadKind(l)==='Telegram'?`<a href="https://t.me/${encodeURIComponent(l.contact.slice(1))}" target="_blank" rel="noopener noreferrer">Написать в Telegram ${externalIcon}</a>`:''}</div>`:''}`
+async function copyLead(button,i,what='contact'){
+ const l=leads[i]
+ if(!can('leads')||!l||what==='contact'&&!l.shown)return
+ const value=what==='contact'?l.contact:what==='report'?reportLink(l):l.history[what].body
+ let ok=false
+ try{await navigator.clipboard.writeText(value);ok=true}catch{}
+ if(!button.isConnected)return
+ if(!ok){
+  const field=document.createElement('textarea')
+  field.readOnly=true;field.value=value;field.setAttribute('aria-label','Выделенный текст для копирования')
+  button.after(field);field.focus();field.select()
+  try{ok=document.execCommand('copy')}catch{}
+  if(ok)field.remove()
+  else{field.onblur=()=>field.remove();return}
+ }
+ const label=button.textContent
+ button.disabled=true;button.textContent='Скопировано'
+ setTimeout(()=>{button.textContent=label;button.disabled=false},1500)
+}
+function diagnosticPanel(l,i){
+ const sent=l.history.find(e=>e.sent)
+ return `<div class="reportlinks">
+ <div class="between"><a target="_blank" rel="noopener noreferrer" href="${esc(reportLink(l))}">Диагностика от ${dateRu(l.day)} ${externalIcon}</a>
+ ${btn('Скопировать ссылку',"copyLead(this,"+i+",'report')",'link')}</div>
+ <small>${sent?'Отправка отмечена · '+esc(names[sent.by])+' · '+esc(sent.time):'Полный отчет доступен на сайте. Отправка не отмечена.'}</small>
+ ${!sent&&l.stage===1?btn('Отметить отправку','markReport('+i+')','link'):''}</div>`
+}
+
+function markReport(i){
+ const l=leads[i]
+ if(!can('leads')||l.stage!==1||l.history.some(e=>e.sent))return
+ const draft=new FormData($('#follow'))
+ logLead(l,'Полный отчет отправлен');l.history[0].sent=true
+ leadDetail(i)
+ for(const [name,value] of draft)$('#follow').elements.namedItem(name).value=value
+}
+
 function leadDetail(i,focus=false){
  if(!can('leads'))return
  const l=leads[i],working=l.stage===1
  modal(l.name,`<div class="leadinfo">
  <small>Заявка с сайта · ${dateRu(l.day)} · ${['Новая','В работе',esc(l.result)][l.stage]}</small>
  <div class="between" id="contactLine">${contactLine(l,i)}</div>
+ ${diagnosticPanel(l,i)}
  <div class="row wrap">
  ${l.stage===0?btn('Взять в работу','advanceLead('+i+',true)','primary'):''}
  ${l.stage?btn('Полный отчет','leadReport('+i+')'):''}
@@ -1416,6 +1492,7 @@ function leadDetail(i,focus=false){
  <div class="timeline"><h3>История</h3>${l.history.map((e,j)=>`<div>
  <small>${esc(e.by===-1?'Сайт':names[e.by])} · ${esc(e.time)}${e.edited?' · изменено':''}</small>
  <div class="${e.system?'event':'note'}">${esc(e.body)}</div>
+ ${!e.system?btn('Скопировать заметку','copyLead(this,'+i+','+j+')','link'):''}
  ${!e.system&&e.by===role?btn('Изменить','changeNote('+i+','+j+')','link')+btn('Удалить','changeNote('+i+','+j+',true)','link'):''}
  </div>`).join('')}<small>Получен запрос полного аудита · ${leadKind(l)} · ${dateRu(l.day)} · согласие получено</small></div>
  ${btn('Удалить заявку','removeLead('+i+')','link negative')}`)
@@ -1618,6 +1695,6 @@ const samples={
 "finance-payments-c2":"<div class=\"stack-lg\"><div class=\"page-head\"><div><h1>Финансы</h1></div></div><nav class=\"tabs fin-tabs\" aria-label=\"Финансы\"><a class=\"active\" aria-current=\"page\">Оплаты</a><a>Операции</a><a>Прибыль</a><a>Тарифы</a><a>Еще</a></nav><div class=\"stack-lg\"><a>← Все оплаты</a><section class=\"card stack fin-client\"><div class=\"panel-title\"><h2>ventprom.example</h2><a>Карточка клиента</a></div><p class=\"muted\">ВентПром (демо)</p><dl class=\"fin-facts\"><div><dt>Тариф</dt><dd><span class=\"fin-tariff\"><b>Три месяца (демо)</b><span class=\"small muted\">12&nbsp;300&nbsp;₽ в месяц, до 28.02.2027</span></span> <button type=\"button\" class=\"btn sm ghost fin-edit\" aria-expanded=\"false\">Изменить</button></dd></div><div><dt>Оплата</dt><dd><span class=\"badge ok \">Оплачено до 28.02.2027</span></dd></div></dl><span class=\"row\"><button class=\"btn primary\">Внести оплату</button></span></section><section class=\"card stack\"><h2>История оплат</h2><div class=\"table-wrap cards-sm\"><table class=\"t t-cards\"><thead><tr><th>Оплачен период</th><th>Сумма</th><th>Дата оплаты</th><th><span class=\"sr-only\">Действия</span></th></tr></thead><tbody><tr><td class=\"card-title\" data-label=\"Оплачен период\"><span class=\"nowrap\">01.12.2026 – 28.02.2027</span><div class=\"xs muted\">демо: продвижение</div></td><td data-label=\"Сумма\"><span class=\"nowrap\">45&nbsp;000,00&nbsp;₽</span><div class=\"xs muted\">Ждет выписки</div><details class=\"xs\"><summary>По месяцам</summary><div>01.12.2026 – 31.12.2026: 15&nbsp;000,00&nbsp;₽</div><div>01.01.2027 – 31.01.2027: 15&nbsp;000,00&nbsp;₽</div><div>01.02.2027 – 28.02.2027: 15&nbsp;000,00&nbsp;₽</div></details></td><td class=\"nowrap\" data-label=\"Дата оплаты\">01.12.2026</td><td data-label=\"Действия\"><span class=\"stack\"><button class=\"btn sm ghost\">Аннулировать</button></span></td></tr></tbody></table></div></section><details class=\"card fin-status\"><summary>Статус аккаунта: Активен</summary><div class=\"stack\"><p class=\"small muted\">Отметка для учета. Изменена 09.12.2026. Последний заход клиента: 11.12.2026.</p><span class=\"row\"><select aria-label=\"Новый статус\" class=\"input\" style=\"max-width: 280px;\"><option value=\"\">Сменить статус…</option><option value=\"trial\">Пробный</option><option value=\"suspended\">Приостановлен</option><option value=\"closed\">Закрыт</option></select><button class=\"btn sm\" disabled=\"\">Сохранить статус</button></span></div></details></div></div>",
 "finance-payments-c2?pay=1":"<div class=\"stack-lg\"><div class=\"page-head\"><div><h1>Финансы</h1></div></div><nav class=\"tabs fin-tabs\" aria-label=\"Финансы\"><a class=\"active\" aria-current=\"page\">Оплаты</a><a>Операции</a><a>Прибыль</a><a>Тарифы</a><a>Еще</a></nav><div class=\"stack-lg\"><a>← Все оплаты</a><section class=\"card stack fin-client\"><div class=\"panel-title\"><h2>ventprom.example</h2><a>Карточка клиента</a></div><p class=\"muted\">ВентПром (демо)</p><dl class=\"fin-facts\"><div><dt>Тариф</dt><dd><span class=\"fin-tariff\"><b>Три месяца (демо)</b><span class=\"small muted\">12&nbsp;300&nbsp;₽ в месяц, до 28.02.2027</span></span> </dd></div><div><dt>Оплата</dt><dd><span class=\"badge ok \">Оплачено до 28.02.2027</span></dd></div></dl></section><div class=\"card stack\" aria-label=\"Новая оплата\"><h3>Внести оплату</h3><div class=\"kpis\"><div class=\"field\"><label for=\"pay-amount\">Сумма, рублей</label><input id=\"pay-amount\" class=\"input \" inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"15000 или 15000,50\" value=\"\"></div><div class=\"field\"><label for=\"pay-paid-on\">Дата оплаты</label><input id=\"pay-paid-on\" class=\"input\" type=\"date\" value=\"2026-12-11\"></div></div><div class=\"kpis\"><div class=\"field\"><label for=\"pay-from\">Период с</label><input id=\"pay-from\" class=\"input\" type=\"date\" value=\"2027-03-01\"></div><div class=\"field\"><label for=\"pay-to\">Период по</label><input id=\"pay-to\" class=\"input \" type=\"date\" value=\"2027-03-31\"></div></div><span class=\"row\"><span class=\"xs muted\">Период на</span><button type=\"button\" class=\"btn sm\">1 мес.</button><button type=\"button\" class=\"btn sm\">3 мес.</button><button type=\"button\" class=\"btn sm\">6 мес.</button><button type=\"button\" class=\"btn sm\">12 мес.</button></span><p class=\"small muted\">Сверьте поступление с выпиской и проверьте соседние даты: повтор на другом сайте замечаем только при точном совпадении даты, валюты и суммы. Укажите только оплаченные дни: от них зависит доступ к работам.</p><details><summary>Валюта, продукт и заметка</summary><div class=\"stack\"><div class=\"field\"><label for=\"pay-currency\">Валюта</label><input id=\"pay-currency\" class=\"input\" maxlength=\"3\" autocomplete=\"off\" value=\"RUB\"></div><div class=\"field\"><label for=\"pay-label\">Продукт (необязательно)</label><input id=\"pay-label\" class=\"input\" maxlength=\"200\" value=\"\"></div><div class=\"field\"><label for=\"pay-note\">Заметка (необязательно)</label><textarea id=\"pay-note\" class=\"input\" maxlength=\"2000\"></textarea></div></div></details><span class=\"row\"><button class=\"btn primary\" disabled=\"\">Сохранить оплату</button><button class=\"btn ghost\">Отмена</button></span></div><section class=\"card stack\"><h2>История оплат</h2><div class=\"table-wrap cards-sm\"><table class=\"t t-cards\"><thead><tr><th>Оплачен период</th><th>Сумма</th><th>Дата оплаты</th><th><span class=\"sr-only\">Действия</span></th></tr></thead><tbody><tr><td class=\"card-title\" data-label=\"Оплачен период\"><span class=\"nowrap\">01.12.2026 – 28.02.2027</span><div class=\"xs muted\">демо: продвижение</div></td><td data-label=\"Сумма\"><span class=\"nowrap\">45&nbsp;000,00&nbsp;₽</span><div class=\"xs muted\">Ждет выписки</div><details class=\"xs\"><summary>По месяцам</summary><div>01.12.2026 – 31.12.2026: 15&nbsp;000,00&nbsp;₽</div><div>01.01.2027 – 31.01.2027: 15&nbsp;000,00&nbsp;₽</div><div>01.02.2027 – 28.02.2027: 15&nbsp;000,00&nbsp;₽</div></details></td><td class=\"nowrap\" data-label=\"Дата оплаты\">01.12.2026</td><td data-label=\"Действия\"><span class=\"stack\"><button class=\"btn sm ghost\">Аннулировать</button></span></td></tr></tbody></table></div></section><details class=\"card fin-status\"><summary>Статус аккаунта: Активен</summary><div class=\"stack\"><p class=\"small muted\">Отметка для учета. Изменена 09.12.2026. Последний заход клиента: 11.12.2026.</p><span class=\"row\"><select aria-label=\"Новый статус\" class=\"input\" style=\"max-width: 280px;\"><option value=\"\">Сменить статус…</option><option value=\"trial\">Пробный</option><option value=\"suspended\">Приостановлен</option><option value=\"closed\">Закрыт</option></select><button class=\"btn sm\" disabled=\"\">Сохранить статус</button></span></div></details></div></div>"};
 const initialRole=readPref("echo.mockup.1671.role")
-enter(["0","1","2"].includes(initialRole)?+initialRole:2,true)
+if(!location.hash.startsWith('#audit/'))enter(["0","1","2"].includes(initialRole)?+initialRole:2,true)
 route()
 </script></body></html>

@@ -2411,6 +2411,8 @@ export interface LabelInput {
   category_id?: string | null;
   client_id?: string | null;
   note?: string;
+  /** Отказать (409 client_already_set), если у операции уже другой клиент. */
+  only_without_client?: boolean;
 }
 export interface FinImport {
   id: string;

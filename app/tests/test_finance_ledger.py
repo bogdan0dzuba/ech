@@ -232,6 +232,20 @@ def test_client_of_linked_transaction_cannot_change(boss, petr, db, gw):
 
 # --- ДДС ---------------------------------------------------------------------------------------------------------
 
+def test_stale_list_does_not_overwrite_another_client(boss, petr, db, gw):
+    acct = account(boss)
+    rows = [row("2026-12-01", "in", "100", "A1"), row("2026-12-02", "in", "200", "A2")]
+    load(boss, acct, rows, ("2026-12-01", "2026-12-02"))
+    first, second = [t["id"] for t in ops(boss)["items"]]
+    me, other = cid(petr), cid(person(gw, "5005", "anna", "code-4"))
+    assert label(boss, [first], client_id=me).status_code == 200
+    r = label(boss, [first, second], client_id=other, only_without_client=True)
+    assert (r.status_code, r.json()) == (409, {"error": "client_already_set"})
+    assert {t["id"]: t["client_id"] for t in ops(boss)["items"]} == {first: me, second: None}  # все или ни одной
+    assert label(boss, [first, second], client_id=me, only_without_client=True).status_code == 200  # повтор не вреден
+    assert label(boss, [first], client_id=other).status_code == 200  # разметка в «Операциях» меняет клиента, как раньше
+
+
 def test_dds_sections_transfers_balances_and_identity(boss, petr, db):
     cats = seed(boss)
     boss.post(f"{F}/categories", json={"name": "Займ", "direction": "in", "dds_section": "financing"}, headers=H)

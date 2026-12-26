@@ -170,6 +170,8 @@ export function ledgerErrorText(e: unknown): string {
         return "Статья выключена. Включите ее на экране «Счета и статьи» или выберите другую.";
       case "transaction_linked":
         return "Операция связана с оплатой клиента. Чтобы сменить клиента, сначала аннулируйте оплату в «Оплатах».";
+      case "client_already_set":
+        return "Часть платежей уже привязана к другому клиенту. Список обновлен.";
       case "transaction_deleted":
         return "Среди выбранных есть удаленная операция (импорт отменен). Обновите список.";
       case "transaction_not_found":

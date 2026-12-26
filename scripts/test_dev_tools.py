@@ -34,6 +34,15 @@ def make_repo(tmp, files):
     return root
 
 
+class DatabasePlace(unittest.TestCase):
+    def test_small_shared_memory_goes_to_disk(self):
+        shm, tmp = Path(tempfile.gettempdir()), Path("/disk")
+        for free, want in ((64 << 20, tmp), (dc.SHM_MIN + 1, shm)):
+            with mock.patch.object(dc.shutil, "disk_usage", return_value=mock.Mock(free=free)):
+                self.assertEqual(dc.database_place(shm, tmp), want)
+        self.assertEqual(dc.database_place(Path("/нет-такого"), tmp), tmp)
+
+
 class SelectTests(unittest.TestCase):
     FILES = {
         "app/echo_api/reports/weekly.py": '@router.get("/clients/{cid}/weekly-report")\ndef f(): pass\n',

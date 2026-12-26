@@ -380,6 +380,7 @@ class LabelIn(BaseModel):
     category_id: StrictStr | None = None
     client_id: StrictStr | None = None
     note: StrictStr | None = Field(None, max_length=2000)
+    only_without_client: bool = False  # список мог устареть: чужую привязку не перезаписывать (409 client_already_set)
 
 
 @router.post("/transactions/label")
@@ -387,7 +388,7 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
     """Статья, клиент, заметка у одной или многих операций одной транзакцией: либо все, либо ни одной.
     Статья должна совпадать с направлением операции (или быть переводом между счетами) и быть активной. Клиента у
     операции, связанной с действующей оплатой, сменить нельзя (409 transaction_linked): сначала аннулировать оплату."""
-    fields = body.model_fields_set - {"ids"}
+    fields = body.model_fields_set - {"ids", "only_without_client"}
     if not fields:
         raise HTTPException(400, "nothing_to_change")
     ids = sorted({_uuid(raw, "transaction_not_found") for raw in body.ids})
@@ -422,6 +423,9 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
     if cat is not None and cat.direction != "transfer" and any(t.direction != cat.direction for t in rows):
         db.rollback()
         raise HTTPException(409, "category_direction")
+    if "client_id" in fields and body.only_without_client and any(t.client_id not in (None, client_id) for t in rows):
+        db.rollback()
+        raise HTTPException(409, "client_already_set")
     if "client_id" in fields:
         linked = db.execute(select(ClientPayment.fin_transaction_id, ClientPayment.client_id).where(
             ClientPayment.fin_transaction_id.in_(ids), ClientPayment.voided_at.is_(None))

@@ -38,6 +38,7 @@ WEB_CONFIG = re.compile(r"^web/([^/]+\.(json|ts|mjs|html)|src/test-setup\.ts|scr
 # тесты python, а в scripts/ еще bash и node
 TEST = re.compile(r"^(app/tests/test_[^/]+\.py|scripts/(.+/)?(test_[^/]+\.py|test-[^/]+\.sh|[^/]+\.test\.mjs))$")
 LIMIT = 900
+SHM_MIN = 2 << 30
 STOP = threading.Event()  # прервали: новые команды не запускать, идущие завершить
 # от них зависят все тесты сервера: отбор заведомо неполный
 SHARED = re.compile(r"^app/(tests/(conftest|helpers)\.py|[^/]+)$")
@@ -272,6 +273,11 @@ def abandoned(place):
     return [d for d in place.glob("echo-dev-db.*") if d.name.split(".")[1].isdigit() and not Path("/proc", d.name.split(".")[1]).exists()]
 
 
+def database_place(shm, tmp):
+    """В контейнерах /dev/shm бывает 64 МБ (Codex, docker): база туда не помещается, тогда она идет на диск."""
+    return shm if os.access(shm, os.W_OK) and shutil.disk_usage(shm).free > SHM_MIN else tmp
+
+
 @contextlib.contextmanager
 def database(env):
     """Одноразовая база: свой каталог в памяти, свой порт, только 127.0.0.1; после работы исчезает."""
@@ -288,9 +294,10 @@ def database(env):
             run(pg_ctl, "-D", home / "d", "-m", "immediate", "-w", "stop")
         shutil.rmtree(home, ignore_errors=True)
 
-    place = Path("/dev/shm" if os.access("/dev/shm", os.W_OK) else tempfile.gettempdir())
-    for old in abandoned(place):
+    shm, tmp = Path("/dev/shm"), Path(tempfile.gettempdir())
+    for old in [*abandoned(shm), *abandoned(tmp)]:
         remove(old)
+    place = database_place(shm, tmp)
     home = Path(tempfile.mkdtemp(prefix=f"echo-dev-db.{os.getpid()}.", dir=place))
     if root_user:
         shutil.chown(home, "postgres")

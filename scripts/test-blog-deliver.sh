@@ -107,9 +107,11 @@ no_leaks() {  # в журнале нет ничего из выгрузки, с�
 export EXPORT=$T/e.json
 
 # 1. Обычная доставка
-reset_blogs; mkexport "$EXPORT" "$(ready)"
+reset_blogs; mkexport "$EXPORT" "$(ready)"; started=$(date +%s)
 deliver; [[ $rc -eq 0 ]] || { cat "$T/out"; fail "доставка не прошла, код $rc"; }
 no_leaks
+# время страниц это время выкладки, а не архива: иначе правка без смены размера не меняет ETag и браузер держит старую страницу
+[[ -z "$(find "$B/sites/kuhni" -type f ! -newermt "@$((started-1))" -print -quit)" ]] || fail "у страницы время архива, а не выкладки"
 [[ -s "$B/sites/kuhni/index.html" && -s "$B/sites/kuhni/primer-stati/index.html" && -s "$B/sites/kuhni/sitemap.xml" ]] || fail "страницы не выложены"
 [[ "$(readlink "$B/hosts/blog.kuhni.ru")" == "../sites/kuhni" ]] || fail "имя не привязано"
 [[ -s "$B/hosts/blog.kuhni.ru/index.html" ]] || fail "через привязку страницы не открываются"

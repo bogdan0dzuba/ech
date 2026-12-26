@@ -468,6 +468,28 @@ def test_staff_checks_the_new_address_while_nobody_turned_the_release_off(paid, 
     assert switch(True).status_code == 200 and auto(shop)["enabled"] is True
 
 
+@pytest.mark.parametrize("joined", [True, False])
+def test_new_address_is_confirmed_without_turning_the_release_off(paid, db, joined):
+    """Первая принятая статья запомнила адрес, потом его сменили. Вошедшему клиенту режим не выключают: обратно включил
+    бы только он. Без клиента порядок прежний: сотрудник выключает и включает."""
+    olga, shop, switch = paid
+    sa.remember(db, olga.cid)
+    db.execute(text("UPDATE site SET url = 'https://new.example'"))
+    db.commit()
+    if not joined:
+        assert olga.delete(path(olga.cid, person(db).id), headers=H).status_code == 200
+    view = switch.view()
+    assert (view["enabled"], view["site_changed"], view["confirm_address"]) == (True, True, joined)
+    assert auto(olga)["enabled"] is False
+    r = switch(True)
+    if joined:
+        assert r.status_code == 200 and auto(shop)["enabled"] is True
+        assert (r.json()["site_changed"], r.json()["confirm_address"]) == (False, False)
+    else:
+        assert (r.status_code, r.json()["error"]) == (409, "site_changed")
+        assert switch(False).status_code == 200 and switch(True).status_code == 200
+
+
 def test_closed_login_returns_the_release_to_staff(paid, db):
     olga, shop, switch = paid
     auto(shop, False)

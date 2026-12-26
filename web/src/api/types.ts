@@ -4158,6 +4158,8 @@ export interface ServiceActivation {
   earlier_client?: boolean;
   /** Режим выключен, а клиент вошел в кабинет: включить может только он. */
   client_decides?: boolean;
+  /** Режим включен, адрес сменили, а клиент вошел в кабинет: новый адрес подтверждают, не выключая режим. */
+  confirm_address?: boolean;
   /** Адрес сайта сменили: режим ждет сверки сотрудником. */
   site_changed?: boolean;
   eligible: boolean;

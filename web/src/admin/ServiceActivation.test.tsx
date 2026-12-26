@@ -168,4 +168,12 @@ describe("Обслуживание сайта", () => {
     expect(api.setServiceActivation).toHaveBeenCalledWith("c1", { site_id: "s1", site_url: "https://one.example", package_id: "k1", enabled: false });
     expect(await screen.findByText("Адрес подтвержден.")).toBeTruthy();
   });
+
+  it("клиент вошел, режим включен, а адрес сменили: сотрудник подтверждает адрес, не выключая режим", async () => {
+    const api = panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, sites: [activation.sites[0]], site_id: "s1", enabled: true, eligible: false, reason: "site_changed", site_changed: true, confirm_address: true }) });
+    await screen.findByText(/не выключая автопубликацию: выключенную сможет включить только клиент/);
+    expect(screen.queryByText(/выключите и снова включите/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить адрес сайта" }));
+    expect(api.setServiceActivation).toHaveBeenCalledWith("c1", { site_id: "s1", site_url: "https://one.example", package_id: "k1", enabled: true });
+  });
 });

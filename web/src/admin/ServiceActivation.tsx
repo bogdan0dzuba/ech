@@ -135,12 +135,14 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
         {activation.client_decides && <p className="small">Статьи согласует клиент. Включить автопубликацию может только он, в «Статьях» своего кабинета.</p>}
         {!activation.enabled && activation.site_changed && <p className="small">{activation.client_decides ? "Адрес сайта изменился. Проверьте и подтвердите его: до этого клиент не сможет включить автопубликацию." : "Адрес сайта изменился. Проверьте адрес и включите автопубликацию."}</p>}
         {activation.earlier_client && !activation.site_changed && !activation.client_decides && <p className="small">Сайт переехал на новый адрес, а в прежнем проекте статьи согласовал клиент. Включить автопубликацию может он в «Статьях» или вы по его просьбе.</p>}
-        {!activation.eligible && activation.reason && <p className="small">{SERVICE_ERRORS[activation.reason] ?? "Условия публикации не выполнены. Обновите карточку."}</p>}
+        {activation.confirm_address && <p className="small">Адрес сайта изменился. Проверьте и подтвердите его, не выключая автопубликацию: выключенную сможет включить только клиент.</p>}
+        {!activation.eligible && activation.reason && !activation.confirm_address && <p className="small">{SERVICE_ERRORS[activation.reason] ?? "Условия публикации не выполнены. Обновите карточку."}</p>}
+        {(activation.confirm_address || (activation.client_decides && activation.site_changed)) && selectedSiteInfo && pkg && (
+          <button className="btn sm" disabled={busy} onClick={() => void run(() => api.setServiceActivation(clientId, { site_id: selectedSite, site_url: selectedSiteInfo.url, package_id: pkg.id, enabled: activation.enabled }), "Адрес подтвержден.")}>Подтвердить адрес сайта</button>
+        )}
         {activation.enabled ? activation.site_id && activation.package_id && (
           <button className="btn danger sm" disabled={busy} onClick={() => void run(() => api.setServiceActivation(clientId, { site_id: activation.site_id!, site_url: activation.sites.find((s) => s.id === activation.site_id)?.url ?? "", package_id: activation.package_id!, enabled: false }), "Автопубликация выключена.")}>Выключить автопубликацию</button>
-        ) : activation.client_decides ? activation.site_changed && selectedSiteInfo && pkg && (
-          <button className="btn sm" disabled={busy} onClick={() => void run(() => api.setServiceActivation(clientId, { site_id: selectedSite, site_url: selectedSiteInfo.url, package_id: pkg.id, enabled: false }), "Адрес подтвержден.")}>Подтвердить адрес сайта</button>
-        ) : (
+        ) : !activation.client_decides && (
           <button className="btn primary sm" disabled={busy || !validSite || !pkg?.id || !activation.eligible} onClick={() => pkg?.id && void run(() => api.setServiceActivation(clientId, { site_id: selectedSite, site_url: selectedSiteInfo!.url, package_id: pkg.id!, enabled: true }), "Автопубликация включена.")}>Включить автопубликацию</button>
         )}
       </div>

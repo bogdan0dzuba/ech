@@ -2532,9 +2532,9 @@ GA4: текущий день;
   Что делает: Просмотр версий, подготовка и утверждение предложения по заявке. Нужен доступ к заявкам. Автоматической отправки нет. Ограничения продаж описаны в ADMIN.md, раздел 4а.1.
   PR: 1052
 - **GET, PUT /api/admin/clients/{id}/service-activation**
-  Что делает: автопубликация выбранного сайта (раздел `service_packages` или `finance`): GET возвращает `site_id, package_id, sites, enabled, by_default, earlier_client, client_decides, site_changed, eligible, reason`: `by_default` значит, что режим не меняли и он включен по умолчанию, `earlier_client` сайт переехал из проекта, где статьи согласовал клиент, и режим еще не включали, `client_decides` режим выключен, а клиент вошел в кабинет сотрудника (решение 1688), `site_changed` требует сверки адреса, `reason` называет недостающее условие;
+  Что делает: автопубликация выбранного сайта (раздел `service_packages` или `finance`): GET возвращает `site_id, package_id, sites, enabled, by_default, earlier_client, client_decides, confirm_address, site_changed, eligible, reason`: `by_default` значит, что режим не меняли и он включен по умолчанию, `earlier_client` сайт переехал из проекта, где статьи согласовал клиент, и режим еще не включали, `client_decides` режим выключен, а клиент вошел в кабинет сотрудника (решение 1688), `confirm_address` режим включен, клиент вошел, а адрес сменили: PUT с `enabled: true` подтверждает новый адрес без выключения, `site_changed` требует сверки адреса, `reason` называет недостающее условие;
   PUT `{site_id, package_id, site_url, enabled}`.
-  409 `assignment_changed` при смене сайта или пакета, `site_changed` при смене адреса включенного сайта (сначала выключить);
+  409 `assignment_changed` при смене сайта или пакета, `site_changed` при смене адреса включенного сайта (сначала выключить; с вошедшим клиентом сразу подтверждается);
   403 `client_decides`: выключенный режим включает только вошедший клиент; то же у `auto_publish` в `PUT /api/admin/clients/{id}/service-package`;
   выключение разрешено и при непройденном допуске;
   при отказе в допуске 409 с кодом причины (в том числе `paid_package_required`, `payment_required`, `service_hold`, `publishing_paused`, `package_exhausted`, `monthly_limit`, `package_ended`).

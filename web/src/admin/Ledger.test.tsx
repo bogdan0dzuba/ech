@@ -28,7 +28,7 @@ const cat = (id: string, direction: FinCategory["direction"]): FinCategory => ({
 const tx = (id: string, direction: "in" | "out"): LedgerTx => ({
   id, account_id: "a1", account_name: "Расчетный", account_currency: "RUB", import_id: "i1", occurred_on: "2026-12-01", direction, amount_minor: 150050, currency: "RUB",
   counterparty_name: `Контрагент ${id}`, counterparty_inn: "", purpose: "оплата", bank_ref: id, category_id: null, category_name: null, client_id: null, client_name: null,
-  status: "new", note: "", is_manual: false, payment_id: null,
+  status: "new", needs_check: false, note: "", is_manual: false, payment_id: null,
 });
 
 const report = (over: Partial<DdsReport> = {}): DdsReport => ({
@@ -219,7 +219,7 @@ describe("Финансы (админка)", () => {
 
   it("операции: разметка выбранных, статьи по направлению, ошибка сервера показана", async () => {
     const label = vi.fn().mockRejectedValueOnce(new ApiRequestError("transaction_linked", 409)).mockResolvedValue(1);
-    const list = vi.fn().mockResolvedValue({ total: 2, unlabeled: 2, sums: [{ currency: "RUB", direction: "in", amount_minor: 150050, count: 1 }], items: [tx("t1", "in"), tx("t2", "out")] });
+    const list = vi.fn().mockResolvedValue({ total: 2, unlabeled: 2, sums: [{ currency: "RUB", direction: "in", amount_minor: 150050, count: 1 }], items: [tx("t1", "in"), { ...tx("t2", "out"), needs_check: true }] });
     at("/admin/finance/transactions?category_id=none", {
       listLedger: list,
       labelLedger: label,
@@ -229,6 +229,7 @@ describe("Финансы (админка)", () => {
     });
     await screen.findByText("Контрагент t1");
     expect(list.mock.calls[0][0]).toEqual({ category_id: "none" });
+    expect(screen.getAllByText(/Банк исправил реквизиты/)).toHaveLength(1);
     fireEvent.click(screen.getByRole("checkbox", { name: "Выбрать все на странице" }));
     const panel = screen.getByRole("generic", { name: "Разметка" });
     const options = within(panel).getAllByRole("option").map((o) => o.textContent);

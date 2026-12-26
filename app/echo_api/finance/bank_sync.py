@@ -7,11 +7,16 @@
 Правила:
 - выписка читается целиком или не пишется вовсе: часть выписки выглядела бы как полные данные;
 - последние REREAD дней перечитываются каждый раз: банк проводит операции позже их даты и может сменить номер ночной
-  операции (22:00-03:00). Сменившую номер узнаем по содержанию, разметка остается;
+  операции (22:00-03:00). Сменившую номер узнаем по содержанию, времени и счету второй стороны, разметка остается.
+  Подходят несколько строк с разной разметкой: не угадываем, операции придут без разметки, решит человек (_renamed);
+- у одного номера две суммы: не берем ни одну, месяц неполный, пока банк не оставит верную;
 - операция, которой в выписке больше нет, помечается удаленной; вернулась: возвращается вместе с разметкой;
 - пустая выписка вместо известных операций похожа на сбой: читаем с начала года, а если и там пусто, верим только
   остатку;
 - операцию, которую не разобрали, не угадываем: ее месяц в отчетах неполный, и мы перечитываем с ее дня, пока не поймем;
+- статью перевода между своими счетами ставим и снимаем сами, пока ее не тронул человек. Его выбор не меняем, а если
+  банк исправил реквизиты и они ему противоречат, ставим пометку needs_check;
+- токен другой компании: счета прежней скрыты (detach), суммы двух компаний в отчетах не складываются;
 - перевод между своими счетами узнаем только по номеру счета. По ИНН нельзя: у предпринимателя тот же ИНН стоит и в
   переводе на личную карту, а это расход, который размечает человек;
 - ведем только счета, которые выбрал владелец (bank_feed.only). Остальные скрыты, их операции помечены удаленными;
@@ -19,6 +24,7 @@
 - разметку человека не меняем. В журнал только числа строк.
 """
 import hashlib
+import hmac
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -31,6 +37,7 @@ from sqlalchemy.orm import Session
 from echo_api import access, bank_income, crypto
 from echo_api.bank_api import MSK, Account, BankApi, BankError, Operation
 from echo_api.finance import categories, reports
+from echo_api.finance.cost_models import SiteCost
 from echo_api.finance.importer import _INN
 from echo_api.finance.models import FinAccount, FinCategory, FinImport, FinTransaction
 from echo_api.models import BankFeed, now
@@ -65,7 +72,8 @@ def _run(db: Session, transport) -> Counter:
     if row is None or not _due(row, moment):  # новый выбор счетов срок обнуляет
         return counts
     sealed, only = bytes(row.token_enc), row.only
-    _choose(db, only, moment)
+    if not _choose(db, sealed, only, {a["key"] for a in row.accounts}, moment):
+        return counts
     try:
         api = BankApi(crypto.decrypt(sealed, *bank_income.AAD), transport, time.monotonic() + DEADLINE)
     except crypto.KeyUnavailable:
@@ -77,7 +85,7 @@ def _run(db: Session, transport) -> Counter:
     try:
         accounts = api.accounts()
         picked = [a for a in accounts if bank_income.is_picked(only, bank_income.account_key(a))]
-        if not _open(db, sealed, only, picked):
+        if not _open(db, sealed, only, picked, moment):
             return counts
         read = dict(db.execute(select(FinAccount.bank_key, FinAccount.bank_read_at)
                                .where(FinAccount.bank_key.is_not(None), FinAccount.hidden_at.is_(None))).all())
@@ -112,23 +120,52 @@ def _same(db: Session, sealed: bytes, only: Optional[list], lock: bool = False) 
     return found is not None and found.token_enc == sealed and found.only == only
 
 
-def _choose(db: Session, only: Optional[list], moment: datetime) -> None:
+def _hide(db: Session, fin: FinAccount, moment: datetime) -> None:
+    db.execute(update(FinTransaction).where(
+        FinTransaction.account_id == fin.id, FinTransaction.is_manual.is_(False),
+        FinTransaction.deleted_at.is_(None)).values(deleted_at=moment))
+    db.execute(update(FinImport).where(FinImport.account_id == fin.id, FinImport.source == "api")
+               .values(status="rejected"))
+
+
+def _switch(db: Session, fin: FinAccount, show: bool, moment: datetime) -> None:
+    fin.hidden_at = None if show else moment
+    fin.bank_read_at = fin.bank_read_from = fin.bank_error = fin.bank_balance_minor = None
+    access.audit(db, None, "finance.account_show" if show else "finance.account_hide", fin.id)
+
+
+def _bank_accounts(db: Session) -> list[FinAccount]:
+    return list(db.scalars(select(FinAccount).where(FinAccount.bank_key.is_not(None)).order_by(FinAccount.id)
+                           .with_for_update().execution_options(populate_existing=True)))
+
+
+def detach(db: Session, keys: set[str]) -> None:
+    """Подключили другую компанию (bank_income.set_token): счета прежней скрыть, операции и разметка остаются в базе и
+    вернутся с ее токеном. Общий счет есть (токен удалили и ввели снова): компания та же. commit за вызвавшим."""
+    accounts = [fin for fin in _bank_accounts(db) if fin.hidden_at is None]
+    if any(fin.bank_key in keys for fin in accounts):
+        return
+    for fin in accounts:
+        _hide(db, fin, now())
+        _switch(db, fin, False, now())
+
+
+def _choose(db: Session, sealed: bytes, only: Optional[list], listed: set[str], moment: datetime) -> bool:
     """Скрыть счета, с которых сняли галочку, и вернуть те, на которые поставили. Месяцы снятого счета больше не
-    считаются прочитанными: вернут его, и до первого удачного чтения в отчетах «нет выписки», а не полный ноль."""
-    for fin in db.scalars(select(FinAccount).where(FinAccount.bank_key.is_not(None)).with_for_update()):
-        picked = bank_income.is_picked(only, fin.bank_key or "")
+    считаются прочитанными: вернут его, и до первого удачного чтения в отчетах «нет выписки», а не полный ноль.
+    listed: счета этого подключения. Скрытый счет не из них принадлежит другой компании и сам не возвращается.
+    False: токен или выбор уже сменили. Порядок замков как у set_token: подключение, потом счета."""
+    if not _same(db, sealed, only, lock=True):
+        db.rollback()
+        return False
+    for fin in _bank_accounts(db):
+        picked = bank_income.is_picked(only, fin.bank_key or "") and (fin.hidden_at is None or fin.bank_key in listed)
         if not picked:  # каждый раз: прежний код после отката мог вернуть операции скрытого счета
-            db.execute(update(FinTransaction).where(
-                FinTransaction.account_id == fin.id, FinTransaction.is_manual.is_(False),
-                FinTransaction.deleted_at.is_(None)).values(deleted_at=moment))
-            db.execute(update(FinImport).where(FinImport.account_id == fin.id, FinImport.source == "api")
-                       .values(status="rejected"))
-        if picked == (fin.hidden_at is None):
-            continue
-        fin.hidden_at = None if picked else moment
-        fin.bank_read_at = fin.bank_read_from = fin.bank_error = fin.bank_balance_minor = None
-        access.audit(db, None, "finance.account_show" if picked else "finance.account_hide", fin.id)
+            _hide(db, fin, moment)
+        if picked != (fin.hidden_at is None):
+            _switch(db, fin, picked, moment)
     db.commit()
+    return True
 
 
 def _finish(db: Session, sealed: bytes, only: Optional[list], moment: datetime, error: Optional[str],
@@ -157,13 +194,17 @@ def _currency(account: Account) -> str:
     return CURRENCIES.get(account.currency, account.currency)
 
 
-def _open(db: Session, sealed: bytes, only: Optional[list], accounts: list[Account]) -> bool:
+def _open(db: Session, sealed: bytes, only: Optional[list], accounts: list[Account], moment: datetime) -> bool:
     """Завести новые счета до чтения выписок: счет, который банк не дал прочитать, виден в отчетах без выписок, и они
     неполные. Валюту не поняли: пока рубли, поправит первое чтение. False: токен или выбор счетов уже сменили."""
-    if not _same(db, sealed, only):
+    if not _same(db, sealed, only, lock=True):
         db.rollback()
         return False
-    known = set(db.scalars(select(FinAccount.bank_key).where(FinAccount.bank_key.is_not(None))))
+    known = set()
+    for fin in _bank_accounts(db):
+        known.add(fin.bank_key)
+        if fin.hidden_at is not None and fin.bank_key in {bank_income.account_key(a) for a in accounts}:
+            _switch(db, fin, True, moment)  # банк назвал счет сам, без замены токена
     for account in accounts:
         key, currency, last4 = bank_income.account_key(account), _currency(account), account.number[-4:]
         if key in known:
@@ -185,20 +226,25 @@ def _account(db: Session, api: BankApi, sealed: bytes, only: Optional[list], acc
     if not reports.CURRENCY_CODE.fullmatch(currency):
         raise BankError("bad_answer")
     start = db.scalar(select(FinAccount.bank_read_from).where(FinAccount.bank_key == key)) or LEDGER_FROM
+    mine = select(FinAccount.id).where(FinAccount.bank_key == key).scalar_subquery()
+    if db.scalar(select(FinTransaction.id).where(  # строки прежней версии: один раз перечитать все и дополнить
+            FinTransaction.account_id == mine, FinTransaction.is_manual.is_(False),
+            FinTransaction.deleted_at.is_(None), FinTransaction.category_auto.is_(None)).limit(1)):
+        start = LEDGER_FROM
     # у возвращенного счета (bank_read_at пуст) все операции помечены удаленными, но пустой выписке верить нельзя и тут
     known = db.scalar(select(FinTransaction.id).join(FinAccount, FinAccount.id == FinTransaction.account_id).where(
         FinAccount.bank_key == key, FinTransaction.is_manual.is_(False),
         or_(FinTransaction.deleted_at.is_(None), FinAccount.bank_read_at.is_(None)),
         FinTransaction.occurred_on >= start).limit(1))
     db.commit()
-    ops, unclear = _read(api, account, start, currency, moment)
-    if known and not ops and start > LEDGER_FROM:
+    ops, unclear, disputed = _read(api, account, start, currency, moment)
+    if known and not ops and not disputed and start > LEDGER_FROM:
         start = LEDGER_FROM
-        ops, unclear = _read(api, account, start, currency, moment)
+        ops, unclear, disputed = _read(api, account, start, currency, moment)
     # остаток годится, только если он один и тот же до и после чтения: иначе между запросами прошла операция
     after = {a.number: a.balance for a in api.accounts()}.get(account.number)
     balance = _minor(account.balance) if after == account.balance else None
-    if not _same(db, sealed, only):
+    if not _same(db, sealed, only, lock=True):  # до записи: чужая компания не вернется посреди прохода
         db.rollback()
         return False
     transfer = categories.transfer(db)
@@ -208,12 +254,14 @@ def _account(db: Session, api: BankApi, sealed: bytes, only: Optional[list], acc
         fin.currency = currency
     elif fin.currency != currency:
         raise BankError("bad_answer")
-    if known and not ops:  # отмену всех платежей доказывает только остаток, который вернулся к начальному
+    # отмену всех платежей доказывает только остаток, который вернулся к начальному
+    if known and not ops and not disputed:
         inflow, outflow = reports._flows(db, fin, LEDGER_FROM, date.max)
         if (unclear or fin.opening_date != LEDGER_FROM or balance != fin.opening_balance_minor
                 or inflow == outflow):  # приходы равны расходам: остаток тот же и без отмены
             raise BankError("bad_answer")
-    added, removed = _reconcile(db, fin, ops, start, transfer, own, moment)
+    done = _reconcile(db, fin, ops, disputed, start, transfer, own, moment)
+    added, removed = done["added"], done["removed"]
     _imports(db, fin, min([start, *(op.day for op in ops.values())]), unclear, moment)
     today = moment.astimezone(MSK).date()
     # с начала учета пусто, а операции (пусть удаленные) у счета были: читаем все заново, пока банк их не вернет
@@ -222,7 +270,8 @@ def _account(db: Session, api: BankApi, sealed: bytes, only: Optional[list], acc
     if None in unclear or unsure:  # или день непонятной операции неизвестен
         fin.bank_read_from = start
     else:
-        fin.bank_read_from = max(LEDGER_FROM, min([today - REREAD, *(d for d in unclear if d)]))
+        # с запасом: у края окна «пропавшую» операцию не снимаем, и лишнее в спорный день осталось бы в отчете
+        fin.bank_read_from = max(LEDGER_FROM, min([today - REREAD, *(d - EDGE for d in unclear if d)]))
     fin.bank_read_at, fin.bank_error = moment, "bad_answer" if unclear else None
     fin.bank_balance_minor = balance
     if fin.opening_date is None and balance is not None and not unclear:
@@ -231,13 +280,14 @@ def _account(db: Session, api: BankApi, sealed: bytes, only: Optional[list], acc
     if added or removed:
         access.audit(db, None, "finance.bank_sync", fin.id, rows_new=added, rows_removed=removed)
     db.commit()
-    counts.update(added=added, removed=removed, unclear=len(unclear))
+    counts.update(done, unclear=len(unclear))
     return True
 
 
 def _read(api: BankApi, account: Account, start: date, currency: str,
-          moment: datetime) -> tuple[dict[str, Operation], list[Optional[date]]]:
-    """Операции выписки с дня start по ключам и дни тех, которым верить нельзя (None: день неизвестен)."""
+          moment: datetime) -> tuple[dict[str, Operation], list[Optional[date]], set[tuple[str, str]]]:
+    """Операции выписки с дня start по ключам, дни тех, которым верить нельзя (None: день неизвестен), и номера с
+    несколькими суммами: какая верна, неизвестно, в операции они не попадают."""
     found, odd = api.operations(account, datetime(start.year, start.month, start.day, tzinfo=MSK))
     # проведенной операции в будущем не бывает: настоящего ее дня мы не знаем
     last = moment.astimezone(MSK).date() + reports.ONE_DAY
@@ -245,6 +295,7 @@ def _read(api: BankApi, account: Account, start: date, currency: str,
     unclear = [None if d is None or d > last else d for d in days]
     ops: dict[str, Operation] = {}
     amounts: dict[tuple[str, str], Decimal] = {}
+    disputed: dict[tuple[str, str], set[date]] = {}
     for op in found:
         if op.day < LEDGER_FROM:
             continue
@@ -254,9 +305,13 @@ def _read(api: BankApi, account: Account, start: date, currency: str,
             unclear.append(op.day)
         else:
             if amounts.setdefault((op.operation_id, op.direction), op.amount) != op.amount:
-                unclear.append(op.day)  # один номер, разные суммы: какая верна, неизвестно
+                disputed[op.operation_id, op.direction] = set()
             ops.setdefault(_dedup_key(op, currency), op)
-    return ops, unclear
+    for key, op in list(ops.items()):
+        if (op.operation_id, op.direction) in disputed:
+            disputed[op.operation_id, op.direction].add(ops.pop(key).day)
+    unclear += [day for days_of in disputed.values() for day in days_of]
+    return ops, unclear, {(op_id[:120], direction) for op_id, direction in disputed}
 
 
 def _dedup_key(op: Operation, currency: str) -> str:
@@ -268,52 +323,176 @@ def _fields(op: Operation) -> dict:
     return {"counterparty_name": clean(op.party, 300), "counterparty_inn": inn, "purpose": clean(op.purpose, 2000)}
 
 
+def _party_key(number: str) -> str:
+    """Метка счета второй стороны: сам номер не храним. Первые 4 знака называют ключ шифрования: после его смены метки
+    не сравниваем."""
+    if not number:
+        return ""
+    key = crypto.derive("bank-party")
+    return hashlib.sha256(key).hexdigest()[:4] + hmac.new(key, number.encode(), hashlib.sha256).hexdigest()[:20]
+
+
+def _other_party(a: str, b: str) -> bool:
+    """Точно разные счета. Один неизвестен или ключ сменился: не знаем, значит не «разные»."""
+    return bool(a and b) and a[:4] == b[:4] and a != b
+
+
 def _alike(direction: str, amount: Optional[int], fields: dict) -> tuple:
     return direction, amount, fields["counterparty_name"], fields["counterparty_inn"], fields["purpose"]
 
 
-def _reconcile(db: Session, fin: FinAccount, ops: dict[str, Operation], start: date, transfer: Optional[FinCategory],
-               own: frozenset[str], moment: datetime) -> tuple[int, int]:
-    """Привести операции счета к выписке с дня start. Возвращает (добавлено, помечено удаленными)."""
+def _marks(db: Session, rows: list[FinTransaction]) -> dict:
+    """Что решил человек о каждой строке. Пусто (_BLANK): ничего, и строку можно отдать любой из похожих операций."""
+    costs = dict(db.execute(select(SiteCost.fin_transaction_id, SiteCost.id).where(
+        SiteCost.fin_transaction_id.in_([t.id for t in rows]), SiteCost.voided_at.is_(None))).all()) if rows else {}
+    return {t.id: (t.client_id, t.category_id, t.status, t.note, costs.get(t.id)) for t in rows}
+
+
+_BLANK = (None, None, "new", "", None)
+
+
+def _settle(ops: list[tuple[str, Operation]], rows: list[FinTransaction], marks: dict) -> Optional[dict]:
+    """Раздать строки операциям, которые по содержанию не различить. None: разметка у строк разная или размеченных строк
+    меньше, чем операций, и чей это клиент, решать человеку."""
+    live = [t for t in rows if t.deleted_at is None]
+    rows = live if len(ops) <= len(live) else rows
+    found = {marks[t.id] for t in rows}
+    if len(found) > 1 or found != {_BLANK} and len(ops) > len(rows):
+        return None
+    pairs, free = {}, list(rows)
+    for key, op in ops:
+        near = [t for t in free if abs(t.occurred_on - op.day) <= reports.ONE_DAY]
+        if near:
+            pairs[key] = min(near, key=lambda t: (t.deleted_at is not None, abs(t.occurred_on - op.day)))
+            free.remove(pairs[key])
+    return pairs
+
+
+def _renamed(db: Session, fresh: dict[str, Operation], spare: list[FinTransaction]
+             ) -> tuple[dict[str, FinTransaction], list[FinTransaction], int]:
+    """Операции под новым номером: чья это прежняя строка. Содержание то же и день не дальше соседнего. Сначала по
+    точному времени и счету второй стороны, потом все, что друг другу подходит (ночью время могло сдвинуться, но другой
+    счет это другая операция). Возвращает пары, строки, которые без угадывания не раздать, и число операций,
+    ждущих человека."""
+    pairs: dict[str, FinTransaction] = {}
+    doubtful: list[FinTransaction] = []
+    waiting: set[str] = set()
+    marks = _marks(db, spare)
+    alike: dict[tuple, tuple[list, list]] = {}
+    for t in spare:
+        same = {k: getattr(t, k) for k in ("counterparty_name", "counterparty_inn", "purpose")}
+        alike.setdefault(_alike(t.direction, t.amount_minor, same), ([], []))[1].append(t)
+    for key, op in fresh.items():
+        if group := alike.get(_alike(op.direction, _minor(op.amount), _fields(op))):
+            group[0].append((key, op))
+
+    def settle(ops: list, rows: list) -> None:
+        got = _settle(ops, rows, marks)
+        if got is None:
+            doubtful.extend(rows)
+            waiting.update(key for key, _ in ops)
+        pairs.update(got or {})
+
+    for ops, rows in alike.values():
+        exact: dict[tuple, tuple[list, list]] = {}
+        for key, op in ops:
+            if op.at is not None:
+                exact.setdefault((op.at, _party_key(op.party_account)), ([], []))[0].append((key, op))
+        for t in rows:
+            if (t.bank_at, t.party_key) in exact:
+                exact[t.bank_at, t.party_key][1].append(t)
+        for some, mine in exact.values():
+            if mine:
+                settle(some, mine)
+        ops = [x for x in ops if x[0] not in pairs and x[0] not in waiting]
+        gone = {t.id for t in [*pairs.values(), *doubtful]}
+        rows = [t for t in rows if t.id not in gone]
+        while ops:  # очередная связка: операции и строки, которые подходят друг другу хотя бы через соседей
+            some, mine = [ops.pop(0)], []
+            for _ in range(len(ops) + len(rows) + 1):
+                mine += [t for t in rows if t not in mine and any(_fits(op, t) for _, op in some)]
+                more = [x for x in ops if any(_fits(x[1], t) for t in mine)]
+                if not more:
+                    break
+                some += more
+                ops = [x for x in ops if x not in more]
+            if mine:
+                settle(some, mine)
+    return pairs, doubtful, len(waiting)
+
+
+def _fits(op: Operation, row: FinTransaction) -> bool:
+    return (abs(row.occurred_on - op.day) <= reports.ONE_DAY
+            and not _other_party(row.party_key, _party_key(op.party_account)))
+
+
+def _retag(row: FinTransaction, op: Operation, own: frozenset[str], was: str, transfer: Optional[FinCategory],
+           transfers: set) -> None:
+    """Статья перевода между своими счетами после того, как банк назвал реквизиты. was: прежняя метка второй стороны."""
+    inner, marked = op.party_account in own, row.category_id in transfers
+    if row.category_auto is None:  # строка прежней версии: кто поставил статью, неизвестно, судим по реквизитам
+        row.category_auto = (row.client_id is None and marked == inner and (marked or row.category_id is None))
+        row.needs_check = bool(op.party_account) and row.category_id is not None and marked != inner
+        return
+    moved = _other_party(was, row.party_key)
+    if not row.category_auto or row.client_id is not None or row.status == "confirmed":
+        row.needs_check = row.needs_check or moved and marked != inner
+    elif inner and row.category_id is None and transfer is not None:
+        row.category_id, row.status = transfer.id, "categorized"
+    elif moved and not inner and marked:
+        row.category_id, row.status = None, "new"
+
+
+def _reconcile(db: Session, fin: FinAccount, ops: dict[str, Operation], disputed: set[tuple[str, str]], start: date,
+               transfer: Optional[FinCategory], own: frozenset[str], moment: datetime) -> Counter:
+    """Привести операции счета к выписке с дня start. Считает добавленные, помеченные удаленными и ждущие человека."""
     tx = FinTransaction
     window = tx.occurred_on >= start
     rows = {t.dedup_key: t for t in db.scalars(
-        select(tx).where(tx.account_id == fin.id, tx.is_manual.is_(False), or_(tx.dedup_key.in_(ops), window))
+        select(tx).where(tx.account_id == fin.id, tx.is_manual.is_(False), tx.dedup_key.not_like("del:%"),
+                          or_(tx.dedup_key.in_(ops), window))
         .order_by(tx.id).with_for_update().execution_options(populate_existing=True))}
-    spare = [t for key, t in rows.items() if key not in ops]  # и удаленные: номер мог смениться, пока операции не было
-    lost = [t for t in spare if t.deleted_at is None]
-    renamed: dict[tuple, list[FinTransaction]] = {}
-    for t in spare:
-        renamed.setdefault(_alike(t.direction, t.amount_minor, {k: getattr(t, k) for k in (
-            "counterparty_name", "counterparty_inn", "purpose")}), []).append(t)
-    added = 0
+    # и удаленные: номер мог смениться, пока операции не было. Строку со спорной суммой не трогаем
+    spare = [t for key, t in rows.items() if key not in ops and (t.bank_ref, t.direction) not in disputed]
+    # номер на месте, а сумма другая: номер не менялся, похожий платеж рядом это другой платеж
+    numbers = {(op.operation_id[:120], op.direction) for op in ops.values()}
+    pairs, doubtful, waiting = _renamed(db, {k: op for k, op in ops.items() if k not in rows},
+                                        [t for t in spare if (t.bank_ref, t.direction) not in numbers])
+    transfers = set(db.scalars(select(FinCategory.id).where(FinCategory.direction == "transfer")))
+    taken = {t.id for t in pairs.values()}
+    lost = [t for t in spare if t.deleted_at is None and t.id not in taken]
+    counts = Counter(added=0, removed=0, doubtful=waiting, to_check=0)
     for key, op in ops.items():
-        fields, amount = _fields(op), _minor(op.amount)
-        row = rows.get(key)
-        if row is None:  # новый номер у прежней операции: то же содержание и день не дальше соседнего
-            twins = renamed.get(_alike(op.direction, amount, fields), [])
-            twin = min(twins, key=lambda t: (t.deleted_at is not None, abs(t.occurred_on - op.day)), default=None)
-            if twin is not None and abs(twin.occurred_on - op.day) <= reports.ONE_DAY:
-                twins.remove(twin)
-                if twin.deleted_at is None:
-                    lost.remove(twin)
-                row, row.dedup_key = twin, key
+        row = rows.get(key) or pairs.get(key)
         if row is None:
-            inner = transfer.id if transfer is not None and op.party_account in own else None
-            row = tx(account_id=fin.id, direction=op.direction, amount_minor=amount, currency=fin.currency,
-                     dedup_key=key, category_id=inner,
-                     status="new" if inner is None else "categorized")
+            row = tx(account_id=fin.id, direction=op.direction, amount_minor=_minor(op.amount), currency=fin.currency,
+                     status="new", party_key="", category_auto=True, needs_check=False)
             db.add(row)
-            added += 1
+            counts["added"] += 1
+        row.dedup_key = key
         row.occurred_on, row.bank_ref, row.deleted_at = op.day, op.operation_id[:120], None
-        for name, value in fields.items():
+        row.bank_at, was = op.at, row.party_key
+        row.party_key = _party_key(op.party_account) or was
+        for name, value in _fields(op).items():
             setattr(row, name, value)
+        flagged = row.needs_check
+        _retag(row, op, own, was, transfer, transfers)
+        counts["to_check"] += row.needs_check and not flagged
     edge = start if start == LEDGER_FROM else start + EDGE
-    gone = [t for t in lost if t.occurred_on >= edge]
+    # тот же номер пришел с другой суммой: прежняя неверна, в какой бы день окна она ни стояла
+    wrong = [t for t in spare if t.id not in taken and (t in doubtful or (t.bank_ref, t.direction) in numbers)]
+    gone = [t for t in lost if t.occurred_on >= edge or t in wrong]
     for t in gone:
         t.deleted_at = moment
+    for t in wrong:  # решение о ней уже у человека: своего клиента новой похожей операции она отдать не должна
+        t.dedup_key = f"del:{t.id}"
+    counts["removed"] = len(gone)
     db.flush()
-    return added, len(gone)
+    if start == LEDGER_FROM:  # прочитано все: остались строки со спорной суммой, второй раз ради них не перечитываем
+        db.execute(update(tx).where(tx.account_id == fin.id, tx.is_manual.is_(False), tx.deleted_at.is_(None),
+                                    tx.category_auto.is_(None)).values(category_auto=False)
+                   .execution_options(synchronize_session=False))
+    return counts
 
 
 def _imports(db: Session, fin: FinAccount, start: date, unclear: list[Optional[date]], moment: datetime) -> None:

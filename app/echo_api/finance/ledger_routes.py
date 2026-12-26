@@ -214,6 +214,11 @@ def update_account(account_id: str, body: AccountPatch, admin: Admin = Depends(r
 
 # --- операции ----------------------------------------------------------------------------------------------------
 
+def _to_label() -> ColumnElement[bool]:
+    """Очередь «Разметить»: без статьи или статья противоречит реквизитам, которые исправил банк."""
+    return or_(FinTransaction.category_id.is_(None), FinTransaction.needs_check)
+
+
 def _filter_id(raw: str) -> uuid.UUID:
     try:
         return uuid.UUID(raw)
@@ -245,7 +250,7 @@ class Filters:
         if date_to:
             self.conds.append(FinTransaction.occurred_on <= _date(date_to, "bad_filter"))
         if category_id == "none":
-            self.conds.append(FinTransaction.category_id.is_(None))
+            self.conds.append(_to_label())
         elif category_id:
             self.conds.append(FinTransaction.category_id == _filter_id(category_id))
         if client_id == "none":
@@ -306,7 +311,7 @@ def _tx_row(t: FinTransaction, accounts, cats, clients, linked, gone) -> dict:
         "category_id": str(t.category_id) if t.category_id else None, "category_name": cat.name if cat else None,
         "client_id": str(t.client_id) if t.client_id and not hidden else None,
         "client_name": hidden_projects.MASK if hidden else clients.get(t.client_id) if t.client_id else None,
-        "status": t.status, "note": "" if hidden else t.note, "is_manual": t.is_manual,
+        "status": t.status, "needs_check": t.needs_check, "note": "" if hidden else t.note, "is_manual": t.is_manual,
         "payment_id": str(linked[t.id]) if t.id in linked else None,
     }
 
@@ -334,7 +339,7 @@ def transactions(
     gone = costs.hidden_operations(db)
     linked = _linked(db, [t.id for t in rows])
     unlabeled = db.scalar(select(func.count()).select_from(FinTransaction).where(
-        FinTransaction.deleted_at.is_(None), FinTransaction.category_id.is_(None)))
+        FinTransaction.deleted_at.is_(None), _to_label()))
     return {
         "total": total, "unlabeled": unlabeled,
         "sums": [{"currency": c, "direction": d, "amount_minor": int(s), "count": n} for c, d, s, n in sums],
@@ -453,10 +458,13 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
     for t in rows:
         if "category_id" in fields:
             t.category_id = cat.id if cat else None
+            t.category_auto = False
             if t.status != "confirmed" or cat is None:
                 t.status = "categorized" if cat else "new"
         if "client_id" in fields:
             t.client_id = client_id
+        if fields & {"category_id", "client_id"}:
+            t.needs_check = False
         if note is not None:
             t.note = note
     # id операций (не ПДн) нужны, чтобы по журналу найти, чью выручку переразметили; значений полей нет: журнал
@@ -494,7 +502,7 @@ def overview_extra(db: Session) -> dict:
     on = reports.today()
     month = reports.dds(db, reports.current_period("month", on), on)
     to_label = db.scalar(select(func.count()).select_from(FinTransaction).where(
-        FinTransaction.deleted_at.is_(None), FinTransaction.category_id.is_(None)))
+        FinTransaction.deleted_at.is_(None), _to_label()))
     parsed = db.scalar(select(func.count()).select_from(FinImport).where(FinImport.status == "parsed"))
     stmts = reports.statements(db)
     accounts = {a.id: a for a in db.scalars(select(FinAccount))}

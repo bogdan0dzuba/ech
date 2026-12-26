@@ -287,6 +287,7 @@ export function normalizeLedgerTx(raw: unknown): LedgerTx {
     client_id: strOrNull(o.client_id),
     client_name: strOrNull(o.client_name),
     status: pick(o.status, STATUSES, "new"),
+    needs_check: o.needs_check === true,
     note: str(o.note),
     is_manual: o.is_manual === true,
     payment_id: strOrNull(o.payment_id),

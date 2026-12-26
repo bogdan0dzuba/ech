@@ -59,6 +59,10 @@ const accountShows = async (page, text) => {
   return seen;
 };
 
+async function openProposal(page) {
+  await page.getByRole("button", { name: "old-ventprom.example", exact: true }).click();
+  await page.getByRole("button", { name: "Коммерческое предложение", exact: true }).click();
+}
 async function fillProposal(panel) {
   for (const [label, value] of [
     ["Главный вывод", "Проверить карту сайта и доступность страниц."],
@@ -2463,8 +2467,9 @@ export const scenarios = {
     await page.getByRole("heading", { name: "С чего начать", level: 2 }).waitFor();
     check((await page.getByRole("link", { name: "На обзор" }).getAttribute("href")) === "/", "чужой адрес в from отброшен");
   },
-  async businessAndAudit({ page, check, start, noOverflow, noYo, shot }) {
-    await start("admin", "/admin/finance/business");
+  async businessAndAudit({ page, check, go, noOverflow, noYo, shot }) {
+    // «Продажи» на сервере выключены: прежний список заявок. Включенный раздел проверяет sales
+    await go("/admin/finance/business?mock=admin&mock_login=1&mock_sales=off");
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
     const metrics = page.locator(".business-kpis");
     await metrics.getByRole("link", { name: /Платящие клиенты/ }).waitFor();
@@ -2617,9 +2622,59 @@ export const scenarios = {
     await page.getByRole("button", { name: "Скачать PDF: new-lead.example" }).waitFor();
   },
 
+  /** Рабочий день в «Продажах»: найти, записать шаг и заметку, перенести на доске, внести заявку вручную, вернуть обработанную. */
+  async sales({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/admin/leads?mock=admin&mock_login=1");
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const site = "old-ventprom.example";
+    await button(site).waitFor();
+    check(!/\+7999/.test(await page.locator("body").innerText()), "контакты закрыты до нажатия");
+    await noOverflow("Продажи: список");
+    await noYo("Продажи: список");
+    await shot("1671-sales-list");
+    await page.getByLabel("Поиск заявок").fill("вторую студию");
+    await button("parket.example").waitFor({ state: "detached" });
+    await button(site).click();
+    await page.getByRole("heading", { name: site, level: 1 }).waitFor();
+    const top = await page.locator(".sale-title").evaluate((el) => el.getBoundingClientRect().top - (document.querySelector("header")?.getBoundingClientRect().bottom ?? 0));
+    check(top >= 0, "название заявки не под шапкой");
+    await page.getByLabel("Следующий шаг").fill("Отправить договор");
+    await button("Сохранить").click();
+    await page.getByText("Отправить договор").waitFor();
+    await page.getByLabel("Новая заметка").fill("Просили счет на компанию");
+    await button("Добавить заметку").click();
+    await page.locator(".sale-note", { hasText: "Просили счет на компанию" }).waitFor();
+    await noOverflow("Продажи: заявка");
+    await noYo("Продажи: заявка");
+    await shot("1671-sales-lead");
+    await page.goBack();
+    await page.getByText("Заметки · 2").waitFor();
+    check(await page.getByLabel("Поиск заявок").inputValue() === "вторую студию", "после возврата поиск на месте");
+    await page.getByLabel("Поиск заявок").fill("");
+    await button("Доска").click();
+    await button("klen.example").waitFor();
+    await noOverflow("Продажи: доска");
+    await shot("1671-sales-board");
+    await button("klen.example").click();
+    await button("Вернуть в работу").click();
+    await page.getByLabel("Результат общения").waitFor();
+    await button("← Все заявки").click();
+    await page.locator('[data-lead-column="in_work"]').getByRole("article", { name: "klen.example", exact: true }).waitFor();
+    await button("Добавить заявку").click();
+    const form = page.getByRole("region", { name: "Новая заявка" });
+    await form.getByLabel("Сайт").fill("new-sale.example");
+    await form.getByLabel("Телефон или @имя в Telegram").fill("@demo_new");
+    await form.getByLabel("Откуда пришла").selectOption("call");
+    await form.getByRole("checkbox").check();
+    await noOverflow("Продажи: новая заявка");
+    await form.getByRole("button", { name: "Добавить заявку" }).click();
+    await page.getByRole("heading", { name: "new-sale.example", level: 1 }).waitFor();
+    await button("Полный отчет").waitFor(); // проверка сайта закончилась, пока карточка открыта
+  },
+
   async proposalPrint({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/admin/leads?mock=admin&mock_login=1&mock_proposal=1");
-    await page.getByRole("button", { name: "Переговоры", exact: true }).click();
+    await go("/admin/leads?mock=admin&mock_login=1");
+    await openProposal(page);
     const panel = page.getByRole("region", { name: "Коммерческое предложение" });
     await fillProposal(panel);
     await panel.getByRole("button", { name: "Сохранить черновик" }).click();
@@ -2648,7 +2703,7 @@ export const scenarios = {
       check(await paper.locator("article h3").count() === 7, "в предложении семь разделов");
       const contents = await paper.locator("body").innerText();
       check(contents.includes("25 000 рублей") && contents.includes("old-ventprom.example") && contents.includes("14 дней после утверждения"), "напечатана согласованная версия");
-      check(!/79990000000|\*{3}|Заявки аудита|Переговоры/.test(contents), "в печать не попало содержимое карточки");
+      check(!/79990000000|\*{3}|Заявки аудита|Что дальше|Заметки/.test(contents), "в печать не попало содержимое карточки");
       check(await paper.locator("nav,button,form,input,select").count() === 0, "нет навигации и полей форм");
       check(await paper.evaluate(() => window.opener === null), "окно печати изолировано");
       const pdf = await paper.pdf({ format: "A4" });
@@ -2659,10 +2714,10 @@ export const scenarios = {
   },
 
   async proposalRevokedInAnotherTab({ page, check, go, noOverflow, noYo }) {
-    const path = "/admin/leads?mock=admin&mock_login=1&mock_proposal=1&mock_proposal_tabs=1";
+    const path = "/admin/leads?mock=admin&mock_login=1&mock_proposal_tabs=1";
     for (const step of ["Сохранить черновик", "Утвердить версию", "Печать или сохранение в PDF"]) {
       await go(path);
-      await page.getByRole("button", { name: "Переговоры", exact: true }).click();
+      await openProposal(page);
       const panel = page.getByRole("region", { name: "Коммерческое предложение" });
       await fillProposal(panel);
       if (step !== "Сохранить черновик") {
@@ -2687,6 +2742,7 @@ export const scenarios = {
       const other = await page.context().newPage();
       try {
         await other.goto(new URL(path, page.url()).href);
+        await other.getByRole("button", { name: "Настройки и отзыв согласия" }).click();
         const revoke = other.getByRole("region", { name: "Отзыв согласия" });
         await revoke.getByText("Отзыв согласия", { exact: true }).click(); // форма раскрывается строкой
         await revoke.getByLabel("Тип контакта").selectOption("phone");
@@ -2698,9 +2754,9 @@ export const scenarios = {
         await other.close();
       }
       await action.click();
-      await page.getByText(/Заявка изменилась. Действие отменено/).waitFor();
+      await page.getByText(/Действие отменено, список обновлен/).waitFor();
       check(await panel.count() === 0, step + ": закрыты черновик и прежний документ");
-      check(await page.getByRole("button", { name: "Переговоры", exact: true }).count() === 0, step + ": заявка исчезла из списка");
+      check(await page.getByRole("button", { name: "old-ventprom.example", exact: true }).count() === 0, step + ": заявка исчезла из списка");
       if (step === "Печать или сохранение в PDF") {
         check(await page.evaluate(() => window.printTab?.closed && !window.printCalled), "окно закрыто без печати после отзыва");
       }

@@ -491,6 +491,7 @@ def test_search_and_filters(boss, db, gw, probe):
     assert found({"q": "КАФЕ-сад"}) == {first} and found({"q": "скидк"}) == {second}
     assert found({"q": "https://www.Shop.ru/"}) == {second} and found({"q": "www.shop"}) == {second}
     assert found({"q": "shop.ru/catalog?x=1"}) == {second} and found({"q": "/"}) == found({"q": "www."}) == set()
+    assert found({"q": "s/b"}) == set()
     assert found({"q": "договор"}) == {first} and found({"q": "катя пров"}) == {first, second}
     assert found({"q": "9990000"}) == set() and found({"q": " "}) == {first, second, new}
     assert found({"kind": "telegram"}) == {first} and found({"kind": "phone"}) == {second, new}

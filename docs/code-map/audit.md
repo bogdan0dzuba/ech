@@ -2,7 +2,7 @@
 
 Назначение: Открытый аудит сайта на лендинге, отчет и PDF, аудит для продаж в админке, заявки и срок их хранения, привязка отчета к кабинету.
 Сервер: `audit_*` `admin_leads_routes` `sales` `sales_routes` `sales_audit` `vk_reader` `admin_sales_audit_routes`
-Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*` `admin/SalesAudit.*` `admin/SiteBot*` `admin/VkKey*`
+Кабинет: `screens/Audit*` `auditKey*` `admin/Leads*` `admin/LeadCo*` `admin/leads*` `admin/Sale*` `admin/sales*` `admin/AddLead*` `admin/Proposal*` `admin/SiteBot*` `admin/VkKey*`
 Документы: `CABINET.md` `AUDIT-PUBLIC.md` `AUDIT-AI.md`
 Тесты: `test_audit_*` `test_sales_*` `test_site_bot` `test_vk_reader`
 

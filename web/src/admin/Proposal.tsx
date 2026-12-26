@@ -10,6 +10,7 @@ import {
 } from "../api/types";
 import { Banner, LoadingBlock } from "../ui/kit";
 import { fmtDateTime, isReauth } from "./aiKeysModel";
+import { hasReport, hasTalks } from "./salesModel";
 import { TotpReauth } from "./Totp";
 
 const EMPTY: AuditProposalContent = {
@@ -515,7 +516,6 @@ function ProposalForLead({ leadId, leadAt, onRejected, draftGuard }: { leadId: s
 }
 
 export default function Proposal({ lead, onRejected, draftGuard }: { lead: AuditLead } & ProposalOptions) {
-  if (lead.contact_kind !== "phone" || !["in_work", "done"].includes(lead.status ?? "") || lead.report_status !== "done")
-    return null;
+  if (!hasTalks(lead) || !hasReport(lead)) return null;
   return <ProposalForLead key={`${lead.id}:${lead.lead_at ?? ""}`} leadId={lead.id} leadAt={lead.lead_at} onRejected={onRejected} draftGuard={draftGuard} />;
 }

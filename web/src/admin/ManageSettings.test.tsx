@@ -64,7 +64,7 @@ describe("«Настройки» управления (Issue #1671)", () => {
     expect((await show(me("admin", ["clients", "leads"]), "/admin/site-audit", audit))[0]).toEqual(["← Продажи", "/admin/leads"]);
     cleanup();
     draw(me("admin", ["leads"]), "/admin/leads", audit);
-    expect(await screen.findByRole("heading", { name: "Заявки аудита" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Продажи" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Аудит для продаж" })).toBeNull();
     cleanup();
     draw(me("admin", ["clients"]), "/admin/site-audit", audit);

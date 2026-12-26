@@ -15,7 +15,7 @@ import ManageSettings from "./ManageSettings";
 import BusinessOverview from "./BusinessOverview";
 import Clients from "./Clients";
 import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
-import Leads from "./Leads";
+import Sales from "./Sales";
 import SalesAudit from "./SalesAudit";
 import VkKey from "./VkKey";
 import NotifyBot from "./NotifyBot";
@@ -46,7 +46,7 @@ function TeamRoute() {
 }
 
 function LeadsRoute() {
-  return <Leads siteAudit={hasSection(useMe(), "clients")} />;
+  return <Sales siteAudit={hasSection(useMe(), "clients")} />;
 }
 
 function AiKeysRoute() {

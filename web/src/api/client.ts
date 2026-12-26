@@ -1020,6 +1020,8 @@ export function normalizeAuditLead(raw: unknown): AuditLead {
     contact_readable: typeof r.contact_readable === "boolean" ? r.contact_readable : null,
     consent_version: strOrNull(r.consent_version),
     report_status: str(r.report_status),
+    site_status: strOrNull(r.site_status),
+    can_recheck: r.can_recheck === true,
     checked_at: strOrNull(r.checked_at),
     claimed: r.claimed === true,
   };
@@ -4647,6 +4649,14 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     getSale: (id) => must("GET", "/api/admin/sales/" + encodeURIComponent(id)),
     recordSale: (id, body) => must("POST", "/api/admin/sales/" + encodeURIComponent(id), body),
+    addLead: async (body) => normalizeAuditLead(await must<unknown>("POST", "/api/admin/sales", body)),
+    recheckLead: async (id, expectedLeadAt) =>
+      normalizeAuditLead(await must<unknown>("POST", "/api/admin/sales/" + encodeURIComponent(id) + "/recheck", { expected_lead_at: expectedLeadAt })),
+    saveSaleNote: (id, expectedLeadAt, text, noteId) => {
+      const path = "/api/admin/sales/" + encodeURIComponent(id) + "/notes" + (noteId ? "/" + encodeURIComponent(noteId) : "");
+      if (text === null) return must("POST", path + "/delete", { expected_lead_at: expectedLeadAt });
+      return must(noteId ? "PUT" : "POST", path, { expected_lead_at: expectedLeadAt, text });
+    },
     listAuditProposals: (id) => must("GET", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals"),
     createAuditProposal: (id, body, expectedLeadAt) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals",
       { ...body, expected_lead_at: expectedLeadAt }),

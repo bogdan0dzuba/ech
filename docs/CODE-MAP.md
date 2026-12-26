@@ -31,10 +31,10 @@
 Проекты человека, карточка клиента в админке, приглашения, тариф и пакет, ход работы, отключение сайта, удаление данных.
 
 - Сервер: `projects*` `project_handoff_routes` `client_contacts` `client_delete` `client_invite*` `client_overview` `client_progress` `client_rows` `client_slug` `client_stage` `client_stall` `clients_routes` `deletion_*` `domain_move*` `hidden_projects` `package_routes` `service_activation*` `service_package` `sales*` `proposal*` `site_off*` `sites_overview` `team_project`
-- Кабинет: `screens/Project*` `screens/Package*` `screens/packageText*` `screens/Deletion*` `screens/deletion*` `screens/MySites*` `screens/Team*` `screens/Settings*` `screens/SettingRows*` `screens/Layout*` `screens/Sections*` `screens/AdminNav*` `screens/SiteOff*` `screens/Help*` `help*` `admin/Client*` `admin/client*` `admin/clients/` `admin/Deletion*` `admin/deletion*` `admin/DomainMove*` `admin/LeadsBoard*` `admin/Proposal*` `admin/Sales*` `admin/sales*` `admin/Service*` `admin/SlugCell*` `admin/ManageSettings*`
+- Кабинет: `screens/Project*` `screens/Package*` `screens/packageText*` `screens/Deletion*` `screens/deletion*` `screens/MySites*` `screens/Team*` `screens/Settings*` `screens/SettingRows*` `screens/Layout*` `screens/Sections*` `screens/AdminNav*` `screens/SiteOff*` `screens/Help*` `help*` `admin/Client*` `admin/client*` `admin/clients/` `admin/Deletion*` `admin/deletion*` `admin/DomainMove*` `admin/Service*` `admin/SlugCell*` `admin/ManageSettings*`
 - Документы: `CABINET.md` `HELP.md` `PROJECTS.md` `SERVICE-CABINET.md` `SITE-SERVICE.md` `TEAM.md` `DATA-DELETION.md` `CLIENT-PIPELINE.md` `INTERNAL-CLIENTS.md`
 - Тесты сервера: `cd app && pytest -q tests/test_projects*.py tests/test_project_handoff.py tests/test_client_*.py tests/test_admin_client*.py tests/test_admin_pause.py tests/test_deletion_*.py tests/test_domain_move.py tests/test_hidden_projects.py tests/test_service_activation.py tests/test_service_default.py tests/test_service_earlier.py tests/test_service_journey.py tests/test_service_package.py tests/test_sales_workspace.py tests/test_proposals.py tests/test_site_off.py tests/test_sites_overview.py tests/test_team_project.py tests/test_merge_rules.py tests/test_turnkey_journey.py tests/test_cabinet_integration.py tests/test_rev427_break.py tests/test_month_override.py`
-- Тесты кабинета: `cd web && npx vitest run src/screens/Project src/screens/Package src/screens/packageText src/screens/Deletion src/screens/deletion src/screens/MySites src/screens/Team src/screens/Settings src/screens/SettingRows src/screens/Layout src/screens/Sections src/screens/AdminNav src/screens/SiteOff src/screens/Help src/help src/admin/Client src/admin/client src/admin/clients/ src/admin/Deletion src/admin/deletion src/admin/DomainMove src/admin/LeadsBoard src/admin/Proposal src/admin/Sales src/admin/sales src/admin/Service src/admin/SlugCell src/admin/ManageSettings`
+- Тесты кабинета: `cd web && npx vitest run src/screens/Project src/screens/Package src/screens/packageText src/screens/Deletion src/screens/deletion src/screens/MySites src/screens/Team src/screens/Settings src/screens/SettingRows src/screens/Layout src/screens/Sections src/screens/AdminNav src/screens/SiteOff src/screens/Help src/help src/admin/Client src/admin/client src/admin/clients/ src/admin/Deletion src/admin/deletion src/admin/DomainMove src/admin/Service src/admin/SlugCell src/admin/ManageSettings`
 
 ## [Подключения](code-map/connections.md)
 
@@ -121,10 +121,10 @@
 Открытый аудит сайта на лендинге, отчет и PDF, аудит для продаж в админке, заявки и срок их хранения, привязка отчета к кабинету.
 
 - Сервер: `audit_*` `admin_leads_routes` `sales` `sales_routes` `sales_audit` `vk_reader` `admin_sales_audit_routes`
-- Кабинет: `screens/Audit*` `auditKey*` `admin/Leads.*` `admin/leads.*` `admin/SalesAudit.*` `admin/SiteBot*` `admin/VkKey*`
+- Кабинет: `screens/Audit*` `auditKey*` `admin/Leads*` `admin/LeadCo*` `admin/leads*` `admin/Sale*` `admin/sales*` `admin/AddLead*` `admin/Proposal*` `admin/SiteBot*` `admin/VkKey*`
 - Документы: `CABINET.md` `AUDIT-PUBLIC.md` `AUDIT-AI.md`
 - Тесты сервера: `cd app && pytest -q tests/test_audit_*.py tests/test_sales_*.py tests/test_site_bot.py tests/test_vk_reader.py`
-- Тесты кабинета: `cd web && npx vitest run src/screens/Audit src/auditKey src/admin/Leads. src/admin/leads. src/admin/SalesAudit. src/admin/SiteBot src/admin/VkKey`
+- Тесты кабинета: `cd web && npx vitest run src/screens/Audit src/auditKey src/admin/Leads src/admin/LeadCo src/admin/leads src/admin/Sale src/admin/sales src/admin/AddLead src/admin/Proposal src/admin/SiteBot src/admin/VkKey`
 
 ## [Отчеты и оповещения](code-map/reports.md)
 

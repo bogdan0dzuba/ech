@@ -20,6 +20,7 @@ export function bankProblem(f: Feed): string | null {
   const lost = "Банк перестал давать выписку по одному из счетов ниже: о приходах на него мы не узнаем. Если вы сами закрыли счет, ничего делать не нужно.";
   if (f.error === "account_refused") return lost;
   if (f.error === "topic") return "Темы, куда пишет бот, больше нет или она закрыта. Приходы ждут: откройте тему или нажмите «Указать тему».";
+  if (f.error === "telegram" && f.group) return "Telegram не принял сообщение о приходе. Повторяем каждые 5 минут. Проверьте, что в группе боту разрешено писать, и нажмите «Отправить проверку».";
   if (f.error === "telegram") return "Telegram не принял сообщение о приходе. Повторяем каждые 5 минут. Нажмите «Отправить проверку» или подключите чат заново.";
   const unclear = "Банк прислал операцию или ответ, которые мы не смогли разобрать: часть приходов может не прийти. Проверьте выписку в Т-Бизнесе и напишите разработчику.";
   if (f.error === "bad_answer") return unclear;
@@ -192,12 +193,12 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
                 <label htmlFor="bi-topic">Ссылка на тему</label>
                 <input id="bi-topic" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={300}
                   placeholder="https://t.me/c/1234567890/77" value={topic} disabled={busy} onChange={(e) => setTopic(e.target.value)} aria-describedby="bi-topic-h" />
-                <span id="bi-topic-h" className="hint">В Telegram откройте меню темы, «Копировать ссылку». Бот напишет в тему сообщение для проверки.</span>
+                <span id="bi-topic-h" className="hint">В Telegram откройте меню темы, «Копировать ссылку». Бот напишет в тему сообщение для проверки. Команда /stop от любого участника группы отключит приходы.</span>
               </div>
               <div className="row">
                 <button type="submit" className="btn admin sm" disabled={busy || !topic.trim()}>Сохранить тему</button>
                 {feed.topic !== null && <button type="button" className="btn sm" disabled={busy} onClick={() => toTopic("")}>Писать в общий чат</button>}
-                <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setTopic(null)}>Отмена</button>
+                <button type="button" className="btn ghost sm" disabled={busy} onClick={() => { setTopic(null); setNotice(null); }}>Отмена</button>
               </div>
             </form>
           )}
@@ -268,14 +269,14 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
             setTopic(null);
           })}>{feed.linked ? "Подключить другой чат" : "Подключить чат"}</button>
           {feed.linked && feed.group && topic === null && (
-            <button className="btn sm" disabled={busy} onClick={() => { setTopic(""); setNotice(null); }}>{feed.topic === null ? "Указать тему" : "Сменить тему"}</button>
+            <button className="btn sm" disabled={busy || !botReady} onClick={() => { setTopic(""); setNotice(null); }}>{feed.topic === null ? "Указать тему" : "Сменить тему"}</button>
           )}
           {feed.linked && (
             <button className="btn sm" disabled={busy} onClick={() => void act(async () => {
               const r = await api.testBankChat();
               if (!alive.current) return;
               if (r.sent) toast("Проверочное сообщение отправлено: посмотрите в Telegram");
-              else setNotice(feed.topic === null ? "Telegram не принял сообщение. Подключите чат заново." : "Telegram не принял сообщение. Проверьте, что тема открыта, или укажите ее заново.");
+              else setNotice(!feed.group ? "Telegram не принял сообщение. Подключите чат заново." : `Telegram не принял сообщение. Проверьте, что бот в группе и ему разрешено писать${feed.topic === null ? "." : ", а тема открыта."}`);
             })}>Отправить проверку</button>
           )}
           <button className="btn sm" disabled={busy} onClick={() => { setEditing(true); setNotice(null); }}>Заменить токен банка</button>

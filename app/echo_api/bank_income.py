@@ -56,8 +56,8 @@ MSK = timezone(timedelta(hours=3))
 TEXT_OK = "Готово. Сюда будут приходить сообщения о поступлениях на счет. Отключить можно в админке: Telegram-бот."
 TEXT_OK_GROUP = ("Готово. В эту группу будут приходить сообщения о поступлениях на счет, суммы увидят все участники. "
                  "Выбрать тему группы или отключить можно в админке: Telegram-бот.")
-TEXT_OK_TOPIC = ("Готово. В эту тему будут приходить сообщения о поступлениях на счет, суммы увидят все участники группы. "
-                 "Отключить можно в админке: Telegram-бот.")
+TEXT_OK_TOPIC = ("Готово. В эту тему будут приходить сообщения о поступлениях на счет, суммы увидят все участники "
+                 "группы. Отключить можно в админке: Telegram-бот.")
 TEXT_TOPIC = "Сообщения о поступлениях на счет будут приходить в эту тему."
 TEXT_BAD = "Код не подошел или устарел. Получите новый в админке Echo AI: Telegram-бот, «Приходы на счет»."
 TEXT_MOVED = ("Echo AI: сообщения о приходах на счет теперь уходят в другой чат. Если это были не вы: Админка, "
@@ -81,7 +81,7 @@ TEXT_SILENT = ("Echo AI: не получается прочитать выпис
 
 
 CHAT_TYPES = ("private", "group", "supergroup")
-SUPERGROUP_MAX_ID = -1000000000000  # id супергрупп: -100XXXXXXXXXX, у обычных групп он больше, у личных чатов больше нуля
+SUPERGROUP_MAX_ID = -1000000000000  # id супергрупп: -100XXXXXXXXXX, у обычных групп больше, у личных чатов положительный
 
 
 class Target(NamedTuple):
@@ -324,7 +324,8 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, thread: Opti
     if chat_type not in CHAT_TYPES:
         return False
     _lock(db)
-    moment, previous = now(), chat_id(db)
+    old = target(db)
+    moment, previous = now(), int(old.chat) if old is not None else None
     # чата не было: отсчет заново с этой минуты; перенос в другой чат отсчет продолжает
     fresh: dict[str, Any] = {"since_at": moment, "ok_at": None} if previous is None else {}
     if chat_type != "private" and previous != tg_chat_id:  # согласие на имена давали для другого круга людей
@@ -336,10 +337,11 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, thread: Opti
                             code_sha256=None, code_expires_at=None, error=None, told=None, updated_at=moment, **fresh))
     if done:
         _audit(db, None, "bank_feed.linked", chat_type=chat_type, topic=thread is not None)
-        if previous is not None and previous != tg_chat_id:  # тихая подмена опасна, как у чата команды (решение 1228)
+        if old is not None and previous != tg_chat_id:  # тихая подмена опасна, как у чата команды (решение 1228)
             from echo_api import alerts
 
-            db.info.setdefault("after_commit", []).append(lambda: alerts.send_async_to(str(previous), TEXT_MOVED))
+            db.info.setdefault("after_commit", []).append(
+                lambda: alerts.send_async_to(old.chat, TEXT_MOVED, old.thread))
     return done
 
 
@@ -361,7 +363,7 @@ def choose_topic(db: Session, actor, raw: str, transport=None) -> dict:
         return row
 
     row = current()
-    chat, was, thread = row.tg_chat_id, row.tg_thread_id, None
+    chat, was, thread = cast(int, row.tg_chat_id), row.tg_thread_id, None
     if link is not None:
         if chat >= SUPERGROUP_MAX_ID:  # темы бывают только у супергрупп
             raise FeedError("no_topics")
@@ -395,7 +397,7 @@ def choose_topic(db: Session, actor, raw: str, transport=None) -> dict:
 
 
 def migrate(db: Session, old_id: int, new_id: int) -> None:
-    """Группа стала супергруппой (так бывает и при включении тем): у нее новый id. Проверку id делает webhook.migrate."""
+    """Группа стала супергруппой (бывает и при включении тем): у нее новый id. Проверку id делает webhook.migrate."""
     if SUPERGROUP_MAX_ID < old_id < 0:
         _lock(db)
         db.execute(update(BankFeed).where(BankFeed.tg_chat_id == old_id).values(tg_chat_id=new_id, tg_thread_id=None))
@@ -586,12 +588,14 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
         kind = _sha(json.dumps([lost, counts["unclear"] > 0])).hex()[:16]
         _tell(db, telegram, chat, sealed, kind, "\n\n".join([TEXT_ACCOUNT] * bool(lost)
                                                             + [TEXT_UNCLEAR] * bool(counts["unclear"])))
-    values: dict[str, Any] = {"error": error}
+    # чат или тему сменили посреди прохода: отказ прежних к новым не относится
+    values: dict[str, Any] = {"error": error} if _current(db, sealed, chat) else {}
     if error is None:
         values["told"] = None
     if complete:  # недосланное должно остаться в окне следующего прохода
         values |= {"ok_at": moment, "accounts": briefs}
-    _save(db, sealed, values)
+    if values:
+        _save(db, sealed, values)
     return counts
 
 

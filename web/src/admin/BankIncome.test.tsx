@@ -163,6 +163,7 @@ describe("админка: приходы на счет", () => {
     expect(screen.queryByRole("button", { name: "Указать тему" })).toBeNull();
     expect(screen.queryByText(/увидят все участники/)).toBeNull();
     expect(bankProblem({ ...on, group: true, topic: 77, error: "topic" })).toMatch(/Приходы ждут/);
+    expect(bankProblem({ ...on, group: true, error: "telegram" })).toMatch(/боту разрешено писать/);
   });
 
   it("чужой вид ответа сервера не принимается", () => {

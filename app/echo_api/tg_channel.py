@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
 from echo_api import shown_version
-from echo_api.models import AppUser, AuditLog, Client, NotifyChat, Site, TgChannel, now
+from echo_api.models import AppUser, AuditLog, BankFeed, Client, NotifyChat, Site, TgChannel, now
 from echo_api.notify import bot as platform_bot
 from echo_api.publishing import crosspost
 from echo_api.publishing.content import lock_clients
@@ -551,7 +551,8 @@ def chats(db: Session, client_id) -> list[str]:
 
 
 def used_by_others(db: Session, client_id, chat_id) -> bool:
-    """Бот в этом чате нужен еще кому-то: туда идут анонсы или сводки другого клиента. Выйти из чата значит отключить
+    """Бот в этом чате нужен еще кому-то: туда идут анонсы или сводки другого клиента либо
+    приходы на счет компании (bank_income). Выйти из чата значит отключить
     и его (удаление данных клиента, deletion_revoke)."""
     channel = select(TgChannel.id).where(
         TgChannel.client_id != client_id,
@@ -559,7 +560,8 @@ def used_by_others(db: Session, client_id, chat_id) -> bool:
         | ((TgChannel.found_chat_id == str(chat_id)) & (TgChannel.code_expires_at > now())))
     digest = select(NotifyChat.id).where(NotifyChat.client_id != client_id, NotifyChat.tg_chat_id == int(chat_id),
                                          NotifyChat.status != "unlinked")
-    return db.scalar(channel.limit(1)) is not None or db.scalar(digest.limit(1)) is not None
+    income = select(BankFeed.name).where(BankFeed.tg_chat_id == int(chat_id))
+    return any(db.scalar(q.limit(1)) is not None for q in (channel, digest, income))
 
 
 @dataclass(frozen=True)

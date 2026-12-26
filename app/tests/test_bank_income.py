@@ -20,6 +20,7 @@ from notify_support import (
     configure_bot,
     fail,
     group_msg,
+    make_client,
     make_user,
     member_update,
     post_update,
@@ -28,7 +29,17 @@ from notify_support import (
 )
 from sqlalchemy import select, text, update
 
-from echo_api import admin_bank_routes, admin_routes, alerts, backup_check, bank_api, bank_ca, bank_income, rewrap
+from echo_api import (
+    admin_bank_routes,
+    admin_routes,
+    alerts,
+    backup_check,
+    bank_api,
+    bank_ca,
+    bank_income,
+    rewrap,
+    tg_channel,
+)
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AppUser, BankFeed, BankIncomeSeen, now
@@ -1161,7 +1172,8 @@ def test_screen_flow(admin, db, tg):
     assert admin.get(URL).json()["linked"] is False
     assert "поступлениях" in post_update(admin, private_msg(2, "/start " + code, chat_id=5)).json()["text"]
     assert "не подошел" in post_update(admin, private_msg(3, "/start " + code, chat_id=6)).json()["text"]
-    assert admin.get(URL).json()["linked"] is True
+    seen = admin.get(URL).json()
+    assert (seen["linked"], seen["group"], seen["topic"]) == (True, False, None)
     assert admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True}
     assert admin.patch(URL, json={"show_payer": True}, headers=HEADERS).json()["show_payer"] is True
     assert "поступлениях" in post_update(admin, private_msg(7, "/status", chat_id=5)).json()["text"]
@@ -1182,12 +1194,19 @@ def test_screen_flow(admin, db, tg):
 
 def test_previous_chat_is_told_about_the_move(admin, monkeypatch):
     told = []
-    monkeypatch.setattr(alerts, "send_async_to", lambda chat, body: told.append((chat, body)))
+    monkeypatch.setattr(alerts, "send_async_to", lambda *args: told.append(args))
     put_token(admin)
     for uid, chat in ((1, 5), (2, 5), (3, 6)):
         code = admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
         post_update(admin, private_msg(uid, "/start " + code, chat_id=chat))
-    assert told == [("5", bank_income.TEXT_MOVED)]
+    assert told == [("5", bank_income.TEXT_MOVED, None)]
+    for uid, chat, thread in ((4, SUPER, 77), (6, SUPER, None), (5, SUPER, 77), (7, 5, None)):
+        code = admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
+        text_ = "/start " + code
+        post_update(admin, private_msg(uid, text_, chat_id=chat) if chat > 0 else
+                    group_msg(uid, text_, chat_id=chat, kind="supergroup", thread=thread))
+    # смена темы той же группы не перенос; прощание уходит в ту тему, где были приходы
+    assert told[1:] == [("6", bank_income.TEXT_MOVED, None), (str(SUPER), bank_income.TEXT_MOVED, 77)]
 
 
 def test_bad_tokens(admin, bank):
@@ -1395,3 +1414,41 @@ def test_group_becomes_a_supergroup_by_webhook(admin, db):
         db.rollback()
         db.expire_all()
         assert bank_income.chat_id(db) == now_at
+
+
+def test_topic_refusal_does_not_blame_the_new_place(db, tg, bank, feed):
+    link_group(db, feed, thread=77)
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    tg.on("sendMessage", fail(400, "Bad Request: message thread not found"))
+    tg.gate = once(lambda: other_session(lambda s: bank_income.choose_topic(s, s.merge(feed), "")))
+    go(db, tg, bank)
+    assert bank_income.view(db)["error"] is None
+
+
+def test_topic_does_not_hide_the_trouble_with_the_bank(db, tg, bank, feed):
+    link_group(db, feed)
+    db.execute(update(BankFeed).values(error="rejected"))
+    db.commit()
+    assert bank_income.choose_topic(db, feed, "")["error"] == "rejected"
+
+
+def test_topic_number_is_ignored_outside_a_supergroup(db, tg, bank, feed):
+    """Прежний код после отката номер темы не стирает."""
+    db.execute(update(BankFeed).values(tg_thread_id=77))
+    db.commit()
+    assert bank_income.target(db) == ("777", None) and bank_income.view(db)["topic"] is None
+
+
+def test_foreign_group_does_not_move_the_link(db, tg, bank, feed):
+    link_group(db, feed, -5, "group")
+    bank_income.migrate(db, -6, SUPER)
+    assert bank_income.chat_id(db) == -5
+
+
+def test_bot_stays_in_the_group_of_incomes_when_a_client_is_deleted(db, tg, bank, feed):
+    client, _ = make_client(db)
+    assert not tg_channel.used_by_others(db, client.id, SUPER)
+    link_group(db, feed, thread=77)
+    assert tg_channel.used_by_others(db, client.id, SUPER)
+    assert not tg_channel.used_by_others(db, client.id, str(SUPER - 1))

@@ -2543,23 +2543,24 @@ GA4: текущий день;
   PR: 1052
 - **GET /api/admin/sales, GET, POST /api/admin/sales/{report_id}**
   Что делает: Список переговоров, подробности и запись события по заявке. Требуется доступ к заявкам.
-  Отбор списка: `status, before, owner, result, kind` (phone, telegram), `due` (now сегодня и просроченные, overdue, today, later, none), `q` (сайт, имя ответственного, текст заметок и шага; контакт не ищется).
+  Отбор списка: `status, before, owner, result, kind` (phone, telegram), `due` (now сегодня и просроченные, overdue, today, later, none), `q` (сайт, имя ответственного, текст заметок и шага;
+  контакт не ищется).
   Список и подробности отдают имена сотрудников в `names`; почты и логинов нет (у вошедшего по почте имя это часть адреса до @, пока его не сменили).
   События: plan и contact (`step`, описание шага, обязателен: null его стирает), link, unlink, reopen (вернуть обработанную в работу; 409 `bad_transition`, если она уже в работе).
-  PR: 1052, __PR__
+  PR: 1052, 1710
 - **POST /api/admin/sales**
   Что делает: внести заявку вручную: `{site, contact_kind, contact, source, asked: true}`, `source` один из call, telegram, referral, event, other. 201 со строкой списка.
   Сайт сейчас не проверить (предел домена или очередь): 201, `report_status` failed.
   409 `lead_exists`, 422 `bad_contact` или `bad_url`, 429 `rate_limited` (предел сотрудника), 503 `key_unavailable`, 404 при выключенном разделе.
-  PR: __PR__
+  PR: 1710
 - **POST /api/admin/sales/{report_id}/recheck**
   Что делает: повторить проверку сайта внесенной вручную заявки, если она сорвалась или сайт не открылся. В теле `expected_lead_at`, ответ 202 со строкой списка.
   409 `already_checked`, `check_running`, `lead_changed`; 429 `rate_limited`, 503 `busy`.
-  PR: __PR__
+  PR: 1710
 - **POST /api/admin/sales/{report_id}/notes, PUT .../notes/{note_id}, POST .../notes/{note_id}/delete**
   Что делает: добавить заметку, изменить или удалить свою. В теле время заявки `expected_lead_at` и `text`.
   403 `not_your_note`, 404 `note_not_found`, 409 `lead_changed`, 422 `bad_note`, 503 `key_unavailable`.
-  PR: __PR__
+  PR: 1710
 - **GET, POST /api/admin/audit-leads/{report_id}/proposals, POST /api/admin/audit-leads/{report_id}/proposals/{proposal_id}/approve**
   Что делает: Просмотр версий, подготовка и утверждение предложения по заявке. Нужен доступ к заявкам. Автоматической отправки нет. Ограничения продаж описаны в ADMIN.md, раздел 4а.1.
   PR: 1052

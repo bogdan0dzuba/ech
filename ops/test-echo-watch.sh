@@ -48,6 +48,7 @@ else
   printf 200
 fi
 EOF
+printf '#!/bin/bash\n[[ ! -e %s/down/hold ]] || echo caddy\n' "$T" > "$T/stubs/apt-mark"
 chmod +x "$T/stubs"/*
 
 fails=0
@@ -119,7 +120,8 @@ touch -d '10 days ago' "$T/upkeep.timer"; run
 chk '[[ $(count) == 1 ]] && last | grep -q "не обновлялась больше 9 дней"' "ни разу не запускалось за 10 дней"
 echo "$(date +%s) x" > "$T/upkeep-ok"; reset; run; chk '[[ $(count) == 0 ]]' "свежее обновление"
 echo "$(( $(date +%s) - 864000 )) x" > "$T/upkeep-ok"; : > "$T/upkeep.off"; run; chk '[[ $(count) == 0 ]]' "выключено намеренно: тишина"
-rm "$T/upkeep.off"; : > "$T/down/failed-echo-upkeep.service"; exec 5> "$T/upkeep.lock"; flock 5; run
+rm "$T/upkeep.off"; reset; : > "$T/down/hold"; run; chk '[[ $(count) == 2 ]] && grep -rq "замороженные пакеты" "$T/sent"' "замороженный пакет: сообщено"
+reset; : > "$T/down/failed-echo-upkeep.service"; exec 5> "$T/upkeep.lock"; flock 5; run
 chk '[[ $(count) == 0 ]] && grep -q "проход пропущен" "$T/out"' "идет обновление: проход пропущен"
 exec 5>&-; run; chk '[[ $(count) == 2 ]]' "обновление кончилось сбоем: сообщено о сбое и о сроке"
 rm "$T/upkeep.lock"; mkdir "$T/upkeep.lock"; reset; : > "$T/down/failed-echo-upkeep.service"; run; chk '[[ $(count) == 2 ]]' "файл блокировки не читается: сторож не молчит"

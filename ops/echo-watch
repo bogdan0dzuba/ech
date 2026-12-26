@@ -105,6 +105,9 @@ upkeep_ok() {  # до первого запуска срок считается 
   [[ $at =~ ^[0-9]+$ ]] && (( $(date +%s) - at < UPKEEP_MAX_AGE ))
 }
 
+# замороженный пакет не получает исправлений безопасности: после отката о нем легко забыть (echo-upkeep, возврат Caddy)
+no_holds() { local h; h=$(apt-mark showhold 2>/dev/null) || return 2; [[ -z $h ]]; }
+
 run() {
   local u
   check db "$CONFIRM" "база PostgreSQL не отвечает" db_ok
@@ -113,6 +116,7 @@ run() {
   check key 0 "нет файла ключа шифрования token.env" key_ok
   [[ ! -f $BACKUP_CONF ]] || check backup 0 "нет успешной резервной копии за последние 36 часов" backup_ok
   [[ ! -f $UPKEEP_TIMER || -e $UPKEEP_OFF ]] || check upkeep 0 "система не обновлялась больше 9 дней (docs/SERVER-UPKEEP.md)" upkeep_ok
+  check hold 0 "есть замороженные пакеты, они не обновляются (apt-mark showhold, docs/SERVER-UPKEEP.md)" no_holds
   for u in $UNITS; do check "unit_$u" 0 "служба $u завершилась со сбоем (journalctl -u $u)" unit_ok "$u.service"; done
   for u in $TIMERS; do check "timer_$u" "$CONFIRM" "таймер $u включен, но остановлен" timer_ok "$u.timer"; done
   [[ -f $CHANNEL ]] || log "запасной канал еще не записан (его пишет echo-notify после ввода токена бота и чата в админке)"

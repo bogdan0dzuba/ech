@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type TeamAlertChat } from "../api/types";
 import TeamAlert from "./TeamAlert";
 
-const off: TeamAlertChat = { linked: false, chat_type: null, linked_at: null, code_pending: false, code_expires_at: null, env_fallback: false };
+const off: TeamAlertChat = { linked: false, chat_type: null, topic: null, linked_at: null, code_pending: false, code_expires_at: null, env_fallback: false };
 const on: TeamAlertChat = { ...off, linked: true, chat_type: "private", linked_at: "2026-12-16T18:00:00Z" };
 const CODE = {
   link: "https://t.me/echo_bot?start=team-AbCdEfGhIjKlMnOpQrStUv",
@@ -19,7 +19,7 @@ function makeApi(over: Record<string, unknown> = {}) {
   return {
     getTeamAlertChat: vi.fn().mockResolvedValue(off),
     issueTeamAlertCode: vi.fn().mockResolvedValue(CODE),
-    testTeamAlertChat: vi.fn().mockResolvedValue({ sent: true }),
+    testTeamAlertChat: vi.fn().mockResolvedValue({ sent: true, topic_lost: false }),
     unlinkTeamAlertChat: vi.fn().mockResolvedValue(undefined),
     ...over,
   } as unknown as Api & Record<string, ReturnType<typeof vi.fn>>;
@@ -129,7 +129,7 @@ describe("админка: оповещения команды", () => {
   });
 
   it("Telegram не принял проверку: говорит, что делать", async () => {
-    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(on), testTeamAlertChat: vi.fn().mockResolvedValue({ sent: false }) }));
+    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(on), testTeamAlertChat: vi.fn().mockResolvedValue({ sent: false, topic_lost: false }) }));
     await userEvent.click(screen.getByRole("button", { name: "Отправить проверку" }));
     expect(await screen.findByText(/Telegram не принял сообщение.*«Подключить другой чат» и Start/)).toBeTruthy();
   });
@@ -158,10 +158,44 @@ describe("админка: оповещения команды", () => {
     expect(screen.getByText(/вручную задан на сервере/)).toBeTruthy();
   });
 
+  it("тема группы: указать, ошибиться, вернуть общий чат", async () => {
+    const group = { ...on, chat_type: "supergroup" as const };
+    const setTeamAlertTopic = vi.fn().mockRejectedValueOnce(new ApiRequestError("topic_closed", 409)).mockResolvedValueOnce({ ...group, topic: 77 }).mockResolvedValueOnce(group);
+    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(group), setTeamAlertTopic }));
+    expect(screen.getByText("общий чат группы")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Указать тему" }));
+    await userEvent.type(screen.getByLabelText("Ссылка на тему"), " https://t.me/c/1234567890/77 ");
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить тему" }));
+    await screen.findByText(/Эта тема закрыта/);
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить тему" }));
+    await screen.findByText("тему № 77 группы");
+    expect(setTeamAlertTopic).toHaveBeenLastCalledWith("https://t.me/c/1234567890/77");
+    await userEvent.click(screen.getByRole("button", { name: "Сменить тему" }));
+    await userEvent.click(screen.getByRole("button", { name: "Писать в общий чат" }));
+    await screen.findByText("общий чат группы");
+    expect(setTeamAlertTopic).toHaveBeenLastCalledWith("");
+  });
+
+  it("проверка говорит, что темы больше нет", async () => {
+    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue({ ...on, chat_type: "supergroup", topic: 77 }), testTeamAlertChat: vi.fn().mockResolvedValue({ sent: true, topic_lost: true }) }));
+    await userEvent.click(screen.getByRole("button", { name: "Отправить проверку" }));
+    await screen.findByText(/ушло в общий чат группы/);
+  });
+
+  it("личному чату и не суперадмину тему не предлагаем", async () => {
+    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(on) }));
+    expect(screen.queryByRole("button", { name: "Указать тему" })).toBeNull();
+    cleanup();
+    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue({ ...on, chat_type: "supergroup", topic: 77 }) }), false);
+    await screen.findByText("тему № 77 группы");
+    expect(screen.queryByRole("button", { name: /тему/ })).toBeNull();
+  });
+
   it("ответы сервера: только известные поля, ссылки только на t.me", () => {
     expect(normalizeTeamAlertChat({ linked: true, chat_type: "group", linked_at: "x", tg_chat_id: 777, code_pending: false })).toEqual({
       linked: true,
       chat_type: "group",
+      topic: null,
       linked_at: "x",
       code_pending: false,
       code_expires_at: null,

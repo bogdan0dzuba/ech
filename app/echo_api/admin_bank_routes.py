@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from echo_api import bank_income
 from echo_api.admin_routes import (
     Admin,
+    TopicIn,
     _error,
     get_notify_transport,
     require_admin,
@@ -38,11 +39,6 @@ class SettingsIn(BaseModel):
 class AccountsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     keys: list[Annotated[str, Field(max_length=16)]] = Field(max_length=200)
-
-
-class TopicIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    link: str = Field(max_length=300)
 
 
 def get_bank_transport():

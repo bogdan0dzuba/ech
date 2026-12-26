@@ -53,7 +53,7 @@ TEXT_BAD_LINK = ("Ссылка не подошла или устарела. По
                  "«Подключить группу».")
 TEXT_TEAM_OK = ("Готово. Сюда будут приходить оповещения команды Echo AI: сбои публикации и сбора данных, заявки "
                 "на удаление, входы админов. Отключить можно в админке: Telegram-бот.")
-TEXT_TEAM_TOPIC = " Оповещения будут приходить в общий чат группы, а не в эту тему."
+TEXT_TEAM_TOPIC = " Оповещения будут приходить в эту тему."
 TEXT_TEAM_BAD = ("Код не подошел или устарел. Получите новый в админке Echo AI: Telegram-бот, «Подключить оповещения» "
                  "(если чат уже подключен, «Подключить другой чат»).")
 TEXT_TEAM_STATUS = "Этот чат получает оповещения команды Echo AI. Отключить можно в админке: Telegram-бот."
@@ -250,7 +250,7 @@ def migrate(db: Session, old_id: int, new_id: int) -> int:
         return 0
     # чат оповещений команды (решение 1228): группа стала супергруппой, иначе оповещения уходили бы по старому id
     db.execute(update(TeamAlertChat).where(TeamAlertChat.chat_type == "group", TeamAlertChat.tg_chat_id == old_id)
-               .values(tg_chat_id=new_id, chat_type="supergroup", updated_at=now()))
+               .values(tg_chat_id=new_id, chat_type="supergroup", tg_thread_id=None, updated_at=now()))
     link.lock_group(db, new_id)
     rows = db.execute(select(NotifyChat.id, NotifyChat.client_id, NotifyChat.kinds, NotifyChat.status).where(
         NotifyChat.tg_chat_id == old_id, NotifyChat.chat_type == "group")).all()
@@ -336,11 +336,10 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
             return site_bot.TEXT_BAD
         return site_bot.say(site_bot.how(site_bot.TEXT_OK, bot))
     if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 1228)
-        if not team.redeem(db, code, chat_id, chat_type):
+        if not team.redeem(db, code, chat_id, chat_type, thread):
             return TEXT_TEAM_BAD
         if chat_type == "private":
             return TEXT_TEAM_OK + TEXT_HELP
-        # тему мы не храним (Issue #1239): подтверждение отвечает в ней, а оповещения идут в общий чат группы
         return TEXT_TEAM_OK + (TEXT_TEAM_TOPIC if thread is not None else "")
     if bank_income.is_code(code):  # приходы на счет компании: личный чат или группа (Issue #1595)
         if not bank_income.redeem(db, code, chat_id, chat_type, thread):

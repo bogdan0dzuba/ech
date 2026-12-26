@@ -107,11 +107,11 @@ def _tell_team(db: Session, row: PlatformSecret, transport, text: str) -> None:
     Сбой отправки ничего не меняет. Без id чата и токена в тексте."""
     from echo_api import alerts
 
-    chat = team.effective_chat(db)
-    if chat is None:
+    to = team.effective_target(db)
+    if to is None:
         return
     try:
-        alerts.send_to(chat, text, api_provider=lambda: api_for(row, transport))
+        alerts.send_to(to.chat, text, api_provider=lambda: api_for(row, transport), thread=to.thread)
     except Exception:  # noqa: BLE001 - токен не читается и т.п.: оповещать нечем, смена бота идет дальше
         pass
 

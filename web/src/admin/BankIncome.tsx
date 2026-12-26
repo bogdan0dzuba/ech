@@ -7,6 +7,7 @@ import { Badge, Banner, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
 import { fmtDateTime } from "./aiKeysModel";
 import { isReauth, notifyBotErrorText } from "./notifyBotModel";
+import TopicForm from "./TopicForm";
 
 const POLL_MS = 3000;
 
@@ -48,7 +49,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   const [editing, setEditing] = useState(false);
   const [token, setToken] = useState("");
   const [code, setCode] = useState<BankCode | null>(null);
-  const [topic, setTopic] = useState<string | null>(null); // открытое поле ссылки на тему
+  const [topic, setTopic] = useState(false); // открыто поле ссылки на тему
   const [confirmOff, setConfirmOff] = useState(false);
   const [pick, setPick] = useState<string[] | null>(null); // несохраненные галочки счетов
   const [checked, setChecked] = useState<Feed["checked"] | null>(null);
@@ -121,7 +122,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
     const f = await api.setBankTopic(link);
     if (!alive.current) return;
     setFeed(f);
-    setTopic(null);
+    setTopic(false);
     toast(f.topic === null ? "Бот пишет в общий чат группы" : "Тема сохранена");
   });
 
@@ -187,20 +188,9 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
           {feed.linked && (
             <p className="small">{!feed.group ? "Бот пишет в личный чат." : feed.topic === null ? "Бот пишет в общий чат группы." : `Бот пишет в тему № ${feed.topic} группы.`}</p>
           )}
-          {feed.linked && feed.group && topic !== null && (
-            <form className="stack" aria-label="Тема группы" onSubmit={(e) => { e.preventDefault(); toTopic(topic.trim()); }}>
-              <div className="field">
-                <label htmlFor="bi-topic">Ссылка на тему</label>
-                <input id="bi-topic" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={300}
-                  placeholder="https://t.me/c/1234567890/77" value={topic} disabled={busy} onChange={(e) => setTopic(e.target.value)} aria-describedby="bi-topic-h" />
-                <span id="bi-topic-h" className="hint">В Telegram откройте меню темы, «Копировать ссылку». Бот напишет в тему сообщение для проверки. Команда /stop от любого участника группы отключит приходы.</span>
-              </div>
-              <div className="row">
-                <button type="submit" className="btn admin sm" disabled={busy || !topic.trim()}>Сохранить тему</button>
-                {feed.topic !== null && <button type="button" className="btn sm" disabled={busy} onClick={() => toTopic("")}>Писать в общий чат</button>}
-                <button type="button" className="btn ghost sm" disabled={busy} onClick={() => { setTopic(null); setNotice(null); }}>Отмена</button>
-              </div>
-            </form>
+          {feed.linked && feed.group && topic && (
+            <TopicForm topic={feed.topic} busy={busy} note="Команда /stop от любого участника группы отключит приходы."
+              onSave={toTopic} onCancel={() => { setTopic(false); setNotice(null); }} />
           )}
           {on && <p className="small muted">{feed.ok_at ? `Проверено ${fmtDateTime(feed.ok_at)}.` : "Первая проверка пройдет в течение 5 минут. Придут приходы с этой минуты. Если банк не указывает время, то все сегодняшние."}</p>}
           <label className="check-row">
@@ -266,10 +256,10 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
             const c = await api.issueBankCode();
             if (!alive.current) return;
             setCode(c);
-            setTopic(null);
+            setTopic(false);
           })}>{feed.linked ? "Подключить другой чат" : "Подключить чат"}</button>
-          {feed.linked && feed.group && topic === null && (
-            <button className="btn sm" disabled={busy || !botReady} onClick={() => { setTopic(""); setNotice(null); }}>{feed.topic === null ? "Указать тему" : "Сменить тему"}</button>
+          {feed.linked && feed.group && !topic && (
+            <button className="btn sm" disabled={busy || !botReady} onClick={() => { setTopic(true); setNotice(null); }}>{feed.topic === null ? "Указать тему" : "Сменить тему"}</button>
           )}
           {feed.linked && (
             <button className="btn sm" disabled={busy} onClick={() => void act(async () => {

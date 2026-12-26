@@ -68,7 +68,7 @@ def admin(web, gw, monkeypatch, tg):
     monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
     sign_in(web)
     main.app.dependency_overrides[admin_routes.get_notify_transport] = lambda: tg.transport
-    monkeypatch.setattr(alerts, "send_async_to", lambda chat, text: True)
+    monkeypatch.setattr(alerts, "send_async_to", lambda *args: True)
     return web
 
 

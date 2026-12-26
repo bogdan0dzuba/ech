@@ -130,11 +130,11 @@
 
 Недельный и месячный отчет, результаты статей и Echo AI, сводки клиентам в Telegram, оповещения команде.
 
-- Сервер: `notify/` `notify_routes` `alerts` `alert_channel` `api_errors` `client_mail` `weekly_*` `monthly_report*` `echo_results*` `site_report` `team_metrics` `search_updates`
-- Кабинет: `screens/MonthlyReport*` `screens/monthlyReport*` `screens/Notify*` `screens/notify*` `screens/SiteReport*` `admin/NotifyBot*` `admin/notifyBot*` `admin/TeamAlert*`
+- Сервер: `notify/` `notify_routes` `alerts` `alert_channel` `tg_target` `api_errors` `client_mail` `weekly_*` `monthly_report*` `echo_results*` `site_report` `team_metrics` `search_updates`
+- Кабинет: `screens/MonthlyReport*` `screens/monthlyReport*` `screens/Notify*` `screens/notify*` `screens/SiteReport*` `admin/NotifyBot*` `admin/notifyBot*` `admin/TeamAlert*` `admin/TopicForm*`
 - Документы: `CABINET.md` `WEEKLY-REPORT.md` `MONTHLY-REPORT.md` `TELEGRAM-NOTIFY.md`
 - Тесты сервера: `cd app && pytest -q tests/test_alert_channel.py tests/test_notify_*.py tests/test_weekly_*.py tests/test_monthly_report.py tests/test_echo_results.py tests/test_site_report.py tests/test_team_metrics.py tests/test_team_alert_chat.py tests/test_client_mail.py`
-- Тесты кабинета: `cd web && npx vitest run src/screens/MonthlyReport src/screens/monthlyReport src/screens/Notify src/screens/notify src/screens/SiteReport src/admin/NotifyBot src/admin/notifyBot src/admin/TeamAlert`
+- Тесты кабинета: `cd web && npx vitest run src/screens/MonthlyReport src/screens/monthlyReport src/screens/Notify src/screens/notify src/screens/SiteReport src/admin/NotifyBot src/admin/notifyBot src/admin/TeamAlert src/admin/TopicForm`
 
 ## [Финансы](code-map/finance.md)
 

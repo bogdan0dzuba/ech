@@ -23,6 +23,7 @@ from echo_api import alert_channel, tg_format
 from echo_api.telegram_publisher import (
     OK,
     REJECTED,
+    Reply,
     TelegramApi,
     TelegramConfig,
     TelegramError,
@@ -51,32 +52,39 @@ def cached_api(transport=None) -> Optional[TelegramApi]:
 
 
 def resolve_chat() -> str:
-    """Чат оповещений: привязанный в админке, иначе TELEGRAM_ALERT_CHAT_ID. Сбой базы: последний известный чат из
-    запасного канала, иначе TELEGRAM_ALERT_CHAT_ID."""
+    return resolve_target()[0]
+
+
+def resolve_target() -> tuple[str, Optional[int]]:
+    """Чат оповещений и тема группы: привязанный в админке, иначе TELEGRAM_ALERT_CHAT_ID. Сбой базы: последний
+    известный чат из запасного канала (без темы), иначе TELEGRAM_ALERT_CHAT_ID."""
     cached = ""
     try:
         from echo_api.database import session_factory
         from echo_api.notify import team
 
         with session_factory()() as db:
-            linked = team.chat_id(db)
+            linked = team.target(db)
         if linked is not None:
-            return str(linked)
+            return linked.chat, linked.thread
     except Exception as e:  # noqa: BLE001 - базы может не быть (проверка вне службы): остается окружение
         log.warning("Чат оповещений из кабинета не прочитан (%s): беру запасной", type(e).__name__)
         cached = alert_channel.read()[1]
-    return cached or (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()
+    return cached or (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip(), None
 
 
-def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_api) -> bool:
+def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_api,
+         on_topic_lost: Optional[Callable[[], None]] = None) -> bool:
     """True, если Telegram принял сообщение. Нет настроек или сбой: запись в журнал и False (повтор в следующий раз)."""
-    return send_to(resolve_chat(), text, api_provider)
+    chat, thread = resolve_target()
+    return send_to(chat, text, api_provider, thread, on_topic_lost)
 
 
 def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[TelegramApi]]] = None,
-            thread: Optional[int] = None) -> bool:
+            thread: Optional[int] = None, on_topic_lost: Optional[Callable[[], None]] = None) -> bool:
     """То же в указанный чат (прежний чат при замене, решение 1228).
-    thread: тема группы, только для простого текста. api_provider None: бот из кабинета."""
+    thread: тема группы; ее удалили или закрыли: пишем в общий чат (и зовем on_topic_lost), оповещение важнее
+    места. api_provider None: бот из кабинета."""
     if api_provider is None:
         api_provider = cabinet_api
     try:
@@ -101,19 +109,34 @@ def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[T
     if api is None:
         log.warning("Оповещение не отправлено: токен бота не введен в кабинете (админка, Telegram). Текст: %s", text)
         return False
+    reply = _deliver(api, chat, text, thread)
+    if thread is not None and reply.kind == REJECTED:
+        from echo_api.notify import sender
+
+        if sender.is_topic_error(reply.description) or sender.is_topic_closed(reply.description):
+            log.warning("Темы для оповещений нет или она закрыта: шлю в общий чат группы")
+            reply = _deliver(api, chat, text, None)
+            if on_topic_lost is not None:
+                on_topic_lost()
+    if reply.kind != OK:
+        log.error("Оповещение не отправлено: %s. Текст: %s", reply.reason, text)
+        return False
+    return True
+
+
+def _deliver(api: TelegramApi, chat: str, text: str, thread: Optional[int]) -> Reply:
     reply = None
     if isinstance(text, tg_format.Alert):
-        reply = api.send_rich(chat, text.rich, tg_format.keyboard(text.button))
+        keyboard = tg_format.keyboard(text.button)
+        reply = (api.send_rich(chat, text.rich, keyboard) if thread is None
+                 else api.send_rich(chat, text.rich, keyboard, thread=thread))
         if reply.kind == REJECTED:  # явный отказ: сообщение не вышло, шлем простым текстом. Неясный исход не повторяем
             log.warning("Оформленное оповещение не принято (%s): шлю простым текстом", reply.reason)
             reply = None
     if reply is None:
         plain = str(text[:MAX_TEXT])
         reply = api.send_message(chat, plain) if thread is None else api.send_message(chat, plain, thread=thread)
-    if reply.kind != OK:
-        log.error("Оповещение не отправлено: %s. Текст: %s", reply.reason, text)
-        return False
-    return True
+    return reply
 
 
 def check_message() -> str:

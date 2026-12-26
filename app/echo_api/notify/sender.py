@@ -115,6 +115,10 @@ def not_a_table(reply, chat_type: str) -> bool:
             and blocked_reason(reply.code, reply.description, chat_type) in (None, "no_rights"))
 
 
+def _where(tg_chat_id: int, thread: Optional[int]) -> dict:
+    return {"chat_id": tg_chat_id} | ({} if thread is None else {"message_thread_id": thread})
+
+
 class Runner:
     def __init__(self, sessions, transport=None, clock: Optional[Callable[[], datetime]] = None,
                  sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
@@ -322,6 +326,23 @@ class Runner:
         self._count("service_hold")
         return True
 
+    def _take(self, message_id):
+        """Все условия отправки прямо перед запросом: окно отчета, остановка клиента, согласие чата (_claim)."""
+        if self._queue is REPORTS and not report.in_window(self._clock()):
+            self._count("outside_window")  # прогон перешел за 20:00: строка ждет следующего окна
+            return None
+        if self._cancel_if_held(message_id):
+            return None
+        return self._claim(message_id)
+
+    def _requeue_as_text(self, message_id) -> bool:
+        """Таблица точно не вышла: строка снова ждет отправки, уже без таблицы. Попытка та же самая."""
+        model = NotifyReportMessage
+        with self._sessions() as db, db.begin():
+            return bool(db.execute(update(model).where(model.id == message_id, model.status == "sending")
+                                   .values(status="pending", rich=None, error="table_refused",
+                                           attempts=model.attempts - 1)).rowcount)
+
     def _pace(self) -> None:
         """Не меньше 50 мс между запросами к Telegram."""
         if self._last_request is not None:
@@ -340,9 +361,7 @@ class Runner:
             if pending_tg_chat in sent_chats:  # одно сообщение в Telegram-чат за прогон (предел 1 в секунду)
                 self._count("deferred_same_chat")
                 continue
-            if self._cancel_if_held(message_id):
-                continue
-            claimed = self._claim(message_id)
+            claimed = self._take(message_id)
             if claimed is None:
                 continue
             body, tg_chat_id, attempts, chat_type, thread, rich = claimed
@@ -350,14 +369,26 @@ class Runner:
             sent_chats.add(tg_chat_id)  # id мог смениться (миграция группы) между выборкой и взятием
             self._total += 1
             self._pace()
-            where = {"chat_id": tg_chat_id} | ({} if thread is None else {"message_thread_id": thread})
-            reply = api.call("sendRichMessage", where | {"rich_message": {"html": rich}}) if rich else None
-            if reply is None or not_a_table(reply, chat_type):  # таблицу не приняли, она не вышла: тот же отчет текстом
-                if reply is not None:
-                    self._count("table_refused")
-                    self._last_request = self._mono()
-                    self._pace()
-                reply = api.call("sendMessage", where | {"text": body, "link_preview_options": {"is_disabled": True}})
+            reply = None
+            if rich:
+                reply = api.call("sendRichMessage", _where(tg_chat_id, thread) | {"rich_message": {"html": rich}})
+            if reply is not None and not_a_table(reply, chat_type):  # таблица не вышла: тот же отчет текстом
+                self._last_request = self._mono()
+                self._count("table_refused")
+                if not self._requeue_as_text(message_id):
+                    self._count("settle_lost")
+                    continue
+                self._pace()
+                # пока ждали ответа, отчет могли отключить, а окно отправки закончиться: берем строку заново
+                claimed = self._take(message_id)
+                if claimed is None:
+                    continue
+                body, tg_chat_id, attempts, chat_type, thread, _ = claimed
+                sent_chats.add(tg_chat_id)
+                reply = None
+            if reply is None:
+                reply = api.call("sendMessage", _where(tg_chat_id, thread)
+                                 | {"text": body, "link_preview_options": {"is_disabled": True}})
             self._last_request = self._mono()
             if self._settle(message_id, chat_id, tg_chat_id, attempts, reply, chat_type, thread):
                 return True  # 429 или нет соединения: дальше в этом прогоне не шлем

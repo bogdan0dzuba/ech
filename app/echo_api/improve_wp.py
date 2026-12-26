@@ -238,18 +238,30 @@ def replaced(db: Session, row: PageImprove) -> bool:
 
 def standing(db: Session, row: PageImprove, deps: Deps) -> str:
     """Наш ли заголовок показывает сайт перед сравнением чисел: ours, again (сайт не ответил), replaced (заголовок
-    сменил или дописал сам клиент, страницы больше нет; одному чтению page_improve не верит) или site_changed."""
+    сменил или дописал сам клиент, страницы больше нет; одному чтению page_improve не верит) или site_changed.
+    По странице не понять, где кончается заголовок и начинается название сайта («Кухни - цены 2026»), поэтому сверяем
+    и страницу, и сам заголовок записи."""
     edit = _edit(db, row)
     if edit is None:
         return "ours"  # чем кончилось, скажет _evaluate
     if _moved_away(db, edit):
         return "site_changed"
-    url, title = edit.post_url, edit.after_value
+    # после rollback строк может уже не быть: разрешение сняли, пока читали сайт
+    client_id, post_id, url, title = edit.client_id, edit.post_id, edit.post_url, edit.after_value
     db.rollback()
     head = deps.head(url)
     if head.state == live_page.NOT_READY:
         return "again"
-    return "ours" if _whole(head, title) else "replaced"  # у неоткрывшейся страницы заголовка нет
+    if not _whole(head, title):
+        return "replaced"  # у неоткрывшейся страницы заголовка нет
+    try:
+        post = se._read(db, client_id, deps.editor,
+                        lambda a: a.read_post(post_id, deadline=a.deadline_in(se.CALL_DEADLINE)))
+    except se.Refused:
+        return "again"  # запись не прочитать: рост чисел себе не приписываем
+    finally:
+        db.rollback()
+    return "ours" if se._same(post.title, title) else "replaced"
 
 
 def give_back(db: Session, row: PageImprove, due: bool, deps: Deps) -> str:

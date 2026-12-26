@@ -154,6 +154,11 @@ def judged(e, shows, clicks, act=lambda: None):
     step(e)
 
 
+def down_before_return(e):
+    """Запись перед сравнением прочитали, а к возврату сайт перестал отвечать."""
+    e.fake.after_read = lambda: setattr(e.fake, "fail_one", 500)
+
+
 # ---------- путь ----------
 
 def test_weak_post_gets_a_new_title_without_a_person(st):
@@ -205,7 +210,7 @@ def test_better_numbers_keep_the_title(st):
 
 def test_title_changed_by_the_client_is_not_overwritten(st):
     """Клиент сменил заголовок, пока возврат ждал сайта."""
-    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    judged(st, 1000, 0, lambda: down_before_return(st))
     st.fake.fail_one = None
     st.fake.edit_by_client(st.w.post, title="Свой заголовок клиента")
     step(st)
@@ -215,7 +220,7 @@ def test_title_changed_by_the_client_is_not_overwritten(st):
 
 
 def test_return_waits_for_the_site(st):
-    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    judged(st, 1000, 0, lambda: down_before_return(st))
     step(st)
     assert rows(st)[0].status == "returning"
     st.fake.fail_one = None
@@ -234,7 +239,7 @@ def test_return_with_a_lost_answer_is_checked(st):
 
 
 def test_return_gives_up_in_two_weeks(st):
-    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    judged(st, 1000, 0, lambda: down_before_return(st))
     ago(st, 15)
     step(st)
     assert (rows(st)[0].status, rows(st)[0].reason) == ("done", "not_returned")
@@ -359,7 +364,7 @@ def test_permission_taken_back_before_the_write_stops_it(st):
 
 
 def test_no_return_without_the_permission_but_the_owner_can(st):
-    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    judged(st, 1000, 0, lambda: down_before_return(st))
     st.fake.fail_one = None
     st.w.allow(on=False)
     step(st)
@@ -562,7 +567,8 @@ def test_edit_of_staff_before_ours_does_not_matter(st):
     assert not improve_replaced(st)
 
 
-@pytest.mark.parametrize("title", ["Кухни от хозяина", NEW + " и цены 2026"])
+@pytest.mark.parametrize("title", ["Кухни от хозяина", NEW + " и цены 2026", NEW + " — цены 2026",
+                                   NEW + " | цены 2026"])
 @pytest.mark.parametrize("clicks", [80, 0])
 def test_title_replaced_by_the_client_is_not_our_result(st, clicks, title):
     """Клиент сменил или дописал заголовок в WordPress сам: правки в кабинете нет, видно это только на странице."""
@@ -584,6 +590,17 @@ def test_page_that_is_wrong_once_does_not_keep_the_worse_title(st, head):
     step(st)
     step(st)
     assert (rows(st)[0].result, rows(st)[0].reason, st.w.post["title"]["raw"]) == ("worse", "returned", "Кухни")
+
+
+@pytest.mark.parametrize("fail", [500, 403, "connect", 404])
+def test_growth_is_not_ours_until_the_post_itself_is_read(st, fail):
+    """Страница показывает наш заголовок, а саму запись сайт не дал прочитать: итог откладываем на час."""
+    judged(st, 1000, 80, lambda: setattr(st.fake, "fail_one", fail))
+    row = rows(st)[0]
+    assert (row.status, row.result) == ("watching", None) and row.next_at > now() + timedelta(minutes=50)
+    st.fake.fail_one = None
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].result) == ("done", "better")
 
 
 def test_page_without_numbers_is_not_opened(st):
@@ -624,12 +641,14 @@ def test_site_that_is_down_is_asked_again_before_the_result(st):
     assert (rows(st)[0].status, rows(st)[0].result) == ("done", "better")
 
 
-def test_site_that_stays_down_ends_without_a_result(st):
-    judged(st, 1000, 80, lambda: st.fake.heads.update({URL: live_page.Head(live_page.NOT_READY, "")}))
+@pytest.mark.parametrize("what", ["page", "post"])
+def test_site_that_stays_down_ends_without_a_result(st, what):
+    judged(st, 1000, 80, lambda: st.fake.heads.update({URL: live_page.Head(live_page.NOT_READY, "")})
+           if what == "page" else setattr(st.fake, "fail_one", 403))
     st.db.execute(update(PageImprove).values(applied_at=now() - timedelta(days=91)))
     st.db.commit()
     step(st)
-    assert (rows(st)[0].status, rows(st)[0].result, rows(st)[0].reason) == ("done", "unknown", "no_numbers")
+    assert (rows(st)[0].status, rows(st)[0].result, rows(st)[0].reason) == ("done", "unknown", "unknown")
 
 
 def test_page_is_not_opened_without_the_permission(st):
@@ -663,7 +682,7 @@ def test_site_changed_before_the_result(st):
 
 def test_access_broken_before_the_return_leaves_it_possible(st, monkeypatch):
     """Доступ сломался между началом возврата и открытием сайта: на сайте новый заголовок, вернуть его можно потом."""
-    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    judged(st, 1000, 0, lambda: down_before_return(st))
     st.fake.fail_one = None
     real = st.wp.editor.open
 
@@ -956,7 +975,7 @@ def test_edit_left_on_the_previous_site(st, state):
         st.fake.cached[URL] = "Кухни"
         sent(st)
     else:
-        judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+        judged(st, 1000, 0, lambda: down_before_return(st))
     st.w.site.url = "https://drugoy.example"
     st.db.commit()
     seen = []
@@ -1252,7 +1271,7 @@ def test_old_title_put_back_by_a_person_before_we_saw_ours(st):
 
 
 def test_return_is_repeated_once_an_hour(st):
-    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    judged(st, 1000, 0, lambda: down_before_return(st))
     step(st)
     n = len(st.fake.requests)
     assert rows(st)[0].status == "returning" and rows(st)[0].next_at > now()

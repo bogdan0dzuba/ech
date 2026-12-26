@@ -1,5 +1,5 @@
 /* «Настройки» блоками строк: слева название, справа что сейчас, содержимое раскрывается на месте. */
-.set { display: grid; gap: 16px; }
+.set { overflow-wrap: anywhere; display: grid; gap: 16px; }
 .tabs + .stack > .set > .page-head { display: contents; }
 .set-group { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
 .set .set-title { margin: 0; padding: var(--card-y, 20px) var(--card-x, 22px) 14px; }

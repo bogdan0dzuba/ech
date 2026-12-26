@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access, hidden_projects, mail
 from echo_api.models import AccessGrant, AppUser, Client, Membership, PlatformAuditLog, ServicePlan, Site, now
+from echo_api.name_chars import has_format_char
 
 KIND = "client_invite"
 TTL = timedelta(days=14)
@@ -66,7 +67,7 @@ def clean_company(raw) -> str | None:
     if raw is None:
         return None
     value = " ".join(str(raw).split())
-    if _CONTROL.search(value) or len(value) > COMPANY_MAX or _LINKISH.search(value):
+    if has_format_char(value) or _CONTROL.search(value) or len(value) > COMPANY_MAX or _LINKISH.search(value):
         raise InviteError("invalid_company")  # название уходит в письмо на чужой адрес: без ссылок и адресов
     return value or None
 
@@ -383,7 +384,7 @@ def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int
                 access.audit(db, None, "client.invite_used", grant.id, client_id=str(client_id), **detail)
                 continue
             grant.invited_client_id = client_id  # к какому клиенту применено: ожидание активации только у него
-            if grant.company:
+            if grant.company and not has_format_char(grant.company):
                 client.name = grant.company
                 detail["company"] = True
             if grant.contact_name or grant.contact_phone:

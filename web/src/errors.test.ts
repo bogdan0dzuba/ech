@@ -15,6 +15,7 @@ describe("тексты ошибок", () => {
     expect(errorText(new ApiRequestError("too_many_requests", 429))).toContain("через 1 минуту");
     expect(errorText(e)).not.toContain("Поиск");
     expect(authErrorText("too_many_requests")).toContain("слишком много запросов");
+    expect(authErrorText("bad_name")).toContain("имя в профиле Яндекса");
   });
   it("сбой одного источника: код превращается в текст", () => {
     expect(sourceErrorText("token_rejected")).toContain("заново");

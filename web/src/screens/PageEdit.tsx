@@ -5,7 +5,7 @@ import type { PageEditItem, PageEditPage, PageEditState } from "../api/types";
 import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { PAGE_EDIT_STATUS, pageEditBlocked, pageEditBusy, pageEditError, pageEditReason } from "../pageEdit";
-import { isOwner } from "../roles";
+import { clientDecides, decides, isOwner } from "../roles";
 import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
 import { PageEditConsent, PageEditOffer } from "./PageEditConsent";
 import { LinkForm, LinkPreview } from "./PageLink";
@@ -142,6 +142,7 @@ function Body({ first, request, batch, staff, onReady }: { staff: boolean; first
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
   const owner = staff || (me !== null && isOwner(me) && !me.support);
+  const may = me !== null && decides(me);
   const [s, setS] = useState(first);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -186,16 +187,16 @@ function Body({ first, request, batch, staff, onReady }: { staff: boolean; first
       <SiteReachNote reach={s.reach?.edits === "one" && !on ? { ...s.reach, edits: "ok" } : s.reach} what="edits" />
       {staff && s.available && !s.staff && (
         <p className="small" role="status" data-role="ask-client">
-          {s.enabled ? "Правка страниц включена, но согласует ее только владелец проекта." : "Правка страниц у клиента выключена."} Попросите его один раз нажать «Разрешить правку страниц»: в «Подключениях», «Доступ к репозиторию сайта», или в «Аналитике», «Страницы и статьи».
+          {s.enabled ? "Правка страниц включена, но согласует ее только владелец проекта." : "Правка страниц у клиента выключена."} Попросите его один раз нажать «Разрешить правку страниц»: в «Подключениях» или в «Аналитике», «Страницы и статьи».
         </p>
       )}
-      {!staff && s.available && !s.enabled && (owner ? (
+      {!staff && s.available && !s.enabled && (may ? (
         <div className="card stack">
           {s.renew && <p className="small" role="status">Вы уже включали правку страниц, но текст разрешения дополнился. Прочитайте его и включите заново.</p>}
           <PageEditConsent state={s} onState={done} />
         </div>
-      ) : <p className="small">Разрешить правку страниц может владелец проекта.</p>)}
-      {!staff && owner && s.enabled && <PageEditOffer state={s} onState={done} />}
+      ) : <p className="small">{me !== null && clientDecides(me) ? "Разрешить правку страниц может только клиент: он вошел в кабинет и увидит просьбу в «Подключениях»." : "Разрешить правку страниц может владелец проекта."}</p>)}
+      {!staff && may && s.enabled && <PageEditOffer state={s} onState={done} />}
       {can && <Form state={s} request={request} served={served} onDone={done} />}
       {can && <LinkForm state={s} request={request} served={served} onDone={done} />}
       {problem && <p className="small" role="alert">{problem}</p>}

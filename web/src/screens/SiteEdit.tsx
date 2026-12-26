@@ -5,7 +5,7 @@ import type { SiteEditField, SiteEditItem, SiteEditState } from "../api/types";
 import { useSessionOptional } from "../auth/session";
 import { readableSite } from "../domain";
 import { errorText } from "../errors";
-import { isOwner } from "../roles";
+import { clientDecides, decides, isOwner, isSeat } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
 import { EditCard } from "./SiteEditCard";
 import { editErrorText, EVENT, FIELD, isBusy } from "./siteEditModel";
@@ -15,7 +15,11 @@ const POLL_MS = 4000;
 export default function SiteEdit() {
   const api = useApi();
   const session = useSessionOptional();
-  const owner = !!session && session.state.status === "ready" && isOwner(session.state.me);
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const owner = me !== null && isOwner(me);
+  // разрешает тот, кто решает; каждую правку согласует тот, кто ведет сайт (Issue #1671)
+  const may = me !== null && (decides(me) || (owner && Boolean(me.support)));
+  const seat = me !== null && isSeat(me);
   const alive = useRef(true);
   const [view, setView] = useState<{ status: "loading" } | { status: "error"; error: Error } | { status: "ready"; data: SiteEditState }>({ status: "loading" });
   const [busy, setBusy] = useState(false);
@@ -113,19 +117,20 @@ export default function SiteEdit() {
                 </h2>
                 <Badge tone={data.enabled ? "ok" : undefined}>{data.enabled ? "Включено" : "Выключено"}</Badge>
               </div>
-              <p className="small">{data.note}</p>
+              {!seat && <p className="small">{data.note}</p>}
               <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
                 <li>Меняются только заголовок и краткое описание записей, которые опубликовал Echo AI. Страницы, меню, тема и плагины не затрагиваются.</li>
-                <li>Каждая правка идет через предпросмотр «было / станет» и ждет вашего согласия. {data.old.auto ? "Исключение: заголовки слабых записей мы меняем сами, это вы разрешили отдельно в «Подключениях»." : "Ничего не пишется на сайт без него."}</li>
+                <li>Каждая правка идет через предпросмотр «было / станет» и ждет {seat ? "согласия вашего менеджера Echo AI" : "вашего согласия"}. {data.old.auto ? "Исключение: заголовки слабых записей мы меняем сами, это разрешено отдельно в «Подключениях»." : "Ничего не пишется на сайт без него."}</li>
                 <li>После записи мы читаем запись и сверяем. Если что-то не сошлось, прежнее значение возвращается.</li>
                 <li>Не больше {data.limits.per_day} правок в сутки, сегодня записано: {data.limits.used_today}. Откатить можно в любой момент, пока поле не меняли после нас.</li>
               </ul>
-              {!owner && <Banner kind="info">Включает и согласует правки только владелец клиента.</Banner>}
-              {owner && !data.enabled && (
+              {!owner && !seat && <Banner kind="info">Включает и согласует правки только владелец клиента.</Banner>}
+              {me !== null && clientDecides(me) && !data.enabled && <Banner kind="info">Включить может только клиент: он вошел в кабинет.</Banner>}
+              {may && !data.enabled && (
                 <div className="stack">
                   <label className="check-row">
                     <input type="checkbox" checked={confirm} onChange={(e) => setAgreed(e.target.checked ? site : null)} />
-                    <span>Я разрешаю Echo AI менять на сайте {shown} заголовок и краткое описание записей, опубликованных Echo AI, после моего согласия на каждую правку</span>
+                    <span>Я разрешаю Echo AI менять на сайте {shown} заголовок и краткое описание записей, опубликованных Echo AI, {seat ? "после согласия моего менеджера Echo AI на каждую правку" : "после моего согласия на каждую правку"}</span>
                   </label>
                   <div className="row">
                     <button className="btn primary" disabled={busy || !confirm} onClick={() => {
@@ -137,7 +142,7 @@ export default function SiteEdit() {
                   </div>
                 </div>
               )}
-              {owner && data.enabled && (
+              {(owner || may) && data.enabled && (
                 <div className="row">
                   <button className="btn" disabled={busy} onClick={() => void act(() => api.setSiteEditEnabled(false))}>
                     Выключить

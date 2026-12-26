@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from echo_api import site_edit as se
-from echo_api.api_routes import Current, current, owner
+from echo_api.api_routes import Current, current, owner, permits
 from echo_api.database import get_db
 
 router = APIRouter(prefix="/api/site/edit")
@@ -53,7 +53,8 @@ def get_edit(cur: Current = Depends(current), db: Session = Depends(get_db)):
 
 
 @router.put("/permission")
-def put_permission(body: PermissionBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+def put_permission(body: PermissionBody, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    permits(body.enabled, cur, db)
     if body.enabled and not body.confirm:
         return JSONResponse({"error": "confirm_required"}, status_code=422)
     site = se.site_of(db, cur.client.id)
@@ -65,8 +66,9 @@ def put_permission(body: PermissionBody, cur: Current = Depends(owner), db: Sess
 
 
 @router.put("/old-posts")
-def put_old_posts(body: OldPostsBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+def put_old_posts(body: OldPostsBody, cur: Current = Depends(current), db: Session = Depends(get_db)):
     """Разрешение на старые записи сайта (Issue #1590). Каждую правку согласует сотрудник Echo AI."""
+    permits(body.enabled, cur, db)
     site = se.site_of(db, cur.client.id)
     try:
         se.set_old_permission(db, client_id=cur.client.id, site=site, user_id=cur.user.id, on=body.enabled,

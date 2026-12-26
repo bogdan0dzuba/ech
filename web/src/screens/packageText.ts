@@ -3,7 +3,7 @@ import { fmtDate } from "../ui/kit";
 
 /** Причина недовыполнения словами; сервер называет ее только из фактов базы (Issue #601). */
 export const PACKAGE_REASON_TEXT: Record<PackageReason, string> = {
-  waiting_client_approval: "Статьи ждут вашего согласования.",
+  waiting_client_approval: "Статьи ждут согласования.",
   waiting_site_merge: "Статьи подготовлены и ждут слияния на вашем сайте: пока не слито, статья не считается вышедшей.",
   publication_problem: "У части статей публикация не вышла и ждет проверки.",
   approved_in_queue: "Готовые статьи стоят в очереди на публикацию.",

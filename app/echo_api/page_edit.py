@@ -53,6 +53,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    client_seat,
     crypto,
     github_app,
     page_trials,
@@ -68,7 +69,6 @@ from echo_api.models import (
     Article,
     AuditLog,
     Client,
-    Membership,
     PageEdit,
     PageEditSetting,
     PageTask,
@@ -313,8 +313,7 @@ def _allowed(db: Session, site_id, versions: tuple[str, ...]) -> bool:
         return False
     return _by_connection(db, site_id) or (
         row is not None and row.version in versions and row.changed_by is not None
-        and db.scalar(select(Membership.role).where(Membership.client_id == row.client_id,
-                                                    Membership.user_id == row.changed_by)) == "owner")
+        and client_seat.may_consent(db, row.client_id, row.changed_by))
 
 
 def staff_allowed(db: Session, site_id) -> bool:
@@ -447,7 +446,9 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
         check_version(version, PERMISSION_VERSION, repo, site_url)
     _lock(db, site.id)
     if on:
-        db.expire_all()  # пока ждали строку сайта, могли подключить другой репозиторий
+        db.expire_all()  # пока ждали строку сайта, могли подключить другой репозиторий или закрыть клиенту вход
+        if not client_seat.may_consent(db, client_id, user_id):
+            raise Refused("owner_only", 403)
         check_place(db, client_id, repo, site_url, _access(db, client_id)[0].repo)
     row = db.get(PageEditSetting, site.id, populate_existing=True)
     if on and row is not None and row.enabled and row.version in OWNER_VERSIONS:
@@ -470,6 +471,19 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
 
         page_improve.drop(db, client_id, site.id)
     db.commit()
+
+
+def on_login_closed(db: Session, client_id, person_id, user_id) -> None:
+    """Клиенту закрыли вход в кабинет, который ведет сотрудник (client_seat): согласия, которое он дал кнопкой, больше
+    нет, и новый вход его не вернет. Правку, включенную подключением сайта, это не трогает. Без commit."""
+    site = site_of(db, client_id)
+    if site is None:
+        return
+    _lock(db, site.id)
+    row = db.get(PageEditSetting, site.id, populate_existing=True)
+    if row is not None and row.enabled and row.changed_by == person_id:
+        row.changed_by = None
+        _audit(db, client_id, user_id, "permission", version=row.version, reason="login_closed")
 
 
 def _drop_proposed(db: Session, site_id, reason: str) -> None:

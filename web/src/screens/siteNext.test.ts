@@ -71,6 +71,21 @@ describe("следующее действие по сайту", () => {
     expect(step("expired").text).toMatch(/не закончил: попросите войти еще раз по той же ссылке/);
   });
 
+  it("вошедший клиент согласует сам, сотрудник видит, что статьи у клиента (Issue #1671)", () => {
+    const review = (who: string, over = {}) => ({ ...row("review_articles", { who, count: 2 }), ...over }) as SiteSummary;
+    expect(siteStep(review("seat"), project, me("admin"))).toEqual({ text: "2 статьи на согласовании у клиента", action: { label: "Посмотреть", to: "/articles" } });
+    const member = { ...project, role: "member" } as Project;
+    const mine = { text: "2 статьи на согласовании", action: { label: "Согласовать", to: "/articles" } };
+    expect(siteStep(review("me"), member, me("client"))).toEqual(mine);
+    // сломанное подключение чинит сотрудник: дело клиента оно не подменяет
+    const services = { yandex: "on", google: "act", site: "on", telegram: "off", vk: "off" } as SiteSummary["services"];
+    expect(siteStep(review("me", { services }), member, me("client"))).toEqual(mine);
+    expect(siteStep({ ...row("queued"), group: "run", services }, member, me("client")).text).toMatch(/нужно действие/);
+    expect(siteStep({ ...row("managed", { who: "team" }), group: "run", services }, member, me("client"))).toEqual({ text: "Подключения и настройку ведет ваш менеджер" });
+    // читатель чужого кабинета кнопки не получает
+    expect(siteStep(review("client"), member, me("client"))).toEqual({ text: "2 статьи на согласовании" });
+  });
+
   it("кнопка в управление есть только у того, кому открыт раздел", () => {
     expect(siteStep(row("no_package"), project, me("admin")).action).toBeUndefined();
     expect(siteStep(row("no_package"), project, me("admin", ["clients", "finance"])).action).toEqual({ label: "Назначить", to: "/admin/clients/p1", account: true, plan: true });

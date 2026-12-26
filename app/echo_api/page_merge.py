@@ -33,13 +33,12 @@ from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import access, page_trials, repo_reach, site_blog
+from echo_api import access, client_seat, page_trials, repo_reach, site_blog
 from echo_api import page_edit as pe
 from echo_api.models import (
     AppUser,
     Article,
     AuditLog,
-    Membership,
     PageEdit,
     PageEditSetting,
     PageMergeBatch,
@@ -140,8 +139,7 @@ def enabled(db: Session, site_id) -> bool:
     row = db.get(PageEditSetting, site_id, populate_existing=True)
     return (row is not None and row.merge_version == PERMISSION_VERSION and row.merge_at is not None
             and row.merge_by is not None
-            and db.scalar(select(Membership.role).where(Membership.client_id == row.client_id,
-                                                        Membership.user_id == row.merge_by)) == "owner")
+            and client_seat.may_consent(db, row.client_id, row.merge_by))
 
 
 def _still_allowed(db: Session, item: PageMergeItem) -> bool:
@@ -160,7 +158,9 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
         check_version(version, PERMISSION_VERSION, repo, site_url)
     _lock(db, site.id)
     if on:
-        db.expire_all()  # пока ждали строку сайта, могли подключить другой репозиторий
+        db.expire_all()  # пока ждали строку сайта, могли подключить другой репозиторий или закрыть клиенту вход
+        if not client_seat.may_consent(db, client_id, user_id):
+            raise Refused("owner_only", 403)
         check_place(db, client_id, repo, site_url, _own_repo(db, client_id)[0])
         if enabled(db, site.id):  # уже разрешено: дату не двигаем, по ней действуют согласия
             db.commit()
@@ -176,6 +176,21 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
     _drop_waiting(db, site.id, "permission_off")
     _hurry(db, site.id)  # открытый запрос закроет ближайший обход
     db.commit()
+
+
+def on_login_closed(db: Session, client_id, person_id, user_id) -> None:
+    """Клиенту закрыли вход в кабинет, который ведет сотрудник (client_seat): его разрешение снимается, и новый вход
+    его не вернет. Без commit."""
+    site = site_of(db, client_id)
+    if site is None:
+        return
+    _lock(db, site.id)
+    row = db.get(PageEditSetting, site.id, populate_existing=True)
+    if row is not None and row.merge_version is not None and row.merge_by == person_id:
+        row.merge_version, row.merge_by, row.merge_at = None, user_id, now()
+        _audit(db, client_id, user_id, "permission", enabled=False, reason="login_closed")
+        _drop_waiting(db, site.id, "permission_off")
+        _hurry(db, site.id)
 
 
 def _hurry(db: Session, site_id) -> None:

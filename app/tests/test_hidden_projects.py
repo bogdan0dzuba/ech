@@ -4,13 +4,14 @@ from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import aliased
 from starlette.requests import Request
 from test_admin_ai_keys import NEEDS, staff_user
 from test_audit_cabinet import SECRET_CONTACT, report
 from test_finance_view import add as operation
 from test_finance_view import bank_account, category, feed
-from test_person_locks import meet
+from test_person_locks import act, meet
 from test_projects_isolation import H, at, world  # noqa: F401
 from test_service_package import plan_of
 
@@ -233,6 +234,30 @@ def test_support_session_ends_with_hiding(case, db):
     db.commit()
     assert not case.staff.get("/api/me").json().get("support")
     assert case.staff.get("/api/admin/clients").status_code == 200
+    assert hide(case, value=False).status_code == 200  # такой сеанс не ждет в тени: после показа он тоже закончен
+    assert not case.staff.get("/api/me").json().get("support")
+
+
+def test_support_in_another_project_goes_on(case, db):
+    start = {"client_id": case.shown, "reason": "проверка"}
+    assert case.staff.post("/api/support/start", json=start, headers=H).status_code == 200
+    assert hide(case).status_code == 200
+    assert case.staff.get("/api/me").json()["support"]
+
+
+def test_hiding_holds_the_client_row(case, db):
+    """Пока проект скрывают, его метку, тариф или состояние никто не меняет: проверка и запись видят одно и то же."""
+    def second(s):
+        try:
+            s.execute(text("SELECT 1 FROM client WHERE id = :c FOR NO KEY UPDATE NOWAIT"), {"c": case.secret})
+        except OperationalError:
+            s.rollback()
+            return "занято"
+        return "свободно"
+
+    # остановка сразу после чтения карточки, до первой записи
+    first, seen = meet(db, lambda: hide(case), r"FROM platform_audit_log", act(db, second))
+    assert (first.status_code, seen) == (200, "занято")
 
 
 def test_bank_rows_stay_without_the_name(case, db):

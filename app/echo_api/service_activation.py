@@ -11,7 +11,7 @@ from datetime import date, datetime, time, timedelta
 from sqlalchemy import Boolean, ForeignKey, String, and_, func, or_, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from echo_api import access, service_hold
+from echo_api import access, client_seat, service_hold
 from echo_api import service_package as sp
 from echo_api.database import Base
 from echo_api.domain_moves import ACTIVATE, PREPARE
@@ -83,6 +83,12 @@ def client_approves(db: Session, client: Client) -> bool:
     """Каждую статью проекта согласует клиент: режим выключили здесь или в проекте до переезда на другой домен."""
     activation = current(db, client.id)
     return not (activation.enabled if activation is not None else by_default(db, client))
+
+
+def client_decides(db: Session, client: Client) -> bool:
+    """Режим выключен, а в кабинет сотрудника вошел клиент (client_seat): ему обещано, что без его согласия ничего не
+    выйдет, поэтому включить может только он, кто бы ни выключил. Вызывающий держит строку клиента."""
+    return client_seat.joined(db, client.id) is not None and client_approves(db, client)
 
 
 def site_changed(db: Session, client_id, site: Site) -> bool:
@@ -162,8 +168,9 @@ def enabled(db: Session, client_id, on: date) -> bool:
 
 
 def client_can_enable(db: Session, client_id, on: date) -> bool:
-    """Может ли владелец проекта сам включить режим: он сам его выключил, здесь или до переезда на другой домен.
-    Выключенное сотрудником и остановленное сменой адреса включает только сотрудник."""
+    """Может ли человек сам включить режим в кабинете: он сам его выключил, здесь или до переезда на другой домен.
+    Выключенное сотрудником включает сотрудник, а после входа клиента в кабинет сотрудника только клиент.
+    Остановленное сменой адреса ждет сверки сотрудником."""
     client, site = db.get(Client, client_id), _site(db, client_id)
     pkg = sp.open_package(db, client_id)
     if client is None or site is None or site_changed(db, client_id, site):
@@ -175,7 +182,7 @@ def client_can_enable(db: Session, client_id, on: date) -> bool:
         last = db.scalar(select(PlatformAuditLog.detail).where(
             PlatformAuditLog.action == SAVED, PlatformAuditLog.object_id == str(client_id))
             .order_by(PlatformAuditLog.id.desc()).limit(1))
-        off = not activation.enabled and bool(last and last.get("by_client"))
+        off = not activation.enabled and (bool(last and last.get("by_client")) or client_decides(db, client))
     return off and _contract(db, client, site, pkg, on) is None
 
 

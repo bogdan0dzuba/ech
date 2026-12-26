@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import page_edit as pe
 from echo_api import repo_reach
-from echo_api.api_routes import Current, current, owner
+from echo_api.api_routes import Current, current, owner, permits
 from echo_api.database import get_db
 
 router = APIRouter(prefix="/api/site/page-edit")
@@ -91,7 +91,8 @@ def get_page_edit(cur: Current = Depends(current), db: Session = Depends(get_db)
 
 
 @router.put("/permission")
-def put_permission(body: PermissionIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+def put_permission(body: PermissionIn, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    permits(body.enabled, cur, db)
     out = _run(cur, db, pe.set_permission, user_id=cur.user.id, on=body.enabled, version=body.version,
                repo=body.repo, site_url=body.site_url)
     if body.enabled and isinstance(out, dict):

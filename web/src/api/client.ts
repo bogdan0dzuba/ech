@@ -42,6 +42,7 @@ import {
   type AdminInvite,
   type AdminInviteMailStatus,
   type ClientInvite,
+  type ClientLogin,
   type ClientInviteInput,
   type ClientInviteList,
   type ClientInviteMailStatus,
@@ -523,6 +524,7 @@ export function normalizeMe(raw: unknown): Me {
     platform_role: (r.platform_role ?? userRole ?? "client") as Me["platform_role"],
     // Нет данных о роли = не владелец: лишних кнопок не показываем, решает все равно сервер.
     membership_role: (r.membership_role ?? clientRole ?? "member") as Me["membership_role"],
+    ...(typeof r.decides === "boolean" ? { decides: r.decides } : {}),
     connections: Array.isArray(r.connections) ? (r.connections as Me["connections"]) : [],
     site: (r.site ?? null) as Me["site"],
     // Только явное true: нет поля или иное значение = кнопку Google не показываем.
@@ -1269,6 +1271,24 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
   };
 }
 
+/** Незнакомый ответ это null («нет данных»), а не «входа нет»: иначе карточка звала бы пригласить второй раз. */
+export function normalizeClientLogin(raw: unknown): ClientLogin | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  if (r.status === "own") return { status: "own" };
+  if (r.status === "none") return { status: "none", can_invite: r.can_invite === true };
+  if (r.status === "joined" && typeof r.user_id === "string")
+    return { status: "joined", user_id: r.user_id, login: strOrNull(r.login), disabled: r.disabled === true, last_activity_at: strOrNull(r.last_activity_at) };
+  if ((r.status === "invited" || r.status === "expired") && typeof r.invite_id === "string")
+    return { status: r.status, invite_id: r.invite_id, login: strOrNull(r.login), expires_at: str(r.expires_at), mail_status: CLIENT_INVITE_MAIL.find((x) => x === r.mail_status) ?? null,
+      can_resend: r.can_resend === true, resend_after: strOrNull(r.resend_after) };
+  return null;
+}
+function clientLogin(raw: unknown): ClientLogin {
+  const login = normalizeClientLogin(raw);
+  if (!login) throw new ApiRequestError("bad_response", 502);
+  return login;
+}
 export function normalizeClientCard(raw: unknown): AdminClientCard {
   const r = asObj(raw);
   if (!Array.isArray(r.sources)) throw new ApiRequestError("bad_response", 502);
@@ -1310,6 +1330,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
     next_publish: { code: str(nextPub.code, "publish_unknown"), who: r.next_publish ? who(nextPub.who) : "team", reason: strOrNull(nextPub.reason) },
     row: normalizeAdminClient(r.row),
     can_rename_slug: r.can_rename_slug === true,
+    login: normalizeClientLogin(r.login),
     owner_state: OWNER_STATES.includes(r.owner_state as OwnerState) ? (r.owner_state as OwnerState) : owner ? owner.email_state : "absent",
     contacts: normalizeContacts(r.contacts),
     duplicates: (Array.isArray(r.duplicates) ? r.duplicates : []).map(normalizeClientDup),
@@ -4740,6 +4761,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
+    openClientLogin: async (clientId, email) => clientLogin(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/login`, { email })),
+    closeClientLogin: async (clientId, userId) => clientLogin(await must<unknown>("DELETE", `/api/admin/clients/${encodeURIComponent(clientId)}/login/${encodeURIComponent(userId)}`)),
     setClientContacts: async (clientId, patch) => {
       const r = asObj(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(clientId)}/contacts`, patch));
       return { contacts: normalizeContacts(r.contacts), changed: r.changed === true };

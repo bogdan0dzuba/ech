@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe, useSession } from "../auth/session";
-import { isOwner, isTeam } from "../roles";
+import { clientDecides, decides, isOwner, isSeat, isTeam } from "../roles";
 import type { ArticleDecisionBody, ArticleDetail } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
@@ -114,11 +114,11 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
     }
   }
   const need = comment.trim().length === 0;
-  if (!isOwner(me) || me.support) {
+  if (!decides(me)) {
     return (
       <section className="card decision" aria-labelledby="dec-h">
         <h2 id="dec-h">Согласование</h2>
-        <p className="hint">Решение по статье принимает только владелец кабинета. Вы можете читать статью, но утвердить или отклонить ее не можете.</p>
+        <p className="hint">{clientDecides(me) ? "Статью согласует клиент: он вошел в кабинет. Вам она доступна для чтения." : "Решение по статье принимает только владелец кабинета. Вы можете читать статью, но утвердить или отклонить ее не можете."}</p>
       </section>
     );
   }
@@ -198,7 +198,7 @@ export default function ArticleView() {
   }
   const a = shown ?? q.data;
   const saved = (promotionHold(me) || (noticeFor?.id === id && noticeFor.held)) && a.status !== "published" ? heldArticle(a) : null;
-  const st = saved?.badge ?? ((!isOwner(me) || me.support) && needsDecision(a) ? heldArticle(a).badge : workBadge(a));
+  const st = saved?.badge ?? (!decides(me) && needsDecision(a) ? heldArticle(a).badge : workBadge(a));
   const release = releaseStatus(a);
   return (
     <>
@@ -216,6 +216,8 @@ export default function ArticleView() {
               <Link className="btn sm" to={publishBlockLink(a.publish_target)}>
                 {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : a.publish_target.reason === "place_unknown" ? "Подключить блог" : a.publish_target.reason === "place_conflict" ? "Открыть «Подключение блога»" : a.publish_target.kind === "repo" ? "Открыть доступ к репозиторию" : "Подключить доступ к сайту"}
               </Link>
+            ) : isSeat(me) ? (
+              "Подключением занимается ваш менеджер Echo AI."
             ) : (
               "Подключить доступ может владелец проекта."
             )}
@@ -256,7 +258,7 @@ export default function ArticleView() {
           )}
         </Banner>
       )}
-      {a.client_comment && <Banner kind="info"><b>Ваш комментарий:</b> {a.client_comment}</Banner>}
+      {a.client_comment && <Banner kind="info"><b>{decides(me) ? "Ваш комментарий" : "Комментарий клиента"}:</b> {a.client_comment}</Banner>}
       <section className="card">
         {isTeam(me) && <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>}
         <Body a={a} />

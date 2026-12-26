@@ -179,6 +179,7 @@ def is_owner(settings: Settings, keys) -> bool:
 def registration_target(db: Session, settings: Settings, keys, *, yandex=False) -> tuple[bool, Client | None]:
     """Решение и уже оплаченная карточка для первой регистрации. Вызывается повторно после проверки кода."""
     from echo_api import client_invites as ci
+    from echo_api import client_seat
     from echo_api.work_access import enforcing
 
     keys = set(keys)
@@ -196,6 +197,11 @@ def registration_target(db: Session, settings: Settings, keys, *, yandex=False) 
     query = query.order_by(AccessGrant.created_at).limit(1)
     ci.card_first(db, query)
     grant = db.scalar(query.with_for_update(of=AccessGrant))
+    if grant is not None and client_seat.is_seat(db, grant):
+        project = client_seat.target(db, grant)
+        if project is not None:
+            return True, project
+        grant = None  # место пропало: дальше обычные правила, приглашение им не мешает и не помогает
     if grant is not None and grant.invited_client_id is not None:
         try:
             client = ci.paid_client(db, grant.invited_client_id, grant.id)

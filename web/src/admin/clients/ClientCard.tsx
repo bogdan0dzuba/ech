@@ -11,6 +11,7 @@ import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeysModel";
 import BriefPublicPanel from "../BriefPublic";
 import ClientActions from "./ClientActions";
+import ClientLogin from "./ClientLogin";
 import { ClientPlan } from "./ClientPlan";
 import { ContactsEditor, Duplicates } from "./ClientOwner";
 import { PublishBadge, sourceLines, StageBadge } from "./parts";
@@ -113,6 +114,12 @@ export default function ClientCard({ id }: { id: string }) {
       <Section title="Кто клиент и как связаться">
         <Who c={c} onChanged={q.retry} />
       </Section>
+
+      {c.login && c.login.status !== "own" && (
+        <Section title="Вход клиента">
+          <ClientLogin key={`${id}|${JSON.stringify(c.login)}`} id={id} site={domain ?? c.name} first={c.login} />
+        </Section>
+      )}
 
       <Section title="Что подключено" aside={<UpdatedAt sources={c.sources} />}>
         <ul className="cl-sources">

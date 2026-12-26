@@ -3,6 +3,18 @@ import type { Me } from "./api/types";
 /** Подключение, отключение и сайт меняет только владелец клиента (сервер отвечает 403 owner_only). Это удобство интерфейса. */
 export const isOwner = (me: Me) => me.membership_role === "owner";
 
+/**
+ * Согласует статьи и разрешает менять сайт. Обычно это владелец проекта. Сайт завел сотрудник, а клиент вошел в готовый кабинет:
+ * решает клиент, хотя владелец сотрудник (Issue #1671). Нет поля (старый ответ): решает владелец. Это удобство интерфейса, решает сервер.
+ */
+export const decides = (me: Me) => !me.support && (me.decides ?? isOwner(me));
+
+/** Сотрудник ведет сайт, а согласует уже вошедший клиент. */
+export const clientDecides = (me: Me) => isOwner(me) && !me.support && !decides(me);
+
+/** Клиент в кабинете, который ведет сотрудник: согласует, но подключениями и настройкой не занимается. */
+export const isSeat = (me: Me) => !isOwner(me) && decides(me);
+
 /** Раздел админки открыт пользователю: суперадмин видит все, админ только открытые ему, клиент ничего. Это удобство интерфейса, решает сервер. */
 export const hasSection = (me: Me, section: string) => me.platform_role === "super_admin" || (me.platform_role === "admin" && me.admin_sections.includes(section));
 

@@ -1689,6 +1689,7 @@ GA4: текущий день;
   состояние подключения в `connections[].status`;
   ссылка: web/src/api/types.ts).
   В режиме поддержки (админ смотрит кабинет клиента) `support` = `{expires_at}`, иначе null, а `membership_role` = `member`.
+  `decides`: этот человек согласует статьи и разрешает менять сайт; false у сотрудника, когда клиент вошел в его кабинет (docs/ADMIN.md, раздел 4б-2).
   PR: 1, 2
 - **POST /api/site/off, POST /api/site/on**
   Что делает: отключить и включить сайт проекта (решение 917): только владелец (403 `owner_only`), 409 `no_site` (сайта нет), `already_off`, `not_off`;
@@ -2036,7 +2037,7 @@ GA4: текущий день;
 - GET /api/site/page-edit, PUT /api/site/page-edit/permission, POST /api/site/page-edit/read, POST /api/site/page-edit/proposals, POST /api/site/page-edit/links, POST /api/site/page-edit/links/proposals, POST /api/site/page-edit/links/auto, POST /api/site/page-edit/links/approve, POST /api/site/page-edit/{id}/approve, /reject, /rollback, /check
   Что делает: правка заголовка, описания и внутренних ссылок вышедших страниц (решения 1367 и 1373, docs/PAGE-EDIT.md).
   GET читают участники проекта и поддержка, сайт и GitHub не вызываются.
-  Остальное только владелец;
+  Остальное только владелец, разрешение включает тот, кто решает (`decides` в `/api/me`; владельцу, когда вошел клиент, 403 `client_decides`);
   сотрудник делает то же через админку (строка ниже). permission: `enabled`, а при включении `version`, `repo` и `site_url` с того же экрана (чужая версия или нет одного из полей: 409 `consent_outdated`;
   репозиторий или адрес уже другие: 409 `place_changed`, ничего не включено, Issue #1563). read: `url`, ответ `url`, `file_sha`, `title`, `page_title`, `description`, `description_editable`, `search_title` (правим отдельный заголовок для поиска, заголовок статьи прежний), `other_titles` (прежние заголовки для поиска, которые правка заменит вместе с заголовком статьи;
   у правки в `edits[]` это пары `before`, `after`). proposals: `url`, `title` и `description` (null: не менять), `file_sha`. links (ничего не пишет): `url` страницы, на которую ставим ссылку, `source` (null: сервер подберет), ответ `url`, `title`, `sources[]` (`url`, `title`, `file_sha`, `places[]`: `mode` wrap или line, `at`, `text`, `before`, `after`). links/proposals: `url`, `source`, `file_sha`, `mode`, `at`, `text` выбранного места. links/auto: `url`, место выбирает сервер (409 `no_sources`;
@@ -2055,7 +2056,7 @@ GA4: текущий день;
   PR: Issue #1359
 - GET /api/site/page-merge, PUT /api/site/page-merge/permission, POST /api/site/page-merge/proposals, POST /api/site/page-merge/approve, POST /api/site/page-merge/reject, POST /api/site/page-merge/rollback, POST /api/site/page-merge/resume, POST /api/site/page-merge/check
   Объединение слабых страниц (docs/PAGE-MERGE.md).
-  GET участникам и поддержке, остальное только владелец проекта. permission как у page-edit, `repo`, `site_url` и `reach` есть и в ответе.
+  GET участникам и поддержке, остальное только владелец проекта. permission как у page-edit (в том числе кто включает), `repo`, `site_url` и `reach` есть и в ответе.
   Сайт не снимает удаленные страницы: 409 `site_keeps_pages`. proposals: `{rows: [{url, target, section}]}` до 10 строк, в ответе раздел и `results: [{url, error}]`;
   approve: `{items: [{id, preview_sha}]}` до 300, все или ничего;
   reject и rollback: `{ids}`.
@@ -2177,7 +2178,7 @@ GA4: текущий день;
   GET: читают все участники клиента и админ в режиме «поддержка»;
   ответ `{available, reason (no_site, not_wordpress, no_access), enabled, site_url (сайт, к которому относится разрешение), note, limits {per_day, used_today, proposals_per_hour, open, title_max, excerpt_max}, posts (опубликованные нами записи: publication_id, post_id, url, article_title), edits (последние 200: id, post_url, field, before, after, basis, status, status_text, error, before_sha, сроки, can_approve, can_reject, can_rollback, can_check), journal (последние 50 событий)}`;
   сайт при GET не вызывается.
-  Остальное только владелец клиента.
+  Остальное только владелец клиента, разрешение включает тот, кто решает (`decides` в `/api/me`, иначе 403 `client_decides`).
   PUT permission `{enabled, confirm, site}`: включение требует `confirm: true` (иначе 422 `confirm_required`) и адрес сайта, который человек видел рядом с условиями (`site_url` из GET;
   другой или пустой: 409 `site_changed`, правка остается выключенной), нужен действующий доступ к WordPress (409 `no_access`, приходит раньше сверки адреса).
   Сайт сохранили с другим адресом, пока включение ждало: 409 `site_changed`, сменили движок: `not_wordpress`; правка остается выключенной.
@@ -2202,6 +2203,7 @@ GA4: текущий день;
   Ошибки в виде `{"error": код}`.
 - **PUT /api/site/edit/old-posts**
   Что делает: разрешение владельца на правку старых записей сотрудником и на заголовки слабых записей без согласия на каждую (Issue #1590 и #1605, решения 1598 и 1631).
+  Включает тот, кто решает (`decides` в `/api/me`).
   Принял прежний текст: отправляет новый тем же запросом, согласованное раньше идет дальше.
   Тело `{enabled, version, site}`: версия текста, который человек прочитал (другая: 409 `consent_outdated`), и сайт рядом с текстом (409 `site_changed`).
   Выключение отклоняет открытые предложения; сделанное вернуть можно и после него.
@@ -2343,11 +2345,11 @@ GA4: текущий день;
   PR: #806
 - **GET, PUT /api/articles/auto-accept; поле `auto_accept` в GET /api/articles и GET /api/articles/{id}**
   Что делает: автоматическое принятие статей (docs/SITE-SERVICE.md).
-  GET `{enabled, turned_off, can_enable}` читают все участники и поддержка: `enabled` значит, что статьи выходят без решения клиента, `turned_off` явное выключение, `can_enable` владелец проекта может включить режим сам: он сам выключил режим последним, здесь или в проекте до переезда на другой домен, адрес сайта не менялся, тариф и оплата действуют;
+  GET `{enabled, turned_off, can_enable}` читают все участники и поддержка: `enabled` значит, что статьи выходят без решения клиента, `turned_off` явное выключение, `can_enable` владелец проекта может включить режим сам: он сам выключил режим последним, здесь или в проекте до переезда на другой домен (вошедший клиент в кабинете сотрудника включает и выключенное сотрудником), адрес сайта не менялся, тариф и оплата действуют;
   все `false`: не хватает условий или решает сотрудник, сейчас статьи согласует клиент.
   После первого автоматического принятия окончание оплаты `enabled` не снимает: выпуск ждет оплаты.
   Если статьи ставит на сайт сам клиент (`manual_section`), `enabled` и `can_enable` всегда `false`.
-  PUT `{enabled}` только владелец (403 `owner_only`).
+  PUT `{enabled}` тот, кто согласует статьи (`decides` в `/api/me`; остальным 403 `owner_only`, владельцу-сотруднику после входа клиента `client_decides`).
   `true` без `can_enable` дает 409 `auto_accept_unavailable`.
   `false` сохраняется и до оплаты: дальше статьи согласует он сам, принятые системой и еще не начатые версии возвращаются в `in_review` (событие `article_service_returned`);
   нет сайта или тарифа: 409 `auto_accept_unavailable`.
@@ -2475,6 +2477,14 @@ GA4: текущий день;
   409 `client_shared` (сайт компании или общий сайт команды), `client_pays` (действует платный тариф, метки нет), `client_deleted`, `domain_move_pending`.
   `hidden: true` в строках `GET /api/admin/clients`, `GET /api/projects` и `GET /api/me` приходит только super_admin.
   PR: 1687
+- **POST /api/admin/clients/{client_id}/login, DELETE /api/admin/clients/{client_id}/login/{user_id}**
+  Что делает: открывает клиенту вход в кабинет, который ведет сотрудник, и закрывает его (ADMIN.md, раздел 4б-2).
+  Раздел «clients».
+  POST `{email}`, ответ 201: `status` `invited` (`invite_id`, `login`, `expires_at`, `mail_status`, `can_resend`, `resend_after`) или `joined` (`user_id`, `login`, `disabled`, `last_activity_at`), когда аккаунт уже есть.
+  Повтор письма и отмена: `/api/admin/client-invites/{invite_id}`.
+  DELETE закрывает вход именно этому человеку (другого или уже закрытого нет: 404), ответ `none` с `can_invite`.
+  То же поле `login` есть в `GET /api/admin/clients/{client_id}/overview`, там бывает еще `expired` и `own` (клиент сам владелец).
+  PR: 1688
 - **GET, POST /api/admin/clients/{client_id}/handoff**
   Что делает: Передача проекта другому сотруднику (ADMIN.md, «Передача проекта другому сотруднику»).
   Только super_admin.
@@ -2522,9 +2532,10 @@ GA4: текущий день;
   Что делает: Просмотр версий, подготовка и утверждение предложения по заявке. Нужен доступ к заявкам. Автоматической отправки нет. Ограничения продаж описаны в ADMIN.md, раздел 4а.1.
   PR: 1052
 - **GET, PUT /api/admin/clients/{id}/service-activation**
-  Что делает: автопубликация выбранного сайта (раздел `service_packages` или `finance`): GET возвращает `site_id, package_id, sites, enabled, by_default, earlier_client, site_changed, eligible, reason`: `by_default` значит, что режим не меняли и он включен по умолчанию, `earlier_client` сайт переехал из проекта, где статьи согласовал клиент, и режим еще не включали, `site_changed` требует сверки адреса, `reason` называет недостающее условие;
+  Что делает: автопубликация выбранного сайта (раздел `service_packages` или `finance`): GET возвращает `site_id, package_id, sites, enabled, by_default, earlier_client, client_decides, confirm_address, site_changed, eligible, reason`: `by_default` значит, что режим не меняли и он включен по умолчанию, `earlier_client` сайт переехал из проекта, где статьи согласовал клиент, и режим еще не включали, `client_decides` режим выключен, а клиент вошел в кабинет сотрудника (решение 1688), `confirm_address` режим включен, клиент вошел, а адрес сменили: PUT с `enabled: true` подтверждает новый адрес без выключения, `site_changed` требует сверки адреса, `reason` называет недостающее условие;
   PUT `{site_id, package_id, site_url, enabled}`.
-  409 `assignment_changed` при смене сайта или пакета, `site_changed` при смене адреса включенного сайта (сначала выключить);
+  409 `assignment_changed` при смене сайта или пакета, `site_changed` при смене адреса включенного сайта (сначала выключить; с вошедшим клиентом сразу подтверждается);
+  403 `client_decides`: выключенный режим включает только вошедший клиент; то же у `auto_publish` в `PUT /api/admin/clients/{id}/service-package`;
   выключение разрешено и при непройденном допуске;
   при отказе в допуске 409 с кодом причины (в том числе `paid_package_required`, `payment_required`, `service_hold`, `publishing_paused`, `package_exhausted`, `monthly_limit`, `package_ended`).
   Журнал `service.activation`

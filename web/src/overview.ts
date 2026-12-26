@@ -147,15 +147,21 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
   const todo = step(pick((x) => !x.optional && x.state === "todo"));
   if (todo) return todo;
   if (articles.status === "loading" || pending) return "loading";
-  const review = articles.status === "ready" ? articles.data.filter(needsDecision).length : 0;
-  if (review > 0 && canDecide) {
-    return { kind: "review", title: `${review} ${plural(review, "статья ждет", "статьи ждут", "статей ждут")} вашего решения`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" };
-  }
+  const review = canDecide ? needReview(articles) : null;
+  if (review) return review;
   const skippedPublishing = step(pick(isSkippedPublishing));
   if (skippedPublishing) return skippedPublishing;
   const unknown = step(pick((x) => !x.optional && x.state === "unknown" && Boolean(STEP_LINKS[x.id])));
   if (unknown) return unknown;
   return step(pick((x) => Boolean(x.optional) && x.state === "todo"));
+}
+
+/** Статьи ждут решения этого человека. Клиенту в кабинете, который ведет сотрудник, больше ничего делать не нужно (Issue #1671). */
+export function needReview(articles: ArticlesLoad): Need | null | "loading" {
+  if (articles.status === "loading") return "loading";
+  const review = articles.status === "ready" ? articles.data.filter(needsDecision).length : 0;
+  if (review === 0) return null;
+  return { kind: "review", title: `${review} ${plural(review, "статья ждет", "статьи ждут", "статей ждут")} вашего решения`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" };
 }
 
 /** Общая строка про нашу настройку публикации: Главная не повторяет ее рядом с причиной остановки публикатора. */

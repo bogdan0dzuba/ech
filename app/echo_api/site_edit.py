@@ -51,14 +51,13 @@ from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, crypto, page_trials, service_hold, work_access, wp_credentials
+from echo_api import access, client_seat, crypto, page_trials, service_hold, work_access, wp_credentials
 from echo_api.database import session_factory
 from echo_api.domain_names import ascii_domain
 from echo_api.models import (
     AppUser,
     Article,
     Client,
-    Membership,
     Publication,
     Site,
     SiteEdit,
@@ -314,7 +313,9 @@ def site_of(db: Session, client_id) -> Site | None:
 
 
 def enabled(db: Session, site_id) -> bool:
-    return bool(db.scalar(select(SiteEditSetting.enabled).where(SiteEditSetting.site_id == site_id)))
+    row = db.execute(select(SiteEditSetting.enabled, SiteEditSetting.client_id, SiteEditSetting.changed_by)
+                     .where(SiteEditSetting.site_id == site_id)).first()
+    return row is not None and row.enabled and not client_seat.suspended(db, row.client_id, row.changed_by)
 
 
 def _access_row(db: Session, client_id, site: Site):
@@ -338,6 +339,12 @@ def _require_wordpress(site: Site | None) -> Site:
 _BY_OWNER = and_(SiteEdit.publication_id.is_not(None), ~SiteEdit.auto)  # правки, которые согласует владелец
 
 
+def _still_decides(db: Session, client_id, user_id) -> None:
+    """Пока ждали замок, клиенту могли закрыть вход (client_seat.close): его согласия больше нет."""
+    if user_id is not None and not client_seat.may_consent(db, client_id, user_id):
+        raise Refused("owner_only", 403)
+
+
 def set_permission(db: Session, *, client_id, site: Site | None, user_id, on: bool, seen: str | None = None) -> None:
     """Включить или выключить функцию. Включить можно только для сайта на WordPress с действующим доступом.
     seen: адрес сайта, который человек видел, когда разрешал; без него или с другим не включаем (Issue #1495).
@@ -349,6 +356,7 @@ def set_permission(db: Session, *, client_id, site: Site | None, user_id, on: bo
     if on:  # пока ждали, сохранили другой сайт или отключили доступ: согласие давали не на это
         db.expire_all()
         site = _require_wordpress(site_of(db, client_id))
+        _still_decides(db, client_id, user_id)
         if not wp_credentials.same_site(seen, site.url):
             raise Refused("site_changed")
         if _access_row(db, client_id, site) is None:
@@ -414,8 +422,7 @@ def _old_accepted(db: Session, site_id, versions: tuple[str, ...]) -> bool:
         return False
     return _old_by_access(db, site_id) or (
         row is not None and row.old_version in versions and row.old_by is not None
-        and db.scalar(select(Membership.role).where(Membership.client_id == row.client_id,
-                                                        Membership.user_id == row.old_by)) == "owner")
+        and client_seat.may_consent(db, row.client_id, row.old_by))
 
 
 def set_old_permission(db: Session, *, client_id, site: Site | None, user_id, on: bool, version: str | None = None,
@@ -429,6 +436,7 @@ def set_old_permission(db: Session, *, client_id, site: Site | None, user_id, on
     if on:  # пока ждали, сохранили другой сайт или отключили доступ
         db.expire_all()
         site = _require_wordpress(site_of(db, client_id))
+        _still_decides(db, client_id, user_id)
         if not wp_credentials.same_site(seen, site.url):
             raise Refused("site_changed")
         if _access_row(db, client_id, site) is None:
@@ -498,6 +506,22 @@ def on_site_changed(db: Session, client_id, site: Site, new_url: str, new_engine
     _drop_old(db, client_id, site.id, user_id, "site_changed")
     _reject_open(db, client_id, site.id, user_id, "site_changed", _BY_OWNER)
     return was_on
+
+
+def on_login_closed(db: Session, client_id, person_id, user_id) -> None:
+    """Клиенту закрыли вход в кабинет, который ведет сотрудник (client_seat): его разрешения снимаются, и новый вход их
+    не вернет. Старые записи, разрешенные отметкой в плагине, она разрешает и дальше. Без commit."""
+    site = site_of(db, client_id)
+    if site is None:
+        return
+    _lock(db, client_id, site.id)
+    setting = db.get(SiteEditSetting, site.id, populate_existing=True)
+    if setting is not None and setting.enabled and setting.changed_by == person_id:
+        setting.enabled, setting.changed_by, setting.changed_at = False, user_id, now()
+        _event(db, client_id, site.id, None, "permission_off", "ok", user_id=user_id, reason="login_closed")
+        _reject_open(db, client_id, site.id, user_id, "permission_off", _BY_OWNER)
+    if setting is not None and setting.old_version in OLD_VERSIONS and setting.old_by == person_id:
+        _drop_old(db, client_id, site.id, user_id, "login_closed")
 
 
 # ---------- какие записи можно править ----------

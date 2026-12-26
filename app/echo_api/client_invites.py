@@ -164,6 +164,12 @@ def clean_terms(plan: ServicePlan | None, *, kind=None, price_minor=None, months
             "start_mode": mode, "start_on": start_on if mode == "date" else None}
 
 
+def closed_for(db: Session, actor: AppUser | None, settings) -> bool:
+    """Регистрация закрыта: приглашение этого сотрудника ее не откроет, только приглашение суперадмина (решение 894)."""
+    return access.signup_mode(db, settings)[0] == "closed" and (
+        actor is None or actor.platform_role != "super_admin")
+
+
 def prepare_client(db: Session, actor: AppUser, company, plan, terms: dict) -> Client:
     """Создать пустую карточку для учета платежа. Ни владельца, ни допуска, ни письма на этом шаге нет."""
     from echo_api import service_package as sp
@@ -336,13 +342,16 @@ def listing(db: Session, limit: int = 200) -> list[AccessGrant]:
 def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int:
     """Из access.apply_on_login, до commit входа. Погасить действующие приглашения клиента на ключи человека; если
     аккаунт создан этим входом, перенести в его клиента название компании и тариф. Вернуть число погашенных."""
+    from echo_api import client_seat
     from echo_api.work_access import enforcing
 
     if not keys:
         return 0
-    grants = list(db.scalars(access._active(select(AccessGrant).where(
-        AccessGrant.kind == KIND, AccessGrant.identity.in_(keys))).order_by(AccessGrant.created_at)
-        .with_for_update()))
+    mine = access._active(select(AccessGrant).where(AccessGrant.kind == KIND, AccessGrant.identity.in_(keys)))
+    cards = sorted(set(db.scalars(mine.with_only_columns(AccessGrant.invited_client_id))) - {None})
+    if cards:  # карточки раньше приглашений, как в card_first
+        db.execute(select(Client.id).where(Client.id.in_(cards)).order_by(Client.id).with_for_update())
+    grants = list(db.scalars(mine.order_by(AccessGrant.created_at).with_for_update()))
     if not grants:
         return 0
     current = now()
@@ -354,6 +363,9 @@ def apply_on_signup(db: Session, user: AppUser, keys: set, created: bool) -> int
     for grant in grants:
         if enforcing() and grant.invited_client_id is None:
             continue  # старый допуск не назначает тариф сотруднику
+        if grant.invited_client_id not in (None, client_id) and client_seat.owned(db, grant.invited_client_id):
+            client_seat.take(db, user, grant, created)  # проект ведет сотрудник: клиент входит в готовый кабинет
+            continue
         if grant.invited_client_id is not None and grant.invited_client_id != client_id:
             # Вход сотрудника и вход существующего человека не присваивают им подготовленную карточку.
             continue

@@ -206,14 +206,15 @@ def _platform_rows(db: Session, client_id) -> int:
     return db.scalar(text("SELECT count(*) FROM platform_audit_log WHERE " + _AUDIT_MATCH), {"cid": str(client_id)})
 
 
-def _person_where(name: str, ppl: People):
+def _person_where(name: str, ppl: People, client_id):
     t = _table(name)
     if name == "app_user":
         return t.c.id.in_(ppl.delete)
     if name == "email_challenge":
         return (t.c.user_id.in_(ppl.delete)) | (t.c.email.in_(ppl.emails))
     if name == "access_grant":
-        return t.c.identity.in_(ppl.identities)
+        # и приглашение в этот проект, по которому не вошли: в нем почта клиента
+        return t.c.identity.in_(ppl.identities) | ((t.c.invited_client_id == client_id) & t.c.used_at.is_(None))
     return t.c.user_id.in_(ppl.delete)
 
 
@@ -225,7 +226,7 @@ def counts(db: Session, req: DeletionRequest, ppl: People | None = None) -> dict
     for name in DELETE_ORDER:
         tables[name] = db.scalar(select(func.count()).select_from(_table(name)).where(_project_rows(name, cid)))
     for name in PERSON_ORDER:
-        tables[name] = db.scalar(select(func.count()).select_from(_table(name)).where(_person_where(name, ppl)))
+        tables[name] = db.scalar(select(func.count()).select_from(_table(name)).where(_person_where(name, ppl, cid)))
     tables["client"] = 1
     tables["brief_export"] = db.scalar(select(func.count()).select_from(BriefExport).where(
         BriefExport.client_ref == req.client_ref))
@@ -449,7 +450,7 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
                                lead_at=None, lead_status=None)
                        .execution_options(synchronize_session=False))
     for name in PERSON_ORDER:
-        done[name] = db.execute(delete(_table(name)).where(_person_where(name, ppl))).rowcount
+        done[name] = db.execute(delete(_table(name)).where(_person_where(name, ppl, cid))).rowcount
     for name in DELETE_ORDER + FINANCE_DELETE + tuple(n for n in PERSON_ORDER if n not in VOLATILE):
         if done[name] != now_counts["tables"][name]:
             db.rollback()

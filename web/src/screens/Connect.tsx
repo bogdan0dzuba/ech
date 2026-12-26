@@ -13,7 +13,7 @@ import { useSaved } from "../ui/useSaved";
 import { expectedButHost, expectedSite, isSiteChanged } from "../expectedSite";
 import { type CheckOutcome, WebmasterVerify } from "./WebmasterVerify";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
-import { isOwner } from "../roles";
+import { isOwner, isSeat } from "../roles";
 import { badgeOf, googleTrouble, metrikaLine, publishingLine, publishKind, serviceViews, setSkipped, useSkipped, webmasterLine, type Extras, type ServiceId } from "../connections";
 import { BlogConnect } from "./BlogConnect";
 import { Connections, useLoadable } from "./Connections";
@@ -33,6 +33,7 @@ import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./Resourc
 import { Found } from "./Found";
 import { getDiscover, isYandexDiscover, putDiscover, withSelected } from "../discoverCache";
 import { withContact } from "../ui/contact";
+import { SeatPermissions } from "./SeatPermissions";
 
 const ALL_STEPS = [
   { id: "site", title: "Сайт" },
@@ -283,7 +284,7 @@ export default function Connect() {
     return (
       <>
         <PageHead title="Подключения" />
-        <Banner kind="info">Подключение Яндекса{googleVisible(me) ? ", Google" : ""} и сайта настраивает владелец вашего клиента. Вам доступны остальные разделы.</Banner>
+        <Banner kind="info">{isSeat(me) ? "Подключения ведет ваш менеджер Echo AI. От вас ничего настраивать не нужно." : <>Подключение Яндекса{googleVisible(me) ? ", Google" : ""} и сайта настраивает владелец вашего клиента. Вам доступны остальные разделы.</>}</Banner>
         <section className="card stack">
           <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
             <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
@@ -292,6 +293,7 @@ export default function Connect() {
             {googleVisible(me) && <GoogleLines me={me} />}
           </ul>
         </section>
+        {isSeat(me) && me.site && <SeatPermissions wordpress={me.site.engine === "wordpress"} />}
       </>
     );
   }

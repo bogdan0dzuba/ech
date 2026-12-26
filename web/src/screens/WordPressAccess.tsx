@@ -5,7 +5,7 @@ import { ApiRequestError, type WordPressAccess as Access } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { WORDPRESS_SILENT, wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
 import { isConnectionChanged } from "../expectedSite";
-import { isOwner, isTeam } from "../roles";
+import { decides, isOwner, isTeam } from "../roles";
 import { ConfirmOff } from "../ui/ConfirmOff";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { wordpressAiTask } from "../setupTasks";
@@ -280,7 +280,7 @@ export function WordPressAccess({ onChange, said }: { onChange?: () => void; sai
             </p>
           )}
           {data.status === "connected" && isTeam(me) && <OldPosts open={data.can_reconcile} owner={owner} plugin={api.sitePluginUrl()} />}
-          {data.status === "connected" && owner && !me.support && <OldPostsConsent key={`${data.username} ${data.site_url} ${data.can_reconcile}`} />}
+          {data.status === "connected" && owner && !me.support && <OldPostsConsent key={`${data.username} ${data.site_url} ${data.can_reconcile}`} may={decides(me)} />}
 
           {data.status === "action_required" && (
             <Banner kind="warn">{wordpressReasonText(data.reason) ?? "Доступ перестал работать. Проверьте его или замените пароль приложения."}</Banner>

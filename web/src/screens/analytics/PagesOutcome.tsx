@@ -4,7 +4,7 @@ import { useApi } from "../../api/context";
 import type { PageEditItem, PageEditState, PageTaskDone, PageTaskKind, PageWatch } from "../../api/types";
 import { useSessionOptional, useSiteOff } from "../../auth/session";
 import { errorText } from "../../errors";
-import { isOwner, isTeam } from "../../roles";
+import { decides, isOwner, isTeam } from "../../roles";
 import { ErrorState, fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
 import { PageEditOffer } from "../PageEditConsent";
 import { NOT_READY } from "../PageWatch";
@@ -110,9 +110,11 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
   // сайт отключен: ничего не просим и сроков не обещаем (№1206, замечание 46)
   const off = useSiteOff();
   const ownerClient = me !== null && isOwner(me) && !isTeam(me);
-  const allowed = ownerClient && (w.enabled || permission?.enabled === true);
-  const asked = !off && ownerClient && permission !== null && permission.available && !permission.auto;
-  if (!w.enabled && !paused && !works.length && !active && !allowed && !asked && !(ownerClient && edits === null)) return null;
+  // сайт ведет сотрудник, а клиент вошел: разрешает и отзывает он же, остальное за сотрудником (Issue #1671)
+  const may = me !== null && decides(me) && !isTeam(me);
+  const allowed = (ownerClient && w.enabled) || (may && permission?.enabled === true);
+  const asked = !off && may && permission !== null && permission.available && !permission.auto;
+  if (!w.enabled && !paused && !works.length && !active && !allowed && !asked && !(may && edits === null)) return null;
 
   if (off && !google && yandex === null && !works.length && !allowed && edits !== null) return null;
 
@@ -178,7 +180,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
         <details data-role="permissions">
           <summary>Ваши разрешения</summary>
           <div className="stack" style={{ marginTop: 8 }}>
-            {w.enabled && (
+            {ownerClient && w.enabled && (
               <div className="row" style={{ gap: 8 }}>
                 <span className="small">Проверка страниц в Google и Яндексе. Выключите, и собранные состояния и числа по страницам сотрутся.</span>
                 <button type="button" className="btn sm" disabled={busy} onClick={() => void run(async () => setW(await api.savePageWatch({ enabled: false, hold_new: w.gate.hold_new })))}>Выключить проверку</button>

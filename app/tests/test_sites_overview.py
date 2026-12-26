@@ -50,7 +50,7 @@ def facts(**over):
               "index_wait": over.pop("index", 0)}
     return {"hold": None, "has_site": True, "counts": counts, "link": None, "analytics": NONE, "publish": "connected",
             "paused": None, "brief": None, "package": "ok", "merge": False, "access": "ok",
-            "starts": "2026-12-28", **over}
+            "starts": "2026-12-28", "reviewer": "me", **over}
 
 
 YANDEX = {"code": "connect_yandex", "who": "client"}
@@ -103,6 +103,12 @@ def setup(reason, urgent=True, by_link=True):
     ({"package": "no_access", "access": "blocked", "articles": {"in_review": 1}}, "act", "no_access", "team"),
     ({"access": "scheduled", "articles": {"in_review": 1}}, "run", "starts", "none"),
     ({"articles": {"in_review": 2, "approved": 1}, "publish": "developer_pending"}, "act", "review_articles", "me"),
+    # согласует вошедший клиент: сотрудник ждет, но свои дела у него раньше
+    ({"articles": {"in_review": 2}, "reviewer": "seat"}, "wait", "review_articles", "seat"),
+    ({"articles": {"in_review": 2}, "reviewer": "seat", "package": "no_package"}, "act", "no_package", "team"),
+    ({"articles": {"in_review": 2}, "reviewer": "seat", "access": "blocked", "package": "no_access"},
+     "act", "no_access", "team"),
+    ({"articles": {"in_review": 2}, "reviewer": "client"}, "act", "review_articles", "client"),
     ({"publish": "developer_pending"}, "wait", "wait_helper", "client"),
     ({"publish": "team_pending"}, "run", "publish_team_pending", "team"),
     ({"analytics": {"code": "check_counter", "who": "client"}}, "act", "check_counter", "me"),
@@ -129,6 +135,7 @@ def test_gaps_name_what_the_next_step_hides():
     both = {"brief": "approve_brief", "articles": {"in_review": 2}}
     assert gaps("ask_access", **both) == [("approve_brief", None), ("review_articles", 2)]
     assert gaps("approve_brief", **both) == [("review_articles", 2)]  # названное шагом второй раз не говорим
+    assert gaps("ask_access", **both, reviewer="seat") == [("approve_brief", None)]  # это дело клиента, не сотрудника
     assert gaps("ok") == []
     assert gaps("no_access", access="blocked", articles={"in_review": 2}) == []  # согласование сервер не примет
     assert gaps("site_off", hold="site_off", **both) == [] and gaps("add_site", has_site=False, **both) == []
@@ -912,6 +919,43 @@ def test_plan_that_waits_for_the_owner(web, db, monkeypatch):
     monkeypatch.setattr(so.pc, "publisher_state", lambda _db: "on")
     db.commit()
     assert row()[1]["code"] == "queue_stopped"  # готовая статья, которая стоит, важнее
+
+
+def test_joined_client_reviews_and_the_employee_waits(web, db, monkeypatch):
+    """Issue #1671: клиент вошел в кабинет сотрудника. Статьи согласует он, остальное по сайту ведет сотрудник."""
+    user, _ = me(web, db)
+    boss = AppUser(platform_role="admin", display_name="Ольга", yandex_login="boss-of-site", yandex_uid="9009")
+    db.add(boss)
+    db.flush()
+    cid = working(db, monkeypatch, boss.id)
+    db.query(Membership).filter(Membership.client_id == cid, Membership.user_id != boss.id).delete()  # владелец из make
+    join(db, user, cid, "member")
+    make_article(db, db.get(Client, cid), "Ждет", status="in_review")
+    db.commit()
+    waits = lambda: so.build(db, db.get(AppUser, boss.id))[0]  # noqa: E731
+    step = lambda: (lambda r: (r["group"], r["next"]["code"], r["next"]["who"]))(by_id(web)[str(cid)])  # noqa: E731
+    row = waits()
+    assert (row["group"], row["next"]["code"], row["next"]["who"]) == ("wait", "review_articles", "seat")
+    assert row["gaps"] == []
+    assert step() == ("act", "review_articles", "me") and "gaps" not in by_id(web)[str(cid)]
+
+    monkeypatch.setattr(so.strategy_service, "awaits_approval", lambda _db, c: c == cid)
+    assert waits()["next"] == {"code": "approve_plan", "who": "me"}  # план согласует сотрудник, он важнее ожидания
+    assert step() == ("act", "review_articles", "me")
+    db.query(so.client_progress.Article).filter_by(client_id=cid).update({"status": "rejected"})
+    db.commit()
+    assert step() == ("run", "managed", "team")  # чужие дела клиенту не поручаем
+
+    monkeypatch.setattr(so, "_holds", lambda _db, clients: dict.fromkeys(clients, "site_off"))
+    assert (step(), waits()["next"]) == (("stopped", "site_off", "team"), {"code": "site_off", "who": "me"})
+    monkeypatch.undo()
+    monkeypatch.setattr(so.stage_mod, "next_action", lambda *_: NONE)
+
+    db.get(AppUser, user).disabled_at = now()  # отключенный не согласует: дело снова у сотрудника
+    db.query(so.client_progress.Article).filter_by(client_id=cid).update({"status": "in_review"})
+    db.commit()
+    monkeypatch.setattr(so.strategy_service, "awaits_approval", lambda *_: False)
+    assert (waits()["group"], waits()["next"]["who"]) == ("act", "me")
 
 
 def test_no_access_when_paid_work_is_enforced(web, db, monkeypatch):

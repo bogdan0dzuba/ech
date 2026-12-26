@@ -22,9 +22,12 @@ try {
   await page.setContent(files.get("index.html").replace('<link rel="stylesheet" href="/styles.css">', `<style>${files.get("styles.css")}</style>`));
   await check("Блог");
   await page.goto(`${process.env.BASE ?? "http://127.0.0.1:5174"}/settings?mock=connected&mock_login=1`);
-  const row = page.locator(".set-row").filter({ hasText: /^Проект/ }).first();
+  const row = page.locator('[data-setting="project"]');
   await row.locator(".set-value").evaluate((el, name) => { el.textContent = name; }, word);
   await check("Настройки");
+  await row.locator("summary").click();
+  await row.locator(".settings-dl dd.row > span").evaluate((el, name) => { el.textContent = name; }, word);
+  await check("Открытая строка проекта");
 } finally {
   await browser.close();
 }

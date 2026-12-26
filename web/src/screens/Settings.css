@@ -1,5 +1,5 @@
 /* «Настройки» блоками строк: слева название, справа что сейчас, содержимое раскрывается на месте. */
-.set { overflow-wrap: anywhere; display: grid; gap: 16px; }
+.set { display: grid; gap: 16px; }
 .tabs + .stack > .set > .page-head { display: contents; }
 .set-group { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
 .set .set-title { margin: 0; padding: var(--card-y, 20px) var(--card-x, 22px) 14px; }
@@ -60,6 +60,7 @@ details.set-row[open] > .set-head::after { transform: rotate(45deg); }
 .settings-dl { display: grid; gap: 12px; margin: 0; }
 .settings-dl > div { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(0, 2fr); align-items: center; gap: 4px 16px; }
 .settings-dl dd { overflow-wrap: anywhere; }
+.settings-dl .row > span { min-width: 0; overflow-wrap: anywhere; }
 
 /* «Уведомления» */
 .settings-frequency { display: flex; flex-wrap: wrap; gap: 8px 18px; }

@@ -211,6 +211,51 @@ export const siteScenarios = {
     await at("/connect#access-invite");
     await page.getByRole("button", { name: /Сайт: novyj\.example/ }).waitFor();
   },
+  // Сотрудник находит сайт по имени ведущего, возвращается на прежнее место и выбирает свою стартовую страницу (Issue #1671).
+  async adminSitePicker({ page, start, check, go, noOverflow, noYo, shot }) {
+    const at = () => { const url = new URL(page.url()); return url.pathname + (url.searchParams.get("tab") ?? ""); };
+    const choose = () => page.getByRole("button", { name: /Сменить сайт/ });
+    await start("admin&mock_many=agency&mock_led=1&mock_team=1", "/admin/clients");
+    await clients(page).getByRole("button", { name: /^Стоит|^Что стоит/ }).click();
+    await page.waitForURL(url => url.searchParams.get("tab") === "stalls");
+    await clients(page).getByRole("button", { name: /^Все/ }).first().waitFor();
+    await page.getByRole("link", { name: /В кабинет/ }).click();
+    await page.waitForURL(url => url.pathname === "/overview");
+    await choose().click();
+    for (const name of ["Наш сайт", "Клиенты", "Тестовые сайты"]) await page.getByRole("menu", { name: "Сайты" }).getByRole("group", { name }).waitFor();
+    await noOverflow("выбор сайта");
+    await noYo("выбор сайта");
+    await shot("01-picker", false);
+    await page.getByRole("combobox", { name: "Кто ведет" }).selectOption("Анна");
+    check(await page.getByRole("menuitemradio").count() === 1, "отбор по сотруднику");
+    await page.getByRole("combobox", { name: "Кто ведет" }).selectOption("");
+    const search = page.getByRole("searchbox", { name: "Найти сайт" });
+    await search.fill("анна colleague");
+    await search.press("ArrowDown");
+    check(await page.getByRole("menuitemradio", { name: /colleague/ }).evaluate(el => el === document.activeElement), "стрелка ведет к строке");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: /Сайт: colleague\.example/ }).waitFor();
+    await page.getByRole("navigation", { name: "Разделы кабинета" }).getByRole("link", { name: "Аналитика" }).click();
+    await page.waitForURL(url => url.pathname === "/analytics");
+    await page.getByRole("link", { name: "В управление" }).click();
+    await clients(page).waitFor();
+    check(at() === "/admin/clientsstalls", "в управлении прежний отбор");
+    await noOverflow("возврат в кабинет");
+    await shot("02-back", false);
+    await page.getByRole("link", { name: /В кабинет/ }).click();
+    await page.waitForURL(url => url.pathname === "/analytics");
+    await page.getByRole("button", { name: /Иван Петров/ }).click();
+    await page.getByRole("menuitem", { name: "Стартовая страница" }).click();
+    const select = page.getByRole("combobox", { name: "При входе открывать" });
+    await select.selectOption("Обзор team.example");
+    await page.getByText("Стартовая страница сохранена").waitFor();
+    await noOverflow("стартовая страница");
+    await noYo("стартовая страница");
+    await shot("03-start", false);
+    await go("/");
+    await page.getByRole("button", { name: /Сайт: team\.example/ }).waitFor();
+    check(at() === "/overview", "вход открывает обзор нашего сайта");
+  },
   // Тариф назначают под строкой сайта, не уходя со списка; тот же тариф виден в карточке, цена меняется в списке тарифов.
   async adminPlanAssign({ page, start, check, noOverflow, noYo, shot }) {
     await start("admin&mock_many=agency", "/admin/clients");

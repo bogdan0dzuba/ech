@@ -52,7 +52,6 @@ async function journey(width, height, scenario) {
     await page.getByText(/Демо-режим: данные вымышленные/i).first().waitFor({ state: "attached" });
     const nav = page.locator(".v10-nav");
     const side = page.locator(".v10-sidebar");
-    const header = page.locator(".v10-header");
     if (admin) {
       await heading("Клиенты");
       assert.equal(new URL(page.url()).pathname, "/admin/clients");
@@ -95,9 +94,9 @@ async function journey(width, height, scenario) {
         await dialog.waitFor({ state: "hidden" });
         assert.ok(await page.getByRole("button", { name: "Открыть меню" }).evaluate(el => el === document.activeElement));
       }
-      // На широком экране список сайтов открывает боковая панель, на узком кнопка в шапке.
-      const settings = mobile ? header.locator(".v10-sites-button") : side.getByRole("link", { name: "Клиенты" });
-      await settings.click();
+      // В списке сайтов пункт «Клиенты»: на широком экране в боковой панели, на узком в меню.
+      if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+      await (mobile ? page.getByRole("dialog") : side).getByRole("link", { name: "Клиенты" }).click();
       await page.getByRole("region", { name: "Список клиентов" }).getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Кабинет ventprom.example" }).click();
       await heading("ventprom.example");
       assert.equal(new URL(page.url()).pathname, "/overview");

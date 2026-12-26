@@ -58,13 +58,13 @@ const named = (key: string, name: string, code: string, text: string) =>
   key === "yandex" ? /Яндекс|Метрик|Вебмастер/.test(text) : key === "site" ? SITE_STEPS.includes(code) : text.includes(name);
 const SITE_STEPS = ["publish_action_required", "publish_error", "publish_unknown", "publish_team_pending", "wait_helper", "wait_merge"];
 
-/** Следующий шаг и все, что ждет человека помимо него. children: самая давняя остановка строки списка. quiet: рядом названо, что мешает, зеленое «Все работает» спорило бы с ним. paused null: о паузе рядом сказано полнее. */
+/** Следующий шаг и все, что ждет человека помимо него. children: самая давняя остановка строки списка. quiet: рядом названо, что мешает, «Все работает» спорило бы с ним. paused null: о паузе рядом сказано полнее. */
 export function ClientTodo({ c, f, rows, quiet = false, paused = c.publishing_paused, children }: { c: AdminClient; f: ClientFacts; rows: SiteRows; quiet?: boolean; paused?: AdminClient["publishing_paused"]; children?: ReactNode }) {
   const run = useStepRun(rows);
   const { site, step, project, note } = f;
   return (
     <div className="cl-todo">
-      {f.fine && step ? !quiet && <Badge tone="ok">{step.text}</Badge> : step ? <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span>
+      {quiet && site?.next.code === "ok" && !step?.action ? null : f.fine && step ? <Badge tone="ok">{step.text}</Badge> : step ? <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span>
         : <span className="small muted">{c.site_url ? "нет данных" : "сайт не указан"}</span>}
       {/* шаг строки может назвать другое дело, тогда о паузе говорит метка */}
       {paused && (site?.next.code === "paused" ? paused.reason && <small>{paused.reason}</small> : <Badge tone="warn">Публикации на паузе</Badge>)}

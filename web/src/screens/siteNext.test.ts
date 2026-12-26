@@ -227,6 +227,9 @@ describe("поиск сайта", () => {
   it("находит по вставленному адресу, домену и названию", () => {
     for (const q of ["https://www.example.ru/page", "https://example.ru", "www.example.ru", "EXAMPLE", "сайт", " "]) expect(siteMatches(project, q), q).toBe(true);
     expect(siteMatches(project, "other.ru")).toBe(false);
+    // слова можно сочетать, в том числе с именем того, кто ведет; буква с точками приравнена к «е»
+    for (const q of ["example анна", "Анна example.ru", "алена"]) expect(siteMatches(project, q, "Анна Ал\u0451на"), q).toBe(true);
+    expect(siteMatches(project, "example кирилл", "Анна")).toBe(false);
   });
 });
 

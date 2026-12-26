@@ -1,12 +1,12 @@
 // Потеря входа: ошибка входа не пропадает (Issue #573), истекший сеанс не теряет молча место и сообщает о себе (Issue #575).
 // Экран входа настоящий (Login), маршруты как в App.tsx.
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import { emitUnauthorized } from "../api/events";
-import type { Api, Me, Project } from "../api/types";
+import { emitProjectChanged, emitUnauthorized } from "../api/events";
+import { ApiRequestError, type Api, type Me, type Project } from "../api/types";
 import Login from "../screens/Login";
 import { clearReturn, rememberReturn } from "./returnTo";
 import { loadSectionDraft, saveSectionDraft } from "../briefDrafts";
@@ -235,6 +235,69 @@ describe("Начальная страница кабинета", () => {
     setup("/", { me: vi.fn().mockResolvedValue(user) });
     await screen.findByText(home === "/" ? "выйти" : home === "/sites" ? "список сайтов" : "управление");
     expect(where()).toBe(home);
+  });
+
+  describe("выбранная стартовая страница (Issue #1671)", () => {
+    const ours: Project = { id: "ours", name: "Echo AI", slug: "e", role: "team_viewer", team_shared: true, site_url: "https://echo-ai.tech", current: false };
+    const boss: Me = { ...owner, projects: [...sites("owner"), ours] };
+
+    it.each([
+      [{ ...boss, start_page: "log" }, "/admin/audit"],
+      [{ ...boss, start_page: "tests" }, "/admin/clients?tab=tests"],
+      // раздел закрыли, ключ незнаком или сайта больше нет: по открытым разделам
+      [{ ...me, platform_role: "admin", admin_sections: ["leads"], start_page: "clients" }, "/admin/leads"],
+      [{ ...me, platform_role: "admin", admin_sections: ["clients"], start_page: "tests" }, "/admin/clients"],
+      [{ ...boss, start_page: "что-то" }, "/admin/clients"],
+      [{ ...owner, start_page: "site" }, "/admin/clients"],
+      [{ ...owner, projects: [{ ...ours, archived: true }], start_page: "site" }, "/admin/clients"],
+      [{ ...me, start_page: "clients" }, "/"],
+    ] as const)("открывается, пока доступна %#", async (user, home) => {
+      setup("/", { me: vi.fn().mockResolvedValue(user) });
+      await waitFor(() => expect(where()).toBe(home));
+      await screen.findByText(home === "/" ? "выйти" : "управление");
+    });
+
+    it("обзор нашего сайта: кабинет сначала переключается на него", async () => {
+      const api = {
+        me: vi.fn().mockImplementation(async (project?: string) => ({ ...boss, start_page: "site", client: { ...me.client, id: project ?? "c" } })),
+        selectProject: vi.fn().mockResolvedValue(ours),
+      };
+      setup("/", api);
+      expect(await screen.findByText("сайт")).toBeTruthy();
+      expect(where()).toBe("/overview");
+      expect(api.selectProject.mock.calls).toEqual([["ours"]]);
+      expect(api.me).toHaveBeenLastCalledWith("ours");
+    });
+
+    it("сайт не открылся: страница по правам", async () => {
+      setup("/", { me: vi.fn().mockResolvedValue({ ...boss, start_page: "site" }), selectProject: vi.fn().mockRejectedValue(new ApiRequestError("project_not_found", 404)) });
+      expect(await screen.findByText("управление")).toBeTruthy();
+      expect(where()).toBe("/admin/clients");
+    });
+
+    it("сервер ждет код: список сайтов еще пуст, выбор остается до ввода кода", async () => {
+      let code = false;
+      const api = {
+        me: vi.fn().mockImplementation(async (project?: string) => code ? { ...boss, start_page: "site", admin_mfa: "ok", client: { ...me.client, id: project ?? "c" } }
+          : { ...boss, start_page: "site", admin_mfa: "verify", projects: [] }),
+        selectProject: vi.fn().mockResolvedValue(ours),
+      };
+      setup("/", api);
+      await screen.findByText("выйти");
+      expect(where()).toBe("/");
+      code = true;
+      act(() => emitProjectChanged());
+      expect(await screen.findByText("сайт")).toBeTruthy();
+      expect(api.selectProject).toHaveBeenCalledWith("ours");
+    });
+
+    it("страница, с которой человек ушел, важнее выбранной", async () => {
+      sessionStorage.setItem("echo.returnTo", JSON.stringify({ path: "/articles/7", at: Date.now(), drafts: {} }));
+      const selectProject = vi.fn();
+      setup("/", { me: vi.fn().mockResolvedValue({ ...boss, start_page: "site" }), selectProject });
+      expect(await screen.findByText("статья")).toBeTruthy();
+      expect(selectProject).not.toHaveBeenCalled();
+    });
   });
 
   it.each(["?connected=github&choose=1", "?connect_error=denied&provider=google"])("возврат с подключения %s попадает на сайт", async (query) => {

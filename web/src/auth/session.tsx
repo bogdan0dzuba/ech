@@ -6,9 +6,10 @@ import { expectedAccount, onAccountChanged, onOtherTabAccountChange, setExpected
 import { leaveAccount, pageNav } from "./accountSwitch";
 import { activeProject, setActiveProject, setTabView, settleBeforeProjectSwitch } from "../api/project";
 import { ApiRequestError, type Me, type PlatformRole, type Project, type ProjectInput } from "../api/types";
-import { ErrorState, LoadingBlock } from "../ui/kit";
-import { hasSection, isTeam } from "../roles";
-import { errorText } from "../errors";
+import { ErrorState, LoadingBlock, toast } from "../ui/kit";
+import { isTeam } from "../roles";
+import { chosenStart, staffStartPath } from "../startPage";
+import { errorText, projectErrorText } from "../errors";
 import { clearDiscoverCache } from "../discoverCache";
 import { clearBriefDrafts, pruneBriefDrafts } from "../briefDrafts";
 import { clearReturn, rememberReturn, takeReturn } from "./returnTo";
@@ -347,32 +348,21 @@ export function siteOverviewPath(me: Me) {
   return isAdmin(me.platform_role) && !me.support ? "/overview" : "/";
 }
 
-const ADMIN_STARTS = [
-  ["clients", "/admin/clients"], ["finance", "/admin/finance"], ["finance_view", "/admin/finance/view"], ["receipts", "/admin/finance/receipts"], ["leads", "/admin/leads"], ["tariffs", "/admin/finance/tariffs"],
-] as const;
-
-/** Начало управления: «Клиенты», где стоит и своя работа (Issue #1206), без этого раздела первый открытый из списка. null: таких разделов нет. */
-export function adminStartPath(me: Me): string | null {
-  return ADMIN_STARTS.find(([section]) => hasSection(me, section))?.[1] ?? null;
-}
-
-/** Первый экран сотрудника: без раздела «Клиенты» тот, кто ведет несколько сайтов, начинает со своего списка (Issue #1316). null: сайт. */
-export function staffStartPath(me: Me): string | null {
-  const own = me.projects?.filter((p) => p.role === "owner").length ?? 0;
-  if (me.platform_role === "admin" && own > 1 && !hasSection(me, "clients")) return "/sites";
-  return adminStartPath(me);
-}
-
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */
 export function RequireAuth() {
-  const { state, refresh } = useSession();
+  const { state, refresh, switchProject } = useSession();
   const [again, setAgain] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const ready = state.status === "ready";
   const lostLogin = state.status === "anon" && state.reason !== "logout";
   // Вход в управление не должен перехватывать прямую ссылку, выбор сайта или возврат после подтверждения.
-  const startPath = state.status === "ready" && !state.me.support ? staffStartPath(state.me) : null;
+  // Пока сервер ждет код, список сайтов пуст: страницу выбираем после кода, а экран кода стоит на любом адресе.
+  const me = state.status === "ready" && !state.me.support && state.me.admin_mfa !== "verify" ? state.me : null;
+  const chosen = me ? chosenStart(me) : undefined;
+  const byRights = me ? staffStartPath(me) : null;
+  const startPath = chosen?.to ?? byRights;
+  const startSite = chosen?.site && chosen.site !== me?.client?.id ? chosen.site : null;
   const handled = useRef<string | null>(null);
   // Проект последнего ответа /api/me: при потере входа состояние его уже не помнит, а шаг мастера относится к нему (№1206).
   const clientId = state.status === "ready" ? (state.me.client?.id ?? null) : null;
@@ -396,8 +386,13 @@ export function RequireAuth() {
     }
     const back = takeReturn(sessionStorage, Date.now(), clientId);
     if (back) navigate(back, { replace: true });
-    else if (startPath) navigate(startPath, { replace: true });
-  }, [ready, startPath, clientId, location.pathname, location.search, location.key, navigate]);
+    else if (startPath && startSite) {
+      const key = location.key;
+      // человек мог уйти, пока сайт открывался: тогда ничего не меняем
+      const go = (to: string) => { if (handled.current === key) navigate(to, { replace: true }); };
+      switchProject(startSite).then(() => go(startPath), (e) => { toast(projectErrorText(e)); go(byRights ?? "/overview"); });
+    } else if (startPath) navigate(startPath, { replace: true });
+  }, [ready, startPath, startSite, byRights, clientId, location.pathname, location.search, location.key, navigate, switchProject]);
   // Сеанс закончился посреди работы или страницу открыли без входа: после входа вернем на этот экран (Issue #575).
   // Сам выход человека ничего не запоминает.
   const here = location.pathname;

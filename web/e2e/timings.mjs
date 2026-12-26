@@ -1,5 +1,6 @@
 // Замер Actions 50520148917, мс с подготовкой и очисткой. Для manualPublish вычтено ожидание отсутствующего main (30 с).
 export const timings = {
+  "adminSitePicker": {"iphone13": 8000, "desktop": 8000},
   "oneLookPlan": {"iphone13": 8000, "desktop": 8000},
   "oneLookSite": {"iphone13": 12500, "desktop": 12500},
   "oneLookAdmin": {"iphone13": 10000, "desktop": 10000},

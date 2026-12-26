@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -276,7 +276,7 @@ describe("переключатель проектов", () => {
     await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/connect"));
   });
 
-  it("поиск есть только у длинного списка; Enter открывает единственный найденный сайт", async () => {
+  it("поиск есть только у длинного списка; Enter открывает первый найденный сайт, а без запроса ничего", async () => {
     let current = own;
     const all = [own, lida, ...Array.from({ length: 4 }, (_, i): Project => ({ ...lida, id: `x${i}`, name: `Сайт ${i}`, site_url: `https://site${i}.ru` }))];
     const selectProject = vi.fn().mockImplementation(async (id: string) => (current = all.find((p) => p.id === id) as Project));
@@ -284,11 +284,83 @@ describe("переключатель проектов", () => {
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
     const search = screen.getByRole("searchbox", { name: "Найти сайт" });
     expect(document.activeElement).toBe(search);
-    await userEvent.type(search, "site{Enter}");
-    expect(screen.getAllByRole("menuitemradio")).toHaveLength(4);
+    // клиенту отборы команды не нужны
+    expect(screen.queryByRole("combobox")).toBeNull();
+    await userEvent.type(search, "{Enter}");
+    await userEvent.type(search, "нет такого{Enter}");
+    expect(screen.getByRole("status").textContent).toBe("Таких сайтов нет.");
     expect(selectProject).not.toHaveBeenCalled();
-    await userEvent.type(search, "3{Enter}");
-    await waitFor(() => expect(selectProject).toHaveBeenCalledWith("x3"));
+    await userEvent.clear(search);
+    await userEvent.type(search, "site");
+    expect(screen.getAllByRole("menuitemradio")).toHaveLength(4);
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(selectProject).toHaveBeenCalledWith("x0"));
+  });
+
+  describe("список сотрудника (Issue #1671)", () => {
+    const site = (id: string, name: string, over: Partial<Project> = {}): Project => ({ id, name, slug: id, role: "team_viewer", site_url: `https://${id}.example`, current: false, ...over });
+    const all = [
+      site("ours", "Echo AI", { team_shared: true }), site("mine", "Яхты", { role: "owner" }), site("bread", "Пекарня", { lead: "Дарина" }),
+      site("flowers", "Сад", { lead: "Кирилл" }), site("flowers2", "Арка", { lead: "Дарина" }), site("self", "Без сотрудника"),
+      site("probe", "Проба", { role: "owner", test: true }), site("secret", "Мой тест", { role: "owner", hidden: true }),
+    ];
+    const rows = () => screen.getAllByRole("menuitemradio").map((x) => x.querySelector("b")?.textContent);
+    async function open() {
+      const selectProject = vi.fn().mockImplementation(async (id: string) => all.find((p) => p.id === id));
+      await show({ me: vi.fn().mockImplementation(async (id?: string) => meOf(all.find((p) => p.id === id) ?? all[1], all, { platform_role: "admin" })), selectProject });
+      await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+      return selectProject;
+    }
+
+    it("группы: наш сайт, клиенты, тестовые; порядок по клиенту, сотруднику и домену", async () => {
+      await open();
+      const group = (name: string) => within(screen.getByRole("group", { name })).getAllByRole("menuitemradio").map((x) => x.querySelector("b")?.textContent);
+      expect(group("Наш сайт")).toEqual(["ours.example"]);
+      expect(group("Клиенты")).toEqual(["flowers2.example", "self.example", "bread.example", "flowers.example", "mine.example"]);
+      expect(group("Тестовые сайты")).toEqual(["secret.example", "probe.example"]);
+      const order = screen.getByRole("combobox", { name: "Порядок сайтов" });
+      await userEvent.selectOptions(order, "По сотруднику");
+      expect(group("Клиенты")).toEqual(["flowers2.example", "bread.example", "mine.example", "flowers.example", "self.example"]);
+      await userEvent.selectOptions(order, "По домену");
+      expect(group("Клиенты")).toEqual(["bread.example", "flowers.example", "flowers2.example", "mine.example", "self.example"]);
+      expect(screen.getByRole("menuitemradio", { name: /bread\.example.*Пекарня.*Ведет\s*Дарина/ })).toBeTruthy();
+    });
+
+    it("поиск по имени того, кто ведет, и отбор по сотруднику", async () => {
+      const selectProject = await open();
+      const search = screen.getByRole("searchbox", { name: "Найти сайт" });
+      await userEvent.type(search, "flowers");
+      expect(rows()).toEqual(["flowers2.example", "flowers.example"]);
+      await userEvent.type(search, " кирилл");
+      expect(rows()).toEqual(["flowers.example"]);
+      await userEvent.clear(search);
+      const who = screen.getByRole("combobox", { name: "Кто ведет" });
+      expect(within(who).getAllByRole("option").map((x) => x.textContent)).toEqual(["Все сотрудники", "Дарина", "Иван", "Кирилл"]);
+      await userEvent.selectOptions(who, "Дарина");
+      expect(rows()).toEqual(["flowers2.example", "bread.example"]);
+      // Enter открывает верхний на экране, а не первый в ответе сервера
+      await userEvent.type(search, "example{Enter}");
+      await waitFor(() => expect(selectProject).toHaveBeenCalledWith("flowers2"));
+    });
+
+    it("стрелки ходят по списку и возвращают в поиск, в выпадающем списке не мешают", async () => {
+      await open();
+      const search = screen.getByRole("searchbox", { name: "Найти сайт" });
+      await userEvent.keyboard("{ArrowDown}");
+      expect(document.activeElement?.textContent).toContain("ours.example");
+      await userEvent.keyboard("{ArrowDown}");
+      expect(document.activeElement?.textContent).toContain("flowers2.example");
+      await userEvent.keyboard("{ArrowUp}{ArrowUp}");
+      expect(document.activeElement).toBe(search);
+      await userEvent.keyboard("{ArrowUp}");
+      expect(document.activeElement?.textContent).toBe("Добавить сайт");
+      await userEvent.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(search);
+      const order = screen.getByRole("combobox", { name: "Порядок сайтов" });
+      act(() => order.focus());
+      await userEvent.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(order);
+    });
   });
 
   it("открывает форму добавления в списке сайтов", async () => {
@@ -344,8 +416,8 @@ describe("переключатель проектов", () => {
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
     const rows = screen.getAllByRole("menuitemradio").map((x) => x.textContent);
     expect(rows).toHaveLength(3);
-    expect(rows[1]).toBe("led.exampleВедет Дарина");
-    expect(rows[2]).toContain("probe.exampleТестСкрыт");
+    expect(rows[1]).toBe("led.exampleledВедет Дарина");
+    expect(rows[2]).toBe("probe.exampleprobeТестСкрытВедет Иван");
   });
 
   it("режим поддержки: проекты админа не показываются и не переключаются, проект вкладки не запоминается", async () => {

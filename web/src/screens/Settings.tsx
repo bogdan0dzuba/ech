@@ -30,6 +30,7 @@ import { PublishingCard } from "./PublishingCard";
 import { SessionsCard } from "./SessionsCard";
 import { Group, Row } from "./SettingRows";
 import { SiteOffCard } from "./SiteOff";
+import { StartPageRow } from "./StartPage";
 
 /** Права Яндекса простыми словами (Issue #569). Незнакомый код показываем как есть: не выдумываем, что он значит. */
 const YANDEX_SCOPE: Record<string, string> = {
@@ -159,6 +160,7 @@ export default function Settings() {
         {/* контактное лицо: здесь при включенном «О компании» (решение 935, раздел 6.5), иначе в анкете */}
         {company && <Row id="contact" title="Контактное лицо"><BriefPartIfMoved section="contact" /></Row>}
         <Row id="sessions" title="Устройства"><SessionsCard /></Row>
+        <StartPageRow />
       </Group>
 
       <Group title="Сайт">

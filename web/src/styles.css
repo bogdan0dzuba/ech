@@ -299,6 +299,10 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .proj-caret { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--muted); }
 .pop.proj-pop { bottom: auto; top: calc(100% + 6px); max-height: 70vh; overflow: auto; }
 .proj-search { width: 100%; margin-bottom: 6px; }
+.proj-tools { display: flex; gap: 6px; margin-bottom: 6px; }
+.proj-tools select { flex: 1 1 0; min-width: 0; font-size: 13px; padding: 6px 8px; }
+.proj-group { padding: 8px 12px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.proj-lead { flex: none; max-width: 40%; margin-left: auto; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .proj-none { margin: 0; padding: 9px 12px; }
 .proj-item { justify-content: space-between; }
 .proj-item[aria-checked="true"] { background: var(--surface-2); }

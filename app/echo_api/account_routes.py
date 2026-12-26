@@ -16,7 +16,7 @@ import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, StrictStr
+from pydantic import BaseModel, Field, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -223,6 +223,22 @@ def unlink_email(tasks: BackgroundTasks, acc: Account = Depends(account), db: Se
     db.commit()
     _notify(tasks, sender, settings, previous, "email_unlinked")
     return {"ok": True, "sessions_ended": ended}
+
+
+class StartPageBody(BaseModel):
+    # ключи знает экран (web/src/startPage.ts): незнакомый ключ он пропускает и открывает страницу по правам
+    page: StrictStr | None = Field(pattern=r"^[a-z_]{1,32}$")
+    model_config = {"extra": "forbid"}
+
+
+@router.put("/api/account/start-page")
+def set_start_page(body: StartPageBody, acc: Account = Depends(account), db: Session = Depends(get_db)):
+    """Что открывать сотруднику при входе (Issue #1671). null: по открытым разделам. Прав выбор не дает."""
+    if acc.user.platform_role not in ("admin", "super_admin"):
+        return _err("admin_only", 403)
+    acc.user.start_page = body.page
+    db.commit()
+    return {"start_page": body.page}
 
 
 @router.get("/api/account/sessions")

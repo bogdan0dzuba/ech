@@ -153,6 +153,8 @@ class AppUser(Base):
     created_at: Mapped[datetime] = _ts(default=now)
     last_login_at: Mapped[datetime | None] = _ts(nullable=True)
     disabled_at: Mapped[datetime | None] = _ts(nullable=True)
+    # что открывать сотруднику при входе (миграция 0144): ключ из web/src/startPage.ts; null: по открытым разделам
+    start_page: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class Membership(Base):

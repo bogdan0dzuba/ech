@@ -404,6 +404,8 @@ interface State {
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
   /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
   teamId?: string | null;
+  /** Стартовая страница сотрудника; нет: по открытым разделам. */
+  startPage?: string | null;
   /** Демо сайта, который ведет другой администратор (?mock_led=1). */
   led?: boolean;
   extraProjects: { id: string; name: string; site_url: string | null }[];
@@ -2216,6 +2218,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.account.email !== email.toLowerCase()) state.account = { email: email.toLowerCase(), yandexLinked: false, password };
       save();
     },
+    async setStartPage(page) {
+      await delay(120);
+      need();
+      if (state.scenario !== "admin" && state.scenario !== "staff") throw new ApiRequestError("admin_only", 403);
+      state.startPage = page;
+      save();
+    },
     async loginMethods() {
       need();
       await delay(80);
@@ -2348,7 +2357,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         ...(params.get("mock_seat") === "1" ? { decides: state.scenario === "member" } : {}),
         ...(viewed ? { view_only: true } : {}),
         // много сайтов сотрудника: «Подключения» показывают то же, что строка сводки
-        connections: params.get("mock_many") === "agency" && now.id !== main.id && DEMO_SITES[(all.indexOf(now) - 1) % DEMO_SITES.length].services.yandex === "off"
+        connections: params.get("mock_many") === "agency" && !viewed && now.id !== main.id && DEMO_SITES[(all.indexOf(now) - 1) % DEMO_SITES.length].services.yandex === "off"
           ? [] : state.google ? [state.connection, state.google] : [state.connection],
         google_available: state.googleMode !== "off",
         google_site_add: state.googleMode === "add",
@@ -2357,6 +2366,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         site: now.id === MAIN_ID ? (state.site ? { ...state.site, repo_kept: repoAccess.status !== "none" } : null) : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
         support: null,
         admin_sections: state.scenario === "admin" ? [...ALL_SECTIONS] : state.scenario === "staff" ? [...STAFF_SECTIONS] : [],
+        start_page: state.startPage ?? null,
         // демо: приложение-аутентификатор считается подключенным, код в этой сессии введен
         admin_mfa: state.scenario === "admin" || state.scenario === "staff" ? (codeNeeded ? "verify" : "ok") : null,
       };

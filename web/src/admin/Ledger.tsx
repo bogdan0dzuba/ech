@@ -752,7 +752,10 @@ export function Transactions() {
                     <div className="xs muted">{t.purpose}</div>
                     {t.note && <div className="xs">Заметка: {t.note}</div>}
                   </td>
-                  <td>{t.category_name ?? <Badge tone="warn">{STATUS_LABEL[t.status]}</Badge>}</td>
+                  <td>
+                    {t.category_name ?? <Badge tone="warn">{STATUS_LABEL[t.status]}</Badge>}
+                    {t.needs_check && <div className="xs warn">Банк исправил реквизиты: проверьте статью и сохраните ее заново</div>}
+                  </td>
                   <td>
                     {t.client_name ?? "—"}
                     {t.payment_id && <div className="xs"><Link to={`/admin/finance/payments/${encodeURIComponent(t.client_id ?? "")}`}>связана с оплатой</Link></div>}

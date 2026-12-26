@@ -56,6 +56,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   const [confirmOff, setConfirmOff] = useState(false);
   const [pick, setPick] = useState<string[] | null>(null); // несохраненные галочки счетов
   const [checked, setChecked] = useState<Feed["checked"] | null>(null);
+  const [dropped, setDropped] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -116,6 +117,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
       setEditing(false);
       setFeed(f);
       setChecked(f.checked ?? null);
+      setDropped(f.chat_dropped === true);
       setPick(null);
       toast("Токен банка сохранен");
     });
@@ -181,6 +183,9 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
                 <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setPick(null)}>Отмена</button>
               </div>
             </div>
+          )}
+          {dropped && !feed.linked && (
+            <Banner kind="warn">Это счета другой компании. Прежний чат отключен, показ плательщика выключен: подключите чат заново.</Banner>
           )}
           {checked && (
             <Banner kind={checked.shape ? "warn" : "info"}>

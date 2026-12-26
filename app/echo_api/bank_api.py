@@ -94,6 +94,7 @@ class Operation:
     party_inn: str = field(repr=False)
     party_account: str = field(repr=False)
     purpose: str = field(repr=False)
+    at: Optional[datetime] = field(default=None, repr=False)  # None: банк прислал только дату
 
 
 def _context() -> ssl.SSLContext:
@@ -202,8 +203,10 @@ class BankApi:
 
     def incomes(self, account: Account, since: datetime, own: frozenset[str]) -> tuple[list[Income], list[Moment]]:
         """Проведенные поступления на счет с since, кроме переводов между своими счетами, старые первыми, и
-        время операций, которые разобрать не удалось: одна непонятная не должна остановить остальные."""
+        время операций, которые разобрать не удалось: одна непонятная не должна остановить остальные. Один номер с
+        разными суммами: какая верна, неизвестно, такой операции в приходах нет."""
         found: dict[str, Income] = {}
+        disputed: dict[str, list[Moment]] = {}
         unclear: list[Moment] = []
         for op in self._statement(account, since):
             try:
@@ -213,8 +216,12 @@ class BankApi:
                 continue
             if income is None:
                 continue
-            if found.setdefault(income.operation_id, income).amount != income.amount:  # один номер, разные суммы
-                unclear.append((income.at, income.has_time))
+            first = found.setdefault(income.operation_id, income)
+            if first.amount != income.amount:
+                disputed.setdefault(income.operation_id, [(first.at, first.has_time)]).append((income.at, income.has_time))
+        for op_id, moments in disputed.items():
+            del found[op_id]
+            unclear.append(max(moments, key=lambda m: (m[0] is None, m[0] or since)))
         return sorted(found.values(), key=lambda x: x.at or since), unclear
 
     def operations(self, account: Account, since: datetime) -> tuple[list[Operation], list[Moment]]:
@@ -338,7 +345,7 @@ def _operation(op, currency: str) -> Optional[Operation]:
     amount, op_id = _number(raw), _text(op.get("operationId"))
     if amount is not None and direction == "out":
         amount = abs(amount)  # списание со знаком минус это то же списание
-    at, _ = _moment(op.get("operationDate"))
+    at, has_time = _moment(op.get("operationDate"))
     if not op_id or at is None or amount is None or amount <= 0:
         raise BankError("bad_answer")
     party = _party(op, "payer" if direction == "in" else "receiver")
@@ -346,7 +353,8 @@ def _operation(op, currency: str) -> Optional[Operation]:
     name, inn = (_text(party.get(k)) or _text(other.get(k)) for k in ("name", "inn"))
     account = _text(party.get("acct") or party.get("account") or other.get("account"))
     purpose = _text(op.get("payPurpose")) or _text(op.get("description"))
-    return Operation(op_id, direction, amount, at.astimezone(MSK).date(), name, inn.strip(), account, purpose)
+    return Operation(op_id, direction, amount, at.astimezone(MSK).date(), name, inn.strip(), account, purpose,
+                     at if has_time else None)
 
 
 def _moment(value) -> Moment:

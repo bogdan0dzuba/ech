@@ -62,7 +62,7 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
   const tx = (id: string, imp: string, day: string, direction: "in" | "out", amount: number, name: string, purpose: string, cat: string | null, client: string | null): LedgerTx => ({
     id, account_id: "acc-1", account_name: accounts[0].name, account_currency: "RUB", import_id: imp, occurred_on: day, direction, amount_minor: amount, currency: "RUB",
     counterparty_name: name, counterparty_inn: "", purpose, bank_ref: id, category_id: cat, category_name: null, client_id: client, client_name: null,
-    status: cat ? "categorized" : "new", note: "", is_manual: false, payment_id: null,
+    status: cat ? "categorized" : "new", needs_check: false, note: "", is_manual: false, payment_id: null,
   });
   const txs: LedgerTx[] = [
     tx("t1", "imp-1", "2026-11-05", "in", 4500000, "ООО ВентПром (демо)", "Оплата по счету 1", "cat-1", "c2"),

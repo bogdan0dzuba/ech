@@ -1150,6 +1150,8 @@ export interface BankIncome {
   accounts: { key: string; name: string; last4: string; error: string | null; picked: boolean }[];
   /** Только в ответе на сохранение токена: что бот прочитал за неделю. shape: вид непонятого, без значений. */
   checked?: { incomes: number; unclear: number; shape: string };
+  /** Только в ответе на сохранение токена: счета другой компании, чат сброшен. */
+  chat_dropped?: boolean;
 }
 
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
@@ -2409,6 +2411,8 @@ export interface LedgerTx {
   client_id: string | null;
   client_name: string | null;
   status: LedgerStatus;
+  /** Банк исправил реквизиты, и статья человека им противоречит. */
+  needs_check: boolean;
   note: string;
   is_manual: boolean;
   /** Действующая оплата клиента, связанная с операцией. */

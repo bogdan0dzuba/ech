@@ -159,12 +159,14 @@ export const siteScenarios = {
     await at("/admin/clients");
     await card(page, "dental.example").getByText("Нет доступа к Яндексу").waitFor();
     await clients(page).getByRole("button", { name: "Мои 8" }).click();
-    await page.waitForFunction(() => document.querySelectorAll("article.site-row").length === 8);
+    await page.waitForFunction(() => document.querySelectorAll("article.cl-row").length === 8);
     await noOverflow("много сайтов");
     await noYo("много сайтов");
     check((await card(page, "kofe.example").textContent()).includes("осталось 6 дн."), "конец тарифа виден заранее");
     await shot("01-desk");
-    await card(page, "stroy.example").getByRole("button", { name: "Отчет stroy.example" }).click();
+    const more = async (site) => card(page, site).getByRole("button", { name: `Еще ${site}` }).click(); // остальные действия строки (Issue #1671)
+    await more("stroy.example");
+    await card(page, "stroy.example").getByRole("button", { name: /^(Недельный отчет|Группа Telegram для отчета) stroy\.example$/ }).click();
     const report = page.getByRole("region", { name: "Отчет stroy.example" });
     const [file] = await Promise.all([page.waitForEvent("download"), report.getByRole("button", { name: "Скачать PDF" }).click()]);
     check(/^stroy\.example \d{4}-\d\d-\d\d\.pdf$/.test(file.suggestedFilename()), `имя файла отчета: ${file.suggestedFilename()}`);
@@ -181,7 +183,7 @@ export const siteScenarios = {
     await noYo("отчет в списке");
     await shot("04-report");
     await report.getByRole("button", { name: "Закрыть" }).click();
-    await card(page, "stroy.example").getByRole("button", { name: /^Подключения stroy\.example: Работает \d из 5(, | сервисов$)/ }).click();
+    await card(page, "stroy.example").getByRole("button", { name: "Подключения stroy.example" }).click();
     const links = page.getByRole("region", { name: "Подключения stroy.example" });
     await links.getByText("счетчик 10000001").waitFor();
     await noOverflow("подключения в списке");
@@ -241,7 +243,7 @@ export const siteScenarios = {
     await extend.getByText("Срок продлен.").waitFor();
     await extend.getByRole("button", { name: "Закрыть" }).click();
     await row.getByRole("button", { name: /^Тариф dental/ }).click();
-    await row.getByRole("link", { name: "Карточка клиента" }).click();
+    await row.getByRole("link", { name: "Карточка клиента", exact: true }).click();
     const top = page.getByRole("region", { name: "Тариф клиента" });
     await top.getByText("Рост: 30 статей, 3 месяца").waitFor();
     await noOverflow("карточка с тарифом");

@@ -407,7 +407,8 @@ def test_waiting_for_client_and_tests_filters(web, db, gw, monkeypatch):
     for cid, step, who in ((theirs, "site", "client"), (both, "site", "team"), (both, "company", "client"),
                            (ours, "site", "team")):
         days = 9 if who == "team" else 2 if cid == theirs else 1
-        client_stall._log(db, client_stall.SEEN, cid, now() - timedelta(days=days), step=step, code="x", who=who, text="")
+        client_stall._log(db, client_stall.SEEN, cid, now() - timedelta(days=days), step=step, code="x", who=who,
+                          text="")
     db.execute(update(Client).where(Client.id.in_([probe, gone])).values(test=True))
     db.execute(update(Client).where(Client.id == gone).values(archived_at=now()))
     db.commit()

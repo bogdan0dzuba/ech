@@ -454,7 +454,10 @@ def _reconcile(db: Session, fin: FinAccount, ops: dict[str, Operation], disputed
         .order_by(tx.id).with_for_update().execution_options(populate_existing=True))}
     # и удаленные: номер мог смениться, пока операции не было. Строку со спорной суммой не трогаем
     spare = [t for key, t in rows.items() if key not in ops and (t.bank_ref, t.direction) not in disputed]
-    pairs, doubtful, waiting = _renamed(db, {k: op for k, op in ops.items() if k not in rows}, spare)
+    # номер на месте, а сумма другая: номер не менялся, похожий платеж рядом это другой платеж
+    numbers = {(op.operation_id[:120], op.direction) for op in ops.values()}
+    pairs, doubtful, waiting = _renamed(db, {k: op for k, op in ops.items() if k not in rows},
+                                        [t for t in spare if (t.bank_ref, t.direction) not in numbers])
     transfers = set(db.scalars(select(FinCategory.id).where(FinCategory.direction == "transfer")))
     taken = {t.id for t in pairs.values()}
     lost = [t for t in spare if t.deleted_at is None and t.id not in taken]
@@ -476,7 +479,6 @@ def _reconcile(db: Session, fin: FinAccount, ops: dict[str, Operation], disputed
         _retag(row, op, own, was, transfer, transfers)
         counts["to_check"] += row.needs_check and not flagged
     edge = start if start == LEDGER_FROM else start + EDGE
-    numbers = {(op.operation_id[:120], op.direction) for op in ops.values()}
     # тот же номер пришел с другой суммой: прежняя неверна, в какой бы день окна она ни стояла
     wrong = [t for t in spare if t.id not in taken and (t in doubtful or (t.bank_ref, t.direction) in numbers)]
     gone = [t for t in lost if t.occurred_on >= edge or t in wrong]

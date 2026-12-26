@@ -976,6 +976,25 @@ def test_row_with_a_wrong_sum_does_not_give_its_client_later(db, bank):
     assert whose(db) == {"n0": None, "z": None}
 
 
+@pytest.mark.parametrize("acct", ["8", ""])
+@pytest.mark.parametrize("turn", [1, -1])
+def test_corrected_sum_and_a_new_twin_in_one_read(db, bank, acct, turn):
+    [a] = owners(db, "A")
+    ops = twins(db, bank, a, clocks=("10:00:00",), accts=(acct,))
+    bank.ops[RS] = [{**ops[0], "accountAmount": 54000},
+                    {**ops[0], "operationId": "two", "operationDate": day(0, "00:01:00")}][::turn]
+    go(db, bank)
+    assert whose(db) == {"n0": None, "two": None}
+
+
+def test_payment_two_days_later_is_another_one(db, bank):
+    [a] = owners(db, "A")
+    ops = twins(db, bank, a, clocks=("10:00:00",), accts=("8",))
+    bank.ops[RS] = [{**ops[0], "operationId": "x", "operationDate": day(-1, "10:00:00")}]
+    go(db, bank)
+    assert whose(db) == {"x": None}
+
+
 def test_doubtful_rows_at_the_edge_of_the_window_are_not_counted_twice(db, bank):
     a, b = owners(db, "A", "B")
     ops = [came(f"n{i}", operationDate=day(9, "00:00:00")) for i in range(2)]

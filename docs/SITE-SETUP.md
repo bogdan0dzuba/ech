@@ -137,6 +137,8 @@ Google подключен, а сайта в аккаунте нет: `app/echo_a
 | `POST /api/site/google/add` | владелец | 202 проверить сейчас или начать; 429 `rate_limited`; 409 `not_available`, `service_hold` |
 | `POST /api/site/google/add/account` `{version}` | владелец | 202; 409 `connection_changed` |
 
+**Допуск сайта в ответы ИИ Google.** В настройках Search Console есть раздел Search generative AI: владелец может исключить сайт из AI Overviews, AI Mode и Discover. На обычный поиск это не влияет. По умолчанию сайт включен, а настройка ресурса наследуется от ресурса домена (это по выдаче поиска: сама справка Google из облака не открывается). Search Console API этой настройки не отдает (проверено по описанию API 26.12.2026), поэтому кабинет ее не проверяет и не меняет, а просит посмотреть сотрудника: строка в «Подключениях» под Google (`web/src/screens/GoogleAiNote.tsx`). Видит ее только сотрудник, когда Google подключен, сайт Search Console выбран, а показов в ответах ИИ (`google_genai`) за последний 31 день у нас нет (28 дней и 3 дня задержки Google). Чисел еще не собирали или они не загрузились: просьба та же, без слов о показах. Есть свежий показ: строки нет. Показов может не быть и у включенного сайта; исключенный сайт строка заметит, когда прежним показам станет больше месяца. Источники: https://developers.google.com/search/docs/fundamentals/ai-optimization-guide и справка https://support.google.com/webmasters/answer/16908024.
+
 Причины `need` и их слова: `web/src/googleSite.ts`. Тесты: `app/tests/test_google_site.py`, `test_google_whitelist.py`, `web/src/screens/GoogleSiteCard.test.tsx`. На настоящем аккаунте Google не проверено.
 
 ## 11. Как проверено и что не проверено

@@ -1377,7 +1377,7 @@ Google (Issue #334, решение 105) проверяется тем же пр�
 Начало срока (решение 1409).
 Срок платного тарифа без явного последнего дня начинается в день выхода первой статьи клиента на сайте (канал `site`, день по Москве).
 До нее у пакета `awaits_first_article = true`: готовить и выпускать статьи можно, а срок и оплаченные дни не идут, поэтому сервер считает первым днем сегодняшний.
-Начинает срок проход `echo-notify` (`work_access.start_waiting`): записывает день статьи, переносит на него периоды оплат этого договора целыми месяцами и подряд, без промежутков (закончившиеся до даты назначения остаются), пишет строку `start` в историю тарифа и `package.start` с прежними и новыми периодами (без сумм) в журнал платформы.
+Начинает срок проход `echo-notify` (`work_access.start_waiting`): записывает день статьи, переносит на него периоды оплат этого договора целыми месяцами и подряд, без промежутков, две оплаты по месяцу дают столько же, сколько одна за два (закончившиеся до даты назначения остаются), пишет строку `start` в историю тарифа и `package.start` с прежними и новыми периодами (без сумм) в журнал платформы.
 Опоздание прохода день не меняет, а замена, продление и снятие сначала начинают срок сами.
 Закрытый до первой статьи пакет срока не имел.
 Если статья на сайте уже выходила, действует выбранная дата;
@@ -2519,14 +2519,18 @@ GA4: текущий день;
   Нет данных это null, а не ноль.
   400 `invalid_month` (не месяц или будущий), 409 `account_not_chosen` (в настройках банка не сохранен выбор одного счета).
   PR: 1683
-- **GET /api/admin/finance/receipts, POST /api/admin/finance/receipts/{transaction_id}/assign, POST /api/admin/finance/receipts/{transaction_id}/undo**
-  Что делает: приходы без клиента, раздел `receipts` или «finance»; `undo` только super_admin.
-  `GET`: `{account, today, total, read_at, read_failed, items: [{id, day, amount_minor, currency, payer, purpose, suggestion: {client_id, by: "site" | "payer"} | null}], clients: [{id, name, site_url, next_from, awaits_first_article, price_minor?}], recent?}`;
-  `price_minor` только у кого открыты `service_packages`, `tariffs` или «finance», `recent` только у super_admin.
-  `assign`: `{client_id, period_from, period_to, confirm_other_payment?, confirm_other_project?}`, ответ `{id, client_name, period_from, period_to}`.
+- **GET /api/admin/finance/receipts, GET /api/admin/finance/receipts/waiting, GET /api/admin/finance/receipts/linked, POST /api/admin/finance/receipts/{transaction_id}/assign, POST /api/admin/finance/receipts/{transaction_id}/undo**
+  Что делает: приходы без клиента, раздел `receipts` или «finance»; `undo` и `linked` только super_admin.
+  `GET`: `{account, today, total, read_at, read_failed, items: [{id, day, amount_minor, currency, payer, purpose, suggestion: {client_id, by: "site" | "payer"} | null}], clients: [{id, name, site_url, next_from, awaits_first_article, terms, price_minor?}], recent?, recent_more?}`;
+  `price_minor` только у кого открыты `service_packages`, `tariffs` или «finance», `recent` и `recent_more` только у super_admin.
+  `waiting`: `{total, read_failed}`, без самой очереди.
+  `linked?limit=`: `{items, more}`, действующие привязки, последние сверху (от 1 до 1000, без числа 20); строка `{id, payment_id, day, amount_minor, currency, client_name, period_from, period_to}`, такие же в `recent`.
+  `undo`: `{payment_id}` из этой строки; у прихода уже другая привязка: 409 `receipt_not_linked`.
+  `assign`: `{client_id, period_from, period_to, terms?, payment_id?, confirm_other_payment?, confirm_other_project?}`, ответ `{id, client_name, period_from, period_to}`.
   Клиент, период и статья «Оплата от клиента» пишутся одной транзакцией.
-  409 `period_overlap` с `overlaps: [{period_from, period_to, same_money}]` (`same_money`: та же сумма внесена вручную и не связана с выпиской;
-  повтор с ее датами связывает платеж с ней), 409 `same_money_entered` с такими же `overlaps` (период свободен, но ту же сумму внесли вручную не дальше 14 дней;
+  `terms` это условия тарифа из `clients`: их сменили, 409 `terms_changed`.
+  409 `period_overlap` с `overlaps: [{period_from, period_to, same_money, payment_id?}]` (`same_money`: та же сумма внесена вручную и не связана с выпиской;
+  повтор с ее `payment_id` и датами связывает платеж с ней; ее уже нет: 409 `payment_changed`, новая не создается), 409 `same_money_entered` с такими же `overlaps` (период свободен, но ту же сумму внесли вручную не дальше 14 дней;
   другие деньги: `confirm_other_payment`), 409 `similar_project_payment`, 409 `receipt_not_open`, 409 `receipt_not_linked`, 409 `account_not_chosen`, 404 `client_not_found`, 404 `transaction_not_found` (номер не UUID), 400 `invalid_period`, 403 `reauth_required`.
   PR: 1684
 - **GET /api/admin/finance/profitability, POST /api/admin/finance/costs, POST /api/admin/finance/costs/{cost_id}/void**

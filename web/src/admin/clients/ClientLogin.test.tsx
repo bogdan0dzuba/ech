@@ -14,9 +14,9 @@ function show(first: Login, over: Record<string, unknown> = {}) {
   const api = {
     openClientLogin: vi.fn().mockResolvedValue(invited), closeClientLogin: vi.fn().mockResolvedValue(none),
     resendClientInvite: vi.fn().mockResolvedValue(normalizeClientInvite({ id: "g1", email: "shop@mail.ru", status: "invited", expires_at: "2027-01-20T10:00:00Z", mail_status: "accepted", can_resend: false, resend_after: null })),
-    cancelClientInvite: vi.fn().mockResolvedValue(undefined), ...over,
+    cancelClientInvite: vi.fn().mockResolvedValue(undefined), changed: vi.fn(), ...over,
   };
-  render(<ApiProvider api={api as unknown as Api}><ClientLogin id="c1" site="shop.ru" first={first} /></ApiProvider>);
+  render(<ApiProvider api={api as unknown as Api}><ClientLogin id="c1" site="shop.ru" first={first} onChanged={api.changed} /></ApiProvider>);
   return api;
 }
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
@@ -35,10 +35,11 @@ describe("Вход клиента в карточке (Issue #1671)", () => {
   });
 
   it("аккаунт с этим адресом уже есть: кабинет открыт сразу, без письма", async () => {
-    show(none, { openClientLogin: vi.fn().mockResolvedValue(joined) });
+    const api = show(none, { openClientLogin: vi.fn().mockResolvedValue(joined) });
     await invite("shop@mail.ru");
     expect(await screen.findByText("Доступ открыт")).toBeTruthy();
     expect(screen.getByText("еще не заходил")).toBeTruthy();
+    expect(api.changed).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -86,8 +87,10 @@ describe("Вход клиента в карточке (Issue #1671)", () => {
     expect(api.closeClientLogin).toHaveBeenCalledWith("c1", "u7");
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByText("Доступ открыт")).toBeTruthy();
+    expect(api.changed).not.toHaveBeenCalled();
     await userEvent.click(button("Да, закрыть вход"));
     expect(await screen.findByLabelText("Почта клиента")).toBeTruthy();
+    expect(api.changed).toHaveBeenCalledTimes(1); // кого ждет сайт, решает карточка: ее перечитывают
   });
 
   it("отключенный аккаунт: согласует снова сотрудник; пригласить нельзя: форма не показана", () => {

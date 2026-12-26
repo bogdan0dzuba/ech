@@ -49,11 +49,12 @@ def monthly(period_from: date, period_to: date, amount_minor: int) -> list[dict]
     return out
 
 
-def merged(periods) -> list[tuple[date, date]]:
-    """Непрерывные отрезки оплаченного времени: смежные и пересекающиеся периоды сливаются."""
+def merged(periods, *, touching: bool = True) -> list[tuple[date, date]]:
+    """Непрерывные отрезки оплаченного времени: смежные и пересекающиеся периоды сливаются. touching=False:
+    смежные остаются отдельными."""
     out: list[list[date]] = []
     for start, end in sorted(periods):
-        if out and start <= out[-1][1] + ONE_DAY:
+        if out and start <= out[-1][1] + (ONE_DAY if touching else timedelta(0)):
             out[-1][1] = max(out[-1][1], end)
         else:
             out.append([start, end])
@@ -90,31 +91,46 @@ def state_of(periods, on: date) -> dict:
 
 def counted_from(start: date, periods, since: date) -> list[tuple[date, date]]:
     """Оплаченные периоды, отсчитанные от дня start вместо первого оплаченного дня: целые месяцы остаются целыми
-    месяцами, остаток днями. Промежутки между оплатами убираются: до первой статьи дни не шли, пропустить их клиент не
+    месяцами, остаток днями. Две оплаты по месяцу дают столько же, сколько одна за два: месяцы складываем и
+    откладываем от start, а не от конца прошлой оплаты (31 января, 28 февраля, 28 марта теряли три дня).
+    Промежутки между оплатами убираются: до первой статьи дни не шли, пропустить их клиент не
     мог. Пересечения остаются (две части оплаты одного месяца не дают двух месяцев). Закончившиеся до дня since
     (дата, записанная в тарифе) относятся к прежнему договору и не двигаются, как и в commerce.covered_until."""
-    spans = []  # непрерывные отрезки текущего договора: первый и последний день, новый первый день
-    for first, last in merged([p for p in periods if p[1] >= since]):
-        spans.append((first, last, start))
-        start = _shifted(first, last, first, start)[1] + ONE_DAY
+    blocks: list[tuple[date, date, tuple]] = []  # первый день, день после последнего, отсчет
+    for first, last in merged([p for p in periods if p[1] >= since], touching=False):
+        end = last + ONE_DAY
+        if not blocks:
+            count = (first, start, 0)  # прежний день first встает на start плюс столько месяцев
+        else:
+            prev = blocks[-1][1]
+            origin, to, done = count
+            n = _months(origin, prev)
+            whole = add_months(origin, n) == prev
+            # оплачены целые месяцы от своего первого дня: 28 февраля - 27 марта после 31 января
+            if first != prev or whole and add_months(first, _months(first, end)) == end:
+                count = (first, to, done + n) if whole else (first, _shift(prev, *count), 0)
+        blocks.append((first, end, count))
 
     def move(a: date, b: date) -> tuple[date, date]:
-        first, to = next((f, t) for f, last, t in spans if f <= a <= last)
-        return _shifted(a, b, first, to)
+        count = next(c for first, end, c in blocks if first <= a < end)
+        # в коротком месяце последние дни сливаются: период не короче одного дня
+        return _shift(a, *count), max(_shift(a, *count), _shift(b + ONE_DAY, *count) - ONE_DAY)
 
     return [move(a, b) if b >= since else (a, b) for a, b in periods]
 
 
-def _shifted(a: date, b: date, first: date, to: date) -> tuple[date, date]:
-    """Период a-b, если отсчет вести от дня to вместо first."""
-    def shift(day: date) -> date:
-        n = 0
-        while add_months(first, n + 1) <= day:
-            n += 1
-        return min(add_months(to, n) + (day - add_months(first, n)), add_months(to, n + 1))
+def _months(first: date, day: date) -> int:
+    """Сколько полных месяцев прошло от дня first до дня day."""
+    n = 0
+    while add_months(first, n + 1) <= day:
+        n += 1
+    return n
 
-    # в коротком месяце последние дни сливаются: период не короче одного дня
-    return shift(a), max(shift(a), shift(b + ONE_DAY) - ONE_DAY)
+
+def _shift(day: date, first: date, to: date, done: int) -> date:
+    """Куда встанет день, если день first встал на «to плюс done месяцев»."""
+    n = _months(first, day)
+    return min(add_months(to, done + n) + (day - add_months(first, n)), add_months(to, done + n + 1))
 
 
 def waiting_packages(db: Session, client_ids=None) -> list[ServicePackage]:

@@ -4475,11 +4475,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const open = demoReceipts.filter((x) => !x.bound);
       return { account: "ECHO AI, …4821", today: DEMO_TODAY, read_at: DEMO_TODAY + "T12:00:00+03:00", read_failed: false, total: open.length, items: open.map(({ bound: _, ...x }) => x),
         clients: [
-          { id: "c2", name: "ВентПром (демо)", site_url: "https://ventprom.example", next_from: DEMO_TODAY, awaits_first_article: false, price_minor: 3_600_000 },
-          { id: "c4", name: "Цветы (демо)", site_url: "https://c4.example", next_from: DEMO_TODAY, awaits_first_article: true, price_minor: 3_000_000 },
+          { id: "c2", name: "ВентПром (демо)", site_url: "https://ventprom.example", next_from: DEMO_TODAY, awaits_first_article: false, terms: "p2", price_minor: 3_600_000 },
+          { id: "c4", name: "Цветы (демо)", site_url: "https://c4.example", next_from: DEMO_TODAY, awaits_first_article: true, terms: "p4", price_minor: 3_000_000 },
         ],
-        recent: demoReceipts.flatMap(({ bound, id, day, amount_minor, currency }) => (bound ? [{ id, day, amount_minor, currency, ...bound }] : [])) };
+        recent: demoReceipts.flatMap(({ bound, id, day, amount_minor, currency }) => (bound ? [{ id, payment_id: id, day, amount_minor, currency, ...bound }] : [])), recent_more: false };
     },
+    async getReceiptsWaiting() {
+      needSuper();
+      return { total: demoReceipts.filter((x) => !x.bound).length, read_failed: false };
+    },
+    async getLinkedReceipts() { return { items: (await this.getReceipts()).recent ?? [], more: false }; },
     async assignReceipt(id, input) {
       needFresh();
       const row = demoReceipts.find((x) => x.id === id && !x.bound);

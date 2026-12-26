@@ -98,7 +98,7 @@ function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "ow
 
 describe("Стратегия продвижения", () => {
   it("нет данных у источников и спроса показывается словами, не нулем", async () => {
-    show();
+    show({}, "owner", "admin");
     await screen.findByRole("table", { name: "План месяца" });
     const search = document.querySelector('[data-source="search"]') as HTMLElement;
     expect(search.textContent).toContain("нет данных: данные еще не собирались");
@@ -110,8 +110,13 @@ describe("Стратегия продвижения", () => {
     expect(within(row).getByText("нет данных")).toBeTruthy();
     expect(within(row).queryByText(/^0/)).toBeNull();
     expect(screen.getByTestId("goals").textContent).toContain("Цель продвижения: нет данных");
-    // «Что сделать на сайте» клиенту не показываем: это работа команды
-    expect(screen.queryByTestId("site-actions")).toBeNull();
+  });
+
+  it("клиенту только план: цели, состояние источников и дела на сайте видит команда", async () => {
+    show();
+    await screen.findByRole("table", { name: "План месяца" });
+    for (const id of ["goals", "site-actions"]) expect(screen.queryByTestId(id)).toBeNull();
+    expect(document.querySelector("[data-source]")).toBeNull();
   });
 
   it("спрос показан числом и запросом, чей он", async () => {
@@ -137,7 +142,7 @@ describe("Стратегия продвижения", () => {
     st.strategy!.result.month_plan = { status: "ok", reason: "допущенных тем меньше потолка статей в месяц: план короче, объем не цель", month_articles: 4, topics: ["калькулятор котл"] };
     show({ getStrategy: vi.fn().mockResolvedValue(st) });
     const plan = await screen.findByTestId("month-plan");
-    expect(plan.textContent).toContain("это потолок, а не цель). Допущенных тем меньше потолка статей в месяц: план короче, объем не цель.");
+    expect(plan.textContent).toContain("Тем в плане: 1, по тарифу до 4 в месяц. Допущенных тем меньше потолка статей в месяц: план короче, объем не цель.");
   });
 
   it("короткий план: страница не по https названа текстом, без ссылки", async () => {
@@ -160,7 +165,7 @@ describe("Стратегия продвижения", () => {
     const link = within(row).getByRole("link", { name: "Диваны" }) as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("https://shop.ru/a");
     // Потолок по договору виден рядом с числом тем (решение 34).
-    expect(screen.getByText(/не больше 4 в месяц; это потолок, а не цель/)).toBeTruthy();
+    expect(screen.getByText(/по тарифу до 4 в месяц/)).toBeTruthy();
     const full = document.querySelector('table[aria-label^="Кластер"] [data-topic="диван"]') as HTMLElement;
     expect(within(full).getByText("https://shop.ru/a")).toBeTruthy();
   });
@@ -177,9 +182,9 @@ describe("Стратегия продвижения", () => {
   describe("планы согласует система", () => {
     const auto = (over: Partial<StrategyState> = {}) => ({ getStrategy: vi.fn().mockResolvedValue(state({ auto_approve: true, ...over })) });
 
-    it("кнопки согласования нет, сказано, что от клиента ничего не нужно", async () => {
+    it("кнопки согласования нет, сказано, что план согласуем сами", async () => {
       show(auto());
-      expect((await screen.findByTestId("auto-approve")).textContent).toContain("согласуем сами, от вас ничего не нужно");
+      expect((await screen.findByTestId("auto-approve")).textContent).toContain("План согласуем сами");
       expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
       expect(document.body.textContent).not.toMatch(/Согласуйте план кнопкой/);
       expect(screen.getAllByRole("button", { name: "Отклонить" }).length).toBeGreaterThan(0); // лишнюю тему по-прежнему можно убрать
@@ -207,9 +212,13 @@ describe("Стратегия продвижения", () => {
 
     it("устаревшая версия: согласовывать владельцу не предлагаем", async () => {
       show(auto({ stale: ["brief_changed"] }));
-      const text = (await screen.findByText(/изменилась анкета компании/)).textContent;
-      expect(text).toContain("План обновит команда Echo AI, от вас ничего не нужно");
-      expect(text).not.toContain("Соберите");
+      expect((await screen.findByText(/План обновит команда Echo AI\./)).textContent).toContain("изменилась анкета компании");
+      expect(document.body.textContent).not.toContain("Соберите");
+      cleanup();
+      // по устаревшему согласованному плану новые статьи не пишутся: молчать об этом нельзя
+      show(auto({ stale: ["brief_changed"], strategy: { ...state().strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", approved_by_system: true } }));
+      await screen.findByText(/согласован автоматически/);
+      expect(screen.getByText(/изменилась анкета компании\. План обновит команда Echo AI\./)).toBeTruthy();
       expect(screen.queryByTestId("auto-approve")).toBeNull();
       cleanup();
       show(auto({ stale: ["brief_changed"] }), "owner", "admin");
@@ -229,7 +238,7 @@ describe("Стратегия продвижения", () => {
 
     it("участнику и при прежнем сервере выключателя нет", async () => {
       show(auto(), "member");
-      expect(await screen.findByText(/Собирать план и менять темы может только владелец/)).toBeTruthy();
+      expect(await screen.findByText(/Менять темы может только владелец/)).toBeTruthy();
       expect(screen.queryByRole("checkbox")).toBeNull();
       cleanup();
       show();
@@ -248,17 +257,16 @@ describe("Стратегия продвижения", () => {
   it("согласованный план: ждет передачи в подготовку статей, без обещания, что статьи уже пишутся", async () => {
     const base = state();
     show({ getStrategy: vi.fn().mockResolvedValue({ ...base, strategy: { ...base.strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", generation: { state: "waiting", handed_at: null } } }) });
-    const note = await screen.findByText(/ждет передачи в подготовку статей/);
-    expect(note.textContent).toMatch(/статьи по нему не пишутся/);
+    const note = await screen.findByText(/ждет передачи в подготовку/);
+    expect(note.textContent).toMatch(/Статьи пока не пишутся/);
     expect(note.textContent).not.toMatch(/готовятся статьи/);
     expect(screen.queryByRole("button", { name: "Согласовать план месяца" })).toBeNull();
   });
 
-  it("план передан: дата и что дальше", async () => {
+  it("план передан: одна строка о согласовании, без рассказа о дальнейшем", async () => {
     const base = state();
     show({ getStrategy: vi.fn().mockResolvedValue({ ...base, strategy: { ...base.strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", generation: { state: "handed", handed_at: "2026-12-16T09:00:00Z" } } }) });
-    expect((await screen.findByText(/План передан в подготовку статей/)).textContent).toMatch(/видно, выходят ли они сами или после вашего согласования, до выхода статью можно вернуть на правки/);
-    expect(screen.getByText(/передан в подготовку статей 16\.12\.2026/)).toBeTruthy();
+    expect((await screen.findByText(/согласован 15\.12\.2026/)).textContent?.trim()).toBe("План согласован 15.12.2026.");
   });
 
   it("согласованный план без состояния передачи: только факт согласования, без обещаний", async () => {
@@ -296,7 +304,6 @@ describe("Стратегия продвижения", () => {
       getStrategy: vi.fn().mockResolvedValue(saved),
     });
     await screen.findByRole("table", { name: "План месяца" });
-    expect(screen.getByText(/Сохраненный план доступен для просмотра/)).toBeTruthy();
     expect(screen.getByText("Статья на согласовании")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Открыть статью" }).getAttribute("href")).toBe("/articles/a1");
     expect(document.body.textContent).not.toMatch(/Соберите стратегию|Согласуйте план кнопкой|Лишнюю тему уберите|вашего решения|согласовать план сегодня/);
@@ -347,7 +354,7 @@ describe("Стратегия продвижения", () => {
     const st = state();
     st.strategy!.result.goals = { goal: { label: "Цель продвижения", value: "Заявки на котлы", reason: null }, regions: { label: "Регионы", value: null, reason: "в анкете не заполнено" } };
     show({ getStrategy: vi.fn().mockResolvedValue(st) });
-    expect(await screen.findByTestId("goals")).toBeTruthy();
+    await screen.findByRole("table", { name: "План месяца" });
     expect(screen.queryByTestId("brief-empty")).toBeNull();
   });
 

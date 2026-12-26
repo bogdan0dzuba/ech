@@ -6,7 +6,7 @@ import { normalizeStrategy } from "../api/client";
 import { ApiProvider } from "../api/context";
 import type { Api, Me, StrategyPlanItem, StrategyPlanView, StrategyState, StrategyTopic } from "../api/types";
 import { SessionProvider } from "../auth/session";
-import { paceText, scheduleText, STAGE } from "./planMonthModel";
+import { scheduleText, STAGE } from "./planMonthModel";
 import Strategy from "./Strategy";
 
 const topic = (key: string, query: string, over: Partial<StrategyTopic> = {}): StrategyTopic => ({
@@ -119,15 +119,15 @@ function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "ow
 const row = (key: string) => document.querySelector(`[data-topic="${key}"]`) as HTMLElement;
 
 describe("План месяца клиента", () => {
-  it("тема, зачем она, услуги, целевой запрос и плановая дата в одной строке", async () => {
+  it("тема, польза статьи и плановая дата в строке, основания темы под нажатием", async () => {
     show();
     await screen.findByRole("table", { name: "План месяца" });
-    expect(screen.getByTestId("plan-services").textContent).toContain("Диваны, кровати и шкафы");
     const a = row("a");
     expect(within(a).getByText("кухонный уголок")).toBeTruthy();
-    expect(a.textContent).toContain("Чем статья будет полезна: таблица размеров");
-    expect(a.textContent).toContain("связана с услугами из анкеты");
-    expect(a.textContent).toContain("Продвигает вашу услугу: Диваны, кровати и шкафы");
+    expect(within(a).getByText("таблица размеров").closest("details")).toBeNull();
+    const why = within(a).getByText("Почему эта тема").closest("details") as HTMLDetailsElement;
+    expect(why.open).toBe(false);
+    expect(why.textContent).toContain("связана с услугами из анкеты");
     expect(a.textContent).toContain("10.01.2027");
     expect(a.textContent).toContain("по графику");
     expect(row("b").textContent).toContain("11.01.2027");
@@ -140,7 +140,7 @@ describe("План месяца клиента", () => {
     expect(table.className).toContain("t-cards");
     expect(table.parentElement?.className).toContain("cards-sm");
     const labels = Array.from(row("a").querySelectorAll("td")).map((td) => td.getAttribute("data-label"));
-    expect(labels).toEqual(["Когда", "Тема и запрос", "Зачем эта тема", "Что с ней сейчас", "Действия"]);
+    expect(labels).toEqual(["Когда", "Тема", "Что с ней сейчас", "Действия"]);
     await user.click(within(row("a")).getByRole("button", { name: "Комментарий" }));
     const cell = (await screen.findByTestId("note-panel")).closest("td") as HTMLElement;
     expect(cell.className).toContain("wide");
@@ -158,17 +158,14 @@ describe("План месяца клиента", () => {
     show();
     const text = (await screen.findByTestId("plan-schedule")).textContent ?? "";
     expect(text).toContain("Даты ориентировочные: так будет, если согласовать план сегодня");
-    expect(text).toContain("первая 10.01.2027");
-    expect(text).toContain("по одной статье в день");
-    expect(text).toContain("это ориентир, а не обещание");
   });
 
-  it("согласованный план: даты идут от согласования", async () => {
+  it("согласованный план: пояснения о датах нет, заменить тему нельзя", async () => {
     const plan = planView({ schedule: { status: "ok", reason: null, basis: "approved", from: "2027-01-10", per_month: 12, window_days: 31, lead_days: 7 }, swap: false });
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, plan, true)) });
-    const text = (await screen.findByTestId("plan-schedule")).textContent ?? "";
-    expect(text).toContain("считаем от согласования плана плюс 7 дн.");
-    expect(text).toContain("около одной статьи в 3 дн.");
+    await screen.findByRole("table", { name: "План месяца" });
+    expect(screen.queryByTestId("plan-schedule")).toBeNull();
+    expect(row("a").textContent).toContain("по графику");
     expect(screen.queryByRole("button", { name: "Заменить" })).toBeNull();
   });
 
@@ -184,7 +181,7 @@ describe("План месяца клиента", () => {
     const items = [item("a", { stage: "review", article_id: "art-1", needs_client: true }), item("b")];
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, planView({ items, swap: false }), true)) });
     await screen.findByRole("table", { name: "План месяца" });
-    expect(row("a").textContent).toContain("Статья готова и ждет вашего решения в «Статьях»");
+    expect(row("a").textContent).toContain("Статья готова и ждет вашего решения");
   });
 
   it("путь темы: от темы до опубликованной страницы со ссылками", async () => {
@@ -195,15 +192,14 @@ describe("План месяца клиента", () => {
     show({ getStrategy: vi.fn().mockResolvedValue(state({}, planView({ items, swap: false }), true)) });
     await screen.findByRole("table", { name: "План месяца" });
     const a = row("a");
-    expect(a.textContent).toContain("Страница опубликована");
     expect(a.textContent).toContain("вышла");
+    expect(a.textContent).not.toContain("Страница опубликована"); // «вышла» уже сказано у даты
+    expect(within(a).queryByRole("button")).toBeNull(); // тему вышедшей статьи не отклонить
     expect(within(a).getByRole("link", { name: "Страница на сайте" }).getAttribute("href")).toBe("https://shop.ru/kuhonnyj-ugolok");
     expect(within(a).getByRole("link", { name: "Статья" }).getAttribute("href")).toBe("/articles/art-1");
-    expect(a.querySelectorAll('[data-state="done"]').length).toBe(3);
     const b = row("b");
-    expect(b.textContent).toContain("Статья готова, ее можно прочитать в «Статьях»");
+    expect(b.textContent).toContain("Статья готова");
     expect(within(b).getByRole("link", { name: "Открыть статью" }).getAttribute("href")).toBe("/articles/art-2");
-    expect(b.querySelector('[aria-current="step"]')?.textContent).toBe("Статья");
   });
 
   it("страница не по https не становится ссылкой", async () => {
@@ -290,16 +286,7 @@ describe("План месяца клиента", () => {
     expect(within(a).getByTestId("note").textContent).toContain("Про доставку");
   });
 
-  it("резерв: список тем и подсказка, почему замены нет после согласования", async () => {
-    const plan = planView({ swap: false });
-    show({ getStrategy: vi.fn().mockResolvedValue(state({}, plan, true)) });
-    const reserve = await screen.findByTestId("reserve");
-    expect(reserve.textContent).toContain("Резерв тем (2)");
-    expect(reserve.textContent).toContain("диван угловой");
-    expect(reserve.textContent).toContain("Заменить тему можно до согласования плана");
-  });
-
-  it("планы согласует система: замена и резерв не просят согласовать план", async () => {
+  it("планы согласует система: замена не просит согласовать план", async () => {
     const user = userEvent.setup();
     show({ getStrategy: vi.fn().mockResolvedValue(state({ auto_approve: true }, planView(), true)) });
     await screen.findByRole("table", { name: "План месяца" });
@@ -311,9 +298,6 @@ describe("План месяца клиента", () => {
     await screen.findByRole("table", { name: "План месяца" });
     expect(within(row("b")).queryByRole("button", { name: "Заменить" })).toBeNull();
     expect(within(row("a")).getByRole("button", { name: "Заменить" })).toBeTruthy();
-    cleanup();
-    show({ getStrategy: vi.fn().mockResolvedValue(state({ auto_approve: true }, planView({ swap: false }), true)) });
-    expect((await screen.findByTestId("reserve")).textContent).toContain("соберите стратегию заново");
   });
 
   it("отклоненная тема: «Вернуть» работает, как прежде", async () => {
@@ -368,23 +352,12 @@ describe("normalizeStrategy: план месяца", () => {
 });
 
 describe("тексты плана месяца", () => {
-  it("темп: одна в день, каждые N дней, больше одной в день, нет чисел", () => {
-    expect(paceText(30, 31)).toBe("по одной статье в день");
-    expect(paceText(12, 31)).toBe("около одной статьи в 3 дн.");
-    expect(paceText(60, 30)).toContain("больше одной в день");
-    expect(paceText(null, 30)).toBe("");
-    expect(paceText(0, 30)).toBe("");
-  });
-
   it("график без плана: честная причина, без дат", () => {
-    const txt = scheduleText({ status: "no_data", reason: "нет тарифа", basis: null, from: null, per_month: null, window_days: null, lead_days: null }, () => "x");
+    const txt = scheduleText({ status: "no_data", reason: "нет тарифа", basis: null, from: null, per_month: null, window_days: null, lead_days: null });
     expect(txt).toContain("пока не рассчитаны");
   });
 
-  it("у каждого этапа есть текст и три шага пути", () => {
-    for (const s of Object.values(STAGE)) {
-      expect(s.text.length).toBeGreaterThan(10);
-      expect(s.path).toHaveLength(3);
-    }
+  it("у каждого этапа есть текст", () => {
+    for (const s of Object.values(STAGE)) expect(s.length).toBeGreaterThan(10);
   });
 });

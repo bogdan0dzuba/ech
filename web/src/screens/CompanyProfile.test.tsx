@@ -201,7 +201,7 @@ describe("«О компании»: экран и шаг мастера (реше
     const brief = await screen.findByRole("heading", { name: "Бриф для ИИ-автора" });
     const main = screen.getByRole("heading", { name: "Главное" });
     expect(brief.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const open = screen.getByRole("button", { name: /^(Проверить и подтвердить|Посмотреть) бриф$/ });
+    const open = screen.getByRole("button", { name: /^(Прочитать и подтвердить|Посмотреть текст)$/ });
     expect(open.getAttribute("aria-expanded")).toBe("false");
     await userEvent.click(open);
     expect(open.getAttribute("aria-expanded")).toBe("true");
@@ -214,7 +214,7 @@ describe("«О компании»: экран и шаг мастера (реше
       approved_at: null, exported_sha: null, exported_at: null, deletion_pending: false, schema_version: 2, path: null,
     };
     setup("ready", { wrap: () => ({ getBriefPublic: vi.fn().mockResolvedValue(brief), approveBriefPublic }) });
-    await userEvent.click(await screen.findByRole("button", { name: "Проверить и подтвердить бриф" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Прочитать и подтвердить" }));
     const consent = screen.getByRole("button", { name: "Подтвердить бриф для ИИ" }) as HTMLButtonElement;
     expect(consent.disabled).toBe(false);
     const list = screen.getByRole("list", { name: "Услуги и товары" });
@@ -233,7 +233,7 @@ describe("«О компании»: экран и шаг мастера (реше
     };
     setup("ready", { wrap: () => ({ getBriefPublic: vi.fn().mockResolvedValue(brief), approveBriefPublic }) });
     const confirm = (await screen.findByRole("button", { name: "Подтвердить изменения" })) as HTMLButtonElement;
-    await userEvent.click(await screen.findByRole("button", { name: "Проверить и подтвердить бриф" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Прочитать и подтвердить" }));
     expect(confirm.disabled).toBe(false);
     await userEvent.click(screen.getByRole("button", { name: "Подтвердить бриф для ИИ" }));
     expect(confirm.disabled).toBe(true);
@@ -334,10 +334,16 @@ describe("«О компании»: экран и шаг мастера (реше
     expect(start).not.toHaveBeenCalled();
   });
 
-  it("поддержка видит сводку и открывает все сведения, но не меняет их", async () => {
+  it("поддержка видит сводку и раскрывает длинное, но не меняет сведения", async () => {
     setup("changes", { wrap: (api) => ({ me: async () => ({ ...(await api.me())!, support: { expires_at: "2026-12-19T00:00:00Z" } }) }) });
-    await userEvent.click(await screen.findByRole("button", { name: "Показать полностью" }, SLOW));
-    expect(screen.getByRole("heading", { name: "Главное" })).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('[data-setting="company-company"]')).toBeTruthy(), SLOW);
+    // длинное читается целиком в раскрытой строке, короткое второй раз не повторяем
+    for (const row of document.querySelectorAll('[data-setting^="company-"]')) {
+      const value = row.querySelector(".set-value")?.textContent ?? "";
+      const long = value.length > 60;
+      expect(row.querySelector("p.small")?.textContent ?? "").toBe(long ? value : "");
+      expect(Boolean(row.querySelector(".set-clip"))).toBe(long); // обрезано только то, что раскрывается
+    }
     expect(screen.queryByRole("button", { name: "Изменить сведения" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Подтвердить изменения" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Убрать/ })).toBeNull();

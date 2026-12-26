@@ -23,7 +23,7 @@ describe("админка, раздел «О компании» (решение 9
     const list = screen.getByRole("list", { name: "Факты последнего запуска" });
     const first = within(list).getAllByRole("listitem")[0];
     expect(first.textContent).toMatch(/Цитата: «.+»\. Страница «.+» \(\/uslugi\), правило heading_list/);
-    expect(screen.getByText(/«Действия», строка «Облачный бриф»/)).toBeTruthy();
+    expect(screen.getByText(/«Действия», «Техническое», строка «Сведения о компании»/)).toBeTruthy();
     expect(screen.getByText(/a1b2c3d/).closest("li")!.textContent).toMatch(/Услуги и товары.*a1b2c3d.*d4e5f6a/);
   });
 

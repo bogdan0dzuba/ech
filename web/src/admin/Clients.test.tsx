@@ -688,17 +688,15 @@ describe("Клиенты: действия в карточке", () => {
     expect((screen.getByRole("combobox", { name: "Метка" }) as HTMLSelectElement).disabled).toBe(false);
   });
 
-  it("«Проверить» из списка открывает в карточке сразу проверку сведений", async () => {
+  it("«Проверить» из списка открывает только проверку сведений", async () => {
     const getClientBriefPublic = vi.fn().mockReturnValue(new Promise(() => {}));
-    const getClientOverview = vi.fn().mockResolvedValue(card(row()));
-    mount({ getClientOverview, setClientTest: vi.fn().mockResolvedValue(undefined), getClientBriefPublic, getClientBriefExports: getClientBriefPublic }, "/admin/clients/7#brief");
+    mount({ getClientOverview: vi.fn().mockResolvedValue(card(row())), getClientBriefPublic, getClientBriefExports: getClientBriefPublic }, "/admin/clients/7#brief");
     await waitFor(() => expect(getClientBriefPublic).toHaveBeenCalledWith("7"));
-    // после действия карточка перечитывается, но к проверке второй раз не уводит
-    getClientBriefPublic.mockClear();
-    fireEvent.change(screen.getByRole("combobox", { name: "Метка" }), { target: { value: "test" } });
-    await waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(2));
-    await screen.findByRole("combobox", { name: "Метка" });
-    expect(getClientBriefPublic).not.toHaveBeenCalled();
+    // на экране только это дело, остальная карточка по кнопке
+    expect(screen.queryByRole("combobox", { name: "Метка" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Карточка клиента" }));
+    expect(await screen.findByRole("combobox", { name: "Метка" })).toBeTruthy();
+    expect(screen.queryByText("Загружаем облачный бриф")).toBeNull();
   });
 
   it("slug виден, у обычного админа кнопки переименования нет", async () => {

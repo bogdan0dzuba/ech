@@ -7,7 +7,7 @@ import { isOwner } from "../roles";
 import { errorText } from "../errors";
 import { articleSiteNote } from "../repoAccess";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
-import { articleDateCaption, needsDecision, releaseStatus, workBadge } from "../ui/status";
+import { articleDateCaption, AUTO_ACCEPT_BADGE, needsDecision, releaseStatus, workBadge } from "../ui/status";
 import "../styles/articles.css";
 import { BlogStatusLine } from "./BlogConnect";
 import { byDate, byTitle, FindAndSort, ListTools, PickRow, titleHas } from "./articles/ListTools";
@@ -107,6 +107,9 @@ export default function Articles() {
   const pool = drafts ? items.filter((a) => draftStatus(a.status)) : items;
   const found = pool.filter((a) => titleHas(a.title, query));
   const shown = found.filter((a) => drafts || f.match(a));
+  // Пустые отборы не показываем. Остался один вид статей: выбирать не из чего.
+  const picks = FILTERS.filter((x) => x.id === "all" || x.id === selected || pool.some(x.match))
+    .map((x) => ({ id: x.id, label: hold && x.id === "review" ? "На согласовании" : x.label, count: found.filter((a) => x.match(a)).length }));
   if (sort === "title") shown.sort(byTitle);
   // Снятая и отклоненная не выйдут: они после тех, у кого выход впереди.
   const out = (a: ArticleSummary) => Number(a.status === "withdrawn" || a.status === "rejected");
@@ -123,7 +126,7 @@ export default function Articles() {
         ? canDecide
           ? `${plural(waiting, "статья ждет", "статьи ждут", "статей ждут")} вашего решения.${clientDecides ? " Без вашего согласия ничего не публикуется." : ""}`
           : `${plural(waiting, "статья", "статьи", "статей")} на согласовании у владельца проекта.`
-        : autoOn ? "Статьи выходят на сайт сами после проверки. О медицине, праве, финансах и безопасности ждут решения владельца."
+        : autoOn ? "Статьи выходят на сайт сами после проверки."
         : canDecide ? "Вы утверждаете статью, потом она выходит по расписанию." : "Здесь видны статьи и их статусы.";
   return (
     <>
@@ -139,8 +142,7 @@ export default function Articles() {
       </section>}
       {pool.length > 0 && <ListTools>
         {(pool.length > 1 || query) && <FindAndSort query={query} onQuery={setQuery} sort={sort} sorts={SORTS} onSort={setSort} />}
-        {!drafts && <PickRow label="Статус статьи" value={selected} onChange={setFilter}
-          options={FILTERS.map((x) => ({ id: x.id, label: hold && x.id === "review" ? "На согласовании" : x.label, count: found.filter((a) => x.match(a)).length }))} />}
+        {!drafts && picks.length > 2 && <PickRow label="Статус статьи" value={selected} onChange={setFilter} options={picks} />}
       </ListTools>}
       {shown.length === 0 ? (
         <EmptyState title={query.trim() && pool.length ? "Такой статьи нет" : drafts ? "Доступных черновиков пока нет" : items.length === 0 ? "В работе пока нет статей" : "Нет статей с таким статусом"}>
@@ -160,7 +162,7 @@ export default function Articles() {
                         <span className="arow-title">{a.title}</span>
                         <span className="small muted">{drafts ? (a.auto_accept ? AUTO_NOTE : draftNote(a.status)) : saved?.caption ?? caption(a)}</span>
                       </span>
-                      <Badge tone={st.tone}>{st.label}</Badge>
+                      {st !== AUTO_ACCEPT_BADGE && <Badge tone={st.tone}>{st.label}</Badge>}
                     </Link>
                   </div>
                 </li>

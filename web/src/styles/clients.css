@@ -86,7 +86,9 @@ table.t.tf-table td, table.t.tf-table th { vertical-align: middle; }
   .pkg-plan > :not(input) { grid-column: 2; }
 }
 /* Действие раскрывается под своей строкой */
-.cl-actions > .card { margin-bottom: 14px; background: var(--surface-2); }
+.cl-tech { padding: 12px 0; border-top: 1px solid var(--line); }
+.cl-tech[open] > summary { margin-bottom: 12px; }
+.cl-actions .card { margin-bottom: 14px; background: var(--surface-2); }
 .cl-steps > summary { font-size: 14px; }
 /* Заявки на удаление над списком занимают одну строку и раскрываются (Issue #1316) */
 /* ссылка на раздел: заголовок не прячется под закрепленной шапкой */

@@ -105,8 +105,9 @@ upkeep_ok() {  # до первого запуска срок считается 
   [[ $at =~ ^[0-9]+$ ]] && (( $(date +%s) - at < UPKEEP_MAX_AGE ))
 }
 
-# замороженный пакет не получает исправлений безопасности: после отката о нем легко забыть (echo-upkeep, возврат Caddy)
-no_holds() { local h; h=$(apt-mark showhold 2>/dev/null) || return 2; [[ -z $h ]]; }
+# замороженный пакет не получает исправлений безопасности: после отката о нем легко забыть (echo-upkeep, возврат Caddy).
+# cloud-init заморожен на сервере не нами, работает только при загрузке: о нем не напоминать
+no_holds() { local h; h=$(apt-mark showhold 2>/dev/null) || return 2; [[ -z $(grep -vx cloud-init <<< "$h") ]]; }
 
 run() {
   local u

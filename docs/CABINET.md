@@ -2484,7 +2484,7 @@ GA4: текущий день;
   Повтор письма и отмена: `/api/admin/client-invites/{invite_id}`.
   DELETE закрывает вход именно этому человеку (другого или уже закрытого нет: 404), ответ `none` с `can_invite`.
   То же поле `login` есть в `GET /api/admin/clients/{client_id}/overview`, там бывает еще `expired` и `own` (клиент сам владелец).
-  PR: __PR__
+  PR: 1688
 - **GET, POST /api/admin/clients/{client_id}/handoff**
   Что делает: Передача проекта другому сотруднику (ADMIN.md, «Передача проекта другому сотруднику»).
   Только super_admin.

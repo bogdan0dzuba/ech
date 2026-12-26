@@ -4,8 +4,8 @@
 каскадом при удалении отчета и функцией 0101 при отзыве, сроке хранения или замене контакта.
 Откат кода: заметки остаются в базе и стираются по тем же правилам. Обратный переход запрещен, пока есть записи.
 
-Revision ID: 0145
-Revises: 0144
+Revision ID: 0146
+Revises: 0145
 Create Date: 2026-12-27
 """
 from typing import Sequence, Union
@@ -13,8 +13,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0145'
-down_revision: Union[str, Sequence[str], None] = '0144'
+revision: str = '0146'
+down_revision: Union[str, Sequence[str], None] = '0145'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -51,7 +51,7 @@ def downgrade() -> None:
     DO $$ BEGIN
         IF EXISTS (SELECT 1 FROM sales_note)
             OR EXISTS (SELECT 1 FROM sales_event WHERE step_enc IS NOT NULL OR source IS NOT NULL) THEN
-            RAISE EXCEPTION 'Есть сохраненные заметки. Сохраните 0145 и выпустите исправление с ее поддержкой';
+            RAISE EXCEPTION 'Есть сохраненные заметки. Сохраните 0146 и выпустите исправление с ее поддержкой';
         END IF;
     END $$
     """)

@@ -197,6 +197,24 @@ describe("Финансы (админка)", () => {
     expect(getIncome).toHaveBeenCalledTimes(3); // открытие, отказ, привязка
   });
 
+  it("приходы по клиентам: другое имя или валюта не объединяются, читаются все страницы приходов и клиентов", async () => {
+    const months = Array.from({ length: 12 }, () => 0);
+    const report = { year: 2026, today: "2026-12-14", accounts: [], currencies: [{ currency: "RUB", rows: [], unlabeled: null, months, total_minor: 1, unlabeled_minor: 0 }] };
+    const pay = (id: string, over: Partial<LedgerTx> = {}) => ({ ...tx(id, "in"), counterparty_name: "Альфа", counterparty_inn: "77", ...over });
+    const list = vi.fn().mockImplementation((_f, offset = 0) => Promise.resolve({ total: 101, unlabeled: 101, sums: [],
+      items: offset === 0 ? [pay("t1"), pay("t2", { counterparty_name: "Бета" }), pay("t3", { currency: "USD" })] : [pay("t4", { counterparty_inn: "88" })] }));
+    at("/admin/finance/clients", {
+      getIncome: vi.fn().mockResolvedValue(report),
+      listLedger: list,
+      listFinCategories: vi.fn().mockResolvedValue([]),
+      listPaymentClients: vi.fn().mockImplementation((offset = 0) => Promise.resolve({ total: 2, items: [offset === 0 ? { id: "cl1", name: "Первый" } : { id: "cl2", name: "Старый" }] })),
+    });
+    expect(await screen.findAllByRole("combobox")).toHaveLength(4);
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ client_id: "none" }), 100);
+    expect(screen.getAllByRole("option", { name: "Старый" })).toHaveLength(4);
+    expect(screen.getByRole("link", { name: "всех приходах за год" }).getAttribute("href")).toBe("/admin/finance/transactions?date_from=2026-01-01&date_to=2026-12-31&direction=in");
+  });
+
   it("операции: разметка выбранных, статьи по направлению, ошибка сервера показана", async () => {
     const label = vi.fn().mockRejectedValueOnce(new ApiRequestError("transaction_linked", 409)).mockResolvedValue(1);
     const list = vi.fn().mockResolvedValue({ total: 2, unlabeled: 2, sums: [{ currency: "RUB", direction: "in", amount_minor: 150050, count: 1 }], items: [tx("t1", "in"), tx("t2", "out")] });

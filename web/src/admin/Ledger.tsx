@@ -340,8 +340,8 @@ function IncomeSources({ accounts, year }: { accounts: IncomeReport["accounts"];
 const LINK_PAGES = 5;
 
 /** Приходы без клиента по плательщикам: один плательщик обычно один клиент, поэтому выбор сразу на все его приходы.
- * Вместе только платежи с одним ИНН и одним именем; без ИНН каждый отдельно: тезки и платежи через посредника
- * не должны уйти одному клиенту молча. */
+ * Вместе только платежи с одним ИНН и одним именем; без ИНН каждый отдельно: тезки не должны уйти одному клиенту
+ * молча. Посредник с одним ИНН (эквайринг банка) все же соберется в одну строку: ее платежи видны в раскрытии. */
 function byPayer(items: LedgerTx[]) {
   const groups = new Map<string, LedgerTx[]>();
   for (const t of items) {
@@ -410,7 +410,7 @@ function LinkIncome({ year, onDone }: { year: number; onDone: () => void }) {
   return (
     <section className="card stack" aria-label="Привязать приходы к клиентам">
       <h3>Привязать приходы к клиентам</h3>
-      <span className="small muted">Выберите клиента напротив плательщика и нажмите «Привязать»: привяжутся все показанные платежи этого плательщика. Деньги не от клиента оставьте как есть. Исправить можно в <Link to={ledgerLink(range)}>операциях</Link>.</span>
+      <span className="small muted">Выберите клиента напротив плательщика и нажмите «Привязать»: привяжутся все показанные платежи этого плательщика. Деньги не от клиента оставьте как есть. Исправить привязку можно во <Link to={ledgerLink({ direction: "in", date_from: range.date_from, date_to: range.date_to })}>всех приходах за год</Link>.</span>
       {notice && <Banner kind="info">{notice}</Banner>}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {d.clients.length === 0 && <Banner kind="warn">Клиентов пока нет: привязывать не к кому.</Banner>}

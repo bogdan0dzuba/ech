@@ -620,7 +620,7 @@ def _current(result: dict) -> dict:
     topics = result.get("topics") or []
     cards = [{**t, "key": st.topic_key(t["query"]) or t["key"]} for t in topics]
     # Допущенные темы идут раньше отказов с тем же старым ключом.
-    keys = {}
+    keys: dict[str, str] = {}
     for old, card in zip(topics, cards, strict=True):
         keys.setdefault(old["key"], card["key"])
     out = {**result, "topics": cards}
@@ -752,11 +752,11 @@ def restore(db: Session, client_id, user_id, key) -> None:
     pending = [key]
     while pending:
         cur = pending.pop()
-        for r in db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
+        for pin in db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
                                                            StrategyTopicPin.site_id == site.id)).all():
-            if (st.topic_key(r.replaces_query) or r.replaces_key) == cur:
-                pending.append(st.topic_key(r.query) or r.topic_key)
-                db.delete(r)
+            if (st.topic_key(pin.replaces_query) or pin.replaces_key) == cur:
+                pending.append(st.topic_key(pin.query) or pin.topic_key)
+                db.delete(pin)
         db.flush()
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.topic_restore",
                     detail={"key": key}))

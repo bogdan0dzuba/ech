@@ -421,9 +421,17 @@ def test_new_keys_keep_old_decisions(web, db, gw, monkeypatch):
         assert web.post("/api/strategy/approve", json={"version": 1, "plan_sha": v["strategy"]["plan_sha"]},
                         headers=H).status_code == 200
         svc.set_ymyl(db, cid, None, key, "медицина")
+        svc.review(db, cid, None, key, "refuse", "повтор")
+        svc.reject(db, cid, None, key, "не нужно")
+        svc.set_note(db, cid, None, key, "важно")
         db.commit()
     new = st.topic_key(QUERIES[1])
     assert new != key
+    assert new in svc.approved_plan(db, cid)["excluded"]
+    assert svc.notes_of(db, cid)[new]["text"] == "важно"
+    svc.restore(db, cid, None, new)
+    assert new in svc.approved_plan(db, cid)["excluded"]
+    svc.unreview(db, cid, new)
     assert {t["key"]: t["ymyl"] for t in svc.approved_plan(db, cid)["topics"]}[new] == "медицина"
     svc.review(db, cid, None, new, "refuse", "повтор")
     assert new in svc.approved_plan(db, cid)["excluded"]

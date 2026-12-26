@@ -47,7 +47,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, client_overview, domain_moves, service_hold, tg_format
+from echo_api import alerts, client_overview, domain_moves, hidden_projects, service_hold, tg_format
 from echo_api import client_progress as progress
 from echo_api.models import Client, PlatformAuditLog, Site
 
@@ -140,7 +140,7 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
     known = open_stalls(db)
     due = []
     unissued = domain_moves.unissued_ids(db)  # карточка переноса домена без владельца: работы по ней еще нет
-    skip = client_overview.not_client_ids(db)
+    skip = client_overview.not_client_ids(db) | hidden_projects.ids(db)  # очередь уходит в общий чат команды
     clients = db.execute(select(Client.id, Client.slug).order_by(Client.created_at, Client.id)).all()
     for cid, slug in clients:
         mine = {step: v for (obj, step), v in known.items() if obj == str(cid)}

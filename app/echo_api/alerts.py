@@ -77,7 +77,24 @@ def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_
          on_topic_lost: Optional[Callable[[], None]] = None) -> bool:
     """True, если Telegram принял сообщение. Нет настроек или сбой: запись в журнал и False (повтор в следующий раз)."""
     chat, thread = resolve_target()
-    return send_to(chat, text, api_provider, thread, on_topic_lost)
+    return send_to(chat, _masked(text), api_provider, thread, on_topic_lost)
+
+
+def _masked(text: str) -> str:
+    """Чат общий, а скрытый проект (Issue #1671) видит только суперадмин: имя папки, название и адрес заменены. База
+    не ответила: оповещение о сбое важнее и уходит как есть."""
+    try:
+        from echo_api import hidden_projects
+        from echo_api.database import session_factory
+
+        with session_factory()() as db:
+            change = hidden_projects.masker(db)
+    except Exception as e:  # noqa: BLE001 - базы может не быть (проверка вне службы)
+        log.warning("Скрытые проекты не прочитаны (%s): оповещение уходит как есть", type(e).__name__)
+        return text
+    if isinstance(text, tg_format.Alert):
+        return tg_format.Alert(change(str(text)), change(text.rich), text.button)
+    return change(text)
 
 
 def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[TelegramApi]]] = None,

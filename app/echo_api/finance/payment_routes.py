@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_overview, domain_moves
+from echo_api import access, client_overview, domain_moves, hidden_projects
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.database import get_db
@@ -420,6 +420,7 @@ def reconciliation(admin: Admin = Depends(require_finance), db: Session = Depend
     unpaired_q = (select(FinTransaction)
                   .where(FinTransaction.direction == "in", FinTransaction.deleted_at.is_(None),
                          FinTransaction.client_id.is_not(None),
+                         FinTransaction.client_id.not_in(hidden_projects.of(db)),
                          FinTransaction.id.not_in(pay.linked_transaction_ids(db))))
     unpaired_total = db.scalar(select(func.count()).select_from(unpaired_q.subquery()))
     unpaired = db.scalars(unpaired_q.order_by(FinTransaction.occurred_on.desc(), FinTransaction.id).limit(200))

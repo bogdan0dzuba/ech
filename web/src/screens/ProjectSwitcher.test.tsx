@@ -339,13 +339,13 @@ describe("переключатель проектов", () => {
 
   it("у сайтов видно, кто ведет и какой тестовый; тестовые внизу", async () => {
     const site = (id: string, over: Partial<Project> = {}): Project => ({ ...shared, id, name: id, role: "owner", site_url: `https://${id}.example`, ...over });
-    const sites = [site("probe", { test: true }), own, site("led", { role: "team_viewer", lead: "Дарина" })];
+    const sites = [site("probe", { test: true, hidden: true }), own, site("led", { role: "team_viewer", lead: "Дарина" })];
     await show({ me: vi.fn().mockResolvedValue({ ...meOf(own, sites), platform_role: "admin" }) });
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
     const rows = screen.getAllByRole("menuitemradio").map((x) => x.textContent);
     expect(rows).toHaveLength(3);
     expect(rows[1]).toBe("led.exampleВедет Дарина");
-    expect(rows[2]).toContain("probe.exampleТест");
+    expect(rows[2]).toContain("probe.exampleТестСкрыт");
   });
 
   it("режим поддержки: проекты админа не показываются и не переключаются, проект вкладки не запоминается", async () => {

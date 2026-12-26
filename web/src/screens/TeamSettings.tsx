@@ -19,7 +19,7 @@ export function TeamSettings({ projects, onChanged }: { projects: Project[]; onC
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [reauth, setReauth] = useState(false);
-  const options = projects.filter((p) => p.role === "owner" && p.site_url);
+  const options = projects.filter((p) => p.role === "owner" && p.site_url && !p.hidden);
   useEffect(() => {
     let live = true;
     api.teamSetting().then(({ project_id }) => {

@@ -972,6 +972,53 @@ describe("Клиенты: отборы одного списка", () => {
     expect(setClientArchived.mock.calls).toEqual([["1", true], ["1", true], ["1", false]]);
   });
 
+  it("скрыть сайт от администраторов может только владелец: отметка, метка в строке, причина отказа", async () => {
+    const setClientHidden = vi.fn().mockRejectedValueOnce(new ApiRequestError("client_pays", 409)).mockRejectedValueOnce(new ApiRequestError("client_shared", 409)).mockResolvedValue(undefined);
+    const rows = (hidden: boolean) => normalizeAdminClients(list([{ ...item("1"), hidden } as never, item("2", { site_url: "https://ours.example", internal: true })]));
+    const listClients = vi.fn().mockResolvedValueOnce(rows(false)).mockResolvedValue(rows(true));
+    const owner = { ...helper, platform_role: "super_admin" };
+    const { unmount } = open("/admin/clients", { me: vi.fn().mockResolvedValue(owner), listClients, setClientHidden });
+    expect((await line("a.ru")).queryByText("Скрыт")).toBeNull();
+    fireEvent.click((await line("ours.example")).getByRole("button", { name: "Метка и архив ours.example" }));
+    expect(screen.queryByRole("checkbox", { name: /^Скрыть/ })).toBeNull(); // в нашем сайте работает команда
+    fireEvent.click((await line("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
+    const box = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Скрыть от остальных администраторов" });
+    fireEvent.click(box());
+    expect(await screen.findByText(/действует платный тариф/)).toBeTruthy();
+    expect(box().checked).toBe(false);
+    fireEvent.click(box());
+    expect(await screen.findByText(/работает команда/)).toBeTruthy();
+    fireEvent.click(box());
+    await waitFor(() => expect(box().checked).toBe(true));
+    expect((await line("a.ru")).getByText("Скрыт")).toBeTruthy();
+    expect((await line("ours.example")).queryByText("Скрыт")).toBeNull();
+    fireEvent.click(box());
+    await waitFor(() => expect(setClientHidden.mock.calls).toEqual([["1", true], ["1", true], ["1", true], ["1", false]]));
+    unmount();
+    open("/admin/clients");
+    fireEvent.click((await line("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
+    expect(screen.queryByRole("checkbox", { name: /^Скрыть/ })).toBeNull();
+  });
+
+  it("скрыть сайт можно и в карточке: только владельцу и не сайт компании", async () => {
+    const show = (platform_role: string, over: object = {}) => {
+      const setClientHidden = vi.fn().mockResolvedValue(undefined);
+      const getClientOverview = vi.fn().mockResolvedValueOnce(card(item("1", over))).mockResolvedValue(card(item("1", { hidden: true })));
+      return { setClientHidden, ...open("/admin/clients/1", { me: vi.fn().mockResolvedValue({ ...helper, platform_role }), getClientOverview, setClientHidden, getProjectHandoff: vi.fn().mockReturnValue(new Promise(() => {})) }) };
+    };
+    const first = show("super_admin");
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Скрыть от остальных администраторов" }));
+    await waitFor(() => expect(document.querySelector(".site-tags")?.textContent).toBe("Скрыт"));
+    expect(first.setClientHidden.mock.calls).toEqual([["1", true]]);
+    first.unmount();
+    for (const [role, over] of [["admin", {}], ["super_admin", { internal: true }]] as [string, object][]) {
+      const next = show(role, over);
+      await screen.findByRole("combobox", { name: "Метка" });
+      expect(screen.queryByRole("checkbox", { name: /^Скрыть/ })).toBeNull();
+      next.unmount();
+    }
+  });
+
   it("отбор «Архив» есть, только когда в нем кто-то есть или он открыт", async () => {
     const { unmount } = open("/admin/clients");
     await line("a.ru");

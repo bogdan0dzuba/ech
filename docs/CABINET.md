@@ -2468,6 +2468,13 @@ GA4: текущий день;
   Выдача доступа требует оплаты новой карточки и повторной проверки владельца.
   Старые данные не переносятся.
   PR: ADMIN.md, раздел 4а.1
+- **POST /api/admin/clients/{client_id}/hidden**
+  Что делает: скрывает проект от остальных администраторов или показывает снова (ADMIN.md, экран «Клиенты»).
+  Только super_admin.
+  `{hidden: true | false}`, ответ `{hidden}`.
+  409 `client_shared` (сайт компании или общий сайт команды), `client_pays` (действует платный тариф, метки нет), `client_deleted`.
+  `hidden: true` в строках `GET /api/admin/clients`, `GET /api/projects` и `GET /api/me` приходит только super_admin.
+  PR: __PR__
 - **GET, POST /api/admin/clients/{client_id}/handoff**
   Что делает: Передача проекта другому сотруднику (ADMIN.md, «Передача проекта другому сотруднику»).
   Только super_admin.

@@ -1546,7 +1546,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     channel: null, channel_title: null, checked_at: null, pending: null, autopost: false, autopost_version: null, site: null, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
   });
   let demoAutoAccept = false;
-  const demoMarks: Record<string, Pick<AdminClient, "test" | "test_tag" | "archived">> = {};
+  const demoMarks: Record<string, Pick<AdminClient, "test" | "test_tag" | "archived" | "hidden">> = {};
   const vkStates = new Map<string, import("./types").VkAccess>();
   const vkEmpty = (): import("./types").VkAccess => ({
     status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null,
@@ -4576,6 +4576,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(100);
       demoMarks[clientId] = { ...demoMarks[clientId], archived };
     },
+    async setClientHidden(clientId: string, hidden: boolean): Promise<void> {
+      needSuper();
+      await delay(100);
+      demoMarks[clientId] = { ...demoMarks[clientId], hidden };
+    },
     async pauseClientPublishing(): Promise<void> {
       await delay(100);
     },
@@ -4919,7 +4924,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         problems: c.publish === "error" ? [{ where: "publish", reason: "no_access" }] : [],
         next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : c.sources.metrika === "no_visits" ? { code: "visits_delayed", who: "none", reason: "metrika_no_visits" } : { code: "none", who: "none" },
         next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
-        row: { ...c },
+        row: { ...c, ...demoMarks[c.id] },
         can_rename_slug: state.scenario === "admin",
         owner_state: c.owner_state,
         contacts: demoContacts[c.id] ?? null,

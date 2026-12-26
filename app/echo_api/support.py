@@ -12,7 +12,7 @@ from fastapi import HTTPException, Request
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from echo_api import access
+from echo_api import access, hidden_projects
 from echo_api import auth_service as svc
 from echo_api.db_locks import person_first
 from echo_api.models import AppUser, AuditLog, Client, PlatformAuditLog, SupportSession, now
@@ -106,6 +106,8 @@ def active(db: Session, request: Request, user: AppUser | None) -> SupportSessio
         return None
     if user.platform_role != "super_admin" and "clients" not in access.sections_of(db, user):
         return None  # раздел «Клиенты» отнят: доступ к кабинету клиента прекращается сразу, не через 30 минут
+    if user.platform_role != "super_admin" and sess.client_id in hidden_projects.ids(db):
+        return None  # проект скрыли, пока его смотрели
     if svc._aware(sess.expires_at) <= now():
         return None
     return sess

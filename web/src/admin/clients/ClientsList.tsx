@@ -220,11 +220,11 @@ function Row({ c, rows, stalls, byActivity, onChanged, onArchived, onInvite }: {
       </>}
       after={<>
         {stalls && c.stalls && c.stalls.length > 0 && <Stalls items={c.stalls} name={name} />}
-        {rows.opened(c.id, "marks") && <ClientMarks c={c} name={name} onChanged={(archived) => (archived === undefined ? onChanged() : onArchived(archived ? { id: c.id, name } : null))} />}
+        {rows.opened(c.id, "marks") && <ClientMarks c={c} name={name} canHide={me.platform_role === "super_admin" && !ours} onChanged={(archived) => (archived === undefined ? onChanged() : onArchived(archived ? { id: c.id, name } : null))} />}
       </>}>
       <span className="site-name">
         <Link className="cl-name" to={`/admin/clients/${encodeURIComponent(c.id)}`}>{name}</Link>
-        <SiteTags test={c.test} tag={c.test_tag} internal={ours} lead={ours ? undefined : lead} />
+        <SiteTags test={c.test} tag={c.test_tag} internal={ours} lead={ours ? undefined : lead} hidden={c.hidden} />
         {c.domain_move && <Badge tone="warn">{c.domain_move === "pending" ? "Ожидает выдачи" : "Переход отменен"}</Badge>}
         {/* шаг строки может назвать другое дело, тогда о паузе говорит метка */}
         {c.publishing_paused && site?.next.code !== "paused" && <Badge tone="warn">Публикации на паузе</Badge>}

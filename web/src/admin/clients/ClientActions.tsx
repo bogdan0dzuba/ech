@@ -21,7 +21,7 @@ let techOpen: string | null = null;
  * исходный срез, облачный бриф, стратегия, формат статьи, slug. Каждое действие проверяет сервер на своем
  * маршруте. Тариф стоит вверху карточки (ClientPlan) (раздел «Клиенты», режим поддержки закрыт для /api/admin).
  */
-export default function ClientActions({ row, name, canRename, canManageService, onChanged }: { row: AdminClient; name: string; canRename: boolean; canManageService: boolean; onChanged: () => void }) {
+export default function ClientActions({ row, name, canRename, canHide, canManageService, onChanged }: { row: AdminClient; name: string; canRename: boolean; canHide: boolean; canManageService: boolean; onChanged: () => void }) {
   const api = useApi();
   const c = row;
   const [asking, setAsking] = useState(false);
@@ -97,7 +97,7 @@ export default function ClientActions({ row, name, canRename, canManageService, 
       <div className="cl-action">
         <div>
           <b>Метка и архив</b>
-          <ClientMarks c={c} name={name} onChanged={() => onChanged()} />
+          <ClientMarks c={c} name={name} canHide={canHide} onChanged={() => onChanged()} />
         </div>
       </div>
 

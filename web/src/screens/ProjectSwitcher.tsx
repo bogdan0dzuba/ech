@@ -171,7 +171,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
               <span className="proj-name">
                 <b>{site ?? p.name}</b>
                 {extra && <span>{extra}</span>}
-                <SiteTags test={p.test} tag={p.test_tag} lead={p.lead} />
+                <SiteTags test={p.test} tag={p.test_tag} lead={p.lead} hidden={p.hidden} />
                 {p.role === "owner" && p.promotion && <span>{promotionLabel[p.promotion]}</span>}
               </span>
               {p.id === selected.id && <span aria-hidden="true">✓</span>}

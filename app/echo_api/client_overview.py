@@ -302,8 +302,9 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
     infos = stage_mod.stages(db, ids, pc.states)
     pack = plans(db, ids)
     dups = duplicates(db, ids)
-    marks = {cid: (internal, test, tag) for cid, internal, test, tag in db.execute(
-        select(Client.id, Client.internal, Client.test, Client.test_tag).where(Client.id.in_(ids)))} if ids else {}
+    marks = {cid: (internal, test, tag, hidden) for cid, internal, test, tag, hidden in db.execute(
+        select(Client.id, Client.internal, Client.test, Client.test_tag, Client.hidden)
+        .where(Client.id.in_(ids)))} if ids else {}
     archived = archived_ids(db) if ids else set()
     rows = []
     for cid, name, slug, created, status, url in base:
@@ -318,6 +319,7 @@ def _derive(db: Session, base: list[tuple]) -> list[dict]:
             "duplicates": [str(d) for d in dups.get(cid, [])],
             "internal": marks[cid][0], "test": marks[cid][1],
             "test_tag": marks[cid][2] if marks[cid][1] else None, "archived": cid in archived,
+            "hidden": marks[cid][3],
             "commerce": commerce_of(status, marks[cid][0], pack.get(cid)),
         })
     return rows

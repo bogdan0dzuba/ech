@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, account_switch, ai_keys, crypto, mfa, vk_reader
+from echo_api import access, account_switch, ai_keys, crypto, hidden_projects, mfa, vk_reader
 from echo_api import auth_service as svc
 from echo_api import support as support_mod
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
@@ -63,6 +63,7 @@ def admin_any_mode(request: Request, response: Response, db: Session, settings: 
     mfa.check_session(db, user, sess)
     if touched:
         put_cookie(response, SESSION_COOKIE, raw, settings, "/", svc.seconds_left(sess))
+    hidden_projects.hide(db, request, user)  # скрытых проектов для сотрудника нет ни в одном маршруте админки
     return Admin(user, sess)
 
 

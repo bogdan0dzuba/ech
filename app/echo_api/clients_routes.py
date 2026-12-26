@@ -105,6 +105,7 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "test": r["test"],  # тестовый проект команды: метка для списков, работу проекта не меняет
             "test_tag": r["test_tag"],  # training, not_client; null: просто «Тест» или метки нет
             "archived": r["archived"],  # убран из списка: виден в отборе «Архив», работу проекта не меняет
+            **({"hidden": True} if r["hidden"] else {}),  # скрыт от команды: такую строку получает только суперадмин
             "commerce": ("registered" if unissued.get(_id) == "pending" else "ended")
             if _id in unissued else r["commerce"],
             **({"domain_move": unissued[_id]} if _id in unissued else {}),
@@ -295,6 +296,30 @@ def put_archive(client_id: str, body: ArchiveIn, admin: Admin = Depends(require_
         access.audit(db, admin.user, "client.archive", client.id, archived=body.archived)
         db.commit()
     return {"archived": body.archived}
+
+
+class HiddenIn(BaseModel):
+    hidden: StrictBool
+
+
+@router.post("/clients/{client_id}/hidden")
+def put_hidden(client_id: str, body: HiddenIn, admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
+    """Скрыть проект от остальных администраторов или показать снова (Issue #1671, `hidden_projects`). Работу проекта не
+    меняет. Общий сайт команды и сайт самой компании не скрыть: в них команда работает. Платящего клиента тоже: его
+    некому было бы вести; своему тестовому проекту тариф не мешает."""
+    client = _client(db, client_id, lock=True)
+    if client.status == "deleted":
+        raise HTTPException(409, "client_deleted")
+    if body.hidden:
+        if client.internal or client.id == team_project.configured_id(db):
+            raise HTTPException(409, "client_shared")
+        if not client.test and client_overview.pays(client_overview.plans(db, [client.id]).get(client.id)):
+            raise HTTPException(409, "client_pays")
+    if client.hidden != body.hidden:
+        client.hidden = body.hidden
+        access.audit(db, admin.user, "client.hidden", client.id, hidden=body.hidden)
+        db.commit()
+    return {"hidden": client.hidden}
 
 
 def _client(db: Session, client_id: str, lock: bool = False) -> Client:

@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from echo_api import hidden_projects
 from echo_api.finance import payments
 from echo_api.finance.models import FinAccount, FinCategory, FinImport, FinTransaction
 from echo_api.finance.payments import MSK, merged
@@ -394,12 +395,12 @@ def income_by_client(db: Session, year: int, on: date | None = None) -> dict:
          .group_by(FinTransaction.currency, FinTransaction.client_id, month))
     if transfer_ids:
         q = q.where((FinTransaction.category_id.is_(None)) | (FinTransaction.category_id.not_in(transfer_ids)))
-    names = dict(db.execute(select(Client.id, Client.name)).all())
+    names = dict(db.execute(select(Client.id, Client.name)).all()) | hidden_projects.names(db)
     blocks: dict[str, dict] = {}
     for currency, client_id, m, total, count, last in db.execute(q).all():
         block = blocks.setdefault(currency, {"rows": {}, "months": [0] * 12})
         row = block["rows"].setdefault(client_id, {
-            "client_id": str(client_id) if client_id else None,
+            "client_id": str(client_id) if client_id and client_id not in hidden_projects.of(db) else None,
             "client_name": names.get(client_id, "") if client_id else None,
             "months": [0] * 12, "total_minor": 0, "count": 0, "last_on": None})
         i = int(m) - 1
@@ -412,7 +413,8 @@ def income_by_client(db: Session, year: int, on: date | None = None) -> dict:
     for currency in sorted(blocks, key=lambda c: (c != "RUB", c)):
         b = blocks[currency]
         unlabeled = b["rows"].pop(None, None)
-        rows = sorted(b["rows"].values(), key=lambda r: (-r["total_minor"], r["client_name"] or "", r["client_id"]))
+        rows = sorted(b["rows"].values(), key=lambda r: (
+            -r["total_minor"], r["client_name"] or "", r["client_id"] or ""))
         total = sum(b["months"])
         out.append({"currency": currency, "rows": rows, "unlabeled": unlabeled, "months": b["months"],
                     "total_minor": total, "unlabeled_minor": unlabeled["total_minor"] if unlabeled else 0})

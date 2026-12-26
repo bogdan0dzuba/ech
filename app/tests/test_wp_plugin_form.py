@@ -21,7 +21,7 @@ OURS = {**EMPTY, "metrika_id": "555001", "yandex_verification": "abcdef012345678
 GOOGLE = "g" * 30
 WORDPRESS = r"""
 define('ABSPATH', '/');
-$in = json_decode(stream_get_contents(STDIN), true);
+$in = $GLOBALS["in"] = json_decode(stream_get_contents(STDIN), true);
 $GLOBALS['db'] = $in['db'];
 $_POST = $in['post'];
 function add_action($name, $f) { $GLOBALS['hooks'][$name] = $f; }
@@ -85,6 +85,9 @@ function wp_unslash($v) { return isset($GLOBALS['posts']) ? stripslashes($v) : $
 function absint($v) { return abs((int) $v); }
 function esc_attr($v) { return htmlspecialchars($v, ENT_QUOTES); }
 function esc_html($v) { return esc_attr($v); }
+function is_singular($type) { return $type === 'post' && !empty($GLOBALS['in']['single']); }
+function get_queried_object() { return (object) $GLOBALS['in']['single']; }
+function wp_strip_all_tags($v) { return strip_tags($v); }
 function wp_dropdown_users($a) { printf('<select name="%s" data-selected="%d"></select>', $a['name'], $a['selected']); }
 require $argv[1];
 $out = array();
@@ -99,6 +102,14 @@ if (isset($in['posts'])) {
     $GLOBALS['posts'] = $in['was'];
     $out = array(echo_ai_connect_keep($in['save'], $in['sent'], $in['raw'] ?? array()),
         echo_ai_connect_no_trash($in['empty'] ?? false, $in['sent']));
+} elseif (isset($in['page'])) {
+    $out = echo_ai_connect_describe(str_replace('{place}', ECHO_AI_CONNECT_PLACE, $in['page']), 'О &quot;статье&quot;');
+} elseif (isset($in['single'])) {
+    $GLOBALS['hooks']['template_redirect']();
+    echo '<head>';
+    if ($GLOBALS['hooks']['wp_head'] === 'echo_ai_connect_place') { echo_ai_connect_place(); }
+    echo $in['head'] . '</head>';
+    if (ob_get_level() > 1) { ob_end_flush(); }
 } elseif (isset($in['hook'])) {
     try { $GLOBALS['hooks'][$in['hook']](); } catch (Stop $e) { $out = $e->getMessage(); }
 } else {
@@ -182,6 +193,46 @@ def test_version_is_the_same_everywhere():
     version = re.search(r"\* Version: (\S+)", text)[1]
     assert set(re.findall(r"'version' => '([^']+)'", text)) == {version}
     assert "Stable tag: %s\n" % version in PLUGIN.with_name("readme.txt").read_text()
+
+
+# ---------- описание для поиска у записи Echo AI (Issue #1206, замечание 59) ----------
+
+MINE = '<meta name="description" content="О &quot;статье&quot;" />\n'
+
+
+@pytest.mark.parametrize("other", [
+    '<meta name="description" content="Другое">', "<META content='a > b' NAME = 'Description'/>",
+    "<meta name=description content=x>", '<meta\n  property="og:x"\n  name=" description ">',
+])
+def test_description_of_a_theme_or_plugin_is_never_doubled(other):
+    for page_ in ("<head>{place}%s</head>", "<head>%s{place}</head>"):  # тема выводит его и до, и после wp_head
+        assert php(page=page_ % other)["out"] == page_.replace("{place}", "") % other
+
+
+@pytest.mark.parametrize("near", [
+    "", '<meta property="og:description" content="x">', '<meta name="twitter:description" content="x">',
+    '<meta name="description-old" content="x">', '<meta data-name="description" content="x">',
+    '<meta name="keywords" content="name=description">', "<p>meta name=\"description\"</p>",
+])
+def test_description_is_added_once_when_there_is_no_other(near):
+    page_ = "<head>{place}" + near + "</head><p>{place}</p>"  # такая же строка в тексте статьи остается текстом
+    out = php(page=page_)["out"]
+    assert out == "<head>" + MINE + near + "</head><p><!-- echo-ai-connect: description -->\n</p>"
+
+
+@pytest.mark.parametrize("post, says", [
+    ({}, True), ({"post_author": 8}, False), ({"post_status": "private"}, False), ({"post_password": "x"}, False),
+    ({"post_excerpt": " <b></b> "}, False),
+])
+def test_description_only_at_open_posts_of_our_user(post, says):
+    post = {"post_status": "publish", "post_password": "", "post_author": "7", "post_excerpt": ' <b>О "кухне"</b> ', **post}
+    line = '<meta name="description" content="О &quot;кухне&quot;" />\n' if says else ""
+    assert php(single=post, head="")["html"] == "<head>" + line + "</head>"
+    assert php(single=post, head='<meta name="description" content="x">')["html"].count("description") == 1
+
+
+def test_page_without_our_place_is_not_touched():
+    assert php(page="<head></head>")["out"] == "<head></head>"
 
 
 # ---------- отметка «старые записи» (Issue #1590) ----------

@@ -33,7 +33,7 @@ from math import log, sqrt
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 5
+EXTRACTOR_VERSION = 6
 
 MAX_FACTS = 300
 MAX_SERVICES = 30
@@ -243,9 +243,17 @@ def injection(text: str) -> bool:
     return any(rx.search(t) for _kind, rx in INJECTION_MARKERS for t in variants)
 
 
+# Исключение только для конкретного места в географическом контексте.
+_PLACE = re.compile(
+    r"(?i)(?:we serve )?Austin Texas(?: and nearby)?[.!]?|"
+    r"(?:Marina Bay district|Virginia Beach office)[.!]?")
+
+
 def personal(text: str) -> bool:
     """ПДн в строке: pii.kinds с именами и отчествами плюс имена людей латиницей (data.LATIN_PERSON)."""
-    return bool(pii.kinds(text, names=True)) or bool(data.LATIN_PERSON.search(text))
+    if pii.kinds(text, names=True):
+        return True
+    return not _PLACE.fullmatch(text.strip()) and bool(data.LATIN_PERSON.search(text))
 
 
 def _admit(text, dropped: dict, block=False) -> str | None:

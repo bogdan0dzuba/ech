@@ -540,19 +540,41 @@ docs/PROJECTS.md, раздел 2).
 ## 4. Таблицы (схема `finance`, расширяющие миграции)
 Деньги только целым числом в минимальных единицах (копейки), валюта кодом.
 
-| Таблица | Поля | Смысл |
-|---|---|---|
-| fin_account | id, name, kind (bank, cash, payment_system), currency, opening_balance_minor, opening_date, is_active, bank_key, bank_last4, bank_read_at, bank_read_from, bank_error, bank_balance_minor (миграция 0132, раздел 5а), hidden_at (миграция 0136) | счета; начальный остаток нужен для сверки |
-| fin_category | id, name, direction (in, out, transfer), dds_section (operating, investing, financing), sort, is_active | статьи ДДС; перевод между своими счетами не попадает в итоги |
-| fin_import | id, account_id, uploaded_by, uploaded_at, filename, sha256 (UNIQUE), format_profile, period_from, period_to, rows_total, rows_new, rows_duplicate, rows_error, status (parsed, confirmed, rejected), stored_path, source (file, api) | загруженный файл или месяц счета, прочитанный из банка (`api`, раздел 5а) |
-| fin_transaction | id, account_id, import_id (null для ручных), occurred_on, direction (in, out), amount_minor (> 0), currency, counterparty_name, counterparty_inn, purpose, bank_ref, category_id, client_id (null), status (new, categorized, confirmed), note, is_manual, dedup_key, deleted_at, created_at, bank_at, party_key, category_auto, needs_check (миграция 0145, раздел 5а) | операция; UNIQUE (account_id, dedup_key) |
-| fin_counterparty_rule | id, match_inn, match_name, category_id, client_id, created_by | подсказка «этот плательщик это клиент X»; применяется как предложение, подтверждает человек |
-| fin_balance_check | id, account_id, as_of, statement_balance_minor, computed_minor, diff_minor | сверка остатка выписки с расчетом |
-| client_payment | id, client_id, amount_minor, currency, paid_on, period_from, period_to, product_label, fin_transaction_id, note, entered_by, created_at, voided_at, voided_by, void_reason | Подтвержденное поступление за конкретный период проекта. Аннулирование сохраняет запись. |
-| organization | id, label, label_key, created_at | Уникальная служебная метка группы проектов без персональных данных. |
-| organization_link | id, organization_id, client_id, started_at, ended_at | История принадлежности проекта к организации. Одновременно действует не более одной связи на проект. |
-| site_cost | id, client_id, fin_transaction_id, operation_hash, kind, occurred_on, amount_minor, currency, model_name, tokens_in, tokens_out, created_at, voided_at | Расходы проекта и общие расходы в рублях. У операции выписки может быть только одна действующая запись расхода. |
-| lead_credit | id, client_id, payment_id, report_id, linked_at, actor_id, reason, active, created_at | Подтвержденный источник первой оплаты. При замене или удалении заявки связь удаляется, платеж сохраняется. |
+*Таблица · Поля · Смысл*
+
+- **fin_account**
+  Поля: id, name, kind (bank, cash, payment_system), currency, opening_balance_minor, opening_date, is_active, bank_key, bank_last4, bank_read_at, bank_read_from, bank_error, bank_balance_minor (миграция 0132, раздел 5а), hidden_at (миграция 0136)
+  Смысл: счета; начальный остаток нужен для сверки
+- **fin_category**
+  Поля: id, name, direction (in, out, transfer), dds_section (operating, investing, financing), sort, is_active
+  Смысл: статьи ДДС; перевод между своими счетами не попадает в итоги
+- **fin_import**
+  Поля: id, account_id, uploaded_by, uploaded_at, filename, sha256 (UNIQUE), format_profile, period_from, period_to, rows_total, rows_new, rows_duplicate, rows_error, status (parsed, confirmed, rejected), stored_path, source (file, api)
+  Смысл: загруженный файл или месяц счета, прочитанный из банка (`api`, раздел 5а)
+- **fin_transaction**
+  Поля: id, account_id, import_id (null для ручных), occurred_on, direction (in, out), amount_minor (> 0), currency, counterparty_name, counterparty_inn, purpose, bank_ref, category_id, client_id (null), status (new, categorized, confirmed), note, is_manual, dedup_key, deleted_at, created_at, bank_at, party_key, category_auto, needs_check (миграция 0145, раздел 5а)
+  Смысл: операция; UNIQUE (account_id, dedup_key)
+- **fin_counterparty_rule**
+  Поля: id, match_inn, match_name, category_id, client_id, created_by
+  Смысл: подсказка «этот плательщик это клиент X»; применяется как предложение, подтверждает человек
+- **fin_balance_check**
+  Поля: id, account_id, as_of, statement_balance_minor, computed_minor, diff_minor
+  Смысл: сверка остатка выписки с расчетом
+- **client_payment**
+  Поля: id, client_id, amount_minor, currency, paid_on, period_from, period_to, product_label, fin_transaction_id, note, entered_by, created_at, voided_at, voided_by, void_reason
+  Смысл: Подтвержденное поступление за конкретный период проекта. Аннулирование сохраняет запись.
+- **organization**
+  Поля: id, label, label_key, created_at
+  Смысл: Уникальная служебная метка группы проектов без персональных данных.
+- **organization_link**
+  Поля: id, organization_id, client_id, started_at, ended_at
+  Смысл: История принадлежности проекта к организации. Одновременно действует не более одной связи на проект.
+- **site_cost**
+  Поля: id, client_id, fin_transaction_id, operation_hash, kind, occurred_on, amount_minor, currency, model_name, tokens_in, tokens_out, created_at, voided_at
+  Смысл: Расходы проекта и общие расходы в рублях. У операции выписки может быть только одна действующая запись расхода.
+- **lead_credit**
+  Поля: id, client_id, payment_id, report_id, linked_at, actor_id, reason, active, created_at
+  Смысл: Подтвержденный источник первой оплаты. При замене или удалении заявки связь удаляется, платеж сохраняется.
 
 `dedup_key` = sha256 от `account_id|occurred_on|direction|amount_minor|bank_ref или (counterparty_inn|purpose)|порядковый номер среди одинаковых в файле`.
 Это позволяет безопасно загружать пересекающиеся периоды: повторные строки пропускаются и считаются в `rows_duplicate`.
@@ -1240,7 +1262,7 @@ Slug клиента это имя его папки статей `content/<slug>
 - Каждый раз перечитываются последние 10 дней.
   Операция с новым номером, но тем же содержанием и днем не дальше соседнего остается прежней строкой с разметкой.
   Похожих несколько: различаем по точному времени (`bank_at`) и метке счета второй стороны (`party_key`, HMAC, самого номера нет).
-  Не различить, а разметка у них разная: операции приходят без клиента и статьи и ждут человека, прежние строки помечаются удаленными, оплаты прежних клиентов ждут выписки в «Сверке» (решение __PR__).
+  Не различить, а разметка у них разная: операции приходят без клиента и статьи и ждут человека, прежние строки помечаются удаленными, оплаты прежних клиентов ждут выписки в «Сверке» (решение 1709).
   Тот же номер пришел с другой суммой: строка с прежней суммой помечается удаленной.
   Операция, которой в выписке больше нет, помечается удаленной, кроме первых двух дней окна: там могла сдвинуться дата;
   вернулась: возвращается с разметкой.

@@ -2524,13 +2524,15 @@ GA4: текущий день;
   `GET`: `{account, today, total, read_at, read_failed, items: [{id, day, amount_minor, currency, payer, purpose, suggestion: {client_id, by: "site" | "payer"} | null}], clients: [{id, name, site_url, next_from, awaits_first_article, terms, price_minor?}], recent?, recent_more?}`;
   `price_minor` только у кого открыты `service_packages`, `tariffs` или «finance», `recent` и `recent_more` только у super_admin.
   `waiting`: `{total, read_failed}`, без самой очереди.
-  `linked?limit=`: `{items, more}`, действующие привязки, последние сверху (от 1 до 1000, без числа 20); строка `{id, payment_id, day, amount_minor, currency, client_name, period_from, period_to}`, такие же в `recent`.
+  `linked?limit=`: `{items, more}`, действующие привязки, последние сверху (от 1 до 1000, без числа 20);
+  строка `{id, payment_id, day, amount_minor, currency, client_name, period_from, period_to}`, такие же в `recent`.
   `undo`: `{payment_id}` из этой строки; у прихода уже другая привязка: 409 `receipt_not_linked`.
   `assign`: `{client_id, period_from, period_to, terms?, payment_id?, confirm_other_payment?, confirm_other_project?}`, ответ `{id, client_name, period_from, period_to}`.
   Клиент, период и статья «Оплата от клиента» пишутся одной транзакцией.
   `terms` это условия тарифа из `clients`: их сменили, 409 `terms_changed`.
   409 `period_overlap` с `overlaps: [{period_from, period_to, same_money, payment_id?}]` (`same_money`: та же сумма внесена вручную и не связана с выпиской;
-  повтор с ее `payment_id` и датами связывает платеж с ней; ее уже нет: 409 `payment_changed`, новая не создается), 409 `same_money_entered` с такими же `overlaps` (период свободен, но ту же сумму внесли вручную не дальше 14 дней;
+  повтор с ее `payment_id` и датами связывает платеж с ней;
+  ее уже нет: 409 `payment_changed`, новая не создается), 409 `same_money_entered` с такими же `overlaps` (период свободен, но ту же сумму внесли вручную не дальше 14 дней;
   другие деньги: `confirm_other_payment`), 409 `similar_project_payment`, 409 `receipt_not_open`, 409 `receipt_not_linked`, 409 `account_not_chosen`, 404 `client_not_found`, 404 `transaction_not_found` (номер не UUID), 400 `invalid_period`, 403 `reauth_required`.
   PR: 1684
 - **GET /api/admin/finance/profitability, POST /api/admin/finance/costs, POST /api/admin/finance/costs/{cost_id}/void**

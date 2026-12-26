@@ -337,6 +337,21 @@ describe("вышедшие материалы", () => {
       expect(tile("published")).toContain("2");
     });
 
+    it("числа есть не у всех трех показателей: ячейки раздельные, у каждой своя подпись", async () => {
+      const w = win("ok", "2026-11-20", "2026-12-17", { impressions: 1200, clicks: 36, position: null, fetched_at: "2026-12-18T06:00:00Z" });
+      show(list, { google: "ok", min_age_days: 14, items: [item({ windows: { ...item().windows, after28: w } })] });
+      await screen.findByText("Расчет воздухообмена");
+      await waitFor(() => expect(document.querySelector('.arow-cell[data-label="Показы Google"]')?.textContent).toMatch(/1\s200/));
+      expect(document.querySelector('.arow-cell[data-label="Переходы Google"]')!.textContent).toContain("36");
+      expect(document.querySelector('.arow-cell[data-label="Позиция Google"]')!.textContent).toBe("нет данных");
+      expect(document.querySelector(".arow-three")).toBeNull();
+    });
+
+    it("одна причина на три показателя занимает на компьютере все три столбца", async () => {
+      show(list, { google: "ok", min_age_days: 14, items: [item()] });
+      expect((await screen.findByText(/ждем до 21\.12\.2026/)).closest(".arow-cell")!.className).toContain("arow-three");
+    });
+
     it("«Итоги выше по всем публикациям» только при включенном фильтре", async () => {
       show(list, { google: "ok", min_age_days: 14, items: [item()] });
       await screen.findByText("Расчет воздухообмена");

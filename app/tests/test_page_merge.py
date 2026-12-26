@@ -1591,7 +1591,8 @@ def test_same_file_in_other_project_does_not_block_or_lose_its_proposal(st):
     foreign.status = "moving"
     previous = PageMergeItem(client_id=other, site_id=foreign.site_id, status="failed", url=foreign.url,
                              slug=foreign.slug, repo=foreign.repo, path=foreign.path, blob=foreign.blob,
-                             title=foreign.title, info={}, preview_sha=foreign.preview_sha, expires_at=foreign.expires_at)
+                             title=foreign.title, info={}, preview_sha=foreign.preview_sha,
+                             expires_at=foreign.expires_at)
     st.db.add(previous)
     st.db.commit()
     assert own.id not in pm._replaced(st.db, st.site)

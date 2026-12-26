@@ -91,7 +91,7 @@ export default function BriefPublicPanel({ clientId, onClose }: { clientId: stri
     <section className="card stack" aria-labelledby="bp-title">
       <div className="panel-title">
         <h2 id="bp-title">Сведения о компании</h2>
-        {v.approved ? <Badge tone="ok">Одобрены</Badge> : v.ready ? <Badge tone="warn">Ждут одобрения</Badge> : <Badge tone="warn">Не готовы</Badge>}
+        {v.approved && v.ready ? <Badge tone="ok">Одобрены</Badge> : v.ready ? <Badge tone="warn">Ждут одобрения</Badge> : <Badge tone="warn">Не готовы</Badge>}
       </div>
       {v.deletion_pending && <Banner kind="crit">Клиент подал заявку на удаление данных, выгрузка закрыта. Бриф можно только читать: кнопки «Одобрить» и «Выгрузить файл» недоступны, пока заявка не отозвана или не отклонена.</Banner>}
       {problems.length > 0 && (
@@ -106,7 +106,7 @@ export default function BriefPublicPanel({ clientId, onClose }: { clientId: stri
       {(v.approved || (v.ready && !v.deletion_pending)) && (
         <p className="small">
           {v.approved
-            ? `Одобрены ${v.approved_at ? fmtDate(v.approved_at) : ""}. ${v.exported_at && !changed ? "По ним пишутся статьи." : v.deletion_pending ? "" : "Уходят автору статей сами, обычно в течение часа."}`
+            ? `Одобрены ${v.approved_at ? fmtDate(v.approved_at) : ""}. ${v.deletion_pending || !v.ready ? "" : v.exported_at && !changed ? "По ним пишутся статьи." : "Уходят автору статей сами, обычно в течение часа."}`
             : "По этому тексту автор будет писать статьи. Одобряя, вы разрешаете передать текст автору за пределы России. Проверьте, что в нем нет имен людей, чужих компаний и адресов."}
           {changed && " Пока статьи пишутся по прежней версии."}
         </p>

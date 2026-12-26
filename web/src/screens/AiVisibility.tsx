@@ -39,6 +39,7 @@ function GoogleGenai() {
   const res = useAsync(() => api.getSiteHealth(), [api]);
   const genai = res.status === "ready" ? res.data.sources.find((s) => s.key === "google_genai") : undefined;
   const quiet = genai && setupReason(genai) === "google_not_connected";
+  if (res.status === "ready" && !genai) return null;
   return (
     <section className="card stack" aria-labelledby="ai-search">
       <h2 id="ai-search">Ответы ИИ в поиске</h2>
@@ -46,21 +47,16 @@ function GoogleGenai() {
       {res.status === "error" && <ErrorState title="Не удалось загрузить" hint={errorText(res.error)} onRetry={res.retry} />}
       {res.status === "ready" && (
         <>
-          {genai && !quiet && <SourceCard s={genai} />}
           {/* пустое место без чисел занимает строку, а не карточку */}
-          <ul className="ai-lines">
-            {genai && quiet && (
+          {genai && !quiet ? <SourceCard s={genai} /> : (
+            <ul className="ai-lines">
               <li data-source="google_genai">
                 <b>Google, генеративный поиск</b>
                 <span className="small muted">Google не подключен, это по желанию</span>
                 <Link className="btn sm" to="/connect?step=google">Подключить</Link>
               </li>
-            )}
-            <li data-source="yandex_alice">
-              <b>Алиса AI в поиске Яндекса</b>
-              <span className="small muted">Готовим: подключим, когда появится доступ</span>
-            </li>
-          </ul>
+            </ul>
+          )}
         </>
       )}
     </section>
@@ -85,10 +81,7 @@ function ProbeResults() {
   if (data.panel_version === null) {
     return (
       <div className="stack" data-probe="preparing">
-        <p className="small">
-          <Badge plain>Готовим</Badge> Вопросы еще не составлены. Их готовит команда Echo AI.
-        </p>
-        <p className="small muted">После утверждения вопросов проведем первый замер.</p>
+        <p className="small muted">Составляем вопросы, затем проведем первый замер.</p>
       </div>
     );
   }
@@ -98,10 +91,7 @@ function ProbeResults() {
     <>
       {data.systems.length === 0 ? (
         <div className="stack" data-probe="preparing">
-          <p className="small">
-            <Badge plain>Готовим</Badge> Замеров еще не было: вопросы утверждены, замеры пока не запущены.
-          </p>
-          <p className="small muted">Результаты появятся после первого замера.</p>
+          <p className="small muted">Вопросы готовы, первого замера еще не было.</p>
         </div>
       ) : (
         <>

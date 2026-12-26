@@ -93,6 +93,9 @@ export function sinceTotal(def: Pick<TileDef, "key" | "kind">, p: MetricPeriods)
   return days.length && days.every((v) => typeof v === "number" && Number.isFinite(v)) ? (days as number[]).reduce((a, b) => a + b, 0) : null;
 }
 
+/** Все плитки источника уже говорят «с такого-то числа»: строка о том же под ними лишняя. */
+export const saidByTiles = (defs: Pick<TileDef, "key" | "kind">[], p: MetricPeriods): boolean => defs.length > 0 && defs.every((d) => sinceTotal(d, p) !== null);
+
 /** Плитка всего сайта по ответу /periods. Нет ответа: загрузка или сбой решает экран. */
 export function siteTile(def: TileDef, p: MetricPeriods): TileModel {
   const base = { id: def.id, label: def.label, lowerIsBetter: def.lowerIsBetter, source: def.source, metric: def.key };

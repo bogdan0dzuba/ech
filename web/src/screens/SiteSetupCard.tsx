@@ -221,13 +221,18 @@ export function SiteSetupCard({ onState, quiet = false }: { onState?: (state: Lo
       return reread();
     }, undefined, (e) => (isSiteChanged(e) ? errorText(e) : setupErrorText(e)));
   const lock = busy || data.busy || !owner;
-
-  return (
-    <section className="card stack" aria-labelledby="ss-title" data-site-setup={data.status} ref={card} id="site-setup" tabIndex={-1}>
-      <div className="panel-title">
-        <h2 id="ss-title">Настройка сайта</h2>
-        <Badge tone={mark.tone}>{mark.label}</Badge>
-      </div>
+  // Все сделано и ничего не ждет человека: одна строка, ход и журнал по нажатию. Любая неполадка раскрывает карточку.
+  // Идущее действие (отмена, проверка) раскрытое не закрывает: нажать его можно только внутри.
+  const calm = data.status === "done" && STEPS.every((x) => data.steps[x.id]) && data.needs.length === 0 && !missingConsent(data).length
+    && !data.held && !error && !stale;
+  const head = (
+    <>
+      <h2 id="ss-title">Настройка сайта</h2>
+      <Badge tone={mark.tone}>{mark.label}</Badge>
+    </>
+  );
+  const body = (
+    <>
       {error && <Banner kind="crit">{error}</Banner>}
       {saved !== null && !busy && (
         <Banner kind="warn">
@@ -302,6 +307,21 @@ export function SiteSetupCard({ onState, quiet = false }: { onState?: (state: Lo
             </button>
           )}
         </div>
+      )}
+    </>
+  );
+  return (
+    <section className="card stack" aria-labelledby="ss-title" data-site-setup={data.status} ref={card} id="site-setup" tabIndex={-1}>
+      {calm ? (
+        <details className="ss-done">
+          <summary>{head}</summary>
+          <div className="stack">{body}</div>
+        </details>
+      ) : (
+        <>
+          <div className="panel-title">{head}</div>
+          {body}
+        </>
       )}
     </section>
   );

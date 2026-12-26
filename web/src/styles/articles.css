@@ -70,6 +70,7 @@ a.place-tag:hover { text-decoration: underline; }
 .publication-place + .publication-place { border-top: 1px solid var(--line); }
 .arow-cell { min-width: 0; font-size: 14px; }
 .arow-cell .muted { font-size: 12.5px; }
+.arow-three { grid-column: span 3; }
 .arow-toggle { justify-self: end; }
 .arow-toggle .chev { display: inline-block; transition: transform .15s; }
 .arow-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }

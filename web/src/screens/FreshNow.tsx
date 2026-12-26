@@ -3,7 +3,8 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { FreshNumbers, FreshSource } from "../api/types";
 import { errorText } from "../errors";
-import { dayText, dayValue, FRESH_ROWS, freshFoot, freshNeedsConnect, freshReason, shownSources, weekValue } from "../fresh";
+import { dayText, dayValue, FRESH_ROWS, freshFoot, freshHint, freshNeedsConnect, freshReason, shownSources, weekValue } from "../fresh";
+import { Hint } from "../ui/Hint";
 import { ErrorState, LoadingBlock, sentence } from "../ui/kit";
 import { type SetupWhy, useSetupWhy } from "./setupWhy";
 
@@ -125,7 +126,7 @@ function FreshSourceBlock({ s, today, lead }: { s: FreshSource; today: string; l
           )}
         </p>
       )}
-      {(hasNumbers || s.fetched_at) && <p className="small muted" data-role="fresh-foot">{freshFoot(s)}</p>}
+      {(hasNumbers || s.fetched_at) && <p className="small muted" data-role="fresh-foot">{freshFoot(s)}{freshHint(s) && <> <Hint label="О свежих числах">{freshHint(s)}</Hint></>}</p>}
       {hasNumbers && (s.today?.state === "empty" || s.yesterday?.state === "empty") && (
         <p className="small muted">«Не зафиксировано»: сервис за этот день строк не прислал, это не ноль.</p>
       )}

@@ -266,6 +266,24 @@ describe("Главная: что сделал Echo AI и результат ст
     expect(tile("site_ya_clicks")!.textContent).not.toContain("без контрольного сравнения");
   });
 
+  it("числа есть не за весь период: дату говорит плитка, строки о том же нет; нет дней хотя бы у одной плитки, причина названа", async () => {
+    const short = (s: MetricDaySource, p: MetricPeriod, leads: number | null): MetricPeriods => ({
+      ...closed(s, p, "no_data", "history_short"), title: "Яндекс Метрика", data_from: "2026-12-10",
+      current: null, days: ["2026-12-09", "2026-12-10", "2026-12-11"].map((day, i) => (i ? { day, state: "ok" as const, values: { visits_no_robots: 7, leads } } : { day, state: "empty" as const, values: null })),
+    });
+    const draw = (leads: number | null) => show(base, {
+      getHomeResults: vi.fn().mockResolvedValue(res28()),
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(s === "goals" ? short(s, p, leads) : ok(s, p, { clicks: 576 }))),
+    });
+    await draw(1);
+    await waitFor(() => expect(tile("site_visits")!.textContent).toContain("14"));
+    expect(tile("site_visits")!.textContent).toContain("с 10.12");
+    expect(document.querySelector('[data-note="goals"]')).toBeNull();
+    cleanup();
+    await draw(null);
+    await waitFor(() => expect(document.querySelector('[data-note="goals"]')?.textContent).toContain("Числа есть только с 10.12.2026"));
+  });
+
   it("«с начала работы»: изменение всего сайта подписано «без контрольного сравнения» (решения 148, 864)", async () => {
     await show(base, {
       getHomeResults: vi.fn((p: MetricPeriod) => Promise.resolve({ ...res28(), period: p })),

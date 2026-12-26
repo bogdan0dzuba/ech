@@ -207,7 +207,7 @@ export default function SitePlan() {
           ) : (
             <div className="card stack">
               <p className="small">
-                Сайт: <strong>{data.site}</strong>. Сайт только читается, ничего на нем не меняется.
+                Сайт: <strong>{data.site}</strong>.{/* у готового плана то же говорит его пояснение */}{!data.plan && " Проверка только читает его."}
               </p>
               {running && <Banner kind="info">Идет проверка сайта, обычно до нескольких минут. Страница обновится сама.</Banner>}
               {!owner && <Banner kind="info">Запускает проверку только владелец клиента.</Banner>}

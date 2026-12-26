@@ -83,10 +83,19 @@ describe("Что изменилось и что делать", () => {
     expect(document.body.innerHTML).not.toContain("tab=indexing");
     cleanup();
     render(<MemoryRouter><WhatChangedBody data={{ ...body(), actions: body().actions.filter((a) => a.kind === "check") }} team={false} /></MemoryRouter>);
-    expect(screen.getByText("По этим числам от вас ничего не нужно.")).toBeTruthy();
+    // от клиента ничего не нужно: колонки нет, изменения во всю ширину, несравненное под раскрытием
+    expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
+    expect(document.querySelector(".wc-grid")).toBeNull();
+    expect(document.querySelector('[data-role="not-compared"]')!.tagName).toBe("DETAILS");
     cleanup();
     render(<MemoryRouter><WhatChangedBody data={{ ...body(), actions: [], not_compared: [{ ...body().not_compared[0], status: "error" }] }} team={false} /></MemoryRouter>);
-    expect(screen.getByText(/Часть чисел сейчас не читается/)).toBeTruthy();
+    // сбой источника у клиента не прячем под раскрытие
+    const failed = document.querySelector('[data-role="not-compared"]')!;
+    expect(failed.tagName).toBe("P");
+    expect(failed.textContent).toContain(body().not_compared[0].title);
+    cleanup();
+    draw(body({ actions: [], not_compared: [{ ...body().not_compared[0], status: "error" }] }));
+    expect(screen.getByText(/часть чисел сейчас не читается/)).toBeTruthy();
   });
 
   it("свои даты: пометка «на сегодня» только у шагов не про падение (Х3, Д2)", () => {

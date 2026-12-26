@@ -149,9 +149,9 @@ const daysBetween = (a: string, b: string): number => Math.round((Date.parse(`${
 function historyShortText(p: MetricPeriods): string | null {
   if (p.reason !== "history_short" || !p.data_from) return null;
   const since = fmtDay(p.data_from);
-  const head = `Сервис присылает числа только с ${since}: за начало периода данных у него нет. Итог за весь период не показываем, чтобы не занизить его.`;
+  const head = `Числа есть только с ${since}, поэтому итога за весь период нет.`;
   const enough28 = p.period === "90" && p.current?.to ? daysBetween(p.data_from, p.current.to) >= 28 : false;
-  return enough28 ? `${head} Выберите период 28 дней: за него числа есть.` : `${head} Итог появится, когда у сервиса наберутся числа за все дни периода.`;
+  return enough28 ? `${head} За 28 дней он есть.` : head;
 }
 
 /** Причины словами: закрытый источник (status не ok) и отсутствие сравнения. Незнакомый код: общая фраза, не выдумка. */

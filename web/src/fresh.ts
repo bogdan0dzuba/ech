@@ -135,13 +135,17 @@ export function freshNeedsConnect(s: FreshSource): boolean {
 
 /** Подпись под числами источника: предварительные, когда обновлено, до какого дня идут числа для анализа и почему. */
 export function freshFoot(s: FreshSource): string {
+  return s.fetched_at ? `Предварительные данные, обновлено ${momentText(s.fetched_at)}.` : "Предварительные данные.";
+}
+
+/** Почему здесь есть дни, которых нет в показателях за период: под знаком вопроса у подписи. */
+export function freshHint(s: FreshSource): string | null {
   const svc = SERVICE[s.source] ?? s.origin;
-  const when = s.fetched_at ? `Предварительные данные, обновлено ${momentText(s.fetched_at)}.` : "Предварительные данные.";
   const settled = s.settled_through
-    ? ` В анализ входят дни по ${dayText(s.settled_through)}: свежее ${svc} еще дорабатывает.`
+    ? `В анализ входят дни по ${dayText(s.settled_through)}: свежее ${svc} еще дорабатывает.`
     : "";
-  const tz = s.source.startsWith("google_") ? " Дни Google считаются по его часовому поясу." : "";
-  return when + settled + tz;
+  const tz = s.source.startsWith("google_") ? "Дни Google считаются по его часовому поясу." : "";
+  return [settled, tz].filter(Boolean).join(" ") || null;
 }
 
 export function daysWord(n: number): string {

@@ -39,6 +39,8 @@ export default function ClientCard({ id }: { id: string }) {
   // «Проверить» ведет к одному делу: сведения о компании без остальной карточки
   const loc = useLocation();
   const [closed, setClosed] = useState<string | null>(null);
+  // карточка читается заново: в сведениях могли одобрить текст
+  const toCard = () => { setClosed(loc.key); q.retry(); };
   const back = <Link to="/admin/clients" className="cl-back">← Клиенты</Link>;
 
   if (q.status === "loading") return <div className="stack-lg">{back}<LoadingBlock rows={5} label="Загружаем карточку клиента" /></div>;
@@ -61,8 +63,8 @@ export default function ClientCard({ id }: { id: string }) {
   if (loc.hash === "#brief" && closed !== loc.key) return (
     <div className="stack-lg">
       {back}
-      <PageHead title={domain ?? c.name}><button type="button" className="btn sm" onClick={() => setClosed(loc.key)}>Карточка клиента</button></PageHead>
-      <BriefPublicPanel key={id} clientId={id} onClose={() => setClosed(loc.key)} />
+      <PageHead title={domain ?? c.name}><button type="button" className="btn sm" onClick={toCard}>Карточка клиента</button></PageHead>
+      <BriefPublicPanel key={id} clientId={id} onClose={toCard} />
     </div>
   );
   return (

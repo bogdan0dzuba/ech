@@ -40,7 +40,7 @@ export const formatPending = (status: ArticleStatus, target: PublishTarget | nul
 export const serverPending = (status: ArticleStatus, target: PublishTarget | null | undefined): boolean =>
   (status === "approved" || status === "scheduled") && target?.reason === "server_pending";
 
-/** Ждет решения владельца. Статья, которую примут автоматически, решения не ждет, но до выхода его можно принять. */
+/** Ждет решения владельца. Статья, которую примут автоматически, решения не ждет: до выхода остаются правки и отклонение. */
 export const needsDecision = (a: Pick<ArticleSummary, "status" | "auto_accept">): boolean => a.status === "in_review" && !a.auto_accept;
 export const AUTO_ACCEPT_BADGE: { label: string; tone?: Tone } = { label: "Решение не нужно", tone: "accent" };
 

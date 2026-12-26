@@ -1150,7 +1150,8 @@ def test_rows_of_the_previous_release_are_checked_once(db, bank):
     db.execute(update(FinTransaction).where(FinTransaction.bank_ref == "bad").values(category_id=transfer))
     db.execute(update(FinTransaction).where(FinTransaction.bank_ref == "cleared").values(category_id=None))
     db.commit()
-    go(db, bank)
+    assert go(db, bank)["to_check"] == 1
+    assert go(db, bank)["to_check"] == 0
     assert {t.bank_ref: (t.category_auto, t.needs_check, t.category_id) for t in live(db)} == {
         "ok": (True, False, transfer), "plain": (True, False, None), "bad": (False, True, transfer),
         "cleared": (False, False, None)}

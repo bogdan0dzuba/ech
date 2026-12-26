@@ -254,7 +254,8 @@ def _account(db: Session, api: BankApi, sealed: bytes, only: Optional[list], acc
         fin.currency = currency
     elif fin.currency != currency:
         raise BankError("bad_answer")
-    if known and not ops and not disputed:  # отмену всех платежей доказывает только остаток, который вернулся к начальному
+    # отмену всех платежей доказывает только остаток, который вернулся к начальному
+    if known and not ops and not disputed:
         inflow, outflow = reports._flows(db, fin, LEDGER_FROM, date.max)
         if (unclear or fin.opening_date != LEDGER_FROM or balance != fin.opening_balance_minor
                 or inflow == outflow):  # приходы равны расходам: остаток тот же и без отмены
@@ -369,9 +370,9 @@ def _settle(ops: list[tuple[str, Operation]], rows: list[FinTransaction], marks:
 
 def _renamed(db: Session, fresh: dict[str, Operation], spare: list[FinTransaction]
              ) -> tuple[dict[str, FinTransaction], list[FinTransaction], int]:
-    """Операции под новым номером: чья это прежняя строка. Содержание то же и день не дальше соседнего. Сначала по точному
-    времени и счету второй стороны, потом все, что друг другу подходит (ночью время могло сдвинуться, но другой счет это
-    другая операция). Возвращает пары, строки, которые без угадывания не раздать, и число операций, ждущих человека."""
+    """Операции под новым номером: чья это прежняя строка. Содержание то же и день не дальше соседнего. Сначала по
+    точному времени и счету второй стороны, потом все, что друг другу подходит (ночью время могло сдвинуться, но другой
+    счет это другая операция). Возвращает пары, строки, которые без угадывания не раздать, и число операций, ждущих человека."""
     pairs: dict[str, FinTransaction] = {}
     doubtful: list[FinTransaction] = []
     waiting: set[str] = set()
@@ -447,7 +448,8 @@ def _reconcile(db: Session, fin: FinAccount, ops: dict[str, Operation], disputed
     tx = FinTransaction
     window = tx.occurred_on >= start
     rows = {t.dedup_key: t for t in db.scalars(
-        select(tx).where(tx.account_id == fin.id, tx.is_manual.is_(False), tx.dedup_key.not_like("del:%"), or_(tx.dedup_key.in_(ops), window))
+        select(tx).where(tx.account_id == fin.id, tx.is_manual.is_(False), tx.dedup_key.not_like("del:%"),
+                          or_(tx.dedup_key.in_(ops), window))
         .order_by(tx.id).with_for_update().execution_options(populate_existing=True))}
     # и удаленные: номер мог смениться, пока операции не было. Строку со спорной суммой не трогаем
     spare = [t for key, t in rows.items() if key not in ops and (t.bank_ref, t.direction) not in disputed]
@@ -455,7 +457,7 @@ def _reconcile(db: Session, fin: FinAccount, ops: dict[str, Operation], disputed
     transfers = set(db.scalars(select(FinCategory.id).where(FinCategory.direction == "transfer")))
     taken = {t.id for t in pairs.values()}
     lost = [t for t in spare if t.deleted_at is None and t.id not in taken]
-    counts = Counter(added=0, removed=0, doubtful=waiting)
+    counts = Counter(added=0, removed=0, doubtful=waiting, to_check=0)
     for key, op in ops.items():
         row = rows.get(key) or pairs.get(key)
         if row is None:
@@ -469,7 +471,9 @@ def _reconcile(db: Session, fin: FinAccount, ops: dict[str, Operation], disputed
         row.party_key = _party_key(op.party_account) or was
         for name, value in _fields(op).items():
             setattr(row, name, value)
+        flagged = row.needs_check
         _retag(row, op, own, was, transfer, transfers)
+        counts["to_check"] += row.needs_check and not flagged
     edge = start if start == LEDGER_FROM else start + EDGE
     numbers = {(op.operation_id[:120], op.direction) for op in ops.values()}
     # тот же номер пришел с другой суммой: прежняя неверна, в какой бы день окна она ни стояла

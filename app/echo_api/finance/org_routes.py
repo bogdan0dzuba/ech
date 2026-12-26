@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, domain_moves
+from echo_api import access, domain_moves, hidden_projects
 from echo_api.admin_routes import Admin, require_admin
 from echo_api.database import get_db
 from echo_api.finance import commerce, payments
@@ -47,6 +47,16 @@ def _label(raw: str) -> str:
     return label
 
 
+def _secret(db: Session) -> set[uuid.UUID]:
+    """Организации, где были только скрытые от этого сотрудника проекты: название назвало бы их владельца."""
+    hidden = hidden_projects.of(db)
+    if not hidden:
+        return set()
+    links = select(OrganizationLink.organization_id).distinct()
+    return set(db.scalars(links.where(OrganizationLink.client_id.in_(hidden)), execution_options=hidden_projects.SEE)
+               ) - set(db.scalars(links))
+
+
 def _view(db: Session) -> dict:
     """Состав и ежемесячные суммы на сегодня. Цена без договора и не указанная цена различаются через active."""
     today = payments.today()
@@ -71,7 +81,8 @@ def _view(db: Session) -> dict:
                  "version": str(versions[str(org.id)]) if str(org.id) in versions else None,
                  "sites": 0, "covered_today": 0,
                  "mrr_minor": None, "price_missing": 0}
-        for org in db.scalars(select(Organization).order_by(Organization.label_key, Organization.id))
+        for org in db.scalars(select(Organization).where(Organization.id.not_in(_secret(db)))
+                              .order_by(Organization.label_key, Organization.id))
     }
     current = {link.client_id: link for link in links if link.ended_at is None}
     projects = []
@@ -129,7 +140,7 @@ def rename(organization_id: uuid.UUID, body: RenameIn, admin: Admin = Depends(re
     """Переименование без изменения связи проектов; журнал не содержит метку."""
     group = db.scalar(select(Organization).where(Organization.id == organization_id).with_for_update()
                       .execution_options(populate_existing=True))
-    if group is None:
+    if group is None or group.id in _secret(db):
         raise HTTPException(404, "organization_not_found")
     version = db.scalar(select(func.max(PlatformAuditLog.id)).where(
         PlatformAuditLog.object_id == str(group.id),
@@ -170,7 +181,7 @@ def assign(client_id: uuid.UUID, body: LinkIn, admin: Admin = Depends(require_fi
     target = body.organization_id
     if target == (previous.organization_id if previous else None):
         raise HTTPException(409, "organization_unchanged")
-    if target is not None and db.get(Organization, target) is None:
+    if target is not None and (db.get(Organization, target) is None or target in _secret(db)):
         raise HTTPException(404, "organization_not_found")
     at = now()
     if previous:

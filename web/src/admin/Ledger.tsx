@@ -497,9 +497,10 @@ export function Income() {
                   </tr>
                 </thead>
                 <tbody>
-                  {c.rows.map((row) => (
-                    <tr key={row.client_id ?? "none"}>
-                      <td><Link to={ledgerLink({ client_id: row.client_id ?? "none", direction: "in", date_from: from, date_to: to })}>{row.client_name || "клиент без имени"}</Link></td>
+                  {c.rows.map((row, i) => (
+                    <tr key={row.client_id ?? `hidden-${i}`}>
+                      {/* скрытый проект приходит без номера: отбор по нему сотруднику закрыт */}
+                      <td>{row.client_id ? <Link to={ledgerLink({ client_id: row.client_id, direction: "in", date_from: from, date_to: to })}>{row.client_name || "клиент без имени"}</Link> : row.client_name}</td>
                       {row.months.map((v, i) => <td key={i} className="nowrap">{v ? fmtMoney(v, c.currency) : "—"}</td>)}
                       <td className="nowrap"><strong>{fmtMoney(row.total_minor, c.currency)}</strong></td>
                       <td>{row.count}</td>

@@ -19,7 +19,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api import access, crypto
+from echo_api import access, crypto, hidden_projects
 from echo_api.config import Settings
 from echo_api.models import AppUser, AuditReport, PlatformSetting, now
 
@@ -304,7 +304,8 @@ def erase_by_contact(db: Session, actor: AppUser, kind: str, value: str, receive
             .order_by(AuditReport.id).limit(SCAN_BATCH))
         if last is not None:
             q = q.where(AuditReport.id > last)
-        batch = db.execute(q).all()
+        # отзыв согласия действует и на заявку скрытого проекта: иначе контакт остался бы, а ответ был бы об успехе
+        batch = db.execute(q, execution_options=hidden_projects.SEE).all()
         if not batch:
             break
         for rid, enc in batch:
@@ -324,7 +325,7 @@ def erase_by_contact(db: Session, actor: AppUser, kind: str, value: str, receive
             break
     for rid in matched:  # удаление под блокировкой строки с повторной сверкой: заявку могли заменить за время просмотра
         row = db.scalar(select(AuditReport).where(AuditReport.id == rid).with_for_update()
-                        .execution_options(populate_existing=True))
+                        .execution_options(populate_existing=True, **hidden_projects.SEE))
         if row is None or row.contact_enc is None:
             continue
         try:

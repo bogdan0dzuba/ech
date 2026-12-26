@@ -1,8 +1,11 @@
 """Проект, скрытый от остальных администраторов (Issue #1671): его видит только суперадмин.
 
 Скрывать по списку экранов ненадежно: новый экран забыли бы. Поэтому правило стоит в одном месте. `hide` вызывает общая
-проверка входа в админку; после нее каждый запрос к базе в этом обращении сам пропускает и строку клиента, и все строки,
-которые ему принадлежат. Для сотрудника такой проект неотличим от несуществующего: 404 по прямому адресу, нет в списках,
+проверка входа в админку; после нее каждый запрос чтения в этом обращении сам пропускает и строку клиента, и все строки
+с его номером. Чего правило не видит, закрыто на месте: организация и связь в журнале без номера в столбце, а запрос к
+самой таблице (`Client.__table__`) в маршрутах сотрудника не нужен.
+
+Для сотрудника такой проект неотличим от несуществующего: 404 по прямому адресу, нет в списках,
 поиске, счетчиках и журнале.
 
 Операции банка не пропускаем: без них не сошлись бы остаток и обороты. Там вместо имени клиента `MASK`.
@@ -16,17 +19,19 @@ import uuid
 from functools import lru_cache
 
 from fastapi import HTTPException, Request
-from sqlalchemy import String, and_, cast, event, or_, select, true
-from sqlalchemy.orm import Session, with_loader_criteria
+from sqlalchemy import String, and_, cast, event, func, or_, select, true
+from sqlalchemy.orm import Session, aliased, with_loader_criteria
 
+from echo_api.blog import OWN_DOMAIN
 from echo_api.database import Base
 from echo_api.domain_names import display_domain
-from echo_api.models import AppUser, Client, PlatformAuditLog, Site
+from echo_api.models import AppUser, AuditReport, Client, PlatformAuditLog, Site
 
 KEY = "hidden_projects"
 MASK = "Скрытый проект"
 SEE = {"see_hidden": True}  # execution_options запроса, которому правило не нужно
-KEPT = {"FinTransaction"}
+# операции нужны для остатка; без события связи заявка выглядела бы свободной, поэтому прячем ее целиком (_linked_leads)
+KEPT = {"FinTransaction", "SalesEvent"}
 
 
 def ids(db: Session) -> frozenset[uuid.UUID]:
@@ -46,10 +51,20 @@ def _owned(name: str) -> tuple:
                  if m.class_.__name__ not in KEPT and name in m.columns)
 
 
+def _linked_leads(gone: list):
+    """Заявки, которые сотрудник связал с этими проектами: номера проекта в самой заявке нет, он в последнем событии."""
+    from echo_api.sales import SalesEvent  # на уровне модуля был бы цикл
+
+    event, later = aliased(SalesEvent), aliased(SalesEvent)
+    last = select(func.max(later.id)).where(later.report_id == event.report_id).scalar_subquery()
+    return select(event.report_id).where(event.client_id.in_(gone), event.id == last)
+
+
 def _criteria(hidden: frozenset) -> list:
     """Условия задают функции: им передают и псевдоним таблицы, готовое выражение ссылалось бы на саму таблицу."""
     gone = sorted(hidden)
-    rules = [((Client,), lambda cls: cls.id.not_in(gone))]
+    rules = [((Client,), lambda cls: cls.id.not_in(gone)),
+             ((AuditReport,), lambda cls: cls.id.not_in(_linked_leads(gone)))]
     rules += [(_owned("client_id"), lambda cls: or_(cls.client_id.is_(None), cls.client_id.not_in(gone))),
               (_owned("invited_client_id"),
                lambda cls: or_(cls.invited_client_id.is_(None), cls.invited_client_id.not_in(gone)))]
@@ -94,14 +109,19 @@ def unnamed_in_log(db: Session):
 
 def masker(db: Session):
     """Замена имени папки, названия и адреса скрытых проектов в тексте для общего чата команды."""
-    names = set()
-    for slug, name, url in db.execute(select(Client.slug, Client.name, Site.url).outerjoin(
-            Site, Site.client_id == Client.id).where(Client.hidden.is_(True)).execution_options(**SEE)):
+    names, kept = set(), {"echo ai", OWN_DOMAIN}
+    for hidden, slug, name, url in db.execute(select(Client.hidden, Client.slug, Client.name, Site.url).outerjoin(
+            Site, Site.client_id == Client.id).execution_options(**SEE)):
         host = re.sub(r"^https?://(www\.)?|[/:?#].*$", "", url or "")
-        names |= {form for n in (slug, name, host, host and display_domain(host)) if n and len(n) > 2
-                  for form in (n, html.escape(n, quote=True))}
+        forms = {n.casefold() for n in (slug, name, host, host and display_domain(host)) if n and len(n) > 2}
+        if hidden:
+            names |= forms
+        else:
+            kept |= forms  # так зовут и видимого клиента: сообщение о нем должно остаться понятным
+    names = {form for n in names - kept for form in (n, html.escape(n, quote=True))}
     if not names:
         return lambda text: text
     longest = sorted(names, key=len, reverse=True)
-    found = re.compile("|".join(rf"(?<![\w-]){re.escape(n)}(?![\w-])" for n in longest), re.I)
+    # папка «shop» не часть чужого адреса shop.com
+    found = re.compile("|".join(rf"(?<![\w-]){re.escape(n)}(?![\w-]|\.\w)" for n in longest), re.I)
     return lambda text: found.sub(MASK.lower(), text)

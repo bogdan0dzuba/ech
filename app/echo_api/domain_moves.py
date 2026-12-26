@@ -37,6 +37,11 @@ def reservations(db, owner_id, *, exclude=None):
     return list(db.scalars(query))
 
 
+def open_for(db: Session, client_id) -> bool:
+    """Идет ли переход: проект в нем исходный или новый."""
+    return any(str(client_id) in (e.object_id, e.detail.get("client_id")) for e in db.scalars(open_preparations()))
+
+
 def is_unissued(column):
     """SQL-условие для списков. Отмена освобождает домен, но не превращает карточку в действующий сайт."""
     event = aliased(PlatformAuditLog)

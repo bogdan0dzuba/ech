@@ -220,7 +220,7 @@ function Row({ c, rows, stalls, byActivity, onChanged, onArchived, onInvite }: {
       </>}
       after={<>
         {stalls && c.stalls && c.stalls.length > 0 && <Stalls items={c.stalls} name={name} />}
-        {rows.opened(c.id, "marks") && <ClientMarks c={c} name={name} canHide={me.platform_role === "super_admin" && !ours} onChanged={(archived) => (archived === undefined ? onChanged() : onArchived(archived ? { id: c.id, name } : null))} />}
+        {rows.opened(c.id, "marks") && <ClientMarks c={c} name={name} canHide={me.platform_role === "super_admin" && (!ours || c.hidden === true)} onChanged={(archived) => (archived === undefined ? onChanged() : onArchived(archived ? { id: c.id, name } : null))} />}
       </>}>
       <span className="site-name">
         <Link className="cl-name" to={`/admin/clients/${encodeURIComponent(c.id)}`}>{name}</Link>

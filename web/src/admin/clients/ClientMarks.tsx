@@ -8,6 +8,7 @@ import { TEST_TAGS } from "../../ui/SiteTags";
 const REFUSED: Record<string, string> = {
   client_pays: "У клиента действует платный тариф: не убрать в архив и не скрыть. Если это не клиент, сначала поставьте метку.",
   client_shared: "В этом сайте работает команда, скрыть его нельзя.",
+  domain_move_pending: "Идет переход на другой домен. Сначала завершите или отмените его, затем меняйте отметку.",
   client_deleted: "Данные этого клиента удалены, менять здесь нечего.",
 };
 
@@ -38,7 +39,7 @@ export function useClientMarks(onChanged: (archived?: boolean) => void) {
   };
 }
 
-/** Метка «Тест», «Тренировка», «Не клиент», архив и, у суперадмина, «Скрыть» (canHide). Работу сайта не меняют, ничего не удаляют, клиенту не видны. */
+/** Метка «Тест», «Тренировка», «Не клиент», архив и, у суперадмина, «Скрыть» (canHide; снять можно всегда). Работу сайта не меняют, ничего не удаляют, клиенту не видны. */
 export function ClientMarks({ c, name, canHide, onChanged }: { c: AdminClient; name: string; canHide: boolean; onChanged: (archived?: boolean) => void }) {
   const marks = useClientMarks(onChanged);
   const value: "" | "test" | TestTag = c.test ? c.test_tag ?? "test" : "";

@@ -2472,7 +2472,7 @@ GA4: текущий день;
   Что делает: скрывает проект от остальных администраторов или показывает снова (ADMIN.md, экран «Клиенты»).
   Только super_admin.
   `{hidden: true | false}`, ответ `{hidden}`.
-  409 `client_shared` (сайт компании или общий сайт команды), `client_pays` (действует платный тариф, метки нет), `client_deleted`.
+  409 `client_shared` (сайт компании или общий сайт команды), `client_pays` (действует платный тариф, метки нет), `client_deleted`, `domain_move_pending`.
   `hidden: true` в строках `GET /api/admin/clients`, `GET /api/projects` и `GET /api/me` приходит только super_admin.
   PR: __PR__
 - **GET, POST /api/admin/clients/{client_id}/handoff**

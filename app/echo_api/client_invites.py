@@ -27,7 +27,7 @@ from sqlalchemy import String, cast, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, mail
+from echo_api import access, hidden_projects, mail
 from echo_api.models import AccessGrant, AppUser, Client, Membership, PlatformAuditLog, ServicePlan, Site, now
 
 KIND = "client_invite"
@@ -248,7 +248,7 @@ def create(db: Session, actor: AppUser, *, email: str, identity: str, company: s
     if access.users_by_identity(db, identity, lock=True):
         raise InviteError("already_registered", 409)
     old = db.scalar(select(AccessGrant).where(AccessGrant.kind == KIND, AccessGrant.identity == identity)
-                    .with_for_update())
+                    .with_for_update().execution_options(**hidden_projects.SEE))
     if old is not None:
         if old.used_at is None and old.expires_at > now():
             raise InviteError("already_invited", 409)

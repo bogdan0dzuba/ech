@@ -437,9 +437,10 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
     if cat is not None and cat.direction != "transfer" and any(t.direction != cat.direction for t in rows):
         db.rollback()
         raise HTTPException(409, "category_direction")
-    if "client_id" in fields and any(
-            t.client_id not in (None, client_id) and (body.only_without_client or t.client_id in hidden_projects.of(db))
-            for t in rows):
+    if any(t.client_id in hidden_projects.of(db) for t in rows):
+        db.rollback()  # заметки и клиента сотрудник не видит и перезаписал бы их вслепую
+        raise HTTPException(409, "transaction_hidden")
+    if "client_id" in fields and body.only_without_client and any(t.client_id not in (None, client_id) for t in rows):
         db.rollback()
         raise HTTPException(409, "client_already_set")
     if "client_id" in fields:

@@ -1011,12 +1011,14 @@ describe("Клиенты: отборы одного списка", () => {
     await waitFor(() => expect(document.querySelector(".site-tags")?.textContent).toBe("Скрыт"));
     expect(first.setClientHidden.mock.calls).toEqual([["1", true]]);
     first.unmount();
-    for (const [role, over] of [["admin", {}], ["super_admin", { internal: true }]] as [string, object][]) {
+    for (const [role, over] of [["admin", { hidden: true }], ["super_admin", { internal: true }]] as [string, object][]) {
       const next = show(role, over);
       await screen.findByRole("combobox", { name: "Метка" });
       expect(screen.queryByRole("checkbox", { name: /^Скрыть/ })).toBeNull();
       next.unmount();
     }
+    show("super_admin", { internal: true, hidden: true }); // отметка уже стоит: снять ее можно
+    expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: /^Скрыть/ })).checked).toBe(true);
   });
 
   it("отбор «Архив» есть, только когда в нем кто-то есть или он открыт", async () => {

@@ -155,7 +155,7 @@ export default function ClientCard({ id }: { id: string }) {
         {me?.platform_role === "super_admin" && c.site && !c.row.domain_move && (
           <ProjectHandoff key={id + "|" + c.site.url} id={id} url={c.site.url} onChanged={q.retry} />
         )}
-        <ClientActions row={c.row} name={domain ?? c.name} canRename={c.can_rename_slug} canHide={me?.platform_role === "super_admin" && !c.row.internal} canManageService={me !== null && canSetPlan(me)} onChanged={q.retry} />
+        <ClientActions row={c.row} name={domain ?? c.name} canRename={c.can_rename_slug} canHide={me?.platform_role === "super_admin" && (!c.row.internal || c.row.hidden === true)} canManageService={me !== null && canSetPlan(me)} onChanged={q.retry} />
       </Section>
     </div>
   );

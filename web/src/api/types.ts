@@ -2363,7 +2363,7 @@ export interface DdsReport {
   previous: DdsPrevious | null;
 }
 export interface IncomeRow {
-  /** null: строка «Без клиента». */
+  /** null: строка «Без клиента» или скрытый от сотрудника проект (тогда имя «Скрытый проект»). */
   client_id: string | null;
   client_name: string | null;
   months: number[];

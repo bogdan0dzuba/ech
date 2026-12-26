@@ -219,7 +219,9 @@ def prepare(client_id: uuid.UUID, body: Preparation, admin: Admin = Depends(_fre
     if error := _limit_error(db, owner, url):
         raise HTTPException(409, error)
     # Пока нет Site, фоновый обход не начнется даже после ввода оплаты.
-    target = Client(name=url.removeprefix("https://"), slug=auth_service._new_slug(db))
+    # новая карточка скрытого проекта тоже скрыта: иначе она назвала бы исходный
+    target = Client(name=url.removeprefix("https://"), slug=auth_service._new_slug(db),
+                    hidden=db.scalar(select(Client.hidden).where(Client.id == client_id)))
     db.add(target)
     db.flush()
     access.audit(db, admin.user, PREPARE, target.id, client_id=str(client_id), owner_id=str(owner.id),

@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN
 from notify_support import make_article, make_client, make_user
-from sqlalchemy import select
+from sqlalchemy import select, text
 from test_admin_ai_keys import staff_user
 from test_client_invites import invite
 from test_client_payments import add, boss, cid, petr, stale  # noqa: F401
@@ -462,3 +462,33 @@ def test_same_receipt_on_cancelled_preparation_still_needs_confirmation(boss, so
     assert blocked.status_code == 409 and blocked.json() == {"error": "similar_project_payment"}
     assert boss.post(f"/api/admin/finance/clients/{source}/payments", headers=H,
                      json={**fields, "confirm_other_project": True}).status_code == 200
+
+
+def test_hidden_project_and_its_new_card_stay_together(boss, source, gw, db, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
+    staff = staff_user(gw, db, sections=("clients", "finance"))
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+
+    def ids():
+        r = staff.get("/api/admin/clients")
+        assert r.status_code == 200, r.text
+        return {x["id"] for x in r.json()["items"]}
+
+    def put(cid, value):
+        return boss.post(f"/api/admin/clients/{cid}/hidden", json={"hidden": value}, headers=H)
+
+    client = db.get(Client, source)
+    client.test = True
+    db.commit()
+    assert put(source, True).status_code == 200
+    card = prepare(boss, source)["id"]
+    assert not {str(source), card} & ids()
+    for side in (source, card):
+        assert put(side, True).json() == {"hidden": True}  # ничего не меняет
+        assert put(side, False).json() == {"error": "domain_move_pending"}
+    db.execute(text("UPDATE client SET hidden = false"))
+    db.commit()
+    assert {str(source), card} <= ids()
+    for side in (source, card):
+        assert put(side, True).json() == {"error": "domain_move_pending"}
+    assert staff.get(path(source)).json()["pending"]["id"] == card

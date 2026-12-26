@@ -157,12 +157,14 @@ describe("Финансы (админка)", () => {
       listPaymentClients: vi.fn().mockResolvedValue({ items: [] }),
       getIncome: vi.fn().mockResolvedValue({
         year: 2026, today: "2026-12-14", accounts: [{ id: "a1", name: "Расчетный", currency: "RUB", coverage: { ...cov, state: "full", gaps: [] }, last_statement: "2026-12-13", sources: [{ id: "i1", filename: "год.csv", period_from: "2026-01-01", period_to: "2026-12-13", rows_error: 0 }] }],
-        currencies: [{ currency: "RUB", rows: [{ client_id: "c1", client_name: "ВентПром", months: months(2, 30000), total_minor: 30000, count: 2, last_on: "2026-03-01" }],
+        currencies: [{ currency: "RUB", rows: [{ client_id: "c1", client_name: "ВентПром", months: months(2, 30000), total_minor: 30000, count: 2, last_on: "2026-03-01" },
+          { client_id: null, client_name: "Скрытый проект", months: months(2, 0), total_minor: 0, count: 1, last_on: "2026-03-01" }],
           unlabeled: { client_id: null, client_name: null, months: months(2, 10000), total_minor: 10000, count: 1, last_on: "2026-03-02" }, months: months(2, 40000), total_minor: 40000, unlabeled_minor: 10000 }],
       }),
     });
     expect(await screen.findByText(/Без клиента: 100,00 ₽ \(25,0 % всех поступлений\)/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "ВентПром" })).toBeTruthy();
+    expect(screen.getByText("Скрытый проект").closest("a")).toBeNull(); // без номера ссылка увела бы к чужим приходам
     expect(screen.getByRole("link", { name: "Расчетный" }).getAttribute("href")).toBe("/admin/finance/transactions?account_id=a1&date_from=2026-01-01&date_to=2026-12-31"); // источник цифр
     expect(screen.queryByRole("link", { name: "год.csv" })).toBeNull(); // не стена выписок
     expect(screen.getByRole("link", { name: "Без клиента" }).getAttribute("href")).toContain("client_id=none");

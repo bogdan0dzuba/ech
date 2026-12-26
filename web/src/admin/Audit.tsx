@@ -109,6 +109,8 @@ export const ACTION_LABEL: Record<string, string> = {
   "publication.decision": "Принято решение по публикации",
   "publication.retry": "Повторена публикация",
   "publication.revisions_export": "Выгружены правки статей",
+  "receipt.assign": "Поступление привязано к клиенту",
+  "receipt.undo": "Отменена привязка поступления",
   "repo.format": "Изменен формат статей репозитория",
   "repo.format_suggest": "Предложен формат статей репозитория",
   "repo_blob.decision": "Принято решение по файлу репозитория",
@@ -195,12 +197,13 @@ const DETAIL_LABEL: Record<string, string> = {
   reason: "причина", source: "откуда", status: "состояние", error: "ошибка", method: "способ", failures: "неверных попыток", minutes: "минут",
   sessions_ended: "закрыто сессий", login_restored: "вход включен снова", totp_removed: "приложение снято", replaced: "замена прежнего", recovery_left: "осталось кодов",
   mail_status: "письмо", mail_attempted: "отправляли письмо", accounts: "счетов", picked: "выбрано", on: "включено", test: "тестовый", internal: "наш сайт",
+  entered_before: "была внесена вручную", other_project_confirmed: "похожая оплата другого сайта подтверждена", transaction_id: "номер операции",
   rows: "строк", rows_new: "новых строк", rows_removed: "удалено строк", errors: "ошибок", count: "количество", company: "компания", site: "сайт", plan: "тариф",
   key_changed: "ключ заменен", is_primary: "основной", was_primary: "был основным", bot: "бот", ok: "успешно", version: "версия", package: "номер тарифа", outcome: "решение", decision: "решение", min_share: "нужная доля в поиске",
   client: "номер клиента", client_id: "номер клиента", topics: "тем", files: "файлы", articles_per_month: "статей в месяц", system: "нейросеть", direction: "куда изменен", route: "страница", enabled: "включено", webhook_deleted: "связь с Telegram снята",
 };
 const SECTION_VALUE: Record<string, string> = {
-  clients: "клиенты", articles: "статьи", ai_keys: "ключи ИИ", service_packages: "тарифы и автопубликация", tariffs: "создание тарифов", finance: "ДДС и финансы", finance_view: "прибыль и счет Echo AI", api: "API и интеграции",
+  clients: "клиенты", articles: "статьи", ai_keys: "ключи ИИ", service_packages: "тарифы и автопубликация", tariffs: "создание тарифов", finance: "ДДС и финансы", finance_view: "прибыль и счет Echo AI", receipts: "поступления", api: "API и интеграции",
   audit: "журнал действий", leads: "заявки аудита", settings: "настройки платформы", team: "команда",
 };
 const LEAD_VALUE: Record<string, string> = { new: "новая", in_work: "в работе", done: "обработана" };

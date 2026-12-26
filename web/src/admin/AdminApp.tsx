@@ -21,6 +21,7 @@ import FinanceClients from "./FinanceClients";
 import { FINANCE_VIEW_PATH, FinanceViewAccount, FinanceViewProfit } from "./FinanceView";
 import FinanceMore, { FINANCE_MORE, FINANCE_MORE_PATH } from "./FinanceMore";
 import Payments, { Reconciliation } from "./Payments";
+import Receipts, { RECEIPTS_PATH } from "./Receipts";
 import { Tariffs } from "./ServicePackage";
 import Team from "./Team";
 import { Security, TotpGate } from "./Totp";
@@ -91,20 +92,23 @@ const FINANCE_TABS = [
   { to: "/admin/finance/tariffs", label: "Тарифы" },
 ];
 
-/** «Финансы» с вкладками. Без раздела «finance» открыты только просмотр прибыли и счета и список тарифов, у кого есть на них право. Данные решает сервер на каждом запросе. */
+/** «Финансы» с вкладками. Без раздела «finance» открыты только просмотр прибыли и счета, поступления и список тарифов, у кого есть на них право. Данные решает сервер на каждом запросе. */
 function Finance() {
   const me = useMe();
   const path = useLocation().pathname;
   // у просмотра свои заголовок, вкладки и месяц
   if (path === FINANCE_VIEW_PATH || path.startsWith(`${FINANCE_VIEW_PATH}/`))
     return hasSection(me, "finance") || hasSection(me, "finance_view") ? <Outlet /> : <SectionClosedNotice />;
-  if (!hasSection(me, "finance"))
-    return canEditTariffs(me) && /^\/admin\/finance\/tariffs\/?$/.test(path) ? (
+  if (!hasSection(me, "finance")) {
+    const at = path.replace(/\/$/, "");
+    const title = canEditTariffs(me) && at === "/admin/finance/tariffs" ? "Тарифы" : hasSection(me, "receipts") && at === RECEIPTS_PATH ? "Поступления без клиента" : null;
+    return title ? (
       <div className="stack-lg">
-        <PageHead title="Тарифы" />
+        <PageHead title={title} />
         <InTabs.Provider value={true}><Outlet /></InTabs.Provider>
       </div>
     ) : <SectionClosedNotice />;
+  }
   const extra = FINANCE_MORE.find((it) => path.startsWith(it.to));
   const tab = (on: boolean) => (on ? { className: "active", "aria-current": "page" as const } : {});
   return (
@@ -217,6 +221,7 @@ export default function AdminApp() {
         <Route path="reconciliation" element={<Reconciliation />} />
         <Route path="view" element={<FinanceViewProfit />} />
         <Route path="view/account" element={<FinanceViewAccount />} />
+        <Route path="receipts" element={<Receipts />} />
         <Route path="tariffs" element={<Tariffs />} />
         <Route path="*" element={<Navigate to="/admin/finance" replace />} />
       </Route>

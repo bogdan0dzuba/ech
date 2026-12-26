@@ -2492,6 +2492,16 @@ GA4: текущий день;
   Нет данных это null, а не ноль.
   400 `invalid_month` (не месяц или будущий), 409 `account_not_chosen` (в настройках банка не сохранен выбор одного счета).
   PR: 1683
+- **GET /api/admin/finance/receipts, POST /api/admin/finance/receipts/{transaction_id}/assign, POST /api/admin/finance/receipts/{transaction_id}/undo**
+  Что делает: приходы без клиента, раздел `receipts` или «finance»; `undo` только super_admin.
+  `GET`: `{account, today, total, read_at, read_failed, items: [{id, day, amount_minor, currency, payer, purpose, suggestion: {client_id, by: "site" | "payer"} | null}], clients: [{id, name, site_url, next_from, awaits_first_article, price_minor?}], recent?}`;
+  `price_minor` только у кого открыты `service_packages`, `tariffs` или «finance», `recent` только у super_admin.
+  `assign`: `{client_id, period_from, period_to, confirm_other_payment?, confirm_other_project?}`, ответ `{id, client_name, period_from, period_to}`.
+  Клиент, период и статья «Оплата от клиента» пишутся одной транзакцией.
+  409 `period_overlap` с `overlaps: [{period_from, period_to, same_money}]` (`same_money`: та же сумма внесена вручную и не связана с выпиской;
+  повтор с ее датами связывает платеж с ней), 409 `same_money_entered` с такими же `overlaps` (период свободен, но ту же сумму внесли вручную не дальше 14 дней;
+  другие деньги: `confirm_other_payment`), 409 `similar_project_payment`, 409 `receipt_not_open`, 409 `receipt_not_linked`, 409 `account_not_chosen`, 404 `client_not_found`, 404 `transaction_not_found` (номер не UUID), 400 `invalid_period`, 403 `reauth_required`.
+  PR: 1684
 - **GET /api/admin/finance/profitability, POST /api/admin/finance/costs, POST /api/admin/finance/costs/{cost_id}/void**
   Что делает: Оценка прибыльности, учет и отмена расхода. Раздел «Финансы».
   PR: 1052

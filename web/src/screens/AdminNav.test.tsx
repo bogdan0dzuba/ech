@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Engine, Me } from "../api/types";
 import { RequireAuth, SessionProvider } from "../auth/session";
-import Layout from "./Layout";
+import Layout, { ADMIN_NAV } from "./Layout";
 
 const me = (role: Me["platform_role"], sections: string[] = []): Me => ({
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -64,6 +64,15 @@ describe("пункт «Ключи ИИ» в меню", () => {
     // технические экраны клиенту в меню не показываются (решение 134): группа «Работа по сайту» только у команды
     expect(screen.queryByRole("group", { name: /Работа по сайту/ })).toBeNull();
     expect(screen.queryByRole("link", { name: "Здоровье сайта" })).toBeNull();
+  });
+
+  it("каждый пункт управления нарисован у того, кому он открыт", async () => {
+    // меню рисуется по группам: пункт без группы не появится ни у кого (приемка PR 1684)
+    for (const item of ADMIN_NAV) {
+      await show(item.superOnly ? "super_admin" : "admin", item.section ? [item.section] : [], undefined, "/admin/clients");
+      expect(document.querySelector(`.v10-admin-nav a[href="${item.to}"]`)?.textContent, item.to).toBe(item.label);
+      cleanup();
+    }
   });
 
   it("«Тарифы» стоят в меню у того, кто их создает без «Финансов»", async () => {

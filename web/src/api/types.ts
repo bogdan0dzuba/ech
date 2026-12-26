@@ -1,3 +1,4 @@
+import type { ReceiptAssign, ReceiptAssigned, ReceiptOverlap, ReceiptQueue } from "../admin/receiptTypes";
 import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
 import type { SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
 
@@ -4339,6 +4340,12 @@ export interface Api {
   getFinanceViewProfit(month: string): Promise<FinanceViewProfit>;
   /** 409 account_not_chosen: в настройках банка выбран не один счет. */
   getFinanceViewAccount(month: string): Promise<FinanceViewAccount>;
+  /** Приходы без клиента: раздел «receipts» или «finance». 409 account_not_chosen, как у движения по счету. */
+  getReceipts(): Promise<ReceiptQueue>;
+  /** Клиент и оплаченный период одной записью. 409 period_overlap и same_money_entered (в data.overlaps даты), similar_project_payment, receipt_not_open. */
+  assignReceipt(id: string, input: ReceiptAssign): Promise<ReceiptAssigned>;
+  /** Только суперадмин: отметка об оплате снимается, поступление возвращается в очередь. */
+  undoReceipt(id: string): Promise<{ id: string }>;
   recordSiteCost(body: CostInput): Promise<{ id: string }>;
   voidSiteCost(id: string): Promise<{ id: string }>;
   getSales(q?: SalesQuery): Promise<SalesIndex>;
@@ -5050,6 +5057,8 @@ export interface Api {
 
 /** Дополнительные числа из тела ошибки: bad_code несет attempts_left, rate_limited несет retry_after (секунды). */
 export interface ApiErrorData {
+  /** Поступление: оплаты, с которыми пересекся период (Issue #1671). */
+  overlaps?: ReceiptOverlap[];
   /** Вид непонятного ответа банка: имена полей без значений (Issue #1595). */
   shape?: string;
   attempts_left?: number;

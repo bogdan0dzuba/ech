@@ -53,6 +53,7 @@ const card = (row: ReturnType<typeof item>, over = {}) => ({
 // блок «Заявки на удаление данных» (Issue #195) живет в той же странице: пустой список, чтобы не мешать остальным проверкам
 const noDeletions = {
   listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], limit: 200 }),
+  getReceipts: vi.fn().mockResolvedValue({ account: "ECHO AI", today: "2026-12-19", total: 0, items: [], clients: [] }),
   listClientInvites: vi.fn().mockResolvedValue({ items: [] }),
   listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [] }),
   sitesOverview: vi.fn().mockResolvedValue([]),

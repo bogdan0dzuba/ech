@@ -3986,9 +3986,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown; brief_value?: unknown; draft_value?: unknown; new_items?: unknown; last_run_at?: unknown; shape?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown; brief_value?: unknown; draft_value?: unknown; new_items?: unknown; last_run_at?: unknown; shape?: unknown; overlaps?: unknown };
         if (typeof j.error === "string") code = j.error;
         if (typeof j.code === "string" && /^[a-z0-9_]{1,40}$/.test(j.code)) data.detail = j.code;
+        if (Array.isArray(j.overlaps)) data.overlaps = j.overlaps.filter(isRec).filter((x) => isoDay(x.period_from) && isoDay(x.period_to))
+          .map((x) => ({ period_from: String(x.period_from), period_to: String(x.period_to), same_money: x.same_money === true }));
         if (typeof j.shape === "string") data.shape = j.shape.slice(0, 1500);
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
         if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));
@@ -4601,6 +4603,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getProfitability: (month, byArticles) => must("GET", "/api/admin/finance/profitability?month=" + encodeURIComponent(month) + "&by_articles=" + byArticles),
     getFinanceViewProfit: (month) => must("GET", "/api/admin/finance/view/profit?month=" + encodeURIComponent(month)),
     getFinanceViewAccount: (month) => must("GET", "/api/admin/finance/view/account?month=" + encodeURIComponent(month)),
+    getReceipts: () => must("GET", "/api/admin/finance/receipts"),
+    assignReceipt: (id, body) => must("POST", "/api/admin/finance/receipts/" + encodeURIComponent(id) + "/assign", body),
+    undoReceipt: (id) => must("POST", "/api/admin/finance/receipts/" + encodeURIComponent(id) + "/undo", {}),
     recordSiteCost: (body) => must("POST", "/api/admin/finance/costs", body),
     voidSiteCost: (id) => must("POST", "/api/admin/finance/costs/" + encodeURIComponent(id) + "/void", {}),
     listLeadAttribution: () => must("GET", "/api/admin/finance/lead-credit"),

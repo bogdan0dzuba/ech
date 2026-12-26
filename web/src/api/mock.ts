@@ -16,6 +16,7 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import type { ReceiptAssigned, ReceiptItem } from "../admin/receiptTypes";
 import { expectedSite } from "../expectedSite";
 import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
 import { VK_CONSENT_VERSION } from "../vkChannel";
@@ -442,6 +443,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "tariffs", label: "Создание тарифов", hint: "Список тарифов: добавить, изменить цену и условия, убрать в архив", default_for_admin: false, grantable: true },
   { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
   { key: "finance_view", label: "Прибыль и счет Echo AI", hint: "Прибыль по клиентам и движение по счету Echo AI, только просмотр. Видны расходы и вывод владельцу", default_for_admin: false, grantable: true },
+  { key: "receipts", label: "Поступления", hint: "Приходы на счет Echo AI без клиента: указать, чей платеж, и отметить оплаченный период. Видны плательщик, назначение и все клиенты: сайт, первый неоплаченный день, при совпадении периодов даты прежних оплат. Расходов, остатка и прибыли нет", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
   { key: "leads", label: "Заявки аудита", hint: "Контакты бесплатного аудита: показ, статус, удаление", default_for_admin: false, grantable: true },
@@ -1912,6 +1914,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     if (state.reauth) throw new ApiRequestError("reauth_required", 403);
   };
   const demoFin = demoFinance();
+  const demoReceipts: (ReceiptItem & { bound?: Omit<ReceiptAssigned, "id"> })[] = [
+    { id: "r1", day: DEMO_TODAY, amount_minor: 3_600_000, currency: "RUB", payer: "ООО «Демо Вентиляция»", purpose: "По счету № 104 за ведение ventprom.example", suggestion: { client_id: "c2", by: "site" } },
+    { id: "r2", day: DEMO_TODAY, amount_minor: 3_000_000, currency: "RUB", payer: "ООО «Демо Сад»", purpose: "Предоплата по счету № 103", suggestion: null },
+  ];
   /** Упрощенный расчет для демо: самый поздний действующий период. Настоящий расчет делает сервер. */
   const demoState = (clientId: string): PaymentState => {
     const live = demoFin.payments.filter((p) => p.client_id === clientId && !p.voided_at).sort((a, b) => a.period_to.localeCompare(b.period_to));
@@ -4442,6 +4448,31 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return { month, today: DEMO_TODAY, account: { name: "ECHO AI, …4821", currency: "RUB", read_at: DEMO_TODAY + "T12:00:00+03:00" }, complete: true, foreign_rows: 0, mismatch: false,
         opening: { amount_minor: 5_400_000, reason: null }, closing: { amount_minor: 6_700_000, reason: null }, in_minor: 3_600_000, out_minor: 2_300_000,
         lines: [line("07", "out", 500_000, "Не размечено", null), line("05", "in", 3_600_000, "ВентПром (демо)", "Оплата от клиента"), line("02", "out", 800_000, "ООО Хостинг (демо)", "Хостинг и домены"), line(null, "out", 1_000_000, "Вывод владельцу", null)] };
+    },
+    async getReceipts() {
+      needSuper();
+      const open = demoReceipts.filter((x) => !x.bound);
+      return { account: "ECHO AI, …4821", today: DEMO_TODAY, read_at: DEMO_TODAY + "T12:00:00+03:00", read_failed: false, total: open.length, items: open.map(({ bound: _, ...x }) => x),
+        clients: [
+          { id: "c2", name: "ВентПром (демо)", site_url: "https://ventprom.example", next_from: DEMO_TODAY, awaits_first_article: false, price_minor: 3_600_000 },
+          { id: "c4", name: "Цветы (демо)", site_url: "https://c4.example", next_from: DEMO_TODAY, awaits_first_article: true, price_minor: 3_000_000 },
+        ],
+        recent: demoReceipts.flatMap(({ bound, id, day, amount_minor, currency }) => (bound ? [{ id, day, amount_minor, currency, ...bound }] : [])) };
+    },
+    async assignReceipt(id, input) {
+      needFresh();
+      const row = demoReceipts.find((x) => x.id === id && !x.bound);
+      if (!row) throw new ApiRequestError("receipt_not_open", 409);
+      const bound = { client_name: input.client_id === "c2" ? "ВентПром (демо)" : "Цветы (демо)", period_from: input.period_from, period_to: input.period_to };
+      row.bound = bound;
+      return { id, ...bound };
+    },
+    async undoReceipt(id) {
+      needFresh();
+      const row = demoReceipts.find((x) => x.id === id && x.bound);
+      if (!row) throw new ApiRequestError("receipt_not_linked", 409);
+      delete row.bound;
+      return { id };
     },
     async recordSiteCost() { throw new ApiRequestError("demo_only", 409); },
     async voidSiteCost() { throw new ApiRequestError("demo_only", 409); },

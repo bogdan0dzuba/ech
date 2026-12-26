@@ -78,7 +78,7 @@ def profit(month: str = Query("", max_length=7), admin: Admin = Depends(require_
             "shared_incomplete": any(e["client_id"] is None and e["state"] == "conflict" for e in report["entries"])}
 
 
-def _account(db: Session) -> FinAccount:
+def chosen_account(db: Session) -> FinAccount:
     """Единственный счет, который владелец выбрал сам. Иначе 409: лишний счет показать хуже, чем не показать ничего.
     Без сохраненного выбора (only пусто) ведутся все счета: новый токен привел бы сюда чужой счет. Считаем сам выбор, а
     не то, что от него осталось в банке: выбрал два, один пропал, значит единственным второй никто не называл."""
@@ -124,7 +124,7 @@ def movement(month: str = Query("", max_length=7), admin: Admin = Depends(requir
              db: Session = Depends(get_db)):
     """Движение по счету Echo AI за месяц: остатки, поступило, списано и строки."""
     period, today = _month(month)
-    account = _account(db)
+    account = chosen_account(db)
     statements = reports.statements(db).get(account.id, [])
     # бывают и завтрашние операции: в остаток на сегодня они не входят
     until = min(period.end, today)

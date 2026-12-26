@@ -243,9 +243,15 @@ def injection(text: str) -> bool:
     return any(rx.search(t) for _kind, rx in INJECTION_MARKERS for t in variants)
 
 
+# Исключение только для конкретного места в географическом контексте.
+_PLACE = re.compile(
+    r"(?i)(?:^|\b(?:in|near|serve|serving)\s+)"
+    r"(?:Austin Texas(?=$|[.,]| and nearby\b)|Marina Bay district\b|Virginia Beach office\b)")
+
+
 def personal(text: str) -> bool:
     """ПДн в строке: pii.kinds с именами и отчествами плюс имена людей латиницей (data.LATIN_PERSON)."""
-    return bool(pii.kinds(text, names=True)) or bool(data.LATIN_PERSON.search(text))
+    return bool(pii.kinds(text, names=True)) or bool(data.LATIN_PERSON.search(_PLACE.sub(" ", text)))
 
 
 def _admit(text, dropped: dict, block=False) -> str | None:

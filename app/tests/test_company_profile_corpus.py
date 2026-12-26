@@ -232,6 +232,7 @@ ALLOWED_HOSTS = {"schema.org", "www.sitemaps.org"}
 
 
 # домен без схемы (realremont.ru, vk.com/...): имя из латиницы с точкой и распространенной зоной в конце
+CYR_HOST = re.compile(r"(?<![\w-])(?:[а-яa-z0-9-]+\.)+(?:рф|рус)(?![\w-])", re.I)
 BARE_HOST = re.compile(r"(?<![\w.@/-])((?:[a-z0-9-]+\.)+([a-z]{2,6}))(?![\w-])")
 ZONES = {"ru", "su", "com", "net", "org", "info", "biz", "pro", "io", "tech", "me", "by", "kz", "ua", "uz", "de", "uk",
          "us", "co", "app", "dev", "site", "online", "shop", "store", "xyz", "ai", "tv", "cc", "eu", "moscow", "spb"}
@@ -249,6 +250,7 @@ def test_contacts_and_hosts_are_fictional(name):
     США только 555-01xx, других стран нет; нет 10 или 12 цифр подряд (ИНН, ОГРН, счета)."""
     for path in _fixture_files(name):
         text = path.read_text(encoding="utf-8")
+        assert not CYR_HOST.search(text), path
         for host in EMAIL.findall(text):
             assert host.endswith(".example"), (path, host)
         for host in URL.findall(text):
@@ -314,3 +316,10 @@ def test_unavailable_variants_behave_as_described(variant, check):
     site = corpus.load("unavailable", variant)
     out = _crawl(site)
     assert check(out, site), out
+
+
+def test_cyrillic_domains_and_unknown_site():
+    for host in ("ремонт-квартир.рф", "САЙТ.РУС", "test.рф"):
+        assert CYR_HOST.search("Адрес " + host + ".")
+    with pytest.raises(ValueError):
+        corpus.load("../example")

@@ -6,6 +6,7 @@ import hashlib
 import threading
 import time
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -988,7 +989,7 @@ def test_wordpress_channel_passes_payload_and_reconcile_time():
 
     class Stub:
         def publish(self, payload):
-            calls.append(("publish", payload.key, payload.slug, payload.html))
+            calls.append(("publish", payload.key, payload.slug, payload.html, payload.excerpt))
             return Published("7", "https://kuhni.ru/kak-vybrat/", "publish")
 
         def reconcile(self, key, slug, *, attempt_started_at, now):
@@ -999,12 +1000,12 @@ def test_wordpress_channel_passes_payload_and_reconcile_time():
             calls.append(("close",))
 
     ch = WordPressChannel(Stub(), "https://www.Kuhni.ru/")
-    item = _out()
+    item = replace(_out(), description=' Тег <title> & "заголовок" ')
     assert ch.target() == "wordpress:www.kuhni.ru" and ch.auto_reconcile and ch.ready() == ""
     assert ch.publish(item).external_id == "7"
     ch.reconcile(item, attempt_started_at=T0, now=T0 + timedelta(minutes=11))
     ch.close()
-    assert calls[0] == ("publish", item.key, "kak-vybrat", "<p>x</p>")
+    assert calls[0] == ("publish", item.key, "kak-vybrat", "<p>x</p>", 'Тег &lt;title&gt; &amp; "заголовок"')
     assert calls[1] == ("reconcile", item.key, "kak-vybrat", T0, T0 + timedelta(minutes=11)) and calls[2] == ("close",)
 
 

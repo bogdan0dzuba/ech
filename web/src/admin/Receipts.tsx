@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import { useMe } from "../auth/session";
 import { hasSection } from "../roles";
-import { Banner, EmptyState, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import { Banner, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import AccountNotChosen from "./AccountNotChosen";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
 import { fmtDay, fmtMoney, paymentErrorText, plusMonthsMinusDay } from "./paymentsModel";
@@ -15,6 +17,8 @@ import { REAUTH_TEXT } from "./totpModel";
 
 export const RECEIPTS_PATH = "/admin/finance/receipts";
 const MAX_MONTHS = 36;
+/** Сколько поступлений стоит над списком оплат, остальные на своем экране. */
+const BRIEF = 3;
 const span = (p: { period_from: string; period_to: string }) => `${fmtDay(p.period_from)} – ${fmtDay(p.period_to)}`;
 const site = (url: string | null) => (url ? url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "") : "без сайта");
 
@@ -195,9 +199,11 @@ function Recent({ rows, onUndone }: { rows: NonNullable<ReceiptQueue["recent"]>;
   );
 }
 
-export default function Receipts() {
+/** brief: карточка над списком «Оплат». onChanged: оплата отмечена, список под карточкой пора перечитать.
+ * version: сменился, значит, у клиента поменяли тариф, а с ним цену и период в форме. */
+export default function Receipts({ brief = false, version = 0, onChanged }: { brief?: boolean; version?: number; onChanged?: () => void }) {
   const api = useApi();
-  const q = useAsync(() => api.getReceipts(), [api]);
+  const q = useAsync(() => api.getReceipts(), [api, version]);
   const [last, setLast] = useState<ReceiptQueue | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -207,12 +213,14 @@ export default function Receipts() {
     setOpen(null);
     setNotice(text);
     q.reload();
+    onChanged?.();
   };
   if (q.status === "error") {
+    if (q.error instanceof ApiRequestError && q.error.code === "account_not_chosen")
+      return <AccountNotChosen>Поступления показываем только по одному счету.</AccountNotChosen>;
+    if (brief && (isAdminOnly(q.error) || isSectionClosed(q.error))) return null; // об этом говорит список под карточкой
     if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(q.error)) return <SectionClosedNotice />;
-    if (q.error instanceof ApiRequestError && q.error.code === "account_not_chosen")
-      return <EmptyState title="Счет Echo AI не выбран">Поступления показываем только по одному счету. Владелец выбирает его в «Ключи и боты», «Telegram-бот», «Приходы на счет».</EmptyState>;
     return (
       <div className="stack-lg">
         {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
@@ -220,17 +228,18 @@ export default function Receipts() {
       </div>
     );
   }
-  if (!d) return <LoadingBlock rows={3} label="Загружаем поступления" />;
+  if (!d) return <LoadingBlock rows={brief ? 1 : 3} label="Загружаем поступления" />;
+  const items = brief ? d.items.slice(0, BRIEF) : d.items;
   return (
     <div className="stack-lg">
-      <PageHead title="Поступления без клиента" />
+      {!brief && <PageHead title="Поступления без клиента" />}
       {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
       <section className="card">
-        <div className="panel-title"><h2>Чей это платеж?</h2><span className="small muted">Счет {d.account}</span></div>
+        <div className="panel-title"><h2>{brief ? "Поступления" : "Чей это платеж?"}</h2>{brief ? <Link className="small" to={RECEIPTS_PATH}>{d.total > items.length ? `Все без клиента: ${d.total}` : "Все поступления"}</Link> : <span className="small muted">Счет {d.account}</span>}</div>
         {d.read_failed && <Banner kind="warn">Последнее чтение выписки не удалось: новых поступлений здесь может не быть.</Banner>}
         {d.items.length === 0 ? <p className="muted">{d.read_at ? "Все поступления привязаны к клиентам." : "Выписка по счету еще не прочитана. Поступления появятся после первого чтения."}</p> : (
           <ul className="list fin-link-list">
-            {d.items.map((x) => (
+            {items.map((x) => (
               <li key={x.id} className="fin-link">
                 <span className="fin-more-text"><b>{x.payer || "Плательщик не указан"}, {fmtMoney(x.amount_minor, x.currency)}</b><span className="small muted">{fmtDay(x.day)}{x.purpose && `, ${x.purpose}`}</span></span>
                 {open !== x.id && <button type="button" className="btn sm" aria-label={`Указать клиента: ${x.payer || "без имени"}, ${fmtDay(x.day)}`} onClick={() => { setNotice(null); setOpen(x.id); }}>Указать клиента</button>}
@@ -239,10 +248,10 @@ export default function Receipts() {
             ))}
           </ul>
         )}
-        {d.read_at && <p className="small muted">Выписка прочитана {fmtDateTime(d.read_at)}.</p>}
-        {d.total > d.items.length && <p className="small muted">Показаны последние {d.items.length} из {d.total}.</p>}
+        {!brief && d.read_at && <p className="small muted">Выписка прочитана {fmtDateTime(d.read_at)}.</p>}
+        {!brief && d.total > d.items.length && <p className="small muted">Показаны последние {d.items.length} из {d.total}.</p>}
       </section>
-      {d.recent && <Recent rows={d.recent} onUndone={() => refresh("Привязка отменена, платеж вернулся в очередь.")} />}
+      {!brief && d.recent && <Recent rows={d.recent} onUndone={() => refresh("Привязка отменена, платеж вернулся в очередь.")} />}
     </div>
   );
 }

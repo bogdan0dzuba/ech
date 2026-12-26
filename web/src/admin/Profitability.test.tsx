@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api } from "../api/types";
@@ -21,18 +22,26 @@ const report = (scenario = false): ProfitabilityReport => ({
   subscription_minor: 125, allocated_minor: scenario ? 125 : null, direct_minor: 2000,
 });
 
-function show(over: Partial<Api> = {}) {
+function show(over: Partial<Api> = {}, path = "/") {
   const api = {
     getProfitability: vi.fn(async (_month: string, allocate: boolean) => report(allocate)),
     recordSiteCost: vi.fn().mockResolvedValue({ id: "cost1" }),
     voidSiteCost: vi.fn().mockResolvedValue({ id: "cost1" }),
     ...over,
   };
-  render(<ApiProvider api={api as Api}><Profitability /></ApiProvider>);
+  render(<ApiProvider api={api as Api}><MemoryRouter initialEntries={[path]}><Profitability /></MemoryRouter></ApiProvider>);
   return api;
 }
 
 describe("Прибыльность", () => {
+  it("месяц берется из адреса, чужой и будущий не принимаются", async () => {
+    for (const [path, month] of [["/?month=2026-11", "2026-11"], ["/?month=2999-01", ""], ["/?month=x", ""], ["/", ""]]) {
+      const api = show({}, path);
+      await waitFor(() => expect(api.getProfitability).toHaveBeenCalledWith(month, false));
+      cleanup();
+    }
+  });
+
   it("закрытый раздел не показывает суммы", async () => {
     show({ getProfitability: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
     expect(await screen.findByText("Раздел закрыт")).toBeTruthy();

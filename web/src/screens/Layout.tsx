@@ -109,7 +109,7 @@ export const WORK_NAV: NavItem[] = [
 /** Экраны управления и кому они открыты. В меню они собраны в пять разделов (manageNav), часть стоит внутри «Продаж» и «Настроек». */
 export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
-  { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
+  { to: "/admin/finance/view", label: "Финансы", icon: ICONS.money, section: "finance", also: ["/admin/finance"] },
   { to: "/admin/finance/view", label: "Финансы", icon: ICONS.money, section: "finance_view", unless: "finance" },
   { to: "/admin/finance/receipts", label: "Поступления", icon: ICONS.money, section: "receipts", unless: "finance" },
   // у кого открыты «Финансы», тарифы видит там отдельной вкладкой
@@ -163,7 +163,7 @@ const IN_SETTINGS = ["/admin/security", "/admin/audit", "/admin/ai-keys", "/admi
 export function manageNav(me: Me): NavItem[] {
   const open = new Map(visibleAdminItems(me).map((it) => [it.to, it]));
   const clients = open.get("/admin/clients");
-  const finance = open.get("/admin/finance") ?? open.get("/admin/finance/view");
+  const finance = open.get("/admin/finance/view");
   const receipts = open.get("/admin/finance/receipts");
   const sales = open.get("/admin/leads") ?? open.get("/admin/site-audit");
   return [
@@ -173,7 +173,7 @@ export function manageNav(me: Me): NavItem[] {
     clients ? undefined : receipts,
     sales && { ...sales, label: "Продажи", also: ["/admin/leads", "/admin/site-audit"] },
     open.get("/admin/team"),
-    { to: "/admin/settings", label: "Настройки", icon: ICONS.set, also: finance?.to === "/admin/finance" ? IN_SETTINGS.slice(0, -1) : IN_SETTINGS },
+    { to: "/admin/settings", label: "Настройки", icon: ICONS.set, also: hasSection(me, "finance") ? IN_SETTINGS.slice(0, -1) : IN_SETTINGS },
   ].filter((it): it is NavItem => Boolean(it));
 }
 

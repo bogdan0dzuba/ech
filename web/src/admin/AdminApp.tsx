@@ -20,7 +20,7 @@ import SalesAudit from "./SalesAudit";
 import VkKey from "./VkKey";
 import NotifyBot from "./NotifyBot";
 import FinanceClients from "./FinanceClients";
-import { FINANCE_VIEW_PATH, FinanceViewAccount, FinanceViewProfit } from "./FinanceView";
+import { FINANCE_VIEW_PATH, FinanceViewAccount, FinanceViewProfit, MonthSelect, useMonthSearch } from "./FinanceView";
 import FinanceMore, { FINANCE_MORE, FINANCE_MORE_PATH } from "./FinanceMore";
 import Payments, { Reconciliation } from "./Payments";
 import Receipts, { RECEIPTS_PATH } from "./Receipts";
@@ -30,7 +30,7 @@ import { Security, TotpGate } from "./Totp";
 
 // Разделы админки (docs/ADMIN.md, раздел 7). Этот файл и все, что он подключает, живет в отдельном чанке:
 // клиентам он не загружается, а доступ к данным всегда проверяет сервер (/api/admin/* с ролью на каждом запросе).
-// Финансы: вкладки «Оплаты», «Операции», «Прибыль», «Тарифы»; редкие экраны (счета, ДДС, сверка, загрузка, настройки)
+// Финансы: вкладки «Прибыль по клиентам», «Движение по счету», «Оплаты», «Тарифы»; остальное (операции, расходы, счета, ДДС, сверка)
 // открываются со вкладки «Еще».
 
 /** Раздел открыт: суперадмину всегда, админу только если суперадмин его открыл. Закрытый раздел не грузит данные: экран даже не монтируется. */
@@ -99,27 +99,29 @@ function KeysAndBots() {
   );
 }
 
-/** Ежедневная работа. Остальные экраны собраны на вкладке «Еще» (FinanceMore.tsx), адреса у них прежние. */
+const VIEW_TABS = [
+  { to: FINANCE_VIEW_PATH, label: "Прибыль по клиентам" },
+  { to: `${FINANCE_VIEW_PATH}/account`, label: "Движение по счету" },
+];
+/** Остальные экраны собраны на вкладке «Еще» (FinanceMore.tsx), адреса у них прежние. */
 const FINANCE_TABS = [
-  { to: "/admin/finance", label: "Оплаты", end: true, also: "/admin/finance/payments" },
-  { to: "/admin/finance/transactions", label: "Операции" },
-  { to: "/admin/finance/profitability", label: "Прибыль" },
+  { to: "/admin/finance", label: "Оплаты", inside: ["/admin/finance/payments", RECEIPTS_PATH] },
   { to: "/admin/finance/tariffs", label: "Тарифы" },
+  { to: FINANCE_MORE_PATH, label: "Еще", inside: FINANCE_MORE.map((it) => it.to) },
 ];
 
 /** «Финансы» с вкладками. Без раздела «finance» открыты только просмотр прибыли и счета, поступления и список тарифов, у кого есть на них право. Данные решает сервер на каждом запросе. */
 function Finance() {
   const me = useMe();
-  const path = useLocation().pathname;
-  // у просмотра свои заголовок, вкладки и месяц
-  if (path === FINANCE_VIEW_PATH || path.startsWith(`${FINANCE_VIEW_PATH}/`))
-    return hasSection(me, "finance") || hasSection(me, "finance_view") ? <Outlet /> : <SectionClosedNotice />;
-  if (!hasSection(me, "finance")) {
-    const at = path.replace(/\/$/, "");
-    const title = canEditTariffs(me) && at === "/admin/finance/tariffs" ? "Тарифы" : hasSection(me, "receipts") && at === RECEIPTS_PATH ? "Поступления без клиента" : null;
+  const path = useLocation().pathname.replace(/\/$/, "");
+  const month = useMonthSearch();
+  const full = hasSection(me, "finance");
+  const view = VIEW_TABS.some((t) => t.to === path);
+  if (!full && !(view && hasSection(me, "finance_view"))) {
+    const title = canEditTariffs(me) && path === "/admin/finance/tariffs" ? "Тарифы" : hasSection(me, "receipts") && path === RECEIPTS_PATH ? "Поступления без клиента" : null;
     return title ? (
       <div className="stack-lg">
-        {at !== RECEIPTS_PATH ? <Link className="page-crumb" to="/admin/settings">← Настройки</Link>
+        {path !== RECEIPTS_PATH ? <Link className="page-crumb" to="/admin/settings">← Настройки</Link>
           : hasSection(me, "clients") && <Link className="page-crumb" to="/admin/clients">← Клиенты</Link>}
         <PageHead title={title} />
         <InTabs.Provider value={true}><Outlet /></InTabs.Provider>
@@ -127,17 +129,16 @@ function Finance() {
     ) : <SectionClosedNotice />;
   }
   const extra = FINANCE_MORE.find((it) => path.startsWith(it.to));
-  const tab = (on: boolean) => (on ? { className: "active", "aria-current": "page" as const } : {});
+  const tab = (to: string, inside: string[] = []) => (path === to || inside.some((x) => path === x || path.startsWith(`${x}/`)) ? { className: "active", "aria-current": "page" as const } : {});
   return (
     <div className="stack-lg">
-      <PageHead title="Финансы" />
+      <PageHead title="Финансы">{view && <MonthSelect />}</PageHead>
       <nav className="tabs fin-tabs" aria-label="Финансы">
-        {FINANCE_TABS.map((t) => (
-          <Link key={t.to} to={t.to} {...tab((t.end ? path.replace(/\/$/, "") === t.to : path.startsWith(t.to)) || (!!t.also && path.startsWith(t.also)))}>{t.label}</Link>
-        ))}
-        <Link to={FINANCE_MORE_PATH} {...tab(!!extra || path.startsWith(FINANCE_MORE_PATH))}>Еще</Link>
+        {VIEW_TABS.map((t) => <Link key={t.to} to={{ pathname: t.to, search: view ? month : "" }} {...tab(t.to)}>{t.label}</Link>)}
+        {full && FINANCE_TABS.map((t) => <Link key={t.to} to={t.to} {...tab(t.to, t.inside)}>{t.label}</Link>)}
       </nav>
       {extra && <div className="fin-crumb"><Link to={FINANCE_MORE_PATH}>← Еще</Link><h2 aria-hidden="true">{extra.label}</h2></div>}
+      {path === RECEIPTS_PATH && <div className="fin-crumb"><Link to="/admin/finance">← Оплаты</Link><h2 aria-hidden="true">Поступления</h2></div>}
       <InTabs.Provider value={true}>
         <Outlet />
       </InTabs.Provider>

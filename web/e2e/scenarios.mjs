@@ -1181,7 +1181,7 @@ export const scenarios = {
     const clients = page.getByRole("table", { name: "Клиенты" });
     await clients.getByRole("link", { name: "ventprom.example", exact: true }).waitFor();
     const tabs = page.getByRole("navigation", { name: "Финансы" });
-    check((await tabs.getByRole("link").allTextContents()).join() === "Оплаты,Операции,Прибыль,Тарифы,Еще", "в «Финансах» пять вкладок");
+    check((await tabs.getByRole("link").allTextContents()).join() === "Прибыль по клиентам,Движение по счету,Оплаты,Тарифы,Еще", "в «Финансах» пять вкладок");
     check(await clients.getByText(/в месяц, до/).isVisible(), "у клиента видны тариф, цена и срок");
     await noOverflow("оплаты");
     await noYo("оплаты");
@@ -1214,7 +1214,14 @@ export const scenarios = {
     await page.locator(".business-kpis").getByRole("link", { name: /Выручка в месяц/ }).waitFor();
     check(new URL(page.url()).pathname === "/admin/finance/business", "«Сводка бизнеса» открывается по прежнему адресу");
     await noOverflow("сводка бизнеса");
-    await tabs.getByRole("link", { name: "Прибыль" }).click();
+    await tabs.getByRole("link", { name: "Прибыль по клиентам" }).click();
+    await page.getByText("Прибыль до налогов").waitFor();
+    await noOverflow("прибыль по клиентам");
+    await noYo("прибыль по клиентам");
+    await tabs.getByRole("link", { name: "Движение по счету" }).click();
+    await page.getByText("Вывод владельцу").waitFor();
+    await noOverflow("движение по счету");
+    await more("Учет расходов");
     await page.getByRole("table", { name: "По сайтам" }).waitFor();
     await page.getByText("Как считается и дополнительные расчеты").click();
     await page.getByRole("checkbox", { name: /по организациям/ }).check();
@@ -1233,7 +1240,7 @@ export const scenarios = {
     await noOverflow("ДДС");
     await noYo("ДДС");
     await shot("31-admin-finance-dds");
-    await tabs.getByRole("link", { name: "Операции" }).click();
+    await more("Разметка операций и выгрузка");
     await page.getByText("Сервис ИИ (демо)").waitFor();
     await page.getByRole("checkbox", { name: "Выбрать операцию 02.12.2026" }).check();
     await page.getByLabel("Статья", { exact: true }).last().selectOption({ label: "Подписки и сервисы ИИ" });
@@ -1870,7 +1877,7 @@ export const scenarios = {
     const nav = adminNav(page);
     await nav.getByRole("link", { name: "Финансы" }).click();
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
-    await page.getByRole("table", { name: "Клиенты" }).waitFor(); // первый экран: клиент, тариф, оплата
+    await page.getByText("Прибыль до налогов").waitFor(); // раздел открывается с прибыли по клиентам
     await go("/admin/finance/accounts");
     await page.getByText(/на конец \d{2}\.\d{2}\.\d{4}/).first().waitFor();
     check(await page.getByText(/на конец \d{2}\.\d{2}\.\d{4}/).first().isVisible(), "остаток показан с датой, на которую он известен");

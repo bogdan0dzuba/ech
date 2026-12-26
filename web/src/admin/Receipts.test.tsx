@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -34,13 +34,13 @@ async function open(who: Me, over: Partial<Api> = {}, path = "/admin/finance/rec
   await vi.waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
   return api;
 }
-const start = (id: string) => userEvent.click(screen.getByRole("button", { name: new RegExp(`Указать клиента: Плательщик ${id}`) }));
+const start = async (id: string) => userEvent.click(await screen.findByRole("button", { name: new RegExp(`Указать клиента: Плательщик ${id}`) }));
 const submit = () => screen.getByRole("button", { name: "Привязать и отметить оплату" }) as HTMLButtonElement;
 
 describe("Поступления без клиента", () => {
   it("первый экран сотрудника: подсказка подставлена, период и клиент уходят одной записью, очередь перечитана", async () => {
     const api = await open(me(["receipts"]), {}, "/admin");
-    expect(screen.getByRole("heading", { level: 1, name: "Поступления без клиента" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Поступления без клиента" })).toBeTruthy();
     expect(screen.queryByText("Уже привязаны")).toBeNull();
     await start("a");
     expect((screen.getByLabelText("Клиент") as HTMLSelectElement).value).toBe("c1");
@@ -195,5 +195,45 @@ describe("Поступления без клиента", () => {
     expect(screen.getByText(/Выписка по счету еще не прочитана/)).toBeTruthy();
     expect(screen.getByText(/Последнее чтение выписки не удалось/)).toBeTruthy();
     expect(screen.queryByText("Все поступления привязаны к клиентам.")).toBeNull();
+  });
+
+  it("над списком «Оплат»: первые три, счет всех, привязка перечитывает и список оплат", async () => {
+    const list = vi.fn().mockResolvedValue({ total: 0, items: [], commerce: null });
+    const four = queue({ total: 9, items: ["a", "b", "d", "e"].map((id) => item(id)), recent: [{ ...done, id: "z", day: "2026-12-01", amount_minor: 100, currency: "RUB" }] });
+    await open(me(["finance"]), { getReceipts: vi.fn().mockResolvedValue(four), listPaymentClients: list }, "/admin/finance");
+    expect(await screen.findAllByRole("button", { name: /^Указать клиента/ })).toHaveLength(3);
+    expect(screen.queryByText("Уже привязаны")).toBeNull();
+    expect(screen.getByRole("link", { name: "Все без клиента: 9" }).getAttribute("href")).toBe("/admin/finance/receipts");
+    await start("a");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    await userEvent.click(submit());
+    expect(await screen.findByText(/^Оплата отмечена: Вент/)).toBeTruthy();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("листание и сбой списка оплат не закрывают начатую привязку; закрытый раздел назван один раз", async () => {
+    const list = vi.fn().mockResolvedValueOnce({ total: 150, items: [], commerce: null }).mockRejectedValue(new Error("сеть"));
+    await open(me(["finance"]), { listPaymentClients: list }, "/admin/finance");
+    await screen.findByText("Клиентов пока нет");
+    await start("a");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(await screen.findByText("Не удалось загрузить оплаты")).toBeTruthy();
+    expect((screen.getByLabelText("Клиент") as HTMLSelectElement).value).toBe("c1");
+    cleanup();
+    const closed = () => vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403));
+    await open(me(["finance"]), { listPaymentClients: closed(), getReceipts: closed() }, "/admin/finance");
+    expect(await screen.findAllByText("Раздел закрыт")).toHaveLength(1);
+  });
+
+  it("сбой поступлений не прячет оплаты; их экран относится к вкладке «Оплаты»", async () => {
+    const list = vi.fn().mockResolvedValue({ total: 0, items: [], commerce: null });
+    await open(me(["finance"]), { getReceipts: vi.fn().mockRejectedValue(new Error("сеть")), listPaymentClients: list }, "/admin/finance");
+    expect(await screen.findByText("Не удалось загрузить поступления")).toBeTruthy();
+    expect(screen.getByText("Клиентов пока нет")).toBeTruthy();
+    cleanup();
+    await open(me(["finance"]));
+    expect(screen.getByRole("link", { name: "Оплаты" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("link", { name: "← Оплаты" }).getAttribute("href")).toBe("/admin/finance");
   });
 });

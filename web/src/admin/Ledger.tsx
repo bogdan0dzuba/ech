@@ -673,7 +673,7 @@ export function Transactions() {
     const [ov, categories, clients] = await Promise.all([api.getFinanceOverview(), api.listFinCategories(), api.listPaymentClients(0)]);
     return { accounts: ov.accounts, problem: bankReadProblem(ov.bank), waiting: ov.imports_parsed, categories, clients: clients.items.map((c) => ({ id: c.id, name: c.name })) };
   }, [api]);
-  const head = <PageHead title="Операции" />;
+  const head = <PageHead title="Разметка операций и выгрузка" />;
   if (q.status === "loading" || meta.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={6} label="Загружаем операции" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить операции" retry={q.retry} /></div>;
   if (meta.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={meta.error} title="Не удалось загрузить справочники" retry={meta.retry} /></div>;

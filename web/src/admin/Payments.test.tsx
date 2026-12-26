@@ -23,10 +23,11 @@ const card = (over: Partial<FinClientCard> = {}): FinClientCard => ({
   id: "c1", name: "Клиент 1", site_url: null, status: null, status_changed_at: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null,
   payment: { ...noData }, payments: [], candidates: [], today: "2026-12-11", ...over,
 });
+const noReceipts: Api["getReceipts"] = async () => ({ account: "ECHO AI", today: "2026-12-11", total: 0, read_at: "2026-12-11T09:00:00Z", read_failed: false, items: [], clients: [] });
 const Where = () => { const l = useLocation(); return <span data-testid="where">{l.pathname + l.search}</span>; };
 const at = (path: string, api: Partial<Api>) =>
   render(
-    <ApiProvider api={api as Api}>
+    <ApiProvider api={{ getReceipts: noReceipts, ...api } as Api}>
       <MemoryRouter initialEntries={[path]}>
         <Where />
         <Routes>
@@ -44,7 +45,7 @@ describe("Оплаты клиентов (админка)", () => {
     const list = vi.fn().mockResolvedValue({ total: 1, active: 0, status_unset: 1, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 1, today: "2026-12-11",
       items: [{ id: "c1", name: "Клиент 1", site_url: null, status: null, status_changed_at: null, created_at: "2026-12-01T00:00:00Z", last_login_at: null, payment: { ...noData }, plan: null, commerce: { finance_status: "no_tariff", price_minor: null, paid_until: null, days_paid_left: null, next_payment_on: null, last_paid_on: null, paid_beyond_term_until: null } }] });
     at("/admin/finance/payments", { listPaymentClients: list });
-    // прежний адрес списка ведет на первый экран «Финансов»
+    // прежний адрес списка ведет на «Оплаты»
     expect(await screen.findByText("Тариф не назначен")).toBeTruthy();
     expect(screen.getByText("Оплат нет")).toBeTruthy();
     expect(screen.queryByText(/₽/)).toBeNull();
@@ -126,12 +127,14 @@ describe("Оплаты клиентов (админка)", () => {
   // окно тарифа здесь подменено: проверяем, что с экраном «Финансов» происходит после него
   it.each(["Закрыть", "повторное нажатие"])("список: после окна тарифа (%s) строка перечитана, список не мигает", async (way) => {
     const list = vi.fn().mockResolvedValueOnce(listed([row("c1", "no_tariff", { plan: null }), row("c2", "paid")])).mockResolvedValue(listed([row("c1", "awaiting_payment"), row("c2", "paid")]));
-    at("/admin/finance", { listPaymentClients: list });
+    const receipts = vi.fn(noReceipts);
+    at("/admin/finance", { listPaymentClients: list, getReceipts: receipts });
     fireEvent.click(await screen.findByRole("button", { name: "Назначить тариф c1" }));
     fireEvent.click(way === "Закрыть" ? await screen.findByRole("button", { name: "Закрыть" }) : screen.getByRole("button", { name: "Назначить тариф c1" }));
     expect(screen.getByRole("table", { name: "Клиенты" })).toBeTruthy();
     expect(await screen.findByText("Ожидается оплата")).toBeTruthy();
     expect(screen.queryByText("Тариф не назначен")).toBeNull();
+    expect(receipts).toHaveBeenCalledTimes(2); // цена и период в форме поступления зависят от тарифа
   });
 
   it.each(["Закрыть", "повторное нажатие", "Внести оплату"])("карточка: после окна тарифа (%s) новый срок, форма начинается с него", async (way) => {

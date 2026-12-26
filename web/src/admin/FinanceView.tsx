@@ -1,18 +1,20 @@
-import { Link, NavLink, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import { useMe } from "../auth/session";
 import { hasSection } from "../roles";
-import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import { Banner, ErrorState, LoadingBlock, useAsync } from "../ui/kit";
+import AccountNotChosen from "./AccountNotChosen";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime, isAdminOnly, isSectionClosed } from "./aiKeysModel";
-import { balanceText, periodTitle, shiftPeriod } from "./ledgerModel";
+import { balanceText, monthFrom, periodTitle, shiftPeriod } from "./ledgerModel";
 import { fmtDay, fmtMoney, fmtRub } from "./paymentsModel";
 import { ACCRUAL_REASON } from "./Profitability";
 import type { FinanceViewTotal } from "./profitabilityTypes";
 import { todayMsk } from "./ServicePackage";
 
-// «Прибыль и счет Echo AI» для совладельца (Issue #1671): две вкладки, один месяц, ни одной кнопки записи.
+// Первые две вкладки «Финансов» (Issue #1671): прибыль по клиентам и движение по счету за месяц. Записи здесь нет.
+// Совладелец видит только их, у раздела «ДДС и финансы» отсюда есть ссылки на учет.
 
 const NO_DATA = "нет данных";
 const rub = (value: number | null) => (value === null ? NO_DATA : fmtRub(value));
@@ -22,39 +24,27 @@ const percent = (value: number | null) => (value === null ? NO_DATA : `${value.t
 const tone = (value: number | null) => (value === null || value === 0 ? "" : value < 0 ? "fin-minus" : "fin-plus");
 
 export const FINANCE_VIEW_PATH = "/admin/finance/view";
-const TABS = [
-  { to: FINANCE_VIEW_PATH, label: "Прибыль по клиентам" },
-  { to: `${FINANCE_VIEW_PATH}/account`, label: "Движение по счету" },
-];
-
 function useMonth() {
   const [params, setParams] = useSearchParams();
   const now = todayMsk().slice(0, 7);
-  const asked = params.get("month") ?? "";
-  const month = /^20\d\d-(0[1-9]|1[0-2])$/.test(asked) && asked <= now ? asked : now;
+  const month = monthFrom(params, now) ?? now;
   const months = Array.from({ length: 12 }, (_, i) => shiftPeriod(now, -i) ?? now);
   if (!months.includes(month)) months.push(month);
   return { month, months, setMonth: (value: string) => setParams(value === now ? {} : { month: value }, { replace: true }) };
 }
 
-function Frame({ children }: { children: (month: string) => React.ReactNode }) {
+/** Хвост адреса с выбранным месяцем: вкладки прибыли и счета смотрят один и тот же месяц. */
+export function useMonthSearch() {
+  const { month, months } = useMonth();
+  return month === months[0] ? "" : `?month=${month}`;
+}
+
+export function MonthSelect() {
   const { month, months, setMonth } = useMonth();
-  const finance = hasSection(useMe(), "finance");
   return (
-    <div className="stack-lg">
-      <PageHead title="Финансы Echo AI" />
-      <div className="fin-line">
-        <nav className="tabs fin-tabs" aria-label="Финансы Echo AI">
-          {TABS.map((t) => <NavLink key={t.to} end to={{ pathname: t.to, search: month === months[0] ? "" : `?month=${month}` }}>{t.label}</NavLink>)}
-        </nav>
-        <Badge plain>Только просмотр</Badge>
-        <select className="input fin-view-month" aria-label="Месяц" value={month} onChange={(e) => setMonth(e.target.value)}>
-          {months.map((key) => <option key={key} value={key}>{periodTitle(key)}</option>)}
-        </select>
-        {finance && <Link to="/admin/finance/more">← Еще</Link>}
-      </div>
-      {children(month)}
-    </div>
+    <select className="input fin-view-month" aria-label="Месяц" value={month} onChange={(e) => setMonth(e.target.value)}>
+      {months.map((key) => <option key={key} value={key}>{periodTitle(key)}</option>)}
+    </select>
   );
 }
 
@@ -62,7 +52,7 @@ function Failure({ error, retry }: { error: unknown; retry: () => void }) {
   if (isAdminOnly(error)) return <AdminOnlyNotice />;
   if (isSectionClosed(error)) return <SectionClosedNotice />;
   if (error instanceof ApiRequestError && error.code === "account_not_chosen") {
-    return <EmptyState title="Счет Echo AI не выбран">Движение показываем только по одному счету. Владелец выбирает его в «Ключи и боты», «Telegram-бот», «Приходы на счет».</EmptyState>;
+    return <AccountNotChosen>Движение показываем только по одному счету.</AccountNotChosen>;
   }
   return <ErrorState title="Не удалось загрузить данные" hint="Проверьте связь и повторите." onRetry={retry} />;
 }
@@ -80,9 +70,12 @@ function Figure({ title, value, note, sign }: { title: string; value: string; no
 /** Сумма собрана не по всем клиентам: говорим, по скольким. */
 const partly = (total: FinanceViewTotal, all: number) => (total.known > 0 && total.known < all ? `по ${total.known} из ${all} клиентов` : undefined);
 
-function Profit({ month }: { month: string }) {
+export function FinanceViewProfit() {
   const api = useApi();
-  const cards = hasSection(useMe(), "clients");
+  const me = useMe();
+  const { month } = useMonth();
+  const search = useMonthSearch();
+  const cards = hasSection(me, "clients");
   const q = useAsync(() => api.getFinanceViewProfit(month), [api, month]);
   if (q.status === "loading") return <LoadingBlock rows={4} label="Загружаем прибыль" />;
   if (q.status === "error") return <Failure error={q.error} retry={q.retry} />;
@@ -97,7 +90,7 @@ function Profit({ month }: { month: string }) {
         <Figure title="Маржа" value={percent(total)} note={partly(d.profit, d.rows.length)} />
       </div>
       <section className="card">
-        <div className="panel-title"><h2>Клиенты Echo AI</h2><span className="small muted">Сначала убыточные</span></div>
+        <div className="panel-title"><h2>Клиенты Echo AI</h2>{hasSection(me, "finance") ? <Link className="small" to={{ pathname: "/admin/finance/profitability", search }}>Внести расходы</Link> : <span className="small muted">Сначала убыточные</span>}</div>
         {d.rows.length === 0 ? <p className="muted">В этом месяце клиентов с тарифом или расходами нет.</p> : (
           <div className="table-wrap cards-sm">
             <table className="t t-cards">
@@ -135,8 +128,10 @@ function Profit({ month }: { month: string }) {
   );
 }
 
-function Account({ month }: { month: string }) {
+export function FinanceViewAccount() {
   const api = useApi();
+  const finance = hasSection(useMe(), "finance");
+  const { month } = useMonth();
   const q = useAsync(() => api.getFinanceViewAccount(month), [api, month]);
   if (q.status === "loading") return <LoadingBlock rows={4} label="Загружаем движение по счету" />;
   if (q.status === "error") return <Failure error={q.error} retry={q.retry} />;
@@ -158,7 +153,7 @@ function Account({ month }: { month: string }) {
       <section className="card">
         <div className="panel-title">
           <h2>Счет {d.account.name}</h2>
-          {d.account.read_at && <span className="small muted">Банк обновил {fmtDateTime(d.account.read_at)}</span>}
+          {finance && <Link className="small" to="/admin/finance/transactions">Разметить операции</Link>}
         </div>
         {d.lines.length === 0 ? <p className="muted">{d.in_minor === null ? "Выписки за этот месяц нет." : "Операций за этот месяц нет."}</p> : (
           <ul className="list fin-view-lines">
@@ -173,15 +168,7 @@ function Account({ month }: { month: string }) {
           </ul>
         )}
       </section>
-      <p className="small muted">Взносы и выводы владельца сложены в одну строку за месяц. «Не размечено» это операции, у которых еще не выбраны клиент или статья.</p>
+      <p className="small muted">{d.account.read_at && `Банк обновил ${fmtDateTime(d.account.read_at)}. `}Взносы и выводы владельца сложены в одну строку за месяц. «Не размечено» это операции, у которых еще не выбраны клиент или статья.</p>
     </>
   );
-}
-
-export function FinanceViewProfit() {
-  return <Frame>{(month) => <Profit month={month} />}</Frame>;
-}
-
-export function FinanceViewAccount() {
-  return <Frame>{(month) => <Account month={month} />}</Frame>;
 }

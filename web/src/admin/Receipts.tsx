@@ -247,10 +247,10 @@ export default function Receipts() {
   );
 }
 
-/** Сколько приходов ждут ответа, чьи они: для «Ждет решения» в «Клиентах». Нет права, не загрузилось или счет не выбран: 0. */
-export function useReceiptsWaiting(): number {
+/** Сколько приходов ждут ответа, чьи они: для «Ждет решения» в «Клиентах». Нет права, еще грузится или счет не выбран: 0. null: не загрузилось. */
+export function useReceiptsWaiting(): number | null {
   const api = useApi(), me = useMe();
   const may = hasSection(me, "receipts") || hasSection(me, "finance");
   const q = useAsync(() => (may ? api.getReceipts() : Promise.resolve(null)), [api, may]);
-  return q.status === "ready" ? q.data?.total ?? 0 : 0;
+  return q.status === "error" ? null : q.status === "ready" ? q.data?.total ?? 0 : 0;
 }

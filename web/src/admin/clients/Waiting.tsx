@@ -12,7 +12,7 @@ export function Waiting({ attention, deletions }: { attention?: AdminAttention |
   const { search } = useLocation();
   const receipts = useReceiptsWaiting();
   const items: { label: string; note: string; to: Parameters<typeof Link>[0]["to"] }[] = [];
-  if (receipts > 0) items.push({ label: "Поступления без клиента", note: String(receipts), to: RECEIPTS_PATH });
+  if (receipts !== 0) items.push({ label: "Поступления без клиента", note: receipts === null ? "не загрузилось" : String(receipts), to: RECEIPTS_PATH });
 
   const decisions = attention && attentionCount(attention);
   const note = attention === null ? "не загрузилось" : [decisions && decisions.count > 0 && `${decisions.cut ? "не менее " : ""}${decisions.count}`, attention?.counts_incomplete && "прочитано не все"].filter(Boolean).join(", ");

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useApi } from "../../api/context";
 import type { AdminClient } from "../../api/types";
 import { Badge, Banner } from "../../ui/kit";
@@ -11,18 +11,15 @@ import ServiceActivationPanel from "../ServiceActivation";
 import { SlugCell } from "../SlugCell";
 import StrategyTopicsPanel from "../StrategyTopics";
 import { TotpReauth } from "../Totp";
-import { ClientMarks } from "./ClientMarks";
-import { ClientPause } from "./ClientPause";
 
 /** У какого клиента раскрыто «Техническое»: после действия карточка собирается заново, итог должен остаться на виду. */
 let techOpen: string | null = null;
 
 /**
- * Действия над клиентом в карточке (раньше стояли в строке таблицы): вход в кабинет на просмотр, пауза публикаций,
- * исходный срез, облачный бриф, стратегия, формат статьи, slug. Каждое действие проверяет сервер на своем
- * маршруте. Тариф стоит вверху карточки (ClientPlan) (раздел «Клиенты», режим поддержки закрыт для /api/admin).
+ * «Техническое» карточки (children: состояние источников и аккаунта): исходный срез, автопубликация, сведения о компании, стратегия, формат статьи,
+ * папка. Каждое действие проверяет сервер на своем маршруте. canSupport: кабинет сайта сотруднику не открыт (нет адреса), остается вход на просмотр с причиной.
  */
-export default function ClientActions({ row, name, canRename, canHide, canManageService, onChanged }: { row: AdminClient; name: string; canRename: boolean; canHide: boolean; canManageService: boolean; onChanged: () => void }) {
+export default function ClientActions({ row, canRename, canSupport, canManageService, onChanged, children }: { row: AdminClient; canRename: boolean; canSupport: boolean; canManageService: boolean; onChanged: () => void; children: ReactNode }) {
   const api = useApi();
   const c = row;
   const [asking, setAsking] = useState(false);
@@ -54,7 +51,7 @@ export default function ClientActions({ row, name, canRename, canHide, canManage
       {error && <Banner kind="crit">{error}</Banner>}
       {reauth && <TotpReauth text="Для входа в режим поддержки подтвердите вход кодом из приложения." onDone={() => setReauth(false)} />}
 
-      <div className="cl-action">
+      {canSupport && <div className="cl-action">
         <div>
           <b>Кабинет клиента</b>
           <p className="small muted">Откроется на 30 минут только для чтения, вход записывается в журнал.</p>
@@ -75,17 +72,11 @@ export default function ClientActions({ row, name, canRename, canHide, canManage
             Войти как поддержка
           </button>
         )}
-      </div>
+      </div>}
 
-      <div className="cl-action">
-        <div>
-          <b>Метка и архив</b>
-          <ClientMarks c={c} name={name} canHide={canHide} onChanged={() => onChanged()} />
-        </div>
-      </div>
-
-      <ClientPause c={c} onChanged={onChanged} />
-
+      <details className="cl-tech" open={techOpen === c.id} onToggle={(e) => { techOpen = e.currentTarget.open ? c.id : techOpen === c.id ? null : techOpen; }}>
+        <summary>Техническое</summary>
+      {children}
       {c.site_url && (
         <div className="cl-action">
           <div>
@@ -97,8 +88,6 @@ export default function ClientActions({ row, name, canRename, canHide, canManage
       )}
       {panel === "repo" && <RepoFormatPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
 
-      <details className="cl-tech" open={techOpen === c.id} onToggle={(e) => { techOpen = e.currentTarget.open ? c.id : techOpen === c.id ? null : techOpen; }}>
-        <summary>Техническое</summary>
       <div className="cl-action">
         <div>
           <b>Исходный срез</b>

@@ -5,7 +5,10 @@ import { ApiProvider } from "../api/context";
 import { normalizeAdminBaseline, normalizeClientBaseline } from "../api/client";
 import { ApiRequestError, type AdminBaseline, type Api } from "../api/types";
 import BaselinePanel, { baselineBadge, listState } from "./Baseline";
+import { SessionProvider, useSession } from "../auth/session";
 import Clients from "./Clients";
+
+const Ready = () => (useSession().state.status === "ready" ? <Clients /> : null);
 
 const REASONS = { not_connected: "Поставщик не подключен", provider_no_history: "Поставщик не отдает прошлые данные" };
 const CONTROL = { no_suitable_page: "Нет подходящей страницы", single_page_site: "На сайте одна страница" };
@@ -137,17 +140,20 @@ describe("Исходный срез (админка, Issue #625)", () => {
     const row = { ...base, id: "1", name: "Лида", slug: "lida", site_url: "https://a.ru", baseline: { state: "none", waiting: 1 } };
     const card = { id: "1", name: "Лида", slug: "lida", created_at: "2026-12-01T00:00:00Z", site: { url: "https://a.ru", engine: "other", blog_place: null }, owner: null, plan: null, stage: "site_added", sources: [], publish: null, problems: [], next_action: { code: "none", who: "none" }, next_publish: { code: "none", who: "none" }, row, can_rename_slug: false };
     const api = {
+      me: vi.fn().mockResolvedValue({ user: { id: "u", display_name: "П", yandex_login: "p", email: null, yandex_linked: true }, client: { id: "a", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: ["clients"], connections: [], site: null }),
       listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
       getClientOverview: vi.fn().mockResolvedValue(card),
       getClientBaseline: vi.fn().mockResolvedValue(view()),
     };
     render(
       <ApiProvider api={api as unknown as Api}>
-        <MemoryRouter initialEntries={["/admin/clients/1"]}>
-          <Routes>
-            <Route path="/admin/clients/*" element={<Clients />} />
-          </Routes>
-        </MemoryRouter>
+        <SessionProvider>
+          <MemoryRouter initialEntries={["/admin/clients/1"]}>
+            <Routes>
+              <Route path="/admin/clients/*" element={<Ready />} />
+            </Routes>
+          </MemoryRouter>
+        </SessionProvider>
       </ApiProvider>,
     );
     expect(await screen.findByText("Не снят, ждут статей: 1")).toBeTruthy();

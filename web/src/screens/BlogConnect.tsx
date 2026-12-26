@@ -298,7 +298,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       {loadError && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(loadError)}</p>}
       {confirmsFormat ? (
         <p style={{ margin: 0 }} data-status-text>
-          Доступ к репозиторию есть. Статьи пойдут, когда вы подтвердите их формат: <Link to={`/admin/clients/${encodeURIComponent(me.client.id)}`}>карточка клиента</Link>, «Действия», «Формат статьи».
+          Доступ к репозиторию есть. Статьи пойдут, когда вы подтвердите их формат: <Link to={`/admin/clients/${encodeURIComponent(me.client.id)}`}>карточка клиента</Link>, «Техническое», «Формат статьи».
         </p>
       ) : view && view.text && <p style={{ margin: 0 }} data-status-text>{withContact(view.text)}</p>}
       {!connected && pc && pc.state !== "developer_pending" && (pc.state !== "manual" || primary === "later") && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found), engine, platform)}</p>}

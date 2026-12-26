@@ -237,6 +237,9 @@ def client_overview_card(client_id: str, admin: Admin = Depends(require_clients)
     client = _client(db, client_id)
     data = client_overview.card(db, client)
     data["row"] = _items(db, client_overview.rows_for(db, [client.id]))[0]  # поля строки списка: паузы, срез, slug
+    # следующий шаг, подключения и отчет: тот же расчет, что в строке списка; null: не прочитался
+    roles = {c.id: role for c, role in projects.memberships(db, admin.user)}
+    data["row"]["summary"] = _summaries(db, admin.user, [client.id], roles).get(str(client.id))
     data["can_rename_slug"] = admin.user.platform_role == "super_admin"
     data["login"] = client_seat.state(db, client)  # вход клиента в кабинет, который ведет сотрудник
     return data

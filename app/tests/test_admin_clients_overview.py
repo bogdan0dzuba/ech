@@ -9,7 +9,7 @@ from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import delete, select, text, update
 from test_client_stage import CHOSEN, make, rec
 
-from echo_api import client_overview, client_stall, sites_overview
+from echo_api import client_overview, client_stall, clients_routes, sites_overview
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import AppUser, Brief, Client, Membership, ServicePackage, Site, now
@@ -242,6 +242,9 @@ def test_card_who_what_where_next(web, db, gw, monkeypatch):
     row = card["row"]
     assert row["id"] == str(cid) and row["slug"].startswith("c-") and row["stage"] == card["stage"]
     assert {"publishing_paused", "baseline", "slug_locked"} <= set(row) and card["can_rename_slug"] is True
+    # следующий шаг карточки тот же, что в строке списка: один расчет, а не второй
+    listed = next(c for c in b.get("/api/admin/clients").json()["items"] if c["id"] == str(cid))
+    assert row["summary"] and row["summary"]["next"] == listed["summary"]["next"]
 
 
 def test_card_without_email_is_honest(web, db, gw, monkeypatch):
@@ -460,6 +463,18 @@ def test_visits_order_hides_numbers_of_a_closed_site(web, db, gw, monkeypatch):
     db.commit()
     out = views(b, sort="visits", dir="desc")["items"]
     assert [(i["name"], (i["summary"]["visits"] or {}).get("count")) for i in out] == [("low", 1), ("closed", None)]
+
+
+def test_visits_order_reads_the_current_site_and_the_shared_one(web, db, gw, monkeypatch):
+    """Порядок считает визиты нынешнего адреса каждого сайта, и общий сайт команды стоит в нем наравне с остальными."""
+    b = boss(web, monkeypatch)
+    ids = [make(db, n, url=f"https://{n}.example.test") for n in ("low", "shared")]
+    db.execute(delete(Membership).where(Membership.client_id == ids[1]))  # открыт только как общий сайт команды
+    db.commit()
+    monkeypatch.setattr(clients_routes.team_project, "shared", lambda _db, _user: (_db.get(Client, ids[1]), "x"))
+    monkeypatch.setattr(sites_overview, "_visits",
+                        lambda _db, sites, asked: {i: {"count": 1 + 9 * ids.index(i)} for i in asked if i in sites})
+    assert [i["name"] for i in views(b, sort="visits", dir="desc")["items"]] == ["shared", "low"]
 
 
 def test_visits_failure_keeps_the_list(web, db, gw, monkeypatch):

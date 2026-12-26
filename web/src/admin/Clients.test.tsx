@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -127,6 +127,7 @@ it("после удаления источника позволяет тольк
 /** Сводка сайта, как ее отдает сервер вместе со строкой. */
 const summary = (id: string, over = {}) => ({ id, group: "run", next: { code: "ok" }, services: { yandex: "on", google: "off", site: "on", telegram: "off", vk: "off" }, package: null, visits: null, report: { sent_at: null, problem: null, auto: true, connected: true }, ...over });
 const project = (id: string, over = {}) => ({ id, name: id, slug: id, role: "owner", site_url: `https://${id}.example`, current: false, ...over });
+const dup = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, slug: `c-${id}`, created_at: "2026-12-09T00:00:00Z", owner: { login_methods: ["yandex"], is_staff: true, email_state: "no_email", members: 1, last_activity_at: null }, stage: "connecting", sources: { metrika: "problem", webmaster: "ok", gsc: "ok", ga4: "off" }, publish: "action_required", plan: null, history_days: 90, articles: 0, published: 0, brief: true, site_off: false, ...over });
 const line = async (site: string) => within(await screen.findByRole("article", { name: `Сайт ${site}` }));
 /** Строка с раскрытым «Еще». */
 const more = async (site: string) => {
@@ -507,7 +508,7 @@ describe("Клиенты: карточка", () => {
       publish: { state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, blog_place: null },
     });
     expect(await screen.findByRole("heading", { name: "a.ru" })).toBeTruthy();
-    expect(screen.getAllByText("Ромашка").length).toBeGreaterThan(0);
+    expect(screen.getByText("Ромашка · Ведет: Сам клиент")).toBeTruthy();
     expect(screen.getByText("Подключение Метрики требует действия клиента")).toBeTruthy();
     // решение 926: аналитика и публикация своими строками, неподключенный блог не заслоняет Метрику
     const an = document.querySelector('[data-next="analytics"]') as HTMLElement;
@@ -628,6 +629,8 @@ describe("Клиенты: карточка", () => {
 
 describe("Клиенты: действия в карточке", () => {
   const row = (over = {}) => item("7", over);
+  /** Действие карточки: те же кнопки, что под «Еще» в списке. */
+  const tool = async (name: string) => fireEvent.click(await screen.findByRole("button", { name: `${name} a.ru` }));
 
   it("«Войти как поддержка» открывает кабинет клиента; отказ показывается", async () => {
     const assign = vi.fn();
@@ -662,7 +665,7 @@ describe("Клиенты: действия в карточке", () => {
     const pause = vi.fn().mockResolvedValue(undefined);
     const getClientOverview = vi.fn().mockResolvedValue(card(row()));
     mount({ getClientOverview, pauseClientPublishing: pause }, "/admin/clients/7");
-    fireEvent.click(await screen.findByText("Поставить на паузу"));
+    await tool("Пауза");
     expect((screen.getByRole("button", { name: "Поставить" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText(/Причина паузы/), { target: { value: "Проверка оплаты" } });
     fireEvent.click(screen.getByRole("button", { name: "Поставить" }));
@@ -674,8 +677,9 @@ describe("Клиенты: действия в карточке", () => {
     const resume = vi.fn().mockResolvedValue(undefined);
     const paused = { at: "2026-12-10T10:00:00Z", reason: "ремонт сайта", by: "client" };
     openCard(row({ publishing_paused: paused }), { resumeClientPublishing: resume });
+    await tool("Снять паузу");
     expect(await screen.findByText(/На паузе \(клиент\)/)).toBeTruthy();
-    expect(screen.getByText("ремонт сайта")).toBeTruthy();
+    expect(screen.getAllByText("ремонт сайта").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "Снять паузу" }));
     await vi.waitFor(() => expect(resume).toHaveBeenCalledWith("7"));
   });
@@ -686,6 +690,7 @@ describe("Клиенты: действия в карточке", () => {
     const reread = vi.fn();
     const off = onProjectChanged(reread);
     mount({ getClientOverview, setClientTest }, "/admin/clients/7");
+    await tool("Метка и архив");
     fireEvent.change(await screen.findByRole("combobox", { name: "Метка" }), { target: { value: "training" } });
     await waitFor(() => expect((screen.getByRole("combobox", { name: "Метка" }) as HTMLSelectElement).value).toBe("training"));
     expect(document.querySelector(".site-tags")?.textContent).toBe("Тренировка");
@@ -697,6 +702,7 @@ describe("Клиенты: действия в карточке", () => {
 
   it("метку сохранить не удалось: ошибка словами, выбор снова доступен", async () => {
     openCard(row(), { setClientTest: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    await tool("Метка и архив");
     fireEvent.change(await screen.findByRole("combobox", { name: "Метка" }), { target: { value: "test" } });
     expect((await screen.findAllByText(/связ/i)).length).toBeGreaterThan(0);
     expect((screen.getByRole("combobox", { name: "Метка" }) as HTMLSelectElement).disabled).toBe(false);
@@ -708,12 +714,169 @@ describe("Клиенты: действия в карточке", () => {
     mount({ getClientOverview, getClientBriefPublic, getClientBriefExports: getClientBriefPublic }, "/admin/clients/7#brief");
     await waitFor(() => expect(getClientBriefPublic).toHaveBeenCalledWith("7"));
     // на экране только это дело, остальная карточка по кнопке
-    expect(screen.queryByRole("combobox", { name: "Метка" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Метка и архив a.ru" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Карточка клиента" }));
-    expect(await screen.findByRole("combobox", { name: "Метка" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Метка и архив a.ru" })).toBeTruthy();
     expect(screen.queryByText("Загружаем облачный бриф")).toBeNull();
     // текст могли одобрить: карточка прочитана заново, а не показывает прежние дела
     expect(getClientOverview).toHaveBeenCalledTimes(2);
+  });
+
+  it("сверху три блока; сбой источника и незаконченный переход домена стоят вне «Технического»", async () => {
+    openCard(row({ domain_move: "cancelled" }), {}, { problems: [{ where: "metrika", reason: "refresh_rejected" }] });
+    const now = within(await screen.findByRole("region", { name: "Что мешает" }));
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Что мешает", "Контакты и доступы", "Действия"]);
+    expect(now.getByRole("list", { name: "Где проблема" })).toBeTruthy();
+    expect(now.getByText(/Переход отменен\. Доступ не выдан/)).toBeTruthy();
+    const tech = screen.getByText("Техническое").closest("details")!;
+    expect(tech.open).toBe(false);
+    for (const name of ["Ход работы", "Что подключено", "Аккаунт владельца", "О компании"]) expect(tech.contains(screen.getByRole("region", { name }))).toBe(true);
+  });
+
+  it("пауза видна и без сводки, свой вход блока не дает; тариф и переход домена только с правом", async () => {
+    const paused = { publishing_paused: { at: "2026-12-10T10:00:00Z", reason: null } };
+    const getDomainMove = vi.fn().mockResolvedValue({ available: true, pending: null });
+    const { unmount } = openCard(row(paused), { getDomainMove }, { login: { status: "own" } });
+    expect(await screen.findByText("Публикации на паузе")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Вход клиента" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Назначить тариф" })).toBeNull();
+    expect(getDomainMove).not.toHaveBeenCalled();
+    unmount();
+    openCard(row(paused), { me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "finance"] }), listPaymentClients: vi.fn().mockResolvedValue({ total: 0, items: [] }), getDomainMove });
+    expect(await screen.findByRole("button", { name: "Назначить тариф" })).toBeTruthy();
+    expect((await screen.findAllByText(/другой домен/i)).length).toBeGreaterThan(0);
+  });
+
+  it("подготовленный переход на другой домен стоит в «Что мешает», остальное время блок в «Техническом»", async () => {
+    const me = vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "finance"] });
+    const paid = summary("7", { package: { title: "Старт", ends_on: "2027-03-01", days_left: 60, kind: "paid" } });
+    const extra = (pending: object | null) => ({ me, listPaymentClients: vi.fn().mockResolvedValue({ total: 0, items: [] }), getDomainMove: vi.fn().mockResolvedValue({ available: true, pending }) });
+    const { unmount } = openCard(row({ summary: paid }), extra({ id: "9", url: "https://new.example" }));
+    const move = await screen.findByRole("region", { name: "Переход на другой домен" });
+    expect(screen.getByRole("region", { name: "Что мешает" }).contains(move)).toBe(true);
+    expect(screen.queryByText("Все работает")).toBeNull();
+    unmount();
+    openCard(row({ summary: paid }), extra(null));
+    const idle = await screen.findByRole("region", { name: "Переход на другой домен" });
+    expect(screen.getByText("Техническое").closest("details")!.contains(idle)).toBe(true);
+    expect(screen.getByText("Все работает")).toBeTruthy();
+  });
+
+  it("проверка перехода домена не удалась: повтор стоит сверху; нет доступа к ней, ничего не выдумываем", async () => {
+    const me = vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "finance"] });
+    const extra = (status: number) => ({ me, listPaymentClients: vi.fn().mockResolvedValue({ total: 0, items: [] }), getDomainMove: vi.fn().mockRejectedValue(new ApiRequestError("x", status)) });
+    const done = { progress: { done: 1, total: 1, steps: [{ key: "site", title: "Сайт добавлен", state: "done", who: null, text: "", after: [] }], articles: {}, pubs: {} } };
+    const { unmount } = openCard(row(), extra(500), done);
+    const again = await screen.findByRole("button", { name: /^Повторить проверку перехода/ });
+    expect(screen.getByRole("region", { name: "Что мешает" }).contains(again)).toBe(true);
+    expect(screen.queryByText("Все шаги пройдены.")).toBeNull();
+    unmount();
+    const none = extra(403);
+    openCard(row(), none, done);
+    await waitFor(() => expect(none.getDomainMove).toHaveBeenCalled());
+    expect(await screen.findByText("Все шаги пройдены.")).toBeTruthy();
+  });
+
+  it("новая карточка перехода: пока исходная есть, управляют из нее; сбой источника не соседствует с «все хорошо»", async () => {
+    const getDomainMove = vi.fn().mockResolvedValue({ available: false, pending: { id: "7", url: "" } });
+    const api = { getDomainMove, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "finance"] }), listPaymentClients: vi.fn().mockResolvedValue({ total: 0, items: [] }) };
+    const { unmount } = openCard(row({ domain_move: "pending", domain_move_source_id: "5", domain_move_source_deleted: false }), api);
+    expect((await screen.findByRole("link", { name: "Открыть исходную карточку" })).getAttribute("href")).toBe("/admin/clients/5");
+    expect(getDomainMove).not.toHaveBeenCalled();
+    unmount();
+    const done = { done: 1, total: 1, steps: [{ key: "site", title: "Сайт добавлен", state: "done", who: null, text: "", after: [] }], articles: {}, pubs: {} };
+    openCard(row({ summary: summary("7") }), {}, { progress: done, problems: [{ where: "metrika", reason: "refresh_rejected" }] });
+    expect(await screen.findByRole("list", { name: "Где проблема" })).toBeTruthy();
+    expect(screen.queryByText("Все работает")).toBeNull();
+    expect(screen.queryByText("Все шаги пройдены.")).toBeNull();
+  });
+
+  it("пауза с причиной и автором видна сразу и названа один раз, кодов нет; сводка не прочиталась, так и сказано", async () => {
+    openCard(row({ summary: null, site_url: "https://a.ru", publishing_paused: { at: "2026-12-10T10:00:00Z", by: "client", reason: "Ждем до января" } }), {}, { problems: [{ where: "paused", reason: "client" }] });
+    const now = within(await screen.findByRole("region", { name: "Что мешает" }));
+    expect(now.getByText(/поставил клиент\. Причина: Ждем до января/)).toBeTruthy();
+    expect(screen.getAllByText(/Публикации на паузе/)).toHaveLength(1);
+    expect(now.queryByRole("list", { name: "Где проблема" })).toBeNull();
+    expect(now.getByText(/^Сводка сайта не прочиталась/)).toBeTruthy();
+    cleanup();
+    openCard(row({ summary: summary("7"), publishing_paused: { at: "2026-12-10T10:00:00Z", by: "admin", reason: null } }));
+    expect(await screen.findByText(/поставила команда\. Причина не указана/)).toBeTruthy();
+    expect(screen.queryByText("Все работает")).toBeNull();
+    expect(screen.getAllByText(/Публикации на паузе/)).toHaveLength(1);
+  });
+
+  it("раскрыто одно; тариф изменили и закрыли верхней кнопкой: карточка перечитана, клавиатура осталась в «Действиях»", async () => {
+    const plans = [{ id: "p1", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: 1_000_000, active: true }];
+    const none = { package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: [], plans, client: { internal: false, status: null, status_changed_at: null } };
+    const getClientOverview = vi.fn().mockResolvedValue(card(row({ summary: summary("7", { group: "act", next: { code: "no_package" } }) })));
+    const assignClientPackage = vi.fn().mockResolvedValue(none);
+    openCard(row(), { getClientOverview, assignClientPackage, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "finance"] }),
+      getClientPackage: vi.fn().mockResolvedValue(none), listPaymentClients: vi.fn().mockResolvedValue({ total: 0, items: [] }), getDomainMove: vi.fn().mockResolvedValue({ available: false, pending: null }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Пауза a.ru" }));
+    expect(screen.getByRole("region", { name: "Пауза a.ru" })).toBeTruthy();
+    const top = () => within(screen.getByRole("region", { name: "Что мешает" })).getByRole("button", { name: /^(Назначить|Скрыть|Закрыть|Свернуть)/ });
+    fireEvent.click(top());
+    expect(screen.queryByRole("region", { name: "Пауза a.ru" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Пауза a.ru" }));
+    expect(screen.queryByRole("button", { name: "Назначить тариф" })).toBeTruthy(); // окно тарифа закрылось
+    fireEvent.click(top());
+    const box = within(screen.getByRole("region", { name: "Тариф клиента" }));
+    await box.findByRole("radio", { name: /Старт/ });
+    fireEvent.click(box.getByRole("button", { name: /^Назначить/ }));
+    await waitFor(() => expect(assignClientPackage).toHaveBeenCalled());
+    await waitFor(() => expect(box.queryByText(/Сохраняем|Назначаем/)).toBeNull());
+    expect(getClientOverview).toHaveBeenCalledTimes(1);
+    fireEvent.click(top());
+    await waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(2));
+    await screen.findByRole("region", { name: "Действия" });
+    expect(screen.getByRole("region", { name: "Действия" }).contains(document.activeElement)).toBe(true);
+  });
+
+  it("мешающий шаг назван: зеленого «Все работает» рядом нет; ничего не мешает, оно есть", async () => {
+    const step = (state: string) => ({ progress: { done: 1, total: 2, steps: [{ key: "site", title: "Сайт добавлен", state, who: state === "blocked" ? "client" : null, text: "", after: [] }], articles: {}, pubs: {} } });
+    const { unmount } = openCard(row({ summary: summary("7") }), {}, step("blocked"));
+    expect(await screen.findByText("Шаг «Сайт добавлен»")).toBeTruthy();
+    expect(screen.queryByText("Все работает")).toBeNull();
+    unmount();
+    openCard(row({ summary: summary("7") }), {}, step("done"));
+    expect(await screen.findByText("Все работает")).toBeTruthy();
+  });
+
+  it("сайт открыт сотруднику: «Открыть кабинет» без причины, входа как поддержка нет; без адреса остается поддержка", async () => {
+    const selectProject = vi.fn().mockResolvedValue(project("7"));
+    const me = vi.fn().mockResolvedValue({ ...helper, projects: [project("7", { role: "team_viewer", lead: "Дарина" })] });
+    const { unmount } = openCard(row(), { me, selectProject });
+    fireEvent.click(await screen.findByRole("button", { name: "Открыть кабинет" }));
+    expect(screen.queryByText("Войти как поддержка")).toBeNull();
+    await waitFor(() => expect(selectProject).toHaveBeenCalledWith("7"));
+    unmount();
+    openCard(row({ site_url: null }), { me });
+    expect(await screen.findByText("Войти как поддержка")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Открыть кабинет" })).toBeNull();
+  });
+
+  it("следующий шаг тот же, что в строке: «Назначить» открывает тариф в этой карточке, ссылки карточки на саму себя нет", async () => {
+    const plans = [{ id: "p1", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: 1_000_000, active: true }];
+    const none = { package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: [], plans, client: { internal: false, status: null, status_changed_at: null } };
+    const me = vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "finance"] });
+    const next = (code: string, over = {}) => row({ summary: summary("7", { group: "act", next: { code }, ...over }) });
+    const { unmount } = openCard(next("no_package"), { me, getClientPackage: vi.fn().mockResolvedValue(none), listPaymentClients: vi.fn().mockResolvedValue({ total: 0, items: [] }) });
+    const now = within(await screen.findByRole("region", { name: "Что мешает" }));
+    expect(now.getByText("Тариф не назначен")).toBeTruthy();
+    fireEvent.click(now.getByRole("button", { name: "Назначить" }));
+    expect(await within(screen.getByRole("region", { name: "Тариф клиента" })).findByRole("radio", { name: /Старт/ })).toBeTruthy();
+    unmount();
+    openCard(next("suspended", { group: "stopped" }));
+    const stopped = within(await screen.findByRole("region", { name: "Что мешает" }));
+    expect(stopped.getByText("Работы приостановлены")).toBeTruthy();
+    expect(stopped.queryByRole("button")).toBeNull();
+  });
+
+  it("сводка не прочиталась: готовность аналитики и публикации стоит сверху, а не пропадает", async () => {
+    openCard(row());
+    const now = within(await screen.findByRole("region", { name: "Что мешает" }));
+    expect(now.getByText("Аналитика:")).toBeTruthy();
+    expect(now.getByText("Публикация статей:")).toBeTruthy();
   });
 
   it("slug виден, у обычного админа кнопки переименования нет", async () => {
@@ -790,9 +953,26 @@ describe("Клиенты: владелец, почта, контакт и дуб
     expect(screen.queryByRole("checkbox", { name: /Возможные дубли/ })).toBeNull();
   });
 
+  it("ссылка на дубль прокручивает к нему, когда карточка загрузилась; без якоря страница остается сверху", async () => {
+    const scroll = vi.fn(function (this: Element) { return this.id; });
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll as unknown as typeof before;
+    try {
+      const api = { getClientOverview: vi.fn().mockResolvedValue(card(item("7"), { duplicates: [dup("7"), dup("8")] })) };
+      const { unmount } = mount(api, "/admin/clients/7");
+      await screen.findByText("Возможный дубль");
+      expect(scroll).not.toHaveBeenCalled();
+      unmount();
+      mount(api, "/admin/clients/7#dups");
+      await screen.findByText("Возможный дубль");
+      expect(scroll.mock.results.map((r) => r.value)).toEqual(["dups"]);
+    } finally {
+      Element.prototype.scrollIntoView = before;
+    }
+  });
+
   it("карточка: сравнение дублей фактами и порядок решения без удаления", async () => {
     const row = item("41", { duplicates: ["42"] });
-    const dup = (id: string, over = {}) => ({ id, name: `Клиент ${id}`, slug: `c-${id}`, created_at: "2026-12-09T00:00:00Z", owner: { login_methods: ["yandex"], is_staff: true, email_state: "no_email", members: 1, last_activity_at: null }, stage: "connecting", sources: { metrika: "problem", webmaster: "ok", gsc: "ok", ga4: "off" }, publish: "action_required", plan: null, history_days: 90, articles: 0, published: 0, brief: true, site_off: false, ...over });
     openCard(row, {}, { duplicates: [dup("41"), dup("42", { owner: null, history_days: 3, brief: false })] });
     const table = await screen.findByRole("table", { name: "Сравнение клиентов с одним сайтом" });
     expect(within(table).getByText("Дней истории чисел: 90")).toBeTruthy();
@@ -833,9 +1013,13 @@ describe("Клиенты: владелец, почта, контакт и дуб
     openCard(row, {}, { contacts: { name: "Ольга", email: "office@a.example", phone: "+7 000 555-01-23", updated_at: null } });
     expect(await screen.findByText("Ольга")).toBeTruthy();
     expect(screen.getByText("+7 000 555-01-23")).toBeTruthy();
-    expect(screen.getByText("ivan@yandex.example")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Контакты и доступы" })).getByText("ivan@yandex.example")).toBeTruthy(); // один раз и не в «Техническом»
     expect(screen.getByText(/кодом не подтверждена, для входа не используется/)).toBeTruthy();
     expect(screen.getByText("Иван")).toBeTruthy();
+    cleanup();
+    const closed = card(row);
+    openCard(row, {}, { owner: { ...closed.owner, disabled: true } });
+    expect(await screen.findByText(/вход отключен/)).toBeTruthy();
   });
 
   it("разбор: старый ответ без новых полей не выдумывает «ждет подтверждения» и дублей", () => {
@@ -1023,17 +1207,20 @@ describe("Клиенты: отборы одного списка", () => {
       return { setClientHidden, ...open("/admin/clients/1", { me: vi.fn().mockResolvedValue({ ...helper, platform_role }), getClientOverview, setClientHidden, getProjectHandoff: vi.fn().mockReturnValue(new Promise(() => {})) }) };
     };
     const first = show("super_admin");
+    fireEvent.click(await screen.findByRole("button", { name: "Метка и архив a.ru" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "Скрыть от остальных администраторов" }));
     await waitFor(() => expect(document.querySelector(".site-tags")?.textContent).toBe("Скрыт"));
     expect(first.setClientHidden.mock.calls).toEqual([["1", true]]);
     first.unmount();
     for (const [role, over] of [["admin", { hidden: true }], ["super_admin", { internal: true }]] as [string, object][]) {
       const next = show(role, over);
+      fireEvent.click(await screen.findByRole("button", { name: "Метка и архив a.ru" }));
       await screen.findByRole("combobox", { name: "Метка" });
       expect(screen.queryByRole("checkbox", { name: /^Скрыть/ })).toBeNull();
       next.unmount();
     }
     show("super_admin", { internal: true, hidden: true }); // отметка уже стоит: снять ее можно
+    fireEvent.click(await screen.findByRole("button", { name: "Метка и архив a.ru" }));
     expect((await screen.findByRole<HTMLInputElement>("checkbox", { name: /^Скрыть/ })).checked).toBe(true);
   });
 
@@ -1066,6 +1253,42 @@ describe("Клиенты: отборы одного списка", () => {
     fireEvent.click(screen.getByRole("button", { name: "Простой" }));
     expect(screen.queryByRole("region", { name: "Пауза a.ru" })).toBeNull(); // без кнопки открытого блока не остается
     expect(localStorage.length).toBe(0);
+  });
+
+  it("чужой сайт: о сбое сервиса сказано, но кнопки нет; начат переход на другой домен, передачи нет; названа самая давняя остановка", async () => {
+    const stall = (title: string, hours: number) => ({ step: title, title, text: "", who: "team", since: null, hours });
+    const staff = { ...owner, name: "Дарина", email: "d@example.test", is_staff: true };
+    const broken = summary("1", { group: "act", next: { code: "no_package" }, services: { yandex: "act", google: "off", site: "on", telegram: "off", vk: "off" } });
+    const rows = [item("1", { owner: staff, summary: broken, stalls: [stall("Недавняя", 5), stall("Давняя", 96)] }),
+      item("2", { site_url: "https://moved.example", owner: staff, domain_move: "pending", summary: summary("2") })];
+    const boss = { ...helper, platform_role: "super_admin", projects: [project("2")] };
+    open("/admin/clients", { me: vi.fn().mockResolvedValue(boss), listClients: vi.fn().mockResolvedValue(list(rows)) });
+    const row = await more("a.ru");
+    expect(row.getByText(/^Яндекс: /).tagName).toBe("SPAN");
+    expect(row.getByText("«Давняя» стоит 4 дн.")).toBeTruthy();
+    expect(row.getByRole("button", { name: "Передать сотруднику a.ru" })).toBeTruthy();
+    expect((await more("moved.example")).queryByRole("button", { name: /Передать сотруднику/ })).toBeNull();
+  });
+
+  it("вид списка у каждого входа свой: выбор коллеги в этом браузере чужой список не меняет", async () => {
+    localStorage.clear();
+    const { unmount } = open("/admin/clients");
+    await line("a.ru");
+    fireEvent.click(screen.getByRole("button", { name: "Развернутый" }));
+    unmount();
+    open("/admin/clients", { me: vi.fn().mockResolvedValue({ ...helper, user: { ...helper.user, id: "u-other" } }) });
+    expect((await line("a.ru")).queryByRole("group", { name: "Действия a.ru" })).toBeNull();
+    localStorage.clear();
+  });
+
+  it("поступления не загрузились: сверху так и сказано, а без права строки нет", async () => {
+    const getReceipts = vi.fn().mockRejectedValue(new Error("сбой"));
+    const { unmount } = open("/admin/clients", { getReceipts, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "receipts"] }) });
+    expect((await screen.findByRole("link", { name: "Поступления без клиента · не загрузилось" })).getAttribute("href")).toMatch(/receipts/);
+    unmount();
+    open("/admin/clients", { getReceipts, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients"] }) });
+    await line("a.ru");
+    expect(screen.queryByText(/Поступления без клиента/)).toBeNull();
   });
 
   it("столбец сортирует, повторное нажатие меняет направление; этот выбор виден и в списке сортировок", async () => {

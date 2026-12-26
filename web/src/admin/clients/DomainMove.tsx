@@ -74,15 +74,28 @@ export default function DomainMove({ id, url }: Props) {
   const api = useApi();
   if (!api.getDomainMove) return null;
   // Смена карточки или ее адреса сбрасывает ввод, подтверждение и ответы прежних запросов.
-  return <MoveState key={JSON.stringify([id, url])} id={id} url={url} />;
+  return <Loaded key={JSON.stringify([id, url])} id={id} url={url} />;
 }
 
-function MoveState({ id, url }: Props) {
+function Loaded({ id, url }: Props) {
+  return <MoveState id={id} url={url} q={useDomainMove(id)} />;
+}
+
+/** Есть ли у сайта подготовленный переход: карточка по нему решает, где стоит блок. null: права нет, запроса нет. */
+export function useDomainMove(id: string | null) {
   const api = useApi();
-  const q = useAsync(() => api.getDomainMove(id), [api, id]);
+  return useAsync(() => (id !== null && api.getDomainMove ? api.getDomainMove(id) : Promise.resolve(null)), [api, id]);
+}
+
+const closed = (e: Error) => e instanceof ApiRequestError && [401, 403, 404].includes(e.status);
+
+/** Переход ждет человека: подготовлен или проверка не удалась и есть ли он, неизвестно. */
+export const moveWaits = (q: ReturnType<typeof useDomainMove>) => (q.status === "ready" ? q.data?.pending != null : q.status === "error" && !closed(q.error));
+
+export function MoveState({ id, url, q }: Props & { q: ReturnType<typeof useDomainMove> }) {
   if (q.status === "loading") return null;
   if (q.status === "error") {
-    if (q.error instanceof ApiRequestError && [401, 403, 404].includes(q.error.status)) return null;
+    if (closed(q.error)) return null;
     return <button type="button" className="btn sm" style={buttonStyle} onClick={q.retry}>Повторить проверку перехода на другой домен</button>;
   }
   if (!q.data?.available && !q.data?.pending) return null;
@@ -187,7 +200,7 @@ function Controls({ id, url, sourceDisplay, available, initial, reload }: Props 
               {available && pending.url ? <>
                 <p role="status">Карточка <Address value={pending.url} display={pending.display_url} /> подготовлена. Доступ владельцу еще не выдан.</p>
                 <ol className="stack">
-                  <li><a href={"/admin/clients/" + newId} target="_blank" rel="noopener noreferrer">Назначьте тариф в новой карточке</a>: блок «Тариф» вверху.</li>
+                  <li><a href={"/admin/clients/" + newId} target="_blank" rel="noopener noreferrer">Назначьте тариф в новой карточке</a>: блок «Действия».</li>
                   <li><a href={"/admin/finance/payments/" + newId} target="_blank" rel="noopener noreferrer">Запишите фактическую оплату</a> за новый сайт.</li>
                   <li>Вернитесь сюда и выдайте доступ. Система проверит оплату. Интеграции подключите заново.</li>
                 </ol>

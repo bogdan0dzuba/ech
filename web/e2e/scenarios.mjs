@@ -1343,19 +1343,32 @@ export const scenarios = {
     await clientLink.click();
     await waitClients("открытие клиента", page.waitForURL((url) => url.pathname === "/admin/clients/c2"));
     await page.getByRole("heading", { name: "ventprom.example", level: 1 }).waitFor();
-    await page.getByText("Что дальше").first().waitFor();
+    for (const name of ["Что мешает", "Контакты и доступы", "Действия"]) await page.getByRole("heading", { name, level: 2 }).waitFor();
     // ход работы (client_progress): что мешает сейчас и кто действует, шаги по порядку
     check(await page.getByRole("list", { name: "Что мешает сейчас" }).isVisible(), "ход работы: что мешает сейчас");
     check(await page.getByText(/Сделано шагов: \d+ из \d+/).isVisible(), "ход работы: сколько шагов сделано");
-    await page.getByText("Все шаги", { exact: true }).click();
+    check(!(await page.getByText("Публикация статей не подключена").first().isVisible()), "«Техническое» свернуто");
+    await page.getByText("Техническое", { exact: true }).click();
     check(await page.getByLabel("Шаги").getByText("Тариф назначен").isVisible(), "ход работы: шаги по порядку");
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в карточке видна почта владельца");
     check(await page.getByText("Публикация статей не подключена").first().isVisible(), "следующее действие названо словами");
     // в демо у ВентПрома Google подключен (решение 946: GSC выбран, GA4 нет): пояснение про числа есть, GA4 нейтрально
     check((await page.getByText("Числа и даты Google видит только сам клиент.").count()) >= 1, "у подключенного Google пояснение про числа");
     check((await page.getByText("Не выбрано (необязательно)").count()) >= 1, "невыбранный GA4 нейтрально, как необязательный");
-    check(await page.getByRole("button", { name: "Войти как поддержка" }).isVisible(), "действия в карточке");
+    // кабинет открыт сотруднику напрямую, вход на просмотр с причиной здесь не нужен
+    check(await page.getByRole("button", { name: "Открыть кабинет" }).isVisible(), "кабинет открывается из карточки");
+    check(await page.getByRole("button", { name: "Войти как поддержка" }).count() === 0, "второго входа в кабинет нет");
     await shot("clients-card");
+    // действия раскрываются на месте, открыто одно
+    const actions = page.getByRole("group", { name: "Действия ventprom.example" });
+    for (const [button, region] of [["Недельный отчет ventprom.example", "Отчет ventprom.example"], ["Подключения ventprom.example", "Подключения ventprom.example"], ["Пауза ventprom.example", "Пауза ventprom.example"]]) {
+      await actions.getByRole("button", { name: button }).click();
+      await page.getByRole("region", { name: region }).waitFor();
+      check(await page.locator(".cl-card :is(section.site-report, .site-plan)").count() === 1, `${region}: раскрыто одно`);
+    }
+    await page.getByRole("button", { name: "Изменить тариф" }).click();
+    await page.getByRole("region", { name: "Тариф клиента" }).getByRole("button", { name: "Закрыть" }).first().click();
+    await page.getByRole("button", { name: "Изменить тариф" }).waitFor();
     await go("/admin/clients/c1");
     await page.getByRole("heading", { name: "echo-ai.tech", level: 1 }).waitFor();
     check(await page.getByText(/Почты владельца у нас нет/).first().isVisible(), "нет почты: честное предупреждение");
@@ -2525,6 +2538,7 @@ export const scenarios = {
     await go("/admin/clients/c2?mock=admin&mock_login=1&mock_domain_move=1");
     const panel = page.getByRole("region", { name: "Переход на другой домен" });
     const button = (name) => panel.getByRole("button", { name, exact: true });
+    await page.getByText("Техническое", { exact: true }).click();
     await button("Сменить домен").click();
     await panel.getByRole("combobox").selectOption("relocation");
     await panel.getByLabel("Новый домен").fill("www.ventprom.example");
@@ -2580,11 +2594,11 @@ export const scenarios = {
   },
 
   async projectHandoff({ page, check, go, noOverflow, noYo, shot }) {
-    await go("/admin/clients/c2?mock=admin&mock_login=1");
+    await go("/admin/clients/c1?mock=admin&mock_login=1");
+    await page.getByRole("button", { name: "Передать сотруднику echo-ai.tech" }).click();
     const panel = page.getByRole("region", { name: "Передача проекта" });
     const button = (name) => panel.getByRole("button", { name, exact: true });
     await panel.getByText("Проект ведет Ольга (olga)").waitFor();
-    await button("Передать другому сотруднику").click();
     check(await button("Проверить и передать").isDisabled(), "без выбора сотрудника передать нельзя");
     await panel.getByLabel("Кому передать").selectOption({ label: "Анна (anna)" });
     await button("Проверить и передать").click();

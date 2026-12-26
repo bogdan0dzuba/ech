@@ -5134,7 +5134,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needFresh();
       await delay(300);
       if (!state.teamAlert?.linked_at) throw new ApiRequestError("not_linked", 409);
-      return { sent: true };
+      return { sent: true, topic_lost: false };
     },
     async setTeamAlertTopic(link: string) {
       needFresh();

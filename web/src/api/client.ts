@@ -4527,7 +4527,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     getTeamAlertChat: async () => normalizeTeamAlertChat(await must<unknown>("GET", "/api/admin/telegram-bot/team-chat")),
     issueTeamAlertCode: async () => normalizeTeamAlertCode(await must<unknown>("POST", "/api/admin/telegram-bot/team-chat/code")),
-    testTeamAlertChat: async () => ({ sent: asObj(await must<unknown>("POST", "/api/admin/telegram-bot/team-chat/test")).sent === true }),
+    testTeamAlertChat: async () => {
+      const r = asObj(await must<unknown>("POST", "/api/admin/telegram-bot/team-chat/test"));
+      return { sent: r.sent === true, topic_lost: r.topic_lost === true };
+    },
     setTeamAlertTopic: async (link: string) => normalizeTeamAlertChat(await must<unknown>("PUT", "/api/admin/telegram-bot/team-chat/topic", { link })),
     unlinkTeamAlertChat: async () => {
       await call("DELETE", "/api/admin/telegram-bot/team-chat");

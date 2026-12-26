@@ -96,7 +96,8 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
     try {
       const r = await api.testTeamAlertChat();
       if (!alive.current) return;
-      if (r.sent) toast("Проверочное сообщение отправлено: посмотрите в Telegram");
+      if (r.sent && r.topic_lost) setNotice("Темы нет или она закрыта: сообщение ушло в общий чат группы. Откройте тему в Telegram или укажите другую.");
+      else if (r.sent) toast("Проверочное сообщение отправлено: посмотрите в Telegram");
       else setNotice(`Telegram не принял сообщение. Проверьте бота выше; если с ботом все в порядке, подключите чат заново: «${connectLabel(true)}» и Start.`);
     } catch (e) {
       if (alive.current) fail(e);

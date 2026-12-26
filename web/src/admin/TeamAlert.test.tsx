@@ -19,7 +19,7 @@ function makeApi(over: Record<string, unknown> = {}) {
   return {
     getTeamAlertChat: vi.fn().mockResolvedValue(off),
     issueTeamAlertCode: vi.fn().mockResolvedValue(CODE),
-    testTeamAlertChat: vi.fn().mockResolvedValue({ sent: true }),
+    testTeamAlertChat: vi.fn().mockResolvedValue({ sent: true, topic_lost: false }),
     unlinkTeamAlertChat: vi.fn().mockResolvedValue(undefined),
     ...over,
   } as unknown as Api & Record<string, ReturnType<typeof vi.fn>>;
@@ -129,7 +129,7 @@ describe("админка: оповещения команды", () => {
   });
 
   it("Telegram не принял проверку: говорит, что делать", async () => {
-    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(on), testTeamAlertChat: vi.fn().mockResolvedValue({ sent: false }) }));
+    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(on), testTeamAlertChat: vi.fn().mockResolvedValue({ sent: false, topic_lost: false }) }));
     await userEvent.click(screen.getByRole("button", { name: "Отправить проверку" }));
     expect(await screen.findByText(/Telegram не принял сообщение.*«Подключить другой чат» и Start/)).toBeTruthy();
   });
@@ -174,6 +174,12 @@ describe("админка: оповещения команды", () => {
     await userEvent.click(screen.getByRole("button", { name: "Писать в общий чат" }));
     await screen.findByText("общий чат группы");
     expect(setTeamAlertTopic).toHaveBeenLastCalledWith("");
+  });
+
+  it("проверка говорит, что темы больше нет", async () => {
+    await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue({ ...on, chat_type: "supergroup", topic: 77 }), testTeamAlertChat: vi.fn().mockResolvedValue({ sent: true, topic_lost: true }) }));
+    await userEvent.click(screen.getByRole("button", { name: "Отправить проверку" }));
+    await screen.findByText(/ушло в общий чат группы/);
   });
 
   it("личному чату и не суперадмину тему не предлагаем", async () => {

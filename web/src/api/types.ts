@@ -4804,7 +4804,8 @@ export interface Api {
   /** POST /api/admin/telegram-bot/team-chat/code: только super_admin; код на 30 минут. */
   issueTeamAlertCode(): Promise<TeamAlertCode>;
   /** POST /api/admin/telegram-bot/team-chat/test: пробное сообщение в привязанный чат; sent=false: Telegram не принял. */
-  testTeamAlertChat(): Promise<{ sent: boolean }>;
+  /** topic_lost: темы нет или она закрыта, сообщение ушло в общий чат группы. */
+  testTeamAlertChat(): Promise<{ sent: boolean; topic_lost: boolean }>;
   /** PUT /api/admin/telegram-bot/team-chat/topic: тема группы по ссылке; пустая строка: общий чат. */
   setTeamAlertTopic(link: string): Promise<TeamAlertChat>;
   /** DELETE /api/admin/telegram-bot/team-chat: отвязать чат. */

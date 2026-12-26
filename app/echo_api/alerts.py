@@ -73,17 +73,18 @@ def resolve_target() -> tuple[str, Optional[int]]:
     return cached or (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip(), None
 
 
-def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_api) -> bool:
+def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_api,
+         on_topic_lost: Optional[Callable[[], None]] = None) -> bool:
     """True, если Telegram принял сообщение. Нет настроек или сбой: запись в журнал и False (повтор в следующий раз)."""
     chat, thread = resolve_target()
-    return send_to(chat, text, api_provider, thread)
+    return send_to(chat, text, api_provider, thread, on_topic_lost)
 
 
 def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[TelegramApi]]] = None,
-            thread: Optional[int] = None) -> bool:
+            thread: Optional[int] = None, on_topic_lost: Optional[Callable[[], None]] = None) -> bool:
     """То же в указанный чат (прежний чат при замене, решение 1228).
-    thread: тема группы; ее удалили или закрыли: пишем в общий чат, оповещение важнее места. api_provider None: бот из
-    кабинета."""
+    thread: тема группы; ее удалили или закрыли: пишем в общий чат (и зовем on_topic_lost), оповещение важнее
+    места. api_provider None: бот из кабинета."""
     if api_provider is None:
         api_provider = cabinet_api
     try:
@@ -115,6 +116,8 @@ def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[T
         if sender.is_topic_error(reply.description) or sender.is_topic_closed(reply.description):
             log.warning("Темы для оповещений нет или она закрыта: шлю в общий чат группы")
             reply = _deliver(api, chat, text, None)
+            if on_topic_lost is not None:
+                on_topic_lost()
     if reply.kind != OK:
         log.error("Оповещение не отправлено: %s. Текст: %s", reply.reason, text)
         return False

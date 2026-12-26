@@ -414,6 +414,7 @@ def add(db: Session, actor: AppUser, site: str, kind: str, value: str, source: s
         if (_plain(other.contact_enc, other.id, "contact") or "").casefold() == contact.casefold():
             raise LeadError("lead_exists", 409)
     rid = uuid.uuid4()
+    access.audit(db, actor, "audit_lead.add", rid, kind=kind, source=source)  # запишет accept вместе с заявкой
     row = audit_service.accept(
         db, url, host, explicit, sales_audit.ready(db, host), [("staff", "staff", sales_audit._subject(actor),
                                                                sales_audit.LIMIT_STAFF)],
@@ -421,8 +422,6 @@ def add(db: Session, actor: AppUser, site: str, kind: str, value: str, source: s
         contact_enc=_seal(contact, rid, "contact"), consent_version=audit_leads.MANUAL, lead_at=now(),
         lead_status="in_work", also=(SalesEvent(report_id=rid, kind="start", actor_id=actor.id, owner_id=actor.id,
                                                 source=source),))
-    access.audit(db, actor, "audit_lead.add", rid, kind=kind, source=source)
-    db.commit()
     return audit_leads.lead_view(row)
 
 

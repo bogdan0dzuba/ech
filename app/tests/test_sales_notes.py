@@ -1,4 +1,5 @@
 """«Продажи» (Issue #1671): заявка вручную, заметки, следующий шаг, возврат в работу, поиск."""
+import threading
 import uuid
 from datetime import timedelta
 
@@ -10,7 +11,7 @@ from test_audit_leads import boss as boss
 from test_audit_leads import make_lead
 from test_sales_audit import probe as probe
 
-from echo_api import audit_leads, client_delete, crypto, sales
+from echo_api import audit_leads, audit_service, backup_check, client_delete, crypto, sales
 from echo_api.models import AppUser, AuditReport, Client, PlatformAuditLog, now
 from echo_api.sales import SalesEvent, SalesNote
 
@@ -92,6 +93,18 @@ def test_ready_report_of_the_team_is_reused(boss, db, probe):
     db.execute(text("UPDATE audit_report SET finished_at = finished_at - interval '30 days'"))
     db.commit()
     assert add(boss, contact="petr_seo").status_code == 201 and len(probe.calls) == 2
+    # отчет посетителя с сайта чужой: его не берем, даже свежий
+    assert add(boss, contact="oleg_seo").status_code == 201 and len(probe.calls) == 3
+
+
+def test_report_of_another_site_or_unfinished_is_not_reused(boss, db, probe):
+    first = uuid.UUID(boss.post("/api/admin/site-audits", json={"url": "shop.ru"}, headers=H).json()["id"])
+    other = add(boss, site="other.ru").json()["id"]
+    assert db.get(AuditReport, uuid.UUID(other)).copied_from is None and len(probe.calls) == 2
+    db.execute(update(AuditReport).where(AuditReport.id == first).values(result={"partial": True}))
+    db.commit()
+    mine = add(boss).json()["id"]
+    assert db.get(AuditReport, uuid.UUID(mine)).copied_from is None and len(probe.calls) == 3
 
 
 def test_same_person_for_the_same_site_is_one_lead(boss, db, probe):
@@ -101,6 +114,18 @@ def test_same_person_for_the_same_site_is_one_lead(boss, db, probe):
     assert add(boss, contact_kind="phone", contact="8 999 000-00-00").status_code == 201  # другой человек
     assert add(boss, site="other.ru").status_code == 201
     assert len(rows(db, AuditReport)) == 3
+
+
+def test_double_click_waits_and_finds_the_first_lead(boss, db, probe):
+    audit_service._lock(db, "lead_host", "shop.ru")  # noqa: SLF001  первое нажатие еще пишет заявку
+    got = []
+    second = threading.Thread(target=lambda: got.append(add(boss)))
+    second.start()
+    second.join(1)
+    waited = second.is_alive()
+    make_lead(db, "shop.ru", "telegram", "@ivan_seo", status="in_work")  # записала и отпустила
+    second.join(20)
+    assert waited and (got[0].status_code, got[0].json()) == (409, {"error": "lead_exists"})
 
 
 @pytest.mark.parametrize("over, error", [
@@ -153,6 +178,29 @@ def test_notes_are_encrypted_named_and_belong_to_the_author(boss, db, gw):
     assert [n["text"] for n in drop(boss, db, rid, mine["id"]).json()["notes"]] == ["Вторая"]
     log = " ".join(str(x.detail) for x in rows(db, PlatformAuditLog) if x.action == "audit_lead.note")
     assert log.count("note_id") == 4 and SECRET not in log and "Вторая" not in log
+    assert [x.detail["done"] for x in rows(db, PlatformAuditLog) if x.action == "audit_lead.note"] == [
+        "add", "add", "edit", "delete"]
+
+
+def test_edit_and_delete_touch_only_the_named_note(boss, db):
+    rid = lead(db)
+    for words in ("первая", "вторая", "третья"):
+        last = note(boss, db, rid, words).json()["notes"]
+    middle = last[1]["id"]
+    assert [n["text"] for n in note(boss, db, rid, "правка", middle).json()["notes"]] == ["третья", "правка", "первая"]
+    assert [n["text"] for n in drop(boss, db, rid, middle).json()["notes"]] == ["третья", "первая"]
+
+
+def test_filtered_list_carries_nothing_about_other_leads(boss, db, gw):
+    anna = staff_user(gw, db, "4004", "anna", sections=("clients",))
+    first, second = lead(db), make_lead(db, "b.ru", "phone", "+79990000009", status="in_work")
+    for rid in (first, second):
+        note(boss, db, rid)
+        act(boss, db, rid, "plan", owner_id=boss.get(URL).json()["me"], next_on=None, step="шаг")
+    page = boss.get(URL, params={"q": "b.ru"}).json()
+    assert list(page["notes"]) == list(page["summaries"]) == [str(second)]
+    outsider = db.scalar(select(AppUser.id).where(AppUser.id != uuid.UUID(page["me"])))
+    assert anna.get(URL).status_code == 403 and outsider and str(outsider) not in page["names"]
 
 
 def test_note_of_another_lead_and_bad_text(boss, db):
@@ -170,6 +218,17 @@ def test_note_of_another_lead_and_bad_text(boss, db):
     gone = lead(db, days=audit_leads.RETENTION_DAYS)
     assert [note(boss, db, x).status_code for x in (new, old, gone)] == [404] * 3
     assert len(rows(db, SalesNote)) == 2
+
+
+def test_old_telegram_leads_of_the_site_are_not_extended(boss, db):
+    old, new = make_lead(db, "old.ru", "telegram"), make_lead(db, "new.ru", "phone", "+79990000001")
+    take = {"status": "in_work", "expected_lead_at": stamp(db, old)}
+    assert boss.post(f"/api/admin/audit-leads/{old}/status", headers=H, json=take).status_code == 200
+    assert rows(db, SalesEvent) == []
+    for rid in (old, new):  # Telegram с сайта в работе и телефон, который еще не взяли
+        r = boss.post(f"/api/admin/audit-leads/{rid}/pdf", headers=H, json={"expected_lead_at": stamp(db, rid)})
+        assert r.status_code == 409
+        assert boss.get(f"/api/admin/audit-leads/{rid}/proposals").json() == {"error": "proposal_unavailable"}
 
 
 @pytest.mark.parametrize("how", ["erase", "claimed", "expire", "replace", "contact"])
@@ -220,14 +279,41 @@ def test_next_step_is_kept_until_the_stage_changes(boss, db):
     me = boss.get(URL).json()["me"]
     day = (now() + timedelta(days=2)).date().isoformat()
     r = act(boss, db, rid, "plan", owner_id=me, next_on=day, step=" Прислать смету ")
-    assert (r.json()["events"][0]["step"], r.json()["events"][0]["next_on"]) == ("Прислать смету", day)
+    top = r.json()["events"][0]
+    assert (top["kind"], top["step"], top["next_on"]) == ("plan", "Прислать смету", day)
     assert SECRET.encode() not in rows(db, SalesEvent)[0].step_enc
     assert boss.get(URL).json()["summaries"][str(rid)]["step"] == "Прислать смету"
+    client = Client(name="К", slug="k-1")
+    db.add(client)
+    db.commit()
+    linked = act(boss, db, rid, "link", project_id=str(client.id)).json()["events"][0]
+    assert (linked["step"], linked["next_on"]) == ("Прислать смету", day)  # связь с проектом шаг не трогает
     assert act(boss, db, rid, "plan", owner_id=me, next_on=None, step="я" * 201).json() == {"error": "bad_step"}
     declined = {"owner_id": me, "next_on": None, "result": "declined", "reason": "budget"}
     assert act(boss, db, rid, "contact", step="Позвонить", **declined).json() == {"error": "bad_result"}
+    assert act(boss, db, rid, "contact", step=None, **{**declined, "next_on": day}).json() == {"error": "bad_result"}
     r = act(boss, db, rid, "contact", step=None, **declined)
     assert (r.json()["status"], r.json()["events"][0]["step"]) == ("done", None)
+
+
+def test_finished_lead_has_no_next_step(boss, db):
+    rid = lead(db)
+    act(boss, db, rid, "plan", owner_id=boss.get(URL).json()["me"], next_on=None, step="Позвонить")
+    done = {"status": "done", "expected_lead_at": stamp(db, rid)}
+    assert boss.post(f"/api/admin/audit-leads/{rid}/status", headers=H, json=done).status_code == 200
+    assert [e["step"] for e in boss.get(f"{URL}/{rid}").json()["events"]] == [None, "Позвонить"]
+
+
+def test_reopen_after_the_section_was_off_drops_the_old_step(boss, db, monkeypatch):
+    rid = lead(db)
+    act(boss, db, rid, "plan", owner_id=boss.get(URL).json()["me"],
+        next_on=now().astimezone(sales.MSK).date().isoformat(), step="Позвонить")
+    monkeypatch.setenv("ECHO_SALES_WORKSPACE", "off")  # закрыли без события в истории
+    done = {"status": "done", "expected_lead_at": stamp(db, rid)}
+    assert boss.post(f"/api/admin/audit-leads/{rid}/status", headers=H, json=done).status_code == 200
+    monkeypatch.setenv("ECHO_SALES_WORKSPACE", "on")
+    top = act(boss, db, rid, "reopen").json()["events"][0]
+    assert (top["kind"], top["step"], top["next_on"]) == ("start", None, None)
 
 
 def test_reopen_returns_to_work_and_keeps_history(boss, db):
@@ -239,6 +325,8 @@ def test_reopen_returns_to_work_and_keeps_history(boss, db):
     assert (r.status_code, r.json()["status"]) == (200, "in_work")
     top, before = r.json()["events"][:2]
     assert (top["kind"], top["result"], top["owner_id"]) == ("start", None, me) and before["result"] == "declined"
+    log = [x.detail for x in rows(db, PlatformAuditLog) if x.action == "audit_lead.status"]
+    assert log[-1] == {"before": "done", "after": "in_work"}
     act(boss, db, rid, "contact", owner_id=me, next_on=None, result="interested", reason=None)
     done = {"status": "done", "expected_lead_at": stamp(db, rid)}
     assert boss.post(f"/api/admin/audit-leads/{rid}/status", headers=H, json=done).status_code == 200
@@ -252,7 +340,9 @@ def test_search_and_filters(boss, db, gw, probe):
     note(boss, db, second, "Просила Скидку")
     me = boss.get(URL).json()["me"]
     today = now().astimezone(sales.MSK).date()
-    act(boss, db, first, "plan", owner_id=me, next_on=today.isoformat(), step="Отправить договор")
+    act(boss, db, second, "plan", owner_id=me, next_on=(today + timedelta(days=1)).isoformat(), step=None)
+    r = act(boss, db, first, "plan", owner_id=me, next_on=today.isoformat(), step="Отправить договор")
+    assert r.json()["events"][0]["source"] == "referral"  # откуда пришла, видно и после следующих событий
     db.execute(update(AppUser).where(AppUser.id == uuid.UUID(me)).values(display_name="Катя Проверка"))
     db.commit()
 
@@ -262,20 +352,22 @@ def test_search_and_filters(boss, db, gw, probe):
         return {uuid.UUID(x["id"]) for x in page["items"]}
 
     assert found({"q": "КАФЕ-сад"}) == {first} and found({"q": "скидк"}) == {second}
-    assert found({"q": "договор"}) == {first} and found({"q": "катя пров"}) == {first}
+    assert found({"q": "договор"}) == {first} and found({"q": "катя пров"}) == {first, second}
     assert found({"q": "9990000"}) == set() and found({"q": " "}) == {first, second, new}
     assert found({"kind": "telegram"}) == {first} and found({"kind": "phone"}) == {second, new}
-    assert found({"due": "now"}) == {first} and found({"owner": "none"}) == {second, new}
-    assert found({"q": "ru", "kind": "phone", "owner": "none"}) == {second, new}
+    assert found({"due": "now"}) == {first} and found({"owner": "none"}) == {new}
+    assert found({"q": "ru", "kind": "phone", "owner": me}) == {second}
     assert boss.get(URL, params={"kind": "email"}).json() == {"error": "bad_kind"}
 
 
-def test_one_unreadable_note_does_not_close_the_section(boss, db, monkeypatch):
+def test_one_unreadable_note_does_not_close_the_section(boss, db, probe, monkeypatch):
     rid = lead(db)
     note(boss, db, rid)
     act(boss, db, rid, "plan", owner_id=boss.get(URL).json()["me"], next_on=None, step="шаг")
     monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
     assert boss.get(f"{URL}/{rid}").json()["notes"][0]["text"] is None
+    assert boss.get(URL, params={"q": "просил"}).json()["page"]["items"] == []
+    assert add(boss).status_code == 201  # контакт прежней заявки не прочитать: новую это не запрещает
     page = boss.get(URL, params={"q": "shop"}).json()
     assert page["notes"][str(rid)] == {"count": 1, "last": None} and page["summaries"][str(rid)]["step"] is None
     monkeypatch.setenv("TOKEN_ENC_KEY", "")
@@ -294,3 +386,16 @@ def test_rewrap_covers_notes_and_steps(boss, db, monkeypatch):
     assert sales.rewrap_all(db) == (2, 0) and sales.rewrap_all(db) == (0, 0)
     monkeypatch.delenv("TOKEN_ENC_KEY_PREV")
     assert boss.get(f"{URL}/{rid}").json()["notes"][0]["text"] == SECRET
+
+
+def test_backup_check_reads_notes_and_steps(boss, db, monkeypatch):
+    rid = lead(db)
+    note(boss, db, rid)
+    act(boss, db, rid, "plan", owner_id=boss.get(URL).json()["me"], next_on=None, step="шаг")
+    seen = backup_check.check(db)
+    db.rollback()
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
+    wrong = backup_check.check(db)
+    db.rollback()
+    for kind in ("sales_note", "sales_step"):
+        assert (tuple(seen[kind]), tuple(wrong[kind])) == ((1, 0), (1, 1)), kind

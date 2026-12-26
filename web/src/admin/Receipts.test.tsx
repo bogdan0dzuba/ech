@@ -244,7 +244,7 @@ describe("Поступления без клиента", () => {
     await screen.findByText("Не удалось обновить поступления");
     expect(chosen()).toBe("c2");
     await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
-    expect(await screen.findByText(/Платеж, который вы открыли, уже привязан/)).toBeTruthy();
+    expect(await screen.findByText(/Платежа, который вы открыли, в списке больше нет/)).toBeTruthy();
     expect(screen.queryByLabelText("Клиент")).toBeNull();
   });
 

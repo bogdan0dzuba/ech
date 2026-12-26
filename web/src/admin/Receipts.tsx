@@ -237,7 +237,7 @@ export default function Receipts({ brief = false, version = 0, onChanged }: { br
       {!brief && <PageHead title="Поступления без клиента" />}
       {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
       {q.status === "error" && <ErrorState title="Не удалось обновить поступления" hint="Начатое на месте. Список может быть старым." onRetry={q.retry} />}
-      {gone && <div role="status"><Banner kind="info">Платеж, который вы открыли, уже привязан или размечен. Список обновлен.</Banner></div>}
+      {gone && <div role="status"><Banner kind="info">Платежа, который вы открыли, в списке больше нет: его привязали, разметили или вытеснили новые.</Banner></div>}
       <section className="card">
         <div className="panel-title"><h2>{brief ? "Поступления" : "Чей это платеж?"}</h2>{brief ? <Link className="small" to={RECEIPTS_PATH}>{d.total > items.length ? `Все без клиента: ${d.total}` : "Все поступления"}</Link> : <span className="small muted">Счет {d.account}</span>}</div>
         {d.read_failed && <Banner kind="warn">Последнее чтение выписки не удалось: новых поступлений здесь может не быть.</Banner>}

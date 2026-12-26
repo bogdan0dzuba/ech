@@ -51,8 +51,10 @@ export function toggleSection(current: string[], key: string, on: boolean, catal
 }
 
 type Catalog = { key: string; default_for_admin: boolean; grantable: boolean }[];
-/** Разделы, за которыми пока нет ни экрана, ни данных: галочка ничего не открыла бы. Выданные раньше сохраняются как есть. */
+/** Разделы, за которыми пока нет ни экрана, ни данных: выдавать нечего. Выданные раньше видны, пока их не снимут. */
 const NO_SCREEN = ["articles", "api", "settings"];
+/** «Статьи» открыты всем по умолчанию: о них на экране не говорим вовсе, в наборе они остаются как были. */
+const SILENT = "articles";
 /** Деньги компании выбирают одним списком: шире просмотра только весь раздел. */
 export const FINANCE_KEYS = ["finance", "finance_view"];
 export const OWN_LEVEL = "Свои права";
@@ -64,14 +66,15 @@ const LEVELS: Level[] = [
   { key: "clients", label: "Только клиенты", sections: ["clients"] },
   { key: "tech", label: "Технический специалист", sections: ["clients", "ai_keys", "audit"] },
 ];
-export const rightsOnScreen = <T extends { key: string; grantable: boolean }>(catalog: T[]): T[] => catalog.filter((c) => c.grantable && !NO_SCREEN.includes(c.key));
+export const rightsOnScreen = <T extends { key: string; grantable: boolean }>(catalog: T[], granted: string[] = []): T[] =>
+  catalog.filter((c) => c.grantable && (!NO_SCREEN.includes(c.key) || (c.key !== SILENT && granted.includes(c.key))));
 /** Уровни, все разделы которых сервер умеет выдать. */
 export const levelsFor = (catalog: Catalog) => LEVELS.filter((l) => l.sections.every((k) => catalog.some((c) => c.key === k && c.grantable)));
 export const sameRights = (a: string[], b: string[]) => a.length === b.length && a.every((k) => b.includes(k));
-export const levelOf = (sections: string[], levels: Level[] = LEVELS) => levels.find((l) => sameRights(l.sections, sections.filter((k) => !NO_SCREEN.includes(k))));
+export const levelOf = (sections: string[], levels: Level[] = LEVELS) => levels.find((l) => sameRights(l.sections, sections.filter((k) => k !== SILENT)));
 const ordered = (next: string[], catalog: { key: string }[]) => [...catalog.map((c) => c.key).filter((k) => next.includes(k)), ...next.filter((k) => !catalog.some((c) => c.key === k))];
 export const setLevel = (current: string[], level: Level | undefined, catalog: Catalog) =>
-  level ? ordered([...level.sections, ...current.filter((k) => NO_SCREEN.includes(k))], catalog) : current;
+  level ? ordered([...level.sections, ...current.filter((k) => k === SILENT)], catalog) : current;
 export const setFinance = (current: string[], key: string, catalog: Catalog) =>
   ordered([...current.filter((k) => !FINANCE_KEYS.includes(k)), ...(key ? [key] : [])], catalog);
 

@@ -6,8 +6,12 @@ import { ACCESS_TITLE, FINANCE_KEYS, OWN_LEVEL, levelOf, levelsFor, rightsOnScre
 export default function TeamRights({ u, catalog, busy, locked, error, onSave, onClose }: {
   u: AdminUser; catalog: AdminSection[]; busy: boolean; locked: boolean; error: string | null; onSave: (sections: string[]) => void; onClose: () => void;
 }) {
-  const [draft, setDraft] = useState(u.sections);
-  const shown = rightsOnScreen(catalog);
+  // Нетронутое показывает то, что на сервере сейчас. Начатое помнит, от какого набора его начали: набор уходит целиком и иначе вернул бы снятое.
+  const [edit, setEdit] = useState<{ from: string[]; to: string[] } | null>(null);
+  const draft = edit?.to ?? u.sections;
+  const setDraft = (to: string[]) => setEdit({ from: edit?.from ?? u.sections, to });
+  const stale = edit !== null && !sameRights(edit.from, u.sections);
+  const shown = rightsOnScreen(catalog, u.sections);
   const finance = shown.filter((c) => FINANCE_KEYS.includes(c.key));
   const levels = levelsFor(catalog);
   const level = levelOf(draft, levels);
@@ -47,9 +51,10 @@ export default function TeamRights({ u, catalog, busy, locked, error, onSave, on
           <span id={`${id}-money-h`} className="hint">{finance.find((c) => c.key === money)?.hint ?? "Прибыль, расходы и счет не видны."}</span>
         </div>
       )}
+      {stale && <span className="error-text" role="alert">Права этого сотрудника уже изменили. Нажмите «Отмена», откройте их снова и отметьте нужное.</span>}
       {error && <span className="error-text" role="alert">{error}</span>}
       <div className="row">
-        <button type="button" className="btn admin" disabled={sameRights(draft, u.sections)} aria-label={`Сохранить права: ${u.login}`} onClick={() => onSave(draft)}>{busy ? "Сохраняем…" : "Сохранить права"}</button>
+        <button type="button" className="btn admin" disabled={stale || sameRights(draft, u.sections)} aria-label={`Сохранить права: ${u.login}`} onClick={() => onSave(draft)}>{busy ? "Сохраняем…" : "Сохранить права"}</button>
         <button type="button" className="btn ghost" aria-label={`Закрыть права: ${u.login}`} onClick={onClose}>Отмена</button>
       </div>
     </fieldset>

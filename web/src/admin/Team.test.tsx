@@ -106,7 +106,8 @@ describe("экран «Команда»: админы", () => {
     await waitFor(() => expect(api.grantAdmin).toHaveBeenCalledWith("Existing.User@yandex.ru"));
     await screen.findByText("Права выданы, действуют сразу.");
     expect(within(screen.getByRole("list", { name: "Сотрудники" })).getByText("existing.user")).toBeTruthy();
-    // форма убрана, у нового человека сразу открыты права
+    // форма убрана, у нового человека сразу открыты права, клавиатура на них
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Права: existing.user" })));
     expect(screen.queryByLabelText("Логин Яндекса или e-mail")).toBeNull();
     expect(screen.getByRole("group", { name: "Доступы: existing.user" })).toBeTruthy();
   });
@@ -381,6 +382,44 @@ describe("экран «Команда»: доступы", () => {
     expect(screen.queryByText(/без них назначить тариф негде/)).toBeNull();
   });
 
+  it("права изменили в другой вкладке: нетронутое обновилось, начатое не сохранить и не вернуть снятое", async () => {
+    const list = (sections: string[]) => ({ items: [boss, { ...anna, sections }], invites: [invite, { ...invite, id: "i2", login: "petr" }], catalog, fresh_until: FUTURE() });
+    const api = makeApi({
+      listAdmins: vi.fn().mockResolvedValueOnce(list(["clients", "ai_keys"])).mockResolvedValueOnce(list(["clients"])).mockResolvedValue(list([])),
+      cancelAdminInvite: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)),
+    });
+    await show(api);
+    const button = () => screen.getByRole("button", { name: "Сохранить права: anna.sidorova" }) as HTMLButtonElement;
+    const reread = () => userEvent.click(screen.getByRole("button", { name: "Отменить приглашение «petr»" }));
+    await reread();
+    await waitFor(() => expect(box("anna.sidorova", "Ключи ИИ").checked).toBe(false));
+    expect(button().disabled).toBe(true);
+    await userEvent.selectOptions(money("anna.sidorova"), "ДДС и финансы");
+    expect(button().disabled).toBe(false);
+    await reread();
+    expect(await bar("anna.sidorova").findByText(/уже изменили/)).toBeTruthy();
+    await userEvent.click(box("anna.sidorova", "Клиенты")); // еще одна отметка не делает старый набор свежим
+    expect(button().disabled).toBe(true);
+    expect(api.setAdminSections).not.toHaveBeenCalled();
+  });
+
+  it("раздел без экрана виден, пока выдан; «Отмена» убирает прежнюю ошибку", async () => {
+    const extra: AdminSection = { key: "api", label: "API и интеграции", hint: "Подключения", default_for_admin: false, grantable: true };
+    const api = makeApi({ listAdmins: vi.fn().mockResolvedValue({ items: [boss, { ...anna, sections: ["clients", "api"] }, maksim], invites: [], catalog: [...catalog, extra], fresh_until: FUTURE() }) });
+    api.setAdminSections.mockRejectedValue(new ApiRequestError("unknown_section", 400));
+    await show(api);
+    expect(screen.getByText("Открыто: Клиенты, API и интеграции")).toBeTruthy();
+    expect(bar("maksim.kuznetsov").queryByRole("checkbox", { name: "API и интеграции" })).toBeNull();
+    expect(level("anna.sidorova").selectedOptions[0].text).toBe("Свои права");
+    await userEvent.selectOptions(level("anna.sidorova"), "Только клиенты");
+    await save("anna.sidorova");
+    expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["clients"]);
+    await bar("anna.sidorova").findByText("Такого раздела нет. Обновите страницу.");
+    await userEvent.click(screen.getByRole("button", { name: "Закрыть права: anna.sidorova" }));
+    await userEvent.click(screen.getByRole("button", { name: "Права: anna.sidorova" }));
+    expect(bar("anna.sidorova").queryByRole("alert")).toBeNull();
+  });
+
   it("на время запроса права всех заблокированы", async () => {
     const api = makeApi();
     let done: (u: AdminUser) => void = () => {};
@@ -389,6 +428,7 @@ describe("экран «Команда»: доступы", () => {
     await userEvent.click(box("anna.sidorova", "Ключи ИИ"));
     await save("anna.sidorova");
     expect(box("maksim.kuznetsov", "Клиенты").matches(":disabled")).toBe(true);
+    expect((screen.getByRole("button", { name: "Права: anna.sidorova" }) as HTMLButtonElement).disabled).toBe(true);
     done({ ...anna, sections: ["clients", "articles", "ai_keys"] });
     await waitFor(() => expect(box("maksim.kuznetsov", "Клиенты").matches(":disabled")).toBe(false));
   });

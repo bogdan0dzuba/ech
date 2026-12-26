@@ -26,6 +26,7 @@ import {
   needsReauth,
   levelOf,
   openedText,
+  OWN_LEVEL,
   rightsOnScreen,
   OPEN_WARNING,
   serverAllowlistText,
@@ -130,10 +131,18 @@ export default function Team() {
   const [opened, setOpened] = useState<string[]>([]);
   const toggle = (key: string) => setOpened((xs) => (xs.includes(key) ? xs.filter((x) => x !== key) : [...xs, key]));
   const list = useRef<HTMLUListElement>(null);
+  // Форма закрылась вместе с фокусом: он переходит на кнопку «Права» этого человека, когда она снова доступна
+  const [focusRights, setFocusRights] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusRights || busySections !== null) return;
+    list.current?.querySelector<HTMLElement>(`[data-rights="${focusRights}"]`)?.focus();
+    setFocusRights(null);
+  }, [focusRights, busySections]);
   /** Закрыть «Права» и вернуть клавиатуру на кнопку, которой их открыли. */
   const closeRights = (id: string) => {
+    setSectionError(null);
     setOpened((xs) => xs.filter((x) => x !== `rights:${id}`));
-    list.current?.querySelector<HTMLElement>(`[data-rights="${id}"]`)?.focus();
+    setFocusRights(id);
   };
   // Введенный до повторного входа логин ждет в своем поле, поэтому поле сразу открыто
   const [adding, setAdding] = useState(() => hasDraft("team-admin-login"));
@@ -196,6 +205,7 @@ export default function Team() {
       if (r.result === "granted") {
         setOpened((xs) => [...xs.filter((x) => x !== `rights:${r.item.id}`), `rights:${r.item.id}`]);
         setAdmins((xs) => [...xs.filter((x) => x.id !== r.item.id), r.item]);
+        setFocusRights(r.item.id);
         setAdminNotice({ kind: "info", text: GRANTED_TEXT });
       } else {
         if (r.invite.mail_status === "inactive") {
@@ -397,7 +407,6 @@ export default function Team() {
     );
   }
 
-  const grantable = rightsOnScreen(catalog);
   const serverNote = signup ? serverAllowlistText(signup.server_allowlist_count) : null;
   return (
     <div className="stack-lg">
@@ -421,19 +430,20 @@ export default function Team() {
         <div className="panel-title" style={{ marginBottom: 0 }}>
           <h2 id="t-admins-h">Сотрудники</h2>
         </div>
-        {adminNotice && <Banner kind={adminNotice.kind}>{adminNotice.text}</Banner>}
+        {adminNotice && <div role="status"><Banner kind={adminNotice.kind}>{adminNotice.text}</Banner></div>}
         <ul ref={list} className="team-list" aria-label="Сотрудники">
           {admins.map((u) => {
             const superAdmin = u.platform_role === "super_admin";
             const canRevoke = u.platform_role === "admin" && !u.is_me;
             const rights = `rights:${u.id}`;
             const more = `more:${u.id}`;
+            const grantable = rightsOnScreen(catalog, u.sections);
             return (
               <li key={u.id}>
                 <div className="team-row">
                   <span className="team-who">
                     {u.display_name && <b>{u.display_name}</b>}
-                    <span className={u.display_name ? "small muted" : undefined}><span>{superAdmin ? "Суперадмин" : levelOf(u.sections)?.label ?? "Админ"}</span> · <span className="mono">{u.login}</span></span>
+                    <span className={u.display_name ? "small muted" : undefined}><span>{superAdmin ? "Суперадмин" : levelOf(u.sections)?.label ?? OWN_LEVEL}</span> · <span className="mono">{u.login}</span></span>
                   </span>
                   <span className="team-access">
                     <span>{superAdmin ? ALL_SECTIONS_TEXT : grantable.length > 0 ? openedText(grantable, u.sections) : ""}</span>
@@ -444,7 +454,7 @@ export default function Team() {
                   </span>
                   <span className="team-acts">
                     {u.is_me && <Badge plain>это вы</Badge>}
-                    {!superAdmin && grantable.length > 0 && <button type="button" className="btn sm" data-rights={u.id} aria-label={`Права: ${u.login}`} aria-expanded={opened.includes(rights)} onClick={() => toggle(rights)}>Права</button>}
+                    {!superAdmin && grantable.length > 0 && <button type="button" className="btn sm" data-rights={u.id} aria-label={`Права: ${u.login}`} aria-expanded={opened.includes(rights)} disabled={busySections !== null} onClick={() => (opened.includes(rights) ? closeRights(u.id) : toggle(rights))}>Права</button>}
                     {canRevoke && <button type="button" className="btn sm ghost" aria-label={`Еще: ${u.login}`} aria-expanded={opened.includes(more)} onClick={() => toggle(more)}>Еще</button>}
                   </span>
                 </div>

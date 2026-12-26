@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_overview, domain_moves
+from echo_api import access, client_overview, domain_moves, hidden_projects
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.database import get_db
@@ -273,13 +273,14 @@ def _similar_receipt(db, client_id, paid_on, amount, currency):
     db.execute(select(func.pg_advisory_xact_lock(1047, func.hashtext(key))))
     other = set(db.scalars(select(ClientPayment.client_id).where(
         ClientPayment.client_id != client_id, ClientPayment.voided_at.is_(None),
-        ClientPayment.paid_on == paid_on, ClientPayment.amount_minor == amount, ClientPayment.currency == currency)))
+        ClientPayment.paid_on == paid_on, ClientPayment.amount_minor == amount, ClientPayment.currency == currency),
+        execution_options=hidden_projects.SEE))
     if not other:
         return False
     ids = other | {client_id}
     owners = {cid: set() for cid in ids}
     for cid, uid in db.execute(select(Membership.client_id, Membership.user_id).where(
-            Membership.client_id.in_(ids), Membership.role == "owner")):
+            Membership.client_id.in_(ids), Membership.role == "owner"), execution_options=hidden_projects.SEE):
         owners[cid].add(str(uid))
     # После выдачи приоритет у фактического владельца, прежнего владельца сюда не подмешиваем.
     pending = set(domain_moves.unissued_ids(db)).intersection(ids)
@@ -420,6 +421,7 @@ def reconciliation(admin: Admin = Depends(require_finance), db: Session = Depend
     unpaired_q = (select(FinTransaction)
                   .where(FinTransaction.direction == "in", FinTransaction.deleted_at.is_(None),
                          FinTransaction.client_id.is_not(None),
+                         FinTransaction.client_id.not_in(hidden_projects.of(db)),
                          FinTransaction.id.not_in(pay.linked_transaction_ids(db))))
     unpaired_total = db.scalar(select(func.count()).select_from(unpaired_q.subquery()))
     unpaired = db.scalars(unpaired_q.order_by(FinTransaction.occurred_on.desc(), FinTransaction.id).limit(200))

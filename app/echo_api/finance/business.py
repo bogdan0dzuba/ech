@@ -7,6 +7,7 @@ from datetime import date
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from echo_api import hidden_projects
 from echo_api import service_package as sp
 from echo_api.finance import payments, reports
 from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinTransaction
@@ -55,6 +56,7 @@ def receipts(db: Session, on: date) -> dict:
         .join(Client, Client.id == ClientPayment.client_id)
         .where(Client.internal.is_(False), ClientPayment.voided_at.is_(None), ClientPayment.currency == "RUB",
                ClientPayment.paid_on.between(start, on))
+        .execution_options(**hidden_projects.SEE)  # выписка считает и скрытые проекты: иначе разница была бы ложной
     ).one()
     statements = reports.statements(db)
     accounts = list(db.scalars(select(FinAccount.id).where(FinAccount.currency == "RUB",

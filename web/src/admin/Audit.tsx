@@ -11,6 +11,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "client.invite_link": "Приглашение связано с оплаченной карточкой",
   "client.test": "Изменена метка «Тест» у проекта",
   "client.archive": "Проект убран в архив или возвращен",
+  "client.hidden": "Проект скрыт от администраторов или показан",
   "client.claimed": "Клиент получил доступ к оплаченной карточке",
   "admin.grant": "Выданы права админа",
   "admin.revoke": "Сняты права админа",

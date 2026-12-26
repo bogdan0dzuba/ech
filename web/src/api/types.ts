@@ -190,6 +190,8 @@ export interface Project {
   internal?: boolean;
   /** Убран командой из списка «Клиенты» в архив. */
   archived?: boolean;
+  /** Скрыт от остальных администраторов: приходит только суперадмину. */
+  hidden?: boolean;
   /** Свой проект без адреса, у которого есть или был тариф. */
   has_package?: boolean;
   site_url: string | null;
@@ -1637,6 +1639,8 @@ export interface AdminClient {
   test_tag?: TestTag | null;
   /** Убран из списка в архив: виден только в отборе «Архив». */
   archived?: boolean;
+  /** Скрыт от остальных администраторов: приходит только суперадмину. */
+  hidden?: boolean;
   /** Коммерческий статус (решение 945, п. 4). */
   commerce?: ClientCommerce;
   /** Этап подключения (docs/ADMIN.md, раздел 4а): от регистрации до готовности к работе. */
@@ -2359,7 +2363,7 @@ export interface DdsReport {
   previous: DdsPrevious | null;
 }
 export interface IncomeRow {
-  /** null: строка «Без клиента». */
+  /** null: строка «Без клиента» или скрытый от сотрудника проект (тогда имя «Скрытый проект»). */
   client_id: string | null;
   client_name: string | null;
   months: number[];
@@ -4909,6 +4913,8 @@ export interface Api {
   setClientTest(clientId: string, test: boolean, tag?: TestTag | null): Promise<void>;
   /** Убрать из списка «Клиенты» в архив или вернуть; работу проекта не меняет. */
   setClientArchived(clientId: string, archived: boolean): Promise<void>;
+  /** Скрыть проект от остальных администраторов или показать снова; только суперадмин. */
+  setClientHidden(clientId: string, hidden: boolean): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/pause (раздел «Клиенты»): пауза публикаций клиента, причина обязательна. */
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */

@@ -115,7 +115,7 @@ def record(body: CostIn | CostMatch, admin: Admin = Depends(require_finance_fres
         tid = _uuid(body.fin_transaction_id, "transaction_not_found")
         tx = db.scalar(select(FinTransaction).where(FinTransaction.id == tid).with_for_update())
         category = db.get(FinCategory, tx.category_id) if tx and tx.category_id else None
-        if not costs.matches(cost, tx, category):
+        if tid in costs.hidden_operations(db) or not costs.matches(cost, tx, category):
             raise HTTPException(409, "cost_mismatch")
         if not existing:
             used = select(SiteCost.id).where(SiteCost.fin_transaction_id == tid, SiteCost.voided_at.is_(None))

@@ -47,6 +47,12 @@ describe("настройка общего сайта", () => {
     expect(setTeamProject).toHaveBeenLastCalledWith("t1");
   });
 
+  it("скрытый от администраторов сайт общим не предлагает", async () => {
+    mount(<TeamSettings projects={[own, { ...own, id: "t2", name: "Проба", hidden: true }]} onChanged={vi.fn()} />, { teamSetting: vi.fn(async () => ({ project_id: null })) });
+    await userEvent.click(await screen.findByText("Настроить общий сайт команды"));
+    expect([...(await screen.findByRole<HTMLSelectElement>("combobox")).options].map((o) => o.value)).toEqual(["", "t1"]);
+  });
+
   it("без приложения ведет в «Защиту входа», а не на новый вход", async () => {
     await save({ setTeamProject: vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403)) }, "off");
     expect((await screen.findByRole("link", { name: "«Защита входа»" })).getAttribute("href")).toBe("/admin/security");

@@ -329,16 +329,22 @@ def test_suggestion_by_site_then_by_payer(manager, db, echo):
     assert hint(purpose="По договору 1.2 от 23.12.2026", **known) == (str(vent.id), "payer")
     assert hint(purpose="За новый сайт other.example", **known) is None  # платит за сайт, которого мы не знаем
     assert hint(purpose="Аванс", counterparty_name="ООО Вент", counterparty_inn="7700000002") is None  # тезка
-    for purpose in ("Аванс, в т.ч.НДС 20%", "Услуги.Без НДС", "г.Москва, аванс", "Счет на ivan@mail.ru"):
+    for purpose in ("Аванс, в т.ч.НДС 20%", "Услуги.Без НДС", "г.Москва, аванс", "гор.Москва", "Счет на ivan@mail.ru",
+                    "Счет.pdf", "Счет №5.xlsx, акт.docx.", "Тариф /tarif.html"):
         assert hint(purpose=purpose, **known) == (str(vent.id), "payer")
+    for purpose in ("За кафе.москва", "За счет.pdf.example", "За docs.zip-shop.example", "За кафе.docs"):
+        assert hint(purpose=purpose, **known) is None  # это адреса, а не город и не файл
+    assert hint(purpose="vent.example/price.html") == (str(vent.id), "site")
     assert hint(purpose="Аванс", counterparty_name="Петров Петр", counterparty_inn="7700000001") is None  # ИНН банка
     own, _ = make_client(db, "Свой")  # не помечен внутренним, а наш адрес стоит в назначении обычной оплаты
     site(db, own, "https://echo-ai.tech")
-    for purpose in ("Оплата сервиса echo-ai.tech за декабрь", "Доступ к https://app.echo-ai.tech/plan"):
+    for purpose in ("Оплата сервиса echo-ai.tech за декабрь", "Доступ к https://app.echo-ai.tech/plan",
+                    "За echo-ai.tech."):
         assert hint(purpose=purpose, **known) == (str(vent.id), "payer")
         assert hint(purpose=purpose) is None
     assert hint(purpose="echo-ai.tech, сайт vent.example") == (str(vent.id), "site")
-    assert hint(purpose="Сайт my-echo-ai.tech", **known) is None
+    for purpose in ("Сайт my-echo-ai.tech", "Сайт echo-ai.tech.ru", "Сайт echo-ai.tech-shop.ru"):
+        assert hint(purpose=purpose, **known) is None  # чужие сайты, похожие на наш
     came(db, echo, day=(11, 21), client=sad, **known)
     assert hint(purpose="Аванс", **known) is None  # платил за двоих
 

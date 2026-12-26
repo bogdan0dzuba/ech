@@ -172,6 +172,8 @@ export function ledgerErrorText(e: unknown): string {
         return "Операция связана с оплатой клиента. Чтобы сменить клиента, сначала аннулируйте оплату в «Оплатах».";
       case "client_already_set":
         return "Часть платежей уже привязана к другому клиенту. Список обновлен.";
+      case "transaction_hidden":
+        return "Среди выбранных есть операция скрытого проекта, менять ее может только владелец. Снимите с нее отметку.";
       case "transaction_deleted":
         return "Среди выбранных есть удаленная операция (импорт отменен). Обновите список.";
       case "transaction_not_found":

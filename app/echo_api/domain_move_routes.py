@@ -14,6 +14,7 @@ from echo_api import (
     auth_service,
     client_slug,
     domain_moves,
+    hidden_projects,
     projects,
     service_activation,
     service_hold,
@@ -165,7 +166,7 @@ def _limit_error(db, owner, url, *, exclude=None):
                 any(e.detail.get("host_stamp") == _digest(projects._host(url)) for e in pending)):
         return "project_exists"
     owned = db.scalar(select(func.count()).select_from(Membership).where(
-        Membership.user_id == owner.id, Membership.role == "owner"))
+        Membership.user_id == owner.id, Membership.role == "owner"), execution_options=hidden_projects.SEE)
     return "project_limit" if owned + len(pending) >= projects.MAX_OWNED else None
 
 
@@ -219,7 +220,9 @@ def prepare(client_id: uuid.UUID, body: Preparation, admin: Admin = Depends(_fre
     if error := _limit_error(db, owner, url):
         raise HTTPException(409, error)
     # Пока нет Site, фоновый обход не начнется даже после ввода оплаты.
-    target = Client(name=url.removeprefix("https://"), slug=auth_service._new_slug(db))
+    # новая карточка скрытого проекта тоже скрыта: иначе она назвала бы исходный
+    target = Client(name=url.removeprefix("https://"), slug=auth_service._new_slug(db),
+                    hidden=db.scalar(select(Client.hidden).where(Client.id == client_id)))
     db.add(target)
     db.flush()
     access.audit(db, admin.user, PREPARE, target.id, client_id=str(client_id), owner_id=str(owner.id),

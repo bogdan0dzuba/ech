@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased, defer
 
-from echo_api import access, projects
+from echo_api import access, hidden_projects, projects
 from echo_api.models import (
     AppUser,
     Article,
@@ -69,6 +69,8 @@ def shared(db: Session, user: AppUser):
         Membership.user_id == row.updated_by, Membership.client_id == project_id
     )) != "owner":
         return None
+    if user.platform_role != "super_admin" and project_id in hidden_projects.ids(db):
+        return None
     return available(db, project_id)
 
 
@@ -94,7 +96,7 @@ def led(db: Session, user: AppUser, project_id=None):
     owner, mine = aliased(Membership), aliased(Membership)
     q = (select(Client, Site.url, lead).join(Site, Site.client_id == Client.id)
          .join(owner, (owner.client_id == Client.id) & (owner.role == "owner")).join(lead, lead.id == owner.user_id)
-         .where(*_kept(),
+         .where(*_kept(), hidden_projects.outside(db, user),
                 ~select(mine.user_id).where(mine.client_id == Client.id, mine.user_id == user.id).exists())
          # из нескольких владельцев ведущим назван сотрудник, первым суперадмин
          .order_by(Client.created_at, Client.id, lead.platform_role == "client", lead.platform_role.desc(),
@@ -255,7 +257,7 @@ def assign(db: Session, actor: AppUser, project_id):
         db.execute(select(Client.id).where(Client.id == project_id).with_for_update())
         role = db.scalar(select(Membership.role).where(
             Membership.client_id == project_id, Membership.user_id == actor.id).with_for_update())
-        if role != "owner" or available(db, project_id) is None:
+        if role != "owner" or available(db, project_id) is None or project_id in hidden_projects.ids(db):
             return False
     before = configured_id(db)
     if project_id is None:

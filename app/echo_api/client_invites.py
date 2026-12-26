@@ -23,11 +23,11 @@ import re
 import uuid
 from datetime import date, timedelta
 
-from sqlalchemy import String, cast, select
+from sqlalchemy import String, cast, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, mail
+from echo_api import access, hidden_projects, mail
 from echo_api.models import AccessGrant, AppUser, Client, Membership, PlatformAuditLog, ServicePlan, Site, now
 
 KIND = "client_invite"
@@ -248,7 +248,7 @@ def create(db: Session, actor: AppUser, *, email: str, identity: str, company: s
     if access.users_by_identity(db, identity, lock=True):
         raise InviteError("already_registered", 409)
     old = db.scalar(select(AccessGrant).where(AccessGrant.kind == KIND, AccessGrant.identity == identity)
-                    .with_for_update())
+                    .with_for_update().execution_options(**hidden_projects.SEE))
     if old is not None:
         if old.used_at is None and old.expires_at > now():
             raise InviteError("already_invited", 409)
@@ -322,7 +322,13 @@ def owner_clients(db: Session, user_ids) -> dict:
 
 def listing(db: Session, limit: int = 200) -> list[AccessGrant]:
     """Сначала действующие и истекшие (их ведет админ), затем зарегистрированные; новые выше."""
-    return list(db.scalars(select(AccessGrant).where(AccessGrant.kind == KIND)
+    # вошел уже существующий человек: номера проекта в приглашении нет, а почта, компания и сайт назвали бы скрытый
+    owners = db.scalars(select(Membership.user_id).where(
+        Membership.client_id.in_(hidden_projects.of(db)), Membership.role == "owner"),
+        execution_options=hidden_projects.SEE).all()
+    gone = set(owners) - set(owner_clients(db, owners))
+    shown = or_(AccessGrant.used_by.is_(None), AccessGrant.used_by.not_in(gone))
+    return list(db.scalars(select(AccessGrant).where(AccessGrant.kind == KIND, shown)
                            .order_by(AccessGrant.used_at.is_not(None), AccessGrant.created_at.desc(), AccessGrant.id)
                            .limit(limit)))
 

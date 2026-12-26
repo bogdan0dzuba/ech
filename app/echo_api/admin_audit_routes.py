@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import hidden_projects
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.models import AppUser, PlatformAuditLog
@@ -44,7 +45,8 @@ def audit_list(
     admin: Admin = Depends(require_audit),
     db: Session = Depends(get_db),
 ):
-    query = select(PlatformAuditLog).order_by(PlatformAuditLog.id.desc()).limit(limit + 1)
+    query = (select(PlatformAuditLog).where(hidden_projects.unnamed_in_log(db))
+             .order_by(PlatformAuditLog.id.desc()).limit(limit + 1))
     if before is not None:
         query = query.where(PlatformAuditLog.id < before)
     if action:

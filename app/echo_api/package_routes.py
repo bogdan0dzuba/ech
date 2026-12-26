@@ -285,6 +285,8 @@ def client_internal(client_id: str, body: InternalIn, admin: Admin = Depends(req
         client = _locked(db, client_id)
         if client.internal == body.internal:
             raise sp.PackageError("internal_unchanged", 409)
+        if body.internal and client.hidden:
+            raise sp.PackageError("internal_hidden", 409)  # в нашем проекте работает команда
         pkg = sp.open_package(db, client.id, lock=True)
         if body.internal and pkg is not None and pkg.kind != "free":
             raise sp.PackageError("internal_needs_free", 409)

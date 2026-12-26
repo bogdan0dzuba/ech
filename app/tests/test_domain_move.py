@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN
 from notify_support import make_article, make_client, make_user
-from sqlalchemy import select
+from sqlalchemy import select, text
 from test_admin_ai_keys import staff_user
 from test_client_invites import invite
 from test_client_payments import add, boss, cid, petr, stale  # noqa: F401
@@ -462,3 +462,63 @@ def test_same_receipt_on_cancelled_preparation_still_needs_confirmation(boss, so
     assert blocked.status_code == 409 and blocked.json() == {"error": "similar_project_payment"}
     assert boss.post(f"/api/admin/finance/clients/{source}/payments", headers=H,
                      json={**fields, "confirm_other_project": True}).status_code == 200
+
+
+def test_hidden_project_and_its_new_card_stay_together(boss, source, gw, db, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
+    staff = staff_user(gw, db, sections=("clients", "finance"))
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+
+    def ids():
+        r = staff.get("/api/admin/clients")
+        assert r.status_code == 200, r.text
+        return {x["id"] for x in r.json()["items"]}
+
+    def put(cid, value):
+        return boss.post(f"/api/admin/clients/{cid}/hidden", json={"hidden": value}, headers=H)
+
+    client = db.get(Client, source)
+    client.test = True
+    db.commit()
+    assert put(source, True).status_code == 200
+    card = prepare(boss, source)["id"]
+    assert not {str(source), card} & ids()
+    for side in (source, card):
+        assert put(side, True).json() == {"hidden": True}  # ничего не меняет
+        assert put(side, False).json() == {"error": "domain_move_pending"}
+    db.execute(text("UPDATE client SET hidden = false"))
+    db.commit()
+    assert {str(source), card} <= ids()
+    for side in (source, card):
+        assert put(side, True).json() == {"error": "domain_move_pending"}
+    assert staff.get(path(source)).json()["pending"]["id"] == card
+
+
+def test_hidden_project_still_takes_its_address_quota_and_payment(boss, source, gw, db, monkeypatch):  # noqa: F811
+    """Сотрудник скрытого проекта не видит, но второй карточки на тот же адрес и ту же оплату не заведет."""
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
+    staff = staff_user(gw, db, sections=("clients", "finance", "service_packages"))
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    other = Client(name="Второй", slug="second-hidden", hidden=True, test=True)
+    db.add(other)
+    db.flush()
+    db.add_all([Site(client_id=other.id, url=NEW), Membership(client_id=other.id, user_id=owner(db, source),
+                                                              role="owner")])
+    db.commit()
+
+    def ask(url):
+        r = staff.post(path(source), json={**BODY, "url": url}, headers=H)
+        return r.status_code, r.json().get("error")
+
+    assert ask(NEW) == (409, "project_exists")
+    monkeypatch.setattr(projects, "MAX_OWNED", 2)
+    assert ask("https://third.example") == (409, "project_limit")
+    monkeypatch.setattr(projects, "MAX_OWNED", 3)
+    assert ask("https://third.example") == (201, None)
+    fields = {"amount_minor": 156000, "paid_on": DAY.isoformat(), "period_from": DAY.isoformat(),
+              "period_to": (DAY + timedelta(days=10)).isoformat()}
+    assert add(boss, other.id, **fields).status_code == 200
+    pay = f"/api/admin/finance/clients/{source}/payments"
+    r = staff.post(pay, headers=H, json=fields)
+    assert (r.status_code, r.json()) == (409, {"error": "similar_project_payment"})
+    assert staff.post(pay, headers=H, json={**fields, "confirm_other_project": True}).status_code == 200

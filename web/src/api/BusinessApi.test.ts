@@ -15,12 +15,21 @@ function transport(status = 200, body: unknown = { marker: "ответ" }) {
 }
 
 describe("HTTP-контракт управления", () => {
+  it("скрывает проект и показывает снова своим маршрутом", async () => {
+    const { api, request } = transport(200, { hidden: true });
+    await api.setClientHidden("c/1", true);
+    await api.setClientHidden("c/1", false);
+    expect([0, 1].map((i) => [request(i).method, request(i).url, request(i).body])).toEqual([true, false].map((hidden) => ["POST", "https://example.test/api/admin/clients/c%2F1/hidden", { hidden }]));
+  });
+
   it("у участника принимает только паузу текущего проекта", () => {
     const row = { id: "p", name: "Сайт", role: "member", current: true, promotion: "paused" };
     expect(normalizeProject({ ...row, role: "owner", has_package: true })?.has_package).toBe(true);
     for (const extra of [{ has_package: true }, { role: "owner", has_package: "true" }, { role: "owner" }]) expect(normalizeProject({ ...row, ...extra })).not.toHaveProperty("has_package");
     expect(normalizeProject({ ...row, test: true, internal: true })).toMatchObject({ test: true, internal: true });
     for (const key of ["test", "internal"]) expect(normalizeProject({ ...row, test: "true", internal: null })).not.toHaveProperty(key);
+    expect(normalizeProject({ ...row, hidden: true })).toMatchObject({ hidden: true });
+    expect(normalizeProject({ ...row, hidden: "true" })).not.toHaveProperty("hidden");
     expect(normalizeProject(row)?.promotion).toBe("paused");
     expect(normalizeProject({ ...row, current: false })?.promotion).toBeUndefined();
     expect(normalizeProject({ ...row, role: null })?.promotion).toBeUndefined();

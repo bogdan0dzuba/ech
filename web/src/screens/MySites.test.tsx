@@ -175,7 +175,7 @@ describe("Мои сайты", () => {
   it("команде клиенты, наши и тестовые сайты стоят отдельно; тестовые свернуты, в дела не идут, поиск их находит", async () => {
     const api = fixture(10, "admin");
     const site = (id: string, over: Partial<Project> = {}): Project => ({ ...own, id, name: id, site_url: `https://${id}.example`, current: false, ...over });
-    const all = [site("team", { role: "team_viewer", team_shared: true }), site("mine", { current: true }), site("inner", { internal: true }), site("probe", { test: true, internal: true }),
+    const all = [site("team", { role: "team_viewer", team_shared: true }), site("mine", { current: true }), site("inner", { internal: true }), site("probe", { test: true, internal: true, hidden: true }),
       site("led", { role: "team_viewer", lead: "Анна" }), site("guest", { role: "member" }), site("more")];
     api.listProjects.mockResolvedValue({ projects: all, current: "mine", limit: 10 });
     api.sitesOverview.mockResolvedValue(all.map((p) => ({ ...summaryOf(p), group: p.id === "probe" ? "act" : "run" }) as SiteSummary));
@@ -188,6 +188,7 @@ describe("Мои сайты", () => {
     const tests = screen.getByRole("heading", { name: "Тестовые" }).closest("details")!;
     expect(tests.open).toBe(false);
     expect(within(tests).getByText("Тест")).toBeTruthy();
+    expect(screen.getAllByText("Скрыт").map((x) => tests.contains(x))).toEqual([true]);
     expect(screen.queryByRole("button", { name: /Нужно действие/ })).toBeNull();
     await userEvent.type(screen.getByRole("searchbox", { name: "Найти сайт" }), "probe");
     expect(tests.open).toBe(true);

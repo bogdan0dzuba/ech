@@ -26,13 +26,14 @@ from echo_api import (
     index_gate,
     projects,
     sites_overview,
+    support,
     team_project,
 )
 from echo_api import brief as brief_svc
 from echo_api import site_baseline as sb
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super, require_super_fresh
 from echo_api.database import get_db
-from echo_api.models import AppUser, Client, Connection, Membership, Site, now
+from echo_api.models import AppUser, Client, Connection, Membership, Site, SupportSession, now
 from echo_api.publishing import content
 
 log = logging.getLogger("echo_api.clients")
@@ -105,6 +106,7 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "test": r["test"],  # тестовый проект команды: метка для списков, работу проекта не меняет
             "test_tag": r["test_tag"],  # training, not_client; null: просто «Тест» или метки нет
             "archived": r["archived"],  # убран из списка: виден в отборе «Архив», работу проекта не меняет
+            **({"hidden": True} if r["hidden"] else {}),  # скрыт от команды: такую строку получает только суперадмин
             "commerce": ("registered" if unissued.get(_id) == "pending" else "ended")
             if _id in unissued else r["commerce"],
             **({"domain_move": unissued[_id]} if _id in unissued else {}),
@@ -297,7 +299,38 @@ def put_archive(client_id: str, body: ArchiveIn, admin: Admin = Depends(require_
     return {"archived": body.archived}
 
 
-def _client(db: Session, client_id: str, lock: bool = False) -> Client:
+class HiddenIn(BaseModel):
+    hidden: StrictBool
+
+
+@router.post("/clients/{client_id}/hidden")
+def put_hidden(client_id: str, body: HiddenIn, admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
+    """Скрыть проект от остальных администраторов или показать снова (Issue #1671, `hidden_projects`). Работу проекта не
+    меняет. Общий сайт команды и сайт самой компании не скрыть: в них команда работает. Платящего клиента тоже: его
+    некому было бы вести; своему тестовому проекту тариф не мешает."""
+    # key_share: вход в поддержку держит свой прежний сеанс и ссылается на клиента, а мы дальше ждем этот сеанс
+    client = _client(db, client_id, lock={"key_share": True})
+    if client.hidden != body.hidden and domain_moves.open_for(db, client.id):
+        raise HTTPException(409, "domain_move_pending")  # пара карточек видна или скрыта только вместе
+    if body.hidden:
+        if client.status == "deleted":
+            raise HTTPException(409, "client_deleted")
+        if client.internal or client.id == team_project.configured_id(db):
+            raise HTTPException(409, "client_shared")
+        if not client.test and client_overview.pays(client_overview.plans(db, [client.id]).get(client.id)):
+            raise HTTPException(409, "client_pays")
+    if client.hidden != body.hidden:
+        client.hidden = body.hidden
+        if body.hidden:
+            for uid in db.scalars(select(SupportSession.admin_user_id).where(
+                    SupportSession.client_id == client.id, SupportSession.ended_at.is_(None))).all():
+                support.end_open(db, uid, "project_hidden", client.id)
+        access.audit(db, admin.user, "client.hidden", client.id, hidden=body.hidden)
+        db.commit()
+    return {"hidden": client.hidden}
+
+
+def _client(db: Session, client_id: str, lock: bool | dict = False) -> Client:
     try:
         cid = uuid.UUID(client_id)
     except ValueError:

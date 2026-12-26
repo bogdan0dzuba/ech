@@ -385,6 +385,7 @@ export function normalizeProject(raw: unknown): Project | null {
     ...(r.role === "team_viewer" && str(r.lead) ? { lead: str(r.lead) } : {}),
     ...(r.test === true ? { test: true, ...(testTag(r.test_tag) ? { test_tag: testTag(r.test_tag)! } : {}) } : {}),
     ...(r.archived === true ? { archived: true } : {}),
+    ...(r.hidden === true ? { hidden: true } : {}),
     ...(r.internal === true ? { internal: true } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
@@ -1219,6 +1220,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
     test: o.test === true,
     test_tag: testTag(o.test_tag),
     archived: o.archived === true,
+    ...(o.hidden === true ? { hidden: true } : {}),
     ...(o.domain_move === "pending" || o.domain_move === "cancelled" ? { domain_move: o.domain_move } : {}),
     ...(o.domain_move === "pending" && typeof o.domain_move_source_id === "string" ? {
       domain_move_source_id: o.domain_move_source_id, domain_move_source_deleted: o.domain_move_source_deleted === true,
@@ -4640,6 +4642,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     setClientArchived: async (clientId: string, archived: boolean) => {
       await must("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/archive`, { archived });
+    },
+    setClientHidden: async (clientId: string, hidden: boolean) => {
+      await must("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/hidden`, { hidden });
     },
     pauseClientPublishing: async (clientId: string, reason: string) => {
       await call("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/publishing/pause`, { reason });

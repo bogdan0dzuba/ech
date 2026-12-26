@@ -27,9 +27,9 @@ echo "systemctl ${a[*]}" >> /tmp/t/calls
 u=${a[1]:-}
 case ${a[0]} in
   is-active) [[ -e $ST/active_$u ]] ;;
-  is-enabled) echo enabled ;;
+  is-enabled) if [[ -e $ST/disabled_$u ]]; then echo disabled; exit 1; fi; echo enabled ;;
   show) if [[ -e $ST/busy_${a[4]} ]]; then echo activating; else echo inactive; fi ;;
-  start) touch "$ST/active_$u" ;;
+  start) if [[ -s $ST/nostart_$u ]]; then sed -i 1d "$ST/nostart_$u"; exit 1; fi; touch "$ST/active_$u" ;;   # строк в файле: сколько раз откажет
   stop) rm -f "$ST/active_$u" ;;
   restart) if [[ $u != caddy.service ]] || /usr/bin/caddy; then touch "$ST/active_$u"; else rm -f "$ST/active_$u"; fi ;;
   reboot) [[ ! -e $ST/noreboot ]] ;;
@@ -128,6 +128,21 @@ kill -9 "$p"; wait "$p" 2>/dev/null || true; rm "$ST/slow"
 chk '[[ ! -e $ST/active_echo-notify.timer ]]' "таймеры остались остановлены"
 "$U" resume > "$T/out" 2>&1
 chk '[[ -e $ST/active_echo-notify.timer && -e $ST/active_echo-backup.timer ]] && flock -n /run/echo/upkeep.lock true && flock -n /run/echo/echo-ctl.lock true' "resume вернул таймеры, блокировки свободны, хотя копия еще идет"
+
+echo "== таймер не запускается после обслуживания"
+P=/run/echo/upkeep-paused
+back() { rc=0; : > "$T/calls"; "$U" resume > "$T/out" 2>&1 || rc=$?; }
+left() { rm -f "$ST"/active_echo-*.timer; printf 'echo-backup.timer\necho-notify.timer\n' > "$P"; }
+left; seq 2 > "$ST/nostart_echo-backup.timer"; back
+chk '[[ $rc == 0 && ! -e $P && -e $ST/active_echo-backup.timer && -e $ST/active_echo-notify.timer ]]' "отказал два раза: повторили и вернули"
+left; seq 100 > "$ST/nostart_echo-backup.timer"; back
+chk '[[ $rc != 0 && "$(cat "$P")" == echo-backup.timer && -e $ST/active_echo-notify.timer ]] && grep -q "таймеры не вернулись: echo-backup.timer" "$T/out"' "не запускается: ошибка, в списке остался только он, остальные вернулись"
+chk '[[ $(grep -c "start echo-notify.timer" "$T/calls") == 1 ]]' "вернувшийся второй раз не запускаем"
+rm "$ST/nostart_echo-backup.timer"; back
+chk '[[ $rc == 0 && ! -e $P && -e $ST/active_echo-backup.timer ]]' "причина ушла: следующий вызов вернул"
+left; touch "$ST/disabled_echo-backup.timer"; back
+chk '[[ $rc == 0 && ! -e $P && ! -e $ST/active_echo-backup.timer && -e $ST/active_echo-notify.timer ]]' "таймер тем временем выключили намеренно: не включаем"
+rm "$ST/disabled_echo-backup.timer"; touch "$ST/active_echo-backup.timer"
 
 echo "== сломанное обновление"
 clear_repo; deb other caddy 2.11.10 'exit 1'; deb ubuntu echo-lib 1.3; index; go

@@ -467,10 +467,10 @@ def _evaluate(db: Session, client_id, site_id, wp: improve_wp.Deps) -> None:
         elif row.wp and after is not None and seen != "ours":
             if seen == "site_changed" or seen == "replaced" and row.reason == "replaced":
                 _done(row, None, seen)
-            elif seen == "replaced":  # бывает и разовый 404 или заглушка защиты сайта: верим второму чтению через час
+            elif seen == "replaced":  # бывает разовый 404 или заглушка защиты сайта: верим второму чтению через час
                 row.reason, row.next_at = seen, now() + RETRY
             elif now() - applied > NUMBERS_TTL:
-                _done(row, "unknown", "no_numbers")
+                _done(row, "unknown", "unknown")  # числа есть, а какой в записи заголовок, сайт так и не показал
             elif seen == "again":
                 row.next_at = now() + RETRY
         elif after is not None and got is not None and since is not None:

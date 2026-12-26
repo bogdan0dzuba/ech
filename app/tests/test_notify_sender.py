@@ -340,6 +340,14 @@ def test_inv6_pause_between_messages_is_at_least_50_ms(world, db, tg):
     assert len(sleeps) == 2 and all(s >= 0.05 for s in sleeps)
 
 
+def test_window_of_the_report_does_not_hold_the_digest(world, db, tg):
+    """Окно 10:00-20:00 только у отчетов: сводка, готовая к отправке, уходит и в 21:00."""
+    row = pending_row(db, world.chat)
+    run(tg, NOW + timedelta(hours=11) - timedelta(days=1))
+    db.refresh(row)
+    assert row.status == "sent"
+
+
 def test_inv6_pace_uses_real_elapsed_time(world, db, tg):
     clock = iter([10.0, 10.02, 10.02, 10.2, 10.2, 11.0])
     sleeps = []

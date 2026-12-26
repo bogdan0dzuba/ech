@@ -1,6 +1,7 @@
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
+import { ApiRequestError } from "../api/types";
 import type { DdsCurrency, DdsReport, FinAccount, FinAccountKind, FinCategory, FinCategoryDirection, FinImportPreview, IncomeReport, LedgerFilters, LedgerTx } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
@@ -320,13 +321,12 @@ export function Dds() {
 function IncomeSources({ accounts, year }: { accounts: IncomeReport["accounts"]; year: number }) {
   const used = accounts.filter((a) => a.sources.length > 0);
   if (used.length === 0) return null;
-  const until = used.map((a) => a.last_statement ?? "").sort().at(-1);
   return (
     <details className="small muted">
-      <summary>Источник: выписки банка{until ? ` по ${fmtDay(until)}` : ""}, счетов: {used.length}</summary>
+      <summary>Источник: выписки банка, счетов: {used.length}</summary>
       {used.map((a) => (
         <div key={a.id}>
-          <Link to={ledgerLink({ account_id: a.id, date_from: `${year}-01-01`, date_to: `${year}-12-31` })}>{a.name}</Link>, выписок: {a.sources.length}
+          <Link to={ledgerLink({ account_id: a.id, date_from: `${year}-01-01`, date_to: `${year}-12-31` })}>{a.name}</Link>, выписок: {a.sources.length}, по {fmtDay(a.sources.map((s) => s.period_to).sort().at(-1) ?? "")}
           {a.sources.filter((s) => s.rows_error > 0).map((s) => (
             <span key={s.id} className="crit">; непринятые строки: <Link to={ledgerLink({ import_id: s.id })}>{s.filename}</Link> ({s.rows_error})</span>
           ))}
@@ -340,12 +340,12 @@ function IncomeSources({ accounts, year }: { accounts: IncomeReport["accounts"];
 const LINK_PAGES = 5;
 
 /** Приходы без клиента по плательщикам: один плательщик обычно один клиент, поэтому выбор сразу на все его приходы.
- * Приход без имени и ИНН плательщика стоит отдельной строкой: чужие деньги вместе не привязываются. */
+ * Вместе только платежи с одним ИНН и одним именем; без ИНН каждый отдельно: тезки и платежи через посредника
+ * не должны уйти одному клиенту молча. */
 function byPayer(items: LedgerTx[]) {
   const groups = new Map<string, LedgerTx[]>();
   for (const t of items) {
-    const who = t.counterparty_inn || t.counterparty_name.trim().toLowerCase();
-    const key = who ? `${t.currency}|${who}` : t.id;
+    const key = t.counterparty_inn ? `${t.currency}|${t.counterparty_inn}|${t.counterparty_name.trim().toLowerCase()}` : t.id;
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }
   return [...groups.entries()].map(([key, txs]) => ({ key, txs, sum: txs.reduce((n, t) => n + t.amount_minor, 0) }));
@@ -355,25 +355,35 @@ function LinkIncome({ year, onDone }: { year: number; onDone: () => void }) {
   const api = useApi();
   const range = { client_id: "none", direction: "in", date_from: `${year}-01-01`, date_to: `${year}-12-31` };
   const q = useAsync(async () => {
-    const [first, categories, clients] = await Promise.all([api.listLedger(range, 0), api.listFinCategories(), api.listPaymentClients(0)]);
+    const [first, categories, firstClients] = await Promise.all([api.listLedger(range, 0), api.listFinCategories(), api.listPaymentClients(0)]);
+    const clients = [...firstClients.items];
+    while (clients.length < firstClients.total) {
+      const next = await api.listPaymentClients(clients.length);
+      if (next.items.length === 0) break;
+      clients.push(...next.items);
+    }
     // Все страницы сразу: кнопка обещает привязать все платежи плательщика, а переводы отсеиваются уже здесь.
     const items = [...first.items];
     for (let p = 1; p < LINK_PAGES && items.length < first.total; p++) items.push(...(await api.listLedger(range, p * 100)).items);
     const transfers = new Set(categories.filter((c) => c.direction === "transfer").map((c) => c.id));
     return {
-      items: items.filter((t) => !t.category_id || !transfers.has(t.category_id)),
+      // Между запросами страниц банк мог дописать приход, и строка на границе пришла бы дважды.
+      items: [...new Map(items.map((t) => [t.id, t])).values()].filter((t) => !t.category_id || !transfers.has(t.category_id)),
       more: first.total > items.length,
-      clients: clients.items.map((c) => ({ id: c.id, name: c.name })),
+      clients: clients.filter((c) => c.status !== "deleted").map((c) => ({ id: c.id, name: c.name })),
     };
   }, [api, year]);
+  const last = useRef(q.status === "ready" ? q.data : null);
+  if (q.status === "ready") last.current = q.data;
   const [choice, setChoice] = useState<Record<string, string>>({});
   const [linked, setLinked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  if (q.status === "loading") return null;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить приходы без клиента" hint={ledgerErrorText(q.error)} onRetry={q.retry} />;
-  const d = q.data;
+  const d = q.status === "ready" ? q.data : last.current;
+  if (!d) return null;
+  const clientName = (id: string) => d.clients.find((c) => c.id === id)?.name ?? "";
   const groups = byPayer(d.items.filter((t) => !linked.has(t.id)));
   if (groups.length === 0 && !d.more && !notice && !error) return null;
   async function link(txs: LedgerTx[], clientId: string) {
@@ -382,12 +392,17 @@ function LinkIncome({ year, onDone }: { year: number; onDone: () => void }) {
     setNotice(null);
     try {
       const ids = txs.map((t) => t.id);
-      const n = await api.labelLedger(ids, { client_id: clientId });
+      const n = await api.labelLedger(ids, { client_id: clientId, only_without_client: true });
       setLinked((prev) => new Set([...prev, ...ids]));
-      setNotice(`Привязано платежей: ${n}. Клиент: ${d.clients.find((c) => c.id === clientId)?.name ?? ""}.`);
+      setNotice(`Привязано платежей: ${n}. Клиент: ${clientName(clientId)}.`);
       onDone();
     } catch (e) {
       setError(ledgerErrorText(e));
+      // Отказ из-за изменившихся операций: без нового списка повтор вернет тот же отказ.
+      if (e instanceof ApiRequestError && e.status !== 403) {
+        q.reload();
+        onDone();
+      }
     } finally {
       setBusy(false);
     }
@@ -407,8 +422,13 @@ function LinkIncome({ year, onDone }: { year: number; onDone: () => void }) {
             return (
               <li key={key} className="fin-link">
                 <span className="fin-more-text">
-                  <span>{name}: <strong className="nowrap">{fmtMoney(sum, t.currency)}</strong></span>
-                  <span className="xs muted">{txs.length > 1 ? `платежей: ${txs.length}, последний ` : ""}{fmtDay(t.occurred_on)}{t.purpose ? `. ${t.purpose}` : ""}</span>
+                  <span>{name}: <strong className="nowrap">{fmtMoney(sum, t.currency)}</strong>{t.counterparty_inn && <span className="xs muted"> ИНН {t.counterparty_inn}</span>}</span>
+                  {txs.length === 1 ? <span className="xs muted">{fmtDay(t.occurred_on)}{t.purpose ? `. ${t.purpose}` : ""}</span> : (
+                    <details className="xs muted">
+                      <summary>платежей: {txs.length}, последний {fmtDay(t.occurred_on)}</summary>
+                      {txs.map((x) => <div key={x.id}>{fmtDay(x.occurred_on)}, {fmtMoney(x.amount_minor, x.currency)}{x.purpose ? `. ${x.purpose}` : ""}</div>)}
+                    </details>
+                  )}
                 </span>
                 <span className="row">
                   <select className="input" aria-label={`Клиент для «${name}»`} value={choice[key] ?? ""} disabled={busy} onChange={(e) => setChoice({ ...choice, [key]: e.target.value })}>

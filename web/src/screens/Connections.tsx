@@ -23,6 +23,7 @@ import { SiteSetupCard } from "./SiteSetupCard";
 import { setupMatters } from "../setupLead";
 import { onSetupChanged } from "../siteSetup";
 import type { ChannelState } from "./channelState";
+import { GoogleAiNote } from "./GoogleAiNote";
 import { isStaff, useNextStep } from "./nextStep";
 import { NowStep } from "./NowStep";
 import { ReportGroup, reportGroupShown } from "./ReportGroup";
@@ -629,6 +630,7 @@ function ServiceRow({
           {body}
         </div>
       )}
+      {row.id === "google" && <GoogleAiNote />}
       {confirming && v && (
         <div className="cx-body stack" role="group" aria-label={`Отключить: ${v.title}`}>
           <p className="small">

@@ -581,6 +581,13 @@ describe("«Подключения» глазами сотрудника (Issue 
     }
   });
 
+  it("просьба проверить допуск сайта в ответы ИИ стоит под Google и больше нигде (Issue #1670)", async () => {
+    const google: Connection = { provider: "google", status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"], updated_at: null };
+    await show({ ...staff, connections: [ya, google], google_available: true, site: { ...site, gsc_site_url: "sc-domain:ventprom.example" } }, "/connect", days);
+    await waitFor(() => expect(card("google").querySelector('[data-note="google-ai"]')).toBeTruthy());
+    expect(document.querySelectorAll('[data-note="google-ai"]')).toHaveLength(1);
+  });
+
   it("с подключенным Яндексом первым стоит список; у клиента порядок прежний", async () => {
     await show(staff, "/connect", days);
     days.getMetricPeriods.mockClear();

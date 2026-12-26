@@ -1,22 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { AdminDeletionList, ProjectList } from "../api/types";
+import type { AdminAttention, AdminDeletionList, ProjectList } from "../api/types";
 import { useMe } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { AddSite, siteLimit } from "../screens/AddSite";
 import { TeamSettings } from "../screens/TeamSettings";
 import { useSiteRows } from "../screens/useSiteRows";
-import { Banner, LoadingBlock, PageHead, fmtDate } from "../ui/kit";
+import { Banner, LoadingBlock, PageHead } from "../ui/kit";
 import Attention from "./Attention";
 import ClientInvites from "./ClientInvites";
 import { DeletionRequests } from "./DeletionRequests";
-import { ReceiptsNote } from "./Receipts";
 import ClientCard from "./clients/ClientCard";
 import ClientsList from "./clients/ClientsList";
+import { Waiting } from "./clients/Waiting";
 
 /**
- * Раздел «Клиенты» (админка): один список с отборами, решения и заявки на удаление только когда они есть.
+ * Раздел «Клиенты» (админка): сверху строка «Ждет решения», ниже один список с отборами; сами решения и заявки на удаление под ним, только когда они есть.
  * Карточка клиента по адресу /admin/clients/<id>: кто, как связаться, что подключено, где проблема, что делать дальше,
  * действия (вход как поддержка, пауза, срез, тариф, бриф, стратегия). Статусы аккаунтов и оплаты: «Финансы».
  */
@@ -31,10 +31,10 @@ function ClientsHome() {
   const me = useMe();
   const api = useApi();
   const navigate = useNavigate();
-  const { search } = useLocation();
   const [params, setParams] = useSearchParams();
   const rows = useSiteRows();
-  const [deletions, setDeletions] = useState<AdminDeletionList | null>(null);
+  const [deletions, setDeletions] = useState<AdminDeletionList | null>();
+  const [attention, setAttention] = useState<AdminAttention | null>();
   const [adding, setAdding] = useState(params.get("add") === "1");
   // Свои сайты нужны только форме «Добавить сайт» и общему сайту команды: список клиентов их не ждет
   const [own, setOwn] = useState<ProjectList | null>(null);
@@ -47,13 +47,6 @@ function ClientsHome() {
   useEffect(loadOwn, [loadOwn]);
   const { full, limit } = own ? siteLimit(me, own) : { full: false, limit: 0 };
 
-  const urgent = deletions ? deletions.counts.new : 0;
-  // одобренная заявка: удаление выполняет человек, срок 30 дней от подачи; ближайший срок первым
-  const due = (deletions?.items ?? []).filter((d) => d.delete_near && d.delete_by).map((d) => d.delete_by!).sort();
-  const deletionNote = [
-    urgent > 0 && `Новых заявок на удаление данных: ${urgent}.`,
-    due.length > 0 && `Подходит срок удаления по одобренным заявкам: ${due.length}, выполнить до ${fmtDate(due[0])}.`,
-  ].filter(Boolean).join(" ");
   const closeForm = (left = false) => {
     setAdding(false);
     if (left || !params.has("add")) return;
@@ -64,9 +57,7 @@ function ClientsHome() {
   return (
     <div className="stack-lg">
       <PageHead title="Клиенты" />
-      {deletionNote && <Banner kind="warn">{deletionNote} <Link to={{ search, hash: "#deletion" }}>Разобрать</Link></Banner>}
-      <ReceiptsNote />
-      <Attention />
+      <Waiting attention={attention} deletions={deletions} />
       <section className="card stack my-sites cl-one" id="all-clients" aria-label="Список клиентов">
         <ClientInvites>
           {!adding && <button type="button" className="btn" disabled={full || rows.busy} onClick={() => setAdding(true)}>Добавить сайт</button>}
@@ -78,6 +69,7 @@ function ClientsHome() {
         <ClientsList rows={rows} version={version} quiet={adding} />
         {me.platform_role === "super_admin" && own && <TeamSettings projects={own.projects} onChanged={() => { loadOwn(); setVersion((n) => n + 1); }} />}
       </section>
+      <Attention onLoaded={setAttention} />
       <DeletionRequests onLoaded={setDeletions} />
     </div>
   );

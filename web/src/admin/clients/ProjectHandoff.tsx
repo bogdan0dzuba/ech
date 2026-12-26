@@ -4,7 +4,8 @@ import { ApiRequestError, type HandoffPerson, type ProjectHandoff as State } fro
 import { Banner, useAsync } from "../../ui/kit";
 import { TotpReauth } from "../Totp";
 
-type Props = { id: string; url: string; onChanged: () => void };
+/** start: форму уже попросили кнопкой в строке списка, показываем ее сразу. */
+type Props = { id: string; url: string; onChanged: () => void; start?: boolean };
 const SERVICE = { yandex: "Яндекс", google: "Google" } as const;
 const PROBLEM: Record<string, string> = {
   project_limit: "достигнут предел проектов",
@@ -42,23 +43,23 @@ export function handoffProblem(code: string, personal: State["personal"] = []): 
   }
 }
 
-export default function ProjectHandoff({ id, url, onChanged }: Props) {
+export default function ProjectHandoff({ id, url, onChanged, start }: Props) {
   const api = useApi();
   const q = useAsync(() => api.getProjectHandoff(id), [api, id]);
-  if (q.status === "loading") return null;
+  if (q.status === "loading") return start ? <p className="small muted" role="status">Загружаем сотрудников…</p> : null;
   if (q.status === "error") {
-    if (q.error instanceof ApiRequestError && [401, 403, 404].includes(q.error.status)) return null;
+    if (q.error instanceof ApiRequestError && [401, 403, 404].includes(q.error.status)) return start ? <p role="status">Передать этот проект сейчас нельзя.</p> : null;
     return <button type="button" className="btn sm" onClick={q.retry}>Повторить проверку передачи проекта</button>;
   }
   // кабинет самого клиента: передавать его сотруднику нельзя, поэтому и действия нет
-  if (!q.data?.owner) return null;
-  return <Controls id={id} url={url} state={q.data} owner={q.data.owner} reload={() => { q.retry(); onChanged(); }} />;
+  if (!q.data?.owner) return start ? <p role="status">Передать этот проект сейчас нельзя.</p> : null;
+  return <Controls id={id} url={url} state={q.data} owner={q.data.owner} start={start} reload={() => { q.retry(); onChanged(); }} />;
 }
 
-function Controls({ id, url, state, owner, reload }: { id: string; url: string; state: State; owner: HandoffPerson; reload: () => void }) {
+function Controls({ id, url, state, owner, start = false, reload }: { start?: boolean; id: string; url: string; state: State; owner: HandoffPerson; reload: () => void }) {
   const api = useApi();
   const panel = useId();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(start);
   const [to, setTo] = useState("");
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);

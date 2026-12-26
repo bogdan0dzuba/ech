@@ -6,7 +6,7 @@ const SITE = [
   "/health", "/plan", "/edit", "/audit", "/help", "/guides/wordpress",
 ];
 const ADMIN = [
-  "/admin/clients", "/admin/clients?tab=all", "/sites",
+  "/admin/clients", "/admin/clients?tab=all", "/admin/clients?tab=wait", "/sites",
   "/admin/site-audit", "/admin/team", "/admin/leads", "/admin/audit",
   "/admin/ai-keys", "/admin/telegram-bot", "/admin/security",
 ];

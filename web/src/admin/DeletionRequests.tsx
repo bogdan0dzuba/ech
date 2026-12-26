@@ -12,7 +12,7 @@ import { BriefExportsByRef } from "./BriefExports";
  * Заявки клиентов на удаление аккаунта и данных (Issue #195, решение 79). Список видит раздел «Клиенты»; решение принимает
  * только суперадмин, одобрение со входом не старше 10 минут. Одобрение это отметка: ничего не удаляется, исполнение отдельным шагом по разрешению владельца.
  */
-export function DeletionRequests({ onLoaded }: { onLoaded?: (data: AdminDeletionList) => void } = {}) {
+export function DeletionRequests({ onLoaded }: { onLoaded?: (data: AdminDeletionList | null) => void } = {}) {
   const api = useApi();
   const [version, setVersion] = useState(0);
   const q = useAsync(() => api.listDeletionRequests(), [api, version]);
@@ -26,13 +26,12 @@ export function DeletionRequests({ onLoaded }: { onLoaded?: (data: AdminDeletion
   // Перечитывание после решения не сворачивает блок: прежний ответ остается на экране.
   const [last, setLast] = useState<AdminDeletionList | null>(null);
   useEffect(() => {
-    if (q.status !== "ready") return;
-    setLast(q.data);
-    onLoaded?.(q.data);
+    if (q.status === "ready") setLast(q.data);
+    if (q.status !== "loading") onLoaded?.(q.status === "ready" ? q.data : null);
   }, [q, onLoaded]);
 
   const fold = useHashFold("deletion", !!last?.items.length);
-  if (q.status === "error") return <Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)} <button className="btn sm" onClick={() => { fold.ask(); q.retry(); }}>Повторить</button></Banner>;
+  if (q.status === "error") return <div id="deletion"><Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)} <button className="btn sm" onClick={() => { fold.ask(); q.retry(); }}>Повторить</button></Banner></div>;
   const data = q.status === "ready" ? q.data : last;
   if (!data?.items.length) return null;
   const { counts, items, response_working_days, can_decide: canDecide } = data;

@@ -7,7 +7,7 @@
 раздел открыт админу). Числа Google не отдаются никогда, как и режиму «поддержка» (решение 110): состояние и выбор.
 """
 import uuid
-from collections.abc import Set
+from collections.abc import Callable, Set
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import case, func, or_, select
@@ -336,18 +336,22 @@ def rows_for(db: Session, client_ids) -> list[dict]:
 def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
                sort: str = "created", desc: bool = True, dup: bool = False,
                skip: Set[uuid.UUID] = frozenset(), view: str = "all", mine: Set[uuid.UUID] = frozenset(),
-               stalls: dict[uuid.UUID, list[dict]] | None = None) -> tuple[list[dict], dict]:
+               stalls: dict[uuid.UUID, list[dict]] | None = None,
+               visits: Callable[[list[uuid.UUID]], dict[uuid.UUID, int]] | None = None) -> tuple[list[dict], dict]:
     """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики.
-    view: «Все», «Мои» (`mine`: проекты, где сотрудник состоит), «Что стоит» (`stalls`: остановки по клиентам) или
-    «Архив» (`archive`): убранное в архив видно только там. Числа
+    view: «Все», «Мои» (`mine`: проекты, где сотрудник состоит), «Что стоит» (`stalls`: остановки по клиентам),
+    «Ждем клиента» (`wait`: те из них, где действует клиент), «Тесты» (`tests`: с меткой команды) или
+    «Архив» (`archive`): убранное в архив видно только там. visits: чем считать визиты для порядка по ним. Числа
     отборов считаются по поиску, этапы и признаки по поиску внутри выбранного отбора. Тестовые проекты всегда последние.
     Размер ограничен числом клиентов. Проверка публикации (решение 926) идет у каждого клиента с сайтом, но строки
     читаются одним проходом: число запросов от числа клиентов не зависит (publish_connection.states, решение 1263)."""
     stalls = stalls or {}
     found, archived = _matching(db, q), archived_ids(db)
+    test = set(db.scalars(select(Client.id).where(Client.test.is_(True))))
     base = [r for r in found if r[0] not in skip and r[0] not in archived]
     by_view = {"all": base, "mine": [r for r in base if r[0] in mine], "stalls": [r for r in base if r[0] in stalls],
-               "archive": [r for r in found if r[0] in archived]}
+               "wait": [r for r in base if any(x["who"] == "client" for x in stalls.get(r[0], []))],
+               "tests": [r for r in base if r[0] in test], "archive": [r for r in found if r[0] in archived]}
     views = {k: len(v) for k, v in by_view.items()}
     rows = _derive(db, by_view[view])
     for r in rows:
@@ -366,6 +370,10 @@ def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool
         rows = [r for r in rows if r["owner"] is None or r["owner"]["email"] is None]
     if dup:
         rows = [r for r in rows if r["duplicates"]]
+    if sort == "visits":
+        known = visits([r["id"] for r in rows]) if visits else {}
+        for r in rows:
+            r["visits"] = known.get(r["id"])
     rows = _sorted(rows, sort, desc)
     rows.sort(key=lambda r: r["test"])
     return rows, {**counts, **counts_extra, "views": views}
@@ -384,6 +392,14 @@ def _key(row: dict, sort: str):
         return row["last_activity_at"]
     if sort == "waiting":  # с какого времени стоит самая давняя остановка
         return min((s["since"] for s in row["stalls"]), default=None)
+    if sort == "visits":  # нуль это число, пропуск стоит в конце
+        return row["visits"]
+    if sort == "plan":  # статей в месяц по тарифу
+        return row["plan"] and row["plan"]["articles_per_month"]
+    if sort == "lead":  # кто ведет: сотрудник; сайт, который ведет сам клиент, в конце
+        owner = row["owner"] or {}
+        name = owner.get("name") or (owner.get("email") or "").split("@")[0]
+        return name.lower() or None if owner.get("is_staff") else None
     return row["created_at"].isoformat()
 
 

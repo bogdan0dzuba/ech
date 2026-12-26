@@ -9,7 +9,7 @@ from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import delete, select, text, update
 from test_client_stage import CHOSEN, make, rec
 
-from echo_api import client_stall, sites_overview
+from echo_api import client_overview, client_stall, sites_overview
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import AppUser, Brief, Client, Membership, ServicePackage, Site, now
@@ -345,7 +345,7 @@ def test_mine_filter_counts_and_summary(web, db, gw, monkeypatch):
     db.commit()
     out = views(b)
     assert {i["name"] for i in out["items"]} == {"Свой", "Чужой"}
-    assert out["counts"]["views"] == {"all": 2, "mine": 1, "stalls": 0, "archive": 0}
+    assert out["counts"]["views"] == {"all": 2, "mine": 1, "stalls": 0, "wait": 0, "tests": 0, "archive": 0}
     rows = {i["name"]: i["summary"] for i in out["items"]}
     assert rows["Свой"]["id"] == str(own) and rows["Свой"]["next"]["code"] and rows["Чужой"]["id"] == str(other)
     assert set(rows["Чужой"]["services"]) == {"yandex", "google", "site", "telegram", "vk"}
@@ -398,6 +398,69 @@ def test_stalls_filter_oldest_first_and_empty_staff_project(web, db, gw, monkeyp
     db.execute(update(Client).where(Client.id == old).values(test=True))
     db.commit()
     assert "Давно" not in names(b.get("/api/admin/clients", params={"view": "stalls"}))
+
+
+def test_waiting_for_client_and_tests_filters(web, db, gw, monkeypatch):
+    """«Ждем клиента»: хотя бы одна остановка за клиентом. «Тесты»: метка команды, архивных там нет."""
+    b = boss(web, monkeypatch)
+    theirs, both, ours, probe, gone = (make(db, n) for n in ("Клиент", "Оба", "Команда", "Тест", "Архив"))
+    for cid, step, who in ((theirs, "site", "client"), (both, "site", "team"), (both, "company", "client"),
+                           (ours, "site", "team")):
+        client_stall._log(db, client_stall.SEEN, cid, now() - timedelta(days=1), step=step, code="x", who=who, text="")
+    db.execute(update(Client).where(Client.id.in_([probe, gone])).values(test=True))
+    db.execute(update(Client).where(Client.id == gone).values(archived_at=now()))
+    db.commit()
+    wait, tests = views(b, view="wait"), views(b, view="tests")
+    assert {i["name"] for i in wait["items"]} == {"Клиент", "Оба"} and [i["name"] for i in tests["items"]] == ["Тест"]
+    assert wait["counts"]["views"] == {"all": 4, "mine": 0, "stalls": 3, "wait": 2, "tests": 1, "archive": 1}
+
+
+def test_order_by_visits_plan_and_lead(web, db, gw, monkeypatch):
+    """Порядок по столбцам считается по всему списку, а не по странице; пропуск в конце при любом направлении."""
+    b = boss(web, monkeypatch)
+    ids = {n: make(db, n, url=f"https://{n}.example.test") for n in ("one", "two", "zero", "none")}
+    counts = {ids["one"]: 5, ids["two"]: 40, ids["zero"]: 0}
+    monkeypatch.setattr(sites_overview, "_visits",
+                        lambda _db, _sites, asked: {i: {"count": counts[i]} for i in asked if i in counts})
+
+    def order(sort, direction, **params):
+        return [i["name"] for i in views(b, sort=sort, dir=direction, **params)["items"]]
+
+    assert order("visits", "desc") == ["two", "one", "zero", "none"]
+    assert order("visits", "asc") == ["zero", "one", "two", "none"]
+    assert order("visits", "desc", limit=1, offset=1) == ["one"]
+    monkeypatch.setattr(client_overview, "plans", lambda _db, _ids: {
+        ids[n]: {"title": n, "kind": "paid", "started_on": "2026-12-01", "ends_on": "2099-01-01", "days_left": 9,
+                 "articles_per_month": k} for n, k in (("one", 30), ("zero", 10))})
+    assert order("plan", "desc")[:2] == ["one", "zero"] and order("plan", "asc")[:2] == ["zero", "one"]
+    for name, person in (("one", "яна"), ("two", "Анна")):
+        user = db.scalar(select(Membership.user_id).where(Membership.client_id == ids[name]))
+        db.execute(update(AppUser).where(AppUser.id == user).values(platform_role="admin", display_name=person))
+    db.commit()
+    assert order("lead", "asc")[:2] == ["two", "one"] and order("lead", "desc")[:2] == ["one", "two"]
+
+
+def test_visits_order_hides_numbers_of_a_closed_site(web, db, gw, monkeypatch):
+    """Чьи визиты сотруднику не показаны, того и в порядке по визитам нет: место в списке тоже число."""
+    b = boss(web, monkeypatch)
+    ids = [make(db, n, url=f"https://{n}.example.test") for n in ("low", "closed")]
+    monkeypatch.setattr(sites_overview, "_visits",
+                        lambda _db, _s, asked: {i: {"count": 1 + 9 * ids.index(i)} for i in asked})
+    db.execute(delete(Membership).where(Membership.client_id == ids[1]))  # проект без владельца сотруднику не открыт
+    db.commit()
+    out = views(b, sort="visits", dir="desc")["items"]
+    assert [(i["name"], (i["summary"]["visits"] or {}).get("count")) for i in out] == [("low", 1), ("closed", None)]
+
+
+def test_visits_failure_keeps_the_list(web, db, gw, monkeypatch):
+    b = boss(web, monkeypatch)
+    make(db, "Есть")
+
+    def broken(*_a):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(sites_overview, "_visits", broken)
+    assert [i["name"] for i in views(b, sort="visits")["items"]] == ["Есть"]
 
 
 def test_test_projects_are_last_in_any_order(web, db, gw, monkeypatch):

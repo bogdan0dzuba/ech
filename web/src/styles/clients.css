@@ -107,3 +107,40 @@ table.t.tf-table td, table.t.tf-table th { vertical-align: middle; }
 .cl-stalls { flex: 1 1 100%; grid-column: 1 / -1; display: grid; gap: 8px; margin: 4px 0 0; padding: 10px 14px; list-style: none; border-radius: var(--r-sm); background: var(--hover); font-size: 14px; }
 .cl-stalls li { display: grid; gap: 2px; }
 .cl-stalls .row { gap: 4px 8px; }
+/* Строка клиента (Issue #1671): кто, что дальше, визиты, тариф, кто ведет, действия. На узкой карточке столбиком */
+.cl-waiting { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline; padding: 10px 16px; border-radius: var(--r); background: var(--warn-soft); font-size: 14px; }
+.cl-waiting a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.cl-one .site-filters .cl-order { flex: 0 1 15rem; }
+.cl-columns { display: none; }
+.cl-row { display: grid; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.cl-row:first-of-type { border-top: 0; }
+.cl-who { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 0 10px; align-items: start; min-width: 0; }
+.cl-who > div, .cl-todo { display: grid; gap: 3px; justify-items: start; align-content: start; min-width: 0; }
+.cl-mark { display: grid; place-items: center; width: 22px; height: 22px; margin-top: 3px; border-radius: 50%; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 700; }
+.cl-mark-act { background: var(--warn-soft); color: var(--warn); }
+.cl-mark-run { background: var(--ok-soft); color: var(--ok); }
+.cl-sub { color: var(--muted); }
+.cl-todo small { color: var(--muted); font-size: 12px; }
+.my-sites .cl-gap { border: 0; font: inherit; font-size: 0.875rem; text-align: left; cursor: pointer; }
+.my-sites .cl-gap:hover { text-decoration: underline; }
+.cl-go, .cl-details { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; min-width: 0; }
+.cl-details { grid-column: 1 / -1; gap: 4px 16px; padding: 6px 0 2px; }
+.cl-act { min-height: 32px; padding: 0 4px; border: 0; background: none; color: var(--accent); font: inherit; font-size: 14px; line-height: 32px; text-align: left; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.cl-act:hover { text-decoration: underline; }
+.cl-act[aria-expanded="true"] { color: var(--fg); }
+.cl-lead small { display: block; }
+.my-sites .cl-row .cl-name { color: var(--accent); }
+@container sites (max-width: 839px) {
+  .cl-row { display: flex; flex-wrap: wrap; align-items: center; padding-left: 32px; }
+  .cl-row > :is(.cl-who, .cl-todo, .cl-go, .cl-details) { flex: 1 1 100%; }
+  .cl-row > :is(.cl-who, .site-plan, .site-report, .cl-marks, .cl-stalls) { margin-left: -32px; }
+}
+@container sites (min-width: 840px) {
+  .cl-row, .cl-columns { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.7fr) minmax(0, 0.75fr) minmax(0, 0.95fr) minmax(0, 0.7fr) 220px; gap: 6px 16px; align-items: center; }
+  .cl-columns { padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+  .cl-columns button { min-height: 28px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+  .cl-columns button:first-child { padding-left: 32px; }
+  .cl-columns button:is(:hover, [aria-pressed="true"]) { color: var(--fg); }
+  .cl-go { justify-content: flex-end; }
+  .cl-details { padding-left: 32px; }
+}

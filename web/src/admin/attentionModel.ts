@@ -1,5 +1,5 @@
 // Тексты и правила экрана «Ждет решения» (Issue #621, решение 150). Без React и без сети.
-import { ApiRequestError, type AdminAttentionArticle, type AdminAttentionPublication, type AttentionChannel, type BlogFileKind } from "../api/types";
+import { ApiRequestError, type AdminAttention, type AdminAttentionArticle, type AdminAttentionPublication, type AttentionChannel, type BlogFileKind } from "../api/types";
 import { aiKeyErrorText } from "./aiKeysModel";
 import { REAUTH_TEXT } from "./totpModel";
 
@@ -131,4 +131,10 @@ export function blogFileErrorText(e: unknown): string {
     }
   }
   return attentionErrorText(e);
+}
+
+/** Сколько строк ждут решения. cut: список сервера обрезан пределом, точного числа нет. */
+export function attentionCount({ publications, articles, files, exhausted = [], limit }: AdminAttention): { count: number; cut: boolean } {
+  const lists = [publications, articles, files, exhausted];
+  return { count: lists.reduce((n, rows) => n + rows.length, 0), cut: lists.some((rows) => rows.length >= limit) };
 }

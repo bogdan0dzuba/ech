@@ -1718,8 +1718,8 @@ export interface AdminClientStall {
 }
 /** Вид метки «тестовый проект». */
 export type TestTag = "training" | "not_client";
-/** Отборы списка «Клиенты»: все, проекты самого сотрудника, с остановками, архив. */
-export type ClientsView = "all" | "mine" | "stalls" | "archive";
+/** Отборы списка «Клиенты»: все, с остановками, ждем клиента, проекты самого сотрудника, с меткой команды, архив. */
+export type ClientsView = "all" | "stalls" | "wait" | "mine" | "tests" | "archive";
 export interface AdminClientsQuery {
   offset?: number;
   view?: ClientsView;
@@ -1729,8 +1729,8 @@ export interface AdminClientsQuery {
   noEmail?: boolean;
   /** Только возможные дубли: тот же сайт у другого клиента. */
   dup?: boolean;
-  /** waiting: по самой давней остановке. */
-  sort?: "created" | "activity" | "name" | "domain" | "stage" | "email" | "waiting";
+  /** waiting: по самой давней остановке; plan: по числу статей в месяц; lead: по сотруднику, который ведет. */
+  sort?: "created" | "activity" | "name" | "domain" | "stage" | "email" | "waiting" | "visits" | "plan" | "lead";
   dir?: "asc" | "desc";
 }
 /** Карточка клиента (GET /api/admin/clients/{id}/overview). */

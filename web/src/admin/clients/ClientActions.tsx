@@ -12,6 +12,7 @@ import { SlugCell } from "../SlugCell";
 import StrategyTopicsPanel from "../StrategyTopics";
 import { TotpReauth } from "../Totp";
 import { ClientMarks } from "./ClientMarks";
+import { ClientPause } from "./ClientPause";
 
 /** У какого клиента раскрыто «Техническое»: после действия карточка собирается заново, итог должен остаться на виду. */
 let techOpen: string | null = null;
@@ -29,30 +30,12 @@ export default function ClientActions({ row, name, canRename, canHide, canManage
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reauth, setReauth] = useState(false);
-  const [pauseAsk, setPauseAsk] = useState(false);
-  const [pauseReason, setPauseReason] = useState("");
-  const [pauseBusy, setPauseBusy] = useState(false);
   const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(null);
   const toggle = (what: NonNullable<typeof panel>) => setPanel((now) => (now === what ? null : what));
   const [baselineNow, setBaselineNow] = useState<AdminClient["baseline"] | null>(null);
   const baseline = baselineNow ?? c.baseline;
   const bl = baselineBadge(baseline);
 
-  async function setPause(pause: boolean) {
-    setPauseBusy(true);
-    setError(null);
-    try {
-      if (pause) await api.pauseClientPublishing(c.id, pauseReason);
-      else await api.resumeClientPublishing(c.id);
-      setPauseAsk(false);
-      setPauseReason("");
-      onChanged();
-    } catch (e) {
-      setError(aiKeyErrorText(e));
-    } finally {
-      setPauseBusy(false);
-    }
-  }
   async function openSupport() {
     setOpening(true);
     setError(null);
@@ -101,39 +84,7 @@ export default function ClientActions({ row, name, canRename, canHide, canManage
         </div>
       </div>
 
-      <div className="cl-action">
-        <div>
-          <b>Публикации статей</b>
-          {c.publishing_paused ? (
-            <p className="small">
-              <Badge tone="warn">На паузе{c.publishing_paused.by === "admin" ? " (админ)" : c.publishing_paused.by === "client" ? " (клиент)" : ""}</Badge>{" "}
-              <span className="muted">{c.publishing_paused.reason || "причина не указана"}</span>
-            </p>
-          ) : (
-            <p className="small muted">Пауза не установлена. Паузу ставит админ или клиент.</p>
-          )}
-        </div>
-        {c.publishing_paused ? (
-          <button className="btn sm" disabled={pauseBusy} onClick={() => void setPause(false)}>
-            {pauseBusy ? "Снимаем…" : "Снять паузу"}
-          </button>
-        ) : pauseAsk ? (
-          <span className="stack">
-            <label className="xs" htmlFor={`pause-${c.id}`}>Причина паузы (обязательно)</label>
-            <input className="input" id={`pause-${c.id}`} value={pauseReason} maxLength={500} onChange={(e) => setPauseReason(e.target.value)} />
-            <span className="row">
-              <button className="btn danger sm" disabled={pauseBusy || !pauseReason.trim()} onClick={() => void setPause(true)}>
-                {pauseBusy ? "Ставим…" : "Поставить"}
-              </button>
-              <button className="btn ghost sm" disabled={pauseBusy} onClick={() => setPauseAsk(false)}>Отмена</button>
-            </span>
-          </span>
-        ) : (
-          <button className="btn sm" onClick={() => { setPauseAsk(true); setPauseReason(""); setError(null); }}>
-            Поставить на паузу
-          </button>
-        )}
-      </div>
+      <ClientPause c={c} onChanged={onChanged} />
 
       {c.site_url && (
         <div className="cl-action">

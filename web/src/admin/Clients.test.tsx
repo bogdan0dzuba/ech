@@ -30,7 +30,7 @@ const item = (id: string, over = {}) => ({
   problem: false,
   ...over,
 });
-const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: 0, no_email: 0, views: { all: 1, mine: 0, stalls: 0 } };
+const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: 0, no_email: 0, views: { all: 1, mine: 0, stalls: 0, wait: 0, tests: 0 } };
 const list = (items: unknown[], over = {}) => ({ total: items.length, with_site: items.length, yandex_connected: 0, matched: items.length, counts, can_rename_slug: false, items, ...over });
 const card = (row: ReturnType<typeof item>, over = {}) => ({
   id: row.id,
@@ -128,9 +128,15 @@ it("после удаления источника позволяет тольк
 const summary = (id: string, over = {}) => ({ id, group: "run", next: { code: "ok" }, services: { yandex: "on", google: "off", site: "on", telegram: "off", vk: "off" }, package: null, visits: null, report: { sent_at: null, problem: null, auto: true, connected: true }, ...over });
 const project = (id: string, over = {}) => ({ id, name: id, slug: id, role: "owner", site_url: `https://${id}.example`, current: false, ...over });
 const line = async (site: string) => within(await screen.findByRole("article", { name: `Сайт ${site}` }));
+/** Строка с раскрытым «Еще». */
+const more = async (site: string) => {
+  const box = await line(site);
+  fireEvent.click(box.getByRole("button", { name: `Еще ${site}` }));
+  return box;
+};
 
 describe("Клиенты: список", () => {
-  it("раздел открывается списком всех клиентов: имя ведет в карточку, рядом владелец, шаг, тариф, визиты и подключения", async () => {
+  it("раздел открывается списком всех клиентов: имя ведет в карточку, рядом шаг, тариф, визиты и кто ведет, владелец под «Еще»", async () => {
     const row = item("1", { name: "Вентпром", site_url: "https://www.vent.ru/", owner: { ...owner, name: "Анна" },
       summary: summary("1", { group: "act", next: { code: "ask_access" }, package: { title: "Старт", ends_on: "2027-03-01", days_left: 60, kind: "paid" }, visits: { count: 1240, previous: 1000, week_start: "2026-12-14" } }) });
     const listClients = vi.fn().mockResolvedValue(list([row]));
@@ -139,10 +145,14 @@ describe("Клиенты: список", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Клиенты");
     expect(listClients).toHaveBeenCalledWith(expect.objectContaining({ view: "all", sort: "created", dir: "desc" }));
     expect(box.getByRole("link", { name: "vent.ru" }).getAttribute("href")).toBe("/admin/clients/1");
-    expect(box.getByText("Вентпром · Анна, owner@example.test")).toBeTruthy();
+    expect(box.getByRole("link", { name: "Карточка клиента: Вентпром" }).getAttribute("href")).toBe("/admin/clients/1");
+    expect(box.getByText("Сам клиент")).toBeTruthy();
+    expect(box.queryByText(/owner@example\.test/)).toBeNull();
     expect(box.getByText("Нет доступа к Яндексу")).toBeTruthy();
     expect(box.getByText("Старт")).toBeTruthy();
     expect(box.getByText(/^1\s240$/)).toBeTruthy();
+    await more("vent.ru");
+    expect(box.getByText("Владелец: Анна, owner@example.test")).toBeTruthy();
     // сайт не открыт сотруднику: действий внутри чужого кабинета нет
     expect(box.queryByRole("button", { name: "Запросить доступы" })).toBeNull();
     expect(box.queryByRole("button", { name: /^Кабинет/ })).toBeNull();
@@ -157,7 +167,10 @@ describe("Клиенты: список", () => {
     mount({ me: vi.fn().mockResolvedValue({ ...helper, projects: [project("own")] }), listClients, siteReport, connectReportGroup, selectProject });
     const box = await line("own.example");
     expect(box.queryByText(/owner@example\.test/)).toBeNull(); // свой сайт: себя не подписываем
-    fireEvent.click(box.getByRole("button", { name: "Подключить группу Telegram для отчета own.example" }));
+    expect(box.getByText("Вы")).toBeTruthy();
+    expect(box.queryByRole("button", { name: /^Подключения/ })).toBeNull(); // в простом списке только шаг и «Еще»
+    await more("own.example");
+    fireEvent.click(box.getByRole("button", { name: "Группа Telegram для отчета own.example" }));
     const report = within(await screen.findByRole("region", { name: "Отчет own.example" }));
     fireEvent.click(await report.findByRole("button", { name: "Подключить группу" }));
     expect((await report.findByRole("link", { name: "Добавить бота в группу" })).getAttribute("href")).toContain("startgroup=k");
@@ -191,7 +204,7 @@ describe("Клиенты: список", () => {
     const off = { yandex: "off", google: "off", site: "off", telegram: "off", vk: "off" };
     mount({ me: vi.fn().mockResolvedValue({ ...helper, projects: [project("own")] }),
       listClients: vi.fn().mockResolvedValue(list([item("own", { site_url: "https://own.example", summary: summary("own", { services: off }) })])) });
-    expect((await line("own.example")).getByRole("button", { name: "Отчет own.example" })).toBeTruthy();
+    expect((await more("own.example")).getByRole("button", { name: "Недельный отчет own.example" })).toBeTruthy();
   });
 
   it("сайт коллеги: «Кабинет» открывает его кабинет", async () => {
@@ -223,9 +236,9 @@ describe("Клиенты: список", () => {
   it("владелец без почты и клиент без людей названы разными словами", async () => {
     mount({ listClients: vi.fn().mockResolvedValue(list([
       item("2", { name: "Без почты", site_url: null, owner: { ...owner, email: null } }), item("3", { name: "Без людей", site_url: null, owner: null })])) });
-    expect((await line("Без почты")).getByText("Почта не указана")).toBeTruthy();
+    expect((await more("Без почты")).getByText("Владелец: Почта не указана")).toBeTruthy();
     expect((await line("Без почты")).getByText("сайт не указан")).toBeTruthy();
-    expect((await line("Без людей")).getByText("Владельца нет")).toBeTruthy();
+    expect((await more("Без людей")).getByText("Владелец: Владельца нет")).toBeTruthy();
   });
 
   it("сводка не посчиталась: строки на месте, об этом сказано, «Повторить» перечитывает", async () => {
@@ -276,7 +289,7 @@ describe("Клиенты: список", () => {
   it("фильтры свернуты, их число видно на строке; этап, внимание, почта и сортировка уходят на сервер", async () => {
     const listClients = vi.fn().mockResolvedValue(list([item("1")], { counts: { ...counts, site_added: 3, analytics_connected: 1, problem: 2, no_email: 4 } }));
     mount({ listClients });
-    const more = (await screen.findByText("Фильтры и сортировка")).closest("details")!;
+    const more = (await screen.findByText("Фильтры")).closest("details")!;
     expect(more.open).toBe(false);
     fireEvent.click(more.querySelector("summary")!);
     const stage = await screen.findByRole("combobox", { name: "Этап аналитики" });
@@ -291,14 +304,14 @@ describe("Клиенты: список", () => {
     fireEvent.change(screen.getByLabelText("Сортировка"), { target: { value: "email:asc" } });
     await vi.waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "email", dir: "asc" })));
     expect(screen.getByTestId("where").textContent).toContain("sort=email%3Aasc");
-    expect(more.querySelector("summary")!.textContent).toBe("Фильтры и сортировка 4");
+    expect(more.querySelector("summary")!.textContent).toBe("Фильтры 3");
     fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/admin/clients"));
   });
 
   it("сортировка по активности показывает, когда клиент был в кабинете", async () => {
     mount({ listClients: vi.fn().mockResolvedValue(list([item("1")])) }, "/admin/clients?sort=activity:desc");
-    expect((await line("a.ru")).getByText("Клиент 1 · owner@example.test · в кабинете: Еще не входил")).toBeTruthy();
+    expect((await line("a.ru")).getByText("в кабинете: Еще не входил")).toBeTruthy();
   });
 
   it("неизвестный фильтр в адресе игнорируется, а не уходит на сервер", async () => {
@@ -757,8 +770,9 @@ describe("Клиенты: владелец, почта, контакт и дуб
     const pending = item("21", { owner: { ...owner, email: null, email_state: "pending", login_methods: ["yandex"], name: "Анна" }, owner_state: "pending" });
     const ya = item("22", { owner: { ...owner, email: null, email_state: "yandex_only", yandex_email: "anna@yandex.example", login_methods: ["yandex"] }, owner_state: "yandex_only" });
     mount({ listClients: vi.fn().mockResolvedValue(list([pending, ya])) });
-    expect(await screen.findByText("Клиент 21 · Анна, почта ждет подтверждения")).toBeTruthy();
-    expect(screen.getByText("Клиент 22 · anna@yandex.example (из Яндекс ID)")).toBeTruthy();
+    for (const x of await screen.findAllByRole("button", { name: "Еще a.ru" })) fireEvent.click(x);
+    expect(screen.getByText("Владелец: Анна, почта ждет подтверждения")).toBeTruthy();
+    expect(screen.getByText("Владелец: anna@yandex.example (из Яндекс ID)")).toBeTruthy();
   });
 
   it("возможный дубль: отметка в строке и фильтр уходит на сервер", async () => {
@@ -907,7 +921,7 @@ describe("Клиенты: отборы одного списка", () => {
     expect(chosen()).toBe("Что стоит");
   });
 
-  it.each([["", "Все"], ["?q=вент", "Все"], ["?problem=1", "Все"], ["#all-clients", "Все"], ["?tab=all", "Все"], ["?tab=sites", "Мои"], ["?tab=stalls", "Что стоит"]])("прежний адрес «%s» открывает отбор «%s»", async (tail, name) => {
+  it.each([["", "Все"], ["?q=вент", "Все"], ["?problem=1", "Все"], ["#all-clients", "Все"], ["?tab=all", "Все"], ["?tab=sites", "Мои"], ["?tab=stalls", "Что стоит"], ["?tab=wait", "Ждем клиента"], ["?tab=tests", "Тесты"]])("прежний адрес «%s» открывает отбор «%s»", async (tail, name) => {
     open("/admin/clients" + tail);
     await line("a.ru");
     expect(chosen()).toBe(name);
@@ -923,16 +937,18 @@ describe("Клиенты: отборы одного списка", () => {
     expect(chosen()).toBe("Что стоит");
   });
 
-  it("в списке видно, кто ведет сайт, какой наш и какой тестовый; себя не подписываем", async () => {
+  it("в списке видно, кто ведет сайт, какой наш и какой тестовый", async () => {
     const staff = (name: string | null, email: string) => ({ ...owner, name, email, is_staff: true });
     const rows = [item("1", { site_url: "https://one.example", owner: staff("Дарина", "d@example.test"), test: true }), item("2", { site_url: "https://two.example", internal: true, owner: staff("Дарина", "d@example.test") }),
       item("3", { site_url: "https://three.example", owner: staff("Я", "me@example.test") }), item("4", { site_url: "https://four.example", owner: staff(null, "helper@example.test") })];
     open("/admin/clients", { me: vi.fn().mockResolvedValue({ ...helper, projects: [project("3")] }), listClients: vi.fn().mockResolvedValue(normalizeAdminClients(list(rows))) });
-    const tags = async (site: string) => [...(await screen.findByRole("link", { name: site })).closest(".site-name")!.querySelectorAll(".badge")].map((b) => b.textContent);
-    expect(await tags("one.example")).toEqual(["Тест", "Ведет Дарина"]);
+    const tags = async (site: string) => [...(await screen.findByRole("article", { name: `Сайт ${site}` })).querySelectorAll(".site-name .badge")].map((b) => b.textContent);
+    const lead = async (site: string) => (await screen.findByRole("article", { name: `Сайт ${site}` })).querySelector(".cl-lead")!.textContent;
+    expect(await tags("one.example")).toEqual(["Тест"]);
     expect(await tags("two.example")).toEqual(["Наш сайт"]);
     expect(await tags("three.example")).toEqual([]);
-    expect(await tags("four.example")).toEqual(["Ведет helper"]); // имени нет: начало почты, как в «Моих сайтах»
+    expect([await lead("one.example"), await lead("two.example"), await lead("three.example")]).toEqual(["Ведет: Дарина", "Ведет: Дарина", "Ведет: Вы"]);
+    expect(await lead("four.example")).toBe("Ведет: helper"); // имени нет: начало почты, как в «Моих сайтах»
   });
 
   it("чего не хватает, видно в строке вместе с переходом; все хорошо горит зеленым", async () => {
@@ -942,12 +958,12 @@ describe("Клиенты: отборы одного списка", () => {
       item("3", { site_url: "https://three.example", summary: summary("3", { services: all, gaps: [{ code: "approve_brief", who: "me" }] }) })];
     open("/admin/clients", { me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }), listClients: vi.fn().mockResolvedValue(list(rows)),
       getClientOverview: vi.fn().mockReturnValue(new Promise(() => {})) });
-    const two = await line("two.example"), three = await line("three.example");
+    const two = await more("two.example"), three = await line("three.example");
     for (const text of ["Все работает", "Все подключено"]) expect(two.getByText(text).className).toContain("badge ok");
     expect(three.getByText("Все работает").className).not.toContain("badge"); // есть незакрытое дело: зеленого шага нет
     const one = await line("one.example");
     expect(one.getByText("Сведения о компании ждут проверки").className).toContain("site-act");
-    fireEvent.click(one.getByRole("button", { name: "Проверить" }));
+    fireEvent.click(one.getByRole("button", { name: "Сведения о компании ждут проверки" }));
     expect(await screen.findByLabelText("Загружаем карточку клиента")).toBeTruthy();
   });
 
@@ -956,7 +972,7 @@ describe("Клиенты: отборы одного списка", () => {
     const setClientArchived = vi.fn().mockRejectedValueOnce(new ApiRequestError("client_pays", 409)).mockResolvedValue(undefined);
     const listClients = vi.fn().mockResolvedValue(list([item("1")]));
     open("/admin/clients", { listClients, setClientTest, setClientArchived });
-    fireEvent.click((await line("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
+    fireEvent.click((await more("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
     const box = () => within(screen.getByRole("group", { name: "Метка и архив a.ru" }));
     fireEvent.change(box().getByRole("combobox"), { target: { value: "not_client" } });
     await waitFor(() => expect(listClients).toHaveBeenCalledTimes(2));
@@ -979,9 +995,9 @@ describe("Клиенты: отборы одного списка", () => {
     const owner = { ...helper, platform_role: "super_admin" };
     const { unmount } = open("/admin/clients", { me: vi.fn().mockResolvedValue(owner), listClients, setClientHidden });
     expect((await line("a.ru")).queryByText("Скрыт")).toBeNull();
-    fireEvent.click((await line("ours.example")).getByRole("button", { name: "Метка и архив ours.example" }));
+    fireEvent.click((await more("ours.example")).getByRole("button", { name: "Метка и архив ours.example" }));
     expect(screen.queryByRole("checkbox", { name: /^Скрыть/ })).toBeNull(); // в нашем сайте работает команда
-    fireEvent.click((await line("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
+    fireEvent.click((await more("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
     const box = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Скрыть от остальных администраторов" });
     fireEvent.click(box());
     expect(await screen.findByText(/действует платный тариф/)).toBeTruthy();
@@ -996,7 +1012,7 @@ describe("Клиенты: отборы одного списка", () => {
     await waitFor(() => expect(setClientHidden.mock.calls).toEqual([["1", true], ["1", true], ["1", true], ["1", false]]));
     unmount();
     open("/admin/clients");
-    fireEvent.click((await line("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
+    fireEvent.click((await more("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
     expect(screen.queryByRole("checkbox", { name: /^Скрыть/ })).toBeNull();
   });
 
@@ -1030,24 +1046,126 @@ describe("Клиенты: отборы одного списка", () => {
     open("/admin/clients", { listClients });
     fireEvent.click(await screen.findByRole("button", { name: "Архив 1" }));
     await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ view: "archive" })));
-    fireEvent.click((await line("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
+    fireEvent.click((await more("a.ru")).getByRole("button", { name: "Метка и архив a.ru" }));
     expect(screen.getByRole("button", { name: "Вернуть из архива" })).toBeTruthy();
+  });
+
+  it("«Развернутый»: действия и сервисы видны у каждой строки без «Еще», выбор помнит браузер", async () => {
+    localStorage.clear();
+    const { unmount } = open("/admin/clients");
+    const box = await line("a.ru");
+    expect(box.queryByRole("group", { name: "Действия a.ru" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Развернутый" }));
+    expect(box.getByRole("group", { name: "Действия a.ru" })).toBeTruthy();
+    expect(box.queryByRole("button", { name: "Еще a.ru" })).toBeNull();
+    unmount();
+    open("/admin/clients");
+    expect((await line("a.ru")).getByRole("group", { name: "Действия a.ru" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Простой" }));
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("столбец сортирует, повторное нажатие меняет направление; этот выбор виден и в списке сортировок", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1")]));
+    open("/admin/clients", { listClients });
+    await line("a.ru");
+    const last = (sort: string, dir: string) => waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ sort, dir })));
+    const columns = () => within(screen.getByRole("group", { name: "Сортировка по столбцу" }));
+    for (const [name, sort, first, second] of [["Клиент", "domain", "asc", "desc"], ["Что дальше", "waiting", "asc", "desc"], ["Визиты / 7 дн.", "visits", "desc", "asc"], ["Тариф", "plan", "desc", "asc"], ["Ведет", "lead", "asc", "desc"]]) {
+      fireEvent.click(columns().getByRole("button", { name }));
+      await last(sort, first);
+      expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Сортировка" }).value).toBe(`${sort}:${first}`);
+      fireEvent.click(await waitFor(() => columns().getByRole("button", { name, pressed: true })));
+      await last(sort, second);
+    }
+  });
+
+  it("«Ждем клиента» с остановками и сортировкой по ожиданию; «Тесты» предлагаем только владельцу", async () => {
+    const views = { all: 7, mine: 2, stalls: 3, wait: 2, tests: 1 };
+    const stalls = [{ step: "x", title: "Статьи выходят на сайте", text: "", who: "client", since: null, hours: 96 }];
+    const listClients = vi.fn().mockResolvedValue(list([item("1", { stalls })], { counts: { ...counts, views } }));
+    const { unmount } = open("/admin/clients", { listClients });
+    expect((await line("a.ru")).getByText("«Статьи выходят на сайте» стоит 4 дн.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Тесты/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Ждем клиента 2" }));
+    expect(await screen.findByRole("list", { name: "Что стоит: a.ru" })).toBeTruthy();
+    expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ view: "wait", sort: "waiting", dir: "asc" }));
+    unmount();
+    open("/admin/clients", { listClients, me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Тесты 1" }));
+    await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ view: "tests", sort: "created" })));
+  });
+
+  it("паузу ставят и снимают из строки, список перечитывается", async () => {
+    const pauseClientPublishing = vi.fn().mockRejectedValueOnce(new ApiRequestError("server_error", 500)).mockResolvedValue(undefined), resumeClientPublishing = vi.fn().mockResolvedValue(undefined);
+    const listClients = vi.fn().mockResolvedValueOnce(list([item("1")])).mockResolvedValue(list([item("1", { publishing_paused: { at: "2026-12-20T10:00:00Z", reason: "Отпуск", by: "admin" } })]));
+    open("/admin/clients", { listClients, pauseClientPublishing, resumeClientPublishing });
+    fireEvent.click((await more("a.ru")).getByRole("button", { name: "Пауза a.ru" }));
+    const box = within(screen.getByRole("region", { name: "Пауза a.ru" }));
+    expect(box.getByRole<HTMLButtonElement>("button", { name: "Поставить" }).disabled).toBe(true);
+    fireEvent.change(box.getByLabelText("Причина паузы (обязательно)"), { target: { value: "Отпуск" } });
+    fireEvent.click(box.getByRole("button", { name: "Поставить" }));
+    expect(await box.findByRole("alert")).toBeTruthy();
+    fireEvent.click(box.getByRole("button", { name: "Поставить" }));
+    await waitFor(() => expect(pauseClientPublishing).toHaveBeenLastCalledWith("1", "Отпуск"));
+    fireEvent.click(await screen.findByRole("button", { name: "Снять паузу a.ru" }));
+    fireEvent.click(screen.getByRole("button", { name: "Снять паузу" }));
+    await waitFor(() => expect(resumeClientPublishing).toHaveBeenCalledWith("1"));
+    await waitFor(() => expect(listClients).toHaveBeenCalledTimes(3));
+  });
+
+  it("передать сотруднику из строки может только владелец и только проект сотрудника", async () => {
+    const staff = { ...owner, name: "Дарина", is_staff: true };
+    const rows = list([item("1", { owner: staff }), item("2", { site_url: "https://client.example" }), item("3", { site_url: "https://ours.example", internal: true, owner: staff })]);
+    const getProjectHandoff = vi.fn().mockResolvedValue({ owner: { id: "d", name: "Дарина", login: null, problem: null }, staff: [{ id: "e", name: "Анна", login: null, problem: null }], reason: null, personal: [] });
+    const { unmount } = open("/admin/clients", { listClients: vi.fn().mockResolvedValue(rows), getProjectHandoff, me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }) });
+    for (const site of ["client.example", "ours.example"]) expect((await more(site)).queryByRole("button", { name: /^Передать сотруднику/ })).toBeNull();
+    fireEvent.click((await more("a.ru")).getByRole("button", { name: "Передать сотруднику a.ru" }));
+    expect(await screen.findByRole("combobox", { name: "Кому передать" })).toBeTruthy(); // форма открыта сразу
+    expect(getProjectHandoff).toHaveBeenCalledWith("1");
+    unmount();
+    open("/admin/clients", { listClients: vi.fn().mockResolvedValue(rows) });
+    expect((await more("a.ru")).queryByRole("button", { name: /^Передать сотруднику/ })).toBeNull();
+  });
+
+  it("сломанный необязательный сервис и несостоявшийся отчет видны в строке без «Еще»", async () => {
+    const services = { yandex: "on", google: "on", site: "on", telegram: "act", vk: "off" };
+    open("/admin/clients", { listClients: vi.fn().mockResolvedValue(list([item("1", { summary: summary("1", { group: "act", next: { code: "ask_access" }, services, report: { sent_at: null, problem: "failed", auto: true, connected: true } }) })])) });
+    const box = await line("a.ru");
+    expect(box.getByText("Telegram: нужно действие")).toBeTruthy();
+    expect(box.getByText("Отчет: последняя отправка не прошла")).toBeTruthy();
+  });
+
+  it("«Ждет решения» сверху: поступления, публикации с числом; сбой назван, а не спрятан", async () => {
+    const listAttention = vi.fn().mockResolvedValue({ publications: [], articles: [{ id: "x" }], files: [], limit: 1 });
+    const receipts = vi.fn().mockResolvedValue({ total: 2, items: [], clients: [] });
+    const { unmount } = open("/admin/clients", { getReceipts: receipts, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "receipts"] }),
+      listDeletionRequests: vi.fn().mockRejectedValue(new ApiRequestError("server_error", 500)), listAttention: vi.fn().mockRejectedValue(new ApiRequestError("server_error", 500)) });
+    expect((await screen.findByRole("link", { name: "Поступления без клиента · 2" })).getAttribute("href")).toBe("/admin/finance/receipts");
+    expect(await screen.findByRole("link", { name: "Публикации и правки · не загрузилось" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Заявки на удаление · не загрузилось" })).toBeTruthy();
+    unmount();
+    receipts.mockClear();
+    listAttention.mockResolvedValue({ publications: [], articles: [], files: [], limit: 200, counts_incomplete: true });
+    open("/admin/clients", { listAttention, getReceipts: receipts });
+    expect(await screen.findByRole("link", { name: "Публикации и правки · прочитано не все" })).toBeTruthy();
+    expect(receipts).not.toHaveBeenCalled(); // раздел «Поступления» не открыт
   });
 
   it("новая заявка на удаление видна сверху ссылкой, одобренная только у срока удаления", async () => {
     const deletions = (over: Record<string, number>, delete_near = false) => vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0, ...over }, response_working_days: 10, can_decide: false,
       items: [{ id: "d", client_id: "1", client_name: "К", status: over.new ? "new" : "approved", created_at: "2026-12-19T10:00:00Z", due_on: "2026-12-20", overdue: true, decided_at: null, note: null, client_ref: null, brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: over.new ? null : "2027-01-18", delete_near, hold: null }] });
     const { unmount } = open("/admin/clients", { listDeletionRequests: deletions({ new: 1 }) });
-    expect(await screen.findByText(/Новых заявок на удаление данных: 1/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("link", { name: "Разобрать" }));
+    expect(await screen.findByRole("link", { name: "Заявки на удаление · новых 1" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: /^Заявки на удаление/ }));
     await waitFor(() => expect(document.querySelector<HTMLDetailsElement>("#deletion")!.open).toBe(true));
     unmount();
     const plain = open("/admin/clients", { listDeletionRequests: deletions({ approved: 1 }) });
     expect(await screen.findByText("Одобрено: 1")).toBeTruthy();
-    expect(screen.queryByText(/Новых|Подходит срок/)).toBeNull(); // прошел срок ответа, а не срок удаления
+    expect(screen.queryByRole("navigation", { name: "Ждет решения" })).toBeNull(); // прошел срок ответа, а не срок удаления
     plain.unmount();
     open("/admin/clients", { listDeletionRequests: deletions({ approved: 1 }, true) });
-    expect(await screen.findByText(/^Подходит срок удаления по одобренным заявкам: 1, выполнить до 18\.01\.2027\./)).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Заявки на удаление · удалить до 18.01.2027: 1" })).toBeTruthy();
   });
 });
 

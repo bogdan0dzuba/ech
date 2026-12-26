@@ -4843,13 +4843,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const matched = all.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? "", c.owner?.name ?? "", demoContacts[c.id]?.name ?? "", demoContacts[c.id]?.email ?? "", demoContacts[c.id]?.phone ?? ""].some((t) => t.toLowerCase().includes(q)));
       const found = matched.filter((c) => !c.archived), archive = matched.filter((c) => c.archived);
       const mine = found.filter((c) => own.some((p) => p.id === c.id && p.role !== "team_viewer")), stalls = found.filter((c) => (c.stalls?.length ?? 0) > 0);
-      const hit = query.view === "mine" ? mine : query.view === "stalls" ? stalls : query.view === "archive" ? archive : found;
+      const wait = stalls.filter((c) => c.stalls?.some((x) => x.who === "client")), tests = found.filter((c) => c.test);
+      const hit = { all: found, mine, stalls, wait, tests, archive }[query.view ?? "all"];
       const counts = { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: hit.filter((c) => c.problem).length, no_email: hit.filter((c) => !c.owner?.email).length, dup: hit.filter((c) => (c.duplicates?.length ?? 0) > 0).length,
-        views: { all: found.length, mine: mine.length, stalls: stalls.length, archive: archive.length } };
+        views: { all: found.length, mine: mine.length, stalls: stalls.length, wait: wait.length, tests: tests.length, archive: archive.length } };
       for (const c of hit) counts[c.stage] += 1;
       const rows = hit.filter((c) => (!query.stage || c.stage === query.stage) && (!query.problem || c.problem) && (!query.noEmail || !c.owner?.email) && (!query.dup || (c.duplicates?.length ?? 0) > 0));
       const key = (c: (typeof all)[number]): string | null => (query.sort === "name" ? c.name.toLowerCase() : query.sort === "email" ? (c.owner?.email ?? null) : query.sort === "activity" ? c.last_activity_at
-        : query.sort === "waiting" ? String(100_000 - (c.stalls?.[0]?.hours ?? 0)) : c.created_at);
+        : query.sort === "waiting" ? (c.stalls?.length ? String(100_000 - c.stalls[0].hours) : null) : query.sort === "domain" ? c.site_url : query.sort === "visits" ? (c.summary?.visits ? String(c.summary.visits.count).padStart(9, "0") : null)
+        : query.sort === "plan" ? (c.plan?.title ?? null) : query.sort === "lead" ? ((c.owner?.is_staff && c.owner.name) || null) : c.created_at);
       const sign = query.dir === "asc" ? 1 : -1;
       const have = rows.filter((c) => key(c) !== null).sort((a, b) => sign * String(key(a)).localeCompare(String(key(b))));
       const sorted = [...have, ...rows.filter((c) => key(c) === null)].sort((a, b) => Number(a.test === true) - Number(b.test === true));

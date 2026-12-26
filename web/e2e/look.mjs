@@ -116,7 +116,7 @@ async function briefReview({ page, check, go, start, noOverflow, noYo }) {
   await noOverflow("проверка сведений");
   await noYo("проверка сведений");
   await approve.click();
-  await page.getByText("По ним пишутся статьи.").waitFor();
+  await page.getByText(/Уходят автору статей сами/).waitFor();
   check((await approve.count()) === 0, "одобренное второй раз не просим");
   await page.getByRole("button", { name: "Карточка клиента" }).click();
   await page.getByRole("combobox", { name: "Метка" }).waitFor();

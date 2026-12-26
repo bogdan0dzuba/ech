@@ -1,0 +1,174 @@
+#!/bin/bash
+# Еженедельное обслуживание сервера (docs/SERVER-UPKEEP.md): обновления Ubuntu, PostgreSQL внутри ветки и Caddy, при необходимости перезагрузка.
+# Ставит и обновляет ops/root-apply.sh. Запуск: echo-upkeep.timer (воскресенье, ночь) и echo-ctl upkeep-run. Команды:
+#   run      копия базы, обновление, проверка, перезагрузка, если ее просит система. Только из echo-upkeep.service
+#   resume   вернуть таймеры, остановленные на время обслуживания (ExecStopPost, в том числе после убитого run)
+#   check    что обновилось бы: ничего не ставит и не перезапускает (обновляет только списки пакетов)
+#   status   версии, ядро, ждет ли сервер перезагрузки, итог последнего обслуживания; только чтение
+# Выключатель: touch /etc/echo/upkeep.off. Сервер не в порядке, нет свежей копии или обновление удаляет пакеты: ничего не ставится.
+set +x
+set -Eeuo pipefail
+umask 022
+# needrestart молчит: с обновленной libc он перезапустил бы и сам echo-upkeep.service посреди установки. Нужную перезагрузку
+# просят сами пакеты (/run/reboot-required), echo-api перезапускается ниже
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+
+OFF=/etc/echo/upkeep.off
+STATE=/var/lib/echo-upkeep
+RUN=/run/echo
+LOG=/var/log/echo/upkeep.log
+BACKUP=/opt/echo/bin/echo-backup
+API_FLAG=/var/lib/echo/api-enabled
+API_HEALTH=http://127.0.0.1:8000/health
+CADDY=/usr/bin/caddy
+REBOOT_FLAG=/run/reboot-required
+MIN_FREE_KB=3000000
+SETTLE=5         # секунд между повторами проверки здоровья
+IDLE_WAIT=900    # сколько ждать окончания уже идущих заданий
+# эти службы не должны попасть под перезапуск базы или перезагрузку посреди работы
+JOBS="echo-publisher echo-notify echo-token-health echo-audit-retention echo-backup"
+APT=(-o Acquire::Retries=3 -o DPkg::Lock::Timeout=900)
+UPGRADE=(--with-new-pkgs --no-remove -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+
+log() { local l; l="$(date -u +%FT%TZ) $*"; printf '%s\n' "$l" >> "$LOG" 2>/dev/null || true; printf '%s\n' "$l" >&2 || true; }
+die() { log "ОШИБКА: $*"; exit 1; }
+
+db_ok() { [[ "$(timeout 20 runuser -u postgres -- psql -XAtq -d echo -c 'SELECT 1' 2>/dev/null)" == 1 ]]; }
+sites_ok() {
+  local h code
+  systemctl is-active --quiet caddy.service || return 1
+  for h in echo-ai.tech app.echo-ai.tech; do
+    code=$(curl -sS -m 15 --resolve "$h:443:127.0.0.1" "https://$h/" -o /dev/null -w '%{http_code}' 2>/dev/null) || return 1
+    [[ "$code" == 200 ]] || return 1
+  done
+}
+api_ok() { [[ ! -f $API_FLAG ]] || [[ "$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$API_HEALTH" 2>/dev/null)" == 200 ]]; }
+problem() {  # печатает первую беду; пусто и код 1 = все в порядке
+  db_ok || { echo "база PostgreSQL не отвечает"; return 0; }
+  sites_ok || { echo "сайты не отвечают по HTTPS"; return 0; }
+  api_ok || { echo "API не отвечает на /health"; return 0; }
+  return 1
+}
+healthy() {  # healthy ПОПЫТОК: здоровье после перезапусков появляется не сразу
+  local i bad=""
+  for (( i = 0; i < $1; i++ )); do
+    (( i == 0 )) || sleep "$SETTLE"
+    bad=$(problem) || return 0
+  done
+  log "проверка: $bad"; return 1
+}
+
+plan=""
+make_plan() {  # список обновлений в $plan; отказ, если план выходит за рамки планового обновления
+  local bad old new
+  apt-get "${APT[@]}" -qq update || die "списки пакетов не обновились"
+  plan=$(apt-get "${APT[@]}" -s "${UPGRADE[@]}" upgrade) || die "apt не смог составить план обновления"
+  if grep -q '^Remv ' <<< "$plan"; then die "обновление удаляет пакеты: $(grep '^Remv ' <<< "$plan" | head -3 | tr '\n' ' ')"; fi
+  # сторонний источник имеет право только на пакет caddy: с его ключом нельзя подменить openssl или ядро
+  bad=$(grep '^Inst ' <<< "$plan" | grep -vE '\((\S+) Ubuntu:26\.04/' | grep -v '^Inst caddy ' || true)
+  [[ -z "$bad" ]] || die "пакет не из Ubuntu 26.04: $(head -3 <<< "$bad" | tr '\n' ' ')"
+  read -r old new <<< "$(sed -nE 's/^Inst caddy \[([0-9]+)[^]]*\] \(([0-9]+).*/\1 \2/p' <<< "$plan")" || true
+  [[ "${old:-}" == "${new:-}" ]] || die "новая крупная версия Caddy ($old -> $new): отдельное решение, не плановое обновление"
+  plan=$(sed -nE 's/^Inst (\S+)( \[([^]]*)\])? \((\S+) .*/\1 \3 -> \4/p' <<< "$plan")
+}
+
+status() {
+  local at last_kernel
+  if [[ -e $OFF ]]; then echo "обслуживание: ВЫКЛЮЧЕНО ($OFF)"; else echo "обслуживание: таймер $(systemctl is-enabled echo-upkeep.timer 2>/dev/null || true), $(systemctl is-active echo-upkeep.timer 2>/dev/null || true)"; fi
+  if [[ -f $STATE/last-ok ]]; then read -r at _ < "$STATE/last-ok"; echo "последнее успешное: $(date -u -d "@$at" +%FT%TZ)"; else echo "последнее успешное: не было"; fi
+  echo "система: $(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release), включена с $(uptime -s 2>/dev/null || true)"
+  last_kernel=$(find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' 2>/dev/null | sed 's/^vmlinuz-//' | sort -V | tail -n 1)
+  echo "ядро: работает $(uname -r), установлено ${last_kernel:-неизвестно}"
+  if [[ -e $REBOOT_FLAG ]]; then echo "перезагрузка: НУЖНА с $(date -u -r "$REBOOT_FLAG" +%FT%TZ)"; else echo "перезагрузка: не нужна"; fi
+  dpkg-query -W -f '${Package} ${Version}\n' python3.14 postgresql-18 caddy openssl 2>/dev/null || true
+  echo "ждут установки (по спискам от $(date -u -r /var/lib/apt/periodic/update-success-stamp +%FT%TZ 2>/dev/null || echo неизвестно)): $(apt-get -s "${UPGRADE[@]}" upgrade 2>/dev/null | grep -c '^Inst ' || true)"
+  if [[ -n "$(apt-mark showhold 2>/dev/null)" ]]; then echo "заморожены: $(apt-mark showhold | tr '\n' ' ')"; fi
+  echo "== журнал (последние 15 строк)"; tail -n 15 "$LOG" 2>/dev/null || echo "нет записей"
+}
+
+resume() {  # таймеры вернуть; при начатой перезагрузке их поднимет загрузка (они включены)
+  local t
+  [[ ! -e $RUN/upkeep-reboot ]] || return 0
+  [[ -f $STATE/paused ]] || return 0
+  while read -r t; do systemctl start "$t" || log "ВНИМАНИЕ: таймер $t не вернулся"; done < "$STATE/paused"
+  rm -f "$STATE/paused"
+}
+
+pause() {  # остановить таймеры заданий и дождаться уже идущих
+  local j busy end
+  for j in $JOBS; do if systemctl is-active --quiet "$j.timer"; then echo "$j.timer"; fi; done > "$STATE/paused.new"
+  # прошлый запуск мог не вернуть свои таймеры: их не забыть
+  if [[ -f $STATE/paused ]]; then cat "$STATE/paused" >> "$STATE/paused.new"; fi
+  sort -u "$STATE/paused.new" > "$STATE/paused.tmp"; mv -f "$STATE/paused.tmp" "$STATE/paused"; rm -f "$STATE/paused.new"
+  while read -r j; do systemctl stop "$j" || die "таймер $j не остановился"; done < "$STATE/paused"
+  end=$(( $(date +%s) + IDLE_WAIT ))
+  while :; do
+    busy=""
+    for j in $JOBS; do case "$(systemctl show -p ActiveState --value "$j.service" 2>/dev/null)" in activating|deactivating|active) busy="$busy $j" ;; esac; done
+    [[ -n "$busy" ]] || return 0
+    (( $(date +%s) < end )) || die "не дождался окончания:$busy"
+    sleep "$SETTLE"
+  done
+}
+
+caddy_back() {  # прежний исполняемый файл Caddy; пакет заморожен, чтобы следующее обновление не вернуло сломанную версию
+  [[ -s $STATE/caddy.prev ]] && ! cmp -s "$STATE/caddy.prev" "$CADDY" || return 1
+  log "Caddy: возвращаю прежнюю версию и замораживаю пакет"
+  install -T -m 0755 -o root -g root "$STATE/caddy.prev" "$CADDY.new" && mv -fT "$CADDY.new" "$CADDY" || return 1
+  apt-mark hold caddy >/dev/null || log "ВНИМАНИЕ: пакет caddy не заморожен"
+  systemctl restart caddy.service || true
+}
+
+run() {
+  local bad n
+  [[ ! -e $OFF ]] || { log "выключено ($OFF)"; return 0; }
+  install -d -m 0700 -o root -g root "$STATE" "$RUN"
+  # Блокировка держится весь запуск: пока она занята, сторож echo-watch молчит об остановленных на время таймерах
+  exec 6>"$RUN/upkeep.lock"; flock -n 6 || die "обслуживание уже идет"
+  # Не пересекаться с обновлением root-частей, командами echo-ctl и переключением релиза (порядок как у echo-sysupdate)
+  exec 7>"$RUN/echo-sysupdate.lock"; flock -w 1200 7 || die "идет системное обновление"
+  exec 8>"$RUN/echo-ctl.lock"; flock -w 1200 8 || die "идет команда echo-ctl"
+  exec 9>"$RUN/deploy-switch.lock"; flock -w 600 9 || die "идет переключение релиза"
+  [[ ! -e /var/lib/echo-sysupdate/inprogress ]] || die "прошлое системное обновление прервано (docs/SYSUPDATE.md)"
+  healthy 3 || die "сервер не в порядке до обновления: ничего не менялось"
+  n=$(df -Pk / | awk 'NR==2 {print $4}'); (( n >= MIN_FREE_KB )) || die "мало места на диске: $n КБ"
+  make_plan
+  if [[ -z "$plan" && ! -e $REBOOT_FLAG ]]; then
+    printf '%s\n' "$(date +%s) обновлять нечего" > "$STATE/last-ok"; log "обновлять нечего"; return 0
+  fi
+  pause
+  # блокировки не наследуются: иначе их удержал бы процесс, оставшийся после копии или установки пакета
+  "$BACKUP" run 6>&- 7>&- 8>&- 9>&- && "$BACKUP" verify-remote 6>&- 7>&- 8>&- 9>&- || die "свежей резервной копии нет: обновление не начато"
+  if [[ -n "$plan" ]]; then
+    log "обновляю: $(tr '\n' ';' <<< "$plan" | head -c 3000)"
+    dpkg-query -W -f '${Package}=${Version}\n' > "$STATE/packages.before"
+    install -T -m 0600 "$CADDY" "$STATE/caddy.prev"
+    apt-get "${APT[@]}" -y -qq "${UPGRADE[@]}" upgrade 6>&- 7>&- 8>&- 9>&- >> "$LOG" 2>&1 || die "apt остановился с ошибкой: $LOG, прежние версии в $STATE/packages.before"
+    # новые библиотеки Python и системы берет только перезапущенная служба
+    if [[ -f $API_FLAG ]]; then systemctl restart echo-api.service || log "echo-api не перезапустилась"; fi
+    if ! sites_ok; then sleep "$SETTLE"; sites_ok || caddy_back || true; fi
+  fi
+  healthy 24 || die "после обновления сервер не в порядке; прежние версии в $STATE/packages.before, откат в docs/SERVER-UPKEEP.md"
+  bad=$(apt-mark showhold | tr '\n' ' ')
+  [[ "$bad" != *caddy* ]] || log "ВНИМАНИЕ: caddy заморожен после неудачного обновления"
+  printf '%s\n' "$(date +%s) пакетов: $(grep -c . <<< "$plan" || true)" > "$STATE/last-ok"
+  if [[ -e $REBOOT_FLAG ]]; then
+    log "перезагрузка: ее просит система"
+    : > "$RUN/upkeep-reboot"
+    systemctl reboot || { rm -f "$RUN/upkeep-reboot"; die "перезагрузка не началась"; }
+  else
+    log "готово без перезагрузки"
+  fi
+  [[ "$bad" != *caddy* ]] || return 1   # служба красная: сторож сообщит о замороженном Caddy
+}
+
+[[ $# -eq 1 ]] || { echo "команды: run | resume | check | status" >&2; exit 2; }
+[[ $(id -u) -eq 0 ]] || { echo "нужен root" >&2; exit 1; }
+install -d -m 0750 -o root -g root "$(dirname "$LOG")"
+case "$1" in
+  run) run ;;
+  resume) resume ;;
+  check) make_plan; echo "обновится пакетов: $(grep -c . <<< "$plan" || true)"; [[ -z "$plan" ]] || printf '%s\n' "$plan"; [[ ! -e $REBOOT_FLAG ]] || echo "система уже просит перезагрузку" ;;
+  status) status ;;
+  *) echo "команды: run | resume | check | status" >&2; exit 2 ;;
+esac

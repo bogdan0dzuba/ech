@@ -67,8 +67,9 @@ RELEASE_PATHS = [
 # файлом запустит API сам выкат, а откат релиза файл не вернет, поэтому и здесь нужен человек.
 OPS_UNITS = ("echo-notify.service", "echo-notify.timer", "echo-token-health.service", "echo-token-health.timer",
              "echo-audit-retention.service", "echo-audit-retention.timer", "echo-publisher.service", "echo-publisher.timer",
-             "echo-ai-bots.service", "echo-ai-bots.socket", "echo-watch.service", "echo-watch.timer")
-OPS_APPLIED = {"ops/" + f for f in ("root-apply.sh", "deploy-switch", "echo-ctl", "echo-backup", "echo-watch",
+             "echo-ai-bots.service", "echo-ai-bots.socket", "echo-watch.service", "echo-watch.timer",
+             "echo-upkeep.service", "echo-upkeep.timer")
+OPS_APPLIED = {"ops/" + f for f in ("root-apply.sh", "deploy-switch", "echo-ctl", "echo-backup", "echo-watch", "echo-upkeep",
                                     "echo-backup.service", "Caddyfile", "echo-sysupdate", "sysupdate_verify.py")
                } | {"ops/systemd/" + f for f in OPS_UNITS}
 # На сервер не попадают вовсе (их нет в архиве ops/pack-ops.sh): тесты, описание и то, что исполняет сам sysupdate.yml в Actions

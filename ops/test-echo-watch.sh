@@ -12,6 +12,7 @@ TOKEN='1234567890:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 sed -e "s#^export LC_ALL=C.UTF-8 PATH=.*#export LC_ALL=C.UTF-8 PATH=$T/stubs:/usr/bin:/bin#" \
     -e "s#^CHANNEL=.*#CHANNEL=$T/channel.env#" -e "s#^STATE=.*#STATE=$T/state#" -e "s#^API_FLAG=.*#API_FLAG=$T/api-enabled#" \
     -e "s#^TOKEN_ENV=.*#TOKEN_ENV=$T/token.env#" -e "s#^BACKUP_CONF=.*#BACKUP_CONF=$T/backup.env#" -e "s#^BACKUP_OK=.*#BACKUP_OK=$T/last-ok#" \
+    -e "s#^UPKEEP_OK=.*#UPKEEP_OK=$T/upkeep-ok#" -e "s#^UPKEEP_LOCK=.*#UPKEEP_LOCK=$T/upkeep.lock#" -e "s#^UPKEEP_TIMER=.*#UPKEEP_TIMER=$T/upkeep.timer#" -e "s#^UPKEEP_OFF=.*#UPKEEP_OFF=$T/upkeep.off#" \
     "$here/echo-watch" > "$T/echo-watch"
 grep -q "^CHANNEL=$T/channel.env" "$T/echo-watch" && grep -q "PATH=$T/stubs" "$T/echo-watch" || { echo "подстановка путей не прошла"; exit 1; }
 
@@ -111,6 +112,18 @@ reset; rm "$T/last-ok"; run
 chk '[[ $(count) == 1 ]]' "нет отметки копии"
 reset; rm "$T/backup.env"; run; chk '[[ $(count) == 0 ]]' "копии не настроены: тишина"
 : > "$T/backup.env"; echo "$(date +%s) db=x" > "$T/last-ok"
+
+echo "== еженедельное обновление системы"
+reset; : > "$T/upkeep.timer"; run; chk '[[ $(count) == 0 ]]' "только что установлено: тишина"
+touch -d '10 days ago' "$T/upkeep.timer"; run
+chk '[[ $(count) == 1 ]] && last | grep -q "не обновлялась больше 9 дней"' "ни разу не запускалось за 10 дней"
+echo "$(date +%s) x" > "$T/upkeep-ok"; reset; run; chk '[[ $(count) == 0 ]]' "свежее обновление"
+echo "$(( $(date +%s) - 864000 )) x" > "$T/upkeep-ok"; : > "$T/upkeep.off"; run; chk '[[ $(count) == 0 ]]' "выключено намеренно: тишина"
+rm "$T/upkeep.off"; : > "$T/down/failed-echo-upkeep.service"; exec 5> "$T/upkeep.lock"; flock 5; run
+chk '[[ $(count) == 0 ]] && grep -q "проход пропущен" "$T/out"' "идет обновление: проход пропущен"
+exec 5>&-; run; chk '[[ $(count) == 2 ]]' "обновление кончилось сбоем: сообщено о сбое и о сроке"
+rm "$T/upkeep.lock"; mkdir "$T/upkeep.lock"; reset; : > "$T/down/failed-echo-upkeep.service"; run; chk '[[ $(count) == 2 ]]' "файл блокировки не читается: сторож не молчит"
+rm -r "$T/upkeep.lock" "$T/upkeep.timer" "$T/upkeep-ok"
 
 echo "== не доставлено: повтор следующим проходом"
 for how in telegram reject; do

@@ -232,5 +232,6 @@ jobs:
           echo "api.github.com: ${gh:-нет ответа}"
           [[ "$gh" == "200 0" ]] && echo "api.github.com доступен" || echo "ВНИМАНИЕ: api.github.com недоступен или ответ неожиданный: канал «репозиторий сайта» не заработает"
           echo "== версии"; python3 --version; psql --version 2>&1 | head -1; caddy version 2>&1 | head -1
+          echo "== обновления системы (docs/SERVER-UPKEEP.md; только сведения)"; sudo -n /opt/echo/bin/echo-ctl upkeep-status 2>&1 | grep -E '^(обслуживание|последнее успешное):' || true
           exit $fail
           REMOTE

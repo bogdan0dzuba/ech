@@ -280,7 +280,7 @@ def database_place(shm, tmp):
 
 @contextlib.contextmanager
 def database(env):
-    """Одноразовая база: свой каталог в памяти, свой порт, только 127.0.0.1; после работы исчезает."""
+    """Одноразовая база: свой каталог в памяти (мало места: на диске), свой порт, только 127.0.0.1; после работы исчезает."""
     found = sorted(Path("/usr/lib/postgresql").glob("*/bin/initdb"), key=lambda p: int(p.parts[-3]))
     if not found:
         raise SystemExit("Нет PostgreSQL в /usr/lib/postgresql: тесты сервера проверит CI")

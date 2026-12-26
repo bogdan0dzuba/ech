@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import { useMe } from "../auth/session";
@@ -248,15 +247,10 @@ export default function Receipts() {
   );
 }
 
-/** Строка на экране «Клиенты»: есть приходы, о которых никто не сказал, чьи они. Не загрузилось или счет не выбран: строки нет. */
-export function ReceiptsNote() {
-  const me = useMe();
-  return hasSection(me, "receipts") || hasSection(me, "finance") ? <Waiting /> : null;
-}
-
-function Waiting() {
-  const api = useApi();
-  const q = useAsync(() => api.getReceipts(), [api]);
-  if (q.status !== "ready" || q.data.total === 0) return null;
-  return <Banner kind="info">Поступления без клиента: {q.data.total}. <Link to={RECEIPTS_PATH}>Указать, чьи они</Link></Banner>;
+/** Сколько приходов ждут ответа, чьи они: для «Ждет решения» в «Клиентах». Нет права, не загрузилось или счет не выбран: 0. */
+export function useReceiptsWaiting(): number {
+  const api = useApi(), me = useMe();
+  const may = hasSection(me, "receipts") || hasSection(me, "finance");
+  const q = useAsync(() => (may ? api.getReceipts() : Promise.resolve(null)), [api, may]);
+  return q.status === "ready" ? q.data?.total ?? 0 : 0;
 }

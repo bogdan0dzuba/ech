@@ -159,12 +159,14 @@ export const siteScenarios = {
     await at("/admin/clients");
     await card(page, "dental.example").getByText("Нет доступа к Яндексу").waitFor();
     await clients(page).getByRole("button", { name: "Мои 8" }).click();
-    await page.waitForFunction(() => document.querySelectorAll("article.site-row").length === 8);
+    await page.waitForFunction(() => document.querySelectorAll("article.cl-row").length === 8);
     await noOverflow("много сайтов");
     await noYo("много сайтов");
     check((await card(page, "kofe.example").textContent()).includes("осталось 6 дн."), "конец тарифа виден заранее");
     await shot("01-desk");
-    await card(page, "stroy.example").getByRole("button", { name: "Отчет stroy.example" }).click();
+    const more = async (site) => card(page, site).getByRole("button", { name: `Еще ${site}` }).click(); // остальные действия строки (Issue #1671)
+    await more("stroy.example");
+    await card(page, "stroy.example").getByRole("button", { name: /^(Недельный отчет|Группа Telegram для отчета) stroy\.example$/ }).click();
     const report = page.getByRole("region", { name: "Отчет stroy.example" });
     const [file] = await Promise.all([page.waitForEvent("download"), report.getByRole("button", { name: "Скачать PDF" }).click()]);
     check(/^stroy\.example \d{4}-\d\d-\d\d\.pdf$/.test(file.suggestedFilename()), `имя файла отчета: ${file.suggestedFilename()}`);
@@ -181,7 +183,7 @@ export const siteScenarios = {
     await noYo("отчет в списке");
     await shot("04-report");
     await report.getByRole("button", { name: "Закрыть" }).click();
-    await card(page, "stroy.example").getByRole("button", { name: /^Подключения stroy\.example: Работает \d из 5(, | сервисов$)/ }).click();
+    await card(page, "stroy.example").getByRole("button", { name: "Подключения stroy.example" }).click();
     const links = page.getByRole("region", { name: "Подключения stroy.example" });
     await links.getByText("счетчик 10000001").waitFor();
     await noOverflow("подключения в списке");
@@ -241,7 +243,7 @@ export const siteScenarios = {
     await extend.getByText("Срок продлен.").waitFor();
     await extend.getByRole("button", { name: "Закрыть" }).click();
     await row.getByRole("button", { name: /^Тариф dental/ }).click();
-    await row.getByRole("link", { name: "Карточка клиента" }).click();
+    await row.getByRole("link", { name: "Карточка клиента", exact: true }).click();
     const top = page.getByRole("region", { name: "Тариф клиента" });
     await top.getByText("Рост: 30 статей, 3 месяца").waitFor();
     await noOverflow("карточка с тарифом");
@@ -271,7 +273,7 @@ export const siteScenarios = {
       return url.pathname + url.search + url.hash === path;
     });
     const list = clients(page), rows = list.getByRole("article");
-    const count = (n) => page.waitForFunction(x => document.querySelectorAll("article.site-row").length === x, n);
+    const count = (n) => page.waitForFunction(x => document.querySelectorAll("article.cl-row").length === x, n);
     const home = async (tail = "") => { await go("/admin/clients?mock_led=1" + tail); await rows.first().waitFor(); };
     await start("admin&mock_many=agency&mock_led=1", "/");
     await at("/admin/clients");
@@ -298,27 +300,51 @@ export const siteScenarios = {
     await at("/admin/clients");
     await count(14);
     // фильтры и сортировка
-    await list.getByText("Фильтры и сортировка").click();
+    await list.getByText("Фильтры", { exact: true }).click();
     await list.getByLabel("Этап аналитики").selectOption({ index: 1 });
     await page.waitForURL(url => url.searchParams.has("stage"));
     await list.getByRole("button", { name: "Сбросить", exact: true }).click();
     await count(14);
     for (const [name, key] of [[/^Нужно внимание/, "problem"], [/^Без почты/, "no_email"], [/^Возможные дубли/, "dup"]]) {
-      if (!(await list.getByRole("checkbox", { name }).isVisible())) await list.getByText("Фильтры и сортировка").click();
+      if (!(await list.getByRole("checkbox", { name }).isVisible())) await list.getByText("Фильтры", { exact: true }).click();
       await list.getByRole("checkbox", { name }).check();
       await page.waitForURL(url => url.searchParams.get(key) === "1");
       await list.getByText(/^Найдено: \d+ из 14$/).waitFor();
       await list.getByRole("button", { name: "Сбросить", exact: true }).click();
       await at("/admin/clients");
     }
-    if (!(await list.getByLabel("Сортировка").isVisible())) await list.getByText("Фильтры и сортировка").click();
-    await list.getByLabel("Сортировка").selectOption("activity:desc");
+    await list.getByRole("combobox", { name: "Сортировка" }).selectOption("activity:desc");
     await rows.getByText(/в кабинете: /).first().waitFor();
     await noOverflow("фильтры открыты");
     await shot("03-filters");
-    // имя ведет в карточку, «Клиенты» обратно
+    // столбец сортирует и меняет направление; на телефоне столбцов нет, там список сортировок
+    if (await list.getByRole("group", { name: "Сортировка по столбцу" }).isVisible()) {
+      await home();
+      for (const dir of ["desc", "asc"]) {
+        await list.getByRole("button", { name: "Визиты / 7 дн." }).click();
+        await page.waitForURL(url => url.searchParams.get("sort") === `visits:${dir}`);
+      }
+    }
+    for (const [name, tab] of [[/^Ждем клиента/, "wait"], [/^Тесты/, "tests"]]) {
+      await home();
+      await list.getByRole("button", { name }).click();
+      await at(`/admin/clients?tab=${tab}`);
+      await rows.first().waitFor();
+      await noOverflow(`отбор ${tab}`);
+    }
+    // развернутый список: действия видны у каждой строки, выбор переживает перезагрузку
     await home();
-    await card(page, "ventprom.example").getByRole("link", { name: "ventprom.example" }).click();
+    await list.getByRole("button", { name: "Развернутый" }).click();
+    await page.reload();
+    await count(14);
+    check(await list.getByRole("group", { name: /^Действия / }).count() === 14, "развернутый список: действия у каждой строки");
+    await noOverflow("развернутый список");
+    await noYo("развернутый список");
+    await shot("08-full");
+    await list.getByRole("button", { name: "Простой" }).click();
+    // строка под именем ведет в карточку, «Клиенты» обратно
+    await home();
+    await card(page, "ventprom.example").getByRole("link", { name: /^Карточка клиента/ }).first().click();
     await heading(page, "ventprom.example").waitFor();
     await page.getByRole("link", { name: "← Клиенты" }).click();
     await count(14);
@@ -342,6 +368,7 @@ export const siteScenarios = {
     // чего не хватает, видно в строке; метка и архив ставятся из нее же, из архива сайт возвращается
     await card(page, "dental.example").getByText("Сведения о компании ждут проверки").waitFor();
     const probe = card(page, "test.example");
+    await probe.getByRole("button", { name: "Еще test.example" }).click();
     await probe.getByRole("button", { name: "Метка и архив test.example" }).click();
     await probe.getByRole("combobox", { name: "Метка" }).selectOption("training");
     await probe.locator(".site-tags").getByText("Тренировка").waitFor();
@@ -355,6 +382,7 @@ export const siteScenarios = {
     await count(1);
     await noOverflow("архив");
     await shot("07-archive");
+    if (await probe.getByRole("button", { name: "Еще test.example", expanded: false }).count()) await probe.getByRole("button", { name: "Еще test.example" }).click();
     await probe.getByRole("button", { name: "Метка и архив test.example" }).click();
     await probe.getByRole("button", { name: "Вернуть из архива" }).click();
     await list.getByText("Архив пуст.").waitFor();
@@ -362,7 +390,8 @@ export const siteScenarios = {
     await count(14);
     // раскрытое под строкой: одно за раз
     const avto = card(page, "avto.example");
-    for (const [button, region] of [[/^Тариф avto/, "Тариф: avto.example"], ["Отчет avto.example", "Отчет avto.example"], [/^Подключения avto/, "Подключения avto.example"]]) {
+    await avto.getByRole("button", { name: "Еще avto.example" }).click();
+    for (const [button, region] of [[/^Тариф avto/, "Тариф: avto.example"], ["Недельный отчет avto.example", "Отчет avto.example"], ["Пауза avto.example", "Пауза avto.example"], ["Передать сотруднику avto.example", "Передача avto.example"], [/^Подключения avto/, "Подключения avto.example"]]) {
       await avto.getByRole("button", { name: button }).click();
       await avto.getByRole("region", { name: region }).waitFor();
       check(await avto.locator("section[aria-label], .site-plan").count() >= 1 && await rows.locator("section.site-report, .site-plan").count() === 1, `${region}: под строкой раскрыто одно`);
@@ -386,7 +415,7 @@ export const siteScenarios = {
     await list.getByRole("combobox", { name: /сайт/i }).first().waitFor();
     await noOverflow("общий сайт команды");
     // заявка на удаление и решения раскрываются по ссылке; сами кнопки решений проверяют свои сценарии
-    await page.getByRole("link", { name: "Разобрать" }).first().click();
+    await page.getByRole("link", { name: /^Заявки на удаление/ }).click();
     await page.waitForFunction(() => document.querySelector("#deletion").open);
     await home("#decisions");
     await page.waitForFunction(() => document.querySelector("#decisions").open);

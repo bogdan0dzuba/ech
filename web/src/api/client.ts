@@ -1191,7 +1191,7 @@ function normalizeClientOwner(raw: unknown): AdminClientOwner | null {
 }
 
 const STALL_WHO: AdminClientStall["who"][] = ["client", "team", "system"];
-const CLIENT_VIEWS: ClientsView[] = ["all", "mine", "stalls", "archive"];
+const CLIENT_VIEWS: ClientsView[] = ["all", "stalls", "wait", "mine", "tests", "archive"];
 
 function normalizeStalls(raw: unknown): AdminClientStall[] {
   return (Array.isArray(raw) ? raw : []).flatMap((x) => {

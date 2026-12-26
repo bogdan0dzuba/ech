@@ -137,16 +137,32 @@ def _stalls(db: Session) -> dict[uuid.UUID, list[dict]]:
     return out
 
 
+def _seen(db: Session, user: AppUser, roles: dict) -> set[uuid.UUID]:
+    """Проекты, чьи числа открыты сотруднику и в его кабинете: свои, остальные с адресом сайта, общий."""
+    shared = team_project.shared(db, user)
+    return set(roles) | {c.id for c, *_ in team_project.led(db, user)} | ({shared[0].id} if shared else set())
+
+
+def _visit_counts(db: Session, user: AppUser, ids: list, roles: dict) -> dict[uuid.UUID, int]:
+    """Визиты за неделю для порядка строк: те же числа и проекты, что в самой строке. Сбой список не роняет."""
+    try:
+        with db.begin_nested():
+            seen = _seen(db, user, roles)
+            ids = [i for i in ids if i in seen]
+            sites = {s.client_id: s for s in db.scalars(select(Site).where(Site.client_id.in_(ids)))}
+            return {cid: v["count"] for cid, v in sites_overview._visits(db, sites, ids).items()}
+    except Exception as exc:  # noqa: BLE001 - в журнале только тип ошибки
+        log.warning("визиты для порядка «Клиентов» не прочитаны (%s)", type(exc).__name__)
+        return {}
+
+
 def _summaries(db: Session, user: AppUser, ids: list, roles: dict) -> dict[str, dict]:
     """Следующее действие, тариф, визиты, отчет и подключения каждой строки: расчет «Моих сайтов». Визиты только у
     проектов, которые открыты сотруднику и в его кабинете (свои, коллег, общий, решения 1240 и 1442): числа остальных
     клиентов видны через режим «поддержка» с записью в журнал. Сбой сводки список не роняет: у строк summary null."""
     try:
         with db.begin_nested():
-            shared = team_project.shared(db, user)
-            seen = set(roles) | {c.id for c, *_ in team_project.led(db, user)}
-            if shared:
-                seen.add(shared[0].id)
+            seen = _seen(db, user, roles)
             clients = {c.id: c for c in db.scalars(select(Client).where(Client.id.in_(ids)))}
             members = [(clients[i], roles.get(i, "none")) for i in ids if i in clients]
             rows = sites_overview.for_clients(db, user, members)
@@ -165,8 +181,8 @@ def clients_list(
     problem: bool = False,  # только с проблемой: источник в сбое или публикация сломана
     no_email: bool = False,  # только без подтвержденной почты владельца
     dup: bool = False,  # только возможные дубли: тот же сайт у другого клиента (решение 949)
-    view: str = Query("all", pattern="^(all|mine|stalls|archive)$"),  # все, свои, с открытыми остановками, архив
-    sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email|waiting)$"),
+    view: str = Query("all", pattern="^(all|mine|stalls|wait|tests|archive)$"),  # client_overview.build_rows
+    sort: str = Query("created", pattern="^(created|activity|name|domain|stage|email|waiting|visits|plan|lead)$"),
     dir: str = Query("desc", pattern="^(asc|desc)$"),  # noqa: A002 - имя параметра запроса
     admin: Admin = Depends(require_clients),
     db: Session = Depends(get_db),
@@ -184,7 +200,8 @@ def clients_list(
     shown = Client.id.in_(archived) if view == "archive" else Client.id.not_in(empty | archived)
     total = db.scalar(select(func.count()).select_from(Client).where(shown))
     rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc", dup, empty,
-                                              view, set(roles), stalls)
+                                              view, set(roles), stalls,
+                                              lambda ids: _visit_counts(db, admin.user, ids, roles))
     page = rows[offset:offset + limit]
     items = _items(db, page)
     summaries = _summaries(db, admin.user, [r["id"] for r in page], roles)
@@ -207,7 +224,7 @@ def clients_list(
         "with_site": summary[0],
         "yandex_connected": summary[1],
         "matched": len(rows),
-        "counts": counts,  # по поиску: views (все, мои, стоит, архив); внутри отбора этапы, с проблемой, без почты
+        "counts": counts,  # по поиску: views (по отборам); внутри отбора этапы, с проблемой, без почты
         "can_rename_slug": admin.user.platform_role == "super_admin",  # кнопка; решение всегда у сервера
         "items": items,
     }

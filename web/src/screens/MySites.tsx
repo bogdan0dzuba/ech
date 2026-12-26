@@ -159,7 +159,7 @@ function SitesForAccount() {
         {title && <h3>{title}</h3>}
         {rows.length === 0 && <p className="small muted">Сайтов нет.</p>}
         <div className="site-rows">
-          {states && rows.some((p) => states.has(p.id)) && <SiteColumns first="Сайт" />}
+          {states && rows.some((p) => states.has(p.id)) && <SiteColumns />}
           {rows.map((p) => {
             const promotion = p.role === "owner" && (p.promotion ? promotionLabel[p.promotion] : "Нет данных о продвижении");
             // Крупно сам сайт: имя проекта часто повторяет почту аккаунта. Имя рядом, только если адрес у двух проектов один

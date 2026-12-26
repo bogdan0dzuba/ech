@@ -5,6 +5,7 @@ import { useMe } from "../auth/session";
 import { Badge, Banner, fmtDate, useAsync } from "../ui/kit";
 import {
   ARTICLE_STATUS,
+  attentionCount,
   attentionErrorText,
   BLOG_FILE_KIND,
   BLOG_FILES_NOTE,
@@ -60,7 +61,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
     if (q.status !== "loading") onLoaded?.(q.status === "ready" ? q.data : null);
   }, [q, onLoaded]);
   // ссылки из оповещений и со строки сайта ведут на #decisions: раздел открыт сразу
-  const fold = useHashFold("decisions", last !== null);
+  const fold = useHashFold("decisions", last !== null || q.status === "error");
 
   const isSuper = me.platform_role === "super_admin";
 
@@ -94,18 +95,16 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
     setError(null);
   };
 
-  if (q.status === "error") return <Banner kind="crit">«Ждет решения» не загрузилось: {attentionErrorText(q.error)} <button className="btn sm" onClick={() => { fold.ask(); q.retry(); }}>Повторить</button></Banner>;
+  if (q.status === "error") return <div id="decisions" ref={fold.failed}><Banner kind="crit">«Ждет решения» не загрузилось: {attentionErrorText(q.error)} <button className="btn sm" onClick={() => { fold.ask(); q.retry(); }}>Повторить</button></Banner></div>;
   // пока список перечитывается после решения, прежний остается на экране: раздел не сворачивается под рукой
   const data = q.status === "ready" ? q.data : last;
   if (!data) return null;
   const { publications, articles, files, exhausted = [] } = data;
-  const count = publications.length + articles.length + files.length + exhausted.length;
+  const { count, cut } = attentionCount(data);
   // сервер прислал строки, которых эта версия кабинета не понимает: молчать нельзя, это не «решений нет»
   const partial = data.counts_incomplete && <Banner kind="warn">«Ждет решения» прочитано не полностью: могут быть строки, которых здесь не видно. <button className="btn sm" disabled={q.status !== "ready"} onClick={() => q.status === "ready" && q.retry()}>Повторить</button></Banner>;
   // по ссылке из оповещения пришли, а решать уже нечего: говорим об этом, а не молчим
   if (count === 0) return partial || (fold.asked ? <p className="card" id="decisions" role="status">Решать сейчас нечего.</p> : null);
-  // список сервера обрезан пределом: точного числа нет
-  const cut = [publications, articles, files, exhausted].some((rows) => rows.length >= data.limit);
   // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта
   const urlOk = safeHttpsUrl(url.trim()) !== null;
 

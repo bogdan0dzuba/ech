@@ -1273,7 +1273,7 @@ export const scenarios = {
     ]) {
       await go(path);
       await page.getByRole("heading", { name: head, level: 1 }).waitFor();
-      await page.getByRole("link", { name: hold }).first().waitFor();
+      await page.getByRole(head === "Клиенты" ? "button" : "link", { name: head === "Клиенты" ? `Кабинет ${hold}` : hold }).first().waitFor();
       await page.evaluate(() => { for (const d of document.querySelectorAll("details.cl-fold")) d.open = true; }); // свернутые заявки меряем тоже
       for (const w of widths) {
         await page.setViewportSize({ width: w, height: 900 });
@@ -1281,7 +1281,7 @@ export const scenarios = {
         const r = await page.evaluate(() => {
           const bad = [];
           let docOver = document.documentElement.scrollWidth - window.innerWidth;
-          for (const wrap of document.querySelectorAll(".table-wrap, article.site-row")) {
+          for (const wrap of document.querySelectorAll(".table-wrap, article.cl-row")) {
             const wr = wrap.getBoundingClientRect();
             const edge = wrap.matches("article") ? 6 : 1; // кнопки-ссылки строки сдвинуты влево на свой отступ
             if (wrap.scrollWidth > wrap.clientWidth + 1) bad.push(`рамка прокручивается ${wrap.scrollWidth} > ${wrap.clientWidth}`);
@@ -1306,9 +1306,10 @@ export const scenarios = {
     await go("/?mock=admin&mock_login=1");
     await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
     // Крупно в строке домен, он у дублей один: строку находим по имени проекта рядом
-    const clientRow = (name) => page.locator("article.site-row", { hasText: name }).locator("a.cl-name");
+    const clientRow = (name) => page.locator("article.cl-row", { hasText: name }).locator("a.cl-sub");
     await go("/admin/clients?tab=all");
     await clientRow("ВентПром (демо)").waitFor();
+    await page.getByRole("button", { name: "Развернутый" }).click();
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в списке видна почта владельца");
     // состояния почты владельца (решение 949): не указана, ждет кода, только из Яндекс ID
     check((await page.getByText(/почта ждет подтверждения/i).count()) >= 1, "почта ждет кода из письма");
@@ -1367,11 +1368,11 @@ export const scenarios = {
       await afterResize(page);
       for (const path of ["/admin/clients?tab=all", "/admin/clients/c2"]) {
         await go(path);
-        await page.getByRole(path.endsWith("c2") ? "heading" : "link", { name: "ventprom.example" }).first().waitFor();
+        await page.getByRole(path.endsWith("c2") ? "heading" : "button", { name: path.endsWith("c2") ? "ventprom.example" : "Кабинет ventprom.example" }).first().waitFor();
         const r = await page.evaluate(() => {
           const bad = [];
           const over = document.documentElement.scrollWidth - window.innerWidth;
-          for (const box of document.querySelectorAll(".table-wrap, .sec, article.site-row")) {
+          for (const box of document.querySelectorAll(".table-wrap, .sec, article.cl-row")) {
             const b = box.getBoundingClientRect();
             const edge = box.matches("article") ? 6 : 1; // кнопки-ссылки строки сдвинуты влево на свой отступ, чтобы текст стоял по краю
             if (box.scrollWidth > box.clientWidth + 1) bad.push(`рамка прокручивается ${box.scrollWidth} > ${box.clientWidth}`);

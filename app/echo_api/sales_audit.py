@@ -83,6 +83,14 @@ def _repeat(db: Session, host: str, again: bool) -> AuditReport | None:
         .order_by(AuditReport.status.in_(ACTIVE).desc(), AuditReport.finished_at.desc()).limit(1))
 
 
+def ready(db: Session, host: str) -> AuditReport | None:
+    """Готовый полный отчет команды по этому сайту, пока он не устарел."""
+    return db.scalar(select(AuditReport).where(
+        AuditReport.host == host, AuditReport.staff_at.is_not(None), COMPLETE,
+        AuditReport.finished_at > func.now() - text("interval '%d days'" % audit_sales_pdf.VALID_DAYS))
+        .order_by(AuditReport.finished_at.desc()).limit(1))
+
+
 def start(db: Session, user: AppUser, raw_url, prober, runner, again: bool = False) -> tuple[AuditReport, bool]:
     """(отчет, готовый ли он): готовый взят из прежних, сайт не открывали, лимиты не тронуты."""
     url, host, explicit = audit_service.parse_site(raw_url)

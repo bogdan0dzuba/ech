@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import and_, delete, func, null, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import audit_activity, audit_checks, audit_crawl, audit_leads, crypto, site_probe
@@ -435,33 +435,14 @@ def fresh_copy(db: Session, host: str) -> AuditReport | None:
 
 
 def accept(db: Session, url: str, host: str, explicit: bool, fresh: AuditReport | None, items: list, prober: Prober,
-           runner, **fields) -> AuditReport:
+           runner, also: tuple = (), **fields) -> AuditReport:
     """Общая часть открытой формы и проверки сотрудника (sales_audit): лимиты, потолок очереди, отчет и его запуск.
-    items: лимиты того, кто просит; лимит домена и общий потолок добавляются здесь и действуют для всех."""
-    items = list(items)
-    if fresh is None:
-        if _pending(db) >= MAX_PENDING:  # дешевый отказ; точная проверка ниже под блокировками (guard)
-            raise AuditError("busy", 503, retry_after=20)
-        # домен как единица лимита: s0.victim.ru и s1.victim.ru это один сервер; subject 64 знака
-        items.append(("domain", "host", hashlib.sha256(registrable_domain(host).encode()).hexdigest(), LIMIT_HOST))
-        items.append(("global", "all", "probe", LIMIT_GLOBAL))
+    also: строки, которые пишутся той же транзакцией."""
     key = new_key()
     row = AuditReport(key_sha256=key_hash(key), host=host, url=url[:300], **fields)
-    if fresh is not None:  # тот же сайт смотрели меньше 15 минут назад: результат тот же, дата проверки прежняя
-        row.status, row.site_status, row.result = "done", fresh.site_status, fresh.result
-        row.checked_at, row.copied_from = fresh.checked_at, fresh.id
-        row.finished_at = func.now()
-    # Потолок очереди и вставка отчета в той же транзакции под блокировкой общего потолка: параллельные запросы
-    # не обгоняют друг друга (иначе счетчик читается до вставки и предел не держится).
-    refused = hit_many(db, items, guard=(lambda: _pending(db) >= MAX_PENDING) if fresh is None else None,
-                       on_accept=lambda: db.add(row))
-    if refused is not None:
-        name, wait = refused
-        if name == "busy_queue":
-            raise AuditError("busy", 503, retry_after=wait)
-        if name == "global":
-            raise AuditError("busy", 503, retry_after=min(wait, 600))
-        raise AuditError("rate_limited", 429, retry_after=wait, extra={"scope": "domain" if name == "domain" else "visitor"})
+    if fresh is not None:
+        copy_result(row, fresh)
+    spend(db, host, fresh is not None, items, lambda: db.add_all([row, *also]))
     db.refresh(row)
     row.key = key  # только в памяти этого ответа: в базе ключа нет
     if fresh is None:
@@ -469,6 +450,57 @@ def accept(db: Session, url: str, host: str, explicit: bool, fresh: AuditReport 
         db.refresh(row)
         row.key = key
     return row
+
+
+def copy_result(row: AuditReport, fresh: AuditReport) -> None:
+    """Тот же сайт уже смотрели: результат тот же, дата проверки прежняя."""
+    row.status, row.site_status, row.result = "done", fresh.site_status, fresh.result
+    row.checked_at, row.copied_from = fresh.checked_at, fresh.id
+    row.finished_at = func.now()
+
+
+def spend(db: Session, host: str, free: bool, items: list, on_accept) -> None:
+    """Проверка сайта по лимитам: on_accept и учет пишутся одной транзакцией, отказ не пишет ничего (AuditError).
+    items: лимиты того, кто просит; лимит домена и общий потолок добавляются здесь и действуют для всех.
+    free: берем готовый результат, сайт не открываем."""
+    items = list(items)
+    if not free:
+        if _pending(db) >= MAX_PENDING:  # дешевый отказ; точная проверка ниже под блокировками (guard)
+            raise AuditError("busy", 503, retry_after=20)
+        # домен как единица лимита: s0.victim.ru и s1.victim.ru это один сервер; subject 64 знака
+        items.append(("domain", "host", hashlib.sha256(registrable_domain(host).encode()).hexdigest(), LIMIT_HOST))
+        items.append(("global", "all", "probe", LIMIT_GLOBAL))
+    # Потолок очереди и вставка отчета в той же транзакции под блокировкой общего потолка: параллельные запросы
+    # не обгоняют друг друга (иначе счетчик читается до вставки и предел не держится).
+    refused = hit_many(db, items, guard=None if free else lambda: _pending(db) >= MAX_PENDING, on_accept=on_accept)
+    if refused is not None:
+        name, wait = refused
+        if name == "busy_queue":
+            raise AuditError("busy", 503, retry_after=wait)
+        if name == "global":
+            raise AuditError("busy", 503, retry_after=min(wait, 600))
+        raise AuditError("rate_limited", 429, retry_after=wait, extra={"scope": "domain" if name == "domain" else "visitor"})
+
+
+def rerun(db: Session, report_id, url: str, host: str, fresh: AuditReport | None, items: list, prober: Prober, runner,
+          take) -> AuditReport:
+    """Еще раз проверить сайт для той же строки: прежняя проверка сорвалась или сайт не открылся.
+    take: закрывает строку и сверяет, что проверка все еще нужна. Строка берется после лимитов, как в accept."""
+    def put():
+        row = take()
+        row.error_code = None
+        if fresh is not None:
+            copy_result(row, fresh)
+            return
+        row.status, row.created_at = "queued", func.now()  # от этого времени считается зависшая проверка
+        row.site_status = row.checked_at = row.finished_at = row.copied_from = None
+        row.result = row.progress = null()  # None лег бы в JSONB значением null, а не пустотой
+
+    spend(db, host, fresh is not None, items, put)
+    if fresh is None:
+        # схему человек мог не назвать, а в строке этого не видно: https не отвечает, посмотрим и http
+        runner.submit(lambda: _run_job(report_id, url, False, prober))
+    return db.get_one(AuditReport, report_id, populate_existing=True)
 
 
 def find(db: Session, key: str) -> AuditReport | None:

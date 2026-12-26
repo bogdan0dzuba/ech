@@ -7,6 +7,7 @@ from echo_api import (
     mfa,
     passwords,
     repo_access,
+    sales,
     vk_access,
     vk_reader,
     wp_credentials,
@@ -21,6 +22,7 @@ def main() -> int:
         keys_done, keys_unreadable = ai_keys.rewrap_all(db)  # ключи шлюза ИИ из админки (решение 48)
         bot_done, bot_unreadable = notify_bot.rewrap_all(db)  # токен бота уведомлений Telegram (решение 51)
         lead_done, lead_unreadable = audit_service.rewrap_all(db)  # контакты заявок бесплатного аудита (решение 59)
+        sale_done, sale_unreadable = sales.rewrap_all(db)  # заметки и шаги по заявкам (Issue #1671)
         totp_done, totp_unreadable = mfa.rewrap_all(db)  # секреты TOTP админов (Issue #64)
         wp_done, wp_unreadable = wp_credentials.rewrap_all(db)  # пароли приложений WordPress (решение 76)
         repo_done, repo_unreadable = repo_access.rewrap_all(db)  # токены репозиториев сайтов (решение 131)
@@ -28,9 +30,10 @@ def main() -> int:
         pw_done, pw_unreadable = passwords.rewrap_all(db)  # строки хеша паролей входа (Issue #889)
         bank_done, bank_unreadable = bank_income.rewrap_all(db)  # токен банка (Issue #1595)
         reader_done, reader_unreadable = vk_reader.rewrap_all(db)  # сервисный ключ ВКонтакте (решение 1661)
-    done = (reader_done + done + keys_done + bot_done + lead_done + totp_done + wp_done + repo_done + vk_done + pw_done
-            + bank_done)
-    unreadable = (unreadable + keys_unreadable + bot_unreadable + lead_unreadable + totp_unreadable + wp_unreadable
+    done = (reader_done + done + keys_done + bot_done + lead_done + sale_done + totp_done + wp_done + repo_done
+            + vk_done + pw_done + bank_done)
+    unreadable = (unreadable + keys_unreadable + bot_unreadable + lead_unreadable + sale_unreadable + totp_unreadable
+                  + wp_unreadable
                   + reader_unreadable + repo_unreadable + vk_unreadable + pw_unreadable + bank_unreadable)
     print(f"перешифровано полей: {done}, нечитаемых: {unreadable}")  # значения токенов не печатаются
     return 1 if unreadable else 0

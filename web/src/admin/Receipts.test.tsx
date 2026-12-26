@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -17,8 +17,8 @@ const item = (id: string, over: Partial<ReceiptItem> = {}): ReceiptItem => ({ id
 const queue = (over: Partial<ReceiptQueue> = {}): ReceiptQueue => ({
   account: "ECHO AI, …4821", today: "2026-12-19", total: 2, read_at: "2026-12-19T09:00:00+00:00", read_failed: false, items: [item("a", { suggestion: { client_id: "c1", by: "site" } }), item("b")],
   clients: [
-    { id: "c1", name: "Вент", site_url: "https://www.vent.example/", next_from: "2026-12-01", awaits_first_article: false },
-    { id: "c2", name: "Сад", site_url: null, next_from: "2027-01-31", awaits_first_article: true },
+    { id: "c1", name: "Вент", site_url: "https://www.vent.example/", next_from: "2026-12-01", awaits_first_article: false, terms: "t1" },
+    { id: "c2", name: "Сад", site_url: null, next_from: "2027-01-31", awaits_first_article: true, terms: "t2" },
   ], ...over,
 });
 const done = { id: "a", client_name: "Вент", period_from: "2026-12-01", period_to: "2026-12-31" };
@@ -49,7 +49,7 @@ describe("Поступления без клиента", () => {
     expect((screen.getByLabelText("По") as HTMLInputElement).value).toBe("2026-12-31");
     await userEvent.click(screen.getByRole("button", { name: "3 мес." }));
     await userEvent.click(submit());
-    expect(api.assignReceipt).toHaveBeenCalledWith("a", { client_id: "c1", period_from: "2026-12-01", period_to: "2027-02-28" });
+    expect(api.assignReceipt).toHaveBeenCalledWith("a", { client_id: "c1", terms: "t1", period_from: "2026-12-01", period_to: "2027-02-28" });
     expect(await screen.findByText("Оплата отмечена: Вент, 01.12.2026 – 31.12.2026.")).toBeTruthy();
     expect(api.getReceipts).toHaveBeenCalledTimes(2);
   });
@@ -69,7 +69,7 @@ describe("Поступления без клиента", () => {
     await userEvent.clear(months);
     await userEvent.type(months, "2");
     await userEvent.click(submit());
-    expect(api.assignReceipt).toHaveBeenCalledWith("b", { client_id: "c2", period_from: "2027-01-31", period_to: "2027-03-30" });
+    expect(api.assignReceipt).toHaveBeenCalledWith("b", { client_id: "c2", terms: "t2", period_from: "2027-01-31", period_to: "2027-03-30" });
   });
 
   it("занятый период: даты названы, без нового периода не отправить", async () => {
@@ -90,13 +90,13 @@ describe("Поступления без клиента", () => {
   });
 
   it("та же оплата внесена вручную: связывается с ее датами", async () => {
-    const overlaps = [{ period_from: "2026-12-05", period_to: "2027-01-04", same_money: true }];
+    const overlaps = [{ period_from: "2026-12-05", period_to: "2027-01-04", same_money: true, payment_id: "p9" }];
     const assign = vi.fn().mockRejectedValueOnce(new ApiRequestError("period_overlap", 409, { overlaps })).mockResolvedValue(done);
     await open(me(["receipts"]), { assignReceipt: assign });
     await start("a");
     await userEvent.click(submit());
     await userEvent.click(await screen.findByRole("button", { name: "Это та же оплата, связать" }));
-    expect(assign).toHaveBeenLastCalledWith("a", { client_id: "c1", period_from: "2026-12-05", period_to: "2027-01-04" });
+    expect(assign).toHaveBeenLastCalledWith("a", { client_id: "c1", terms: "t1", period_from: "2026-12-05", period_to: "2027-01-04", payment_id: "p9" });
   });
 
   it("такую же сумму внесли вручную за другой период: связать или явно отметить отдельно", async () => {
@@ -116,7 +116,7 @@ describe("Поступления без клиента", () => {
     await userEvent.click(submit());
     await userEvent.click(await screen.findByRole("checkbox", { name: /Это другой платеж/ }));
     await userEvent.click(submit());
-    expect(assign).toHaveBeenLastCalledWith("a", { client_id: "c1", period_from: "2026-12-01", period_to: "2026-12-31", confirm_other_payment: true });
+    expect(assign).toHaveBeenLastCalledWith("a", { client_id: "c1", terms: "t1", period_from: "2026-12-01", period_to: "2026-12-31", confirm_other_payment: true });
   });
 
   it("платеж уже разобрали, а повтор не загрузился: сказано и то и другое, список перечитан", async () => {
@@ -172,14 +172,125 @@ describe("Поступления без клиента", () => {
   });
 
   it("владелец отменяет привязку в два шага", async () => {
-    const recent = [{ ...done, day: "2026-12-18", amount_minor: 3_600_000, currency: "RUB" }];
+    const recent = [{ ...done, payment_id: "p1", day: "2026-12-18", amount_minor: 3_600_000, currency: "RUB" }];
     const api = await open(me([], "super_admin"), { getReceipts: vi.fn().mockResolvedValue(queue({ recent })) });
     await userEvent.click(screen.getByRole("button", { name: /Отменить привязку: Вент/ }));
     expect(api.undoReceipt).not.toHaveBeenCalled();
     const row = screen.getByText(/Отметка об оплате снимется/).parentElement!;
     await userEvent.click(within(row).getByRole("button", { name: "Отменить привязку" }));
-    expect(api.undoReceipt).toHaveBeenCalledWith("a");
+    expect(api.undoReceipt).toHaveBeenCalledWith("a", "p1");
     expect(await screen.findByText("Привязка отменена, платеж вернулся в очередь.")).toBeTruthy();
+  });
+
+  it("пока ответ идет, клиента и период не поменять: предупреждение по одному клиенту не попадет к другому", async () => {
+    let refuse: (e: unknown) => void = () => {};
+    const assign = vi.fn().mockImplementationOnce(() => new Promise((_, no) => { refuse = no; })).mockResolvedValue(done);
+    const clients = queue().clients.map((c) => ({ ...c, awaits_first_article: false }));
+    await open(me(["receipts"]), { assignReceipt: assign, getReceipts: vi.fn().mockResolvedValue(queue({ clients })) });
+    await start("a");
+    await userEvent.click(submit());
+    for (const label of ["Клиент", "Оплачено с", "По"]) expect((screen.getByLabelText(label) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "3 мес." }) as HTMLButtonElement).disabled).toBe(true);
+    refuse(new ApiRequestError("same_money_entered", 409, { overlaps: [{ period_from: "2026-11-01", period_to: "2026-11-30", same_money: true, payment_id: "p9" }] }));
+    expect(await screen.findByRole("button", { name: "Это та же оплата, связать" })).toBeTruthy();
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c2");
+    expect(screen.queryByRole("button", { name: "Это та же оплата, связать" })).toBeNull();
+  });
+
+  it("ответ пришел, когда начали другой платеж: его форма остается", async () => {
+    let finish: (r: typeof done) => void = () => {};
+    await open(me(["receipts"]), { assignReceipt: vi.fn(() => new Promise<typeof done>((ok) => { finish = ok; })) });
+    await start("a");
+    await userEvent.click(submit());
+    await start("b");
+    finish(done);
+    expect(await screen.findByText(/Оплата отмечена: Вент/)).toBeTruthy();
+    expect(screen.getByRole("form", { name: "Чей это платеж: Плательщик b" })).toBeTruthy();
+  });
+
+  it.each([["payment_changed", /Записи об оплате, с которой вы связывали/], ["terms_changed", /Тариф клиента изменился, а с ним и период/]])("%s: сказано, что платеж не привязан, список перечитан", async (code, text) => {
+    const api = await open(me(["receipts"]), { assignReceipt: vi.fn().mockRejectedValue(new ApiRequestError(code, 409)) });
+    await start("a");
+    await userEvent.click(submit());
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(api.getReceipts).toHaveBeenCalledTimes(2);
+  });
+
+  it("привязку уже заменили в другой вкладке: сказано, список перечитан, вопрос закрыт", async () => {
+    const recent = [{ ...done, payment_id: "p1", day: "2026-12-18", amount_minor: 3_600_000, currency: "RUB" }];
+    const get = vi.fn().mockResolvedValueOnce(queue({ recent })).mockResolvedValue(queue({ recent: [{ ...recent[0], payment_id: "p2", client_name: "Сад" }] }));
+    await open(me([], "super_admin"), { getReceipts: get, undoReceipt: vi.fn().mockRejectedValue(new ApiRequestError("receipt_not_linked", 409)) });
+    await userEvent.click(screen.getByRole("button", { name: /Отменить привязку: Вент/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Отменить привязку" }));
+    expect(await screen.findByText(/Эту привязку уже отменили или заменили/)).toBeTruthy();
+    expect(await screen.findByText(/^Сад/)).toBeTruthy();
+    expect(screen.queryByText(/Отметка об оплате снимется/)).toBeNull();
+  });
+
+  it("давнюю привязку владелец находит по «Показать еще»", async () => {
+    const row = (n: number) => ({ ...done, id: `t${n}`, payment_id: `p${n}`, client_name: `Клиент ${n}`, day: "2026-12-18", amount_minor: 100, currency: "RUB" });
+    const linked = vi.fn().mockResolvedValue({ items: [row(1), row(2)], more: false });
+    await open(me([], "super_admin"), { getReceipts: vi.fn().mockResolvedValue(queue({ recent: [row(1)], recent_more: true })), getLinkedReceipts: linked });
+    expect(screen.queryByText(/Клиент 2/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Показать еще" }));
+    expect(await screen.findByText(/Клиент 2/)).toBeTruthy();
+    expect(linked).toHaveBeenCalledWith(101);
+    expect(screen.queryByRole("button", { name: "Показать еще" })).toBeNull();
+  });
+
+  it("два платежа одного клиента: после первого период во второй форме сдвинулся сам", async () => {
+    const { clients } = queue();
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValue(queue({ items: [item("b")], clients: [{ ...clients[0], next_from: "2027-01-01" }, clients[1]] }));
+    let finish: (r: typeof done) => void = () => {};
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: vi.fn(() => new Promise<typeof done>((ok) => { finish = ok; })) });
+    await start("a");
+    await userEvent.click(submit());
+    await start("b");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    finish(done);
+    await vi.waitFor(() => expect((screen.getByLabelText("Оплачено с") as HTMLInputElement).value).toBe("2027-01-01"));
+  });
+
+  it("длинный список пришел после перечитывания очереди: показан свежий", async () => {
+    const row = (n: number) => ({ ...done, id: `t${n}`, payment_id: `p${n}`, client_name: `Клиент ${n}`, day: "2026-12-18", amount_minor: 100, currency: "RUB" });
+    let late: (v: unknown) => void = () => {};
+    const get = vi.fn().mockResolvedValueOnce(queue({ recent: [row(1)], recent_more: true })).mockResolvedValue(queue({ recent: [row(3)] }));
+    await open(me([], "super_admin"), { getReceipts: get, getLinkedReceipts: vi.fn(() => new Promise((ok) => { late = ok; })) as unknown as Api["getLinkedReceipts"] });
+    await userEvent.click(screen.getByRole("button", { name: "Показать еще" }));
+    await start("a");
+    await userEvent.click(submit());
+    expect(await screen.findByText(/Клиент 3/)).toBeTruthy();
+    await act(async () => late({ items: [row(1), row(2)], more: false }));
+    expect(screen.queryByText(/Клиент 2/)).toBeNull();
+    expect(screen.getByText(/Клиент 3/)).toBeTruthy();
+  });
+
+  it("больше тысячи привязок за раз не просим", async () => {
+    const row = (n: number) => ({ ...done, id: `t${n}`, payment_id: `p${n}`, client_name: `Клиент ${n}`, day: "2026-12-18", amount_minor: 100, currency: "RUB" });
+    const recent = Array.from({ length: 950 }, (_, i) => row(i));
+    const linked = vi.fn().mockResolvedValue({ items: [...recent, ...Array.from({ length: 50 }, (_, i) => row(950 + i))], more: true });
+    await open(me([], "super_admin"), { getReceipts: vi.fn().mockResolvedValue(queue({ recent, recent_more: true })), getLinkedReceipts: linked });
+    fireEvent.click(screen.getByText("Показать еще"));
+    await vi.waitFor(() => expect(screen.queryByText("Показать еще")).toBeNull());
+    expect(linked).toHaveBeenCalledWith(1000);
+  });
+
+  it("тариф назначили при открытой форме: пока список читается, не отправить, потом период новый", async () => {
+    const clients = queue().clients;
+    let ready: (v: ReceiptQueue) => void = () => {};
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockImplementationOnce(() => new Promise((ok) => { ready = ok; })).mockResolvedValue(queue());
+    const assign = vi.fn().mockResolvedValue(done);
+    const view = (version: number) => <ApiProvider api={{ getReceipts: get, assignReceipt: assign } as unknown as Api}><MemoryRouter><Receipts version={version} /></MemoryRouter></ApiProvider>;
+    const { rerender } = render(view(0));
+    await start("a");
+    await userEvent.click(screen.getByRole("button", { name: "3 мес." }));
+    rerender(view(1));
+    expect(submit().disabled).toBe(true);
+    ready(queue({ clients: [{ ...clients[0], next_from: "2027-02-01", awaits_first_article: true, terms: "t9" }, clients[1]] }));
+    expect(await screen.findByText(/Тариф или оплаты клиента изменились, период предложен заново/)).toBeTruthy();
+    expect((screen.getByLabelText("Оплачено месяцев") as HTMLInputElement).value).toBe("1");
+    await userEvent.click(submit());
+    expect(assign).toHaveBeenCalledWith("a", { client_id: "c1", terms: "t9", period_from: "2027-02-01", period_to: "2027-02-28" });
   });
 
   it("счет не выбран, раздел закрыт и пустая очередь названы по-разному", async () => {
@@ -200,7 +311,7 @@ describe("Поступления без клиента", () => {
 
   it("над списком «Оплат»: первые три, счет всех, привязка перечитывает и список оплат", async () => {
     const list = vi.fn().mockResolvedValue({ total: 0, items: [], commerce: null });
-    const four = queue({ total: 9, items: ["a", "b", "d", "e"].map((id) => item(id)), recent: [{ ...done, id: "z", day: "2026-12-01", amount_minor: 100, currency: "RUB" }] });
+    const four = queue({ total: 9, items: ["a", "b", "d", "e"].map((id) => item(id)), recent: [{ ...done, id: "z", payment_id: "pz", day: "2026-12-01", amount_minor: 100, currency: "RUB" }] });
     await open(me(["finance"]), { getReceipts: vi.fn().mockResolvedValue(four), listPaymentClients: list }, "/admin/finance");
     expect(await screen.findAllByRole("button", { name: /^Указать клиента/ })).toHaveLength(3);
     expect(screen.queryByText("Уже привязаны")).toBeNull();

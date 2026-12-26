@@ -16,6 +16,8 @@ export interface ReceiptClient {
   /** Первый неоплаченный день. */
   next_from: string;
   awaits_first_article: boolean;
+  /** Отпечаток условий тарифа: сменился, значит, предложенный период устарел. Уходит обратно с привязкой. */
+  terms: string;
   /** Цена месяца. Поля нет: сотруднику цены не открыты. */
   price_minor?: number | null;
 }
@@ -37,16 +39,31 @@ export interface ReceiptQueue {
   items: ReceiptItem[];
   clients: ReceiptClient[];
   /** Последние привязки: только суперадмину, он может отменить. */
-  recent?: (ReceiptAssigned & Pick<ReceiptItem, "day" | "amount_minor" | "currency">)[];
+  recent?: ReceiptLinked[];
+  /** Привязок больше, чем в recent. */
+  recent_more?: boolean;
+}
+
+/** payment_id: какую привязку видит человек. Приход могли уже отдать другому клиенту, ту привязку отмена не тронет. */
+export type ReceiptLinked = ReceiptAssigned & Pick<ReceiptItem, "day" | "amount_minor" | "currency"> & { payment_id: string };
+
+/** Для «Ждет решения» в «Клиентах»: сколько приходов ждут и прочиталась ли выписка. */
+export interface ReceiptsWaiting {
+  total: number;
+  read_failed: boolean;
 }
 
 export interface ReceiptAssign {
   client_id: string;
   period_from: string;
   period_to: string;
+  /** Условия, под которые выбирали период. Уже другие: 409 terms_changed. */
+  terms: string;
   /** Такую же сумму вносили вручную, но это другие деньги. */
   confirm_other_payment?: boolean;
   confirm_other_project?: boolean;
+  /** «Это та же оплата»: связать именно с этой записью. Ее уже нет: 409 payment_changed, новая не появится. */
+  payment_id?: string;
 }
 
 export interface ReceiptOverlap {
@@ -54,4 +71,6 @@ export interface ReceiptOverlap {
   period_to: string;
   /** Та же сумма внесена руками и не связана с выпиской: это может быть та же оплата. */
   same_money: boolean;
+  /** Есть только у той же суммы. */
+  payment_id?: string;
 }

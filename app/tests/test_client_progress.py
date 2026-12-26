@@ -96,6 +96,31 @@ def test_staff_project_does_client_steps_itself(web, db, gw, monkeypatch):
     assert steps(client_progress.build(db, client))["company"]["who"] == "client"
 
 
+def test_staff_approves_until_the_client_enters(web, db, gw, monkeypatch):
+    """Issue #1671: до входа клиента и после его отключения ждать согласования не от кого, действует сотрудник."""
+    sign_in(web)
+    client = db.get(Client, client_of(db))
+    review = counts_of({"in_review": 1})
+
+    def published():
+        db.commit()
+        return steps(client_progress.build(db, client, counts=review))["published"]
+
+    assert (published()["code"], client_progress.build(db, client, counts=review)["steps"][-1]["key"]) == (
+        "waiting_client_approval", "published")
+    monkeypatch.setattr(client_progress, "NEEDS", {**client_progress.NEEDS, "published": ()})
+    assert published()["who"] == "client"  # свой кабинет клиента
+    db.execute(update(AppUser).values(platform_role="admin"))
+    assert (published()["who"], published()["text"]) == ("team", client_progress.APPROVE)
+    guest = AppUser(yandex_uid="78", yandex_login="guest", platform_role="client", display_name="Клиент")
+    db.add(guest)
+    db.flush()
+    db.add(Membership(user_id=guest.id, client_id=client.id, role="member"))
+    assert published()["who"] == "client"
+    guest.disabled_at = datetime.now(UTC)
+    assert published()["who"] == "team"
+
+
 def test_ready_client_moves_from_ymyl_to_articles(web, db, gw, monkeypatch):
     boss, cid = ready(web, db, gw, monkeypatch)
     p = card(boss, cid)["progress"]
@@ -129,7 +154,7 @@ def test_ready_client_moves_from_ymyl_to_articles(web, db, gw, monkeypatch):
     p = card(boss, cid)["progress"]
     s = steps(p)
     assert s["articles"]["state"] == "done" and s["articles"]["code"] == "waiting_client"
-    assert "Ждут согласования клиентом: 1" in s["articles"]["text"] and p["articles"] == {"in_review": 1}
+    assert "Ждут согласования: 1" in s["articles"]["text"] and p["articles"] == {"in_review": 1}
 
 
 def test_strategy_screen_steps_carry_codes(web, db, gw, monkeypatch):

@@ -62,6 +62,10 @@ def bind(who, tx, client, start="2026-12-01", end="2026-12-31", **over):
                     json={"client_id": str(client.id), "period_from": start, "period_to": end, **over})
 
 
+def undo(who, tx, payment_id):
+    return who.post(f"{URL}/{tx}/undo", headers=H, json={"payment_id": str(payment_id)})
+
+
 def state(db, tx):
     """(клиент операции, действующие оплаты этой операции)."""
     db.expire_all()
@@ -201,7 +205,7 @@ def test_suggested_period_does_not_double_a_payment_entered_by_hand(manager, db,
     assert offered == "2027-01-01"
     r = bind(manager, tx, client, offered, "2027-01-31")
     assert (r.status_code, r.json()) == (409, {"error": "same_money_entered", "overlaps": [
-        {"period_from": "2026-12-01", "period_to": "2026-12-31", "same_money": True}]})
+        {"period_from": "2026-12-01", "period_to": "2026-12-31", "same_money": True, "payment_id": str(hand.id)}]})
     assert state(db, tx) == (None, [])
     assert bind(manager, tx, client, offered, "2027-01-31", confirm_other_payment=True).status_code == 200
     second = came(db, echo)
@@ -302,6 +306,31 @@ def test_only_the_open_contract_counts(manager, db, echo):
     assert (seen()["awaits_first_article"], seen()["next_from"]) == (False, "2026-12-19")
 
 
+def test_period_chosen_under_another_tariff_is_not_recorded(manager, db, echo):
+    """Форма открыта без тарифа, за это время его назначили: прежний период лег бы мимо первого дня."""
+    client, pkg = contract(db)
+    tx = came(db, echo)
+
+    def terms():
+        db.commit()
+        return manager.get(URL).json()["clients"][0]["terms"]
+
+    pkg.closed_at, pkg.closed_reason = now(), "ended"
+    old = [terms()]
+    pkg.closed_at = pkg.closed_reason = None
+    pkg.awaits_first_article = True
+    old.append(terms())
+    pkg.awaits_first_article = False
+    old.append(terms())
+    pkg.started_on = date(2026, 12, 2)
+    fresh = terms()
+    assert old[0] == "none" and len({*old, fresh}) == 4
+    for seen in old:
+        r = bind(manager, tx, client, terms=seen)
+        assert (r.status_code, r.json(), state(db, tx)) == (409, {"error": "terms_changed"}, (None, []))
+    assert bind(manager, tx, client, terms=fresh).status_code == 200
+
+
 def test_suggestion_by_site_then_by_payer(manager, db, echo):
     vent, _ = make_client(db, "Вент")
     sad, _ = make_client(db, "Сад")
@@ -347,6 +376,27 @@ def test_suggestion_by_site_then_by_payer(manager, db, echo):
         assert hint(purpose=purpose, **known) is None  # чужие сайты, похожие на наш
     came(db, echo, day=(11, 21), client=sad, **known)
     assert hint(purpose="Аванс", **known) is None  # платил за двоих
+    came(db, echo, day=(11, 22), client=vent, counterparty_name="Иванов Иван", counterparty_inn="")
+    nameless = {"counterparty_name": "Иванов Иван", "counterparty_inn": ""}
+    assert hint(purpose="Аванс", **nameless) is None  # ИНН пуст: однофамильцев много
+    assert hint(purpose="Аванс за vent.example", **nameless) == (str(vent.id), "site")
+
+
+def test_waiting_is_the_same_number_without_the_queue(manager, boss, db, gw, echo):  # noqa: F811
+    def seen(who=manager):
+        db.commit()
+        return who.get(f"{URL}/waiting").json()
+
+    assert seen() == {"total": 0, "read_failed": False}
+    came(db, echo)
+    came(db, bank_account(db, "tax", "Налог"))
+    assert seen() == {"total": 1, "read_failed": False}
+    echo.bank_error = "unavailable"
+    assert seen() == {"total": 1, "read_failed": True}
+    assert seen(staff_user(gw, db, "4004", "anna", sections=("clients",))) == {"error": "section_closed"}
+    db.get(BankFeed, "bank").only = ["echo", "tax"]
+    db.commit()
+    assert manager.get(f"{URL}/waiting").json() == {"error": "account_not_chosen"}
 
 
 def test_social_page_is_not_a_site_of_the_client(manager, db, echo):
@@ -391,7 +441,7 @@ def test_undo_always_returns_to_the_queue(manager, boss, db, echo):  # noqa: F81
     for tx, cat, left in ((came(db, echo, client=client, category=other), other, None),
                           (came(db, echo, client=client, category=paid), paid, paid.id)):
         by_hand(db, client, fin_transaction_id=uuid.UUID(tx))
-        assert boss.post(f"{URL}/{tx}/undo", headers=H).status_code == 200
+        assert undo(boss, tx, state(db, tx)[1][0].id).status_code == 200
         row = db.get(FinTransaction, uuid.UUID(tx), populate_existing=True)
         assert (row.category_id, tx in {x["id"] for x in manager.get(URL).json()["items"]}) == (left, True)
     by_hand(db, client, fin_transaction_id=uuid.UUID(foreign))  # счет другой: здесь не показан и не отменяется
@@ -399,28 +449,92 @@ def test_undo_always_returns_to_the_queue(manager, boss, db, echo):  # noqa: F81
     recalled = came(db, echo, client=client, deleted_at=now())
     by_hand(db, client, fin_transaction_id=uuid.UUID(recalled))
     for tx in (foreign, recalled):
-        assert boss.post(f"{URL}/{tx}/undo", headers=H).json() == {"error": "receipt_not_linked"}
+        assert undo(boss, tx, state(db, tx)[1][0].id).json() == {"error": "receipt_not_linked"}
 
 
 def test_undo_returns_the_receipt_and_only_the_owner_may(manager, boss, db, gw, echo):  # noqa: F811
     client, _ = make_client(db)
     tx = came(db, echo)
     assert bind(manager, tx, client).status_code == 200
+    paid = state(db, tx)[1][0].id
     finance = staff_user(gw, db, "4004", "anna", sections=("finance", "receipts"))
     for who in (manager, finance):
-        r = who.post(f"{URL}/{tx}/undo", headers=H)
-        assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
+        for r in (undo(who, tx, paid), who.get(f"{URL}/linked")):
+            assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
     recent = boss.get(URL).json()["recent"]
-    assert recent == [{"id": tx, "day": "2026-12-18", "amount_minor": PRICE, "currency": "RUB",
-                       "client_name": client.name, "period_from": "2026-12-01", "period_to": "2026-12-31"}]
-    assert boss.post(f"{URL}/{tx}/undo", headers=H).status_code == 200
+    assert recent == [{"id": tx, "payment_id": str(paid), "day": "2026-12-18", "amount_minor": PRICE,
+                       "currency": "RUB", "client_name": client.name, "period_from": "2026-12-01",
+                       "period_to": "2026-12-31"}]
+    assert undo(boss, tx, paid).status_code == 200
     assert state(db, tx) == (None, [])
     voided = db.scalars(select(ClientPayment)).one()
     assert (voided.void_reason, voided.voided_by is None) == ("Отменена привязка поступления", False)
     assert [x["id"] for x in manager.get(URL).json()["items"]] == [tx] and boss.get(URL).json()["recent"] == []
-    r = boss.post(f"{URL}/{tx}/undo", headers=H)
+    r = undo(boss, tx, paid)
     assert (r.status_code, r.json()) == (409, {"error": "receipt_not_linked"})
     assert bind(manager, tx, client).status_code == 200
+
+
+def test_undo_from_an_old_tab_leaves_the_new_link(manager, boss, db, echo):  # noqa: F811
+    first, _ = make_client(db, "Вент")
+    second, _ = make_client(db, "Сад")
+    tx = came(db, echo)
+    bind(manager, tx, first)
+    old = state(db, tx)[1][0].id
+    assert undo(boss, tx, old).status_code == 200 and bind(manager, tx, second).status_code == 200
+    r = undo(boss, tx, old)
+    assert (r.status_code, r.json()) == (409, {"error": "receipt_not_linked"})
+    owner, live = state(db, tx)
+    assert (owner, [p.client_id for p in live]) == (second.id, [second.id])
+    assert boss.post(f"{URL}/{tx}/undo", headers=H, json={}).status_code in (400, 422)  # какую привязку, не сказано
+
+
+def test_linked_starts_with_the_last_link(manager, boss, db, echo):  # noqa: F811
+    """Приход старый, а привязали его последним: он сверху, даже если запись об оплате внесли раньше всех."""
+    client, _ = make_client(db, "Вент")
+    by_hand(db, client, paid_on=date(2026, 12, 1), start=date(2026, 12, 1), end=date(2026, 12, 31))
+    late = came(db, echo, day=(12, 1))
+    many = [came(db, echo, 100 + i, (12, 18)) for i in range(receipt_routes.RECENT)]
+    other, _ = make_client(db, "Сад")
+    for i, tx in enumerate(many):
+        assert bind(manager, tx, other, f"2027-01-{i + 1:02}", f"2027-01-{i + 1:02}").status_code == 200
+    assert "recent_more" not in manager.get(URL).json() and boss.get(URL).json()["recent_more"] is False
+    assert bind(manager, late, client).status_code == 200
+    body = boss.get(URL).json()
+    assert [x["id"] for x in body["recent"]] == [late, *reversed(many[1:])] and body["recent_more"] is True
+    full = boss.get(f"{URL}/linked?limit=100").json()
+    assert [x["id"] for x in full["items"]] == [late, *reversed(many)] and full["more"] is False
+
+
+def test_link_goes_to_the_named_payment_or_nowhere(manager, db, echo):
+    """«Это та же оплата»: запись успели аннулировать, новой вместо нее не появляется."""
+    client, _ = make_client(db)
+    by_hand(db, client)
+    tx = came(db, echo, day=(12, 4))
+    r = bind(manager, tx, client, "2027-01-01", "2027-01-31")
+    named = r.json()["overlaps"][0]
+    assert (r.json()["error"], named["same_money"]) == ("same_money_entered", True)
+    dates = {"start": named["period_from"], "end": named["period_to"], "payment_id": named["payment_id"]}
+    wrong = bind(manager, tx, client, "2027-01-01", "2027-01-31", payment_id=named["payment_id"])  # дата другая
+    assert (wrong.status_code, wrong.json()) == (409, {"error": "payment_changed"})
+    db.query(ClientPayment).update({"voided_at": now(), "void_reason": "ошибка"})
+    db.commit()
+    r = bind(manager, tx, client, **dates)
+    assert (r.status_code, r.json(), state(db, tx)) == (409, {"error": "payment_changed"}, (None, []))
+    db.query(ClientPayment).update({"voided_at": None, "void_reason": None})
+    db.commit()
+    assert bind(manager, tx, client, **dates).status_code == 200
+    assert [str(p.id) for p in state(db, tx)[1]] == [named["payment_id"]] and db.query(ClientPayment).count() == 1
+
+
+def test_named_payment_is_linked_not_its_twin(manager, db, echo):
+    """Один месяц оплатили двумя равными частями и обе внесли руками: связываем с той, которую выбрали."""
+    client, _ = make_client(db)
+    pair = [by_hand(db, client), by_hand(db, client)]
+    for hand in sorted(pair, key=lambda p: p.id, reverse=True):
+        tx = came(db, echo, day=(12, 4))
+        assert bind(manager, tx, client, payment_id=str(hand.id)).status_code == 200
+        assert [p.id for p in state(db, tx)[1]] == [hand.id]
 
 
 def test_old_login_must_be_confirmed(manager, db, echo, monkeypatch):

@@ -29,8 +29,8 @@ from datetime import UTC, date, datetime
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import client_stage as stage_mod
 from echo_api import (
+    client_seat,
     page_watch_gate,
     publish_pace,
     service_activation,
@@ -39,6 +39,7 @@ from echo_api import (
     strategy_steps,
     work_access,
 )
+from echo_api import client_stage as stage_mod
 from echo_api import service_package as sp
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
@@ -445,7 +446,7 @@ def _articles(counts: dict) -> dict:
                      "Статей еще нет: их пишут исполнители Echo AI по согласованному плану месяца.")
     if a["in_review"]:
         return _step("articles", True, "waiting_client",
-                     text="Подготовлено статей (без отклоненных): %d. Ждут согласования клиентом: %d." % (
+                     text="Подготовлено статей (без отклоненных): %d. Ждут согласования: %d." % (
                          total, a["in_review"]))
     return _step("articles", True, "ok", text="Подготовлено статей (без отклоненных): %d." % total)
 
@@ -545,6 +546,7 @@ STAFF_DOES = {
     ("publish_channel", "publish_action_required.place_unknown"): "Не выбрано, как статьи будут выходить на "
                                                                  "сайт: «Подключения», «Подключение блога».",
 }
+APPROVE = "Статья ждет согласования: клиент в кабинет не входит, согласуйте ее вы («Статьи»)."
 
 
 def _staff_runs(db: Session, client_id) -> bool:
@@ -605,6 +607,9 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
     if _staff_runs(db, cid):
         for s in steps:
             text = STAFF_DOES.get((s["key"], s["code"]))
+            # вошедший клиент согласует статьи сам (client_seat); до входа и после закрытия входа это делает сотрудник
+            if s["code"] == "waiting_client_approval" and client_seat.joined(db, cid) is None:
+                text = APPROVE
             if text:
                 s.update(who="team", text=text)
     _states(steps)

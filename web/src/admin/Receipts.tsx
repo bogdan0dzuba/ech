@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
@@ -9,7 +9,7 @@ import AccountNotChosen from "./AccountNotChosen";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
 import { fmtDay, fmtMoney, paymentErrorText, plusMonthsMinusDay } from "./paymentsModel";
-import type { ReceiptAssigned, ReceiptItem, ReceiptOverlap, ReceiptQueue } from "./receiptTypes";
+import type { ReceiptAssigned, ReceiptClient, ReceiptItem, ReceiptLinked, ReceiptOverlap, ReceiptQueue, ReceiptsWaiting } from "./receiptTypes";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
 
@@ -25,7 +25,6 @@ const site = (url: string | null) => (url ? url.replace(/^https?:\/\/(www\.)?/, 
 function errorText(e: unknown): string {
   if (isReauth(e)) return REAUTH_TEXT;
   if (e instanceof ApiRequestError) {
-    if (e.code === "receipt_not_linked") return "Привязка уже отменена. Обновите страницу.";
     if (e.code === "account_not_chosen") return "Владелец сменил выбор счета. Обновите страницу.";
     if (e.code === "section_closed") return "Раздел «Поступления» вам не открыт. Его открывает суперадмин в «Команде».";
   }
@@ -37,12 +36,16 @@ function staleText(e: unknown): string | null {
   if (!(e instanceof ApiRequestError)) return null;
   if (e.code === "receipt_not_open") return "Этот платеж уже привязан или размечен, второй раз отмечать его не нужно. Список обновлен.";
   if (e.code === "client_not_found") return "Этого клиента больше нельзя выбрать. Список обновлен.";
+  if (e.code === "terms_changed") return "Тариф клиента изменился, а с ним и период. Платеж не привязан. Укажите клиента еще раз.";
+  if (e.code === "payment_changed") return "Записи об оплате, с которой вы связывали платеж, больше нет или ее изменили. Платеж не привязан. Укажите клиента еще раз.";
+  if (e.code === "receipt_not_linked") return "Эту привязку уже отменили или заменили. Ничего не изменено, список обновлен.";
   return null;
 }
 
-interface FormProps { item: ReceiptItem; queue: ReceiptQueue; onDone: (r: ReceiptAssigned) => void; onStale: (text: string) => void; onCancel: () => void }
+/** loading: очередь перечитывается, период в форме мог устареть. */
+interface FormProps { item: ReceiptItem; queue: ReceiptQueue; loading: boolean; onDone: (r: ReceiptAssigned) => void; onStale: (text: string) => void; onCancel: () => void }
 
-function AssignForm({ item, queue, onDone, onStale, onCancel }: FormProps) {
+function AssignForm({ item, queue, loading, onDone, onStale, onCancel }: FormProps) {
   const api = useApi();
   const start = queue.clients.find((c) => c.id === item.suggestion?.client_id);
   const period = (from: string) => ({ from, to: plusMonthsMinusDay(from, 1) ?? from });
@@ -62,6 +65,20 @@ function AssignForm({ item, queue, onDone, onStale, onCancel }: FormProps) {
     setMonths("1");
     setDates(period(queue.clients.find((c) => c.id === id)?.next_from ?? queue.today));
   };
+  // пока форма открыта, сменили тариф или отметили другую оплату: прежний период уже не тот
+  const basis = (c?: ReceiptClient) => c && `${c.terms} ${c.next_from}`;
+  const [based, setBased] = useState(basis(client));
+  const [moved, setMoved] = useState(false);
+  if (client && basis(client) !== based) {
+    setBased(basis(client));
+    setMoved(true);
+    pick(client.id);
+  }
+  const choose = (id: string) => {
+    setBased(basis(queue.clients.find((c) => c.id === id)));
+    setMoved(false);
+    pick(id);
+  };
   const setPeriod = (next: Partial<typeof dates>) => { reset(); setDates({ ...dates, ...next }); };
   const count = /^\d{1,2}$/.test(months) ? Number(months) : 0;
   const waits = client?.awaits_first_article === true;
@@ -74,11 +91,11 @@ function AssignForm({ item, queue, onDone, onStale, onCancel }: FormProps) {
   const others = overlaps.filter((o) => !o.same_money);
   const blocked = overlaps.length > 0 && entered === "none";
 
-  async function submit(as: { period_from: string; period_to: string }) {
+  async function submit(as: { period_from: string; period_to: string; payment_id?: string }) {
     setBusy(true);
     setError(null);
     try {
-      onDone(await api.assignReceipt(item.id, { client_id: clientId, ...as, ...(entered === "confirmed" ? { confirm_other_payment: true } : {}), ...(similar === "confirmed" ? { confirm_other_project: true } : {}) }));
+      onDone(await api.assignReceipt(item.id, { client_id: clientId, terms: client?.terms ?? "", ...as, ...(entered === "confirmed" ? { confirm_other_payment: true } : {}), ...(similar === "confirmed" ? { confirm_other_project: true } : {}) }));
     } catch (e) {
       const stale = staleText(e);
       if (stale) return onStale(stale);
@@ -97,7 +114,7 @@ function AssignForm({ item, queue, onDone, onStale, onCancel }: FormProps) {
     <form className="stack fin-receipt-form" aria-label={`Чей это платеж: ${item.payer || "без имени"}`} onSubmit={(e) => { e.preventDefault(); void submit({ period_from: from, period_to: to }); }}>
       <div className="field">
         <label htmlFor="rc-client">Клиент</label>
-        <select id="rc-client" className="input" value={clientId} onChange={(e) => pick(e.target.value)}>
+        <select id="rc-client" className="input" value={clientId} disabled={busy} onChange={(e) => choose(e.target.value)}>
           <option value="">Выберите клиента</option>
           {queue.clients.map((c) => <option key={c.id} value={c.id}>{c.name} · {site(c.site_url)}</option>)}
         </select>
@@ -109,29 +126,30 @@ function AssignForm({ item, queue, onDone, onStale, onCancel }: FormProps) {
       {client && (waits ? (
         <div className="field">
           <label htmlFor="rc-months">Оплачено месяцев</label>
-          <input id="rc-months" className="input" inputMode="numeric" value={months} maxLength={2} onChange={(e) => { reset(); setMonths(e.target.value.trim()); }} />
+          <input id="rc-months" className="input" inputMode="numeric" value={months} maxLength={2} disabled={busy} onChange={(e) => { reset(); setMonths(e.target.value.trim()); }} />
           <span className="hint">Срок начнется с первой опубликованной статьи. Предоплата его не запускает.</span>
           {bad && <span className="xs crit">Число месяцев от 1 до {MAX_MONTHS}.</span>}
         </div>
       ) : (
         <>
           <div className="fin-receipt-dates">
-            <div className="field"><label htmlFor="rc-from">Оплачено с</label><input id="rc-from" className="input" type="date" value={dates.from} onChange={(e) => setPeriod({ from: e.target.value })} /></div>
-            <div className="field"><label htmlFor="rc-to">По</label><input id="rc-to" className="input" type="date" value={dates.to} onChange={(e) => setPeriod({ to: e.target.value })} /></div>
+            <div className="field"><label htmlFor="rc-from">Оплачено с</label><input id="rc-from" className="input" type="date" value={dates.from} disabled={busy} onChange={(e) => setPeriod({ from: e.target.value })} /></div>
+            <div className="field"><label htmlFor="rc-to">По</label><input id="rc-to" className="input" type="date" value={dates.to} disabled={busy} onChange={(e) => setPeriod({ to: e.target.value })} /></div>
           </div>
           <span className="row">
             <span className="xs muted">Период на</span>
-            {[1, 3, 6, 12].map((n) => <button key={n} type="button" className="btn sm" disabled={!from} onClick={() => setPeriod({ to: plusMonthsMinusDay(from, n) ?? dates.to })}>{n} мес.</button>)}
+            {[1, 3, 6, 12].map((n) => <button key={n} type="button" className="btn sm" disabled={busy || !from} onClick={() => setPeriod({ to: plusMonthsMinusDay(from, n) ?? dates.to })}>{n} мес.</button>)}
           </span>
           {bad && <span className="xs crit">Укажите обе даты, «по» не раньше «с».</span>}
         </>
       ))}
+      {moved && <div role="status"><Banner kind="info">Тариф или оплаты клиента изменились, период предложен заново. Проверьте его.</Banner></div>}
       {expected !== null && expected !== item.amount_minor && (
         <Banner kind="warn">По тарифу за этот период {fmtMoney(expected, "RUB")}, а пришло {fmtMoney(item.amount_minor, item.currency)}. Проверьте период.</Banner>
       )}
       {same.map((o, i) => (
         <Banner key={i} kind="warn">
-          Такую же сумму уже внесли вручную за {span(o)}. <button type="button" className="btn sm" disabled={busy} onClick={() => void submit({ period_from: o.period_from, period_to: o.period_to })}>Это та же оплата, связать</button>
+          Такую же сумму уже внесли вручную за {span(o)}. <button type="button" className="btn sm" disabled={busy || loading} onClick={() => void submit({ period_from: o.period_from, period_to: o.period_to, payment_id: o.payment_id })}>Это та же оплата, связать</button>
         </Banner>
       ))}
       {blocked && others.length > 0 && (
@@ -150,7 +168,7 @@ function AssignForm({ item, queue, onDone, onStale, onCancel }: FormProps) {
       )}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
-        <button type="submit" className="btn primary" disabled={busy || !client || bad || similar === "found" || entered === "found" || blocked}>{busy ? "Сохраняем…" : "Привязать и отметить оплату"}</button>
+        <button type="submit" className="btn primary" disabled={busy || loading || !client || bad || similar === "found" || entered === "found" || blocked}>{busy ? "Сохраняем…" : "Привязать и отметить оплату"}</button>
         <button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>Отмена</button>
       </span>
       <span className="xs muted">Отменить привязку может только владелец.</span>
@@ -158,43 +176,60 @@ function AssignForm({ item, queue, onDone, onStale, onCancel }: FormProps) {
   );
 }
 
-function Recent({ rows, onUndone }: { rows: NonNullable<ReceiptQueue["recent"]>; onUndone: () => void }) {
+const MORE = 100;
+/** Больше сервер за раз не отдает. */
+const MAX_LINKED = 1000;
+
+function Recent({ first, more, onUndone }: { first: ReceiptLinked[]; more: boolean; onUndone: (text: string) => void }) {
   const api = useApi();
+  const [long, setLong] = useState<{ items: ReceiptLinked[]; more: boolean } | null>(null);
+  const shown = useRef(first);
+  useEffect(() => { shown.current = first; setLong(null); }, [first]); // очередь перечитали: длинный список устарел
+  const rows = long?.items ?? first;
   const [asked, setAsked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (rows.length === 0) return null;
-  async function undo(id: string) {
+  async function run(call: () => Promise<void>) {
     setBusy(true);
     setError(null);
     try {
-      await api.undoReceipt(id);
-      setAsked(null);
-      onUndone();
+      await call();
     } catch (e) {
-      setError(errorText(e));
+      const stale = staleText(e);
+      if (stale) onUndone(stale);
+      else setError(errorText(e));
     } finally {
       setBusy(false);
     }
   }
+  const undo = (r: ReceiptLinked) => run(async () => {
+    await api.undoReceipt(r.id, r.payment_id);
+    onUndone("Привязка отменена, платеж вернулся в очередь.");
+  });
+  const load = () => run(async () => {
+    const got = await api.getLinkedReceipts(Math.min(rows.length + MORE, MAX_LINKED));
+    if (shown.current === first) setLong(got);
+  });
   return (
     <section className="card">
       <div className="panel-title"><h2>Уже привязаны</h2><span className="small muted">Последние {rows.length}</span></div>
       <ActionError error={error} onReauthDone={() => setError(null)} />
       <ul className="list fin-link-list">
         {rows.map((r) => (
-          <li key={r.id} className="fin-link">
+          <li key={r.payment_id} className="fin-link">
             <span className="fin-more-text"><b>{r.client_name}, {fmtMoney(r.amount_minor, r.currency)}</b><span className="small muted">Пришло {fmtDay(r.day)}, оплачено {span(r)}</span></span>
-            {asked === r.id ? (
+            {asked === r.payment_id ? (
               <span className="row">
                 <span className="small">Отметка об оплате снимется, даже если ее внесли вручную. Платеж вернется в очередь.</span>
-                <button type="button" className="btn danger sm" disabled={busy} onClick={() => void undo(r.id)}>Отменить привязку</button>
+                <button type="button" className="btn danger sm" disabled={busy} onClick={() => void undo(r)}>Отменить привязку</button>
                 <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setAsked(null)}>Оставить</button>
               </span>
-            ) : <button type="button" className="btn sm" aria-label={`Отменить привязку: ${r.client_name}, ${fmtDay(r.day)}`} onClick={() => { setError(null); setAsked(r.id); }}>Отменить привязку</button>}
+            ) : <button type="button" className="btn sm" aria-label={`Отменить привязку: ${r.client_name}, ${fmtDay(r.day)}`} onClick={() => { setError(null); setAsked(r.payment_id); }}>Отменить привязку</button>}
           </li>
         ))}
       </ul>
+      {(long?.more ?? more) && rows.length < MAX_LINKED && <div><button type="button" className="btn sm" disabled={busy} onClick={() => void load()}>Показать еще</button></div>}
     </section>
   );
 }
@@ -209,8 +244,9 @@ export default function Receipts({ brief = false, version = 0, onChanged }: { br
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => { if (q.status === "ready") setLast(q.data); }, [q]);
   const d = q.status === "ready" ? q.data : last;
-  const refresh = (text: string) => {
-    setOpen(null);
+  // id: форма какого платежа ответила. Пока ответ шел, могли начать другой: его форма остается
+  const refresh = (text: string, id?: string) => {
+    setOpen((now) => (id === undefined || now === id ? null : now));
     setNotice(text);
     q.reload();
     onChanged?.();
@@ -247,7 +283,7 @@ export default function Receipts({ brief = false, version = 0, onChanged }: { br
               <li key={x.id} className="fin-link">
                 <span className="fin-more-text"><b>{x.payer || "Плательщик не указан"}, {fmtMoney(x.amount_minor, x.currency)}</b><span className="small muted">{fmtDay(x.day)}{x.purpose && `, ${x.purpose}`}</span></span>
                 {open !== x.id && <button type="button" className="btn sm" aria-label={`Указать клиента: ${x.payer || "без имени"}, ${fmtDay(x.day)}`} onClick={() => { setNotice(null); setOpen(x.id); }}>Указать клиента</button>}
-                {open === x.id && <AssignForm item={x} queue={d} onCancel={() => setOpen(null)} onStale={refresh} onDone={(r) => refresh(`Оплата отмечена: ${r.client_name}, ${span(r)}.`)} />}
+                {open === x.id && <AssignForm item={x} queue={d} loading={q.status === "loading"} onCancel={() => setOpen(null)} onStale={(text) => refresh(text, x.id)} onDone={(r) => refresh(`Оплата отмечена: ${r.client_name}, ${span(r)}.`, x.id)} />}
               </li>
             ))}
           </ul>
@@ -255,15 +291,15 @@ export default function Receipts({ brief = false, version = 0, onChanged }: { br
         {!brief && d.read_at && <p className="small muted">Выписка прочитана {fmtDateTime(d.read_at)}.</p>}
         {!brief && d.total > d.items.length && <p className="small muted">Показаны последние {d.items.length} из {d.total}.</p>}
       </section>
-      {!brief && d.recent && <Recent rows={d.recent} onUndone={() => refresh("Привязка отменена, платеж вернулся в очередь.")} />}
+      {!brief && d.recent && <Recent first={d.recent} more={d.recent_more === true} onUndone={(text) => refresh(text)} />}
     </div>
   );
 }
 
-/** Сколько приходов ждут ответа, чьи они: для «Ждет решения» в «Клиентах». Нет права, еще грузится или счет не выбран: 0. null: не загрузилось. */
-export function useReceiptsWaiting(): number | null {
+/** Сколько приходов ждут ответа, чьи они, и прочиталась ли выписка: для «Ждет решения» в «Клиентах». Нет права или еще грузится: undefined. null: не загрузилось. */
+export function useReceiptsWaiting(): ReceiptsWaiting | null | undefined {
   const api = useApi(), me = useMe();
   const may = hasSection(me, "receipts") || hasSection(me, "finance");
-  const q = useAsync(() => (may ? api.getReceipts() : Promise.resolve(null)), [api, may]);
-  return q.status === "error" ? null : q.status === "ready" ? q.data?.total ?? 0 : 0;
+  const q = useAsync(() => (may ? api.getReceiptsWaiting() : Promise.resolve(undefined)), [api, may]);
+  return q.status === "error" ? null : q.status === "ready" ? q.data : undefined;
 }

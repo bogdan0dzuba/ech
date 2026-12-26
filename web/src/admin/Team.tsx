@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { AdminInvite, AdminSection, AdminUser, SignupAllowItem, SignupMode, SignupSettings } from "../api/types";
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
 import { useHashAnchor } from "../ui/useHashAnchor";
-import { registerDraft, takeDraft } from "../auth/returnTo";
+import { hasDraft, registerDraft, takeDraft } from "../auth/returnTo";
 import { SuperAdminOnlyNotice } from "./AdminOnly";
 import { fmtDateTime, isReauth } from "./aiKeysModel";
 import {
-  ACCESS_TITLE,
   ALL_SECTIONS_TEXT,
   cleanLogin,
   EMPTY_LOGIN_TEXT,
@@ -21,11 +20,13 @@ import {
   inviteMailText,
   isStrictEnable,
   isStrictMode,
-  isStrictSection,
+  isStrictRights,
   isSuperOnly,
   isStale,
   needsReauth,
+  levelOf,
   openedText,
+  rightsOnScreen,
   OPEN_WARNING,
   serverAllowlistText,
   SERVER_SOURCE_TEXT,
@@ -36,10 +37,9 @@ import {
   TEAM_REAUTH_TEXT,
   TEAM_STRICT_NEAR_TEXT,
   teamErrorText,
-  toggleSection,
 } from "./teamModel";
+import TeamRights from "./TeamRights";
 import { TotpReauth } from "./Totp";
-import "../screens/Settings.css";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
 type Notice = { kind: "info" | "warn" | "crit"; text: string };
@@ -126,6 +126,19 @@ export default function Team() {
   const [busyAllow, setBusyAllow] = useState<string | null>(null);
   const [savingMode, setSavingMode] = useState(false);
   const alive = useAlive();
+  // Раскрытое под строками: «Права» и «Еще» каждого человека, «rights:<id>» и «more:<id>»
+  const [opened, setOpened] = useState<string[]>([]);
+  const toggle = (key: string) => setOpened((xs) => (xs.includes(key) ? xs.filter((x) => x !== key) : [...xs, key]));
+  const list = useRef<HTMLUListElement>(null);
+  /** Закрыть «Права» и вернуть клавиатуру на кнопку, которой их открыли. */
+  const closeRights = (id: string) => {
+    setOpened((xs) => xs.filter((x) => x !== `rights:${id}`));
+    list.current?.querySelector<HTMLElement>(`[data-rights="${id}"]`)?.focus();
+  };
+  // Введенный до повторного входа логин ждет в своем поле, поэтому поле сразу открыто
+  const [adding, setAdding] = useState(() => hasDraft("team-admin-login"));
+  const { hash } = useLocation();
+  const [tuning, setTuning] = useState(() => hash === "#registration" || hasDraft("team-allow-login"));
   const reauthRef = useRef<HTMLDivElement>(null);
   const signupRef = useRef<HTMLElement>(null);
   useHashAnchor("#registration", signupRef, signup !== null);
@@ -179,7 +192,9 @@ export default function Team() {
       const r = await api.grantAdmin(login);
       if (!alive.current) return false;
       setReauth(false);
+      setAdding(false);
       if (r.result === "granted") {
+        setOpened((xs) => [...xs.filter((x) => x !== `rights:${r.item.id}`), `rights:${r.item.id}`]);
         setAdmins((xs) => [...xs.filter((x) => x.id !== r.item.id), r.item]);
         setAdminNotice({ kind: "info", text: GRANTED_TEXT });
       } else {
@@ -268,21 +283,23 @@ export default function Team() {
     }
   }
 
-  /** Переключатель раздела: сохраняем весь набор сразу. Без оптимизма: на время запроса все полосы заблокированы, при ошибке набор остается прежним. */
-  async function changeSection(u: AdminUser, key: string, on: boolean) {
+  /** Весь набор уходит разом. Пока идет запрос, права всех заблокированы; при ошибке отмеченное остается в форме. */
+  async function saveRights(u: AdminUser, sections: string[]) {
     // Один запрос за раз на весь экран: набор уходит целиком, и параллельный запрос мог бы затереть соседнее изменение.
     if (busySections !== null) return;
     setBusySections(u.id);
     setSectionError(null);
     setAdminNotice(null);
     try {
-      const saved = await api.setAdminSections(u.id, toggleSection(u.sections, key, on, catalog));
+      const saved = await api.setAdminSections(u.id, sections);
       if (!alive.current) return;
       setReauth(false);
       setAdmins((xs) => xs.map((x) => (x.id === saved.id ? { ...x, sections: saved.sections } : x)));
+      closeRights(u.id);
+      toast("Права сохранены");
     } catch (e) {
       if (!alive.current) return;
-      const text = failure(e, isStrictSection(catalog, key, on));
+      const text = failure(e, isStrictRights(catalog, u.sections, sections));
       if (text) setSectionError({ id: u.id, text });
     } finally {
       if (alive.current) setBusySections(null);
@@ -360,9 +377,7 @@ export default function Team() {
     }
   }
 
-  const head = (
-    <PageHead title="Команда" />
-  );
+  const head = <PageHead title="Команда" />;
 
   if (load.status === "loading") {
     return (
@@ -382,103 +397,89 @@ export default function Team() {
     );
   }
 
-  const grantable = catalog.filter((c) => c.grantable);
-  const superOnly = catalog.filter((c) => !c.grantable);
+  const grantable = rightsOnScreen(catalog);
   const serverNote = signup ? serverAllowlistText(signup.server_allowlist_count) : null;
   return (
     <div className="stack-lg">
-      {head}
+      <PageHead title="Команда">
+        <button type="button" className="btn admin" aria-expanded={adding} onClick={() => { setAdding(!adding); setGrantError(null); }}>＋ Добавить администратора</button>
+      </PageHead>
       {reauth && (
         <div ref={reauthRef}>
           <TotpReauth text={TEAM_REAUTH_TEXT} hint={TEAM_REAUTH_HINT} offText={TEAM_OFF_REAUTH} onDone={() => setReauth(false)} />
         </div>
       )}
 
+      {adding && (
+        <section className="card stack" aria-labelledby="t-add-h">
+          <h2 id="t-add-h">Новый администратор</h2>
+          <LoginForm label="Логин Яндекса или e-mail" button="Добавить админа" busyLabel="Добавляем…" busy={granting} error={grantError} onSubmit={grant} onEdit={() => setGrantError(null)} draftKey="team-admin-login" hint="Если указан e-mail и пользователя еще нет, при добавлении будет отправлено одно письмо. По логину без адреса создается только приглашение. Права назначают после добавления." />
+        </section>
+      )}
+
       <section className="card stack" aria-labelledby="t-admins-h">
         <div className="panel-title" style={{ marginBottom: 0 }}>
-          <h2 id="t-admins-h">Админы</h2>
+          <h2 id="t-admins-h">Сотрудники</h2>
         </div>
         {adminNotice && <Banner kind={adminNotice.kind}>{adminNotice.text}</Banner>}
-        <ul className="set team-list" aria-label="Админы">
+        <ul ref={list} className="team-list" aria-label="Сотрудники">
           {admins.map((u) => {
             const superAdmin = u.platform_role === "super_admin";
             const canRevoke = u.platform_role === "admin" && !u.is_me;
+            const rights = `rights:${u.id}`;
+            const more = `more:${u.id}`;
             return (
-              <li key={u.id} className="set-item">
-                <details className="set-row">
-                  <summary className="set-head">
-                    <span className="set-name">
-                      <span className="mono">{u.login}</span>
-                      {u.display_name ? ` · ${u.display_name}` : ""}
-                      <span className="small muted team-access">{superAdmin ? ALL_SECTIONS_TEXT : grantable.length > 0 ? openedText(grantable, u.sections) : ""}</span>
-                    </span>
-                    <span className="set-value team-tags">
-                      {u.is_me && <Badge plain>это вы</Badge>}
-                      {u.disabled && <Badge tone="warn">Вход отключен</Badge>}
+              <li key={u.id}>
+                <div className="team-row">
+                  <span className="team-who">
+                    {u.display_name && <b>{u.display_name}</b>}
+                    <span className={u.display_name ? "small muted" : undefined}><span>{superAdmin ? "Суперадмин" : levelOf(u.sections)?.label ?? "Админ"}</span> · <span className="mono">{u.login}</span></span>
+                  </span>
+                  <span className="team-access">
+                    <span>{superAdmin ? ALL_SECTIONS_TEXT : grantable.length > 0 ? openedText(grantable, u.sections) : ""}</span>
+                    <span className="team-tags">
+                      {u.disabled ? <Badge tone="warn">Вход отключен</Badge> : <span className="small muted">Вход открыт</span>}
                       {!u.totp && <Badge tone="warn">Приложение для кодов не подключено</Badge>}
-                      <Badge tone={superAdmin ? "accent" : undefined}>{superAdmin ? "Суперадмин" : "Админ"}</Badge>
                     </span>
-                  </summary>
-                  <div className="set-body stack">
+                  </span>
+                  <span className="team-acts">
+                    {u.is_me && <Badge plain>это вы</Badge>}
+                    {!superAdmin && grantable.length > 0 && <button type="button" className="btn sm" data-rights={u.id} aria-label={`Права: ${u.login}`} aria-expanded={opened.includes(rights)} onClick={() => toggle(rights)}>Права</button>}
+                    {canRevoke && <button type="button" className="btn sm ghost" aria-label={`Еще: ${u.login}`} aria-expanded={opened.includes(more)} onClick={() => toggle(more)}>Еще</button>}
+                  </span>
+                </div>
+                {opened.includes(rights) && !superAdmin && grantable.length > 0 && (
+                  <TeamRights u={u} catalog={catalog} busy={busySections === u.id} locked={busySections !== null} error={sectionError?.id === u.id ? sectionError.text : null} onSave={(next) => void saveRights(u, next)} onClose={() => closeRights(u.id)} />
+                )}
+                {opened.includes(more) && canRevoke && (
+                  <div className="stack team-more">
                     <span className="small muted">Последний вход: {u.last_login_at ? fmtDateTime(u.last_login_at) : "не входил"}</span>
-                    {!superAdmin && grantable.length > 0 && (
-                    <fieldset className="access" disabled={busySections !== null} aria-busy={busySections === u.id} aria-label={`${ACCESS_TITLE}: ${u.login}`}>
-                      <legend className="access-title">{ACCESS_TITLE}</legend>
-                      {grantable.map((sec) => (
-                        <label key={sec.key} className="check-row">
-                          <input type="checkbox" checked={u.sections.includes(sec.key)} onChange={(e) => void changeSection(u, sec.key, e.target.checked)} aria-labelledby={`sec-${u.id}-${sec.key}-l`} aria-describedby={`sec-${u.id}-${sec.key}-h`} />
-                          <span>
-                            <b id={`sec-${u.id}-${sec.key}-l`} className="access-label">
-                              {sec.label}
-                            </b>
-                            {sec.hint && (
-                              <span id={`sec-${u.id}-${sec.key}-h`} className="xs muted access-hint">
-                                {sec.hint}
-                              </span>
-                            )}
-                            {sec.key === "service_packages" && u.sections.includes(sec.key) && !u.sections.includes("clients") && (
-                              <span className="field-note warn" role="status">Откройте и «Клиенты»: без них назначить тариф негде.</span>
-                            )}
-                          </span>
-                        </label>
-                      ))}
-                      {sectionError?.id === u.id && (
-                        <span className="error-text" role="alert">
-                          {sectionError.text}
+                    <div className="row" style={{ gap: 8 }}>
+                      <button className="btn sm" disabled={disablingId !== null} onClick={() => void toggleDisabled(u)} aria-label={`${u.disabled ? "Включить" : "Отключить"} вход у «${u.login}»`}>
+                        {disablingId === u.id ? "Сохраняем…" : u.disabled ? "Включить вход" : "Отключить вход"}
+                      </button>
+                      {u.totp && resetAsk !== u.id && (
+                        <button className="btn sm" disabled={disablingId !== null} onClick={() => setResetAsk(u.id)} aria-label={`Сбросить приложение для кодов у «${u.login}»`}>
+                          Сбросить приложение
+                        </button>
+                      )}
+                      {resetAsk === u.id && (
+                        <span className="row" style={{ gap: 6 }} role="group" aria-label={`Подтверждение сброса у «${u.login}»`}>
+                          <span className="small">Админ выйдет везде и подключит новое приложение после входа.</span>
+                          <button className="btn sm danger" disabled={disablingId !== null} onClick={() => void resetTotp(u)}>
+                            Да, сбросить
+                          </button>
+                          <button className="btn sm ghost" disabled={disablingId !== null} onClick={() => setResetAsk(null)}>
+                            Отмена
+                          </button>
                         </span>
                       )}
-                    </fieldset>
-                    )}
-                    {canRevoke && (
-                      <div className="row" style={{ gap: 8 }}>
-                        {canRevoke && (
-                          <button className="btn sm" disabled={disablingId !== null} onClick={() => void toggleDisabled(u)} aria-label={`${u.disabled ? "Включить" : "Отключить"} вход у «${u.login}»`}>
-                            {disablingId === u.id ? "Сохраняем…" : u.disabled ? "Включить вход" : "Отключить вход"}
-                          </button>
-                        )}
-                        {canRevoke && u.totp && resetAsk !== u.id && (
-                          <button className="btn sm" disabled={disablingId !== null} onClick={() => setResetAsk(u.id)} aria-label={`Сбросить приложение для кодов у «${u.login}»`}>
-                            Сбросить приложение
-                          </button>
-                        )}
-                        {canRevoke && resetAsk === u.id && (
-                          <span className="row" style={{ gap: 6 }} role="group" aria-label={`Подтверждение сброса у «${u.login}»`}>
-                            <span className="small">Админ выйдет везде и подключит новое приложение после входа.</span>
-                            <button className="btn sm danger" disabled={disablingId !== null} onClick={() => void resetTotp(u)}>
-                              Да, сбросить
-                            </button>
-                            <button className="btn sm ghost" disabled={disablingId !== null} onClick={() => setResetAsk(null)}>
-                              Отмена
-                            </button>
-                          </span>
-                        )}
-                        {canRevoke && confirmId !== u.id && (
-                          <button className="btn sm danger" onClick={() => setConfirmId(u.id)} aria-label={`Снять права у «${u.login}»`}>
-                            Снять права
-                          </button>
-                        )}
-                      </div>
-                    )}
+                      {confirmId !== u.id && (
+                        <button className="btn sm danger" onClick={() => setConfirmId(u.id)} aria-label={`Снять права у «${u.login}»`}>
+                          Снять права
+                        </button>
+                      )}
+                    </div>
                     {confirmId === u.id && (
                       <Banner kind="warn">
                         <b>Снять права админа у «{u.login}»?</b> Доступ к админке пропадет сразу. Вернуть права можно, выдав их заново.
@@ -505,27 +506,18 @@ export default function Team() {
                       </Banner>
                     )}
                   </div>
-                </details>
+                )}
               </li>
             );
           })}
         </ul>
-        {superOnly.length > 0 && (
-          <p className="small muted">
-            Только у суперадмина, не выдается: {superOnly.map((c) => `«${c.label}»`).join(", ")}.
-          </p>
-        )}
-        <LoginForm label="Логин Яндекса или e-mail" button="Добавить админа" busyLabel="Добавляем…" busy={granting} error={grantError} onSubmit={grant} onEdit={() => setGrantError(null)} draftKey="team-admin-login" hint="Если указан e-mail и пользователя еще нет, при добавлении будет отправлено одно письмо. По логину без адреса создается только приглашение." />
       </section>
 
-      <section className="card stack" aria-labelledby="t-invites-h">
+      {invites.length > 0 && <section className="card stack" aria-labelledby="t-invites-h">
         <div className="panel-title" style={{ marginBottom: 0 }}>
           <h2 id="t-invites-h">Приглашения админов</h2>
         </div>
         <p className="small muted">Адрес кабинета для ручной передачи: <a href={INVITE_CABINET_URL}>{INVITE_CABINET_URL}</a></p>
-        {invites.length === 0 ? (
-          <p className="muted small">Приглашений нет.</p>
-        ) : (
           <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0 }} aria-label="Приглашения админов">
             {invites.map((inv) => (
               <li key={inv.id} className="row-between">
@@ -542,14 +534,16 @@ export default function Team() {
               </li>
             ))}
           </ul>
-        )}
-      </section>
+      </section>}
 
       {signup && (
         <section ref={signupRef} className="card stack page-anchor" aria-labelledby="t-signup-h">
           <div className="panel-title" style={{ marginBottom: 0 }}>
             <h2 id="t-signup-h">Регистрация</h2>
+            <button type="button" className="btn sm" aria-label="Настроить регистрацию" aria-expanded={tuning} onClick={() => setTuning(!tuning)}>{tuning ? "Свернуть" : "Настроить"}</button>
           </div>
+          {!tuning && <p className="muted">{signup.paid_only ? "Клиенты приходят по приглашению после оплаты" : `${SIGNUP_MODES.find((m) => m.mode === signup.mode)?.label ?? "Режим неизвестен"}. Разрешенных логинов: ${signup.allowlist.length + (signup.mode === "allowlist" ? signup.server_allowlist_count : 0)}`}</p>}
+          {tuning && <>
           {signupNotice && <Banner kind={signupNotice.kind}>{signupNotice.text}</Banner>}
           {signup.paid_only && <Banner kind="info">Самостоятельная регистрация отключена. Клиенту нужны оплаченный тариф и приглашение из раздела «Клиенты». Приглашения сотрудников действуют отдельно.</Banner>}
           {signup.mode_source === "server" && <Banner kind="info">{SERVER_SOURCE_TEXT}</Banner>}
@@ -609,6 +603,7 @@ export default function Team() {
             </ul>
           )}
           <LoginForm label="Логин Яндекса или e-mail для списка" button="Добавить в список" busyLabel="Добавляем…" busy={allowing} error={allowError} onSubmit={addAllowed} onEdit={() => setAllowError(null)} draftKey="team-allow-login" />
+          </>}
           </>}
         </section>
       )}

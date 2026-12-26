@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { clearReturn, registerDraft, rememberReturn, safeReturnPath, takeDraft, takeReturn } from "./returnTo";
+import { clearReturn, hasDraft, registerDraft, rememberReturn, safeReturnPath, takeDraft, takeReturn } from "./returnTo";
 
 const NOW = 1_800_000_000_000;
 
@@ -21,8 +21,11 @@ describe("возврат после повторного входа (решен�
     rememberReturn("/admin/team", sessionStorage, NOW);
     expect(takeReturn(sessionStorage, NOW + 1000)).toBe("/admin/team");
     expect(takeReturn(sessionStorage, NOW + 1000)).toBeNull();
+    // спросить можно сколько угодно раз: введенное забывается, только когда его забрало поле
+    expect([hasDraft("team-admin-login", NOW + 1000), hasDraft("team-admin-login", NOW + 31 * 60_000), hasDraft("empty", NOW + 1000), hasDraft("other", NOW + 1000)]).toEqual([true, false, false, false]);
     expect(takeDraft("team-admin-login", NOW + 1000)).toBe("new.person@example.com");
     expect(takeDraft("team-admin-login", NOW + 1000)).toBe("");
+    expect(hasDraft("team-admin-login", NOW + 1000)).toBe(false);
     expect(takeDraft("empty", NOW + 1000)).toBe("");
     un();
   });

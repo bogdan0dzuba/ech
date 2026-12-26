@@ -221,7 +221,7 @@ export default function Receipts({ brief = false, version = 0, onChanged }: { br
     if (brief && (isAdminOnly(q.error) || isSectionClosed(q.error))) return null; // об этом говорит список под карточкой
     if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(q.error)) return <SectionClosedNotice />;
-    return (
+    if (!open || !last) return (
       <div className="stack-lg">
         {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
         <ErrorState title="Не удалось загрузить поступления" hint="Проверьте связь и повторите." onRetry={q.retry} />
@@ -229,11 +229,15 @@ export default function Receipts({ brief = false, version = 0, onChanged }: { br
     );
   }
   if (!d) return <LoadingBlock rows={brief ? 1 : 3} label="Загружаем поступления" />;
-  const items = brief ? d.items.slice(0, BRIEF) : d.items;
+  // Начатая форма остается на месте: и когда строка ушла из первых, и когда список не перечитался (очередь перечитывают и без спроса, после смены тарифа)
+  const items = brief ? d.items.filter((x, i) => i < BRIEF || x.id === open) : d.items;
+  const gone = open !== null && !d.items.some((x) => x.id === open);
   return (
     <div className="stack-lg">
       {!brief && <PageHead title="Поступления без клиента" />}
       {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
+      {q.status === "error" && <ErrorState title="Не удалось обновить поступления" hint="Начатое на месте. Список может быть старым." onRetry={q.retry} />}
+      {gone && <div role="status"><Banner kind="info">Платеж, который вы открыли, уже привязан или размечен. Список обновлен.</Banner></div>}
       <section className="card">
         <div className="panel-title"><h2>{brief ? "Поступления" : "Чей это платеж?"}</h2>{brief ? <Link className="small" to={RECEIPTS_PATH}>{d.total > items.length ? `Все без клиента: ${d.total}` : "Все поступления"}</Link> : <span className="small muted">Счет {d.account}</span>}</div>
         {d.read_failed && <Banner kind="warn">Последнее чтение выписки не удалось: новых поступлений здесь может не быть.</Banner>}

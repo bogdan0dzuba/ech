@@ -6,6 +6,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me } from "../api/types";
 import { RequireAuth, SessionProvider } from "../auth/session";
 import AdminApp from "./AdminApp";
+import Receipts from "./Receipts";
 import type { ReceiptItem, ReceiptQueue } from "./receiptTypes";
 
 const me = (sections: string[], role: Me["platform_role"] = "admin"): Me => ({
@@ -224,6 +225,27 @@ describe("Поступления без клиента", () => {
     const closed = () => vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403));
     await open(me(["finance"]), { listPaymentClients: closed(), getReceipts: closed() }, "/admin/finance");
     expect(await screen.findAllByText("Раздел закрыт")).toHaveLength(1);
+  });
+
+  it("смена тарифа перечитывает очередь: начатая форма остается, ушедший платеж назван", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValueOnce(queue({ total: 5, items: ["n1", "n2", "n3", "a", "b"].map((id) => item(id)) }))
+      .mockRejectedValueOnce(new Error("сеть")).mockResolvedValue(queue({ total: 1, items: [item("n1")] }));
+    // version меняет список оплат, когда клиенту сменили тариф
+    const view = (version: number) => <ApiProvider api={{ getReceipts: get } as unknown as Api}><MemoryRouter><Receipts brief version={version} /></MemoryRouter></ApiProvider>;
+    const { rerender } = render(view(0));
+    await start("a");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c2");
+    const chosen = () => (screen.getByLabelText("Клиент") as HTMLSelectElement).value;
+    rerender(view(1));
+    expect(await screen.findByText(/Плательщик n3/)).toBeTruthy();
+    expect(chosen()).toBe("c2");
+    expect(screen.queryByText(/Плательщик b/)).toBeNull();
+    rerender(view(2));
+    await screen.findByText("Не удалось обновить поступления");
+    expect(chosen()).toBe("c2");
+    await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    expect(await screen.findByText(/Платеж, который вы открыли, уже привязан/)).toBeTruthy();
+    expect(screen.queryByLabelText("Клиент")).toBeNull();
   });
 
   it("сбой поступлений не прячет оплаты; их экран относится к вкладке «Оплаты»", async () => {

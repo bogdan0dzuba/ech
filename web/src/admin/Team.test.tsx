@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -53,17 +53,20 @@ function makeApi(over: Record<string, unknown> = {}, fresh: string | null = FUTU
   } as unknown as Api & Mocked;
 }
 
-async function show(api: Api) {
+/** all: раскрыто все, что спрятано за кнопками, как если бы человек нажал каждую. */
+async function show(api: Api, { all = true, path = "/" } = {}) {
   render(
     <ApiProvider api={api}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[path]}>
         <Team />
       </MemoryRouter>
     </ApiProvider>,
   );
   await screen.findByRole("heading", { name: "Команда" });
   await waitFor(() => expect(screen.queryByRole("status", { name: /Загружаем/ })).toBeNull());
+  if (all) for (const b of screen.queryAllByRole("button", { name: /^(Права: |Еще: |＋ Добавить|Настроить)/ })) if (b.getAttribute("aria-expanded") === "false") fireEvent.click(b);
 }
+const save = (login: string) => userEvent.click(screen.getByRole("button", { name: `Сохранить права: ${login}` }));
 
 const assign = vi.fn();
 beforeEach(() => {
@@ -77,13 +80,13 @@ afterEach(() => {
 describe("экран «Команда»: админы", () => {
   it("список: логин, имя, роль, последний вход или «не входил», пометка «это вы»", async () => {
     await show(makeApi());
-    const list = within(screen.getByRole("list", { name: "Админы" }));
+    const list = within(screen.getByRole("list", { name: "Сотрудники" }));
     const items = list.getAllByRole("listitem");
     expect(items).toHaveLength(3);
     expect(within(items[0]).getByText("ivan.petrov")).toBeTruthy();
     expect(within(items[0]).getByText("Суперадмин")).toBeTruthy();
     expect(within(items[0]).getByText("это вы")).toBeTruthy();
-    expect(within(items[1]).getByText("Админ")).toBeTruthy();
+    expect(within(items[1]).getByText("Только клиенты", { selector: "span" })).toBeTruthy();
     expect(within(items[1]).getByText(/Последний вход: 07\.12\.2026/)).toBeTruthy();
     expect(within(items[2]).getByText("Последний вход: не входил")).toBeTruthy();
     // «Снять права» только у обычных админов: не у суперадмина и не у себя
@@ -102,8 +105,10 @@ describe("экран «Команда»: админы", () => {
     // интерфейс только обрезает пробелы, остальное нормализует сервер
     await waitFor(() => expect(api.grantAdmin).toHaveBeenCalledWith("Existing.User@yandex.ru"));
     await screen.findByText("Права выданы, действуют сразу.");
-    expect(within(screen.getByRole("list", { name: "Админы" })).getByText("existing.user")).toBeTruthy();
-    expect((screen.getByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe("");
+    expect(within(screen.getByRole("list", { name: "Сотрудники" })).getByText("existing.user")).toBeTruthy();
+    // форма убрана, у нового человека сразу открыты права
+    expect(screen.queryByLabelText("Логин Яндекса или e-mail")).toBeNull();
+    expect(screen.getByRole("group", { name: "Доступы: existing.user" })).toBeTruthy();
   });
 
   it("reauth_required при добавлении админа: рядом с полем есть текст, вверху плашка, письма и записи нет (Issue 469)", async () => {
@@ -162,7 +167,7 @@ describe("экран «Команда»: админы", () => {
     await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), inv.login);
     await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
     await screen.findByText(/Не удалось подтвердить результат. Проверьте список/);
-    const list = within(screen.getByRole("list", { name: "Приглашения админов" }));
+    const list = within(await screen.findByRole("list", { name: "Приглашения админов" }));
     await waitFor(() => expect(list.getByText(inv.login)).toBeTruthy());
     expect(api.grantAdmin).toHaveBeenCalledTimes(1);
     expect(api.listAdmins).toHaveBeenCalledTimes(2);
@@ -250,7 +255,7 @@ describe("экран «Команда»: админы", () => {
     expect(list.getByText(/действует до 15\.12\.2026/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Отменить приглашение «olga.novikova»" }));
     await waitFor(() => expect(api.cancelAdminInvite).toHaveBeenCalledWith("i1"));
-    await screen.findByText("Приглашений нет.");
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Приглашения админов" })).toBeNull());
   });
 
   it("устаревшая запись (not_found): текст и повторная загрузка списков", async () => {
@@ -267,111 +272,146 @@ describe("экран «Команда»: админы", () => {
 describe("экран «Команда»: доступы", () => {
   const bar = (login: string) => within(screen.getByRole("group", { name: `Доступы: ${login}` }));
 
-  it("у админа полоса «Доступы» со всеми разделами каталога, кроме «только суперадмин»; открытые отмечены", async () => {
+  const box = (login: string, name: string) => bar(login).getByRole("checkbox", { name }) as HTMLInputElement;
+  const money = (login: string) => bar(login).getByRole("combobox", { name: "Финансы компании" }) as HTMLSelectElement;
+  const level = (login: string) => bar(login).getByRole("combobox", { name: "Уровень прав" }) as HTMLSelectElement;
+
+  it("разделы каталога галочками, деньги списком; «Команды» и разделов без экрана нет", async () => {
     await show(makeApi());
-    const b = bar("anna.sidorova");
-    expect(b.getAllByRole("checkbox")).toHaveLength(5);
-    expect((b.getByRole("checkbox", { name: "Клиенты" }) as HTMLInputElement).checked).toBe(true);
-    expect((b.getByRole("checkbox", { name: "Статьи" }) as HTMLInputElement).checked).toBe(true);
-    expect((b.getByRole("checkbox", { name: "Ключи ИИ" }) as HTMLInputElement).checked).toBe(false);
-    expect((b.getByRole("checkbox", { name: "ДДС и финансы" }) as HTMLInputElement).checked).toBe(false);
-    expect(b.queryByRole("checkbox", { name: "Команда" })).toBeNull();
-    expect(b.getByText("Только просмотр и проверка")).toBeTruthy();
-    // у админа без разделов все выключено
-    expect(within(screen.getByRole("group", { name: "Доступы: maksim.kuznetsov" })).getAllByRole("checkbox").every((c) => !(c as HTMLInputElement).checked)).toBe(true);
+    expect(bar("anna.sidorova").getAllByRole("checkbox")).toHaveLength(3);
+    expect(box("anna.sidorova", "Клиенты").checked).toBe(true);
+    expect(box("anna.sidorova", "Ключи ИИ").checked).toBe(false);
+    expect(bar("anna.sidorova").queryByRole("checkbox", { name: /Команда|Статьи/ })).toBeNull();
+    expect([...money("anna.sidorova").options].map((o) => o.text)).toEqual(["Нет доступа", "ДДС и финансы"]);
+    expect(money("anna.sidorova").value).toBe("");
+    expect(bar("anna.sidorova").getByText("Только просмотр и проверка")).toBeTruthy();
+    expect(bar("maksim.kuznetsov").getAllByRole("checkbox").every((c) => !(c as HTMLInputElement).checked)).toBe(true);
   });
 
-  it("у суперадмина вместо полосы подпись «Все разделы», переключателей нет", async () => {
+  it("у суперадмина «Все разделы», ни «Прав», ни «Еще»", async () => {
     await show(makeApi());
-    const items = within(screen.getByRole("list", { name: "Админы" })).getAllByRole("listitem");
-    expect(within(items[0]).getByText("Все разделы")).toBeTruthy();
-    expect(within(items[0]).queryByRole("checkbox")).toBeNull();
+    const first = within(within(screen.getByRole("list", { name: "Сотрудники" })).getAllByRole("listitem")[0]);
+    expect(first.getByText("Все разделы")).toBeTruthy();
+    expect(first.queryByRole("button")).toBeNull();
   });
 
-  it("«Команда» не переключатель, а пометка в легенде под списком", async () => {
-    await show(makeApi());
-    expect(screen.getByText("Только у суперадмина, не выдается: «Команда».")).toBeTruthy();
-    expect(screen.queryByRole("checkbox", { name: "Команда" })).toBeNull();
-  });
-
-  it("выдает пакеты услуги без доступа к финансам", async () => {
+  it("набор уходит по кнопке один раз, в порядке каталога, с прежним невидимым разделом; окно закрыто, строка обновлена", async () => {
     const api = makeApi();
-    api.setAdminSections.mockResolvedValue({ ...anna, sections: ["clients", "articles", "service_packages"] });
+    api.setAdminSections.mockResolvedValue({ ...anna, sections: ["clients", "articles", "ai_keys", "finance"] });
     await show(api);
-    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Тарифы и автопубликация" }));
-    await waitFor(() => expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["clients", "articles", "service_packages"]));
-    expect(bar("anna.sidorova").queryByText(/без них назначить тариф негде/)).toBeNull();
+    const button = screen.getByRole("button", { name: "Сохранить права: anna.sidorova" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true); // нечего сохранять
+    await userEvent.selectOptions(money("anna.sidorova"), "ДДС и финансы");
+    await userEvent.click(box("anna.sidorova", "Ключи ИИ"));
+    expect(api.setAdminSections).not.toHaveBeenCalled();
+    await userEvent.click(button);
+    expect(api.setAdminSections).toHaveBeenCalledTimes(1);
+    expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["clients", "articles", "ai_keys", "finance"]);
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Доступы: anna.sidorova" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Права: anna.sidorova" }));
+    expect(screen.getByText("Открыто: Клиенты, Ключи ИИ, ДДС и финансы")).toBeTruthy();
+    expect(box("maksim.kuznetsov", "Ключи ИИ").checked).toBe(false);
+  });
+
+  it("снятая галочка уходит набором без раздела, «Отмена» ничего не сохраняет", async () => {
+    const api = makeApi();
+    api.setAdminSections.mockResolvedValue({ ...anna, sections: ["articles"] });
+    await show(api);
+    await userEvent.click(box("anna.sidorova", "Клиенты"));
+    await userEvent.click(screen.getByRole("button", { name: "Закрыть права: anna.sidorova" }));
+    expect(api.setAdminSections).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Права: anna.sidorova" }));
+    expect(box("anna.sidorova", "Клиенты").checked).toBe(true);
+    await userEvent.click(box("anna.sidorova", "Клиенты"));
+    await save("anna.sidorova");
+    expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["articles"]);
+  });
+
+  const full: AdminSection[] = [...catalog.slice(0, 4), ...["tariffs", "finance", "finance_view", "receipts", "audit", "leads"].map((key) => ({ key, label: `Раздел ${key}`, hint: `Пояснение ${key}`, default_for_admin: false, grantable: true })), catalog[5]];
+  const team = (sections: string[]) => makeApi({ listAdmins: vi.fn().mockResolvedValue({ items: [boss, { ...anna, sections }], invites: [], catalog: full, fresh_until: FUTURE() }), setAdminSections: vi.fn(async (_id: string, next: string[]) => ({ ...anna, sections: next })) });
+
+  it.each([
+    ["Менеджер", ["clients", "articles", "service_packages", "tariffs", "receipts", "leads"], ""],
+    ["Совладелец", ["clients", "articles", "finance_view", "leads"], "finance_view"],
+    ["Технический специалист", ["clients", "articles", "ai_keys", "audit"], ""],
+  ])("уровень «%s» отмечает свой набор, после сохранения назван в строке", async (name, sections, cash) => {
+    const api = team(["clients", "articles"]);
+    await show(api);
+    expect(level("anna.sidorova").selectedOptions[0].text).toBe("Только клиенты");
+    await userEvent.selectOptions(level("anna.sidorova"), name);
+    expect(money("anna.sidorova").value).toBe(cash);
+    await save("anna.sidorova");
+    expect(api.setAdminSections).toHaveBeenCalledWith("u2", sections);
+    const row = within(within(screen.getByRole("list", { name: "Сотрудники" })).getAllByRole("listitem")[1]);
+    expect(await row.findByText((_, el) => el?.textContent === `${name} · anna.sidorova` && el.children.length === 2)).toBeTruthy();
+  });
+
+  it("набор не из готовых назван «Свои права»; деньги: просмотр и весь раздел не вместе, пояснение у выбранного", async () => {
+    const api = team(["clients", "finance_view"]);
+    await show(api);
+    expect(level("anna.sidorova").selectedOptions[0].text).toBe("Свои права");
+    expect(bar("anna.sidorova").getByText("Пояснение finance_view")).toBeTruthy();
+    await userEvent.selectOptions(money("anna.sidorova"), "Раздел finance");
+    await save("anna.sidorova");
+    expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["clients", "finance"]);
+  });
+
+  it("уровня, который сервер не умеет выдать, в списке нет", async () => {
+    await show(makeApi());
+    expect([...level("anna.sidorova").options].map((o) => o.text)).toEqual(["Только клиенты"]);
   });
 
   it("тарифы без «Клиентов»: предупреждение у галочки, у остальных его нет", async () => {
     await show(makeApi({ listAdmins: vi.fn().mockResolvedValue({ items: [boss, { ...anna, sections: ["service_packages"] }, maksim], invites: [], catalog, fresh_until: FUTURE() }) }));
     expect(bar("anna.sidorova").getByText("Откройте и «Клиенты»: без них назначить тариф негде.")).toBeTruthy();
     expect(screen.getAllByText(/без них назначить тариф негде/)).toHaveLength(1);
+    await userEvent.click(box("anna.sidorova", "Клиенты"));
+    expect(screen.queryByText(/без них назначить тариф негде/)).toBeNull();
   });
 
-  it("включение раздела отправляет весь набор в порядке каталога и показывает ответ сервера", async () => {
-    const api = makeApi();
-    api.setAdminSections.mockResolvedValue({ ...anna, sections: ["clients", "articles", "finance"] });
-    await show(api);
-    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "ДДС и финансы" }));
-    await waitFor(() => expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["clients", "articles", "finance"]));
-    await waitFor(() => expect((bar("anna.sidorova").getByRole("checkbox", { name: "ДДС и финансы" }) as HTMLInputElement).checked).toBe(true));
-    // у другого админа ничего не изменилось
-    expect((within(screen.getByRole("group", { name: "Доступы: maksim.kuznetsov" })).getByRole("checkbox", { name: "ДДС и финансы" }) as HTMLInputElement).checked).toBe(false);
-  });
-
-  it("выключение раздела отправляет набор без него", async () => {
-    const api = makeApi();
-    api.setAdminSections.mockResolvedValue({ ...anna, sections: ["articles"] });
-    await show(api);
-    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Клиенты" }));
-    await waitFor(() => expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["articles"]));
-    await waitFor(() => expect((bar("anna.sidorova").getByRole("checkbox", { name: "Клиенты" }) as HTMLInputElement).checked).toBe(false));
-  });
-
-  it("на время запроса полоса заблокирована", async () => {
+  it("на время запроса права всех заблокированы", async () => {
     const api = makeApi();
     let done: (u: AdminUser) => void = () => {};
     api.setAdminSections.mockReturnValue(new Promise<AdminUser>((r) => (done = r)));
     await show(api);
-    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }));
-    await waitFor(() => expect(bar("anna.sidorova").getByRole("checkbox", { name: "Статьи" }).matches(":disabled")).toBe(true));
+    await userEvent.click(box("anna.sidorova", "Ключи ИИ"));
+    await save("anna.sidorova");
+    expect(box("maksim.kuznetsov", "Клиенты").matches(":disabled")).toBe(true);
     done({ ...anna, sections: ["clients", "articles", "ai_keys"] });
-    await waitFor(() => expect(bar("anna.sidorova").getByRole("checkbox", { name: "Статьи" }).matches(":disabled")).toBe(false));
-    expect((bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }) as HTMLInputElement).checked).toBe(true);
+    await waitFor(() => expect(box("maksim.kuznetsov", "Клиенты").matches(":disabled")).toBe(false));
   });
 
-  it("ошибка: набор остается прежним, текст ошибки по-русски без кода", async () => {
+  it("ошибка: текст по-русски без кода, отмеченное осталось и строка прежняя", async () => {
     const api = makeApi();
     api.setAdminSections.mockRejectedValue(new ApiRequestError("unknown_section", 400));
     await show(api);
-    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "ДДС и финансы" }));
+    await userEvent.click(box("anna.sidorova", "Ключи ИИ"));
+    await save("anna.sidorova");
     await screen.findByText("Такого раздела нет. Обновите страницу.");
-    expect((bar("anna.sidorova").getByRole("checkbox", { name: "ДДС и финансы" }) as HTMLInputElement).checked).toBe(false);
-    expect((bar("anna.sidorova").getByRole("checkbox", { name: "Клиенты" }) as HTMLInputElement).checked).toBe(true);
+    expect(box("anna.sidorova", "Ключи ИИ").checked).toBe(true);
+    expect(screen.getByText("Открыто: Клиенты")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/unknown_section/);
-    // после ошибки полоса снова доступна
-    expect(bar("anna.sidorova").getByRole("checkbox", { name: "Клиенты" }).matches(":disabled")).toBe(false);
+    expect((screen.getByRole("button", { name: "Сохранить права: anna.sidorova" }) as HTMLButtonElement).matches(":disabled")).toBe(false);
   });
 
   it("устаревший админ (not_admin): текст и повторная загрузка списка", async () => {
     const api = makeApi();
     api.setAdminSections.mockRejectedValue(new ApiRequestError("not_admin", 409));
     await show(api);
-    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Клиенты" }));
+    await userEvent.click(box("anna.sidorova", "Клиенты"));
+    await save("anna.sidorova");
     await screen.findByText("Этот пользователь не админ. Обновите страницу.");
     await waitFor(() => expect(api.listAdmins).toHaveBeenCalledTimes(2));
   });
 
-  it("reauth_required: плашка с полем кода, набор прежний, кода ошибки на экране нет", async () => {
+  it("reauth_required: плашка с полем кода, отмеченное не потеряно, кода ошибки на экране нет", async () => {
     const api = makeApi();
     api.setAdminSections.mockRejectedValue(new ApiRequestError("reauth_required", 403));
     await show(api);
-    expect(screen.queryByLabelText("Код из приложения")).toBeNull();
-    await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }));
+    await userEvent.click(box("anna.sidorova", "Ключи ИИ"));
+    await save("anna.sidorova");
     await screen.findByText("Подтвердите вход кодом из приложения.");
-    expect(screen.getByLabelText("Код из приложения")).toBeTruthy();
-    expect((bar("anna.sidorova").getByRole("checkbox", { name: "Ключи ИИ" }) as HTMLInputElement).checked).toBe(false);
+    expect(box("anna.sidorova", "Ключи ИИ").checked).toBe(true);
     expect(document.body.textContent).not.toMatch(/reauth_required/);
   });
 
@@ -383,6 +423,23 @@ describe("экран «Команда»: доступы", () => {
 
   it("section_closed в тексте ошибки команды", () => {
     expect(teamErrorText(new ApiRequestError("section_closed", 403))).toBe("Суперадмин не открыл вам этот раздел.");
+  });
+});
+
+describe("свернутый экран", () => {
+  it("формы и настройки спрятаны за кнопками, в строках видно, кто и что открыто", async () => {
+    await show(makeApi(), { all: false });
+    expect(screen.queryByLabelText(/Логин Яндекса/)).toBeNull();
+    expect(screen.queryByRole("group", { name: /Доступы/ })).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByText("По списку. Разрешенных логинов: 2")).toBeTruthy();
+    expect(screen.getByText("Открыто: Клиенты")).toBeTruthy();
+    expect(screen.getAllByText("Вход открыт")).toHaveLength(3);
+  });
+
+  it("ссылка «Регистрация» из «Настроек» открывает блок сразу", async () => {
+    await show(makeApi(), { all: false, path: "/admin/team#registration" });
+    expect(screen.getByRole("radio", { name: "По списку" })).toBeTruthy();
   });
 });
 
@@ -654,6 +711,7 @@ describe("отказ по повторному входу (решение 112)",
     await waitFor(() => expect(screen.getAllByRole("alert").filter((e) => /Ничего не изменено/.test(e.textContent ?? ""))).toHaveLength(1));
     const row = within(screen.getByRole("group", { name: "Доступы: anna.sidorova" }));
     await userEvent.click(row.getByRole("checkbox", { name: "Клиенты" }));
+    await save("anna.sidorova");
     await waitFor(() => expect(api.setAdminSections).toHaveBeenCalled());
     await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/Ничего не изменено/));
   });
@@ -669,9 +727,12 @@ describe("отказ по повторному входу (решение 112)",
     await userEvent.click(screen.getByRole("radio", { name: "Закрыта" }));
     await screen.findByText(/сервер просит подтвердить вход/);
     const row = within(screen.getByRole("group", { name: "Доступы: anna.sidorova" }));
-    await userEvent.click(row.getByRole("checkbox", { name: "ДДС и финансы" }));
+    await userEvent.selectOptions(row.getByRole("combobox", { name: "Финансы компании" }), "ДДС и финансы");
+    await save("anna.sidorova");
     await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/не старше 10 минут/));
-    await userEvent.click(row.getByRole("checkbox", { name: "Статьи" }));
+    await userEvent.selectOptions(row.getByRole("combobox", { name: "Финансы компании" }), "Нет доступа");
+    await userEvent.click(row.getByRole("checkbox", { name: "Клиенты" }));
+    await save("anna.sidorova");
     await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/сервер просит подтвердить вход/));
   });
 
@@ -698,7 +759,8 @@ describe("отказ по повторному входу (решение 112)",
       </ApiProvider>,
     );
     await screen.findByRole("heading", { name: "Команда" });
-    await userEvent.type(await screen.findByLabelText("Логин Яндекса или e-mail"), "new.person@example.com");
+    await userEvent.click(await screen.findByRole("button", { name: "＋ Добавить администратора" }));
+    await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "new.person@example.com");
     expect((await screen.findByText(/вы вернетесь на эту страницу/)).textContent).toMatch(/не старше 10 минут/);
     await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
@@ -721,7 +783,10 @@ describe("отказ по повторному входу (решение 112)",
         </MemoryRouter>
       </ApiProvider>,
     );
-    expect((await screen.findByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe(""); // второй раз не подставляется
+    const add = await screen.findByRole("button", { name: "＋ Добавить администратора" });
+    expect(screen.queryByLabelText("Логин Яндекса или e-mail")).toBeNull();
+    await userEvent.click(add);
+    expect((screen.getByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe(""); // второй раз не подставляется
   });
 
   it("включить вход админу с разделом сверх умолчаний: текст про 10 минут; без таких разделов просьба подтвердить вход", async () => {

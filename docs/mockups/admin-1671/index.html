@@ -505,6 +505,11 @@ function back(){peek=-1;render();scrollTo(0,backY)}
 function route(){
  if(location.hash.startsWith('#audit/'))return showDiagnostic()
  if(!signed)return
+ if(location.hash==='#alerts'){
+  go('settings',owner()?1:0)
+  if(!owner())info('Оповещения команды','Выберите роль «Владелец» и откройте «Настройки → Ключи и боты».')
+  return
+ }
  if(location.hash==='#sales'&&salesAccess())return go('sales')
  const path=local?location.hash.slice(1):location.pathname+location.hash
  const match=path.match(/^\/admin\/clients\/([^#]+)(?:#(.*))?$/)
@@ -1106,7 +1111,7 @@ function metrics(ar){return '<div class="metrics">'+ar.map(([name,value,c])=>`<d
 let month=0
 const months=['Ноябрь 2026','Декабрь 2026']
 const mainAccount='Echo AI · •• 4821'
-const bank={account:mainAccount,group:'Финансы Echo AI',topic:'Поступления'}
+const bank={account:mainAccount,group:'Финансы Echo AI',topic:'36',showPayer:false}
 // Очередь и ссылки на платежи по основному счету не меняются при настройке оповещений.
 const reserve={payer:'ООО «Демо Плюс»',day:'21 декабря',amount:15000,purpose:'Услуги за декабрь',account:'Резерв · •• 1940'}
 const receipts=()=>owner()&&(bank.account===reserve.account||reserve.site)?[...unmatched,reserve]:unmatched
@@ -1160,19 +1165,116 @@ function receiptLink(id){
  if(p.site)return info('Оплата уже отмечена','Этот платеж больше не в очереди.')
  assignReceipt(openReceipts().indexOf(p))
 }
+// Имитация привязки чата. Ссылку разбираем локально, в Telegram не обращаемся.
+const teamAlerts={group:'Команда Echo AI',topic:'Общая'}
+const demoChats={
+ 'Команда Echo AI':{id:'1234567890',alias:'echo_demo_team'},
+ 'Финансы Echo AI':{id:'1234567891',alias:'echo_demo_finance'}
+}
+const privateChat='Личные сообщения'
+const channelName=feed=>feed===bank?'Приходы на счет':'Оповещения команды'
+const currentChat=feed=>!feed.group?'Отключены':feed.group===privateChat?privateChat:
+ feed.group+' · '+(feed.topic==='Общая'?'Общий чат (General)':'Тема № '+feed.topic)
+function topicActions(feed){
+ const ref=feed===bank?'bank':'teamAlerts'
+ if(!services[1][2])return tag('Подключите бота','warn')
+ const topic=demoChats[feed.group]?btn(feed.topic==='Общая'?'Указать тему':'Сменить тему','topicDialog('+ref+')'):''
+ const manage=feed===bank?btn('Настроить','bankDialog()','link'):
+ btn(feed.group?'Еще':'Подключить чат',feed.group?'teamMenu()':'chooseTeamChat()',feed.group?'link':'')
+ return `<div class="row wrap">${topic}${manage}</div>`
+}
+function telegramDestinations(){
+ if(!owner())return ''
+ return block('Куда пишет Telegram-бот',[teamAlerts,bank].map(feed=>
+ item(channelName(feed),currentChat(feed),topicActions(feed))).join('')+
+ '<div class="foot">У команды и банка отдельные настройки. В макете сообщения не отправляются.</div>')
+}
+function teamMenu(){
+ if(!owner()||!teamAlerts.group||!services[1][2])return
+ modal('Оповещения команды',`<p><b>${currentChat(teamAlerts)}</b>
+ <small>Сбои публикаций и сбора данных, заявки на удаление и входы администраторов. Клиенты их не видят.</small></p>
+ <div class="stack">${btn('Отправить проверку','testTeam()','primary')}
+ ${btn('Подключить другой чат','chooseTeamChat()')}
+ ${btn('Отключить','unlinkTeam()','danger')}</div>`)
+}
+function testTeam(){
+ if(!owner()||!teamAlerts.group||!services[1][2])return
+ modal('Проверка оповещений',`<p><b>${currentChat(teamAlerts)}</b></p>
+ <p class="formbox">Echo AI · Проверка связи. Сюда будут приходить оповещения команды.</p>
+ <small>Демо. В Telegram ничего не отправлено.</small>`)
+}
+function chooseTeamChat(){
+ if(!owner()||!services[1][2])return
+ form('Чат команды',`<label>Куда присылать оповещения<select name="group">
+ ${options([...Object.keys(demoChats),privateChat],teamAlerts.group)}</select></label>
+ <small>При смене группы оповещения пойдут в ее общий чат. Тему можно выбрать после подключения. Участники группы видят сообщения бота.</small>
+ <small>Демо. Выберите один из примеров чата.</small>`,'Подключить',v=>{
+ if(teamAlerts.group!==v.group)Object.assign(teamAlerts,{group:v.group,topic:'Общая'})
+ done()
+ })
+}
+function unlinkTeam(){
+ if(!owner())return
+ form('Отключить оповещения команды?',`<b>${currentChat(teamAlerts)}</b>Сообщения о поступлениях и отчеты клиентов останутся подключены.`,'Отключить',()=>{
+ Object.assign(teamAlerts,{group:'',topic:'Общая'});done()
+ })
+}
+function parseTopic(value,chat){
+ const match=value.trim().match(/^(?:https:\/\/)?t\.me\/(c\/[0-9]+|[a-z][a-z0-9_]{4,31})\/([1-9][0-9]*)(?:\/[1-9][0-9]*)?\/?(?:\?(thread=[1-9][0-9]*|single))?$/i)
+ if(!match)return {error:'Нужна ссылка на тему или сообщение в ней. Проверьте адрес.'}
+ if(!['c/'+chat.id,chat.alias].includes(match[1].toLowerCase()))return {error:'Ссылка из другой группы. Сначала подключите нужный чат.'}
+ const no=match[3]?.toLowerCase().startsWith('thread=')?match[3].slice(7):match[2]
+ if(+no>2147483647)return {error:'Проверьте номер темы в ссылке.'}
+ if(no==='99')return {error:'Тема № 99 закрыта в демо. Выберите другую тему.'}
+ return {topic:no==='1'?'Общая':no}
+}
+function topicDialog(feed){
+ const chat=demoChats[feed.group]
+ if(!owner()||!chat||!services[1][2])return
+ const sample='https://t.me/c/'+chat.id+'/'+(feed===bank?'36':'77')
+ form(feed.topic==='Общая'?'Указать тему':'Сменить тему',`<div><b>${channelName(feed)}</b><small>Сейчас · ${currentChat(feed)}</small></div>
+ <label>Ссылка на тему<input type="text" name="link" autocomplete="off" placeholder="${sample}" required></label>
+ <small>В Telegram откройте нужную тему в группе «${feed.group}» и скопируйте ссылку на тему или сообщение в ней.</small>
+ <div class="row wrap"><button type="button" class="link" id="exampleTopic">Вставить пример</button>
+ ${feed.topic!=='Общая'?'<button type="button" class="link" id="generalTopic">Вернуть общий чат</button>':''}</div>
+ <small>Демо. Проверка выполняется без отправки в Telegram. Используйте пример.</small>`,'Проверить и сохранить',v=>{
+ const result=parseTopic(v.link,chat)
+ if(result.error)return result.error+' Настройки не изменены.'
+ saveTopic(feed,result.topic)
+ })
+ const f=$('#edit')
+ $('#exampleTopic').onclick=()=>{f.elements.link.value=sample;$('#validation').textContent='';f.elements.link.focus()}
+ if($('#generalTopic'))$('#generalTopic').onclick=()=>form('Вернуть общий чат?',`${channelName(feed)} → ${feed.group} · Общий чат (General). Сообщения увидят участники группы.`,'Вернуть общий чат',()=>saveTopic(feed,'Общая'))
+}
+function saveTopic(feed,topic){
+ if(!owner()||!services[1][2])return
+ feed.topic=topic;render()
+ modal('Настройки сохранены',`<p><b>${channelName(feed)}</b>${currentChat(feed)}</p>
+ <small>Демо. Проверка прошла в макете, сообщения в Telegram не отправлялись.</small>
+ <div class="row wrap bottom">${btn('Готово','d.close()','primary')}${feed===teamAlerts?btn('Отправить проверку','testTeam()'):btn('Пример сообщения','notificationDemo()')}</div>`)
+}
+
+function bankTopics(group){
+ const current=group===bank.group?bank.topic:'Общая'
+ const list=[['Общая','Общий чат (General)'],['36','Поступления · № 36'],['42','Оплаты клиентов · № 42']]
+ if(!list.some(([key])=>key===current))list.push([current,'Тема № '+current])
+ return list.map(([key,label])=>opt(key,label,current)).join('')
+}
 function notificationDemo(){
  const p=owner()&&bank.account===reserve.account?reserve:unmatched.find(p=>!p.site)||unmatched[0],id=receipts().indexOf(p)+1
- modal('Telegram · пример сообщения',`<small>${bank.group} / ${bank.topic}</small>
- <p><b>${p.account||mainAccount} · +${money(p.amount)}</b>${p.payer} · ${p.day}</p>
+ modal('Telegram · пример сообщения',`<small>${currentChat(bank)}</small>
+ <p><b>${p.account||mainAccount} · +${money(p.amount)}</b>${bank.showPayer?p.payer+' · '+p.purpose+' · ':''}${p.day}</p>
  <a href="${address('/admin/receipts/'+id)}" onclick="event.preventDefault();receiptLink('${id}')">Чей это платеж?</a>`)
 }
 function bankDialog(){
  if(!owner())return
  form('Банк',`<small>Чтение выписки без права платежей. Настройки сообщений о поступлениях.</small>
  <label>Счет<select name="account">${options(['Echo AI · •• 4821','Резерв · •• 1940'],bank.account)}</select></label>
- <label>Группа Telegram<select name="group">${options(['Финансы Echo AI','Команда Echo AI'],bank.group)}</select></label>
- <label>Тема<select name="topic">${options(['Поступления','Оплаты клиентов','Общая'],bank.topic)}</select></label>`,'Сохранить',v=>{
- Object.assign(bank,v);render();notificationDemo()
+ <label>Группа Telegram<select name="group" onchange="this.form.elements.topic.innerHTML=bankTopics(this.value);this.form.elements.showPayer.checked=false">${options(['Финансы Echo AI','Команда Echo AI'],bank.group)}</select></label>
+ <label>Тема<select name="topic">${bankTopics(bank.group)}</select></label>
+ ${check('Показывать плательщика и назначение платежа', 'showPayer',bank.showPayer)}
+ <small>Суммы видны всей группе. Если включить подробности, участники увидят имя плательщика и назначение платежа в Telegram.</small>`,'Сохранить',v=>{
+ Object.assign(bank,v,{showPayer:!!v.showPayer});render();notificationDemo()
  })
 }
 function finance(){
@@ -1636,7 +1738,7 @@ function settings(){
  if(sub===1&&can('keys')){
   m.innerHTML+=btn('← Все настройки',"go('settings')",'link bottom')+block('Ключи и боты',services.map(([name,note,ok],i)=>
   keyrow(name,note,ok?'Работает':'Нет ключа',ok?'':'warn',btn(owner()?'Управлять':'Проверить','keyDialog('+i+')'))).join('')+
-  (owner()?item('Оповещения команды','Заявки и сбои публикации',photo('telegram-bot','Настроить')):'<div class="foot">Только просмотр и проверка. Ключи меняет владелец.</div>'))
+  (owner()?'':'<div class="foot">Только просмотр и проверка. Ключи меняет владелец.</div>'))+telegramDestinations()
   return
  }
  m.innerHTML+=block('Аккаунт',item('Защита входа','Приложение с кодами и коды восстановления',photo('security'))+
@@ -1644,15 +1746,17 @@ function settings(){
  ((can('keys')||can('log')||owner())?block('Система',
  (can('keys')?item('Ключи и боты',owner()?'ИИ, Telegram, ВКонтакте':'Просмотр и проверка',btn('Открыть','switchTab(1)')):'')+
  (can('log')?item('Журнал действий','Изменения и входы',photo('audit')):'')+
- (owner()?item('Банк',bank.account+' · '+bank.group+' / '+bank.topic,btn('Настроить','bankDialog()'))+
+ (owner()?item('Банк',bank.account+' · '+currentChat(bank),btn('Настроить','bankDialog()'))+
  item('Самостоятельная регистрация',registration+' · логинов '+allowed.length,btn('Разрешенные логины','signup()')):'')):'')
 }
 function keyDialog(i,checked=false){
  if(!can('keys'))return
  const [name,note,ok,key]=services[i]
- modal(name,`<p>${note}</p><p>${checked?'Проверка завершена. ':''}${ok?'Подключение работает':'Ключ не добавлен'}</p><div class="row">
+ modal(name,`<p>${note}</p>
+ ${i===1&&ok?'<details><summary>Подробности</summary><p>Токен · …demo<br>Webhook подключен<br>Ждут доставки · 0<br>Изменен · 08.12.2026, 15:00 МСК</p></details>':''}
+ <p>${checked?'Проверка завершена. ':''}${ok?'Подключение работает':'Ключ не добавлен'}</p><div class="row">
  ${btn('Проверить','keyDialog('+i+',true)','primary')}
- ${owner()?photo(key,'Настройки ключа')+btn(ok?'Заменить':'Добавить','changeKey('+i+',true)')+(ok?btn('Удалить','changeKey('+i+',false)','danger'):''):''}</div>`)
+ ${owner()?(i===1?btn('Оповещения','d.close();switchTab(1)'):photo(key,'Настройки ключа'))+btn(ok?'Заменить':'Добавить','changeKey('+i+',true)')+(ok?btn('Удалить','changeKey('+i+',false)','danger'):''):''}</div>`)
 }
 function changeKey(i,value){
  if(!owner())return

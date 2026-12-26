@@ -482,9 +482,12 @@ def spend(db: Session, host: str, free: bool, items: list, on_accept) -> None:
         raise AuditError("rate_limited", 429, retry_after=wait, extra={"scope": "domain" if name == "domain" else "visitor"})
 
 
-def rerun(db: Session, row: AuditReport, fresh: AuditReport | None, items: list, prober: Prober, runner) -> None:
-    """Еще раз проверить сайт для той же строки: прежняя проверка сорвалась или сайт не открылся."""
+def rerun(db: Session, report_id, url: str, host: str, fresh: AuditReport | None, items: list, prober: Prober, runner,
+          take) -> AuditReport:
+    """Еще раз проверить сайт для той же строки: прежняя проверка сорвалась или сайт не открылся.
+    take: закрывает строку и сверяет, что проверка все еще нужна. Строка берется после лимитов, как в accept."""
     def put():
+        row = take()
         row.error_code = None
         if fresh is not None:
             copy_result(row, fresh)
@@ -493,12 +496,11 @@ def rerun(db: Session, row: AuditReport, fresh: AuditReport | None, items: list,
         row.site_status = row.checked_at = row.finished_at = row.copied_from = None
         row.result = row.progress = null()  # None лег бы в JSONB значением null, а не пустотой
 
-    rid, url = row.id, row.url
-    spend(db, row.host, fresh is not None, items, put)
+    spend(db, host, fresh is not None, items, put)
     if fresh is None:
         # схему человек мог не назвать, а в строке этого не видно: https не отвечает, посмотрим и http
-        runner.submit(lambda: _run_job(rid, url, False, prober))
-    db.refresh(row)
+        runner.submit(lambda: _run_job(report_id, url, False, prober))
+    return db.get_one(AuditReport, report_id, populate_existing=True)
 
 
 def find(db: Session, key: str) -> AuditReport | None:

@@ -58,7 +58,7 @@ def act(who, db, rid, kind, **over):
 
 def rows(db, model):
     db.expire_all()
-    return list(db.scalars(select(model)))
+    return list(db.scalars(select(model).order_by(*model.__table__.primary_key)))
 
 
 def test_manual_lead_is_at_once_in_work_and_checks_the_site(boss, db, probe):

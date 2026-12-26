@@ -454,17 +454,28 @@ def recheck(db: Session, actor: AppUser, report_id: uuid.UUID, expected_lead_at:
     """Проверить сайт еще раз, если у внесенной вручную заявки отчета нет: проверка сорвалась или сайт не открылся.
     Готовый отчет не трогаем: по нему уже могли составить предложение."""
     audit_service.reap(db)  # зависшая проверка не выдается за идущую
-    row = _lead(db, report_id)
-    if expected_lead_at != row.lead_at.isoformat():
-        raise LeadError("lead_changed", 409)
-    if row.consent_version != audit_leads.MANUAL or (row.status == "done" and row.site_status == "ok"):
-        raise LeadError("already_checked", 409)
-    if row.status in sales_audit.ACTIVE:
-        raise LeadError("check_running", 409)
-    access.audit(db, actor, "audit_lead.recheck", row.id)
-    audit_service.rerun(db, row, sales_audit.ready(db, row.host), _limits(actor), sales_audit._StaffProber(prober),
-                        runner)
-    return audit_leads.lead_view(row)
+
+    def take() -> AuditReport:
+        row = _lead(db, report_id)
+        if expected_lead_at != row.lead_at.isoformat():
+            raise LeadError("lead_changed", 409)
+        if row.consent_version != audit_leads.MANUAL or (row.status == "done" and row.site_status == "ok"):
+            raise LeadError("already_checked", 409)
+        if row.status in sales_audit.ACTIVE:
+            raise LeadError("check_running", 409)
+        return row
+
+    row = take()
+    url, host = row.url, row.host
+    db.rollback()  # строку отпускаем: сначала лимиты, потом она, иначе встречная проверка из бота нас заблокирует
+
+    def again() -> AuditReport:
+        access.audit(db, actor, "audit_lead.recheck", report_id)
+        return take()
+
+    return audit_leads.lead_view(audit_service.rerun(
+        db, report_id, url, host, sales_audit.ready(db, host), _limits(actor), sales_audit._StaffProber(prober), runner,
+        again))
 
 
 def rewrap_all(db: Session) -> tuple[int, int]:

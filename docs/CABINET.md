@@ -2474,7 +2474,7 @@ GA4: текущий день;
   `{hidden: true | false}`, ответ `{hidden}`.
   409 `client_shared` (сайт компании или общий сайт команды), `client_pays` (действует платный тариф, метки нет), `client_deleted`, `domain_move_pending`.
   `hidden: true` в строках `GET /api/admin/clients`, `GET /api/projects` и `GET /api/me` приходит только super_admin.
-  PR: __PR__
+  PR: 1687
 - **GET, POST /api/admin/clients/{client_id}/handoff**
   Что делает: Передача проекта другому сотруднику (ADMIN.md, «Передача проекта другому сотруднику»).
   Только super_admin.

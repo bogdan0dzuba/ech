@@ -14,6 +14,7 @@
   «вышла» ставит только живая проверка адреса статьи публикатором (`Publisher._follow_blog`). Строка получает назначение
   `blog:хост` (blog_target), по нему выгрузка отличает блог от WordPress и ручных отметок (решение 120).
 """
+import html
 import sys
 from dataclasses import replace
 from urllib.parse import urlsplit
@@ -79,7 +80,9 @@ class WordPressChannel:
         return ""
 
     def publish(self, item: Outgoing) -> Published:
+        # краткое описание в WordPress это HTML, а у нас обычный текст
         return self._adapter.publish(ArticlePayload(key=item.key, slug=item.slug, title=item.title, html=item.body,
+                                                    excerpt=html.escape(item.description.strip(), quote=False),
                                                     images=item.images, markdown=item.markdown,
                                                     section_id=self._section_id))
 

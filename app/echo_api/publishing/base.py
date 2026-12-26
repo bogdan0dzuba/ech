@@ -157,7 +157,7 @@ class Outgoing:
     published_on: str    # ГГГГ-ММ-ДД (Тильде нужна дата записи)
     article_url: str = ""  # канал: адрес статьи на сайте без меток
     content_sha256: str = ""  # sha256 согласованного текста body (hex); Тильда сверяет его с sha256(html) перед входом в браузер
-    description: str = ""  # описание статьи (meta_description): канал «репозиторий сайта» пишет его во frontmatter
+    description: str = ""  # описание статьи (meta_description): «репозиторий сайта» пишет его во frontmatter, WordPress в краткое описание
     repo_round: int = 0  # раунд PR канала «репозиторий сайта» (решение 131): растет только по решению человека
     images: tuple = ()   # Image: картинки версии (site или обложка для tg); адаптер без `supports_media` их не получает, публикатор не вызывает
     markdown: str = ""   # текст статьи после front matter, как в файле (только канал site)

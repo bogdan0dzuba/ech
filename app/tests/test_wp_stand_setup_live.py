@@ -22,15 +22,15 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from sqlalchemy import select, update
-from test_publisher import make_client
+from test_publisher import make_client, new_article, pub
 from test_site_setup import ALL, UIN, SiteWorld, begin, codes, go, make, ops
-from test_wp_stand_live import LIVE, STAND, _ctx, connect_author, factory, live_requirements, pw  # noqa: F401
+from test_wp_stand_live import LIVE, STAND, _ctx, connect_author, factory, live_requirements, pw, run_publisher  # noqa: F401
 
 from echo_api import improve_wp, page_improve, site_probe
 from echo_api import site_edit as se
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
-from echo_api.models import AppUser, Membership, PageImprove, PageWatch, PageWatchPage, Site, SiteEdit, now
+from echo_api.models import AppUser, Article, Membership, PageImprove, PageWatch, PageWatchPage, Site, SiteEdit, now
 from echo_api.publishing import base, live_page
 from echo_api.publishing.wordpress import EditError, WordPressCredentials
 
@@ -780,3 +780,18 @@ def test_our_post_gets_a_description_only_when_the_page_has_none(plugin, tmp_pat
     assert shown(ours) == [text]
     php("deactivate_plugins('echo-ai-connect/echo-ai-connect.php');")
     assert shown(ours) == []
+
+
+def test_article_of_the_publisher_reaches_search_with_its_description(db, plugin):
+    """Замечание 59 целиком: настоящий публикатор, доступ от кнопки «Разрешить», живая страница."""
+    creds = creds_of(allow()[1])
+    cid = make_client(db, slug="desc-" + uuid.uuid4().hex[:8], site=STAND)
+    wpc.connect(db, wpc.Checker(factory), cid, None, STAND, creds.username, creds.app_password, limit=False)
+    aid = new_article(db, cid, slug="e2e-" + uuid.uuid4().hex[:10])
+    text = 'Тег <title> & "заголовок": размер <5 слов'
+    db.get(Article, aid).meta_description = text
+    db.commit()
+    run_publisher()
+    row = pub(db, aid)
+    assert row.status == "published", (row.status, row.last_reason)
+    assert shown(int(row.external_id)) == [text]

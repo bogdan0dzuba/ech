@@ -313,7 +313,9 @@ def site_of(db: Session, client_id) -> Site | None:
 
 
 def enabled(db: Session, site_id) -> bool:
-    return bool(db.scalar(select(SiteEditSetting.enabled).where(SiteEditSetting.site_id == site_id)))
+    row = db.execute(select(SiteEditSetting.enabled, SiteEditSetting.client_id, SiteEditSetting.changed_by)
+                     .where(SiteEditSetting.site_id == site_id)).first()
+    return row is not None and row.enabled and not client_seat.suspended(db, row.client_id, row.changed_by)
 
 
 def _access_row(db: Session, client_id, site: Site):

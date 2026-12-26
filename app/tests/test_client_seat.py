@@ -15,8 +15,13 @@ from sqlalchemy import select, text
 from test_admin_ai_keys import staff_user
 from test_client_invites import URL, actions, boss, box, email_login, invite  # noqa: F401
 from test_project_handoff import project, uid
+from test_publisher import T0
+from test_service_package import make_pkg
+from test_work_access import pay
 
-from echo_api import access, client_delete, client_seat, page_edit, page_merge, site_edit
+from echo_api import access, articles_routes, client_delete, client_seat, page_edit, page_merge, site_edit
+from echo_api import service_activation as sa
+from echo_api import service_package as sp
 from echo_api import yandex_oauth as y
 from echo_api.config import get_settings
 from echo_api.main import app
@@ -28,6 +33,7 @@ from echo_api.models import (
     DeletionRequest,
     Membership,
     PageEditSetting,
+    ServicePlan,
     Site,
     SiteEditSetting,
     now,
@@ -378,6 +384,112 @@ def test_auto_accept_is_the_clients_choice(pair):
     assert shop.put("/api/articles/auto-accept", json={"enabled": True}, headers=H).status_code == 409  # нет тарифа
 
 
+@pytest.fixture
+def paid(pair, db, monkeypatch):
+    """Оплаченный тариф, сотруднику открыт раздел «Тарифы и автопубликация»."""
+    olga, shop = pair
+    monkeypatch.setattr(sp, "today", lambda: T0.date())
+    monkeypatch.setattr(articles_routes, "now", lambda: T0)
+    client = db.get(Client, olga.cid)
+    make_pkg(db, client, T0.date().replace(day=1), apm=30, term=1)
+    pay(db, client)
+    db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) VALUES (:u, 'service_packages', now())"),
+               {"u": uid(db, "olga")})
+    db.commit()
+    url = f"/api/admin/clients/{olga.cid}/service-activation"
+
+    def switch(on):
+        v = olga.get(url).json()
+        return olga.put(url, headers=H, json={"site_id": v["site_id"], "package_id": v["package_id"], "enabled": on,
+                                              "site_url": v["sites"][0]["url"]})
+    switch.view = lambda: olga.get(url).json()
+    return olga, shop, switch
+
+
+AUTO = "/api/articles/auto-accept"
+
+
+def auto(c, on=None):
+    r = c.get(AUTO) if on is None else c.put(AUTO, json={"enabled": on}, headers=H)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@pytest.mark.parametrize("by_client", [True, False])
+def test_release_without_consent_is_turned_on_only_by_the_client(paid, db, by_client):
+    """Кто бы ни выключил автоматический выход, после входа клиента включает его он, а не сотрудник в карточке."""
+    olga, shop, switch = paid
+    assert auto(shop)["enabled"] is True and switch.view()["client_decides"] is False
+    if by_client:
+        auto(shop, False)
+    else:
+        assert switch(False).status_code == 200
+    assert auto(shop) == {"enabled": False, "turned_off": True, "can_enable": True}
+    assert switch.view()["client_decides"] is True
+    r = switch(True)
+    assert (r.status_code, r.json()["error"]) == (403, "client_decides")
+    assert auto(shop)["enabled"] is False
+    assert auto(shop, True)["enabled"] is True
+
+
+def test_new_plan_does_not_turn_the_release_on_for_the_client(paid, db):
+    olga, shop, switch = paid
+    auto(shop, False)
+    v = switch.view()
+    plan = ServicePlan(title="Другой", articles_per_month=20, term_months=1, price_minor=100)
+    db.add(plan)
+    db.commit()
+    body = {"plan_id": str(plan.id), "expected_package_id": v["package_id"], "started_on": T0.date().isoformat(),
+            "auto_publish": {"site_id": v["site_id"], "site_url": v["sites"][0]["url"]}}
+    r = olga.put(f"/api/admin/clients/{olga.cid}/service-package", json=body, headers=H)
+    assert (r.status_code, r.json()["error"]) == (403, "client_decides")
+    assert switch.view()["package_id"] == v["package_id"] and auto(shop)["enabled"] is False
+
+
+def test_staff_confirms_the_new_address_and_the_client_turns_on(paid, db):
+    _, shop, switch = paid
+    auto(shop, False)
+    db.execute(text("UPDATE site SET url = 'https://new.example'"))
+    db.commit()
+    view = switch.view()
+    assert (view["site_changed"], view["client_decides"], auto(shop)["can_enable"]) == (True, True, False)
+    assert switch(True).status_code == 403
+    assert switch(False).status_code == 200
+    assert switch.view()["site_changed"] is False and auto(shop, True)["enabled"] is True
+
+
+def test_staff_checks_the_new_address_while_nobody_turned_the_release_off(paid, db):
+    """Режим не выключали, его остановила смена адреса: сверка остается за сотрудником и после входа клиента."""
+    olga, shop, switch = paid
+    db.add(AuditLog(client_id=olga.cid, actor_role="client", action=sa.ADDRESS_CHANGED, object_id="", detail={}))
+    db.commit()
+    view = switch.view()
+    assert (view["enabled"], view["site_changed"], view["client_decides"]) == (False, True, False)
+    assert switch(True).status_code == 200 and auto(shop)["enabled"] is True
+
+
+def test_closed_login_returns_the_release_to_staff(paid, db):
+    olga, shop, switch = paid
+    auto(shop, False)
+    assert olga.delete(path(olga.cid, person(db).id), headers=H).status_code == 200
+    assert switch.view()["client_decides"] is False and switch(True).status_code == 200
+
+
+def test_release_switch_while_the_login_is_being_closed(paid, db, monkeypatch):
+    olga, shop, _ = paid
+    auto(shop, False)
+    cid, who, lock, closed = olga.cid, person(db).id, articles_routes.content.lock_client, []
+
+    def late(*args):
+        if not closed:
+            closed.append(olga.delete(path(cid, who), headers=H).status_code)
+        return lock(*args)
+
+    monkeypatch.setattr(articles_routes.content, "lock_client", late)
+    r = shop.put(AUTO, json={"enabled": True}, headers=H)
+    assert closed == [200] and (r.status_code, r.json()["error"]) == (403, "owner_only")
+
+
 @pytest.mark.parametrize("method,url", [
     ("put", "/api/site"), ("post", "/api/connections/yandex/start"), ("post", "/api/publishing/pause"),
     ("post", "/api/access-link"), ("post", "/api/strategy/approve"), ("post", "/api/site/off"),
@@ -418,16 +530,22 @@ def test_permission_lives_while_the_person_may_give_it(pair, db):
 
 @pytest.mark.parametrize("by_client", [True, False])
 def test_closed_login_takes_back_the_post_edit_permission(pair, db, by_client):
-    """Правка записей Echo AI: снимаем то, что разрешил клиент, разрешение ведущего сотрудника остается."""
+    """Снимаем то, что разрешил клиент, разрешения ведущего сотрудника остаются. Новый вход снятое не возвращает."""
     olga, _ = pair
     site = db.scalar(select(Site).where(Site.client_id == olga.cid))
-    who = person(db).id
-    db.add(SiteEditSetting(site_id=site.id, client_id=olga.cid, enabled=True, changed_at=now(),
-                           changed_by=who if by_client else uid(db, "olga")))
+    cid, sid, who = olga.cid, site.id, person(db).id
+    giver = who if by_client else uid(db, "olga")
+    db.add_all([SiteEditSetting(site_id=sid, client_id=cid, enabled=True, changed_at=now(), changed_by=giver,
+                                old_version=site_edit.OLD_VERSION, old_by=giver, old_at=now()),
+                PageEditSetting(site_id=sid, client_id=cid, enabled=True, changed_at=now(), changed_by=giver,
+                                version=page_edit.PERMISSION_VERSION, merge_version=page_merge.PERMISSION_VERSION,
+                                merge_at=now(), merge_by=giver)])
     db.commit()
-    assert olga.delete(path(olga.cid, who), headers=H).status_code == 200
-    db.expire_all()
-    assert site_edit.enabled(db, site.id) is not by_client
+    for step in (lambda: olga.delete(path(cid, who), headers=H), lambda: give(olga, cid)):
+        assert step().status_code in (200, 201)
+        db.expire_all()
+        assert {site_edit.enabled(db, sid), site_edit.old_allowed(db, sid), page_edit.staff_allowed(db, sid),
+                page_merge.enabled(db, sid)} == {not by_client}
 
 
 def test_closed_login_ends_every_permission_for_good(pair, db):
@@ -504,6 +622,35 @@ def test_disabled_account_does_not_hold_decisions(pair, db):
     assert olga.get("/api/me").json()["decides"] is True
     assert card(olga, olga.cid)["disabled"] is True
     assert not client_seat.may_consent(db, olga.cid, person(db).id)
+
+
+def test_disabled_account_suspends_the_post_edit_permission(pair, db):
+    olga, _ = pair
+    site = db.scalar(select(Site).where(Site.client_id == olga.cid))
+    db.add(SiteEditSetting(site_id=site.id, client_id=olga.cid, enabled=True, changed_at=now(),
+                           changed_by=person(db).id))
+    db.commit()
+    for moment, works in (("now()", False), ("NULL", True)):
+        db.execute(text(f"UPDATE app_user SET disabled_at = {moment} WHERE email = :e"), {"e": MAIL})
+        db.commit()
+        assert site_edit.enabled(db, site.id) is works
+
+
+def test_person_invited_to_the_team_gets_no_client_seat(olga, listed, db):
+    """Человека успели позвать и в администраторы: приглашение клиента места ему не дает."""
+    grant_id = give(olga, olga.cid).json()["invite_id"]
+    user = AppUser(email=MAIL, display_name="Анна", platform_role="client")
+    db.add_all([user, AccessGrant(kind="admin_invite", identity=access.identity_lenient(MAIL), label=MAIL,
+                                  expires_at=now() + timedelta(days=1))])
+    db.commit()
+    grant = db.get(AccessGrant, uuid.UUID(grant_id))
+    client_seat.lock(db, olga.cid)
+    assert client_seat.take(db, user, grant, created=False) is False
+    db.rollback()
+    db.execute(text("DELETE FROM access_grant WHERE kind = 'admin_invite'"))
+    db.commit()
+    client_seat.lock(db, olga.cid)
+    assert client_seat.take(db, user, grant, created=False) is True
 
 
 def test_handoff_keeps_the_client(pair, boss, hire, db):  # noqa: F811

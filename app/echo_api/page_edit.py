@@ -473,6 +473,19 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
     db.commit()
 
 
+def on_login_closed(db: Session, client_id, person_id, user_id) -> None:
+    """Клиенту закрыли вход в кабинет, который ведет сотрудник (client_seat): согласия, которое он дал кнопкой, больше
+    нет, и новый вход его не вернет. Правку, включенную подключением сайта, это не трогает. Без commit."""
+    site = site_of(db, client_id)
+    if site is None:
+        return
+    _lock(db, site.id)
+    row = db.get(PageEditSetting, site.id, populate_existing=True)
+    if row is not None and row.enabled and row.changed_by == person_id:
+        row.changed_by = None
+        _audit(db, client_id, user_id, "permission", version=row.version, reason="login_closed")
+
+
 def _drop_proposed(db: Session, site_id, reason: str) -> None:
     db.execute(update(PageEdit).where(PageEdit.site_id == site_id, or_(PageEdit.status == "proposed", _queued()))
                .values(status="rejected", error=reason, next_at=None, approved_at=None))

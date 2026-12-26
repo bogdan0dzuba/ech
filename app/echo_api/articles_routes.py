@@ -393,7 +393,7 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
 
 
 def _auto_accept(db: Session, client_id) -> dict:
-    """turned_off: режим выключен явно, без клиента статьи не выйдут. can_enable: включить может сам владелец проекта.
+    """turned_off: режим выключен явно, без клиента статьи не выйдут. can_enable: включить можно в самом кабинете.
     Все false: не хватает условий или решает сотрудник, сейчас статьи согласует клиент."""
     row = db.get(service_activation.ServiceActivation, client_id, populate_existing=True)
     return {"enabled": service_publication.releases(db, client_id, now()),
@@ -414,13 +414,14 @@ class AutoAccept(BaseModel):
 
 @router.put("/auto-accept")
 def put_auto_accept(body: AutoAccept, cur: Current = Depends(decider), db: Session = Depends(get_db)):
-    """Тот, кто согласует статьи (client_seat), берет их на себя или отдает системе. Выключенное сотрудником он включить
-    не может. Уже начатую отправку выключение не отменяет."""
+    """Тот, кто согласует статьи (client_seat), берет их на себя или отдает системе. Выключенное сотрудником включит
+    только клиент, вошедший в кабинет сотрудника. Уже начатую отправку выключение не отменяет."""
     # строка человека первой: журнал ссылается на нее, порядок общий (db_locks). Только KEY SHARE: решение по статье
     # держит блокировку клиента и тоже пишет журнал с этим человеком
     person_first(db, cur.user.id)
     content.lock_client(db, cur.client.id)
     db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update())
+    decider(cur, db)  # пока ждали строку, клиент мог войти или ему закрыли вход (client_seat)
     state = _auto_accept(db, cur.client.id)
     if body.enabled and not state["enabled"] and not state["can_enable"]:
         return _error("auto_accept_unavailable", 409)

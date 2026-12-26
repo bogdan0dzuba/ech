@@ -4156,6 +4156,8 @@ export interface ServiceActivation {
   by_default?: boolean;
   /** Сайт переехал из проекта, где статьи согласовал клиент: в новом режим еще не включали. */
   earlier_client?: boolean;
+  /** Режим выключен, а клиент вошел в кабинет: включить может только он. */
+  client_decides?: boolean;
   /** Адрес сайта сменили: режим ждет сверки сотрудником. */
   site_changed?: boolean;
   eligible: boolean;

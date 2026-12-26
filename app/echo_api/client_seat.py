@@ -69,6 +69,13 @@ def may_consent(db: Session, client_id, user_id) -> bool:
         (Membership.role == "owner") | and_(IS_SEAT, AppUser.disabled_at.is_(None)))) is not None
 
 
+def suspended(db: Session, client_id, user_id) -> bool:
+    """Разрешение дал вошедший клиент, а его аккаунт отключен: пока это так, разрешение не действует."""
+    return db.scalar(select(Membership.user_id).join(AppUser, AppUser.id == Membership.user_id).where(
+        Membership.client_id == client_id, Membership.user_id == user_id, IS_SEAT,
+        AppUser.disabled_at.is_not(None))) is not None
+
+
 # ---------- приглашение ----------
 
 def owned(db: Session, client_id) -> bool:
@@ -192,9 +199,10 @@ def close(db: Session, actor: AppUser, client_id, user_id) -> bool:
         return False
     db.delete(seat)
     db.flush()
-    from echo_api import page_merge, site_edit  # они берут правила отсюда: импорт на месте, без цикла
+    from echo_api import page_edit, page_merge, site_edit  # они берут правила отсюда: импорт на месте, без цикла
 
     site_edit.on_login_closed(db, client_id, user_id, actor.id)
+    page_edit.on_login_closed(db, client_id, user_id, actor.id)
     page_merge.on_login_closed(db, client_id, user_id, actor.id)
     access.audit(db, actor, "client.login_closed", client_id, user_id=str(user_id))
     db.add(AuditLog(client_id=client_id, actor_user_id=actor.id, actor_role="admin", action="client.login_closed",

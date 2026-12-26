@@ -35,6 +35,7 @@ describe("Обслуживание сайта", () => {
     ["site_not_found", "Сайт у этого клиента не подключен."],
     ["publishing_paused", "Публикации стоят на паузе. Сначала снимите паузу."],
     ["package_ended", "Срок тарифа закончился. Назначьте действующий пакет."],
+    ["client_decides", "Клиент вошел в кабинет: включить автопубликацию может только он, в «Статьях»."],
     ["site_changed", "Адрес сайта изменился. Проверьте адрес, затем выключите и снова включите автопубликацию."],
     ["package_changed", "Тариф уже изменен другим сотрудником. Обновите карточку."],
     ["assignment_changed", "Тариф уже изменен другим сотрудником. Обновите карточку."],
@@ -153,5 +154,18 @@ describe("Обслуживание сайта", () => {
     panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s1", sites: [activation.sites[0]], by_default: true, site_changed: true }) });
     expect(await screen.findByText("Адрес сайта изменился. Проверьте адрес и включите автопубликацию.")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Включить автопубликацию" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("клиент вошел в кабинет: выключенную автопубликацию включает он, сотруднику кнопки нет", async () => {
+    panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s1", client_decides: true }) });
+    expect(await screen.findByText(/Включить автопубликацию может только он, в «Статьях»/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /втопубликацию|Подтвердить адрес/ })).toBeNull();
+  });
+
+  it("клиент вошел, а адрес сменили: сотрудник подтверждает адрес, режим остается выключенным", async () => {
+    const api = panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, sites: [activation.sites[0]], site_id: "s1", client_decides: true, site_changed: true }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Подтвердить адрес сайта" }));
+    expect(api.setServiceActivation).toHaveBeenCalledWith("c1", { site_id: "s1", site_url: "https://one.example", package_id: "k1", enabled: false });
+    expect(await screen.findByText("Адрес подтвержден.")).toBeTruthy();
   });
 });

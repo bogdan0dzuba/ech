@@ -54,6 +54,7 @@ def _view(db, cid):
     return {"site_id": str(site.id) if site else None, "package_id": str(pkg.id) if pkg else None,
             "sites": [{"id": str(s.id), "url": s.url} for s in sites], "enabled": enabled,
             "by_default": activation is None and not earlier, "earlier_client": earlier,
+            "client_decides": not enabled and sa.client_decides(db, db.get(Client, cid)),
             "site_changed": changed, "eligible": reason is None, "reason": reason}
 
 
@@ -80,6 +81,8 @@ def put_activation(client_id: str, body: ActivationBody, admin: Admin = Depends(
     if body.enabled and existing and existing.enabled and existing.site_url != site.url:
         raise HTTPException(409, "site_changed")
     if body.enabled:
+        if sa.client_decides(db, client):
+            raise HTTPException(403, "client_decides")
         reason = sa.eligibility(db, client.id, site.id, pkg.id, sp.today(), lock=True)
         if reason:
             raise HTTPException(409, reason)
@@ -149,6 +152,8 @@ def assign_package(client_id: str, body: PackageBody, admin: Admin = Depends(req
                 Site.id == body.auto_publish.site_id, Site.client_id == client.id).with_for_update())
             if site is None or site.url != body.auto_publish.site_url:
                 raise HTTPException(409, "assignment_changed")
+            if sa.client_decides(db, client):
+                raise HTTPException(403, "client_decides")
             activation = db.get(sa.ServiceActivation, client.id)
             if activation and activation.enabled and sa.site_changed(db, client.id, site):
                 raise HTTPException(409, "site_changed")

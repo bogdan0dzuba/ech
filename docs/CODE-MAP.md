@@ -141,7 +141,7 @@
 Деньги компании: выписки, ДДС, оплаты клиентов, затраты и прибыльность.
 
 - Сервер: `finance/` `finance_routes`
-- Кабинет: `admin/Business*` `admin/LeadCredit*` `admin/Ledger*` `admin/ledger*` `admin/Organizations*` `admin/Payments*` `admin/payments*` `admin/Profitability*` `admin/profitability*`
+- Кабинет: `admin/Business*` `admin/LeadCredit*` `admin/FinanceView*` `admin/Ledger*` `admin/ledger*` `admin/Organizations*` `admin/Payments*` `admin/payments*` `admin/Profitability*` `admin/profitability*`
 - Документы: `ADMIN.md`
 - Тесты сервера: `cd app && pytest -q tests/test_finance_*.py tests/test_payment_monthly_reference.py tests/test_site_costs.py tests/test_lead_credit.py`
-- Тесты кабинета: `cd web && npx vitest run src/admin/Business src/admin/LeadCredit src/admin/Ledger src/admin/ledger src/admin/Organizations src/admin/Payments src/admin/payments src/admin/Profitability src/admin/profitability`
+- Тесты кабинета: `cd web && npx vitest run src/admin/Business src/admin/LeadCredit src/admin/FinanceView src/admin/Ledger src/admin/ledger src/admin/Organizations src/admin/Payments src/admin/payments src/admin/Profitability src/admin/profitability`

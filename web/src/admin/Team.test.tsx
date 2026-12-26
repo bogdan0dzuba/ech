@@ -300,6 +300,13 @@ describe("экран «Команда»: доступы", () => {
     await show(api);
     await userEvent.click(bar("anna.sidorova").getByRole("checkbox", { name: "Тарифы и автопубликация" }));
     await waitFor(() => expect(api.setAdminSections).toHaveBeenCalledWith("u2", ["clients", "articles", "service_packages"]));
+    expect(bar("anna.sidorova").queryByText(/без них назначить тариф негде/)).toBeNull();
+  });
+
+  it("тарифы без «Клиентов»: предупреждение у галочки, у остальных его нет", async () => {
+    await show(makeApi({ listAdmins: vi.fn().mockResolvedValue({ items: [boss, { ...anna, sections: ["service_packages"] }, maksim], invites: [], catalog, fresh_until: FUTURE() }) }));
+    expect(bar("anna.sidorova").getByText("Откройте и «Клиенты»: без них назначить тариф негде.")).toBeTruthy();
+    expect(screen.getAllByText(/без них назначить тариф негде/)).toHaveLength(1);
   });
 
   it("включение раздела отправляет весь набор в порядке каталога и показывает ответ сервера", async () => {

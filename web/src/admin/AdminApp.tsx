@@ -18,6 +18,7 @@ import SalesAudit from "./SalesAudit";
 import VkKey from "./VkKey";
 import NotifyBot from "./NotifyBot";
 import FinanceClients from "./FinanceClients";
+import { FINANCE_VIEW_PATH, FinanceViewAccount, FinanceViewProfit } from "./FinanceView";
 import FinanceMore, { FINANCE_MORE, FINANCE_MORE_PATH } from "./FinanceMore";
 import Payments, { Reconciliation } from "./Payments";
 import { Tariffs } from "./ServicePackage";
@@ -90,10 +91,13 @@ const FINANCE_TABS = [
   { to: "/admin/finance/tariffs", label: "Тарифы" },
 ];
 
-/** «Финансы» с вкладками. Без раздела «finance» открыт только список тарифов, если его разрешено менять. Данные решает сервер на каждом запросе. */
+/** «Финансы» с вкладками. Без раздела «finance» открыты только просмотр прибыли и счета и список тарифов, у кого есть на них право. Данные решает сервер на каждом запросе. */
 function Finance() {
   const me = useMe();
   const path = useLocation().pathname;
+  // у просмотра свои заголовок, вкладки и месяц
+  if (path === FINANCE_VIEW_PATH || path.startsWith(`${FINANCE_VIEW_PATH}/`))
+    return hasSection(me, "finance") || hasSection(me, "finance_view") ? <Outlet /> : <SectionClosedNotice />;
   if (!hasSection(me, "finance"))
     return canEditTariffs(me) && /^\/admin\/finance\/tariffs\/?$/.test(path) ? (
       <div className="stack-lg">
@@ -211,6 +215,8 @@ export default function AdminApp() {
         <Route path="lead-credit" element={<Gate section="leads"><Gate section="clients"><LeadCredit /></Gate></Gate>} />
         <Route path="payments/*" element={<Payments />} />
         <Route path="reconciliation" element={<Reconciliation />} />
+        <Route path="view" element={<FinanceViewProfit />} />
+        <Route path="view/account" element={<FinanceViewAccount />} />
         <Route path="tariffs" element={<Tariffs />} />
         <Route path="*" element={<Navigate to="/admin/finance" replace />} />
       </Route>

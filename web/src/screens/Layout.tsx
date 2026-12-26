@@ -108,6 +108,7 @@ export const WORK_NAV: NavItem[] = [
 export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
+  { to: "/admin/finance/view", label: "Финансы", icon: ICONS.money, section: "finance_view", unless: "finance" },
   // у кого открыты «Финансы», тарифы видит там отдельной вкладкой
   { to: "/admin/finance/tariffs", label: "Тарифы", icon: ICONS.money, section: "tariffs", unless: "finance" },
   { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
@@ -149,7 +150,7 @@ function ClientNav({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 const ADMIN_GROUPS = [
-  { name: "Управление", paths: ["/admin/clients", "/admin/finance/tariffs"] },
+  { name: "Управление", paths: ["/admin/clients", "/admin/finance/view", "/admin/finance/tariffs"] },
   { name: "Продажи", paths: ["/admin/site-audit", "/admin/leads"] },
   { name: "Система", paths: ["/admin/finance", "/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
 ];

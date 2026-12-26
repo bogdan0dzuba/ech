@@ -2,7 +2,7 @@
 
 Назначение: Деньги компании: выписки, ДДС, оплаты клиентов, затраты и прибыльность.
 Сервер: `finance/` `finance_routes`
-Кабинет: `admin/Business*` `admin/LeadCredit*` `admin/Ledger*` `admin/ledger*` `admin/Organizations*` `admin/Payments*` `admin/payments*` `admin/Profitability*` `admin/profitability*`
+Кабинет: `admin/Business*` `admin/LeadCredit*` `admin/FinanceView*` `admin/Ledger*` `admin/ledger*` `admin/Organizations*` `admin/Payments*` `admin/payments*` `admin/Profitability*` `admin/profitability*`
 Документы: `ADMIN.md`
 Тесты: `test_finance_*` `test_payment_monthly_reference` `test_site_costs` `test_lead_credit`
 

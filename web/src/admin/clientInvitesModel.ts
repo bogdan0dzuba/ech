@@ -150,7 +150,7 @@ export function mailShort(status: ClientInviteMailStatus | null): { label: strin
 export const ERROR_TEXT: Record<string, string> = {
   prepared_client_required: "Выберите карточку клиента с оплаченным тарифом.",
   paid_plan_required: "Назначьте действующий платный тариф.",
-  payment_required: "Нужны действующий платный тариф и оплата текущего периода. Проверьте карточку и раздел «Финансы».",
+  payment_required: "Нужны действующий платный тариф и оплата текущего периода. Оплату отмечает сотрудник с доступом к финансам.",
   client_unavailable: "Карточка занята, уже приглашена или недоступна. Обновите список.",
   mode_changed: "Изменился порядок регистрации. Обновите страницу.",
   signup_closed: "Сейчас выдавать приглашения может только суперадмин.",

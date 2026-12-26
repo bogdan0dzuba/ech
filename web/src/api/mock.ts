@@ -441,6 +441,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "service_packages", label: "Тарифы и автопубликация", hint: "Назначить клиенту тариф, продлить, приостановить, снять. Вместе с разделом «Клиенты». Цены видны, суммы оплат и расходы нет", default_for_admin: false, grantable: true },
   { key: "tariffs", label: "Создание тарифов", hint: "Список тарифов: добавить, изменить цену и условия, убрать в архив", default_for_admin: false, grantable: true },
   { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
+  { key: "finance_view", label: "Прибыль и счет Echo AI", hint: "Прибыль по клиентам и движение по счету Echo AI, только просмотр. Видны расходы и вывод владельцу", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
   { key: "leads", label: "Заявки аудита", hint: "Контакты бесплатного аудита: показ, статус, удаление", default_for_admin: false, grantable: true },
@@ -4424,6 +4425,23 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         grouping_until: DEMO_TODAY + "T12:00:00+03:00", by_articles: byArticles,
         organizations: [], sites, entries: [], transactions: [], subscription_minor: null,
         allocated_minor: null, direct_minor: null };
+    },
+    async getFinanceViewProfit(month) {
+      needSuper();
+      const row = (id: string, name: string, accrued: number | null, cost: number | null) => ({ id, name, site_url: `https://${id}.example`, accrued_minor: accrued,
+        accrual_state: accrued === null ? "price_missing" as const : "estimated" as const, cost_minor: cost,
+        profit_minor: accrued === null || cost === null ? null : accrued - cost, cost_incomplete: false });
+      const rows = [row("c3", "Пекарня (демо)", 2_400_000, 2_700_000), row("c2", "ВентПром (демо)", 3_600_000, 1_800_000), row("c4", "Цветы (демо)", 3_000_000, null)];
+      return { month, today: DEMO_TODAY, through: DEMO_TODAY, rows, accrued: { amount_minor: 9_000_000, known: 3 }, cost: { amount_minor: 4_500_000, known: 2, incomplete: 0 },
+        profit: { amount_minor: 1_500_000, known: 2, accrued_minor: 6_000_000 }, shared_minor: 1_200_000, shared_incomplete: false };
+    },
+    async getFinanceViewAccount(month) {
+      needSuper();
+      const line = (day: string | null, direction: "in" | "out", amount: number, title: string, category: string | null) =>
+        ({ day: day && `${month}-${day}`, direction, amount_minor: amount, title, category });
+      return { month, today: DEMO_TODAY, account: { name: "ECHO AI, …4821", currency: "RUB", read_at: DEMO_TODAY + "T12:00:00+03:00" }, complete: true, foreign_rows: 0, mismatch: false,
+        opening: { amount_minor: 5_400_000, reason: null }, closing: { amount_minor: 6_700_000, reason: null }, in_minor: 3_600_000, out_minor: 2_300_000,
+        lines: [line("07", "out", 500_000, "Не размечено", null), line("05", "in", 3_600_000, "ВентПром (демо)", "Оплата от клиента"), line("02", "out", 800_000, "ООО Хостинг (демо)", "Хостинг и домены"), line(null, "out", 1_000_000, "Вывод владельцу", null)] };
     },
     async recordSiteCost() { throw new ApiRequestError("demo_only", 409); },
     async voidSiteCost() { throw new ApiRequestError("demo_only", 409); },

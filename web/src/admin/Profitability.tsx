@@ -17,7 +17,8 @@ const state: Record<CostEntry["state"], string> = {
   document: "По документу", matched: "Сверено с выпиской", void: "Аннулировано",
   conflict: "Расхождение с выпиской, исключено", probe: "Подтвержденный замер",
 };
-const reason: Record<ProfitSite["accrual_state"], string> = {
+/** Почему начисления нет или откуда оно. */
+export const ACCRUAL_REASON: Record<ProfitSite["accrual_state"], string> = {
   changed: "Менялись условия или неполна история статуса", paused: "Обслуживание остановлено",
   internal: "Внутренний проект", no_package: "Нет действующего пакета",
   unissued: "Доступ к новому домену не выдан",
@@ -75,11 +76,11 @@ function AmountsTable({ report, rows, companies = false }: {
                   </details>
                 </> : <>
                   <strong>{siteLabel(s)}</strong>
-                  {s.accrued_minor === null && <div className="xs muted">{reason[s.accrual_state]}</div>}
+                  {s.accrued_minor === null && <div className="xs muted">{ACCRUAL_REASON[s.accrual_state]}</div>}
                 </>}
                 <details className="xs muted">
                   <summary>Из чего сложилось</summary>
-                  {!("site_ids" in s) && <div>{reason[s.accrual_state]}</div>}
+                  {!("site_ids" in s) && <div>{ACCRUAL_REASON[s.accrual_state]}</div>}
                   {!("site_ids" in s) && s.organization_state !== "internal" &&
                     <div>{s.organization_state === "linked" ? labels.get(s.organization_id ?? "") : separateReason[s.organization_state]}</div>}
                   <div>Подготовлено статей: {s.articles}</div>

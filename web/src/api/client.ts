@@ -4599,6 +4599,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     createOrganization: (label) => must("POST", "/api/admin/finance/organizations", { label }),
     setOrganization: (id, body) => must("PUT", "/api/admin/finance/organizations/projects/" + encodeURIComponent(id), body),
     getProfitability: (month, byArticles) => must("GET", "/api/admin/finance/profitability?month=" + encodeURIComponent(month) + "&by_articles=" + byArticles),
+    getFinanceViewProfit: (month) => must("GET", "/api/admin/finance/view/profit?month=" + encodeURIComponent(month)),
+    getFinanceViewAccount: (month) => must("GET", "/api/admin/finance/view/account?month=" + encodeURIComponent(month)),
     recordSiteCost: (body) => must("POST", "/api/admin/finance/costs", body),
     voidSiteCost: (id) => must("POST", "/api/admin/finance/costs/" + encodeURIComponent(id) + "/void", {}),
     listLeadAttribution: () => must("GET", "/api/admin/finance/lead-credit"),

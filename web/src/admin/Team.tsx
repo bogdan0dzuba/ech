@@ -433,6 +433,9 @@ export default function Team() {
                                 {sec.hint}
                               </span>
                             )}
+                            {sec.key === "service_packages" && u.sections.includes(sec.key) && !u.sections.includes("clients") && (
+                              <span className="field-note warn" role="status">Откройте и «Клиенты»: без них назначить тариф негде.</span>
+                            )}
                           </span>
                         </label>
                       ))}

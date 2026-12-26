@@ -181,6 +181,9 @@ def test_exception_is_set_by_who_assigns_tariffs(web, db, gw):
     plain = staff_user(gw, db, "4004", "anna", sections=("clients",))
     r = plain.put(path, json=body, headers=H)
     assert (r.status_code, r.json()) == (403, {"error": "section_closed"})
+    author = staff_user(gw, db, "6006", "pavel", sections=("clients", "tariffs"))  # справочник это не назначение
+    r = author.put(path, json=body, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "section_closed"})
     manager = staff_user(gw, db, "5005", "oleg", sections=("clients", "service_packages"))
     assert manager.put(path, json=body, headers=H).status_code == 200
     assert plain.put(path, json={"month_articles": None}, headers=H).status_code == 200

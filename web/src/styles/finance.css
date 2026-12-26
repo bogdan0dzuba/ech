@@ -23,7 +23,7 @@
   .v10-shell table.t td.fin-act { text-align: left; }
 }
 .fin-tabs + .stack-lg > .page-head:has(> div > h2.sr-only:only-child) { display: contents; }
-@media (max-width: 520px) { .v10-shell .fin-tabs a { padding-inline: 8px; } .v10-shell .fin-tabs { justify-content: space-between; } }
+@media (max-width: 520px) { .v10-shell .fin-tabs a { padding-inline: 8px; } .v10-shell .fin-tabs { flex-wrap: wrap; } }
 .v10-shell .fin-edit { color: var(--accent); }
 .v10-shell .fin-more-list { padding: 0; list-style: none; }
 
@@ -41,7 +41,7 @@
 .fin-view-bar { display: inline-block; vertical-align: middle; width: 90px; height: 6px; margin-right: 10px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .fin-view-bar i { display: block; height: 100%; background: var(--accent); }
 .fin-view-bar.fin-minus i { background: var(--crit); }
-.fin-line .fin-view-month { width: 190px; }
+.fin-view-month.input { width: 190px; }
 .fin-view-lines { padding: 0; list-style: none; }
 .fin-view-lines li { display: grid; grid-template-columns: 56px minmax(0, 1.5fr) minmax(0, 1fr) 130px; gap: 4px 16px; align-items: baseline; padding: 12px var(--card-x); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .fin-view-lines li:first-child { border-top: 0; }

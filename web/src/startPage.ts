@@ -22,7 +22,7 @@ interface Item extends StartPage {
 /** Порядок первых шести задает страницу по правам, когда человек не выбирал. */
 const ITEMS: Item[] = [
   { key: "clients", label: "Клиенты", to: "/admin/clients", section: "clients" },
-  { key: "finance", label: "Финансы", to: "/admin/finance", section: "finance" },
+  { key: "finance", label: "Финансы", to: "/admin/finance/view", section: "finance" },
   { key: "profit", label: "Прибыль по клиентам", to: "/admin/finance/view", section: "finance_view", unless: "finance" },
   { key: "receipts", label: "Поступления", to: "/admin/finance/receipts", section: "receipts", unless: "finance" },
   { key: "leads", label: "Заявки аудита", to: "/admin/leads", section: "leads" },

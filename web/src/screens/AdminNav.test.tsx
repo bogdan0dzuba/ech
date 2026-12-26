@@ -100,18 +100,18 @@ describe("меню управления (Issue #1671)", () => {
     }
   });
 
-  it("«Финансы» совладельца ведут на просмотр, с полным правом на оплаты", async () => {
+  it("«Финансы» совладельца ведут на просмотр, с полным правом тоже", async () => {
     const to = () => manage().find((x) => x.textContent === "Финансы")?.getAttribute("href");
     await show("admin", ["finance_view"], undefined, "/admin/clients");
     expect(to()).toBe("/admin/finance/view");
     cleanup();
     await show("admin", ["finance", "finance_view"], undefined, "/admin/clients");
-    expect(to()).toBe("/admin/finance");
+    expect(to()).toBe("/admin/finance/view");
   });
 
   it.each([
     ["/admin/leads", "Продажи"], ["/admin/site-audit", "Продажи"], ["/admin/telegram-bot", "Настройки"], ["/admin/vk-key", "Настройки"], ["/admin/audit", "Настройки"],
-    ["/admin/security", "Настройки"], ["/admin/settings", "Настройки"], ["/admin/finance/tariffs", "Финансы"], ["/admin/team", "Команда"],
+    ["/admin/security", "Настройки"], ["/admin/settings", "Настройки"], ["/admin/finance/tariffs", "Финансы"], ["/admin/finance", "Финансы"], ["/admin/finance/view/account", "Финансы"], ["/admin/team", "Команда"],
   ])("на %s подсвечен пункт «%s»", async (path, label) => {
     await show("super_admin", [], undefined, path);
     expect(active()).toEqual([label]);

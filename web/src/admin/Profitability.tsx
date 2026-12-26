@@ -1,11 +1,14 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import { Banner, EmptyState, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
+import { monthFrom } from "./ledgerModel";
 import { fmtDay, fmtMoney, parseRubles, paymentErrorText } from "./paymentsModel";
 import type { CostEntry, CostInput, CostKind, ProfitabilityReport, ProfitOrganization, ProfitSite } from "./profitabilityTypes";
+import { todayMsk } from "./ServicePackage";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
 
@@ -409,7 +412,8 @@ function Journal({ report, reload }: { report: ProfitabilityReport; reload: () =
 
 export default function Profitability() {
   const api = useApi();
-  const [month, setMonth] = useState("");
+  // с вкладки прибыли приходят с выбранным там месяцем; пусто: текущий, его назовет сервер
+  const [month, setMonth] = useState(monthFrom(useSearchParams()[0], todayMsk().slice(0, 7)) ?? "");
   const [allocate, setAllocate] = useState(false);
   const [grouped, setGrouped] = useState(false);
   const q = useAsync(() => api.getProfitability(month, allocate), [api, month, allocate]);
@@ -424,7 +428,7 @@ export default function Profitability() {
   if (!d) return <EmptyState title="Нет данных для анализа прибыльности" />;
   return (
     <div className="stack-lg">
-      <PageHead title="Прибыль" />
+      <PageHead title="Учет расходов" />
       <div className="fin-line">
         <input type="month" className="input" aria-label="Месяц" min="2020-01" max={d.today.slice(0, 7)} value={d.month}
           onChange={(e) => { if (e.target.validity.valid && e.target.value) setMonth(e.target.value); }} />

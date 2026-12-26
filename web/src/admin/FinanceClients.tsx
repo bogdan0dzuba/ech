@@ -7,11 +7,12 @@ import { SiteTags } from "../ui/SiteTags";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isSectionClosed } from "./aiKeysModel";
 import { financeText, fmtDay, fmtRub, paymentErrorText, stateText, STATUS_LABEL } from "./paymentsModel";
+import Receipts from "./Receipts";
 import ServicePackagePanel from "./ServicePackage";
 
 import "../styles/finance.css";
 
-// Первый экран «Финансов»: кто на каком тарифе и оплачено ли. Счета, сверка и отчеты лежат на вкладке «Еще».
+// «Оплаты»: сверху поступления, которые ни к кому не привязаны, ниже кто на каком тарифе и оплачено ли.
 
 const PAGE = 100;
 
@@ -119,20 +120,33 @@ function Totals({ d }: { d: FinClientList }) {
   );
 }
 
+/** Карточка поступлений не зависит от списка: листание и сбой списка не закрывают начатую в ней форму. */
 export default function FinanceClients() {
+  const [paid, setPaid] = useState(0);
+  const [tariff, setTariff] = useState(0);
+  return (
+    <div className="stack-lg">
+      <PageHead title="Оплаты" />
+      <Receipts brief version={tariff} onChanged={() => setPaid((n) => n + 1)} />
+      <ClientList version={paid} onTariff={() => setTariff((n) => n + 1)} />
+    </div>
+  );
+}
+
+function ClientList({ version, onTariff }: { version: number; onTariff: () => void }) {
   const api = useApi();
   const [page, setPage] = useState(0);
-  const q = useAsync(() => api.listPaymentClients(page * PAGE).then((data) => ({ page, data })), [api, page]);
-  const head = <PageHead title="Оплаты" />;
+  const q = useAsync(() => api.listPaymentClients(page * PAGE).then((data) => ({ page, data })), [api, page, version]);
+  const changed = () => { q.reload(); onTariff(); };
   // пока строка перечитывается после смены тарифа, список остается на месте вместе с открытыми окнами тарифа
   const kept = useRef<{ page: number; data: FinClientList } | null>(null);
   if (q.status === "ready") kept.current = q.data;
   const d = q.status !== "error" && kept.current?.page === page ? kept.current.data : null;
-  if (q.status !== "error" && !d) return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем клиентов" /></div>;
+  if (q.status !== "error" && !d) return <LoadingBlock rows={4} label="Загружаем клиентов" />;
   if (q.status === "error") {
     if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(q.error)) return <SectionClosedNotice />;
-    return <div className="stack-lg">{head}<ErrorState title="Не удалось загрузить оплаты" hint={paymentErrorText(q.error)} onRetry={q.retry} /></div>;
+    return <ErrorState title="Не удалось загрузить оплаты" hint={paymentErrorText(q.error)} onRetry={q.retry} />;
   }
   if (!d) return null;
   const sorted = [...d.items].sort((a, b) => rank(a) - rank(b));
@@ -140,14 +154,13 @@ export default function FinanceClients() {
   const own = sorted.filter((c) => c.test || c.internal);
   return (
     <div className="stack-lg">
-      {head}
       <Totals d={d} />
-      {clients.length > 0 ? <Table items={clients} label="Клиенты" onChanged={q.reload} />
+      {clients.length > 0 ? <Table items={clients} label="Клиенты" onChanged={changed} />
         : <EmptyState title={page > 0 ? "На этой странице клиентов нет" : "Клиентов пока нет"} />}
       {own.length > 0 && (
         <details className="fin-own">
           <summary>Наши и тестовые сайты: {own.length}</summary>
-          <Table items={own} label="Наши и тестовые сайты" onChanged={q.reload} />
+          <Table items={own} label="Наши и тестовые сайты" onChanged={changed} />
         </details>
       )}
       {(d.total > PAGE || page > 0) && (

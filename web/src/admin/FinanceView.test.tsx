@@ -62,7 +62,9 @@ describe("Просмотр прибыли и счета (совладелец)",
     // карточки клиентов закрыты: ссылок в чужой раздел нет; ни одной кнопки записи
     expect(screen.queryByRole("link", { name: "Клиент a" })).toBeNull();
     expect(screen.queryAllByRole("button")).toHaveLength(0);
-    expect(screen.queryByRole("link", { name: "← Еще" })).toBeNull();
+    const tabs = within(screen.getByRole("navigation", { name: "Финансы" })).getAllByRole("link");
+    expect(tabs.map((x) => x.textContent)).toEqual(["Прибыль по клиентам", "Движение по счету"]);
+    expect(screen.queryByRole("link", { name: "Внести расходы" })).toBeNull();
   });
 
   it("месяц общий для обеих вкладок, остаток без выписки не ноль", async () => {
@@ -76,6 +78,7 @@ describe("Просмотр прибыли и счета (совладелец)",
     expect(await screen.findByText("Счет ECHO AI, …4821")).toBeTruthy();
     expect(api.getFinanceViewAccount).toHaveBeenCalledWith(previous);
     expect(screen.getByText("нет данных: не хватает выписок")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Разметить операции" })).toBeNull();
     const lines = screen.getAllByRole("listitem");
     expect(lines[0].textContent).toMatch(/^05\.\d\dВентПромОплата от клиента\+36\s000\s₽$/);
     expect(lines[1].textContent).toMatch(/^Вывод владельцу-10\s000\s₽$/);
@@ -85,6 +88,11 @@ describe("Просмотр прибыли и счета (совладелец)",
   it("счет не выбран и неполная выписка сказаны словами", async () => {
     await open("/admin/finance/view/account", me(["finance_view"]), { getFinanceViewAccount: vi.fn().mockRejectedValue(new ApiRequestError("account_not_chosen", 409)) });
     expect(await screen.findByText("Счет Echo AI не выбран")).toBeTruthy();
+    expect(screen.getByText(/Владелец выбирает его/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Выбрать счет" })).toBeNull();
+    cleanup();
+    await open("/admin/finance/view/account", me([], "super_admin"), { getFinanceViewAccount: vi.fn().mockRejectedValue(new ApiRequestError("account_not_chosen", 409)) });
+    expect((await screen.findByRole("link", { name: "Выбрать счет" })).getAttribute("href")).toBe("/admin/telegram-bot#bank");
     cleanup();
     await open("/admin/finance/view/account?month=2999-01", me(["finance_view"]), { getFinanceViewAccount: vi.fn().mockResolvedValue({ ...account, complete: false, mismatch: true, foreign_rows: 2, in_minor: null, out_minor: null, lines: [] }) });
     expect(await screen.findByText(/Выписка есть не за все дни/)).toBeTruthy();
@@ -102,6 +110,12 @@ describe("Просмотр прибыли и счета (совладелец)",
       cleanup();
     }
     await open("/admin/finance/view", me(["finance"]));
-    expect((await screen.findByRole("link", { name: "← Еще" })).getAttribute("href")).toBe("/admin/finance/more");
+    expect((await screen.findByRole("link", { name: "Внести расходы" })).getAttribute("href")).toBe("/admin/finance/profitability");
+    const select = screen.getByRole("combobox", { name: "Месяц" }) as HTMLSelectElement;
+    const previous = select.options[1].value;
+    await userEvent.selectOptions(select, previous);
+    expect(screen.getByRole("link", { name: "Внести расходы" }).getAttribute("href")).toBe(`/admin/finance/profitability?month=${previous}`);
+    await userEvent.click(screen.getByRole("link", { name: "Движение по счету" }));
+    expect((await screen.findByRole("link", { name: "Разметить операции" })).getAttribute("href")).toBe("/admin/finance/transactions");
   });
 });

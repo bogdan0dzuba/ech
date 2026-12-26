@@ -278,3 +278,9 @@ export function bankDiff(bank: FinAccountBank, latest: FinOverview["balances"][n
 }
 
 export { saveBlob } from "../saveBlob";
+
+/** Месяц из адреса (`?month=2026-11`). Нет, испорчен или позже now: undefined. */
+export function monthFrom(params: URLSearchParams, now: string): string | undefined {
+  const asked = params.get("month") ?? "";
+  return /^20\d\d-(0[1-9]|1[0-2])$/.test(asked) && asked <= now ? asked : undefined;
+}

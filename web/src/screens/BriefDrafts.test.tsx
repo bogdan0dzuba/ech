@@ -55,7 +55,7 @@ beforeEach(() => {
 describe("анкета: несохраненные правки (Issue #694)", () => {
   it("карточка брифа над анкетой знает о несохраненных правках и не дает подтвердить (Issue #1246)", async () => {
     open({ tone: "Спокойно" });
-    fireEvent.click(await screen.findByRole("button", { name: "Проверить и подтвердить бриф" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Прочитать и подтвердить" }));
     const consent = screen.getByRole("button", { name: "Подтвердить бриф для ИИ" }) as HTMLButtonElement;
     expect(consent.disabled).toBe(false);
     fireEvent.change(await field("Тон текстов"), { target: { value: "Спокойно, по делу" } });

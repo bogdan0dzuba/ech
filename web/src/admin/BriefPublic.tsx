@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
 import type { BriefExports, BriefPublic, BriefRecipient } from "../api/types";
-import { briefPublicProblems } from "../screens/BriefPublicCard";
+import { briefChangedAfterExport, briefPublicProblems } from "../screens/BriefPublicCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeysModel";
 import { ActionError } from "./Totp";
@@ -42,12 +42,13 @@ export function briefPublicErrorText(e: unknown): string {
  * Панель только предупреждает, под каким именем может лечь файл (Issue #696). */
 export const RANDOM_SLUG_PATH = /^content\/c-[0-9a-f]{8}\//;
 
-export default function BriefPublicPanel({ clientId, name, onClose }: { clientId: string; name: string; onClose: () => void }) {
+export default function BriefPublicPanel({ clientId, onClose }: { clientId: string; onClose: () => void }) {
   const api = useApi();
   const q = useAsync(() => api.getClientBriefPublic(clientId), [api, clientId]);
   const [view, setView] = useState<BriefPublic | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
   const [exported, setExported] = useState<string | null>(null);
   const [recipient, setRecipient] = useState<BriefRecipient | null>(null);
   const journal = useAsync(() => api.getClientBriefExports(clientId), [api, clientId]);
@@ -65,6 +66,7 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
     try {
       const r = kind === "approve" ? await api.approveClientBriefPublic(clientId, v.full_sha) : await api.exportClientBriefPublic(clientId, v.full_sha, recipient!);
       setView(r);
+      if (kind === "approve") setReading(false);
       if (kind === "export") {
         setExported(r.text);
         setJview(null);
@@ -84,10 +86,10 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
   const j = jview ?? (journal.status === "ready" ? journal.data : null);
 
   return (
-    <section className="card" aria-labelledby="bp-title">
+    <section className="card stack" aria-labelledby="bp-title">
       <div className="panel-title">
-        <h2 id="bp-title">Облачный бриф: {name}</h2>
-        {v.ready ? <Badge tone="ok">Готов</Badge> : <Badge tone="warn">Не готов</Badge>}
+        <h2 id="bp-title">Сведения о компании</h2>
+        {v.approved ? <Badge tone="ok">Одобрены</Badge> : v.ready ? <Badge tone="warn">Ждут одобрения</Badge> : <Badge tone="warn">Не готовы</Badge>}
       </div>
       {v.deletion_pending && <Banner kind="crit">Клиент подал заявку на удаление данных, выгрузка закрыта. Бриф можно только читать: кнопки «Одобрить» и «Выгрузить файл» недоступны, пока заявка не отозвана или не отклонена.</Banner>}
       {problems.length > 0 && (
@@ -99,64 +101,64 @@ export default function BriefPublicPanel({ clientId, name, onClose }: { clientId
           </ul>
         </Banner>
       )}
-      {randomSlug && (
-        <Banner kind="info">
-          Имя папки клиента пока случайное (c-xxxxxxxx). При выгрузке оно само сменится на имя по адресу сайта, если сайт сохранен, имя свободно и у клиента еще нет статей, блога и выгрузок брифа. Иначе файл ляжет в папку со случайным именем. Нужно свое имя: до выгрузки нажмите «Переименовать» в строке «Папка статей» выше.
-        </Banner>
-      )}
-      <p className="small">Текст о компании клиента без контактов, по нему пишутся статьи. Прочтите и нажмите «Одобрить»: так вы разрешаете передать текст автору статей (за пределы России).</p>
-      <p className="small muted">После одобрения бриф сам уходит автору, обычно в течение часа: по нему готовятся темы, затем статьи по плану из раздела «Стратегия». Если клиент изменит бриф, одобрение снимется и новую версию нужно одобрить снова.</p>
       <p className="small">
-        {v.approved ? `Одобрен ${v.approved_at ? fmtDate(v.approved_at) : ""}` : "Эта версия еще не одобрена"}.{" "}
-        {v.exported_at ? `Файл выгружен ${fmtDate(v.exported_at)}, версия ${v.exported_sha ?? "нет данных"}` : "Файл еще не выгружался"}.{" "}
-        <span className="muted">
-          Версия брифа {v.sha}, схема полей {v.schema_version ?? "нет данных"}.
-        </span>
+        {v.approved
+          ? `Одобрены ${v.approved_at ? fmtDate(v.approved_at) : ""}. По ним пишутся статьи.`
+          : `По этому тексту пишутся статьи. Одобряя, вы разрешаете передать его автору статей за пределы России. Проверьте, что в нем нет имен людей, чужих компаний и адресов.${briefChangedAfterExport(v) ? " Пока статьи пишутся по прежней версии." : ""}`}
       </p>
-      <p className="small muted">Автопроверка ловит не все: сами проверьте, что в тексте нет имен людей, названий чужих компаний и адресов.</p>
-      <pre className="small" style={{ whiteSpace: "pre-wrap" }}>{v.text}</pre>
+      {reading && <pre className="small" tabIndex={0} aria-label="Текст о компании" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 320, overflowY: "auto", margin: 0 }}>{v.text}</pre>}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       <div className="row">
-        <button className="btn primary sm" disabled={busy || v.deletion_pending || !v.ready || v.approved} onClick={() => void run("approve")}>
-          Одобрить
-        </button>
+        {/* одобряют только открытый текст: кнопка согласия появляется вместе с ним */}
+        {reading
+          ? !v.approved && <button className="btn primary sm" disabled={busy || v.deletion_pending || !v.ready} onClick={() => void run("approve")}>Одобрить</button>
+          : <button className={v.approved || !v.ready ? "btn sm" : "btn primary sm"} onClick={() => setReading(true)}>{v.approved || !v.ready || v.deletion_pending ? "Посмотреть текст" : "Прочитать и одобрить"}</button>}
         <button className="btn ghost sm" disabled={busy} onClick={onClose}>
           Закрыть
         </button>
       </div>
-      <fieldset className="small">
-        <legend>Выгрузить файл вручную (нужно, только если кладете бриф в репозиторий сами)</legend>
-        {(j?.recipients ?? []).map((r) => (
-          <label key={r.id} className="row">
-            <input type="radio" name="bp-recipient" value={r.id} checked={recipient === r.id} onChange={() => setRecipient(r.id)} />
-            {r.label}
-          </label>
-        ))}
-        {j && j.recipients.length === 0 && <span className="muted">Сервер не прислал список получателей.</span>}
-        <div className="row">
-          <button className="btn sm" disabled={busy || v.deletion_pending || !v.ready || !v.approved || !recipient} onClick={() => void run("export")}>
-            Выгрузить файл
-          </button>
-        </div>
-      </fieldset>
-      {exported !== null && (
-        <>
-          <p className="small">
-            Скачайте файл и положите его без правок в репозиторий по пути <code>{v.path ?? "content/<slug клиента>/brief-public.md"}</code>. Не копируйте текст со страницы: так меняются концы строк, и версия файла перестанет совпадать с {v.sha}.
+      <details className="small">
+        <summary>Выгрузка файла и версии</summary>
+        <div className="stack" style={{ marginTop: 12 }}>
+          {randomSlug && (
+            <Banner kind="info">
+              Имя папки клиента пока случайное (c-xxxxxxxx). При выгрузке оно само сменится на имя по адресу сайта, если сайт сохранен, имя свободно и у клиента еще нет статей, блога и выгрузок брифа. Иначе файл ляжет в папку со случайным именем. Нужно свое имя: до выгрузки нажмите «Переименовать» в строке «Папка статей».
+            </Banner>
+          )}
+          <p>
+            {v.exported_at ? `Файл выгружен ${fmtDate(v.exported_at)}, версия ${v.exported_sha ?? "нет данных"}` : "Файл еще не выгружался"}. Версия брифа {v.sha}, схема полей {v.schema_version ?? "нет данных"}.
           </p>
-          <a className="btn sm" href={`data:text/markdown;charset=utf-8,${encodeURIComponent(exported)}`} download="brief-public.md">
-            Скачать файл
-          </a>
-          <details className="small">
-            <summary>Показать выгруженный текст</summary>
-            <pre className="small" style={{ whiteSpace: "pre-wrap" }}>{exported}</pre>
-          </details>
-        </>
-      )}
-      <h3>Выгрузки файла</h3>
-      {journal.status === "loading" && <LoadingBlock rows={1} label="Загружаем журнал выгрузки" />}
-      {journal.status === "error" && <ErrorState title="Не удалось загрузить журнал выгрузки" hint={briefPublicErrorText(journal.error)} onRetry={journal.retry} />}
-      {j && <BriefExportsTable data={j} onChange={setJview} />}
+          <fieldset>
+            <legend>Выгрузить файл вручную (нужно, только если кладете бриф в репозиторий сами)</legend>
+            {(j?.recipients ?? []).map((r) => (
+              <label key={r.id} className="row">
+                <input type="radio" name="bp-recipient" value={r.id} checked={recipient === r.id} onChange={() => setRecipient(r.id)} />
+                {r.label}
+              </label>
+            ))}
+            {j && j.recipients.length === 0 && <span className="muted">Сервер не прислал список получателей.</span>}
+            <div className="row">
+              <button className="btn sm" disabled={busy || v.deletion_pending || !v.ready || !v.approved || !recipient} onClick={() => void run("export")}>
+                Выгрузить файл
+              </button>
+            </div>
+          </fieldset>
+          {exported !== null && (
+            <>
+              <p>
+                Скачайте файл и положите его без правок в репозиторий по пути <code>{v.path ?? "content/<slug клиента>/brief-public.md"}</code>. Не копируйте текст со страницы: так меняются концы строк, и версия файла перестанет совпадать с {v.sha}.
+              </p>
+              <a className="btn sm" href={`data:text/markdown;charset=utf-8,${encodeURIComponent(exported)}`} download="brief-public.md">
+                Скачать файл
+              </a>
+            </>
+          )}
+          <h3>Выгрузки файла</h3>
+          {journal.status === "loading" && <LoadingBlock rows={1} label="Загружаем журнал выгрузки" />}
+          {journal.status === "error" && <ErrorState title="Не удалось загрузить журнал выгрузки" hint={briefPublicErrorText(journal.error)} onRetry={journal.retry} />}
+          {j && <BriefExportsTable data={j} onChange={setJview} />}
+        </div>
+      </details>
     </section>
   );
 }

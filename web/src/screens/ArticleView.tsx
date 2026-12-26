@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe, useSession } from "../auth/session";
-import { isOwner } from "../roles";
+import { isOwner, isTeam } from "../roles";
 import type { ArticleDecisionBody, ArticleDetail } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 import { articleSiteNote, safePrUrl } from "../repoAccess";
-import { articleDateCaption, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, releaseStatus, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
+import { articleDateCaption, AUTO_ACCEPT_BADGE, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, releaseStatus, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { Announcements } from "./articles/Announcements";
 import { heldArticle } from "./articles/heldArticle";
@@ -124,13 +124,14 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
   }
   return (
     <section className="card decision" aria-labelledby="dec-h">
-      <h2 id="dec-h">Ваше решение</h2>
+      <h2 id="dec-h">{a.auto_accept ? "Нужны правки?" : "Ваше решение"}</h2>
       {error && <Banner kind="crit">{error}</Banner>}
       {mode === "idle" && (
         <div className="row">
-          <button className="btn primary" disabled={busy} onClick={() => void send({ decision: "approve" }, "Статья утверждена")}>
+          {/* статья выйдет сама: утверждать нечего */}
+          {!a.auto_accept && <button className="btn primary" disabled={busy} onClick={() => void send({ decision: "approve" }, "Статья утверждена")}>
             Утвердить
-          </button>
+          </button>}
           <button className="btn" disabled={busy} onClick={() => setMode("revision")}>
             Попросить правки
           </button>
@@ -164,7 +165,7 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
           </div>
         </div>
       )}
-      <p className="hint">{a.auto_accept ? "Решение не обязательно: статья выйдет автоматически. Если нужны правки, отправьте их до выхода." : a.sensitive ? "Тема касается здоровья, права, финансов или безопасности, поэтому без вашего решения статья не выйдет. Перед утверждением покажите текст своему специалисту." : "Утвержденная статья уходит в расписание публикации."}</p>
+      <p className="hint">{a.auto_accept ? "Утверждать не нужно. Правки отправьте до выхода." : a.sensitive ? "Тема касается здоровья, права, финансов или безопасности, поэтому без вашего решения статья не выйдет. Перед утверждением покажите текст своему специалисту." : "Утвержденная статья уходит в расписание публикации."}</p>
     </section>
   );
 }
@@ -201,7 +202,7 @@ export default function ArticleView() {
   const release = releaseStatus(a);
   return (
     <>
-      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target, a.waits_numbers) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
+      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}>{st !== AUTO_ACCEPT_BADGE && <Badge tone={st.tone}>{st.label}</Badge>}<span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target, a.waits_numbers) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
         <Link className="btn sm" to={listPath}>К списку</Link>
       </PageHead>
       {notice && <Banner kind="warn">{notice}</Banner>}
@@ -257,7 +258,7 @@ export default function ArticleView() {
       )}
       {a.client_comment && <Banner kind="info"><b>Ваш комментарий:</b> {a.client_comment}</Banner>}
       <section className="card">
-        <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
+        {isTeam(me) && <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>}
         <Body a={a} />
       </section>
       {!saved && <Announcements key={`ann-${a.id}`} article={a} onDone={setOverride} onStale={() => { setNoticeFor({ id, text: "Анонс уже отправляется или вышел. Мы обновили данные." }); setOverride(null); q.retry(); }} />}

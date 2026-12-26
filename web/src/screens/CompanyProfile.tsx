@@ -2,7 +2,7 @@
 // для шага мастера и для «Настройки -> О компании». Черновик готовит система по сайту, клиент проверяет и подтверждает
 // одной кнопкой; вопросы закрываются нажатиями, ввод текста нигде не обязателен. Только при включенном выключателе для
 // клиента (GET /api/company-profile не 404 feature_off), иначе прежняя анкета (Brief.tsx).
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type CompanyChange, type CompanyField, type CompanyItem, type CompanyProfileState, type CompanyQuestion, type CompanySource, type Me, type MembershipRole } from "../api/types";
 import { useMe } from "../auth/session";
@@ -560,6 +560,11 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
     }
   }
 
+  const refill = !readOnly && (
+    <button type="button" className="btn" disabled={busy || refreshing || status.running || approving} onClick={() => void refresh()}>
+      {refreshing || status.running ? "Изучаем сайт…" : "Заполнить с сайта"}
+    </button>
+  );
   const version = `${view.version}:${view.saved_at}:${view.confirmed_at}`;
   if (review && mode === "wizard") return (
     <div className="cp stack-lg">
@@ -579,13 +584,6 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
           <p className="cp-lead">{LEAD}.</p>
           <p className="small muted">{WHY}.</p>
         </> : <>
-          {!readOnly && <div className="row cp-actions-row">
-            <button type="button" className="btn" disabled={busy || refreshing || status.running || approving}
-              onClick={() => void refresh()}>
-              {refreshing || status.running ? "Изучаем сайт…" : "Заполнить с сайта"}
-            </button>
-            <span className="small muted">Ваши ответы сохранятся.</span>
-          </div>}
           <div id="company-brief" tabIndex={-1}>
             <BriefPublicCard compact key={me.client.id} version={version} dirty={dirtyNow || busy} onBusy={setApproving} />
           </div>
@@ -609,7 +607,8 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
 
       {showChanges && <ChangesList draft={draft} readOnly={readOnly} onClose={() => setShowChanges(false)} />}
 
-      {folded ? <CompanySummary view={view} readOnly={readOnly} onOpen={() => setOpened(true)} /> : <>
+      {folded ? <CompanySummary view={view} readOnly={readOnly} onOpen={() => setOpened(true)} more={refill} /> : <>
+      {mode === "settings" && refill && <div className="row cp-actions-row">{refill}</div>}
       <Section title="Главное">
         <div className="stack-lg">
           {lay.main.map((f) => (
@@ -655,8 +654,6 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
         {draft.saveError && <Banner kind="crit">{draft.saveError}</Banner>}
         {view.required_missing.length > 0 && <p className="small muted">Не заполнено обязательное: {view.required_missing.map(fieldLabel).join(", ")}.</p>}
         {extraUnseen && !outcome && <p className="small muted">Не просмотрено: Дополнительно. Без просмотра эти поля не подтверждаются.</p>}
-        {mode === "settings" && <p className="small muted">Сохранение сведений не дает разрешения на передачу текста.{" "}
-          <button type="button" className="cp-link" onClick={() => document.getElementById("company-brief")?.focus()}>Перейти к брифу для ИИ</button></p>}
         <div className="row cp-actions-row">
           {!readOnly && (
             <button type="button" className="btn primary" disabled={busy || approving || !canConfirm} onClick={() => void doConfirm()}>
@@ -686,17 +683,24 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   );
 }
 
-/** Подтвержденные сведения строками. */
-function CompanySummary({ view, readOnly, onOpen }: { view: CompanyProfileState; readOnly: boolean; onOpen: () => void }) {
+/** Длиннее одной строки: в списке начало, полностью по нажатию. */
+const LONG_VALUE = 60;
+
+/** Подтвержденные сведения строками: одна строка на поле, длинное раскрывается. */
+function CompanySummary({ view, readOnly, onOpen, more }: { view: CompanyProfileState; readOnly: boolean; onOpen: () => void; more: ReactNode }) {
   return (
     <div className="set set-long">
       <Group title="Сведения для статей">
-        {view.fields.map((f) => (
-          <Row key={f.id} id={`company-${f.id}`} title={fieldLabel(f.id)}
-            value={f.items.length ? <span className="set-clip">{f.items.map((i) => i.text).join(", ")}</span> : "Не заполнено"} />
-        ))}
+        {view.fields.map((f) => {
+          const text = f.items.map((i) => i.text).join(", ");
+          return (
+            <Row key={f.id} id={`company-${f.id}`} title={fieldLabel(f.id)} value={text ? <span className="set-clip set-clip-1">{text}</span> : "Не заполнено"}>
+              {text.length > LONG_VALUE && <p className="small">{text}</p>}
+            </Row>
+          );
+        })}
       </Group>
-      <div className="row"><button type="button" className="btn" onClick={onOpen}>{readOnly ? "Показать полностью" : "Изменить сведения"}</button></div>
+      {!readOnly && <div className="row"><button type="button" className="btn" onClick={onOpen}>Изменить сведения</button>{more}</div>}
     </div>
   );
 }

@@ -103,8 +103,8 @@ describe("список статей", () => {
     const setAutoAccept = vi.fn().mockResolvedValue({ enabled: false });
     const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept, setAutoAccept, listArticles: vi.fn().mockResolvedValueOnce([{ ...a("a", "in_review", "Статья"), auto_accept: true }]).mockResolvedValue([a("a", "in_review", "Статья")]) };
     render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
-    expect(await screen.findByText("Решение не нужно")).toBeTruthy();
     expect(await screen.findByText(/Статьи выходят на сайт сами/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Решение не нужно|Ждет вашего решения/); // вступление уже сказало
     expect(screen.queryByText(/Без вашего согласия/)).toBeNull();
     if (role === "member") {
       expect(screen.queryByRole("button", { name: "Согласовывать статьи самому" })).toBeNull();
@@ -139,7 +139,8 @@ describe("список статей", () => {
     await userEvent.click(screen.getByRole("button", { name: "Да, включить" }));
     expect(await screen.findByText(/Сейчас это недоступно/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Да, включить" }));
-    expect(await screen.findByText("Решение не нужно")).toBeTruthy();
+    expect(await screen.findByText(/Статьи выходят на сайт сами/)).toBeTruthy();
+    expect(screen.queryByText("Ждет вашего решения")).toBeNull();
     expect(setAutoAccept).toHaveBeenLastCalledWith(true);
     expect(await screen.findByRole("button", { name: "Согласовывать статьи самому" })).toBeTruthy();
   });
@@ -258,7 +259,8 @@ describe("список статей", () => {
   });
   it("карточка результатов только у опубликованной статьи, загружается по запросу", async () => {
     const { getArticleCard, listPublished } = show([a("a1", "published", "Вышла"), a("a2", "in_review", "Ждет решения статья")]);
-    await userEvent.click(within(await screen.findByRole("group", { name: "Статус статьи" })).getByRole("button", { name: /^Все/ }));
+    await screen.findByText("Ждет решения статья");
+    expect(screen.queryByRole("group", { name: "Статус статьи" })).toBeNull(); // один вид статей: выбирать не из чего
     expect(screen.queryByText("Вышла")).toBeNull();
     expect(listPublished).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("tab", { name: "Опубликованы" }));
@@ -280,11 +282,12 @@ describe("список статей", () => {
     expect(screen.queryByRole("button", { name: /Вышедшие|Опубликованы/ })).toBeNull();
     await userEvent.click(within(await screen.findByRole("group", { name: "Статус статьи" })).getByRole("button", { name: /^Сняты/ }));
     expect(screen.getByText("Отклоненная")).toBeTruthy();
-    await userEvent.click(within(await screen.findByRole("group", { name: "Статус статьи" })).getByRole("button", { name: /^Подготовка/ }));
-    expect(screen.getByText("Нет статей с таким статусом")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Подготовка/ })).toBeNull(); // пустой отбор не показываем
+    await userEvent.type(screen.getByLabelText("Найти статью по названию"), "откл");
+    expect(screen.getByRole("button", { name: "Все 1" })).toBeTruthy(); // число на кнопке считает найденное
   });
 
-  it("поиск и порядок: число на кнопке считает найденное, статья без даты всегда в конце", async () => {
+  it("поиск и порядок: статья без даты всегда в конце", async () => {
     show([
       { ...a("n", "draft", "Без даты"), publish_at: null },
       { ...a("l", "approved", "Бюджет на рекламу"), publish_at: "2027-01-10T09:00:00Z" },
@@ -299,7 +302,6 @@ describe("список статей", () => {
     expect(titles()).toEqual(["Аудит сайта", "Без даты", "Бюджет на рекламу"]);
     await userEvent.type(screen.getByLabelText("Найти статью по названию"), " АУДИТ ");
     expect(titles()).toEqual(["Аудит сайта"]);
-    expect(screen.getByRole("button", { name: "Все 1" })).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Найти статью по названию"), "ъъ");
     expect(screen.getByText("Такой статьи нет")).toBeTruthy();
   });

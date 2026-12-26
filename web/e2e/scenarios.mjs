@@ -1579,7 +1579,7 @@ export const scenarios = {
       await shot("1047-articles-" + state);
       await start("connected", `/strategy?mock_promotion=${state}`);
       await page.getByText(label, { exact: false }).first().waitFor();
-      await page.getByText(/Сайт: /).first().waitFor();
+      await page.getByRole("heading", { name: "План месяца" }).waitFor();
       check(await page.getByRole("button", { name: /Собрать стратегию|Собрать заново|Согласовать план месяца/ }).count() === 0,
         state + ": запуск стратегии недоступен");
       await noOverflow(state + ": стратегия");

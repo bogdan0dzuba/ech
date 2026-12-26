@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AdminClientCard, AdminClientSource, ClientProgress, ClientProgressStep } from "../../api/types";
 import { useSessionOptional } from "../../auth/session";
@@ -9,6 +9,7 @@ import { SiteTags } from "../../ui/SiteTags";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "../AdminOnly";
 import { aiKeyErrorText, isAdminOnly, isSectionClosed } from "../aiKeysModel";
+import BriefPublicPanel from "../BriefPublic";
 import ClientActions from "./ClientActions";
 import { ClientPlan } from "./ClientPlan";
 import { ContactsEditor, Duplicates } from "./ClientOwner";
@@ -35,6 +36,9 @@ export default function ClientCard({ id }: { id: string }) {
   const [planVersion, setPlanVersion] = useState(0);
   const payments = useClientPayments(me !== null && hasSection(me, "finance"), planVersion);
   const q = useAsync(() => api.getClientOverview(id), [api, id]);
+  // «Проверить» ведет к одному делу: сведения о компании без остальной карточки
+  const loc = useLocation();
+  const [closed, setClosed] = useState<string | null>(null);
   const back = <Link to="/admin/clients" className="cl-back">← Клиенты</Link>;
 
   if (q.status === "loading") return <div className="stack-lg">{back}<LoadingBlock rows={5} label="Загружаем карточку клиента" /></div>;
@@ -54,6 +58,13 @@ export default function ClientCard({ id }: { id: string }) {
   // connected означает подключенный канал (публикатор, слияние: решение 911), manual ставит клиент: нейтрально
   const nextPub = c.next_publish.code === "none" ? { title: "Канал публикации", hint: publishLabel(c.publish?.state).label } : nextActionText(c.next_publish);
   const domain = domainOf(c.site?.url ?? null);
+  if (loc.hash === "#brief" && closed !== loc.key) return (
+    <div className="stack-lg">
+      {back}
+      <PageHead title={domain ?? c.name}><button type="button" className="btn sm" onClick={() => setClosed(loc.key)}>Карточка клиента</button></PageHead>
+      <BriefPublicPanel key={id} clientId={id} onClose={() => setClosed(loc.key)} />
+    </div>
+  );
   return (
     <div className="stack-lg">
       {back}

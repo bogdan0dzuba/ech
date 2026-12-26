@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useState } from "react";
 import { useApi } from "../../api/context";
 import type { AdminClient } from "../../api/types";
 import { Badge, Banner } from "../../ui/kit";
@@ -30,18 +29,7 @@ export default function ClientActions({ row, name, canRename, canManageService, 
   const [pauseAsk, setPauseAsk] = useState(false);
   const [pauseReason, setPauseReason] = useState("");
   const [pauseBusy, setPauseBusy] = useState(false);
-  // «Проверить» в строке списка ведет сразу к проверке сведений о компании
-  const loc = useLocation(), navigate = useNavigate();
-  const [asked] = useState(loc.hash === "#brief");
-  const brief = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!asked) return;
-    brief.current?.scrollIntoView?.({ block: "start" });
-    // карточка перечитывается после каждого действия: второй раз к проверке не уводим
-    navigate(loc.pathname + loc.search, { replace: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(asked ? "brief" : null);
+  const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(null);
   const toggle = (what: NonNullable<typeof panel>) => setPanel((now) => (now === what ? null : what));
   const [baselineNow, setBaselineNow] = useState<AdminClient["baseline"] | null>(null);
   const baseline = baselineNow ?? c.baseline;
@@ -144,6 +132,8 @@ export default function ClientActions({ row, name, canRename, canManageService, 
         )}
       </div>
 
+      <details className="cl-tech">
+        <summary>Техническое</summary>
       <div className="cl-action">
         <div>
           <b>Исходный срез</b>
@@ -168,14 +158,11 @@ export default function ClientActions({ row, name, canRename, canManageService, 
       )}
       {panel === "activation" && <ServiceActivationPanel key={c.id} clientId={c.id} name={c.name} onClose={() => { setPanel(null); onChanged(); }} />}
 
-      <div className="cl-action" id="brief" ref={brief}>
-        <div>
-          <b>Облачный бриф</b>
-          <p className="small muted">Текст о клиенте для автора статей. Здесь его одобряют.</p>
-        </div>
+      <div className="cl-action">
+        <div><b>Сведения о компании</b></div>
         <button className="btn sm" aria-expanded={panel === "brief"} onClick={() => toggle("brief")}>Открыть</button>
       </div>
-      {panel === "brief" && <BriefPublicPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
+      {panel === "brief" && <BriefPublicPanel key={c.id} clientId={c.id} onClose={() => setPanel(null)} />}
 
       <div className="cl-action">
         <div>
@@ -215,7 +202,7 @@ export default function ClientActions({ row, name, canRename, canManageService, 
         </div>
         <SlugCell client={c} canRename={canRename} onRenamed={onChanged} />
       </div>
-
+      </details>
     </div>
   );
 }

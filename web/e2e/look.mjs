@@ -102,7 +102,28 @@ async function planRows({ page, check, go, start, noOverflow, noYo }) {
   await noYo("план с замечаниями");
 }
 
+/** «Проверить» у сведений о компании: один экран с одним делом, одобрить можно только открытый текст. */
+async function briefReview({ page, check, go, start, noOverflow, noYo }) {
+  await start("admin", "/admin/clients");
+  await go("/admin/clients/c2#brief");
+  await page.getByRole("heading", { name: "Сведения о компании" }).waitFor();
+  const approve = page.getByRole("button", { name: "Одобрить", exact: true });
+  check((await approve.count()) === 0, "пока текст закрыт, одобрить нельзя");
+  check((await page.getByRole("combobox", { name: "Метка" }).count()) === 0, "остальной карточки на экране нет");
+  await page.getByRole("button", { name: "Прочитать и одобрить" }).click();
+  check(await page.getByLabel("Текст о компании").isVisible(), "текст открыт");
+  for (const text of await page.evaluate(oddLook)) check(false, `проверка сведений: ${text}`);
+  await noOverflow("проверка сведений");
+  await noYo("проверка сведений");
+  await approve.click();
+  await page.getByText("По ним пишутся статьи.").waitFor();
+  check((await approve.count()) === 0, "одобренное второй раз не просим");
+  await page.getByRole("button", { name: "Карточка клиента" }).click();
+  await page.getByRole("combobox", { name: "Метка" }).waitFor();
+}
+
 export const lookScenarios = {
+  briefReview,
   oneLookPlan: planRows,
   oneLookSite: (h) => walkPages(h, SITE),
   oneLookAdmin: (h) => walkPages(h, ADMIN),

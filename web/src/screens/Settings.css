@@ -38,6 +38,7 @@ details.set-row[open] > .set-head::after { transform: rotate(45deg); }
 .set .set-plain > .health-off { grid-template-columns: minmax(0, 1fr) auto; }
 .health-off .set-name { display: block; }
 .set-clip { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.set-clip-1 { -webkit-line-clamp: 1; }
 .set-body { padding: 4px var(--card-x, 22px) 20px; }
 /* три класса: сильнее, чем `.v10-shell .card` из v10.css */
 .set .set-body > .card { border: 0; padding: 0; box-shadow: none; background: none; }

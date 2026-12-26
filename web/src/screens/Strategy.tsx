@@ -157,11 +157,13 @@ function Body({ data, owner, team, act, busy, held }: {
   const noBrief = briefEmpty(r.goals);
   return (
     <div className="stack-lg">
-      {data.stale.length > 0 && (
+      {/* план собирается сам: клиенту с автосогласованием делать нечего, предупреждение только команде и тому, кто согласует */}
+      {data.stale.length > 0 && !(owner && auto && !team) && (
         <Banner kind="warn">
-          После сборки версии {s.version}: {staleText(data.stale)}.{owner && (auto && !team ? " План обновит команда Echo AI, от вас ничего не нужно." : auto ? " Соберите стратегию заново, чтобы увидеть актуальный план: согласуем его сами." : " Соберите стратегию заново, чтобы увидеть и согласовать актуальный план.")}
+          После сборки плана: {staleText(data.stale)}.{owner && (auto ? " Соберите стратегию заново, чтобы увидеть актуальный план: согласуем его сами." : " Соберите стратегию заново, чтобы увидеть и согласовать актуальный план.")}
         </Banner>
       )}
+      {data.stale.length > 0 && owner && auto && !team && !s.approved && <p className="small muted">План обновит команда Echo AI.</p>}
       {noBrief && !held && (
         <Banner kind="warn">
           <span data-testid="brief-empty">
@@ -170,7 +172,7 @@ function Body({ data, owner, team, act, busy, held }: {
           </span>
         </Banner>
       )}
-      <details className="card" data-testid="goals">
+      {team && <details className="card" data-testid="goals">
         <summary>Цели и текущее состояние</summary>
         <div className="stack" style={{ marginTop: 12 }}>
         <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>
@@ -199,7 +201,7 @@ function Body({ data, owner, team, act, busy, held }: {
           ))}
         </ul>
         </div>
-      </details>
+      </details>}
       {/* «Что сделать на сайте» это работа команды (план оптимизации в «Работе по сайту»): клиенту во вкладке «План месяца» не показываем */}
       {team && <section className="card stack" data-testid="site-actions">
         <h3>Что сделать на сайте до статей</h3>
@@ -221,35 +223,27 @@ function Body({ data, owner, team, act, busy, held }: {
         </Link>
       </section>}
       <section className="stack" data-testid="month-plan">
-        <h3>План месяца</h3>
         {r.month_plan.status !== "ok" ? (
           <Banner kind="info">{held ? "В этой версии нет плана месяца." : planEmptyText(r.month_plan.reason, noBrief)}</Banner>
         ) : (
           <>
             <p className="small">
-              Тем в плане: {planTopics.length}
-              {r.month_plan.month_articles !== null ? ` (не больше ${r.month_plan.month_articles} в месяц; это потолок, а не цель)` : ""}.
+              Тем в плане: {planTopics.length}{r.month_plan.month_articles !== null ? `, по тарифу до ${r.month_plan.month_articles} в месяц` : ""}.
               {/* заметка сервера начинается со строчной: здесь она отдельное предложение (Issue #696) */}
               {r.month_plan.reason ? ` ${r.month_plan.reason.charAt(0).toUpperCase()}${r.month_plan.reason.slice(1)}.` : ""}
             </p>
-            {owner && <p className="small muted">
-              Лишнюю тему уберите кнопкой «Отклонить», вместо нее можно взять тему из резерва («Заменить»), а свое замечание к теме оставьте в «Комментарии»: он ничего не отклоняет. {auto ? "Согласовывать план не нужно, это мы делаем сами." : "Согласуйте план кнопкой под таблицей."} Выходят ли статьи после проверок сами или после вашего согласования, видно в разделе «Статьи», до выхода статью можно вернуть на правки. Статьи о медицине, праве, финансах и безопасности ждут вашего решения. Спрос и похожие страницы: в «Все темы по группам» ниже.
-            </p>}
-            {held && <p className="small muted">Сохраненный план доступен для просмотра. Даты в нем могут измениться.</p>}
             <PlanMonth key={owner ? "edit" : "read"} data={data} owner={owner} held={held} act={act} busy={busy} />
           </>
         )}
         {s.approved ? (
-          <Banner kind="info">
-            <span data-generation={s.generation?.state ?? "none"}>
-              План версии {s.version} согласован {s.approved_by_system ? "автоматически " : ""}{fmtDate(s.approved_at)}. {!held && generationText(s.generation, fmtDate(s.generation?.handed_at ?? null))}
-            </span>
-          </Banner>
+          <p className="small muted" data-generation={s.generation?.state ?? "none"}>
+            План согласован {s.approved_by_system ? "автоматически " : ""}{fmtDate(s.approved_at)}. {!held && generationText(s.generation)}
+          </p>
         ) : (
           waits && auto ? (
             !held && (
               <Banner kind="info">
-                <span data-testid="auto-approve">Этот план согласуем сами, от вас ничего не нужно. Обычно это занимает несколько часов; анкета «О компании» должна быть подтверждена.</span>
+                <span data-testid="auto-approve">План согласуем сами в течение нескольких часов. Сведения «О компании» должны быть подтверждены.</span>
               </Banner>
             )
           ) : (
@@ -266,7 +260,7 @@ function Body({ data, owner, team, act, busy, held }: {
       <details className="card">
         <summary>
           Все темы по группам ({r.topics.length})
-          {r.pages.status !== "ok" && <span className="muted"> · {pagesText(r.pages)}</span>}
+          {team && r.pages.status !== "ok" && <span className="muted"> · {pagesText(r.pages)}</span>}
         </summary>
         <div className="stack" style={{ marginTop: 12 }}>
           {r.clusters.map((c) => (
@@ -278,11 +272,11 @@ function Body({ data, owner, team, act, busy, held }: {
               <TopicTable topics={r.topics.filter((t) => t.cluster === c.name)} owner={owner} act={act} label={`Кластер ${c.name}`} pages={r.pages} />
             </div>
           ))}
+          <p className="small muted">
+            Версия {s.version} от {fmtDate(s.built_at)}. {r.note}
+          </p>
         </div>
       </details>
-      <p className="small muted">
-        Версия {s.version} от {fmtDate(s.built_at)}. {r.note}
-      </p>
     </div>
   );
 }
@@ -328,7 +322,7 @@ export default function Strategy() {
   return (
     <>
       <PageHead
-        title="Стратегия продвижения"
+        title="План месяца"
       />
       {view.status === "loading" && <LoadingBlock rows={4} />}
       {view.status === "error" && <ErrorState title="Не удалось загрузить страницу" hint={errorText(view.error)} onRetry={() => void load()} />}
@@ -347,36 +341,17 @@ export default function Strategy() {
               {!hold && "Стратегия строится для сайта: сначала сохраните его адрес."}
             </EmptyState>
           ) : (
-            <div className="card stack">
-              <p className="small">
-                Сайт: <strong>{data.site}</strong>.{data.topic_set || hold ? "" : " Темы готовит команда Echo AI."}
-              </p>
-              {!owner && !hold && <Banner kind="info">{data.auto_approve ? "Собирать план и менять темы может только владелец проекта." : "Собирать, отклонять темы и согласовывать план может только владелец проекта."}</Banner>}
+            <>
+              {!owner && !hold && <Banner kind="info">{data.auto_approve ? "Менять темы может только владелец проекта." : "Менять темы и согласовывать план может только владелец проекта."}</Banner>}
               {/* план собирается и согласуется сам: клиенту собирать нечего */}
               {owner && !hold && (team || !data.auto_approve) && (
                 <div className="row">
-                  <button className="btn primary" disabled={busy || data.builds_left === 0} onClick={() => act(() => api.buildStrategy())}>
+                  <button className={data.strategy ? "btn" : "btn primary"} disabled={busy || data.builds_left === 0} onClick={() => act(() => api.buildStrategy())}>
                     {data.strategy ? "Собрать заново" : "Собрать стратегию"}
                   </button>
                 </div>
               )}
-              {owner && !hold && data.auto_approve !== undefined && (
-                <label className="check-row">
-                  <input type="checkbox" checked={data.auto_approve} disabled={busy} onChange={(e) => {
-                    const auto = e.target.checked;
-                    act(() => api.setStrategyApprovalMode(auto));
-                  }} />
-                  <span>
-                    Согласовывать планы месяца автоматически
-                    <span className="hint" style={{ display: "block" }}>
-                      {data.auto_approve
-                        ? "Новый план начинает действовать без вашего участия. Лишнюю тему можно отклонить: если статью по ней еще не начали готовить, писать ее не будем."
-                        : "Новый план ждет вашей кнопки «Согласовать план месяца», все темы согласуются одним нажатием. До этого статьи по нему не готовятся."}
-                    </span>
-                  </span>
-                </label>
-              )}
-            </div>
+            </>
           )}
           {data.site !== null && !data.strategy && (
             <EmptyState title="Стратегия еще не собиралась">{hold
@@ -390,6 +365,18 @@ export default function Strategy() {
               : owner && (data.auto_approve ? `Соберем ее сами, когда будут готовы темы.${team ? " Можно не ждать и нажать «Собрать стратегию»." : ""}` : "Нажмите «Собрать стратегию».")}</EmptyState>
           )}
           <Body data={data} owner={owner && !hold} held={!!hold} team={team} act={act} busy={busy} />
+          {data.site !== null && owner && !hold && data.auto_approve !== undefined && (
+            <label className="card check-row">
+              <input type="checkbox" checked={data.auto_approve} disabled={busy} onChange={(e) => {
+                const auto = e.target.checked;
+                act(() => api.setStrategyApprovalMode(auto));
+              }} />
+              <span>
+                Согласовывать планы месяца автоматически
+                {!data.auto_approve && <span className="hint" style={{ display: "block" }}>Сейчас план ждет вашего согласия, до него статьи не готовятся.</span>}
+              </span>
+            </label>
+          )}
         </div>
       )}
     </>

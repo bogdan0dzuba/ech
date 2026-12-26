@@ -2,9 +2,9 @@ import { Fragment, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { StrategyPlanItem, StrategyState, StrategyTopic } from "../api/types";
-import { Badge, fmtDate, plural } from "../ui/kit";
+import { Badge, fmtDate } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
-import { dateCaption, NOTE_MAX, PATH_STEPS, scheduleText, STAGE, stageText } from "./planMonthModel";
+import { dateCaption, NOTE_MAX, scheduleText, stageText } from "./planMonthModel";
 import { DECISION } from "./strategyModel";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
@@ -22,32 +22,20 @@ const HELD_STAGE: Partial<Record<StrategyPlanItem["stage"], string>> = {
   withdrawn: "Статья снята",
 };
 
-/** Путь темы: тема, статья, публикация и текущий этап словами (сервер сообщает этап по фактам статей и публикаций). */
-function StagePath({ item, held }: { item: StrategyPlanItem | undefined; held: boolean }) {
+/** Текущий этап темы одной строкой (сервер сообщает этап по фактам статей и публикаций). */
+function StageLine({ item, held }: { item: StrategyPlanItem | undefined; held: boolean }) {
   if (!item) return <span className="muted small">нет данных</span>;
-  const s = STAGE[item.stage];
   const page = safeHttps(item.url);
   return (
-    <div data-stage={item.stage}>
-      <ol className="small" style={{ display: "flex", gap: 4, flexWrap: "wrap", listStyle: "none", margin: 0, padding: 0 }} aria-label="Путь темы до опубликованной страницы">
-        {PATH_STEPS.map((name, i) => (
-          <li key={name} data-state={s.path[i]} aria-current={s.path[i] === "now" ? "step" : undefined}>
-            <Badge tone={s.path[i] === "done" ? "ok" : s.path[i] === "now" ? "accent" : undefined} plain={s.path[i] === "todo"}>
-              {name}
-            </Badge>
-          </li>
-        ))}
-      </ol>
-      <div className="small" style={{ marginTop: 4 }}>
-        {(held && HELD_STAGE[item.stage]) || stageText(item)}
-      </div>
+    <div className="small" data-stage={item.stage}>
+      {item.date_kind !== "published" && <div>{(held && HELD_STAGE[item.stage]) || stageText(item)}</div>}
       {item.article_id && item.stage !== "published" && (
-        <Link className="small" to={`/articles/${item.article_id}`}>
+        <Link to={`/articles/${item.article_id}`}>
           Открыть статью
         </Link>
       )}
       {item.stage === "published" && item.article_id && (
-        <div className="small">
+        <div>
           <Link to={`/articles/${item.article_id}`}>Статья</Link>
           {page && (
             <>
@@ -63,18 +51,11 @@ function StagePath({ item, held }: { item: StrategyPlanItem | undefined; held: b
   );
 }
 
-function Why({ t, services }: { t: StrategyTopic; services: string | null }) {
-  const linked = t.reasons.some((r) => r.startsWith("связана с услугами"));
+/** Польза статьи видна сразу, основания темы по нажатию: одинаковые у всех строк, они прятали сам план. */
+function Why({ t }: { t: StrategyTopic }) {
   return (
     <div className="small">
-      {t.asset ? (
-        <div>
-          <strong>Чем статья будет полезна:</strong> {t.asset}
-        </div>
-      ) : (
-        <div className="muted">Чем статья будет полезна: не указано</div>
-      )}
-      <div className="muted">{t.decision_reason}</div>
+      {t.asset && <div className="muted">{t.asset}</div>}
       {/* какую страницу обновим, называем здесь: без колонки «Похожая страница» план не согласовывают вслепую */}
       {t.decision === "update" && t.nearest && (
         <div data-nearest="1">
@@ -87,12 +68,15 @@ function Why({ t, services }: { t: StrategyTopic; services: string | null }) {
           )}
         </div>
       )}
-      <ul className="muted" style={{ margin: "4px 0 0", paddingLeft: 16 }}>
-        {t.reasons.map((r) => (
-          <li key={r}>{r}</li>
-        ))}
-      </ul>
-      {linked && services && <div className="muted">Продвигает вашу услугу: {services.length > 140 ? `${services.slice(0, 140)}…` : services}</div>}
+      <details className="muted">
+        <summary>Почему эта тема</summary>
+        <div>{t.intent_text}. {t.decision_reason}</div>
+        <ul style={{ margin: "4px 0 0", paddingLeft: 16 }}>
+          {t.reasons.map((r) => (
+            <li key={r}>{r}</li>
+          ))}
+        </ul>
+      </details>
     </div>
   );
 }
@@ -175,7 +159,6 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
   const plan = s.plan ?? null;
   const items = new Map((plan?.items ?? []).map((i) => [i.key, i]));
   const reserve = (plan?.reserve ?? []).map((k) => byKey.get(k)).filter((t): t is StrategyTopic => !!t);
-  const services = r.goals.services?.value ?? null;
   const canSwap = owner && !!plan?.swap && reserve.length > 0;
   const close = () => setPanel(null);
   const swap = (key: string, withKey: string) => {
@@ -185,14 +168,9 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
   };
   return (
     <div className="stack" data-testid="plan-month">
-      {services && (
-        <p className="small" data-testid="plan-services">
-          <strong>Что продвигаем (из вашей анкеты):</strong> {services}
-        </p>
-      )}
-      {plan && !held && (
+      {plan && !held && scheduleText(plan.schedule) && (
         <p className="small muted" data-testid="plan-schedule" data-basis={plan.schedule.basis ?? "none"}>
-          {scheduleText(plan.schedule, fmtDate)}
+          {scheduleText(plan.schedule)}
         </p>
       )}
       <div className="table-wrap cards-sm">
@@ -200,8 +178,7 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
           <thead>
             <tr>
               <th>Когда</th>
-              <th>Тема и запрос</th>
-              <th>Зачем эта тема</th>
+              <th>Тема</th>
               <th>Что с ней сейчас</th>
               <th />
             </tr>
@@ -226,10 +203,10 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
                         <span className="muted">нет данных</span>
                       )}
                     </td>
-                    <td className="wide" data-label="Тема и запрос">
+                    <td className="wide" data-label="Тема">
                       <strong>{t.query}</strong>
-                      <div className="small muted">{t.intent_text}</div>
-                      <Badge tone={d.tone}>{d.label}</Badge>
+                      {t.decision !== "new" && <> <Badge tone={d.tone}>{d.label}</Badge></>}
+                      <Why t={t} />
                       {t.pinned && (
                         <div className="small" data-testid="pinned">
                           Вы выбрали эту тему вместо «{t.pinned.replaces ?? "другой"}»
@@ -241,11 +218,8 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
                         </div>
                       )}
                     </td>
-                    <td className="wide" data-label="Зачем эта тема">
-                      <Why t={t} services={services} />
-                    </td>
                     <td className="wide" data-label="Что с ней сейчас">
-                      <StagePath item={item} held={held} />
+                      <StageLine item={item} held={held} />
                     </td>
                     <td className="wide" data-label="Действия">
                       {t.vetoed_now ? (
@@ -259,8 +233,8 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
                           )}
                         </>
                       ) : (
-                        owner && (
-                          <div className="stack">
+                        owner && item?.stage !== "published" && (
+                          <div className="row">
                             <button className="btn ghost sm" disabled={busy} onClick={() => act(() => api.rejectStrategyTopic(t.key, ""))}>
                               Отклонить
                             </button>
@@ -279,7 +253,7 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
                   </tr>
                   {open && (
                     <tr data-panel={open}>
-                      <td colSpan={5} className="wide">
+                      <td colSpan={4} className="wide">
                         {open === "swap" ? (
                           <SwapPanel topic={t} reserve={reserve} auto={data.auto_approve === true} busy={busy} onSwap={(w) => swap(t.key, w)} onClose={close} />
                         ) : (
@@ -302,32 +276,6 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
           </tbody>
         </table>
       </div>
-      {plan && r.month_plan.status === "ok" && (
-        <details className="card" data-testid="reserve">
-          <summary>
-            Резерв тем ({reserve.length}) <span className="muted">· не вошли в план из-за числа статей в месяц</span>
-          </summary>
-          <div className="stack" style={{ marginTop: 12 }}>
-            {reserve.length === 0 ? (
-              <p className="small muted">Допущенных тем сверх плана нет.</p>
-            ) : (
-              <>
-                <p className="small muted">
-                  {plural(reserve.length, "Эта тема допущена", "Эти темы допущены", "Эти темы допущены")}, но в план месяца не вошли.{" "}
-                  {owner && (plan.swap ? "Любую можно поставить вместо темы плана кнопкой «Заменить»." : data.auto_approve ? "Заменить тему можно, когда версия плана актуальна: соберите стратегию заново." : "Заменить тему можно до согласования плана, когда версия актуальна.")}
-                </p>
-                <ul className="small" style={{ margin: 0, paddingLeft: 16 }}>
-                  {reserve.map((t) => (
-                    <li key={t.key}>
-                      <strong>{t.query}</strong> <span className="muted">· {t.intent_text}</span>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-          </div>
-        </details>
-      )}
     </div>
   );
 }

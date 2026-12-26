@@ -65,6 +65,20 @@ describe("статья на утверждение", () => {
     expect(screen.queryAllByText(/без вашего решения статья не выйдет/)).toHaveLength(sensitive ? 1 : 0);
   });
 
+  it("статья выйдет сама: утверждать не просим, правки отправить можно", async () => {
+    setup((api) => ({ ...api, getArticle: async (id) => ({ ...(await api.getArticle(id)), auto_accept: true }) }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.queryByRole("button", { name: "Утвердить" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Попросить правки" })).toBeTruthy();
+    expect(screen.getByText("Утверждать не нужно. Правки отправьте до выхода.")).toBeTruthy();
+  });
+
+  it.each(["connected", "staff"])("«Описание для поиска» только у команды: %s", async (scenario) => {
+    setup(undefined, scenario);
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.queryAllByText(/^Описание для поиска/)).toHaveLength(scenario === "staff" ? 1 : 0);
+  });
+
   it("правки без комментария не отправляются", async () => {
     setup();
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });

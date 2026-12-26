@@ -94,12 +94,10 @@ describe("карточка «Бриф для ИИ-автора»", () => {
       </ApiProvider>,
     );
 
-  it("готовый бриф: хеш, выгрузки и проверки еще не было", async () => {
+  it("готовый бриф: ждет подтверждения, служебного (хеш, выгрузка) клиенту нет", async () => {
     show(base);
     expect(await screen.findByText("Ждет подтверждения")).toBeTruthy();
-    expect(screen.getByText("abc123def456")).toBeTruthy();
-    expect(screen.getByText("еще не было")).toBeTruthy();
-    expect(screen.getByText("Версия не подтверждена")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/abc123def456|Версия и выгрузка/);
     expect(document.body.textContent).not.toMatch(/владел/);
   });
 
@@ -109,20 +107,20 @@ describe("карточка «Бриф для ИИ-автора»", () => {
     expect(screen.getByText(/«Опыт компании»: похоже на личные данные \(ФИО\)/)).toBeTruthy();
   });
 
-  it("правка после выгрузки: сказано, какая версия ушла и когда правки начнут действовать", async () => {
+  it("правка после выгрузки: сказано, по каким сведениям пишутся статьи и когда начнут действовать новые", async () => {
     show({ ...base, exported_sha: "111111111111", exported_at: "2026-12-14T09:01:00Z" });
-    expect(await screen.findByText(/После выгрузки бриф изменился/)).toBeTruthy();
-    expect(screen.getByText(/по прежней версии \(111111111111\)\. Правки начнут действовать после подтверждения новой версии и выгрузки/)).toBeTruthy();
+    expect(await screen.findByText("Статьи пока пишутся по прежним сведениям, новые начнут действовать после подтверждения.")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("111111111111");
   });
 
   it("выгружена текущая версия или выгрузки не было: предупреждения нет", async () => {
     const { unmount } = show({ ...base, exported_sha: "abc123def456", exported_at: "2026-12-14T09:01:00Z" });
     expect(await screen.findByText("Ждет подтверждения")).toBeTruthy();
-    expect(screen.queryByText(/После выгрузки бриф изменился/)).toBeNull();
+    expect(screen.queryByText(/по прежним/)).toBeNull();
     unmount();
     show(base);
     expect(await screen.findByText("Ждет подтверждения")).toBeTruthy();
-    expect(screen.queryByText(/После выгрузки бриф изменился/)).toBeNull();
+    expect(screen.queryByText(/по прежним/)).toBeNull();
   });
 
   it("нет данных о версии выгрузки: ничего не утверждаем", () => {
@@ -139,19 +137,28 @@ describe("панель владельца: просмотр и выгрузка"
   const open = (api: Partial<Api>) =>
     render(
       <ApiProvider api={{ getClientBriefExports: vi.fn().mockResolvedValue(journal()), ...api } as unknown as Api}>
-        <BriefPublicPanel clientId="c1" name="ВентПром" onClose={() => {}} />
+        <BriefPublicPanel clientId="c1" onClose={() => {}} />
       </ApiProvider>,
     );
+
+  const read = async (name = "Прочитать и одобрить") => fireEvent.click(await screen.findByRole("button", { name }));
 
   it("выгрузка закрыта, пока версия не просмотрена; после просмотра выдает текст файла", async () => {
     const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" };
     const exportClientBriefPublic = vi.fn().mockResolvedValue({ ...approved, exported_sha: base.sha, exported_at: "2026-12-14T09:01:00Z", path: "content/c-7f3a9b21/brief-public.md" });
     const approveClientBriefPublic = vi.fn().mockResolvedValue(approved);
     open({ getClientBriefPublic: vi.fn().mockResolvedValue(base), approveClientBriefPublic, exportClientBriefPublic });
-    const exp = (await screen.findByRole("button", { name: "Выгрузить файл" })) as HTMLButtonElement;
+    const exp = (await screen.findByText("Выгрузить файл")) as HTMLButtonElement;
     expect(exp.disabled).toBe(true);
+    // одобрить можно только открытый текст
+    expect(screen.queryByRole("button", { name: "Одобрить" })).toBeNull();
+    expect(screen.queryByText(/## Компания/)).toBeNull();
+    await read();
+    expect(screen.getByText(/## Компания/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Одобрить" }));
-    await screen.findByText(/Одобрен /);
+    await screen.findByText(/Одобрены \d/);
+    expect(screen.queryByRole("button", { name: "Одобрить" })).toBeNull();
+    expect(screen.queryByText(/## Компания/)).toBeNull(); // дело сделано, текст свернулся
     expect(approveClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"));
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true); // получатель не выбран
     fireEvent.click(screen.getByLabelText(/ech-content/));
@@ -204,7 +211,8 @@ describe("панель владельца: просмотр и выгрузка"
 
   it("находки закрывают просмотр и выгрузку", async () => {
     open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...base, ready: false, findings: [{ field: "facts", kind: "email" }] }) });
-    expect(((await screen.findByRole("button", { name: "Одобрить" })) as HTMLButtonElement).disabled).toBe(true);
+    await read("Посмотреть текст");
+    expect((screen.getByRole("button", { name: "Одобрить" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -214,7 +222,8 @@ describe("панель владельца: просмотр и выгрузка"
     const exportClientBriefPublic = vi.fn();
     open({ getClientBriefPublic: vi.fn().mockResolvedValue(approved), approveClientBriefPublic, exportClientBriefPublic });
     expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Одобрить" }) as HTMLButtonElement).disabled).toBe(true);
+    await read("Посмотреть текст");
+    expect(screen.queryByRole("button", { name: "Одобрить" })).toBeNull();
     expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/## Компания/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Выгрузить файл" }));
@@ -222,18 +231,25 @@ describe("панель владельца: просмотр и выгрузка"
     expect(approveClientBriefPublic).not.toHaveBeenCalled();
   });
 
+  it("заявка на удаление у неодобренной версии: текст читается, одобрить нельзя", async () => {
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...base, deletion_pending: true }) });
+    await read("Посмотреть текст");
+    expect((screen.getByRole("button", { name: "Одобрить" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("заявка пришла, пока панель открыта: после 409 экран перечитывается и показывает баннер", async () => {
     const getClientBriefPublic = vi.fn().mockResolvedValueOnce(base).mockResolvedValue({ ...base, deletion_pending: true });
     const approveClientBriefPublic = vi.fn().mockRejectedValue(new ApiRequestError("deletion_pending", 409));
     open({ getClientBriefPublic, approveClientBriefPublic });
-    fireEvent.click(await screen.findByRole("button", { name: "Одобрить" }));
+    await read();
+    fireEvent.click(screen.getByRole("button", { name: "Одобрить" }));
     expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
     expect(getClientBriefPublic).toHaveBeenCalledTimes(2);
   });
 
   it("без заявки баннера нет", async () => {
     open({ getClientBriefPublic: vi.fn().mockResolvedValue(base) });
-    await screen.findByRole("button", { name: "Одобрить" });
+    await screen.findByRole("button", { name: "Прочитать и одобрить" });
     expect(screen.queryByText(/заявку на удаление данных/)).toBeNull();
   });
 
@@ -280,7 +296,7 @@ describe("бриф наверху настроек: свернутая карт�
 
   it("согласие и кнопка появляются только после раскрытия, раскрытие ничего не подтверждает", async () => {
     const { approveBriefPublic } = show(base);
-    const open = await screen.findByRole("button", { name: "Проверить и подтвердить бриф" });
+    const open = await screen.findByRole("button", { name: "Прочитать и подтвердить" });
     expect(screen.queryByRole("button", { name: CONSENT })).toBeNull();
     fireEvent.click(open);
     expect(screen.getByRole("button", { name: CONSENT })).toBeTruthy();
@@ -290,7 +306,7 @@ describe("бриф наверху настроек: свернутая карт�
   it("несохраненные правки: предупреждение видно без раскрытия, блок согласия на месте, подтвердить нельзя", async () => {
     const { approveBriefPublic } = show(base, true);
     expect(await screen.findByText(/Есть несохраненные правки/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Посмотреть бриф" }));
+    fireEvent.click(screen.getByRole("button", { name: "Посмотреть текст" }));
     expect(consentButton().disabled).toBe(true);
     fireEvent.click(consentButton());
     expect(approveBriefPublic).not.toHaveBeenCalled();
@@ -304,7 +320,7 @@ describe("бриф наверху настроек: свернутая карт�
 
   it("версия подтверждена: блок в настройках не пропадает, кнопка выключена", async () => {
     const { approveBriefPublic } = show({ ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" });
-    fireEvent.click(await screen.findByRole("button", { name: "Посмотреть бриф" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Посмотреть текст" }));
     expect(consentButton("Бриф подтвержден").disabled).toBe(true);
     fireEvent.click(consentButton("Бриф подтвержден"));
     expect(approveBriefPublic).not.toHaveBeenCalled();
@@ -312,7 +328,7 @@ describe("бриф наверху настроек: свернутая карт�
 
   it("подтвержденная версия и несохраненные правки: кнопка не называет бриф подтвержденным", async () => {
     show({ ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" }, true);
-    fireEvent.click(await screen.findByRole("button", { name: "Посмотреть бриф" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Посмотреть текст" }));
     expect(consentButton().disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "Бриф подтвержден" })).toBeNull();
   });
@@ -321,7 +337,7 @@ describe("бриф наверху настроек: свернутая карт�
     owner.membership_role = "member";
     try {
       show(base);
-      fireEvent.click(await screen.findByRole("button", { name: "Посмотреть бриф" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Посмотреть текст" }));
       expect(screen.getByText("Подтвердить эту версию может владелец проекта.")).toBeTruthy();
       expect(screen.queryByRole("button", { name: CONSENT })).toBeNull();
       expect(screen.queryByText(/закрытый репозиторий GitHub/)).toBeNull();
@@ -334,14 +350,14 @@ describe("бриф наверху настроек: свернутая карт�
     show({ ...base, ready: false, missing: ["company", "services"] });
     expect(await screen.findByText(/Чтобы подтвердить бриф, заполните: «.+», «.+»\./)).toBeTruthy();
     expect(document.querySelector(".banner")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Посмотреть бриф" }));
+    fireEvent.click(screen.getByRole("button", { name: "Посмотреть текст" }));
     expect(consentButton().disabled).toBe(true);
   });
 
   it("заявка на удаление: ни раскрытия, ни подтверждения", async () => {
     show({ ...base, deletion_pending: true });
     expect(await screen.findByText(/из-за заявки на удаление данных/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /бриф/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /бриф|текст|Прочитать/ })).toBeNull();
     // блок согласия не просто спрятан под свернутой карточкой: его нет
     expect(screen.queryByText(/закрытый репозиторий GitHub/)).toBeNull();
   });
@@ -354,14 +370,15 @@ describe("бриф наверху настроек: свернутая карт�
 
   it("бриф изменился после выгрузки: предупреждение не спрятано под раскрытием", async () => {
     show({ ...base, exported_sha: "old000000000", exported_at: "2026-12-14T09:01:00Z" });
-    const banner = await screen.findByText(/После выгрузки бриф изменился/);
+    const banner = await screen.findByText(/статьи пока пишутся по прежним/);
     expect(banner.closest("#brief-preview")).toBeNull();
+    expect(screen.getAllByText(/по прежним/)).toHaveLength(1); // сказано один раз
   });
 
   it("пока перечитываем новую версию, карточка не схлопывается и согласие недоступно", async () => {
     const get = vi.fn().mockResolvedValueOnce(base).mockReturnValueOnce(new Promise(() => {}));
     const { reload, approveBriefPublic } = show(base, false, get);
-    fireEvent.click(await screen.findByRole("button", { name: "Проверить и подтвердить бриф" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Прочитать и подтвердить" }));
     reload();
     await waitFor(() => expect(screen.getByText("Обновляем")).toBeTruthy());
     const consent = screen.getByRole("button", { name: CONSENT }) as HTMLButtonElement;

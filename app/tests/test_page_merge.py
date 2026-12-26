@@ -1573,3 +1573,27 @@ def test_consent_text_is_pinned():
     assert pm.PERMISSION_VERSION in src
     assert (pm.PERMISSION_VERSION, hashlib.sha256(block.encode()).hexdigest()) == (
         "2026-12-23.2", "e6fdf26df7af4ba2657c10b2811718dd6fd9c2287288bd38ee0e3fa0cbb5afcd")
+
+
+def test_same_file_in_other_project_does_not_block_or_lose_its_proposal(st):
+    assert st.propose(("a", "silnaya")) == [None]
+    foreign, = st.items("a")
+    other = make_client(st.db, slug="other-merge", site="https://other.example")
+    foreign.client_id = other
+    foreign.site_id = st.db.scalar(select(Site.id).where(Site.client_id == other))
+    foreign.url = "https://other.example/blog/a/"
+    foreign.target_url = "https://other.example/blog/silnaya/"
+    st.db.commit()
+    # taken в _save не должен занять такой же путь у нас.
+    st.go(("a", "silnaya"))
+    own, = st.items("a")
+    assert own.path == foreign.path and own.status == "verified"
+    foreign.status = "moving"
+    st.db.commit()
+    assert own.id not in pm._replaced(st.db, st.site)
+    assert foreign.id not in pm._replaced(st.db, st.site)
+    foreign.status = "proposed"
+    st.db.commit()
+    st.back("a")
+    st.db.refresh(foreign)
+    assert foreign.status == "proposed"

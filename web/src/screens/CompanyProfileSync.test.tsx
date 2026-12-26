@@ -131,7 +131,7 @@ async function until<T>(check: () => T): Promise<T> {
   }
 }
 
-// При таймауте Vitest завершает тест до его finally. Восстанавливаем часы и в afterEach.
+// При таймауте Vitest завершает тест до его finally. Часы восстанавливает только afterEach.
 let generation = 0;
 async function restoreClock() {
   if (!vi.isFakeTimers()) return;
@@ -160,11 +160,7 @@ function clockIt(
     const srv = await fakeServer(kind);
     if (own !== generation) return;
     vi.useFakeTimers();
-    try {
-      await run(srv);
-    } finally {
-      if (own === generation) await restoreClock();
-    }
+    await run(srv);
   }, timeout);
 }
 

@@ -250,6 +250,8 @@ describe("Начальная страница кабинета", () => {
       [{ ...boss, start_page: "что-то" }, "/admin/clients"],
       [{ ...owner, start_page: "site" }, "/admin/clients"],
       [{ ...owner, projects: [{ ...ours, archived: true }], start_page: "site" }, "/admin/clients"],
+      [{ ...owner, projects: [{ ...ours, test: true }], start_page: "site" }, "/admin/clients"],
+      [{ ...owner, projects: [{ ...ours, site_url: null }], start_page: "site" }, "/admin/clients"],
       [{ ...me, start_page: "clients" }, "/"],
     ] as const)("открывается, пока доступна %#", async (user, home) => {
       setup("/", { me: vi.fn().mockResolvedValue(user) });
@@ -273,6 +275,30 @@ describe("Начальная страница кабинета", () => {
       setup("/", { me: vi.fn().mockResolvedValue({ ...boss, start_page: "site" }), selectProject: vi.fn().mockRejectedValue(new ApiRequestError("project_not_found", 404)) });
       expect(await screen.findByText("управление")).toBeTruthy();
       expect(where()).toBe("/admin/clients");
+    });
+
+    it("сайт не отвечает: через 15 секунд страница по правам, поздний ответ с нее не уводит", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        let answer: () => void = () => {};
+        const selectProject = vi.fn().mockImplementation(() => new Promise((r) => (answer = () => r(ours))));
+        setup("/", { me: vi.fn().mockImplementation(async (project?: string) => ({ ...boss, start_page: "site", client: { ...me.client, id: project ?? "c" } })), selectProject });
+        await waitFor(() => expect(selectProject).toHaveBeenCalled());
+        await act(async () => vi.advanceTimersByTime(14_000));
+        expect(where()).toBe("/");
+        await act(async () => vi.advanceTimersByTime(1_500));
+        expect(where()).toBe("/admin/clients");
+        await act(async () => answer());
+        expect(where()).toBe("/admin/clients");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("потеря входа на «Моих сайтах» возвращает туда же, а не на выбранную страницу", async () => {
+      rememberReturn("/sites");
+      setup("/", { me: vi.fn().mockResolvedValue({ ...me, platform_role: "admin", admin_sections: ["leads"], projects: sites("owner", "owner"), start_page: "leads" }) });
+      expect(await screen.findByText("список сайтов")).toBeTruthy();
     });
 
     it("сервер ждет код: список сайтов еще пуст, выбор остается до ввода кода", async () => {

@@ -338,8 +338,13 @@ describe("переключатель проектов", () => {
       expect(within(who).getAllByRole("option").map((x) => x.textContent)).toEqual(["Все сотрудники", "Дарина", "Иван", "Кирилл"]);
       await userEvent.selectOptions(who, "Дарина");
       expect(rows()).toEqual(["flowers2.example", "bread.example"]);
+      // закрыли и открыли: отбор сброшен, иначе сайты других сотрудников пропали бы без объяснения
+      await userEvent.keyboard("{Escape}");
+      await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+      expect(rows()).toHaveLength(all.length);
+      await userEvent.selectOptions(screen.getByRole("combobox", { name: "Кто ведет" }), "Дарина");
       // Enter открывает верхний на экране, а не первый в ответе сервера
-      await userEvent.type(search, "example{Enter}");
+      await userEvent.type(screen.getByRole("searchbox", { name: "Найти сайт" }), "example{Enter}");
       await waitFor(() => expect(selectProject).toHaveBeenCalledWith("flowers2"));
     });
 

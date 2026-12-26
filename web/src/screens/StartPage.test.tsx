@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { startPages } from "../startPage";
+import { choosesStart, startPages } from "../startPage";
 import { ToastHost } from "../ui/kit";
 import { ADMIN_NAV, visibleAdminItems } from "./Layout";
 import { StartPageRow } from "./StartPage";
@@ -52,25 +52,38 @@ describe("стартовая страница сотрудника (Issue #1671)
     let page: string | null = null;
     const setStartPage = vi.fn().mockImplementation(async (x: string | null) => void (page = x));
     await show(staff, { me: vi.fn().mockImplementation(async () => ({ ...staff, start_page: page })), setStartPage });
+    const save = () => screen.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement;
     await userEvent.selectOptions(await select(), "Поступления");
+    expect(setStartPage).not.toHaveBeenCalled();
+    await userEvent.click(save());
     expect(setStartPage).toHaveBeenLastCalledWith("receipts");
-    await waitFor(async () => expect(((await select()) as HTMLSelectElement).value).toBe("receipts"));
-    expect(document.querySelector(".set-value")?.textContent).toBe("Поступления");
+    await waitFor(() => expect(document.querySelector(".set-value")?.textContent).toBe("Поступления"));
+    expect(((await select()) as HTMLSelectElement).value).toBe("receipts");
+    expect(save().disabled).toBe(true);
     await userEvent.selectOptions(await select(), "Обычная: Клиенты");
+    await userEvent.click(save());
     expect(setStartPage).toHaveBeenLastCalledWith(null);
   });
 
-  it("не сохранилось: сказано об этом, показан прежний выбор", async () => {
+  it("не сохранилось: сказано об этом, действует прежний выбор, можно повторить", async () => {
     await show({ ...staff, start_page: "receipts" }, { setStartPage: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
     await userEvent.selectOptions(await select(), "Клиенты");
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     expect(await screen.findByRole("status")).toBeTruthy();
-    expect(((await select()) as HTMLSelectElement).value).toBe("receipts");
+    expect(document.querySelector(".set-value")?.textContent).toBe("Поступления");
+    expect((screen.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("раздел закрыли: выбора больше нет; клиенту и в поддержке строки нет", async () => {
     await show({ ...staff, admin_sections: ["clients"], start_page: "receipts" });
     expect(((await select()) as HTMLSelectElement).value).toBe("");
     expect(startPages({ ...staff, platform_role: "client" })).toEqual([]);
+    // тестовый, архивный и пустой проект обзором нашего сайта не предлагаем
+    const ours = staff.projects![0];
+    for (const over of [{ test: true }, { archived: true }, { site_url: null }]) expect(startPages({ ...staff, projects: [{ ...ours, ...over }] }).map((x) => x.key)).not.toContain("site");
+    // один пункт это не выбор; до ввода кода настройка тоже не предлагается
+    expect(choosesStart({ ...staff, admin_sections: [], projects: [] })).toBe(false);
+    expect(choosesStart({ ...staff, admin_mfa: "verify" })).toBe(false);
     expect(startPages({ ...staff, support: { expires_at: "2030-01-01" } })).toEqual([]);
   });
 });

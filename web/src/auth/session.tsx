@@ -348,6 +348,9 @@ export function siteOverviewPath(me: Me) {
   return isAdmin(me.platform_role) && !me.support ? "/overview" : "/";
 }
 
+/** Сколько вход ждет переключения на выбранный сайт. */
+const START_WAIT_MS = 15_000;
+
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */
 export function RequireAuth() {
   const { state, refresh, switchProject } = useSession();
@@ -388,9 +391,11 @@ export function RequireAuth() {
     if (back) navigate(back, { replace: true });
     else if (startPath && startSite) {
       const key = location.key;
-      // человек мог уйти, пока сайт открывался: тогда ничего не меняем
+      // человек мог уйти кнопкой «Назад», пока сайт открывался: тогда на другой экран не уводим
       const go = (to: string) => { if (handled.current === key) navigate(to, { replace: true }); };
-      switchProject(startSite).then(() => go(startPath), (e) => { toast(projectErrorText(e)); go(byRights ?? "/overview"); });
+      // на «/» только заставка: ответа нет слишком долго, открываем страницу по правам
+      const late = setTimeout(() => go(byRights ?? "/overview"), START_WAIT_MS);
+      void switchProject(startSite).then(() => go(startPath), (e) => { toast(projectErrorText(e)); go(byRights ?? "/overview"); }).finally(() => clearTimeout(late));
     } else if (startPath) navigate(startPath, { replace: true });
   }, [ready, startPath, startSite, byRights, clientId, location.pathname, location.search, location.key, navigate, switchProject]);
   // Сеанс закончился посреди работы или страницу открыли без входа: после входа вернем на этот экран (Issue #575).

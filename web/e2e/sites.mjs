@@ -248,6 +248,7 @@ export const siteScenarios = {
     await page.getByRole("menuitem", { name: "Стартовая страница" }).click();
     const select = page.getByRole("combobox", { name: "При входе открывать" });
     await select.selectOption("Обзор team.example");
+    await page.locator('[data-setting="start-page"]').getByRole("button", { name: "Сохранить" }).click();
     await page.getByText("Стартовая страница сохранена").waitFor();
     await noOverflow("стартовая страница");
     await noYo("стартовая страница");

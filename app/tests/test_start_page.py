@@ -62,3 +62,17 @@ def test_only_own_choice_changes(staff, db):
 
 def test_login_is_required(web):
     assert web.put(URL, json={"page": "clients"}, headers=H).status_code == 401
+
+
+def test_support_mode_neither_shows_nor_changes_it(staff, db):
+    staff.put(URL, json={"page": "leads"}, headers=H)
+    db.execute(text("UPDATE app_user SET platform_role = 'super_admin'"))
+    client = db.execute(text("INSERT INTO client (id, name, slug, created_at) "
+                             "VALUES (gen_random_uuid(), 'Другой', 'other', now()) RETURNING id")).scalar()
+    db.commit()
+    r = staff.post("/api/support/start", json={"client_id": str(client), "reason": "Проверка заявки"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert shown(staff) is None
+    assert staff.put(URL, json={"page": "team"}, headers=H).status_code == 403
+    db.rollback()
+    assert db.scalar(text("SELECT start_page FROM app_user WHERE platform_role = 'super_admin'")) == "leads"

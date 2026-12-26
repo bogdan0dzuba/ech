@@ -520,7 +520,7 @@ describe("меню клиента: подписи и пункты", () => {
     const press = (name: string) => userEvent.click(screen.getByRole("button", { name }));
 
     it("вкладка кабинета, поиск и отборы управления сохраняются", async () => {
-      await open(staff("a"), "/admin/clients?tab=stalls&q=vent", "/admin/leads", "/analytics?tab=pages", "/help", "/sites?add=1");
+      await open(staff("a"), "/admin/clients?tab=stalls&q=vent", "/admin/leads", "/analytics?tab=pages", "/help", "/sites?add=1", "/admin/finance/payments/c2?pay=1&from=invite");
       expect(screen.getByRole("link", { name: /В кабинет.*ventprom\.example/ }).getAttribute("href")).toBe("/overview");
       await press("/analytics?tab=pages");
       await go("В управление");
@@ -534,6 +534,9 @@ describe("меню клиента: подписи и пункты", () => {
       expect(screen.getByRole("link", { name: /В кабинет/ }).getAttribute("href")).toBe("/analytics?tab=pages");
       await press("/analytics?tab=pages");
       expect(screen.getByRole("link", { name: "В управление" }).getAttribute("href")).toBe("/sites");
+      await press("/admin/finance/payments/c2?pay=1&from=invite");
+      await press("/analytics?tab=pages");
+      expect(screen.getByRole("link", { name: "В управление" }).getAttribute("href")).toBe("/admin/finance/payments/c2?from=invite");
     });
 
     it("у другого сайта и у другого человека чужое место не подставляется", async () => {

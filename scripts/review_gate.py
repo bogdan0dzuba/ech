@@ -90,6 +90,7 @@ FULL_BASENAMES = frozenset({"conftest.py", "package.json", "package-lock.json", 
 # чувствительные файлы web/src (REVIEW-TIERS §1 п. 2); совпадение по имени до первой точки, тесты тех же файлов тоже
 ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors",
                             "loadprobe",  # проба сайта клиента: внешний запрос с сервера
+                            "startpage",  # что открыть сотруднику при входе: список экранов по правам (Issue #1671)
                             "pageedit", "pagemerge", "oldposts"})  # тексты согласия на правку и объединение вышедших страниц, на старые записи WordPress
 SCREEN_SENSITIVE = frozenset({
     "accessinvite",  # создание и отзыв ссылки на подключение одного сайта (решение 1241)
@@ -122,7 +123,7 @@ SCREEN_SENSITIVE = frozenset({
     # план месяца: комментарий к теме и замена темы из резерва (приоритет 3 владельца 18.12.2026)
     "planmonth",
     # способы входа (пароль, отвязка) и сеансы в настройках (решение 900)
-    "loginmethodscard", "sessionscard",
+    "loginmethodscard", "sessionscard", "startpage",
     # «О компании» с автозаполнением: подтверждение пишет анкету, автосохранение черновика (решение 935, пакет П3)
     "companyprofile", "usecompanydraft",
     # смена аккаунта в браузере (docs/ACCOUNT-SWITCH.md): переключение и выход из всех аккаунтов

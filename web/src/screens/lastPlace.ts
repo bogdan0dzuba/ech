@@ -14,9 +14,9 @@ export function useLastPlace(me: Me, where: "site" | "manage" | null): void {
   useLayoutEffect(() => {
     if (!where) return;
     if (last.user !== user) Object.assign(last, { user, client: "", site: "", manage: "" });
-    // форма добавления открывается один раз: возвращаемся к списку, а не к ней
+    // добавление сайта, оплата и приглашение открываются один раз: возвращаемся к списку, а не к форме
     const params = new URLSearchParams(search);
-    params.delete("add");
+    for (const once of ["add", "pay", "invite"]) params.delete(once);
     const path = pathname + (params.size ? `?${params}` : "");
     if (where === "manage") last.manage = path;
     else if (pathname === "/overview" || sectionFor(pathname, "")) Object.assign(last, { client, site: path });

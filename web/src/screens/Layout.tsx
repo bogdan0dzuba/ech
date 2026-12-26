@@ -18,7 +18,7 @@ import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
 import { useTrackMoves } from "./lastMove";
 import { ProjectSwitcher, viewedSite } from "./ProjectSwitcher";
-import { adminStartPath, chosenStart } from "../startPage";
+import { adminStartPath, choosesStart, chosenStart } from "../startPage";
 import { manageBack, siteBack, useLastPlace } from "./lastPlace";
 import { emptyOwn } from "./siteSearch";
 import { currentPromotion } from "./home/PromotionHome";
@@ -315,7 +315,7 @@ function AccountMenu({ onNavigate, onSignOut, tools = false }: { onNavigate?: ()
             {ICONS.bell}
             Уведомления
           </Link>
-          {isAdmin(me.platform_role) && !me.support && <Link to="/settings#start-page" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
+          {choosesStart(me) && <Link to="/settings#start-page" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
             {ICONS.overview}
             Стартовая страница
           </Link>}
@@ -459,7 +459,7 @@ export default function Layout() {
   const selected = viewedSite(me);
   // Боковое меню только в управлении; в кабинете сайта сотрудник видит тот же экран, что клиент (решение 1666)
   const manage = admin && (inAdmin || loc.pathname === "/sites" || !hasProject);
-  useLastPlace(me, !admin || mfaGate ? null : manage ? "manage" : "site");
+  useLastPlace(me, !admin ? null : manage ? "manage" : "site");
   const current = me.projects?.find((p) => p.id === me.client?.id);
   // свой пустой проект сотрудника кабинетом не считается: возвращаться некуда
   const cabinet = manage && hasProject && !(current && emptyOwn(me, current));

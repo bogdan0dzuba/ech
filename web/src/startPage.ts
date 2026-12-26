@@ -63,5 +63,8 @@ export function startPages(me: Me): StartPage[] {
   ];
 }
 
+/** Выбирать есть из чего: по этому же правилу видны строка в «Настройках» и пункт меню аккаунта. */
+export const choosesStart = (me: Me): boolean => me.admin_mfa !== "verify" && startPages(me).length > 1;
+
 /** Выбранная страница, если она человеку еще открыта: раздел могли закрыть, а сайт убрать. */
 export const chosenStart = (me: Me): StartPage | undefined => startPages(me).find((p) => p.key === me.start_page);

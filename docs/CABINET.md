@@ -1647,6 +1647,9 @@ GA4: текущий день;
   409 not_linked, 409 last_method (другого способа нет), 403 use_yandex (super_admin не отвязывает Яндекс ID);
   отвязка почты удаляет и пароль, письмо уходит на прежний адрес
   PR: 900
+- **PUT /api/account/start-page, тело `{"page": "clients" | null}`**
+  Что делает: стартовая страница сотрудника, ответ `{"start_page"}`; null: по открытым разделам. Ключ из `web/src/startPage.ts`, до 32 знаков `a-z` и `_`, прав не дает; 422 другая форма, 403 `admin_only` (клиент), 403 `support_forbidden` (режим поддержки). Выбор приходит в `/api/me` полем `start_page` (клиенту и в поддержке null)
+  PR: __PR__
 - **GET /api/account/sessions**
   Что делает: `{sessions: [{id, current, method, device, created_at, last_seen_at}]}`: открытые сеансы человека, текущий первым; без IP и токенов
   PR: 900

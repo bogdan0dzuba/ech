@@ -272,7 +272,7 @@ def test_unchecked_section_never_creates_a_post(fail, error):
     assert posted(fake) == []
 
 
-@pytest.mark.parametrize("code", [401, 403])
+@pytest.mark.parametrize("code", [401, 403, 404])
 def test_closed_sections_are_named_in_the_reason(code):
     fake = FakeWordPress()
     fake.sections, fake.fail_get = dict(TRENDUM), code

@@ -17,8 +17,8 @@ const row = (over: Partial<SiteAudit> = {}): SiteAudit => ({
 
 const STARTED = { id: "r1", domain: "company.example", saved_at: null };
 
-function open(api: Partial<Api>) {
-  return render(<ApiProvider api={api as Api}><MemoryRouter><SalesAudit /></MemoryRouter></ApiProvider>);
+function open(api: Partial<Api>, leads = false) {
+  return render(<ApiProvider api={api as Api}><MemoryRouter><SalesAudit leads={leads} /></MemoryRouter></ApiProvider>);
 }
 
 afterEach(() => { vi.useRealTimers(); vi.mocked(saveBlob).mockClear(); });
@@ -50,6 +50,18 @@ describe("Аудит для продаж", () => {
     const calls = listSiteAudits.mock.calls.length;
     await act(() => vi.advanceTimersByTimeAsync(20_000));
     expect(listSiteAudits.mock.calls.length).toBe(calls);
+  });
+
+  it("«В заявки» есть у готового отчета и только у того, кому открыты заявки", async () => {
+    const listSiteAudits = vi.fn().mockResolvedValue([row(), row({ id: "r2", domain: "closed.example", pdf: false, site_status: "bad_response" })]);
+    const { unmount } = open({ listSiteAudits }, true);
+    const link = await screen.findByRole("link", { name: "В заявки: company.example" });
+    expect(link.getAttribute("href")).toBe("/admin/leads?add=company.example");
+    expect(screen.queryByRole("link", { name: "В заявки: closed.example" })).toBeNull();
+    unmount();
+    open({ listSiteAudits });
+    await screen.findByRole("button", { name: "Скачать PDF: company.example" });
+    expect(screen.queryByRole("link", { name: /В заявки/ })).toBeNull();
   });
 
   it("сохраняет PDF под именем сайта, ошибку показывает словами", async () => {

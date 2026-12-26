@@ -6,7 +6,7 @@ import { contactKind, salesErrorText, siteName, SOURCES } from "./salesModel";
 import type { SaleSource } from "./salesTypes";
 import { useLeaveGuard } from "./useLeaveGuard";
 
-export interface LeadDraft { site: string; contact: string; source: SaleSource | ""; asked: boolean }
+export interface LeadDraft { site: string; contact: string; source: SaleSource | ""; asked: boolean; /** Сайт подставлен из «Аудита для продаж»: сам по себе он не набранный текст. */ given?: string }
 export const EMPTY_LEAD: LeadDraft = { site: "", contact: "", source: "", asked: false };
 
 /** Заявка от человека, который позвонил, написал или пришел по совету. Сайт сервер проверяет сам.
@@ -16,9 +16,9 @@ export default function AddLead({ draft, setDraft, onAdded, onFind, onClose, onR
   onAdded: (lead: AuditLead) => void; onFind: (site: string) => void; onClose: () => void; onRejected: (e: unknown) => boolean;
 }) {
   const api = useApi();
-  const { site, contact, source, asked } = draft;
+  const { site, contact, source, asked, given } = draft;
   const set = (change: Partial<LeadDraft>) => setDraft((old) => ({ ...old, ...change }));
-  const typed = !!(site.trim() || contact.trim());
+  const typed = !!((site.trim() && site !== given) || contact.trim());
   const guard = useRef<(() => boolean) | null>(null);
   guard.current = () => !typed || window.confirm("Новая заявка не сохранена. Продолжить?");
   useLeaveGuard(guard);

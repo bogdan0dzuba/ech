@@ -450,7 +450,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "receipts", label: "Поступления", hint: "Приходы на счет Echo AI без клиента: указать, чей платеж, и отметить оплаченный период. Видны плательщик, назначение и все клиенты: сайт, первый неоплаченный день, при совпадении периодов даты прежних оплат. Расходов, остатка и прибыли нет", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
-  { key: "leads", label: "Заявки аудита", hint: "Контакты бесплатного аудита: показ, статус, удаление", default_for_admin: false, grantable: true },
+  { key: "leads", label: "Продажи", hint: "Заявки: контакт, результат разговора, заметки, предложение, удаление", default_for_admin: false, grantable: true },
   { key: "settings", label: "Настройки платформы", hint: "Общие настройки кабинета", default_for_admin: false, grantable: true },
   { key: "team", label: "Команда", hint: "Люди, роли, доступы и регистрация: только суперадмин", default_for_admin: false, grantable: false },
 ];

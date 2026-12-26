@@ -53,7 +53,7 @@ SECTIONS = (
      "default_for_admin": False, "grantable": True},
     {"key": "audit", "label": "Журнал действий", "hint": "Кто что менял в админке",
      "default_for_admin": False, "grantable": True},
-    {"key": "leads", "label": "Заявки аудита", "hint": "Контакты бесплатного аудита: показ, статус, удаление",
+    {"key": "leads", "label": "Продажи", "hint": "Заявки: контакт, результат разговора, заметки, предложение, удаление",
      "default_for_admin": False, "grantable": True},
     {"key": "settings", "label": "Настройки платформы", "hint": "Общие настройки кабинета",
      "default_for_admin": False, "grantable": True},

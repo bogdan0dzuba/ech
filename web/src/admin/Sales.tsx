@@ -42,6 +42,7 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
   const api = useApi();
   const [params, setParams] = useSearchParams();
   const openId = params.get("lead");
+  const addSite = params.get("add");
   const [board, setBoard] = useState(savedBoard);
   const [filter, setFilter] = useState("");
   const [typed, setTyped] = useState("");
@@ -182,6 +183,17 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
       void load({ quiet: true });
     }
   }, [openId, card, items, state, load, setLeadParam]);
+  // «В заявки» из «Аудита для продаж»: форма открыта, сайт подставлен. Из адреса убираем, чтобы обновление страницы ее не открывало.
+  useEffect(() => {
+    if (!addSite || !index) return;
+    setAdding(true);
+    setDraft((old) => (old.site || old.contact ? old : { ...EMPTY_LEAD, site: addSite, given: addSite }));
+    goTo.current((old) => {
+      const next = new URLSearchParams(old);
+      next.delete("add");
+      return next;
+    }, { replace: true });
+  }, [addSite, index]);
   // Вернулись к списку: фокус на той же заявке, браузер сам прокрутит к ней
   useLayoutEffect(() => {
     if (card) lastCard.current = card.id;

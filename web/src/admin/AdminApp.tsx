@@ -195,7 +195,7 @@ export default function AdminApp() {
         />
       </Route>
       <Route element={<SalesAuditRoute />}>
-        <Route path="site-audit" element={<Gate section="clients"><SalesAudit /></Gate>} />
+        <Route path="site-audit" element={<Gate section="clients"><SalesAudit leads={hasSection(me, "leads")} /></Gate>} />
       </Route>
       <Route
         path="leads/*"

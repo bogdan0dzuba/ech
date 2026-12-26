@@ -783,7 +783,7 @@ def test_our_post_gets_a_description_only_when_the_page_has_none(plugin, tmp_pat
 
 
 def test_article_of_the_publisher_reaches_search_with_its_description(db, plugin):
-    """Замечание 59 целиком: согласованная статья, настоящий публикатор, доступ от кнопки «Разрешить», живая страница."""
+    """Замечание 59 целиком: настоящий публикатор, доступ от кнопки «Разрешить», живая страница."""
     creds = creds_of(allow()[1])
     cid = make_client(db, slug="desc-" + uuid.uuid4().hex[:8], site=STAND)
     wpc.connect(db, wpc.Checker(factory), cid, None, STAND, creds.username, creds.app_password, limit=False)

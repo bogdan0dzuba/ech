@@ -80,7 +80,7 @@ class WordPressChannel:
         return ""
 
     def publish(self, item: Outgoing) -> Published:
-        # краткое описание в WordPress это HTML, а у нас обычный текст: без замены из «тег <title>» пропал бы сам тег
+        # краткое описание в WordPress это HTML, а у нас обычный текст
         return self._adapter.publish(ArticlePayload(key=item.key, slug=item.slug, title=item.title, html=item.body,
                                                     excerpt=html.escape(item.description.strip(), quote=False),
                                                     images=item.images, markdown=item.markdown,

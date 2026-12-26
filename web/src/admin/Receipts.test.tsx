@@ -83,6 +83,11 @@ describe("Поступления без клиента", () => {
     expect(api.assignReceipt).toHaveBeenCalledTimes(1);
   });
 
+  it("показана часть очереди: сказано, сколько всего", async () => {
+    await open(me(["receipts"]), { getReceipts: vi.fn().mockResolvedValue(queue({ total: 350 })) });
+    expect(screen.getByText(/Показаны последние \d+ из 350/)).toBeTruthy();
+  });
+
   it("та же оплата внесена вручную: связывается с ее датами", async () => {
     const overlaps = [{ period_from: "2026-12-05", period_to: "2027-01-04", same_money: true }];
     const assign = vi.fn().mockRejectedValueOnce(new ApiRequestError("period_overlap", 409, { overlaps })).mockResolvedValue(done);
@@ -102,6 +107,13 @@ describe("Поступления без клиента", () => {
     expect(await screen.findByRole("button", { name: "Это та же оплата, связать" })).toBeTruthy();
     expect(submit().disabled).toBe(true);
     await userEvent.click(screen.getByRole("checkbox", { name: /Это другой платеж/ }));
+    // подтверждали для одного клиента: у другого спрашиваем заново
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c2");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    expect(screen.queryByRole("checkbox", { name: /Это другой платеж/ })).toBeNull();
+    assign.mockRejectedValueOnce(new ApiRequestError("same_money_entered", 409, { overlaps }));
+    await userEvent.click(submit());
+    await userEvent.click(await screen.findByRole("checkbox", { name: /Это другой платеж/ }));
     await userEvent.click(submit());
     expect(assign).toHaveBeenLastCalledWith("a", { client_id: "c1", period_from: "2026-12-01", period_to: "2026-12-31", confirm_other_payment: true });
   });

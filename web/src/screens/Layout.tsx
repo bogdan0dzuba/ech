@@ -151,7 +151,7 @@ function ClientNav({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 const ADMIN_GROUPS = [
-  { name: "Управление", paths: ["/admin/clients", "/admin/finance/view", "/admin/finance/tariffs"] },
+  { name: "Управление", paths: ["/admin/clients", "/admin/finance/view", "/admin/finance/receipts", "/admin/finance/tariffs"] },
   { name: "Продажи", paths: ["/admin/site-audit", "/admin/leads"] },
   { name: "Система", paths: ["/admin/finance", "/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
 ];

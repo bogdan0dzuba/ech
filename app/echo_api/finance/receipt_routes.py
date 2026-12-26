@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access, client_overview, domain_moves
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
+from echo_api.blog import OWN_DOMAIN
 from echo_api.database import get_db
 from echo_api.domain_names import ascii_domain, find_mention_at, is_social, lowered, name_forms
 from echo_api.finance import categories, commerce
@@ -40,6 +41,8 @@ ENTERED_NEAR = timedelta(days=14)  # оплату внесли руками ра
 # адрес сайта, а не «т.ч.НДС», «г.Москва», дата, номер договора или почта: латинская зона или известная кириллическая
 _ADDRESS = re.compile(r"(?<![\w@.-])[^\W_][\w-]*(?:\.[\w-]+)*"
                       r"\.(?:xn--[a-z0-9-]+|[a-z]{2,}|рф|рус|дети|сайт|онлайн|орг)(?![\w@-])")
+# почта не сайт, а свой адрес в оплате наших услуг не говорит, чей платеж
+_NOISE = re.compile(r"[\w.+-]+@[\w.-]+|(?<![\w.-])(?:[\w-]+\.)*" + re.escape(OWN_DOMAIN) + r"(?![\w-]|\.\w)")
 
 
 def require_receipts_fresh(admin: Admin = Depends(require_receipts)) -> Admin:
@@ -101,7 +104,7 @@ def _terms(db: Session, ids: list, on: date) -> dict[uuid.UUID, dict]:
 
 def _suggest(rows: list[FinTransaction], payers: dict, known: list) -> dict[uuid.UUID, dict]:
     """Подсказка, чей платеж: адрес сайта в назначении, иначе прежние платежи того же плательщика. Только когда клиент
-    один. В назначении чужой адрес: прежний плательщик мог заплатить за другой сайт, поэтому не угадываем. Одного ИНН
+    один. В назначении есть и чужой адрес: платить могли за другой сайт, поэтому не угадываем. Одного ИНН
     мало: у переводов от людей там бывает ИНН банка. Страница в соцсети не адрес клиента: домен у нее общий."""
     hosts = {}
     for cid, (_, url) in payers.items():
@@ -109,19 +112,23 @@ def _suggest(rows: list[FinTransaction], payers: dict, known: list) -> dict[uuid
             host = ascii_domain((urlsplit(url or "").hostname or "").removeprefix("www."))
         except ValueError:
             continue
-        if not is_social(host):
+        if host != OWN_DOMAIN and not is_social(host):
             hosts[cid] = (host, name_forms(host))
     by_payer = defaultdict(set)
     for cid, inn, name in known:
         by_payer[inn, name.casefold()].add(cid)
     out = {}
     for tx in rows:
-        text = lowered(tx.purpose)
+        text = _NOISE.sub(" ", lowered(tx.purpose))
         # сначала дешевая проверка: разбор кириллического имени на каждую пару «клиент, платеж» занимал секунды
         named = {cid for cid, (host, forms) in hosts.items()
                  if any(form in text for form in forms) and find_mention_at(text, host)[0]}
         by = "site"
-        if not named and not _ADDRESS.search(text):
+        ours = tuple(form for cid in named for form in hosts[cid][1])
+        if any(site not in ours and not site.endswith(tuple("." + form for form in ours))
+               for site in _ADDRESS.findall(text)):
+            continue
+        if not named:
             named, by = by_payer.get((tx.counterparty_inn, tx.counterparty_name.casefold()), set()), "payer"
         if len(named) == 1:
             out[tx.id] = {"client_id": str(next(iter(named))), "by": by}

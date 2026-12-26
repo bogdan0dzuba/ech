@@ -443,7 +443,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "tariffs", label: "Создание тарифов", hint: "Список тарифов: добавить, изменить цену и условия, убрать в архив", default_for_admin: false, grantable: true },
   { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
   { key: "finance_view", label: "Прибыль и счет Echo AI", hint: "Прибыль по клиентам и движение по счету Echo AI, только просмотр. Видны расходы и вывод владельцу", default_for_admin: false, grantable: true },
-  { key: "receipts", label: "Поступления", hint: "Приходы на счет Echo AI без клиента: указать, чей платеж, и отметить оплаченный период. Видны плательщик и назначение. Расходов, остатка и прибыли нет", default_for_admin: false, grantable: true },
+  { key: "receipts", label: "Поступления", hint: "Приходы на счет Echo AI без клиента: указать, чей платеж, и отметить оплаченный период. Видны плательщик, назначение и все клиенты: сайт, первый неоплаченный день, при совпадении периодов даты прежних оплат. Расходов, остатка и прибыли нет", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
   { key: "leads", label: "Заявки аудита", hint: "Контакты бесплатного аудита: показ, статус, удаление", default_for_admin: false, grantable: true },

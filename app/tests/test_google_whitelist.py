@@ -408,13 +408,21 @@ def test_whitelist_catches_module_with_other_name_importing_google():
         "    urllib.request.Request(url, method='PUT')\n"
         "    s = make_session()\n"
         "    s.delete(url)\n"
+        "    urllib.request.Request(url, method=m)\n"
+        "import httpx\n"
+        "def delete_owner(): pass\n"
+        "operation = 'sites.delete'\n"
     )
     tree = ast.parse(src)
     path = Path("metrics_sync.py")
     assert _is_google_module(path, tree)  # импорт google_api делает модуль Google
-    _, http_bad, _ = _source_facts(path, src.encode("utf-8"))
+    _, http_bad, names_bad = _source_facts(path, src.encode("utf-8"))
     assert (path.name, 5, "PUT") in http_bad
     assert (path.name, 7, "delete") in http_bad
+    assert (path.name, 8, "method= не литерал GET или POST") in http_bad
+    assert (path.name, 9, "import requests/httpx в модуле Google") in http_bad
+    assert (path.name, "delete_owner") in names_bad
+    assert (path.name, "sites.delete") in names_bad
     assert any(any(p in n.value for p in FORBIDDEN_URL_PARTS) for n in _code_strings(tree))
     assert any(n.value.upper() in FORBIDDEN_METHODS for n in _code_strings(tree))
     other = ast.parse("from echo_api.google_oauth import offered\nimport requests\n")

@@ -108,6 +108,8 @@ def _read(base: Path, entry: dict) -> tuple:
 
 def load(name: str, variant: str | None = None) -> Site:
     """Сайт корпуса. У типа `unavailable` обязателен variant (ключ site.json -> variants)."""
+    if name not in TYPES:
+        raise ValueError("Неизвестный тип сайта корпуса")
     base = ROOT / name
     spec = json.loads((base / "site.json").read_text(encoding="utf-8"))
     expected = json.loads((base / "expected.json").read_text(encoding="utf-8"))

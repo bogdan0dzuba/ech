@@ -173,6 +173,19 @@ def test_audit_has_value_but_not_free_text_reason(web, db, gw, monkeypatch):
     assert all("причина" not in str(r.detail) for r in rows)
 
 
+def test_exception_is_set_by_who_assigns_tariffs(web, db, gw):
+    """Исключение сильнее тарифа: его задает тот, кому открыты тарифы; раздел «clients» только снимает."""
+    sign_in(web)
+    path = url(client_of(db)) + "/strategy-month"
+    body = {"month_articles": 5, "reason": "по договору"}
+    plain = staff_user(gw, db, "4004", "anna", sections=("clients",))
+    r = plain.put(path, json=body, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "section_closed"})
+    manager = staff_user(gw, db, "5005", "oleg", sections=("clients", "service_packages"))
+    assert manager.put(path, json=body, headers=H).status_code == 200
+    assert plain.put(path, json={"month_articles": None}, headers=H).status_code == 200
+
+
 def test_client_cannot_use_admin_route(web, db):
     sign_in(web)
     cid = client_of(db)

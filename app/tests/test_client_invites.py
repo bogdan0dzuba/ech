@@ -324,7 +324,7 @@ def test_mail_is_not_sent_for_invite_cancelled_before_send(boss, box, db, monkey
 
 # ---- доступ ------------------------------------------------------------------------------------------------------
 
-def test_access_by_section_and_plan_needs_finance(boss, box, db, gw, monkeypatch):
+def test_access_by_section_and_plan_needs_tariff_right(boss, box, db, gw, monkeypatch):
     p = plan(db)
     staff = other_admin(gw, db)
     listed = staff.get(URL).json()
@@ -346,6 +346,9 @@ def test_access_by_section_and_plan_needs_finance(boss, box, db, gw, monkeypatch
     listed = fin.get(URL).json()
     assert listed["can_set_plan"] is True and [x["title"] for x in listed["plans"]] == ["Старт"]
     assert invite(fin, "d@mail.ru", plan_id=str(p.id)).status_code == 201
+    manager = other_admin(gw, db, "7007", "daria", sections=("clients", "service_packages"))
+    assert manager.get(URL).json()["can_set_plan"] is True
+    assert invite(manager, "e@mail.ru", plan_id=str(p.id)).status_code == 201
 
 
 def test_closed_signup_admits_only_super_admin_invites(boss, box, db, gw, monkeypatch):

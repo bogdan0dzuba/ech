@@ -121,112 +121,131 @@ def _call(c, route, headers=H):
     return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH", "PUT") else None)
 
 
-ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check", "POST"),
-              ("/api/admin/telegram-bot", "GET"),  # бот уведомлений: раздел «Ключи ИИ» (решение 51)
-              ("/api/admin/vk-key", "GET"),  # сервисный ключ ВКонтакте: смотреть
-              ("/api/admin/telegram-bot/team-chat", "GET"),  # чат оповещений команды: смотреть (решение 1228)
-              ("/api/admin/audit", "GET"),  # журнал: раздел «Журнал действий» (Issue #191)
-              ("/api/admin/clients", "GET"),
-              # приглашения клиентов: раздел «clients» (миграция 0083)
-              ("/api/admin/client-invites", "GET"), ("/api/admin/client-invites", "POST"),
-              ("/api/admin/client-invites/prepare", "POST"),
-              ("/api/admin/client-invites/{invite_id}/resend", "POST"),
-              ("/api/admin/client-invites/{invite_id}", "DELETE"),
-              ("/api/admin/clients/{client_id}/overview", "GET"),  # карточка клиента: раздел «clients» (18.12)
-              ("/api/admin/clients/{client_id}/test", "POST"),  # метка «тестовый проект»: раздел «clients»
-              ("/api/admin/clients/{client_id}/archive", "POST"),  # архив списка клиентов: раздел «clients»
-              ("/api/admin/clients/{client_id}/contacts", "PUT"),  # контакт клиента: раздел «clients» (решение 949)
-              ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
-              ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
-              ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)
-              ("/api/admin/clients/{client_id}/company-profile", "GET"),  # «О компании», вкладка (решение 967)
-              ("/api/admin/deletion-requests", "GET"),  # заявки на удаление данных: список (Issue #195)
-              ("/api/admin/clients/{client_id}/brief-exports", "GET"),  # журнал выгрузки брифа (Issue #371)
-              ("/api/admin/brief-exports", "GET"),  # тот же журнал по client_ref (после удаления клиента)
-              # исходный срез показателей сайта: раздел «clients» (Issue #377, решение 85)
-              ("/api/admin/clients/{client_id}/baseline", "GET"), ("/api/admin/clients/{client_id}/baseline", "POST"),
-              ("/api/admin/clients/{client_id}/baseline/control", "PUT"),
-              # формат статьи канала «репозиторий сайта» (решение 131): раздел «clients»
-              ("/api/admin/clients/{client_id}/repo-access", "GET"),
-              ("/api/admin/clients/{client_id}/repo-access/format", "PUT"),
-              ("/api/admin/clients/{client_id}/repo-access/format/suggest", "POST"),  # этап 4а (Issue #754)
-              # правка вышедших страниц сотрудником (docs/PAGE-EDIT.md, раздел 4а): раздел «clients»
-              ("/api/admin/clients/{client_id}/page-merge", "GET"),
-              *(("/api/admin/clients/{client_id}/page-merge" + p, "POST") for p in (
-                  "/proposals", "/approve", "/reject", "/rollback", "/resume", "/check")),
-              ("/api/admin/clients/{client_id}/page-edit", "GET"),
-              *(("/api/admin/clients/{client_id}/page-edit" + p, "POST") for p in (
-                  "/read", "/proposals", "/links", "/links/proposals", "/links/auto", "/links/approve",
-                  "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
-              # правка старых записей WordPress сотрудником (Issue #1590): раздел «clients»
-              ("/api/admin/clients/{client_id}/site-edit", "GET"),
-              *(("/api/admin/clients/{client_id}/site-edit" + p, "POST") for p in (
-                  "/proposals", "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
-              # подключение Тильды у клиента (Issue #807): раздел «clients»
-              ("/api/admin/clients/{client_id}/tilda", "GET"), ("/api/admin/clients/{client_id}/tilda", "PUT"),
-              ("/api/admin/clients/{client_id}/tilda", "DELETE"),
-              ("/api/admin/clients/{client_id}/baseline/items", "POST"),
-              ("/api/admin/clients/{client_id}/baseline/capture", "POST"),
-              ("/api/admin/clients/{client_id}/baseline/seal", "POST"),
-              # набор тем стратегии и потолок статей в месяц (Issue #452), раздел «clients»
-              ("/api/admin/clients/{client_id}/strategy-topics", "GET"),
-              ("/api/admin/clients/{client_id}/webmaster-queries", "GET"),
-              # подробности Вебмастера: проблемы сайта, события страниц, внешние ссылки (Issue #973), раздел «clients»
-              ("/api/admin/clients/{client_id}/webmaster-details", "GET"),
-              # входящие ссылки сайта и страницы для ссылок на статью (Issue #971), раздел «clients»
-              ("/api/admin/clients/{client_id}/site-links", "GET"),
-              ("/api/admin/clients/{client_id}/site-links/suggest", "GET"),
-              ("/api/admin/clients/{client_id}/strategy-topics", "POST"),
-              ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
-              ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),
-              ("/api/admin/clients/{client_id}/strategy-reviews/remove", "POST"),
-              ("/api/admin/clients/{client_id}/strategy-ymyl", "PUT"),  # ymyl тем плана (PR #833)
-              # просмотр выгрузки плана в генерацию (Issue #514); сама выгрузка с брифом в SUPER_ONLY
-              ("/api/admin/clients/{client_id}/generation-input", "GET"),
-              # просмотр входа треда набора тем (Issue #516); сама выгрузка с брифом в SUPER_ONLY
-              ("/api/admin/clients/{client_id}/topics-input", "GET"),
-              # панель контрольных вопросов к нейросетям (Issue #658, решение 142), раздел «clients»
-              ("/api/admin/clients/{client_id}/ai-panel", "GET"),
-              ("/api/admin/clients/{client_id}/ai-panel/draft", "POST"),
-              ("/api/admin/clients/{client_id}/ai-panel/draft", "DELETE"),
-              ("/api/admin/clients/{client_id}/ai-panel/draft/questions", "POST"),
-              ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "PUT"),
-              ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "DELETE"),
-              ("/api/admin/clients/{client_id}/ai-panel/draft/aliases", "PUT"),
-              ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST"),
-              # выводы из замеров нейросетей, только чтение (Issue #972)
-              ("/api/admin/clients/{client_id}/ai-insights/gaps", "GET"),
-              ("/api/admin/clients/{client_id}/ai-insights/sources", "GET"),
-              ("/api/admin/clients/{client_id}/ai-insights/order", "GET"),
-              ("/api/admin/clients/{client_id}/ai-insights/compare", "GET"),
-              # калитка выпуска по индексации (Issue #609, решение 147), раздел «clients»
-              ("/api/admin/clients/{client_id}/index-gate", "GET"),
-              ("/api/admin/clients/{client_id}/index-gate", "PUT"),
-              # «Ждет решения» (Issue #621, решение 150): список и решения по публикациям, раздел «clients»
-              ("/api/admin/publications/attention", "GET"),
-              ("/api/admin/publications/files/{file_id}/decision", "POST"),
-              ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
-              ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST"),
-              # аудит сайта потенциального клиента и PDF (решение 1617), раздел «clients»
-              ("/api/admin/site-audits", "GET"), ("/api/admin/site-audits", "POST"),
-              ("/api/admin/site-audits/{report_id}/pdf", "POST"), ("/api/admin/site-audits/bot", "GET"),
-              ("/api/admin/site-audits/bot/code", "POST"), ("/api/admin/site-audits/bot", "DELETE")}
+AI_KEYS = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check", "POST"),
+           ("/api/admin/telegram-bot", "GET"),  # бот уведомлений: раздел «Ключи ИИ» (решение 51)
+           ("/api/admin/vk-key", "GET"),  # сервисный ключ ВКонтакте: смотреть
+           ("/api/admin/telegram-bot/team-chat", "GET")}  # чат оповещений команды: смотреть (решение 1228)
+AUDIT = {("/api/admin/audit", "GET")}  # журнал: раздел «Журнал действий» (Issue #191)
+CLIENTS = {("/api/admin/clients", "GET"),
+           # приглашения клиентов: раздел «clients» (миграция 0083)
+           ("/api/admin/client-invites", "GET"), ("/api/admin/client-invites", "POST"),
+           ("/api/admin/client-invites/prepare", "POST"),
+           ("/api/admin/client-invites/{invite_id}/resend", "POST"),
+           ("/api/admin/client-invites/{invite_id}", "DELETE"),
+           ("/api/admin/clients/{client_id}/overview", "GET"),  # карточка клиента: раздел «clients» (18.12)
+           ("/api/admin/clients/{client_id}/test", "POST"),  # метка «тестовый проект»: раздел «clients»
+           ("/api/admin/clients/{client_id}/archive", "POST"),  # архив списка клиентов: раздел «clients»
+           ("/api/admin/clients/{client_id}/contacts", "PUT"),  # контакт клиента: раздел «clients» (решение 949)
+           ("/api/admin/clients/{client_id}/publishing/pause", "POST"),  # пауза клиента (Issue #242)
+           ("/api/admin/clients/{client_id}/publishing/resume", "POST"),
+           ("/api/admin/clients/{client_id}/brief-public", "GET"),  # облачный бриф для просмотра (Issue #96)
+           ("/api/admin/clients/{client_id}/company-profile", "GET"),  # «О компании», вкладка (решение 967)
+           ("/api/admin/deletion-requests", "GET"),  # заявки на удаление данных: список (Issue #195)
+           ("/api/admin/clients/{client_id}/brief-exports", "GET"),  # журнал выгрузки брифа (Issue #371)
+           ("/api/admin/brief-exports", "GET"),  # тот же журнал по client_ref (после удаления клиента)
+           # исходный срез показателей сайта: раздел «clients» (Issue #377, решение 85)
+           ("/api/admin/clients/{client_id}/baseline", "GET"), ("/api/admin/clients/{client_id}/baseline", "POST"),
+           ("/api/admin/clients/{client_id}/baseline/control", "PUT"),
+           # формат статьи канала «репозиторий сайта» (решение 131): раздел «clients»
+           ("/api/admin/clients/{client_id}/repo-access", "GET"),
+           ("/api/admin/clients/{client_id}/repo-access/format", "PUT"),
+           ("/api/admin/clients/{client_id}/repo-access/format/suggest", "POST"),  # этап 4а (Issue #754)
+           # правка вышедших страниц сотрудником (docs/PAGE-EDIT.md, раздел 4а): раздел «clients»
+           ("/api/admin/clients/{client_id}/page-merge", "GET"),
+           *(("/api/admin/clients/{client_id}/page-merge" + p, "POST") for p in (
+               "/proposals", "/approve", "/reject", "/rollback", "/resume", "/check")),
+           ("/api/admin/clients/{client_id}/page-edit", "GET"),
+           *(("/api/admin/clients/{client_id}/page-edit" + p, "POST") for p in (
+               "/read", "/proposals", "/links", "/links/proposals", "/links/auto", "/links/approve",
+               "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
+           # правка старых записей WordPress сотрудником (Issue #1590): раздел «clients»
+           ("/api/admin/clients/{client_id}/site-edit", "GET"),
+           *(("/api/admin/clients/{client_id}/site-edit" + p, "POST") for p in (
+               "/proposals", "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
+           # подключение Тильды у клиента (Issue #807): раздел «clients»
+           ("/api/admin/clients/{client_id}/tilda", "GET"), ("/api/admin/clients/{client_id}/tilda", "PUT"),
+           ("/api/admin/clients/{client_id}/tilda", "DELETE"),
+           ("/api/admin/clients/{client_id}/baseline/items", "POST"),
+           ("/api/admin/clients/{client_id}/baseline/capture", "POST"),
+           ("/api/admin/clients/{client_id}/baseline/seal", "POST"),
+           # набор тем стратегии и потолок статей в месяц (Issue #452), раздел «clients»
+           ("/api/admin/clients/{client_id}/strategy-topics", "GET"),
+           ("/api/admin/clients/{client_id}/webmaster-queries", "GET"),
+           # подробности Вебмастера: проблемы сайта, события страниц, внешние ссылки (Issue #973), раздел «clients»
+           ("/api/admin/clients/{client_id}/webmaster-details", "GET"),
+           # входящие ссылки сайта и страницы для ссылок на статью (Issue #971), раздел «clients»
+           ("/api/admin/clients/{client_id}/site-links", "GET"),
+           ("/api/admin/clients/{client_id}/site-links/suggest", "GET"),
+           ("/api/admin/clients/{client_id}/strategy-topics", "POST"),
+           ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
+           ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),
+           ("/api/admin/clients/{client_id}/strategy-reviews/remove", "POST"),
+           ("/api/admin/clients/{client_id}/strategy-ymyl", "PUT"),  # ymyl тем плана (PR #833)
+           # просмотр выгрузки плана в генерацию (Issue #514); сама выгрузка с брифом в SUPER_ONLY
+           ("/api/admin/clients/{client_id}/generation-input", "GET"),
+           # просмотр входа треда набора тем (Issue #516); сама выгрузка с брифом в SUPER_ONLY
+           ("/api/admin/clients/{client_id}/topics-input", "GET"),
+           # панель контрольных вопросов к нейросетям (Issue #658, решение 142), раздел «clients»
+           ("/api/admin/clients/{client_id}/ai-panel", "GET"),
+           ("/api/admin/clients/{client_id}/ai-panel/draft", "POST"),
+           ("/api/admin/clients/{client_id}/ai-panel/draft", "DELETE"),
+           ("/api/admin/clients/{client_id}/ai-panel/draft/questions", "POST"),
+           ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "PUT"),
+           ("/api/admin/clients/{client_id}/ai-panel/draft/questions/{key}", "DELETE"),
+           ("/api/admin/clients/{client_id}/ai-panel/draft/aliases", "PUT"),
+           ("/api/admin/clients/{client_id}/ai-panel/draft/approve", "POST"),
+           # выводы из замеров нейросетей, только чтение (Issue #972)
+           ("/api/admin/clients/{client_id}/ai-insights/gaps", "GET"),
+           ("/api/admin/clients/{client_id}/ai-insights/sources", "GET"),
+           ("/api/admin/clients/{client_id}/ai-insights/order", "GET"),
+           ("/api/admin/clients/{client_id}/ai-insights/compare", "GET"),
+           # калитка выпуска по индексации (Issue #609, решение 147), раздел «clients»
+           ("/api/admin/clients/{client_id}/index-gate", "GET"),
+           ("/api/admin/clients/{client_id}/index-gate", "PUT"),
+           # «Ждет решения» (Issue #621, решение 150): список и решения по публикациям, раздел «clients»
+           ("/api/admin/publications/attention", "GET"),
+           ("/api/admin/publications/files/{file_id}/decision", "POST"),
+           ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
+           ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST"),
+           # аудит сайта потенциального клиента и PDF (решение 1617), раздел «clients»
+           ("/api/admin/site-audits", "GET"), ("/api/admin/site-audits", "POST"),
+           ("/api/admin/site-audits/{report_id}/pdf", "POST"), ("/api/admin/site-audits/bot", "GET"),
+           ("/api/admin/site-audits/bot/code", "POST"), ("/api/admin/site-audits/bot", "DELETE")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),
            ("/api/admin/finance/imports", "GET"), ("/api/admin/finance/imports/{import_id}/confirm", "POST"),
            ("/api/admin/finance/imports/{import_id}/reject", "POST"),  # счета и выписки (Issues #67, #68)
-           # раздел «leads» (Issue #202): закрыт по умолчанию, то же поведение
-           ("/api/admin/audit-leads/{report_id}/proposals", "GET"),
-           ("/api/admin/audit-leads/{report_id}/proposals", "POST"),
-           ("/api/admin/audit-leads/{report_id}/proposals/{proposal_id}/approve", "POST"),
-           ("/api/admin/sales", "GET"), ("/api/admin/sales/{report_id}", "GET"),
-           ("/api/admin/sales/{report_id}", "POST"),
-           ("/api/admin/audit-leads", "GET"), ("/api/admin/audit-leads/erase-by-contact", "POST"),
-           ("/api/admin/audit-leads/{report_id}/contact", "POST"),
-           ("/api/admin/audit-leads/{report_id}/pdf", "POST"),
-           ("/api/admin/audit-leads/{report_id}/status", "POST"),
-           ("/api/admin/audit-leads/{report_id}/erase", "POST"), ("/api/admin/audit-consent", "GET")}
+           # статусы и оплаты клиентов (Issue #93)
+           ("/api/admin/finance/organizations", "GET"), ("/api/admin/finance/organizations", "POST"),
+           ("/api/admin/finance/organizations/{organization_id}", "PUT"),
+           ("/api/admin/finance/organizations/projects/{client_id}", "PUT"),
+           ("/api/admin/finance/costs", "POST"), ("/api/admin/finance/costs/{cost_id}/void", "POST"),
+           ("/api/admin/finance/profitability", "GET"),
+           ("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),
+           ("/api/admin/finance/clients/{client_id}/status", "POST"),
+           ("/api/admin/finance/clients/{client_id}/payments", "POST"),
+           ("/api/admin/finance/payments/{payment_id}/void", "POST"),
+           ("/api/admin/finance/payments/{payment_id}/link", "POST"), ("/api/admin/finance/reconciliation", "GET"),
+           # ДДС, приходы по клиентам, операции и разметка, статьи и счета (Issue #69)
+           ("/api/admin/finance/categories", "GET"), ("/api/admin/finance/categories", "POST"),
+           ("/api/admin/finance/categories/seed", "POST"),
+           ("/api/admin/finance/categories/{category_id}", "POST"),
+           ("/api/admin/finance/accounts/{account_id}", "POST"),
+           ("/api/admin/finance/transactions", "GET"), ("/api/admin/finance/transactions.csv", "GET"),
+           ("/api/admin/finance/transactions/label", "POST"),
+           ("/api/admin/finance/dds", "GET"), ("/api/admin/finance/income", "GET")}
+# раздел «leads» (Issue #202)
+LEADS = {("/api/admin/audit-leads/{report_id}/proposals", "GET"),
+         ("/api/admin/audit-leads/{report_id}/proposals", "POST"),
+         ("/api/admin/audit-leads/{report_id}/proposals/{proposal_id}/approve", "POST"),
+         ("/api/admin/sales", "GET"), ("/api/admin/sales/{report_id}", "GET"),
+         ("/api/admin/sales/{report_id}", "POST"),
+         ("/api/admin/audit-leads", "GET"), ("/api/admin/audit-leads/erase-by-contact", "POST"),
+         ("/api/admin/audit-leads/{report_id}/contact", "POST"),
+         ("/api/admin/audit-leads/{report_id}/pdf", "POST"),
+         ("/api/admin/audit-leads/{report_id}/status", "POST"),
+         ("/api/admin/audit-leads/{report_id}/erase", "POST"), ("/api/admin/audit-consent", "GET")}
 SUPER_ONLY = {
     # лимиты расходов на замеры нейросетей и флаг live: только суперадмин (Issue #661)
     ("/api/admin/ai-probe", "GET"), ("/api/admin/ai-probe/limits", "PUT"), ("/api/admin/ai-probe/live", "PUT"),
@@ -266,45 +285,35 @@ SUPER_ONLY = {
     ("/api/admin/publications/{client_id}/revisions.md", "POST"),
     ("/api/admin/clients/{client_id}/internal", "POST"),  # внутренний проект вне выручки (решение 945)
 }
-# статусы и оплаты клиентов: тоже раздел «finance» (Issue #93)
-PAYMENTS = {("/api/admin/clients/{client_id}/service-activation", "GET"),
+# тариф клиента и автопубликация: «service_packages» или «finance» (Issue #1671)
+PACKAGES = {("/api/admin/clients/{client_id}/service-activation", "GET"),
             ("/api/admin/clients/{client_id}/service-activation", "PUT"),
             ("/api/admin/clients/{client_id}/service-package", "GET"),
             ("/api/admin/clients/{client_id}/service-package", "PUT"),
-            ("/api/admin/finance/lead-credit", "GET"), ("/api/admin/finance/lead-credit", "POST"),
-            # Переход на другой домен требует одновременно clients и finance.
-            ("/api/admin/clients/{client_id}/domain-move", "GET"),
-            ("/api/admin/clients/{client_id}/domain-move", "POST"),
-            ("/api/admin/clients/{client_id}/domain-move/activate", "POST"),
-            ("/api/admin/clients/{client_id}/domain-move/cancel", "POST"),
-            ("/api/admin/finance/organizations", "GET"), ("/api/admin/finance/organizations", "POST"),
-            ("/api/admin/finance/organizations/{organization_id}", "PUT"),
-            ("/api/admin/finance/organizations/projects/{client_id}", "PUT"),
-            ("/api/admin/finance/costs", "POST"), ("/api/admin/finance/costs/{cost_id}/void", "POST"),
-            ("/api/admin/finance/profitability", "GET"),
-            ("/api/admin/finance/clients", "GET"), ("/api/admin/finance/clients/{client_id}", "GET"),
-            ("/api/admin/finance/clients/{client_id}/status", "POST"),
-            ("/api/admin/finance/clients/{client_id}/payments", "POST"),
-            ("/api/admin/finance/payments/{payment_id}/void", "POST"),
-            ("/api/admin/finance/payments/{payment_id}/link", "POST"), ("/api/admin/finance/reconciliation", "GET"),
-            # ДДС, приходы по клиентам, операции и разметка, статьи и счета: тоже «finance» (Issue #69)
-            ("/api/admin/finance/categories", "GET"), ("/api/admin/finance/categories", "POST"),
-            ("/api/admin/finance/categories/seed", "POST"),
-            ("/api/admin/finance/categories/{category_id}", "POST"),
-            ("/api/admin/finance/accounts/{account_id}", "POST"),
-            ("/api/admin/finance/transactions", "GET"), ("/api/admin/finance/transactions.csv", "GET"),
-            ("/api/admin/finance/transactions/label", "POST"),
-            ("/api/admin/finance/dds", "GET"), ("/api/admin/finance/income", "GET"),
-            # справочник тарифов и пакет услуги клиента: тоже «finance» (Issue #601)
-            ("/api/admin/tariffs", "GET"), ("/api/admin/tariffs", "POST"), ("/api/admin/tariffs/{plan_id}", "PATCH"),
             ("/api/admin/clients/{client_id}/package", "GET"), ("/api/admin/clients/{client_id}/package", "PUT"),
             ("/api/admin/clients/{client_id}/package/end", "POST"),
             ("/api/admin/clients/{client_id}/package/activate", "POST"),
-            # продление, история, приостановка и возобновление (решение 945): тоже «finance»
             ("/api/admin/clients/{client_id}/package/extend", "POST"),
             ("/api/admin/clients/{client_id}/package/history", "GET"),
             ("/api/admin/clients/{client_id}/service/suspend", "POST"),
             ("/api/admin/clients/{client_id}/service/resume", "POST")}
+# справочник тарифов меняет «tariffs» или «finance», читает и тот, кто назначает
+TARIFFS = {("/api/admin/tariffs", "POST"), ("/api/admin/tariffs/{plan_id}", "PATCH")}
+TARIFF_LIST = {("/api/admin/tariffs", "GET")}
+# переход на другой домен требует одновременно clients и finance, первые оплаты по заявкам еще и leads
+DOMAIN_MOVE = {("/api/admin/clients/{client_id}/domain-move", "GET"),
+               ("/api/admin/clients/{client_id}/domain-move", "POST"),
+               ("/api/admin/clients/{client_id}/domain-move/activate", "POST"),
+               ("/api/admin/clients/{client_id}/domain-move/cancel", "POST")}
+LEAD_CREDIT = {("/api/admin/finance/lead-credit", "GET"), ("/api/admin/finance/lead-credit", "POST")}
+
+# Что нужно маршруту: набор условий, выполнены должны быть все; в условии разделы, хватает любого из них.
+MATRIX = [(CLIENTS, [{"clients"}]), (AI_KEYS, [{"ai_keys"}]), (AUDIT, [{"audit"}]), (LEADS, [{"leads"}]),
+          (FINANCE, [{"finance"}]), (PACKAGES, [{"finance", "service_packages"}]),
+          (TARIFFS, [{"finance", "tariffs"}]), (TARIFF_LIST, [{"finance", "service_packages", "tariffs"}]),
+          (DOMAIN_MOVE, [{"clients"}, {"finance"}]), (LEAD_CREDIT, [{"clients"}, {"finance"}, {"leads"}]),
+          (SUPER_ONLY, ["super_admin"])]
+NEEDS = {route: need for routes, need in MATRIX for route in routes}
 
 
 def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys", "audit", "clients")):
@@ -318,15 +327,53 @@ def staff_user(gw, db, uid="3003", login="olga", sections=("ai_keys", "audit", "
     return c
 
 
+def _needs(dependant) -> list:
+    """Условия маршрута по его зависимостям: разделы из require_section, "super_admin" из require_super."""
+    found = []
+    for d in dependant.dependencies:
+        if d.call is admin_routes.require_super:
+            found.append("super_admin")
+        elif getattr(d.call, "role_guard", False):
+            found.append(set(d.call.sections))  # у зависимости с role_guard без sections матрица падает
+        found += _needs(d)
+    return found
+
+
+def test_every_admin_route_declares_who_opens_it():
+    """Новый маршрут или новый раздел у прежнего маршрута без записи в MATRIX роняет тест: молча ничего не открыть."""
+    assert sum(len(routes) for routes, _ in MATRIX) == len(NEEDS), "маршрут записан в матрице дважды"
+    actual = {}
+    for path, methods, dependant in admin_routes.api_routes(app):
+        if path.startswith("/api/admin"):
+            needs = _needs(dependant)
+            unique = [n for i, n in enumerate(needs) if n not in needs[:i]]
+            actual.update({(path, m): sorted(unique, key=sorted) for m in methods})
+    assert set(actual) == set(NEEDS), "новый маршрут админки: добавьте его в матрицу"
+    wrong = {route: need for route, need in actual.items() if need != sorted(NEEDS[route], key=sorted)}
+    assert wrong == {}
+
+
+@pytest.mark.parametrize("sections", [("service_packages",), ("tariffs",), ("finance",), ("leads",),
+                                      ("ai_keys", "audit", "clients"), ("clients", "service_packages", "tariffs")])
+def test_sections_open_only_their_routes(admin, db, gw, fetcher, sections):
+    """Сотрудник с этими разделами: настоящий запрос к каждому маршруту. Лишнего не открыто, свое открыто."""
+    staff = staff_user(gw, db, sections=sections)
+    for route, need in NEEDS.items():
+        r = _call(staff, route)
+        if need == ["super_admin"]:
+            assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
+        elif all(n & set(sections) for n in need):
+            assert r.status_code not in (401, 403), route
+        else:
+            assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), route
+
+
 def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
-    """Каждый маршрут /api/admin/*: аноним 401, клиент 403 admin_only, admin проходит только чтение ключей,
-    остальное 403 super_admin_only; super_admin проходит проверку роли везде."""
+    """Каждый маршрут /api/admin/*: аноним 401, клиент 403 admin_only, admin без разделов 403; super_admin проходит
+    проверку роли везде."""
     routes = _admin_routes()
-    assert set(routes) == ADMIN_READ | SUPER_ONLY | FINANCE | PAYMENTS, \
-        "новый маршрут админки: добавьте его в матрицу и в тест"
     anon = TestClient(app, follow_redirects=False)
     other = client_user(gw)
-    staff = staff_user(gw, db)
     closed = staff_user(gw, db, "4004", "anna", sections=())
     for route in routes:
         r = _call(closed, route)
@@ -335,13 +382,6 @@ def test_route_matrix_anonymous_client_admin_super(admin, db, gw, fetcher):
         assert _call(anon, route).status_code == 401, route
         r = _call(other, route)
         assert (r.status_code, r.json()) == (403, {"error": "admin_only"}), route
-        r = _call(staff, route)
-        if route in SUPER_ONLY:
-            assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
-        elif route in FINANCE or route in PAYMENTS:
-            assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), route
-        else:
-            assert r.status_code not in (401, 403), route
         assert _call(admin, route).status_code not in (401, 403), route
 
 
@@ -775,24 +815,6 @@ def test_concurrent_create_and_delete_primary_keep_one_primary(admin, db):
 
 
 # ---- проверки 1 и 2 к PR 144 --------------------------------------------------------------------
-
-def test_route_matrix_plain_admin_role(admin, db, gw):
-    """Роль admin (не super_admin): ключи только читает и проверяет, остальное super_admin_only (решение 52,
-    уточняет 48)."""
-    db.execute(text("UPDATE app_user SET platform_role = 'admin'"))
-    db.execute(text("INSERT INTO admin_access (user_id, section, granted_at) "
-                    "SELECT id, s, now() FROM app_user, unnest(ARRAY['ai_keys', 'audit', 'clients']) AS s"))
-    db.commit()
-    for route in _admin_routes():
-        r = _call(admin, route)
-        if route in SUPER_ONLY:
-            assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"}), route
-        elif route in FINANCE or route in PAYMENTS:
-            assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), route
-        else:
-            assert r.status_code not in (401, 403), route
-    assert create(admin).json() == {"error": "super_admin_only"}
-
 
 def test_super_admin_grant_is_audited(admin, db):
     rows = db.execute(select(PlatformAuditLog.action, PlatformAuditLog.actor_role, PlatformAuditLog.detail)).all()

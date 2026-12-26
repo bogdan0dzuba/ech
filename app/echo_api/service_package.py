@@ -389,7 +389,7 @@ def package_row(pkg: ServicePackage, admin: bool = False) -> dict:
 
 
 def money_row(pkg: ServicePackage) -> dict:
-    """Цена и условия пакета: только для раздела «finance» (решение 945), кабинет клиента их не получает."""
+    """Цена и условия пакета: для тех, кто назначает тарифы (решение 945), кабинет клиента их не получает."""
     return {"price_minor": pkg.price_minor, "note": pkg.note}
 
 
@@ -655,8 +655,8 @@ HISTORY_ACTIONS = PACKAGE_EVENT_ACTIONS
 
 
 def changes(db: Session, client_id, money: bool, limit: int = 100) -> list[dict]:
-    """История изменений тарифа клиента, новые выше (решение 945). Без раздела «finance» (money ложь) цены и условия
-    словами вырезаются, как и причины."""
+    """История изменений тарифа клиента, новые выше (решение 945). Без права назначать тарифы (money ложь) цены и
+    условия словами вырезаются, как и причины."""
     rows = db.execute(select(ServicePackageEvent, AppUser.display_name, AppUser.email, AppUser.yandex_login)
                       .outerjoin(AppUser, AppUser.id == ServicePackageEvent.actor_id)
                       .where(ServicePackageEvent.client_id == client_id)

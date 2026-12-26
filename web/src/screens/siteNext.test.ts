@@ -81,7 +81,7 @@ describe("следующее действие по сайту", () => {
     expect(siteStep(row("prepare_stuck", { reason: "pages" }), project, me("admin"))).toEqual({ text: "Сайт прочитан не полностью, план статей ждет", action: { label: "Проверить сайт", to: "/plan" } });
     expect(siteStep(row("prepare_stuck", { reason: "pages" }), { ...project, role: "member" }, me("admin"))).toEqual({ text: "Сайт прочитан не полностью, план статей ждет: проверку сайта запускает владелец" });
     expect(siteStep(row("prepare_stuck", { reason: "topics" }), project, me("admin", ["clients"]))).toEqual({ text: "Темы статей ждут решения команды", action: { label: "Карточка клиента", to: "/admin/clients/p1", account: true } });
-    expect(siteStep(row("prepare_stuck", { reason: "limit" }), project, me("admin", ["clients"]))).toEqual({ text: "План статей не собрать: нет объема по тарифу (решают в «Финансах»)" });
+    expect(siteStep(row("prepare_stuck", { reason: "limit" }), project, me("admin", ["clients"]))).toEqual({ text: "План статей не собрать: нет объема по тарифу (назначает сотрудник, которому открыты тарифы)" });
     expect(siteStep(row("prepare_stuck", { reason: "constructor2" }), project, me("admin"))).toEqual({ text: "Подготовка статей остановилась", action: undefined });
   });
 
@@ -150,14 +150,16 @@ describe("тариф и визиты", () => {
 
   it("тариф назначает и сотрудник с разделом «Тарифы и автопубликация»", () => {
     expect(siteStep(row("no_package"), project, me("admin", ["clients", "service_packages"])).action?.to).toBe("/admin/clients/p1");
-    expect(siteStep(row("renew_package"), project, me("admin", ["clients", "service_packages"])).action).toBeUndefined();
+    for (const code of ["package_ended", "renew_package", "no_access"])
+      expect(siteStep(row(code), project, me("admin", ["clients", "service_packages"])).action).toMatchObject({ to: "/admin/clients/p1", plan: true });
+    expect(siteStep(row("no_package"), project, me("admin", ["service_packages"])).action).toBeUndefined();
   });
 
-  it("без раздела «Финансы» продлить нельзя: кнопки нет, сказано, где это решают", () => {
+  it("без права на тарифы продлить нельзя: кнопки нет, сказано, кто это делает", () => {
     for (const code of ["no_package", "package_ended", "renew_package", "no_access"]) {
       const got = siteStep(row(code), project, me("admin", ["clients"]));
       expect(got.action).toBeUndefined();
-      expect(got.text).toContain("решают в «Финансах»");
+      expect(got.text).toContain("назначает сотрудник, которому открыты тарифы");
       expect(siteStep(row(code), project, me("admin", ["clients", "finance"])).action?.to).toBe("/admin/clients/p1");
     }
     expect(siteStep(row("package_ended"), project, me("client")).text).toBe("Срок тарифа закончился, свяжитесь с менеджером");

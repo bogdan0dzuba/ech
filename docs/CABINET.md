@@ -678,14 +678,14 @@ GA4 дополнительный: доступ к нему просится вм
   есть yandex_uid или email
 - **service_plan (0054)**
   id, title (уникально), articles_per_month 1-60, term_months 1-36, active, created_by, created_at, updated_at: справочник тарифов (Issue #601).
-  С 0092 (решение 945) `price_minor`: цена в месяц в копейках или null, только для раздела «finance».
+  С 0092 (решение 945) `price_minor`: цена в месяц в копейках или null, только для разделов с правом на тарифы (`service_packages`, `tariffs`, «finance»).
   Без `client_id`: данные компании, не клиента
 - **service_package (0054)**
   id, client_id (CASCADE), plan_id (SET NULL), plan_title, articles_per_month, term_months (копия условий тарифа на день назначения), started_on (дата по Москве), opening_balance 0-2160 (остаток прежнего пакета), awaits_first_article (0116: срок начнет первая статья), created_by, created_at, closed_at, closed_reason (replaced, ended).
   Открытый пакет у клиента один: частичный уникальный индекс `ux_service_package_open` по `client_id` где `closed_at IS NULL`.
   Счетчиков в таблице нет, они считаются при каждом запросе
 - **service_package_event (0092)**
-  id, client_id (CASCADE), package_id (SET NULL), action (assign, replace, extend, end, suspend, resume, close, internal_on, internal_off), detail JSONB (вид, даты, название тарифа и цена на момент события), reason, actor_id (SET NULL), created_at: история изменений тарифа клиента (решение 945), читает только раздел «finance».
+  id, client_id (CASCADE), package_id (SET NULL), action (assign, replace, extend, end, suspend, resume, close, internal_on, internal_off), detail JSONB (вид, даты, название тарифа и цена на момент события), reason, actor_id (SET NULL), created_at: история изменений тарифа клиента (решение 945), читает тот, кто назначает тарифы (`service_packages` или «finance»).
   У `service_package` с 0092: kind (paid, trial, free), price_minor (только paid), ends_on (последний день, если задан датой;
   у trial обязателен), note;
   у `client` internal;
@@ -1351,7 +1351,7 @@ Google (Issue #334, решение 105) проверяется тем же пр�
 Дата назначения не раньше 400 дней назад и не позже 400 дней вперед (защита от опечатки), формат строго ГГГГ-ММ-ДД.
 
 Права.
-Чтение и изменение: раздел «finance» (по умолчанию закрыт обычному админу, решение 52).
+Назначение (окно тарифа целиком): раздел `service_packages` или «finance»; справочник меняет раздел `tariffs` или «finance», читают все три (по умолчанию закрыты обычному админу, решения 52 и [__PR__](decisions/__PR__.md)).
 Изменения (создание и правка тарифа, назначение, снятие) доступны, пока действует сессия (ADMIN.md, правило 5).
 Режим «поддержка» читает `/api/package` и `/api/package/history` (префикс в `support.ALLOWED_GET`), это чтение без цен.
 
@@ -1362,7 +1362,7 @@ Google (Issue #334, решение 105) проверяется тем же пр�
 Прежнее ручное число (`strategy_month_articles`, до тарифов) миграция 0077 перенесла в исключение с причиной «задано вручную до тарифов» и признаком `legacy` только там, где оно действовало (нет начавшегося пакета);
 такое число действует, пока нет начавшегося пакета, и уступает тарифу, когда пакет начался (порядок решения 145 для него сохранен, `month_override.superseded` в ответе);
 исключением сильнее тарифа оно становится только сохранением админа с причиной;
-число исключения задает раздел «finance», снятие остается за «clients».
+число исключения задает тот, кто назначает тарифы (`service_packages` или «finance»), снятие остается за «clients».
 Источник виден админу в ответе `strategy-topics` (`month_articles_source`: override, package, none;
 тариф `month_tariff` и исключение `month_override` с причиной рядом) и подписан в панели набора тем.
 Перенос недостающих потолок плана не повышает: он увеличивает обязательство в пакете, а не число тем в месяце.
@@ -2444,7 +2444,7 @@ GA4: текущий день;
   Только владелец проекта (участнику и режиму «поддержка» 403)
   PR: 626
 - **GET, POST /api/admin/tariffs, PATCH /api/admin/tariffs/{id}**
-  Что делает: справочник тарифов (раздел «finance», по умолчанию закрыт обычному админу, решение 52): `{plans}`;
+  Что делает: справочник тарифов: GET раздел «finance», `service_packages` или `tariffs`, изменения «finance» или `tariffs` (все по умолчанию закрыты обычному админу, решение 52): `{plans}`;
   POST `{title, articles_per_month, term_months, price_minor?}` 201 (`price_minor`: цена в месяц в копейках, целое от 1, без поля цена не задана), 409 `title_taken`, 422 `bad_title`, `bad_articles`, `bad_term`, `bad_price`;
   PATCH (поле `price_minor` с `null` снимает цену, экран правит цену и условия на месте, `active` ложь это «В архив») меняет название, условия, `active`, назначенные пакеты не затрагивает (неизвестный id 404 `not_found`, пустой PATCH 422 `nothing_to_change`).
   Журнал платформы: `tariff.create`, `tariff.update` (id и числа, без названия)
@@ -2503,7 +2503,7 @@ GA4: текущий день;
   Журнал `service.activation`
   PR: 1124, 1277, 1364
 - **GET, PUT /api/admin/clients/{id}/service-package**
-  Что делает: назначение без доступа к ценам (раздел `service_packages` или `finance`): GET и PUT возвращают `{package, plans}` без `price_minor` и без `plan_id` в пакете.
+  Что делает: назначение вместе с режимом, ответ без цен (раздел `service_packages` или `finance`): GET и PUT возвращают `{package, plans}` без `price_minor` и без `plan_id` в пакете.
   PUT `{plan_id, expected_package_id, started_on, carry_over, auto_publish?}`.
   Необязательное `auto_publish: {site_id, site_url}` явно включает режим, даже если его выключали (кабинет это поле не отправляет).
   При отказе в допуске, в том числе при отсутствии оплаты, назначение и включение откатываются целиком.
@@ -2514,8 +2514,7 @@ GA4: текущий день;
   Журнал `package.assign`
   PR: 1124, 1277
 - **GET, PUT /api/admin/clients/{id}/package, POST /api/admin/clients/{id}/package/end**
-  Что делает: тариф клиента (только раздел «finance»;
-  для раздела «Тарифы и автопубликация» назначение через `/service-package`): GET пакет с учетом, `previous` (прежние назначения) и `plans`;
+  Что делает: тариф клиента (раздел `service_packages` или «finance», с ценами): GET пакет с учетом, `previous` (прежние назначения) и `plans`;
   PUT `{plan_id, started_on (ГГГГ-ММ-ДД), carry_over (по умолчанию true)}` назначает тариф с даты: открытый пакет закрывается как `replaced`, его остаток уходит в `opening_balance` нового, если `carry_over`;
   404 `plan_not_found`, 409 `plan_inactive`, 422 `bad_start` (только ГГГГ-ММ-ДД, не дальше 400 дней в обе стороны), 422 `bad_start_replace` (при замене начавшегося пакета дата начала раньше его начала или позже сегодня), 422 `carry_too_large` (перенос больше 2160);
   POST `/end` снимает тариф (404 `no_package`).

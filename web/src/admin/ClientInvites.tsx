@@ -113,7 +113,7 @@ function PrepareForm({ data, onSave }: {
 }
 
 /** Форма приглашения (решение 945, п. 7). Почта обязательна, остальное по желанию; тариф, цену, срок и начало
- * обслуживания видит только тот, кто может назначать тарифы (раздел «Финансы»). */
+ * обслуживания видит только тот, кто может назначать тарифы (roles.canSetPlan). */
 function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInviteList; busy: boolean; error: string | null; onSubmit: (v: InviteFormValues, prepared?: string) => Promise<boolean>; onCancel: () => void }) {
   const [v, setV] = useState<InviteFormValues>(EMPTY);
   const [prepared, setPrepared] = useState(() => {
@@ -470,7 +470,7 @@ export default function ClientInvites({ children }: { children?: ReactNode } = {
   const pendingOpen = showPending ?? pending.some((i) => i.needs_payment_link || i.status !== "invited" || i.mail_status !== "accepted");
   return (
     <section className="stack" aria-label="Приглашения клиентов">
-      {data?.paid_only && !data.can_set_plan && <p>Приглашение после оплаты выдает администратор с доступом к разделам «Клиенты» и «Финансы».</p>}
+      {data?.paid_only && !data.can_set_plan && <p>Приглашение после оплаты выдает администратор с доступом к клиентам и тарифам.</p>}
       {data?.paid_only && data.can_set_plan && data.signup_closed && <p>Сейчас приглашения выдает только суперадмин.</p>}
       {data?.paid_only && data.can_set_plan && !data.signup_closed && <PrepareForm data={data} onSave={prepare} />}
       {data?.paid_only && data.can_set_plan && !!data.prepared?.length && <section aria-label="Подготовленные карточки">

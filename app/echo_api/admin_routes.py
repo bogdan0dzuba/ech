@@ -85,18 +85,20 @@ def require_super(admin: Admin = Depends(require_admin)) -> Admin:
     return admin
 
 
-def require_section(key: str):
-    """Раздел админки: super_admin проходит всегда, admin только с открытым ему разделом (решение 52)."""
-    if key not in access.SECTION_KEYS:
-        raise ValueError(key)
+def require_section(*keys: str):
+    """Раздел админки: super_admin проходит всегда, admin только с открытым ему разделом (решение 52). Разделов
+    несколько: достаточно любого из них."""
+    if not keys or not set(keys) <= set(access.SECTION_KEYS):
+        raise ValueError(keys)
 
     def dependency(admin: Admin = Depends(require_admin), db: Session = Depends(get_db)) -> Admin:
-        if admin.user.platform_role != "super_admin" and key not in access.sections_of(db, admin.user):
+        if not access.may(db, admin.user, *keys):
             raise HTTPException(403, "section_closed")
         return admin
 
-    dependency.__name__ = f"require_section_{key}"
+    dependency.__name__ = "require_section_" + "_or_".join(keys)
     dependency.role_guard = True
+    dependency.sections = frozenset(keys)  # матрица маршрутов в тестах сверяет, какие разделы открывают маршрут
     return dependency
 
 

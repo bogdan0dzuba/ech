@@ -2,7 +2,7 @@
 // Решение принимает сервер (app/echo_api/sites_overview.py), здесь только слова и место, где это делается.
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import type { Me, Project, SiteService, SiteServiceState, SiteSummary } from "../api/types";
-import { hasSection } from "../roles";
+import { canSetPlan, hasSection } from "../roles";
 import { setupLine, SITE_SETUP_PATH } from "../siteSetup";
 import { fmtDate, plural } from "../ui/kit";
 
@@ -61,10 +61,10 @@ function inAdmin(me: Me, section: string, label: string, to: string): SiteStep["
   return hasSection(me, section) ? { label, to, account: true } : undefined;
 }
 
-/** Тариф назначает и продлевает раздел «Финансы»: без него кнопка вела бы в карточку, где этого действия нет. */
+/** Тариф назначает и продлевает тот, кому это открыто: без права кнопка вела бы в карточку, где этого действия нет. */
 function tariffStep(me: Me, text: string, label: string, card: string): SiteStep {
-  return hasSection(me, "clients") && hasSection(me, "finance") ? { text, action: { label, to: card, account: true, plan: true } }
-    : { text: `${text} (решают в «Финансах»)` };
+  return hasSection(me, "clients") && canSetPlan(me) ? { text, action: { label, to: card, account: true, plan: true } }
+    : { text: `${text} (назначает сотрудник, которому открыты тарифы)` };
 }
 
 /** Дело сотрудника по коду шага. Ссылку создали, но клиент по ней не заходил, или вход не закончен вовремя: передать ее или попросить снова. Дальше ждем клиента. */
@@ -136,8 +136,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     // чужую анкету одобряет только суперадмин, в карточке клиента; свою владелец проекта у себя в «О компании»
     approve_brief: () => ({ text: staff ? "Сведения о компании ждут проверки" : "Сведения о компании не подтверждены",
       action: me.platform_role === "super_admin" && project.role !== "owner" ? { label: "Проверить", to: `${card}#brief`, account: true } : { label: "Проверить", to: "/brief" } }),
-    no_package: () => staff && hasSection(me, "clients") && hasSection(me, "service_packages") ? { text: "Тариф не назначен", action: { label: "Назначить", to: card, account: true } }
-      : staff ? tariffStep(me, "Тариф не назначен", "Назначить", card) : { text: "Тариф не подключен, свяжитесь с менеджером" },
+    no_package: () => staff ? tariffStep(me, "Тариф не назначен", "Назначить", card) : { text: "Тариф не подключен, свяжитесь с менеджером" },
     no_access: () => staff ? tariffStep(me, "Работы стоят: у проекта нет допуска", "Проверить тариф", card) : { text: "Работы приостановлены, свяжитесь с менеджером" },
     approve_plan: () => ({ text: "План статей на месяц ждет согласования", action: { label: "Открыть план", to: "/strategy" } }),
     review_articles: () => ({

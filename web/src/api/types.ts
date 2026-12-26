@@ -4688,7 +4688,7 @@ export interface Api {
   getPackage(): Promise<PackageView>;
   /** GET /api/package/history: вышедшие статьи с месяцем пакета, от новых к старым. */
   getPackageHistory(limit?: number, offset?: number): Promise<{ items: PackageHistoryItem[]; total: number }>;
-  /** GET /api/admin/tariffs (раздел «Финансы»): справочник тарифов. */
+  /** GET /api/admin/tariffs : справочник тарифов. */
   listTariffs(): Promise<ServicePlan[]>;
   /** POST /api/admin/tariffs: новый тариф. 409 title_taken, 422 bad_title, bad_articles, bad_term. */
   createTariff(body: { title: string; articles_per_month: number; term_months: number; price_minor?: number | null }): Promise<ServicePlan[]>;
@@ -5093,7 +5093,7 @@ export interface AssignPackageBody {
   note?: string;
 }
 
-/** Строка истории изменений тарифа клиента (решение 945), раздел «Финансы». */
+/** Строка истории изменений тарифа клиента (решение 945). */
 export interface PackageEvent {
   id: string;
   action: "assign" | "replace" | "extend" | "end" | "suspend" | "resume" | "close" | "internal_on" | "internal_off" | "start";
@@ -5138,7 +5138,7 @@ export interface PackageInfo {
   kind?: PackageKind;
   /** Срок начнет первая статья на сайте; даты до нее условные, на экране их нет. */
   awaits_first_article?: boolean;
-  /** Только в ответе админа с разделом «Финансы». */
+  /** Только в ответе тому, кто назначает тарифы. */
   price_minor?: number | null;
   note?: string | null;
 }

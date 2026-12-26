@@ -73,6 +73,8 @@ export interface NavItem {
   superOnly?: boolean;
   /** Ключ раздела в каталоге сервера (me.admin_sections): админ видит пункт, только если раздел ему открыт. */
   section?: string;
+  /** Раздел, с которым отдельный пункт не нужен: то же самое есть внутри него. */
+  unless?: string;
   /** Другие адреса, на которых пункт тоже подсвечен (вкладки того же экрана). */
   also?: string[];
 }
@@ -106,6 +108,8 @@ export const WORK_NAV: NavItem[] = [
 export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
+  // у кого открыты «Финансы», тарифы видит там отдельной вкладкой
+  { to: "/admin/finance/tariffs", label: "Тарифы", icon: ICONS.money, section: "tariffs", unless: "finance" },
   { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },
   { to: "/admin/site-audit", label: "Аудит для продаж", icon: ICONS.diag, section: "clients" },
   { to: "/admin/leads", label: "Заявки аудита", icon: ICONS.users, section: "leads" },
@@ -118,7 +122,7 @@ export const ADMIN_NAV: NavItem[] = [
 
 export function visibleAdminItems(me: Me) {
   return ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin")
-    && (!it.section || hasSection(me, it.section)));
+    && (!it.section || hasSection(me, it.section)) && !(it.unless && hasSection(me, it.unless)));
 }
 
 function NavigationLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => void }) {

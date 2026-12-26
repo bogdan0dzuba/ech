@@ -438,7 +438,8 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов: список, статусы, оплаты", default_for_admin: true, grantable: true },
   { key: "articles", label: "Статьи", hint: "Статьи клиентов на проверке и в публикации", default_for_admin: true, grantable: true },
   { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка; менять может только суперадмин", default_for_admin: false, grantable: true },
-  { key: "service_packages", label: "Тарифы и автопубликация", hint: "Назначение тарифа и автопубликации без доступа к финансам", default_for_admin: false, grantable: true },
+  { key: "service_packages", label: "Тарифы и автопубликация", hint: "Назначить клиенту тариф, продлить, приостановить, снять. Вместе с разделом «Клиенты». Цены видны, оплаты и расходы нет", default_for_admin: false, grantable: true },
+  { key: "tariffs", label: "Создание тарифов", hint: "Список тарифов: добавить, изменить цену и условия, убрать в архив", default_for_admin: false, grantable: true },
   { key: "finance", label: "ДДС и финансы", hint: "Счета, выписки, движение денег", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
@@ -4270,7 +4271,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async listClientInvites(): Promise<ClientInviteList> {
       need();
-      // как на сервере: нужен раздел «Клиенты», тарифы видит только раздел «Финансы»
+      // как на сервере: нужен раздел «Клиенты», тарифы видит только тот, кто их назначает
       if (state.scenario !== "admin" && state.scenario !== "staff") throw new ApiRequestError("admin_only", 403);
       await delay(120);
       return {

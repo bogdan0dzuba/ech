@@ -15,6 +15,8 @@ import re
 
 import snowballstemmer
 
+# Эти слова совпадают с коммерческими и географическими только после выделения основы.
+KEEP_WORDS = frozenset("купе рост роста росту ростом росте казан казана казану казаном казане сто уф".split())
 STOP_WORDS = set(
     "и в во на по с со к ко из от до для как что это под при о об за или ли не а но же у над про без через "
     "то так какой какие каких каким какую какого куда где когда зачем почему чем нужно можно надо ли".split()
@@ -63,7 +65,7 @@ def query_stemset(query: str, commercial_extra=(), geo_extra=()) -> frozenset:
         return frozenset()
     drop = _DROP if not commercial_extra and not geo_extra else _drop(commercial_extra, geo_extra)
     toks = [t for t in tokens(query) if t not in STOP_WORDS]
-    return frozenset(s for s in stems(toks) if s not in drop)
+    return frozenset(s for t, s in zip(toks, stems(toks), strict=True) if s not in drop or t in KEEP_WORDS)
 
 
 def jaccard(a: frozenset, b: frozenset) -> float:

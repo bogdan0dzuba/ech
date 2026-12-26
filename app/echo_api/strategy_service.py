@@ -135,7 +135,7 @@ def _pins(db: Session, client_id, site: Site) -> dict:
     rows = db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
                                                      StrategyTopicPin.site_id == site.id)).all()
     return {(st.topic_key(r.query) or r.topic_key): {"slot": int(r.slot), "replaces": r.replaces_query,
-                                                      "replaces_key": r.replaces_key, "at": _iso(r.pinned_at)}
+                                                      "replaces_key": st.topic_key(r.replaces_query) or r.replaces_key, "at": _iso(r.pinned_at)}
             for r in rows}
 
 
@@ -615,6 +615,41 @@ def erase_google(db: Session, client_id) -> None:
     db.flush()
 
 
+def _current(result: dict) -> dict:
+    """Проекция старой версии для чтения. Снимок и его согласованный хеш не меняются."""
+    topics = result.get("topics") or []
+    cards = [{**t, "key": st.topic_key(t["query"]) or t["key"]} for t in topics]
+    # Допущенные темы идут раньше отказов с тем же старым ключом.
+    keys = {}
+    for old, card in zip(topics, cards, strict=True):
+        keys.setdefault(old["key"], card["key"])
+    out = {**result, "topics": cards}
+    if result.get("clusters"):
+        out["clusters"] = [{**c, "topics": [keys.get(k, k) for k in c["topics"]]} for c in result["clusters"]]
+    plan = result.get("month_plan")
+    if plan and "topics" in plan:
+        out["month_plan"] = {**plan, "topics": [keys.get(k, k) for k in plan["topics"]]}
+    return out
+
+
+def _decision(db, model, client_id, site, key):
+    """Под блокировкой сайта освобождаем занятый старый ключ только при записи."""
+    rows = db.scalars(select(model).where(model.client_id == client_id, model.site_id == site.id))
+    current = {st.topic_key(r.query) or r.topic_key: r for r in rows}
+    return _claim(db, current, key)
+
+
+def _claim(db, current, key):
+    found = current.get(key)
+    if found is None:
+        for target, row in current.items():
+            if row.topic_key == key:
+                row.topic_key = target
+                db.flush()
+                break
+    return found
+
+
 def view(db: Session, client_id, hide_google: bool = False) -> dict:
     site = site_of(db, client_id)
     out = {"site": site.url if site else None, "strategy": None, "versions": [], "topic_set": None, "vetoes": [],
@@ -632,7 +667,7 @@ def view(db: Session, client_id, hide_google: bool = False) -> dict:
                        for r in rows]
     if rows:
         row = rows[0]
-        result = dict(row.result)
+        result = _current(row.result)
         # отклонения показываются по текущему состоянию (сборка могла быть до отклонения): метка в карточке
         notes = _notes(db, client_id, site)
         for card in result.get("topics") or []:
@@ -662,7 +697,7 @@ def _key_in_latest(db: Session, client_id, site: Site, key: str) -> dict:
     row = latest(db, client_id, site)
     card = None
     if row is not None:
-        card = next((t for t in row.result.get("topics") or [] if t.get("key") == key), None)
+        card = next((t for t in _current(row.result)["topics"] if t.get("key") == key), None)
     if card is None:
         raise StrategyError("topic_not_found", 404)
     return card
@@ -678,7 +713,7 @@ def reject(db: Session, client_id, user_id, key, reason) -> None:
     site = _site_required(db, client_id)
     _lock(db, site)
     card = _key_in_latest(db, client_id, site, key)
-    row = db.get(StrategyTopicVeto, (client_id, site.id, key))
+    row = _decision(db, StrategyTopicVeto, client_id, site, key)
     _rows_first(db, client_id, user_id)
     if row is None:
         db.add(StrategyTopicVeto(client_id=client_id, site_id=site.id, topic_key=key, query=card["query"][:200],
@@ -695,8 +730,8 @@ def _drop_pins(db: Session, client_id, site: Site, key: str | None = None, repla
     """Снять закрепления: темы `key` или все замены, сделанные на место `replaces` (ключи пересчитываются из запроса)."""
     for r in db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
                                                        StrategyTopicPin.site_id == site.id)).all():
-        if (key is not None and (r.topic_key == key or st.topic_key(r.query) == key)) or (
-                replaces is not None and (r.replaces_key == replaces or st.topic_key(r.replaces_query) == replaces)):
+        if (key is not None and ((st.topic_key(r.query) or r.topic_key) == key)) or (
+                replaces is not None and ((st.topic_key(r.replaces_query) or r.replaces_key) == replaces)):
             db.delete(r)
 
 
@@ -707,7 +742,7 @@ def restore(db: Session, client_id, user_id, key) -> None:
     _lock(db, site)
     rows = [r for r in db.scalars(select(StrategyTopicVeto).where(StrategyTopicVeto.client_id == client_id,
                                                                   StrategyTopicVeto.site_id == site.id)).all()
-            if r.topic_key == key or st.topic_key(r.query) == key]
+            if (st.topic_key(r.query) or r.topic_key) == key]
     if not rows:
         raise StrategyError("topic_not_found", 404)
     for r in rows:
@@ -719,8 +754,8 @@ def restore(db: Session, client_id, user_id, key) -> None:
         cur = pending.pop()
         for r in db.scalars(select(StrategyTopicPin).where(StrategyTopicPin.client_id == client_id,
                                                            StrategyTopicPin.site_id == site.id)).all():
-            if r.replaces_key == cur or st.topic_key(r.replaces_query) == cur:
-                pending.append(r.topic_key)
+            if (st.topic_key(r.replaces_query) or r.replaces_key) == cur:
+                pending.append(st.topic_key(r.query) or r.topic_key)
                 db.delete(r)
         db.flush()
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="strategy.topic_restore",
@@ -755,9 +790,10 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
     vetoes = _vetoes(db, client_id, site)
     if _stale(db, row, site, topic_set_of(db, client_id, site), vetoes):
         raise StrategyError("stale")
-    plan = row.result.get("month_plan") or {}
+    result = _current(row.result)
+    plan = result.get("month_plan") or {}
     plan_keys = list(plan.get("topics") or [])
-    by_key = {t["key"]: t for t in row.result.get("topics") or [] if t.get("key")}
+    by_key = {t["key"]: t for t in result["topics"] if t.get("key")}
     if plan.get("status") != "ok" or out_key not in plan_keys or out_key not in by_key:
         raise StrategyError("topic_not_found", 404)
     card = by_key.get(in_key)
@@ -771,7 +807,7 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
         raise StrategyError("not_in_reserve")
     out_card = by_key[out_key]
     reason = ("Заменена по вашему выбору на тему «%s»" % card["query"])[:REASON_MAX]
-    veto = db.get(StrategyTopicVeto, (client_id, site.id, out_key))
+    veto = _decision(db, StrategyTopicVeto, client_id, site, out_key)
     _rows_first(db, client_id, user_id)
     if veto is None:
         db.add(StrategyTopicVeto(client_id=client_id, site_id=site.id, topic_key=out_key, query=out_card["query"][:200],
@@ -782,6 +818,7 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
     # затем B на C разматывает restore (возврат B отменяет замену C, возврат A отменяет обе)
     _drop_pins(db, client_id, site, key=in_key)
     db.flush()
+    _decision(db, StrategyTopicPin, client_id, site, in_key)
     db.add(StrategyTopicPin(client_id=client_id, site_id=site.id, topic_key=in_key, query=card["query"][:200],
                             replaces_key=out_key, replaces_query=out_card["query"][:200], slot=plan_keys.index(out_key),
                             pinned_at=now(), pinned_by=user_id))
@@ -802,7 +839,7 @@ def set_note(db: Session, client_id, user_id, key, text) -> None:
     site = _site_required(db, client_id)
     _lock(db, site)
     card = _key_in_latest(db, client_id, site, key)
-    row = db.get(StrategyTopicNote, (client_id, site.id, key))
+    row = _decision(db, StrategyTopicNote, client_id, site, key)
     if not text:
         if row is not None:
             db.delete(row)
@@ -837,7 +874,7 @@ def review(db: Session, client_id, admin_user, key, decision, reason) -> None:
     card = _key_in_latest(db, client_id, site, key)
     if decision == "new" and card.get("rule_decision", card.get("decision")) != "check":
         raise StrategyError("not_check")  # свою страницу или статью, найденную правилом, человек не перекрывает
-    row = db.get(StrategyTopicReview, (client_id, site.id, key))
+    row = _decision(db, StrategyTopicReview, client_id, site, key)
     if row is None:
         db.add(StrategyTopicReview(client_id=client_id, site_id=site.id, topic_key=key, query=card["query"][:200],
                                    decision=decision, reason=reason, decided_at=now(),
@@ -856,7 +893,7 @@ def unreview(db: Session, client_id, key) -> None:
     _lock(db, site)
     rows = [r for r in db.scalars(select(StrategyTopicReview).where(StrategyTopicReview.client_id == client_id,
                                                                     StrategyTopicReview.site_id == site.id)).all()
-            if r.topic_key == key or st.topic_key(r.query) == key]
+            if (st.topic_key(r.query) or r.topic_key) == key]
     if not rows:
         raise StrategyError("topic_not_found", 404)
     for r in rows:
@@ -867,11 +904,36 @@ def unreview(db: Session, client_id, key) -> None:
 YMYL = ("нет", "медицина", "право", "финансы", "безопасность")  # как generation_input.YMYL и CHECK миграции 0078
 
 
-def ymyl_of(db: Session, client_id, site: Site) -> dict:
-    """ymyl тем сайта, названный человеком: {ключ темы: (значение, brief_sha плана, при котором назван)}."""
+def _ymyl_rows(db: Session, client_id, site: Site) -> dict:
+    """Строки отметок человека под текущими ключами."""
     rows = db.scalars(select(StrategyTopicYmyl).where(StrategyTopicYmyl.client_id == client_id,
                                                       StrategyTopicYmyl.site_id == site.id)).all()
-    return {r.topic_key: (r.ymyl, r.brief_sha) for r in rows}
+    # В отметке нет текста. Единственный источник запроса — действовавший при ее записи план.
+    if not rows:
+        return {}
+    versions = db.execute(select(Strategy.id, Strategy.approved_at).where(
+        Strategy.client_id == client_id, Strategy.site_id == site.id,
+        Strategy.approved_sha.is_not(None), Strategy.approved_at.is_not(None)).order_by(Strategy.version.desc())).all()
+    snapshots = {}
+    out = {}
+    for r in rows:
+        version = next((v.id for v in versions if v.approved_at <= r.decided_at), None)
+        if version and version not in snapshots:
+            snapshots[version] = db.scalar(select(Strategy.result).where(
+                Strategy.client_id == client_id, Strategy.site_id == site.id, Strategy.id == version))
+        snapshot = snapshots.get(version)
+        key = r.topic_key
+        if snapshot:
+            for card in snapshot.get("topics") or []:
+                if card["key"] == key:
+                    key = st.topic_key(card["query"]) or key
+                    break
+        out[key] = r
+    return out
+
+
+def ymyl_of(db: Session, client_id, site: Site) -> dict:
+    return {k: (r.ymyl, r.brief_sha) for k, r in _ymyl_rows(db, client_id, site).items()}
 
 
 def set_ymyl(db: Session, client_id, admin_user, key, value) -> None:
@@ -891,7 +953,7 @@ def set_ymyl(db: Session, client_id, admin_user, key, value) -> None:
         raise StrategyError("not_approved")
     if key not in {t.get("key") for t in plan["topics"]}:
         raise StrategyError("topic_not_found", 404)
-    row = db.get(StrategyTopicYmyl, (client_id, site.id, key))
+    row = _claim(db, _ymyl_rows(db, client_id, site), key)
     if value is None:
         if row is not None:
             db.delete(row)
@@ -900,6 +962,7 @@ def set_ymyl(db: Session, client_id, admin_user, key, value) -> None:
                                  brief_sha=plan["brief_sha"], decided_at=now(),
                                  decided_by=admin_user.id if admin_user else None))
     else:
+        row.topic_key = key
         row.ymyl, row.brief_sha, row.decided_at = value, plan["brief_sha"], now()
         row.decided_by = admin_user.id if admin_user else None
     db.flush()
@@ -922,7 +985,7 @@ def review_view(db: Session, client_id) -> dict:
         return out
     out["version"], out["built_at"] = row.version, _iso(row.built_at)
     out["stale"] = _stale(db, row, site, topic_set_of(db, client_id, site), _vetoes(db, client_id, site))
-    for t in row.result.get("topics") or []:
+    for t in _current(row.result)["topics"]:
         rule = t.get("rule_decision", t.get("decision"))
         if rule != "check" and t.get("key") not in reviews:
             continue
@@ -1029,8 +1092,9 @@ def approved_plan(db: Session, client_id) -> dict:
         return {"status": "no_data", "reason": "brief_changed", "version": row.version, "topics": []}
     vetoes = _vetoes(db, client_id, site)
     reviews = _reviews(db, client_id, site)
-    by_key = {t["key"]: t for t in row.result.get("topics") or []}
-    plan = row.result.get("month_plan") or {}
+    result = _current(row.result)
+    by_key = {t["key"]: t for t in result["topics"]}
+    plan = result.get("month_plan") or {}
     keys = [k for k in plan.get("topics") or [] if k in by_key]
 
     def dropped(k):

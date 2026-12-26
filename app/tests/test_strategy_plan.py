@@ -411,3 +411,36 @@ def test_lone_surrogate_in_note_and_reject_reason_is_cleaned_not_500(web, db, gw
     r = web.post("/api/strategy/topics/reject", content=body, headers={**H, "content-type": "application/json"})
     assert r.status_code == 200, r.text
     assert db.scalar(select(StrategyTopicVeto).where(StrategyTopicVeto.topic_key == key)).reason == "нет"
+
+
+def test_new_keys_keep_old_decisions(web, db, gw, monkeypatch):
+    with monkeypatch.context() as old:
+        old.setattr(st.query_norm, "KEEP_WORDS", frozenset())
+        cid, _, v = make_plan(web, db, gw, monkeypatch, cap=5)
+        key = keys_of(v)[QUERIES[1]]
+        assert web.post("/api/strategy/approve", json={"version": 1, "plan_sha": v["strategy"]["plan_sha"]},
+                        headers=H).status_code == 200
+        svc.set_ymyl(db, cid, None, key, "медицина")
+        db.commit()
+    new = st.topic_key(QUERIES[1])
+    assert new != key
+    assert {t["key"]: t["ymyl"] for t in svc.approved_plan(db, cid)["topics"]}[new] == "медицина"
+    svc.review(db, cid, None, new, "refuse", "повтор")
+    assert new in svc.approved_plan(db, cid)["excluded"]
+    svc.unreview(db, cid, new)
+    assert new not in svc.approved_plan(db, cid)["excluded"]
+    svc.reject(db, cid, None, new, "не нужно")
+    assert new in svc.approved_plan(db, cid)["excluded"]
+
+
+def test_old_reserve_pin_follows_query(web, db, gw, monkeypatch):
+    with monkeypatch.context() as old:
+        old.setattr(st.query_norm, "KEEP_WORDS", frozenset())
+        cid, _, v = make_plan(web, db, gw, monkeypatch, cap=1)
+        out = v["strategy"]["result"]["month_plan"]["topics"][0]
+        key = keys_of(v)[QUERIES[1]]
+        assert web.post("/api/strategy/topics/swap", json={"key": out, "with_key": key}, headers=H).status_code == 200
+    site = svc.site_of(db, cid)
+    assert set(svc._pins(db, cid, site)) == {st.topic_key(QUERIES[1])} != {key}
+    svc.restore(db, cid, None, out)
+    assert not svc._pins(db, cid, site)

@@ -131,7 +131,9 @@ case "$action" in
     if tar -tvf "$tar_file" 2>/dev/null | cut -c1 | grep -qv '^[-d]' || tar -tf "$tar_file" 2>/dev/null | grep -qE '(^|/)\.\.(/|$)|^/'; then
       rm -rf -- "$new" "$tar_file"; echo "в-архиве-недопустимое"; exit 1
     fi
-    tar -xf "$tar_file" -C "$new" --no-same-owner --no-same-permissions 2>/dev/null || { rm -rf -- "$new" "$tar_file"; echo "распаковка-не-удалась"; exit 1; }
+    # -m: время файлов это время выкладки. По времени и размеру Caddy считает ETag: с постоянным временем архива правка,
+    # не меняющая размер страницы (дата «24» на «25»), дала бы прежний ETag, и браузер держал бы старую страницу
+    tar -xmf "$tar_file" -C "$new" --no-same-owner --no-same-permissions 2>/dev/null || { rm -rf -- "$new" "$tar_file"; echo "распаковка-не-удалась"; exit 1; }
     rm -f -- "$tar_file"
     if [[ -n "$(find "$new" ! -type f ! -type d -print -quit)" ]]; then rm -rf -- "$new"; echo "в-архиве-недопустимое"; exit 1; fi
     [[ -s "$new/index.html" ]] || { rm -rf -- "$new"; echo "нет-index"; exit 1; }
@@ -197,7 +199,8 @@ fin() { echo "клиент $1: $2"; }
 install_one() {
   local idx=$1 slug=$2 host=$3 DIR=$4 articles=$5 done_word=$6 sum rc ok body
   # 4. Архив (детерминированный: те же страницы дают ту же сумму) и сравнение с тем, что уже на сервере.
-  tar --owner=0 --group=0 --numeric-owner --sort=name --mtime='UTC 2000-01-01' -C "$DIR" -cf "$WORK/blog.tar" .
+  # Постоянное время нужно только сумме. Сменить его значит один раз выложить все блоги заново (26.12.2026, замечание 57, Issue 1206).
+  tar --owner=0 --group=0 --numeric-owner --sort=name --mtime='UTC 2000-01-02' -C "$DIR" -cf "$WORK/blog.tar" .
   sum=$(sha256sum "$WORK/blog.tar" | cut -d' ' -f1)
   if run_remote status "$slug" "$host" "$sum" && [[ "$(remote_word)" == "то-же" ]]; then
     A_SAME=$((A_SAME+1)); fin "$idx" "без изменений, статей $articles"; return 0

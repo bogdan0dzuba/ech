@@ -165,14 +165,6 @@ button.danger{color:var(--red)}
 #advance .stack{margin:0}
 #invitation label{display:flex}
 #copytext{min-height:210px}
-.lead,.board{display:grid;align-items:center;gap:12px;padding:17px 22px;border-top:1px solid var(--line);grid-template-columns:1.2fr 1fr .8fr 1.4fr}
-.lead>*{min-width:0;overflow-wrap:anywhere;justify-self:start}
-.lead .link{padding:0}
-.lead>.row{justify-self:end}
-.board{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:20px}
-.board h3{margin:0 0 14px}
-.board .lead{display:grid;grid-template-columns:1fr;padding:15px 0}
-.board .lead>.row{justify-self:start}
 @media(max-width:1180px){
  .profile .demo{display:none}
  .bar .row.profile{max-width:calc(100% - 130px)}
@@ -184,9 +176,6 @@ button.danger{color:var(--red)}
  .bar .resume{position:absolute;bottom:10px;left:14px;max-width:calc(100vw - 28px);font-size:13px}
  main:has(+ #viewer:not([hidden])) .between>div{width:100%}
  .sitePicker{min-width:0;max-width:100%;width:100%;font-size:13px}
- .lead,.board{grid-template-columns:1fr;gap:10px;padding:14px}
- .lead>.row{justify-self:start}
- .board>div+div{border-top:1px solid var(--line);padding-top:14px}
  .card .item .tabs{max-width:100%}
 }
 
@@ -201,6 +190,82 @@ dialog.adding form{gap:10px}
  .adding .payment label{grid-column:2;grid-row:1/3}
  .adding .payment small{grid-column:1}
 }
+.crmbar,.crmfoot,.dealhead,.dealend,.dealcontact{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.crmbar{margin:18px 0;padding:14px 18px;gap:12px;background:white;border-radius:14px;border:1px solid var(--line)}
+.crmbar h2{margin:0 auto 0 0;font-size:18px}
+.crmbar h2 span,.lane h3 small{display:inline-block;background:#edf1f8;font-size:13px;font-weight:500;color:#526486;line-height:22px;border-radius:7px;min-width:24px;padding:0 6px;text-align:center}
+.crmbar input{width:245px}
+.crmfoot{padding:10px 0 0}
+.crmfoot .link,.deal .link,.dealcontact{font-size:13px}
+.pipeline{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.lane{min-width:0;border-radius:16px;padding-bottom:16px}
+.lane.target{background:#e8efff;outline:2px dashed #85a0ef}
+.lane h3{display:flex;align-items:center;gap:9px;margin:6px 6px 14px;font-size:16px}
+.lane h3 span{border-radius:50%;width:9px;height:9px;background:#e8a02c}
+.lane:nth-child(2) h3 span{background:#436bf7}
+.lane:nth-child(3) h3 span{background:#219763}
+.deal{border-radius:14px;background:white;border:1px solid var(--line);padding:16px 18px;min-width:0;overflow-wrap:anywhere}
+.deal[draggable=true]{cursor:grab}
+.deal[draggable=true]:active{cursor:grabbing}
+.deal:hover{border-color:#b9c9ee}
+.deal+.deal{margin-top:12px}
+.deal .link{padding:3px 0;text-align:left;overflow-wrap:anywhere}
+.dealhead .link{color:#172541;font-weight:600;font-size:16px}
+.dealhead .link:hover{color:var(--blue)}
+.dealcontact{margin-top:4px;color:#526584}
+.dealbody{margin:12px 0}
+.excerpt,.task{margin-bottom:5px}
+.excerpt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#526584;white-space:pre-line;font-size:13px}
+.dealend{border-top:1px solid var(--line);padding-top:10px;min-height:40px}
+.dealend .slim{padding:6px 10px;color:var(--blue);font-size:13px}
+.dealend .tag{white-space:normal}
+.leadlist .deal{display:grid;grid-template-columns:1fr 1.25fr .75fr 1.4fr 1fr;align-items:center;gap:18px}
+.leadlist .deal>*{min-width:0;margin:0}
+.leadlist .dealend{border:none;padding:0}
+.leadlist .deal>.tag{justify-self:start}
+.leadinfo{display:grid;gap:8px;margin-top:8px}
+.dealmodal #follow{padding:16px;border-radius:12px;background:#f4f7fc;gap:10px}
+dialog textarea[name=note]{resize:vertical;min-height:80px;border:1px solid #d7dfeb;padding:10px;border-radius:9px;font:inherit;width:100%;color:inherit}
+.timeline{margin-bottom:12px}
+.timeline>div{border-top:1px solid var(--line);padding:12px 0}
+.timeline .link{font-size:13px;margin:6px 12px 0 0;padding:0}
+.note,.event{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:4px}
+.event{color:#526584;font-size:13px}
+.dealmodal .negative{color:var(--red)}
+#follow button{flex-shrink:0}
+@media(max-width:980px){
+ .pipeline{gap:10px}
+ .deal{padding:12px}
+ .leadlist .deal{grid-template-columns:1fr 1fr auto}
+}
+@media(max-width:760px){
+ .pipeline,.leadlist .deal{display:block}
+ .deal{padding:14px 16px}
+ .leadlist .deal>*{margin-top:8px}
+ .leadlist .dealend{border-top:1px solid var(--line);padding-top:10px}
+ .lane h3{margin:4px 2px 10px}
+ .crmbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:12px}
+ .crmbar h2{font-size:16px}
+ .crmbar .tabs{grid-area:1/2}
+ .crmbar input,.crmbar select{grid-column:1/-1;width:100%}
+ .crmfoot{padding-top:0}
+ .crmfoot small{display:none}
+ .dealmodal #follow{padding:12px}
+ #follow .between{flex-wrap:wrap}
+ .dealmodal #contactLine{flex-wrap:wrap}
+ .crmbar .tabs button{padding:6px 9px}
+}
+dialog:is(.reportprint,.dealmodal)>.between:first-child{flex-wrap:nowrap;align-items:flex-start}
+dialog:is(.reportprint,.dealmodal)>.between:first-child h2{min-width:0}
+dialog:is(.reportprint,.dealmodal)>.between:first-child .close{flex-shrink:0}
+@media print{
+ body:has(.reportprint[open]){background:white}
+ body:has(.reportprint[open])>:not(.reportprint),.reportprint button,.reportprint .row{display:none!important}
+ dialog.reportprint[open]{position:static;width:100%;max-width:none;max-height:none;overflow:visible;box-shadow:none;padding:0}
+ .reportprint::backdrop{background:none}
+ .reportprint .item{break-inside:avoid}
+}
+
 </style>
 <body><header id="top"></header><main id="main"></main><div hidden id="viewer"><iframe id="screen" sandbox title="Кабинет клиента"></iframe></div><dialog id="dialog"></dialog>
 <script>
@@ -353,6 +418,7 @@ function enter(i,initial=false){
  if(role!==i||!signed){
   $('#viewer').replaceChildren()
   leads.forEach(l=>l.shown=false)
+  clearDrag()
  }
  signed=true;role=i;filter=0;resetSearch();month=0;backY=0;cardIndex=-1;active=-1;sub=0
  if(i<3)savePref('echo.mockup.1671.role',String(i))
@@ -424,6 +490,7 @@ function cabinet(i,key='overview'){
 function back(){peek=-1;render();scrollTo(0,backY)}
 function route(){
  if(!signed)return
+ if(location.hash==='#sales'&&salesAccess())return go('sales')
  const path=local?location.hash.slice(1):location.pathname+location.hash
  const match=path.match(/^\/admin\/clients\/([^#]+)(?:#(.*))?$/)
  if(match){
@@ -966,7 +1033,9 @@ function advanceField(selected){
  ${receipts().map((p,i)=>p.site?'':opt(i,p.day+' · '+money(p.amount)+' · '+p.payer,selected)).join('')}</select></label>
  <div id="advance" hidden><div class="formbox payment"><span id="purpose"></span>${durationField()}</div></div>`
 }
-function add(selected=-1){
+function add(selected=-1,fromLead=-1){
+ const prospect=fromLead<0?null:leads[fromLead]
+ if(prospect&&(!can('leads')||!can('clients')||prospect.stage!==1))return
  if(!can('add'))return
  form('Добавить клиента',`<div class="pair">${input('Компания','company','','text','required placeholder="Название клиента"')}
  ${input('Адрес сайта','domain','','text','required placeholder="company.example" oninput="suggestEngine(this)"')}</div>
@@ -987,6 +1056,7 @@ function add(selected=-1){
  const url=domainOf(v.domain)
  if(!v.company.trim()||!url)return 'Укажите компанию и домен сайта.'
  if(sites.some(s=>s[1]===url))return 'Этот сайт уже в списке.'
+ if(prospect&&url!==prospect.name)return 'Укажите сайт из заявки.'
  const now=Boolean(v.email&&v.invite)
  const payment=v.receipt?receipts()[v.receipt]:null
  if(v.receipt&&(!can('match')||!payment||payment.site||!validDuration(v.months)))return 'Проверьте поступление и период.'
@@ -994,6 +1064,7 @@ function add(selected=-1){
  Object.assign(s,{id:'c'+(sites.length+2),phone:v.phone,email:v.email,telegram:v.telegram,comment:v.comment,login:now?v.email:'',stage:1,history:[],created:sites.length,plan:-1,engine:v.engine,broughtBy:+v.source})
  if(can('plan'))assign(s,v)
  if(payment)Object.assign(payment,{site:s,months:+v.months})
+ if(prospect)closeLead(prospect,'Клиент добавлен')
  sites.push(s);resetSearch();filter=0;active=sites.length-1
  openCard(active)
  showLetter(active,true)
@@ -1001,6 +1072,13 @@ function add(selected=-1){
  d.className='wide adding'
  const f=$('#edit')
  if(f.receipt)paymentPreview(f.receipt)
+ if(prospect){
+  f.domain.value=prospect.name;f.domain.readOnly=true;suggestEngine(f.domain)
+  const rep=String(prospect.rep)
+  if([...f.lead.options].some(o=>o.value===rep))f.lead.value=f.source.value=rep
+  if(leadKind(prospect)==='Telegram')f.telegram.value=prospect.contact
+  else{f.phone.value=prospect.contact;f.querySelector('details').open=true}
+ }
 }
 function updateInvitation(el){
  $('#invitation').hidden=!el.value
@@ -1184,49 +1262,296 @@ function staffConfirm(i,key){
  a[key]=key==='disabled'?!a.disabled:true;done()
  })
 }
-const leads=[
- {name:'ventprom.example',date:'10 декабря',contact:'@demo_vent',mask:'Telegram · @de***',stage:0},
- {name:'old-ventprom.example',date:'8 декабря',contact:'+7 000 000-00-00',mask:'Телефон · +7***00',stage:1}
-]
+// Список и доска используют одни и те же заявки. Все данные живут только до перезагрузки.
 const stagesOfSale=['Новые','В работе','Обработанные']
-function leadRow(lead,board){
- const i=leads.indexOf(lead),step=lead.stage
- return `<div class="lead">
- <div><b>${lead.name}</b><small>${lead.date}</small></div>
- <div>${lead.shown?lead.contact:lead.mask}<small>${btn(lead.shown?'Скрыть контакт':'Показать контакт','leads['+i+'].shown=!leads['+i+'].shown;sales()','link')}</small></div>
- ${board?'':tag(['Новая','В работе','Обработана'][step],['warn','wait',''][step])}
- <div class="row wrap">${step<2?btn(step?'Отметить обработанной':'Взять в работу','advanceLead('+i+')','slim'):''}
- ${btn('Еще','leadMenu('+i+')','link')}</div></div>`
+const salesDay=(delta=0)=>{
+ const d=new Date()
+ return new Date(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()+delta)).toISOString().slice(0,10)
 }
-function advanceLead(i){
- if(can('leads')&&leads[i].stage<2){leads[i].stage++;sales()}
+const stamp=()=>new Date().toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})
+const shortDay=day=>day===salesDay()?'Сегодня':day===salesDay(1)?'Завтра':day===salesDay(-1)?'Вчера':dateRu(day)
+const leadRecord=(name,contact,age=0,stage=0,rep=-1,task='',due='',note='',result='')=>{
+ const day=salesDay(-age)
+ const history=note?[{body:note,by:rep,time:dateRu(day)}]:[]
+ return {name,contact,day,stage,rep,task,due,history,result,shown:false}
 }
-function leadMenu(i){
- const l=leads[i]
- modal(l.name,`<p>${l.date} · ${stagesOfSale[l.stage]}</p><div class="stack">
- ${l.stage?photo('site-audit','Полный отчет'):''}
- ${btn('Удалить заявку','removeLead('+i+')','danger')}</div>`)
-}
-function removeLead(i){
- form('Удалить заявку?',esc(leads[i].name),'Удалить',()=>{leads.splice(i,1);done()})
-}
+const leads=[
+ leadRecord('lipa.example','@demo_lipa'),
+ leadRecord('ventprom.example','+70000000001',1),
+ leadRecord('loft.example','+70000000002',1,1,0,'Позвонить после 14:00',salesDay(),'Открывают вторую студию. Обсудить продвижение в двух районах.'),
+ leadRecord('parket.example','@demo_parket',3,1,1,'Уточнить сроки запуска',salesDay(-1),'Отправил отчет. Сайт на Tilda, правки делает подрядчик.'),
+ leadRecord('klen.example','+70000000003',4,2,0,'','','Пока продвигают сайт сами.','Отчет отправлен')
+]
+const leadKind=l=>l.contact.startsWith('@')?'Telegram':'Телефон'
+const masked=l=>leadKind(l)==='Telegram'?l.contact.slice(0,3)+'•••':l.contact.slice(0,2)+' ••• ••• •• '+l.contact.slice(-2)
+const crmView=()=>(staff[role].crm??={board:true,search:'',filter:'all'})
+const canSell=i=>enabled(i)&&!staff[i].pending&&staff[i].access.includes('leads')
+const repName=l=>l.rep<0?'Без ответственного':canSell(l.rep)?names[l.rep]:'Смените ответственного'
+const repOptions=l=>staff.map((a,i)=>canSell(i)?opt(i,a.name,l.rep<0?role:l.rep):'').join('')
+const dueNow=l=>l.stage===1&&l.due&&l.due<=salesDay()
+const leadStep=(l,i)=>l.stage===0?btn('Взять в работу','advanceLead('+i+',true)','slim'):l.stage===1?
+ btn('Завершить','finishLead('+i+')','link'):tag(esc(l.result))
 function sales(){
- const board=staff[role].board||false
- const list=leads.map(l=>leadRow(l,false)).join('')||'<div class="panel">Нет заявок</div>'
- const columns=stagesOfSale.map((label,j)=>{
- const part=leads.filter(l=>l.stage===j)
- return `<div><h3>${label} · ${part.length}</h3>${part.map(l=>leadRow(l,true)).join('')||'<small>Нет заявок</small>'}</div>`
- }).join('')
- m.innerHTML=title('Продажи')+(can('leads')?`<section class="card">
- <div class="between item"><h2>Заявки · ${leads.length}</h2><div class="tabs">
- ${btn('Список','switchLeads(false)',board?'':'active')}${btn('Доска','switchLeads(true)',board?'active':'')}</div></div>
- ${board?'<div class="board">'+columns+'</div>':list}
- <div class="foot">${photo('leads','Настройки и отзыв согласия')}</div></section>`:'')+
+ const view=crmView()
+ m.innerHTML=title('Продажи',can('leads')?btn('Проверить форму сайта','auditForm()','primary'):'')+
+ (can('leads')?`<section class="crm">
+ <div class="crmbar"><h2>Заявки аудита <span id="leadCount"></span></h2>
+ <input aria-label="Поиск заявок" type="search" placeholder="Сайт, сотрудник, заметка" value="${esc(view.search)}" oninput="crmView().search=this.value;leadRows()">
+ <select aria-label="Отбор заявок" onchange="crmView().filter=this.value;leadRows()">
+ ${[['all','Все заявки'],['mine','Мои'],['due','На сегодня и раньше'],['free','Без ответственного'],['phone','Телефон'],['tg','Telegram']].map(([v,n])=>opt(v,n,view.filter)).join('')}</select>
+ <div class="tabs">${btn('Список','switchLeads(false)',view.board?'':'active')}${btn('Доска','switchLeads(true)',view.board?'active':'')}</div></div>
+ <div id="leadRows"></div>
+ <div class="crmfoot"><small>${view.board?'Перетащите заявку в следующую колонку или смените этап кнопкой. ':''}Нажмите на сайт, чтобы открыть заметки.</small>
+ ${btn('Настройки и отзыв согласия','leadSettings()','link')}</div></section>`:'')+
  (can('audit')?block('Аудит',item('Проверить сайт','PDF для клиента, история проверок и Telegram',photo('site-audit'))):'')
+ if(can('leads'))leadRows()
 }
 function switchLeads(board){
- staff[role].board=board;sales()
+ crmView().board=board;sales()
 }
+function leadRows(){
+ if(!can('leads'))return
+ const {search,filter,board}=crmView(),q=search.trim().toLowerCase()
+ const found=leads.filter(l=>({all:true,mine:l.rep===role,due:dueNow(l),free:l.rep===-1,phone:leadKind(l)==='Телефон',tg:leadKind(l)==='Telegram'})[filter]&&
+ [l.name,l.task,l.result,repName(l),...l.history.map(e=>e.body)].join(' ').toLowerCase().includes(q))
+ $('#leadCount').textContent=found.length===leads.length?found.length:found.length+' из '+leads.length
+ $('#leadRows').innerHTML=!found.length?`<div class="empty">Ничего не найдено. ${btn('Сбросить фильтры','resetLeads()','link')}</div>`:
+ board?`<div class="pipeline">${stagesOfSale.map((name,j)=>{
+  const group=found.filter(l=>l.stage===j)
+  return `<section class="lane" data-stage="${j}" ondragover="allowLead(event,this)" ondragleave="if(!this.contains(event.relatedTarget))this.classList.remove('target')" ondrop="dropLead(event,this)">
+  <h3><span></span>${name} <small>${group.length}</small></h3>${group.map(leadRow).join('')||'<div class="empty">Нет заявок</div>'}</section>`
+ }).join('')}</div>`:`<div class="leadlist">${found.map(leadRow).join('')}</div>`
+}
+function resetLeads(){Object.assign(crmView(),{search:'',filter:'all'});sales()}
+function leadRow(l){
+ const i=leads.indexOf(l),note=l.history.find(e=>!e.system),late=l.due&&l.due<salesDay()
+ return `<article class="deal" draggable="${l.stage<2}" data-lead="${i}" ondragstart="dragLead(event,${i})" ondragend="clearDrag()">
+ <div class="dealhead"><button class="link" onclick="leadDetail(${i})">${esc(l.name)}</button><small>${shortDay(l.day)}</small></div>
+ <div class="dealcontact"><span>${leadKind(l)} · ${esc(l.shown?l.contact:masked(l))}</span>
+ ${btn(l.shown?'Скрыть':'Показать контакт','toggleContact('+i+')','link')}</div>
+ ${crmView().board?'':tag(stagesOfSale[l.stage],['warn','wait',''][l.stage])}
+ <div class="dealbody">${l.task?`<div class="task"><b class="${late?'negative':''}">${l.due?shortDay(l.due)+' · ':''}</b>${esc(l.task)}</div>`:''}
+ ${note?`<div class="excerpt">${esc(note.body)}</div>`:''}
+ ${btn(note?'Заметки · '+l.history.filter(e=>!e.system).length:'＋ Заметка','leadDetail('+i+',true)','link')}</div>
+ <div class="dealend"><small>${esc(repName(l))}</small>${leadStep(l,i)}</div></article>`
+}
+function toggleContact(i,detail=false){
+ if(!can('leads'))return
+ const l=leads[i];l.shown=!l.shown
+ leadRows()
+ if(detail)$('#contactLine').innerHTML=contactLine(l,i)
+}
+let dragged=-1
+function dragLead(event,i){
+ if(!can('leads')||leads[i].stage===2)return event.preventDefault()
+ dragged=i;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',String(i))
+}
+function allowLead(event,lane){
+ if(dragged>=0&&leads[dragged]?.stage+1===+lane.dataset.stage){
+  event.preventDefault();lane.classList.add('target')
+ }
+}
+function clearDrag(){dragged=-1;document.querySelectorAll('.lane.target').forEach(el=>el.classList.remove('target'))}
+function dropLead(event,lane){
+ event.preventDefault()
+ const i=dragged
+ clearDrag()
+ if(i<0||!can('leads')||leads[i].stage+1!==+lane.dataset.stage)return
+ if(leads[i].stage===0)advanceLead(i)
+ else finishLead(i)
+}
+function logLead(l,body,system=true){
+ l.history.unshift({body,system,by:role,time:stamp()})
+}
+function advanceLead(i,detail=false){
+ const l=leads[i]
+ if(!can('leads')||l.stage!==0)return
+ l.rep=role;l.stage=1
+ logLead(l,'Заявка взята в работу')
+ resetLeads()
+ if(detail)leadDetail(i)
+}
+function closeLead(l,result){
+ l.stage=2;l.result=result;l.task=l.due=''
+ logLead(l,'Заявка обработана · '+result)
+}
+function finishLead(i){
+ const l=leads[i]
+ if(!can('leads')||l.stage!==1)return
+ form('Завершить работу',`<b>${esc(l.name)}</b><label>Результат<select name="result">${options(['Отчет отправлен','Уже клиент','Отказ','Не удалось связаться'])}</select></label>
+ <label>Итог разговора<textarea name="note" rows="3" maxlength="4000" placeholder="Необязательно"></textarea></label>
+ <small>Заявка перейдет в «Обработанные». Заметки сохранятся, задача закроется. Вернуть этап назад нельзя.</small>${clientAction(l,i)}`,'Отметить обработанной',v=>{
+ if(v.note.trim())logLead(l,v.note.trim(),false)
+ closeLead(l,v.result);d.close();resetLeads()
+ })
+}
+
+
+function clientAction(l,i){
+ if(!can('add')||!can('clients')||!l.stage)return ''
+ const k=sites.findIndex(s=>s[1]===l.name&&visible(s))
+ if(k>=0)return `<button type="button" class="link" onclick="openCard(${k})">Открыть клиента · ${esc(sites[k][0])}</button>`
+ if(l.stage===2)return ''
+ return `<button type="button" onclick="add(-1,${i})">Добавить клиента</button>`
+}
+const contactLine=(l,i)=>`<span>${leadKind(l)} · ${esc(l.shown?l.contact:masked(l))}</span>
+ ${btn(l.shown?'Скрыть':'Показать контакт','toggleContact('+i+',true)','link')}`
+function leadDetail(i,focus=false){
+ if(!can('leads'))return
+ const l=leads[i],working=l.stage===1
+ modal(l.name,`<div class="leadinfo">
+ <small>Заявка с сайта · ${dateRu(l.day)} · ${['Новая','В работе',esc(l.result)][l.stage]}</small>
+ <div class="between" id="contactLine">${contactLine(l,i)}</div>
+ <div class="row wrap">
+ ${l.stage===0?btn('Взять в работу','advanceLead('+i+',true)','primary'):''}
+ ${l.stage?btn('Полный отчет','leadReport('+i+')'):''}
+ ${clientAction(l,i)}${working?btn('Завершить','finishLead('+i+')','link'):''}</div></div>
+ <form id="follow">
+ ${working?`<div class="pair"><label>Ответственный<select name="rep" required>${repOptions(l)}</select></label>
+ ${input('Когда связаться','due',l.due,'date')}</div>
+ ${input('Следующий шаг','task',l.task,'text','placeholder="Например, уточнить сроки запуска"')}`:''}
+ <label>Заметка<textarea name="note" rows="3" maxlength="4000" placeholder="Что обсудили, о чем договорились"></textarea></label>
+ <div class="between"><small id="saveHint" role="status">Только для команды. Клиент заметок не видит.</small><button class="primary">${working?'Сохранить':'Добавить заметку'}</button></div>
+ </form>
+ <div class="timeline"><h3>История</h3>${l.history.map((e,j)=>`<div>
+ <small>${esc(e.by===-1?'Сайт':names[e.by])} · ${esc(e.time)}${e.edited?' · изменено':''}</small>
+ <div class="${e.system?'event':'note'}">${esc(e.body)}</div>
+ ${!e.system&&e.by===role?btn('Изменить','changeNote('+i+','+j+')','link')+btn('Удалить','changeNote('+i+','+j+',true)','link'):''}
+ </div>`).join('')}<small>Получен запрос полного аудита · ${leadKind(l)} · ${dateRu(l.day)} · согласие получено</small></div>
+ ${btn('Удалить заявку','removeLead('+i+')','link negative')}`)
+ d.className='wide dealmodal'
+ const f=$('#follow')
+ if(focus)f.note.focus()
+ f.onsubmit=e=>{
+  e.preventDefault()
+  const msg=$('#saveHint'),note=f.note.value.trim(),v=Object.fromEntries(new FormData(f))
+  const changes=[]
+  if(working){
+   if(v.due&&!v.task.trim()){msg.textContent='Укажите, что нужно сделать в этот день.';f.task.focus();return}
+   if(+v.rep!==l.rep)changes.push('Ответственный — '+names[+v.rep])
+   if(l.task!==v.task.trim()||v.due!==l.due)changes.push(v.task.trim()?v.task.trim()+(v.due?' · '+dateRu(v.due):''):'Задача снята')
+   Object.assign(l,{rep:+v.rep,task:v.task.trim(),due:v.due})
+  }
+  if(!changes.length&&!note){msg.textContent='Добавьте заметку или измените данные заявки.';return}
+  if(changes.length)logLead(l,changes.join(' · '))
+  if(note)logLead(l,note,false)
+  leadRows();leadDetail(i);$('#saveHint').textContent='Сохранено в истории заявки'
+ }
+}
+function changeNote(i,j,remove=false){
+ const l=leads[i],e=l.history[j]
+ if(!can('leads')||e.by!==role||e.system)return
+ form(remove?'Удалить заметку?':'Изменить заметку',remove?`<div class="note">${esc(e.body)}</div>`:
+ `<label>Текст заметки<textarea name="note" rows="6" maxlength="4000" required>${esc(e.body)}</textarea></label>`,remove?'Удалить':'Сохранить',v=>{
+ if(remove)l.history.splice(j,1)
+ else{
+  if(!v.note.trim())return 'Введите текст заметки.'
+  e.body=v.note.trim();e.edited=true
+ }
+ leadRows();leadDetail(i)
+ })
+}
+function removeLead(i){
+ if(!can('leads'))return
+ form('Удалить заявку?',esc(leads[i].name)+' · контакт, заметки и история заявки будут удалены из макета.','Удалить',()=>{leads.splice(i,1);done()})
+}
+function leadSettings(){
+ if(!can('leads'))return
+ modal('Заявки аудита',`<p>В макете используются только вымышленные контакты.</p>
+ <div class="stack">${btn('Отзыв согласия','revokeLead()')}${photo('leads','Посмотреть действующие настройки')}</div>`)
+}
+function revokeLead(){
+ if(!can('leads'))return
+ form('Отзыв согласия',input('Телефон или Telegram','contact','','text','required')+'<small>Поиск по точному контакту во всех заявках аудита.</small>','Найти заявки',v=>{
+ const contact=cleanContact(v.contact,'phone')||cleanContact(v.contact,'tg')
+ if(!contact)return 'Проверьте контакт.'
+ const matches=leads.filter(l=>l.contact.toLowerCase()===contact.toLowerCase())
+ if(!matches.length)return 'Заявок с этим контактом нет.'
+ form('Удалить заявки по отзыву?',`Найдено заявок — ${matches.length}. Будут удалены их контакты, заметки и история. Карточки клиентов останутся без изменений.`,'Удалить заявки',()=>{
+ for(const l of matches)leads.splice(leads.indexOf(l),1)
+ d.close();resetLeads()
+ })
+ })
+}
+
+
+// Имитация формы публичного сайта. Запросов к введенному домену и API нет.
+const demoChecks=[
+ ['Заголовки страниц','Есть повторы','Для каждой услуги укажите отдельный заголовок с названием услуги.'],
+ ['Доступность сайта','Сайт открывается','Главная страница отвечает без ошибок.'],
+ ['Карта сайта','Не найдена','Создайте sitemap.xml и укажите ссылку в robots.txt.'],
+ ['Безопасное соединение','HTTPS работает','Страницы открываются по защищенному соединению.'],
+ ['Описания страниц','Заполнены частично','Добавьте описания на страницы услуг без описаний.'],
+ ['Навигация','Есть ссылки на услуги','С главной страницы доступны все разделы услуг.']
+]
+function auditResults(full){
+ const count=full?demoChecks.length:Math.ceil(demoChecks.length/3)
+ return `<small>Демо · показано проверок — ${count} из ${demoChecks.length}</small>`+
+ demoChecks.slice(0,count).map(([name,result,why],i)=>item(name,full?why:'',tag(result,i%2?'':'warn'))).join('')
+}
+function leadReport(i,visitor=false){
+ if(!can('leads'))return
+ const l=leads[i]
+ modal('Полный аудит · '+l.name,auditResults(true)+`<div class="row wrap bottom">
+ ${btn(visitor?'К заявке в продажах':'К заявке','leadDetail('+i+')','primary')}
+ ${btn('Печать / PDF','window.print()')}
+ ${visitor?btn('К доске','d.close()'):''}</div>`)
+ d.className='wide reportprint'
+}
+function auditForm(){
+ if(!can('leads'))return
+ form('Аудит на сайте',`<small>Демо от лица посетителя. Используйте вымышленные данные. Макет ничего не отправляет.</small>
+ ${input('Адрес сайта','domain','','text','placeholder="studio.example" required')}`,'Проверить сайт',v=>{
+ const url=domainOf(v.domain)
+ if(!url)return 'Укажите адрес сайта, например studio.example.'
+ auditPreview(url)
+ })
+}
+function auditPreview(url){
+ modal('Аудит · '+url,auditResults(false)+`<p>Оставьте телефон или Telegram, чтобы увидеть все проверки и рекомендации.</p>
+ <button class="primary">Получить полный отчет</button>`)
+ d.querySelector('.primary').onclick=()=>requestReport(url)
+}
+function cleanContact(value,kind){
+ const v=value.trim()
+ if(kind==='tg'){
+  const name=v.replace(/^(?:https?:\/\/)?(?:t\.me|telegram\.me)\//i,'').replace(/^@/,'').replace(/\/$/,'')
+  return /^[a-z][a-z0-9_]{4,31}$/i.test(name)?'@'+name:''
+ }
+ let digits=v.replace(/[\s().-]/g,'')
+ if(/^\d{10}$/.test(digits))digits='7'+digits
+ if(/^8\d{10}$/.test(digits))digits='7'+digits.slice(1)
+ if(!/^\+?[1-9]\d{9,14}$/.test(digits))return ''
+ const number='+'+digits.replace(/^\+/,'')
+ return number.startsWith('+7')&&number.length!==12?'':number
+}
+function requestReport(url){
+ form('Полный отчет · '+url,`<div class="row">
+ <label class="check"><input type="radio" name="channel" value="phone" checked>Телефон</label>
+ <label class="check"><input type="radio" name="channel" value="tg">Telegram</label></div>
+ <label><span id="kindLabel">Номер телефона</span><input name="contact" type="tel" placeholder="+7 000 000-00-00" autocomplete="off" maxlength="64" required></label>
+ <label class="check"><input name="consent" type="checkbox" required>Согласен на обработку контакта для получения аудита и связи по заявке</label>
+ <small>Демо. Укажите вымышленный контакт.</small>`,'Открыть полный отчет',v=>{
+ const tg=v.channel==='tg',contact=cleanContact(v.contact,v.channel)
+ if(!v.consent||!can('leads'))return 'Требуется согласие.'
+ if(!contact)return tg?'Укажите Telegram, например @demo_studio.':'Введите полный номер телефона.'
+ let i=leads.findIndex(l=>l.name===url&&l.contact.toLowerCase()===contact.toLowerCase())
+ if(i<0){leads.unshift(leadRecord(url,contact));i=0}
+ else leads[i].history.unshift({body:'Повторный запрос полного аудита',system:true,time:stamp(),by:-1})
+ Object.assign(crmView(),{board:true,search:'',filter:'all'})
+ sales();leadReport(i,true)
+ })
+ const f=$('#edit')
+ f.onchange=e=>{
+  if(e.target.name!=='channel')return
+  const tg=e.target.value==='tg'
+  $('#kindLabel').textContent=tg?'Имя в Telegram':'Номер телефона'
+  f.contact.type=tg?'text':'tel'
+  f.contact.placeholder=tg?'@demo_studio':'+7 000 000-00-00'
+  f.contact.value='';f.consent.checked=false;f.contact.focus()
+ }
+}
+
 
 const services=[['Ключи ИИ','Шлюз ИИ · …a1b2',true,'ai-keys'],['Telegram-бот','@echo_demo_bot',true,'bot2'],['ВКонтакте','Сервисный ключ VK ID',false,'vk-key']]
 function settings(){

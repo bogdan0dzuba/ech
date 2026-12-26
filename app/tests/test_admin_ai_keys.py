@@ -235,6 +235,8 @@ FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"
            ("/api/admin/finance/transactions", "GET"), ("/api/admin/finance/transactions.csv", "GET"),
            ("/api/admin/finance/transactions/label", "POST"),
            ("/api/admin/finance/dds", "GET"), ("/api/admin/finance/income", "GET")}
+# только просмотр прибыли и счета (Issue #1671)
+FINANCE_VIEW = {("/api/admin/finance/view/profit", "GET"), ("/api/admin/finance/view/account", "GET")}
 # раздел «leads» (Issue #202)
 LEADS = {("/api/admin/audit-leads/{report_id}/proposals", "GET"),
          ("/api/admin/audit-leads/{report_id}/proposals", "POST"),
@@ -309,7 +311,8 @@ LEAD_CREDIT = {("/api/admin/finance/lead-credit", "GET"), ("/api/admin/finance/l
 
 # Что нужно маршруту: набор условий, выполнены должны быть все; в условии разделы, хватает любого из них.
 MATRIX = [(CLIENTS, [{"clients"}]), (AI_KEYS, [{"ai_keys"}]), (AUDIT, [{"audit"}]), (LEADS, [{"leads"}]),
-          (FINANCE, [{"finance"}]), (PACKAGES, [{"finance", "service_packages"}]),
+          (FINANCE, [{"finance"}]),
+          (FINANCE_VIEW, [{"finance", "finance_view"}]), (PACKAGES, [{"finance", "service_packages"}]),
           (TARIFFS, [{"finance", "tariffs"}]), (TARIFF_LIST, [{"finance", "service_packages", "tariffs"}]),
           (DOMAIN_MOVE, [{"clients"}, {"finance"}]), (LEAD_CREDIT, [{"clients"}, {"finance"}, {"leads"}]),
           (SUPER_ONLY, ["super_admin"])]
@@ -353,7 +356,7 @@ def test_every_admin_route_declares_who_opens_it():
     assert wrong == {}
 
 
-@pytest.mark.parametrize("sections", [("service_packages",), ("tariffs",), ("finance",), ("leads",),
+@pytest.mark.parametrize("sections", [("service_packages",), ("tariffs",), ("finance",), ("finance_view",), ("leads",),
                                       ("ai_keys", "audit", "clients"), ("clients", "service_packages", "tariffs")])
 def test_sections_open_only_their_routes(admin, db, gw, fetcher, sections):
     """Сотрудник с этими разделами: настоящий запрос к каждому маршруту. Лишнего не открыто, свое открыто."""

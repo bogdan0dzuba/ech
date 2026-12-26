@@ -74,6 +74,15 @@ describe("пункт «Ключи ИИ» в меню", () => {
     expect(screen.queryByRole("link", { name: "Тарифы" })).toBeNull();
   });
 
+  it("совладелец с одним просмотром видит «Финансы», ведущие на просмотр", async () => {
+    const links = () => Array.from(document.querySelectorAll(".v10-admin-nav a")).filter((x) => x.textContent === "Финансы").map((x) => x.getAttribute("href"));
+    await show("admin", ["finance_view"]);
+    expect(new Set(links())).toEqual(new Set(["/admin/finance/view"]));
+    cleanup();
+    await show("admin", ["finance", "finance_view"]);
+    expect(new Set(links())).toEqual(new Set(["/admin/finance"]));
+  });
+
   it("полосы «Сайт отключен» и «Подключить заново» стоят на экранах этого сайта, а в управлении их нет", async () => {
     const off: Me = { ...me("super_admin"), client: { id: "c", name: "К", slug: "k", site_off: { at: "2026-12-19T10:00:00Z" } } as Me["client"],
       connections: [{ provider: "yandex", status: "action_required", scopes: [], updated_at: null }] as unknown as Me["connections"] };

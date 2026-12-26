@@ -2,11 +2,11 @@
 
 Назначение: Деньги компании: выписки, ДДС, оплаты клиентов, затраты и прибыльность.
 Сервер: `finance/` `finance_routes`
-Кабинет: `admin/Business*` `admin/LeadCredit*` `admin/Ledger*` `admin/ledger*` `admin/Organizations*` `admin/Payments*` `admin/payments*` `admin/Profitability*` `admin/profitability*`
+Кабинет: `admin/Business*` `admin/LeadCredit*` `admin/FinanceView*` `admin/Ledger*` `admin/ledger*` `admin/Organizations*` `admin/Payments*` `admin/payments*` `admin/Profitability*` `admin/profitability*`
 Документы: `ADMIN.md`
 Тесты: `test_finance_*` `test_payment_monthly_reference` `test_site_costs` `test_lead_credit`
 
-Входы: `/api/admin/finance/*` (раздел «finance», у admin закрыт по умолчанию).
+Входы: `/api/admin/finance/*` (раздел «finance»; `view/*` еще и `finance_view`; у admin оба закрыты по умолчанию).
 
 Не ломать:
 - Таблицы схемы `finance` читают только пакет `finance` и `finance_routes`; остальные исключения перечислены в `test_finance_schema.py`.

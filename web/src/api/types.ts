@@ -1,4 +1,4 @@
-import type { ProfitabilityReport, CostInput } from "../admin/profitabilityTypes";
+import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
 import type { SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
@@ -4335,6 +4335,10 @@ export interface Api {
   createOrganization(label: string): Promise<OrganizationData>;
   setOrganization(clientId: string, input: { organization_id: string | null; expected_link_id: string | null; confirmed: boolean }): Promise<OrganizationData>;
   getProfitability(month: string, byArticles: boolean): Promise<ProfitabilityReport>;
+  /** Только просмотр для совладельца: раздел «finance_view» или «finance». Месяц ГГГГ-ММ. */
+  getFinanceViewProfit(month: string): Promise<FinanceViewProfit>;
+  /** 409 account_not_chosen: в настройках банка выбран не один счет. */
+  getFinanceViewAccount(month: string): Promise<FinanceViewAccount>;
   recordSiteCost(body: CostInput): Promise<{ id: string }>;
   voidSiteCost(id: string): Promise<{ id: string }>;
   getSales(q?: SalesQuery): Promise<SalesIndex>;

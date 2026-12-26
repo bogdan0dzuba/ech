@@ -2483,6 +2483,15 @@ GA4: текущий день;
 - **GET, POST /api/admin/finance/organizations, PUT /api/admin/finance/organizations/projects/{client_id}**
   Что делает: Список, создание организации и подтверждение связи с проектом. Раздел «Финансы». Права на проекты не меняются.
   PR: 1052
+- **GET /api/admin/finance/view/profit?month=ГГГГ-ММ, GET /api/admin/finance/view/account?month=ГГГГ-ММ**
+  Что делает: только просмотр для совладельца, раздел `finance_view` или «finance».
+  `profit`: `{month, through, today, rows: [{id, name, site_url, accrued_minor, accrual_state, cost_minor, profit_minor, cost_incomplete}], accrued, cost, profit, shared_minor, shared_incomplete}`;
+  итоги `{amount_minor, known}`, `known` это число клиентов в сумме, у `cost` еще `incomplete` (у скольких часть расходов ждет сверки), у `profit` еще `accrued_minor` тех же клиентов.
+  `account`: `{month, today, account: {name, currency, read_at}, complete, foreign_rows, mismatch, opening, closing, in_minor, out_minor, lines: [{day, direction, amount_minor, title, category}]}`;
+  `day` null у расчетов с владельцем (одна строка на статью за месяц).
+  Нет данных это null, а не ноль.
+  400 `invalid_month` (не месяц или будущий), 409 `account_not_chosen` (в настройках банка не сохранен выбор одного счета).
+  PR: 1683
 - **GET /api/admin/finance/profitability, POST /api/admin/finance/costs, POST /api/admin/finance/costs/{cost_id}/void**
   Что делает: Оценка прибыльности, учет и отмена расхода. Раздел «Финансы».
   PR: 1052

@@ -165,7 +165,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
           </fieldset>
           {pickChanged && (
             <div className="stack">
-              <p className="small muted">Счета без галочки не читаем: о приходах на них бот не пишет, их операции уйдут из «Финансов» за несколько минут. Поставите галочку снова, операции вернутся вместе с вашей разметкой.</p>
+              <p className="small muted">Счета без галочки не читаем: о приходах на них бот не пишет, их операции уйдут из «Финансов» за несколько минут. Поставите галочку снова, операции вернутся вместе с вашей разметкой. Останется один счет: его движение увидят те, кому открыт раздел «Прибыль и счет Echo AI».</p>
               <div className="row">
                 <button type="button" className="btn admin sm" disabled={busy || picked.length === 0} onClick={() => void act(async () => {
                   const f = await api.setBankAccounts(picked);

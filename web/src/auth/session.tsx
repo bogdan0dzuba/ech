@@ -347,9 +347,13 @@ export function siteOverviewPath(me: Me) {
   return isAdmin(me.platform_role) && !me.support ? "/overview" : "/";
 }
 
-/** Начало управления: «Клиенты», где стоит и своя работа (Issue #1206), без этого раздела финансы или заявки. null: таких разделов нет. */
+const ADMIN_STARTS = [
+  ["clients", "/admin/clients"], ["finance", "/admin/finance"], ["finance_view", "/admin/finance/view"], ["leads", "/admin/leads"], ["tariffs", "/admin/finance/tariffs"],
+] as const;
+
+/** Начало управления: «Клиенты», где стоит и своя работа (Issue #1206), без этого раздела первый открытый из списка. null: таких разделов нет. */
 export function adminStartPath(me: Me): string | null {
-  return hasSection(me, "clients") ? "/admin/clients" : hasSection(me, "finance") ? "/admin/finance" : hasSection(me, "leads") ? "/admin/leads" : null;
+  return ADMIN_STARTS.find(([section]) => hasSection(me, section))?.[1] ?? null;
 }
 
 /** Первый экран сотрудника: без раздела «Клиенты» тот, кто ведет несколько сайтов, начинает со своего списка (Issue #1316). null: сайт. */

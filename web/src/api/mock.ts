@@ -998,7 +998,7 @@ function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
   const left = v.review.topics.filter((t) => t.rule_decision === "check" && !t.review).length;
   const raw: Omit<AdminStrategyStep, "state">[] = [
     v.month_articles_source === "none"
-      ? { key: "tariff", title: "Тариф и объем", done: false, who: "admin", text: "Нет тарифа: план не строится. Назначьте тариф вверху карточки клиента.", action: "month_override", at: null }
+      ? { key: "tariff", title: "Тариф и объем", done: false, who: "admin", text: "Нет тарифа: план не строится. Назначьте его в «Действиях» карточки клиента.", action: "month_override", at: null }
       : { key: "tariff", title: "Тариф и объем", done: true, who: null, text: `${v.month_articles} статей в месяц.`, action: "month_override", at: null },
     { key: "brief", title: "Облачный бриф", done: true, who: null, text: "Облачный бриф одобрен.", action: null, at: null },
     { key: "site", title: "Анализ сайта", done: true, who: null, text: "Список страниц сайта собран.", action: null, at: null },
@@ -1867,6 +1867,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     const left = Math.round((Date.parse(v.ends_on) - Date.parse(new Date().toISOString().slice(0, 10))) / 86_400_000) + 1;
     return { ...row, package: { title: p.title, kind: p.kind ?? "paid", started_on: p.started_on, ends_on: v.ends_on, days_left: left, renew: left <= 14 } };
   };
+  const clientSummary = (summaries: SiteSummary[] | null, c: AdminClient): SiteSummary | null => summaries && (summaries.find((x) => x.id === c.id)
+    ?? withPackage({ id: c.id, ...(!c.site_url ? demoSite("act", "add_site", "off", "off", "off") : c.yandex ? demoSite("run", "wait_first_data", "wait", "off", "on") : demoSite("act", "ask_access", "off", "off", "off")) }));
   const demoPackageView = (clientId: string, admin: boolean): PackageView => {
     const list = demoPackages[clientId] ?? [];
     const open = list.find((p) => !p.closed) ?? null;
@@ -4833,8 +4835,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       const own = ((await this.me()) as Me).projects ?? [];
       const summaries = await this.sitesOverview().catch(() => null);
-      const summary = (c: AdminClient): SiteSummary | null => summaries && (summaries.find((x) => x.id === c.id)
-        ?? withPackage({ id: c.id, ...(!c.site_url ? demoSite("act", "add_site", "off", "off", "off") : c.yandex ? demoSite("run", "wait_first_data", "wait", "off", "on") : demoSite("act", "ask_access", "off", "off", "off")) }));
+      const summary = (c: AdminClient) => clientSummary(summaries, c);
       const all: AdminClient[] = [...demoClients, ...own.filter((p) => !demoClients.some((c) => c.id === p.id)).map((p): AdminClient => ({
         ...demoClients[2], id: p.id, name: p.name, slug: `c-demo-${p.id}`, site_url: p.site_url, duplicates: [], plan: null, test: p.test === true, created_at: "2026-12-05T09:00:00Z", problem: false,
         owner: { ...demoClients[1].owner!, name: p.lead ?? "Иван Петров", is_staff: true }, ...(demoSiteRow(p.id) ? { stage: demoClient(p.id)!.stage } : {}),
@@ -4935,7 +4936,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         problems: c.publish === "error" ? [{ where: "publish", reason: "no_access" }] : [],
         next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : c.sources.metrika === "no_visits" ? { code: "visits_delayed", who: "none", reason: "metrika_no_visits" } : { code: "none", who: "none" },
         next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
-        row: { ...c, ...demoMarks[c.id] },
+        row: { ...c, ...demoMarks[c.id], summary: clientSummary(await this.sitesOverview().catch(() => null), c) },
         can_rename_slug: state.scenario === "admin",
         login: demoLogin(c.id, c.owner?.is_staff === true),
         owner_state: c.owner_state,

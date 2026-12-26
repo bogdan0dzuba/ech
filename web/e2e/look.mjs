@@ -1,12 +1,12 @@
 // Единый вид страниц кабинета (docs/DESIGN-SYSTEM.md, «Единый вид страниц»): одно и то же выглядит одинаково везде.
-// Проверка идет по страницам сотрудника; карточки одного объекта (клиент, статья, отчет аудита) сюда не входят. Новую страницу добавь в список.
+// Проверка идет по страницам сотрудника; карточки статьи и отчета аудита сюда не входят. Новую страницу добавь в список.
 const SITE = [
   "/overview", "/analytics", "/analytics?tab=pages", "/analytics?tab=indexing", "/analytics?tab=months", "/analytics/months/2027-01", "/ai",
   "/articles", "/strategy", "/published", "/connect", "/settings", "/brief", "/notifications",
   "/health", "/plan", "/edit", "/audit", "/help", "/guides/wordpress",
 ];
 const ADMIN = [
-  "/admin/clients", "/admin/clients?tab=all", "/admin/clients?tab=wait", "/sites",
+  "/admin/clients", "/admin/clients?tab=all", "/admin/clients?tab=wait", "/admin/clients/c2", "/sites",
   "/admin/site-audit", "/admin/team", "/admin/leads", "/admin/audit",
   "/admin/ai-keys", "/admin/telegram-bot", "/admin/security",
 ];

@@ -194,7 +194,7 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
 
 
 HEAD = ("Застой в работе с клиентами (одно сообщение на причину). Подробности: админка, «Клиенты», карточка клиента, "
-        "раздел «Ход работы».")
+        "раздел «Что мешает».")
 MORE = "И еще застоев: %d (придут следующим сообщением)."
 
 
@@ -222,7 +222,7 @@ def message(items: list[dict], more: int) -> str:
                 tg_format.esc(_days(x["age"]).rstrip(".")), tg_format.esc(x["text"])) for x in lines)))
     if more:
         rich.append("<p>%s</p>" % tg_format.esc(MORE % more))
-    rich.append("<footer>Подробности: карточка клиента, раздел «Ход работы». Одно сообщение на причину.</footer>")
+    rich.append("<footer>Подробности: карточка клиента, раздел «Что мешает». Одно сообщение на причину.</footer>")
     return tg_format.Alert(plain, "".join(rich), ("Открыть клиентов", "/admin/clients"))
 
 

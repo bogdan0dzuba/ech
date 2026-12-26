@@ -144,3 +144,21 @@ table.t.tf-table td, table.t.tf-table th { vertical-align: middle; }
   .cl-go { justify-content: flex-end; }
   .cl-details { padding-left: 32px; }
 }
+/* Карточка клиента: три блока, строки внутри разделены линией */
+.cl-now { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.cl-part { padding-top: 14px; border-top: 1px solid var(--line); min-width: 0; }
+/* пустой ряд следующего шага места не занимает */
+.cl-now:not(:has(.cl-todo > *, .cl-go > *)) { display: none; }
+.cl-panels:empty { display: none; }
+#dups { scroll-margin-top: 90px; }
+/* два списка контактов стоят по одной линии */
+@media (min-width: 521px) { .cl-card .kv { grid-template-columns: 170px minmax(0, 1fr); } }
+.cl-card .kv .cl-email { width: auto; min-width: 0; max-width: 100%; }
+.cl-card .kv .row { gap: 0 12px; }
+.cl-card .kv .btn.sm { min-height: 24px; padding: 0 4px; }
+@media (max-width: 1024px) { .cl-card .kv .btn.sm { min-height: 40px; } }
+.cl-card h3 { margin: 0; font-size: 15px; }
+.cl-card .cl-details { padding: 10px 0; border-top: 1px solid var(--line); }
+.cl-card :focus-visible:is([tabindex="-1"]) { outline: none; }
+.cl-tech > .cl-part:first-of-type { border-top: 0; }
+.cl-tech > .cl-part { padding-bottom: 14px; }

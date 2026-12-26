@@ -1,9 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AdminClientCard, AdminClientSource, ClientProgress, ClientProgressStep } from "../../api/types";
-import { useSessionOptional } from "../../auth/session";
+import { siteOverviewPath, useMe } from "../../auth/session";
 import { canSetPlan, hasSection } from "../../roles";
+import { StepActions } from "../../screens/SiteRow";
+import { type SiteRows, useSiteRows } from "../../screens/useSiteRows";
+import { withContact } from "../../ui/contact";
 import { Section } from "../../ui/Hint";
 import { SiteTags } from "../../ui/SiteTags";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../../ui/kit";
@@ -19,24 +22,24 @@ import { useClientPayments } from "./useClientPayments";
 import { activityText, ARTICLE_STATUS, ASK_EMAIL_TEXT, countsText, domainOf, loginText, nextActionText, OWNER_STATE, ownerStateOf, problemWhere, PROGRESS_WHO, PUB_STATUS, publishFixText, publishLabel, reasonText, SOURCE, sourceLook, STAGE, whenText } from "./view";
 
 import "../../styles/clients.css";
-import DomainMove from "./DomainMove";
-import ProjectHandoff from "./ProjectHandoff";
+import { MoveState, useDomainMove } from "./DomainMove";
+import { ClientPanels, ClientTodo, ClientTools, useClientFacts } from "./ClientTools";
 import { CompanyProfileAdmin } from "./CompanyProfileAdmin";
 
 const WHO = { client: "Ждем клиента", team: "За Echo AI", none: "Все в порядке" } as const;
 
 /**
- * Карточка клиента: за несколько секунд понятно, кто клиент, как связаться, что подключено и что нет, какие данные
- * идут и когда обновлялись, где проблема и что делать дальше. Тариф сразу под шапкой, действия (вход как поддержка, пауза, срез) внизу.
- * Числа Google сюда не приходят вообще: админ видит только состояние (решение 110).
+ * Карточка клиента (Issue #1671): что мешает, контакты и доступы, действия. Состояние источников, шаги и настройки в «Техническом»,
+ * но сбой и незаконченный переход домена стоят сверху. Числа Google сюда не приходят вообще: админ видит только состояние (решение 110).
  */
 export default function ClientCard({ id }: { id: string }) {
   const api = useApi();
-  const session = useSessionOptional();
-  const me = session && session.state.status === "ready" ? session.state.me : null;
+  const me = useMe();
   const [planVersion, setPlanVersion] = useState(0);
-  const payments = useClientPayments(me !== null && hasSection(me, "finance"), planVersion);
+  const payments = useClientPayments(hasSection(me, "finance"), planVersion);
   const q = useAsync(() => api.getClientOverview(id), [api, id]);
+  const rows = useSiteRows(); // раскрытое действие остается открытым, когда карточка перечитывается
+  const acted = useRef(false); // карточка перечитывается после действия: клавиатура возвращается в «Действия», а не в начало страницы
   // «Проверить» ведет к одному делу: сведения о компании без остальной карточки
   const loc = useLocation();
   const [closed, setClosed] = useState<string | null>(null);
@@ -57,9 +60,6 @@ export default function ClientCard({ id }: { id: string }) {
     );
   }
   const c = q.data;
-  const next = nextActionText(c.next_action);
-  // connected означает подключенный канал (публикатор, слияние: решение 911), manual ставит клиент: нейтрально
-  const nextPub = c.next_publish.code === "none" ? { title: "Канал публикации", hint: publishLabel(c.publish?.state).label } : nextActionText(c.next_publish);
   const domain = domainOf(c.site?.url ?? null);
   if (loc.hash === "#brief" && closed !== loc.key) return (
     <div className="stack-lg">
@@ -68,31 +68,76 @@ export default function ClientCard({ id }: { id: string }) {
       <BriefPublicPanel key={id} clientId={id} onClose={toCard} />
     </div>
   );
+  return <Card key={id} c={c} rows={rows} back={back} payments={payments} acted={acted} onChanged={q.retry} onPlan={() => { setPlanVersion((v) => v + 1); q.retry(); }} />;
+}
+
+/** Три вопроса сверху вниз: что мешает, как связаться и кто входит, что сделать. Остальное в «Техническом». */
+function Card({ c, rows, back, payments, acted, onChanged, onPlan }: { c: AdminClientCard; rows: SiteRows; back: ReactNode; payments: ReturnType<typeof useClientPayments>; acted: { current: boolean }; onChanged: () => void; onPlan: () => void }) {
+  const id = c.id, f = useClientFacts(c.row);
+  const { me } = f;
+  const [plan, setPlan] = useState(false);
+  const box = useRef<HTMLDivElement>(null), panels = useRef<HTMLDivElement>(null);
+  const { hash } = useLocation();
+  // Карточка появляется после ответа сервера, поэтому к якорю переходим сами
+  useEffect(() => {
+    if (acted.current) box.current?.focus();
+    else if (hash === "#dups") document.getElementById("dups")?.scrollIntoView?.();
+    acted.current = false;
+  }, [acted, hash]);
+  const shown = rows.open?.id === id ? rows.open.what : null;
+  useEffect(() => { if (shown) panels.current?.scrollIntoView?.({ block: "nearest" }); }, [shown]); // раскрыть можно и сверху, из «Что мешает»
+  const after = (then: () => void) => () => { acted.current = true; then(); };
+  // Раскрыто одно: тариф или другое действие
+  const openPlan = (open: boolean) => { if (open) rows.close(); setPlan(open); };
+  const one: SiteRows = { ...rows, toggle: (x, what) => { setPlan(false); rows.toggle(x, what); } };
+  // Подготовленный переход на другой домен ждет человека: стоит сверху. Источник удален: отменить можно только из новой карточки
+  const orphan = c.row.domain_move === "pending" && (c.row.domain_move_source_deleted || !c.row.domain_move_source_id);
+  const moveId = hasSection(me, "clients") && hasSection(me, "finance") && (orphan || !c.row.domain_move) ? (orphan && c.row.domain_move_source_id) || id : null;
+  const move = useDomainMove(moveId);
+  const moving = move.status === "ready" && move.data?.pending != null;
+  const moveUrl = orphan ? "" : c.site?.url ?? "";
+  const domainMove = moveId !== null && <MoveState key={`${moveId}|${moveUrl}`} id={moveId} url={moveUrl} q={move} />;
+  const paused = c.row.publishing_paused, problems = c.problems.filter((p) => p.where !== "paused");
+  const next = nextActionText(c.next_action);
+  // connected означает подключенный канал (публикатор, слияние: решение 911), manual ставит клиент: нейтрально
+  const nextPub = c.next_publish.code === "none" ? { title: "Канал публикации", hint: publishLabel(c.publish?.state).label } : nextActionText(c.next_publish);
+  // Шаг ведет в эту же карточку: кнопки нет. Тариф открывается здесь же, в «Действиях»
+  const step = f.step?.action && !f.step.action.plan && f.step.action.to === `/admin/clients/${encodeURIComponent(id)}` ? { ...f.step, action: undefined } : f.step;
+  const stepRows: SiteRows = { ...rows, opened: (x, what) => (what === "plan" ? plan : rows.opened(x, what)), toggle: (x, what) => (what === "plan" ? openPlan(!plan) : one.toggle(x, what)) };
+  const states = <>
+    <NextRow id="analytics" title="Аналитика" text={next} who={c.next_action.who} />
+    <NextRow id="publish" title="Публикация статей" text={nextPub} who={c.next_publish.who} />
+  </>;
   return (
-    <div className="stack-lg">
+    <div className="stack-lg my-sites cl-card">
       {back}
-      <PageHead title={domain ?? c.name} sub={domain === null ? "Сайт не указан" : domainOf(c.name) === domain ? undefined : c.name}>
-        <SiteTags test={c.row.test} tag={c.row.test_tag} internal={c.row.internal} hidden={c.row.hidden} />
+      <PageHead title={f.name} sub={[f.company, c.site === null && "Сайт не указан", `Ведет: ${f.lead}`].filter(Boolean).join(" · ")}>
+        <SiteTags test={c.row.test} tag={c.row.test_tag} internal={f.ours} hidden={c.row.hidden} />
         {c.row.archived && <Badge plain>В архиве</Badge>}
-        <StageBadge stage={c.stage} ready={c.ready} />
         {c.row.site_off && <Badge tone="warn">Сайт отключен клиентом {fmtDate(c.row.site_off.at)}</Badge>}
-        {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
+        {f.opens && <button type="button" className="btn" disabled={rows.busy} onClick={() => void rows.choose(f.project, siteOverviewPath(me))}>Открыть кабинет</button>}
       </PageHead>
+      {rows.error && <div className="err" role="alert">{withContact(rows.error)}</div>}
 
-      <ClientPlan c={c} payments={payments} canAssign={me !== null && canSetPlan(me)} onChanged={() => { setPlanVersion((v) => v + 1); q.retry(); }} />
-
-      <Section title="Ход работы" aside={c.progress ? <span className="small muted">Сделано шагов: {c.progress.done} из {c.progress.total}</span> : undefined}>
-        <Progress p={c.progress} />
-      </Section>
-
-      {/* Две готовности раздельно (решение 926): аналитика не ждет блога, неподключенный блог не прячет проблем аналитики. */}
-      <Section title="Что дальше">
-        <div className="stack cl-tight">
-          <NextRow id="analytics" title="Аналитика" text={next} who={c.next_action.who} />
-          <NextRow id="publish" title="Публикация статей" text={nextPub} who={c.next_publish.who} />
-          {c.problems.length > 0 && (
+      <Section title="Что мешает" aside={c.progress ? <span className="small muted">Сделано шагов: {c.progress.done} из {c.progress.total}</span> : undefined}>
+        <div className="stack">
+          {f.site ? <div className="cl-now">
+            <ClientTodo c={c.row} f={f} rows={one} paused={null} quiet={moving || paused !== null || problems.length > 0 || c.progress?.steps.some((s) => s.state === "blocked")} />
+            <div className="cl-go"><StepActions project={f.project} site={f.site} step={step} rows={stepRows} /></div>
+          </div> : <div className="stack cl-tight">{c.row.summary === null && <p className="small muted">Сводка сайта не прочиталась: недельный отчет и подключения появятся здесь, когда вы откроете карточку позже.</p>}{states}</div>}
+          {paused && <p className="small"><b>Публикации на паузе</b>: {paused.by === "client" ? "поставил клиент" : paused.by === "admin" ? "поставила команда" : "кто поставил, неизвестно"}. {paused.reason ? `Причина: ${paused.reason}` : "Причина не указана."}</p>}
+          {moving && domainMove}
+          {c.row.domain_move && (
+            <Banner kind="warn">
+              {c.row.domain_move === "cancelled" ? "Переход отменен. Доступ не выдан." : "Доступ на новый домен еще не выдан."}
+              {" "}Карточка не входит в число действующих договоров.
+              {c.row.domain_move_source_id && !c.row.domain_move_source_deleted &&
+                <> <Link to={`/admin/clients/${encodeURIComponent(c.row.domain_move_source_id)}`}>Открыть исходную карточку</Link></>}
+            </Banner>
+          )}
+          {problems.length > 0 && (
             <ul className="cl-problems" aria-label="Где проблема">
-              {c.problems.map((p) => (
+              {problems.map((p) => (
                 <li key={`${p.where}:${p.reason}`}>
                   <b>{problemWhere(p.where)}</b>
                   {": "}
@@ -101,114 +146,94 @@ export default function ClientCard({ id }: { id: string }) {
               ))}
             </ul>
           )}
-          <p className="xs muted">Этап аналитики: {STAGE[c.stage].label}. {STAGE[c.stage].hint}.</p>
+          <Blockers p={c.progress} />
+          {(c.duplicates?.length ?? 0) > 0 && <><h3>Возможный дубль</h3><Duplicates c={c} /></>}
         </div>
       </Section>
 
-      {(c.duplicates?.length ?? 0) > 0 && (
-        <Section title="Возможный дубль">
-          <Duplicates c={c} />
-        </Section>
-      )}
-
-      <Section title="Кто клиент и как связаться">
-        <Who c={c} onChanged={q.retry} />
-      </Section>
-
-      {c.login && c.login.status !== "own" && (
-        <Section title="Вход клиента">
-          <ClientLogin key={`${id}|${JSON.stringify(c.login)}`} id={id} site={domain ?? c.name} first={c.login} />
-        </Section>
-      )}
-
-      <Section title="Что подключено" aside={<UpdatedAt sources={c.sources} />}>
-        <ul className="cl-sources">
-          {c.sources.map((s) => (
-            <SourceRow key={s.key} s={s} />
-          ))}
-          <li className="cl-source">
-            <div className="cl-source-head">
-              <b>Публикация статей</b>
-              <PublishBadge state={c.publish?.state ?? null} />
-            </div>
-            <p className="small muted">
-              {c.publish === null
-                ? "Состояние публикации не прочиталось."
-                : publishFixText(c.publish.fix ?? c.publish.reason) ?? publishLabel(c.publish.state).label}
-            </p>
-          </li>
-        </ul>
-      </Section>
-
-      {/* «О компании» с сайта (решение 935, раздел 6.6): только чтение */}
-      <Section title="О компании">
-        <CompanyProfileAdmin id={id} />
+      <Section title="Контакты и доступы">
+        <div className="stack">
+          <Contacts c={c} onChanged={onChanged} />
+          {c.login && c.login.status !== "own" && <div role="region" aria-label="Вход клиента" className="cl-part">
+            <h3>Вход клиента</h3>
+            <ClientLogin key={`${id}|${JSON.stringify(c.login)}`} id={id} site={f.name} first={c.login} />
+          </div>}
+        </div>
       </Section>
 
       <Section title="Действия">
-        {c.row.domain_move && (
-          <Banner kind="warn">
-            {c.row.domain_move === "cancelled" ? "Переход отменен. Доступ не выдан." : "Доступ на новый домен еще не выдан."}
-            {" "}Карточка не входит в число действующих договоров.
-            {c.row.domain_move_source_id && !c.row.domain_move_source_deleted &&
-              <> <Link to={`/admin/clients/${encodeURIComponent(c.row.domain_move_source_id)}`}>Открыть исходную карточку</Link></>}
-          </Banner>
-        )}
-        {me && hasSection(me, "clients") && hasSection(me, "finance") && (
-          c.row.domain_move === "pending" && (c.row.domain_move_source_deleted || !c.row.domain_move_source_id)
-            ? <DomainMove key={c.row.domain_move_source_id ?? id} id={c.row.domain_move_source_id ?? id} url="" />
-            : !c.row.domain_move && <DomainMove key={id + ":" + (c.site?.url ?? "")} id={id} url={c.site?.url ?? ""} />
-        )}
-        {me?.platform_role === "super_admin" && c.site && !c.row.domain_move && (
-          <ProjectHandoff key={id + "|" + c.site.url} id={id} url={c.site.url} onChanged={q.retry} />
-        )}
-        <ClientActions row={c.row} name={domain ?? c.name} canRename={c.can_rename_slug} canHide={me?.platform_role === "super_admin" && (!c.row.internal || c.row.hidden === true)} canManageService={me !== null && canSetPlan(me)} onChanged={q.retry} />
+        <div className="stack" ref={box} tabIndex={-1}>
+          <ClientPlan c={c} payments={payments} canAssign={canSetPlan(me)} open={plan} setOpen={openPlan} onChanged={after(onPlan)} />
+          <ClientTools c={c.row} f={f} rows={one} owner={false} />
+          <div className="cl-panels" ref={panels}><ClientPanels c={c.row} f={f} rows={rows} box={box} onChanged={after(onChanged)} onInvite={() => {}} /></div>
+          <ClientActions row={c.row} canRename={c.can_rename_slug} canSupport={!f.opens} canManageService={canSetPlan(me)} onChanged={onChanged}>
+            <Part title="Ход работы">
+              <Steps p={c.progress} />
+              <p className="small muted"><StageBadge stage={c.stage} ready={c.ready} /> {STAGE[c.stage].hint}.</p>
+            </Part>
+            {/* Две готовности раздельно (решение 926): аналитика не ждет блога, неподключенный блог не прячет проблем аналитики. */}
+            {f.site && <Part title="Аналитика и публикация">{states}</Part>}
+            <Part title="Что подключено" aside={<UpdatedAt sources={c.sources} />}>
+              <ul className="cl-sources">
+                {c.sources.map((s) => <SourceRow key={s.key} s={s} />)}
+                <li className="cl-source">
+                  <div className="cl-source-head">
+                    <b>Публикация статей</b>
+                    <PublishBadge state={c.publish?.state ?? null} />
+                  </div>
+                  <p className="small muted">
+                    {c.publish === null
+                      ? "Состояние публикации не прочиталось."
+                      : publishFixText(c.publish.fix ?? c.publish.reason) ?? publishLabel(c.publish.state).label}
+                  </p>
+                </li>
+              </ul>
+            </Part>
+            <Part title="Аккаунт владельца"><Account c={c} /></Part>
+            {/* «О компании» с сайта (решение 935, раздел 6.6): только чтение */}
+            <Part title="О компании"><CompanyProfileAdmin id={id} /></Part>
+            {!moving && domainMove}
+          </ClientActions>
+        </div>
       </Section>
     </div>
   );
 }
 
-/**
- * Ход работы от сайта до вышедших статей (поручение владельца 18.12, направление 6). Сверху то, что мешает сейчас, и кто
- * действует; все шаги по порядку свернуты. Слова и порядок дает сервер (client_progress), экран только показывает.
- */
-function Progress({ p }: { p: ClientProgress | null | undefined }) {
+function Part({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
+  return <div className="cl-part stack" role="region" aria-label={title}><div className="row-between"><h3>{title}</h3>{aside}</div>{children}</div>;
+}
+
+/** Что мешает сейчас и кто действует (client_progress). Слова и порядок дает сервер, экран только показывает. */
+function Blockers({ p }: { p: ClientProgress | null | undefined }) {
   if (!p) return <p className="small muted">Ход работы не прочитался: нет данных. Откройте карточку позже.</p>;
   const blockers = p.steps.filter((s) => s.state === "blocked");
+  if (blockers.length === 0) return <p className="small">{p.steps.every((s) => s.state === "done") ? "Все шаги пройдены." : "Сейчас ничего не мешает: следующий шаг ждет даты."}</p>;
   return (
-    <div className="stack cl-tight">
-      {blockers.length === 0 ? (
-        <p className="small">{p.steps.every((s) => s.state === "done") ? "Все шаги пройдены." : "Сейчас ничего не мешает: следующий шаг ждет даты."}</p>
-      ) : (
-        <>
-        <p className="small muted">Что мешает сейчас:</p>
-        <ul className="cl-problems" aria-label="Что мешает сейчас">
-          {blockers.map((s) => (
-            <li key={s.key} data-blocker={s.key}>
-              <div className="row-between">
-                <b>{s.title}</b>
-                {s.who && <Badge tone={PROGRESS_WHO[s.who].tone}>{PROGRESS_WHO[s.who].label}</Badge>}
-              </div>
-              <p className="small muted">{s.text}</p>
-              {s.since && <p className="xs muted">Мешает с {fmtDate(s.since)}</p>}
-            </li>
-          ))}
-        </ul>
-        </>
-      )}
-      <details className="cl-steps">
-        <summary>Все шаги</summary>
-        <ol className="cl-progress" aria-label="Шаги">
-          {p.steps.map((s) => (
-            <StepRow key={s.key} s={s} />
-          ))}
-        </ol>
-      </details>
-      <p className="xs muted">
-        Статьи: {countsText(p.articles, ARTICLE_STATUS)}. Публикации на сайте: {countsText(p.pubs, PUB_STATUS)}.
-      </p>
-    </div>
+    <ul className="cl-problems" aria-label="Что мешает сейчас">
+      {blockers.map((s) => (
+        <li key={s.key} data-blocker={s.key}>
+          <div className="row-between">
+            <b>Шаг «{s.title}»</b>
+            {s.who && <Badge tone={PROGRESS_WHO[s.who].tone}>{PROGRESS_WHO[s.who].label}</Badge>}
+          </div>
+          <p className="small muted">{s.text}</p>
+          {s.since && <p className="xs muted">Мешает с {fmtDate(s.since)}</p>}
+        </li>
+      ))}
+    </ul>
   );
+}
+
+/** Все шаги от сайта до вышедших статей по порядку (поручение владельца 18.12, направление 6). */
+function Steps({ p }: { p: ClientProgress | null | undefined }) {
+  if (!p) return <p className="small muted">Нет данных.</p>;
+  return <>
+    <ol className="cl-progress" aria-label="Шаги">
+      {p.steps.map((s) => <StepRow key={s.key} s={s} />)}
+    </ol>
+    <p className="xs muted">Статьи: {countsText(p.articles, ARTICLE_STATUS)}. Публикации на сайте: {countsText(p.pubs, PUB_STATUS)}.</p>
+  </>;
 }
 
 const MARK = { done: "✓", blocked: "!", wait: "…" } as const;
@@ -242,18 +267,11 @@ function NextRow({ id, title, text, who }: { id: string; title: string; text: { 
   );
 }
 
-function Who({ c, onChanged }: { c: AdminClientCard; onChanged: () => void }) {
-  const [copied, setCopied] = useState<string | null>(null);
+/** Владелец кабинета, его почта и контакт для связи: то, что нужно, чтобы написать клиенту. */
+function Contacts({ c, onChanged }: { c: AdminClientCard; onChanged: () => void }) {
+  const { copied, copy } = useCopy();
   const o = c.owner;
   const ownerState = ownerStateOf(c);
-  async function copy(what: string, text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(what);
-    } catch {
-      setCopied(null); // буфер недоступен: текст виден на экране, копировать можно руками
-    }
-  }
   return (
     <div className="stack">
       {o && (ownerState === "no_email" || ownerState === "pending") && (
@@ -266,10 +284,8 @@ function Who({ c, onChanged }: { c: AdminClientCard; onChanged: () => void }) {
       )}
       {!o && <Banner kind="warn">В кабинете этого клиента нет ни одного человека: связаться не с кем.</Banner>}
       <dl className="kv">
-        <dt>Компания</dt>
-        <dd>{c.name}</dd>
         <dt>Владелец</dt>
-        <dd>{o ? (o.name ?? <span className="muted">имя не указано</span>) : <span className="muted">владельца нет</span>}</dd>
+        <dd>{o ? (o.name ?? <span className="muted">имя не указано</span>) : <span className="muted">владельца нет</span>}{o?.disabled ? ", вход отключен" : ""}</dd>
         <dt>Сайт</dt>
         <dd>{c.site ? <a href={c.site.url} target="_blank" rel="noreferrer noopener">{domainOf(c.site.url) ?? c.site.url}</a> : "не указан"}</dd>
         <dt>Почта владельца</dt>
@@ -278,34 +294,12 @@ function Who({ c, onChanged }: { c: AdminClientCard; onChanged: () => void }) {
             <span className="row">
               <span className="cl-email" title={o.email}>{o.email}</span>
               <button className="btn ghost sm" onClick={() => void copy("email", o.email as string)}>{copied === "email" ? "Скопировано" : "Копировать"}</button>
+              <span className="xs muted">подтверждена кодом</span>
             </span>
-          ) : (
+          ) : ownerState === "yandex_only" && o?.yandex_email ? <YandexMail mail={o.yandex_email} copied={copied} copy={copy} /> : (
             <span className="muted">{OWNER_STATE[ownerState].label}</span>
           )}
-          {o?.email && <span className="xs muted"> подтверждена кодом</span>}
         </dd>
-        {o?.yandex_email && o.yandex_email !== o.email && (
-          <>
-            <dt>Почта из Яндекс ID</dt>
-            <dd>
-              <span className="row">
-                <span className="cl-email" title={o.yandex_email}>{o.yandex_email}</span>
-                <button className="btn ghost sm" onClick={() => void copy("ya", o.yandex_email as string)}>{copied === "ya" ? "Скопировано" : "Копировать"}</button>
-              </span>
-              <span className="xs muted">отдал Яндекс ID; кодом не подтверждена, для входа не используется</span>
-            </dd>
-          </>
-        )}
-        <dt>Яндекс ID</dt>
-        <dd>{o?.yandex_login ?? <span className="muted">не привязан</span>}</dd>
-        <dt>Способ входа</dt>
-        <dd>{o ? loginText(o.login_methods) : <span className="muted">нет данных</span>}</dd>
-        <dt>Людей в кабинете</dt>
-        <dd>{o ? o.members : <span className="muted">нет данных</span>}{o?.is_staff ? " (владелец из команды Echo AI)" : ""}{o?.disabled ? ", вход отключен" : ""}</dd>
-        <dt>Зарегистрирован</dt>
-        <dd>{whenText(o?.registered_at ?? c.created_at) ?? fmtDate(c.created_at)}</dd>
-        <dt>Последний вход</dt>
-        <dd>{whenText(o?.last_login_at) ?? <span className="muted">Еще не входил</span>}</dd>
         <dt>Активность в кабинете</dt>
         <dd>{activityText(o?.last_activity_at, o?.last_login_at)}</dd>
       </dl>
@@ -319,6 +313,56 @@ function Who({ c, onChanged }: { c: AdminClientCard; onChanged: () => void }) {
       )}
     </div>
   );
+}
+
+/** Как человек входит: нужно при разборе обращения, а не каждый день. */
+function Account({ c }: { c: AdminClientCard }) {
+  const { copied, copy } = useCopy();
+  const o = c.owner;
+  return (
+    <dl className="kv">
+      {o?.email && o.yandex_email && o.yandex_email !== o.email && (
+        <>
+          <dt>Почта из Яндекс ID</dt>
+          <dd><YandexMail mail={o.yandex_email} copied={copied} copy={copy} /></dd>
+        </>
+      )}
+      <dt>Яндекс ID</dt>
+      <dd>{o?.yandex_login ?? <span className="muted">не привязан</span>}</dd>
+      <dt>Способ входа</dt>
+      <dd>{o ? loginText(o.login_methods) : <span className="muted">нет данных</span>}</dd>
+      <dt>Людей в кабинете</dt>
+      <dd>{o ? o.members : <span className="muted">нет данных</span>}{o?.is_staff ? " (владелец из команды Echo AI)" : ""}</dd>
+      <dt>Зарегистрирован</dt>
+      <dd>{whenText(o?.registered_at ?? c.created_at) ?? fmtDate(c.created_at)}</dd>
+      <dt>Последний вход</dt>
+      <dd>{whenText(o?.last_login_at) ?? <span className="muted">Еще не входил</span>}</dd>
+    </dl>
+  );
+}
+
+/** Адрес, который отдал Яндекс ID: написать на него можно, войти нельзя. */
+function YandexMail({ mail, copied, copy }: { mail: string } & ReturnType<typeof useCopy>) {
+  return <>
+    <span className="row">
+      <span className="cl-email" title={mail}>{mail}</span>
+      <button className="btn ghost sm" onClick={() => void copy("ya", mail)}>{copied === "ya" ? "Скопировано" : "Копировать"}</button>
+    </span>
+    <span className="xs muted">отдал Яндекс ID; кодом не подтверждена, для входа не используется</span>
+  </>;
+}
+
+function useCopy() {
+  const [copied, setCopied] = useState<string | null>(null);
+  async function copy(what: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(what);
+    } catch {
+      setCopied(null); // буфер недоступен: текст виден на экране, копировать можно руками
+    }
+  }
+  return { copied, copy };
 }
 
 /** Когда последний раз пришли данные Яндекса. У Google даты нет: админ видит только состояние (решение 110). */

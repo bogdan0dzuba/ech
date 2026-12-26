@@ -348,7 +348,7 @@ export function siteOverviewPath(me: Me) {
 }
 
 const ADMIN_STARTS = [
-  ["clients", "/admin/clients"], ["finance", "/admin/finance"], ["finance_view", "/admin/finance/view"], ["leads", "/admin/leads"], ["tariffs", "/admin/finance/tariffs"],
+  ["clients", "/admin/clients"], ["finance", "/admin/finance"], ["finance_view", "/admin/finance/view"], ["receipts", "/admin/finance/receipts"], ["leads", "/admin/leads"], ["tariffs", "/admin/finance/tariffs"],
 ] as const;
 
 /** Начало управления: «Клиенты», где стоит и своя работа (Issue #1206), без этого раздела первый открытый из списка. null: таких разделов нет. */

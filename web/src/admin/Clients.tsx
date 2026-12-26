@@ -11,6 +11,7 @@ import { Banner, LoadingBlock, PageHead, fmtDate } from "../ui/kit";
 import Attention from "./Attention";
 import ClientInvites from "./ClientInvites";
 import { DeletionRequests } from "./DeletionRequests";
+import { ReceiptsNote } from "./Receipts";
 import ClientCard from "./clients/ClientCard";
 import ClientsList from "./clients/ClientsList";
 
@@ -64,6 +65,7 @@ function ClientsHome() {
     <div className="stack-lg">
       <PageHead title="Клиенты" />
       {deletionNote && <Banner kind="warn">{deletionNote} <Link to={{ search, hash: "#deletion" }}>Разобрать</Link></Banner>}
+      <ReceiptsNote />
       <Attention />
       <section className="card stack my-sites cl-one" id="all-clients" aria-label="Список клиентов">
         <ClientInvites>

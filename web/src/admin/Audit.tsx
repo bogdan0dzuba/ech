@@ -109,6 +109,8 @@ export const ACTION_LABEL: Record<string, string> = {
   "publication.decision": "Принято решение по публикации",
   "publication.retry": "Повторена публикация",
   "publication.revisions_export": "Выгружены правки статей",
+  "receipt.assign": "Поступление привязано к клиенту",
+  "receipt.undo": "Отменена привязка поступления",
   "repo.format": "Изменен формат статей репозитория",
   "repo.format_suggest": "Предложен формат статей репозитория",
   "repo_blob.decision": "Принято решение по файлу репозитория",
@@ -200,7 +202,7 @@ const DETAIL_LABEL: Record<string, string> = {
   client: "номер клиента", client_id: "номер клиента", topics: "тем", files: "файлы", articles_per_month: "статей в месяц", system: "нейросеть", direction: "куда изменен", route: "страница", enabled: "включено", webhook_deleted: "связь с Telegram снята",
 };
 const SECTION_VALUE: Record<string, string> = {
-  clients: "клиенты", articles: "статьи", ai_keys: "ключи ИИ", service_packages: "тарифы и автопубликация", tariffs: "создание тарифов", finance: "ДДС и финансы", finance_view: "прибыль и счет Echo AI", api: "API и интеграции",
+  clients: "клиенты", articles: "статьи", ai_keys: "ключи ИИ", service_packages: "тарифы и автопубликация", tariffs: "создание тарифов", finance: "ДДС и финансы", finance_view: "прибыль и счет Echo AI", receipts: "поступления", api: "API и интеграции",
   audit: "журнал действий", leads: "заявки аудита", settings: "настройки платформы", team: "команда",
 };
 const LEAD_VALUE: Record<string, string> = { new: "новая", in_work: "в работе", done: "обработана" };

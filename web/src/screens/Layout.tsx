@@ -109,6 +109,7 @@ export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
   { to: "/admin/finance/view", label: "Финансы", icon: ICONS.money, section: "finance_view", unless: "finance" },
+  { to: "/admin/finance/receipts", label: "Поступления", icon: ICONS.money, section: "receipts", unless: "finance" },
   // у кого открыты «Финансы», тарифы видит там отдельной вкладкой
   { to: "/admin/finance/tariffs", label: "Тарифы", icon: ICONS.money, section: "tariffs", unless: "finance" },
   { to: "/admin/team", label: "Команда", icon: ICONS.users, superOnly: true, section: "team" },

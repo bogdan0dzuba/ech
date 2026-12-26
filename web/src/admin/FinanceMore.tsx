@@ -13,6 +13,7 @@ export const FINANCE_MORE = [
   { to: "/admin/finance/clients", label: "Приходы по клиентам", note: "Кто сколько перевел по месяцам", group: "Отчеты" },
   { to: "/admin/finance/business", label: "Сводка бизнеса", note: "Выручка, начисления и долг", group: "Отчеты" },
   { to: "/admin/finance/view", label: "Вид для совладельца", note: "Прибыль по клиентам и движение по счету, только просмотр", group: "Отчеты" },
+  { to: "/admin/finance/receipts", label: "Поступления без клиента", note: "Чей это платеж и какой период оплачен", group: "Учет" },
   { to: "/admin/finance/reconciliation", label: "Сверка оплат", note: "Отмеченные оплаты и приходы в банке", group: "Учет" },
   { to: "/admin/finance/organizations", label: "Организации", note: "Какие сайты принадлежат одному плательщику", group: "Учет" },
   { to: "/admin/finance/import", label: "Загрузка выписок", note: "Файл из банка, который не подключен", group: "Учет" },

@@ -116,7 +116,7 @@ def _admin_routes():
 def _call(c, route, headers=H):
     path, method = route
     for name in ("{key_id}", "{user_id}", "{invite_id}", "{grant_id}", "{client_id}", "{import_id}", "{report_id}",
-                 "{request_id}", "{publication_id}", "{proposal_id}", "{cost_id}"):
+                 "{request_id}", "{transaction_id}", "{publication_id}", "{proposal_id}", "{cost_id}"):
         path = path.replace(name, "00000000-0000-0000-0000-000000000000")
     return c.request(method, path, headers=headers, json={} if method in ("POST", "PATCH", "PUT") else None)
 
@@ -237,6 +237,8 @@ FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"
            ("/api/admin/finance/dds", "GET"), ("/api/admin/finance/income", "GET")}
 # только просмотр прибыли и счета (Issue #1671)
 FINANCE_VIEW = {("/api/admin/finance/view/profit", "GET"), ("/api/admin/finance/view/account", "GET")}
+# чей платеж и какой период оплачен (Issue #1671); отмена в SUPER_ONLY
+RECEIPTS = {("/api/admin/finance/receipts", "GET"), ("/api/admin/finance/receipts/{transaction_id}/assign", "POST")}
 # раздел «leads» (Issue #202)
 LEADS = {("/api/admin/audit-leads/{report_id}/proposals", "GET"),
          ("/api/admin/audit-leads/{report_id}/proposals", "POST"),
@@ -285,6 +287,7 @@ SUPER_ONLY = {
     ("/api/admin/publisher/guard/release", "POST"),
     # выгрузка комментариев клиента автору статей (модель вне России): как выгрузка брифа, только super_admin (#621)
     ("/api/admin/publications/{client_id}/revisions.md", "POST"),
+    ("/api/admin/finance/receipts/{transaction_id}/undo", "POST"),  # отменить привязку поступления (Issue #1671)
     ("/api/admin/clients/{client_id}/internal", "POST"),  # внутренний проект вне выручки (решение 945)
 }
 # тариф клиента и автопубликация: «service_packages» или «finance» (Issue #1671)
@@ -312,7 +315,8 @@ LEAD_CREDIT = {("/api/admin/finance/lead-credit", "GET"), ("/api/admin/finance/l
 # Что нужно маршруту: набор условий, выполнены должны быть все; в условии разделы, хватает любого из них.
 MATRIX = [(CLIENTS, [{"clients"}]), (AI_KEYS, [{"ai_keys"}]), (AUDIT, [{"audit"}]), (LEADS, [{"leads"}]),
           (FINANCE, [{"finance"}]),
-          (FINANCE_VIEW, [{"finance", "finance_view"}]), (PACKAGES, [{"finance", "service_packages"}]),
+          (FINANCE_VIEW, [{"finance", "finance_view"}]), (RECEIPTS, [{"finance", "receipts"}]),
+          (PACKAGES, [{"finance", "service_packages"}]),
           (TARIFFS, [{"finance", "tariffs"}]), (TARIFF_LIST, [{"finance", "service_packages", "tariffs"}]),
           (DOMAIN_MOVE, [{"clients"}, {"finance"}]), (LEAD_CREDIT, [{"clients"}, {"finance"}, {"leads"}]),
           (SUPER_ONLY, ["super_admin"])]
@@ -356,7 +360,8 @@ def test_every_admin_route_declares_who_opens_it():
     assert wrong == {}
 
 
-@pytest.mark.parametrize("sections", [("service_packages",), ("tariffs",), ("finance",), ("finance_view",), ("leads",),
+@pytest.mark.parametrize("sections", [("service_packages",), ("tariffs",), ("finance",), ("finance_view",),
+                                      ("receipts",), ("leads",),
                                       ("ai_keys", "audit", "clients"), ("clients", "service_packages", "tariffs")])
 def test_sections_open_only_their_routes(admin, db, gw, fetcher, sections):
     """Сотрудник с этими разделами: настоящий запрос к каждому маршруту. Лишнего не открыто, свое открыто."""

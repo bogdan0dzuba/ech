@@ -44,6 +44,10 @@ SECTIONS = (
     {"key": "finance_view", "label": "Прибыль и счет Echo AI",
      "hint": "Прибыль по клиентам и движение по счету Echo AI, только просмотр. Видны расходы и вывод владельцу",
      "default_for_admin": False, "grantable": True},
+    {"key": "receipts", "label": "Поступления",
+     "hint": "Приходы на счет Echo AI без клиента: указать, чей платеж, и отметить оплаченный период. Видны "
+             "плательщик и назначение. Расходов, остатка и прибыли нет",
+     "default_for_admin": False, "grantable": True},
     {"key": "api", "label": "API и интеграции", "hint": "Ключи и подключения внешних сервисов компании",
      "default_for_admin": False, "grantable": True},
     {"key": "audit", "label": "Журнал действий", "hint": "Кто что менял в админке",

@@ -1119,6 +1119,9 @@ export interface TeamAlertCode {
   expires_at: string;
 }
 
+/** Ссылки привязки чата приходов: в личный чат и в группу. */
+export type BankCode = { link: string; group_link: string; expires_at: string };
+
 /** Админка: сообщения о приходах на счет компании (Issue #1595). Сумм, токена и полных номеров счетов в ответах нет. */
 export interface BankIncome {
   /** Адрес нашего сервера: банк просит его при выпуске токена. */
@@ -1126,6 +1129,10 @@ export interface BankIncome {
   configured: boolean;
   key_hint: string;
   linked: boolean;
+  /** Чат приходов: группа, а не личный. */
+  group: boolean;
+  /** Номер темы группы; null: общий чат. */
+  topic: number | null;
   code_pending: boolean;
   show_payer: boolean;
   error: string | null;
@@ -4804,7 +4811,9 @@ export interface Api {
   setBankShowPayer(on: boolean): Promise<BankIncome>;
   /** Какие счета вести: сообщения о приходах и «Финансы». keys: ключи из accounts. */
   setBankAccounts(keys: string[]): Promise<BankIncome>;
-  issueBankCode(): Promise<{ link: string; expires_at: string }>;
+  issueBankCode(): Promise<BankCode>;
+  /** Тема подключенной группы по ссылке из Telegram; пустая строка: общий чат. */
+  setBankTopic(link: string): Promise<BankIncome>;
   testBankChat(): Promise<{ sent: boolean }>;
   removeBankIncome(): Promise<void>;
   /** GET /api/notify/telegram (владелец клиента). */

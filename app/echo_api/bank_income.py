@@ -1,7 +1,8 @@
-"""Приходы на счет компании: сообщение в личный Telegram (решение 1599, Issue #1595, docs/TELEGRAM-NOTIFY.md).
+"""Приходы на счет компании: сообщение в Telegram (решения 1599 и __PR__, Issue #1595, docs/TELEGRAM-NOTIFY.md).
 
-Раз в 5 минут (echo-notify) читаем выписку Т-Банка токеном на просмотр (bank_api) и пишем о новых поступлениях в личный
-чат, который суперадмин привязал кодом `bank-…`. Чат отдельный от оповещений команды: суммы видит только владелец.
+Раз в 5 минут (echo-notify) читаем выписку Т-Банка токеном на просмотр (bank_api) и пишем о новых поступлениях в чат,
+который суперадмин привязал кодом `bank-…`: личный или группу, в супергруппе можно выбрать тему. Чат один и отдельный от
+оповещений команды: в группе суммы видят все ее участники, это выбор суперадмина.
 
 Правила:
 - в таблицах этого модуля нет сумм, плательщиков, назначений и полных номеров счетов: только хеши уже показанных
@@ -13,7 +14,8 @@
 - операция отмечается показанной после ответа Telegram «принято». При неясном исходе она уйдет еще раз: лишнее
   сообщение о деньгах лучше пропавшего;
 - имя плательщика и назначение (персональные данные, Telegram зарубежный) только при включенном show_payer;
-- отказ банка виден на экране и один раз приходит в чат.
+- отказ банка виден на экране и один раз приходит в чат;
+- тему удалили или закрыли: привязка остается, приходы ждут, пока тему не укажут заново.
 """
 import hashlib
 import hmac
@@ -23,9 +25,9 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Callable, Optional, cast
+from typing import Any, Callable, NamedTuple, Optional, cast
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
@@ -33,7 +35,7 @@ from sqlalchemy.orm import Session
 from echo_api import crypto
 from echo_api.bank_api import TOKEN_RE, Account, BankApi, BankError, Income
 from echo_api.models import AppUser, BankFeed, BankIncomeSeen, PlatformAuditLog, now
-from echo_api.telegram_publisher import OK, REJECTED, TelegramApi
+from echo_api.telegram_publisher import OK, REJECTED, Reply, TelegramApi
 
 NAME = "bank"
 PREFIX = "bank-"
@@ -52,6 +54,11 @@ ACCOUNT_ERRORS = ("refused", "bad_answer")  # беда одного счета: 
 MSK = timezone(timedelta(hours=3))
 
 TEXT_OK = "Готово. Сюда будут приходить сообщения о поступлениях на счет. Отключить можно в админке: Telegram-бот."
+TEXT_OK_GROUP = ("Готово. В эту группу будут приходить сообщения о поступлениях на счет, суммы увидят все участники. "
+                 "Выбрать тему группы или отключить можно в админке: Telegram-бот.")
+TEXT_OK_TOPIC = ("Готово. В эту тему будут приходить сообщения о поступлениях на счет, суммы увидят все участники группы. "
+                 "Отключить можно в админке: Telegram-бот.")
+TEXT_TOPIC = "Сообщения о поступлениях на счет будут приходить в эту тему."
 TEXT_BAD = "Код не подошел или устарел. Получите новый в админке Echo AI: Telegram-бот, «Приходы на счет»."
 TEXT_MOVED = ("Echo AI: сообщения о приходах на счет теперь уходят в другой чат. Если это были не вы: Админка, "
               "Команда, закройте сессии, затем отзовите токен в Т-Бизнесе.")
@@ -71,6 +78,32 @@ TEXT_STATUS = "Сюда приходят сообщения о поступле�
 TEXT_STOPPED = "Сообщения о поступлениях на счет остановлены. Включить снова можно в админке: Telegram-бот."
 TEXT_SILENT = ("Echo AI: не получается прочитать выписку больше трех часов, сообщения о приходах могут опаздывать. "
                "Подробности в админке: Telegram-бот, «Приходы на счет».")
+
+
+CHAT_TYPES = ("private", "group", "supergroup")
+SUPERGROUP_MAX_ID = -1000000000000  # id супергрупп: -100XXXXXXXXXX, у обычных групп он больше, у личных чатов больше нуля
+
+
+class Target(NamedTuple):
+    """Куда писать. thread: тема супергруппы, None: сам чат."""
+
+    chat: str
+    thread: Optional[int]
+
+
+def _target(tg_chat_id: Optional[int], thread: Optional[int]) -> Optional[Target]:
+    if tg_chat_id is None:
+        return None
+    return Target(str(tg_chat_id), thread if tg_chat_id < SUPERGROUP_MAX_ID else None)
+
+
+def target(db: Session) -> Optional[Target]:
+    row = db.get(BankFeed, NAME)
+    return _target(row.tg_chat_id, row.tg_thread_id) if row is not None else None
+
+
+def send(telegram: TelegramApi, to: Target, body: str) -> Reply:
+    return telegram.send_message(to.chat, body, thread=to.thread)
 
 
 class FeedError(ValueError):
@@ -120,10 +153,13 @@ def view(db: Session) -> dict:
 
     row, server_ip = db.get(BankFeed, NAME), blog.server_ip()  # server_ip: его просит банк при выпуске токена
     if row is None:
-        return {"server_ip": server_ip, "configured": False, "key_hint": "", "linked": False, "code_pending": False,
-                "show_payer": False, "error": None, "ok_at": None, "accounts": []}
+        return {"server_ip": server_ip, "configured": False, "key_hint": "", "linked": False, "group": False,
+                "topic": None, "code_pending": False, "show_payer": False, "error": None, "ok_at": None,
+                "accounts": []}
+    to = _target(row.tg_chat_id, row.tg_thread_id)
     return {"server_ip": server_ip, "configured": True, "key_hint": "…" + row.token_hint,
-            "linked": row.tg_chat_id is not None,
+            "linked": to is not None, "group": row.tg_chat_id is not None and row.tg_chat_id < 0,
+            "topic": to.thread if to is not None else None,
             "code_pending": row.code_expires_at is not None and row.code_expires_at > now(),
             "show_payer": row.show_payer, "error": row.error,
             "ok_at": row.ok_at.isoformat() if row.ok_at else None,
@@ -283,21 +319,23 @@ def issue(db: Session, actor) -> tuple[str, datetime]:
     return code, expires
 
 
-def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str) -> bool:
-    """Webhook: погасить код. Только личный чат: в группе суммы увидели бы посторонние. commit делает webhook."""
-    if chat_type != "private":
+def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, thread: Optional[int] = None) -> bool:
+    """Webhook: погасить код в личном чате или группе. commit делает webhook."""
+    if chat_type not in CHAT_TYPES:
         return False
     _lock(db)
     moment, previous = now(), chat_id(db)
     # чата не было: отсчет заново с этой минуты; перенос в другой чат отсчет продолжает
-    fresh = {"since_at": moment, "ok_at": None} if previous is None else {}
+    fresh: dict[str, Any] = {"since_at": moment, "ok_at": None} if previous is None else {}
+    if chat_type != "private" and previous != tg_chat_id:  # согласие на имена давали для другого круга людей
+        fresh["show_payer"] = False
     done = _changed(db, update(BankFeed)
                     .where(BankFeed.name == NAME, BankFeed.code_sha256 == _sha(code),
                            BankFeed.code_expires_at > moment, BankFeed.updated_by.in_(_boss()))
-                    .values(tg_chat_id=tg_chat_id, linked_at=moment, linked_by=BankFeed.updated_by,
+                    .values(tg_chat_id=tg_chat_id, tg_thread_id=thread, linked_at=moment, linked_by=BankFeed.updated_by,
                             code_sha256=None, code_expires_at=None, error=None, told=None, updated_at=moment, **fresh))
     if done:
-        _audit(db, None, "bank_feed.linked")
+        _audit(db, None, "bank_feed.linked", chat_type=chat_type, topic=thread is not None)
         if previous is not None and previous != tg_chat_id:  # тихая подмена опасна, как у чата команды (решение 1228)
             from echo_api import alerts
 
@@ -305,9 +343,68 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str) -> bool:
     return done
 
 
-def unlink(db: Session, tg_chat_id: Optional[int] = None, since: Optional[datetime] = None) -> bool:
+def choose_topic(db: Session, actor, raw: str, transport=None) -> dict:
+    """Тема группы по ссылке из Telegram; пустая строка возвращает в общий чат. Тему доказывает сообщение бота в нее
+    (report_topic.check), на время запросов к Telegram замков в базе нет."""
+    from echo_api import report_topic
+    from echo_api.notify import bot
+    from echo_api.site_report import SendError
+
+    link = report_topic.parse(raw) if raw.strip() else None
+    if raw.strip() and link is None:
+        raise FeedError("topic_link_bad")
+
+    def current() -> BankFeed:
+        row = _need(db)
+        if row.tg_chat_id is None:
+            raise FeedError("not_linked")
+        return row
+
+    row = current()
+    chat, was, thread = row.tg_chat_id, row.tg_thread_id, None
+    if link is not None:
+        if chat >= SUPERGROUP_MAX_ID:  # темы бывают только у супергрупп
+            raise FeedError("no_topics")
+        bot_row = bot.get_row(db)
+        if bot_row is None:
+            raise FeedError("not_configured")
+        telegram = bot.api_for(bot_row, transport)
+        db.rollback()
+
+        def confirm() -> None:
+            again = current()
+            if (again.tg_chat_id, again.tg_thread_id) != (chat, was):
+                raise FeedError("chat_moved")
+            db.rollback()
+
+        try:
+            thread = report_topic.check(telegram, chat, link, TEXT_TOPIC, confirm)
+        except SendError as e:
+            raise FeedError(e.code) from None
+    _lock(db)
+    row = current()
+    if (row.tg_chat_id, row.tg_thread_id) != (chat, was):  # чат сменили, пока Telegram отвечал
+        raise FeedError("chat_moved")
+    row.tg_thread_id = thread
+    if row.error in ("telegram", "topic"):
+        row.error = None
+    _touch(row, actor)
+    _audit(db, actor, "bank_feed.topic", topic=thread is not None)
+    db.commit()
+    return view(db)
+
+
+def migrate(db: Session, old_id: int, new_id: int) -> None:
+    """Группа стала супергруппой (так бывает и при включении тем): у нее новый id. Проверку id делает webhook.migrate."""
+    if SUPERGROUP_MAX_ID < old_id < 0:
+        _lock(db)
+        db.execute(update(BankFeed).where(BankFeed.tg_chat_id == old_id).values(tg_chat_id=new_id, tg_thread_id=None))
+
+
+def unlink(db: Session, tg_chat_id: Optional[int] = None, since: Optional[datetime] = None,
+           thread: Optional[int] = None) -> bool:
     """Снять чат: сменился бот (без аргументов, гаснет и выданный код) или человек остановил бота (его чат, привязка не
-    новее события)."""
+    новее события). thread: /stop из темы не трогает приходы, которые идут в другую тему."""
     _lock(db)
     if tg_chat_id is None:
         db.execute(update(BankFeed).values(code_sha256=None, code_expires_at=None))
@@ -316,7 +413,10 @@ def unlink(db: Session, tg_chat_id: Optional[int] = None, since: Optional[dateti
         query = query.where(BankFeed.tg_chat_id == tg_chat_id)
     if since is not None:
         query = query.where(BankFeed.linked_at < since + timedelta(seconds=1))
-    done = _changed(db, query.values(tg_chat_id=None, linked_at=None, linked_by=None, error=None, updated_at=now()))
+    if thread is not None:
+        query = query.where(or_(BankFeed.tg_thread_id == thread, BankFeed.tg_thread_id.is_(None)))
+    done = _changed(db, query.values(tg_chat_id=None, tg_thread_id=None, linked_at=None, linked_by=None, error=None,
+                                     updated_at=now()))
     if done:
         _audit(db, None, "bank_feed.unlinked")
     return done
@@ -399,7 +499,8 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
     telegram = telegram or _telegram(db)
     if telegram is None:
         return counts
-    chat, sealed, since_at, moment = str(row.tg_chat_id), bytes(row.token_enc), row.since_at, now()
+    chat = cast(Target, _target(row.tg_chat_id, row.tg_thread_id))
+    sealed, since_at, moment = bytes(row.token_enc), row.since_at, now()
     only = row.only
     before = {a["key"]: a for a in row.accounts if a.get("read_at") and is_picked(only, a["key"])}
     deadline = time.monotonic() + DEADLINE
@@ -459,16 +560,22 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
             complete = False
             break
         show_payer = choice.show_payer
-        reply = telegram.send_message(chat, message(account, income, show_payer))
+        reply = send(telegram, chat, message(account, income, show_payer))
         if reply.kind == REJECTED and reply.code == 400 and show_payer:  # дело может быть в чужом тексте
-            reply = telegram.send_message(chat, message(account, income, False))
+            reply = send(telegram, chat, message(account, income, False))
         if reply.kind != OK:
             counts["tg_rejected" if reply.kind == REJECTED else "tg_retry"] += 1
-            if reply.kind == REJECTED and reply.code == 403:  # человек заблокировал бота
-                unlink(db, int(chat))
+            if reply.migrate_to_chat_id is not None:  # весть о новом id группы не дошла через webhook
+                from echo_api.notify import webhook
+
+                webhook.migrate(db, int(chat.chat), reply.migrate_to_chat_id)
+                db.commit()
+            refused = _refused(reply)
+            if refused == "gone":  # человек заблокировал бота или бота удалили из группы
+                unlink(db, int(chat.chat))
                 db.commit()
                 return counts
-            complete, error = False, "telegram"
+            complete, error = False, refused or "telegram"
             break
         _remember(db, marks, moment)
         db.commit()
@@ -533,11 +640,25 @@ def _remember(db: Session, marks: list, moment: datetime) -> None:
                    .on_conflict_do_nothing())
 
 
-def _current(db: Session, sealed: bytes, chat: str) -> bool:
+def _refused(reply: Reply) -> Optional[str]:
+    """Отказ Telegram: чата для бота больше нет (gone), тему удалили или закрыли (topic), прочее None."""
+    from echo_api.notify import sender
+
+    if reply.kind != REJECTED:
+        return None
+    if sender.is_topic_error(reply.description) or sender.is_topic_closed(reply.description):
+        return "topic"
+    # запрет писать в группе снимают, привязку и отсчет приходов из-за него не теряем
+    return "gone" if reply.code == 403 and sender.blocked_reason(403, reply.description) != "no_rights" else None
+
+
+def _current(db: Session, sealed: bytes, chat: Target) -> bool:
     """Пока шел проход, владелец мог отключить сообщения, сменить чат или токен: дальше по старым данным не шлем."""
-    found = db.execute(select(BankFeed.token_enc, BankFeed.tg_chat_id).where(BankFeed.name == NAME)).first()
+    found = db.execute(select(BankFeed.token_enc, BankFeed.tg_chat_id, BankFeed.tg_thread_id)
+                       .where(BankFeed.name == NAME)).first()
     db.commit()
-    return found is not None and bytes(found.token_enc) == sealed and str(found.tg_chat_id) == chat
+    return (found is not None and bytes(found.token_enc) == sealed
+            and _target(found.tg_chat_id, found.tg_thread_id) == chat)
 
 
 def _save(db: Session, sealed: bytes, values: dict) -> None:
@@ -545,15 +666,15 @@ def _save(db: Session, sealed: bytes, values: dict) -> None:
     db.commit()
 
 
-def _tell(db: Session, telegram, chat: str, sealed: bytes, kind: str, body: str) -> None:
+def _tell(db: Session, telegram, chat: Target, sealed: bytes, kind: str, body: str) -> None:
     """Одно сообщение на причину: о том же второй раз не пишем, пока все не заработает."""
     told = db.scalar(select(BankFeed.told).where(BankFeed.name == NAME))
     db.commit()
-    if told != kind and _current(db, sealed, chat) and telegram.send_message(chat, body).kind == OK:
+    if told != kind and _current(db, sealed, chat) and send(telegram, chat, body).kind == OK:
         _save(db, sealed, {"told": kind})
 
 
-def _failed(db: Session, telegram, chat: str, sealed: bytes, code: str, counts: Counter) -> Counter:
+def _failed(db: Session, telegram, chat: Target, sealed: bytes, code: str, counts: Counter) -> Counter:
     """Записать причину и сказать в чат: об отказе сразу, о молчании банка после трех часов."""
     counts["failed_" + code] += 1
     _save(db, sealed, {"error": code})

@@ -122,7 +122,7 @@ def _channels_wait(db: Session, actor) -> None:
     from echo_api.notify import site_bot
 
     tg_channel.bot_changed(db, actor.id)
-    bank_income.unlink(db)  # личный чат с прежним ботом новому не подходит (Issue #1595)
+    bank_income.unlink(db)  # чат с прежним ботом новому не подходит (Issue #1595)
     site_bot.unlink_chat(db)  # и диагностику сотрудники подключают заново
 
 

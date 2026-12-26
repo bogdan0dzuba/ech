@@ -7,10 +7,10 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type BankIncome as Feed } from "../api/types";
 import BankIncome, { bankProblem } from "./BankIncome";
 
-const off: Feed = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
+const off: Feed = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
 const saved: Feed = { ...off, configured: true, key_hint: "…6789", accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: true }] };
 const on: Feed = { ...saved, linked: true, ok_at: "2026-12-24T10:00:00Z" };
-const CODE = { link: "https://t.me/echo_bot?start=bank-AbCdEfGhIjKlMnOpQrStUv", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
+const CODE = { link: "https://t.me/echo_bot?start=bank-AbCdEfGhIjKlMnOpQrStUv", group_link: "https://t.me/echo_bot?startgroup=bank-AbCdEfGhIjKlMnOpQrStUv", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
 
 async function show(over: Record<string, unknown>, onReauth = vi.fn()) {
   const api = {
@@ -39,7 +39,8 @@ describe("админка: приходы на счет", () => {
     expect(screen.queryByLabelText("Токен Т-Банка")).toBeNull();
     expect(document.body.innerHTML).not.toContain("secret-token");
     await userEvent.click(screen.getByRole("button", { name: "Подключить чат" }));
-    expect((await screen.findByRole("link", { name: "Открыть бота" })).getAttribute("href")).toBe(CODE.link);
+    expect((await screen.findByRole("link", { name: "В личный чат" })).getAttribute("href")).toBe(CODE.link);
+    expect(screen.getByRole("link", { name: "В группу" }).getAttribute("href")).toBe(CODE.group_link);
   });
 
   it("отказ банка и просьба войти заново показаны, форма остается", async () => {
@@ -110,7 +111,7 @@ describe("админка: приходы на счет", () => {
 
   it("экран открывается с настоящим ответом сервера: checked в нем есть только после сохранения токена", async () => {
     // тела ответов bank_income.view и set_token, без демо-API: он этот разбор обходит
-    const empty = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
+    const empty = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
     const filled = { ...empty, configured: true, key_hint: "…6789", accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: true }] };
     const checked = { incomes: 4, unclear: 0, shape: "" };
     const answers = [empty, filled, { ...filled, checked }];
@@ -137,7 +138,36 @@ describe("админка: приходы на счет", () => {
     expect(screen.queryByText(/банк не дает/)).toBeNull();
   });
 
+  it("тема группы: указать, ошибиться, вернуть общий чат", async () => {
+    const group = { ...on, group: true };
+    const setBankTopic = vi.fn().mockRejectedValueOnce(new ApiRequestError("topic_other_group", 409)).mockResolvedValueOnce({ ...group, topic: 77 }).mockResolvedValueOnce(group);
+    await show({ getBankIncome: vi.fn().mockResolvedValue(group), setBankTopic });
+    expect(screen.getByText("Бот пишет в общий чат группы.")).toBeTruthy();
+    expect(screen.getByText(/увидят все участники группы/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Указать тему" }));
+    await userEvent.type(screen.getByLabelText("Ссылка на тему"), " https://t.me/c/1234567890/77 ");
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить тему" }));
+    await screen.findByText(/ведет в другую группу/);
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить тему" }));
+    await screen.findByText("Бот пишет в тему № 77 группы.");
+    expect(setBankTopic).toHaveBeenLastCalledWith("https://t.me/c/1234567890/77");
+    await userEvent.click(screen.getByRole("button", { name: "Сменить тему" }));
+    await userEvent.click(screen.getByRole("button", { name: "Писать в общий чат" }));
+    await screen.findByText("Бот пишет в общий чат группы.");
+    expect(setBankTopic).toHaveBeenLastCalledWith("");
+  });
+
+  it("личный чат темы не предлагает, потерянная тема названа", async () => {
+    await show({ getBankIncome: vi.fn().mockResolvedValue(on) });
+    expect(screen.getByText("Бот пишет в личный чат.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Указать тему" })).toBeNull();
+    expect(screen.queryByText(/увидят все участники/)).toBeNull();
+    expect(bankProblem({ ...on, group: true, topic: 77, error: "topic" })).toMatch(/Приходы ждут/);
+  });
+
   it("чужой вид ответа сервера не принимается", () => {
+    expect(() => normalizeBankCode({ ...CODE, group_link: "https://evil.example/?startgroup=bank-a" })).toThrow();
+    expect(normalizeBankCode(CODE)).toEqual(CODE);
     expect(() => normalizeBankIncome({})).toThrow();
     expect(() => normalizeBankCode({ link: "https://evil.example/?start=bank-a", expires_at: "x" })).toThrow();
   });

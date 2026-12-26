@@ -241,7 +241,7 @@ SUPER_ONLY = {
     ("/api/admin/telegram-bot", "PUT"), ("/api/admin/telegram-bot", "DELETE"),
     # приходы на счет компании: и чтение только для super_admin (Issue #1595)
     ("/api/admin/bank-income", "GET"), ("/api/admin/bank-income/token", "PUT"), ("/api/admin/bank-income", "PATCH"),
-    ("/api/admin/bank-income/accounts", "PUT"),
+    ("/api/admin/bank-income/accounts", "PUT"), ("/api/admin/bank-income/topic", "PUT"),
     ("/api/admin/bank-income/code", "POST"), ("/api/admin/bank-income/test", "POST"),
     ("/api/admin/bank-income", "DELETE"),
     ("/api/admin/telegram-bot/team-chat/code", "POST"), ("/api/admin/telegram-bot/team-chat/test", "POST"),

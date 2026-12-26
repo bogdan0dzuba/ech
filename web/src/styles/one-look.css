@@ -108,7 +108,7 @@
 /* «Команда»: кто, что открыто, «Права» и «Еще»; раскрытое стоит под строкой */
 .team-list { list-style: none; margin: 0; padding: 0; }
 .team-list > li { display: grid; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
-.team-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) auto; gap: 8px 20px; align-items: center; }
+.team-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(130px, auto); gap: 8px 20px; align-items: center; }
 .team-who, .team-access { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .team-tags, .team-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .team-tags .badge { max-width: 100%; height: auto; min-height: 24px; white-space: normal; }

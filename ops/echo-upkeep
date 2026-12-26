@@ -25,6 +25,7 @@ CADDY=/usr/bin/caddy
 REBOOT_FLAG=/run/reboot-required
 MIN_FREE_KB=3000000
 SETTLE=5         # секунд между повторами проверки здоровья
+START_TRIES=5    # сколько раз подряд запускать таймер, который не вернулся
 LOCK_WAIT=10     # сторож проверяет эту же блокировку и занимает ее на мгновение
 IDLE_WAIT=900    # сколько ждать окончания уже идущих заданий
 # эти службы не должны попасть под перезапуск базы или перезагрузку посреди работы
@@ -111,11 +112,22 @@ status() {
 }
 
 resume() {  # таймеры вернуть; при начатой перезагрузке их поднимет загрузка (они включены)
-  local t
+  local t i left
   [[ ! -e $RUN/upkeep-reboot ]] || return 0
   [[ -f $PAUSED ]] || return 0
-  while read -r t; do systemctl start "$t" || log "ВНИМАНИЕ: таймер $t не вернулся"; done < "$PAUSED"
-  rm -f "$PAUSED"
+  for (( i = 0; i < START_TRIES; i++ )); do
+    (( i == 0 )) || sleep "$SETTLE"
+    left=""
+    while read -r t; do
+      # список мог остаться от прошлого раза, а таймер с тех пор выключили намеренно
+      case "$(systemctl is-enabled "$t" 2>/dev/null || true)" in disabled|masked) log "таймер $t выключен: не запускаю"; continue ;; esac
+      systemctl start "$t" || left+="$t"$'\n'
+    done < "$PAUSED"
+    [[ -n "$left" ]] || { rm -f "$PAUSED"; return 0; }
+    printf '%s' "$left" > "$PAUSED.new"; mv -f "$PAUSED.new" "$PAUSED"
+  done
+  # ошибка делает службу упавшей, и сторож пишет команде; список остается следующему запуску
+  die "таймеры не вернулись: $(paste -sd ' ' "$PAUSED")"
 }
 
 pause() {  # остановить таймеры заданий и дождаться уже идущих

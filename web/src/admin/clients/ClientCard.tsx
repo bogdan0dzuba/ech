@@ -40,6 +40,9 @@ export default function ClientCard({ id }: { id: string }) {
   const q = useAsync(() => api.getClientOverview(id), [api, id]);
   const rows = useSiteRows(); // раскрытое действие остается открытым, когда карточка перечитывается
   const acted = useRef(false); // карточка перечитывается после действия: клавиатура возвращается в «Действия», а не в начало страницы
+  // Вход клиента открыли или закрыли: пока карточка читается заново, стоит прежняя, начатое в ней не стирается
+  const [kept, setKept] = useState<AdminClientCard | null>(null);
+  const old = kept?.id === id ? kept : null;
   // «Проверить» ведет к одному делу: сведения о компании без остальной карточки
   const loc = useLocation();
   const [closed, setClosed] = useState<string | null>(null);
@@ -47,8 +50,8 @@ export default function ClientCard({ id }: { id: string }) {
   const toCard = () => { setClosed(loc.key); q.retry(); };
   const back = <Link to="/admin/clients" className="cl-back">← Клиенты</Link>;
 
-  if (q.status === "loading") return <div className="stack-lg">{back}<LoadingBlock rows={5} label="Загружаем карточку клиента" /></div>;
-  if (q.status === "error") {
+  if (q.status === "loading" && !old) return <div className="stack-lg">{back}<LoadingBlock rows={5} label="Загружаем карточку клиента" /></div>;
+  if (q.status === "error" && !old) {
     if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(q.error)) return <SectionClosedNotice />;
     const missing = (q.error as { code?: string }).code === "not_found";
@@ -59,7 +62,8 @@ export default function ClientCard({ id }: { id: string }) {
       </div>
     );
   }
-  const c = q.data;
+  const c = q.status === "ready" ? q.data : old!;
+  const reread = () => { setKept(null); q.retry(); };
   const domain = domainOf(c.site?.url ?? null);
   if (loc.hash === "#brief" && closed !== loc.key) return (
     <div className="stack-lg">
@@ -68,11 +72,12 @@ export default function ClientCard({ id }: { id: string }) {
       <BriefPublicPanel key={id} clientId={id} onClose={toCard} />
     </div>
   );
-  return <Card key={id} c={c} rows={rows} back={back} payments={payments} acted={acted} onChanged={q.retry} onPlan={() => { setPlanVersion((v) => v + 1); q.retry(); }} />;
+  const top = q.status !== "error" ? back : <>{back}<ErrorState title="Карточка не обновилась" hint="Действие со входом клиента выполнено. Остальное в карточке может быть старым." onRetry={q.retry} /></>;
+  return <Card key={id} c={c} rows={rows} back={top} payments={payments} acted={acted} onChanged={reread} onLogin={() => { setKept(c); q.retry(); }} onPlan={() => { setPlanVersion((v) => v + 1); reread(); }} />;
 }
 
 /** Три вопроса сверху вниз: что мешает, как связаться и кто входит, что сделать. Остальное в «Техническом». */
-function Card({ c, rows, back, payments, acted, onChanged, onPlan }: { c: AdminClientCard; rows: SiteRows; back: ReactNode; payments: ReturnType<typeof useClientPayments>; acted: { current: boolean }; onChanged: () => void; onPlan: () => void }) {
+function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { c: AdminClientCard; rows: SiteRows; back: ReactNode; payments: ReturnType<typeof useClientPayments>; acted: { current: boolean }; onChanged: () => void; onLogin: () => void; onPlan: () => void }) {
   const id = c.id, f = useClientFacts(c.row);
   const { me } = f;
   const [plan, setPlan] = useState(false);
@@ -157,7 +162,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onPlan }: { c: AdminC
           <Contacts c={c} onChanged={onChanged} />
           {c.login && c.login.status !== "own" && <div role="region" aria-label="Вход клиента" className="cl-part">
             <h3>Вход клиента</h3>
-            <ClientLogin key={`${id}|${JSON.stringify(c.login)}`} id={id} site={f.name} first={c.login} />
+            <ClientLogin key={`${id}|${JSON.stringify(c.login)}`} id={id} site={f.name} first={c.login} onChanged={onLogin} />
           </div>}
         </div>
       </Section>

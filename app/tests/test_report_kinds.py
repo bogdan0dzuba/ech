@@ -1,24 +1,27 @@
 """Отчеты в Telegram таблицей: выбор недельного и месячного у чата, пример, месячный отчет в очереди."""
+import uuid
 from collections import Counter
 from datetime import date, timedelta
 
 import pytest
-from helpers import ORIGIN
+from helpers import ORIGIN, sign_in
 from notify_support import configure_bot, fail, make_chat, reload
-from sqlalchemy import select
+from sqlalchemy import select, update
 from test_notify_report import AFTER, H10, KIND, built, rows, run, tgw  # noqa: F401
 from test_site_report import chat_of, mine, send, url  # noqa: F401
 from test_weekly_report import W0, cid, clock, full  # noqa: F401
 
 from echo_api import monthly_report, numbers_summary, site_connections, weekly_report
 from echo_api.database import session_factory
-from echo_api.models import AuditLog, Client, NotifyReportMessage
+from echo_api.models import AuditLog, Client, Membership, NotifyChat, NotifyReportMessage
 from echo_api.notify import link
 from echo_api.notify import report as nr
+from echo_api.notify.sender import Runner
 
 H = {"Origin": ORIGIN}
 MONTH = link.MONTH_KIND
 GROUP = -4001
+CLOSING = H10 + timedelta(hours=9, minutes=59, seconds=59)  # 19:59:59 по Москве
 JAN = date(2027, 1, 1)
 
 
@@ -60,6 +63,86 @@ def test_refused_table_goes_as_text_once(db, full, tgw):  # noqa: F811
     row, = rows(db, chat)
     sent = tgw.sent()
     assert len(sent) == 2 and sent[1]["text"] == row.text and row.status == "sent" and row.attempts == 1
+
+
+def during_table(db, cid, tgw, act, seconds=0, **chat_args):  # noqa: F811
+    """Telegram отказал таблице, а пока он думал, случилось act и прошло seconds."""
+    chat = make_chat(db, db.get(Client, cid), GROUP, chat_type="group", kinds=(KIND, MONTH), **chat_args)
+    built(cid)
+    tgw.on("sendRichMessage", fail(400, "Bad Request: can't parse rich message"))
+    at = [CLOSING if seconds else H10]
+
+    def transport(path, body, content_type=None):
+        if path.endswith("/sendRichMessage"):
+            act(chat)
+            at[0] += timedelta(seconds=seconds)
+        return tgw.transport(path, body, content_type)
+    sender = Runner(session_factory(), transport=transport, clock=lambda: at[0], sleep=lambda s: None,
+                    monotonic=lambda: 0.0)
+    sender.run_once()
+    return chat, sender.counts
+
+
+@pytest.mark.parametrize("how", ["both", "pause", "unlink", "hold"])
+def test_report_switched_off_while_telegram_refuses_the_table(db, full, tgw, web, how):  # noqa: F811
+    from test_service_hold import hold
+
+    def off(chat):
+        if how == "both":
+            sign_in(web)
+            own = uuid.UUID(web.get("/api/projects").json()["current"])
+            user = db.scalar(select(Membership.user_id).where(Membership.client_id == own))
+            db.add(Membership(user_id=user, client_id=full, role="owner"))
+            db.commit()
+            assert choose(web, full, chat, False, False).status_code == 200
+        elif how == "hold":
+            hold(db, full, "closed", H10)
+        else:
+            values = {"paused_at": H10} if how == "pause" else {"status": "unlinked"}
+            db.execute(update(NotifyChat).where(NotifyChat.id == chat.id).values(**values))
+            db.commit()
+    chat, _ = during_table(db, full, tgw, off)
+    assert [m for m, _ in tgw.calls if m.startswith("send")] == ["sendRichMessage"]
+    row, = rows(db, chat)
+    assert (row.status, row.error) == ("cancelled", "service_hold" if how == "hold" else "chat_not_allowed")
+
+
+def test_text_goes_where_the_chat_is_now(db, full, tgw):  # noqa: F811
+    def move(chat):
+        db.execute(update(NotifyChat).where(NotifyChat.id == chat.id).values(tg_thread_id=78))
+        db.commit()
+    during_table(db, full, tgw, move, tg_thread_id=77)
+    assert [b["message_thread_id"] for b in tgw.sent()] == [77, 78]
+
+
+def test_text_after_the_window_waits_for_the_next_day(db, full, tgw):  # noqa: F811
+    chat, counts = during_table(db, full, tgw, lambda chat: None, seconds=2)
+    assert len(tgw.sent()) == 1 and counts["rpt_outside_window"] == 1
+    row, = rows(db, chat)
+    assert (row.status, row.error, row.rich, row.attempts) == ("pending", "table_refused", None, 0)
+    run(tgw, CLOSING + timedelta(hours=14, seconds=1))
+    row, = rows(db, chat)
+    assert row.status == "sent" and [m for m, _ in tgw.calls if m.startswith("send")][1:] == ["sendMessage"]
+    assert tgw.sent()[1]["text"] == row.text
+
+
+def test_only_the_refused_report_returns_to_the_queue(db, full, tgw):  # noqa: F811
+    chat, other = (make_chat(db, db.get(Client, full), tg, kinds=(KIND,)) for tg in (1001, 1002))
+    built(full)
+    db.execute(update(NotifyReportMessage).values(status="sending", attempts=1))
+    db.commit()
+    assert Runner(session_factory())._requeue_as_text(rows(db, chat)[0].id)
+    (back,), (still,) = rows(db, chat), rows(db, other)
+    assert (back.status, back.rich, still.status, bool(still.rich)) == ("pending", None, "sending", True)
+
+
+def test_table_taken_over_by_another_run_is_not_repeated(db, full, tgw):  # noqa: F811
+    """Строку, пока Telegram думал, признали зависшей: исход у нее уже записан, второго сообщения нет."""
+    def lost(chat):
+        db.execute(update(NotifyReportMessage).values(status="unknown", error="stale_sending"))
+        db.commit()
+    chat, counts = during_table(db, full, tgw, lost)
+    assert len(tgw.sent()) == 1 and rows(db, chat)[0].status == "unknown" and counts["rpt_settle_lost"] == 1
 
 
 @pytest.mark.parametrize(("answer", "status"), [

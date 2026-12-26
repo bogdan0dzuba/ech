@@ -53,7 +53,7 @@ const card = (row: ReturnType<typeof item>, over = {}) => ({
 // блок «Заявки на удаление данных» (Issue #195) живет в той же странице: пустой список, чтобы не мешать остальным проверкам
 const noDeletions = {
   listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], limit: 200 }),
-  getReceipts: vi.fn().mockResolvedValue({ account: "ECHO AI", today: "2026-12-19", total: 0, items: [], clients: [] }),
+  getReceiptsWaiting: vi.fn().mockResolvedValue({ total: 0, read_failed: false }),
   listClientInvites: vi.fn().mockResolvedValue({ items: [] }),
   listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [] }),
   sitesOverview: vi.fn().mockResolvedValue([]),
@@ -733,6 +733,30 @@ describe("Клиенты: действия в карточке", () => {
     for (const name of ["Ход работы", "Что подключено", "Аккаунт владельца", "О компании"]) expect(tech.contains(screen.getByRole("region", { name }))).toBe(true);
   });
 
+  it("вход клиента закрыли: карточка перечитана, сверху уже не «ждем клиента»", async () => {
+    const step = (who: string) => ({ progress: { steps: [{ key: "published", title: "Первая статья вышла", done: false, code: "waiting_client_approval", who, text: `Согласует: ${who}`, state: "blocked", after: [] }], blockers: ["published"], done: 0, total: 1, articles: { in_review: 1 }, pubs: {} } });
+    const waits = card(item("1"), { ...step("client"), login: { status: "joined", user_id: "u7", login: "shop@mail.ru", disabled: false, last_activity_at: null } });
+    let answer: (v: unknown) => void = () => {}, fail: (e: unknown) => void = () => {};
+    const get = vi.fn().mockResolvedValueOnce(waits).mockImplementationOnce(() => new Promise((_, no) => { fail = no; })).mockImplementationOnce(() => new Promise((ok) => { answer = ok; }));
+    openCard(item("1"), { getClientOverview: get, closeClientLogin: vi.fn().mockResolvedValue({ status: "none", can_invite: true }) });
+    expect((await screen.findAllByText(/Согласует: client/)).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть вход" }));
+    fireEvent.click(screen.getByRole("button", { name: /^(Изменить|Добавить) контакт$/ }));
+    fireEvent.change(screen.getByLabelText("Имя контактного лица"), { target: { value: "Черновик" } });
+    fireEvent.click(screen.getByRole("button", { name: "Да, закрыть вход" }));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    expect(screen.getByDisplayValue("Черновик")).toBeTruthy(); // карточка читается, начатое на месте
+    await act(async () => fail(new Error("сеть")));
+    expect(screen.getByText("Карточка не обновилась")).toBeTruthy();
+    expect(await screen.findByLabelText("Почта клиента")).toBeTruthy(); // вход закрыт, это видно и без новой карточки
+    fireEvent.click(screen.getByRole("button", { name: /Повторить|Попробовать/ }));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    await act(async () => answer(card(item("1"), { ...step("team"), login: { status: "none", can_invite: true } })));
+    expect(screen.getByDisplayValue("Черновик")).toBeTruthy();
+    expect((await screen.findAllByText(/Согласует: team/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Согласует: client/)).toBeNull();
+  });
+
   it("пауза видна и без сводки, свой вход блока не дает; тариф и переход домена только с правом", async () => {
     const paused = { publishing_paused: { at: "2026-12-10T10:00:00Z", reason: null } };
     const getDomainMove = vi.fn().mockResolvedValue({ available: true, pending: null });
@@ -1285,11 +1309,11 @@ describe("Клиенты: отборы одного списка", () => {
   });
 
   it("поступления не загрузились: сверху так и сказано, а без права строки нет", async () => {
-    const getReceipts = vi.fn().mockRejectedValue(new Error("сбой"));
-    const { unmount } = open("/admin/clients", { getReceipts, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "receipts"] }) });
+    const getReceiptsWaiting = vi.fn().mockRejectedValue(new Error("сбой"));
+    const { unmount } = open("/admin/clients", { getReceiptsWaiting, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "receipts"] }) });
     expect((await screen.findByRole("link", { name: "Поступления без клиента · не загрузилось" })).getAttribute("href")).toMatch(/receipts/);
     unmount();
-    open("/admin/clients", { getReceipts, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients"] }) });
+    open("/admin/clients", { getReceiptsWaiting, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients"] }) });
     await line("a.ru");
     expect(screen.queryByText(/Поступления без клиента/)).toBeNull();
   });
@@ -1405,8 +1429,8 @@ describe("Клиенты: отборы одного списка", () => {
 
   it("«Ждет решения» сверху: поступления, публикации с числом; сбой назван, а не спрятан", async () => {
     const listAttention = vi.fn().mockResolvedValue({ publications: [], articles: [{ id: "x" }], files: [], limit: 1 });
-    const receipts = vi.fn().mockResolvedValue({ total: 2, items: [], clients: [] });
-    const { unmount } = open("/admin/clients", { getReceipts: receipts, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "receipts"] }),
+    const receipts = vi.fn().mockResolvedValue({ total: 2, read_failed: false });
+    const { unmount } = open("/admin/clients", { getReceiptsWaiting: receipts, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "receipts"] }),
       listDeletionRequests: vi.fn().mockRejectedValue(new ApiRequestError("server_error", 500)), listAttention: vi.fn().mockRejectedValue(new ApiRequestError("server_error", 500)) });
     expect((await screen.findByRole("link", { name: "Поступления без клиента · 2" })).getAttribute("href")).toBe("/admin/finance/receipts");
     expect(await screen.findByRole("link", { name: "Публикации и правки · не загрузилось" })).toBeTruthy();
@@ -1414,9 +1438,14 @@ describe("Клиенты: отборы одного списка", () => {
     unmount();
     receipts.mockClear();
     listAttention.mockResolvedValue({ publications: [], articles: [], files: [], limit: 200, counts_incomplete: true });
-    open("/admin/clients", { listAttention, getReceipts: receipts });
+    open("/admin/clients", { listAttention, getReceiptsWaiting: receipts });
     expect(await screen.findByRole("link", { name: "Публикации и правки · прочитано не все" })).toBeTruthy();
     expect(receipts).not.toHaveBeenCalled(); // раздел «Поступления» не открыт
+  });
+
+  it.each([[0, "выписка не прочиталась"], [3, "3, выписка не прочиталась"]])("выписка не прочиталась, приходов %s: сверху так и сказано", async (total, note) => {
+    open("/admin/clients", { getReceiptsWaiting: vi.fn().mockResolvedValue({ total, read_failed: true }), me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "receipts"] }) });
+    expect(await screen.findByRole("link", { name: `Поступления без клиента · ${note}` })).toBeTruthy();
   });
 
   it("новая заявка на удаление видна сверху ссылкой, одобренная только у срока удаления", async () => {

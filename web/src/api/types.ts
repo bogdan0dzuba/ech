@@ -1,4 +1,4 @@
-import type { ReceiptAssign, ReceiptAssigned, ReceiptOverlap, ReceiptQueue } from "../admin/receiptTypes";
+import type { ReceiptAssign, ReceiptAssigned, ReceiptLinked, ReceiptOverlap, ReceiptQueue, ReceiptsWaiting } from "../admin/receiptTypes";
 import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
 import type { SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
 
@@ -4366,10 +4366,13 @@ export interface Api {
   getFinanceViewAccount(month: string): Promise<FinanceViewAccount>;
   /** Приходы без клиента: раздел «receipts» или «finance». 409 account_not_chosen, как у движения по счету. */
   getReceipts(): Promise<ReceiptQueue>;
-  /** Клиент и оплаченный период одной записью. 409 period_overlap и same_money_entered (в data.overlaps даты), similar_project_payment, receipt_not_open. */
+  /** Клиент и оплаченный период одной записью. 409 period_overlap и same_money_entered (в data.overlaps даты), similar_project_payment, receipt_not_open, payment_changed, terms_changed. */
   assignReceipt(id: string, input: ReceiptAssign): Promise<ReceiptAssigned>;
-  /** Только суперадмин: отметка об оплате снимается, поступление возвращается в очередь. */
-  undoReceipt(id: string): Promise<{ id: string }>;
+  getReceiptsWaiting(): Promise<ReceiptsWaiting>;
+  /** Только суперадмин: первые limit привязок, последние сверху. */
+  getLinkedReceipts(limit: number): Promise<{ items: ReceiptLinked[]; more: boolean }>;
+  /** Только суперадмин: отметка об оплате снимается, поступление возвращается в очередь. Привязка уже другая: 409 receipt_not_linked. */
+  undoReceipt(id: string, paymentId: string): Promise<{ id: string }>;
   recordSiteCost(body: CostInput): Promise<{ id: string }>;
   voidSiteCost(id: string): Promise<{ id: string }>;
   getSales(q?: SalesQuery): Promise<SalesIndex>;

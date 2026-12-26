@@ -240,7 +240,8 @@ FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"
 # только просмотр прибыли и счета (Issue #1671)
 FINANCE_VIEW = {("/api/admin/finance/view/profit", "GET"), ("/api/admin/finance/view/account", "GET")}
 # чей платеж и какой период оплачен (Issue #1671); отмена в SUPER_ONLY
-RECEIPTS = {("/api/admin/finance/receipts", "GET"), ("/api/admin/finance/receipts/{transaction_id}/assign", "POST")}
+RECEIPTS = {("/api/admin/finance/receipts", "GET"), ("/api/admin/finance/receipts/waiting", "GET"),
+            ("/api/admin/finance/receipts/{transaction_id}/assign", "POST")}
 # раздел «leads» (Issue #202)
 LEADS = {("/api/admin/audit-leads/{report_id}/proposals", "GET"),
          ("/api/admin/audit-leads/{report_id}/proposals", "POST"),
@@ -290,7 +291,8 @@ SUPER_ONLY = {
     ("/api/admin/publisher/guard/release", "POST"),
     # выгрузка комментариев клиента автору статей (модель вне России): как выгрузка брифа, только super_admin (#621)
     ("/api/admin/publications/{client_id}/revisions.md", "POST"),
-    ("/api/admin/finance/receipts/{transaction_id}/undo", "POST"),  # отменить привязку поступления (Issue #1671)
+    # отменить привязку поступления и список, из которого ее отменяют (Issue #1671)
+    ("/api/admin/finance/receipts/{transaction_id}/undo", "POST"), ("/api/admin/finance/receipts/linked", "GET"),
     ("/api/admin/clients/{client_id}/internal", "POST"),  # внутренний проект вне выручки (решение 945)
 }
 # тариф клиента и автопубликация: «service_packages» или «finance» (Issue #1671)

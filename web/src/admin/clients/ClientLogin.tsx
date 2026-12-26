@@ -23,9 +23,10 @@ const resent = (inv: ClientInvite): Login =>
 
 /**
  * Вход клиента в кабинет, который завел и ведет сотрудник (Issue #1671). Кабинет, адреса и данные прежние: у клиента появляется
- * место в нем. После первого входа статьи согласует и разрешает менять сайт только он.
+ * место в нем. После первого входа статьи согласует и разрешает менять сайт только он. onChanged: вход изменился, а с ним и то, кого ждет
+ * сайт, карточку пора перечитать.
  */
-export default function ClientLogin({ id, site, first }: { id: string; site: string; first: Login }) {
+export default function ClientLogin({ id, site, first, onChanged }: { id: string; site: string; first: Login; onChanged: () => void }) {
   const api = useApi();
   const [login, setLogin] = useState(first);
   const [email, setEmail] = useState("");
@@ -37,7 +38,7 @@ export default function ClientLogin({ id, site, first }: { id: string; site: str
   async function run(call: () => Promise<Login>) {
     if (busy) return;
     setBusy(true); setError(null); setCopied(false);
-    try { setLogin(await call()); setEmail(""); setAsk(false); } catch (e) { setError(inviteErrorText(e)); }
+    try { setLogin(await call()); setEmail(""); setAsk(false); onChanged(); } catch (e) { setError(inviteErrorText(e)); }
     setBusy(false);
   }
   const copy = async (inv: Invited) => {

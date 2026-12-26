@@ -369,12 +369,41 @@ def test_closed_before_the_first_article_never_started(petr, db, clock):  # noqa
     # в феврале последние дни января сливаются: период остается не короче дня
     (date(2027, 2, 1), [(date(2027, 1, 1), date(2027, 1, 30)), (date(2027, 1, 31), date(2027, 1, 31))],
      [(date(2027, 2, 1), date(2027, 2, 28)), (date(2027, 3, 1), date(2027, 3, 1))]),
+    # «1 + 1 = 2»: месяцы из двух оплат откладываем от одного дня, хотя вторая посчитана от конца первой
+    (date(2027, 2, 1), [(date(2027, 1, 31), date(2027, 2, 27)), (date(2027, 2, 28), date(2027, 3, 27))],
+     [(date(2027, 2, 1), date(2027, 2, 28)), (date(2027, 3, 1), date(2027, 3, 31))]),
+    (date(2027, 1, 31), [(date(2027, 1, 31), date(2027, 2, 27)), (date(2027, 2, 28), date(2027, 3, 27))],
+     [(date(2027, 1, 31), date(2027, 2, 27)), (date(2027, 2, 28), date(2027, 3, 30))]),
+    (date(2027, 2, 1), [(date(2027, 1, 31), date(2027, 2, 27)), (date(2027, 2, 28), date(2027, 3, 30))],
+     [(date(2027, 2, 1), date(2027, 2, 28)), (date(2027, 3, 1), date(2027, 3, 31))]),
+    (date(2027, 2, 1), [(date(2027, 1, 1), date(2027, 1, 15)), (date(2027, 1, 16), date(2027, 2, 15)),
+                        (date(2027, 2, 16), date(2027, 2, 28))],
+     [(date(2027, 2, 1), date(2027, 2, 15)), (date(2027, 2, 16), date(2027, 3, 15)),
+      (date(2027, 3, 16), date(2027, 3, 31))]),
+    # месяц двумя частями остается одним месяцем
+    (date(2027, 2, 1), [(date(2027, 1, 1), date(2027, 1, 15)), (date(2027, 1, 16), date(2027, 1, 31))],
+     [(date(2027, 2, 1), date(2027, 2, 15)), (date(2027, 2, 16), date(2027, 2, 28))]),
     (date(2027, 3, 1), [OLD], [OLD]),
     (date(2027, 3, 1), [OLD, NEW], [OLD, (date(2027, 3, 1), date(2027, 5, 31))]),
     (date(2027, 3, 1), [], []),
 ])
 def test_counted_from(start, periods, want):
     assert pay.counted_from(start, periods, date(2026, 12, 11)) == want
+
+
+def test_months_add_up_from_any_day():
+    """Две и три оплаты по месяцу дают столько же, сколько одна общая, с какого бы дня ни считать."""
+    since, step = date(2026, 12, 11), timedelta(days=1)
+    for first in (date(2027, 1, 28) + step * i for i in range(35)):
+        for start in (date(2027, 1, 28) + step * i for i in range(35)):
+            for months in (2, 3):
+                parts, day = [], first
+                for _ in range(months):
+                    parts.append((day, pay.add_months(day, 1) - step))
+                    day = parts[-1][1] + step
+                moved = pay.counted_from(start, parts, since)
+                assert moved[-1][1] == pay.add_months(start, months) - step, (first, start, months)
+                assert all(b[0] == a[1] + step for a, b in zip(moved, moved[1:], strict=False))
 
 
 def test_narrow_role_assigns_without_a_date(petr, db, gw):  # noqa: F811

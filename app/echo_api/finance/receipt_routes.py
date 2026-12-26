@@ -11,15 +11,15 @@ from collections import defaultdict
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import access, client_overview, domain_moves
-from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
+from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super, require_super_fresh
 from echo_api.blog import OWN_DOMAIN
 from echo_api.database import get_db
 from echo_api.domain_names import ascii_domain, find_mention_at, is_social, lowered, name_forms
@@ -28,13 +28,14 @@ from echo_api.finance import payments as pay
 from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinTransaction
 from echo_api.finance.payment_routes import MAX_PERIOD_DAYS, _date, _similar_receipt, _uuid
 from echo_api.finance.view_routes import chosen_account
-from echo_api.models import BankFeed, Client, ServicePackage, Site, now
+from echo_api.models import BankFeed, Client, PlatformAuditLog, ServicePackage, Site, now
 
 router = APIRouter(prefix="/api/admin/finance/receipts", dependencies=[Depends(require_admin)])
 require_receipts = require_section("finance", "receipts")
 
 MAX_ROWS = 200
 RECENT = 20
+MAX_LINKED = 1000
 CLIENT_INCOME = categories.STARTER[0][0]  # «Оплата от клиента»: статья уже есть, а чей платеж, еще не сказано
 UNDO_REASON = "Отменена привязка поступления"
 ENTERED_NEAR = timedelta(days=14)  # оплату внесли руками раньше или позже, чем пришли деньги
@@ -60,6 +61,13 @@ class AssignIn(BaseModel):
     period_to: StrictStr
     confirm_other_payment: StrictBool = False  # такую же сумму вносили руками, но это другие деньги
     confirm_other_project: StrictBool = False
+    terms: StrictStr | None = None  # с какими условиями тарифа человек выбирал период
+    payment_id: StrictStr | None = None  # «это та же оплата»: связать именно с этой записью, новую не заводить
+
+
+class UndoIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    payment_id: StrictStr  # какую привязку человек видел: приход могли уже отдать другому клиенту
 
 
 def _open(account: FinAccount):
@@ -81,6 +89,12 @@ def _payers(db: Session) -> dict[uuid.UUID, tuple[str, str | None]]:
     return {cid: (name, url) for cid, name, url in rows if cid not in skip}
 
 
+def _contract(pkg: ServicePackage | None) -> str:
+    """Отпечаток условий, от которых зависит период: сменили тариф, его начало или вышла первая статья. До нее
+    started_on это сегодняшний день, поэтому берем записанный."""
+    return f"{pkg.id}:{pkg.start_day}:{pkg.awaits_first_article}" if pkg else "none"
+
+
 def _terms(db: Session, ids: list, on: date) -> dict[uuid.UUID, dict]:
     """Первый неоплаченный день, ждет ли тариф первой статьи и цена. Считаем по самому тарифу: у закрытого клиента и у
     нового проекта при смене домена «Клиенты» следующий платеж не называют, а деньги за них приходят. Тарифа нет или он
@@ -100,14 +114,15 @@ def _terms(db: Session, ids: list, on: date) -> dict[uuid.UUID, dict]:
         following = last + pay.ONE_DAY if last and last >= on else on
         out[cid] = {"next_from": fields["next_payment_on"] or following.isoformat(),
                     "awaits_first_article": bool(fields.get("awaits_first_article")),
-                    "price_minor": pkg.price_minor if pkg else None}
+                    "terms": _contract(pkg), "price_minor": pkg.price_minor if pkg else None}
     return out
 
 
 def _suggest(rows: list[FinTransaction], payers: dict, known: list) -> dict[uuid.UUID, dict]:
     """Подсказка, чей платеж: адрес сайта в назначении, иначе прежние платежи того же плательщика. Только когда клиент
     один. В назначении есть и чужой адрес: платить могли за другой сайт, поэтому не угадываем. Одного ИНН
-    мало: у переводов от людей там бывает ИНН банка. Страница в соцсети не адрес клиента: домен у нее общий."""
+    мало: у переводов от людей там бывает ИНН банка. Одного имени тоже: однофамильцев много. Страница в соцсети не
+    адрес клиента: домен у нее общий."""
     hosts = {}
     for cid, (_, url) in payers.items():
         try:
@@ -130,7 +145,7 @@ def _suggest(rows: list[FinTransaction], payers: dict, known: list) -> dict[uuid
         if any(site not in ours and not site.endswith(tuple("." + form for form in ours))
                for site in _ADDRESS.findall(text)):
             continue
-        if not named:
+        if not named and tx.counterparty_inn:
             named, by = by_payer.get((tx.counterparty_inn, tx.counterparty_name.casefold()), set()), "payer"
         if len(named) == 1:
             out[tx.id] = {"client_id": str(next(iter(named))), "by": by}
@@ -159,29 +174,55 @@ def queue(admin: Admin = Depends(require_receipts), db: Session = Depends(get_db
                 **{k: v for k, v in terms[cid].items() if prices or k != "price_minor"}}
                for cid, (name, url) in payers.items()]
     clients.sort(key=lambda c: (str(c["name"]).casefold(), str(c["id"])))
-    feed = db.get(BankFeed, "bank")
+    linked = _linked(db, account, RECENT) if admin.user.platform_role == "super_admin" else None
     return {"account": account.name, "today": on.isoformat(), "total": total,
             # пустая очередь при непрочитанной выписке не значит, что поступлений нет
             "read_at": account.bank_read_at.isoformat() if account.bank_read_at else None,
-            "read_failed": bool(account.bank_error or feed and feed.ledger_error),
+            "read_failed": _read_failed(db, account),
             "items": [{"id": str(t.id), "day": t.occurred_on.isoformat(), "amount_minor": t.amount_minor,
                        "currency": t.currency, "payer": t.counterparty_name, "purpose": t.purpose,
                        "suggestion": hints.get(t.id)} for t in rows],
             "clients": clients,
-            **({"recent": _recent(db, account)} if admin.user.platform_role == "super_admin" else {})}
+            **({"recent": linked["items"], "recent_more": linked["more"]} if linked else {})}
 
 
-def _recent(db: Session, account: FinAccount) -> list[dict]:
+def _read_failed(db: Session, account: FinAccount) -> bool:
+    feed = db.get(BankFeed, "bank")
+    return bool(account.bank_error or feed and feed.ledger_error)
+
+
+@router.get("/waiting", dependencies=[Depends(require_receipts)])
+def waiting(db: Session = Depends(get_db)):
+    """Для строки «Ждет решения» в «Клиентах»: сколько приходов ждут и прочиталась ли выписка, без самой очереди."""
+    account = chosen_account(db)
+    return {"total": db.scalar(select(func.count()).select_from(FinTransaction).where(*_open(account))),
+            "read_failed": _read_failed(db, account)}
+
+
+@router.get("/linked", dependencies=[Depends(require_super)])
+def linked(limit: int = Query(RECENT, ge=1, le=MAX_LINKED), db: Session = Depends(get_db)):
+    """Привязки, которые можно отменить: первые limit, последние по времени привязки."""
+    return _linked(db, chosen_account(db), limit)
+
+
+def _linked(db: Session, account: FinAccount, limit: int) -> dict:
+    """Сначала то, что привязали последним, а не то, что позже пришло: ошибку замечают сразу после привязки. Когда с
+    выпиской связали запись, внесенную раньше, знает только журнал."""
+    log = (select(PlatformAuditLog.object_id, func.max(PlatformAuditLog.created_at).label("at"))
+           .where(PlatformAuditLog.action.in_(("receipt.assign", "payment.link")))
+           .group_by(PlatformAuditLog.object_id).subquery())
     rows = db.execute(select(ClientPayment, FinTransaction, Client.name)
                       .join(FinTransaction, FinTransaction.id == ClientPayment.fin_transaction_id)
                       .join(Client, Client.id == ClientPayment.client_id)
+                      .outerjoin(log, log.c.object_id == cast(ClientPayment.id, String))
                       .where(ClientPayment.voided_at.is_(None), FinTransaction.account_id == account.id,
                              FinTransaction.deleted_at.is_(None))
-                      .order_by(FinTransaction.occurred_on.desc(), ClientPayment.created_at.desc(), ClientPayment.id)
-                      .limit(RECENT))
-    return [{"id": str(tx.id), "day": tx.occurred_on.isoformat(), "amount_minor": tx.amount_minor,
-             "currency": tx.currency, "client_name": name, "period_from": p.period_from.isoformat(),
-             "period_to": p.period_to.isoformat()} for p, tx, name in rows]
+                      .order_by(func.coalesce(log.c.at, ClientPayment.created_at).desc(), ClientPayment.id)
+                      .limit(limit + 1)).all()
+    return {"more": len(rows) > limit, "items": [
+        {"id": str(tx.id), "payment_id": str(p.id), "day": tx.occurred_on.isoformat(), "amount_minor": tx.amount_minor,
+         "currency": tx.currency, "client_name": name, "period_from": p.period_from.isoformat(),
+         "period_to": p.period_to.isoformat()} for p, tx, name in rows[:limit]]}
 
 
 @router.post("/{transaction_id}/assign")
@@ -189,7 +230,9 @@ def assign(transaction_id: str, body: AssignIn, admin: Admin = Depends(require_r
            db: Session = Depends(get_db)):
     """Чей платеж и за какой период. Период пересекся с прежней оплатой: 409 со списком, подтвердить пересечение здесь
     нельзя. Такую же сумму около этого дня уже внесли руками: 409 same_money_entered, пока человек не скажет, та же это
-    оплата (повтор с ее датами связывает ее с выпиской) или другая (confirm_other_payment)."""
+    оплата (повтор с ее payment_id и датами связывает ее с выпиской) или другая (confirm_other_payment). Записи с этим
+    payment_id уже нет или она другая: 409 payment_changed, новую вместо нее не заводим. Тариф сменили, пока выбирали
+    период: 409 terms_changed, иначе деньги записались бы мимо его первого дня."""
     tid = _uuid(transaction_id, "transaction_not_found")
     cid = _uuid(body.client_id, "client_not_found")
     start, end = _date(body.period_from, "invalid_period"), _date(body.period_to, "invalid_period")
@@ -206,6 +249,10 @@ def assign(transaction_id: str, body: AssignIn, admin: Admin = Depends(require_r
                    .execution_options(populate_existing=True))
     if tx is None:  # уже привязали, разметили другой статьей, банк отозвал или счет другой
         raise HTTPException(409, "receipt_not_open")
+    if body.terms is not None and body.terms != _contract(db.scalar(select(ServicePackage).where(
+            ServicePackage.closed_at.is_(None), ServicePackage.client_id == cid)
+            .execution_options(populate_existing=True))):
+        raise HTTPException(409, "terms_changed")
     live = list(db.scalars(select(ClientPayment).where(
         ClientPayment.client_id == cid, ClientPayment.voided_at.is_(None))
         .order_by(ClientPayment.period_from, ClientPayment.id).with_for_update()))
@@ -215,7 +262,10 @@ def assign(transaction_id: str, body: AssignIn, admin: Admin = Depends(require_r
         FinTransaction.deleted_at.is_(None))))
     same = {p.id for p in live if p.fin_transaction_id not in linked
             and (p.amount_minor, p.currency) == (tx.amount_minor, tx.currency)}
-    payment = next((p for p in live if p.id in same and (p.period_from, p.period_to) == (start, end)), None)
+    payment = next((p for p in live if p.id in same and (p.period_from, p.period_to) == (start, end)
+                    and body.payment_id in (None, str(p.id))), None)
+    if body.payment_id is not None and payment is None:
+        raise HTTPException(409, "payment_changed")
     entered = payment is not None
     if payment is None:
         error = "period_overlap"
@@ -227,7 +277,8 @@ def assign(transaction_id: str, body: AssignIn, admin: Admin = Depends(require_r
             db.rollback()
             return JSONResponse({"error": error, "overlaps": [
                 {"period_from": p.period_from.isoformat(), "period_to": p.period_to.isoformat(),
-                 "same_money": p.id in same} for p in found]}, status_code=409)
+                 "same_money": p.id in same, **({"payment_id": str(p.id)} if p.id in same else {})}
+                for p in found]}, status_code=409)
     similar = payment is None and _similar_receipt(db, cid, tx.occurred_on, tx.amount_minor, tx.currency)
     if similar and not body.confirm_other_project:
         raise HTTPException(409, "similar_project_payment")
@@ -257,8 +308,10 @@ def assign(transaction_id: str, body: AssignIn, admin: Admin = Depends(require_r
 
 
 @router.post("/{transaction_id}/undo")
-def undo(transaction_id: str, admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db)):
-    """Отменить привязку: отметка об оплате аннулируется, поступление возвращается в очередь."""
+def undo(transaction_id: str, body: UndoIn, admin: Admin = Depends(require_super_fresh),
+         db: Session = Depends(get_db)):
+    """Отменить привязку, которую человек видел: отметка об оплате аннулируется, поступление возвращается в
+    очередь. Приход уже привязали заново: 409, новую привязку не трогаем."""
     tid = _uuid(transaction_id, "transaction_not_found")
     account = chosen_account(db)
     linked = select(ClientPayment).where(ClientPayment.fin_transaction_id == tid, ClientPayment.voided_at.is_(None))
@@ -271,7 +324,7 @@ def undo(transaction_id: str, admin: Admin = Depends(require_super_fresh), db: S
                    .execution_options(populate_existing=True))
     payment = db.scalar(linked.with_for_update().execution_options(populate_existing=True))
     if (tx is None or tx.account_id != account.id or tx.deleted_at is not None or payment is None
-            or payment.client_id != cid):
+            or payment.client_id != cid or str(payment.id) != body.payment_id):
         raise HTTPException(409, "receipt_not_linked")
     payment.voided_at, payment.voided_by, payment.void_reason = now(), admin.user.id, UNDO_REASON
     tx.client_id = None

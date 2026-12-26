@@ -811,6 +811,7 @@ def test_english_names_are_dropped_and_dr_does_not_split_sentence():
 
 @pytest.mark.parametrize("text,person", [
     ("We serve Austin Texas and nearby", False), ("Marina Bay district", False), ("Virginia Beach office", False),
+    ("Austin Texas, CEO", True), ("Marina Bay district manager", True), ("Dr. Near Austin Texas", True),
     ("DR. BROWN", True), ("Marina Bay repaired it", True), ("Austin Taylor", True),
     ("Marina Bay district with Ivan Petrov", True), ("Dr. Austin Texas", True),
     ("Igor Petrov has over 20 years of experience.", True), ("Our founder Ivan Petrov started in 2005.", True),

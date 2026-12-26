@@ -232,7 +232,7 @@ ALLOWED_HOSTS = {"schema.org", "www.sitemaps.org"}
 
 
 # домен без схемы (realremont.ru, vk.com/...): имя из латиницы с точкой и распространенной зоной в конце
-CYR_HOST = re.compile(r"(?<![\w-])(?:[а-яa-z0-9-]+\.)+(?:рф|рус)(?![\w-])", re.I)
+CYR_HOST = re.compile(r"(?<![\w-])(?:[а-я\u0451a-z0-9-]+\.)+(?:рф|рус)(?![\w-])", re.I)
 BARE_HOST = re.compile(r"(?<![\w.@/-])((?:[a-z0-9-]+\.)+([a-z]{2,6}))(?![\w-])")
 ZONES = {"ru", "su", "com", "net", "org", "info", "biz", "pro", "io", "tech", "me", "by", "kz", "ua", "uz", "de", "uk",
          "us", "co", "app", "dev", "site", "online", "shop", "store", "xyz", "ai", "tv", "cc", "eu", "moscow", "spb"}
@@ -319,7 +319,7 @@ def test_unavailable_variants_behave_as_described(variant, check):
 
 
 def test_cyrillic_domains_and_unknown_site():
-    for host in ("ремонт-квартир.рф", "САЙТ.РУС", "test.рф"):
+    for host in ("ремонт-квартир.рф", "САЙТ.РУС", "test.рф", "бер\u0451за.рф"):
         assert CYR_HOST.search("Адрес " + host + ".")
     with pytest.raises(ValueError):
         corpus.load("../example")

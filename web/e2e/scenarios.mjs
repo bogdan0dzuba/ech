@@ -55,33 +55,13 @@ const openRows = async (page, name) => {
   await list.waitFor();
   await list.evaluate((el) => el.querySelectorAll("details").forEach((d) => { d.open = true; }));
 };
-/** Меню админа: на узком экране открывается в диалоге, свернутая группа «Система» раскрывается. */
-const adminNav = async (page) => {
-  const burger = await page.locator(".v10-burger").isVisible();
-  if (burger) await page.getByRole("button", { name: "Открыть меню" }).click();
-  const nav = (burger ? page.getByRole("dialog", { name: "Меню кабинета" }) : page).getByRole("navigation", { name: "Управление" });
-  const system = nav.locator("details:not([open]) > summary");
-  if (await system.count()) await system.click();
-  return nav;
-};
+/** Меню управления в шапке, одно на любой ширине. */
+const adminNav = (page) => page.getByRole("navigation", { name: "Управление" });
 const clientNav = (page) => page.getByRole("navigation", { name: "Разделы кабинета" });
 const accountShows = async (page, text) => {
-  const burger = page.locator(".v10-burger");
-  if (!(await burger.isVisible())) {
-    const account = page.locator(".v10-header .acct, .v10-side-foot .acct");
-    await account.click();
-    const seen = await page.getByRole("menu", { name: "Меню аккаунта" }).getByText(text).isVisible();
-    await page.keyboard.press("Escape");
-    return seen;
-  }
-  await page.getByRole("button", { name: "Открыть меню" }).click();
-  const dialog = page.getByRole("dialog", { name: "Меню кабинета" });
-  await dialog.waitFor();
-  await dialog.locator(".acct").click();
-  const seen = await dialog.getByRole("menu", { name: "Меню аккаунта" }).getByText(text).isVisible();
+  await page.locator(".v10-header .acct").click();
+  const seen = await page.getByRole("menu", { name: "Меню аккаунта" }).getByText(text).isVisible();
   await page.keyboard.press("Escape");
-  await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "detached" });
   return seen;
 };
 
@@ -1136,14 +1116,17 @@ export const scenarios = {
     // Админка: «Ключи ИИ» видит только админ. Сам ключ после сохранения нигде не показывается.
     const SECRET = "sk-E2E-SECRET-5f3a9c1d";
     await go("/?mock=admin&mock_login=1");
-    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
-    const nav = await adminNav(page);
-    check(await nav.getByRole("group", { name: "Управление", exact: true }).isVisible(), "админ видит блок «Управление»");
-    check((await nav.getByText("Админка").count()) === 0, "слова «Админка» в меню нет");
-    check((await nav.getByRole("link", { name: "Telegram-бот" }).count()) === 0, "«Telegram-бот» не отдельным пунктом меню");
-    await nav.getByRole("link", { name: "Ключи и боты" }).click();
+    await adminNav(page).waitFor();
+    const nav = adminNav(page);
+    check((await nav.getByRole("link").allTextContents()).join() === "Клиенты,Финансы,Продажи,Команда,Настройки", "пять разделов управления");
+    await nav.getByRole("link", { name: "Настройки" }).click();
+    await page.getByRole("heading", { name: "Система" }).waitFor();
+    await noOverflow("настройки управления");
+    await noYo("настройки управления");
+    await shot("25-admin-settings");
+    await page.getByRole("link", { name: "Ключи и боты" }).click();
     await page.getByRole("heading", { name: "Ключи и боты", level: 1 }).waitFor();
-    check(page.url().endsWith("/admin/ai-keys"), "пункт меню ведет на /admin/ai-keys");
+    check(page.url().endsWith("/admin/ai-keys"), "строка «Настроек» ведет на /admin/ai-keys");
     const tabs = page.getByRole("navigation", { name: "Ключи и боты" });
     check((await tabs.getByRole("link", { name: "Ключи ИИ" }).getAttribute("aria-current")) === "page", "открыта вкладка «Ключи ИИ»");
     check((await page.getByRole("heading", { level: 1 }).count()) === 1, "один крупный заголовок, название вкладки не повторено");
@@ -1192,7 +1175,7 @@ export const scenarios = {
   async adminFinance({ page, check, go, noOverflow, noYo, shot }) {
     // Финансы (Issue #69): обзор, ДДС, операции и разметка. Нет данных показывается словами, а не нулем.
     await go("/?mock=admin&mock_login=1");
-    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
+    await adminNav(page).waitFor();
     await go("/admin/finance");
     await page.getByRole("heading", { name: "Финансы", level: 1 }).waitFor();
     const clients = page.getByRole("table", { name: "Клиенты" });
@@ -1265,7 +1248,7 @@ export const scenarios = {
     // «Клиенты» и «Оплаты клиентов»: на любой ширине окна без горизонтальной прокрутки рамки таблицы и без
     // кнопок и подписей, вылезших за рамку; поля строки подписаны (карточки), шапка таблицы не показывается дважды.
     await go("/?mock=admin&mock_login=1");
-    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
+    await adminNav(page).waitFor();
     const widths = [375, 768, 1024, 1280, 1440, 1920];
     for (const [path, head, hold] of [
       ["/admin/clients?tab=all", "Клиенты", "ventprom.example"],
@@ -1304,7 +1287,7 @@ export const scenarios = {
     // «Клиенты» (18.12.2026): список с почтой владельца, поиск и фильтры, карточка клиента.
     // На любой ширине без горизонтальной прокрутки страницы и без элементов, вышедших за рамку.
     await go("/?mock=admin&mock_login=1");
-    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
+    await adminNav(page).waitFor();
     // Крупно в строке домен, он у дублей один: строку находим по имени проекта рядом
     const clientRow = (name) => page.locator("article.cl-row", { hasText: name }).locator("a.cl-sub");
     await go("/admin/clients?tab=all");
@@ -1421,8 +1404,8 @@ export const scenarios = {
   async adminTeam({ page, check, go, noOverflow, noYo, shot }) {
     // «Команда»: только суперадмин. Выдача, приглашение, снятие с подтверждением, режим регистрации, список логинов.
     await go("/?mock=admin&mock_login=1");
-    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
-    const nav = await adminNav(page);
+    await adminNav(page).waitFor();
+    const nav = adminNav(page);
     await nav.getByRole("link", { name: "Команда" }).click();
     await page.getByRole("heading", { name: "Команда" }).waitFor();
     check(page.url().endsWith("/admin/team"), "пункт меню ведет на /admin/team");
@@ -1530,9 +1513,11 @@ export const scenarios = {
   async adminStaff({ page, check, go, noOverflow, noYo, shot }) {
     // Обычный админ: ключи только смотрит и проверяет, раздела «Команда» нет
     await go("/?mock=staff&mock_login=1");
-    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
-    const nav = await adminNav(page);
-    check(await nav.getByRole("link", { name: "Ключи и боты" }).isVisible(), "админ видит «Ключи и боты»");
+    await adminNav(page).waitFor();
+    const nav = adminNav(page);
+    await nav.getByRole("link", { name: "Настройки" }).click();
+    await page.getByRole("link", { name: "Ключи и боты" }).waitFor();
+    check((await page.getByRole("link", { name: /^(Журнал действий|Банк|Регистрация)$/ }).count()) === 0, "чужих настроек админ не видит");
     check((await nav.getByRole("link", { name: "Команда" }).count()) === 0, "админ не видит «Команда»");
     await go("/admin/team");
     await page.getByText("Раздел только для суперадмина").waitFor();
@@ -1552,9 +1537,8 @@ export const scenarios = {
     await go("/admin");
     await page.getByRole("heading", { name: "Клиенты", exact: true }).waitFor();
     check(page.url().endsWith("/admin/clients"), "индекс /admin ведет на первый открытый раздел");
-    const menu = await adminNav(page);
+    const menu = adminNav(page);
     check((await menu.getByRole("link", { name: "Финансы" }).count()) === 0, "админ не видит «Финансы»");
-    check((await menu.getByRole("link", { name: "Журнал" }).count()) === 0, "админ не видит «Журнал»");
     await go("/admin/finance");
     await page.getByText("Раздел закрыт").waitFor();
     check(await page.getByText("Суперадмин не открыл вам этот раздел. Попросите доступ у владельца.").isVisible(), "объяснено, у кого просить доступ");
@@ -1882,15 +1866,8 @@ export const scenarios = {
 
   async admin({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("admin");
-    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
-    const nav = await adminNav(page);
-    const group = nav.getByRole("group", { name: "Управление", exact: true });
-    await group.waitFor();
-    check(await group.getByText("Управление", { exact: true }).isVisible(), "у админского блока есть подпись, не только цвет");
-    const caption = await group.locator(".v10-caption").evaluate((el) => getComputedStyle(el).color);
-    const link = await group.getByRole("link").first().evaluate((el) => getComputedStyle(el).color);
-    check(caption !== link, `подпись группы визуально отличается от ссылок: ${caption}, ${link}`);
-    await nav.locator("details.v10-nav-fold").evaluate((d) => { d.open = true; });
+    await adminNav(page).waitFor();
+    const nav = adminNav(page);
     await nav.getByRole("link", { name: "Финансы" }).click();
     await page.getByRole("heading", { name: "Финансы" }).waitFor();
     await page.getByRole("table", { name: "Клиенты" }).waitFor(); // первый экран: клиент, тариф, оплата
@@ -1978,14 +1955,14 @@ export const scenarios = {
     // Админка: «Telegram-бот». Токен виден только как маска, менять можно в окне после входа.
     const TOKEN = "123456789:AAH-e2eSECRETtokenSECRETtoken_ab12";
     await go("/?mock=admin&mock_login=1");
-    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
-    const isMobile = await page.locator(".v10-burger").isVisible();
-    const nav = await adminNav(page);
-    await nav.getByRole("group", { name: "Система" }).getByRole("link", { name: "Ключи и боты" }).click();
+    await adminNav(page).waitFor();
+    const nav = adminNav(page);
+    await nav.getByRole("link", { name: "Настройки" }).click();
+    await page.getByRole("link", { name: "Ключи и боты" }).click();
     await page.getByRole("navigation", { name: "Ключи и боты" }).getByRole("link", { name: "Telegram-бот" }).click();
     await page.getByRole("heading", { name: "Telegram-бот" }).waitFor();
     check(page.url().endsWith("/admin/telegram-bot"), "вкладка ведет на /admin/telegram-bot");
-    if (!isMobile) check((await page.locator(".v10-admin-nav a.active").count()) === 1, "пункт «Ключи и боты» подсвечен на вкладке бота");
+    check((await nav.locator("a.active").allTextContents()).join() === "Настройки", "на вкладке бота подсвечены «Настройки»");
     const bot = page.getByRole("article");
     await bot.getByText("Бот работает").waitFor();
     await bot.getByText("Подробности и настройка").click();
@@ -2056,7 +2033,7 @@ export const scenarios = {
   async adminNotifyBotStaff({ page, check, go, noOverflow, noYo, shot }) {
     // Обычный админ с разделом «Ключи ИИ»: состояние видит и проверяет, токен менять не может
     await go("/?mock=staff&mock_login=1");
-    await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
+    await adminNav(page).waitFor();
     await go("/admin/telegram-bot");
     await page.getByText("Бот работает").waitFor();
     check(await page.getByText(/Менять токен бота может только суперадмин/).isVisible(), "подпись про суперадмина");

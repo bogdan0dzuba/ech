@@ -162,7 +162,7 @@ table.t td.r, table.t th.r { text-align: right; font-variant-numeric: tabular-nu
 table.t tbody tr.clickable { cursor: pointer; }
 table.t tbody tr.clickable:hover { background: var(--surface-2); }
 /* Широкая таблица: пока строки не помещаются в ряд, каждая строка становится карточкой с подписями полей
-   (data-label у ячеек). Ширина берется у рамки таблицы, а не у окна: меню слева и ширина экрана уже учтены.
+   (data-label у ячеек). Ширина берется у рамки таблицы, а не у окна: соседние колонки и ширина экрана уже учтены.
    .cards: Клиенты, 12 колонок, карточки до 1559 px; .cards-sm: таблицы до 6 колонок, карточки до 899 px. */
 .table-wrap.cards, .table-wrap.cards-sm { container-type: inline-size; }
 @container (max-width: 1799px) {
@@ -454,7 +454,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .cx-wrap { display: grid; gap: 16px; max-width: 920px; }
 .cx-sum { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .cx-sum .progress { flex: 1 1 220px; max-width: 360px; }
-/* Раскладка строки зависит от ширины списка, а не окна: при боковом меню и узком окне список уже, чем кажется по окну. */
+/* Раскладка строки зависит от ширины списка, а не окна: рядом с другой колонкой список уже, чем кажется по окну. */
 .cx-list { list-style: none; margin: 0; padding: 0; overflow: visible; container: cx / inline-size; }
 .cx-row { display: grid; grid-template-columns: 24px 250px minmax(0, 1fr) 130px 132px; grid-template-areas: "ico name note badge act"; gap: 6px 14px; align-items: center; padding: 11px 16px; min-height: 56px; }
 .cx-row:first-child { border-radius: var(--r) var(--r) 0 0; }
@@ -490,7 +490,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 @container cx (min-width: 621px) {
   .cx-row.cx-partial, .cx-row.cx-long { grid-template-columns: 24px minmax(0, 1fr) 130px 132px; grid-template-areas: "ico name badge act" "ico note note note"; }
 }
-/* Список 621-760 px (окно около 1024 px при боковом меню): пятиколоночная сетка оставляла заметке 22 px, поэтому заметка идет второй строкой под названием, как у Google (замечание приемки PR 841). */
+/* Список 621-760 px (список уже окна): пятиколоночная сетка оставляла заметке 22 px, поэтому заметка идет второй строкой под названием, как у Google (замечание приемки PR 841). */
 @container cx (min-width: 621px) and (max-width: 760px) {
   .cx-row { grid-template-columns: 24px minmax(0, 1fr) 130px 132px; grid-template-areas: "ico name badge act" "ico note note note"; }
 }

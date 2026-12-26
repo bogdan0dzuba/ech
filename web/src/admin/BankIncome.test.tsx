@@ -12,7 +12,7 @@ const saved: Feed = { ...off, configured: true, key_hint: "…6789", accounts: [
 const on: Feed = { ...saved, linked: true, ok_at: "2026-12-24T10:00:00Z" };
 const CODE = { link: "https://t.me/echo_bot?start=bank-AbCdEfGhIjKlMnOpQrStUv", group_link: "https://t.me/echo_bot?startgroup=bank-AbCdEfGhIjKlMnOpQrStUv", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
 
-async function show(over: Record<string, unknown>, onReauth = vi.fn()) {
+async function show(over: Record<string, unknown>, onReauth = vi.fn(), path = "/") {
   const api = {
     getBankIncome: vi.fn().mockResolvedValue(off),
     setBankToken: vi.fn().mockResolvedValue(saved),
@@ -22,12 +22,24 @@ async function show(over: Record<string, unknown>, onReauth = vi.fn()) {
     removeBankIncome: vi.fn().mockResolvedValue(undefined),
     ...over,
   };
-  render(<ApiProvider api={api as unknown as Api}><MemoryRouter><BankIncome botReady onReauth={onReauth} /></MemoryRouter></ApiProvider>);
+  render(<ApiProvider api={api as unknown as Api}><MemoryRouter initialEntries={[path]}><BankIncome botReady onReauth={onReauth} /></MemoryRouter></ApiProvider>);
   await waitFor(() => expect(screen.getByText(/^(Не подключены|Включены|Есть ошибка)$/)).toBeTruthy());
   return api;
 }
 
 describe("админка: приходы на счет", () => {
+  it("ссылка «Банк» из «Настроек» прокручивает к этой карточке", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      await show({}, vi.fn(), "/admin/telegram-bot#bank");
+      await waitFor(() => expect(scroll).toHaveBeenCalled());
+      expect((scroll.mock.contexts[0] as HTMLElement).getAttribute("aria-labelledby")).toBe("bi-h");
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
+
   it("токен сохраняется, поле исчезает, дальше предлагают чат", async () => {
     const api = await show({});
     expect(screen.getByLabelText("Токен Т-Банка").getAttribute("aria-describedby")).toBe("bi-token-h");

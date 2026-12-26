@@ -4,6 +4,7 @@ import { useApi } from "../api/context";
 import type { AdminInvite, AdminSection, AdminUser, SignupAllowItem, SignupMode, SignupSettings } from "../api/types";
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
+import { useHashAnchor } from "../ui/useHashAnchor";
 import { registerDraft, takeDraft } from "../auth/returnTo";
 import { SuperAdminOnlyNotice } from "./AdminOnly";
 import { fmtDateTime, isReauth } from "./aiKeysModel";
@@ -126,6 +127,8 @@ export default function Team() {
   const [savingMode, setSavingMode] = useState(false);
   const alive = useAlive();
   const reauthRef = useRef<HTMLDivElement>(null);
+  const signupRef = useRef<HTMLElement>(null);
+  useHashAnchor("#registration", signupRef, signup !== null);
   // Плашка повторного входа стоит вверху страницы. Каждый отказ reauth_required (в том числе когда плашка уже стоит
   // с загрузки страницы) прокручивает к ней, а не оставляет без отклика (приемка PR 482).
   const [reauthTick, setReauthTick] = useState(0);
@@ -543,7 +546,7 @@ export default function Team() {
       </section>
 
       {signup && (
-        <section className="card stack" aria-labelledby="t-signup-h">
+        <section ref={signupRef} className="card stack page-anchor" aria-labelledby="t-signup-h">
           <div className="panel-title" style={{ marginBottom: 0 }}>
             <h2 id="t-signup-h">Регистрация</h2>
           </div>

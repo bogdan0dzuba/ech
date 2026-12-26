@@ -17,11 +17,8 @@
   font-size: 0.75rem;
 }
 @media (max-width: 620px) {
-  .v10-managed .v10-header .v10-mobile-logo {
-    display: none;
-  }
   .v10-sites-button small {
-    max-width: 9rem;
+    display: none;
   }
   .v10-sites-button {
     white-space: nowrap;

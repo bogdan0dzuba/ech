@@ -509,7 +509,7 @@ describe("403 и сбои загрузки", () => {
     const api = makeApi({ listAdmins: vi.fn().mockRejectedValue(new ApiRequestError("super_admin_only", 403)) });
     render(
       <ApiProvider api={api}>
-        <Team />
+        <MemoryRouter><Team /></MemoryRouter>
       </ApiProvider>,
     );
     await screen.findByText("Раздел только для суперадмина");
@@ -519,7 +519,7 @@ describe("403 и сбои загрузки", () => {
     const api = makeApi({ listAdmins: vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue({ items: [boss], invites: [], catalog: [], fresh_until: FUTURE() }) });
     render(
       <ApiProvider api={api}>
-        <Team />
+        <MemoryRouter><Team /></MemoryRouter>
       </ApiProvider>,
     );
     await screen.findByText("Не удалось загрузить раздел");

@@ -27,7 +27,7 @@ export function accountDetail(a: BrowserAccount): string {
 
 /** Пункты меню аккаунта: другие аккаунты этого браузера, «Добавить аккаунт» и «Выйти из всех аккаунтов».
  * Сменить аккаунт: сервер делает текущим сеанс другого аккаунта, кабинет загружается заново с нуля. */
-export function AccountSwitchItems({ onClose, onNavigate }: { onClose: () => void; onNavigate?: () => void }) {
+export function AccountSwitchItems({ onClose }: { onClose: () => void }) {
   const api = useApi();
   const { switchAccount, logoutBrowser } = useSession();
   const [others, setOthers] = useState<BrowserAccount[] | null>(null);
@@ -78,7 +78,7 @@ export function AccountSwitchItems({ onClose, onNavigate }: { onClose: () => voi
           ))}
         </div>
       )}
-      <Link to="/login?add=1" role="menuitem" onClick={() => { onClose(); onNavigate?.(); }}>
+      <Link to="/login?add=1" role="menuitem" onClick={onClose}>
         {ADD}
         Добавить аккаунт
       </Link>

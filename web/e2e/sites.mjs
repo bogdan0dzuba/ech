@@ -22,7 +22,7 @@ async function teamJourney(h, account) {
     await heading(page, host).waitFor();
     check(new URL(page.url()).pathname === "/overview", `обычный обзор ${host}`);
     await page.getByText(note).waitFor();
-    check(await page.locator(".v10-sidebar, .v10-burger").count() === 0, `в кабинете ${host} нет меню управления`);
+    check(await page.locator(".v10-managed").count() === 0, `в кабинете ${host} нет меню управления`);
     await noOverflow(`кабинет ${host}`);
     await noYo(`кабинет ${host}`);
     await shot(`02-cabinet-${host}`);
@@ -46,7 +46,7 @@ async function wideHeader({ page, check, shot }, go) {
   if (size.width <= 1050) return;
   await card(page, "ventprom.example").getByRole("button", { name: "Кабинет ventprom.example" }).click();
   await heading(page, "ventprom.example").waitFor();
-  check(await page.locator(".v10-sidebar").count() === 0, "в своем кабинете бокового меню нет");
+  check(await page.locator(".v10-managed").count() === 0, "в своем кабинете меню управления нет");
   for (const width of [1100, 1280, 1440]) {
     await page.setViewportSize({ width, height: size.height });
     const last = page.locator(".v10-header .v10-nav").getByRole("link", { name: "Настройки" });
@@ -55,16 +55,15 @@ async function wideHeader({ page, check, shot }, go) {
     check((await page.locator(".v10-header").boundingBox()).height < 80, `шапка в одну строку на ${width}`);
     check(await page.getByRole("link", { name: "В управление" }).isVisible(), `выход в управление виден на ${width}`);
   }
-  await page.setViewportSize({ width: 1280, height: size.height });
   await go("/admin/clients");
-  const choose = page.getByRole("button", { name: /Сменить сайт/ });
-  await choose.waitFor();
-  check(await choose.count() === 1 && await page.locator(".v10-sidebar .proj-btn").count() === 1, "в управлении выбор сайта только под логотипом");
-  await choose.click();
-  await page.getByRole("menuitemradio", { name: /team\.example/ }).waitFor();
-  const [pop, side] = [await page.locator(".proj-pop").boundingBox(), await page.locator(".v10-sidebar").boundingBox()];
-  check(pop.x >= side.x && pop.x + pop.width <= side.x + side.width, "список сайтов помещается в боковой панели");
-  await shot("05-sidebar-1280");
+  const manage = page.getByRole("navigation", { name: "Управление" });
+  await manage.waitFor();
+  check(await page.getByRole("button", { name: /Сменить сайт/ }).count() === 0, "в управлении сайт открывают из списка, второго выбора нет");
+  for (const width of [1100, 1280, 1440]) {
+    await page.setViewportSize({ width, height: size.height });
+    check((await page.locator(".v10-header").boundingBox()).height < 80, `шапка управления в одну строку на ${width}`);
+  }
+  await shot("05-manage-header");
   await page.setViewportSize(size);
 }
 

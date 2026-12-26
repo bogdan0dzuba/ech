@@ -11,6 +11,7 @@ import Audit from "./Audit";
 import Organizations from "./Organizations";
 import Profitability from "./Profitability";
 import LeadCredit from "./LeadCredit";
+import ManageSettings from "./ManageSettings";
 import BusinessOverview from "./BusinessOverview";
 import Clients from "./Clients";
 import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
@@ -44,6 +45,10 @@ function TeamRoute() {
   return me.platform_role === "super_admin" ? <Team /> : <SuperAdminOnlyNotice />;
 }
 
+function LeadsRoute() {
+  return <Leads siteAudit={hasSection(useMe(), "clients")} />;
+}
+
 function AiKeysRoute() {
   const me = useMe();
   return <AiKeys canEdit={me.platform_role === "super_admin"} />;
@@ -59,7 +64,16 @@ function VkKeyRoute() {
   return <VkKey canEdit={useMe().platform_role === "super_admin"} />;
 }
 
-/** Вкладки одного пункта меню «Ключи и боты». Адреса у вкладок свои, старые ссылки работают. */
+/** Экран, который открывают из другого раздела: сверху ссылка назад. */
+function Under({ to, label, show = true }: { to: string; label: string; show?: boolean }) {
+  return show ? <div className="stack-lg"><Link className="page-crumb" to={to}>← {label}</Link><Outlet /></div> : <Outlet />;
+}
+
+function SalesAuditRoute() {
+  return <Under to="/admin/leads" label="Продажи" show={hasSection(useMe(), "leads")} />;
+}
+
+/** Вкладки экрана «Ключи и боты». Адреса у вкладок свои, старые ссылки работают. */
 const KEYS_TABS = [
   { to: "/admin/ai-keys", label: "Ключи ИИ" },
   { to: "/admin/telegram-bot", label: "Telegram-бот" },
@@ -105,6 +119,8 @@ function Finance() {
     const title = canEditTariffs(me) && at === "/admin/finance/tariffs" ? "Тарифы" : hasSection(me, "receipts") && at === RECEIPTS_PATH ? "Поступления без клиента" : null;
     return title ? (
       <div className="stack-lg">
+        {at !== RECEIPTS_PATH ? <Link className="page-crumb" to="/admin/settings">← Настройки</Link>
+          : hasSection(me, "clients") && <Link className="page-crumb" to="/admin/clients">← Клиенты</Link>}
         <PageHead title={title} />
         <InTabs.Provider value={true}><Outlet /></InTabs.Provider>
       </div>
@@ -154,32 +170,37 @@ export default function AdminApp() {
     <Routes>
       <Route index element={<AdminIndex />} />
       <Route path="overview" element={<OldOverview />} />
-      <Route path="security" element={<Security />} />
-      <Route
-        element={
-          <Gate section="ai_keys">
-            <KeysAndBots />
-          </Gate>
-        }
-      >
-        <Route path="ai-keys" element={<AiKeysRoute />} />
-        <Route path="telegram-bot" element={<NotifyBotRoute />} />
-        <Route path="vk-key" element={<VkKeyRoute />} />
+      <Route path="settings" element={<ManageSettings />} />
+      <Route element={<Under to="/admin/settings" label="Настройки" />}>
+        <Route path="security" element={<Security />} />
+        <Route
+          element={
+            <Gate section="ai_keys">
+              <KeysAndBots />
+            </Gate>
+          }
+        >
+          <Route path="ai-keys" element={<AiKeysRoute />} />
+          <Route path="telegram-bot" element={<NotifyBotRoute />} />
+          <Route path="vk-key" element={<VkKeyRoute />} />
+        </Route>
+        <Route
+          path="audit/*"
+          element={
+            <Gate section="audit">
+              <Audit />
+            </Gate>
+          }
+        />
       </Route>
-      <Route
-        path="audit/*"
-        element={
-          <Gate section="audit">
-            <Audit />
-          </Gate>
-        }
-      />
-      <Route path="site-audit" element={<Gate section="clients"><SalesAudit /></Gate>} />
+      <Route element={<SalesAuditRoute />}>
+        <Route path="site-audit" element={<Gate section="clients"><SalesAudit /></Gate>} />
+      </Route>
       <Route
         path="leads/*"
         element={
           <Gate section="leads">
-            <Leads />
+            <LeadsRoute />
           </Gate>
         }
       />

@@ -48,7 +48,7 @@ else
   printf 200
 fi
 EOF
-printf '#!/bin/bash\n[[ ! -e %s/down/hold ]] || echo caddy\n' "$T" > "$T/stubs/apt-mark"
+printf '#!/bin/bash\n[[ ! -e %s/down/hold ]] || echo caddy; echo cloud-init\n' "$T" > "$T/stubs/apt-mark"
 chmod +x "$T/stubs"/*
 
 fails=0

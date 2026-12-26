@@ -237,6 +237,30 @@ describe("панель владельца: просмотр и выгрузка"
     expect((screen.getByRole("button", { name: "Одобрить" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("версия сменилась, пока текст открыт: новую нужно прочитать заново", async () => {
+    const next = { ...base, text: "## Компания\nНовый текст", full_sha: "b".repeat(64) };
+    const approveClientBriefPublic = vi.fn().mockRejectedValue(new ApiRequestError("stale", 409));
+    open({ getClientBriefPublic: vi.fn().mockResolvedValueOnce(base).mockResolvedValue(next), approveClientBriefPublic });
+    await read();
+    fireEvent.click(screen.getByRole("button", { name: "Одобрить" }));
+    await read();
+    expect(screen.getByText(/Новый текст/)).toBeTruthy();
+    expect(approveClientBriefPublic).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["ждет одобрения", {}, /автор будет писать статьи/, /пишутся/],
+    ["не готовы", { ready: false, missing: ["company"] }, /обязательн|заполн/i, /автор будет писать|пишутся статьи/],
+    ["одобрены, автору еще не ушли", { approved: true }, /Уходят автору статей сами/, /пишутся/],
+    ["одобрены и ушли", { approved: true, exported_at: "2026-12-14T09:01:00Z", exported_sha: base.sha }, /По ним пишутся статьи/, /прежней/],
+    ["одобрены, но пишут по прежним", { approved: true, exported_at: "2026-12-14T09:01:00Z", exported_sha: "old" }, /Уходят автору статей сами.*по прежней версии/, /По ним пишутся/],
+  ])("по какой версии пишутся статьи: %s", async (_name, over, yes, no) => {
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...base, ...over }) });
+    await screen.findByRole("heading", { name: "Сведения о компании" });
+    expect(document.body.textContent).toMatch(yes);
+    expect(document.body.textContent).not.toMatch(no);
+  });
+
   it("заявка пришла, пока панель открыта: после 409 экран перечитывается и показывает баннер", async () => {
     const getClientBriefPublic = vi.fn().mockResolvedValueOnce(base).mockResolvedValue({ ...base, deletion_pending: true });
     const approveClientBriefPublic = vi.fn().mockRejectedValue(new ApiRequestError("deletion_pending", 409));
@@ -316,6 +340,12 @@ describe("бриф наверху настроек: свернутая карт�
     show(base, true, undefined, false);
     expect(await screen.findByText(/Сначала сохраните все правки/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: CONSENT })).toBeNull();
+  });
+
+  it.each([[null, "Сведения подтверждены, передадим их автору статей."], [base.sha, "Статьи пишутся по этим сведениям."], ["old", "Статьи пока пишутся по прежним сведениям, эти начнут действовать после передачи автору."]])("подтверждено, у автора %s: одна верная строка", async (exported_sha, text) => {
+    show({ ...base, approved: true, approved_at: "2026-12-14T09:00:00Z", exported_sha, exported_at: exported_sha && "2026-12-14T09:01:00Z" });
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.getAllByText(/^(Статьи|Сведения подтв)/)).toHaveLength(1);
   });
 
   it("версия подтверждена: блок в настройках не пропадает, кнопка выключена", async () => {

@@ -212,16 +212,13 @@ describe("Стратегия продвижения", () => {
 
     it("устаревшая версия: согласовывать владельцу не предлагаем", async () => {
       show(auto({ stale: ["brief_changed"] }));
-      expect(await screen.findByText("План обновит команда Echo AI.")).toBeTruthy();
-      expect(document.body.textContent).not.toMatch(/изменилась анкета компании|Соберите/);
+      expect((await screen.findByText(/План обновит команда Echo AI\./)).textContent).toContain("изменилась анкета компании");
+      expect(document.body.textContent).not.toContain("Соберите");
       cleanup();
-      // согласованный план действует, обещать обновление нечего
+      // по устаревшему согласованному плану новые статьи не пишутся: молчать об этом нельзя
       show(auto({ stale: ["brief_changed"], strategy: { ...state().strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", approved_by_system: true } }));
       await screen.findByText(/согласован автоматически/);
-      expect(screen.queryByText("План обновит команда Echo AI.")).toBeNull();
-      cleanup();
-      show(auto({ stale: ["brief_changed"] }));
-      await screen.findByText("План обновит команда Echo AI.");
+      expect(screen.getByText(/изменилась анкета компании\. План обновит команда Echo AI\./)).toBeTruthy();
       expect(screen.queryByTestId("auto-approve")).toBeNull();
       cleanup();
       show(auto({ stale: ["brief_changed"] }), "owner", "admin");

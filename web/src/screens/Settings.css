@@ -69,8 +69,9 @@ details.set-row[open] > .set-head::after { transform: rotate(45deg); }
   .settings-kinds, .settings-dl > div { grid-template-columns: 1fr; }
   .set .set-row > .set-head { gap: 12px; }
   /* сводка сведений: длинное значение под названием */
-  .set-long .set-row > .set-head { grid-template-columns: 1fr; gap: 2px; }
-  .set-long .set-value { justify-self: start; text-align: left; }
+  .set-long .set-row > .set-head { grid-template-columns: minmax(0, 1fr) 16px; gap: 2px 12px; }
+  .set-long .set-value { grid-row: 2; justify-self: start; text-align: left; }
+  .set-long .set-row > .set-head::after { grid-column: 2; grid-row: 1 / span 2; }
 }
 /* самый узкий экран: метка состояния под названием, слово не рвется */
 @media (max-width: 360px) {

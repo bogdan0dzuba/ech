@@ -13,6 +13,9 @@ import StrategyTopicsPanel from "../StrategyTopics";
 import { TotpReauth } from "../Totp";
 import { ClientMarks } from "./ClientMarks";
 
+/** У какого клиента раскрыто «Техническое»: после действия карточка собирается заново, итог должен остаться на виду. */
+let techOpen: string | null = null;
+
 /**
  * Действия над клиентом в карточке (раньше стояли в строке таблицы): вход в кабинет на просмотр, пауза публикаций,
  * исходный срез, облачный бриф, стратегия, формат статьи, slug. Каждое действие проверяет сервер на своем
@@ -132,7 +135,18 @@ export default function ClientActions({ row, name, canRename, canManageService, 
         )}
       </div>
 
-      <details className="cl-tech">
+      {c.site_url && (
+        <div className="cl-action">
+          <div>
+            <b>Формат статьи</b>
+            <p className="small muted">Для сайта с публикацией через репозиторий.</p>
+          </div>
+          <button className="btn sm" aria-expanded={panel === "repo"} onClick={() => toggle("repo")}>Формат статьи</button>
+        </div>
+      )}
+      {panel === "repo" && <RepoFormatPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
+
+      <details className="cl-tech" open={techOpen === c.id} onToggle={(e) => { techOpen = e.currentTarget.open ? c.id : techOpen === c.id ? null : techOpen; }}>
         <summary>Техническое</summary>
       <div className="cl-action">
         <div>
@@ -172,17 +186,6 @@ export default function ClientActions({ row, name, canRename, canManageService, 
         <button className="btn sm" aria-expanded={panel === "strategy"} onClick={() => toggle("strategy")}>Стратегия</button>
       </div>
       {panel === "strategy" && <StrategyTopicsPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} onOpenBrief={() => setPanel("brief")} />}
-
-      {c.site_url && (
-        <div className="cl-action">
-          <div>
-            <b>Формат статьи</b>
-            <p className="small muted">Для сайта с публикацией через репозиторий.</p>
-          </div>
-          <button className="btn sm" aria-expanded={panel === "repo"} onClick={() => toggle("repo")}>Формат статьи</button>
-        </div>
-      )}
-      {panel === "repo" && <RepoFormatPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
 
       {c.site_url && (
         <div className="cl-action">

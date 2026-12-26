@@ -339,8 +339,10 @@ describe("«О компании»: экран и шаг мастера (реше
     await waitFor(() => expect(document.querySelector('[data-setting="company-company"]')).toBeTruthy(), SLOW);
     // длинное читается целиком в раскрытой строке, короткое второй раз не повторяем
     for (const row of document.querySelectorAll('[data-setting^="company-"]')) {
-      const value = row.querySelector(".set-clip")?.textContent ?? "";
-      expect(row.querySelector("p.small")?.textContent ?? "").toBe(value.length > 60 ? value : "");
+      const value = row.querySelector(".set-value")?.textContent ?? "";
+      const long = value.length > 60;
+      expect(row.querySelector("p.small")?.textContent ?? "").toBe(long ? value : "");
+      expect(Boolean(row.querySelector(".set-clip"))).toBe(long); // обрезано только то, что раскрывается
     }
     expect(screen.queryByRole("button", { name: "Изменить сведения" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Подтвердить изменения" })).toBeNull();

@@ -683,7 +683,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   );
 }
 
-/** Длиннее одной строки: в списке начало, полностью по нажатию. */
+/** Длиннее одной строки: в списке начало, полностью по нажатию. Короче не обрезаем и на телефоне. */
 const LONG_VALUE = 60;
 
 /** Подтвержденные сведения строками: одна строка на поле, длинное раскрывается. */
@@ -694,7 +694,7 @@ function CompanySummary({ view, readOnly, onOpen, more }: { view: CompanyProfile
         {view.fields.map((f) => {
           const text = f.items.map((i) => i.text).join(", ");
           return (
-            <Row key={f.id} id={`company-${f.id}`} title={fieldLabel(f.id)} value={text ? <span className="set-clip set-clip-1">{text}</span> : "Не заполнено"}>
+            <Row key={f.id} id={`company-${f.id}`} title={fieldLabel(f.id)} value={text ? <span className={text.length > LONG_VALUE ? "set-clip set-clip-1" : undefined}>{text}</span> : "Не заполнено"}>
               {text.length > LONG_VALUE && <p className="small">{text}</p>}
             </Row>
           );

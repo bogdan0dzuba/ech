@@ -157,13 +157,13 @@ function Body({ data, owner, team, act, busy, held }: {
   const noBrief = briefEmpty(r.goals);
   return (
     <div className="stack-lg">
-      {/* план собирается сам: клиенту с автосогласованием делать нечего, предупреждение только команде и тому, кто согласует */}
+      {/* план собирается сам: клиенту с автосогласованием собирать нечего, ему та же причина одной строкой без просьбы */}
       {data.stale.length > 0 && !(owner && auto && !team) && (
         <Banner kind="warn">
           После сборки плана: {staleText(data.stale)}.{owner && (auto ? " Соберите стратегию заново, чтобы увидеть актуальный план: согласуем его сами." : " Соберите стратегию заново, чтобы увидеть и согласовать актуальный план.")}
         </Banner>
       )}
-      {data.stale.length > 0 && owner && auto && !team && !s.approved && <p className="small muted">План обновит команда Echo AI.</p>}
+      {data.stale.length > 0 && owner && auto && !team && <p className="small muted">После сборки плана: {staleText(data.stale)}. План обновит команда Echo AI.</p>}
       {noBrief && !held && (
         <Banner kind="warn">
           <span data-testid="brief-empty">
@@ -243,7 +243,7 @@ function Body({ data, owner, team, act, busy, held }: {
           waits && auto ? (
             !held && (
               <Banner kind="info">
-                <span data-testid="auto-approve">План согласуем сами в течение нескольких часов. Сведения «О компании» должны быть подтверждены.</span>
+                <span data-testid="auto-approve">План согласуем сами, обычно в течение нескольких часов. Сведения «О компании» должны быть подтверждены.</span>
               </Banner>
             )
           ) : (

@@ -58,6 +58,7 @@ export default function BriefPublicPanel({ clientId, onClose }: { clientId: stri
   if (q.status === "error") return <ErrorState title="Не удалось загрузить облачный бриф" hint={briefPublicErrorText(q.error)} onRetry={q.retry} />;
   const v = view ?? q.data;
   const problems = briefPublicProblems(v);
+  const changed = briefChangedAfterExport(v);
   const randomSlug = v.path !== null && RANDOM_SLUG_PATH.test(v.path);
 
   async function run(kind: "approve" | "export") {
@@ -76,6 +77,7 @@ export default function BriefPublicPanel({ clientId, onClose }: { clientId: stri
       setError(briefPublicErrorText(e));
       if (typeof e === "object" && e && "code" in e && ["stale", "deletion_pending"].includes(String((e as { code: unknown }).code))) {
         setView(null);
+        setReading(false); // текст сменился: прочитать его нужно заново
         q.reload();
       }
     } finally {
@@ -101,11 +103,14 @@ export default function BriefPublicPanel({ clientId, onClose }: { clientId: stri
           </ul>
         </Banner>
       )}
-      <p className="small">
-        {v.approved
-          ? `Одобрены ${v.approved_at ? fmtDate(v.approved_at) : ""}. По ним пишутся статьи.`
-          : `По этому тексту пишутся статьи. Одобряя, вы разрешаете передать его автору статей за пределы России. Проверьте, что в нем нет имен людей, чужих компаний и адресов.${briefChangedAfterExport(v) ? " Пока статьи пишутся по прежней версии." : ""}`}
-      </p>
+      {(v.approved || (v.ready && !v.deletion_pending)) && (
+        <p className="small">
+          {v.approved
+            ? `Одобрены ${v.approved_at ? fmtDate(v.approved_at) : ""}. ${v.exported_at && !changed ? "По ним пишутся статьи." : v.deletion_pending ? "" : "Уходят автору статей сами, обычно в течение часа."}`
+            : "По этому тексту автор будет писать статьи. Одобряя, вы разрешаете передать текст автору за пределы России. Проверьте, что в нем нет имен людей, чужих компаний и адресов."}
+          {changed && " Пока статьи пишутся по прежней версии."}
+        </p>
+      )}
       {reading && <pre className="small" tabIndex={0} aria-label="Текст о компании" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 320, overflowY: "auto", margin: 0 }}>{v.text}</pre>}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       <div className="row">

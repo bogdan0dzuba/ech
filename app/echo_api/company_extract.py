@@ -251,7 +251,9 @@ _PLACE = re.compile(
 
 def personal(text: str) -> bool:
     """ПДн в строке: pii.kinds с именами и отчествами плюс имена людей латиницей (data.LATIN_PERSON)."""
-    return bool(pii.kinds(text, names=True)) or (not _PLACE.fullmatch(text.strip()) and bool(data.LATIN_PERSON.search(text)))
+    if pii.kinds(text, names=True):
+        return True
+    return not _PLACE.fullmatch(text.strip()) and bool(data.LATIN_PERSON.search(text))
 
 
 def _admit(text, dropped: dict, block=False) -> str | None:

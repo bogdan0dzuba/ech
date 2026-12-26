@@ -223,8 +223,10 @@ def test_support_session_ends_with_hiding(case, db):
     ended = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "support.end"))
     assert ended["reason"] == "project_hidden"
     assert case.staff.post("/api/support/start", json=start, headers=H).status_code == 200
+    assert case.staff.get("/api/brief").status_code == 200 and case.staff.get("/api/me").json().get("support")
     db.execute(text("UPDATE client SET hidden = true WHERE id = :c"), {"c": case.secret})  # сеанс начали одновременно
     db.commit()
+    assert not case.staff.get("/api/me").json().get("support")
     assert case.staff.get("/api/admin/clients").status_code == 200
 
 

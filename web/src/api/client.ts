@@ -2059,6 +2059,7 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
       return { key: strOrNull(a.key) ?? "", name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error), picked: a.picked !== false };
     }),
     ...(checked ? { checked: { incomes: Number(checked.incomes) || 0, unclear: Number(checked.unclear) || 0, shape: strOrNull(checked.shape) ?? "" } } : {}),
+    ...(r.chat_dropped === true ? { chat_dropped: true } : {}),
   };
 }
 

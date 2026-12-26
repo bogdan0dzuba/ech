@@ -6,13 +6,15 @@ import pytest
 from helpers import ORIGIN, sign_in
 from notify_support import make_user
 from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import OperationalError
 from test_bank_income import BANK_TOKEN, BOX, OWN_INN, RS, FakeBank, op
 
 from echo_api import bank_api, bank_income
 from echo_api.database import session_factory
 from echo_api.finance import bank_sync, business, reports
+from echo_api.finance.cost_models import SiteCost
 from echo_api.finance.models import FinAccount, FinCategory, FinImport, FinTransaction
-from echo_api.models import AppUser, BankFeed, PlatformAuditLog, now
+from echo_api.models import AppUser, BankFeed, Client, PlatformAuditLog, now
 from echo_api.notify import sender
 
 H = {"Origin": ORIGIN}
@@ -304,7 +306,7 @@ def test_impossible_date_is_unclear_and_does_not_stop_the_other_account(db, bank
 def test_one_number_with_two_sums_is_unclear(db, bank):
     bank.ops[RS] = [came("x", "10"), came("x", "20"), spent("y", "5"), came("y", "6"), spent("z", "7"), came("z", "7")]
     assert go(db, bank)["unclear"] == 1  # приход и расход с одним номером это возврат, оба понятны
-    assert len(live(db)) == 6 and account(db).bank_error == "bad_answer"
+    assert [t.bank_ref for t in live(db)] == ["y", "z", "y", "z"] and account(db).bank_error == "bad_answer"
 
 
 def test_new_number_goes_to_the_row_still_in_the_report(db, bank):
@@ -422,7 +424,8 @@ def test_unclear_operation_makes_its_month_incomplete_and_holds_the_window(db, b
     bank.balance[RS] = 100
     assert go(db, bank)["unclear"] == 1
     acc = account(db)
-    assert acc.bank_error == "bad_answer" and acc.bank_read_from == odd_day and acc.opening_date is None
+    assert acc.bank_error == "bad_answer" and acc.opening_date is None
+    assert acc.bank_read_from == max(odd_day - bank_sync.EDGE, bank_sync.LEDGER_FROM)
     [bad] = db.scalars(select(FinImport).where(FinImport.rows_error > 0))
     assert bad.period_from == odd_day.replace(day=1) and bad.account_id == acc.id
     bank.ops[RS][1] = came("odd", operationDate=odd_day.isoformat() + "T12:00:00+03:00")
@@ -447,7 +450,7 @@ def test_window_is_held_by_the_earliest_unclear_operation(db, bank):
     bank.ops[RS] = [came(d.isoformat(), typeOfOperation="?", operationDate=d.isoformat() + "T12:00:00+03:00")
                     for d in (last, first)]
     go(db, bank)
-    assert account(db).bank_read_from == first
+    assert account(db).bank_read_from == max(first - bank_sync.EDGE, bank_sync.LEDGER_FROM)
 
 
 def test_operation_of_unknown_day_makes_every_read_month_incomplete(db, bank):
@@ -878,3 +881,476 @@ def test_choice_after_the_last_account_is_not_forgotten(db, bank, monkeypatch):
     monkeypatch.setattr(bank_sync, "_account", whole)
     go(db, bank, again=False)
     assert {t.bank_ref for t in live(db)} == {"rs", "box"}
+
+
+# ---------- вторая проверка Codex (Issue #137): клиент, сумма, перевод, чужая компания ----------
+def owners(db, *names):
+    found = []
+    for name in names:
+        client = Client(slug=name.lower(), name=name)
+        db.add(client)
+        db.flush()
+        found.append(client.id)
+    db.commit()
+    return found
+
+
+def twins(db, bank, *clients, clocks=("22:05:00", "22:55:00"), accts=("8", "9")):
+    """Одинаковые на вид платежи разных клиентов: свой счет отправителя и свое время."""
+    payer = {"name": "ООО «Ромашка»", "inn": "7707083893"}
+    ops = [came(f"n{i}", operationDate=day(1, clock), payer={**payer, "acct": acct})
+           for i, (clock, acct) in enumerate(zip(clocks, accts, strict=True))]
+    bank.ops[RS] = ops
+    go(db, bank)
+    for i, client in enumerate(clients):
+        db.execute(update(FinTransaction).where(FinTransaction.bank_ref == f"n{i}").values(client_id=client))
+    db.commit()
+    return ops
+
+
+def whose(db):
+    return {t.bank_ref: t.client_id for t in live(db)}
+
+
+@pytest.mark.parametrize("turn", [1, -1])
+@pytest.mark.parametrize("clocks, accts", [
+    (("22:05:00", "22:55:00"), ("8", "9")), (("22:05:00", "22:55:00"), ("8", "8")),
+    (("22:05:00", "22:05:00"), ("8", "9")), (("00:00:00", "00:00:00"), ("8", "9")),
+    (("22:05:00", "22:55:00"), ("", ""))])
+def test_two_payments_with_new_numbers_keep_their_clients(db, bank, turn, clocks, accts):
+    a, b = owners(db, "A", "B")
+    ops = twins(db, bank, a, b, clocks=clocks, accts=accts)
+    bank.ops[RS] = [{**o, "operationId": "new" + o["operationId"]} for o in ops][::turn]
+    counts = go(db, bank)
+    assert (counts["added"], counts["removed"], counts["doubtful"]) == (0, 0, 0)
+    assert whose(db) == {"newn0": a, "newn1": b}
+
+
+def test_moved_time_is_matched_by_the_sender_account(db, bank):
+    a, b = owners(db, "A", "B")
+    ops = twins(db, bank, a, b)
+    bank.ops[RS] = [{**ops[i], "operationId": f"new{i}", "operationDate": day(0, "00:30:00")} for i in (1, 0)]
+    go(db, bank)
+    assert whose(db) == {"new0": a, "new1": b}
+
+
+@pytest.mark.parametrize("left", [2, 1])
+def test_payment_without_a_clear_pair_waits_for_a_person(db, bank, left):
+    a, b = owners(db, "A", "B")
+    ops = twins(db, bank, a, b, clocks=("00:00:00", "00:00:00"), accts=("8", "8"))
+    bank.ops[RS] = [{**o, "operationId": "new" + o["operationId"]} for o in ops][:left]
+    counts = go(db, bank)
+    assert (counts["doubtful"], counts["added"], counts["removed"]) == (left, left, 2)
+    assert set(whose(db).values()) == {None} and len(live(db)) == left  # сумма в отчете не удвоилась
+    assert go(db, bank)["added"] == 0
+
+
+def test_new_twin_does_not_take_the_client_of_the_renamed_one(db, bank):
+    [a] = owners(db, "A")
+    ops = twins(db, bank, a, clocks=("00:00:00",), accts=("8",))
+    bank.ops[RS] = [{**ops[0], "operationId": "x"}, {**ops[0], "operationId": "y"}]
+    go(db, bank)
+    assert whose(db) == {"x": None, "y": None}
+
+
+def test_row_left_to_a_person_does_not_give_its_client_later(db, bank):
+    a, b = owners(db, "A", "B")
+    ops = twins(db, bank, a, clocks=("00:00:00",), accts=("8",))
+    bank.ops[RS] = [{**ops[0], "operationId": n} for n in "xy"]
+    go(db, bank)
+    for name, client in (("x", a), ("y", b)):
+        db.execute(update(FinTransaction).where(FinTransaction.bank_ref == name).values(client_id=client))
+    db.commit()
+    bank.ops[RS].append({**ops[0], "operationId": "z", "operationDate": day(0, "00:00:00")})
+    go(db, bank)
+    assert whose(db) == {"x": a, "y": b, "z": None}
+
+
+def test_row_with_a_wrong_sum_does_not_give_its_client_later(db, bank):
+    [a] = owners(db, "A")
+    ops = twins(db, bank, a, clocks=("00:00:00",), accts=("8",))
+    bank.ops[RS] = [{**ops[0], "accountAmount": 7}]
+    go(db, bank)
+    bank.ops[RS].append({**ops[0], "operationId": "z"})
+    go(db, bank)
+    assert whose(db) == {"n0": None, "z": None}
+
+
+@pytest.mark.parametrize("acct", ["8", ""])
+@pytest.mark.parametrize("turn", [1, -1])
+def test_corrected_sum_and_a_new_twin_in_one_read(db, bank, acct, turn):
+    [a] = owners(db, "A")
+    ops = twins(db, bank, a, clocks=("10:00:00",), accts=(acct,))
+    bank.ops[RS] = [{**ops[0], "accountAmount": 54000},
+                    {**ops[0], "operationId": "two", "operationDate": day(0, "00:01:00")}][::turn]
+    go(db, bank)
+    assert whose(db) == {"n0": None, "two": None}
+
+
+def test_payment_two_days_later_is_another_one(db, bank):
+    [a] = owners(db, "A")
+    ops = twins(db, bank, a, clocks=("10:00:00",), accts=("8",))
+    bank.ops[RS] = [{**ops[0], "operationId": "x", "operationDate": day(-1, "10:00:00")}]
+    go(db, bank)
+    assert whose(db) == {"x": None}
+
+
+def test_doubtful_rows_at_the_edge_of_the_window_are_not_counted_twice(db, bank):
+    a, b = owners(db, "A", "B")
+    ops = [came(f"n{i}", operationDate=day(9, "00:00:00")) for i in range(2)]
+    bank.ops[RS] = ops
+    go(db, bank)
+    for i, client in enumerate((a, b)):
+        db.execute(update(FinTransaction).where(FinTransaction.bank_ref == f"n{i}").values(client_id=client))
+    db.commit()
+    bank.ops[RS] = [{**o, "operationId": "new" + o["operationId"]} for o in ops]
+    go(db, bank)
+    assert whose(db) == {"newn0": None, "newn1": None}
+
+
+def test_same_client_twins_are_not_doubtful(db, bank):
+    [a] = owners(db, "A")
+    ops = twins(db, bank, a, a, clocks=("00:00:00", "00:00:00"), accts=("8", "8"))
+    bank.ops[RS] = [{**o, "operationId": "new" + o["operationId"]} for o in ops]
+    assert go(db, bank)["doubtful"] == 0 and set(whose(db).values()) == {a}
+
+
+def test_other_sender_account_is_another_payment(db, bank):
+    [a] = owners(db, "A")
+    ops = twins(db, bank, a, clocks=("22:05:00",), accts=("8",))
+    bank.ops[RS] = [{**ops[0], "operationId": "x", "payer": {**ops[0]["payer"], "acct": "9"}}]
+    go(db, bank)
+    assert whose(db) == {"x": None}
+
+
+def test_cost_of_a_site_does_not_move_to_a_twin(db, bank):
+    a, b = owners(db, "A", "B")
+    bank.ops[RS] = [spent("n0", operationDate=day(1, "00:00:00")), spent("n1", operationDate=day(1, "00:00:00"))]
+    go(db, bank)
+    for i, client in enumerate((a, b)):
+        tx = db.scalar(select(FinTransaction).where(FinTransaction.bank_ref == f"n{i}"))
+        db.add(SiteCost(client_id=client, fin_transaction_id=tx.id, operation_hash=f"h{i}", kind="work",
+                        occurred_on=tx.occurred_on, amount_minor=tx.amount_minor))
+    db.commit()
+    bank.ops[RS] = [{**o, "operationId": "new" + o["operationId"]} for o in bank.ops[RS]]
+    assert go(db, bank)["doubtful"] == 2
+
+
+def test_first_read_after_the_update_covers_the_whole_year(db, bank):
+    """Прежние строки без времени и счета отправителя: один раз читаем все заново и дополняем."""
+    a, b = owners(db, "A", "B")
+    twins(db, bank, a, b)
+    db.execute(text("UPDATE finance.fin_transaction SET bank_at = NULL, party_key = '', category_auto = NULL"))
+    db.commit()
+    bank.calls.clear()
+    go(db, bank)
+    assert bank.since(RS) == ["2025-12-31T21:00:00Z"]
+    assert all(t.bank_at and t.party_key and t.category_auto is not None for t in live(db))
+    go(db, bank)
+    assert bank.since(RS)[1] != "2025-12-31T21:00:00Z" and "8" not in {t.party_key for t in live(db)}
+
+
+@pytest.mark.parametrize("days", [40, 9, 1])
+def test_wrong_sum_leaves_the_report_after_the_bank_corrects_it(db, bank, days):
+    when = day(days)
+    bank.ops[RS] = [came("x", "10", operationDate=when), came("x", "20", operationDate=when), came("ok", "5")]
+    go(db, bank)
+    assert [t.amount_minor for t in live(db)] == [500]  # какая сумма верна, неизвестно: не берем ни одну
+    [rub] = reports.dds(db, reports.parse_period(when[:7]))["currencies"]
+    assert rub["complete"] is False
+    del bank.ops[RS][0]
+    go(db, bank)
+    go(db, bank)
+    assert [t.amount_minor for t in live(db)] == [500, 2000] and account(db).bank_error is None
+
+
+def test_both_sums_written_by_the_previous_release_are_sorted_out(db, bank):
+    when = day(9)
+    bank.ops[RS] = [came("x", "10", operationDate=when), came("ok", "5")]
+    go(db, bank)
+    bank.ops[RS][0] = came("x", "20", operationDate=when)
+    go(db, bank)  # край окна: по дате «пропавшей» операцию не считаем, но ее номер пришел с другой суммой
+    assert [t.amount_minor for t in live(db)] == [500, 2000]
+
+
+def test_disputed_sum_keeps_the_row_a_person_marked(db, bank):
+    [a] = owners(db, "A")
+    twins(db, bank, a, clocks=("22:05:00",), accts=("8",))
+    bank.ops[RS] = [*bank.ops[RS], {**bank.ops[RS][0], "accountAmount": 7}]
+    counts = go(db, bank)
+    assert (counts["unclear"], counts["removed"]) == (1, 0) and whose(db) == {"n0": a}
+    assert db.scalar(select(FinImport.id).where(FinImport.rows_error > 0))
+
+
+def test_transfer_that_became_an_expense(db, bank):
+    bank.ops[RS] = [spent("t", "500", receiver={"inn": OWN_INN, "acct": BOX})]
+    go(db, bank)
+    bank.ops[RS] = [spent("t", "500")]
+    go(db, bank)
+    [row] = live(db)
+    assert (row.category_id, row.status, row.needs_check) == (None, "new", False)
+    assert totals(db)[0] == 0
+    rub = reports.dds(db, reports.parse_period(day(1)[:4]))["currencies"][0]
+    assert (rub["out_minor"], rub["transfers"]["out_minor"]) == (50000, 0)
+    bank.ops[RS] = [spent("t", "500", receiver={"inn": OWN_INN, "acct": BOX})]
+    go(db, bank)
+    rub = reports.dds(db, reports.parse_period(day(1)[:4]))["currencies"][0]
+    assert (rub["out_minor"], rub["transfers"]["out_minor"]) == (0, 50000) and live(db)[0].status == "categorized"
+
+
+def test_transfer_to_an_account_that_was_closed_stays_a_transfer(db, bank):
+    bank.ops[RS] = [spent("t", "500", receiver={"inn": OWN_INN, "acct": BOX})]
+    go(db, bank)
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == RS]
+    go(db, bank)
+    bank.ops[RS] = [spent("t", "500", receiver={"inn": OWN_INN})]  # счет получателя банк больше не назвал
+    go(db, bank)
+    assert live(db)[0].category_id is not None
+
+
+def test_transfer_seen_after_the_second_account_is_added(db, bank):
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == RS]
+    bank.ops[RS] = [spent("t", "500", receiver={"inn": OWN_INN, "acct": BOX})]
+    go(db, bank)
+    assert live(db)[0].category_id is None
+    bank.accounts.append({"accountNumber": BOX, "name": "Проект", "currency": "643"})
+    go(db, bank)
+    assert live(db)[0].status == "categorized"
+
+
+def test_choice_of_a_person_is_kept_and_the_contradiction_is_shown(db, bank, web, gw, monkeypatch):
+    bank.ops[RS] = [spent("t", "500"), spent("u", "600")]
+    go(db, bank)
+    db.execute(text("UPDATE app_user SET platform_role = 'client'"))
+    db.commit()
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    hosting = db.scalar(select(FinCategory).where(FinCategory.name == "Хостинг и домены")).id
+    row = next(t.id for t in live(db) if t.bank_ref == "t")
+
+    def label(category):
+        r = web.post("/api/admin/finance/transactions/label", headers=H,
+                     json={"ids": [str(row)], "category_id": category and str(category)})
+        assert r.status_code == 200
+        db.expire_all()
+
+    def shown():
+        r = web.get("/api/admin/finance/transactions?category_id=none").json()
+        return {i["bank_ref"]: i["needs_check"] for i in r["items"]}, r["unlabeled"]
+
+    label(hosting)
+    assert shown() == ({"u": False}, 1)
+    bank.ops[RS][0] = spent("t", "500", receiver={"inn": OWN_INN, "acct": BOX})
+    go(db, bank)
+    assert db.get(FinTransaction, row).category_id == hosting
+    assert shown() == ({"t": True, "u": False}, 2)
+    assert web.get("/api/admin/finance").json()["to_label"] == 2
+    go(db, bank)
+    label(None)  # человек снял статью: сами перевод не ставим
+    go(db, bank)
+    assert shown() == ({"t": False, "u": False}, 2) and db.get(FinTransaction, row).category_id is None
+
+
+def test_client_of_a_payment_is_not_dropped_by_new_details(db, bank):
+    [a] = owners(db, "A")
+    twins(db, bank, a, clocks=("22:05:00",), accts=("8",))
+    bank.ops[RS] = [{**bank.ops[RS][0], "payer": {"inn": OWN_INN, "acct": BOX}}]
+    go(db, bank)
+    [row] = live(db)
+    assert (row.client_id, row.category_id, row.needs_check) == (a, None, True)
+
+
+def test_rows_of_the_previous_release_are_checked_once(db, bank):
+    bank.ops[RS] = [spent("ok", "1", receiver={"inn": OWN_INN, "acct": BOX}), spent("plain", "2"),
+                    spent("bad", "3"), spent("cleared", "4", receiver={"inn": OWN_INN, "acct": BOX})]
+    go(db, bank)
+    transfer = db.scalar(select(FinCategory.id).where(FinCategory.direction == "transfer"))
+    db.execute(update(FinTransaction).values(category_auto=None, party_key="", bank_at=None))
+    db.execute(update(FinTransaction).where(FinTransaction.bank_ref == "bad").values(category_id=transfer))
+    db.execute(update(FinTransaction).where(FinTransaction.bank_ref == "cleared").values(category_id=None))
+    db.commit()
+    assert go(db, bank)["to_check"] == 1
+    assert go(db, bank)["to_check"] == 0
+    assert {t.bank_ref: (t.category_auto, t.needs_check, t.category_id) for t in live(db)} == {
+        "ok": (True, False, transfer), "plain": (True, False, None), "bad": (False, True, transfer),
+        "cleared": (False, False, None)}
+
+
+def test_new_encryption_key_does_not_look_like_new_details(db, bank, monkeypatch):
+    bank.ops[RS] = [spent("t", "500", receiver={"inn": OWN_INN, "acct": BOX})]
+    go(db, bank)
+    real = bank_sync.crypto.derive
+    monkeypatch.setattr(bank_sync.crypto, "derive", lambda label: real(label + "new"))
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == RS]
+    go(db, bank)
+    assert live(db)[0].status == "categorized"
+
+
+def test_receiver_that_was_not_named_for_a_while(db, bank):
+    for receiver in ({"inn": OWN_INN, "acct": BOX}, {"inn": OWN_INN}, {"inn": OWN_INN, "acct": CARD}):
+        bank.ops[RS] = [spent("t", "500", receiver=receiver)]
+        go(db, bank)
+    assert live(db)[0].category_id is None
+
+
+OTHER = "4080281000000000" + "5555"
+
+
+def another_company(db, bank, *numbers):
+    boss = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
+    bank.accounts = [{"accountNumber": n, "name": "Счет", "currency": "643"} for n in numbers]
+    for n in numbers:
+        bank.ops.setdefault(n, [])
+    return bank_income.set_token(db, boss, BANK_TOKEN, bank)
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_money_of_another_company_is_not_added(db, bank, removed):
+    bank.ops[RS], bank.ops[BOX] = [came("a", "100")], [came("b", "50")]
+    go(db, bank)
+    row = next(t for t in live(db) if t.bank_ref == "a")
+    row.note, kept = "разметила", row.id
+    db.commit()
+    choose(db, "1111")
+    go(db, bank, again=False)
+    if removed:
+        bank_income.remove(db, db.scalar(select(AppUser)))
+    bank.ops[OTHER] = [came("c", "200")]
+    another_company(db, bank, OTHER)
+    assert live(db) == []  # деньги прежней компании ушли из отчета сразу, а не со следующим чтением
+    go(db, bank, again=False)
+    go(db, bank)
+    assert totals(db) == (20000, True, True)
+    report = reports.dds(db, reports.parse_period(day(1)[:4]))
+    assert [a["name"] for a in report["accounts"]] == ["Счет, …5555"]
+    another_company(db, bank, RS)  # вернули прежний токен: история с разметкой на месте
+    go(db, bank, again=False)
+    assert totals(db)[0] == 10000 and db.get(FinTransaction, kept).note == "разметила"
+
+
+def test_closed_account_of_the_same_company_stays(db, bank):
+    bank.ops[RS], bank.ops[BOX] = [came("a", "100")], [came("b", "50")]
+    go(db, bank)
+    another_company(db, bank, RS, OTHER)  # счет БОКС закрыт, открыт новый: компания та же
+    go(db, bank, again=False)
+    assert {t.bank_ref for t in live(db)} == {"a", "b"} and account(db, BOX).hidden_at is None
+
+
+def test_account_listed_again_without_a_new_token(db, bank):
+    bank.ops[RS], bank.ops[OTHER] = [came("a", "100")], [came("c", "200")]
+    go(db, bank)
+    another_company(db, bank, OTHER)
+    go(db, bank, again=False)
+    bank.accounts.append({"accountNumber": RS, "name": "Основной", "currency": "643"})
+    go(db, bank)
+    go(db, bank)
+    assert {t.bank_ref for t in live(db)} == {"a", "c"} and account(db).hidden_at is None
+
+
+def test_marked_row_is_not_lost_next_to_an_unmarked_twin(db, bank):
+    """Две операции с временем и счетом непомеченной строки, рядом помеченная: клиент не пропадает молча."""
+    [a] = owners(db, "A")
+    ops = twins(db, bank, a, clocks=("22:05:00",), accts=("",))
+    bank.ops[RS] = [ops[0], {**ops[0], "operationId": "p", "operationDate": day(1, "22:55:00")}]
+    go(db, bank)
+    bank.ops[RS] = [{**bank.ops[RS][1], "operationId": n} for n in ("x", "y")]
+    go(db, bank)
+    assert sorted(map(str, whose(db).values())) == sorted(["None", str(a)])
+
+
+def test_same_company_after_the_token_was_removed(db, bank):
+    bank.ops[RS], bank.ops[BOX] = [came("a", "100")], [came("b", "50")]
+    go(db, bank)
+    bank_income.remove(db, db.scalar(select(AppUser)))
+    another_company(db, bank, RS, OTHER)  # счет БОКС за это время закрыли
+    go(db, bank, again=False)
+    assert {t.bank_ref for t in live(db)} == {"a", "b"} and account(db, BOX).hidden_at is None
+
+
+def test_typed_and_file_rows_survive_another_company(db, bank):
+    bank.ops[RS] = [came("a", "100")]
+    go(db, bank)
+    acc = account(db)
+    cash = FinAccount(name="Касса", kind="cash", currency="RUB", opening_balance_minor=0)
+    db.add(cash)
+    db.flush()
+    for where, manual, ref in ((acc.id, True, "руками"), (cash.id, False, "файл")):
+        db.add(FinTransaction(account_id=where, direction="out", amount_minor=5, currency="RUB", is_manual=manual,
+                              dedup_key=ref, bank_ref=ref, occurred_on=reports.today(), status="new"))
+    db.commit()
+    bank.calls.clear()
+    go(db, bank)
+    assert bank.since(RS) != ["2025-12-31T21:00:00Z"] or reports.today() < date(2026, 1, 12)
+    another_company(db, bank, OTHER)
+    go(db, bank, again=False)
+    assert {t.bank_ref for t in live(db)} == {"руками", "файл"}
+    db.expire_all()
+    assert db.get(FinAccount, cash.id).hidden_at is None and account(db).hidden_at is not None
+    actions = set(db.scalars(select(PlatformAuditLog.action)))
+    assert "finance.account_hide" in actions and "finance.account_show" not in actions
+
+
+def test_unmarked_deleted_row_does_not_compete_with_the_live_one(db, bank):
+    [a] = owners(db, "A")
+    ops = twins(db, bank, None, a, clocks=("00:00:00", "00:00:00"), accts=("8", "8"))
+    bank.ops[RS] = ops[1:]
+    go(db, bank)
+    bank.ops[RS] = [{**ops[1], "operationId": "x"}]
+    go(db, bank)
+    assert whose(db) == {"x": a}
+
+
+def test_cancelled_cost_does_not_make_twins_doubtful(db, bank):
+    [a] = owners(db, "A")
+    bank.ops[RS] = [spent("n0", operationDate=day(1, "00:00:00")), spent("n1", operationDate=day(1, "00:00:00"))]
+    go(db, bank)
+    tx = live(db)[0]
+    db.add(SiteCost(client_id=a, fin_transaction_id=tx.id, operation_hash="h", kind="work", voided_at=now(),
+                    occurred_on=tx.occurred_on, amount_minor=tx.amount_minor))
+    db.commit()
+    bank.ops[RS] = [{**o, "operationId": "new" + o["operationId"]} for o in bank.ops[RS]]
+    assert go(db, bank)["doubtful"] == 0
+
+
+@pytest.mark.parametrize("step", [0, 1, 2, 3])
+def test_company_changed_at_any_step_of_the_pass(db, bank, monkeypatch, step):
+    bank.ops[RS], bank.ops[OTHER] = [came("a", "100")], [came("c", "200")]
+    go(db, bank)
+    real, seen = bank_sync._same, []
+
+    def then_change(*args, **kw):
+        if len(seen) == step:
+            with session_factory()() as other:
+                another_company(other, bank, OTHER)
+        seen.append(1)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(bank_sync, "_same", then_change)
+    go(db, bank)
+    monkeypatch.setattr(bank_sync, "_same", real)
+    go(db, bank)
+    go(db, bank)
+    assert [t.bank_ref for t in live(db)] == ["c"] and account(db).hidden_at is not None
+
+
+@pytest.mark.parametrize("where", ["_bank_accounts", "_reconcile"])
+def test_company_cannot_change_between_the_check_and_the_write(db, bank, monkeypatch, where):
+    bank.ops[RS] = [came("a", "100")]
+    go(db, bank)
+    real, blocked = getattr(bank_sync, where), []
+
+    def probe(*args, **kw):
+        with session_factory()() as other:
+            other.execute(text("SET lock_timeout = '100ms'"))
+            try:
+                other.execute(text("UPDATE bank_feed SET ledger_at = NULL"))
+            except OperationalError:
+                blocked.append(1)
+            else:
+                blocked.append(0)
+            other.rollback()
+        return real(*args, **kw)
+
+    monkeypatch.setattr(bank_sync, where, probe)
+    go(db, bank)
+    assert blocked and all(blocked)

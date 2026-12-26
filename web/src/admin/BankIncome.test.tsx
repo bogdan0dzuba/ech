@@ -81,6 +81,15 @@ describe("админка: приходы на счет", () => {
     expect(screen.getByText(/операция \{sum:number\}/)).toBeTruthy();
   });
 
+  it("счета другой компании: видно, что чат надо подключить заново", async () => {
+    const answer = { ...saved, linked: false, chat_dropped: true };
+    await show({ setBankToken: async () => normalizeBankIncome(answer) });
+    await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "t.token-0123456789-abc");
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
+    await screen.findByText(/счета другой компании/);
+    expect(normalizeBankIncome({ ...answer, chat_dropped: false }).chat_dropped).toBeUndefined();
+  });
+
   it("непонятный ответ и сертификат банка названы по-разному", async () => {
     const setBankToken = vi.fn().mockRejectedValueOnce(new ApiRequestError("bank_tls", 502)).mockRejectedValueOnce(new ApiRequestError("bank_bad_answer", 502, { shape: "счета {x:number}" }));
     await show({ setBankToken });

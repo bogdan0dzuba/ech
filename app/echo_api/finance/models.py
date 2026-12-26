@@ -6,6 +6,7 @@
 import uuid
 from datetime import date, datetime
 
+import sqlalchemy as sa
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -142,6 +143,13 @@ class FinTransaction(Base):
     dedup_key: Mapped[str] = mapped_column(String(64))
     deleted_at: Mapped[datetime | None] = _ts(nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
+    # для сверки с банком (finance.bank_sync, миграция 0145): точное время, если банк его назвал, и HMAC счета второй
+    # стороны. category_auto: статью (или ее отсутствие) поставили мы, а не человек; NULL: строка прежней версии
+    bank_at: Mapped[datetime | None] = _ts(nullable=True)
+    party_key: Mapped[str] = mapped_column(String(24), default="", server_default="")
+    category_auto: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # банк исправил реквизиты, и статья человека им противоречит: снимает новая разметка
+    needs_check: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa.false())
     # валюта операции может отличаться от валюты счета: показывается отдельной строкой, пересчета нет (раздел 4)
 
     @validates("amount_minor")

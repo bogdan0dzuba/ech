@@ -339,7 +339,7 @@ def test_same_id_with_other_amount_is_not_swallowed(db, tg, bank, feed):
     go(db, tg, bank)
     bank.ops[RS] = [op("same", "1.00"), op("same", "2.00"), op("twice"), op("twice")]
     counts = go(db, tg, bank)
-    assert (counts["unclear"], counts["sent"]) == (1, 2)
+    assert (counts["unclear"], counts["sent"]) == (1, 1)  # какая сумма у same верна, неизвестно: не пишем ни одну
 
 
 @pytest.mark.parametrize("error, code", [(ssl.SSLCertVerificationError(), "tls"),
@@ -1452,3 +1452,93 @@ def test_bot_stays_in_the_group_of_incomes_when_a_client_is_deleted(db, tg, bank
     link_group(db, feed, thread=77)
     assert tg_channel.used_by_others(db, client.id, SUPER)
     assert not tg_channel.used_by_others(db, client.id, str(SUPER - 1))
+
+
+# ---------- вторая проверка Codex (Issue #137): чужая группа и спорная сумма ----------
+OTHER = "4080281000000000" + "5555"
+
+
+def other_company(db, bank, feed):
+    bank.accounts = [{"accountNumber": OTHER, "name": "Другая", "currency": "643"}]
+    bank.ops[OTHER] = []
+    return bank_income.set_token(db, feed, BANK_TOKEN, bank)
+
+
+def test_another_company_does_not_inherit_the_chat_and_the_payer(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank_income.set_show_payer(db, feed, True)
+    code, _ = bank_income.issue(db, feed)
+    view = other_company(db, bank, feed)
+    assert (view["linked"], view["show_payer"], view["code_pending"], view["chat_dropped"]) == (
+        False, False, False, True)
+    assert [a["last4"] for a in view["accounts"]] == ["5555"]  # счета прежней компании не «пропали»
+    bank.ops[OTHER] = [op("secret")]
+    go(db, tg, bank)
+    assert texts(tg) == []
+    assert not bank_income.redeem(db, code, 777, "private")  # прежняя ссылка не подключает
+    code, _ = bank_income.issue(db, feed)
+    assert bank_income.redeem(db, code, 777, "private")
+    db.commit()
+    go(db, tg, bank)
+    bank.ops[OTHER].append(op("new", "7.00"))
+    go(db, tg, bank)
+    assert [t.splitlines()[0] for t in texts(tg)][-1] == "Приход: 7,00 ₽"
+
+
+def test_token_of_the_same_company_keeps_the_chat(db, tg, bank, feed):
+    bank_income.set_show_payer(db, feed, True)
+    bank.accounts = [bank.accounts[0], {"accountNumber": OTHER, "name": "Новый", "currency": "643"}]
+    bank.ops[OTHER] = []
+    view = bank_income.set_token(db, feed, BANK_TOKEN, bank)
+    assert view["linked"] and view["show_payer"] and not view["chat_dropped"]
+
+
+def test_disputed_sum_is_not_told_and_the_right_one_comes_later(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("x", "10"), op("x", "20")]
+    assert go(db, tg, bank)["unclear"] == 1
+    assert texts(tg) == [bank_income.TEXT_UNCLEAR]
+    go(db, tg, bank)
+    del bank.ops[RS][0]
+    go(db, tg, bank)
+    go(db, tg, bank)
+    assert [t.splitlines()[0] for t in texts(tg)[1:]] == ["Приход: 20,00 ₽"]
+    assert bank_income.view(db)["error"] is None
+
+
+def test_sum_already_told_is_corrected_once(db, tg, bank, feed):
+    go(db, tg, bank)
+    when = {"operationDate": ago(seconds=1)}
+
+    def firsts(amount):
+        bank.ops[RS] = [op("x", amount, **when)]
+        go(db, tg, bank)
+        go(db, tg, bank)
+        return [t.splitlines()[0] for t in texts(tg)]
+
+    assert firsts("10") == ["Приход: 10,00 ₽"]
+    assert firsts("20")[1:] == ["Уточнение: банк исправил сумму прихода, о котором мы писали. Верная сумма: 20,00 ₽"]
+    assert firsts("10")[2:] == ["Уточнение: банк исправил сумму прихода, о котором мы писали. Верная сумма: 10,00 ₽"]
+    assert len(firsts("10.00")) == 3
+
+
+def test_correction_of_an_income_from_before_the_link_is_silent(db, tg, bank, feed):
+    when = {"operationDate": ago(minutes=9)}
+    bank.ops[RS] = [op("x", "10", **when)]
+    go(db, tg, bank)
+    go(db, tg, bank)
+    bank.ops[RS] = [op("x", "20", **when)]
+    go(db, tg, bank)
+    assert texts(tg) == []
+
+
+def test_correction_that_did_not_reach_telegram_is_repeated(db, tg, bank, feed):
+    go(db, tg, bank)
+    when = {"operationDate": ago(seconds=1)}
+    bank.ops[RS] = [op("x", "10", **when)]
+    go(db, tg, bank)
+    bank.ops[RS] = [op("x", "20", **when)]
+    tg.on("sendMessage", fail(500, "x"))
+    go(db, tg, bank)
+    go(db, tg, bank)
+    assert texts(tg)[-1].startswith("Уточнение")

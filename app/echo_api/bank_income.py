@@ -15,6 +15,10 @@
   сообщение о деньгах лучше пропавшего;
 - имя плательщика и назначение (персональные данные, Telegram зарубежный) только при включенном show_payer;
 - отказ банка виден на экране и один раз приходит в чат;
+- у одного номера две суммы: не пишем ни одну, пока банк не оставит верную. Изменил сумму, о которой мы уже написали:
+  присылаем уточнение;
+- токен другой компании (ни одного прежнего счета): чат, код и показ плательщика сбрасываются, получателя подтверждают
+  заново;
 - тему удалили или закрыли: привязка остается, приходы ждут, пока тему не укажут заново.
 """
 import hashlib
@@ -52,6 +56,7 @@ CHECK_DEADLINE = 40.0  # секунд на проверку токена при 
 DEADLINE = 90.0  # секунд на весь проход: сводки клиентам идут в том же запуске
 MAX_MESSAGES = 20
 MAX_SHAPE = 1500
+MAX_FIXES = 5  # столько уточнений суммы одного прихода помним
 ACCOUNT_ERRORS = ("refused", "bad_answer")  # беда одного счета: остальные читаем
 MSK = timezone(timedelta(hours=3))
 
@@ -210,7 +215,10 @@ def _readable(api: BankApi, accounts: list[Account],
 
 
 def set_token(db: Session, actor, raw: str, transport=None) -> dict:
-    """Проверить токен списком счетов и записать зашифрованным. Замена токена привязку и начало отсчета не меняет."""
+    """Проверить токен списком счетов и записать зашифрованным. Замена токена привязку и начало отсчета не меняет, пока
+    компания та же (_foreign)."""
+    from echo_api.finance import bank_sync
+
     token = raw.strip()
     if not TOKEN_RE.fullmatch(token):
         raise FeedError("bad_token")
@@ -231,9 +239,17 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
         row = BankFeed(name=NAME)
         db.add(row)
     row.token_enc, row.token_hint = crypto.encrypt(token, *AAD), token[-4:]
-    if _foreign(row, accounts):  # выбор могли поменять, пока ждали банк: лишнего не стираем
-        row.only = None
-    read = {a["key"]: a for a in row.accounts or [] if a.get("read_at") and is_picked(row.only, a["key"])}
+    foreign, dropped = _foreign(row, accounts), False  # выбор могли поменять, пока ждали банк: лишнего не стираем
+    if foreign:  # прежний круг людей чужих сумм и плательщиков видеть не должен
+        dropped = row.tg_chat_id is not None
+        row.only, row.show_payer, row.code_sha256, row.code_expires_at = None, False, None, None
+        row.tg_chat_id = row.tg_thread_id = row.linked_at = row.linked_by = None
+        if dropped:
+            _audit(db, actor, "bank_feed.unlinked", other_company=True)
+        db.flush()
+        bank_sync.detach(db, {account_key(a) for a in accounts})
+    read = {a["key"]: a for a in row.accounts or []
+            if not foreign and a.get("read_at") and is_picked(row.only, a["key"])}
     briefs = [_brief(a, error, read.pop(account_key(a), {}).get("read_at")) for a, error in errors]
     row.accounts = briefs + _missing(read)  # счет забыли отметить при выпуске токена: проход скажет об этом в чат
     row.error, row.told = None, None
@@ -241,7 +257,7 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
     _touch(row, actor)
     _audit(db, actor, "bank_feed.token", accounts=len(errors))
     db.commit()
-    return {**view(db), "checked": checked}
+    return {**view(db), "checked": checked, "chat_dropped": dropped}
 
 
 def _foreign(row: BankFeed, accounts: list[Account]) -> bool:
@@ -398,11 +414,13 @@ def money(amount: Decimal, currency: str) -> str:
     return whole + (" ₽" if currency in ("643", "810", "RUB", "") else " (валюта %s)" % currency[:3])
 
 
-def message(account: Account, income: Income, show_payer: bool) -> str:
+def message(account: Account, income: Income, show_payer: bool, fixed: bool = False) -> str:
+    """fixed: о приходе уже писали, но банк изменил сумму."""
     from echo_api.notify.digest import clean
 
     brief = _brief(account)
-    lines = ["Приход: " + money(income.amount, account.currency), "Счет: %s, …%s" % (brief["name"], brief["last4"])]
+    head = "Уточнение: банк исправил сумму прихода, о котором мы писали. Верная сумма: " if fixed else "Приход: "
+    lines = [head + money(income.amount, account.currency), "Счет: %s, …%s" % (brief["name"], brief["last4"])]
     if income.at is not None:
         local = income.at.astimezone(MSK)
         lines.append(local.strftime("%d.%m.%Y %H:%M") if income.has_time else income.at.strftime("%d.%m.%Y"))
@@ -507,16 +525,17 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
         return _failed(db, telegram, chat, sealed, e.code, counts)
 
     briefs += _missing(before)
-    fresh, repeated = _plan(db, incomes)
+    fresh, repeated, fixes = _plan(db, incomes)
     _remember(db, repeated, moment)
-    old = [marks for marks, (_, income) in fresh if _before(income.at, income.has_time, since_at)]
-    _remember(db, [mark for marks in old for mark in marks], moment)
-    counts["baseline"] += len(old)
-    fresh = [(marks, pair) for marks, pair in fresh if marks not in old]
+    old = [x for x in fresh + fixes if _before(x[1][1].at, x[1][1].has_time, since_at)]
+    _remember(db, [mark for marks, _ in old for mark in marks], moment)
+    counts["baseline"] += sum(x in fresh for x in old)
+    queue = [(marks, pair, False) for marks, pair in fresh if (marks, pair) not in old]
+    queue += [(marks, pair, True) for marks, pair in fixes if (marks, pair) not in old]
     db.execute(delete(BankIncomeSeen).where(BankIncomeSeen.seen_at < moment - KEEP_SEEN))
     db.commit()
     complete, error = True, None
-    for marks, (account, income) in fresh:
+    for marks, (account, income), fixed in queue:
         if counts["sent"] >= MAX_MESSAGES or time.monotonic() > deadline or not _current(db, sealed, chat):
             complete = False
             break
@@ -526,9 +545,9 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
             complete = False
             break
         show_payer = choice.show_payer
-        reply = send(telegram, chat, message(account, income, show_payer))
+        reply = send(telegram, chat, message(account, income, show_payer, fixed))
         if reply.kind == REJECTED and reply.code == 400 and show_payer:  # дело может быть в чужом тексте
-            reply = send(telegram, chat, message(account, income, False))
+            reply = send(telegram, chat, message(account, income, False, fixed))
         if reply.kind != OK:
             counts["tg_rejected" if reply.kind == REJECTED else "tg_retry"] += 1
             if reply.migrate_to_chat_id is not None:  # весть о новом id группы не дошла через webhook
@@ -575,12 +594,16 @@ def _alike(account: Account, income: Income) -> Optional[str]:
                        income.payer, income.purpose])
 
 
-def _plan(db: Session, incomes: list) -> tuple[list[tuple[list, tuple]], list]:
-    """Что прислать, вместе с отметками, и отметки уже показанного, которых не хватает.
+def _plan(db: Session, incomes: list) -> tuple[list[tuple[list, tuple]], list, list[tuple[list, tuple]]]:
+    """Что прислать, вместе с отметками, отметки уже показанного, которых не хватает, и уточнения сумм.
 
     Одинаковые по содержанию операции считаем: показали k, в выписке n, значит новых n - k. Поэтому смена номера не дает
     второго сообщения, а два настоящих одинаковых платежа дают два. Отметка содержания это HMAC: сумму и имя из sha256
-    можно подобрать. Сменился ключ шифрования: отметки содержания пишутся заново по номерам операций."""
+    можно подобрать. Сменился ключ шифрования: отметки содержания пишутся заново по номерам операций.
+
+    Сумму показанной операции помним отдельно, по версиям: «версия n была» и «версия n с такой суммой». Последняя
+    известная версия с другой суммой: банк ее исправил, пишем уточнение. Версий нет (прежний выпуск, новый ключ,
+    сменился номер): запоминаем нынешнюю молча."""
     pairs = {_mark(a, x): (a, x) for a, x in incomes}
     groups: dict[str, list] = {}
     for mark, (account, income) in pairs.items():
@@ -588,7 +611,13 @@ def _plan(db: Session, incomes: list) -> tuple[list[tuple[list, tuple]], list]:
     key = crypto.derive("bank-income")
     places = {alike: [hmac.new(key, f"{alike}|{i}".encode(), hashlib.sha256).digest() for i in range(len(marks))]
               for alike, marks in groups.items()}
-    wanted = [*pairs, *(p for found in places.values() for p in found)]
+    def version(mark: bytes, n: int, amount: str = "") -> bytes:
+        return hmac.new(key, f"сумма|{mark.hex()}|{n}|{amount}".encode(), hashlib.sha256).digest()
+
+    sums = {m: [(version(m, n), version(m, n, str(x.amount.normalize()))) for n in range(MAX_FIXES)]
+            for m, (_, x) in pairs.items()}
+    wanted = [*pairs, *(p for found in places.values() for p in found),
+              *(v for found in sums.values() for both in found for v in both)]
     known = set(db.scalars(select(BankIncomeSeen.op_sha256).where(BankIncomeSeen.op_sha256.in_(wanted))))
     show: dict[bytes, list] = {}
     repeated: list[bytes] = []
@@ -599,7 +628,14 @@ def _plan(db: Session, incomes: list) -> tuple[list[tuple[list, tuple]], list]:
         renamed = shown - old
         repeated += [m for m in new[:renamed] + places[alike][:shown] if m not in known]
         show |= {m: [m, places[alike][shown + i]] for i, m in enumerate(new[renamed:])}
-    return [(show[m], pair) for m, pair in pairs.items() if m in show], repeated
+    fixes: list[tuple[list, tuple]] = []
+    for mark, found in sums.items():
+        last = max((n for n, (was, _) in enumerate(found) if was in known), default=-1)
+        if last < 0:
+            (show[mark] if mark in show else repeated).extend(found[0])
+        elif found[last][1] not in known and last + 1 < MAX_FIXES:
+            fixes.append(([*found[last + 1]], pairs[mark]))
+    return [(show[m], pair) for m, pair in pairs.items() if m in show], repeated, fixes
 
 
 def _remember(db: Session, marks: list, moment: datetime) -> None:

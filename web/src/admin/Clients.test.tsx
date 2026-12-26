@@ -775,6 +775,7 @@ describe("Клиенты: действия в карточке", () => {
     openCard(row(), none, done);
     await waitFor(() => expect(none.getDomainMove).toHaveBeenCalled());
     expect(await screen.findByText("Все шаги пройдены.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Повторить проверку перехода/ })).toBeNull();
   });
 
   it("новая карточка перехода: пока исходная есть, управляют из нее; сбой источника не соседствует с «все хорошо»", async () => {
@@ -785,8 +786,10 @@ describe("Клиенты: действия в карточке", () => {
     expect(getDomainMove).not.toHaveBeenCalled();
     unmount();
     const done = { done: 1, total: 1, steps: [{ key: "site", title: "Сайт добавлен", state: "done", who: null, text: "", after: [] }], articles: {}, pubs: {} };
-    openCard(row({ summary: summary("7") }), {}, { progress: done, problems: [{ where: "metrika", reason: "refresh_rejected" }] });
+    // и вместе с незакрытым делом: без зеленой метки те же слова остались бы обычным текстом
+    openCard(row({ summary: summary("7", { gaps: [{ code: "review_articles", who: "me", count: 2 }] }) }), {}, { progress: done, problems: [{ where: "metrika", reason: "refresh_rejected" }] });
     expect(await screen.findByRole("list", { name: "Где проблема" })).toBeTruthy();
+    expect(screen.getByText("2 статьи на согласовании")).toBeTruthy();
     expect(screen.queryByText("Все работает")).toBeNull();
     expect(screen.queryByText("Все шаги пройдены.")).toBeNull();
   });

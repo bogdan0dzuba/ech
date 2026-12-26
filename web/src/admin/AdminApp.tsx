@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
-import { adminStartPath, staffStartPath, useMe } from "../auth/session";
+import { useMe } from "../auth/session";
+import { adminStartPath, staffStartPath } from "../startPage";
 import { canEditTariffs, hasSection } from "../roles";
 import { visibleAdminItems } from "../screens/Layout";
 import { InTabs, PageHead } from "../ui/kit";

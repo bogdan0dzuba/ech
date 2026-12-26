@@ -1,6 +1,6 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Engine, Me } from "../api/types";
@@ -21,6 +21,10 @@ const emailMe: Me = { ...me("client"), user: { id: "u", display_name: "Иван 
 
 function Where() {
   return <span data-testid="where">{useLocation().pathname}</span>;
+}
+function Address() {
+  const { pathname, search } = useLocation();
+  return <span data-testid="at">{pathname + search}</span>;
 }
 const ADMIN_GROUP = "Система";
 
@@ -472,7 +476,7 @@ describe("меню клиента: подписи и пункты", () => {
     const sidebar = within(document.querySelector(".v10-sidebar") as HTMLElement);
     expect(sidebar.getByRole("link", { name: /на главную/ }).getAttribute("href")).toBe("/admin/clients");
     const header = within(document.querySelector(".v10-header") as HTMLElement);
-    expect(header.getByRole("link", { name: /Клиенты.*ВентПром/ }).getAttribute("href")).toBe("/admin/clients");
+    expect(header.getByRole("link", { name: /В кабинет.*ВентПром/ }).getAttribute("href")).toBe("/overview");
     // сайты стоят на экране «Клиенты»: второго пункта для них нет
     expect(screen.queryByRole("link", { name: /Мои сайты/ })).toBeNull();
   });
@@ -492,6 +496,75 @@ describe("меню клиента: подписи и пункты", () => {
   it("в кабинете выбор сайта стоит над содержимым", async () => {
     await show("admin", ["clients"], undefined, "/overview");
     expect(screen.getByRole("button", { name: /Сменить сайт/ }).closest(".v10-project-bar")).toBeTruthy();
+  });
+
+  describe("«В кабинет» и «В управление» возвращают туда, где человек был (Issue #1671)", () => {
+    const go = (name: RegExp | string) => userEvent.click(screen.getByRole("link", { name }));
+    const at = () => screen.getByTestId("at").textContent;
+    const site = { url: "https://ventprom.example", engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } as Me["site"];
+    function Go({ to }: { to: string }) {
+      const navigate = useNavigate();
+      return <button onClick={() => navigate(to)}>{to}</button>;
+    }
+    async function open(who: Me, start: string, ...links: string[]) {
+      render(
+        <ApiProvider api={{ me: vi.fn().mockResolvedValue(who) } as unknown as Api}>
+          <SessionProvider><MemoryRouter initialEntries={[start]}><Routes><Route element={<RequireAuth />}><Route element={<Layout />}>
+            <Route path="*" element={<><Address />{links.map((to) => <Go key={to} to={to} />)}</>} />
+          </Route></Route></Routes></MemoryRouter></SessionProvider>
+        </ApiProvider>,
+      );
+      await screen.findByTestId("at");
+    }
+    const staff = (id: string, over: Partial<Me> = {}): Me => ({ ...me("admin", ["clients"]), user: { ...me("admin").user, id }, site, ...over });
+    const press = (name: string) => userEvent.click(screen.getByRole("button", { name }));
+
+    it("вкладка кабинета, поиск и отборы управления сохраняются", async () => {
+      await open(staff("a"), "/admin/clients?tab=stalls&q=vent", "/admin/leads", "/analytics?tab=pages", "/help", "/sites?add=1", "/admin/finance/payments/c2?pay=1&from=invite");
+      expect(screen.getByRole("link", { name: /В кабинет.*ventprom\.example/ }).getAttribute("href")).toBe("/overview");
+      await press("/analytics?tab=pages");
+      await go("В управление");
+      expect(at()).toBe("/admin/clients?tab=stalls&q=vent");
+      await press("/admin/leads");
+      await go(/В кабинет/);
+      expect(at()).toBe("/analytics?tab=pages");
+      // справка это не вкладка кабинета, форма добавления не открывается второй раз
+      await press("/help");
+      await press("/sites?add=1");
+      expect(screen.getByRole("link", { name: /В кабинет/ }).getAttribute("href")).toBe("/analytics?tab=pages");
+      await press("/analytics?tab=pages");
+      expect(screen.getByRole("link", { name: "В управление" }).getAttribute("href")).toBe("/sites");
+      await press("/admin/finance/payments/c2?pay=1&from=invite");
+      await press("/analytics?tab=pages");
+      expect(screen.getByRole("link", { name: "В управление" }).getAttribute("href")).toBe("/admin/finance/payments/c2?from=invite");
+    });
+
+    it("у другого сайта и у другого человека чужое место не подставляется", async () => {
+      await open(staff("b"), "/articles", "/admin/leads");
+      await press("/admin/leads");
+      expect(screen.getByRole("link", { name: /В кабинет/ }).getAttribute("href")).toBe("/articles");
+      cleanup();
+      await open(staff("b", { client: { id: "other", name: "Другой", slug: "o" } }), "/admin/clients");
+      expect(screen.getByRole("link", { name: /В кабинет/ }).getAttribute("href")).toBe("/overview");
+      cleanup();
+      await open(staff("b"), "/admin/leads", "/overview");
+      cleanup();
+      await open(staff("c"), "/overview");
+      expect(screen.getByRole("link", { name: "В управление" }).getAttribute("href")).toBe("/admin/clients");
+    });
+
+    it("свой пустой проект сотрудника кабинетом не считается", async () => {
+      const empty = staff("d", { site: null, projects: [{ id: "c", name: "Иван", slug: "v", role: "owner", site_url: null, current: true }] });
+      await open(empty, "/admin/clients");
+      expect(screen.queryByRole("link", { name: /В кабинет/ })).toBeNull();
+    });
+
+    it("логотип управления ведет на выбранную стартовую страницу; в меню аккаунта есть ее настройка", async () => {
+      await open(staff("e", { start_page: "clients" }), "/admin/leads");
+      expect(screen.getAllByRole("link", { name: /на главную/ }).map((x) => x.getAttribute("href"))).toEqual(["/", "/"]);
+      await userEvent.click(screen.getAllByRole("button", { name: /Иван Петров/ })[0]);
+      expect(screen.getByRole("menuitem", { name: "Стартовая страница" }).getAttribute("href")).toBe("/settings#start-page");
+    });
   });
 
   it("обзор сайта активен по адресу /overview, возврат один, «В управление»", async () => {

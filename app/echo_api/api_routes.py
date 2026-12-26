@@ -294,6 +294,8 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         else projects.listing(db, cur.user, cur.client.id),
         "platform_role": cur.user.platform_role,
         "admin_sections": access.sections_of(db, cur.user),  # разделы админки (решение 52); клиенту []
+        # выбор стартовой страницы (Issue #1671): прав не дает, закрытый раздел кабинет по нему не откроет
+        "start_page": None if cur.support is not None or cur.user.platform_role == "client" else cur.user.start_page,
         # второй фактор админа (Issue #64, решение 93): null у клиента, off (не подключен, вход без кода), verify, ok
         "admin_mfa": mfa_state,
         "membership_role": "member" if cur.outsider else cur.role,

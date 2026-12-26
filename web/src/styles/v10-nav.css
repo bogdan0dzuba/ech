@@ -27,6 +27,12 @@
 .v10-project { display: grid; gap: 5px; min-width: 0; }
 /* Выбор сайта под логотипом в узкой боковой панели */
 .v10-sidebar .proj-wrap { min-width: 0; }
+/* Имя сотрудника и отборы друг под другом: в ширину панели рядом они не читаются */
+.v10-sidebar .proj-tools { flex-direction: column; }
+.v10-sidebar .proj-tools select { flex: none; }
+.v10-sidebar .pop button.proj-item { position: relative; flex-direction: column; align-items: flex-start; gap: 1px; padding: 8px 10px; }
+.v10-sidebar .proj-item > [aria-hidden] { position: absolute; right: 6px; bottom: 8px; }
+.v10-sidebar .proj-lead { max-width: 100%; margin: 0; padding-right: 14px; text-align: left; font-size: 12px; }
 .v10-sidebar .proj-btn { grid-template-columns: minmax(0, 1fr); }
 .v10-sidebar .proj-btn > :not(.proj-caret) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .v10-site-link {
@@ -176,7 +182,7 @@
 .v10-header-actions { flex-wrap: wrap; min-width: 0; margin-left: auto; }
 .v10-project-bar .proj-wrap { min-width: 0; max-width: min(380px, 100%); }
 .v10-project-bar .proj-btn b { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.v10-project-bar .proj-pop { width: min(340px, 90vw); }
+.v10-project-bar .proj-pop { width: min(420px, 90vw); }
 @media (max-width: 620px) {
   .v10-project-bar { position: relative; }
   .v10-project-bar .proj-wrap { position: static; }

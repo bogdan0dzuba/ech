@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
-import { adminStartPath, isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
+import { isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
 import { beginConnect, beginGoogleConnect } from "../auth/login";
 import { hasSection, isTeam } from "../roles";
 import { loadRest, needed } from "../screenLoad";
@@ -18,6 +18,9 @@ import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
 import { useTrackMoves } from "./lastMove";
 import { ProjectSwitcher, viewedSite } from "./ProjectSwitcher";
+import { adminStartPath, choosesStart, chosenStart } from "../startPage";
+import { manageBack, siteBack, useLastPlace } from "./lastPlace";
+import { emptyOwn } from "./siteSearch";
 import { currentPromotion } from "./home/PromotionHome";
 import { SiteOffBanner } from "./SiteOff";
 import { CrashGuard } from "../ui/CrashGuard";
@@ -44,6 +47,7 @@ const I = (d: string) => (
 );
 export const ICONS = {
   overview: I("M3 12h4l3-8 4 16 3-8h4"),
+  back: I("M19 12H5M11 6l-6 6 6 6"),
   plug: I("M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0V8zM12 18v4"),
   brief: I("M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6zM14 3v6h6M8 13h8M8 17h5"),
   blog: I("M4 4h16v16H4zM8 9h8M8 13h8M8 17h5"),
@@ -311,6 +315,10 @@ function AccountMenu({ onNavigate, onSignOut, tools = false }: { onNavigate?: ()
             {ICONS.bell}
             Уведомления
           </Link>
+          {choosesStart(me) && <Link to="/settings#start-page" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
+            {ICONS.overview}
+            Стартовая страница
+          </Link>}
           {work.length > 0 && <div role="group" aria-label="Работа по сайту">
             <hr />
             {work.map((item) => <Link key={item.to} to={item.to} role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>{item.icon}{item.label}</Link>)}
@@ -441,6 +449,8 @@ export default function Layout() {
   const admin = isAdmin(me.platform_role) && !me.support;
   const inAdmin = loc.pathname.startsWith("/admin");
   const adminHome = adminStartPath(me) ?? "/admin/security";
+  // логотип ведет на стартовую страницу: выбранную человеком открывает корневой адрес
+  const logoHome = chosenStart(me) ? "/" : adminHome;
   // У сотрудника с разделом «Клиенты» его сайты стоят на этом же экране, отдельного пункта для них нет (Issue #1206)
   const oneList = admin && hasSection(me, "clients");
   const sites = oneList ? { to: "/admin/clients", label: "Клиенты" } : { to: "/sites", label: "Мои сайты" };
@@ -449,8 +459,12 @@ export default function Layout() {
   const selected = viewedSite(me);
   // Боковое меню только в управлении; в кабинете сайта сотрудник видит тот же экран, что клиент (решение 1666)
   const manage = admin && (inAdmin || loc.pathname === "/sites" || !hasProject);
+  useLastPlace(me, !admin ? null : manage ? "manage" : "site");
+  const current = me.projects?.find((p) => p.id === me.client?.id);
+  // свой пустой проект сотрудника кабинетом не считается: возвращаться некуда
+  const cabinet = manage && hasProject && !(current && emptyOwn(me, current));
   const promotion = !hasProject || inAdmin || manage || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
-  const lead = me.projects?.find((p) => p.id === me.client?.id)?.lead;
+  const lead = current?.lead;
   const closeMenu = () => setMenu(false);
   const sideSwitcher = manage && wide && hasProject;
   const siteUrl = readableSite(selected.url) ?? "сайт не указан";
@@ -473,11 +487,12 @@ export default function Layout() {
   return (
     <div className={`v10-shell${manage ? " v10-managed" : ""}`}>
       {manage && <aside className="v10-sidebar">
-        <V10Logo to={adminHome} />
+        <V10Logo to={logoHome} />
         {hasProject && <div className="v10-project">
           {!oneList && <Link to="/sites" className={loc.pathname === "/sites" ? "v10-site-link active" : "v10-site-link"}>
             {ICONS.overview}Мои сайты
           </Link>}
+          {sideSwitcher && cabinet && <Link to={siteBack(me)} className="v10-site-link" aria-label={`В кабинет ${selected.url ? siteUrl : selected.name}`}>{ICONS.back}В кабинет</Link>}
           {sideSwitcher && <ProjectSwitcher />}
         </div>}
         <AdminNav />
@@ -491,13 +506,13 @@ export default function Layout() {
           <div className="v10-brand">
             {manage && <button ref={menuButton} type="button" className="v10-burger" onClick={() => setMenu(true)} aria-label="Открыть меню" aria-haspopup="dialog">{ICONS.more}</button>}
             {!manage && <V10Logo to={siteOverviewPath(me)} />}
-            {manage && <span className="v10-mobile-logo"><V10Logo to={adminHome} /></span>}
+            {manage && <span className="v10-mobile-logo"><V10Logo to={logoHome} /></span>}
           </div>
           {!manage && !inAdmin && hasProject && <ClientNav />}
           <div className="v10-header-actions">
-            {/* На широком экране «Мои сайты» уже в боковой панели. Вторая кнопка вытесняла «Настройки» из меню. */}
-            {manage && hasProject && !sideSwitcher && <Link className="btn sm v10-sites-button" to={sites.to}>
-              <span>{sites.label}<small>{selected.url ? siteUrl : selected.name}</small></span>
+            {/* На широком экране возврат стоит в боковой панели над выбором сайта. */}
+            {cabinet && !sideSwitcher && <Link className="btn sm v10-sites-button" to={siteBack(me)}>
+              <span>В кабинет<small>{selected.url ? siteUrl : selected.name}</small></span>
             </Link>}
             {IS_MOCK && inAdmin && <DemoTag label="Демо-режим: данные вымышленные" />}
             {help}
@@ -506,7 +521,7 @@ export default function Layout() {
         </header>
         <div className="content">
           {!manage && !inAdmin && hasProject && <div className="v10-project-bar">
-            {me.support ? <span>Сайт клиента</span> : admin ? <Link className="btn primary v10-to-manage" to={adminHome}>В управление</Link> : <Link to={sites.to}>{sites.label}</Link>}<ProjectSwitcher />
+            {me.support ? <span>Сайт клиента</span> : admin ? <Link className="btn primary v10-to-manage" to={manageBack(me, adminHome)}>В управление</Link> : <Link to={sites.to}>{sites.label}</Link>}<ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}
             <>
@@ -559,7 +574,7 @@ export default function Layout() {
         <div className="v10-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) dismissMenu(); }}>
           <div ref={drawer} className="v10-drawer" role="dialog" aria-modal="true" aria-label="Меню кабинета"
             onKeyDown={onDrawerKeyDown}>
-            <div className="v10-drawer-head"><V10Logo to={adminHome} /><button className="btn sm" onClick={dismissMenu} autoFocus>Закрыть</button></div>
+            <div className="v10-drawer-head"><V10Logo to={logoHome} /><button className="btn sm" onClick={dismissMenu} autoFocus>Закрыть</button></div>
             {hasProject && <div className="v10-project">
               {!oneList && <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}Мои сайты</Link>}
               <ProjectSwitcher onNavigate={closeMenu} />

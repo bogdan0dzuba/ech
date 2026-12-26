@@ -536,6 +536,7 @@ export function normalizeMe(raw: unknown): Me {
     google_capabilities: normalizeGoogleCapabilities(r.google_capabilities),
     // Нет поля или не список = разделов нет. Для super_admin ничего не придумываем: меню решает роль.
     admin_sections: stringList(r.admin_sections),
+    start_page: typeof r.start_page === "string" ? r.start_page : null,
     support: r.support && typeof r.support === "object" && typeof r.support.expires_at === "string" ? { expires_at: r.support.expires_at } : null,
     ...(r.view_only === true ? { view_only: true } : {}),
     // Незнакомое значение не превращаем в «ok»: экран спросит код, а решение все равно у сервера.
@@ -4144,6 +4145,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     loginPassword: async (email: string, password: string) => {
       await must("POST", "/auth/email/password", { email, password, consent: true });
+    },
+    setStartPage: async (page: string | null) => {
+      await must<unknown>("PUT", "/api/account/start-page", { page });
     },
     loginMethods: async () => normalizeLoginMethods(await must<unknown>("GET", "/api/account/login-methods")),
     setPassword: async (password: string, currentPassword?: string) =>

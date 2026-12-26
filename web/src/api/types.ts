@@ -141,6 +141,8 @@ export interface Me {
   site: Site | null;
   /** Ключи разделов админки, открытые пользователю (GET /api/me). super_admin: все, admin: открытые ему, client: пусто. */
   admin_sections: string[];
+  /** Что открывать сотруднику при входе: ключ из startPage.ts. null или нет поля: по открытым разделам. */
+  start_page?: string | null;
   /** Режим «поддержка»: админ смотрит кабинет этого клиента только на чтение (Issue #90). null = обычный вход. */
   support?: { expires_at: string } | null;
   /** Кабинет клиента открыт сотруднику на чтение (решение 1666). */
@@ -4472,6 +4474,8 @@ export interface Api {
   /** POST /auth/email/password с согласием: вход по почте и паролю. Ошибки: bad_credentials (одинаково для любого адреса),
    * rate_limited (retry_after), disabled, use_yandex, busy, password_login_disabled. */
   loginPassword(email: string, password: string): Promise<void>;
+  /** PUT /api/account/start-page: что открывать сотруднику при входе; null: по открытым разделам. */
+  setStartPage(page: string | null): Promise<void>;
   /** GET /api/account/login-methods. */
   loginMethods(): Promise<LoginMethods>;
   /** POST /api/account/password: задать или сменить пароль. Ошибки: password_short, password_long, password_weak,

@@ -280,6 +280,16 @@ dialog:is(.reportprint,.dealmodal)>.between:first-child .close{flex-shrink:0}
 .publicAudit .item{padding:16px 0}
 .publicAudit .tag{flex-shrink:0}
 @media print{.publicAudit button{display:none}}
+.botChat{margin:14px 0;padding:16px;background:var(--soft);border-radius:14px 14px 14px 3px;overflow-wrap:anywhere}
+.botChat a{color:var(--blue)}
+dialog label[hidden]{display:none}
+.offertext{white-space:pre-wrap;break-inside:avoid}
+.offertext small{font-weight:600}
+#periodHint,#matchWhy{display:block;color:var(--muted)}
+#matchWhy{margin-top:-7px}
+.leadinfo>.tag{justify-self:start}
+.dealbody .tag{margin-bottom:6px}
+@media(max-width:600px){.dealmodal .row button{max-width:100%}.dealmodal .row{gap:7px}.dealmodal .row button:not(.link){padding-inline:10px}}
 </style>
 <body><header id="top"></header><main id="main"></main><div hidden id="viewer"><iframe id="screen" sandbox title="Кабинет клиента"></iframe></div><dialog id="dialog"></dialog>
 <script>
@@ -394,6 +404,12 @@ sites.forEach((s,i)=>{
  s.history=[]
  s.login=s[6]==='Не выдан'?'':s.email||'demo@example.com'
 })
+for(const [i,titles] of [
+ [2,['Планировка загородного дома','Выбор участка под строительство']],
+ [3,['Как хранить свежий хлеб','Как выбрать закваску']],
+ [4,['Что входит в дизайн-проект','Как выбрать освещение']],
+ [5,['Свет для гостиной','Выбор настольной лампы']]
+])sites[i].reviews=titles.map(title=>({title}))
 shared.visits=2340
 sites[0].group='Клиент и Echo AI'
 const visible=s=>s===shared||can('clients')&&(owner()||!s.hidden)
@@ -678,7 +694,7 @@ async function copyText(guide){
 // Предложение для очереди менеджера. Только вымышленные поступления Echo AI.
 const unmatched=[
  {payer:'ООО «Демо Вентиляция»',day:'23 декабря',amount:36000,purpose:'По счету № 104 за ведение ventprom.example'},
- {payer:'ООО «Демо Сад»',day:'22 декабря',amount:30000,purpose:'Предоплата за новый сайт, счет № 103'}
+ {payer:'ООО «Демо Сад»',day:'22 декабря',amount:30000,purpose:'Предоплата по счету № 103'}
 ]
 
 let filters={}
@@ -761,7 +777,7 @@ function nextStep(i){
  if(paused(s))return action('Снять паузу','pauseSite')
  if(!s[1])return action('Запросить доступы','askSite')
  if(s.renew&&can('plan'))return action('Продлить','planAt')
- if(s===sites[4])return action('Согласовать','approval')
+ if(s===sites[4])return action(s.reminded?'Напоминание готово':'Напомнить','approval')
  if(s[2]===2)return action('Запросить доступы','telegram')
  if(s[2]===1&&s.stage!==2&&!hasDup(s))return action('Подключить сайт','connectSite')
  return action('Проверить','connections')
@@ -769,6 +785,7 @@ function nextStep(i){
 function actions(i){
  const s=sites[i],a=(l,f)=>btn(l,f+'('+i+')')
  return (s[1]?a('Недельный отчет','report')+a('Группа Telegram','groupDialog')+a('Для Telegram','telegram'):a('Войти как поддержка','support'))+
+ (s.reviews&&page==='clients'?a('Согласование статей','approval'):'')+
  (s===shared?'':a('Метка','markSite')+a(s.archived?'Вернуть из архива':'В архив','archive'))+
  a(paused(s)?'Снять паузу':'Пауза','pauseSite')+(owner()&&s!==shared?a('Передать сотруднику','handoff'):'')
 }
@@ -898,7 +915,8 @@ function card(i){
  <small>${esc(s[1]||'Нет адреса сайта')} · Ведет ${esc(names[s[5]])}${s===shared?'':' · Кто привел клиента — '+esc(names[s.broughtBy])}${s.archived?' · В архиве':''}${s.hidden?' · Скрыт от команды':''}</small>
  ${block('Что мешает',item(current,esc(s.pause||s[4]),nextStep(i))+duplicateRow)}
  ${block('Контакты и доступы',item(esc(s.contact||'Контакты'),contact?'<span class="contacts">'+contact+'</span>':'Не указаны',btn('Изменить','contacts('+i+')'))+
- (s===shared?'':item('Вход клиента · '+s[6],esc(s.login)+(s.resent?' · Письмо отправлено повторно':''),inviteButton(i)))+
+ (s===shared?'':item('Вход клиента · '+s[6],esc(s.login)+(s[6]==='Приглашен'&&s.confirmed?' · Почта подтверждена, ждем входа':'')+(s.resent?' · Письмо отправлено повторно':''),inviteButton(i)))+
+ articleControl(i)+
  (s.comment?item('Комментарий',esc(s.comment)):'')+
  (s[6]==='Открыт'&&s!==shared?'<div class="foot">Сайт ведет '+esc(names[s[5]])+'. Статьи согласует клиент. Только клиент дает согласие на правку сайта.</div>':''))}
  ${block('Действия',(s===shared?'':item(planName(s),planNote(s)+paidNote(s),btn('Тариф','planAt('+i+')')))+
@@ -938,22 +956,43 @@ function invite(i){
  const s=sites[i]
  form('Пригласить клиента',`<b>${esc(s[0])} · ${esc(s[1]||'Без сайта')}</b>Вести сайт продолжит ${esc(names[s[5]])}. Клиент увидит результаты и сможет согласовать статьи. В письмо войдут ссылка на кабинет и инструкция по подключению. Только он разрешает правки сайта.
  ${input('Почта клиента','login',s.email,'email','required')}<small>Только этот кабинет. Макет не отправляет письма.</small>`,'Отправить приглашение',v=>{
- s.login=v.login;s[6]='Приглашен';s.resent=false;render();showLetter(i)
+ s.login=v.login;s.confirmed=false;s[6]='Приглашен';s.resent=false;render();showLetter(i)
  })
 }
 function pending(i){
  const s=sites[i]
- modal('Приглашение · '+s[0],`<p>${esc(s.login)}<small>${s.resent?'Отправлено повторно':'Письмо отправлено'} · ждем подтверждения почты</small></p>
+ modal('Приглашение · '+s[0],`<p>${esc(s.login)}<small>${s.confirmed?'Почта подтверждена · ждем первого входа':(s.resent?'Отправлено повторно':'Письмо отправлено')+' · ждем подтверждения почты'}</small></p>
  <div class="stack">${btn('Посмотреть письмо','showLetter('+i+')')}
- ${btn('Отправить повторно','sites['+i+'].resent=true;render();pending('+i+')','primary')}
- ${btn('Отменить приглашение',"sites["+i+"][6]='Не выдан';sites["+i+"].login='';sites["+i+"].resent=false;done()")}
- ${btn('Демо · клиент подтвердил почту',"sites["+i+"][6]='Открыт';sites["+i+"].resent=false;done()",'link')}</div>`)
+ ${s.confirmed?'':btn('Отправить повторно','sites['+i+'].resent=true;render();pending('+i+')')}
+ ${btn('Отменить приглашение',"sites["+i+"][6]='Не выдан';sites["+i+"].login='';sites["+i+"].confirmed=sites["+i+"].resent=false;done()")}
+ <small>До первого входа статьи согласует менеджер. Затем решения принимает клиент.</small>
+ ${s.confirmed?btn('Демо · клиент вошел',"sites["+i+"][6]='Открыт';sites["+i+"].resent=false;done()",'primary'):
+ btn('Демо · клиент подтвердил почту','sites['+i+'].confirmed=true;render();pending('+i+')','link')}</div>`)
+}
+function articleControl(i){
+ const s=sites[i]
+ if(!s.reviews)return ''
+ const count=s.reviews.filter(a=>!a.by).length
+ const who=s[6]==='Открыт'?'Согласует клиент':'До первого входа согласует менеджер'
+ return item('Статьи · ждут решения '+count,who,btn(count&&s[6]!=='Открыт'?'Согласовать':'Открыть статьи','approval('+i+')'))
+}
+function decideArticle(i,j){
+ const s=sites[i],article=s.reviews[j]
+ if(!can('clients')||!visible(s)||s[6]==='Открыт'||article.by)return
+ article.by=names[role]
+ render();approval(i)
 }
 function approval(i){
- const s=sites[i]
- modal('Согласование статей',`<p>${esc(s[0])} · две статьи ждут решения клиента. Сотрудник может напомнить о них.</p>
- ${s.reminded?tag('Напоминание подготовлено'):btn('Подготовить напоминание','sites['+i+'].reminded=true;approval('+i+')','primary')}
- <p>${btn('Что видит клиент','cabinet('+i+')','link')}</p>`)
+ const s=sites[i],client=s[6]==='Открыт'
+ if(!can('clients')||!visible(s)||!s.reviews)return
+ const waiting=s.reviews.some(a=>!a.by)
+ modal('Согласование статей',`<p><b>${esc(s[0])}</b>${client?'Клиент вошел в кабинет и сам согласует статьи.':'Клиент еще не вошел. Статьи согласует менеджер.'}</p>
+ ${s.reviews.map((article,j)=>item(esc(article.title),article.by?'Согласовано · '+esc(article.by):client?'Ждем решения клиента':'Ждем решения менеджера',
+ article.by?tag('Согласовано'):client?'':btn('Согласовать','decideArticle('+i+','+j+')','slim'))).join('')}
+ ${!waiting?'<p>Все статьи согласованы.</p>':''}
+ ${client&&waiting?(s.reminded?tag('Напоминание подготовлено'):btn('Подготовить напоминание','sites['+i+'].reminded=true;approval('+i+')','primary')):''}
+ ${client?'<p>'+btn('Что видит клиент','cabinet('+i+')','link')+'</p>':''}
+ <small>Разрешить правки самого сайта может только клиент.</small>`)
 }
 
 function planOptions(selected){return '<option value="">Выберите тариф</option>'+plans.map(([n,c,t],i)=>`<option value="${i}" ${selected===i?'selected':''}>${esc(n)} · ${c} ст./мес. · ${t} мес.</option>`).join('')}
@@ -1032,14 +1071,57 @@ function durationField(){
  return `<label>Оплачено месяцев<input name="months" type="number" value="1" min="1" max="36" required></label>
  <small>Период отсчитывается с первой публикации. Предоплата не запускает тариф.</small>`
 }
+// Оплаченные месяцы из демовыписки. Конец тарифа сам по себе не подтверждает оплату.
+const paidHistory=[
+ [0,'ООО «Демо Вентиляция»','2026-12-31'],[1,'ООО «Демо Сад»','2026-11-30'],
+ [2,'ООО «Демо Север»','2026-11-30'],[3,'ИП Демо','2026-11-30'],
+ [4,'ООО «Формы»','2026-12-31'],[5,'ООО «Свет»','2026-11-30']
+].map(([i,payer,to])=>({site:sites[i],payer,to}))
+const paymentCandidates=s=>visible(s)&&s!==shared&&!s.archived&&!s.hidden
+function matchReceipt(p){
+ const domains=p.purpose.toLowerCase().match(/[\p{L}\d-]+(?:\.[\p{L}\d-]+)+/gu)||[]
+ const eligible=sites.filter(paymentCandidates)
+ if(domains.length){
+  const found=eligible.filter(s=>domains.includes(s[1]))
+  return found.length===1?{site:found[0],why:'Домен в назначении платежа · '+found[0][1]}:null
+ }
+ const previous=[...paidHistory,...receipts()].filter(x=>x.site&&x.payer===p.payer&&eligible.includes(x.site))
+ const found=[...new Set(previous.map(x=>x.site))]
+ return found.length===1?{site:found[0],why:'Этот плательщик уже платил за '+found[0][0]}:null
+}
+const tomorrowISO=iso=>new Date(Date.parse(iso)+86400000).toISOString().slice(0,10)
+const datedPayments=s=>receipts().filter(p=>p.site===s&&p.from).sort((a,b)=>a.from.localeCompare(b.from))
+function unpaidRange(s){
+ const last=paidHistory.find(p=>p.site===s)?.to
+ if(!last)return null
+ let from=tomorrowISO(last)
+ for(const p of datedPayments(s)){
+  if(p.from>from)break
+  if(p.to>=from)from=tomorrowISO(p.to)
+ }
+ const boundary=datedPayments(s).find(p=>p.from>from)?.from
+ const monthEnd=from.slice(0,8)+new Date(Date.UTC(+from.slice(0,4),+from.slice(5,7),0)).getUTCDate()
+ const to=boundary&&boundary<=monthEnd?new Date(Date.parse(boundary)-86400000).toISOString().slice(0,10):monthEnd
+ return {from,to}
+}
 function paymentFields(select){
- const s=select.value===''?null:sites[select.value]
+ const s=select.value===''?null:sites[select.value],f=select.form
+ const suggestion=matchReceipt(receipts()[+f.dataset.receipt])
+ $('#matchWhy').textContent=!suggestion?'Нет однозначного совпадения. Выберите клиента.':
+ s===suggestion.site?suggestion.why:'Клиент изменен вручную. Проверьте период.'
  $('#dates').hidden=!s
  for(const [id,show] of [['#monthFields',s&&!s.end],['#dateFields',s&&s.end]]){
   $(id).hidden=!show
   $(id).querySelectorAll('input').forEach(el=>el.disabled=!show)
  }
+ const range=s?.end?unpaidRange(s):null
+ f.elements.from.value=range?.from||''
+ f.elements.to.value=range?.to||''
+ f.elements.months.value='1'
+ const count=s?receipts().filter(p=>p.site===s&&p.months).reduce((n,p)=>n+p.months,0):0
+ $('#periodHint').textContent=count?'Уже оплачено месяцев — '+count+'. Следующий месяц по счету — '+(count+1)+'.':range?'Следующий неоплаченный период. Проверьте даты перед привязкой.':s?.end?'Укажите даты вручную.':''
 }
+
 function paymentPreview(select){
  const p=select.value===''?null:receipts()[select.value]
  $('#advance').hidden=!p
@@ -1129,21 +1211,23 @@ function assignReceipt(pos=0){
  if(!can('match'))return
  const queue=openReceipts(),p=queue[pos]
  if(!p)return info('Поступления','Все платежи уже привязаны.')
- const index=receipts().indexOf(p)
+ const index=receipts().indexOf(p),suggestion=matchReceipt(p)
  form('Чей это платеж?',`<small>${p.account||mainAccount} · ${p.day} · ${pos+1} из ${queue.length}</small>
  <div class="formbox"><strong>${p.payer} · ${money(p.amount)}</strong><span>${p.purpose}</span></div>
  <button type="button" class="link" onclick="add(${index})" ${can('add')?'':'hidden'}>＋ Добавить клиента с этой оплатой</button>
  <label>Клиент<select name="client" required onchange="paymentFields(this)"><option value="">Выберите клиента</option>
- ${sites.map((s,i)=>visible(s)&&s!==shared&&!s.archived&&!s.hidden?opt(i,s[0]+' · '+(s[1]||'без сайта')):'').join('')}</select></label>
- <div id="dates" hidden><b>Оплаченный период</b><div id="monthFields" hidden>${durationField()}</div><div id="dateFields" class="pair bottom">
- ${input('С','from','2026-12-01','date','required min="2020-01-01" max="2099-12-31"')}
- ${input('По','to','2026-12-31','date','required min="2020-01-01" max="2099-12-31"')}</div></div>
+ ${sites.map((s,i)=>paymentCandidates(s)?opt(i,s[0]+' · '+(s[1]||'без сайта')):'').join('')}</select></label>
+ <small id="matchWhy"></small>
+ <div id="dates" hidden><b>Оплаченный период</b><small id="periodHint"></small><div id="monthFields" hidden>${durationField()}</div><div id="dateFields" class="pair bottom">
+ ${input('С','from','','date','required min="2020-01-01" max="2099-12-31"')}
+ ${input('По','to','','date','required min="2020-01-01" max="2099-12-31"')}</div></div>
  <small>Только этот платеж. Отменить привязку и отметку периода может только владелец.</small>
  <button type="button" class="link" onclick="${queue.length>1?'assignReceipt('+(pos+1)%queue.length+')':'d.close()'}">Пропустить</button>`,
  'Привязать и отметить оплату',v=>{
  const s=sites[v.client]
  if(!can('match')||p.site||!s||!visible(s))return 'Проверьте платеж и клиента.'
  if(s.end&&v.to<v.from)return 'Конец периода раньше начала.'
+ if(s.end&&(paidHistory.some(x=>x.site===s&&v.from<=x.to)||datedPayments(s).some(x=>v.from<=x.to&&v.to>=x.from)))return 'Этот период уже оплачен полностью или частично. Проверьте даты.'
  if(!s.end&&!validDuration(v.months))return 'Укажите оплаченный период.'
  Object.assign(p,s.end?{site:s,from:v.from,to:v.to}:{site:s,months:+v.months})
  render()
@@ -1151,6 +1235,10 @@ function assignReceipt(pos=0){
  ${openReceipts().length?btn('Следующее · '+openReceipts().length,'assignReceipt()','primary'):btn('Готово','d.close()','primary')}
  ${owner()?btn('Отменить привязку','undoReceipt('+index+')'):'<small>Отменить может только владелец.</small>'}</div>`)
  })
+ const f=$('#edit')
+ f.dataset.receipt=index
+ f.elements.client.value=suggestion?String(sites.indexOf(suggestion.site)):''
+ paymentFields(f.elements.client)
 }
 function undoReceipt(i){
  const p=receipts()[i]
@@ -1300,7 +1388,8 @@ function reconcile(){
 }
 function historyPay(i){
  const s=sites[i]
- modal(s[0],(s.length>7?item('Ноябрь 2026','Начислено',money(s[7]*1000)):'')+ledger.filter(l=>l[1]===s[0]).map(l=>item(l[0],l[2],money(l[3]))).join('')+
+ const paid=paidHistory.find(p=>p.site===s)
+ modal(s[0],(paid?item(paid.payer,'Оплачено по '+dateRu(paid.to)):'')+(s.length>7?item('Ноябрь 2026','Начислено',money(s[7]*1000)):'')+ledger.filter(l=>l[1]===s[0]).map(l=>item(l[0],l[2],money(l[3]))).join('')+
  receipts().filter(p=>p.site===s).map(p=>item('Оплачено',period(p),money(p.amount))).join('')+(s.length>7?photo('finance-payments-c2','Пример полной истории оплат'):''))
 }
 function profit(data){
@@ -1390,7 +1479,7 @@ const shortDay=day=>day===salesDay()?'Сегодня':day===salesDay(1)?'Зав�
 const leadRecord=(name,contact,age=0,stage=0,rep=-1,task='',due='',note='',result='')=>{
  const day=salesDay(-age)
  const history=note?[{body:note,by:rep,time:dateRu(day)}]:[]
- return {name,contact,day,stage,rep,task,due,history,result,shown:false}
+ return {name,contact,day,stage,rep,task,due,history,result,shown:false,source:'Форма сайта',checked:day}
 }
 const leads=[
  leadRecord('lipa.example','@demo_lipa'),
@@ -1410,12 +1499,12 @@ const repName=l=>l.rep<0?'Без ответственного':canSell(l.rep)?na
 const repOptions=l=>staff.map((a,i)=>canSell(i)?opt(i,a.name,l.rep<0?role:l.rep):'').join('')
 const dueNow=l=>l.stage===1&&l.due&&l.due<=salesDay()
 const leadStep=(l,i)=>l.stage===0?btn('Взять в работу','advanceLead('+i+',true)','slim'):l.stage===1?
- btn('Завершить','finishLead('+i+')','link'):tag(esc(l.result))
+ btn('Результат','finishLead('+i+')','link'):tag(esc(l.result))
 function sales(){
  const view=crmView()
- m.innerHTML=title('Продажи',can('leads')?btn('Проверить форму сайта','auditForm()','primary'):'')+
+ m.innerHTML=title('Продажи',can('leads')?btn('＋ Добавить заявку','newLead()','primary'):'')+
  (can('leads')?`<section class="crm">
- <div class="crmbar"><h2>Заявки аудита <span id="leadCount"></span></h2>
+ <div class="crmbar"><h2>Заявки <span id="leadCount"></span></h2>
  <input aria-label="Поиск заявок" type="search" placeholder="Сайт, сотрудник, заметка" value="${esc(view.search)}" oninput="crmView().search=this.value;leadRows()">
  <select aria-label="Отбор заявок" onchange="crmView().filter=this.value;leadRows()">
  ${[['all','Все заявки'],['mine','Мои'],['due','На сегодня и раньше'],['free','Без ответственного'],['phone','Телефон'],['tg','Telegram']].map(([v,n])=>opt(v,n,view.filter)).join('')}</select>
@@ -1423,7 +1512,7 @@ function sales(){
  <div id="leadRows"></div>
  <div class="crmfoot"><small>${view.board?'Перетащите заявку в следующую колонку или смените этап кнопкой. ':''}Нажмите на сайт, чтобы открыть заметки.</small>
  ${btn('Настройки и отзыв согласия','leadSettings()','link')}</div></section>`:'')+
- (can('audit')?block('Аудит',item('Проверить сайт','PDF для клиента, история проверок и Telegram',photo('site-audit'))):'')
+ (can('audit')?block('Аудит для продаж',item('Проверить сайт','PDF для клиента, история проверок и Telegram',btn('Открыть','salesAudit()'))):'')
  if(can('leads'))leadRows()
 }
 function switchLeads(board){
@@ -1433,7 +1522,7 @@ function leadRows(){
  if(!can('leads'))return
  const {search,filter,board}=crmView(),q=search.trim().toLowerCase()
  const found=leads.filter(l=>({all:true,mine:l.rep===role,due:dueNow(l),free:l.rep===-1,phone:leadKind(l)==='Телефон',tg:leadKind(l)==='Telegram'})[filter]&&
- [l.name,l.task,l.result,repName(l),...l.history.map(e=>e.body)].join(' ').toLowerCase().includes(q))
+ [l.name,l.source,l.task,l.result,repName(l),...l.history.map(e=>e.body)].join(' ').toLowerCase().includes(q))
  $('#leadCount').textContent=found.length===leads.length?found.length:found.length+' из '+leads.length
  $('#leadRows').innerHTML=!found.length?`<div class="empty">Ничего не найдено. ${btn('Сбросить фильтры','resetLeads()','link')}</div>`:
  board?`<div class="pipeline">${stagesOfSale.map((name,j)=>{
@@ -1450,7 +1539,7 @@ function leadRow(l){
  <div class="dealcontact"><span>${leadKind(l)} · ${esc(l.shown?l.contact:masked(l))}</span>
  ${btn(l.shown?'Скрыть':'Показать контакт','toggleContact('+i+')','link')}</div>
  ${crmView().board?'':tag(stagesOfSale[l.stage],['warn','wait',''][l.stage])}
- <div class="dealbody">${l.task?`<div class="task"><b class="${late?'negative':''}">${l.due?shortDay(l.due)+' · ':''}</b>${esc(l.task)}</div>`:''}
+ <div class="dealbody">${l.stage===1&&l.result?tag(esc(l.result),'wait'):''}${l.task?`<div class="task"><b class="${late?'negative':''}">${l.due?shortDay(l.due)+' · ':''}</b>${esc(l.task)}</div>`:''}
  ${note?`<div class="excerpt">${esc(note.body)}</div>`:''}
  ${btn(note?'Заметки · '+l.history.filter(e=>!e.system).length:'＋ Заметка','leadDetail('+i+',true)','link')}</div>
  <div class="dealend"><small>${esc(repName(l))}</small>${leadStep(l,i)}</div></article>`
@@ -1458,8 +1547,14 @@ function leadRow(l){
 function toggleContact(i,detail=false){
  if(!can('leads'))return
  const l=leads[i];l.shown=!l.shown
+ if(l.shown)logLead(l,'Контакт просмотрен')
  leadRows()
- if(detail)$('#contactLine').innerHTML=contactLine(l,i)
+ if(detail){
+  const draft=new FormData($('#follow')),scroll=d.scrollTop
+  leadDetail(i)
+  for(const [name,value] of draft)$('#follow').elements.namedItem(name).value=value
+  d.scrollTop=scroll
+ }
 }
 let dragged=-1
 function dragLead(event,i){
@@ -1496,17 +1591,98 @@ function closeLead(l,result){
  logLead(l,'Заявка обработана · '+result)
  if(result==='Отчет отправлен'&&!l.history.some(e=>e.sent))l.history[0].sent=true
 }
+// Проверки менеджера не содержат контактов. Заявка появляется только после явного добавления.
+const salesChecks=[{name:'atlas.example',day:salesDay()}]
+function salesAudit(){
+ if(!can('audit'))return
+ form('Аудит для продаж',`${input('Сайт','domain','','text','required placeholder="company.example"')}
+ <small>Демо. Сайт не сканируется.</small>
+ <details open><summary>История проверок</summary>
+ ${salesChecks.map((a,j)=>item(esc(a.name),dateRu(a.day),`<div class="row wrap"><button type="button" class="link" onclick="salesReport(${j})">Отчет</button>
+ ${can('leads')?`<button type="button" onclick="newLead(${j})">В заявки</button>`:''}</div>`)).join('')}</details>
+ <button type="button" class="link" onclick="shot('site-audit')">Пример проверки с PDF и Telegram</button>`,'Проверить сайт',v=>{
+ const name=domainOf(v.domain)
+ if(!name)return 'Укажите адрес сайта.'
+ salesChecks.unshift({name,day:salesDay()});salesReport(0)
+ })
+ d.className='wide'
+}
+function salesReport(j){
+ if(!can('audit'))return
+ const a=salesChecks[j]
+ modal('Аудит для продаж · '+a.name,auditResults(true)+`<div class="row wrap bottom">
+ ${can('leads')?btn('В заявки','newLead('+j+')','primary'):''}
+ ${btn('Печать / PDF','window.print()')+btn('К проверкам','salesAudit()','link')}</div>`)
+ d.className='wide reportprint'
+}
+function newLead(j=-1){
+ if(!can('leads')||j>=0&&!can('audit'))return
+ const audit=salesChecks[j]
+ form('Добавить заявку',`${input('Сайт','domain',audit?.name||'','text',audit?'readonly':'required placeholder="company.example"')}
+ ${input('Контакт','contact','','text','required placeholder="Телефон или @имя в Telegram"')}
+ ${input('Откуда пришла','source',audit?'Аудит для продаж':'','text','required placeholder="Например, рекомендация"')}
+ <small>Демо. Используйте вымышленный контакт. Введенный вручную Telegram не подтвержден ботом.</small>`,'Добавить заявку',v=>{
+ const url=domainOf(v.domain),contact=cleanContact(v.contact,'phone')||cleanContact(v.contact,'tg')
+ if(!url||!v.source.trim())return 'Укажите сайт и источник заявки.'
+ if(!contact)return 'Проверьте телефон или имя в Telegram.'
+ const l=registerLead(url,contact,v.source.trim(),audit?.day||'',false)
+ leadDetail(leads.indexOf(l))
+ })
+}
+function registerLead(name,contact,source,checked,verified){
+ let l=leads.find(a=>a.name===name&&a.contact.toLowerCase()===contact.toLowerCase())
+ if(!l){
+  l=leadRecord(name,contact)
+  Object.assign(l,{source,checked,manual:!verified})
+  leads.unshift(l)
+ }else{
+  if(checked)l.checked=checked
+  l.history.unshift({body:'Повторная заявка · '+source,system:true,time:stamp(),by:verified?-1:role})
+ }
+ if(verified){
+  l.manual=false
+  if(leadKind(l)==='Telegram')l.botConfirmed=true
+ }
+ Object.assign(crmView(),{board:true,search:'',filter:'all'})
+ sales();return l
+}
+function attachAudit(i){
+ if(!can('audit')||!can('leads'))return
+ const l=leads[i]
+ l.checked=salesDay()
+ salesChecks.unshift({name:l.name,day:l.checked})
+ logLead(l,'Подготовлен аудит для продаж')
+ leadDetail(i)
+}
+const moscowDay=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Moscow'})
+const refusalReasons=['Цена','Не подходит срок','Нет потребности','Выбран другой подрядчик','Причину не назвали']
+function resultFields(select){
+ const f=select.form,decline=select.value==='Отказ',callback=select.value==='Перезвонить',keep=callback||select.value==='Интересно'
+ const reason=f.elements.reason,date=f.elements.next
+ reason.disabled=!decline;reason.required=decline;reason.closest('label').hidden=!decline
+ date.disabled=!keep;date.required=callback;date.closest('label').hidden=!keep
+ $('#outcomeHint').textContent=keep?'Заявка останется в работе.':'Заявка перейдет в «Обработанные». Заметки сохранятся, задача закроется.'
+ f.querySelector('.primary').textContent=keep?'Сохранить результат':'Отметить обработанной'
+}
 function finishLead(i){
  const l=leads[i]
  if(!can('leads')||l.stage!==1)return
- form('Завершить работу',`<b>${esc(l.name)}</b><label>Результат<select name="result">${options(['Отчет отправлен','Уже клиент','Отказ','Не удалось связаться'])}</select></label>
+ form('Результат общения',`<b>${esc(l.name)}</b><label>Результат<select required name="result" onchange="resultFields(this)">
+ <option value="">Выберите результат</option>${options(['Перезвонить','Интересно',...(l.checked?['Отчет отправлен']:[]),'Уже клиент','Отказ','Не удалось связаться'])}</select></label>
+ <label hidden>Причина отказа<select name="reason" disabled><option value="">Выберите причину</option>${options(refusalReasons)}</select></label>
+ <label hidden>Дата следующего контакта по Москве<input type="date" name="next" min="${moscowDay()}" value="${l.due>=moscowDay()?l.due:''}" disabled></label>
  <label>Итог разговора<textarea name="note" rows="3" maxlength="4000" placeholder="Необязательно"></textarea></label>
- <small>Заявка перейдет в «Обработанные». Заметки сохранятся, задача закроется. Вернуть этап назад нельзя.</small>${clientAction(l,i)}`,'Отметить обработанной',v=>{
+ <small id="outcomeHint">Выберите итог разговора или назначьте звонок.</small>${clientAction(l,i)}`,'Сохранить результат',v=>{
+ if(v.result==='Отказ'&&!refusalReasons.includes(v.reason))return 'Выберите причину отказа.'
+ if(v.result==='Перезвонить'&&!v.next)return 'Укажите дату звонка.'
  if(v.note.trim())logLead(l,v.note.trim(),false)
- closeLead(l,v.result);d.close();resetLeads()
+ if(['Перезвонить','Интересно'].includes(v.result)){
+  l.result=v.result;l.due=v.next||'';l.task=v.result==='Перезвонить'?'Перезвонить':'Обсудить предложение'
+  logLead(l,v.result+(l.due?' · '+dateRu(l.due):''))
+ }else closeLead(l,v.result==='Отказ'?'Отказ · '+v.reason:v.result)
+ d.close();resetLeads()
  })
 }
-
 
 function clientAction(l,i){
  if(!can('add')||!can('clients')||!l.stage)return ''
@@ -1516,7 +1692,7 @@ function clientAction(l,i){
  return `<button type="button" onclick="add(-1,${i})">Добавить клиента</button>`
 }
 // Ссылка содержит только домен и дату демонстрационной диагностики.
-const reportLink=l=>root+'#audit/v1/'+l.day+'/'+encodeURIComponent(l.name)
+const reportLink=l=>root+'#audit/v1/'+l.checked+'/'+encodeURIComponent(l.name)
 function showDiagnostic(){
  const [,version,day,encoded]=location.hash.split('/')
  let domain=''
@@ -1558,10 +1734,10 @@ async function copyLead(button,i,what='contact'){
 function diagnosticPanel(l,i){
  const sent=l.history.find(e=>e.sent)
  return `<div class="reportlinks">
- <div class="between"><a target="_blank" rel="noopener noreferrer" href="${esc(reportLink(l))}">Диагностика от ${dateRu(l.day)} ${externalIcon}</a>
+ <div class="between"><a target="_blank" rel="noopener noreferrer" href="${esc(reportLink(l))}">Диагностика от ${dateRu(l.checked)} ${externalIcon}</a>
  ${btn('Скопировать ссылку',"copyLead(this,"+i+",'report')",'link')}</div>
- <small>${sent?'Отправка отмечена · '+esc(names[sent.by])+' · '+esc(sent.time):'Полный отчет доступен на сайте. Отправка не отмечена.'}</small>
- ${!sent&&l.stage===1?btn('Отметить отправку','markReport('+i+')','link'):''}</div>`
+ <small>${l.received?'Отчет выдан в Telegram · '+esc(l.received):sent?'Отправка отмечена · '+esc(names[sent.by])+' · '+esc(sent.time):'Отправка отчета не отмечена.'}</small>
+ ${!sent&&!l.received&&l.stage===1?btn('Отметить отправку','markReport('+i+')','link'):''}</div>`
 }
 
 function markReport(i){
@@ -1573,17 +1749,70 @@ function markReport(i){
  for(const [name,value] of draft)$('#follow').elements.namedItem(name).value=value
 }
 
+const offerFields=[
+ ['conclusion','Главный вывод','Нужны уникальные заголовки страниц и карта сайта.'],
+ ['package','Название услуги или пакета','Старт'],
+ ['prerequisites','Что потребуется от клиента','Доступ к сайту и список услуг'],
+ ['validity','Срок действия предложения','14 дней'],
+ ['terms','Условия работы','Оплата за месяц. Старт с первой публикации.'],
+ ['duration','Срок работ','3 месяца'],
+ ['scope','Объем работ','10 статей в месяц'],
+ ['price','Стоимость и валюта','30 000 ₽ в месяц'],
+ ['first_month_plan','План первого месяца','Исправить заголовки, подготовить карту сайта и опубликовать первые материалы.']
+]
+function proposal(i,version=-1,edit=false){
+ const l=leads[i]
+ if(!can('leads')||!l.checked)return
+ const versions=l.offers??=[]
+ if(version<0)version=versions.length-1
+ const offer=versions[version]
+ if(!offer||edit){
+  if(l.stage!==1)return info('Коммерческое предложение','Для подготовки предложения возьмите заявку в работу.')
+  form('Коммерческое предложение',`<div><b>${esc(l.name)}</b><small>Проверка от ${dateRu(l.checked)} · пример условий. Не указывайте контакты.</small></div>
+  ${offerFields.map(([key,label,example])=>{
+   const value=offer?.values[key]??example
+   return ['conclusion','terms','first_month_plan'].includes(key)?
+   `<label>${label}<textarea name="${key}" rows="2" required maxlength="2000">${esc(value)}</textarea></label>`:input(label,key,value,'text','required')
+  }).join('')}
+  <button type="button" class="link" onclick="leadDetail(${i})">К заявке</button>`,'Сохранить черновик',v=>{
+   if(offerFields.some(([key])=>!v[key].trim()))return 'Заполните все поля.'
+   versions.push({values:v,time:stamp(),author:names[role],checked:l.checked})
+   logLead(l,'Предложение · черновик № '+versions.length)
+   proposal(i)
+  })
+  d.className='wide dealmodal'
+  return
+ }
+ modal('Коммерческое предложение',`<p><b>${esc(l.name)} · ${offer.approved?'Утверждено':'Черновик'} № ${version+1}</b>
+ <small>Проверка от ${dateRu(offer.checked)} · автор · ${esc(offer.author)} · ${offer.time}</small></p>
+ ${offerFields.map(([key,label])=>`<p class="offertext"><small>${label}</small>${esc(offer.values[key])}</p>`).join('')}
+ <div class="row wrap bottom">
+ ${versions.length>1?`<select aria-label="Версия" onchange="proposal(${i},+this.value)">${versions.map((o,j)=>opt(j,'Версия '+(j+1),version)).join('')}</select>`:''}
+ ${l.stage===1&&version===versions.length-1&&!offer.approved?btn('Утвердить версию','approveOffer('+i+','+version+')','primary'):''}
+ ${offer.approved?btn('Печать / PDF','window.print()'):''}
+ ${l.stage===1?btn('Новая версия','proposal('+i+','+version+',true)'):''}
+ ${btn('К заявке','leadDetail('+i+')','link')}</div>`)
+ d.className='wide reportprint'
+}
+function approveOffer(i,version){
+ if(!can('leads')||leads[i].stage!==1)return
+ leads[i].offers[version].approved=true
+ logLead(leads[i],'Утверждено предложение № '+(version+1))
+ proposal(i,version)
+}
+
 function leadDetail(i,focus=false){
  if(!can('leads'))return
  const l=leads[i],working=l.stage===1
  modal(l.name,`<div class="leadinfo">
- <small>Заявка с сайта · ${dateRu(l.day)} · ${['Новая','В работе',esc(l.result)][l.stage]}</small>
+ <small>${esc(l.source)} · ${dateRu(l.day)} · ${['Новая',l.result?'В работе · '+esc(l.result):'В работе',esc(l.result)][l.stage]}</small>
  <div class="between" id="contactLine">${contactLine(l,i)}</div>
- ${diagnosticPanel(l,i)}
+ ${l.botConfirmed?tag('Telegram подтвержден ботом'):l.manual&&leadKind(l)==='Telegram'?'<small>Telegram указан вручную</small>':''}
+ ${l.checked?diagnosticPanel(l,i):can('audit')?btn('Подготовить аудит','attachAudit('+i+')','link'):'<small>Проверка сайта еще не готова.</small>'}
  <div class="row wrap">
  ${l.stage===0?btn('Взять в работу','advanceLead('+i+',true)','primary'):''}
- ${l.stage?btn('Полный отчет','leadReport('+i+')'):''}
- ${clientAction(l,i)}${working?btn('Завершить','finishLead('+i+')','link'):''}</div></div>
+ ${l.checked?btn('Полный отчет','leadReport('+i+')')+btn('Коммерческое предложение','proposal('+i+')'):''}
+ ${clientAction(l,i)}${working?btn('Результат общения','finishLead('+i+')','link'):''}</div></div>
  <form id="follow">
  ${working?`<div class="pair"><label>Ответственный<select name="rep" required>${repOptions(l)}</select></label>
  ${input('Когда связаться','due',l.due,'date')}</div>
@@ -1596,7 +1825,7 @@ function leadDetail(i,focus=false){
  <div class="${e.system?'event':'note'}">${esc(e.body)}</div>
  ${!e.system?btn('Скопировать заметку','copyLead(this,'+i+','+j+')','link'):''}
  ${!e.system&&e.by===role?btn('Изменить','changeNote('+i+','+j+')','link')+btn('Удалить','changeNote('+i+','+j+',true)','link'):''}
- </div>`).join('')}<small>Получен запрос полного аудита · ${leadKind(l)} · ${dateRu(l.day)} · согласие получено</small></div>
+ </div>`).join('')}<small>${l.manual?'Заявка добавлена вручную':'Получен запрос полного аудита · согласие получено'} · ${leadKind(l)} · ${dateRu(l.day)}</small></div>
  ${btn('Удалить заявку','removeLead('+i+')','link negative')}`)
  d.className='wide dealmodal'
  const f=$('#follow')
@@ -1632,12 +1861,16 @@ function changeNote(i,j,remove=false){
 }
 function removeLead(i){
  if(!can('leads'))return
- form('Удалить заявку?',esc(leads[i].name)+' · контакт, заметки и история заявки будут удалены из макета.','Удалить',()=>{leads.splice(i,1);done()})
+ form('Удалить заявку?',`${esc(leads[i].name)} · контакт, заметки, предложения и история заявки будут удалены из макета.
+ <label>Причина удаления<select required name="reason"><option value="">Выберите причину</option><option>Отзыв согласия</option><option>Другое</option></select></label>`,'Удалить',v=>{
+ if(!v.reason)return 'Выберите причину удаления.'
+ leads.splice(i,1);done()
+ })
 }
 function leadSettings(){
  if(!can('leads'))return
- modal('Заявки аудита',`<p>В макете используются только вымышленные контакты.</p>
- <div class="stack">${btn('Отзыв согласия','revokeLead()')}${photo('leads','Посмотреть действующие настройки')}</div>`)
+ modal('Настройки и отзыв согласия',`<p>В макете используются только вымышленные контакты.</p>
+ <div class="stack">${btn('Проверить форму сайта','auditForm()')}${btn('Отзыв согласия','revokeLead()')}${photo('leads','Посмотреть действующие настройки')}</div>`)
 }
 function revokeLead(){
  if(!can('leads'))return
@@ -1705,32 +1938,43 @@ function cleanContact(value,kind){
  return number.startsWith('+7')&&number.length!==12?'':number
 }
 function requestReport(url){
- form('Полный отчет · '+url,`<div class="row">
- <label class="check"><input type="radio" name="channel" value="phone" checked>Телефон</label>
- <label class="check"><input type="radio" name="channel" value="tg">Telegram</label></div>
- <label><span id="kindLabel">Номер телефона</span><input name="contact" type="tel" placeholder="+7 000 000-00-00" autocomplete="off" maxlength="64" required></label>
- <label class="check"><input name="consent" type="checkbox" required>Согласен на обработку контакта для получения аудита и связи по заявке</label>
- <small>Демо. Укажите вымышленный контакт.</small>`,'Открыть полный отчет',v=>{
- const tg=v.channel==='tg',contact=cleanContact(v.contact,v.channel)
+ if(!can('leads'))return
+ form('Полный отчет · '+url,`<div class="stack">
+ <button type="button" class="primary" id="openBot">Получить в Telegram</button>
+ <small>Откроется демочат. Отчет появится после запуска бота и согласия на обработку контакта.</small></div>
+ <label>Или оставьте телефон<input name="contact" type="tel" placeholder="+7 000 000-00-00" autocomplete="off" maxlength="64" required></label>
+ <label class="check"><input name="consent" type="checkbox" required>Согласен на обработку номера телефона для получения аудита и связи по заявке</label>
+ <small>Демо. Укажите вымышленный номер.</small>`,'Открыть полный отчет',v=>{
+ const contact=cleanContact(v.contact,'phone')
  if(!v.consent||!can('leads'))return 'Требуется согласие.'
- if(!contact)return tg?'Укажите Telegram, например @demo_studio.':'Введите полный номер телефона.'
- let i=leads.findIndex(l=>l.name===url&&l.contact.toLowerCase()===contact.toLowerCase())
- if(i<0){leads.unshift(leadRecord(url,contact));i=0}
- else leads[i].history.unshift({body:'Повторный запрос полного аудита',system:true,time:stamp(),by:-1})
- Object.assign(crmView(),{board:true,search:'',filter:'all'})
- sales();leadReport(i,true)
+ if(!contact)return 'Введите полный номер телефона.'
+ const l=registerLead(url,contact,'Форма сайта',salesDay(),true)
+ leadReport(leads.indexOf(l),true)
  })
- const f=$('#edit')
- f.onchange=e=>{
-  if(e.target.name!=='channel')return
-  const tg=e.target.value==='tg'
-  $('#kindLabel').textContent=tg?'Имя в Telegram':'Номер телефона'
-  f.contact.type=tg?'text':'tel'
-  f.contact.placeholder=tg?'@demo_studio':'+7 000 000-00-00'
-  f.contact.value='';f.consent.checked=false;f.contact.focus()
+ $('#edit').lastElementChild.classList.remove('primary')
+ $('#openBot').onclick=()=>startAuditBot(url)
+}
+function startAuditBot(url){
+ if(!can('leads'))return
+ modal('Telegram · Echo AI',`<p><b>@echo_demo_bot</b><small>Демочат · реальные сообщения не отправляются.</small></p>
+ <div class="botChat">Начните диалог, чтобы получить полный аудит сайта <b>${esc(url)}</b>.</div>
+ <button class="primary" id="startBot">Запустить бота</button>`)
+ $('#startBot').onclick=()=>{
+  form('Telegram · Echo AI',`<div class="botChat"><b>Echo AI</b><br>Готов отчет по сайту ${esc(url)}. Для отправки используем ваш аккаунт Telegram.</div>
+  <label class="check"><input type="checkbox" name="consent" required>Разрешаю обработать мой контакт Telegram для получения отчета и связи по заявке</label>
+  <small>Демо · используется вымышленный аккаунт @demo_visitor.</small>`,'Получить отчет',v=>{
+   if(!can('leads')||!v.consent)return 'Требуется согласие.'
+   const l=registerLead(url,'@demo_visitor','Сайт · бот Telegram',salesDay(),true)
+   l.received=stamp()
+   l.history.unshift({body:'Бот подтвердил контакт Telegram и выдал отчет в чате',system:true,time:l.received,by:-1})
+   const i=leads.indexOf(l)
+   modal('Telegram · Echo AI',`<div class="botChat"><b>Echo AI</b><p>Ваш полный отчет по сайту ${esc(url)} готов. В нем 6 проверок и рекомендации.</p>
+   <a class="reportChatLink" href="${esc(reportLink(l))}" target="_blank" rel="noopener noreferrer">Открыть полный отчет ${externalIcon}</a></div>
+   <small>Демо · отчет получен в чате @demo_visitor.</small>
+   <div class="row wrap bottom">${btn('К заявке в продажах','leadDetail('+i+')','primary')+btn('К доске','d.close()')}</div>`)
+  })
  }
 }
-
 
 const services=[['Ключи ИИ','Шлюз ИИ · …a1b2',true,'ai-keys'],['Telegram-бот','@echo_demo_bot',true,'bot2'],['ВКонтакте','Сервисный ключ VK ID',false,'vk-key']]
 function settings(){

@@ -250,7 +250,7 @@ describe("вышедшие материалы", () => {
     it("список: за 28 дней данные еще ждем (слова, не нули), за 7 дней числа с позицией; итоги не складывают системы", async () => {
       show(list, { google: "ok", min_age_days: 14, items: [item()] });
       await screen.findByText("Расчет воздухообмена");
-      expect((await screen.findAllByText(/ждем до 21\.12\.2026/)).length).toBe(3); // 28 дней по умолчанию
+      expect((await screen.findAllByText(/ждем до 21\.12\.2026/)).length).toBe(1); // 28 дней по умолчанию, причина одна на три столбца
       expect(tile("impressions")).toContain("нет данных");
       expect(tile("yandex-index")).toContain("1 из 1");
       await userEvent.click(screen.getByRole("button", { name: "7 дней" }));
@@ -269,7 +269,7 @@ describe("вышедшие материалы", () => {
       show(list, { google: "ok", min_age_days: 14, items: [item({ age_days: 5, too_early: true, windows: {
         before7: w("2026-12-03", "2026-12-09"), after7: w("2026-12-10", "2026-12-16"), before28: w("2026-11-12", "2026-12-09"), after28: w("2026-12-10", "2026-12-27") } })] });
       await screen.findByText("Расчет воздухообмена");
-      expect(screen.getAllByText("рано судить").length).toBe(3);
+      expect(screen.getAllByText("рано судить").length).toBe(1);
       expect(tile("impressions")).toContain("нет данных");
       expect(tile("clicks")).toContain("нет данных");
     });
@@ -303,6 +303,8 @@ describe("вышедшие материалы", () => {
       expect(screen.queryByRole("group", { name: "Система поиска" })).toBeNull();
       expect(tile("yandex-index")).toContain("В поиске Яндекса");
       expect([...document.querySelectorAll(".arow-head span")].map((e) => e.textContent)).toEqual(["Статья", "В Яндексе", "Показы Google", "Переходы Google", "Позиция Google", ""]);
+      expect([...document.querySelectorAll(".arow-line .arow-cell")].map((e) => e.getAttribute("data-label"))).toEqual(["В Яндексе", "Показы, переходы, позиция Google"]);
+      await userEvent.click(screen.getByRole("button", { name: "7 дней" }));
       expect([...document.querySelectorAll(".arow-line .arow-cell")].map((e) => e.getAttribute("data-label"))).toEqual(["В Яндексе", "Показы Google", "Переходы Google", "Позиция Google"]);
       await userEvent.click(screen.getByRole("button", { name: /Подробнее/ }));
       await screen.findByRole("region", { name: "В поиске: показы и переходы" });
@@ -324,14 +326,27 @@ describe("вышедшие материалы", () => {
       expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy();
     });
 
-    it("снятая статья и канал не сайта: чисел не собираем, так и написано", async () => {
+    it("снятая статья и канал не сайта: чисел у них не бывает, ячеек нет, строка на месте", async () => {
       show({ site_host: "v.example", items: [
         { ...list.items[0], article_id: "w1", withdrawn: true },
         { ...list.items[0], article_id: "d1", channel: "dzen", manual: true },
       ] }, NONE);
       expect(await screen.findAllByText("Расчет воздухообмена")).toHaveLength(2);
-      expect(screen.getAllByText("не собираем").length).toBe(6); // три клетки в каждой из двух строк
+      expect(document.querySelectorAll(".arow-line .arow-cell")).toHaveLength(0);
+      expect(screen.getAllByRole("button", { name: /Подробнее/ })).toHaveLength(2);
       expect(tile("published")).toContain("2");
+    });
+
+    it("«Итоги выше по всем публикациям» только при включенном фильтре", async () => {
+      show(list, { google: "ok", min_age_days: 14, items: [item()] });
+      await screen.findByText("Расчет воздухообмена");
+      const note = () => screen.queryByText(/Итоги выше по всем публикациям/);
+      expect(note()).toBeNull();
+      const search = screen.getByRole("searchbox", { name: "Найти статью по названию" });
+      await userEvent.type(search, "расчет");
+      expect(note()).toBeTruthy();
+      await userEvent.clear(search);
+      expect(note()).toBeNull();
     });
 
     it("режим поддержки: числа Google скрыты и так названы, не «нет данных»", async () => {
@@ -339,7 +354,7 @@ describe("вышедшие материалы", () => {
       show(list, { google: "ok", min_age_days: 14, items: [item({ windows: {
         before7: hid("2026-11-13", "2026-11-19"), after7: hid("2026-11-20", "2026-11-26"), before28: hid("2026-10-23", "2026-11-19"), after28: hid("2026-11-20", "2026-12-17") } })] });
       await screen.findByText("Расчет воздухообмена");
-      expect((await screen.findAllByText("видит только тот, кто ведет сайт")).length).toBe(4); // три клетки и плитка
+      expect((await screen.findAllByText("видит только тот, кто ведет сайт")).length).toBe(2); // строка статьи и плитка
       expect(tile("impressions")).toContain("видит только тот, кто ведет сайт"); // причина названа верно, не «данные появятся»
       expect(tile("impressions")).not.toContain("данные появятся");
     });

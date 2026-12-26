@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -83,6 +83,15 @@ function show(over: Record<string, unknown> = {}, role: "owner" | "member" = "ow
 afterEach(() => vi.useRealTimers());
 
 describe("План оптимизации", () => {
+  it("что сайт только читается, сказано один раз: до плана у кнопки, с планом в его пояснении", async () => {
+    show({ getSitePlan: vi.fn().mockResolvedValue(state({ plan: null })) });
+    expect((await screen.findByText(/Проверка только читает его\./)).textContent).toContain("shop.ru");
+    cleanup();
+    show({ getSitePlan: vi.fn().mockResolvedValue(state({ plan: plan() })) });
+    await screen.findByRole("button", { name: "Проверить заново" });
+    expect(screen.queryByText(/Проверка только читает его/)).toBeNull();
+  });
+
   it("список: срочность, что, где, что сделать, кто исправит, источник и дата", async () => {
     show();
     const list = await screen.findByRole("list", { name: "Что исправить" });

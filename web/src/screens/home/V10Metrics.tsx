@@ -10,7 +10,7 @@ import { SumTile } from "./Summary";
 import { fmtDate, sentence } from "../../ui/kit";
 import { useSetupWhy } from "../setupWhy";
 import { periodNotes, periodRange } from "../analyticsModel";
-import { chartMarkers, seriesOf, sinceTotal, siteTile, siteTileDefs, type GoogleShown, type SiteSource } from "../analytics/overviewModel";
+import { chartMarkers, saidByTiles, seriesOf, sinceTotal, siteTile, siteTileDefs, type GoogleShown, type SiteSource } from "../analytics/overviewModel";
 import { V10Traffic } from "./V10Traffic";
 import { BlockError, useBlock } from "./block";
 
@@ -173,6 +173,7 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
         const lead = leadOf(state.data);
         // шаг настройки уже стоит в каждой плитке источника: под плитками его не повторяем
         if (lead && models.some((m) => m.def.source === source && !m.model?.chartable)) return null;
+        if (saidByTiles(ordered.filter((d) => d.source === source), state.data)) return null;
         const textOf = (d: MetricPeriods) => { const l = leadOf(d); return l ? sentence(l.note) : periodNotes(d).blocked; };
         const note = textOf(state.data);
         // у плиток Яндекса ссылка была своя, вместо них ее дает строка

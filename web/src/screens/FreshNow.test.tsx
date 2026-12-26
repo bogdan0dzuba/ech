@@ -1,10 +1,10 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeFreshNumbers } from "../api/client";
 import type { Api, FreshNumbers, FreshSource } from "../api/types";
-import { dayValue, freshFoot, freshReason, momentText, weekValue } from "../fresh";
+import { dayValue, freshFoot, freshHint, freshReason, momentText, weekValue } from "../fresh";
 import { FreshNow } from "./FreshNow";
 
 afterEach(cleanup);
@@ -44,10 +44,19 @@ describe("Сейчас на сайте (решение 937)", () => {
     const row = await screen.findByText("Визиты без роботов");
     const cells = [...row.closest("tr")!.querySelectorAll("td")].map((c) => c.textContent);
     expect(cells).toEqual(["Визиты без роботов", "5", "не зафиксировано", "5данные за 1 из 7 дн."]);
-    expect(screen.getByText(/Предварительные данные, обновлено 18\.12 в 16:05 \(МСК\)/).textContent).toMatch(/входят дни по 15\.12: свежее Метрика еще дорабатывает/);
+    const foot = screen.getByText(/Предварительные данные, обновлено 18\.12 в 16:05 \(МСК\)/);
+    expect(foot.textContent).not.toMatch(/входят дни/); // подробность под знаком вопроса
+    fireEvent.click(within(foot).getByRole("button", { name: "О свежих числах" }));
+    expect(within(foot).getByRole("tooltip").textContent).toMatch(/входят дни по 15\.12: свежее Метрика еще дорабатывает/);
     expect(screen.getByText(/Вебмастер отдает поиск с задержкой/).textContent).toMatch(/14\.12/);
     // заявки без выбранных целей: «нет данных», не ноль
     expect([...screen.getByText("Заявки").closest("tr")!.querySelectorAll("td")].map((c) => c.textContent).slice(1, 2)).toEqual(["нет данных"]);
+  });
+
+  it("пояснять нечего: у подписи нет пустого знака вопроса", async () => {
+    show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals({ settled_through: null })])) });
+    await screen.findByText(/Предварительные данные, обновлено/);
+    expect(screen.queryByRole("button", { name: "О свежих числах" })).toBeNull();
   });
 
   it("визиты со всеми и без роботов: вторая строка только когда числа разные", async () => {
@@ -127,7 +136,9 @@ describe("тексты оперативных чисел", () => {
     expect(momentText("2026-12-18T21:30:00Z")).toBe("19.12 в 00:30 (МСК)");
     expect(freshReason(goals({ last_error: "rate_limited" }))).toMatch(/попросил подождать.*прежние числа/);
     expect(freshReason(goals({ status: "error", reason: "forbidden", fetched_at: null }))).toMatch(/нет доступа/);
-    expect(freshFoot({ ...goals(), source: "google_search", lag_days: 3 })).toMatch(/часовому поясу/);
+    expect(freshHint({ ...goals(), source: "google_search", lag_days: 3 })).toMatch(/часовому поясу/);
+    expect(freshHint(goals({ settled_through: null }))).toBeNull();
+    expect(freshFoot({ ...goals(), fetched_at: null })).toBe("Предварительные данные.");
   });
 
   it("нормализация: неизвестный статус = no_data без чисел, битые числа = null", () => {

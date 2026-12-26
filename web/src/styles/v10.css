@@ -106,3 +106,7 @@
 .cx-fold { margin-top: 0; }
 .cx-fold > summary { cursor: pointer; overflow-wrap: anywhere; }
 .cx-fold[open] > summary { margin-bottom: 14px; }
+.ss-done > summary { display: flex; align-items: center; min-height: 28px; }
+.ss-done > summary h2 { font-size: 16px; }
+.ss-done > summary .badge { margin-left: auto; }
+.ss-done[open] > summary { margin-bottom: 14px; }

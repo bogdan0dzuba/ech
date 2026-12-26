@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { SessionProvider, useSession } from "../auth/session";
@@ -231,6 +231,22 @@ describe("панель владельца: просмотр и выгрузка"
     expect(approveClientBriefPublic).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["проверка стала строже", { ready: false }, "Не готовы"],
+    ["заявка на удаление, файл уже выгружен", { deletion_pending: true, exported_sha: base.sha, exported_at: "2026-12-14T09:01:00Z" }, "Одобрены"],
+  ])("одобренный текст, который сервер не передаст (%s): не обещаем, что он уйдет автору", async (_, over, badge) => {
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...base, approved: true, approved_at: "2026-12-14T09:00:00Z", ...over }) });
+    expect(await screen.findByText(/Одобрены \d/)).toBeTruthy();
+    expect(screen.getByText(badge)).toBeTruthy();
+    expect(screen.queryByText(/Уходят автору|По ним пишутся/)).toBeNull();
+  });
+
+  it("одобрено, готово, ничего не держит: уходит автору само", async () => {
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" }) });
+    expect(await screen.findByText(/Уходят автору статей сами/)).toBeTruthy();
+    expect(screen.getByText("Одобрены")).toBeTruthy();
+  });
+
   it("заявка на удаление у неодобренной версии: текст читается, одобрить нельзя", async () => {
     open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...base, deletion_pending: true }) });
     await read("Посмотреть текст");
@@ -346,6 +362,22 @@ describe("бриф наверху настроек: свернутая карт�
     show({ ...base, approved: true, approved_at: "2026-12-14T09:00:00Z", exported_sha, exported_at: exported_sha && "2026-12-14T09:01:00Z" });
     expect(await screen.findByText(text)).toBeTruthy();
     expect(screen.getAllByText(/^(Статьи|Сведения подтв)/)).toHaveLength(1);
+  });
+
+  it("подтвержденный текст перестал проходить проверку: не обещаем передать его автору", async () => {
+    show({ ...base, approved: true, approved_at: "2026-12-14T09:00:00Z", ready: false });
+    expect(await screen.findByText(/передать их автору статей нельзя/)).toBeTruthy();
+    expect(screen.queryByText(/передадим их автору/)).toBeNull();
+  });
+
+  it.each([["проверка стала строже", { ready: false }], ["заявка на удаление", { deletion_pending: true }]])("новая версия подтверждена, но не уйдет автору (%s): статьи по прежним сведениям, без обещания передать", async (_, over) => {
+    for (const compact of [true, false]) {
+      show({ ...base, approved: true, approved_at: "2026-12-14T09:00:00Z", exported_sha: "old", exported_at: "2026-12-13T09:00:00Z", ...over }, false, undefined, compact);
+      await screen.findByRole("heading", { name: "Бриф для ИИ-автора" });
+      if (!compact || !("deletion_pending" in over)) expect(document.body.textContent).toContain("по прежним сведениям"); // свернутая карточка при удалении говорит только о заявке
+      expect(document.body.textContent).not.toMatch(/начнут действовать после/);
+      cleanup();
+    }
   });
 
   it("версия подтверждена: блок в настройках не пропадает, кнопка выключена", async () => {

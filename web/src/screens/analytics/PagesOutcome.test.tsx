@@ -266,13 +266,14 @@ describe("Страницы и статьи: клиент и команда", () 
     expect(within(box).getByRole("button", { name: "Выключить правку страниц" })).toBeTruthy();
   });
 
-  it("«Что изменилось» в «Обзоре»: клиенту «Нужно от вас» вместо «Что делать»", async () => {
+  it("«Что изменилось» в «Обзоре»: клиенту наших проверок и «Что делать» не показываем", async () => {
     const insights = { getInsights: vi.fn(async () => ({
       period: "28" as const, caption: "", status: "ok" as const, changes: [], not_compared: [], context: null, google_hidden: false, nothing_to_do: false,
       actions: [{ code: "drop_check", kind: "check" as const, system: "yandex" as const, text: "Проверьте страницы.", link: null, link_text: null }],
     })) } as unknown as Partial<Api>;
     show(on(), {}, insights, "/analytics");
-    expect(await screen.findByRole("heading", { name: "Нужно от вас" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Что изменилось", level: 3 })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /Нужно от вас|Что делать/ })).toBeNull();
     expect(screen.queryByText("Проверьте страницы.")).toBeNull();
     document.body.innerHTML = "";
     show(on(), { platform_role: "admin" }, insights, "/analytics");

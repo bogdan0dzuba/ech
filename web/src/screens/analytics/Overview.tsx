@@ -17,7 +17,7 @@ import { needsConnectLink } from "../siteHealthModel";
 import { FreshNow } from "../FreshNow";
 import { WhatChanged } from "../WhatChanged";
 import {
-  BASELINE_REASON, baselineRows, chartMarkers, compareLine, contribReason, ENGINE_ROW, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs, yandexScopeNotes,
+  BASELINE_REASON, baselineRows, chartMarkers, compareLine, contribReason, ENGINE_ROW, saidByTiles, scopeTiles, SCOPE_LABEL, seriesOf, siteTile, siteTileDefs, yandexScopeNotes,
   type GoogleShown, type Scope, type SiteSource, type SourceNote, type TileDef, type TileModel,
 } from "./overviewModel";
 
@@ -133,6 +133,7 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
     const n = periodNotes(st.data);
     const lead = setupWhy(stops.find((x) => x.key === s)!);
     if (lead) notes.push({ source: SOURCE_TITLE[s], text: sentence(lead.note), connect: false, lead });
+    else if (saidByTiles(defs.filter((d) => d.source === s), st.data)) continue;
     else if (n.blocked) notes.push({ source: SOURCE_TITLE[s], text: n.blocked, connect: needsConnectLink({ status: st.data.status, reason: st.data.reason }) });
     else if (n.compare) notes.push({ source: SOURCE_TITLE[s], text: n.compare, connect: false });
   }
@@ -177,17 +178,6 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
       </KpiRow>}
       {failed.length > 0 && <ErrorState title="Часть чисел не загрузилась" hint={`Не загрузилось: ${failed.map((s) => SOURCE_TITLE[s]).join(", ")}.`} onRetry={() => failed.forEach((s) => states[s].retry())} />}
       <Notes notes={notes} />
-      {used.flatMap((source) => {
-        const state = states[source];
-        if (state.status !== "ready" || !state.data || state.data.status !== "no_data") return [];
-        const available = models.find((m) => m.def.source === source && m.m?.chartable);
-        if (!available) return [];
-        return [<p className="small" key={source}>
-          {SOURCE_TITLE[source]}: итог за весь период недоступен, отдельные дни есть.{" "}
-          <button type="button" className="btn sm" aria-label={`Показать доступные дни: ${SOURCE_TITLE[source]}`}
-            onClick={() => setPicked(available.def.id)}>Показать доступные дни</button>
-        </p>];
-      })}
       <div className="an-chart-pair">
       <Section
         title={sel ? `${sel.def.label} по дням` : "График по дням"}
@@ -228,7 +218,7 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
       </Section>
       {sources}
       </div>
-      {period !== "start" && <BaselineBlock defs={defs} states={states} system={system} />}
+      {period !== "start" && <BaselineBlock defs={defs} states={states} />}
     </>
   );
 }
@@ -237,15 +227,7 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
  * Сравнение с исходным срезом на момент подключения (решение 85, 879, п. 3) для 28, 90 дней и своих дат: средний месяц
  * периода против среза. У «С начала работы» это уже плашки плиток, блок не повторяется. Только Яндекс и Метрика.
  */
-function BaselineBlock({ defs, states, system }: { defs: TileDef[]; states: Record<SiteSource, Load<MetricPeriods | null>>; system: System }) {
-  // у Google исходного среза нет (no_baseline_source): одна строка вместо блока, а не пусто
-  if (system === "google") {
-    return (
-      <Section title="С момента подключения" label="Сравнение с исходным срезом">
-        <p className="small" data-baseline="google">Поиск Google: сравнения с исходным срезом нет, {BASELINE_REASON.no_baseline_source}</p>
-      </Section>
-    );
-  }
+function BaselineBlock({ defs, states }: { defs: TileDef[]; states: Record<SiteSource, Load<MetricPeriods | null>> }) {
   const groups = (["search", "goals"] as const)
     .filter((s) => defs.some((d) => d.source === s))
     .map((s) => {
@@ -254,7 +236,8 @@ function BaselineBlock({ defs, states, system }: { defs: TileDef[]; states: Reco
       return { s, b: p?.baseline ?? null, rows: baselineRows(p?.baseline, defs.filter((d) => d.source === s)) };
     })
     .filter((g) => g.b);
-  if (!groups.length) return null;
+  // сравнить нечего ни у одного источника: блок без чисел не занимает место
+  if (!groups.some((g) => g.rows.length)) return null;
   return (
     <Section
       title="С момента подключения"
@@ -383,14 +366,6 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
           </p>
         )}
       </Section>
-      {period !== "start" && (
-        <Section title="С момента подключения" label="Сравнение с исходным срезом">
-          <p className="small" data-baseline="scope">
-            Для «{SCOPE_LABEL[scope]}» сравнения с исходным срезом нет: срез сделан по всему сайту до начала работы, по группам
-            страниц его нет. Сравнение видно при «Весь сайт».
-          </p>
-        </Section>
-      )}
     </>
   );
 }

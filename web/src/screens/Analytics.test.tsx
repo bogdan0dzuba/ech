@@ -95,8 +95,8 @@ describe("Аналитика", () => {
     await waitFor(() => expect(api.getTrafficSources).toHaveBeenLastCalledWith(28, { range: { from: first, to: last }, source: "all" }));
     await waitFor(() => expect(chartRows()).toHaveLength(14));
     expect(screen.getByText(/Период: С /)).toBeTruthy();
-    // 14 дней короче 28: со срезом на момент подключения не сравниваем, сказано словами
-    expect(screen.getByRole("region", { name: "Сравнение с исходным срезом" }).textContent).toMatch(/короче 28 дней/);
+    // 14 дней короче 28: сравнивать со срезом нечего ни у одного источника, пустого блока нет
+    expect(screen.queryByRole("region", { name: "Сравнение с исходным срезом" })).toBeNull();
     // вклад статей за свои даты суммой дней (остаток Issue 865): запрос с диапазоном, таблица лучших статей есть
     await waitFor(() => expect(api.getArticlesContribution).toHaveBeenLastCalledWith("custom", { from: first, to: last }));
     await waitFor(() => expect(screen.getByRole("region", { name: "Лучшие статьи Echo AI" }).querySelector("table")).toBeTruthy());
@@ -304,16 +304,19 @@ describe("Аналитика", () => {
     await waitFor(() => expect(notes()).toMatch(/из-за сбоя на нашей стороне/));
   });
 
-  it("«С момента подключения» не исчезает молча: при «Google» и под группами страниц одна строка с причиной", async () => {
+  it("«С момента подключения» без единого числа не показываем: при «Google» и под группами страниц блока нет", async () => {
     const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
     show({ state: st({ google }) });
     const base = () => screen.queryByRole("region", { name: "Сравнение с исходным срезом" });
     await waitFor(() => expect(base()?.querySelector('[data-baseline="search"]')).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Google" }));
-    await waitFor(() => expect(base()?.querySelector('[data-baseline="google"]')?.textContent).toMatch(/у Google исходного среза нет/));
+    await waitFor(() => expect(base()).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Все системы" }));
+    await waitFor(() => expect(base()?.querySelector('[data-baseline="search"]')).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
-    await waitFor(() => expect(base()?.querySelector('[data-baseline="scope"]')?.textContent).toMatch(/по группам\s+страниц его нет/));
+    await waitFor(() => expect(base()).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Весь сайт" }));
+    await waitFor(() => expect(base()?.querySelector('[data-baseline="search"]')).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "С начала работы" }));
     await waitFor(() => expect(base()).toBeNull());
   });
@@ -488,7 +491,7 @@ describe("Аналитика", () => {
     await waitFor(() => expect(api.getChartMarkers).toHaveBeenLastCalledWith("90", undefined));
   });
 
-  it("неполный период: итога нет (причина словами), а дни с числами на графике; пропуск не ноль", async () => {
+  it("неполный период: дату начала говорит сама плитка, строки о том же нет; дни с числами на графике; пропуск не ноль", async () => {
     const state = st();
     const short = (p: MetricPeriod): MetricPeriods => {
       const base = demoPeriods(state, "goals", p);
@@ -496,7 +499,8 @@ describe("Аналитика", () => {
       return { ...base, status: "no_data", reason: "history_short", data_from: days[10].day, current: null, previous: null, changes: null, days };
     };
     show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => (s === "goals" ? short(p) : demoPeriods(state, s, p))) } });
-    await waitFor(() => expect(notes()).toMatch(/Сервис присылает числа только с/));
+    await waitFor(() => expect(tile("goals", "visits_no_robots")).toBeTruthy());
+    expect(notes()).not.toMatch(/Метрика:/);
     const since = short("28");
     const sum = since.days!.slice(10).reduce((a, d) => a + d.values!.visits_no_robots!, 0);
     expect(val("goals", "visits_no_robots")!.replace(/\s/g, "")).toBe(String(sum));
@@ -681,6 +685,8 @@ describe("Аналитика", () => {
     await waitFor(() => expect(tile("goals", "visits_no_robots")).toBeTruthy());
     expect(val("goals", "leads")).toBe("нет данных");
     expect(document.querySelector('[data-source="goals"][data-blocked]')).toBeNull();
+    // у одной плитки дней нет: причину говорит строка под плитками
+    expect(notes()).toMatch(/Яндекс Метрика: Числа есть только с/);
   });
 
   it("числа начались внутри периода: на плитке их сумма с датой начала, день виден на графике", async () => {
@@ -694,8 +700,9 @@ describe("Аналитика", () => {
     const partial: MetricPeriods = { ...base, status: "no_data", reason: "history_short",
       data_from: last, current: null, previous: null, changes: null, days };
     show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => s === "goals" ? partial : demoPeriods(state, s, p)) } });
-    const action = await screen.findByRole("button", { name: "Показать доступные дни: Яндекс Метрика" });
-    fireEvent.click(action);
+    await waitFor(() => expect(tile("goals", "visits_no_robots")).toBeTruthy());
+    expect(document.body.textContent).not.toMatch(/доступные дни/);
+    fireEvent.click(tile("goals", "visits_no_robots")!);
     expect(within(chart()).getByRole("heading").textContent).toBe("Визиты людей по дням");
     expect(val("goals", "visits_no_robots")).toBe("26");
     expect(tile("goals", "visits_no_robots")!.textContent).toContain(`с ${date}.${month}.${year}`);
@@ -1150,7 +1157,7 @@ describe("Аналитика отключенного сайта (№1206, за�
       windows: { after7: win({ status: "ok", impressions: 4321, clicks: 7, position: 5 }), after28: win({ status: "pending", ready_on: "2027-01-07" }) }, yandex_windows: {} };
     const panel = await seen("pages", { listPublishedResults: vi.fn(async () => ({ google: "ok", yandex: "ok", min_age_days: 7, items: [item] })) });
     const list = panel.querySelector("[aria-label='Вышедшие материалы']")!;
-    expect(list.querySelector("[data-label='Показы Google']")!.textContent).toBe("нет данных");
+    expect(list.querySelector("[data-label='Показы, переходы, позиция Google']")!.textContent).toBe("нет данных");
     expect(list.textContent).not.toMatch(/ждем до|07\.01\.2027/);
     fireEvent.click(within(screen.getByRole("group", { name: "Период после выхода" })).getByRole("button", { name: "7 дней" }));
     await waitFor(() => expect(list.querySelector("[data-label='Показы Google']")!.textContent!.replace(/\s/g, "")).toContain("4321"));

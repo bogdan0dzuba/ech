@@ -69,6 +69,10 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
   const off = useSiteOff(); // сайт отключен: только наблюдения, без причин и дел
   const lines = data.changes.filter(notable).slice(0, MAX_LINES);
   const rest = data.changes.filter((c) => !lines.includes(c));
+  const broken = data.not_compared.some((m) => m.status === "error");
+  const skipped = data.not_compared.map((m) => `${m.title} (${m.text})`).join("; ");
+  // клиенту колонка нужна, только когда от него что-то требуется
+  const asks = !off && (team || data.actions.length > 0);
   // менять нечего и делать нечего: одна строка вместо двух колонок
   if (data.nothing_to_do && data.changes.length > 0 && !lines.length && !data.not_compared.length) return (
     <div className="wc-quiet" data-role="quiet">
@@ -78,7 +82,7 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
     </div>
   );
   return (
-    <div className={off ? undefined : "wc-grid"}>
+    <div className={asks ? "wc-grid" : undefined}>
       <div className="stack" style={{ gap: 8 }}>
         <h3 className="wc-h">Что изменилось</h3>
         {lines.length === 0 && rest.length === 0 && (
@@ -96,14 +100,14 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
         )}
         {lines.length === 0 && rest.length > 0 && <p className="small">Заметных изменений нет.</p>}
         <Rest items={rest} />
-        {data.not_compared.length > 0 && !off && (
-          <p className="small muted" data-role="not-compared">
-            Не сравнивали: {data.not_compared.map((m) => `${m.title} (${m.text})`).join("; ")}.
-          </p>
-        )}
+        {data.not_compared.length > 0 && !off && (team || broken ? (
+          <p className="small muted" data-role="not-compared">Не сравнивали: {skipped}.</p>
+        ) : (
+          <details className="small muted" data-role="not-compared"><summary>Не сравнивали ({data.not_compared.length})</summary>{skipped}.</details>
+        ))}
         {data.context?.text && <p className="small muted" data-role="context">{data.context.text}</p>}
       </div>
-      {!off && <div className="stack" style={{ gap: 8 }}>
+      {asks && <div className="stack" style={{ gap: 8 }}>
         <h3 className="wc-h">{team ? "Что делать" : "Нужно от вас"}</h3>
         {data.actions.length > 0 ? (
           <ol className="wc-list wc-actions">
@@ -114,13 +118,11 @@ export function WhatChangedBody({ data: all, team = true }: { data: Insights; te
               </li>
             ))}
           </ol>
-        ) : !team ? (
-          <p className="small">{data.not_compared.some((m) => m.status === "error") ? "Часть чисел сейчас не читается (см. «Не сравнивали»), по остальным от вас ничего не нужно." : "По этим числам от вас ничего не нужно."}</p>
         ) : (
           <p className="small">
             {data.nothing_to_do
               ? "Ничего делать не нужно: по собранным числам поводов нет."
-              : data.not_compared.some((m) => m.status === "error")
+              : broken
                 ? "Пока нечего предложить: часть чисел сейчас не читается (см. «Не сравнивали»)."
                 : "Пока нечего предложить: сначала нужны числа за полный период."}
           </p>

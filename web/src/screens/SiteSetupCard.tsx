@@ -30,6 +30,7 @@ export function SiteSetupCard({ onState, quiet = false }: { onState?: (state: Lo
   const { refreshQuiet } = useSession();
   const owner = isOwner(me);
   const [loaded, setView] = useState<Load>({ status: "loading" });
+  const [opened, setOpened] = useState(false); // законченную настройку раскрыли
   const [stale, setStale] = useState(false); // перечитать не вышло: на экране прежние сведения
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -221,13 +222,18 @@ export function SiteSetupCard({ onState, quiet = false }: { onState?: (state: Lo
       return reread();
     }, undefined, (e) => (isSiteChanged(e) ? errorText(e) : setupErrorText(e)));
   const lock = busy || data.busy || !owner;
-
-  return (
-    <section className="card stack" aria-labelledby="ss-title" data-site-setup={data.status} ref={card} id="site-setup" tabIndex={-1}>
-      <div className="panel-title">
-        <h2 id="ss-title">Настройка сайта</h2>
-        <Badge tone={mark.tone}>{mark.label}</Badge>
-      </div>
+  // Все сделано и ничего не ждет человека: одна строка, ход и журнал по нажатию. Сбой раскрывает ту же карточку,
+  // а не рисует ее заново: открытый журнал и место на экране не теряются.
+  const calm = data.status === "done" && STEPS.every((x) => data.steps[x.id]) && data.needs.length === 0 && !missingConsent(data).length
+    && !data.held;
+  const head = (
+    <>
+      <h2 id="ss-title">Настройка сайта</h2>
+      <Badge tone={mark.tone}>{mark.label}</Badge>
+    </>
+  );
+  const body = (
+    <>
       {error && <Banner kind="crit">{error}</Banner>}
       {saved !== null && !busy && (
         <Banner kind="warn">
@@ -302,6 +308,21 @@ export function SiteSetupCard({ onState, quiet = false }: { onState?: (state: Lo
             </button>
           )}
         </div>
+      )}
+    </>
+  );
+  return (
+    <section className="card stack" aria-labelledby="ss-title" data-site-setup={data.status} ref={card} id="site-setup" tabIndex={-1}>
+      {calm ? (
+        <details className="ss-done" open={opened || !!error || stale} onToggle={(e) => setOpened(e.currentTarget.open)}>
+          <summary>{head}</summary>
+          <div className="stack">{body}</div>
+        </details>
+      ) : (
+        <>
+          <div className="panel-title">{head}</div>
+          {body}
+        </>
       )}
     </section>
   );

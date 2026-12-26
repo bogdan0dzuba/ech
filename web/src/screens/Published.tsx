@@ -37,9 +37,9 @@ function publicationFilterDay(value: string | null): string | null {
 }
 
 
-function NumCell({ c, label, pos }: { c: Cell; label: string; pos?: boolean }) {
+function NumCell({ c, label, pos, wide }: { c: Cell; label: string; pos?: boolean; wide?: boolean }) {
   return (
-    <div className="arow-cell num" data-label={label} title={c.title}>
+    <div className={`arow-cell num${wide ? " arow-three" : ""}`} data-label={label} title={c.title}>
       {c.value !== null ? (pos ? fmtPos(c.value) : fmtInt(c.value)) : <span className="muted">{c.note || "нет данных"}</span>}
     </div>
   );
@@ -197,7 +197,7 @@ export function PublishedList() {
           {(channel !== "all" || query || more) && (
             <button type="button" className="btn sm" onClick={() => { setChannel("all"); setQuery(""); setFrom(""); setTo(""); setMinVisits(""); }}>Сбросить фильтры</button>
           )}
-          <p className="small muted">Итоги выше по всем публикациям, фильтры меняют только список.</p>
+          {(channel !== "all" || query || more) && <p className="small muted">Итоги выше по всем публикациям, фильтры меняют только список.</p>}
         </ListTools>
         <details className="article-more">
           <summary>Дата выхода и визиты{more ? " · отбор включен" : ""}</summary>
@@ -261,7 +261,11 @@ export function PublishedList() {
                   const r = rowResult(it);
                   const w = r && state.ok ? windowOf(r, sys, span) : undefined;
                   const collected = it.channel === "site" && !it.withdrawn;
-                  const none: Cell = { value: null, note: !collected ? "не собираем" : res.status === "ready" ? "нет данных" : "" };
+                  const none: Cell = { value: null, note: res.status === "ready" ? "нет данных" : "" };
+                  const nums = ([["impressions", "Показы"], ["clicks", "Переходы"], ["position", "Позиция"]] as const)
+                    .map(([key, name]) => ({ key, name, c: w ? cell(w, key, fmtDate, off) : none }));
+                  // причина у окна одна: говорим ее один раз на все три столбца
+                  const same = nums.every((n) => n.c.value === null);
                   return (
                     <div className="arow-line publication-place" key={`${it.channel}-${it.url ?? ""}-${it.published_at ?? ""}-${index}`}>
                       <div className="arow-main">
@@ -272,12 +276,14 @@ export function PublishedList() {
                         </div>
                         {visitsEnabled && <div className="small muted">Визиты из поиска: {visitCount(it) === null ? "нет данных" : fmtInt(visitCount(it)!)}</div>}
                       </div>
-                      <div className="arow-cell" data-label="В Яндексе">
-                        {r ? (indexShort(r) === "yes" ? <Badge tone="ok">в поиске</Badge> : indexShort(r) === "no" ? <Badge tone="warn">не найдена</Badge> : <span className="muted">нет данных</span>) : <span className="muted">нет данных</span>}
-                      </div>
-                      <NumCell c={w ? cell(w, "impressions", fmtDate, off) : none} label={`Показы ${SYSTEM_LABEL[sys]}`} />
-                      <NumCell c={w ? cell(w, "clicks", fmtDate, off) : none} label={`Переходы ${SYSTEM_LABEL[sys]}`} />
-                      <NumCell c={w ? cell(w, "position", fmtDate, off) : none} label={`Позиция ${SYSTEM_LABEL[sys]}`} pos />
+                      {/* показы и позиции есть только у страниц сайта: у каналов и снятых записей ячеек нет */}
+                      {collected && <>
+                        <div className="arow-cell" data-label="В Яндексе">
+                          {r && indexShort(r) === "yes" ? <Badge tone="ok">в поиске</Badge> : r && indexShort(r) === "no" ? <Badge tone="warn">не найдена</Badge> : <span className="muted">нет данных</span>}
+                        </div>
+                        {same ? <NumCell wide c={nums[0].c} label={`Показы, переходы, позиция ${SYSTEM_LABEL[sys]}`} />
+                          : nums.map((n) => <NumCell key={n.key} c={n.c} label={`${n.name} ${SYSTEM_LABEL[sys]}`} pos={n.key === "position"} />)}
+                      </>}
                     </div>
                   );
                 })}

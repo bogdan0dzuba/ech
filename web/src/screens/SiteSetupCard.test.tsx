@@ -350,6 +350,72 @@ describe("Настройка сайта: что нужно от человека
     expect(screen.getByRole("button", { name: "Подключить рабочий Яндекс" })).toBeTruthy();
   });
 
+  const card = () => document.querySelector("[data-site-setup]")!;
+  it("все сделано: одна строка, ход и отмена внутри; открытое не закрывается во время отмены", async () => {
+    let finish = (_: SiteSetup) => {};
+    const undoSiteSetup = vi.fn(() => new Promise<SiteSetup>((ok) => { finish = ok; }));
+    show(active({ ...closed, journal: [op] }), { undoSiteSetup });
+    const head = await screen.findByRole("heading", { name: "Настройка сайта" });
+    const box = head.closest("details")!;
+    expect(box.open).toBe(false);
+    expect(within(box.querySelector("summary")!).getByText("Готово")).toBeTruthy();
+    await userEvent.click(box.querySelector("summary")!);
+    await waitFor(() => expect(box.open).toBe(true));
+    await userEvent.click(within(box).getByRole("button", { name: "Отменить изменение" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отменить" }));
+    expect(undoSiteSetup).toHaveBeenCalledTimes(1);
+    expect(box.isConnected && box.open).toBe(true);
+    finish(active({ ...closed, journal: [{ ...op, status: "rolled_back" as never, can_undo: false }] }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Отменить изменение" })).toBeNull());
+    expect(box.isConnected && box.open).toBe(true);
+  });
+
+  it.each([
+    ["ждет человека", { needs: [need("choose_counter")] }],
+    ["шаг не сделан", { steps: { ...closed.steps, code: false } }],
+    ["обслуживание остановлено", { held: true }],
+    ["настройка еще идет", { status: "active" as const }],
+    ["список действий стал длиннее", { offer: { version: "v1", actions: [...ACTIONS, { code: "install_blog", text: "Поставить счетчик на ваш блог.", separate: false }] } }],
+  ])("%s: карточка раскрыта", async (_, over) => {
+    show(active({ ...closed, ...over }));
+    await screen.findByRole("heading", { name: "Настройка сайта" });
+    expect(card().querySelector("details.ss-done")).toBeNull();
+    expect(screen.getByRole("list", { name: "Ход настройки" })).toBeTruthy();
+  });
+
+  it("карточку свернули, пока отмена шла: пришедший сбой ее раскрывает", async () => {
+    let fail = (_: Error) => {};
+    show(active({ ...closed, journal: [op] }), { undoSiteSetup: vi.fn(() => new Promise<SiteSetup>((_, no) => { fail = no; })) });
+    const box = (await screen.findByRole("heading", { name: "Настройка сайта" })).closest("details")!;
+    await userEvent.click(box.querySelector("summary")!);
+    await userEvent.click(screen.getByRole("button", { name: "Отменить изменение" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отменить" }));
+    await userEvent.click(box.querySelector("summary")!);
+    await waitFor(() => expect(box.open).toBe(false));
+    await act(async () => fail(new ApiRequestError("boom", 500)));
+    await waitFor(() => expect(box.open).toBe(true));
+    expect(box.querySelector(".banner")).toBeTruthy();
+  });
+
+  it("законченная настройка: сбой отмены виден, журнал остается открытым, повтор карточку не сворачивает", async () => {
+    const undoSiteSetup = vi.fn().mockRejectedValueOnce(new ApiRequestError("boom", 500)).mockReturnValue(new Promise(() => {}));
+    show(active({ ...closed, journal: [op] }), { undoSiteSetup });
+    const box = (await screen.findByRole("heading", { name: "Настройка сайта" })).closest("details")!;
+    await userEvent.click(box.querySelector("summary")!);
+    await userEvent.click(screen.getByText("Журнал изменений (1)"));
+    const undo = async () => {
+      await userEvent.click(screen.getByRole("button", { name: "Отменить изменение" }));
+      await userEvent.click(screen.getByRole("button", { name: "Да, отменить" }));
+    };
+    await undo();
+    await waitFor(() => expect(box.querySelector(".banner")).toBeTruthy());
+    const journal = screen.getByText("Журнал изменений (1)").closest("details")!;
+    expect(box.isConnected && box.open && journal.open).toBe(true);
+    await undo();
+    expect(undoSiteSetup).toHaveBeenCalledTimes(2);
+    expect(box.isConnected && box.open && journal.isConnected && journal.open).toBe(true);
+  });
+
   it("законченная настройка без доступа к Яндексу не обещает сбор и предлагает подключить", async () => {
     show(active({ ...closed, yandex: false, steps: { ...closed.steps, data: false }, needs: [need("connect_yandex")] }));
     expect(await screen.findByRole("button", { name: "Подключить Яндекс" })).toBeTruthy();
@@ -646,9 +712,11 @@ describe("Настройка сайта: что нужно от человека
     expect(screen.queryByText(/могли устареть/)).toBeNull();
     act(() => setupChanged("invite"));
     expect(await screen.findByText(/могли устареть/)).toBeTruthy();
+    expect(card().querySelector<HTMLDetailsElement>("details.ss-done")!.open).toBe(true); // свернутая строка молчала бы о сбое
     expect(screen.getByText("Готово")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
     await waitFor(() => expect(screen.queryByText(/могли устареть/)).toBeNull());
+    expect(card().querySelector<HTMLDetailsElement>("details.ss-done")!.open).toBe(true); // под рукой не сворачиваем
   });
 
   it("сайт изменили в другом окне: счетчик не записан, сказано почему, данные перечитаны", async () => {

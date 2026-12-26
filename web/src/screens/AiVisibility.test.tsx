@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -72,20 +72,24 @@ describe("Нейросети: экран", () => {
     expect(link.getAttribute("target")).toBe("_blank");
   });
 
-  it("генеративный поиск: Google без подключения и Алиса строками без чисел", async () => {
+  it("генеративный поиск: Google без подключения строкой без чисел, заготовки про Алису нет", async () => {
     setup();
     await screen.findByRole("heading", { name: "Ответы ИИ в поиске" });
-    await screen.findByText("Алиса AI в поиске Яндекса");
+    await screen.findByText("Google, генеративный поиск");
     const google = document.querySelector('[data-source="google_genai"]') as HTMLElement;
     expect(google.textContent).toContain("Google не подключен, это по желанию");
     expect(within(google).getByRole("link", { name: "Подключить" }).getAttribute("href")).toBe("/connect?step=google");
     expect(within(google).queryByText(/\d/)).toBeNull();
-    expect(screen.getByText("Алиса AI в поиске Яндекса")).toBeTruthy();
-    // источника нет: подписано «Готовим», с причиной и следующим шагом, не как работающее
-    const alice = document.querySelector('[data-source="yandex_alice"]') as HTMLElement;
-    expect(alice.textContent).toContain("Готовим");
-    expect(alice.textContent).not.toMatch(/\d/);
-    expect(alice.textContent).toContain("когда появится доступ");
+    expect(document.body.textContent).not.toMatch(/Алиса AI в поиске Яндекса/);
+  });
+
+  it("источника Google в ответе нет: пустого раздела «Ответы ИИ в поиске» нет, остальное на месте", async () => {
+    setup("connected", (api) => ({ ...api, getSiteHealth: async () => {
+      const h = await api.getSiteHealth();
+      return { ...h, sources: h.sources.filter((s) => s.key !== "google_genai") };
+    } }));
+    await screen.findByRole("heading", { name: "Что отвечают нейросети" });
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Ответы ИИ в поиске" })).toBeNull());
   });
 
   it("Google подключен: карточка с числами; скрыт в поддержке или ресурс не выбран: карточка с причиной, а не «подключить»", async () => {
@@ -105,13 +109,13 @@ describe("Нейросети: экран", () => {
 
   it("вопросы не составлены: одна фраза, без нулей", async () => {
     setup("fresh");
-    expect(await screen.findByText(/Вопросы еще не составлены\. Их готовит команда Echo AI\./)).toBeTruthy();
+    expect(await screen.findByText("Составляем вопросы, затем проведем первый замер.")).toBeTruthy();
     expect(screen.queryByText("0%")).toBeNull();
   });
 
   it("замеров еще не было: даты не обещаем, список вопросов без значков", async () => {
     setup("empty");
-    expect(await screen.findByText(/Замеров еще не было: вопросы утверждены, замеры пока не запущены\./)).toBeTruthy();
+    expect(await screen.findByText("Вопросы готовы, первого замера еще не было.")).toBeTruthy();
     expect(screen.getByText("Вопросы о вашей нише")).toBeTruthy();
     expect(screen.queryByText(/упоминает/)).toBeNull();
   });

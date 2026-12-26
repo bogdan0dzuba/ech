@@ -690,13 +690,16 @@ describe("Клиенты: действия в карточке", () => {
 
   it("«Проверить» из списка открывает только проверку сведений", async () => {
     const getClientBriefPublic = vi.fn().mockReturnValue(new Promise(() => {}));
-    mount({ getClientOverview: vi.fn().mockResolvedValue(card(row())), getClientBriefPublic, getClientBriefExports: getClientBriefPublic }, "/admin/clients/7#brief");
+    const getClientOverview = vi.fn().mockResolvedValue(card(row()));
+    mount({ getClientOverview, getClientBriefPublic, getClientBriefExports: getClientBriefPublic }, "/admin/clients/7#brief");
     await waitFor(() => expect(getClientBriefPublic).toHaveBeenCalledWith("7"));
     // на экране только это дело, остальная карточка по кнопке
     expect(screen.queryByRole("combobox", { name: "Метка" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Карточка клиента" }));
     expect(await screen.findByRole("combobox", { name: "Метка" })).toBeTruthy();
     expect(screen.queryByText("Загружаем облачный бриф")).toBeNull();
+    // текст могли одобрить: карточка прочитана заново, а не показывает прежние дела
+    expect(getClientOverview).toHaveBeenCalledTimes(2);
   });
 
   it("slug виден, у обычного админа кнопки переименования нет", async () => {

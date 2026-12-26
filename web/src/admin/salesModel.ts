@@ -63,6 +63,10 @@ export function filterQuery(filter: string, me: string | null): SalesQuery {
   return { [field]: value === "me" ? me : value };
 }
 
+/** Имя сайта из введенного адреса: им ищут, поэтому без страницы и меток. */
+export const siteName = (address: string) =>
+  address.trim().replace(/^https?:\/\//i, "").replace(/^www\./i, "").split(/[/?#]/)[0].slice(0, 100);
+
 /** Телефон или имя в Telegram одним полем: буквы, @ или ссылка t.me значат Telegram. */
 export const contactKind = (value: string): NewLead["contact_kind"] => (/[a-zа-я@_]/i.test(value) ? "telegram" : "phone");
 
@@ -93,11 +97,12 @@ export function salesErrorText(e: unknown): string {
       case "lead_exists": return "Заявка с этим сайтом и контактом уже есть. Найдите ее поиском.";
       case "bad_contact": return "Проверьте контакт: телефон с кодом, например +7 999 000-00-00, или @имя в Telegram.";
       case "bad_url": return "Нужен адрес сайта, например company.ru.";
-      case "rate_limited": return "Слишком много проверок подряд. Повторите позже.";
+      case "rate_limited": return "Слишком много запросов подряд. Повторите позже.";
       case "busy": return "Сейчас проверяется много сайтов. Повторите через минуту.";
       case "already_checked": return "Отчет уже готов. Обновите страницу.";
       case "check_running": return "Проверка уже идет.";
       case "stale_sale": case "already_linked": return "Заявку только что изменил другой сотрудник. Проверьте свежие данные и сохраните еще раз.";
+      case "bad_transition": return "Этап заявки уже изменил другой сотрудник. Показали свежие данные.";
       case "lead_changed": return "Заявка изменилась. Обновите список.";
       case "bad_note": return `Заметка: от 1 до ${NOTE_MAX} знаков.`;
       case "bad_step": return `Следующий шаг: до ${STEP_MAX} знаков.`;

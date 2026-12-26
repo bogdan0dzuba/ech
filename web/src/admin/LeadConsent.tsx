@@ -131,7 +131,7 @@ export function ConsentCard({ consent, onChanged, onReauth, busy, setBusy, onRej
       )}
       {error !== null &&
         (isReauth(error) || needsReauth(consent.fresh_until) ? (
-          <TotpReauth text={TEAM_REAUTH_TEXT} onDone={onReauth} />
+          <TotpReauth text={TEAM_REAUTH_TEXT} onDone={() => { setError(null); onReauth(); }} />
         ) : (
           <Banner kind="crit">{leadErrorText(error)}</Banner>
         ))}

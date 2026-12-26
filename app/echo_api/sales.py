@@ -167,8 +167,8 @@ def _matching(db: Session, q: str) -> list[uuid.UUID]:
     заявок за год хранения немного."""
     needle = q.strip().casefold()
     site = re.sub(r"^(https?://)?(www\.)?", "", needle)
-    if "." in site.split("/")[0]:
-        site = site.split("/")[0]  # адрес страницы тоже находит сайт; «а/б» это не адрес
+    if "." in (host := re.split(r"[/?#]", site)[0]):
+        site = host  # адрес страницы тоже находит сайт; «а/б» это не адрес
     rows = db.execute(select(AuditReport.id, AuditReport.host, SalesEvent.owner_id, SalesEvent.step_enc)
                       .outerjoin(SalesEvent, SalesEvent.id == _latest_id()).where(*_active())).all()
     names = _names(db, *(r.owner_id for r in rows))

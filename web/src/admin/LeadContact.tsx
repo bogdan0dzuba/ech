@@ -62,7 +62,7 @@ export default function LeadContact({ lead, full = false, onRejected }: {
         {full && (lead.contact_kind === "telegram"
           ? <a className="btn sm" href={`https://t.me/${encodeURIComponent(value.replace(/^@/, ""))}`} target="_blank" rel="noopener noreferrer">Написать в Telegram</a>
           : <a className="btn sm" href={`tel:${value}`}>Позвонить</a>)}
-        <button type="button" className="lead-link" onClick={hide}>Скрыть</button>
+        <button type="button" className="lead-link" autoFocus onClick={hide}>Скрыть</button>
       </>}
       {error !== null && <span className="small lead-late" role="alert">{salesErrorText(error)}</span>}
     </div>

@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access, crypto, hidden_projects
 from echo_api.config import Settings
+from echo_api.domain_names import display_domain
 from echo_api.models import AppUser, AuditReport, PlatformSetting, now
 
 RETENTION_DAYS = 365  # контакт хранится не дольше (условие включения сбора, Issue #202)
@@ -125,7 +126,7 @@ def lead_view(row: AuditReport) -> dict:
             readable = False  # ключ не подошел: показать нельзя, но удалить заявку можно
     return {
         "id": str(row.id),
-        "domain": row.host,
+        "domain": display_domain(row.host),
         "lead_at": row.lead_at.isoformat() if row.lead_at else None,
         "expires_at": expires.isoformat() if expires else None,
         "status": row.lead_status,

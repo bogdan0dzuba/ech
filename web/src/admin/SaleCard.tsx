@@ -14,9 +14,10 @@ import {
   salesErrorText, STAGE_TONE, STEP_MAX,
 } from "./salesModel";
 import type { ActiveSales, SaleDetail, SaleInput, SaleNote, SaleReason, SaleResult } from "./salesTypes";
+import { useLeaveGuard } from "./useLeaveGuard";
 
 const POLL_MS = 5000;
-const POLL_TIMES = 36;
+const POLL_TIMES = 180; // 15 минут: дольше проверка на сервере не живет
 
 interface Plan { owner: string; next: string; step: string; result: SaleResult | ""; reason: SaleReason | "" }
 type Doing = "save" | "finish" | "take" | "reopen" | "note" | "erase" | "report" | "recheck" | "link";
@@ -45,8 +46,11 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
   const [busy, setBusy] = useState<Doing | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
+  const [stalled, setStalled] = useState(false); // отчета долго нет: дальше спрашиваем по кнопке
   const alive = useRef(true);
   const turn = useRef(0);
+  const status = useRef(lead.status);
+  status.current = lead.status;
   useEffect(() => {
     alive.current = true;
     heading.current?.focus();
@@ -63,11 +67,12 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
       if (!alive.current || turn.current !== mine) return;
       if (!lead.lead_at || value.lead_at !== lead.lead_at) throw new ApiRequestError("lead_changed", 409);
       setDetail(value);
+      if (value.status !== status.current) onLead({ status: value.status }); // этап изменил коллега
     } catch (e) {
       if (!alive.current || turn.current !== mine) return;
       if (!onRejected(e)) setLoadError(e);
     }
-  }, [api, lead.id, lead.lead_at, onRejected]);
+  }, [api, lead.id, lead.lead_at, onLead, onRejected]);
   useEffect(() => { if (talks) void load(); }, [talks, load]);
 
   const ready = talks && !!detail;
@@ -75,20 +80,22 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
 
   // Проверка сайта идет: ждем отчет, не трогая остальные поля заявки и набранный текст
   const checking = isChecking(lead);
+  const poll = useCallback(() => {
+    void api.getSales({ q: lead.domain }).then((list) => {
+      const fresh = list.enabled && list.page.items.find((x) => x.id === lead.id && x.lead_at === lead.lead_at);
+      if (alive.current && fresh && !isChecking(fresh))
+        onLead({ report_status: fresh.report_status, site_status: fresh.site_status, can_recheck: fresh.can_recheck, checked_at: fresh.checked_at });
+    }, (e) => { if (alive.current) onRejected(e); /* доступ пропал: закрываем; нет связи: повторит следующий опрос */ });
+  }, [api, lead.id, lead.lead_at, lead.domain, onLead, onRejected]);
   useEffect(() => {
-    if (!checking) return;
+    if (!checking || stalled) return;
     let left = POLL_TIMES;
     const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      if (--left <= 0) window.clearInterval(timer);
-      void api.getSales({ q: lead.domain }).then((list) => {
-        const fresh = list.enabled && list.page.items.find((x) => x.id === lead.id && x.lead_at === lead.lead_at);
-        if (alive.current && fresh && !isChecking(fresh))
-          onLead({ report_status: fresh.report_status, site_status: fresh.site_status, can_recheck: fresh.can_recheck, checked_at: fresh.checked_at });
-      }, () => { /* следующий опрос повторит */ });
+      if (--left <= 0) setStalled(true);
+      if (!document.hidden) poll();
     }, POLL_MS);
     return () => window.clearInterval(timer);
-  }, [api, checking, lead.id, lead.lead_at, lead.domain, onLead]);
+  }, [checking, stalled, poll]);
 
   const who = { me: index.me, names: { ...index.names, ...detail?.names } };
   const staff = detail?.staff ?? index.staff;
@@ -102,6 +109,13 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
   const declined = plan.result === "declined";
   const set = (change: Partial<Plan>) => setDraft((old) => ({ ...old, ...change }));
 
+  // Заметку, которую правят, тем временем удалили: текст переносим в новую
+  useEffect(() => {
+    if (!editing || !detail || detail.notes.some((n) => n.id === editing.id)) return;
+    if (editing.text !== editing.was) setNote((old) => (old.trim() ? `${old}\n${editing.text}` : editing.text));
+    setEditing(null);
+  }, [detail, editing]);
+
   // Набранное не теряется молча: спрашивают и карточка, и форма предложения
   const unsaved = (talks && lead.status === "in_work" && planChanged) || !!note.trim() || (!!editing && editing.text !== editing.was);
   useLayoutEffect(() => {
@@ -114,6 +128,7 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
       window.removeEventListener("beforeunload", warn);
     };
   }, [guard, unsaved]);
+  useLeaveGuard(guard);
 
   /** Одно действие за раз. Заявка другая: решает список. Переговоры изменил коллега: берем свежее, набранное остается. */
   async function run<T>(doing: Doing, fn: (leadAt: string) => Promise<T>): Promise<T | null> {
@@ -125,9 +140,14 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
       const result = await fn(lead.lead_at);
       return alive.current ? result : null;
     } catch (e) {
-      if (!alive.current || onRejected(e)) return null;
+      if (!alive.current) return null;
+      const code = e instanceof ApiRequestError ? e.code : "";
+      // Забрали раздел «Клиенты»: связать нельзя, но заявка открыта. Забрали и заявки: это скажет чтение ниже.
+      const clientsClosed = doing === "link" && code === "section_closed";
+      if (!clientsClosed && onRejected(e)) return null;
       setError(e);
-      if (talks && e instanceof ApiRequestError && [409, 422, 404].includes(e.status)) void load();
+      if (code === "check_running") onLead({ report_status: "running", can_recheck: false });
+      if (talks || code === "bad_transition") void load(); // и после обрыва связи: запись могла пройти
       return null;
     } finally {
       if (alive.current) setBusy(null);
@@ -140,10 +160,11 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
   }
 
   const revision = last?.revision ?? null;
-  const planInput = (leadAt: string): SaleInput => {
+  const planInput = (leadAt: string, closing = false): SaleInput => {
+    const late = closing && plan.result !== "callback" && plan.next < index.today;
     const base = {
       expected_lead_at: leadAt, revision, owner_id: plan.owner || index.me,
-      next_on: declined ? null : plan.next || null, step: declined ? null : plan.step.trim() || null,
+      next_on: declined || late ? null : plan.next || null, step: declined ? null : plan.step.trim() || null,
     };
     return plan.result ? { ...base, kind: "contact", result: plan.result, reason: declined ? plan.reason || null : null }
       : { ...base, kind: "plan" };
@@ -156,12 +177,15 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
     fresh(value);
     toast(declined ? "Отказ записан" : "Сохранено");
   }
-  /** Выбранный, но не сохраненный результат записываем вместе с закрытием. */
+  /** Несохраненное записываем вместе с закрытием. Прошедший срок не мешает: обработанной заявке он не нужен. */
   async function finish() {
     const value = await run("finish", async (at) => {
-      if (plan.result) {
-        fresh(await api.recordSale(lead.id, planInput(at)));
-        if (alive.current) setDraft({});
+      if (talks && planChanged) {
+        const saved = await api.recordSale(lead.id, planInput(at, true));
+        if (alive.current) {
+          setDraft({});
+          fresh(saved);
+        }
       }
       return api.setAuditLeadStatus(lead.id, "done", at);
     });
@@ -194,12 +218,16 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
   async function download() {
     const file = await run("report", (at) => api.getAuditLeadPdf(lead.id, at));
     if (!file) return;
-    saveBlob(file, `echo-ai-audit-${lead.domain.replace(/[^a-z0-9.-]/gi, "_")}.pdf`);
+    saveBlob(file, `echo-ai-audit-${lead.domain.replace(/[^\p{L}\p{N}.-]/gu, "_")}.pdf`);
     toast("Отчет скачивается");
   }
   async function recheck() {
+    if (proposalGuard.current?.() === false) return; // новая проверка закроет форму предложения
     const value = await run("recheck", (at) => api.recheckLead(lead.id, at));
-    if (value) onLead(value);
+    if (!value) return;
+    setOffer(false);
+    setStalled(false);
+    onLead(value);
   }
   async function erase() {
     if (await run("erase", (at) => api.eraseAuditLead(lead.id, { reason: "revocation" }, at))) onErased();
@@ -217,6 +245,7 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
         <LeadContact key={lead.lead_at ?? ""} lead={lead} full onRejected={onRejected} />
         <span className="small faint">
           {isManual(lead) ? "Внесена вручную" : "С сайта"} {fmtDateTime(lead.lead_at)}
+          {lead.claimed && " · отчет в кабинете клиента"}
           {expired ? " · срок хранения вышел, заявка скоро удалится сама" : lead.expires_at && ` · хранится до ${fmtDateTime(lead.expires_at).slice(0, 10)}`}
         </span>
         {!expired && !isWorkable(lead) && <span className="small faint">Заявка по прежней форме: отчет и заметки для нее недоступны.</span>}
@@ -232,7 +261,7 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
             {last?.result && <ResultBadge result={last.result} reason={last.reason} />}
           </div>
         )}
-        {talks && <Report lead={lead} busy={busy} onDownload={() => void download()} onRecheck={() => void recheck()}
+        {talks && <Report lead={lead} busy={busy} onDownload={() => void download()} onRecheck={() => void recheck()} onPoll={stalled ? poll : null}
           offer={offer} onOffer={() => { if (!offer || proposalGuard.current?.() !== false) setOffer(!offer); }} />}
       </section>
       {offer && talks && <Proposal lead={lead} onRejected={onRejected} draftGuard={proposalGuard} />}
@@ -285,7 +314,8 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
             )}
             <div className="row">
               <button type="submit" className="btn primary" disabled={!!busy || !planChanged}>{declined ? "Записать отказ" : "Сохранить"}</button>
-              {!declined && <button type="button" className="btn" disabled={!!busy || (plan.result === "callback" && !plan.next)} onClick={() => void finish()}>Отметить обработанной</button>}
+              {!declined && <button type="button" className="btn" disabled={!!busy || !(plan.result || last?.result) || (plan.result === "callback" && !plan.next)} onClick={() => void finish()}>Отметить обработанной</button>}
+              {!plan.result && !last?.result && <span className="small faint">Чтобы закрыть заявку, выберите результат общения.</span>}
               {declined && <span className="small faint">Заявка перейдет в «Обработанные», заметки останутся.</span>}
             </div>
           </form>
@@ -327,7 +357,7 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
           <h2 id="sale-client-h">Клиент</h2>
           {detail.project_id ? (
             <div className="row">
-              <Link className="btn" to={`/admin/clients/${encodeURIComponent(detail.project_id)}`} onClick={(e) => stay(e, guard)}>
+              <Link className="btn" to={`/admin/clients/${encodeURIComponent(detail.project_id)}`}>
                 Открыть карточку клиента
               </Link>
               <button type="button" className="btn ghost" disabled={!!busy} onClick={() => void short("link", { kind: "unlink" })}>Убрать связь</button>
@@ -339,7 +369,7 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
                 {detail.projects?.map((p) => <option key={p.id} value={p.id}>{p.domain ?? `Сайт не указан · ${p.id.slice(0, 8)}`}</option>)}
               </select>
               <button type="button" className="btn" disabled={!!busy || !project} onClick={() => void short("link", { kind: "link", project_id: project })}>Связать</button>
-              <Link className="btn ghost" to="/admin/clients?add=1" onClick={(e) => stay(e, guard)}>Добавить нового</Link>
+              <Link className="btn ghost" to="/admin/clients?add=1">Добавить нового</Link>
             </div>
             <span className="small faint">Связь нужна для учета продаж. Доступа к кабинету она человеку не дает.</span>
           </>}
@@ -349,7 +379,7 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
       <div className="row">
         {asking === "erase" ? <>
           <span>Удалить заявку, контакт и заметки? Вернуть их нельзя.</span>
-          <button type="button" className="btn danger" disabled={!!busy} onClick={() => void erase()}>Да, удалить</button>
+          <button type="button" className="btn danger" autoFocus disabled={!!busy} onClick={() => void erase()}>Да, удалить</button>
           <button type="button" className="btn" disabled={!!busy} onClick={() => setAsking(null)}>Отмена</button>
         </> : <button type="button" className="btn ghost" disabled={!!busy} onClick={() => setAsking("erase")}>Удалить заявку</button>}
       </div>
@@ -357,19 +387,20 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
   );
 }
 
-/** Переход по ссылке с несохраненным текстом: спрашиваем, если уходим в этой же вкладке. */
-function stay(e: React.MouseEvent, guard: ProposalGuard) {
-  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && guard.current?.() === false) e.preventDefault();
-}
-
 export function ResultBadge({ result, reason }: { result: SaleResult; reason: SaleReason | null }) {
   const tone = result === "declined" ? undefined : result === "no_answer" ? "warn" : "ok";
   return <Badge plain tone={tone}>{RESULTS[result]}{reason && ` · ${REASONS[reason]}`}</Badge>;
 }
 
-function Report({ lead, busy, offer, onDownload, onRecheck, onOffer }: {
-  lead: AuditLead; busy: Doing | null; offer: boolean; onDownload: () => void; onRecheck: () => void; onOffer: () => void;
+function Report({ lead, busy, offer, onDownload, onRecheck, onPoll, onOffer }: {
+  lead: AuditLead; busy: Doing | null; offer: boolean; onDownload: () => void; onRecheck: () => void; onPoll: (() => void) | null; onOffer: () => void;
 }): ReactNode {
+  if (isChecking(lead) && onPoll) return (
+    <div className="row">
+      <span className="small">Проверка идет дольше обычного.</span>
+      <button type="button" className="btn sm" onClick={onPoll}>Обновить</button>
+    </div>
+  );
   if (isChecking(lead)) return <span className="small faint" role="status">Проверяем сайт. Отчет появится здесь через несколько минут.</span>;
   const again = lead.can_recheck && <button type="button" className="btn sm" disabled={!!busy} onClick={onRecheck}>Проверить еще раз</button>;
   if (hasReport(lead)) return <>

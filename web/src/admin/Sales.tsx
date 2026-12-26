@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AuditConsent, type AuditLead } from "../api/types";
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead } from "../ui/kit";
-import AddLead from "./AddLead";
+import AddLead, { EMPTY_LEAD } from "./AddLead";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
 import LeadContact from "./LeadContact";
@@ -30,6 +30,12 @@ const denied = (e: unknown) => e instanceof ApiRequestError && !isReauth(e) && e
   (e.status === 401 || e.status === 403 || e.code === "account_changed");
 const gone = (e: unknown) => e instanceof ApiRequestError && (e.code === "lead_changed" || (e.status === 404 && e.code !== "note_not_found"));
 
+/** Следующая страница поверх прежней: строки по порядку, имена и заметки вместе. */
+const joined = (old: ActiveSales, next: ActiveSales): ActiveSales => ({
+  ...next, names: { ...old.names, ...next.names }, notes: { ...old.notes, ...next.notes }, summaries: { ...old.summaries, ...next.summaries },
+  page: { ...next.page, items: [...old.page.items, ...next.page.items] },
+});
+
 /** «Продажи»: заявки списком или доской, карточка заявки, заявка вручную. Пока раздел выключен на сервере, открывается
  * прежний список «Заявки аудита». siteAudit: человеку открыт и «Аудит для продаж». */
 export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
@@ -47,6 +53,7 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
   const [actionError, setActionError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState(EMPTY_LEAD);
   const [settings, setSettings] = useState(false);
   const [busy, setBusy] = useState(false);
   const [more, setMore] = useState(false);
@@ -56,18 +63,25 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
   const guard = useRef<(() => boolean) | null>(null);
   const generation = useRef(0);
   const me = useRef<string | null>(null);
+  const shown = useRef(0); // сколько строк на экране: тихое обновление возвращает столько же
+  const cardId = useRef<string | null>(null);
+  const closedId = useRef<string | null>(null); // закрыли сами, адрес еще прежний: заново не открываем
   const changed = useRef(false); // в карточке что-то записали: список перечитываем
   const picked = useRef<AuditLead | null>(null); // заявка, которую открывают, даже если в списке ее нет
   const lastCard = useRef<string | null>(null);
 
+  // setParams новая после каждого перехода: через ref, иначе карточка перечитывала бы себя при смене адреса
+  const goTo = useRef(setParams);
+  goTo.current = setParams;
   const setLeadParam = useCallback((id: string | null, replace = false) => {
-    setParams((old) => {
+    if (!id) closedId.current = cardId.current;
+    goTo.current((old) => {
       const next = new URLSearchParams(old);
       if (id) next.set("lead", id);
       else next.delete("lead");
       return next;
     }, { replace });
-  }, [setParams]);
+  }, []);
 
   const failPage = useCallback((e: unknown) => {
     generation.current++;
@@ -75,6 +89,7 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
     setIndex(null);
     setCard(null);
     setAdding(false);
+    setDraft(EMPTY_LEAD);
     setSettings(false);
     setBusy(false);
     setMore(false);
@@ -83,22 +98,32 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
     setState("error");
   }, []);
 
-  /** quiet: строки остаются на месте, пока не придут новые. */
+  shown.current = items.length;
+  cardId.current = card?.id ?? null;
+
+  /** quiet: строки остаются на месте, пока не придут новые, и список не укорачивается до первой страницы. */
   const load = useCallback(async ({ before, quiet = false }: { before?: string; quiet?: boolean } = {}) => {
     const current = ++generation.current;
     setActionError(null);
     setMore(!!before);
     if (!before && !quiet) setState("loading");
     try {
-      const got = await api.getSales({ ...filterQuery(filter, me.current), q, before });
+      const read = (from?: string) => api.getSales({ ...filterQuery(filter, me.current), q, before: from });
+      let got = await read(before);
       if (generation.current !== current) return;
       if (!got.enabled) return setState("off");
       if (before && me.current !== got.me) throw new ApiRequestError("account_changed", 409);
       me.current = got.me;
-      setIndex((old) => (before && old
-        ? { ...got, names: { ...old.names, ...got.names }, notes: { ...old.notes, ...got.notes }, summaries: { ...old.summaries, ...got.summaries } }
-        : got));
-      setItems((old) => (before ? [...old, ...got.page.items] : got.page.items));
+      while (quiet && got.page.next_before && got.page.items.length < shown.current) {
+        const next = await read(got.page.next_before);
+        if (generation.current !== current) return;
+        if (!next.enabled) return setState("off");
+        if (next.me !== got.me) throw new ApiRequestError("account_changed", 409);
+        got = joined(got, next);
+      }
+      const page = got;
+      setIndex((old) => (before && old ? joined(old, page) : page));
+      setItems((old) => (before ? [...old, ...page.page.items] : page.page.items));
       setError(null);
       setState("ready");
     } catch (e) {
@@ -138,14 +163,18 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
 
   // Какая карточка открыта, говорит адрес: «Назад» браузера возвращает к списку. Несохраненный текст спрашивает guard.
   useEffect(() => {
-    if ((card?.id ?? null) === openId) return;
+    if (!openId) closedId.current = null;
+    if ((card?.id ?? null) === openId || (!card && openId === closedId.current)) return;
     if (card && guard.current?.() === false) {
       setLeadParam(card.id);
       return;
     }
     const next = openId ? (picked.current?.id === openId ? picked.current : items.find((l) => l.id === openId)) : undefined;
-    if (openId && !next && state === "loading") return;
-    if (openId && !next) setLeadParam(null, true);
+    if (openId && !next && state !== "ready") return;
+    if (openId && !next) {
+      setLeadParam(null, true);
+      setNotice((old) => old ?? "Этой заявки нет среди последних. Найдите ее поиском.");
+    }
     picked.current = null;
     setCard(next ?? null);
     if (card && changed.current) {
@@ -190,7 +219,13 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
       setNotice(`${value.domain}: ${to === "in_work" ? "в работе у вас" : "обработана"}.`);
       void load({ quiet: true });
     } catch (e) {
-      if (generation.current === current && !reject(e)) setActionError(e);
+      if (generation.current !== current) return;
+      // Пока ждали ответ, открыли другую заявку: ее карточку и набранный в ней текст не трогаем
+      if (!denied(e) && cardId.current) changed.current = true;
+      else if (e instanceof ApiRequestError && e.code === "bad_transition") {
+        setNotice(`${lead.domain}: ${salesErrorText(e)}`);
+        void load({ quiet: true });
+      } else if (!reject(e)) setActionError(e);
     } finally {
       setBusy(false);
     }
@@ -239,55 +274,52 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
     <div className="stack-lg">
       <PageHead title="Продажи">
         {siteAudit && <Link className="btn" to="/admin/site-audit">Аудит для продаж</Link>}
-        {!adding && state !== "error" && <button type="button" className="btn primary" onClick={() => setAdding(true)}>Добавить заявку</button>}
+        {!adding && index && <button type="button" className="btn primary" onClick={() => setAdding(true)}>Добавить заявку</button>}
       </PageHead>
-      {adding && <AddLead onRejected={reject} onClose={() => setAdding(false)}
-        onAdded={(lead) => { setAdding(false); changed.current = true; open(lead); }}
+      {adding && <AddLead draft={draft} setDraft={setDraft} onRejected={reject} onClose={() => { setAdding(false); setDraft(EMPTY_LEAD); }}
+        onAdded={(lead) => { setAdding(false); setDraft(EMPTY_LEAD); changed.current = true; open(lead); }}
         onFind={(site) => { setAdding(false); setFilter(""); setTyped(site); setQ(site); }} />}
-      {state === "error" ? (
-        <ErrorState title="Не удалось загрузить заявки" hint={salesErrorText(error)} onRetry={() => void load()} />
-      ) : (
-        <section className="card stack" aria-labelledby="sales-h">
-          <div className="sales-bar">
-            <h2 id="sales-h">Заявки{counts && <span className="faint"> {counts.total}</span>}</h2>
-            <input type="search" className="input" aria-label="Поиск заявок" placeholder="Сайт, сотрудник, заметка" maxLength={100}
-              value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") setQ(typed.trim()); }} />
-            <select className="input" aria-label="Отбор заявок" value={filter} onChange={(e) => setFilter(e.target.value)}>
-              {FILTERS.filter((g) => !board || !g.boardless).map((g) => {
-                const list = g.items.map(([id, label]) => <option key={id} value={id}>{label}</option>);
-                return g.group ? <optgroup key={g.group} label={g.group}>{list}</optgroup> : list;
-              })}
-              {index && index.staff.some((id) => id !== index.me) && (
-                <optgroup label="Сотрудник">
-                  {index.staff.filter((id) => id !== index.me).map((id) => <option key={id} value={`owner:${id}`}>{personName(index, id)}</option>)}
-                </optgroup>
-              )}
-            </select>
-            <div className="seg" role="group" aria-label="Вид заявок">
-              <button type="button" aria-pressed={!board} onClick={() => switchView(false)}>Список</button>
-              <button type="button" aria-pressed={board} onClick={() => switchView(true)}>Доска</button>
-            </div>
+      <section className="card stack" aria-labelledby="sales-h">
+        <div className="sales-bar">
+          <h2 id="sales-h">Заявки{counts && <span className="faint"> {counts.total}</span>}</h2>
+          <input type="search" className="input" aria-label="Поиск заявок" placeholder="Сайт, сотрудник, заметка" maxLength={100}
+            value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") setQ(typed.trim()); }} />
+          <select className="input" aria-label="Отбор заявок" value={filter} onChange={(e) => setFilter(e.target.value)}>
+            {FILTERS.filter((g) => !board || !g.boardless).map((g) => {
+              const list = g.items.map(([id, label]) => <option key={id} value={id} disabled={id === "owner:me" && !index}>{label}</option>);
+              return g.group ? <optgroup key={g.group} label={g.group}>{list}</optgroup> : list;
+            })}
+            {index && index.staff.some((id) => id !== index.me) && (
+              <optgroup label="Сотрудник">
+                {index.staff.filter((id) => id !== index.me).map((id) => <option key={id} value={`owner:${id}`}>{personName(index, id)}</option>)}
+              </optgroup>
+            )}
+          </select>
+          <div className="seg" role="group" aria-label="Вид заявок">
+            <button type="button" aria-pressed={!board} onClick={() => switchView(false)}>Список</button>
+            <button type="button" aria-pressed={board} onClick={() => switchView(true)}>Доска</button>
           </div>
-          {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
-          {actionError !== null && <Banner kind="crit">{salesErrorText(actionError)}</Banner>}
-          {state === "loading" || !view || !counts ? <LoadingBlock rows={4} label="Загружаем заявки" />
-            : items.length === 0 ? (
-              <p className="muted">
-                {narrowed ? "Ничего не найдено. " : "Заявок пока нет. Кто позвонил или написал, того добавьте сами."}
-                {narrowed && <button type="button" className="lead-link" onClick={reset}>Сбросить отбор</button>}
-              </p>
-            ) : board ? (
-              <LeadsBoard rows={items.map(row)} counts={counts} busy={busy || more} onAdvance={(lead) => void advance(lead)}
-                hint="Карточку можно перетащить за точки в соседнюю колонку." card={({ lead }, grip) => <>{grip && <div className="sale-grip">{grip}</div>}{view(lead)}</>} />
-            ) : <ul className="sales-list" aria-label="Заявки">{items.map((lead) => <li key={lead.id}>{view(lead)}</li>)}</ul>}
-          {state === "ready" && index?.page.next_before && (
-            <div><button type="button" className="btn" disabled={busy || more} onClick={() => void load({ before: index.page.next_before ?? undefined })}>
-              {more ? "Загружаем…" : "Показать более старые"}
-            </button></div>
-          )}
-        </section>
-      )}
-      {state !== "error" && <div><button type="button" className="lead-link" onClick={() => setSettings(true)}>Настройки и отзыв согласия</button></div>}
+        </div>
+        {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
+        {actionError !== null && <Banner kind="crit">{salesErrorText(actionError)}</Banner>}
+        {state === "error" ? <ErrorState title="Не удалось загрузить заявки" hint={salesErrorText(error)} onRetry={() => void load()} />
+          : state === "loading" || !view || !counts ? <LoadingBlock rows={4} label="Загружаем заявки" />
+          : items.length === 0 ? (
+            <p className="muted">
+              {narrowed ? "Ничего не найдено. " : "Заявок пока нет. Кто позвонил или написал, того добавьте сами."}
+              {narrowed && <button type="button" className="lead-link" onClick={reset}>Сбросить отбор</button>}
+            </p>
+          ) : board ? (
+            <LeadsBoard rows={items.map(row)} counts={counts} busy={busy || more} onAdvance={(lead) => void advance(lead)}
+              hint="Карточку можно перетащить за точки в соседнюю колонку." card={({ lead }, grip) => <>{grip && <div className="sale-grip">{grip}</div>}{view(lead)}</>} />
+          ) : <ul className="sales-list" aria-label="Заявки">{items.map((lead) => <li key={lead.id}>{view(lead)}</li>)}</ul>}
+        {state === "ready" && index?.page.next_before && (
+          <div><button type="button" className="btn" disabled={busy || more} onClick={() => void load({ before: index.page.next_before ?? undefined })}>
+            {more ? "Загружаем…" : "Показать более старые"}
+          </button></div>
+        )}
+      </section>
+      {index && <div><button type="button" className="lead-link" onClick={() => setSettings(true)}>Настройки и отзыв согласия</button></div>}
     </div>
   );
 }
@@ -347,9 +379,11 @@ function SalesSettings({ limit, onBack, onErased, onRejected }: {
     api.getAuditConsent().then(setConsent, (e: unknown) => { if (!onRejected(e)) setError(e); });
   }, [api, onRejected]);
   useEffect(load, [load]);
+  const back = useRef<HTMLButtonElement>(null);
+  useEffect(() => back.current?.focus(), []);
   return (
     <div className="stack-lg">
-      <button type="button" className="lead-link lead-back" disabled={busy} onClick={onBack}>← Все заявки</button>
+      <button type="button" className="lead-link lead-back" ref={back} disabled={busy} onClick={onBack}>← Все заявки</button>
       <PageHead title="Настройки продаж" />
       {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
       <RevokeCard limit={limit} onRejected={onRejected} onDone={(message) => { setNotice(message); onErased(); }} />

@@ -1,55 +1,11 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiProvider } from "../api/context";
-import { ApiRequestError, type Api, type AuditLead, type AuditLeadPage } from "../api/types";
+import type { ActiveSales } from "./salesTypes";
 import { saveBlob } from "./ledgerModel";
-import Sales from "./Sales";
+import { button, changed, detail, event, field, index, lead, leadAt, names, open, openCard, page, type } from "./salesFixtures";
 import { contactKind, dayText, eventText, filterQuery, hasTalks } from "./salesModel";
-import type { ActiveSales, SaleDetail, SaleEvent } from "./salesTypes";
 
 vi.mock("./ledgerModel", () => ({ saveBlob: vi.fn() }));
-
-const leadAt = "2026-12-10T12:20:00.123456+03:00";
-const lead = (id: string, over: Partial<AuditLead> = {}): AuditLead => ({
-  id, domain: `${id}.example`, lead_at: leadAt, expires_at: new Date(Date.now() + 86_400_000).toISOString(), status: "in_work",
-  contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10",
-  report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-10T09:15:00Z", claimed: false, ...over,
-});
-const event = (over: Partial<SaleEvent> = {}): SaleEvent => ({
-  revision: "12", kind: "plan", at: "2026-12-10T10:00:00Z", actor_id: "me", owner_id: "me", next_on: null, step: null,
-  result: null, reason: null, source: null, ...over,
-});
-const page = (items: AuditLead[], over: Partial<AuditLeadPage> = {}): AuditLeadPage => ({
-  items, next_before: null, retention_days: 365, revoke_working_days: 10,
-  counts: { new: 0, in_work: items.length, done: 0, total: items.length }, ...over,
-});
-const names = { me: "Дарина", second: "Кирилл" };
-const index = (items: AuditLead[], over: Partial<ActiveSales> = {}): ActiveSales => ({
-  enabled: true, me: "me", staff: ["me", "second"], names, today: "2026-12-12", summaries: {}, notes: {}, page: page(items), ...over,
-});
-const detail = (over: Partial<SaleDetail> = {}): SaleDetail => ({
-  lead_at: leadAt, status: "in_work", events: [event()], notes: [], staff: ["me", "second"], names, can_link: false, ...over,
-});
-const changed = (code: string, status = 409) => new ApiRequestError(code, status);
-
-function open(api: Partial<Api>, path = "/admin/leads") {
-  const router = createMemoryRouter([{ path: "/admin/leads", element: <Sales siteAudit /> }, { path: "*", element: <p>Другой экран</p> }], { initialEntries: [path] });
-  render(<ApiProvider api={api as Api}><RouterProvider router={router} /></ApiProvider>);
-  return router;
-}
-/** Открытая карточка одной заявки. */
-async function openCard(api: Partial<Api>, item = lead("a"), over: Partial<ActiveSales> = {}) {
-  const getSales = api.getSales ?? vi.fn().mockResolvedValue(index([item], over));
-  const all = { getSale: vi.fn().mockResolvedValue(detail()), ...api, getSales };
-  const router = open(all);
-  fireEvent.click(await screen.findByRole("button", { name: item.domain }));
-  await screen.findByRole("heading", { level: 1, name: item.domain });
-  return { router, getSales: getSales as ReturnType<typeof vi.fn> };
-}
-const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
-const field = (name: string) => screen.getByLabelText(name) as HTMLInputElement;
-const type = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
 
 afterEach(() => {
   sessionStorage.clear();

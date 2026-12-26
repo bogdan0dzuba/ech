@@ -165,20 +165,21 @@ def _notes(db: Session, report_ids) -> dict[uuid.UUID, list[SalesNote]]:
 def _matching(db: Session, q: str) -> list[uuid.UUID]:
     """Поиск по сайту, ответственному и тексту. Заметки и шаги зашифрованы, поэтому сверяем здесь, а не в базе:
     заявок за год хранения немного."""
-    needle = re.sub(r"^(https?://)?(www\.)?", "", q.strip().casefold()).rstrip("/")
+    needle = q.strip().casefold()
+    site = re.sub(r"^(https?://)?(www\.)?", "", needle).split("/")[0]  # адрес страницы тоже находит сайт
     rows = db.execute(select(AuditReport.id, AuditReport.host, SalesEvent.owner_id, SalesEvent.step_enc)
                       .outerjoin(SalesEvent, SalesEvent.id == _latest_id()).where(*_active())).all()
     names = _names(db, *(r.owner_id for r in rows))
     notes = _notes(db, [r.id for r in rows])
 
     def texts(r):
-        yield audit_service.display_domain(r.host)
         yield names.get(str(r.owner_id), "")
         yield _plain(r.step_enc, r.id, "step") or ""
         for note in notes.get(r.id, ()):
             yield _plain(note.body_enc, note.id, "note") or ""
 
-    return [r.id for r in rows if any(needle in t.casefold() for t in texts(r))]
+    return [r.id for r in rows if (site and site in audit_service.display_domain(r.host).casefold())
+            or any(needle in t.casefold() for t in texts(r))]
 
 
 def _summary(event: SalesEvent) -> dict:
@@ -367,7 +368,7 @@ def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dic
 
 def _text(raw: str, limit: int, error: str) -> str:
     text = raw.replace("\r\n", "\n").strip()
-    if not text or len(text) > limit or "\x00" in text:
+    if len(text) > limit or "\x00" in text or not any(c.isprintable() and not c.isspace() for c in text):
         raise LeadError(error, 422)
     return text
 
@@ -451,18 +452,18 @@ def _limits(actor: AppUser) -> list:
 
 
 def recheck(db: Session, actor: AppUser, report_id: uuid.UUID, expected_lead_at: str, prober, runner) -> dict:
-    """Проверить сайт еще раз, если у внесенной вручную заявки отчета нет: проверка сорвалась или сайт не открылся.
-    Готовый отчет не трогаем: по нему уже могли составить предложение."""
+    """Проверить сайт еще раз, если у внесенной вручную заявки нет полного отчета (audit_leads.can_recheck).
+    Полный не трогаем: по нему уже могли составить предложение."""
     audit_service.reap(db)  # зависшая проверка не выдается за идущую
 
     def take() -> AuditReport:
         row = _lead(db, report_id)
         if expected_lead_at != row.lead_at.isoformat():
             raise LeadError("lead_changed", 409)
-        if row.consent_version != audit_leads.MANUAL or (row.status == "done" and row.site_status == "ok"):
-            raise LeadError("already_checked", 409)
-        if row.status in sales_audit.ACTIVE:
+        if row.consent_version == audit_leads.MANUAL and row.status in sales_audit.ACTIVE:
             raise LeadError("check_running", 409)
+        if not audit_leads.can_recheck(row):
+            raise LeadError("already_checked", 409)
         return row
 
     row = take()

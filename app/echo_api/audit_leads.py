@@ -104,6 +104,15 @@ def mask(kind: str | None, value: str) -> str:
     return "+" + digits[:1] + "*" * max(len(digits) - 3, 1) + digits[-2:]
 
 
+def can_recheck(row: AuditReport) -> bool:
+    """У внесенной вручную заявки нет полного отчета: проверка сорвалась, сайт не открылся или страницы не обошли
+    (в это время тот же сайт обходила другая проверка)."""
+    if row.consent_version != MANUAL or row.status in ("queued", "running"):
+        return False
+    pages = (row.result or {}).get("pages") or {}
+    return not (row.status == "done" and row.site_status == "ok" and pages.get("status") == "ok")
+
+
 def lead_view(row: AuditReport) -> dict:
     expires = row.lead_at + timedelta(days=RETENTION_DAYS) if row.lead_at else None
     contact = None
@@ -126,6 +135,7 @@ def lead_view(row: AuditReport) -> dict:
         "consent_version": row.consent_version,
         "report_status": row.status,
         "site_status": row.site_status,
+        "can_recheck": can_recheck(row),
         "checked_at": row.checked_at.isoformat() if row.checked_at else None,
         "claimed": row.client_id is not None,
     }

@@ -12,6 +12,7 @@ from test_audit_leads import make_lead
 from test_sales_audit import probe as probe
 
 from echo_api import audit_leads, audit_service, backup_check, client_delete, crypto, sales
+from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AppUser, AuditReport, Client, PlatformAuditLog, now
 from echo_api.sales import SalesEvent, SalesNote
@@ -187,7 +188,7 @@ def again(who, db, rid, **over):
     return who.post(f"{URL}/{rid}/recheck", headers=H, json={"expected_lead_at": stamp(db, rid), **over})
 
 
-@pytest.mark.parametrize("how", ["failed", "unavailable", "stuck", "stuck_seen", "ready"])
+@pytest.mark.parametrize("how", ["failed", "unavailable", "partial", "stuck", "stuck_seen", "ready"])
 def test_recheck_replaces_a_failed_check(boss, db, probe, how):
     if how == "ready":
         boss.post("/api/admin/site-audits", json={"url": "shop.ru"}, headers=H)
@@ -196,13 +197,17 @@ def test_recheck_replaces_a_failed_check(boss, db, probe, how):
     values = {"failed": dict(status="failed", error_code="internal", site_status=None),
               "ready": dict(status="failed", error_code="timeout", site_status=None),
               "unavailable": dict(site_status="unavailable"),
+              # сайт в это время обходила другая проверка
+              "partial": dict(result=AuditReport.result.op("||")({"pages": {"status": "no_data"}})),
               "stuck": dict(status="running", created_at=now() - timedelta(hours=1))}[how.removesuffix("_seen")]
     db.execute(update(AuditReport).where(AuditReport.id == rid).values(**values))
     db.commit()
     if how == "stuck_seen":
         assert boss.get(URL).json()["page"]["items"][0]["report_status"] == "failed"
     before = len(probe.calls)
-    assert again(boss, db, rid).status_code == 202
+    assert boss.get(URL).json()["page"]["items"][0]["can_recheck"] is True
+    r = again(boss, db, rid)
+    assert r.status_code == 202 and r.json()["can_recheck"] is False
     assert [x.object_id for x in rows(db, PlatformAuditLog) if x.action == "audit_lead.recheck"] == [str(rid)]
     row = db.get(AuditReport, rid, populate_existing=True)
     assert (row.status, row.site_status, row.error_code) == ("done", "ok", None) and row.result
@@ -222,6 +227,23 @@ def test_recheck_waits_for_the_running_one_and_leaves_site_leads(boss, db, probe
     db.execute(update(AuditReport).where(AuditReport.id == site).values(status="failed"))
     db.commit()
     assert again(boss, db, site).json() == {"error": "already_checked"} and len(probe.calls) == 1
+
+
+def test_recheck_holds_no_lead_while_it_waits_for_the_limits(boss, db, probe, monkeypatch):
+    """Встречная проверка держит лимиты и ждет строку: держали бы строку и мы, обе встали бы."""
+    rid = uuid.UUID(add(boss).json()["id"])
+    db.execute(update(AuditReport).where(AuditReport.id == rid).values(status="failed"))
+    db.commit()
+    spend, free = audit_service.spend, []
+
+    def check(*args, **kw):
+        with session_factory()() as other:
+            free.append(other.scalar(select(AuditReport.id).where(AuditReport.id == rid)
+                                     .with_for_update(skip_locked=True)))
+        return spend(*args, **kw)
+
+    monkeypatch.setattr(audit_service, "spend", check)
+    assert again(boss, db, rid).status_code == 202 and free == [rid]
 
 
 def test_queued_recheck_starts_clean(boss, db, probe):
@@ -320,7 +342,7 @@ def test_note_of_another_lead_and_bad_text(boss, db):
     nid = note(boss, db, rid).json()["notes"][0]["id"]
     for r in (note(boss, db, other, "x", nid), drop(boss, db, other, nid)):
         assert (r.status_code, r.json()) == (404, {"error": "note_not_found"})
-    for bad in ("", "  \n ", "я" * 2001, "a\x00b"):
+    for bad in ("", "  \n ", "я" * 2001, "a\x00b", "\u200b"):
         assert note(boss, db, rid, bad).json() == {"error": "bad_note"}
     assert note(boss, db, rid, "я" * 2000).status_code == 200
     r = note(boss, db, rid, "x", expected_lead_at="2020-01-01T00:00:00+00:00")
@@ -468,6 +490,7 @@ def test_search_and_filters(boss, db, gw, probe):
 
     assert found({"q": "КАФЕ-сад"}) == {first} and found({"q": "скидк"}) == {second}
     assert found({"q": "https://www.Shop.ru/"}) == {second} and found({"q": "www.shop"}) == {second}
+    assert found({"q": "shop.ru/catalog?x=1"}) == {second} and found({"q": "/"}) == found({"q": "www."}) == set()
     assert found({"q": "договор"}) == {first} and found({"q": "катя пров"}) == {first, second}
     assert found({"q": "9990000"}) == set() and found({"q": " "}) == {first, second, new}
     assert found({"kind": "telegram"}) == {first} and found({"kind": "phone"}) == {second, new}

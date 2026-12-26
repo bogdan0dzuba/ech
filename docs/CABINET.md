@@ -2545,8 +2545,11 @@ GA4: текущий день;
   Что делает: Список переговоров, подробности и запись события по заявке. Требуется доступ к заявкам.
   Отбор списка: `status, before, owner, result, kind` (phone, telegram), `due` (now сегодня и просроченные, overdue, today, later, none), `q` (сайт, имя ответственного, текст заметок и шага;
   контакт не ищется).
+  Неверный отбор: 422 `bad_kind`, `bad_owner`, `bad_date` или `bad_result`.
+  Список несет `notes`: число заметок по заявке и последняя; подробности несут их все. У строки `can_recheck`: проверку сайта можно повторить.
   Список и подробности отдают имена сотрудников в `names`; почты и логинов нет (у вошедшего по почте имя это часть адреса до @, пока его не сменили).
   События: plan и contact (`step`, описание шага, обязателен: null его стирает), link, unlink, reopen (вернуть обработанную в работу; 409 `bad_transition`, если она уже в работе).
+  422 `bad_step` (шаг длиннее 200 знаков или пустой), `bad_next_date`, `bad_owner`, `bad_result`; 409 `stale_sale`, `lead_changed`.
   PR: 1052, 1710
 - **POST /api/admin/sales**
   Что делает: внести заявку вручную: `{site, contact_kind, contact, source, asked: true}`, `source` один из call, telegram, referral, event, other. 201 со строкой списка.
@@ -2554,7 +2557,7 @@ GA4: текущий день;
   409 `lead_exists`, 422 `bad_contact` или `bad_url`, 429 `rate_limited` (предел сотрудника), 503 `key_unavailable`, 404 при выключенном разделе.
   PR: 1710
 - **POST /api/admin/sales/{report_id}/recheck**
-  Что делает: повторить проверку сайта внесенной вручную заявки, если она сорвалась или сайт не открылся. В теле `expected_lead_at`, ответ 202 со строкой списка.
+  Что делает: повторить проверку сайта внесенной вручную заявки, если она сорвалась, сайт не открылся или страницы не обошли. В теле `expected_lead_at`, ответ 202 со строкой списка.
   409 `already_checked`, `check_running`, `lead_changed`; 429 `rate_limited`, 503 `busy`.
   PR: 1710
 - **POST /api/admin/sales/{report_id}/notes, PUT .../notes/{note_id}, POST .../notes/{note_id}/delete**

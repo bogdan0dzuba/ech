@@ -1,6 +1,8 @@
 import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
+import { useSessionOptional } from "../auth/session";
+import { canEditTariffs, hasSection } from "../roles";
 import { ApiRequestError, type AssignPackageBody, type PackageEvent, type PackageKind, type PackageView, type PendingActivation, type ServicePlan } from "../api/types";
 import { PackageMonths } from "../screens/PackageCard";
 import { awaitsText, PACKAGE_ERROR_TEXT, planLabel, remainingText } from "../screens/packageText";
@@ -83,10 +85,16 @@ const Fold = ({ title, open, children }: { title: string; open?: boolean; childr
 
 /** Тариф одного клиента (Issue #601, решение 945), одно окно для «Моих сайтов», карточки клиента и «Финансов»: сверху что
  * назначено, ниже тарифы строками и одна кнопка. Пробный период, свои цена и срок, продление, пауза и история свернуты.
- * Раздел «Финансы»; назначение оплату не подтверждает. onChanged: на сервере что-то изменилось, окно остается открытым. */
+ * Открывает roles.canSetPlan; назначение оплату не подтверждает. onChanged: на сервере что-то изменилось, окно остается открытым. */
 export default function ServicePackagePanel({ clientId, name, onClose, onChanged }: { clientId: string; name: string; onClose: () => void; onChanged?: () => void }) {
   const titleId = useId();
   const api = useApi();
+  // Без сеанса (отдельный показ) ничего не скрываем
+  const session = useSessionOptional();
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const payHint = me === null || hasSection(me, "finance") ? "Оплату отметьте в «Финансы» → «Оплаты»." : "Оплату отметит сотрудник с доступом к финансам.";
+  // отметку «Внутренний проект» сервер разрешает только суперадмину
+  const owner = me === null || me.platform_role === "super_admin";
   const q = useAsync(() => api.getClientPackage(clientId), [api, clientId]);
   const [view, setView] = useState<PackageView | null>(null);
   const [planId, setPlanId] = useState("");
@@ -196,7 +204,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   function assign() {
     const b = body();
     if (typeof b === "string") return setError(b);
-    void run(() => checked(() => api.assignClientPackage(clientId, b), true), "Тариф назначен. Оплату отметьте в «Финансы» → «Оплаты».").then((out) => {
+    void run(() => checked(() => api.assignClientPackage(clientId, b), true), `Тариф назначен. ${payHint}`).then((out) => {
       setAsk(null);
       if (out) setNote(""); // условия прежнего тарифа в следующий не переходят
     });
@@ -280,7 +288,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
             </label>
           )}
           <div className="field">
-            <label htmlFor={`pkg-note-${clientId}`}>Индивидуальные условия (видит только раздел «Финансы»)</label>
+            <label htmlFor={`pkg-note-${clientId}`}>Индивидуальные условия (клиент не видит)</label>
             <input id={`pkg-note-${clientId}`} className="input" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
           </div>
         </Fold>
@@ -299,7 +307,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
         </button>
         {ask === "replace" && <button type="button" className="btn primary" disabled={busy} onClick={assign}>Да, заменить</button>}
         {ask === "replace" && <button type="button" className="btn ghost" disabled={busy} onClick={() => setAsk(null)}>Отмена</button>}
-        <Link to="/admin/finance/tariffs">Список тарифов и цены</Link>
+        {(me === null || canEditTariffs(me)) && <Link to="/admin/finance/tariffs">Список тарифов и цены</Link>}
       </div>
     </div>
   );
@@ -329,7 +337,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
           </p>
         </div>
       ) : v.pending_activation ? (
-        <PendingActivationBlock p={v.pending_activation} internal={internal} busy={busy} onActivate={() => void run(() => api.activateClientPackage(clientId), "Тариф активирован с сегодняшнего дня. Оплату отметьте в «Финансы» → «Оплаты».")} />
+        <PendingActivationBlock p={v.pending_activation} internal={internal} busy={busy} onActivate={() => void run(() => api.activateClientPackage(clientId), `Тариф активирован с сегодняшнего дня. ${payHint}`)} />
       ) : null}
       {pkg ? <Fold title="Сменить тариф">{choice}</Fold> : choice}
       {pkg && (
@@ -359,7 +367,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
         </Fold>
       )}
       {pkg && !pkg.awaits_first_article && v.months.length > 0 && <Fold title="Статьи по месяцам"><PackageMonths view={v} /></Fold>}
-      <Fold title="Приостановить обслуживание, внутренний проект">
+      <Fold title={owner ? "Приостановить обслуживание, внутренний проект" : "Приостановить обслуживание"}>
         <div className="row pkg-line">
           <div className="field pkg-reason">
             <label htmlFor={`pkg-reason-${clientId}`}>Причина</label>
@@ -386,9 +394,11 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
             </button>
           )}
         </div>
-        <label className="small pkg-check">
-          <input type="checkbox" checked={internal} disabled={busy} onChange={(e) => void run(() => api.setClientInternal(clientId, e.target.checked), e.target.checked ? "Отмечен внутренним проектом." : "Отметка снята.")} /> Внутренний проект компании (не входит в выручку; меняет только суперадмин)
-        </label>
+        {owner && (
+          <label className="small pkg-check">
+            <input type="checkbox" checked={internal} disabled={busy} onChange={(e) => void run(() => api.setClientInternal(clientId, e.target.checked), e.target.checked ? "Отмечен внутренним проектом." : "Отметка снята.")} /> Внутренний проект компании (не входит в выручку; меняет только суперадмин)
+          </label>
+        )}
       </Fold>
       {pausedDays !== null && pausedDays > 0 && pkg && (
         <div className="row">
@@ -430,7 +440,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
           </ul>
         )}
       </Fold>
-      <p className="xs muted">Оплату отмечают отдельно, в «Финансы» → «Оплаты». Клиент цену не видит.</p>
+      <p className="xs muted">Назначение не отмечает оплату. {payHint} Клиент цену не видит.</p>
     </section>
   );
 }

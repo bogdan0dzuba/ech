@@ -1,7 +1,8 @@
-"""Тарифы и пакет услуги (Issue #601, B14.5, решение 145 предв.): справочник тарифов и назначение клиенту в админке
-(раздел «finance», решение 52: по умолчанию закрыт обычному админу), учет пакета по месяцам в кабинете клиента (только
-чтение). Тариф клиент не выбирает и не меняет. Цен в ответах кабинета нет. Журнал платформы: tariff.create,
-tariff.update, package.assign, package.end; только id, числа и дата, без названий и текстов.
+"""Тарифы и пакет услуги (Issue #601, B14.5, решение 145 предв.): справочник тарифов и назначение клиенту в админке,
+учет пакета по месяцам в кабинете клиента (только чтение). Назначает раздел «service_packages», справочник меняет
+«tariffs», «finance» может и то и другое (Issue #1671); обычному админу все три по умолчанию закрыты. Тариф клиент не
+выбирает и не меняет. Цен в ответах кабинета нет. Журнал платформы: tariff.create, tariff.update, package.assign,
+package.end; только id, числа и дата, без названий и текстов.
 Повторный вход для изменений не нужен (ADMIN.md, правило 5).
 """
 import re
@@ -25,12 +26,21 @@ from echo_api.route_tools import client_id_or_none, reply
 
 admin_router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 client_router = APIRouter(prefix="/api/package")
-require_finance = require_section("finance")
+require_packages = require_section("finance", "service_packages")
+require_tariffs = require_section("finance", "tariffs")
+require_plans = require_section("finance", "service_packages", "tariffs")  # список нужен и назначать, и менять
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # только ASCII-цифры: ISO-недели и другие формы не принимаются
 
 
-def require_finance_fresh(admin: Admin = Depends(require_finance)) -> Admin:
-    """Изменение тарифов и назначение, как у остальных изменений раздела «finance»."""
+def require_packages_fresh(admin: Admin = Depends(require_packages)) -> Admin:
+    """Назначить, продлить, приостановить, снять."""
+    if fresh_until(admin.session) is None:
+        raise HTTPException(403, "reauth_required")
+    return admin
+
+
+def require_tariffs_fresh(admin: Admin = Depends(require_tariffs)) -> Admin:
+    """Создать или изменить тариф в справочнике."""
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin
@@ -127,12 +137,12 @@ def _uuid(raw: str):
 
 
 @admin_router.get("/tariffs")
-def tariffs_get(admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
+def tariffs_get(admin: Admin = Depends(require_plans), db: Session = Depends(get_db)):
     return reply({"plans": sp.plans(db)})
 
 
 @admin_router.post("/tariffs")
-def tariffs_create(body: PlanIn, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
+def tariffs_create(body: PlanIn, admin: Admin = Depends(require_tariffs_fresh), db: Session = Depends(get_db)):
     try:
         plan = sp.create_plan(db, admin.user, body.title, body.articles_per_month, body.term_months, body.price_minor)
         access.audit(db, admin.user, "tariff.create", object_id=plan.id, articles_per_month=plan.articles_per_month,
@@ -144,7 +154,7 @@ def tariffs_create(body: PlanIn, admin: Admin = Depends(require_finance_fresh), 
 
 
 @admin_router.patch("/tariffs/{plan_id}")
-def tariffs_update(plan_id: str, body: PlanPatch, admin: Admin = Depends(require_finance_fresh),
+def tariffs_update(plan_id: str, body: PlanPatch, admin: Admin = Depends(require_tariffs_fresh),
                    db: Session = Depends(get_db)):
     pid = _uuid(plan_id)
     if pid is None:
@@ -161,7 +171,7 @@ def tariffs_update(plan_id: str, body: PlanPatch, admin: Admin = Depends(require
 
 
 @admin_router.get("/clients/{client_id}/package")
-def package_get(client_id: str, admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
+def package_get(client_id: str, admin: Admin = Depends(require_packages), db: Session = Depends(get_db)):
     cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)
@@ -169,7 +179,7 @@ def package_get(client_id: str, admin: Admin = Depends(require_finance), db: Ses
 
 
 @admin_router.put("/clients/{client_id}/package")
-def package_assign(client_id: str, body: AssignIn, admin: Admin = Depends(require_finance_fresh),
+def package_assign(client_id: str, body: AssignIn, admin: Admin = Depends(require_packages_fresh),
                    db: Session = Depends(get_db)):
     cid = client_id_or_none(db, client_id)
     if cid is None:
@@ -195,7 +205,7 @@ def package_assign(client_id: str, body: AssignIn, admin: Admin = Depends(requir
 
 
 @admin_router.post("/clients/{client_id}/package/extend")
-def package_extend(client_id: str, body: ExtendIn, admin: Admin = Depends(require_finance_fresh),
+def package_extend(client_id: str, body: ExtendIn, admin: Admin = Depends(require_packages_fresh),
                    db: Session = Depends(get_db)):
     """Продлить открытый пакет на месяцы, дни или до даты (решение 945)."""
     cid = client_id_or_none(db, client_id)
@@ -214,8 +224,8 @@ def package_extend(client_id: str, body: ExtendIn, admin: Admin = Depends(requir
 
 
 @admin_router.get("/clients/{client_id}/package/history")
-def package_changes(client_id: str, admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
-    """История изменений тарифа клиента (решение 945), раздел «finance»: с ценами и причинами."""
+def package_changes(client_id: str, admin: Admin = Depends(require_packages), db: Session = Depends(get_db)):
+    """История изменений тарифа клиента (решение 945) с ценами и причинами."""
     cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)
@@ -223,7 +233,7 @@ def package_changes(client_id: str, admin: Admin = Depends(require_finance), db:
 
 
 @admin_router.post("/clients/{client_id}/service/suspend")
-def service_suspend(client_id: str, body: ReasonIn, admin: Admin = Depends(require_finance_fresh),
+def service_suspend(client_id: str, body: ReasonIn, admin: Admin = Depends(require_packages_fresh),
                     db: Session = Depends(get_db)):
     """Приостановить обслуживание (решение 945): client.status suspended, как прежний маршрут статуса (решение 72);
     действие на фоновые процессы задает service_hold (ступень light). Причина в историю тарифа, не в журнал."""
@@ -243,7 +253,7 @@ def service_suspend(client_id: str, body: ReasonIn, admin: Admin = Depends(requi
 
 
 @admin_router.post("/clients/{client_id}/service/resume")
-def service_resume(client_id: str, body: ReasonIn, admin: Admin = Depends(require_finance_fresh),
+def service_resume(client_id: str, body: ReasonIn, admin: Admin = Depends(require_packages_fresh),
                    db: Session = Depends(get_db)):
     """Возобновить обслуживание: снять suspended (статус становится не задан). Ответ несет число дней приостановки
     (`paused_days`), экран предлагает продлить пакет на них; автоматически сроки не сдвигаются (решение 945)."""
@@ -288,7 +298,7 @@ def client_internal(client_id: str, body: InternalIn, admin: Admin = Depends(req
 
 
 @admin_router.post("/clients/{client_id}/package/activate")
-def package_activate(client_id: str, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
+def package_activate(client_id: str, admin: Admin = Depends(require_packages_fresh), db: Session = Depends(get_db)):
     """«Активировать» тариф из приглашения с началом «после активации» (решение 945, п. 7): пакет по условиям
     приглашения с сегодняшнего дня по Москве."""
     from echo_api import client_invites as ci
@@ -309,7 +319,7 @@ def package_activate(client_id: str, admin: Admin = Depends(require_finance_fres
 
 
 @admin_router.post("/clients/{client_id}/package/end")
-def package_end(client_id: str, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
+def package_end(client_id: str, admin: Admin = Depends(require_packages_fresh), db: Session = Depends(get_db)):
     cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)

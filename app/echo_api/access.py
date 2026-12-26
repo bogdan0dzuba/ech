@@ -33,7 +33,11 @@ SECTIONS = (
     {"key": "ai_keys", "label": "Ключи ИИ", "hint": "Только просмотр и проверка; менять может только суперадмин",
      "default_for_admin": False, "grantable": True},
     {"key": "service_packages", "label": "Тарифы и автопубликация",
-     "hint": "Назначение тарифа и автопубликации без доступа к финансам",
+     "hint": "Назначить клиенту тариф, продлить, приостановить, снять. Вместе с разделом «Клиенты». Цены видны, "
+             "суммы оплат и расходы нет",
+     "default_for_admin": False, "grantable": True},
+    {"key": "tariffs", "label": "Создание тарифов",
+     "hint": "Список тарифов: добавить, изменить цену и условия, убрать в архив",
      "default_for_admin": False, "grantable": True},
     {"key": "finance", "label": "ДДС и финансы", "hint": "Счета, выписки, движение денег",
      "default_for_admin": False, "grantable": True},
@@ -255,6 +259,11 @@ def sections_of(db: Session, user: AppUser) -> list[str]:
         return []
     have = set(db.scalars(select(AdminAccess.section).where(AdminAccess.user_id == user.id)))
     return [k for k in SECTION_KEYS if k in have and k in GRANTABLE]
+
+
+def may(db: Session, user: AppUser, *sections: str) -> bool:
+    """Открыт хотя бы один из разделов. super_admin проходит всегда."""
+    return bool(set(sections) & set(sections_of(db, user)))
 
 
 def set_sections(db: Session, user: AppUser, sections, actor: AppUser | None) -> tuple[list[str], list[str]]:

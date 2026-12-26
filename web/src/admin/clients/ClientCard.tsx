@@ -3,7 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AdminClientCard, AdminClientSource, ClientProgress, ClientProgressStep } from "../../api/types";
 import { useSessionOptional } from "../../auth/session";
-import { hasSection } from "../../roles";
+import { canSetPlan, hasSection } from "../../roles";
 import { Section } from "../../ui/Hint";
 import { SiteTags } from "../../ui/SiteTags";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../../ui/kit";
@@ -78,7 +78,7 @@ export default function ClientCard({ id }: { id: string }) {
         {c.row.publishing_paused && <Badge tone="warn">Публикации на паузе</Badge>}
       </PageHead>
 
-      <ClientPlan c={c} payments={payments} canAssign={me !== null && hasSection(me, "finance")} onChanged={() => { setPlanVersion((v) => v + 1); q.retry(); }} />
+      <ClientPlan c={c} payments={payments} canAssign={me !== null && canSetPlan(me)} onChanged={() => { setPlanVersion((v) => v + 1); q.retry(); }} />
 
       <Section title="Ход работы" aside={c.progress ? <span className="small muted">Сделано шагов: {c.progress.done} из {c.progress.total}</span> : undefined}>
         <Progress p={c.progress} />
@@ -155,7 +155,7 @@ export default function ClientCard({ id }: { id: string }) {
         {me?.platform_role === "super_admin" && c.site && !c.row.domain_move && (
           <ProjectHandoff key={id + "|" + c.site.url} id={id} url={c.site.url} onChanged={q.retry} />
         )}
-        <ClientActions row={c.row} name={domain ?? c.name} canRename={c.can_rename_slug} canManageService={me !== null && (hasSection(me, "finance") || hasSection(me, "service_packages"))} onChanged={q.retry} />
+        <ClientActions row={c.row} name={domain ?? c.name} canRename={c.can_rename_slug} canManageService={me !== null && canSetPlan(me)} onChanged={q.retry} />
       </Section>
     </div>
   );

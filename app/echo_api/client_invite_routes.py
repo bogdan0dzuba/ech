@@ -1,7 +1,7 @@
 """Приглашения клиентов в разделе «Клиенты» админки (/api/admin/client-invites, миграция 0083).
 
 Доступ: раздел «clients» (super_admin и admin с открытым разделом). Тариф в приглашении: только тот,
-кто может назначать тарифы (раздел «finance»). Каждое действие в журнале платформы без адресов.
+кто может назначать тарифы (раздел «service_packages» или «finance»). Каждое действие в журнале платформы без адресов.
 """
 import re
 from datetime import UTC, date
@@ -41,7 +41,7 @@ class InviteIn(BaseModel):
     site_url: StrictStr | None = Field(None, max_length=300)
     plan_id: StrictStr | None = Field(None, max_length=64)
     # решение 945, п. 7: контакт и внутренний комментарий (раздел «Клиенты»); условия пакета и начало обслуживания
-    # (только раздел «finance», вместе с тарифом)
+    # (только тот, кто назначает тарифы)
     contact_name: StrictStr | None = Field(None, max_length=400)
     contact_phone: StrictStr | None = Field(None, max_length=64)
     note: StrictStr | None = Field(None, max_length=1000)
@@ -62,7 +62,7 @@ def _iso(value):
 
 
 def _can_plan(db: Session, admin: Admin) -> bool:
-    return admin.user.platform_role == "super_admin" or "finance" in access.sections_of(db, admin.user)
+    return access.may(db, admin.user, "finance", "service_packages")
 
 
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -97,7 +97,7 @@ def _view(grant, plans: dict, clients: dict, names: dict, money: bool = False) -
         "contact_phone": grant.contact_phone,
         "note": grant.note,
         "plan_title": plans.get(grant.plan_id),
-        # условия без цены видны разделу «Клиенты»; цена только разделу «finance» (решение 945, п. 7)
+        # условия без цены видны разделу «Клиенты»; цена тому, кто назначает тарифы (решение 945, п. 7)
         "kind": (grant.package_kind or "paid") if grant.plan_id else None,
         "term_months": grant.term_months,
         "trial_days": grant.trial_days,
@@ -178,7 +178,7 @@ def _require_paid_admin(db, admin, settings):
 @router.post("/client-invites/prepare", status_code=201)
 def prepare(body: PrepareIn, response: Response, admin: Admin = Depends(require_clients),
             db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
-    """Карточка для учета оплаты. Имя, тариф и начало задает администратор с финансовыми правами."""
+    """Карточка для учета оплаты. Имя, тариф и начало задает администратор, который назначает тарифы."""
     if not enforcing():
         raise HTTPException(409, "mode_changed")
     _require_paid_admin(db, admin, settings)
@@ -228,7 +228,7 @@ def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(req
             company = ci.clean_company(client.name)
         if body.plan_id or body.terms_given():
             if not can_plan:
-                raise HTTPException(403, "section_closed")  # тариф, цену и срок назначает раздел «finance»
+                raise HTTPException(403, "section_closed")  # тариф, цену и срок задает тот, кто назначает тарифы
         plan = ci.clean_plan(db, body.plan_id)
         terms = ci.clean_terms(plan, kind=body.kind, price_minor=body.price_minor, months=body.months,
                                trial_days=body.trial_days, start_mode=body.start_mode, start_on=_day(body.start_on))

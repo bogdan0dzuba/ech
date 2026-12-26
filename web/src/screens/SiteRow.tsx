@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import type { Project, SiteSummary } from "../api/types";
 import { useMe } from "../auth/session";
 import { googleVisible } from "../google";
-import { hasSection } from "../roles";
+import { canSetPlan, hasSection } from "../roles";
 import { needed } from "../screenLoad";
 import { Badge, fmtDate } from "../ui/kit";
 import { SiteConnections } from "./SiteConnections";
@@ -60,8 +60,8 @@ export function SiteRow({ project: p, site, name, rows, closed = false, children
   const { busy, opened, toggle, close, choose } = rows;
   const staff = me.platform_role !== "client";
   const view = p.role === "team_viewer";
-  // Тариф назначает раздел «ДДС и финансы»; без него ссылка ведет в карточку клиента
-  const canPlan = staff && hasSection(me, "clients") && hasSection(me, "finance");
+  // Тариф назначает roles.canSetPlan; без права ссылка ведет в карточку клиента
+  const canPlan = staff && hasSection(me, "clients") && canSetPlan(me);
   // Пункт, которого у человека в «Подключениях» нет, не предлагаем: Google включает сервер.
   const shownService = (key: string, s: SiteSummary) => key !== "google" || googleVisible(me) || s.services.google !== "off";
   /** Подключения одной строкой: что именно, видно по нажатию. */

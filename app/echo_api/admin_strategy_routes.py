@@ -116,9 +116,9 @@ def month_set(client_id: str, body: MonthIn, admin: Admin = Depends(require_clie
     if "month_articles" not in body.model_fields_set:  # снятие только явным null, пустое тело не снимает
         return reply({"error": "bad_body"}, 422)
     if body.month_articles is not None:
-        # исключение сильнее тарифа, а тариф назначает раздел «finance»: так же и исключение
+        # исключение сильнее тарифа, поэтому его задает тот, кто назначает тарифы
         # (приемка PR 827); снятие исключения (возврат к тарифу) остается за «clients»
-        if admin.user.platform_role != "super_admin" and "finance" not in access.sections_of(db, admin.user):
+        if not access.may(db, admin.user, "finance", "service_packages"):
             return reply({"error": "section_closed"}, 403)
         if fresh_until(admin.session) is None:
             return reply({"error": "reauth_required"}, 403)

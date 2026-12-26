@@ -175,7 +175,7 @@ export const ERROR_TEXT: Record<string, string> = {
   bad_start_mode: "Неизвестный способ начала. Обновите страницу.",
   bad_start: "Дата начала: не раньше сегодняшнего дня и не дальше 400 дней вперед.",
   terms_without_plan: "Условия задаются вместе с тарифом: выберите тариф.",
-  section_closed: "Тариф, цену и срок в приглашении задает только раздел «Финансы».",
+  section_closed: "Тариф, цену и срок в приглашении задает сотрудник, которому открыты тарифы.",
 };
 
 export function inviteErrorText(e: unknown): string {

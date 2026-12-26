@@ -454,7 +454,7 @@ def pending_for(db: Session, client_id, lock: bool = False) -> AccessGrant | Non
 
 
 def pending_view(db: Session, client_id, money: bool) -> dict | None:
-    """«Тариф ждет активации» в карточке клиента: тариф и условия из приглашения; цена только разделу «finance»."""
+    """«Тариф ждет активации» в карточке клиента: тариф и условия из приглашения; цена тому, кто назначает тарифы."""
     grant = pending_for(db, client_id)
     if grant is None:
         return None
@@ -469,7 +469,7 @@ def pending_view(db: Session, client_id, money: bool) -> dict | None:
 
 
 def activate(db: Session, client_id, actor: AppUser) -> AccessGrant:
-    """Кнопка «Активировать»: пакет по условиям приглашения с сегодняшнего дня по Москве (раздел «finance»). Клиент
+    """Кнопка «Активировать»: пакет по условиям приглашения с сегодняшнего дня по Москве. Клиент
     блокируется в service_package.assign; строка приглашения здесь, чтобы два нажатия не создали два пакета."""
     from echo_api import service_package as sp
 

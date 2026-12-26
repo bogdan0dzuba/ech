@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { adminStartPath, staffStartPath, useMe } from "../auth/session";
-import { hasSection } from "../roles";
-import { ADMIN_NAV } from "../screens/Layout";
+import { canEditTariffs, hasSection } from "../roles";
+import { visibleAdminItems } from "../screens/Layout";
 import { InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
@@ -90,9 +90,17 @@ const FINANCE_TABS = [
   { to: "/admin/finance/tariffs", label: "Тарифы" },
 ];
 
-/** «Финансы» с вкладками; раздел «finance» проверяет Gate, данные решает сервер на каждом запросе. */
+/** «Финансы» с вкладками. Без раздела «finance» открыт только список тарифов, если его разрешено менять. Данные решает сервер на каждом запросе. */
 function Finance() {
+  const me = useMe();
   const path = useLocation().pathname;
+  if (!hasSection(me, "finance"))
+    return canEditTariffs(me) && /^\/admin\/finance\/tariffs\/?$/.test(path) ? (
+      <div className="stack-lg">
+        <PageHead title="Тарифы" />
+        <InTabs.Provider value={true}><Outlet /></InTabs.Provider>
+      </div>
+    ) : <SectionClosedNotice />;
   const extra = FINANCE_MORE.find((it) => path.startsWith(it.to));
   const tab = (on: boolean) => (on ? { className: "active", "aria-current": "page" as const } : {});
   return (
@@ -118,7 +126,7 @@ function AdminIndex() {
   // «Защита входа» есть у каждого админа, но стартовым разделом не становится: без разделов показываем «Раздел закрыт»
   const start = adminStartPath(me);
   if (start) return <Navigate to={start} replace />;
-  const first = ADMIN_NAV.find((it) => it.section && (!it.superOnly || me.platform_role === "super_admin") && hasSection(me, it.section));
+  const first = visibleAdminItems(me).find((it) => it.section);
   if (first) return <Navigate to={first.to} replace />;
   return me.admin_sections.length ? <SectionsPendingNotice /> : <SectionClosedNotice />;
 }
@@ -187,11 +195,7 @@ export default function AdminApp() {
       <Route path="users/*" element={<Navigate to="/admin/team" replace />} />
       <Route
         path="finance"
-        element={
-          <Gate section="finance">
-            <Finance />
-          </Gate>
-        }
+        element={<Finance />}
       >
         <Route index element={<FinanceClients />} />
         <Route path="more" element={<FinanceMore />} />

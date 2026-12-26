@@ -1021,7 +1021,9 @@ it("переходит из списка клиента к обслуживан�
   expect(await screen.findByText("Сайт клиента: https://a.ru")).toBeTruthy();
   expect(getServicePackage).toHaveBeenCalledWith("service");
   expect(getServiceActivation).toHaveBeenCalledWith("service");
-  expect(within(screen.getByRole("region", { name: "Тариф клиента" })).queryByRole("button")).toBeNull();
+  const plan = within(screen.getByRole("region", { name: "Тариф клиента" }));
+  expect(plan.getByRole("button", { name: "Назначить тариф" })).toBeTruthy();
+  expect(plan.queryByRole("link", { name: /плат/i })).toBeNull(); // оплаты остаются за «Финансами»
 });
 
 it("тариф назначают вверху карточки: карточка перечитывается только после изменения и закрытия окна", async () => {

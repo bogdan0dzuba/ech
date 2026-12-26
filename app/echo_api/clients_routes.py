@@ -98,7 +98,7 @@ def _items(db: Session, page: list[dict]) -> list[dict]:
             "duplicates": r["duplicates"],  # id других клиентов с тем же сайтом: возможный дубль, только подсказка
             # последняя активность в кабинете этого клиента (решение 945): только запросы его людей к кабинету
             "last_activity_at": r["last_activity_at"],
-            # тариф без цены (цена только в разделе «finance»): вид, начало, последний день, дней осталось
+            # тариф без цены (цена видна в окне тарифа): вид, начало, последний день, дней осталось
             "plan": None if r["plan"] is None else {k: r["plan"][k] for k in (
                 "title", "kind", "started_on", "ends_on", "days_left", "articles_per_month")},
             "internal": r["internal"],

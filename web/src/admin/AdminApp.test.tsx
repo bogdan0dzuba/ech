@@ -29,6 +29,7 @@ async function open(path: string, role: Me["platform_role"], sections: string[],
     listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], limit: 200 }),
     listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [] }),
     sitesOverview: vi.fn().mockResolvedValue([]),
+    listTariffs: vi.fn().mockResolvedValue([]),
     teamSetting: vi.fn().mockResolvedValue({ project_id: null }),
     getSales: vi.fn().mockResolvedValue({ enabled: false }),
     listClients: vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, matched: 0, counts: { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: 0, no_email: 0, views: { all: 0, mine: 0, stalls: 0 } }, items: [] }),
@@ -185,6 +186,23 @@ describe("закрытые разделы админки", () => {
     expect(closed.listPaymentClients).not.toHaveBeenCalled();
   });
 
+  it("«Создание тарифов» без «Финансов»: открыт только список тарифов, остальные «Финансы» закрыты", async () => {
+    const api = await open("/admin", "admin", ["tariffs"]);
+    await screen.findByRole("heading", { name: "Тарифы", level: 1 });
+    expect(where()).toBe("/admin/finance/tariffs");
+    expect(api.listTariffs).toHaveBeenCalled();
+    expect(screen.queryByRole("navigation", { name: "Финансы" })).toBeNull();
+    for (const path of ["/admin/finance", "/admin/finance/transactions", "/admin/finance/profitability"]) {
+      cleanup();
+      const closed = await open(path, "admin", ["tariffs", "service_packages"]);
+      await screen.findByText("Раздел закрыт");
+      expect(closed.listPaymentClients).not.toHaveBeenCalled();
+    }
+    cleanup();
+    await open("/admin/finance/tariffs", "admin", ["clients", "service_packages"]);
+    await screen.findByText("Раздел закрыт");
+  });
+
   it("неизвестный адрес ведет через индекс на первый доступный раздел", async () => {
     await open("/admin/neizvestno", "admin", ["audit"]);
     await waitFor(() => expect(where()).toBe("/admin/audit"));
@@ -195,6 +213,14 @@ describe("закрытые разделы админки", () => {
     await screen.findByText("Раздел только для суперадмина");
     expect(api.listAdmins).not.toHaveBeenCalled();
   });
+});
+
+it("«Тарифы» отдельным пунктом только у того, кому «Финансы» закрыты", () => {
+  const labels = (role: "admin" | "super_admin", sections: string[]) => visibleAdminItems(me(role, sections)).map((item) => item.label);
+  expect(labels("admin", ["clients", "tariffs"])).toContain("Тарифы");
+  expect(labels("admin", ["clients", "service_packages"])).not.toContain("Тарифы");
+  expect(labels("admin", ["finance", "tariffs"])).not.toContain("Тарифы");
+  expect(labels("super_admin", [])).not.toContain("Тарифы");
 });
 
 it("пунктов «Обзор бизнеса» и «Ждет решения» в меню больше нет", () => {

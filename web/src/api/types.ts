@@ -1275,7 +1275,7 @@ export interface ClientInvite {
   contact_name: string | null;
   contact_phone: string | null;
   note: string | null;
-  /** Условия пакета из приглашения (null без тарифа); цена только разделу «finance», иначе поля нет (undefined). */
+  /** Условия пакета из приглашения (null без тарифа); цена только тому, кто назначает тарифы, иначе поля нет (undefined). */
   kind: PackageKind | null;
   price_minor?: number | null;
   term_months: number | null;
@@ -4688,7 +4688,7 @@ export interface Api {
   getPackage(): Promise<PackageView>;
   /** GET /api/package/history: вышедшие статьи с месяцем пакета, от новых к старым. */
   getPackageHistory(limit?: number, offset?: number): Promise<{ items: PackageHistoryItem[]; total: number }>;
-  /** GET /api/admin/tariffs (раздел «Финансы»): справочник тарифов. */
+  /** GET /api/admin/tariffs : справочник тарифов. */
   listTariffs(): Promise<ServicePlan[]>;
   /** POST /api/admin/tariffs: новый тариф. 409 title_taken, 422 bad_title, bad_articles, bad_term. */
   createTariff(body: { title: string; articles_per_month: number; term_months: number; price_minor?: number | null }): Promise<ServicePlan[]>;
@@ -4704,7 +4704,7 @@ export interface Api {
   assignClientPackage(clientId: string, body: AssignPackageBody): Promise<PackageView>;
   /** POST /api/admin/clients/{id}/package/end: снять тариф. 404 no_package. */
   endClientPackage(clientId: string): Promise<PackageView>;
-  /** Решение 945, п. 7: создать пакет по условиям приглашения с сегодняшнего дня (раздел «finance»). */
+  /** Решение 945, п. 7: создать пакет по условиям приглашения с сегодняшнего дня. */
   activateClientPackage(clientId: string): Promise<PackageView>;
   /** POST .../package/extend (решение 945): продлить на месяцы, дни или до даты. 409 extend_not_longer. */
   extendClientPackage(clientId: string, body: { months?: number; days?: number; until?: string; reason?: string }): Promise<PackageView>;
@@ -5093,7 +5093,7 @@ export interface AssignPackageBody {
   note?: string;
 }
 
-/** Строка истории изменений тарифа клиента (решение 945), раздел «Финансы». */
+/** Строка истории изменений тарифа клиента (решение 945). */
 export interface PackageEvent {
   id: string;
   action: "assign" | "replace" | "extend" | "end" | "suspend" | "resume" | "close" | "internal_on" | "internal_off" | "start";
@@ -5138,7 +5138,7 @@ export interface PackageInfo {
   kind?: PackageKind;
   /** Срок начнет первая статья на сайте; даты до нее условные, на экране их нет. */
   awaits_first_article?: boolean;
-  /** Только в ответе админа с разделом «Финансы». */
+  /** Только в ответе тому, кто назначает тарифы. */
   price_minor?: number | null;
   note?: string | null;
 }

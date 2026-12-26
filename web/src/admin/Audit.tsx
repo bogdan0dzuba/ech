@@ -200,7 +200,7 @@ const DETAIL_LABEL: Record<string, string> = {
   client: "номер клиента", client_id: "номер клиента", topics: "тем", files: "файлы", articles_per_month: "статей в месяц", system: "нейросеть", direction: "куда изменен", route: "страница", enabled: "включено", webhook_deleted: "связь с Telegram снята",
 };
 const SECTION_VALUE: Record<string, string> = {
-  clients: "клиенты", articles: "статьи", ai_keys: "ключи ИИ", service_packages: "тарифы и автопубликация", finance: "ДДС и финансы", api: "API и интеграции",
+  clients: "клиенты", articles: "статьи", ai_keys: "ключи ИИ", service_packages: "тарифы и автопубликация", tariffs: "создание тарифов", finance: "ДДС и финансы", api: "API и интеграции",
   audit: "журнал действий", leads: "заявки аудита", settings: "настройки платформы", team: "команда",
 };
 const LEAD_VALUE: Record<string, string> = { new: "новая", in_work: "в работе", done: "обработана" };

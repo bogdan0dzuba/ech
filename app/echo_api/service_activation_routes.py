@@ -11,29 +11,12 @@ from sqlalchemy.orm import Session
 from echo_api import access
 from echo_api import service_activation as sa
 from echo_api import service_package as sp
-from echo_api.admin_routes import Admin, fresh_until, require_admin
+from echo_api.admin_routes import Admin
 from echo_api.database import get_db
 from echo_api.models import Client, ServicePlan, Site, now
-from echo_api.package_routes import _DATE, _locked
+from echo_api.package_routes import _DATE, _locked, require_packages, require_packages_fresh
 from echo_api.publishing import content, service_publication
 from echo_api.route_tools import NO_STORE, client_id_or_none
-
-
-def require_packages(admin: Admin = Depends(require_admin), db: Session = Depends(get_db)) -> Admin:
-    if admin.user.platform_role != "super_admin" and not (
-            {"finance", "service_packages"} & set(access.sections_of(db, admin.user))):
-        raise HTTPException(403, "section_closed")
-    return admin
-
-
-require_packages.role_guard = True
-
-
-def require_packages_fresh(admin: Admin = Depends(require_packages)) -> Admin:
-    if fresh_until(admin.session) is None:
-        raise HTTPException(403, "reauth_required")
-    return admin
-
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_packages)])
 

@@ -66,6 +66,14 @@ describe("пункт «Ключи ИИ» в меню", () => {
     expect(screen.queryByRole("link", { name: "Здоровье сайта" })).toBeNull();
   });
 
+  it("«Тарифы» стоят в меню у того, кто их создает без «Финансов»", async () => {
+    await show("admin", ["clients", "service_packages", "tariffs"]);
+    expect(within(screen.getAllByRole("group", { name: "Управление" })[0]).getByRole("link", { name: "Тарифы" }).getAttribute("href")).toBe("/admin/finance/tariffs");
+    cleanup();
+    await show("admin", ["clients", "finance", "tariffs"]);
+    expect(screen.queryByRole("link", { name: "Тарифы" })).toBeNull();
+  });
+
   it("полосы «Сайт отключен» и «Подключить заново» стоят на экранах этого сайта, а в управлении их нет", async () => {
     const off: Me = { ...me("super_admin"), client: { id: "c", name: "К", slug: "k", site_off: { at: "2026-12-19T10:00:00Z" } } as Me["client"],
       connections: [{ provider: "yandex", status: "action_required", scopes: [], updated_at: null }] as unknown as Me["connections"] };

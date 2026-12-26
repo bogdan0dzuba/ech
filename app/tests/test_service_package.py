@@ -1,5 +1,5 @@
 """Тарифы и пакет услуги (Issue #601, B14.5, решение 145 предв.): счет по месяцам с переносом, остаток после срока,
-назначение и замена пакета, права раздела «finance», изоляция клиентов, ответ кабинета без цен. Сеть не вызывается."""
+назначение и замена пакета, права разделов, изоляция клиентов, ответ кабинета без цен. Сеть не вызывается."""
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
@@ -483,6 +483,37 @@ def test_finance_section_closed_for_plain_admin(web, db, gw, monkeypatch):
         assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), path
     granted = staff_user(gw, db, "5005", "oleg", sections=("finance",))
     assert granted.get("/api/admin/tariffs").status_code == 200
+
+
+def test_manager_without_finance_creates_and_assigns_tariff(web, db, gw):
+    """Issue #1671: сотрудник создает тариф, назначает, продлевает, приостанавливает и снимает его без раздела
+    «finance». Деньги (оплаты, операции, прибыль) ему закрыты, создать тариф и назначить это два разных права."""
+    sign_in(web)
+    base = "/api/admin/clients/%s" % client_of(db)
+    maker = staff_user(gw, db, "4004", "anna", sections=("tariffs",))
+    r = maker.post("/api/admin/tariffs", headers=H, json={
+        "title": "Новый", "articles_per_month": 4, "term_months": 2, "price_minor": 1_500_000})
+    assert r.status_code == 201, r.text
+    body = {"plan_id": r.json()["plan"]["id"], "started_on": sp.today().isoformat()}
+    r = maker.put(base + "/package", json=body, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "section_closed"})
+    helper = staff_user(gw, db, "5005", "oleg", sections=("service_packages",))
+    r = helper.post("/api/admin/tariffs", json={"title": "Еще", "articles_per_month": 1, "term_months": 1}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "section_closed"})
+    r = helper.put(base + "/package", json=body, headers=H)
+    assert r.status_code == 201 and r.json()["package"]["price_minor"] == 1_500_000, r.text
+    assert helper.post(base + "/package/extend", json={"months": 1}, headers=H).status_code == 200
+    for action in ("suspend", "resume"):
+        assert helper.post(base + "/service/" + action, json={"reason": "пауза"}, headers=H).status_code == 200
+    assert [e["action"] for e in helper.get(base + "/package/history").json()["events"]] == [
+        "resume", "suspend", "extend", "assign"]
+    assert helper.post(base + "/package/end", headers=H).status_code == 200
+    r = helper.post(base + "/internal", json={"internal": True}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
+    for c in (maker, helper):
+        for path in ("", "/clients", "/transactions", "/profitability", "/reconciliation"):
+            r = c.get("/api/admin/finance" + path)
+            assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), path
 
 
 def test_clients_see_only_their_own_package(web, db, gw, monkeypatch):

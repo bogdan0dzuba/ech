@@ -6,7 +6,7 @@ import { PlanCell } from "./parts";
 import type { useClientPayments } from "./useClientPayments";
 import { domainOf } from "./view";
 
-/** Тариф клиента вверху карточки: что назначено и оплачено, назначить и изменить здесь же. Меняет только раздел «ДДС и финансы». */
+/** Тариф клиента вверху карточки: что назначено и оплачено, назначить и изменить здесь же. Меняет тот, кто назначает тарифы (roles.canSetPlan). */
 export function ClientPlan({ c, payments, canAssign, onChanged }: { c: AdminClientCard; payments: ReturnType<typeof useClientPayments>; canAssign: boolean; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
   // Карточка перечитывается целиком, поэтому после закрытия окна и только если тариф меняли

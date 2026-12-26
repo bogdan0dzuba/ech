@@ -16,7 +16,7 @@ const catalog: AdminSection[] = [
   { key: "clients", label: "Клиенты", hint: "Сопровождение клиентов", default_for_admin: true, grantable: true },
   { key: "articles", label: "Статьи", hint: "Очередь и проверка статей", default_for_admin: true, grantable: true },
   { key: "ai_keys", label: "Ключи ИИ", hint: "Только просмотр и проверка", default_for_admin: false, grantable: true },
-  { key: "service_packages", label: "Тарифы и автопубликация", hint: "Назначение тарифа и автопубликации без доступа к финансам", default_for_admin: false, grantable: true },
+  { key: "service_packages", label: "Тарифы и автопубликация", hint: "Назначить клиенту тариф, продлить, приостановить, снять", default_for_admin: false, grantable: true },
   { key: "finance", label: "ДДС и финансы", hint: "Остатки и выписки", default_for_admin: false, grantable: true },
   { key: "team", label: "Команда", hint: "Только суперадмин", default_for_admin: false, grantable: false },
 ];

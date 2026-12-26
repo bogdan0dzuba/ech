@@ -4,7 +4,8 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { normalizePackageView } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { ApiRequestError, type Api, type ServicePlan } from "../api/types";
+import { ApiRequestError, type Api, type Me, type ServicePlan } from "../api/types";
+import { SessionProvider } from "../auth/session";
 import ServicePackagePanel, { packageErrorText, Tariffs, todayMsk } from "./ServicePackage";
 
 const plans: ServicePlan[] = [
@@ -36,7 +37,25 @@ function panel(over: Record<string, unknown> = {}, onChanged?: () => void): Reco
   return api;
 }
 
+const manager: Me = {
+  user: { id: "u", display_name: "Менеджер", yandex_login: "m", email: null, yandex_linked: true }, client: { id: "c", name: "К", slug: "k" },
+  platform_role: "admin", membership_role: "owner", admin_sections: ["clients", "service_packages", "tariffs"], connections: [], site: null,
+};
+
 describe("Тариф клиента (админка)", () => {
+  it.each([["назначения", {}, "Назначить"], ["активации", { pending_activation: { invite_id: "i1", plan_title: "Старт", plan_active: true, kind: "paid", term_months: 6, trial_days: null, price_minor: 1_230_000, registered_at: null } }, "Активировать с сегодняшнего дня"]] as const)(
+    "менеджер без «Финансов» после %s: оплату отметит другой, список тарифов открыт", async (_, extra, button) => {
+      const view = normalizePackageView({ plans: [plans[0]], ...extra });
+      const api = { me: vi.fn().mockResolvedValue(manager), getClientPackage: vi.fn().mockResolvedValue(view), assignClientPackage: vi.fn().mockResolvedValue(assigned), activateClientPackage: vi.fn().mockResolvedValue(assigned) };
+      render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><ServicePackagePanel clientId="c1" name="Магазин" onClose={() => {}} /></MemoryRouter></SessionProvider></ApiProvider>);
+      expect((await screen.findByRole("link", { name: "Список тарифов и цены" })).getAttribute("href")).toBe("/admin/finance/tariffs");
+      expect(screen.getByText("Приостановить обслуживание")).toBeTruthy();
+      expect(screen.queryByText(/нутренн/)).toBeNull(); // отметку «Внутренний проект» ставит только суперадмин
+      await userEvent.click(screen.getByRole("button", { name: button }));
+      expect(await screen.findByText(/^Тариф (назначен|активирован).*Оплату отметит сотрудник с доступом к финансам\.$/)).toBeTruthy();
+      cleanup();
+    });
+
   it("тариф из приглашения ждет активации: условия и кнопка «Активировать» (решение 945, п. 7)", async () => {
     const waiting = normalizePackageView({
       plans,

@@ -3125,8 +3125,8 @@ class ServicePlan(Base):
     title: Mapped[str] = mapped_column(String(80))
     articles_per_month: Mapped[int] = mapped_column(SmallInteger)
     term_months: Mapped[int] = mapped_column(SmallInteger)
-    # цена в месяц в копейках (решение 945, миграция 0092): null = цена не задана, а не ноль. Видна только с разделом
-    # «finance»; клиенту цена не отдается
+    # цена в месяц в копейках (решение 945, миграция 0092): null = цена не задана, а не ноль. Видна только с правом на
+    # тарифы (service_packages, tariffs, finance); клиенту цена не отдается
     price_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
@@ -3173,7 +3173,7 @@ class ServicePackage(Base):
     opening_balance: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     # решение 945 (миграция 0092): вид (paid, trial: пробный, free: бесплатно), цена в месяц у этого клиента (копия
     # цены тарифа или индивидуальная, только у paid), последний день обслуживания, если задан датой (null: по сроку
-    # тарифа), индивидуальные условия словами. Цена и условия только для раздела «finance»
+    # тарифа), индивидуальные условия словами. Цена и условия только для тех, кто назначает тарифы
     kind: Mapped[str] = mapped_column(String(8), default="paid", server_default="paid")
     price_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     ends_on: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -3210,7 +3210,7 @@ PACKAGE_EVENT_ACTIONS = ("assign", "replace", "extend", "end", "suspend", "resum
 class ServicePackageEvent(Base):
     """История изменений тарифа клиента (решение 945, миграция 0092): назначен, заменен, продлен, снят, приостановлено,
     возобновлено, завершено, отмечен внутренним и снята отметка. detail: вид, даты, название тарифа и цена на момент
-    события (копия: справочник и пакет потом меняются). Читает только раздел «finance»; журнал платформы остается без
+    события (копия: справочник и пакет потом меняются). Читает тот, кто назначает тарифы; журнал платформы остается без
     сумм и названий (решение 72). Удаляется вместе с клиентом."""
 
     __tablename__ = "service_package_event"

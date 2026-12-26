@@ -559,6 +559,18 @@ describe("Мои сайты", () => {
     expect(within(row).queryByRole("button", { name: /Тариф/ })).toBeNull();
   });
 
+  it("тариф назначает и сотрудник без «ДДС и финансы»: окно под строкой, про оплату сказано честно", async () => {
+    const api = fixture(10, "admin");
+    api.me = vi.fn(async () => ({ ...meOf(own), platform_role: "admin" as const, admin_sections: ["clients", "service_packages"] }));
+    api.sitesOverview.mockResolvedValue([site("p1", "run", "ok")]);
+    Object.assign(api, { getClientPackage: vi.fn().mockResolvedValue(normalizePackageView({ plans: [{ id: "t1", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: 1_230_000, active: true }] })) });
+    mount(api, "/admin/clients");
+    const row = await screen.findByRole("article", { name: "Сайт example.ru" });
+    await userEvent.click(await within(row).findByRole("button", { name: /Тариф example.ru/ }));
+    expect((await within(row).findByText(/Клиент цену не видит/)).textContent).toContain("Оплату отметит сотрудник с доступом к финансам");
+    expect(within(row).queryByRole("link", { name: "Список тарифов и цены" })).toBeNull();
+  });
+
   it("участнику не выдает скрытый тариф за отсутствующий", async () => {
     for (const [code, text] of [["no_access", "Тариф: нет данных"], ["no_package", "Тариф: не назначен"]] as const) {
       const api = fixture();

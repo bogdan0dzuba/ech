@@ -97,8 +97,8 @@ def require_section(*keys: str):
         return admin
 
     dependency.__name__ = "require_section_" + "_or_".join(keys)
-    dependency.role_guard = True
-    dependency.sections = frozenset(keys)  # матрица маршрутов в тестах сверяет, какие разделы открывают маршрут
+    # sections: матрица маршрутов в тестах сверяет, какие разделы открывают маршрут
+    vars(dependency).update(role_guard=True, sections=frozenset(keys))
     return dependency
 
 

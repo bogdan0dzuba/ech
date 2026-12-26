@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AuditConsent, type AuditLead, type AuditLeadPage, type LeadErase, type LeadStatus } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from "../ui/kit";
@@ -252,7 +253,8 @@ function RevokeCard({ limit, onDone, onRejected }: {
   );
 }
 
-export default function Leads() {
+/** siteAudit: человеку открыт и «Аудит для продаж», ссылка на него стоит у заголовка. */
+export default function Leads({ siteAudit = false }: { siteAudit?: boolean }) {
   const api = useApi();
   const [board, setBoard] = useState(savedBoard);
   const [settings, setSettings] = useState(false);
@@ -570,7 +572,7 @@ export default function Leads() {
 
   return (
     <div className="stack-lg">
-      <PageHead title="Заявки аудита" />
+      <PageHead title="Заявки аудита">{siteAudit && <Link className="btn" to="/admin/site-audit">Аудит для продаж</Link>}</PageHead>
       {state === "loading" && <LoadingBlock rows={4} label="Загружаем заявки" />}
       {state === "error" && <ErrorState title="Не удалось загрузить заявки" hint={leadErrorText(error)} onRetry={() => void load()} />}
       {(state === "ready" || (state === "loading" && consent)) && (

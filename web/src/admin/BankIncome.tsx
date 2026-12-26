@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { BankCode, BankIncome as Feed } from "../api/types";
 import { ConfirmOff } from "../ui/ConfirmOff";
 import { Badge, Banner, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
+import { useHashAnchor } from "../ui/useHashAnchor";
 import { fmtDateTime } from "./aiKeysModel";
 import { isReauth, notifyBotErrorText } from "./notifyBotModel";
 import TopicForm from "./TopicForm";
@@ -43,6 +44,8 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   const api = useApi();
   const alive = useAlive();
   const [feed, setFeed] = useState<Feed | null>(null);
+  const root = useRef<HTMLElement>(null);
+  useHashAnchor("#bank", root, feed !== null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -133,7 +136,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
   const on = feed?.configured === true && feed.linked;
   const showForm = feed !== null && (!feed.configured || editing);
   return (
-    <section className="card stack" aria-labelledby="bi-h">
+    <section ref={root} className="card stack" aria-labelledby="bi-h">
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id="bi-h">Приходы на счет</h2>
         {feed && <Badge tone={problem ? "crit" : on ? "ok" : undefined}>{problem ? "Есть ошибка" : on ? "Включены" : "Не подключены"}</Badge>}

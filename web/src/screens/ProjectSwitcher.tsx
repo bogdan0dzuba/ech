@@ -27,7 +27,7 @@ export const viewedSite = (me: Me) => ({ id: me.client?.id ?? "", name: me.clien
 const domain = (p: Project) => readableSite(p.site_url);
 
 /** Текущий проект как карточка; для обычного входа это переключатель проектов и кнопка «Новый проект» (решение 107). */
-export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
+export function ProjectSwitcher() {
   const me = useMe();
   const { switchProject } = useSession();
   const navigate = useNavigate();
@@ -127,7 +127,6 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
       void switchProject(p.id).catch((e) => toast(projectErrorText(e)));
       close(false);
       navigate(to);
-      onNavigate?.();
       return;
     }
     setBusy(true);
@@ -143,7 +142,6 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
         return;
       }
       navigate(to);
-      onNavigate?.();
     } catch (e) {
       toast(projectErrorText(e));
     } finally {
@@ -217,13 +215,11 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
           <button type="button" role="menuitem" className="it" onClick={() => {
             close(false);
             navigate(hasSection(me, "clients") ? "/admin/clients" : "/sites");
-            onNavigate?.();
           }}>{hasSection(me, "clients") ? "Все клиенты" : "Все мои сайты"}</button>
           <button type="button" role="menuitem" className="it" onClick={() => {
             close(false);
             const first = me.platform_role === "client" && projects.length === 1 && !me.site && me.membership_role === "owner";
             navigate(first ? "/connect?step=site&guided=1" : "/sites?add=1");
-            onNavigate?.();
           }}>Добавить сайт</button>
           </div>
         </div>

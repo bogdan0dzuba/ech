@@ -1,8 +1,8 @@
-import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { hasSection } from "../roles";
 import { Badge, PageHead, useAsync } from "../ui/kit";
+import { LinkCard } from "./LinkCard";
 
 export const FINANCE_MORE_PATH = "/admin/finance/more";
 
@@ -32,17 +32,8 @@ export default function FinanceMore() {
     <div className="stack-lg">
       <PageHead title="Еще" />
       {["Отчеты", "Учет"].map((group) => (
-        <section className="card" key={group}>
-          <div className="panel-title"><h2>{group}</h2></div>
-          <ul className="list fin-more-list">
-            {FINANCE_MORE.filter((it) => it.group === group && (!it.sales || sales)).map((it) => (
-              <li key={it.to} className="fin-more">
-                <span className="fin-more-text"><Link to={it.to}>{it.label}</Link><span className="small muted">{it.note}</span></span>
-                {it.label === "Сверка оплат" && trouble > 0 && <Badge tone="warn">Проверить: {trouble}</Badge>}
-              </li>
-            ))}
-          </ul>
-        </section>
+        <LinkCard key={group} title={group} items={FINANCE_MORE.filter((it) => it.group === group && (!it.sales || sales))
+          .map((it) => ({ ...it, badge: it.label === "Сверка оплат" && trouble > 0 && <Badge tone="warn">Проверить: {trouble}</Badge> }))} />
       ))}
     </div>
   );

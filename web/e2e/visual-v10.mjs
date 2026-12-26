@@ -51,16 +51,13 @@ async function journey(width, height, scenario) {
     await page.goto(origin + "/?mock=" + scenario + "&mock_login=1" + (admin ? "&mock_business_chart=1" : ""));
     await page.getByText(/Демо-режим: данные вымышленные/i).first().waitFor({ state: "attached" });
     const nav = page.locator(".v10-nav");
-    const side = page.locator(".v10-sidebar");
+    const manage = page.getByRole("navigation", { name: "Управление" });
     if (admin) {
       await heading("Клиенты");
       assert.equal(new URL(page.url()).pathname, "/admin/clients");
       await page.getByRole("region", { name: "Список клиентов" }).getByRole("article").first().waitFor();
       await snap("clients");
-      if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-      const menu = mobile ? page.getByRole("dialog") : side;
-      await menu.locator("details.v10-nav-fold").evaluate((d) => { d.open = true; });
-      await menu.getByRole("link", { name: "Финансы" }).click();
+      await manage.getByRole("link", { name: "Финансы" }).click();
       await page.getByRole("link", { name: "Еще", exact: true }).click();
       await page.getByRole("link", { name: "Сводка бизнеса", exact: true }).click();
       await heading("Финансы");
@@ -70,33 +67,15 @@ async function journey(width, height, scenario) {
       assert.equal(await page.locator(".business-sales a[href='/admin/leads']").count(), 1);
       await page.locator(".business-metric").first().waitFor();
       assert.equal(await page.locator(".business-metric").count(), 4);
-      assert.equal(await nav.count(), 0);
-      assert.equal(await side.isVisible(), !mobile);
+      assert.deepEqual(await manage.locator("a").allTextContents(), ["Клиенты", "Финансы", "Продажи", "Команда", "Настройки"]);
+      const bar = await manage.boundingBox();
+      const last = await manage.getByRole("link", { name: "Настройки" }).boundingBox();
+      assert.ok(last.x + last.width <= bar.x + bar.width + 1, "Все разделы управления видны без прокрутки");
       const first = await page.locator(".business-metric").first().boundingBox();
       const third = await page.locator(".business-metric").nth(2).boundingBox();
       assert.ok(first && third && (mobile ? third.y > first.y : third.y === first.y), "Сетка финансовой сводки");
       await snap("business");
-      if (mobile) {
-        await page.getByRole("button", { name: "Открыть меню" }).click();
-        await page.getByRole("dialog").getByText("Клиенты", { exact: true }).waitFor();
-        await snap("menu");
-        const dialog = page.getByRole("dialog");
-        for (const key of ["Tab", "Shift+Tab"]) {
-          for (let i = 0; i < 32; i++) {
-            await page.keyboard.press(key);
-            assert.ok(await dialog.evaluate(el => el.contains(document.activeElement)), "Фокус остался в меню");
-          }
-        }
-        // Щелчок по пустому отступу снимает фокус с кнопки, Escape все равно должен работать.
-        await dialog.click({ position: { x: 5, y: 5 } });
-        assert.ok(await dialog.isVisible());
-        await page.keyboard.press("Escape");
-        await dialog.waitFor({ state: "hidden" });
-        assert.ok(await page.getByRole("button", { name: "Открыть меню" }).evaluate(el => el === document.activeElement));
-      }
-      // В списке сайтов пункт «Клиенты»: на широком экране в боковой панели, на узком в меню.
-      if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();
-      await (mobile ? page.getByRole("dialog") : side).getByRole("link", { name: "Клиенты" }).click();
+      await manage.getByRole("link", { name: "Клиенты" }).click();
       await page.getByRole("region", { name: "Список клиентов" }).getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Кабинет ventprom.example" }).click();
       await heading("ventprom.example");
       assert.equal(new URL(page.url()).pathname, "/overview");
@@ -104,7 +83,7 @@ async function journey(width, height, scenario) {
       await snap("site");
 
       const leave = page.getByRole("link", { name: "В управление" }); // из кабинета сайта
-      assert.equal(await side.count(), 0, "В кабинете сайта бокового меню нет");
+      assert.equal(await manage.count(), 0, "В кабинете сайта меню управления нет");
       // Корневой адрес администратора ведет в управление. Проверяем именно обзор выбранного домена.
       const siteOverview = async domain => {
         await heading(domain);
@@ -127,10 +106,6 @@ async function journey(width, height, scenario) {
       await sites.getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Кабинет ventprom.example" }).click();
       await siteOverview("ventprom.example");
       await snap("settings-switch");
-      if (!mobile) { // на узком экране выбор сайта стоит над кабинетом сайта, в управлении его нет
-        await leave.click();
-        await sites.waitFor();
-      }
       await page.getByRole("button", { name: /Сменить сайт/ }).click();
       await page.getByRole("menuitemradio", { name: /second\.example/ }).click();
       await siteOverview("second.example");
@@ -149,8 +124,7 @@ async function journey(width, height, scenario) {
       await heading("Клиенты");
     } else {
       await heading("ventprom.example");
-      assert.equal(await page.locator(".v10-sidebar, a[href^='/admin']").count(), 0);
-      assert.equal(await page.locator(".v10-burger").isVisible(), false);
+      assert.equal(await page.locator("a[href^='/admin']").count(), 0);
       assert.deepEqual(await nav.locator("a").allTextContents(), ["Обзор", "Аналитика", "Статьи", "Нейросети", "Подключения", "Настройки"]);
       const chart = page.locator(".v10-chart");
       await chart.locator("svg").first().waitFor();
@@ -216,7 +190,7 @@ async function journey(width, height, scenario) {
       await heading("ventprom.example");
       await page.goto(origin + "/admin/overview");
       await heading("ventprom.example");
-      assert.equal(await page.locator(".business-overview, .v10-admin-nav").count(), 0);
+      assert.equal(await page.locator(".business-overview, .v10-managed").count(), 0);
     }
     console.log(label + " OK");
   } catch (error) {

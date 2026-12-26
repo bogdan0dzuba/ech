@@ -469,15 +469,10 @@ describe("переход во время переключения сайта (п
     expect([selected(), where()]).toEqual(["two", result]);
   });
 
-  it("переключатель закрылся вместе с меню телефона: выбранный экран остается", async () => {
+  it("сотрудник ушел «В управление», где переключателя нет: открытый экран остается", async () => {
     const all = <Routes><Route element={<Layout />}><Route path="*" element={<p>экран</p>} /></Route></Routes>;
-    const finish = await switching(all, "/admin/overview", async () => {
-      await userEvent.click(screen.getByRole("button", { name: "Открыть меню" }));
-      const menu = within(screen.getByRole("dialog", { name: "Меню кабинета" }));
-      await userEvent.click(menu.getByRole("button", { name: /Сменить сайт/ }));
-      await userEvent.click(menu.getByRole("menuitemradio", { name: /two/ }));
-    }, { platform_role: "super_admin", admin_mfa: "off" });
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("link", { name: "Клиенты" }));
+    const finish = await switching(all, "/overview", pick, { platform_role: "super_admin", admin_mfa: "off" });
+    await userEvent.click(screen.getByRole("link", { name: "В управление" }));
     expect(where()).toBe("/admin/clients");
     expect(screen.queryByRole("button", { name: /Сменить сайт/ })).toBeNull();
     await finish();

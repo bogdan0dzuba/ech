@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
@@ -47,12 +47,10 @@ const I = (d: string) => (
 );
 export const ICONS = {
   overview: I("M3 12h4l3-8 4 16 3-8h4"),
-  back: I("M19 12H5M11 6l-6 6 6 6"),
   plug: I("M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0V8zM12 18v4"),
   brief: I("M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6zM14 3v6h6M8 13h8M8 17h5"),
   blog: I("M4 4h16v16H4zM8 9h8M8 13h8M8 17h5"),
   set: I("M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 12h3M18 12h3M12 3v3M12 18v3"),
-  more: I("M4 6h16M4 12h16M4 18h16"),
   money: I("M3 6h18v12H3zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"),
   users: I("M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"),
   log: I("M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"),
@@ -108,7 +106,7 @@ export const WORK_NAV: NavItem[] = [
   { to: "/audit", label: "Аудит сайта", icon: ICONS.diag },
 ];
 
-/** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
+/** Экраны управления и кому они открыты. В меню они собраны в пять разделов (manageNav), часть стоит внутри «Продаж» и «Настроек». */
 export const ADMIN_NAV: NavItem[] = [
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
@@ -131,59 +129,58 @@ export function visibleAdminItems(me: Me) {
     && (!it.section || hasSection(me, it.section)) && !(it.unless && hasSection(me, it.unless)));
 }
 
-function NavigationLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => void }) {
+function NavigationLink({ item }: { item: NavItem }) {
   const path = useLocation().pathname;
   const onTab = item.also?.some((p) => path === p || path.startsWith(`${p}/`)) ?? false;
-  if (onTab) return <Link to={item.to} onClick={onNavigate} aria-current="page" className="active">{item.icon}{item.label}</Link>;
-  return <NavLink to={item.to} end={item.end} onClick={onNavigate} className={({ isActive }) => isActive ? "active" : ""}>{item.icon}{item.label}</NavLink>;
+  if (onTab) return <Link to={item.to} aria-current="page" className="active">{item.icon}{item.label}</Link>;
+  return <NavLink to={item.to} end={item.end} className={({ isActive }) => isActive ? "active" : ""}>{item.icon}{item.label}</NavLink>;
 }
 
-function ClientNav({ onNavigate }: { onNavigate?: () => void }) {
-  const home = siteOverviewPath(useMe());
+/** Меню в шапке. Не помещается на узком экране: прокручивается и показывает открытый раздел. */
+function ScrollNav({ name, at, children }: { name: string; at: string; children: ReactNode }) {
   const nav = useRef<HTMLElement>(null);
-  const path = useLocation().pathname;
   useEffect(() => {
     const bar = nav.current;
     const link = bar?.querySelector<HTMLElement>('[aria-current="page"]');
     if (!bar || !link || bar.scrollWidth <= bar.clientWidth) return;
     const rect = link.getBoundingClientRect();
     bar.scrollLeft += rect.left - bar.getBoundingClientRect().left + (rect.width - bar.clientWidth) / 2;
-  }, [path]);
-  return <nav className="v10-nav" ref={nav} aria-label="Разделы кабинета">
-    {CLIENT_NAV.map((item) => <NavigationLink key={item.to} item={item.to === "/" ? { ...item, to: home, also: [home === "/" ? "/overview" : "/"] } : item} onNavigate={onNavigate} />)}
-  </nav>;
+  }, [at]);
+  return <nav className="v10-nav" ref={nav} aria-label={name}>{children}</nav>;
 }
 
-const ADMIN_GROUPS = [
-  { name: "Управление", paths: ["/admin/clients", "/admin/finance/view", "/admin/finance/receipts", "/admin/finance/tariffs"] },
-  { name: "Продажи", paths: ["/admin/site-audit", "/admin/leads"] },
-  { name: "Система", paths: ["/admin/finance", "/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
-];
-
-function SystemNav({ name, items, here, onNavigate }: { name: string; items: NavItem[]; here: boolean; onNavigate?: () => void }) {
-  const [open, setOpen] = useState(here);
-  useEffect(() => { if (here) setOpen(true); }, [here]);
-  return <details className="v10-nav-fold" aria-label={name} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-    <summary className="v10-caption">{name}</summary>
-    <div>{items.map((item) => <NavigationLink key={item.to} item={item} onNavigate={onNavigate} />)}</div>
-  </details>;
+function ClientNav() {
+  const home = siteOverviewPath(useMe());
+  return <ScrollNav name="Разделы кабинета" at={useLocation().pathname}>
+    {CLIENT_NAV.map((item) => <NavigationLink key={item.to} item={item.to === "/" ? { ...item, to: home, also: [home === "/" ? "/overview" : "/"] } : item} />)}
+  </ScrollNav>;
 }
 
-function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
+/** Экраны, которые открывают из «Настроек»: пункт меню подсвечен и на них. */
+const IN_SETTINGS = ["/admin/security", "/admin/audit", "/admin/ai-keys", "/admin/telegram-bot", "/admin/vk-key", "/admin/finance/tariffs"];
+
+/** Меню управления (Issue #1671): «Клиенты», «Финансы», «Продажи», «Команда», «Настройки», из них только открытые человеку. */
+export function manageNav(me: Me): NavItem[] {
+  const open = new Map(visibleAdminItems(me).map((it) => [it.to, it]));
+  const clients = open.get("/admin/clients");
+  const finance = open.get("/admin/finance") ?? open.get("/admin/finance/view");
+  const receipts = open.get("/admin/finance/receipts");
+  const sales = open.get("/admin/leads") ?? open.get("/admin/site-audit");
+  return [
+    // у кого есть «Клиенты», поступления и свои сайты стоят на том же экране
+    clients ? { ...clients, also: receipts && [receipts.to] } : me.client?.id ? { to: "/sites", label: "Мои сайты", icon: ICONS.overview } : undefined,
+    finance,
+    clients ? undefined : receipts,
+    sales && { ...sales, label: "Продажи", also: ["/admin/leads", "/admin/site-audit"] },
+    open.get("/admin/team"),
+    { to: "/admin/settings", label: "Настройки", icon: ICONS.set, also: finance?.to === "/admin/finance" ? IN_SETTINGS.slice(0, -1) : IN_SETTINGS },
+  ].filter((it): it is NavItem => Boolean(it));
+}
+
+function ManageNav() {
   const me = useMe();
-  const items = visibleAdminItems(me);
-  const path = useLocation().pathname;
-  return <nav className="v10-admin-nav" aria-label="Управление">
-    {ADMIN_GROUPS.map(({ name, paths }) => {
-      const group = paths.map((path) => items.find((it) => it.to === path)).filter((it): it is NavItem => Boolean(it));
-      // Редкое свернуто: сотрудник, который ведет сайты, сюда почти не заходит (Issue #1316).
-      if (name === "Система" && group.length > 0) return <SystemNav key={name} name={name} items={group} here={group.some((it) => path.startsWith(it.to) || it.also?.some((p) => path.startsWith(p)))} onNavigate={onNavigate} />;
-      return group.length > 0 && <div key={name} role="group" aria-label={name}>
-        <div className="v10-caption">{name}</div>
-        {group.map((item) => <NavigationLink key={item.to} item={item} onNavigate={onNavigate} />)}
-      </div>;
-    })}
-  </nav>;
+  const items = manageNav(me);
+  return <ScrollNav name="Управление" at={useLocation().pathname}>{items.map((item) => <NavigationLink key={item.to} item={item} />)}</ScrollNav>;
 }
 
 /** На всех экранах, пока подключение Яндекса или Google требует действия. Плашки отдельные: у каждого свои причины и своя кнопка. */
@@ -241,8 +238,8 @@ export function ReconnectBanner() {
 
 const ROLE_LABEL: Partial<Record<Me["platform_role"], string>> = { admin: "Админ", super_admin: "Суперадмин" };
 
-/** Кнопка аккаунта внизу меню и всплывающее меню над ней: «Настройки аккаунта», смена аккаунта (AccountSwitcher) и «Выйти». */
-function AccountMenu({ onNavigate, onSignOut, tools = false }: { onNavigate?: () => void; onSignOut: () => void; tools?: boolean }) {
+/** Кнопка аккаунта в шапке и ее меню: «Настройки аккаунта», смена аккаунта (AccountSwitcher) и «Выйти». */
+function AccountMenu({ onSignOut, tools = false }: { onSignOut: () => void; tools?: boolean }) {
   const me = useMe();
   // «Работа по сайту» живет здесь, а не в шапке: шапка у команды та же, что у клиента. Правка страниц только у WordPress (Issue #1206)
   const work = tools ? WORK_NAV.filter((item) => item.to !== "/edit" || me.site?.engine === "wordpress") : [];
@@ -307,24 +304,24 @@ function AccountMenu({ onNavigate, onSignOut, tools = false }: { onNavigate?: ()
             {ident && <span>{ident}</span>}
             <span>{me.user.yandex_linked ? `Яндекс ID привязан${me.user.yandex_login && me.user.email ? `: ${me.user.yandex_login}` : ""}` : "Яндекс ID не привязан"}</span>
           </div>
-          <Link to="/settings" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
+          <Link to="/settings" role="menuitem" onClick={() => setOpen(false)}>
             {ICONS.user}
             Настройки аккаунта
           </Link>
-          <Link to="/notifications" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
+          <Link to="/notifications" role="menuitem" onClick={() => setOpen(false)}>
             {ICONS.bell}
             Уведомления
           </Link>
-          {choosesStart(me) && <Link to="/settings#start-page" role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>
+          {choosesStart(me) && <Link to="/settings#start-page" role="menuitem" onClick={() => setOpen(false)}>
             {ICONS.overview}
             Стартовая страница
           </Link>}
           {work.length > 0 && <div role="group" aria-label="Работа по сайту">
             <hr />
-            {work.map((item) => <Link key={item.to} to={item.to} role="menuitem" onClick={() => { setOpen(false); onNavigate?.(); }}>{item.icon}{item.label}</Link>)}
+            {work.map((item) => <Link key={item.to} to={item.to} role="menuitem" onClick={() => setOpen(false)}>{item.icon}{item.label}</Link>)}
           </div>}
           <hr />
-          <AccountSwitchItems onClose={() => setOpen(false)} onNavigate={onNavigate} />
+          <AccountSwitchItems onClose={() => setOpen(false)} />
           <button type="button" role="menuitem" className="it" onClick={() => { setOpen(false); onSignOut(); }}>
             {ICONS.out}
             Выйти
@@ -388,76 +385,20 @@ export default function Layout() {
   useEffect(() => onLeftUnsaved(setUnsaved), []);
   const unsavedSite = me.projects?.find((p) => p.id === unsaved)?.name;
   const signOut = () => logout().catch(() => toast("Не удалось выйти: нет связи с сервером. Повторите."));
-  // Та же граница, что у боковой панели в v10-nav.css.
-  const [wide, setWide] = useState(() => window.matchMedia?.("(min-width: 1051px)")?.matches ?? false);
-  useEffect(() => {
-    const media = window.matchMedia?.("(min-width: 1051px)");
-    if (!media) return;
-    const sync = () => setWide(media.matches);
-    sync();
-    media.addEventListener?.("change", sync);
-    return () => media.removeEventListener?.("change", sync);
-  }, []);
-  const [menu, setMenu] = useState(false);
-  const menuButton = useRef<HTMLButtonElement>(null);
-  const drawer = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!menu) return;
-    const onDocumentKeyDown = (e: globalThis.KeyboardEvent) => {
-      // После нажатия на пустой фон меню фокус может уйти на body.
-      if (e.key !== "Escape" || e.defaultPrevented || (e.target !== document && e.target !== document.body)) return;
-      setMenu(false);
-      menuButton.current?.focus();
-    };
-    document.addEventListener("keydown", onDocumentKeyDown);
-    return () => document.removeEventListener("keydown", onDocumentKeyDown);
-  }, [menu]);
-  const dismissMenu = () => {
-    setMenu(false);
-    menuButton.current?.focus();
-  };
-  const onDrawerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      dismissMenu();
-      return;
-    }
-    if (e.key !== "Tab" || !drawer.current) return;
-    const items = Array.from(drawer.current.querySelectorAll<HTMLElement>(
-      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
-    )).filter((item) => {
-      if (item.closest("[hidden], [inert]")) return false;
-      const details = item.closest("details:not([open])");
-      return !details || item === details.querySelector("summary");
-    });
-    if (!items.length) return;
-    const index = items.indexOf(document.activeElement as HTMLElement);
-    if (e.shiftKey && index <= 0) {
-      e.preventDefault();
-      items[items.length - 1].focus();
-    } else if (!e.shiftKey && (index === -1 || index === items.length - 1)) {
-      e.preventDefault();
-      items[0].focus();
-    }
-  };
   useEffect(() => {
     window.scrollTo(0, 0);
-    setMenu(false);
-  }, [loc.pathname, me.client?.id]); // и смена проекта закрывает меню телефона
+  }, [loc.pathname, me.client?.id]);
 
   const mfaGate = isAdmin(me.platform_role) && me.admin_mfa === "verify";
   const admin = isAdmin(me.platform_role) && !me.support;
   const inAdmin = loc.pathname.startsWith("/admin");
-  const adminHome = adminStartPath(me) ?? "/admin/security";
+  const adminHome = adminStartPath(me) ?? "/admin/settings";
   // логотип ведет на стартовую страницу: выбранную человеком открывает корневой адрес
   const logoHome = chosenStart(me) ? "/" : adminHome;
-  // У сотрудника с разделом «Клиенты» его сайты стоят на этом же экране, отдельного пункта для них нет (Issue #1206)
-  const oneList = admin && hasSection(me, "clients");
-  const sites = oneList ? { to: "/admin/clients", label: "Клиенты" } : { to: "/sites", label: "Мои сайты" };
   const onOverview = loc.pathname === "/" || loc.pathname === "/overview";
   const hasProject = Boolean(me.client?.id);
   const selected = viewedSite(me);
-  // Боковое меню только в управлении; в кабинете сайта сотрудник видит тот же экран, что клиент (решение 1666)
+  // Меню управления только в управлении; в кабинете сайта сотрудник видит тот же экран, что клиент (решение 1666)
   const manage = admin && (inAdmin || loc.pathname === "/sites" || !hasProject);
   useLastPlace(me, !admin ? null : manage ? "manage" : "site");
   const current = me.projects?.find((p) => p.id === me.client?.id);
@@ -465,8 +406,6 @@ export default function Layout() {
   const cabinet = manage && hasProject && !(current && emptyOwn(me, current));
   const promotion = !hasProject || inAdmin || manage || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const lead = current?.lead;
-  const closeMenu = () => setMenu(false);
-  const sideSwitcher = manage && wide && hasProject;
   const siteUrl = readableSite(selected.url) ?? "сайт не указан";
   const help = <Link className="btn sm v10-help" to={helpUrl(loc.pathname, loc.search)} aria-label="Нужна помощь">{ICONS.heart}<span>Нужна помощь</span></Link>;
   // У админа с подключенным приложением кабинет только после кода (решения 82 и 93): сервер без кода отвечает
@@ -486,44 +425,26 @@ export default function Layout() {
   );
   return (
     <div className={`v10-shell${manage ? " v10-managed" : ""}`}>
-      {manage && <aside className="v10-sidebar">
-        <V10Logo to={logoHome} />
-        {hasProject && <div className="v10-project">
-          {!oneList && <Link to="/sites" className={loc.pathname === "/sites" ? "v10-site-link active" : "v10-site-link"}>
-            {ICONS.overview}Мои сайты
-          </Link>}
-          {sideSwitcher && cabinet && <Link to={siteBack(me)} className="v10-site-link" aria-label={`В кабинет ${selected.url ? siteUrl : selected.name}`}>{ICONS.back}В кабинет</Link>}
-          {sideSwitcher && <ProjectSwitcher />}
-        </div>}
-        <AdminNav />
-        <div className="v10-side-foot">
-          {IS_MOCK && <DemoTag label="Демо-режим" />}
-          <AccountMenu onSignOut={() => void signOut()} />
-        </div>
-      </aside>}
       <div className="v10-main">
         <header className="v10-header">
           <div className="v10-brand">
-            {manage && <button ref={menuButton} type="button" className="v10-burger" onClick={() => setMenu(true)} aria-label="Открыть меню" aria-haspopup="dialog">{ICONS.more}</button>}
-            {!manage && <V10Logo to={siteOverviewPath(me)} />}
-            {manage && <span className="v10-mobile-logo"><V10Logo to={logoHome} /></span>}
+            <V10Logo to={manage ? logoHome : siteOverviewPath(me)} />
           </div>
-          {!manage && !inAdmin && hasProject && <ClientNav />}
+          {manage ? <ManageNav /> : !inAdmin && hasProject && <ClientNav />}
           <div className="v10-header-actions">
-            {/* На широком экране возврат стоит в боковой панели над выбором сайта. */}
-            {cabinet && !sideSwitcher && <Link className="btn sm v10-sites-button" to={siteBack(me)}>
+            {cabinet && <Link className="btn sm v10-sites-button" to={siteBack(me)}>
               <span>В кабинет<small>{selected.url ? siteUrl : selected.name}</small></span>
             </Link>}
-            {IS_MOCK && inAdmin && <DemoTag label="Демо-режим: данные вымышленные" />}
             {help}
-            {!manage && <AccountMenu tools={isTeam(me) && hasProject} onSignOut={() => void signOut()} />}
+            <AccountMenu tools={!manage && isTeam(me) && hasProject} onSignOut={() => void signOut()} />
           </div>
         </header>
         <div className="content">
           {!manage && !inAdmin && hasProject && <div className="v10-project-bar">
-            {me.support ? <span>Сайт клиента</span> : admin ? <Link className="btn primary v10-to-manage" to={manageBack(me, adminHome)}>В управление</Link> : <Link to={sites.to}>{sites.label}</Link>}<ProjectSwitcher />
+            {me.support ? <span>Сайт клиента</span> : admin ? <Link className="btn primary v10-to-manage" to={manageBack(me, adminHome)}>В управление</Link> : <Link to="/sites">Мои сайты</Link>}<ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}
+          {IS_MOCK && (manage || inAdmin) && <div className="v10-demo"><DemoTag label="Демо-режим: данные вымышленные" /></div>}
             <>
               <SupportBanner />
               {me.view_only && !manage && <Banner kind="info">
@@ -570,21 +491,6 @@ export default function Layout() {
             </>
         </div>
       </div>
-      {menu && (
-        <div className="v10-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) dismissMenu(); }}>
-          <div ref={drawer} className="v10-drawer" role="dialog" aria-modal="true" aria-label="Меню кабинета"
-            onKeyDown={onDrawerKeyDown}>
-            <div className="v10-drawer-head"><V10Logo to={logoHome} /><button className="btn sm" onClick={dismissMenu} autoFocus>Закрыть</button></div>
-            {hasProject && <div className="v10-project">
-              {!oneList && <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}Мои сайты</Link>}
-              <ProjectSwitcher onNavigate={closeMenu} />
-            </div>}
-            {manage && <AdminNav onNavigate={closeMenu} />}
-            <Link className="btn sm" to={helpUrl(loc.pathname, loc.search)} onClick={closeMenu}>Нужна помощь</Link>
-            <AccountMenu onNavigate={closeMenu} onSignOut={() => { closeMenu(); void signOut(); }} />
-          </div>
-        </div>
-      )}
     </div>
   );
 }

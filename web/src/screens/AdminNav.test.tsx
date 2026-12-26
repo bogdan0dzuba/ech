@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Engine, Me } from "../api/types";
 import { RequireAuth, SessionProvider } from "../auth/session";
-import Layout, { ADMIN_NAV } from "./Layout";
+import Layout, { ADMIN_NAV, manageNav, visibleAdminItems } from "./Layout";
 
 const me = (role: Me["platform_role"], sections: string[] = []): Me => ({
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -26,7 +26,10 @@ function Address() {
   const { pathname, search } = useLocation();
   return <span data-testid="at">{pathname + search}</span>;
 }
-const ADMIN_GROUP = "Система";
+/** Меню управления: подписи по порядку и адреса. */
+const manage = () => Array.from(screen.queryByRole("navigation", { name: "Управление" })?.querySelectorAll("a") ?? []);
+const labels = () => manage().map((x) => x.textContent);
+const active = () => manage().filter((x) => x.classList.contains("active")).map((x) => x.textContent);
 
 async function show(role: Me["platform_role"], sections: string[] = ["finance", "audit", "ai_keys"], who: Me = me(role, sections), start = "/") {
   const logout = vi.fn().mockResolvedValue(undefined);
@@ -55,45 +58,63 @@ async function show(role: Me["platform_role"], sections: string[] = ["finance", 
   return { logout };
 }
 
-describe("пункт «Ключи ИИ» в меню", () => {
+describe("меню управления (Issue #1671)", () => {
   beforeEach(() => {
     window.scrollTo = vi.fn();
   });
 
-  it("клиент без роли его не видит и админского блока нет", async () => {
+  it("клиент его не видит, технических экранов в меню тоже нет", async () => {
     await show("client");
-    expect(screen.queryByRole("link", { name: /Ключи и боты/ })).toBeNull();
-    expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
+    expect(manage()).toEqual([]);
     expect(screen.getAllByRole("link", { name: /Аналитика/ }).length).toBeGreaterThan(0);
     // технические экраны клиенту в меню не показываются (решение 134): группа «Работа по сайту» только у команды
     expect(screen.queryByRole("group", { name: /Работа по сайту/ })).toBeNull();
     expect(screen.queryByRole("link", { name: "Здоровье сайта" })).toBeNull();
   });
 
-  it("каждый пункт управления нарисован у того, кому он открыт", async () => {
-    // меню рисуется по группам: пункт без группы не появится ни у кого (приемка PR 1684)
-    for (const item of ADMIN_NAV) {
-      await show(item.superOnly ? "super_admin" : "admin", item.section ? [item.section] : [], undefined, "/admin/clients");
-      expect(document.querySelector(`.v10-admin-nav a[href="${item.to}"]`)?.textContent, item.to).toBe(item.label);
-      cleanup();
+  it.each([
+    ["владелец", "super_admin", [], ["Клиенты", "Финансы", "Продажи", "Команда", "Настройки"]],
+    ["менеджер", "admin", ["clients", "service_packages", "tariffs", "receipts", "leads"], ["Клиенты", "Продажи", "Настройки"]],
+    ["совладелец", "admin", ["clients", "finance_view", "leads"], ["Клиенты", "Финансы", "Продажи", "Настройки"]],
+    ["технический специалист", "admin", ["ai_keys", "audit"], ["Мои сайты", "Настройки"]],
+    ["без разделов", "admin", [], ["Мои сайты", "Настройки"]],
+    ["раздел без экрана управления", "admin", ["articles"], ["Мои сайты", "Настройки"]],
+    ["«Команда» админу не открывается и ключом", "admin", ["finance", "team"], ["Мои сайты", "Финансы", "Настройки"]],
+    ["только поступления", "admin", ["receipts"], ["Мои сайты", "Поступления", "Настройки"]],
+  ] as const)("%s: только открытое ему, одной строкой", async (_who, role, sections, expected) => {
+    await show(role, [...sections], undefined, "/admin/clients");
+    expect(labels()).toEqual(expected);
+  });
+
+  it("у каждого экрана управления подсвечен ровно один пункт, при любом наборе прав", () => {
+    const sections = [...new Set(ADMIN_NAV.map((x) => x.section).filter((x): x is string => Boolean(x)))];
+    const on = (path: string, to: string) => path === to || path.startsWith(`${to}/`);
+    for (let mask = 0; mask < 2 ** sections.length; mask++) {
+      const who = me("admin", sections.filter((_, i) => mask & (1 << i)));
+      const nav = manageNav(who);
+      expect(nav.length).toBeLessThanOrEqual(5);
+      for (const { to } of visibleAdminItems(who)) {
+        const lit = nav.filter((x) => on(to, x.to) || x.also?.some((a) => on(to, a)));
+        expect(lit.map((x) => x.label), `${who.admin_sections.join()} ${to}`).toHaveLength(1);
+      }
     }
   });
 
-  it("«Тарифы» стоят в меню у того, кто их создает без «Финансов»", async () => {
-    await show("admin", ["clients", "service_packages", "tariffs"]);
-    expect(within(screen.getAllByRole("group", { name: "Управление" })[0]).getByRole("link", { name: "Тарифы" }).getAttribute("href")).toBe("/admin/finance/tariffs");
+  it("«Финансы» совладельца ведут на просмотр, с полным правом на оплаты", async () => {
+    const to = () => manage().find((x) => x.textContent === "Финансы")?.getAttribute("href");
+    await show("admin", ["finance_view"], undefined, "/admin/clients");
+    expect(to()).toBe("/admin/finance/view");
     cleanup();
-    await show("admin", ["clients", "finance", "tariffs"]);
-    expect(screen.queryByRole("link", { name: "Тарифы" })).toBeNull();
+    await show("admin", ["finance", "finance_view"], undefined, "/admin/clients");
+    expect(to()).toBe("/admin/finance");
   });
 
-  it("совладелец с одним просмотром видит «Финансы», ведущие на просмотр", async () => {
-    const links = () => Array.from(document.querySelectorAll(".v10-admin-nav a")).filter((x) => x.textContent === "Финансы").map((x) => x.getAttribute("href"));
-    await show("admin", ["finance_view"]);
-    expect(new Set(links())).toEqual(new Set(["/admin/finance/view"]));
-    cleanup();
-    await show("admin", ["finance", "finance_view"]);
-    expect(new Set(links())).toEqual(new Set(["/admin/finance"]));
+  it.each([
+    ["/admin/leads", "Продажи"], ["/admin/site-audit", "Продажи"], ["/admin/telegram-bot", "Настройки"], ["/admin/audit", "Настройки"],
+    ["/admin/security", "Настройки"], ["/admin/settings", "Настройки"], ["/admin/finance/tariffs", "Финансы"], ["/admin/team", "Команда"],
+  ])("на %s подсвечен пункт «%s»", async (path, label) => {
+    await show("super_admin", [], undefined, path);
+    expect(active()).toEqual([label]);
   });
 
   it("полосы «Сайт отключен» и «Подключить заново» стоят на экранах этого сайта, а в управлении их нет", async () => {
@@ -108,72 +129,21 @@ describe("пункт «Ключи ИИ» в меню", () => {
     expect(screen.queryByRole("button", { name: "Подключить заново" })).toBeNull();
   });
 
-  it("кабинет сайта у админа без бокового меню на любой ширине: шапка клиента и кнопка «В управление»", async () => {
-    for (const wide of [false, true]) {
-      vi.stubGlobal("matchMedia", (q: string) => ({ matches: wide && q.includes("min-width: 1051px"), addEventListener: () => {}, removeEventListener: () => {} }));
-      try {
-        await show("admin", ["clients", "finance"], undefined, "/analytics");
-        expect(document.querySelector(".v10-sidebar, .v10-managed")).toBeNull();
-        expect(screen.queryByRole("button", { name: "Открыть меню" })).toBeNull();
-        expect(screen.queryByRole("link", { name: "Финансы" })).toBeNull();
-        expect(screen.getByRole("navigation", { name: "Разделы кабинета" })).toBeTruthy();
-        expect(screen.getByRole("link", { name: "В управление" }).getAttribute("href")).toBe("/admin/clients");
-      } finally {
-        vi.unstubAllGlobals();
-        cleanup();
-      }
-    }
+  it("кабинет сайта у админа без меню управления: шапка клиента и кнопка «В управление»", async () => {
+    await show("admin", ["clients", "finance"], undefined, "/analytics");
+    expect(document.querySelector(".v10-managed")).toBeNull();
+    expect(manage()).toEqual([]);
+    expect(screen.queryByRole("link", { name: "Финансы" })).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Разделы кабинета" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "В управление" }).getAttribute("href")).toBe("/admin/clients");
   });
 
-  it("«Система» свернута, но раскрыта на своих экранах (Issue #1316)", async () => {
-    const fold = () => document.querySelector<HTMLDetailsElement>("details.v10-nav-fold")!;
-    await show("admin", undefined, undefined, "/admin/clients");
-    expect(fold().open).toBe(false);
-    cleanup();
-    await show("admin", undefined, undefined, "/admin/telegram-bot");
-    expect(fold().open).toBe(true);
-  });
-
-  for (const role of ["admin", "super_admin"] as const) {
-    it(`${role} видит его в сером блоке «${ADMIN_GROUP}» с замком, без слова «Админка»`, async () => {
-      await show(role);
-      const group = screen.getByRole("group", { name: ADMIN_GROUP });
-      expect(group.textContent).toContain(ADMIN_GROUP);
-      expect(group.querySelector("svg.ico")).toBeTruthy();
-      expect(document.body.textContent).not.toContain("Админка");
-      expect(document.querySelector(".admin-badge")).toBeNull();
-      const link = screen.getByRole("link", { name: /Ключи и боты/ });
-      expect(group.contains(link)).toBe(true);
-      expect(link.getAttribute("href")).toBe("/admin/ai-keys");
-      // «Telegram-бот» не отдельный пункт: он вкладка внутри «Ключи и боты»
-      expect(screen.queryByRole("link", { name: /Telegram-бот/ })).toBeNull();
-    });
-  }
-});
-
-describe("пункт «Команда» в меню", () => {
-  beforeEach(() => {
-    window.scrollTo = vi.fn();
-  });
-
-  it("суперадмин видит его в админском блоке", async () => {
-    await show("super_admin");
-    const group = screen.getByRole("group", { name: ADMIN_GROUP });
-    const link = screen.getByRole("link", { name: /Команда/ });
-    expect(group.contains(link)).toBe(true);
-    expect(link.getAttribute("href")).toBe("/admin/team");
-  });
-
-  it("админ его не видит, но «Ключи и боты» остаются", async () => {
-    await show("admin");
-    expect(screen.queryByRole("link", { name: /Команда/ })).toBeNull();
-    expect(screen.getByRole("link", { name: /Ключи и боты/ })).toBeTruthy();
-  });
-
-  it("клиент не видит ни пункта, ни админского блока", async () => {
-    await show("client");
-    expect(screen.queryByRole("link", { name: /Команда/ })).toBeNull();
-    expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
+  it("меню стоит в шапке на любой ширине: боковой панели, кнопки «Открыть меню» и выбора сайта в управлении нет", async () => {
+    await show("super_admin", [], undefined, "/admin/clients");
+    expect(screen.getByRole("navigation", { name: "Управление" }).closest(".v10-header")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Открыть меню|Сменить сайт/ })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /Иван Петров/ })).toHaveLength(1);
+    expect(document.body.textContent).not.toContain("Админка");
   });
 });
 
@@ -402,95 +372,19 @@ describe("меню клиента: подписи и пункты", () => {
     });
   }
 
-  it("«Меню» открывает лист с разделами управления и аккаунтом", async () => {
-    const user = userEvent.setup();
+  it("админ без «Клиентов» видит в управлении «Мои сайты», разделов кабинета там нет", async () => {
     await show("admin", undefined, undefined, "/admin/clients");
-    await user.click(screen.getByRole("button", { name: "Открыть меню" }));
-    const sheet = within(screen.getByRole("dialog", { name: "Меню кабинета" }));
-    expect(sheet.queryByRole("link", { name: "Статьи" })).toBeNull();
-    expect(sheet.getByRole("group", { name: ADMIN_GROUP })).toBeTruthy();
-    expect(sheet.getByRole("button", { name: /Иван Петров/ })).toBeTruthy();
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("Tab и Shift+Tab остаются в листе, Escape возвращает фокус на кнопку меню", async () => {
-    const user = userEvent.setup();
-    await show("admin", undefined, undefined, "/admin/clients");
-    const opener = screen.getByRole("button", { name: "Открыть меню" });
-    await user.click(opener);
-    const sheet = within(screen.getByRole("dialog", { name: "Меню кабинета" }));
-    const first = sheet.getByRole("link", { name: /на главную/ });
-    const last = sheet.getByRole("button", { name: /Иван Петров/ });
-    expect(document.activeElement).toBe(sheet.getByRole("button", { name: "Закрыть" }));
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(first);
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(last);
-    await user.tab();
-    expect(document.activeElement).toBe(first);
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(opener);
-  });
-
-  it("Escape закрывает лист после клика по его фону", async () => {
-    const user = userEvent.setup();
-    await show("admin", undefined, undefined, "/admin/clients");
-    const opener = screen.getByRole("button", { name: "Открыть меню" });
-    await user.click(opener);
-    const sheet = screen.getByRole("dialog", { name: "Меню кабинета" });
-    await user.click(sheet);
-    expect(document.activeElement).toBe(document.body);
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(opener);
-  });
-
-  it("Escape сначала закрывает вложенное меню аккаунта", async () => {
-    const user = userEvent.setup();
-    await show("admin", undefined, undefined, "/admin/clients");
-    const opener = screen.getByRole("button", { name: "Открыть меню" });
-    await user.click(opener);
-    const sheet = within(screen.getByRole("dialog", { name: "Меню кабинета" }));
-    const account = sheet.getByRole("button", { name: /Иван Петров/ });
-    await user.click(account);
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("menu", { name: "Меню аккаунта" })).toBeNull();
-    expect(document.activeElement).toBe(account);
-    expect(screen.getByRole("dialog", { name: "Меню кабинета" })).toBeTruthy();
-    await user.keyboard("{Escape}");
-    expect(document.activeElement).toBe(opener);
-  });
-
-  it("админ видит список сайтов в боковой панели управления", async () => {
-    await show("admin", undefined, undefined, "/admin/clients");
-    const card = within(document.querySelector(".v10-sidebar") as HTMLElement);
-    expect(card.getByRole("link", { name: "Мои сайты" }).getAttribute("href")).toBe("/sites");
-    expect(screen.getByRole("navigation", { name: "Управление" })).toBeTruthy();
+    expect(manage()[0].getAttribute("href")).toBe("/sites");
     expect(screen.queryByRole("navigation", { name: "Разделы кабинета" })).toBeNull();
   });
 
   it("сотрудник с разделом «Клиенты» идет к своим сайтам одним пунктом «Клиенты»", async () => {
     await show("admin", ["clients"], undefined, "/admin/clients");
-    const sidebar = within(document.querySelector(".v10-sidebar") as HTMLElement);
-    expect(sidebar.getByRole("link", { name: /на главную/ }).getAttribute("href")).toBe("/admin/clients");
     const header = within(document.querySelector(".v10-header") as HTMLElement);
+    expect(header.getByRole("link", { name: /на главную/ }).getAttribute("href")).toBe("/admin/clients");
     expect(header.getByRole("link", { name: /В кабинет.*ВентПром/ }).getAttribute("href")).toBe("/overview");
     // сайты стоят на экране «Клиенты»: второго пункта для них нет
     expect(screen.queryByRole("link", { name: /Мои сайты/ })).toBeNull();
-  });
-
-  it("в управлении на широком экране сайт выбирают только под логотипом", async () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-    try {
-      await show("admin", ["clients"], undefined, "/admin/clients");
-      const button = screen.getByRole("button", { name: /Сайт: ВентПром. Сменить сайт/ });
-      expect(button.closest(".v10-sidebar .v10-project")).toBeTruthy();
-      expect(document.querySelector(".v10-project-bar")).toBeNull();
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 
   it("в кабинете выбор сайта стоит над содержимым", async () => {
@@ -561,7 +455,7 @@ describe("меню клиента: подписи и пункты", () => {
 
     it("логотип управления ведет на выбранную стартовую страницу; в меню аккаунта есть ее настройка", async () => {
       await open(staff("e", { start_page: "clients" }), "/admin/leads");
-      expect(screen.getAllByRole("link", { name: /на главную/ }).map((x) => x.getAttribute("href"))).toEqual(["/", "/"]);
+      expect(screen.getAllByRole("link", { name: /на главную/ }).map((x) => x.getAttribute("href"))).toEqual(["/"]);
       await userEvent.click(screen.getAllByRole("button", { name: /Иван Петров/ })[0]);
       expect(screen.getByRole("menuitem", { name: "Стартовая страница" }).getAttribute("href")).toBe("/settings#start-page");
     });
@@ -594,10 +488,9 @@ describe("меню клиента: подписи и пункты", () => {
     expect(screen.getByText(/Срок продвижения завершен/)).toBeTruthy();
   });
 
-  it("без разделов логотип ведет к доступной защите входа", async () => {
+  it("без разделов логотип ведет к «Настройкам»", async () => {
     await show("admin", [], undefined, "/admin/security");
-    const sidebar = within(document.querySelector(".v10-sidebar") as HTMLElement);
-    expect(sidebar.getByRole("link", { name: /на главную/ }).getAttribute("href")).toBe("/admin/security");
+    expect(screen.getByRole("link", { name: /на главную/ }).getAttribute("href")).toBe("/admin/settings");
   });
 
   it("без выбранного проекта управление не показывает переход к сайту", async () => {
@@ -605,61 +498,18 @@ describe("меню клиента: подписи и пункты", () => {
     who.client.id = "";
     await show("admin", [], who, "/admin/clients");
     expect(screen.queryByRole("link", { name: /Мои сайты/ })).toBeNull();
-    expect(document.querySelector(".v10-project")).toBeNull();
-    expect(screen.getByRole("navigation", { name: "Управление" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /В кабинет/ })).toBeNull();
+    expect(labels()).toEqual(["Клиенты", "Продажи", "Настройки"]);
   });
 
   it("поддержка видит кабинет клиента без панели управления", async () => {
     const who = { ...me("admin", ["finance"]), support: { expires_at: new Date(Date.now() + 600_000).toISOString() } } as Me;
     await show("admin", [], who);
-    expect(document.querySelector(".v10-sidebar")).toBeNull();
-    expect(screen.queryByRole("navigation", { name: "Управление" })).toBeNull();
+    expect(manage()).toEqual([]);
     expect(screen.queryByRole("link", { name: "В управление" })).toBeNull();
     expect(screen.getByText(/режим поддержки: только просмотр/)).toBeTruthy();
   });
 
-});
-
-describe("пункты меню по открытым разделам", () => {
-  beforeEach(() => {
-    window.scrollTo = vi.fn();
-  });
-  const names = ["Финансы", "Журнал", "Ключи и боты", "Команда"];
-  const visible = () => names.filter((n) => screen.queryByRole("link", { name: new RegExp(n) }));
-
-  it("админ видит только открытые ему разделы", async () => {
-    await show("admin", ["ai_keys"], undefined, "/admin/clients");
-    expect(visible()).toEqual(["Ключи и боты"]);
-  });
-
-  it("админ с finance и audit: два пункта, «Команда» не видна даже при ключе team", async () => {
-    await show("admin", ["finance", "audit", "team"], undefined, "/admin/clients");
-    expect(visible()).toEqual(["Финансы", "Журнал"]);
-  });
-
-  it("админ без разделов: в блоке только «Защита входа»", async () => {
-    await show("admin", [], undefined, "/admin/clients");
-    expect(screen.getByRole("group", { name: ADMIN_GROUP })).toBeTruthy();
-    expect(visible()).toEqual([]);
-    expect(screen.getByRole("link", { name: /Защита входа/ })).toBeTruthy();
-  });
-
-  it("админ с разделом без экрана админки (статьи): в блоке только «Защита входа»", async () => {
-    await show("admin", ["articles"], undefined, "/admin/clients");
-    expect(visible()).toEqual([]);
-    expect(screen.getByRole("link", { name: /Защита входа/ })).toBeTruthy();
-  });
-
-  it("суперадмин видит все пункты, даже если admin_sections пуст", async () => {
-    await show("super_admin", [], undefined, "/admin/clients");
-    expect(visible()).toEqual(names);
-  });
-
-  it("клиент с admin_sections в ответе пунктов не видит", async () => {
-    await show("client", ["finance"], undefined, "/admin/clients");
-    expect(visible()).toEqual([]);
-    expect(screen.queryByRole("group", { name: ADMIN_GROUP })).toBeNull();
-  });
 });
 
 describe("экран кода администратора", () => {

@@ -46,7 +46,7 @@ import logging
 import sys
 import time
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from types import SimpleNamespace
 
@@ -389,7 +389,7 @@ def record_failure(db: Session, client_id, week: date, subject: str, code: str, 
 
 # ---------- сбор ----------
 
-_DUE_FIELDS = ("status", "subject", "attempted_at", "fetched_at", "pages_fp", "time_state", "recirc_state")
+_DUE_FIELDS = ("error", "status", "subject", "attempted_at", "fetched_at", "pages_fp", "time_state", "recirc_state")
 
 
 def due(row, subject: str, pages: list, at: datetime) -> bool:
@@ -404,7 +404,7 @@ def due(row, subject: str, pages: list, at: datetime) -> bool:
     if row.pages_fp != ac.fingerprint(pages):
         return True
     if (at - row.fetched_at).days < RETRY_DAYS:
-        return row.time_state in RETRY_STATES or row.recirc_state in RETRY_STATES
+        return _public(row.time_state) in RETRY_STATES or _public(row.recirc_state) in RETRY_STATES
     return False
 
 
@@ -449,6 +449,24 @@ def _settings(api, token: str, subject: str) -> dict:
         return {"tz": None, "publisher": None}
 
 
+def _public(code: str | None) -> str | None:
+    return code.partition(":")[0] if code else code
+
+
+def _streak(previous, started: datetime, field: str, code: str) -> str:
+    """Серия по счетчику и группе, не по неделе отчета. Внутренний суффикс не попадает в ответ."""
+    if code not in ("bad_response", "http_bad_request") or previous is None:
+        return code
+    prior = getattr(previous, field)
+    if _public(prior) not in ("bad_response", "http_bad_request") or (field != "error" and previous.error):
+        return code
+    gap = (started.astimezone(UTC).date() - previous.attempted_at.astimezone(UTC).date()).days
+    if gap not in (0, 1):
+        return code
+    days = {"2": 2, "3": 3}.get(prior.partition(":")[2], 1) + gap
+    return code if days == 1 else f"{code}:{min(days, 3)}"
+
+
 def collect_client(factory, client_id, yandex, budget: Budget, today: date | None = None) -> Counter:
     """Один клиент: каждая неделя своим try. Счетчики исходов без данных клиента."""
     counts = Counter()
@@ -469,6 +487,7 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
     if yandex is None:
         counts["skipped"] += 1
         return counts
+    previous = max((r for r in rows.values() if r.subject == subject), key=lambda r: r.attempted_at, default=None)
     gateway, api = yandex
     box, settings, done, fails = {}, None, 0, 0
     first_reads, retries = [], []
@@ -504,7 +523,12 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
         except (ya.ApiError, ac.ReportError) as e:
             code = ac._code(e)
             counts["error" if code == "error" else "failed_" + code] += 1
-            _failure(factory, client_id, week, subject, code, started)
+            stored = _streak(previous, started, "error", code)
+            if _failure(factory, client_id, week, subject, stored, started):
+                previous = SimpleNamespace(error=stored, attempted_at=started, time_state=None, recirc_state=None)
+                counts.pop("reading_rejected", None)
+                if stored.endswith(":3"):
+                    counts["reading_rejected"] = 1
             fails += 1
             if code in GLOBAL or fails >= MAX_FAILS_PER_RUN:
                 break  # общий для клиента отказ или повтор отказа: остальные недели не читаем
@@ -517,6 +541,7 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
         except Exception as e:  # noqa: BLE001 - одна неделя не отменяет остальные; значения не пишем
             log.error("чтение статей: неделя упала (%s)", type(e).__name__)
             counts["error"] += 1
+            previous = None
             _failure(factory, client_id, week, subject, "error", started)
             fails += 1
             if fails >= MAX_FAILS_PER_RUN:
@@ -527,24 +552,31 @@ def collect_client(factory, client_id, yandex, budget: Budget, today: date | Non
             if not _still_same(db, client_id, subject):
                 counts["skipped"] += 1
                 break
-            save(db, client_id, week, subject, win, hosted, got, settings, started)
+            states = {field: _streak(previous, started, field, got[field]) for field in ("time_state", "recirc_state")}
+            save(db, client_id, week, subject, win, hosted, {**got, **states}, settings, started)
             db.commit()
             counts["ok"] += 1
+        previous = SimpleNamespace(error=None, attempted_at=started, **states)
+        counts.pop("reading_rejected", None)
+        if any(value.endswith(":3") for value in states.values()):
+            counts["reading_rejected"] = 1
         for name in ("time_state", "recirc_state"):
             if got[name] != "ok":
                 counts["group_" + got[name]] += 1
     return counts
 
 
-def _failure(factory, client_id, week, subject, code, started) -> None:
+def _failure(factory, client_id, week, subject, code, started) -> bool:
     try:
         with factory() as db:
             if not _still_same(db, client_id, subject):
-                return
+                return False
             record_failure(db, client_id, week, subject, code, started)
             db.commit()
+            return True
     except Exception as e:  # noqa: BLE001 - отметка сбоя не записалась: завтра попытка снова
         log.warning("чтение статей: отметка сбоя не записана (%s)", type(e).__name__)
+        return False
 
 
 def run(factory, yandex=None, deadline: float | None = None, hard_stop: float | None = None) -> Counter:
@@ -562,8 +594,8 @@ def run(factory, yandex=None, deadline: float | None = None, hard_stop: float | 
 
 
 def failed(counts: Counter) -> bool:
-    """Сбой, о котором нужно знать: ключ шифрования или наша ошибка. Отказ сервиса и лимит повторятся завтра сами."""
-    return bool(counts["key_unavailable"] or counts["client_failed"] or counts["error"])
+    """Сбой ключа, наша ошибка или три дня отказов Метрики подряд."""
+    return bool(counts["reading_rejected"] or counts["key_unavailable"] or counts["client_failed"] or counts["error"])
 
 
 # ---------- ответ кабинета ----------
@@ -585,10 +617,10 @@ def _week_item(week: date, published: date, row, page, counter: str, hosted: boo
     live = row is not None and row.fetched_at is not None and row.subject == counter
     item = {"week_start": week.isoformat(), "week_end": (week + timedelta(days=6)).isoformat(), "state": state,
             "first_week": published > week, "markup": page.markup if page is not None else markup_of(hosted, week),
-            "tz": row.tz if live else None, "error": row.error if state == "error" else None,
+            "tz": row.tz if live else None, "error": _public(row.error) if state == "error" else None,
             "views": None, "full_scroll": None, "full_read": None, "seconds": None, "users": None,
-            "recirculated": None, "time_state": row.time_state if live else None,
-            "recirc_state": row.recirc_state if live else None, "shares": None, "recirculation": None}
+            "recirculated": None, "time_state": _public(row.time_state) if live else None,
+            "recirc_state": _public(row.recirc_state) if live else None, "shares": None, "recirculation": None}
     if state in ("ok", "inconsistent"):
         item.update(views=page.views, full_scroll=page.full_scroll, full_read=page.full_read, seconds=page.seconds,
                     users=page.users, recirculated=page.recirculated)

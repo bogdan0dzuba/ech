@@ -800,7 +800,7 @@ def _collect_contribution(session_factory, started: float, counts: Counter) -> b
 
 
 def _collect_reading(session_factory, started: float, counts: Counter) -> bool:
-    """Задание article_reading (Issue #858). True = сбой (ключ шифрования, наша ошибка). Отказы сервиса и лимит не сбой:
+    """Задание article_reading (Issue #858). True = сбой (ключ шифрования, наша ошибка). Разовый отказ и лимит не сбой:
     недели перечитаются завтра, прежние остаются со своими датами."""
     from echo_api import article_reading
     from echo_api.gateway import YandexGateway
@@ -840,6 +840,10 @@ def _numbers_problem(c: Counter) -> str:
                                "bad_filter"))
     if other:  # исходы Метрики, Вебмастера и Google, которые поднимают код выхода 1 (кроме предела и общего срока)
         parts.append("сбой у клиентов: %d" % other)
+    if c["reading_rejected"]:
+        parts.append("Три дня подряд отчет Метрики не прошел проверку. Проверьте имена показателей. "
+                     "Клиентов: %d"
+                     % c["reading_rejected"])
     if c["details_store_error"]:  # снимок подробностей Вебмастера не записался (Issue #973, решение 1043)
         parts.append("подробности Вебмастера не записались в базу: %d" % c["details_store_error"])
     return "; ".join(parts) or "сбой у клиентов"

@@ -720,6 +720,8 @@ def test_token_health_runs_reading_last_and_alerts_only_on_our_failure(monkeypat
     assert token_health.main() == 1 and len(sent) == 1 and "чтение статей" in sent[0]
     monkeypatch.setattr(ar, "run", lambda *a, **k: 1 / 0)
     assert token_health.main() == 1 and len(sent) == 2
+    monkeypatch.setattr(ar, "run", lambda *a, **k: Counter(reading_rejected=1))
+    assert token_health.main() == 1 and "Три дня" in sent[-1]
 
 
 # ---- приемка PR 886: блокеры и выжившие мутации -------------------------------------------------------------------
@@ -903,3 +905,29 @@ def test_two_clients_with_one_counter_see_only_their_own_weeks(db, gw, fr):
     assert card(db, cid2, a2)["weeks"][-1]["state"] == "not_collected"  # чужие недели одного счетчика не видны
     rows, pages = ar._load(db, cid2, [W1])
     assert not rows and not pages
+
+
+@pytest.mark.parametrize("group", ["core", "time", "recirc"])
+def test_alert_after_three_days_and_reset(db, gw, fr, group):
+    cid, _, _ = setup(db)
+    for day in range(3):
+        fr.errors[group] = [ya.ApiError("bad_response", detail="http_bad_request")] * 20
+        counts = collect(cid, gw, fr)
+        assert ar.failed(counts) == (day == 2), counts
+        assert counts["reading_rejected"] == int(day == 2)
+        age(db, cid)
+    fr.errors[group] = []
+    assert not ar.failed(collect(cid, gw, fr))
+    latest = max(weeks_of(db, cid).values(), key=lambda row: row.attempted_at)
+    field = {"core": "error", "time": "time_state", "recirc": "recirc_state"}[group]
+    assert ar._streak(latest, latest.attempted_at + timedelta(days=1), field, "bad_response") == "bad_response"
+
+
+def test_rate_limit_and_gap_break_reading_streak(db, gw, fr):
+    cid, _, _ = setup(db)
+    for code, days in [("bad_response", 1), ("bad_response", 1), ("rate_limited", 1),
+                       ("bad_response", 1), ("bad_response", 2), ("bad_response", 1)]:
+        fr.errors["core"] = [ya.ApiError(code)] * 20
+        assert not ar.failed(collect(cid, gw, fr))
+        age(db, cid, days)
+    assert ar._public("bad_response:3") == "bad_response"

@@ -1,0 +1,15 @@
+# Еженедельное обслуживание сервера (docs/SERVER-UPKEEP.md). Ставит root-шаг ops/root-apply.sh; выключить: touch /etc/echo/upkeep.off
+# Без песочницы systemd: ставит пакеты и может перезагрузить сервер.
+[Unit]
+Description=Echo AI: еженедельное обновление системы
+OnFailure=echo-watch.service
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/echo/bin/echo-upkeep run
+# Запуск убит или не прошел: таймеры заданий все равно возвращаются
+ExecStopPost=/opt/echo/bin/echo-upkeep resume
+TimeoutStartSec=2h
+Nice=5

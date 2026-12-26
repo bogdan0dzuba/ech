@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, publisher-run, publisher-enable, publisher-disable, token-health-run, set-public, unset-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide, metrika-probe]
+        options: [status, upkeep-status, upkeep-check, upkeep-run, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, publisher-run, publisher-enable, publisher-disable, token-health-run, set-public, unset-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide, metrika-probe]
       release:
         description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
         type: string
@@ -117,6 +117,8 @@ jobs:
           ctl="sudo -n /opt/echo/bin/echo-ctl"
           case "$ACTION" in
             status)        ssh $SSH_OPTS echo "$ctl status" 2>&1 | ops/redact-status.sh ;;
+            # еженедельное обновление системы (docs/SERVER-UPKEEP.md): состояние, план без установки, внеочередной запуск (возможна перезагрузка)
+            upkeep-status|upkeep-check|upkeep-run) ssh $SSH_OPTS echo "$ctl $ACTION" ;;
             backup-run)    ssh $SSH_OPTS echo "$ctl backup-run" ;;
             backup-verify) ssh $SSH_OPTS echo "$ctl backup-verify" ;;
             # защита копий от удаления (только чтение настроек бакета; код 0 блокировка, 2 частичная, 1 нет, 3 нет данных)

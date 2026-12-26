@@ -1,0 +1,11 @@
+# Воскресенье 00:10 UTC (03:10 МСК): до ночной копии (02:30 UTC) и проверки восстановления (03:40 UTC).
+# Persistent не нужен: догонять пропущенное среди рабочего дня хуже, чем подождать; о пропуске сообщит сторож echo-watch.
+[Unit]
+Description=Echo AI: еженедельное обновление системы
+
+[Timer]
+OnCalendar=Sun *-*-* 00:10:00 UTC
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

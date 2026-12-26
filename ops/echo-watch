@@ -18,12 +18,17 @@ API_HEALTH=http://127.0.0.1:8000/health
 TOKEN_ENV=/etc/echo/token.env
 BACKUP_CONF=/etc/echo/backup.env
 BACKUP_OK=/var/backups/echo/last-ok
+UPKEEP_OK=/var/lib/echo-upkeep/last-ok
+UPKEEP_LOCK=/run/echo/upkeep.lock
+UPKEEP_TIMER=/etc/systemd/system/echo-upkeep.timer
+UPKEEP_OFF=/etc/echo/upkeep.off
+UPKEEP_MAX_AGE=777600   # 9 суток: недельный запуск и запас
 BACKUP_MAX_AGE=129600   # 36 часов, как в scripts/check_backup_status.py
 CONFIRM=540    # база, Caddy, API, таймер: сообщать, если беда держится до следующего планового прохода
 CALM=1800      # «прошло» после получаса порядка: мигающая беда не пишет «прошло» и снова о себе по кругу
 REPEAT=86400
-UNITS="echo-api echo-backup echo-notify echo-token-health echo-audit-retention echo-publisher echo-ai-bots"
-TIMERS="echo-backup echo-notify echo-token-health echo-audit-retention echo-publisher"
+UNITS="echo-api echo-backup echo-notify echo-token-health echo-audit-retention echo-publisher echo-ai-bots echo-upkeep"
+TIMERS="echo-backup echo-notify echo-token-health echo-audit-retention echo-publisher echo-upkeep"
 
 log() { printf '%s\n' "$*" >&2; }
 
@@ -94,6 +99,15 @@ backup_ok() {
   [[ $at =~ ^[0-9]+$ ]] && (( $(date +%s) - at < BACKUP_MAX_AGE ))
 }
 
+upkeep_ok() {  # до первого запуска срок считается от установки таймера
+  local at=""
+  if [[ -f $UPKEEP_OK ]]; then read -r at _ < "$UPKEEP_OK"; else at=$(stat -c %Y "$UPKEEP_TIMER"); fi
+  [[ $at =~ ^[0-9]+$ ]] && (( $(date +%s) - at < UPKEEP_MAX_AGE ))
+}
+
+# замороженный пакет не получает исправлений безопасности: после отката о нем легко забыть (echo-upkeep, возврат Caddy)
+no_holds() { local h; h=$(apt-mark showhold 2>/dev/null) || return 2; [[ -z $h ]]; }
+
 run() {
   local u
   check db "$CONFIRM" "база PostgreSQL не отвечает" db_ok
@@ -101,6 +115,8 @@ run() {
   [[ ! -f $API_FLAG ]] || check api "$CONFIRM" "API кабинета не отвечает на /health" api_ok
   check key 0 "нет файла ключа шифрования token.env" key_ok
   [[ ! -f $BACKUP_CONF ]] || check backup 0 "нет успешной резервной копии за последние 36 часов" backup_ok
+  [[ ! -f $UPKEEP_TIMER || -e $UPKEEP_OFF ]] || check upkeep 0 "система не обновлялась больше 9 дней (docs/SERVER-UPKEEP.md)" upkeep_ok
+  check hold 0 "есть замороженные пакеты, они не обновляются (apt-mark showhold, docs/SERVER-UPKEEP.md)" no_holds
   for u in $UNITS; do check "unit_$u" 0 "служба $u завершилась со сбоем (journalctl -u $u)" unit_ok "$u.service"; done
   for u in $TIMERS; do check "timer_$u" "$CONFIRM" "таймер $u включен, но остановлен" timer_ok "$u.timer"; done
   [[ -f $CHANNEL ]] || log "запасной канал еще не записан (его пишет echo-notify после ввода токена бота и чата в админке)"
@@ -110,5 +126,8 @@ run() {
 mkdir -p "$STATE" && chmod 0700 "$STATE" || { log "нет каталога $STATE"; exit 1; }
 exec 9> "$STATE/.lock"
 flock -w 90 9 || { log "сторож занят другим запуском"; exit 1; }
+# Идет плановое обновление (echo-upkeep держит блокировку): таймеры и база остановлены намеренно, о сбое сообщит следующий проход
+rc=0; [[ ! -f $UPKEEP_LOCK ]] || flock -n -E 75 "$UPKEEP_LOCK" true || rc=$?
+(( rc != 75 )) || { log "идет плановое обновление системы: проход пропущен"; exit 0; }
 run
 exit 0

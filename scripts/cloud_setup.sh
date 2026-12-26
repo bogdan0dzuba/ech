@@ -15,8 +15,8 @@ mkdir -p "$HOME/.local/bin"
 # uv из образа Codex (0.7) ставит вместо 3.14 ее бета-версию, с которой API не запускается: нужен свежий
 /usr/bin/python3 -m pip install -q --disable-pip-version-check --root-user-action=ignore --upgrade --target "$HOME/.uv-new" uv
 ln -sf "$HOME/.uv-new/bin/uv" "$HOME/.local/bin/uv"
-uv python install -q 3.14
-py=$(uv python find 3.14)
+uv python install -q --managed-python 3.14
+py=$(uv python find --managed-python 3.14)
 ln -sf "$py" "$HOME/.local/bin/python3.14"; ln -sf "$py" "$HOME/.local/bin/python3"; ln -sf "$py" "$HOME/.local/bin/python"
 
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
@@ -32,12 +32,12 @@ for f in "$HOME/.bashrc" "$HOME/.profile" "$HOME/.bash_profile"; do
   [ -e "$f" ] || [ "$f" != "$HOME/.bash_profile" ] || continue
   touch "$f"; sed -i '/# echo-cloud$/d' "$f"
   if [ "$f" = "$HOME/.bashrc" ]; then printf '%s\n' "$line" | cat - "$f" > "$f.echo" && cat "$f.echo" > "$f" && rm -f "$f.echo"
-  else printf '%s\n' "$line" >> "$f"; fi
+  else [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"; printf '%s\n' "$line" >> "$f"; fi
 done
 export PATH="$node_bin:$HOME/.local/bin:$PATH"
 
 (cd web && npm ci --no-audit --no-fund --silent)
 (cd site && npm ci --no-audit --no-fund --silent)
 # среда Python по замкам и проверка, что база поднимается и миграции применяются
-python3 scripts/dev_check.py --env -- alembic current || echo "ВНИМАНИЕ: проверка базы не прошла, причина выше; кабинет, сайт и Python готовы, тесты API проверит CI"
-echo "Готово: Node $(node -v), $(python3 --version), $(ls -d /usr/lib/postgresql/* | sort -V | tail -1 | sed 's#.*/#PostgreSQL #')"
+python3 scripts/dev_check.py --env -- alembic current || echo "ВНИМАНИЕ: среда Python или база не поднялась, причина выше; кабинет и сайт готовы, тесты API проверит CI"
+echo "Версии: Node $(node -v), $(python3 --version), $(ls -d /usr/lib/postgresql/* | sort -V | tail -1 | sed 's#.*/#PostgreSQL #')"

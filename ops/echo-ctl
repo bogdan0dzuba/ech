@@ -31,6 +31,7 @@
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
 #   backup-token-check DB   расшифровать токены в ВОССТАНОВЛЕННОЙ базе DB ключом TOKEN_ENC_KEY сервера (только чтение, Issue #18)
 #   sysupdate-apply | sysupdate-check | sysupdate-status   системные обновления (решение 62, docs/SYSUPDATE.md)
+#   upkeep-status | upkeep-check | upkeep-run   еженедельное обновление системы (docs/SERVER-UPKEEP.md): состояние, план, внеочередной запуск
 #   site-blog-decide         решение по файлам блога echo-ai.tech (решение 895, часть 5а): stdin строки «blob путь» вершины echo-ai-blog (git ls-tree), в stdout строка live=<sha1 выложенного перечня|none> и одна строка JSON (дерево сборки: путь, blob, откуда брать; удержанное); удержанное пишется в «Ждет решения»; без текста статей
 #   site-live-set ИМЯ ОЖИДАЕМЫЙ  выложить сборку /opt/echo/site-builds/ИМЯ (<sha кода>-<sha1 перечня>): только если выложен перечень ОЖИДАЕМЫЙ (или none), код сборки равен текущему релизу и новый перечень прошел решение по файлам; коды 0, 4 (решение не сошлось), 5 (выложен другой блог), 6 (код не текущий), 1 (отказ)
 #   site-live-follow         после переключения или отката релиза: страницы со сборки под текущий код, иначе сайт релиза без статей (код 5); без python и базы
@@ -306,6 +307,14 @@ case "${1:-}" in
     [[ $# -eq 1 ]] || die "лишние аргументы"
     [[ -x $ROOT/bin/echo-sysupdate && ! -L $ROOT/bin/echo-sysupdate ]] || die "echo-sysupdate не установлен (однократный запуск ops/root-apply.sh владельцем)"
     exec "$ROOT/bin/echo-sysupdate" "${1#sysupdate-}" ;;
+  # Еженедельное обновление системы (docs/SERVER-UPKEEP.md): тоже до блокировки, ее берет сам echo-upkeep
+  upkeep-status|upkeep-check|upkeep-run)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    [[ -x $ROOT/bin/echo-upkeep && ! -L $ROOT/bin/echo-upkeep ]] || die "echo-upkeep не установлен (ops/root-apply.sh)"
+    [[ "$1" == upkeep-run ]] || exec "$ROOT/bin/echo-upkeep" "${1#upkeep-}"
+    # службой, а не из этого сеанса: обрыв SSH и перезагрузка не оставляют пакеты недоставленными
+    systemctl start --no-block echo-upkeep.service || die "обслуживание не запустилось"
+    echo "запущено; итог: upkeep-status"; exit 0 ;;
   # до общей блокировки echo-ctl: откат релиза не ждет долгих команд (migrate, token-health-run); python и база не нужны
   site-live-follow)
     [[ $# -eq 1 ]] || die "лишние аргументы"
@@ -1852,5 +1861,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | upkeep-status | upkeep-check | upkeep-run | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

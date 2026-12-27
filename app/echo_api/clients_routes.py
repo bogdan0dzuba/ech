@@ -267,7 +267,7 @@ def put_contacts(client_id: str, body: ContactsIn, admin: Admin = Depends(requir
     платформы только факт и какие поля менялись, без значений (ПДн)."""
     given = body.model_dump(exclude_unset=True)
     client = db.get(Client, _client(db, client_id).id, with_for_update=True, populate_existing=True)
-    if client.status == "deleted":
+    if client is None or client.status == "deleted":
         raise HTTPException(409, "client_deleted")
     try:
         changed = client_contacts.set_contacts(db, client, by=admin.user.id,

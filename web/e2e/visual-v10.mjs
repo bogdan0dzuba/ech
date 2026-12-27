@@ -90,19 +90,24 @@ async function journey(width, height, scenario) {
         assert.equal(new URL(page.url()).pathname, "/overview");
         assert.equal(await nav.getByRole("link", { name: "Обзор" }).getAttribute("aria-current"), "page");
       };
-      // Новый сайт у сотрудника начинается с запроса доступов у клиента (Issue #1316).
-      const siteAccess = async domain => {
+      // Новый сайт у сотрудника: форма клиента, его карточка и оттуда запрос доступов у клиента (Issue #1316, #1671).
+      const addClient = async (domain, ask) => {
+        const form = page.getByRole("region", { name: "Новый клиент" });
+        await form.getByLabel("Адрес сайта").fill(domain);
+        await form.getByRole("button", { name: "Добавить клиента" }).click();
+        await heading(domain);
+        await page.getByRole("button", { name: ask }).first().click();
         await page.getByRole("button", { name: new RegExp(`Сайт: ${domain}`) }).waitFor();
         await page.waitForURL(url => url.pathname + url.hash === "/connect#access-invite");
       };
       const sites = page.getByRole("region", { name: "Список клиентов" });
       await leave.click();
-      await sites.getByRole("button", { name: "Добавить сайт" }).click();
-      await sites.getByLabel("Адрес сайта").fill("second.example");
-      await sites.getByRole("button", { name: "Создать сайт" }).click();
-      await siteAccess("second.example");
+      await page.getByRole("button", { name: "Добавить клиента" }).click();
+      await addClient("second.example", /^Запросить доступ/);
       await snap("settings-create");
-      await leave.click();
+      await leave.click(); // назад, откуда ушли: в карточку нового клиента
+      await heading("second.example");
+      await manage.getByRole("link", { name: "Клиенты" }).click();
       await sites.getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Кабинет ventprom.example" }).click();
       await siteOverview("ventprom.example");
       await snap("settings-switch");
@@ -116,11 +121,11 @@ async function journey(width, height, scenario) {
       await page.waitForURL("**/analytics");
       await page.getByRole("button", { name: /Сменить сайт/ }).click();
       await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
-      await page.getByLabel(/Адрес сайта/).fill("third.example");
-      await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
-      await siteAccess("third.example");
+      await addClient("third.example", /^Передать клиенту/); // в демо ссылка третьему сайту уже создана
       await snap("switcher-create");
       await leave.click();
+      await heading("third.example");
+      await manage.getByRole("link", { name: "Клиенты" }).click();
       await heading("Клиенты");
     } else {
       await heading("ventprom.example");

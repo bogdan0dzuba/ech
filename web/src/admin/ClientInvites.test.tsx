@@ -15,9 +15,9 @@ const base = {
 };
 const inv = (over: Record<string, unknown> = {}): ClientInvite => normalizeClientInvite({ ...base, ...over });
 const list = (items: ClientInvite[], over: Record<string, unknown> = {}) =>
-  normalizeClientInviteList({ items, can_set_plan: true, plans: [{ id: "p1", title: "Старт", articles_per_month: 4, term_months: 3 }], ttl_days: 14, ...over });
+  normalizeClientInviteList({ items, can_set_plan: true, plans: [{ id: "p1", title: "Старт", articles_per_month: 4, term_months: 5 }], ttl_days: 14, ...over });
 
-const seen = { articles_per_month: 4, term_months: 3, price_minor: null };
+const seen = { articles_per_month: 4, term_months: 5, price_minor: null };
 
 function mount(over: Record<string, unknown> = {}) {
   const api = {
@@ -113,7 +113,7 @@ describe("Пригласить клиента (админка)", () => {
   });
 
   it.each(["приглашение", "карточка для оплаты"])("%s: тариф поправили, пока форма открыта, список перечитан и повтор уходит с новыми условиями", async (which) => {
-    const paid_only = which !== "приглашение", old = { id: "p1", title: "Старт", articles_per_month: 4, term_months: 3, price_minor: 100_000 };
+    const paid_only = which !== "приглашение", old = { id: "p1", title: "Старт", articles_per_month: 4, term_months: 5, price_minor: 100_000 };
     const listClientInvites = vi.fn().mockResolvedValueOnce(list([], { paid_only, plans: [old] })).mockResolvedValue(list([], { paid_only, plans: [{ ...old, price_minor: 200_000 }] }));
     const refuse = () => vi.fn().mockRejectedValue(new ApiRequestError("plan_changed", 409));
     const api = mount({ listClientInvites, createClientInvite: refuse(), prepareClient: refuse() });
@@ -153,6 +153,16 @@ describe("Пригласить клиента (админка)", () => {
     await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "");
     await send();
     expect(api.createClientInvite).toHaveBeenLastCalledWith({ email: "new@mail.ru" });
+  });
+
+  it.each(["plan_inactive", "plan_not_found", "mode_changed"])("%s при открытой форме: список перечитан, введенное осталось", async (code) => {
+    const api = mount({ createClientInvite: vi.fn().mockRejectedValue(new ApiRequestError(code, 409)) });
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    await vi.waitFor(() => expect(api.listClientInvites).toHaveBeenCalledTimes(2));
+    expect((screen.getByLabelText("Электронная почта клиента") as HTMLInputElement).value).toBe("new@mail.ru");
+    expect(screen.getByRole("alert").textContent).not.toBe("");
   });
 
   it("карточка для оплаты: тариф ушел в архив, поле говорит об этом, кнопка выключена", async () => {

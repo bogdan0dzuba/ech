@@ -64,13 +64,13 @@ def test_team_after_24h_client_after_72h_once_per_reason(web, db, gw, monkeypatc
     go(box, T0 + timedelta(hours=25))  # пакет за командой: порог 24 часа; сайт и анкета за клиентом еще ждут
     assert len(box.sent) == 1
     text = box.sent[0]
-    assert slug in text and "«Тариф назначен», за Echo AI, 25 ч" in text and "Нет тарифа" in text
-    assert "«Сайт добавлен»" not in text and "Секретная" not in text and "@" not in text
+    assert slug in text and "«Назначить тариф», за Echo AI, 25 ч" in text and "Нет тарифа" in text
+    assert "«Добавить сайт»" not in text and "Секретная" not in text and "@" not in text
     go(box, T0 + timedelta(hours=30))
     assert len(box.sent) == 1  # одна причина: одно сообщение
     go(box, T0 + timedelta(hours=73))
-    assert len(box.sent) == 2 and "«Сайт добавлен», ждем клиента, 3 дн." in box.sent[1]
-    assert "«Тариф назначен»" not in box.sent[1]
+    assert len(box.sent) == 2 and "«Добавить сайт», ждем клиента, 3 дн." in box.sent[1]
+    assert "«Назначить тариф»" not in box.sent[1]
     go(box, T0 + timedelta(days=10))
     assert len(box.sent) == 2
 
@@ -398,7 +398,7 @@ def test_constant_progress_failure_is_one_alert_after_24h(web, db, gw, monkeypat
     go(box, T0 + timedelta(hours=23))
     assert box.sent == []
     go(box, T0 + timedelta(hours=24))
-    assert len(box.sent) == 1 and "«Ход работы не считается», за Echo AI, 24 ч." in box.sent[0]
+    assert len(box.sent) == 1 and "«Починить расчет хода работы», за Echo AI, 24 ч." in box.sent[0]
     assert "секрет" not in box.sent[0]
     go(box, T0 + timedelta(hours=100))
     assert len(box.sent) == 1  # одна причина: одно сообщение
@@ -429,10 +429,11 @@ def test_progress_failure_keeps_open_stalls(web, db, gw, monkeypatch):
     go(box, T0 + timedelta(hours=1))
     assert (client_stall.CLEARED, "company") not in actions(db, first)  # шаг неизвестен, а не сдвинулся
     go(box, T0 + timedelta(hours=73))  # порог клиента прошел, но шаг при сбое не присылается
-    assert len(box.sent) == 1 and "«company»" not in box.sent[0] and "Ход работы не считается" in box.sent[0]
+    assert len(box.sent) == 1
+    assert "«Заполнить анкету о компании»" not in box.sent[0] and "Починить расчет хода работы" in box.sent[0]
     broken.clear()
     go(box, T0 + timedelta(hours=74))
-    assert "«company», ждем клиента, 3 дн." in box.sent[-1]  # отсчет шага не сброшен сбоем
+    assert "«Заполнить анкету о компании», ждем клиента, 3 дн." in box.sent[-1]  # отсчет шага не сброшен сбоем
 
 
 def test_system_threshold_is_24_hours(web, db, gw, monkeypatch):
@@ -496,7 +497,7 @@ def test_queue_shows_event_with_age_and_new_reason(web, db, gw, monkeypatch):
     items = client_stall.queue(db, T0 + timedelta(hours=50, minutes=10))
     mine = {x["step"]: x for x in items if x["client_id"] == str(cid)}
     assert set(mine) >= {"site", "company", "package"}
-    assert mine["site"]["hours"] == 50 and mine["site"]["who"] == "client" and mine["site"]["title"] == "Сайт добавлен"
+    assert mine["site"]["hours"] == 50 and mine["site"]["who"] == "client" and mine["site"]["title"] == "Добавить сайт"
     assert mine["site"]["since"] == T0.isoformat() and mine["site"]["client_name"] == "Секретная Компания"
     assert mine["package"]["text"]
 
@@ -565,7 +566,11 @@ def test_daily_summary_once_a_day_in_moscow_hours(web, db, gw, monkeypatch):
     daily(box, datetime(2026, 12, 19, 12, 0, tzinfo=UTC))
     assert len(box.sent) == 1
     message = box.sent[0]
-    assert message.startswith("Очередь на сегодня: 3.") and slug in message and "Секретная" not in message
+    assert message.startswith("Клиенты: кому напомнить и что сделать нам")
+    assert slug in message and "Секретная" not in message
+    name = slug + ", сайт не добавлен: "
+    assert "Напомнить клиенту: 1\n- %sдобавить сайт, заполнить анкету о компании. Ждем: меньше дня." % name in message
+    assert "Сделать нам: 1\n- %sназначить тариф. Стоит: меньше дня." % name in message
     daily(box, datetime(2026, 12, 20, 7, 0, tzinfo=UTC))
     assert len(box.sent) == 2
 

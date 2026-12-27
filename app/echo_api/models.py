@@ -2359,6 +2359,9 @@ class TeamAlertChat(Base):
     chat_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # тема супергруппы (миграция 0142); у личного чата и обычной группы не читается (tg_target.make)
     tg_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # как группа и тема называются в Telegram (миграция 0148): из ответа на сообщение бота, только для экрана
+    chat_title: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    topic_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     linked_at: Mapped[datetime | None] = _ts(nullable=True)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
                                                          nullable=True)

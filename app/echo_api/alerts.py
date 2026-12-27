@@ -74,10 +74,11 @@ def resolve_target() -> tuple[str, Optional[int]]:
 
 
 def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_api,
-         on_topic_lost: Optional[Callable[[], None]] = None) -> bool:
+         on_topic_lost: Optional[Callable[[], None]] = None,
+         on_sent: Optional[Callable[[object], None]] = None) -> bool:
     """True, если Telegram принял сообщение. Нет настроек или сбой: запись в журнал и False (повтор в следующий раз)."""
     chat, thread = resolve_target()
-    return send_to(chat, _masked(text), api_provider, thread, on_topic_lost)
+    return send_to(chat, _masked(text), api_provider, thread, on_topic_lost, on_sent)
 
 
 def _masked(text: str) -> str:
@@ -98,10 +99,11 @@ def _masked(text: str) -> str:
 
 
 def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[TelegramApi]]] = None,
-            thread: Optional[int] = None, on_topic_lost: Optional[Callable[[], None]] = None) -> bool:
+            thread: Optional[int] = None, on_topic_lost: Optional[Callable[[], None]] = None,
+            on_sent: Optional[Callable[[object], None]] = None) -> bool:
     """То же в указанный чат (прежний чат при замене, решение 1228).
     thread: тема группы; ее удалили или закрыли: пишем в общий чат (и зовем on_topic_lost), оповещение важнее
-    места. api_provider None: бот из кабинета."""
+    места. api_provider None: бот из кабинета. on_sent получает сообщение, каким его принял Telegram."""
     if api_provider is None:
         api_provider = cabinet_api
     try:
@@ -138,6 +140,14 @@ def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[T
     if reply.kind != OK:
         log.error("Оповещение не отправлено: %s. Текст: %s", reply.reason, text)
         return False
+    said = reply.result
+    if thread is not None and isinstance(said, dict) and "message_id" in said \
+            and said.get("message_thread_id") != thread:  # принял, но показал не в теме: вторую копию не шлем
+        log.warning("Оповещение принято, но попало мимо выбранной темы")
+        if on_topic_lost is not None:
+            on_topic_lost()
+    if on_sent is not None:
+        on_sent(said)
     return True
 
 
@@ -165,7 +175,7 @@ def check_message() -> str:
             ["Что будет приходить", "Когда"],
             [["Сбои публикации", "сразу"], ["Сбои сбора данных", "после проверки"], ["Заявки на удаление", "сразу"],
              ["Приглашения, роли и защита входа админов", "сразу"], ["Застой клиента", "раз на причину"],
-             ["Очередь на сегодня", "раз в день, если есть пункты"]]),
+             ["Кому из клиентов напомнить и что сделать нам", "раз в день, если есть кому"]]),
         ("Открыть настройки бота", "/admin/telegram-bot"))
 
 

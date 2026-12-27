@@ -10,9 +10,14 @@ import TopicForm from "./TopicForm";
 
 const POLL_MS = 3000;
 const CODE_TTL_MS = 30 * 60_000; // срок кода на сервере (notify.team.CODE_TTL)
-/** Куда приходят, винительный падеж: «Приходят в личный чат». */
-const place = (s: TeamAlertChat) =>
-  s.chat_type === "private" ? "личный чат" : s.topic !== null ? `тему № ${s.topic} группы` : "общий чат группы";
+/** Куда приходят, винительный падеж: «Приходят в личный чат». Тема ссылкой: нажатие открывает ее в Telegram. */
+function Place({ s }: { s: TeamAlertChat }) {
+  if (s.chat_type === "private") return <b>личный чат</b>;
+  const group = s.chat_title ? `группы «${s.chat_title}»` : "группы";
+  if (s.topic === null) return <b>общий чат {group}</b>;
+  const name = s.topic_name ? `«${s.topic_name}»` : `№ ${s.topic}`;
+  return <>тему {s.topic_url ? <a href={s.topic_url} target="_blank" rel="noreferrer noopener"><b>{name}</b></a> : <b>{name}</b>} {group}</>;
+}
 const connectLabel = (linked: boolean) => (linked ? "Подключить другой чат" : "Подключить оповещения");
 
 /**
@@ -96,6 +101,8 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
     try {
       const r = await api.testTeamAlertChat();
       if (!alive.current) return;
+      await load(); // вместе с проверкой сервер узнал названия группы и темы
+      if (!alive.current) return;
       if (r.sent && r.topic_lost) setNotice("Темы нет или она закрыта: сообщение ушло в общий чат группы. Откройте тему в Telegram или укажите другую.");
       else if (r.sent) toast("Проверочное сообщение отправлено: посмотрите в Telegram");
       else setNotice(`Telegram не принял сообщение. Проверьте бота выше; если с ботом все в порядке, подключите чат заново: «${connectLabel(true)}» и Start.`);
@@ -148,12 +155,13 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
         <h2 id="ta-h">Оповещения команды</h2>
         {state && <Badge tone={linked ? "ok" : "warn"}>{linked ? "Подключены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Сбои публикаций и сбора данных, заявки на удаление, входы админов. Клиенты этого не видят.</p>
+      <p className="small muted">Раз в день список клиентов, которым пора напомнить. Сразу: сбои публикаций и сбора данных, заявки на удаление, входы админов. Клиенты этого не видят.</p>
       {loadError && <Banner kind="warn">{loadError}</Banner>}
       {notice && <Banner kind="crit">{notice}</Banner>}
       {state && linked && (
         <p className="small">
-          Приходят в <b>{place(state)}</b>, подключено {fmtDateTime(state.linked_at)}.
+          Приходят в <Place s={state} />. {state.chat_type === "private" ? "Чат подключен" : "Группа подключена"} {fmtDateTime(state.linked_at)}.
+          {inGroup && state.topic !== null && !state.topic_name && canEdit && " Название темы появится после «Отправить проверку»."}
         </p>
       )}
       {canEdit && inGroup && topic && !code && !confirmUnlink && (

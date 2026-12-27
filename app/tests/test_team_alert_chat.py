@@ -68,7 +68,8 @@ def link_chat(admin, tg, uid=1, chat_id=555):
 
 
 def test_state_is_off_by_default(admin):
-    assert admin.get(URL).json() == {"linked": False, "chat_type": None, "topic": None, "linked_at": None,
+    assert admin.get(URL).json() == {"linked": False, "chat_type": None, "topic": None, "chat_title": None,
+                                     "topic_name": None, "topic_url": None, "linked_at": None,
                                      "code_pending": False, "code_expires_at": None, "env_fallback": False}
 
 
@@ -390,7 +391,10 @@ def link_group(admin, uid=1, chat=SUPER, thread=None, kind="supergroup"):
 
 def topic_ok(tg, thread=77):
     tg.on("getChat", (200, {"ok": True, "result": {"id": SUPER, "type": "supergroup", "is_forum": True}}))
-    tg.on("sendMessage", (200, {"ok": True, "result": {"message_id": 5, "message_thread_id": thread}}))
+    said = {"message_id": 5, "message_thread_id": thread, "chat": {"id": SUPER, "title": "ECHO AI |\n Клиенты"},
+            "reply_to_message": {"message_id": thread, "forum_topic_created": {"name": "Отчеты ботов"}}}
+    for method in ("sendMessage", "sendRichMessage"):
+        tg.on(method, (200, {"ok": True, "result": said}))
 
 
 def choose(admin, raw=TOPIC_LINK):
@@ -412,12 +416,15 @@ def test_alerts_go_to_the_chosen_topic(admin, db, tg):
     tg.calls.clear()
     r = choose(admin)
     assert r.status_code == 200 and r.json()["topic"] == 77 and str(SUPER) not in r.text
+    assert (r.json()["topic_name"], r.json()["chat_title"], r.json()["topic_url"]) == (
+        "Отчеты ботов", "ECHO AI | Клиенты", TOPIC_LINK)
     assert alert(db, tg) and admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True, "topic_lost": False}
     assert where(tg) == [("sendMessage", str(SUPER), 77), ("sendMessage", str(SUPER), 77),
                          ("sendRichMessage", str(SUPER), 77)]
     audit = db.execute(text("SELECT string_agg(a::text, ' ') FROM platform_audit_log a")).scalar_one()
     assert "team_alert.topic" in audit and str(SUPER) not in audit
-    assert choose(admin, "").json()["topic"] is None
+    general = choose(admin, "").json()
+    assert (general["topic"], general["topic_name"], general["topic_url"]) == (None, None, None)
     tg.calls.clear()
     assert alert(db, tg) and where(tg) == [("sendMessage", str(SUPER), None)]
 
@@ -433,6 +440,35 @@ def test_alert_is_not_lost_with_the_topic(admin, db, tg, words, rich):
     tg.on("sendMessage", refusal)
     assert alert(db, tg, alerts.check_message() if rich else "проверка")
     assert where(tg)[-1] == ("sendRichMessage" if rich else "sendMessage", str(SUPER), None)
+
+
+def test_check_learns_the_names_and_only_from_its_own_topic(admin, db, tg):
+    link_group(admin, thread=77)  # тема выбрана раньше, чем сервер стал узнавать названия
+    assert admin.get(URL).json()["topic_name"] is None and admin.get(URL).json()["topic_url"] == TOPIC_LINK
+    topic_ok(tg)
+    assert admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True, "topic_lost": False}
+    assert admin.get(URL).json()["topic_name"] == "Отчеты ботов"
+    other = {"message_id": 6, "message_thread_id": 78, "chat": {"id": SUPER, "title": "Новое"},
+             "reply_to_message": {"forum_topic_created": {"name": "Чужая"}}}
+    for said in (True, None, {"chat": 5}, other, {**other, "chat": {"id": -5, "title": "Чужая группа"}}):
+        team.remember_names(db, said)
+    db.commit()
+    assert (admin.get(URL).json()["topic_name"], admin.get(URL).json()["chat_title"]) == ("Отчеты ботов", "Новое")
+    link_group(admin, uid=2, thread=78)
+    assert admin.get(URL).json()["topic_name"] is None  # новая привязка чужого имени не носит
+
+
+def test_topic_link_is_only_for_the_super_admin(admin, db):
+    link_group(admin, thread=77)
+    assert team.view(db, False)["topic_url"] is None and team.view(db, False)["topic"] == 77
+
+
+def test_check_says_the_message_missed_the_topic(admin, tg):
+    link_group(admin, thread=77)
+    topic_ok(tg, thread=None)  # Telegram принял, но показал в общем чате
+    tg.calls.clear()
+    assert admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True, "topic_lost": True}
+    assert len(where(tg)) == 1  # второй копии нет
 
 
 def test_check_says_the_topic_is_lost(admin, tg):

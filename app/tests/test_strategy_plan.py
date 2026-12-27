@@ -452,3 +452,41 @@ def test_old_reserve_pin_follows_query(web, db, gw, monkeypatch):
     assert set(svc._pins(db, cid, site)) == {st.topic_key(QUERIES[1])} != {key}
     svc.restore(db, cid, None, out)
     assert not svc._pins(db, cid, site)
+
+
+def test_other_topic_takes_old_key(web, db, gw, monkeypatch):
+    """Строка первой темы лежит под прежним ключом, который после смены правил принадлежит второй."""
+    a, b = "шкаф купе на заказ", "шкаф на заказ"
+    with monkeypatch.context() as old:
+        old.setattr(st.query_norm, "KEEP_WORDS", frozenset())
+        cid, _, v = make_plan(web, db, gw, monkeypatch, cap=5, queries=[a, "диван угловой", b])
+        svc.reject(db, cid, None, keys_of(v)[a], "про купе")
+        svc.set_note(db, cid, None, keys_of(v)[a], "купе")
+        db.commit()
+    ka, kb = st.topic_key(a), st.topic_key(b)
+    for fn, arg in ((svc.reject, "про шкаф"), (svc.set_note, "шкаф")):
+        fn(db, cid, None, kb, arg)
+        db.commit()
+    assert {k: v["text"] for k, v in svc.notes_of(db, cid).items()} == {ka: "купе", kb: "шкаф"}
+    vetoes = svc._vetoes(db, cid, svc.site_of(db, cid))
+    assert {k: v["reason"] for k, v in vetoes.items()} == {ka: "про купе", kb: "про шкаф"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_swapped_duplicate_stays_out_after_key_change(web, db, gw, monkeypatch, reverse):
+    pair = ["двери для гардеробной", "двери купе для гардеробной"]
+    if reverse:
+        pair.reverse()
+    sofa, reserve = "диван угловой раскладной", "стеллаж для книг"
+    with monkeypatch.context() as old:
+        old.setattr(st.query_norm, "KEEP_WORDS", frozenset())
+        cid, _, v = make_plan(web, db, gw, monkeypatch, queries=[*pair, sofa, reserve])
+        keys = keys_of(v)
+        assert keys[pair[0]] == keys[pair[1]]
+        assert web.post("/api/strategy/approve", json={"version": 1, "plan_sha": v["strategy"]["plan_sha"]},
+                        headers=H).status_code == 200
+        assert web.post("/api/strategy/topics/swap", json={"key": keys[pair[0]], "with_key": keys[reserve]},
+                        headers=H).status_code == 200
+        assert [t["query"] for t in svc.approved_plan(db, cid)["topics"]] == [sofa]
+    assert st.topic_key(pair[0]) != st.topic_key(pair[1])
+    assert [t["query"] for t in svc.approved_plan(db, cid)["topics"]] == [sofa]

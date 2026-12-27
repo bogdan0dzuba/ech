@@ -1097,14 +1097,23 @@ def approved_plan(db: Session, client_id) -> dict:
     plan = result.get("month_plan") or {}
     keys = [k for k in plan.get("topics") or [] if k in by_key]
 
-    def dropped(k):
+    # При замене отказ мог записаться на последний дубль, а место в плане ведет к первому.
+    # После разделения ключей решение любой карточки относится ко всему старому месту.
+    blocked = {
+        old["key"] for old, card in zip(row.result.get("topics") or [], result["topics"], strict=True)
+        if card["key"] in vetoes or reviews.get(card["key"], {}).get("decision") == "refuse"
+    }
+
+    def dropped(old_key, k):
         """Тема выходит из согласованного плана: клиент отклонил, Echo AI отказал или снял свое «новая», на котором
         держалось решение темы (правило отвечало «нужна проверка»), Issue #624."""
         r = reviews.get(k) or {}
-        return (k in vetoes or r.get("decision") == "refuse"
+        return (old_key in blocked
                 or (by_key[k].get("rule_decision") == "check" and r.get("decision") != "new"))
 
-    excluded = [k for k in keys if dropped(k)]
+    original = (row.result.get("month_plan") or {}).get("topics") or []
+    excluded = [k for old_key, k in zip(original, plan.get("topics") or [], strict=True)
+                if k in by_key and dropped(old_key, k)]
     named = ymyl_of(db, client_id, site)
 
     def with_ymyl(card):

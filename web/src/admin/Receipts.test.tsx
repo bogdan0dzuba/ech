@@ -26,7 +26,7 @@ const done = { id: "a", client_name: "Вент", period_from: "2026-12-01", peri
 
 async function open(who: Me, over: Partial<Api> = {}, path = "/admin/finance/receipts") {
   const api = {
-    me: vi.fn().mockResolvedValue(who), getReceipts: vi.fn().mockResolvedValue(queue()), assignReceipt: vi.fn().mockResolvedValue(done), undoReceipt: vi.fn().mockResolvedValue({ id: "a" }), ...over,
+    me: vi.fn().mockResolvedValue(who), getReceipts: vi.fn(async () => queue()), assignReceipt: vi.fn().mockResolvedValue(done), undoReceipt: vi.fn().mockResolvedValue({ id: "a" }), ...over,
   };
   render(
     <ApiProvider api={api as unknown as Api}><SessionProvider>
@@ -127,7 +127,7 @@ describe("Поступления без клиента", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Это та же оплата, связать" }));
     expect(sent[1]).toEqual({ client_id: "c1", terms: "t1", period_from: same.period_from, period_to: same.period_to, payment_id: "p9" });
     expect(await screen.findByText(/Записи об оплате, с которой вы связывали/)).toBeTruthy();
-    await start("a");
+    await vi.waitFor(() => expect(submit().disabled).toBe(false));
     await userEvent.click(submit());
     expect(await screen.findByText(/Такую же сумму уже внесли вручную/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Это та же оплата, связать" })).toBeNull();
@@ -242,12 +242,177 @@ describe("Поступления без клиента", () => {
     expect(screen.getByRole("form", { name: "Чей это платеж: Плательщик b" })).toBeTruthy();
   });
 
-  it.each([["payment_changed", /Записи об оплате, с которой вы связывали/], ["terms_changed", /Тариф клиента изменился, а с ним и период/]])("%s: сказано, что платеж не привязан, список перечитан", async (code, text) => {
-    const api = await open(me(["receipts"]), { assignReceipt: vi.fn().mockRejectedValue(new ApiRequestError(code, 409)) });
+  const pressSame = async () => userEvent.click(await screen.findByRole("button", { name: "Это та же оплата, связать" }));
+  const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+  const sameMoney = () => new ApiRequestError("same_money_entered", 409, { overlaps: [{ period_from: "2026-12-05", period_to: "2027-01-04", same_money: true, payment_id: "p9" }] });
+  /** Запись аннулировали: у клиента сдвинулось начало следующего периода. */
+  const annulled = (i: number, over = {}) => queue({ clients: queue().clients.map((c, n) => (n === i ? { ...c, next_from: "2026-11-01", ...over } : c)) });
+
+  it("запись аннулировали: клиент и введенные даты остаются в форме, повтор уходит с ними; потом смена тарифа период предлагает", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockImplementation(async () => annulled(0));
+    const assign = vi.fn().mockRejectedValueOnce(sameMoney()).mockRejectedValue(new ApiRequestError("payment_changed", 409));
+    const view = (version: number) => <ApiProvider api={{ getReceipts: get, assignReceipt: assign } as unknown as Api}><MemoryRouter><Receipts version={version} /></MemoryRouter></ApiProvider>;
+    const { rerender } = render(view(0));
+    await start("b");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    fireEvent.change(screen.getByLabelText("Оплачено с"), { target: { value: "2027-03-05" } });
+    fireEvent.change(screen.getByLabelText("По"), { target: { value: "2027-03-18" } });
+    await userEvent.click(submit());
+    await pressSame();
+    expect(await screen.findByText(/Записи об оплате, с которой вы связывали/)).toBeTruthy();
+    await vi.waitFor(() => expect(submit().disabled).toBe(false));
+    expect([value("Клиент"), value("Оплачено с"), value("По")]).toEqual(["c1", "2027-03-05", "2027-03-18"]);
+    expect(screen.queryByText(/период предложен заново/)).toBeNull();
+    expect(screen.queryByText(/Такую же сумму уже внесли/)).toBeNull();
+    await userEvent.click(submit());
+    expect(assign).toHaveBeenLastCalledWith("b", { client_id: "c1", terms: "t1", period_from: "2027-03-05", period_to: "2027-03-18" });
+    await vi.waitFor(() => expect(submit().disabled).toBe(false));
+    get.mockResolvedValue(annulled(0, { next_from: "2027-02-01", terms: "t9" }));
+    rerender(view(1));
+    expect(await screen.findByText(/период предложен заново/)).toBeTruthy();
+    expect(value("Оплачено с")).toBe("2027-02-01");
+    // период ввели поверх предложенного: после нового отказа про «предложен заново» уже не говорим
+    fireEvent.change(screen.getByLabelText("Оплачено с"), { target: { value: "2027-02-02" } });
+    get.mockImplementation(async () => annulled(0, { next_from: "2027-01-15", terms: "t9" }));
+    await userEvent.click(submit());
+    await vi.waitFor(() => expect(submit().disabled).toBe(false));
+    expect(value("Оплачено с")).toBe("2027-02-02");
+    expect(screen.queryByText(/период предложен заново/)).toBeNull();
+  });
+
+  it("после отказа платеж ушел из списка: причина отказа все равно видна", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValue(queue({ items: [item("b")] }));
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: vi.fn().mockRejectedValue(new ApiRequestError("terms_changed", 409)) });
     await start("a");
     await userEvent.click(submit());
-    expect(await screen.findByText(text)).toBeTruthy();
-    expect(api.getReceipts).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText(/Платежа, который вы открыли, в списке больше нет/)).toBeTruthy();
+    expect(screen.getByText(/Плательщик a, .*Платеж не привязан/)).toBeTruthy();
+  });
+
+  it("запись аннулировали, а период был предложенный: предлагаем новый, отказ остается на виду", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValue(annulled(0));
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: vi.fn().mockRejectedValueOnce(sameMoney()).mockRejectedValue(new ApiRequestError("payment_changed", 409)) });
+    await start("a");
+    await userEvent.click(screen.getByRole("button", { name: "3 мес." })); // введенное для клиента не переживает смену клиента
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c2");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    await userEvent.click(submit());
+    await pressSame();
+    expect(await screen.findByText(/период предложен заново/)).toBeTruthy();
+    expect(screen.getByText(/Записи об оплате, с которой вы связывали/)).toBeTruthy();
+    expect([value("Клиент"), value("Оплачено с"), value("По")]).toEqual(["c1", "2026-11-01", "2026-11-30"]);
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c2");
+    expect(screen.queryByText(/Записи об оплате, с которой вы связывали/)).toBeNull();
+  });
+
+  it("до первой статьи после отказа остаются месяцы, а невидимая дата начала берется свежая", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValue(annulled(1));
+    const assign = vi.fn().mockRejectedValueOnce(sameMoney()).mockRejectedValueOnce(new ApiRequestError("payment_changed", 409)).mockResolvedValue(done);
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: assign });
+    await start("b");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c2");
+    await userEvent.clear(screen.getByLabelText("Оплачено месяцев"));
+    await userEvent.type(screen.getByLabelText("Оплачено месяцев"), "3");
+    await userEvent.click(submit());
+    await pressSame();
+    await screen.findByText(/Записи об оплате, с которой вы связывали/);
+    await vi.waitFor(() => expect(submit().disabled).toBe(false));
+    expect(value("Оплачено месяцев")).toBe("3");
+    await userEvent.click(submit());
+    expect(assign).toHaveBeenLastCalledWith("b", { client_id: "c2", terms: "t2", period_from: "2026-11-01", period_to: "2027-01-31" });
+  });
+
+  it("тариф сменили: клиент остается, введенный период предложен заново по новому тарифу", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValue(annulled(0, { terms: "t9" }));
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: vi.fn().mockRejectedValue(new ApiRequestError("terms_changed", 409)) });
+    await start("a");
+    await userEvent.click(screen.getByRole("button", { name: "3 мес." }));
+    await userEvent.click(submit());
+    expect(await screen.findByText(/период предложен заново/)).toBeTruthy();
+    expect(screen.getByText(/Тариф клиента изменился\. Платеж не привязан/)).toBeTruthy();
+    expect([value("Клиент"), value("Оплачено с"), value("По")]).toEqual(["c1", "2026-11-01", "2026-11-30"]);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("начало не вводили, только «3 мес.»: после аннулирования период предложен заново", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValue(annulled(0));
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: vi.fn().mockRejectedValueOnce(sameMoney()).mockRejectedValue(new ApiRequestError("payment_changed", 409)) });
+    await start("a");
+    await userEvent.click(screen.getByRole("button", { name: "3 мес." }));
+    await userEvent.click(submit());
+    await pressSame();
+    expect(await screen.findByText(/период предложен заново/)).toBeTruthy();
+    expect([value("Оплачено с"), value("По")]).toEqual(["2026-11-01", "2026-11-30"]);
+  });
+
+  it("после отказа очередь не перечиталась: отправить нельзя, пока не повторят; сменили и тариф, период новый", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockRejectedValueOnce(new ApiRequestError("server_error", 500)).mockResolvedValue(annulled(0, { terms: "t9" }));
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: vi.fn().mockRejectedValueOnce(sameMoney()).mockRejectedValue(new ApiRequestError("payment_changed", 409)) });
+    await start("a");
+    fireEvent.change(screen.getByLabelText("Оплачено с"), { target: { value: "2026-12-03" } });
+    await userEvent.click(submit());
+    await pressSame();
+    expect(await screen.findByText("Не удалось обновить поступления")).toBeTruthy();
+    expect(submit().disabled).toBe(true);
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c2");
+    expect(submit().disabled).toBe(true);
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    fireEvent.change(screen.getByLabelText("Оплачено с"), { target: { value: "2026-12-03" } });
+    await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    expect(await screen.findByText(/период предложен заново/)).toBeTruthy();
+    expect([value("Оплачено с"), value("По")]).toEqual(["2026-11-01", "2026-11-30"]);
+    expect(submit().disabled).toBe(false);
+  });
+
+  it("клиента убрали из списка, пока форма открыта: сказано, что выбрать другого", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValue(queue({ clients: [queue().clients[1]] }));
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: vi.fn().mockRejectedValue(new ApiRequestError("terms_changed", 409)) });
+    await start("a");
+    await userEvent.click(submit());
+    expect(await screen.findByText("Этого клиента больше нельзя выбрать. Укажите другого.")).toBeTruthy();
+    expect(submit().disabled).toBe(true);
+  });
+
+  it("отказ пришел, когда форм уже нет, а список не перечитался: причина рядом с ошибкой загрузки", async () => {
+    let refuse: (e: unknown) => void = () => {};
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockRejectedValue(new ApiRequestError("server_error", 500));
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: vi.fn(() => new Promise<typeof done>((_, no) => { refuse = no; })) });
+    await start("a");
+    await userEvent.click(submit());
+    await start("b");
+    await userEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    await act(async () => refuse(new ApiRequestError("payment_changed", 409)));
+    expect(await screen.findByText("Не удалось загрузить поступления")).toBeTruthy();
+    expect(screen.getByText(/Плательщик a, .*Платеж не привязан/)).toBeTruthy();
+  });
+
+  it("обе отправки в пути: отказ по первому платежу не стирается успехом второго", async () => {
+    let refuse: (e: unknown) => void = () => {}, finish: (r: typeof done) => void = () => {};
+    const assign = vi.fn((id: string) => new Promise<typeof done>((ok, no) => { if (id === "a") refuse = no; else finish = ok; }));
+    await open(me(["receipts"]), { assignReceipt: assign as unknown as Api["assignReceipt"] });
+    await start("a");
+    await userEvent.click(submit());
+    await start("b");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    await userEvent.click(submit());
+    await act(async () => refuse(new ApiRequestError("terms_changed", 409)));
+    await act(async () => finish({ ...done, id: "b" }));
+    expect(await screen.findByText(/Оплата отмечена/)).toBeTruthy();
+    expect(screen.getByText(/Плательщик a, .*Платеж не привязан/)).toBeTruthy();
+  });
+
+  it("отказ пришел, когда начали другой платеж: назван платеж, вторая форма на месте", async () => {
+    let refuse: (e: unknown) => void = () => {};
+    await open(me(["receipts"]), { assignReceipt: vi.fn(() => new Promise<typeof done>((_, no) => { refuse = no; })) });
+    await start("a");
+    await userEvent.click(submit());
+    await start("b");
+    await act(async () => refuse(new ApiRequestError("terms_changed", 409)));
+    expect((await screen.findByText(/Плательщик a, .*Платеж не привязан/)).textContent).toMatch(/36.000/);
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    expect(screen.getByText(/Плательщик a, .*Платеж не привязан/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(screen.queryByText(/Платеж не привязан/)).toBeNull();
   });
 
   it("привязку уже заменили в другой вкладке: сказано, список перечитан, вопрос закрыт", async () => {

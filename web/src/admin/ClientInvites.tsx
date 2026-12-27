@@ -395,7 +395,7 @@ export default function ClientInvites() {
       setReauth(true);
       return REAUTH_NEAR;
     }
-    if (e instanceof ApiRequestError && ["plan_changed", "prepared_client_required", "mode_changed"].includes(e.code)) void load(); // тариф или режим сменили при открытой форме
+    if (e instanceof ApiRequestError && ["plan_changed", "plan_inactive", "plan_not_found", "prepared_client_required", "mode_changed"].includes(e.code)) void load(); // тариф или режим сменили при открытой форме
     return inviteErrorText(e);
   };
 

@@ -1426,3 +1426,30 @@ def test_permission_is_not_given_to_what_changed_meanwhile(db, fake, meanwhile, 
         assert job.result(timeout=15) == code
     db.rollback()
     assert not se.enabled(db, site_of(db, cid).id)
+
+
+@pytest.mark.parametrize("action, status, end", [("approve", "proposed", "verified"), ("rollback", "verified", "rolled_back"),
+                                                 ("check", "unknown", "verified")])
+def test_background_work_does_not_touch_the_session_of_the_request(db, fake, action, status, end):
+    """Маршрут перечитывает правку, пока поток начинает работу. Поток не читает ее через сеанс запроса: иначе
+    соединение вернется в пул с открытой транзакцией, а работа может не начаться (Issue #1720)."""
+    cid, pid, p, edit = ready(db, fake)
+    if status != "proposed":
+        approve(db, fake, cid, edit)
+        edit = reload(db, edit)
+        edit.status = status
+        db.commit()
+    jobs = []
+
+    class Later:
+        submit = staticmethod(jobs.append)
+
+    kw = {"sha": edit.before_sha} if action == "approve" else {}
+    fn = {"approve": se.approve, "rollback": se.start_rollback, "check": se.start_check}[action]
+    row = fn(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake), runner=Later(), **kw)
+    db.commit()
+    db.expire(row)  # то же состояние, что внутри refresh маршрута
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(jobs.pop()).result(30)
+    assert not db.in_transaction()
+    assert reload(db, row).status == end

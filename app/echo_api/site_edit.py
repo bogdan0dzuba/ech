@@ -926,8 +926,9 @@ def approve(db: Session, *, client_id, site: Site | None, user_id, edit_id, sha,
     except BaseException:
         _job_slots.release()
         raise
+    number = edit.id  # потоку только значения: edit живет в сеансе запроса, а маршрут сразу перечитывает его
     try:
-        runner.submit(lambda: run_apply(edit.id, editor))
+        runner.submit(lambda: run_apply(number, editor))
     except Exception:  # noqa: BLE001 - пул не принял работу: слот освобождается, запись на сайт не начиналась
         _job_slots.release()
         db.rollback()
@@ -1200,7 +1201,8 @@ def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str, sta
     except BaseException:
         _job_slots.release()
         raise
-    fn = (lambda: run_rollback(edit.id, editor, staff, auto)) if kind == "rollback" else (lambda: run_check(edit.id, editor, edit.phase))
+    number, phase = edit.id, edit.phase  # потоку только значения, как в approve
+    fn = (lambda: run_rollback(number, editor, staff, auto)) if kind == "rollback" else (lambda: run_check(number, editor, phase))
     try:
         runner.submit(fn)
     except Exception:  # noqa: BLE001

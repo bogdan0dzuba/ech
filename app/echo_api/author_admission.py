@@ -89,9 +89,10 @@ def _topic_keys(db: Session, client: Client, slugs: list[str]) -> list[str]:
         return ["\0" + s for s in slugs]
     now = {r["slug"]: r["key"] for r in prep["rows"]}
     if prep["plan"]["excluded"]:
-        result = db.scalar(select(Strategy.result).where(
+        result = db.execute(select(Strategy.result).where(
             Strategy.client_id == client.id, Strategy.site_id == svc.site_of(db, client.id).id,
-            Strategy.version == prep["plan"]["version"]))
+            Strategy.version == prep["plan"]["version"])).scalar_one()
+        result = svc._current(result)
         cards = {t["key"]: t for t in result["topics"]}
         full = [cards[k] for k in result["month_plan"]["topics"] if k in cards]
         issued = {r["slug"]: r["key"] for r in generation_input.rows_of(db, client.id, full)[0]}

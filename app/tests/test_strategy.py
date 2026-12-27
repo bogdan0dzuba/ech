@@ -46,6 +46,10 @@ def test_query_norm_matches_check_articles():
     cfg = ca.load_config()
     # пока quality.toml не добавляет слов, обе стороны считают одинаково; добавленные слова надо внести и в сервер
     assert cfg["query"].get("geo_extra", []) == [] and cfg["query"].get("commercial_extra", []) == []
+    for word in ("купе", "рост", "роста", "казан", "сто", "уф"):
+        assert query_norm.key(word) and ca.query_stemset(word, cfg) == query_norm.query_stemset(word)
+    assert query_norm.key("маска для роста волос") != query_norm.key("маска для волос")
+    assert query_norm.key("двери купе для гардеробной") != query_norm.key("двери для гардеробной")
     assert ca.STOP_WORDS == query_norm.STOP_WORDS
     assert ca.COMMERCIAL_WORDS == query_norm.COMMERCIAL_WORDS and ca.GEO_WORDS == query_norm.GEO_WORDS
     assert tomllib.loads((ROOT / "content" / "quality.toml").read_text())["query"]["similarity_review"] == query_norm.SIMILARITY

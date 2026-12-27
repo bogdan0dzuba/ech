@@ -16,7 +16,7 @@ export default function ManageSettings() {
       <LinkCard title="Аккаунт" items={only(
         { to: "/account", label: "Мой аккаунт", note: "Имя, способы входа, устройства, стартовая страница" },
         { to: "/admin/security", label: "Защита входа", note: "Приложение с кодами и коды восстановления" },
-        Boolean(me.client?.id) && { to: "/notifications", label: "Уведомления", note: "Отчеты и сообщения об ошибках" },
+        Boolean(me.client?.id) && !me.view_only && { to: "/notifications", label: "Уведомления", note: "Отчеты и сообщения об ошибках" },
       )} />
       {/* у кого есть «Финансы», это стоит там */}
       <LinkCard title="Клиенты" items={only(

@@ -588,7 +588,8 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
             <BriefPublicCard compact key={me.client.id} version={version} dirty={dirtyNow || busy} onBusy={setApproving} />
           </div>
         </>}
-        {/* смотрящему чужой кабинет ход изучения ни к чему: только пока изучаем */}
+        {/* смотрящему чужой кабинет ход изучения ни к чему; неполноту сведений говорим ему одной строкой */}
+        {me.view_only && !status.running && status.tone === "warn" && <p className="small muted" role="status">{status.text.split(":")[0]}.</p>}
         {(status.running || (!me.view_only && (!folded || status.tone === "warn"))) && <div className={`cp-status ${status.tone}`} role="status" aria-live="polite">
           {status.running && <span className="cp-spin" aria-hidden="true" />}
           <span>{status.text}.</span>

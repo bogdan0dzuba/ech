@@ -19,7 +19,7 @@ export function EmailNudge() {
   const [emailOn, setEmailOn] = useState<boolean | null>(null);
   const { pathname } = useLocation();
   // сотруднику, который ведет сайты клиентов, о его почте напоминают «Настройки», а не каждый сайт
-  const needed = !me.user.email && !me.support && (me.platform_role === "client" || pathname === "/settings");
+  const needed = !me.user.email && !me.support && (me.platform_role === "client" || (pathname === "/settings" || pathname === "/account"));
   useEffect(() => {
     if (!needed) return;
     let alive = true;

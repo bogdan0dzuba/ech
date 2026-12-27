@@ -70,8 +70,6 @@ export default function Settings() {
     .filter((c) => c.provider === "yandex" ? ["action_required", "error", "revoked"].includes(c.status)
       : c.provider === "google" && googleVisible(me) && ["action_required", "error"].includes(c.status))
     .map((c) => (c.provider === "yandex" ? "Яндекс" : "Google"));
-  // Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса.
-  const [params, setParams] = useSearchParams();
   const { hash, key } = useLocation();
   useEffect(() => {
     if (!hash) return;
@@ -91,33 +89,8 @@ export default function Settings() {
     const frame = requestAnimationFrame(() => target.scrollIntoView?.({ block: "center" }));
     return () => cancelAnimationFrame(frame);
   }, [hash, key]);
-  // При отказе слияния аккаунтов подсказываем про Google, только если Google в кабинете есть.
-  const googleHint = googleVisible(me);
-  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  useEffect(() => {
-    const err = params.get("link_error");
-    if (params.has("linked") || err) {
-      const login = document.querySelector<HTMLDetailsElement>('details[data-setting="login-methods"]');
-      if (login) login.open = true;
-    }
-    if (params.get("linked") === "yandex" && params.get("merged") === "1") {
-      setNotice({
-        ok: true,
-        text: "Этот Яндекс ID уже был в другом вашем аккаунте, и мы объединили их: вы работаете в аккаунте с данными, пустой аккаунт удален. Если входили по почте, привяжите почту здесь заново.",
-      });
-      void refresh();
-    } else if (params.get("linked") === "yandex") {
-      setNotice({ ok: true, text: "Яндекс ID привязан к аккаунту. Теперь можно входить через него." });
-      void refresh();
-    } else if (err) setNotice({ ok: false, text: linkErrorText(err, { googleHint }) ?? "" });
-    else return;
-    const rest = new URLSearchParams(params);
-    rest.delete("linked");
-    rest.delete("link_error");
-    rest.delete("merged");
-    setParams(rest, { replace: true });
-  }, [params, setParams, refresh, googleHint]);
-
+  // в чужом кабинете возврат с привязки разбирает «Мой аккаунт», куда уводит переход ниже
+  const notice = useLinkReturn(!foreign);
   const active = ya?.status === "connected" || ya?.status === "action_required" || ya?.status === "error";
 
   async function reconnect() {
@@ -259,6 +232,41 @@ export default function Settings() {
       </Group>}
     </div>
   );
+}
+
+/** Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса. */
+export function useLinkReturn(active: boolean): { ok: boolean; text: string } | null {
+  const me = useMe();
+  const { refresh } = useSession();
+  const [params, setParams] = useSearchParams();
+  // При отказе слияния аккаунтов подсказываем про Google, только если Google в кабинете есть.
+  const googleHint = googleVisible(me);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const err = params.get("link_error");
+    if (params.has("linked") || err) {
+      const login = document.querySelector<HTMLDetailsElement>('details[data-setting="login-methods"]');
+      if (login) login.open = true;
+    }
+    if (params.get("linked") === "yandex" && params.get("merged") === "1") {
+      setNotice({
+        ok: true,
+        text: "Этот Яндекс ID уже был в другом вашем аккаунте, и мы объединили их: вы работаете в аккаунте с данными, пустой аккаунт удален. Если входили по почте, привяжите почту здесь заново.",
+      });
+      void refresh();
+    } else if (params.get("linked") === "yandex") {
+      setNotice({ ok: true, text: "Яндекс ID привязан к аккаунту. Теперь можно входить через него." });
+      void refresh();
+    } else if (err) setNotice({ ok: false, text: linkErrorText(err, { googleHint }) ?? "" });
+    else return;
+    const rest = new URLSearchParams(params);
+    rest.delete("linked");
+    rest.delete("link_error");
+    rest.delete("merged");
+    setParams(rest, { replace: true });
+  }, [active, params, setParams, refresh, googleHint]);
+  return notice;
 }
 
 /** Личное вошедшего человека: имя, входы, устройства, стартовая страница. В чужом кабинете не показывается. */

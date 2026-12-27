@@ -1,10 +1,12 @@
+import type { ReactNode } from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
+import MyAccount from "./MyAccount";
 import Settings, { scopesText } from "./Settings";
 
 const emailUser: Me = {
@@ -29,6 +31,10 @@ function Ready() {
       <Settings />
     </>
   );
+}
+
+function Loaded({ children }: { children: ReactNode }) {
+  return useSession().state.status === "ready" ? <>{children}</> : null;
 }
 
 async function show(me: Me, path = "/settings", over: Record<string, unknown> = {}, ready = "Способы входа") {
@@ -160,6 +166,27 @@ describe("настройки: способы входа", () => {
     cleanup();
     await show(yandexUser);
     expect(screen.getByText("Отключение и удаление")).toBeTruthy();
+  });
+
+  it.each(["linked=yandex&merged=1", "link_error=already_linked"])("в чужом кабинете возврат с привязки (%s) уходит в «Мой аккаунт» вместе с сообщением", async (query) => {
+    const me = { ...yandexUser, platform_role: "admin" as const, membership_role: "member" as const, view_only: true };
+    render(
+      <ApiProvider api={{ me: vi.fn().mockResolvedValue(me), authMethods: vi.fn().mockResolvedValue({ yandex: true, email: false }) } as unknown as Api}>
+        <SessionProvider>
+          <MemoryRouter initialEntries={[`/settings?${query}`]}>
+            <Loaded>
+              <Routes>
+                <Route path="/settings" element={<Settings />} />
+                <Route path="/account" element={<MyAccount />} />
+              </Routes>
+            </Loaded>
+          </MemoryRouter>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    expect(await screen.findByRole("heading", { name: "Мой аккаунт" })).toBeTruthy();
+    expect(await screen.findByText(query.startsWith("linked") ? /мы объединили их/ : /Яндекс ID/, { selector: ".banner, .banner *" })).toBeTruthy();
+    expect(screen.queryByText("Настройки сайта")).toBeNull();
   });
 
   it("участнику отзыв доступа к Яндексу не показан", async () => {

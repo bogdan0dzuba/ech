@@ -310,10 +310,10 @@ function AccountMenu({ onSignOut, tools = false }: { onSignOut: () => void; tool
             {ICONS.user}
             Настройки аккаунта
           </Link>
-          <Link to="/notifications" role="menuitem" onClick={() => setOpen(false)}>
+          {!me.view_only && <Link to="/notifications" role="menuitem" onClick={() => setOpen(false)}>
             {ICONS.bell}
             Уведомления
-          </Link>
+          </Link>}
           {choosesStart(me) && <Link to={`${account}#start-page`} role="menuitem" onClick={() => setOpen(false)}>
             {ICONS.overview}
             Стартовая страница

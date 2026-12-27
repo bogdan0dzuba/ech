@@ -6,14 +6,16 @@ from datetime import timedelta
 import pytest
 from helpers import ORIGIN
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from test_admin_ai_keys import staff_user
 from test_audit_leads import make_lead
 from test_client_invites import boss, box, email_login  # noqa: F401
 from test_finance_commerce import PRICE
 from test_finance_receipts import bank_account, came, feed
+from test_person_locks import act, meet
 from test_project_handoff import project, uid
 
-from echo_api import access, projects, sales
+from echo_api import access, audit_service, projects, sales
 from echo_api import service_package as sp
 from echo_api.finance.models import ClientPayment, FinTransaction
 from echo_api.models import (
@@ -395,3 +397,135 @@ def test_sale_of_a_person_who_came_alone_is_not_offered(olga, db):
     db.get(AuditReport, rid).client_id = project(db, uid(db, "olga"), "https://other.example")
     db.commit()
     assert olga.get(URL, params={"sale": str(rid)}).json()["sale"] == {"error": "already_client"}
+
+
+def test_invited_person_takes_the_report_meanwhile(olga, box, db):  # noqa: F811
+    """Форма держит заявку и зовет человека, а он забирает этот отчет: раньше база отменяла одного из двоих."""
+    assert add(olga, db, invite=True, contact_email=MAIL).status_code == 201
+    shop, _ = email_login(box, MAIL)
+    own = uuid.UUID(shop.post("/api/projects", headers=H, json={"name": "Свой", "site": "own.example"}).json()["id"])
+    rid, person = deal(db), db.scalar(select(AppUser.id).where(AppUser.email == MAIL))
+    db.rollback()
+    body = {"site": "second.example", "lead_id": str(uid(db, "olga")), "invite": True, "contact_email": MAIL,
+            "sale": sale_part(olga, rid)}
+
+    def claim(s):  # порядок строк audit_service.claim
+        audit_service.person_first(s, person)
+        row = s.scalar(select(AuditReport).where(AuditReport.id == rid).with_for_update())
+        s.scalar(select(Client.id).where(Client.id == own).with_for_update())
+        return row.lead_status
+
+    form, seen = meet(db, lambda: olga.post(URL, headers=H, json=body), r"^INSERT INTO sales_event", act(db, claim))
+    assert (form.status_code, form.json().get("login"), seen) == (201, "opened", "done"), form.text
+
+
+def test_address_of_a_colleague_who_works_with_the_sale(olga, hire, db):
+    """Почта сотрудника: отказ. Он в эту секунду закрывает ту же заявку, и его работа не обрывается."""
+    petr = hire("petr")
+    db.get(AppUser, uid(db, "petr")).email = "petr@example.com"
+    db.commit()
+    rid = deal(db)
+    part = sale_part(olga, rid)
+    body = {"site": "new.example", "lead_id": str(uid(db, "olga")), "invite": True, "contact_email": "petr@example.com",
+            "sale": part}
+    done, form = meet(db, lambda: petr.post(f"/api/admin/audit-leads/{rid}/status", headers=H, json={
+        "status": "done", "expected_lead_at": part["expected_lead_at"]}),
+        r"^(INSERT INTO (platform_audit_log|sales_event)|UPDATE audit_report)",
+        lambda: olga.post(URL, headers=H, json=body))
+    assert (done.status_code, form.status_code, form.json()) == (200, 409, {"error": "stale_sale"}), done.text
+
+
+@pytest.mark.parametrize("who", ["form", "login"])
+def test_two_accounts_of_the_invited_person(olga, db, who):
+    """Вход по почте и через Яндекс: два аккаунта одного человека. Все берут их по номерам, а не по дате: занят
+    первый, значит, второй еще свободен, и двое не держат по одному."""
+    low, high = sorted((uuid.uuid4(), uuid.uuid4()))
+    mail = "ivan.shop@yandex.ru"
+    old = {"display_name": "Иван", "platform_role": "client"}
+    db.add(AppUser(id=low, email=mail, created_at=now(), **old))
+    db.add(AppUser(id=high, yandex_uid="9009", yandex_login="ivan-shop", created_at=now() - timedelta(days=9), **old))
+    db.commit()
+    cid = add(olga, db, site="other.example").json()["id"]
+    form = {"site": "new.example", "lead_id": str(uid(db, "olga")), "invite": True, "contact_email": mail}
+    url, body = (URL, form) if who == "form" else (f"/api/admin/clients/{cid}/login", {"email": mail})
+
+    def hold(s):
+        s.scalar(select(AppUser.id).where(AppUser.id == low).with_for_update())
+        s.execute(text("SELECT 1 /* держим */"))
+        return s.scalar(select(AppUser.id).where(AppUser.id == high).with_for_update(skip_locked=True))
+
+    free, r = meet(db, act(db, hold), "держим", lambda: olga.post(url, headers=H, json=body))
+    assert free == high and r.status_code in (200, 201), r.text
+    seats = db.scalars(select(Membership.user_id).where(Membership.role == "member")).all()
+    assert seats == [low]  # место получает аккаунт с этим самым адресом
+    # адрес записан иначе, чем у обоих: место получает тот, что заведен раньше
+    third = {**form, "site": "third.example", "contact_email": "ivan-shop@yandex.ru"}
+    cid = uuid.UUID(olga.post(URL, headers=H, json=third).json()["id"])
+    assert db.scalar(select(Membership.user_id).where(Membership.client_id == cid, Membership.role == "member")) == high
+
+
+def test_payment_is_linked_elsewhere_meanwhile(olga, db, plan, money):
+    """Тот же платеж в эту секунду отдают другому клиенту: форма ждет и отказывает целиком."""
+    tx = came(db, money)
+    other = project(db, uid(db, "olga"), "https://other.example")
+    before = footprint(db)
+    pay = {"site": "new.example", "lead_id": str(uid(db, "olga")), "plan": {"plan_id": str(plan.id)},
+           "receipt": {"id": tx, "months": 1}}
+
+    def give(s):
+        s.get(FinTransaction, uuid.UUID(tx), with_for_update=True).client_id = other
+        s.flush()
+        return s.scalar(text("SELECT 1 /* отдали */"))
+
+    _, form = meet(db, act(db, give), r"отдали", lambda: olga.post(URL, headers=H, json=pay))
+    assert (form.status_code, form.json()) == (409, {"error": "receipt_not_open"})
+    assert footprint(db) == before
+
+
+def test_people_are_locked_before_payments_when_enforced(olga, db, plan, money, monkeypatch):
+    """Строгий режим читает оплаты под замком. Люди раньше них, как во всех действиях с клиентами."""
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    seen = []
+    from echo_api.finance import client_add_routes as routes
+    lock, paid = routes._lock_people, routes.paid_access
+    monkeypatch.setattr(routes, "_lock_people", lambda *a: seen.append("люди") or lock(*a))
+    monkeypatch.setattr(routes, "paid_access", lambda *a: seen.append("оплата") or paid(*a))
+    project(db, uid(db, "olga"), "https://other.example")
+    assert add(olga, db).json() == {"error": "paid_project_required"}
+    assert seen[0] == "люди" and "оплата" in seen
+
+
+def test_member_of_a_paid_project_is_not_its_owner(olga, hire, db, monkeypatch):
+    hire("petr")
+    cid = project(db, uid(db, "petr"), "https://paid.example")
+    db.add(Membership(user_id=uid(db, "olga"), client_id=cid, role="member"))
+    db.commit()
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    monkeypatch.setattr("echo_api.finance.client_add_routes.paid_access", lambda _db, c: c == cid)
+    assert add(olga, db).json() == {"error": "paid_project_required"}
+
+
+def test_categories_are_locked_before_the_payment(olga, db, plan, money, monkeypatch):
+    """Тот же порядок, что у «Поступлений»: иначе разметка по правилам и форма ждали бы друг друга."""
+    from echo_api.finance import client_add_routes as routes
+    seen, take = [], routes.receipts.take
+    monkeypatch.setattr(routes.categories, "lock", lambda _db: seen.append("статьи"))
+    monkeypatch.setattr(routes.receipts, "take", lambda *a: seen.append("платеж") or take(*a))
+    pay = {"plan": {"plan_id": str(plan.id)}, "receipt": {"id": came(db, money), "months": 1}}
+    assert add(olga, db, **pay).status_code == 201 and seen == ["статьи", "платеж"]
+
+
+def test_changed_at_the_same_time_is_a_refusal(olga, db, monkeypatch):
+    def fail(*_a, **_k):
+        raise IntegrityError("INSERT", {}, Exception("client_slug_key"))
+    before = footprint(db)
+    monkeypatch.setattr("echo_api.finance.client_add_routes._add", fail)
+    r = add(olga, db)
+    assert (r.status_code, r.json()) == (409, {"error": "try_again"}) and footprint(db) == before
+
+
+def test_sale_history_ends_with_the_client(olga, db):
+    rid = deal(db)
+    assert add(olga, db, sale=sale_part(olga, rid)).status_code == 201
+    kinds = db.scalars(select(SalesEvent.kind).where(SalesEvent.report_id == rid).order_by(SalesEvent.id)).all()
+    assert kinds[-2:] == ["link", "finish"]

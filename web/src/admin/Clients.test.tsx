@@ -478,6 +478,19 @@ describe("Клиенты: добавить клиента", () => {
     await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "new.example", lead_id: "u", invite: false, plan: { plan_id: "p1", kind: "trial", trial_days: 7 } }));
   });
 
+  it("сумму сверяем только с платным тарифом и только в рублях; создать тариф предлагаем тому, кто вправе", async () => {
+    const warn = () => screen.queryByText(/По тарифу за этот срок/);
+    const view = mount({ listClients, getClientForm: form({ plans, receipts }), me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&receipt=r1");
+    await screen.findByLabelText("Тариф");
+    expect(warn()).toBeTruthy();
+    for (const kind of ["trial", "free"]) { await type("Условия", kind); expect(warn()).toBeNull(); }
+    expect(screen.queryByRole("link", { name: "Создайте тариф" })).toBeNull();
+    view.unmount();
+    mount({ listClients, getClientForm: form({ plans, receipts: receipts.map((r) => ({ ...r, currency: "USD" })) }), me: vi.fn().mockResolvedValue({ ...seller, admin_sections: [...seller.admin_sections, "tariffs"] }) }, "/admin/clients?add=1&receipt=r1");
+    expect(await screen.findByRole("link", { name: "Создайте тариф" })).toBeTruthy();
+    expect(warn()).toBeNull();
+  });
+
   it("отказ сервера оставляет введенное: сайт уже есть, нужен вход заново, другой такой же платеж", async () => {
     const addClient = vi.fn().mockRejectedValueOnce(new ApiRequestError("client_exists", 409, { client_id: "b" }))
       .mockRejectedValueOnce(new ApiRequestError("reauth_required", 403)).mockRejectedValueOnce(new ApiRequestError("similar_project_payment", 409)).mockRejectedValueOnce(new ApiRequestError("similar_project_payment", 409)).mockResolvedValue(added);
@@ -514,6 +527,7 @@ describe("Клиенты: добавить клиента", () => {
     await type("Тариф", "");
     send();
     await screen.findByText(/Выбранный платеж уже привязали/);
+    expect((screen.getByLabelText("Оплата от клиента") as HTMLSelectElement).selectedOptions[0].textContent).toBe("Платеж уже привязали или разметили");
     await type("Оплата от клиента", "");
     send();
     await waitFor(() => expect(addClient.mock.lastCall![0]).toEqual({ site: "окна.рф", lead_id: "v", invite: false, sale: { id: "s1", expected_lead_at: sale.lead_at, revision: "8" } }));

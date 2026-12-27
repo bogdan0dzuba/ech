@@ -43,6 +43,10 @@ export default function LeadsBoard<Row extends { lead: AuditLead; expired: boole
   const [drag, setDrag] = useState<Drag | null>(null);
   const unknown = rows.filter(({ lead }) => !lead.status).length;
 
+  // карточку под пальцем убрали или она сменила этап: события к нам больше не придут, перенос заканчиваем сами
+  const held = !drag || (!busy && rows.some(({ lead, expired }) => lead.id === drag.id && !expired && nextStatus(lead.status)?.to === drag.target));
+  useEffect(() => { if (!held) setDrag(null); }, [held]);
+
   function start(e: PointerEvent<HTMLSpanElement>, lead: AuditLead) {
     const step = nextStatus(lead.status);
     if (!step || busy || drag || e.button !== 0 || !e.isPrimary) return;

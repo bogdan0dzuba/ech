@@ -132,8 +132,10 @@ def users_by_identity(db: Session, identity: str, lock=False) -> list[AppUser]:
         cond = func.lower(AppUser.yandex_login) == value
         if hasattr(AppUser, "email"):
             cond = cond | (func.lower(AppUser.email) == value)
-    query = select(AppUser).where(cond).order_by(AppUser.created_at)
-    return list(db.scalars(query.with_for_update() if lock else query))
+    query = select(AppUser).where(cond)
+    if lock:  # два аккаунта одного человека берем по номерам, как люди в остальных действиях (Issue #1514)
+        query = query.order_by(AppUser.id).with_for_update()
+    return sorted(db.scalars(query), key=lambda u: u.created_at)
 
 
 def signup_mode(db: Session, settings: Settings) -> tuple[str, str]:

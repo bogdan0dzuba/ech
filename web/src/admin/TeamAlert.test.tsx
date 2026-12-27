@@ -131,6 +131,16 @@ describe("админка: оповещения команды", () => {
     expect(screen.getByText(/только в журнал сервера/)).toBeTruthy();
   });
 
+  it("сообщение ушло, а состояние не перечиталось: ошибки нет, второй раз слать не зовем", async () => {
+    const api = makeApi({ getTeamAlertChat: vi.fn().mockResolvedValueOnce(on).mockRejectedValue(new ApiRequestError("server_error", 500)) });
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: "Отправить проверку" }));
+    await waitFor(() => expect(api.getTeamAlertChat).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Отправить проверку" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText(/Повторите/)).toBeNull();
+    expect(screen.getByText("Подключены")).toBeTruthy();
+  });
+
   it("Telegram не принял проверку: говорит, что делать", async () => {
     await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(on), testTeamAlertChat: vi.fn().mockResolvedValue({ sent: false, topic_lost: false }) }));
     await userEvent.click(screen.getByRole("button", { name: "Отправить проверку" }));

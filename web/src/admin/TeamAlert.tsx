@@ -37,7 +37,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
   const alive = useAlive();
   const linkedNow = useRef(false); // для текстов из таймера: он живет дольше одного рендера
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (quiet = false) => {
     try {
       const s = await api.getTeamAlertChat();
       if (!alive.current) return null;
@@ -46,7 +46,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
       setLoadError(null);
       return s;
     } catch (e) {
-      if (alive.current) setLoadError(notifyBotErrorText(e));
+      if (alive.current && !quiet) setLoadError(notifyBotErrorText(e));
       return null;
     }
   }, [api]);
@@ -101,7 +101,8 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
     try {
       const r = await api.testTeamAlertChat();
       if (!alive.current) return;
-      await load(); // вместе с проверкой сервер узнал названия группы и темы
+      // сервер узнал названия группы и темы; сбой чтения не показываем: «повторите» заставило бы отправить второй раз
+      await load(true);
       if (!alive.current) return;
       if (r.sent && r.topic_lost) setNotice("Темы нет или она закрыта: сообщение ушло в общий чат группы. Откройте тему в Telegram или укажите другую.");
       else if (r.sent) toast("Проверочное сообщение отправлено: посмотрите в Telegram");
@@ -159,7 +160,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
       {loadError && <Banner kind="warn">{loadError}</Banner>}
       {notice && <Banner kind="crit">{notice}</Banner>}
       {state && linked && (
-        <p className="small">
+        <p className="small" style={{ overflowWrap: "anywhere" }}>
           Приходят в <Place s={state} />. {state.chat_type === "private" ? "Чат подключен" : "Группа подключена"} {fmtDateTime(state.linked_at)}.
           {inGroup && state.topic !== null && !state.topic_name && canEdit && " Название темы появится после «Отправить проверку»."}
         </p>

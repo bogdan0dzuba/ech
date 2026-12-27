@@ -528,6 +528,17 @@ def test_staff_with_the_section_does_not_get_the_group_number(admin, db, gw):
     assert TOPIC_LINK.split("/")[-2] not in r.text
 
 
+def test_removed_bot_forgets_the_names(admin, db, tg):
+    from notify_support import member_update
+
+    link_group(admin, thread=77)
+    topic_ok(tg)
+    admin.post(URL + "/test", headers=HEADERS)
+    assert admin.get(URL).json()["chat_title"]
+    post_update(admin, member_update(9, SUPER, "kicked"))
+    assert db.execute(text("SELECT chat_title, topic_name FROM team_alert_chat")).one() == (None, None)
+
+
 def test_new_topic_without_a_name_drops_the_old_name(admin, tg):
     link_group(admin)
     topic_ok(tg)

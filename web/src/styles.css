@@ -334,6 +334,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .content { padding: 32px 40px 60px; display: grid; gap: 22px; align-content: start; max-width: 1240px; width: 100%; }
 .page-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; flex-wrap: wrap; }
 .page-head h1 { font-size: 32px; letter-spacing: -0.025em; }
+.page-head :is(h1, p) { overflow-wrap: anywhere; }
 .page-head p { color: var(--muted); margin-top: 6px; max-width: 70ch; }
 .burger { display: none; }
 .mobile-nav { display: none; }

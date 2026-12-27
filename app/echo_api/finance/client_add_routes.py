@@ -139,11 +139,23 @@ def _existing(db: Session, url: str) -> UUID | None:
     return next((cid for cid, other in rows if cid not in gone and projects._host(other) == host), None)
 
 
+def _guests(db: Session, body: ClientIn) -> set[UUID]:
+    """Аккаунты того, кого приглашаем. Адрес с ошибкой здесь не отказ: его назовет само приглашение."""
+    try:
+        _, identity = ci.clean_email(body.contact_email) if body.invite else (None, None)
+    except ci.InviteError:
+        identity = None
+    return {u.id for u in access.users_by_identity(db, identity)} if identity else set()
+
+
 def _lock_people(db: Session, admin: Admin, body: ClientIn) -> set[UUID]:
-    """Люди формы по порядку номеров и раньше прочих строк (порядок блокировок, Issue #1514)."""
+    """Люди формы по порядку номеров и раньше прочих строк (порядок блокировок, Issue #1514). Приглашенного сразу
+    FOR UPDATE, как потом client_seat: иначе он, забирая свой отчет, ждал бы заявку, а форма ждала бы его."""
     ids = {admin.user.id, body.lead_id} | ({body.referred_by} if body.referred_by else set())
-    db.scalars(select(AppUser).where(AppUser.id.in_(ids)).order_by(AppUser.id).with_for_update(key_share=True)
-               .execution_options(populate_existing=True)).all()
+    guests = _guests(db, body)
+    for uid in sorted(ids | guests):
+        db.scalar(select(AppUser).where(AppUser.id == uid).with_for_update(key_share=uid not in guests)
+                  .execution_options(populate_existing=True))
     return ids
 
 

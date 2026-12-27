@@ -206,7 +206,7 @@ function AssignForm({ only, item, queue, loading, onDone, onStale, refused, onRe
       ))}
       {blocked && others.length > 0 && (
         <Banner kind="warn">
-          Уже оплачено: {others.map(span).join("; ")}. {!waits ? "Укажите другой период." : <button type="button" className="btn sm" onClick={() => onStale("Список обновлен. Укажите клиента еще раз.")}>Обновить список</button>}
+          Уже оплачено: {others.map(span).join("; ")}. {!waits ? "Укажите другой период." : <button type="button" className="btn sm" onClick={() => onStale(only ? "Список обновлен. Проверьте платеж еще раз." : "Список обновлен. Укажите клиента еще раз.")}>Обновить список</button>}
         </Banner>
       )}
       {entered !== "none" && (
@@ -287,10 +287,11 @@ function Recent({ first, more, onUndone }: { first: ReceiptLinked[]; more: boole
 }
 
 /** brief: карточка над списком «Оплат». onChanged: оплата отмечена, список под карточкой пора перечитать.
+ * onChanged: очередь пора перечитать везде, в том числе после отказа. onPaid: оплата отмечена.
  * settled: клиент уже оплачен, чужие платежи без спроса не показываем.
  * only: то же в окне тарифа одного клиента: его платежи первыми, клиента не спрашиваем.
  * version: сменился, значит, у клиента поменяли тариф, а с ним цену и период в форме. */
-export default function Receipts({ brief = false, only, settled = false, version = 0, onChanged }: { brief?: boolean; only?: string; settled?: boolean; version?: number | string; onChanged?: () => void }) {
+export default function Receipts({ brief = false, only, settled = false, version = 0, onChanged, onPaid }: { brief?: boolean; only?: string; settled?: boolean; version?: number | string; onChanged?: () => void; onPaid?: () => void }) {
   const api = useApi();
   const q = useAsync(() => api.getReceipts(), [api, version]);
   const [last, setLast] = useState<ReceiptQueue | null>(null);
@@ -356,7 +357,7 @@ export default function Receipts({ brief = false, only, settled = false, version
         <li key={x.id} className="fin-link">
           <span className="fin-more-text"><b>{x.payer || "Плательщик не указан"}, {fmtMoney(x.amount_minor, x.currency)}</b><span className="small muted">{fmtDay(x.day)}{x.purpose && `, ${x.purpose}`}</span>{only && x.suggestion && <span className="small">{whose(x)}</span>}</span>
           {open !== x.id && <button type="button" className={`btn sm${only && own.includes(x) ? " primary" : ""}`} aria-label={`${only ? "Отметить оплату" : "Указать клиента"}: ${x.payer || "без имени"}, ${fmtDay(x.day)}`} onClick={() => { setNotice(null); setRefusal(null); setOpen(x.id); }}>{only ? "Отметить оплату" : "Указать клиента"}</button>}
-          {open === x.id && <AssignForm only={only} item={x} queue={d} loading={q.status === "loading" || d === outdated} onCancel={() => { setRefusal(null); setOpen(null); }} onStale={(text) => refresh(text, x.id)} refused={refusal?.item.id === x.id ? refusal.text : null} onRefused={(text) => refuse(x, text)} onDone={(r) => refresh(`Оплата отмечена: ${r.client_name}, ${span(r)}.`, x.id)} />}
+          {open === x.id && <AssignForm only={only} item={x} queue={d} loading={q.status === "loading" || d === outdated} onCancel={() => { setRefusal(null); setOpen(null); }} onStale={(text) => refresh(text, x.id)} refused={refusal?.item.id === x.id ? refusal.text : null} onRefused={(text) => refuse(x, text)} onDone={(r) => { refresh(`Оплата отмечена: ${r.client_name}, ${span(r)}.`, x.id); onPaid?.(); }} />}
         </li>
       ))}
     </ul>

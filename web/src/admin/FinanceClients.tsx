@@ -48,7 +48,7 @@ const PAYS: FinanceStatus[] = ["overdue", "awaiting_payment", "expiring", "paid"
 /** Статусы, при которых долг в строке читается иначе: клиент остановлен. */
 const STOPPED: ClientStatus[] = ["suspended", "closed", "deleted"];
 
-function Row({ c, onChanged, onSaved }: { c: FinClient; onChanged: () => void; onSaved: () => void }) {
+function Row({ c, version, onChanged, onSaved }: { c: FinClient; version: number; onChanged: () => void; onSaved: () => void }) {
   const [open, setOpen] = useState(false);
   const host = hostOf(c);
   const to = `/admin/finance/payments/${encodeURIComponent(c.id)}`;
@@ -81,16 +81,16 @@ function Row({ c, onChanged, onSaved }: { c: FinClient; onChanged: () => void; o
           : <Link className="btn sm ghost" to={to} aria-label={`История оплат ${host ?? c.name}`}>История</Link>}
       </td>
     </tr>
-    {open && <tr className="fin-panel"><td className="wide" colSpan={4} data-label="Тариф клиента"><ServicePackagePanel clientId={c.id} name={host ?? c.name} onChanged={onSaved} onClose={close} /></td></tr>}
+    {open && <tr className="fin-panel"><td className="wide" colSpan={4} data-label="Тариф клиента"><ServicePackagePanel clientId={c.id} name={host ?? c.name} paymentsVersion={version} onChanged={onSaved} onClose={close} /></td></tr>}
   </>;
 }
 
-function Table({ items, label, onChanged, onSaved }: { items: FinClient[]; label: string; onChanged: () => void; onSaved: () => void }) {
+function Table({ items, label, version, onChanged, onSaved }: { items: FinClient[]; label: string; version: number; onChanged: () => void; onSaved: () => void }) {
   return (
     <div className="table-wrap cards-sm">
       <table className="t t-cards" aria-label={label}>
         <thead><tr><th>Клиент</th><th>Тариф</th><th>Оплата</th><th><span className="sr-only">Действие</span></th></tr></thead>
-        <tbody>{items.map((c) => <Row key={c.id} c={c} onChanged={onChanged} onSaved={onSaved} />)}</tbody>
+        <tbody>{items.map((c) => <Row key={c.id} c={c} version={version} onChanged={onChanged} onSaved={onSaved} />)}</tbody>
       </table>
     </div>
   );
@@ -151,12 +151,12 @@ function ClientList({ version, onTariff }: { version: number; onTariff: () => vo
   return (
     <div className="stack-lg">
       <Totals d={d} />
-      {clients.length > 0 ? <Table items={clients} label="Клиенты" onChanged={changed} onSaved={onTariff} />
+      {clients.length > 0 ? <Table items={clients} label="Клиенты" version={version} onChanged={changed} onSaved={onTariff} />
         : <EmptyState title={page > 0 ? "На этой странице клиентов нет" : "Клиентов пока нет"} />}
       {own.length > 0 && (
         <details className="fin-own">
           <summary>Наши и тестовые сайты: {own.length}</summary>
-          <Table items={own} label="Наши и тестовые сайты" onChanged={changed} onSaved={onTariff} />
+          <Table items={own} label="Наши и тестовые сайты" version={version} onChanged={changed} onSaved={onTariff} />
         </details>
       )}
       {(d.total > PAGE || page > 0) && (

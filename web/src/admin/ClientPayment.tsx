@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import type { FinClientCard } from "../api/types";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
@@ -15,19 +16,23 @@ import "../styles/finance.css";
  */
 export default function ClientPayment({ clientId, version, onPaid, onManual }: { clientId: string; version: string; onPaid?: () => void; onManual?: () => void }) {
   const api = useApi(), finance = hasSection(useMe(), "finance");
-  const [paid, setPaid] = useState(0);
-  const q = useAsync(() => (finance ? api.getPaymentClient(clientId) : Promise.resolve(null)), [api, clientId, finance, version, paid]);
-  const card = q.status === "ready" ? q.data : null;
+  const [reads, setReads] = useState(0);
+  /** Условия, при которых оплату отметили здесь: тариф сменили, и отметка уже не о нем. */
+  const [paidFor, setPaidFor] = useState<string | null>(null);
+  const [kept, setKept] = useState<{ version: string; card: FinClientCard } | null>(null);
+  const q = useAsync(() => (finance ? api.getPaymentClient(clientId) : Promise.resolve(null)), [api, clientId, finance, version, reads]);
+  const fresh = q.status === "ready" ? q.data : null;
+  useEffect(() => { if (fresh) setKept({ version, card: fresh }); }, [fresh]); // eslint-disable-line react-hooks/exhaustive-deps
+  const card = fresh ?? (kept?.version === version ? kept.card : null); // пока перечитывается, прежнее на месте
   const state = card && payBadge(card);
-  // «Поступления» без «Финансов» состояния не видят: знают только об отметке, сделанной здесь
-  const settled = finance ? state?.tone === "ok" : paid > 0;
+  const settled = paidFor === version || state?.tone === "ok";
   const page = `/admin/finance/payments/${encodeURIComponent(clientId)}`;
   return (
     <section className="stack pkg-pay" aria-label="Оплата">
       <div className="row"><h3>Оплата</h3>{state && <Badge tone={state.tone} plain={!state.tone}>{state.label}</Badge>}{state?.note && <span className="small muted">{state.note}</span>}</div>
       {q.status === "error" && <p className="small crit">Оплачено ли сейчас, узнать не удалось: {paymentErrorText(q.error)} <button type="button" className="btn ghost sm" onClick={q.retry}>Повторить</button></p>}
-      {card && card.candidates.length > 0 && <p className="small">Есть его платежи без оплаченного периода: {card.candidates.length}. <Link to={page}>Указать период</Link></p>}
-      <Receipts only={clientId} settled={settled} version={version} onChanged={() => { setPaid((n) => n + 1); onPaid?.(); }} />
+      {card && !onManual && card.candidates.length > 0 && <p className="small">Есть его платежи без оплаченного периода: {card.candidates.length}. <Link to={page}>Указать период</Link></p>}
+      <Receipts only={clientId} settled={settled} version={version} onChanged={() => setReads((n) => n + 1)} onPaid={() => { setPaidFor(version); onPaid?.(); }} />
       {finance && <p className="small muted">Платежа нет в списке? {onManual ? <button type="button" className="btn ghost sm" onClick={onManual}>Внести вручную</button> : <Link to={`${page}?pay=1`}>Внести вручную</Link>}</p>}
     </section>
   );

@@ -10,7 +10,8 @@ import FinanceClients from "./FinanceClients";
 import { payBadge } from "./paymentsModel";
 import Payments, { Reconciliation } from "./Payments";
 
-vi.mock("./ServicePackage", () => ({ default: ({ onClose }: { onClose: () => void }) => <button onClick={onClose}>Закрыть</button> }));
+vi.mock("./ServicePackage", () => ({ default: ({ onClose, onManualPay, onPaid, onChanged, paymentsVersion }: Record<"onClose" | "onManualPay" | "onPaid" | "onChanged", () => void> & { paymentsVersion?: number }) => <>
+  <button onClick={onClose}>Закрыть</button><button onClick={onManualPay}>Вручную</button><button onClick={onPaid}>Оплачено</button><button onClick={onChanged}>Сохранено</button><i>версия {paymentsVersion}</i></> }));
 const session = vi.hoisted(() => ({ sections: null as string[] | null }));
 vi.mock("../auth/session", async (real) => ({ ...(await real<typeof import("../auth/session")>()), useMe: () => ({ platform_role: "super_admin", admin_sections: [] }),
   useSessionOptional: () => session.sections && { state: { status: "ready", me: { platform_role: "admin", admin_sections: session.sections } } } }));
@@ -51,6 +52,36 @@ describe("Оплаты клиентов (админка)", () => {
     expect(screen.getByText("Оплат нет")).toBeTruthy();
     expect(screen.queryByText(/₽/)).toBeNull();
     expect(screen.queryByRole("link", { name: /Внести оплату/ })).toBeNull();
+  });
+
+  it("окно тарифа на странице клиента: ручная форма сменяет окно, отметка оплаты закрывает его и перечитывает страницу", async () => {
+    const getPaymentClient = vi.fn().mockResolvedValue(card());
+    at("/admin/finance/payments/c1", { getPaymentClient });
+    fireEvent.click(await screen.findByRole("button", { name: "Назначить" }));
+    fireEvent.click(screen.getByRole("button", { name: "Вручную" }));
+    expect(await screen.findByRole("button", { name: "Сохранить оплату" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Вручную" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Назначить" }));
+    const before = getPaymentClient.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Оплачено" }));
+    await waitFor(() => expect(getPaymentClient).toHaveBeenCalledTimes(before + 1));
+    expect(screen.queryByRole("button", { name: "Оплачено" })).toBeNull();
+  });
+
+  it("окно тарифа и «Поступления» над списком узнают об отметках друг друга", async () => {
+    const item = { id: "r", day: "2026-12-10", amount_minor: 100, currency: "RUB", payer: "ООО А", purpose: "", suggestion: { client_id: "c1", by: "site" as const } };
+    const getReceipts = vi.fn().mockResolvedValue({ ...(await noReceipts()), total: 1, items: [item], clients: [{ id: "c1", name: "Клиент 1", site_url: null, next_from: "2026-12-11", awaits_first_article: false, terms: "t" }] });
+    const list = vi.fn().mockResolvedValue({ total: 1, active: 0, status_unset: 1, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 1, today: "2026-12-11", items: [card()] });
+    at("/admin/finance", { getReceipts, listPaymentClients: list, assignReceipt: vi.fn().mockResolvedValue({ id: "r", client_name: "Клиент 1", period_from: "2026-12-11", period_to: "2027-01-10" }) });
+    fireEvent.click(await screen.findByRole("button", { name: /^Назначить тариф/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранено" }));
+    await waitFor(() => expect(getReceipts).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("версия 0")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: /Указать клиента: ООО А/ }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Привязать и отметить оплату" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Привязать и отметить оплату" }));
+    expect(await screen.findByText("версия 1")).toBeTruthy();
   });
 
   it.each(["pending", "cancelled"] as const)("отличает оплаченный период от доступа при переходе %s", async (domain_move) => {

@@ -331,7 +331,7 @@ function Card() {
         )}
         {!shown && <span className="row"><button className="btn primary" onClick={() => openForm(null)}>Внести оплату</button></span>}
       </section>
-      {tariff && <ServicePackagePanel clientId={c.id} name={c.name} onClose={closeTariff} onManualPay={() => openForm(null)} />}
+      {tariff && <ServicePackagePanel clientId={c.id} name={c.name} onClose={closeTariff} onManualPay={() => openForm(null)} onPaid={closeTariff} />}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {shown && <PaymentForm key={shown.tx?.id ?? "new"} card={c} initial={startForm(c, shown.tx)} onDone={reload} onCancel={close} />}
       {c.candidates.length > 0 && (

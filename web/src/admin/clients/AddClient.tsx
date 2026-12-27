@@ -89,8 +89,9 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
     e.preventDefault();
     if (busy || !form || !draft) return;
     const body = clientBody(draft, form);
-    setExists(null);
     if (typeof body === "string") return setError(body);
+    setExists(null);
+    asked.current = "";
     setError(null);
     setBusy(true);
     const movedTo = watchMoves();
@@ -107,6 +108,7 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
       else {
         if (known?.code === "similar_project_payment") setSimilar(true);
         else setError(addErrorText(err));
+        void check(draft.site); // отказали по другой причине, а сайт мог быть занят
         if (known) void load(); // отказ по устаревшим данным: заявка, тариф, платеж и люди нужны свежие
       }
       setBusy(false);

@@ -237,7 +237,7 @@ def test_hidden_project_is_not_revealed(olga, boss, db):  # noqa: F811
 
 
 def test_same_site_is_named_before_the_form_is_sent(olga, boss, hire, db):  # noqa: F811
-    """Подсказка видит то же, что отправка: свое и чужое, но не скрытое и не удаленное. Без раздела «Клиенты» закрыта."""
+    """Подсказка видит то же, что отправка: но не скрытое и не удаленное. Без раздела «Клиенты» закрыта."""
     def ask(who, site="https://www.new.example/shop"):
         r = who.get(URL + "/exists", params={"site": site})
         assert r.status_code == 200

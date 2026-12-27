@@ -88,8 +88,9 @@ const Fold = ({ title, open, children }: { title: string; open?: boolean; childr
 /** Тариф одного клиента (Issue #601, решение 945), одно окно для «Моих сайтов», карточки клиента и «Финансов»: сверху что
  * назначено, ниже тарифы строками и одна кнопка. Пробный период, свои цена и срок, продление, пауза и история свернуты.
  * Открывает roles.canSetPlan; назначение оплату не подтверждает, ее отмечают в этом же окне
- * по поступлению (решение __PR__). onChanged: на сервере что-то изменилось, окно остается открытым. onManualPay: форма оплаты есть на самой странице. */
-export default function ServicePackagePanel({ clientId, name, onClose, onChanged, onManualPay }: { clientId: string; name: string; onClose: () => void; onChanged?: () => void; onManualPay?: () => void }) {
+ * по поступлению (решение __PR__). onChanged: на сервере что-то изменилось, окно остается открытым. onManualPay: форма оплаты есть на самой странице.
+ * onPaid: отметили оплату, вместо onChanged. paymentsVersion: сменился, значит, оплату отметили рядом с окном. */
+export default function ServicePackagePanel({ clientId, name, onClose, onChanged, onManualPay, onPaid, paymentsVersion = 0 }: { clientId: string; name: string; onClose: () => void; onChanged?: () => void; onManualPay?: () => void; onPaid?: () => void; paymentsVersion?: number }) {
   const titleId = useId();
   const api = useApi();
   // Без сеанса (отдельный показ) ничего не скрываем
@@ -344,7 +345,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
         <PendingActivationBlock p={v.pending_activation} internal={internal} busy={busy} onActivate={() => void run(() => api.activateClientPackage(clientId), (now) => `Тариф активирован с сегодняшнего дня. ${payHint(now)}`)} />
       ) : null}
       {canPay && pkg && (pkg.kind ?? "paid") === "paid" && !internal && (
-        <ClientPayment clientId={clientId} version={[pkg.id, pkg.started_on, pkg.ends_on, pkg.price_minor, pkg.awaits_first_article].join()} onPaid={() => { setDone(null); onChanged?.(); }} onManual={onManualPay} />
+        <ClientPayment clientId={clientId} version={[pkg.id, pkg.started_on, pkg.ends_on, pkg.price_minor, pkg.awaits_first_article, paymentsVersion].join()} onPaid={() => { setDone(null); (onPaid ?? onChanged)?.(); }} onManual={onManualPay} />
       )}
       {pkg ? <Fold title="Сменить тариф">{choice}</Fold> : choice}
       {pkg && (

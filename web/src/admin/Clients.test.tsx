@@ -408,10 +408,11 @@ describe("Клиенты: добавить клиента", () => {
   });
 
   it("из заявки: ее сайт и ответственный, связь уходит с версией заявки; «Отмена» убирает из адреса и ее", async () => {
-    const addClient = vi.fn().mockResolvedValue(added), getClientForm = form({ sale });
-    const { unmount } = mount({ listClients, getClientForm, addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&sale=s1");
+    const addClient = vi.fn().mockResolvedValue(added), getClientForm = form({ sale }), findClientBySite = vi.fn().mockResolvedValue({ client_id: null });
+    const { unmount } = mount({ listClients, getClientForm, addClient, findClientBySite, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&sale=s1");
     expect(((await screen.findByLabelText("Адрес сайта")) as HTMLInputElement).value).toBe("окна.рф");
     expect(getClientForm).toHaveBeenCalledWith("s1");
+    expect(findClientBySite).toHaveBeenCalledWith("окна.рф"); // адрес из заявки проверен сразу
     expect(value("Кто ведет")).toBe("v");
     send();
     await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "окна.рф", lead_id: "v", invite: false, sale: { id: "s1", expected_lead_at: sale.lead_at, revision: "7" } }));
@@ -514,6 +515,13 @@ describe("Клиенты: добавить клиента", () => {
     await leave("broken.example"); // подсказка не ответила: форма работает как раньше
     expect((box().getByRole("button", { name: "Добавить клиента" }) as HTMLButtonElement).disabled).toBe(false);
     expect(addClient).not.toHaveBeenCalled();
+    // отправка отказала по другой причине: предупреждение о занятом сайте возвращается
+    await leave("old.example");
+    await screen.findByText(/второй раз добавлять не нужно/);
+    addClient.mockRejectedValue(new ApiRequestError("bad_phone", 422));
+    send();
+    expect(await screen.findByText(/^Телефон: цифры/)).toBeTruthy();
+    expect(await screen.findByText(/второй раз добавлять не нужно/)).toBeTruthy();
   });
 
   it("отказ сервера оставляет введенное: сайт уже есть, нужен вход заново, другой такой же платеж", async () => {

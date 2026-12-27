@@ -98,6 +98,63 @@ it("клиент уже оплачен: чужие платежи свернут
   expect(box.getAllByRole("listitem")).toHaveLength(2);
 });
 
+it("пришло в другой валюте: по рублевой цене период не считаем", async () => {
+  open(me(...FULL), { getReceipts: vi.fn().mockResolvedValue(queue([{ ...item("Мой", "c1"), amount_minor: 4_500_000, currency: "USD" }])) });
+  const box = await pay();
+  fireEvent.click(await box.findByRole("button", { name: /ООО Мой/ }));
+  expect((box.getByLabelText("По") as HTMLInputElement).value).toBe("2027-01-27");
+});
+
+it("тариф сменили при открытой форме: очередь перечитана, период посчитан по новой цене", async () => {
+  const next = view("paid", {}), cheaper = { ...client("c1", "Трендум"), terms: "t2", price_minor: 500_000 };
+  next.package = { ...next.package!, id: "k2" };
+  const getReceipts = vi.fn().mockResolvedValueOnce(queue([item("Мой", "c1")])).mockResolvedValue(queue([item("Мой", "c1")], { clients: [cheaper] }));
+  open(me(...FULL), { getReceipts, assignClientPackage: vi.fn().mockResolvedValue(next) });
+  const box = await pay();
+  fireEvent.click(await box.findByRole("button", { name: /ООО Мой/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Заменить" }));
+  fireEvent.click(screen.getByRole("button", { name: "Да, заменить" }));
+  expect(await box.findByText(/период предложен заново/)).toBeTruthy();
+  expect(getReceipts).toHaveBeenCalledTimes(2);
+  expect((box.getByLabelText("По") as HTMLInputElement).value).toBe("2027-03-27");
+});
+
+it("отказ не считается оплатой: список остается; после настоящей отметки чужие платежи свернуты", async () => {
+  const assignReceipt = vi.fn().mockRejectedValueOnce(new ApiRequestError("receipt_not_open", 409)).mockResolvedValue({ id: "А", client_name: "Трендум", period_from: "2026-12-28", period_to: "2027-01-27" });
+  open(me(...FULL), { assignReceipt, getReceipts: vi.fn().mockResolvedValue(queue([item("А"), item("Б")])) });
+  const box = await pay();
+  const mark = async () => {
+    fireEvent.click(await box.findByRole("button", { name: /ООО А/ }));
+    await vi.waitFor(() => expect((box.getByRole("button", { name: "Отметить оплату" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(box.getByRole("button", { name: "Отметить оплату" }));
+  };
+  await mark();
+  expect(await box.findByText(/уже привязан или размечен/)).toBeTruthy();
+  expect(box.getAllByRole("listitem")).toHaveLength(2);
+  await mark();
+  expect(await box.findByText(/^Оплата отмечена/)).toBeTruthy();
+  expect(box.queryByRole("listitem")).toBeNull();
+});
+
+it("пока состояние перечитывается, прежняя метка на месте, чужие платежи не мелькают", async () => {
+  open(me("clients", "finance"), { getPaymentClient: vi.fn().mockResolvedValueOnce(fin("no_data")).mockReturnValue(new Promise(() => {})), getReceipts: vi.fn().mockResolvedValue(queue([item("Мой", "c1"), item("А")])).mockResolvedValueOnce(queue([item("Мой", "c1"), item("А")])) });
+  const box = await pay();
+  await box.findByText("Ожидается оплата");
+  fireEvent.click(box.getByRole("button", { name: /ООО Мой/ }));
+  fireEvent.click(box.getByRole("button", { name: "Отметить оплату" }));
+  await box.findByText(/^Оплата отмечена/);
+  expect(box.getByText("Ожидается оплата")).toBeTruthy();
+  expect(box.queryByText(/ООО А/)).toBeNull();
+});
+
+it("раздел закрыли, пока окно открыто: оплаты нет, тариф работает", async () => {
+  open(me(...FULL), { getReceipts: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)) });
+  const box = await pay();
+  await vi.waitFor(() => expect(box.queryByText(/Загружаем/)).toBeNull());
+  expect(box.queryByText(/не открыт|закрыт/i)).toBeNull();
+  expect(screen.getByText("Сменить тариф")).toBeTruthy();
+});
+
 it("на странице оплат «Внести вручную» открывает ее форму", async () => {
   const onManualPay = vi.fn();
   open(me("clients", "finance"), {}, { onManualPay });
@@ -107,6 +164,7 @@ it("на странице оплат «Внести вручную» откры�
 
 it.each<[string, Me, PackageKind, object]>([
   ["без «Поступлений»", me("clients", "service_packages"), "paid", {}], ["пробный период", me(...FULL), "trial", {}], ["бесплатно", me(...FULL), "free", {}],
+  ["внутренний проект", me(...FULL), "paid", { client: { internal: true, status: null, status_changed_at: null } }],
 ])("%s: оплаты в окне нет, очередь не читается", async (_, who, kind, over) => {
   const api = open(who, { getClientPackage: vi.fn().mockResolvedValue(view(kind, over)) });
   await screen.findByText("Сменить тариф");

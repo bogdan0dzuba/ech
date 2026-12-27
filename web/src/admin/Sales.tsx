@@ -128,8 +128,13 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
       setState("ready");
     } catch (e) {
       if (generation.current !== current) return;
-      if (denied(e) || (!before && !quiet)) failPage(e);
-      else setActionError(e);
+      if (denied(e)) failPage(e);
+      else if (before || quiet) setActionError(e);
+      else { // обрыв связи или лимит: форма новой заявки и открытая карточка остаются
+        setItems([]);
+        setError(e);
+        setState("error");
+      }
     } finally {
       if (generation.current === current) setMore(false);
     }
@@ -144,6 +149,23 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
     const timer = window.setTimeout(() => setQ(typed.trim()), 350);
     return () => window.clearTimeout(timer);
   }, [typed, q]);
+
+  /** Ответ на запись пришел, когда на экране уже другое (сменили отбор, закрыли карточку): список перечитываем,
+   * неудачу называем. Открытую сейчас карточку не трогаем. e = null: запись прошла. */
+  const latest = useRef(load);
+  latest.current = load;
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  const settle = useCallback((domain: string, e: unknown) => {
+    if (!alive.current) return;
+    if (denied(e)) return failPage(e);
+    if (e !== null) setNotice(`${domain}: ${salesErrorText(e)}`);
+    if (cardId.current) changed.current = true;
+    else void latest.current({ quiet: true });
+  }, [failPage]);
 
   /** true: разобрались здесь, повторять действие нельзя. */
   const reject = useCallback((e: unknown): boolean => {
@@ -214,12 +236,12 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
     try {
       if (!lead.lead_at) throw new ApiRequestError("lead_changed", 409);
       const value = await api.setAuditLeadStatus(lead.id, to, lead.lead_at);
-      if (generation.current !== current) return;
+      if (generation.current !== current) return settle(value.domain, null);
       setItems((old) => old.map((l) => (l.id === value.id ? value : l)));
       setNotice(`${value.domain}: ${to === "in_work" ? "в работе у вас" : "обработана"}.`);
       void load({ quiet: true });
     } catch (e) {
-      if (generation.current !== current) return;
+      if (generation.current !== current) return settle(lead.domain, e);
       // Пока ждали ответ, открыли другую заявку: ее карточку и набранный в ней текст не трогаем
       if (!denied(e) && cardId.current) changed.current = true;
       else if (e instanceof ApiRequestError && e.code === "bad_transition") {
@@ -251,7 +273,7 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
   if (state === "error" && isAdminOnly(error)) return <AdminOnlyNotice />;
   if (state === "error" && isSectionClosed(error)) return <SectionClosedNotice />;
   if (card && index) return (
-    <SaleCard key={card.id} lead={card} index={index} toResult={toResult} guard={guard} onLead={patchCard} onRejected={reject}
+    <SaleCard key={card.id} lead={card} index={index} toResult={toResult} guard={guard} onLead={patchCard} onRejected={reject} onLate={settle}
       onBack={() => setLeadParam(null)} onErased={() => {
         changed.current = false;
         setCard(null);

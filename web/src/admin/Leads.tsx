@@ -214,7 +214,7 @@ export default function Leads({ siteAudit = false }: { siteAudit?: boolean }) {
   async function download(l: AuditLead) {
     const file = await act(l, (at) => api.getAuditLeadPdf(l.id, at));
     if (file) {
-      saveBlob(file, `echo-ai-audit-${l.domain.replace(/[^a-z0-9.-]/gi, "_")}.pdf`);
+      saveBlob(file, `echo-ai-audit-${l.domain.replace(/[^\p{L}\p{N}.-]/gu, "_")}.pdf`);
       setNotice(`Скачивание отчета для ${l.domain} началось. Отправьте файл вручную согласованным способом.`);
     }
   }

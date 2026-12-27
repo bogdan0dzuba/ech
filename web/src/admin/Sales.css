@@ -26,6 +26,7 @@
 .sale-excerpt { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .sale-end { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .sale-end .badge { height: auto; min-height: 24px; white-space: normal; }
+.sales-list .sale-end > .btn { margin-left: auto; }
 .sales-list .sale-line { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) 110px minmax(0, 1.5fr) minmax(0, 1.2fr); align-items: center; gap: 10px 20px; }
 .sales-list .sale-who { display: grid; }
 @media (max-width: 1100px) {

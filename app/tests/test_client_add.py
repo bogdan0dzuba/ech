@@ -236,6 +236,24 @@ def test_hidden_project_is_not_revealed(olga, boss, db):  # noqa: F811
     assert r.json()["error"] == "client_exists"
 
 
+def test_same_site_is_named_before_the_form_is_sent(olga, boss, hire, db):  # noqa: F811
+    """Подсказка видит то же, что отправка: свое и чужое, но не скрытое и не удаленное. Без раздела «Клиенты» закрыта."""
+    def ask(who, site="https://www.new.example/shop"):
+        r = who.get(URL + "/exists", params={"site": site})
+        assert r.status_code == 200
+        return r.json()["client_id"]
+    assert ask(olga) is None and ask(olga, "не адрес") is None
+    cid = project(db, uid(db, "olga"), "https://new.example")
+    assert ask(olga) == str(cid)
+    db.get(Client, cid).hidden = True
+    db.commit()
+    assert ask(olga) is None and ask(boss) == str(cid)
+    db.get(Client, cid).status = "deleted"
+    db.commit()
+    assert ask(boss) is None
+    assert hire("petr", sections=("receipts",)).get(URL + "/exists", params={"site": "new.example"}).status_code == 403
+
+
 def test_owner_of_a_hidden_project_cannot_lead_the_same_site_twice(olga, boss, db):  # noqa: F811
     """Известный предел решения: второй такой же сайт этому ведущему не завести, карточка и ее номер не названы."""
     top = db.scalar(select(AppUser.id).where(AppUser.platform_role == "super_admin"))

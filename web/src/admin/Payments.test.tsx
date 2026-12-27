@@ -6,7 +6,8 @@ import { normalizeClientPayment, normalizeFinClients } from "../api/client";
 import { ApiRequestError, type Api, type ClientPayment, type FinanceStatus, type FinClient, type FinClientCard } from "../api/types";
 import FinanceMore from "./FinanceMore";
 import { BusinessFinance } from "./BusinessFinance";
-import FinanceClients, { payBadge } from "./FinanceClients";
+import FinanceClients from "./FinanceClients";
+import { payBadge } from "./paymentsModel";
 import Payments, { Reconciliation } from "./Payments";
 
 vi.mock("./ServicePackage", () => ({ default: ({ onClose }: { onClose: () => void }) => <button onClick={onClose}>Закрыть</button> }));

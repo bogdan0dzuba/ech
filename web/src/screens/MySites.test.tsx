@@ -500,7 +500,8 @@ describe("Мои сайты", () => {
     const plans = [{ id: "s", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: null, active: true }];
     const none = normalizePackageView({ plans });
     const assignClientPackage = vi.fn().mockResolvedValue(normalizePackageView({ plans, ends_on: pack.ends_on, package: { id: "k", title: "Старт", articles_per_month: 10, term_months: 3, started_on: pack.started_on, opening_balance: 0, closed: false, closed_reason: null, plan_id: "s" } }));
-    mount({ ...api, getClientPackage: vi.fn().mockResolvedValue(none), assignClientPackage } as unknown as Partial<Api>, "/admin/clients");
+    const pay = { getReceipts: vi.fn().mockRejectedValue(new ApiRequestError("account_not_chosen", 409)), getPaymentClient: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)) };
+    mount({ ...api, ...pay, getClientPackage: vi.fn().mockResolvedValue(none), assignClientPackage } as unknown as Partial<Api>, "/admin/clients");
     const names = () => screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"));
     const row = await screen.findByRole("article", { name: "Сайт shared.ru" });
     // оба места строки открывают одно окно, а не уводят в карточку

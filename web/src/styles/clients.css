@@ -60,6 +60,7 @@ table.t.tf-table td, table.t.tf-table th { vertical-align: middle; }
 :is(.site-plan, .cl-plan) > .card.pkg { padding: 0; border: 0; background: none; box-shadow: none; }
 .pkg .pkg-close { margin-left: auto; }
 .pkg-now { gap: 4px; }
+.v10-shell .pkg-pay .list { margin: 0; }
 .pkg-plans { display: grid; min-width: 0; margin: 0; padding: 0; border: 0; }
 .pkg-plans legend { padding: 0 0 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .pkg-plan { display: grid; grid-template-columns: 18px minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr); gap: 4px 12px; align-items: center; min-height: 48px; padding: 8px 12px; border: 1px solid var(--line); background: var(--surface); font-size: 14px; cursor: pointer; overflow-wrap: anywhere; }

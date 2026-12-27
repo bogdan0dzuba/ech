@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError } from "../api/types";
+import { ApiRequestError, type Me } from "../api/types";
 import { useMe, useSessionOptional } from "../auth/session";
 import { canSetPlan, hasSection } from "../roles";
 import { Banner, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
@@ -19,6 +19,8 @@ export const RECEIPTS_PATH = "/admin/finance/receipts";
 const MAX_MONTHS = 36;
 /** Сколько поступлений стоит над списком оплат, остальные на своем экране. */
 const BRIEF = 3;
+/** «Поступления» открыты: видно, чей платеж, и можно отметить оплату. */
+export const seesReceipts = (me: Me) => hasSection(me, "receipts") || hasSection(me, "finance");
 const span = (p: { period_from: string; period_to: string }) => `${fmtDay(p.period_from)} – ${fmtDay(p.period_to)}`;
 const site = (url: string | null) => (url ? url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "") : "без сайта");
 
@@ -48,19 +50,30 @@ function changedText(e: unknown): string | null {
   return null;
 }
 
-/** loading: свежей очереди еще нет, период в форме мог устареть.
- * refused: отказ, после которого форма осталась. Он живет снаружи: ответ мог прийти, когда открыли другой платеж. */
-interface FormProps { item: ReceiptItem; queue: ReceiptQueue; loading: boolean; onDone: (r: ReceiptAssigned) => void; onStale: (text: string) => void; refused: string | null; onRefused: (text: string | null) => void; onCancel: () => void }
+const hintText = (item: ReceiptItem, c: ReceiptClient) =>
+  item.suggestion?.by === "site" ? `Адрес ${site(c.site_url)} указан в назначении платежа.` : `Этот плательщик уже платил за «${c.name}».`;
 
-function AssignForm({ item, queue, loading, onDone, onStale, refused, onRefused, onCancel }: FormProps) {
+/** loading: свежей очереди еще нет, период в форме мог устареть.
+ * only: окно тарифа одного клиента, выбирать его не нужно.
+ * refused: отказ, после которого форма осталась. Он живет снаружи: ответ мог прийти, когда открыли другой платеж. */
+interface FormProps { only?: string; item: ReceiptItem; queue: ReceiptQueue; loading: boolean; onDone: (r: ReceiptAssigned) => void; onStale: (text: string) => void; refused: string | null; onRefused: (text: string | null) => void; onCancel: () => void }
+
+function AssignForm({ only, item, queue, loading, onDone, onStale, refused, onRefused, onCancel }: FormProps) {
   const api = useApi(), session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
   const addsClients = !!me && hasSection(me, "clients");
-  const start = queue.clients.find((c) => c.id === item.suggestion?.client_id);
-  const period = (from: string) => ({ from, to: plusMonthsMinusDay(from, 1) ?? from });
+  const uid = useId();
+  const hinted = queue.clients.find((c) => c.id === item.suggestion?.client_id);
+  const start = only ? queue.clients.find((c) => c.id === only) : hinted;
+  // В окне тарифа пришло ровно за несколько месяцев по цене тарифа: столько и предлагаем, решает человек
+  const covers = (c?: ReceiptClient) => {
+    const n = only && c?.price_minor && item.currency === "RUB" ? item.amount_minor / c.price_minor : 1;
+    return Number.isInteger(n) && n >= 1 && n <= MAX_MONTHS ? n : 1;
+  };
+  const period = (from: string, n = 1) => ({ from, to: plusMonthsMinusDay(from, n) ?? from });
   const [clientId, setClientId] = useState(start?.id ?? "");
-  const [dates, setDates] = useState(period(start?.next_from ?? queue.today));
-  const [months, setMonths] = useState("1");
+  const [dates, setDates] = useState(period(start?.next_from ?? queue.today, covers(start)));
+  const [months, setMonths] = useState(String(covers(start)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [overlaps, setOverlaps] = useState<ReceiptOverlap[]>([]);
@@ -77,8 +90,9 @@ function AssignForm({ item, queue, loading, onDone, onStale, refused, onRefused,
     reset();
     setTyped(false);
     setClientId(id);
-    setMonths("1");
-    setDates(period(queue.clients.find((c) => c.id === id)?.next_from ?? queue.today));
+    const next = queue.clients.find((c) => c.id === id);
+    setMonths(String(covers(next)));
+    setDates(period(next?.next_from ?? queue.today, covers(next)));
   };
   // пока форма открыта, сменили тариф или отметили другую оплату: прежний период уже не тот
   const basis = (c?: ReceiptClient) => c && `${c.terms} ${c.next_from}`;
@@ -144,30 +158,33 @@ function AssignForm({ item, queue, loading, onDone, onStale, refused, onRefused,
 
   return (
     <form className="stack fin-receipt-form" aria-label={`Чей это платеж: ${item.payer || "без имени"}`} onSubmit={(e) => { e.preventDefault(); void submit({ period_from: from, period_to: to }); }}>
-      <div className="field">
-        <label htmlFor="rc-client">Клиент</label>
-        <select id="rc-client" className="input" value={clientId} disabled={busy} onChange={(e) => choose(e.target.value)}>
+      {only ? <>
+        {hinted && hinted.id !== only && <Banner kind="warn">Похоже, это платеж другого клиента: «{hinted.name}». Проверьте, прежде чем отмечать.</Banner>}
+        <span className="hint">{!client ? "Этому клиенту больше нельзя отметить оплату." : hinted?.id === only ? hintText(item, hinted) : !hinted && "Чей это платеж, по выписке не видно. Проверьте плательщика и назначение."}</span>
+      </> : <div className="field">
+        <label htmlFor={`${uid}-client`}>Клиент</label>
+        <select id={`${uid}-client`} className="input" value={clientId} disabled={busy} onChange={(e) => choose(e.target.value)}>
           <option value="">Выберите клиента</option>
           {queue.clients.map((c) => <option key={c.id} value={c.id}>{c.name} · {site(c.site_url)}</option>)}
         </select>
         <span className="hint">
           {clientId && !client ? "Этого клиента больше нельзя выбрать. Укажите другого." : !start ? "Однозначного совпадения нет. Выберите клиента." : clientId !== start.id ? "Клиент выбран вручную. Проверьте период."
-            : item.suggestion?.by === "site" ? `Адрес ${site(start.site_url)} указан в назначении платежа.` : `Этот плательщик уже платил за «${start.name}».`}
+            : hintText(item, start)}
         </span>
         {addsClients && !clientId && <span className="small muted">Клиента нет в списке? {canSetPlan(me!) ? <Link to={`/admin/clients?add=1&receipt=${encodeURIComponent(item.id)}`}>Добавьте клиента с этой оплатой</Link> : <><Link to="/admin/clients?add=1">Добавьте клиента</Link> и вернитесь: платеж подождет здесь.</>}</span>}
-      </div>
+      </div>}
       {client && (waits ? (
         <div className="field">
-          <label htmlFor="rc-months">Оплачено месяцев</label>
-          <input id="rc-months" className="input" inputMode="numeric" value={months} maxLength={2} disabled={busy} onChange={(e) => { reset(); setTyped(true); setMonths(e.target.value.trim()); }} />
+          <label htmlFor={`${uid}-months`}>Оплачено месяцев</label>
+          <input id={`${uid}-months`} className="input" inputMode="numeric" value={months} maxLength={2} disabled={busy} onChange={(e) => { reset(); setTyped(true); setMonths(e.target.value.trim()); }} />
           <span className="hint">Срок начнется с первой опубликованной статьи. Предоплата его не запускает.</span>
           {bad && <span className="xs crit">Число месяцев от 1 до {MAX_MONTHS}.</span>}
         </div>
       ) : (
         <>
           <div className="fin-receipt-dates">
-            <div className="field"><label htmlFor="rc-from">Оплачено с</label><input id="rc-from" className="input" type="date" value={dates.from} disabled={busy} onChange={(e) => setPeriod({ from: e.target.value })} /></div>
-            <div className="field"><label htmlFor="rc-to">По</label><input id="rc-to" className="input" type="date" value={dates.to} disabled={busy} onChange={(e) => setPeriod({ to: e.target.value })} /></div>
+            <div className="field"><label htmlFor={`${uid}-from`}>Оплачено с</label><input id={`${uid}-from`} className="input" type="date" value={dates.from} disabled={busy} onChange={(e) => setPeriod({ from: e.target.value })} /></div>
+            <div className="field"><label htmlFor={`${uid}-to`}>По</label><input id={`${uid}-to`} className="input" type="date" value={dates.to} disabled={busy} onChange={(e) => setPeriod({ to: e.target.value })} /></div>
           </div>
           <span className="row">
             <span className="xs muted">Период на</span>
@@ -203,7 +220,7 @@ function AssignForm({ item, queue, loading, onDone, onStale, refused, onRefused,
       )}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
-        <button type="submit" className="btn primary" disabled={busy || loading || !client || bad || similar === "found" || entered === "found" || blocked}>{busy ? "Сохраняем…" : "Привязать и отметить оплату"}</button>
+        <button type="submit" className="btn primary" disabled={busy || loading || !client || bad || similar === "found" || entered === "found" || blocked}>{busy ? "Сохраняем…" : only ? "Отметить оплату" : "Привязать и отметить оплату"}</button>
         <button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>Отмена</button>
       </span>
       <span className="xs muted">Отменить привязку может только владелец.</span>
@@ -270,12 +287,15 @@ function Recent({ first, more, onUndone }: { first: ReceiptLinked[]; more: boole
 }
 
 /** brief: карточка над списком «Оплат». onChanged: оплата отмечена, список под карточкой пора перечитать.
+ * settled: клиент уже оплачен, чужие платежи без спроса не показываем.
+ * only: то же в окне тарифа одного клиента: его платежи первыми, клиента не спрашиваем.
  * version: сменился, значит, у клиента поменяли тариф, а с ним цену и период в форме. */
-export default function Receipts({ brief = false, version = 0, onChanged }: { brief?: boolean; version?: number; onChanged?: () => void }) {
+export default function Receipts({ brief = false, only, settled = false, version = 0, onChanged }: { brief?: boolean; only?: string; settled?: boolean; version?: number | string; onChanged?: () => void }) {
   const api = useApi();
   const q = useAsync(() => api.getReceipts(), [api, version]);
   const [last, setLast] = useState<ReceiptQueue | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => { if (q.status === "ready") setLast(q.data); }, [q]);
   const d = q.status === "ready" ? q.data : last;
@@ -305,7 +325,7 @@ export default function Receipts({ brief = false, version = 0, onChanged }: { br
   if (q.status === "error") {
     if (q.error instanceof ApiRequestError && q.error.code === "account_not_chosen")
       return <AccountNotChosen>Поступления показываем только по одному счету.</AccountNotChosen>;
-    if (brief && (isAdminOnly(q.error) || isSectionClosed(q.error))) return null; // об этом говорит список под карточкой
+    if ((brief || only) && (isAdminOnly(q.error) || isSectionClosed(q.error))) return null; // об этом говорит список под карточкой
     if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(q.error)) return <SectionClosedNotice />;
     if (!open || !last) return (
@@ -316,30 +336,53 @@ export default function Receipts({ brief = false, version = 0, onChanged }: { br
       </div>
     );
   }
-  if (!d) return <LoadingBlock rows={brief ? 1 : 3} label="Загружаем поступления" />;
+  if (!d) return <LoadingBlock rows={brief || only ? 1 : 3} label="Загружаем поступления" />;
   // Начатая форма остается на месте: и когда строка ушла из первых, и когда список не перечитался (очередь перечитывают и без спроса, после смены тарифа)
-  const items = brief ? d.items.filter((x, i) => i < BRIEF || x.id === open) : d.items;
+  const own = d.items.filter((x) => only && x.suggestion?.client_id === only);
+  const queued = only ? [...own, ...d.items.filter((x) => !x.suggestion), ...d.items.filter((x) => x.suggestion && x.suggestion.client_id !== only)] : d.items;
+  const few = own.length || (settled ? 0 : BRIEF);
+  const items = brief || (only && !all) ? queued.filter((x, i) => i < few || x.id === open) : queued;
+  const whose = (x: ReceiptItem) => x.suggestion && (x.suggestion.client_id === only ? "Похоже, от этого клиента" : `Похоже, от «${d.clients.find((c) => c.id === x.suggestion?.client_id)?.name ?? "другого клиента"}»`);
+  const messages = <>
+    {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
+    {elsewhere}
+    {q.status === "error" && <ErrorState title="Не удалось обновить поступления" hint="Начатое на месте. Список может быть старым." onRetry={q.retry} />}
+    {gone && <div role="status"><Banner kind="info">Платежа, который вы открыли, в списке больше нет: его привязали, разметили или вытеснили новые.</Banner></div>}
+  </>;
+  const failedRead = d.read_failed && <Banner kind="warn">Последнее чтение выписки не удалось: новых поступлений здесь может не быть.</Banner>;
+  const list = (
+    <ul className="list fin-link-list">
+      {items.map((x) => (
+        <li key={x.id} className="fin-link">
+          <span className="fin-more-text"><b>{x.payer || "Плательщик не указан"}, {fmtMoney(x.amount_minor, x.currency)}</b><span className="small muted">{fmtDay(x.day)}{x.purpose && `, ${x.purpose}`}</span>{only && x.suggestion && <span className="small">{whose(x)}</span>}</span>
+          {open !== x.id && <button type="button" className={`btn sm${only && own.includes(x) ? " primary" : ""}`} aria-label={`${only ? "Отметить оплату" : "Указать клиента"}: ${x.payer || "без имени"}, ${fmtDay(x.day)}`} onClick={() => { setNotice(null); setRefusal(null); setOpen(x.id); }}>{only ? "Отметить оплату" : "Указать клиента"}</button>}
+          {open === x.id && <AssignForm only={only} item={x} queue={d} loading={q.status === "loading" || d === outdated} onCancel={() => { setRefusal(null); setOpen(null); }} onStale={(text) => refresh(text, x.id)} refused={refusal?.item.id === x.id ? refusal.text : null} onRefused={(text) => refuse(x, text)} onDone={(r) => refresh(`Оплата отмечена: ${r.client_name}, ${span(r)}.`, x.id)} />}
+        </li>
+      ))}
+    </ul>
+  );
+  if (only) return (
+    <div className="stack">
+      {messages}
+      {failedRead}
+      {d.items.length === 0 ? <p className="small muted">{d.read_at ? "Платежей без клиента на счете нет. Новый появится здесь сам, когда придет." : "Выписка по счету еще не прочитана. Платежи появятся после первого чтения."}</p>
+        : !open && !d.clients.some((c) => c.id === only) ? <p className="small muted">Платежи со счета этому сайту не отмечаем: он тестовый, внутренний или в архиве.</p>
+          : <>
+            {items.length > 0 && <p className="small muted">{own.length > 0 ? "Платеж с расчетного счета нашелся:" : "Выберите платеж с расчетного счета:"}</p>}
+            {items.length > 0 && list}
+            {items.length < queued.length && <div><button type="button" className="btn ghost sm" onClick={() => setAll(true)}>{items.length > 0 ? "Другие платежи" : "Платежи без клиента"}: {queued.length - items.length}</button></div>}
+            {d.total > d.items.length && <p className="small muted">Здесь последние {d.items.length} платежей из {d.total}.</p>}
+          </>}
+    </div>
+  );
   return (
     <div className="stack-lg">
       {!brief && <PageHead title="Поступления без клиента" />}
-      {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
-      {elsewhere}
-      {q.status === "error" && <ErrorState title="Не удалось обновить поступления" hint="Начатое на месте. Список может быть старым." onRetry={q.retry} />}
-      {gone && <div role="status"><Banner kind="info">Платежа, который вы открыли, в списке больше нет: его привязали, разметили или вытеснили новые.</Banner></div>}
+      {messages}
       <section className="card">
         <div className="panel-title"><h2>{brief ? "Поступления" : "Чей это платеж?"}</h2>{brief ? <Link className="small" to={RECEIPTS_PATH}>{d.total > items.length ? `Все без клиента: ${d.total}` : "Все поступления"}</Link> : <span className="small muted">Счет {d.account}</span>}</div>
-        {d.read_failed && <Banner kind="warn">Последнее чтение выписки не удалось: новых поступлений здесь может не быть.</Banner>}
-        {d.items.length === 0 ? <p className="muted">{d.read_at ? "Все поступления привязаны к клиентам." : "Выписка по счету еще не прочитана. Поступления появятся после первого чтения."}</p> : (
-          <ul className="list fin-link-list">
-            {items.map((x) => (
-              <li key={x.id} className="fin-link">
-                <span className="fin-more-text"><b>{x.payer || "Плательщик не указан"}, {fmtMoney(x.amount_minor, x.currency)}</b><span className="small muted">{fmtDay(x.day)}{x.purpose && `, ${x.purpose}`}</span></span>
-                {open !== x.id && <button type="button" className="btn sm" aria-label={`Указать клиента: ${x.payer || "без имени"}, ${fmtDay(x.day)}`} onClick={() => { setNotice(null); setRefusal(null); setOpen(x.id); }}>Указать клиента</button>}
-                {open === x.id && <AssignForm item={x} queue={d} loading={q.status === "loading" || d === outdated} onCancel={() => { setRefusal(null); setOpen(null); }} onStale={(text) => refresh(text, x.id)} refused={refusal?.item.id === x.id ? refusal.text : null} onRefused={(text) => refuse(x, text)} onDone={(r) => refresh(`Оплата отмечена: ${r.client_name}, ${span(r)}.`, x.id)} />}
-              </li>
-            ))}
-          </ul>
-        )}
+        {failedRead}
+        {d.items.length === 0 ? <p className="muted">{d.read_at ? "Все поступления привязаны к клиентам." : "Выписка по счету еще не прочитана. Поступления появятся после первого чтения."}</p> : list}
         {!brief && d.read_at && <p className="small muted">Выписка прочитана {fmtDateTime(d.read_at)}.</p>}
         {!brief && d.total > d.items.length && <p className="small muted">Показаны последние {d.items.length} из {d.total}.</p>}
       </section>
@@ -352,7 +395,7 @@ export default function Receipts({ brief = false, version = 0, onChanged }: { br
  * null: не загрузилось. "no_account": счет Echo AI не выбран, это не сбой (решение 1696, п. 5). */
 export function useReceiptsWaiting(): ReceiptsWaiting | "no_account" | null | undefined {
   const api = useApi(), me = useMe();
-  const may = hasSection(me, "receipts") || hasSection(me, "finance");
+  const may = seesReceipts(me);
   const q = useAsync(() => (may ? api.getReceiptsWaiting() : Promise.resolve(undefined)), [api, may]);
   if (q.status === "error") return q.error instanceof ApiRequestError && q.error.code === "account_not_chosen" ? "no_account" : null;
   return q.status === "ready" ? q.data : undefined;

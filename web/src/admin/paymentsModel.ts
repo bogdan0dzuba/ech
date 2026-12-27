@@ -1,6 +1,6 @@
 // Логика экрана «Оплаты клиентов» (Issue #93): разбор суммы в копейки без дробных чисел, форматы, тексты.
 // Без React и сети. Решает всегда сервер: здесь только удобство и честные подписи («нет данных», а не ноль).
-import { ApiRequestError, type ClientPayment, type ClientStatus, type FinCommerce, type FinClientCard, type FinCommerceSummary, type PaymentState } from "../api/types";
+import { ApiRequestError, type ClientPayment, type ClientStatus, type FinCommerce, type FinClient, type FinClientCard, type FinCommerceSummary, type PaymentState } from "../api/types";
 import { plural } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeysModel";
 
@@ -210,4 +210,19 @@ export function commerceSummaryText(s: FinCommerceSummary | null): string | null
   if (s.price_missing) parts.push(`цена не задана: ${s.price_missing}`);
   if (s.internal) parts.push(`внутренних проектов вне расчета: ${s.internal}`);
   return `${parts.join(", ")}. Поступления учитываются отдельно по выпискам.`;
+}
+
+/** Одна метка оплаты. Без тарифа или без ответа по договору говорит сам оплаченный период. */
+export function payBadge(c: Pick<FinClient, "payment" | "commerce">): { label: string; tone?: "ok" | "warn" | "crit"; note?: string } {
+  const f = c.commerce;
+  if (!f || f.finance_status === "no_tariff") {
+    return c.payment.state === "no_data" ? { label: f ? "Оплат нет" : "Нет данных" } : stateText(c.payment, f);
+  }
+  const t = financeText(f);
+  // доступ к новому домену не выдан, но деньги уже пришли: оплаченный период не теряем
+  if (f.finance_status === "unissued") return { ...t, note: c.payment.state === "no_data" ? undefined : stateText(c.payment, f).label };
+  const due = f.finance_status === "overdue" || f.finance_status === "awaiting_payment" ? f.next_payment_on : null;
+  // внесенный период, который не закрывает первый день договора, остается виден: деньги пришли
+  const got = f.finance_status !== "paid" && f.finance_status !== "expiring" && c.payment.state === "paid" ? stateText(c.payment, f).label : null;
+  return { label: t.label, tone: t.tone, note: t.beyond ?? ([due && `Платеж с ${fmtDay(due)}`, got].filter(Boolean).join(". ") || undefined) };
 }

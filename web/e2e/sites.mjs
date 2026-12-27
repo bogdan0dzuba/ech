@@ -282,6 +282,17 @@ export const siteScenarios = {
     check(new URL(page.url()).pathname === "/admin/clients", "назначение не уводит со списка");
     await noOverflow("тариф назначен");
     await shot("02-assigned");
+    // оплата тут же: платеж со счета, период по цене тарифа, без перехода в «Финансы» (решение __PR__)
+    const paid = panel.getByRole("region", { name: "Оплата" });
+    await paid.getByRole("button", { name: /^Отметить оплату: ООО «Демо Сад»/ }).click();
+    await noOverflow("оплата в окне тарифа");
+    await noYo("оплата в окне тарифа");
+    await paid.getByRole("button", { name: "Отметить оплату", exact: true }).click();
+    await paid.getByText(/^Оплата отмечена:/).waitFor();
+    await paid.getByText(/^Оплачено до/).waitFor();
+    check(new URL(page.url()).pathname === "/admin/clients", "оплата не уводит со списка");
+    await noOverflow("оплата отмечена");
+    await shot("02-paid");
     // «Продлить» в строке открывает то же окно сразу с продлением
     const kofe = card(page, "kofe.example");
     await kofe.getByRole("button", { name: "Продлить" }).click();

@@ -99,7 +99,7 @@ describe("Тариф клиента (админка)", () => {
     await userEvent.type(date, "2026-12-01");
     await userEvent.click(screen.getByRole("button", { name: "Назначить" }));
     expect(api.assignClientPackage).toHaveBeenCalledWith("c1", { plan_id: "p1", started_on: "2026-12-01", carry_over: true, kind: "paid" });
-    expect(await screen.findByText(/Тариф назначен\. Оплату отметьте/)).toBeTruthy();
+    expect(await screen.findByText(/Тариф назначен\. Оплату отметит/)).toBeTruthy();
     expect(screen.getByText(/Перенесено при назначении: 4/)).toBeTruthy();
     expect(screen.getByText(/, срок до /).textContent).toMatch(/мес\. Начало/); // одна точка, а не «мес.. Начало»
     expect(screen.getByText(/Старый: 5 в месяц, 1 мес\., начало .*заменен другим/)).toBeTruthy();

@@ -2,12 +2,14 @@ import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useSessionOptional } from "../auth/session";
-import { canEditTariffs, hasSection } from "../roles";
+import { canEditTariffs } from "../roles";
 import { ApiRequestError, type AssignPackageBody, type PackageEvent, type PackageKind, type PackageView, type PendingActivation, type ServicePlan } from "../api/types";
 import { PackageMonths } from "../screens/PackageCard";
 import { awaitsText, PACKAGE_ERROR_TEXT, planLabel, remainingText } from "../screens/packageText";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, plural, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeysModel";
+import ClientPayment from "./ClientPayment";
+import { seesReceipts } from "./Receipts";
 import "../styles/clients.css";
 
 export function packageErrorText(e: unknown): string {
@@ -85,14 +87,16 @@ const Fold = ({ title, open, children }: { title: string; open?: boolean; childr
 
 /** Тариф одного клиента (Issue #601, решение 945), одно окно для «Моих сайтов», карточки клиента и «Финансов»: сверху что
  * назначено, ниже тарифы строками и одна кнопка. Пробный период, свои цена и срок, продление, пауза и история свернуты.
- * Открывает roles.canSetPlan; назначение оплату не подтверждает. onChanged: на сервере что-то изменилось, окно остается открытым. */
-export default function ServicePackagePanel({ clientId, name, onClose, onChanged }: { clientId: string; name: string; onClose: () => void; onChanged?: () => void }) {
+ * Открывает roles.canSetPlan; назначение оплату не подтверждает, ее отмечают в этом же окне
+ * по поступлению (решение __PR__). onChanged: на сервере что-то изменилось, окно остается открытым. onManualPay: форма оплаты есть на самой странице. */
+export default function ServicePackagePanel({ clientId, name, onClose, onChanged, onManualPay }: { clientId: string; name: string; onClose: () => void; onChanged?: () => void; onManualPay?: () => void }) {
   const titleId = useId();
   const api = useApi();
   // Без сеанса (отдельный показ) ничего не скрываем
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
-  const payHint = me === null || hasSection(me, "finance") ? "Оплату отметьте в «Финансы» → «Оплаты»." : "Оплату отметит сотрудник с доступом к финансам.";
+  const canPay = me !== null && seesReceipts(me);
+  const payHint = (now: PackageView) => now.package?.kind === "trial" || now.package?.kind === "free" ? "Оплата не нужна." : canPay ? "Оплата ниже, в этом же окне." : "Оплату отметит сотрудник с доступом к финансам.";
   // отметку «Внутренний проект» сервер разрешает только суперадмину
   const owner = me === null || me.platform_role === "super_admin";
   const q = useAsync(() => api.getClientPackage(clientId), [api, clientId]);
@@ -138,14 +142,14 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   const carried = !pkg ? 0 : pkg.awaits_first_article ? pkg.opening_balance : gift ? Math.min(rest, pkg.opening_balance) : rest;
   const left = daysLeft(pkg?.ends_on ?? v.ends_on);
 
-  async function run(fn: () => Promise<PackageView>, ok: string) {
+  async function run(fn: () => Promise<PackageView>, ok: string | ((now: PackageView) => string)) {
     setBusy(true);
     setError(null);
     setDone(null);
     try {
       const out = await fn();
       setView(out);
-      setDone(ok);
+      setDone(typeof ok === "string" ? ok : ok(out));
       onChanged?.();
       // История вторична: ее сбой не выдает сделанное за отказ
       if (history) setHistory(await api.getClientPackageChanges(clientId).catch(() => null));
@@ -204,7 +208,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
   function assign() {
     const b = body();
     if (typeof b === "string") return setError(b);
-    void run(() => checked(() => api.assignClientPackage(clientId, b), true), `Тариф назначен. ${payHint}`).then((out) => {
+    void run(() => checked(() => api.assignClientPackage(clientId, b), true), (now) => `Тариф назначен. ${payHint(now)}`).then((out) => {
       setAsk(null);
       if (out) setNote(""); // условия прежнего тарифа в следующий не переходят
     });
@@ -337,8 +341,11 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
           </p>
         </div>
       ) : v.pending_activation ? (
-        <PendingActivationBlock p={v.pending_activation} internal={internal} busy={busy} onActivate={() => void run(() => api.activateClientPackage(clientId), `Тариф активирован с сегодняшнего дня. ${payHint}`)} />
+        <PendingActivationBlock p={v.pending_activation} internal={internal} busy={busy} onActivate={() => void run(() => api.activateClientPackage(clientId), (now) => `Тариф активирован с сегодняшнего дня. ${payHint(now)}`)} />
       ) : null}
+      {canPay && pkg && (pkg.kind ?? "paid") === "paid" && !internal && (
+        <ClientPayment clientId={clientId} version={[pkg.id, pkg.started_on, pkg.ends_on, pkg.price_minor, pkg.awaits_first_article].join()} onPaid={() => { setDone(null); onChanged?.(); }} onManual={onManualPay} />
+      )}
       {pkg ? <Fold title="Сменить тариф">{choice}</Fold> : choice}
       {pkg && (
         <Fold title="Продлить или снять" open={(left !== null && left < 14) || undefined}>
@@ -440,7 +447,7 @@ export default function ServicePackagePanel({ clientId, name, onClose, onChanged
           </ul>
         )}
       </Fold>
-      <p className="xs muted">Назначение не отмечает оплату. {payHint} Клиент цену не видит.</p>
+      <p className="xs muted">{!canPay ? "Назначение не отмечает оплату. Оплату отметит сотрудник с доступом к финансам. " : !pkg && "Оплату отметите здесь же, когда назначите тариф. "}Клиент цену не видит.</p>
     </section>
   );
 }

@@ -11,9 +11,9 @@ import { REAUTH_TEXT } from "./totpModel";
 import { useSessionOptional } from "../auth/session";
 import { hasSection } from "../roles";
 import { isSiteName } from "../domain";
-import { hostOf, payBadge, TariffLine, UpgradeNote } from "./FinanceClients";
+import { hostOf, TariffLine, UpgradeNote } from "./FinanceClients";
 import ServicePackagePanel from "./ServicePackage";
-import { financeText, fmtDay, fmtMoney, LINK_LABEL, nextPeriodFrom, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, STATUS_LABEL, STATUSES } from "./paymentsModel";
+import { financeText, fmtDay, fmtMoney, LINK_LABEL, nextPeriodFrom, overlapping, parseRubles, payBadge, paymentErrorText, plusMonthsMinusDay, STATUS_LABEL, STATUSES } from "./paymentsModel";
 
 // Оплаты одного клиента и сверка (Issue #93, docs/ADMIN.md 4а), список в FinanceClients.tsx: раздел «ДДС и финансы». Оплаты вносятся вручную, платежей и
 // списаний здесь нет. Оплата описывает период и в ДДС не входит: деньги считаются только по операциям выписок.
@@ -332,7 +332,7 @@ function Card() {
         )}
         {!shown && <span className="row"><button className="btn primary" onClick={() => openForm(null)}>Внести оплату</button></span>}
       </section>
-      {tariff && <ServicePackagePanel clientId={c.id} name={c.name} onClose={closeTariff} />}
+      {tariff && <ServicePackagePanel clientId={c.id} name={c.name} onClose={closeTariff} onManualPay={() => openForm(null)} onPaid={closeTariff} />}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {shown && <PaymentForm key={shown.tx?.id ?? "new"} card={c} initial={startForm(c, shown.tx)} onDone={reload} onCancel={close} />}
       {c.candidates.length > 0 && (

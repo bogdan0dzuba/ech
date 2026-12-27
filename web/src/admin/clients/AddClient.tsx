@@ -30,6 +30,16 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
   const [exists, setExists] = useState<string | null>(null);
   const [similar, setSimilar] = useState(false);
   const site = useRef<HTMLInputElement>(null);
+  /** Адрес, о котором спросили последним: ответ о прежнем адресе не показываем. */
+  const asked = useRef("");
+  const check = useCallback(async (raw: string) => {
+    const url = raw.trim();
+    if (!url || asked.current === url) return;
+    asked.current = url;
+    // Это подсказка до отправки: не ответили, решит сама отправка
+    const found = await api.findClientBySite(url).catch(() => null);
+    if (alive.current && asked.current === url && found?.client_id) setExists(found.client_id);
+  }, [api, alive]);
 
   const load = useCallback(async () => {
     try {
@@ -50,13 +60,20 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
     return () => document.removeEventListener("visibilitychange", back);
   }, [load]);
   const ready = !!form && !!draft;
-  useEffect(() => { if (ready) site.current?.focus(); }, [ready]);
+  useEffect(() => {
+    if (!ready) return;
+    site.current?.focus();
+    void check(site.current?.value ?? ""); // адрес мог прийти из заявки
+  }, [ready, check]);
 
   if (!form || !draft) return failed ? <ErrorState title="Форма не загрузилась" hint={failed} onRetry={() => { setFailed(null); void load(); }} /> : <LoadingBlock rows={3} label="Загружаем форму" />;
 
   const set = (next: Partial<ClientDraft>) => {
     setError(null);
-    setExists(null);
+    if ("site" in next) {
+      setExists(null);
+      asked.current = "";
+    }
     if (similar && ("site" in next || "lead" in next || "receipt" in next)) {
       setSimilar(false);
       next = { ...next, otherPayment: false };
@@ -72,8 +89,9 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
     e.preventDefault();
     if (busy || !form || !draft) return;
     const body = clientBody(draft, form);
-    setExists(null);
     if (typeof body === "string") return setError(body);
+    setExists(null);
+    asked.current = "";
     setError(null);
     setBusy(true);
     const movedTo = watchMoves();
@@ -90,6 +108,7 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
       else {
         if (known?.code === "similar_project_payment") setSimilar(true);
         else setError(addErrorText(err));
+        void check(draft.site); // отказали по другой причине, а сайт мог быть занят
         if (known) void load(); // отказ по устаревшим данным: заявка, тариф, платеж и люди нужны свежие
       }
       setBusy(false);
@@ -105,7 +124,7 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
         <div className="cl-add-grid">
           <div className="field">
             <label htmlFor="ca-site">Адрес сайта</label>
-            <input id="ca-site" ref={site} className="input" inputMode="url" autoCapitalize="none" spellCheck={false} maxLength={300} placeholder="company.ru" disabled={busy} value={draft.site} onChange={(e) => set({ site: e.target.value })} />
+            <input id="ca-site" ref={site} className="input" inputMode="url" autoCapitalize="none" spellCheck={false} maxLength={300} placeholder="company.ru" disabled={busy} value={draft.site} onChange={(e) => set({ site: e.target.value })} onBlur={(e) => void check(e.target.value)} />
           </div>
           <div className="field">
             <label htmlFor="ca-company">Компания (необязательно)</label>
@@ -123,6 +142,9 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
             <input id="ca-email" className="input" type="email" maxLength={254} autoComplete="off" disabled={busy} value={draft.email} onChange={(e) => set({ email: e.target.value })} />
           </div>
         </div>
+        {exists !== null && (
+          <div role="status"><Banner kind="warn">Клиент с этим сайтом уже есть, второй раз добавлять не нужно. Тариф и оплату отметьте в его карточке. {exists && <Link className="btn sm" to={`/admin/clients/${encodeURIComponent(exists)}`}>Открыть карточку</Link>}</Banner></div>
+        )}
         <label className="row cl-add-check"><input type="checkbox" checked={draft.invite} disabled={busy} onChange={(e) => set({ invite: e.target.checked })} /> Пригласить клиента в кабинет письмом</label>
         {draft.invite && form.signup_closed && <Banner kind="warn">Регистрация закрыта: новый адрес пригласит только суперадмин. Человеку, у которого уже есть аккаунт в Echo AI, вход откроется сразу.</Banner>}
         <details>
@@ -217,9 +239,6 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
         ) : <p className="hint">Тариф назначит сотрудник, которому открыты тарифы.{receipt && " Платеж останется в «Поступлениях», привяжите его после этого."}</p>}
         {receipt && form.plans && !form.receipts && !hasSection(me, "receipts") && <p className="hint">Поступления вам не открыты: оплату отметит сотрудник, которому они открыты.</p>}
 
-        {exists !== null && (
-          <Banner kind="warn">Клиент с этим сайтом уже есть. {exists && <Link className="btn sm" to={`/admin/clients/${encodeURIComponent(exists)}`}>Открыть карточку</Link>}</Banner>
-        )}
         <div className="row">
           <button type="submit" className="btn primary" disabled={busy || (similar && !draft.otherPayment)}>{busy ? "Добавляем…" : "Добавить клиента"}</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>Отмена</button>

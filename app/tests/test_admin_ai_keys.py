@@ -129,6 +129,7 @@ AUDIT = {("/api/admin/audit", "GET")}  # журнал: раздел «Журна
 CLIENTS = {("/api/admin/clients", "GET"),
            # приглашения клиентов: раздел «clients» (миграция 0083)
            ("/api/admin/client-add", "GET"), ("/api/admin/client-add", "POST"),  # форма нового клиента (Issue #1671)
+           ("/api/admin/client-add/exists", "GET"),  # подсказка в ней: сайт уже есть у клиента
            ("/api/admin/client-invites", "GET"), ("/api/admin/client-invites", "POST"),
            ("/api/admin/client-invites/prepare", "POST"),
            ("/api/admin/client-invites/{invite_id}/resend", "POST"),

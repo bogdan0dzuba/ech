@@ -130,14 +130,25 @@ def client_form(sale: str | None = Query(default=None, max_length=64), admin: Ad
     return reply(out)
 
 
-def _existing(db: Session, url: str) -> UUID | None:
+def _existing(db: Session, url: str, *, lock: bool = True) -> UUID | None:
     """Этот сайт уже есть у кого-то из клиентов. Скрытого проекта сотрудник здесь не найдет и о нем не узнает."""
     host = projects._host(url)
-    db.execute(select(func.pg_advisory_xact_lock(1671, func.hashtext(host))))  # два сотрудника сразу
+    if lock:
+        db.execute(select(func.pg_advisory_xact_lock(1671, func.hashtext(host))))  # два сотрудника сразу
     gone = {cid for cid, state in domain_moves.unissued_ids(db).items() if state == "cancelled"}
     rows = db.execute(select(Site.client_id, Site.url).join(Client, Client.id == Site.client_id)
                       .where(Client.status.is_distinct_from("deleted")).order_by(Client.created_at, Client.id))
     return next((cid for cid, other in rows if cid not in gone and projects._host(other) == host), None)
+
+
+@router.get("/exists", dependencies=[Depends(require_clients)])
+def client_exists(site: str = Query(max_length=300), db: Session = Depends(get_db)):
+    """Подсказка до отправки формы: чья карточка уже с этим сайтом. Адрес с ошибкой назовет сама отправка."""
+    try:
+        found = _existing(db, normalize_site_url(site), lock=False)
+    except ValueError:
+        found = None
+    return reply({"client_id": str(found) if found else None})
 
 
 def _guests(db: Session, body: ClientIn) -> set[UUID]:

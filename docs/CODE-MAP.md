@@ -141,7 +141,7 @@
 Деньги компании: выписки, ДДС, оплаты клиентов, затраты и прибыльность.
 
 - Сервер: `finance/` `finance_routes`
-- Кабинет: `admin/AccountNotChosen*` `admin/Business*` `admin/LeadCredit*` `admin/FinanceView*` `admin/FinanceMore*` `admin/LinkCard*` `admin/Ledger*` `admin/ledger*` `admin/Organizations*` `admin/Payments*` `admin/payments*` `admin/Profitability*` `admin/profitability*` `admin/Receipts*`
+- Кабинет: `admin/AccountNotChosen*` `admin/ClientPayment*` `admin/Business*` `admin/LeadCredit*` `admin/FinanceView*` `admin/FinanceMore*` `admin/LinkCard*` `admin/Ledger*` `admin/ledger*` `admin/Organizations*` `admin/Payments*` `admin/payments*` `admin/Profitability*` `admin/profitability*` `admin/Receipts*`
 - Документы: `ADMIN.md`
 - Тесты сервера: `cd app && pytest -q tests/test_finance_*.py tests/test_payment_monthly_reference.py tests/test_site_costs.py tests/test_lead_credit.py`
-- Тесты кабинета: `cd web && npx vitest run src/admin/AccountNotChosen src/admin/Business src/admin/LeadCredit src/admin/FinanceView src/admin/FinanceMore src/admin/LinkCard src/admin/Ledger src/admin/ledger src/admin/Organizations src/admin/Payments src/admin/payments src/admin/Profitability src/admin/profitability src/admin/Receipts`
+- Тесты кабинета: `cd web && npx vitest run src/admin/AccountNotChosen src/admin/ClientPayment src/admin/Business src/admin/LeadCredit src/admin/FinanceView src/admin/FinanceMore src/admin/LinkCard src/admin/Ledger src/admin/ledger src/admin/Organizations src/admin/Payments src/admin/payments src/admin/Profitability src/admin/profitability src/admin/Receipts`

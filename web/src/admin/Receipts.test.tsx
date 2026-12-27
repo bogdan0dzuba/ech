@@ -55,6 +55,13 @@ describe("Поступления без клиента", () => {
     expect(api.getReceipts).toHaveBeenCalledTimes(2);
   });
 
+  it("кратная цене сумма период здесь не меняет: предложен месяц, как всегда", async () => {
+    const priced = queue({ items: [item("a", { suggestion: { client_id: "c1", by: "site" } })] });
+    await open(me(["finance"]), { getReceipts: vi.fn(async () => ({ ...priced, clients: priced.clients.map((c) => ({ ...c, price_minor: 1_200_000 })) })) });
+    await start("a");
+    expect((screen.getByLabelText("По") as HTMLInputElement).value).toBe("2026-12-31");
+  });
+
   it("без подсказки клиент не выбран; до первой статьи спрашиваем месяцы, а не даты", async () => {
     const api = await open(me(["receipts"]));
     await start("b");

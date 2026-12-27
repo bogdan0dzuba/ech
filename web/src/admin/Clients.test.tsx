@@ -58,6 +58,9 @@ const noDeletions = {
   listClientInvites: vi.fn().mockResolvedValue({ items: [] }),
   listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [] }),
   getClientForm: vi.fn().mockResolvedValue({ me: "u", signup_closed: false, staff: [] }),
+  findClientBySite: vi.fn().mockResolvedValue({ client_id: null }),
+  getReceipts: vi.fn().mockRejectedValue(new ApiRequestError("account_not_chosen", 409)),
+  getPaymentClient: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)),
   getClientOverview: vi.fn(() => new Promise(() => {})),
   sitesOverview: vi.fn().mockResolvedValue([]),
   teamSetting: vi.fn().mockResolvedValue({ project_id: null }),
@@ -405,10 +408,11 @@ describe("Клиенты: добавить клиента", () => {
   });
 
   it("из заявки: ее сайт и ответственный, связь уходит с версией заявки; «Отмена» убирает из адреса и ее", async () => {
-    const addClient = vi.fn().mockResolvedValue(added), getClientForm = form({ sale });
-    const { unmount } = mount({ listClients, getClientForm, addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&sale=s1");
+    const addClient = vi.fn().mockResolvedValue(added), getClientForm = form({ sale }), findClientBySite = vi.fn().mockResolvedValue({ client_id: null });
+    const { unmount } = mount({ listClients, getClientForm, addClient, findClientBySite, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&sale=s1");
     expect(((await screen.findByLabelText("Адрес сайта")) as HTMLInputElement).value).toBe("окна.рф");
     expect(getClientForm).toHaveBeenCalledWith("s1");
+    expect(findClientBySite).toHaveBeenCalledWith("окна.рф"); // адрес из заявки проверен сразу
     expect(value("Кто ведет")).toBe("v");
     send();
     await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "окна.рф", lead_id: "v", invite: false, sale: { id: "s1", expected_lead_at: sale.lead_at, revision: "7" } }));
@@ -490,6 +494,34 @@ describe("Клиенты: добавить клиента", () => {
     mount({ listClients, getClientForm: form({ plans, receipts: receipts.map((r) => ({ ...r, currency: "USD" })) }), me: vi.fn().mockResolvedValue({ ...seller, admin_sections: [...seller.admin_sections, "tariffs"] }) }, "/admin/clients?add=1&receipt=r1");
     expect(await screen.findByRole("link", { name: "Создайте тариф" })).toBeTruthy();
     expect(warn()).toBeNull();
+  });
+
+  it("сайт уже есть у клиента: сказано до отправки, со ссылкой на карточку; другой адрес предупреждение убирает", async () => {
+    const answers: Record<string, string | null> = { "old.example": "b", "new.example": null };
+    let late: (r: { client_id: string }) => void = () => {};
+    const findClientBySite = vi.fn((site: string) => (site === "slow.example" ? new Promise<{ client_id: string | null }>((done) => { late = done; }) : site in answers ? Promise.resolve({ client_id: answers[site] }) : Promise.reject(new ApiRequestError("server_error", 500))));
+    const addClient = vi.fn();
+    mount({ listClients, getClientForm: form({ plans, receipts }), findClientBySite, addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1");
+    const leave = async (site: string) => { await type("Адрес сайта", site); fireEvent.blur(box().getByLabelText("Адрес сайта")); };
+    await leave("old.example");
+    expect((await screen.findByRole("link", { name: "Открыть карточку" })).getAttribute("href")).toBe("/admin/clients/b");
+    await type("Компания (необязательно)", "Другое поле");
+    expect(screen.getByText(/уже есть, второй раз добавлять не нужно/)).toBeTruthy();
+    await leave("slow.example");
+    expect(screen.queryByText(/второй раз добавлять не нужно/)).toBeNull();
+    await leave("new.example");
+    await act(async () => late({ client_id: "z" })); // ответ о прежнем адресе
+    expect(screen.queryByText(/второй раз добавлять не нужно/)).toBeNull();
+    await leave("broken.example"); // подсказка не ответила: форма работает как раньше
+    expect((box().getByRole("button", { name: "Добавить клиента" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(addClient).not.toHaveBeenCalled();
+    // отправка отказала по другой причине: предупреждение о занятом сайте возвращается
+    await leave("old.example");
+    await screen.findByText(/второй раз добавлять не нужно/);
+    addClient.mockRejectedValue(new ApiRequestError("bad_phone", 422));
+    send();
+    expect(await screen.findByText(/^Телефон: цифры/)).toBeTruthy();
+    expect(await screen.findByText(/второй раз добавлять не нужно/)).toBeTruthy();
   });
 
   it("отказ сервера оставляет введенное: сайт уже есть, нужен вход заново, другой такой же платеж", async () => {

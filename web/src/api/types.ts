@@ -4959,6 +4959,8 @@ export interface Api {
   getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile>;
   /** Из чего выбирать в форме нового клиента. sale: форму открыли из этой заявки. */
   getClientForm(sale?: string): Promise<ClientForm>;
+  /** Такой сайт уже есть у клиента: номер его карточки. Скрытого проекта сотрудник здесь не увидит. */
+  findClientBySite(site: string): Promise<{ client_id: string | null }>;
   /** Завести клиента одной записью: отказ ничего не меняет. 409 client_exists: такой сайт уже есть, в data.client_id чей. */
   addClient(input: NewClient): Promise<ClientAdded>;
   /** Контакт для связи по клиенту (решение 949) и кто его привел: переданные поля меняются, null стирает. Раздел clients. */

@@ -4799,6 +4799,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
+    findClientBySite: (site) => must("GET", `/api/admin/client-add/exists?site=${encodeURIComponent(site)}`),
     getClientForm: (sale) => must("GET", `/api/admin/client-add${sale ? `?sale=${encodeURIComponent(sale)}` : ""}`),
     addClient: (input) => must("POST", "/api/admin/client-add", input),
     openClientLogin: async (clientId, email) => clientLogin(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/login`, { email })),

@@ -4510,11 +4510,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getReceipts() {
       needSuper();
+      const known = ["c2", "c4"];
+      const added = Object.keys(demoPackages).filter((id) => !known.includes(id) && demoPackages[id].some((p) => !p.closed && p.kind === "paid")).flatMap((id) => demoClient(id) ?? []);
       const open = demoReceipts.filter((x) => !x.bound);
       return { account: "ECHO AI, …4821", today: DEMO_TODAY, read_at: DEMO_TODAY + "T12:00:00+03:00", read_failed: false, total: open.length, items: open.map(({ bound: _, ...x }) => x),
         clients: [
           { id: "c2", name: "ВентПром (демо)", site_url: "https://ventprom.example", next_from: DEMO_TODAY, awaits_first_article: false, terms: "p2", price_minor: 3_600_000 },
           { id: "c4", name: "Цветы (демо)", site_url: "https://c4.example", next_from: DEMO_TODAY, awaits_first_article: true, terms: "p4", price_minor: 3_000_000 },
+          ...added.map((c) => {
+            const p = demoPackages[c.id].find((x) => !x.closed)!;
+            return { id: c.id, name: c.name, site_url: c.site_url, next_from: p.started_on, awaits_first_article: false, terms: p.id ?? c.id, price_minor: p.price_minor ?? null };
+          }),
         ],
         recent: demoReceipts.flatMap(({ bound, id, day, amount_minor, currency }) => (bound ? [{ id, payment_id: id, day, amount_minor, currency, ...bound }] : [])), recent_more: false };
     },
@@ -4527,8 +4533,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needFresh();
       const row = demoReceipts.find((x) => x.id === id && !x.bound);
       if (!row) throw new ApiRequestError("receipt_not_open", 409);
-      const bound = { client_name: input.client_id === "c2" ? "ВентПром (демо)" : "Цветы (демо)", period_from: input.period_from, period_to: input.period_to };
+      const bound = { client_name: input.client_id === "c4" ? "Цветы (демо)" : demoClient(input.client_id)?.name ?? "", period_from: input.period_from, period_to: input.period_to };
       row.bound = bound;
+      demoFin.payments.push({ id: `pay-${id}`, client_id: input.client_id, amount_minor: row.amount_minor, currency: row.currency, paid_on: row.day, period_from: input.period_from, period_to: input.period_to, product_label: null, note: "",
+        created_at: new Date().toISOString(), voided_at: null, void_reason: null, monthly: [], link: "ok", transaction: null });
       return { id, ...bound };
     },
     async undoReceipt(id) {
@@ -5082,6 +5090,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (sale !== undefined) form.sale = lead ? { id: lead.id, host: lead.domain, lead_at: lead.lead_at ?? "", revision: saleEvents[lead.id]?.[0]?.revision ?? null, owner_id: saleEvents[lead.id]?.[0]?.owner_id ?? null } : { error: "not_found" };
       return structuredClone(form);
     },
+    async findClientBySite(site) {
+      await delay(80);
+      needAdmin();
+      return { client_id: [...demoClients, ...state.extraProjects].find((x) => x.site_url && siteHost(x.site_url) === siteHost(site))?.id ?? null };
+    },
     async addClient(input) {
       await delay(250);
       needAdmin();
@@ -5184,7 +5197,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getPaymentClient(clientId: string): Promise<FinClientCard> {
       needSuper();
       await delay(120);
-      const c = demoFin.clients.find((x) => x.id === clientId);
+      const other = demoClient(clientId);
+      const c = demoFin.clients.find((x) => x.id === clientId) ?? (other && { id: other.id, name: other.name, site_url: other.site_url, status: null, status_changed_at: null, created_at: other.created_at, last_login_at: null });
       if (!c) throw new ApiRequestError("not_found", 404);
       return { ...c, ...demoTariff(c.id), commerce: demoCommerce(c.id), payment: demoState(c.id), payments: demoFin.payments.filter((p) => p.client_id === c.id).map((p) => ({ ...p })), candidates: [], today: DEMO_TODAY };
     },

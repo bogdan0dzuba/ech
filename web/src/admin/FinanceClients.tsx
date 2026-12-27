@@ -6,7 +6,7 @@ import { Badge, EmptyState, ErrorState, LoadingBlock, PageHead, useAsync } from 
 import { SiteTags } from "../ui/SiteTags";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isSectionClosed } from "./aiKeysModel";
-import { financeText, fmtDay, fmtRub, paymentErrorText, stateText, STATUS_LABEL, upgradeText } from "./paymentsModel";
+import { fmtDay, fmtRub, payBadge, paymentErrorText, STATUS_LABEL, upgradeText } from "./paymentsModel";
 import Receipts from "./Receipts";
 import ServicePackagePanel from "./ServicePackage";
 import { isSiteName, readableSite } from "../domain";
@@ -18,21 +18,6 @@ import "../styles/finance.css";
 const PAGE = 100;
 
 export const hostOf = (c: Pick<FinClient, "site_url">) => readableSite(c.site_url);
-
-/** Одна метка оплаты. Без тарифа или без ответа по договору говорит сам оплаченный период. */
-export function payBadge(c: Pick<FinClient, "payment" | "commerce">): { label: string; tone?: "ok" | "warn" | "crit"; note?: string } {
-  const f = c.commerce;
-  if (!f || f.finance_status === "no_tariff") {
-    return c.payment.state === "no_data" ? { label: f ? "Оплат нет" : "Нет данных" } : stateText(c.payment, f);
-  }
-  const t = financeText(f);
-  // доступ к новому домену не выдан, но деньги уже пришли: оплаченный период не теряем
-  if (f.finance_status === "unissued") return { ...t, note: c.payment.state === "no_data" ? undefined : stateText(c.payment, f).label };
-  const due = f.finance_status === "overdue" || f.finance_status === "awaiting_payment" ? f.next_payment_on : null;
-  // внесенный период, который не закрывает первый день договора, остается виден: деньги пришли
-  const got = f.finance_status !== "paid" && f.finance_status !== "expiring" && c.payment.state === "paid" ? stateText(c.payment, f).label : null;
-  return { label: t.label, tone: t.tone, note: t.beyond ?? ([due && `Платеж с ${fmtDay(due)}`, got].filter(Boolean).join(". ") || undefined) };
-}
 
 /** Оплачен прежний тариф, а действует дороже или больше: сотрудник с финансами решает, просить ли доплату. */
 export function UpgradeNote({ c }: { c: Pick<FinClient, "commerce"> }) {
@@ -64,7 +49,7 @@ const PAYS: FinanceStatus[] = ["overdue", "awaiting_payment", "expiring", "paid"
 /** Статусы, при которых долг в строке читается иначе: клиент остановлен. */
 const STOPPED: ClientStatus[] = ["suspended", "closed", "deleted"];
 
-function Row({ c, onChanged }: { c: FinClient; onChanged: () => void }) {
+function Row({ c, version, onChanged, onSaved }: { c: FinClient; version: number; onChanged: () => void; onSaved: () => void }) {
   const [open, setOpen] = useState(false);
   const host = hostOf(c);
   const to = `/admin/finance/payments/${encodeURIComponent(c.id)}`;
@@ -97,16 +82,16 @@ function Row({ c, onChanged }: { c: FinClient; onChanged: () => void }) {
           : <Link className="btn sm ghost" to={to} aria-label={`История оплат ${host ?? c.name}`}>История</Link>}
       </td>
     </tr>
-    {open && <tr className="fin-panel"><td className="wide" colSpan={4} data-label="Тариф клиента"><ServicePackagePanel clientId={c.id} name={host ?? c.name} onClose={close} /></td></tr>}
+    {open && <tr className="fin-panel"><td className="wide" colSpan={4} data-label="Тариф клиента"><ServicePackagePanel clientId={c.id} name={host ?? c.name} paymentsVersion={version} onChanged={onSaved} onClose={close} /></td></tr>}
   </>;
 }
 
-function Table({ items, label, onChanged }: { items: FinClient[]; label: string; onChanged: () => void }) {
+function Table({ items, label, version, onChanged, onSaved }: { items: FinClient[]; label: string; version: number; onChanged: () => void; onSaved: () => void }) {
   return (
     <div className="table-wrap cards-sm">
       <table className="t t-cards" aria-label={label}>
         <thead><tr><th>Клиент</th><th>Тариф</th><th>Оплата</th><th><span className="sr-only">Действие</span></th></tr></thead>
-        <tbody>{items.map((c) => <Row key={c.id} c={c} onChanged={onChanged} />)}</tbody>
+        <tbody>{items.map((c) => <Row key={c.id} c={c} version={version} onChanged={onChanged} onSaved={onSaved} />)}</tbody>
       </table>
     </div>
   );
@@ -167,12 +152,12 @@ function ClientList({ version, onTariff }: { version: number; onTariff: () => vo
   return (
     <div className="stack-lg">
       <Totals d={d} />
-      {clients.length > 0 ? <Table items={clients} label="Клиенты" onChanged={changed} />
+      {clients.length > 0 ? <Table items={clients} label="Клиенты" version={version} onChanged={changed} onSaved={onTariff} />
         : <EmptyState title={page > 0 ? "На этой странице клиентов нет" : "Клиентов пока нет"} />}
       {own.length > 0 && (
         <details className="fin-own">
           <summary>Наши и тестовые сайты: {own.length}</summary>
-          <Table items={own} label="Наши и тестовые сайты" onChanged={changed} />
+          <Table items={own} label="Наши и тестовые сайты" version={version} onChanged={changed} onSaved={onTariff} />
         </details>
       )}
       {(d.total > PAGE || page > 0) && (

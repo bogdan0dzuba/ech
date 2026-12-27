@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from echo_api import auth_service as svc
 from echo_api import client_slug, domain_moves, hidden_projects
 from echo_api.models import AppUser, AuditLog, Client, Membership, ServicePackage, Site
+from echo_api.name_chars import has_format_char
 
 HEADER = "X-Echo-Project"  # выбор проекта вкладкой: приоритетный, на каждый запрос
 COOKIE = "echo_project"  # выбор по умолчанию для запросов без заголовка (переход по ссылке, перезагрузка)
@@ -234,7 +235,7 @@ def page(db, user, current_id, query="", limit=50, offset=0):
 def clean_name(text: str) -> str:
     """Название проекта: пробелы схлопываются, 1-200 знаков, без управляющих символов и одиночных суррогатов."""
     name = " ".join(text.split())
-    if not name or len(name) > MAX_NAME:
+    if not name or len(name) > MAX_NAME or has_format_char(name):
         raise ProjectError("bad_name")
     try:
         name.encode("utf-8")  # одиночный суррогат дал бы 500 в psycopg

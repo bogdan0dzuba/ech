@@ -4,6 +4,7 @@ import { CONNECT_SUPERSEDED, CONNECTION_CHANGED } from "./expectedSite";
 
 // Коды ошибок входа (?auth_error=<код>): denied, oauth_failed, signup_closed, disabled (docs/CABINET.md, раздел 4). Незнакомый код показываем как есть, без догадок.
 const AUTH_ERRORS: Record<string, string> = {
+  bad_name: "Проверьте имя в профиле Яндекса. Удалите невидимые символы и попробуйте войти снова.",
   denied: "Вы не дали доступ в Яндексе. Без него войти нельзя: нажмите кнопку еще раз и подтвердите доступ.",
   oauth_failed: "Вход через Яндекс сейчас не сработал. Попробуйте еще раз чуть позже.",
   disabled: "Этот аккаунт отключен. Напишите нам, если это ошибка.",

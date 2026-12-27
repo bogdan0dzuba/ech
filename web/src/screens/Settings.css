@@ -60,6 +60,7 @@ details.set-row[open] > .set-head::after { transform: rotate(45deg); }
 .settings-dl { display: grid; gap: 12px; margin: 0; }
 .settings-dl > div { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(0, 2fr); align-items: center; gap: 4px 16px; }
 .settings-dl dd { overflow-wrap: anywhere; }
+.settings-dl .row > span { min-width: 0; overflow-wrap: anywhere; }
 
 /* «Уведомления» */
 .settings-frequency { display: flex; flex-wrap: wrap; gap: 8px 18px; }

@@ -606,3 +606,20 @@ def test_paid_only_extra_project_needs_owner_and_does_not_start_diagnostics(ivan
     db.commit()
     assert "promotion" not in next(p for p in me(ivan)["projects"] if p["id"] == str(first))
     assert ivan.post("/api/projects", json={"name": "Третий"}, headers=H).status_code == 403
+
+
+def test_invisible_project_names(ivan):
+    project = me(ivan)["client"]["id"]
+    for cp in [0x61C, *range(0x200B, 0x2010), *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0xFEFF]:
+        body = {"name": "А" + chr(cp) + "Б"}
+        for r in (ivan.post("/api/projects", json=body, headers=H),
+                  ivan.patch("/api/projects/" + project, json=body, headers=H)):
+            assert r.status_code == 422 and r.json() == {"error": "bad_name"}, hex(cp)
+
+
+@pytest.mark.parametrize("char", ["\u061c", "\u202e", "\u2067", "\u200b", "\ufeff"])
+def test_bad_initial_name(web, gw, db, char):
+    gw.info = y.YandexUser("1001", "ivan", "А" + char + "Б")
+    response = sign_in(web)
+    assert parse_qs(urlparse(response.headers["location"]).query)["auth_error"] == ["bad_name"]
+    assert count(db, Client) == 0

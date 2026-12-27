@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import email_auth
 from echo_api.models import AppUser, Client, EmailChallenge, now
+from echo_api.name_chars import has_format_char
 
 NAME_MAX = 200
 PHONE_MAX = 32
@@ -52,7 +53,7 @@ def clean_name(value) -> str | None:
     text = " ".join(value.split())
     if not text:
         return None
-    if len(text) > NAME_MAX or _CONTROL.search(text) or "@" in text or "://" in text:
+    if has_format_char(text) or len(text) > NAME_MAX or _CONTROL.search(text) or "@" in text or "://" in text:
         raise ContactError("bad_name")  # имя, а не адрес или ссылка
     return text
 

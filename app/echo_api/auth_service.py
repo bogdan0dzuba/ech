@@ -26,6 +26,7 @@ from echo_api.models import (
     UserSession,
     now,
 )
+from echo_api.name_chars import has_format_char
 from echo_api.source_limit import KNOWN_MAX
 from echo_api.source_limit import sessions as known_sessions
 
@@ -145,6 +146,8 @@ def _record_consents(db: Session, user: AppUser, version: str):
 def _first_project(db: Session, user: AppUser, target: Client | None, name: str) -> None:
     """Новый человек владеет своим проектом. Проект, который ведет сотрудник, свой кабинет не заводит: место в нем
     дает приглашение (client_seat.take в _finish_login)."""
+    if target is None and has_format_char(name):
+        raise AuthError("bad_name")
     client = target or Client(name=name, slug=_new_slug(db))
     seat = target is not None and client_seat.owned(db, target.id)
     db.add_all([user, client])

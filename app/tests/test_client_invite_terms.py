@@ -165,6 +165,8 @@ def test_terms_validation(boss, db):  # noqa: F811 - фикстуры из им�
         ({"plan_id": pid, "start_on": today.isoformat()}, "bad_start"),
         ({"contact_phone": "позвонить"}, "bad_phone"),
         ({"contact_name": "https://evil.example"}, "bad_name"),
+        ({"contact_name": "Ив\u200bан"}, "bad_name"),
+        ({"company": "А\u202eБ"}, "invalid_company"),
         ({"note": "я" * 501}, "invalid_note"),
         ({"note": "a\x00b"}, "invalid_note"),
     ]

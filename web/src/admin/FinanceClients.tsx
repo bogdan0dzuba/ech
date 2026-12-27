@@ -9,7 +9,7 @@ import { isAdminOnly, isSectionClosed } from "./aiKeysModel";
 import { financeText, fmtDay, fmtRub, paymentErrorText, stateText, STATUS_LABEL, upgradeText } from "./paymentsModel";
 import Receipts from "./Receipts";
 import ServicePackagePanel from "./ServicePackage";
-import { readableSite } from "../domain";
+import { isSiteName, readableSite } from "../domain";
 
 import "../styles/finance.css";
 
@@ -76,7 +76,7 @@ function Row({ c, onChanged }: { c: FinClient; onChanged: () => void }) {
     <tr>
       <td className="card-title" data-label="Клиент">
         <Link to={to} className="fin-name">{host ?? c.name}</Link>
-        {host && host !== c.name && <div className="small muted">{c.name}</div>}
+        {host && !isSiteName(c.name, c.site_url) && <div className="small muted">{c.name}</div>}
         <SiteTags test={c.test} tag={c.test_tag} internal={c.internal} />
       </td>
       <td data-label="Тариф">

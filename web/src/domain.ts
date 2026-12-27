@@ -46,5 +46,9 @@ export function readableSite(url: string | null | undefined): string | null {
 /** Подпись клиента с адресом: название и сайт через «·», а если название и есть этот сайт, то один раз. */
 export function clientLabel(name: string, siteUrl: string | null | undefined, noSite?: string): string {
   const site = readableSite(siteUrl) ?? noSite;
-  return !site || site.toLowerCase() === name.toLowerCase() ? name : `${name} · ${site}`;
+  return !site || isSiteName(name, siteUrl) ? name : `${name} · ${site}`;
 }
+
+/** Название клиента это и есть его сайт (регистр не в счет): тогда рядом с сайтом его не повторяют. */
+export const isSiteName = (name: string, siteUrl: string | null | undefined): boolean =>
+  readableSite(siteUrl)?.toLowerCase() === readableSite(name)?.toLowerCase();

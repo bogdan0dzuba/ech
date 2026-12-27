@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clientLabel, readableSite } from "./domain";
+import { clientLabel, isSiteName, readableSite } from "./domain";
 
 describe("клиент показывается один раз и чисто", () => {
   it("адрес без протокола, www и косой черты", () => {
@@ -10,6 +10,12 @@ describe("клиент показывается один раз и чисто", 
   it("название, равное сайту, не повторяется", () => {
     expect(clientLabel("kuhnimsc.ru", "https://kuhnimsc.ru/")).toBe("kuhnimsc.ru");
     expect(clientLabel("Trendum.ru", "https://www.trendum.ru")).toBe("Trendum.ru");
+  });
+
+  it("название адресом в другом регистре это тот же сайт", () => {
+    expect(isSiteName("SITE.RU", "https://www.site.ru/")).toBe(true);
+    expect(isSiteName("Ромашка", "https://site.ru")).toBe(false);
+    expect(isSiteName("Ромашка", null)).toBe(false);
   });
 
   it("разные название и сайт идут вместе", () => {

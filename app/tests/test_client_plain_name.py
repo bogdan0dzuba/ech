@@ -1,6 +1,7 @@
 import pytest
 from sqlalchemy import select
 
+from echo_api import hidden_projects
 from echo_api.domain_names import plain_name
 from echo_api.models import Client
 
@@ -29,3 +30,11 @@ def test_stored_address_is_read_plain_and_kept_as_typed(db):
     db.expire(client)
     assert client.name == "kuhnimsc.ru"
     assert db.scalar(select(Client.slug).where(Client.name == "https://kuhnimsc.ru/")) == "c-plain001"
+
+
+def test_hidden_project_mask_covers_the_typed_and_the_shown_name(db):
+    db.add(Client(name="https://xn--e1afmkfd.xn--p1ai/", slug="c-plain002", hidden=True))
+    db.commit()
+    mask = hidden_projects.masker(db)
+    for written in ("https://xn--e1afmkfd.xn--p1ai/", "пример.рф"):
+        assert written not in mask(f"сбой: {written}")

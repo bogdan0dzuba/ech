@@ -16,6 +16,12 @@ export const HEALTH_STATUS: Record<HealthStatus, { label: string; tone?: Tone }>
   not_connected: { label: "Яндекс не подключен" },
 };
 
+/** Числа скрыты от смотрящего (чужой кабинет, решение 1666, п. 4). Есть ли они, сервер не говорит: не пишем и «нет данных». */
+export const hiddenNumbers = (s: Pick<HealthSource, "reason">): boolean => s.reason === "support_hidden";
+
+/** Подпись состояния источника. */
+export const statusLabel = (s: Pick<HealthSource, "status" | "reason">): string => (hiddenNumbers(s) ? "Скрыто" : HEALTH_STATUS[s.status].label);
+
 /**
  * Тексты общих кодов сбоя сбора (ERROR_CODES сервера) для источников Google. Коды общие для всех источников, поэтому
  * текст берется по источнику (reasonText): сбой Яндекса не называет Google, сбой Google не называет Яндекс.

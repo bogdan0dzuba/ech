@@ -139,11 +139,17 @@ def _existing(db: Session, url: str) -> UUID | None:
     return next((cid for cid, other in rows if cid not in gone and projects._host(other) == host), None)
 
 
-def _people(db: Session, admin: Admin, body: ClientIn) -> AppUser:
-    """Ведущий и тот, кто привел, под блокировкой: роль и раздел могут снять прямо сейчас."""
+def _lock_people(db: Session, admin: Admin, body: ClientIn) -> set[UUID]:
+    """Люди формы по порядку номеров и раньше прочих строк (порядок блокировок, Issue #1514)."""
     ids = {admin.user.id, body.lead_id} | ({body.referred_by} if body.referred_by else set())
     db.scalars(select(AppUser).where(AppUser.id.in_(ids)).order_by(AppUser.id).with_for_update(key_share=True)
                .execution_options(populate_existing=True)).all()
+    return ids
+
+
+def _people(db: Session, admin: Admin, body: ClientIn) -> AppUser:
+    """Ведущий и тот, кто привел, под блокировкой: роль и раздел могут снять прямо сейчас."""
+    ids = _lock_people(db, admin, body)
     staff = {u.id: u for u in db.scalars(access.client_staff().where(AppUser.id.in_(ids)))}
     if body.lead_id not in staff:
         raise HTTPException(409, "staff_unavailable")
@@ -205,6 +211,8 @@ def client_add(body: ClientIn, admin: Admin = Depends(require_clients), db: Sess
     if body.invite and not (body.contact_email or "").strip():
         raise HTTPException(422, "invalid_email")
     strict = enforcing()
+    if strict:
+        _lock_people(db, admin, body)  # до строк оплат, как в «Добавить сайт»
     if strict and not body.receipt and not any(role == "owner" and paid_access(db, c.id)
                                                for c, role in projects.memberships(db, admin.user)):
         raise HTTPException(403, "paid_project_required")  # как у «Добавить сайт»

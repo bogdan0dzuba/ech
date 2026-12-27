@@ -9,7 +9,7 @@ import { watchMoves } from "../../screens/lastMove";
 import { Banner, ErrorState, LoadingBlock, toast } from "../../ui/kit";
 import { useAlive } from "../../ui/useAlive";
 import { isReauth } from "../aiKeysModel";
-import { addedText, addErrorText, clientBody, expectedMinor, firstDraft, MAX_MONTHS, SALE_ERROR, saleOf, type ClientDraft } from "../clientAddModel";
+import { addedText, addErrorText, clientBody, expectedMinor, firstDraft, keepOpen, MAX_MONTHS, SALE_ERROR, saleOf, type ClientDraft } from "../clientAddModel";
 import type { ClientForm } from "../clientAddTypes";
 import { fmtDay, fmtMoney } from "../paymentsModel";
 import { rub } from "../ServicePackage";
@@ -36,7 +36,7 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
       const got = await api.getClientForm(sale);
       if (!alive.current) return;
       setForm(got);
-      setDraft((d) => d ?? firstDraft(got, receipt));
+      setDraft((d) => d ? keepOpen(d, got) : firstDraft(got, receipt));
       setFailed(null);
     } catch (e) {
       if (alive.current) setFailed(addErrorText(e));

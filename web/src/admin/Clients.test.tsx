@@ -7,6 +7,7 @@ import { onProjectChanged } from "../api/events";
 import { ApiRequestError, type Api } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { useTrackMoves } from "../screens/lastMove";
+import { addedText } from "./clientAddModel";
 import Clients from "./Clients";
 
 const owner = { email: "owner@example.test", login_methods: ["email"], is_staff: false, members: 1 };
@@ -446,7 +447,7 @@ describe("Клиенты: добавить клиента", () => {
   });
 
   it("неверные цена, срок и платеж без платного тарифа до сервера не доходят", async () => {
-    const addClient = vi.fn();
+    const addClient = vi.fn().mockResolvedValue(added);
     mount({ listClients, getClientForm: form({ plans, receipts }), addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1");
     await screen.findByLabelText("Адрес сайта");
     const refused = async (text: RegExp) => { send(); expect((await screen.findByRole("alert")).textContent).toMatch(text); };
@@ -455,6 +456,9 @@ describe("Клиенты: добавить клиента", () => {
     await type("Оплата от клиента", "r1");
     await refused(/нужен платный тариф/);
     await type("Тариф", "p1");
+    await type("Условия", "free");
+    await refused(/нужен платный тариф/);
+    await type("Условия", "paid");
     await type("Своя цена в месяц, ₽", "много");
     await refused(/Цена в месяц/);
     await type("Своя цена в месяц, ₽", "");
@@ -465,11 +469,18 @@ describe("Клиенты: добавить клиента", () => {
     await type("Дней пробного периода", "0");
     await refused(/Пробный период/);
     expect(addClient).not.toHaveBeenCalled();
+    // своя цена осталась от платных условий: к пробному периоду она не относится
+    await type("Условия", "paid");
+    await type("Своя цена в месяц, ₽", "100");
+    await type("Условия", "trial");
+    await type("Дней пробного периода", "7");
+    send();
+    await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "new.example", lead_id: "u", invite: false, plan: { plan_id: "p1", kind: "trial", trial_days: 7 } }));
   });
 
   it("отказ сервера оставляет введенное: сайт уже есть, нужен вход заново, другой такой же платеж", async () => {
     const addClient = vi.fn().mockRejectedValueOnce(new ApiRequestError("client_exists", 409, { client_id: "b" }))
-      .mockRejectedValueOnce(new ApiRequestError("reauth_required", 403)).mockRejectedValueOnce(new ApiRequestError("similar_project_payment", 409)).mockResolvedValue(added);
+      .mockRejectedValueOnce(new ApiRequestError("reauth_required", 403)).mockRejectedValueOnce(new ApiRequestError("similar_project_payment", 409)).mockRejectedValueOnce(new ApiRequestError("similar_project_payment", 409)).mockResolvedValue(added);
     mount({ listClients, getClientForm: form({ plans, receipts }), addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&receipt=r1");
     await type("Адрес сайта", "new.example");
     send();
@@ -479,6 +490,13 @@ describe("Клиенты: добавить клиента", () => {
     expect(value("Адрес сайта")).toBe("new.example");
     send();
     fireEvent.click(await screen.findByLabelText("Это отдельный платеж"));
+    await type("Кто ведет", "v"); // другой ведущий: и вопрос, и ответ на него больше не о нем
+    expect(screen.queryByLabelText("Это отдельный платеж")).toBeNull();
+    send();
+    await waitFor(() => expect(addClient.mock.lastCall![0].receipt).toEqual({ id: "r1", months: 1 }));
+    const same = await screen.findByLabelText("Это отдельный платеж");
+    expect((box().getByRole("button", { name: "Добавить клиента" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(same);
     send();
     await waitFor(() => expect(addClient.mock.lastCall![0].receipt).toEqual({ id: "r1", months: 1, confirm_other_project: true }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/admin/clients/n"));
@@ -499,6 +517,18 @@ describe("Клиенты: добавить клиента", () => {
     await type("Оплата от клиента", "");
     send();
     await waitFor(() => expect(addClient.mock.lastCall![0]).toEqual({ site: "окна.рф", lead_id: "v", invite: false, sale: { id: "s1", expected_lead_at: sale.lead_at, revision: "8" } }));
+  });
+
+  it("пока форма открыта, раздел тарифов закрыли, а заявку удалили: сказано про заявку, повтор проходит без них", async () => {
+    const getClientForm = vi.fn().mockResolvedValueOnce({ me: "u", signup_closed: false, staff, plans, receipts, sale }).mockResolvedValue({ me: "u", signup_closed: false, staff, sale: { error: "not_found" } });
+    const addClient = vi.fn().mockRejectedValueOnce(new ApiRequestError("not_found", 404)).mockResolvedValue(added);
+    mount({ listClients, getClientForm, addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&sale=s1&receipt=r1");
+    await screen.findByLabelText("Адрес сайта");
+    send();
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Этой заявки уже нет/);
+    await waitFor(() => expect(screen.queryByLabelText("Тариф")).toBeNull());
+    send();
+    await waitFor(() => expect(addClient.mock.lastCall![0]).toEqual({ site: "окна.рф", lead_id: "v", invite: false }));
   });
 
   it("заявка уже связана или закрыта: об этом сказано, связь не отправляется", async () => {
@@ -556,6 +586,34 @@ describe("Клиенты: добавить клиента", () => {
     await type("Кто привел клиента", "v");
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(setClientContacts).toHaveBeenCalledWith("1", { referred_by: "v" }));
+  });
+
+  it("карточка: «Не указан» стирает, кто привел", async () => {
+    const setClientContacts = vi.fn().mockResolvedValue({ contacts: null, changed: true });
+    openCard(item("1"), { getClientForm: form(), setClientContacts }, { referred_by: staff[1] });
+    fireEvent.click(await screen.findByRole("button", { name: /контакт$/ }));
+    await type("Кто привел клиента", "");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(setClientContacts).toHaveBeenCalledWith("1", { referred_by: null }));
+  });
+
+  it("вернулись из соседней вкладки: новый тариф в списке, введенное на месте; свои сайты сотруднику не грузим", async () => {
+    const getClientForm = vi.fn().mockResolvedValueOnce({ me: "u", signup_closed: false, staff, plans: [] }).mockResolvedValue({ me: "u", signup_closed: false, staff, plans });
+    const listProjects = vi.fn();
+    mount({ listClients, getClientForm, listProjects, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1");
+    await type("Адрес сайта", "new.example");
+    fireEvent.click(screen.getByLabelText("Пригласить клиента в кабинет письмом"));
+    expect(screen.queryByText(/Регистрация закрыта/)).toBeNull();
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByRole("option", { name: /^Старт/ });
+    expect(value("Адрес сайта")).toBe("new.example");
+    expect(listProjects).not.toHaveBeenCalled();
+  });
+
+  it("итог говорит о письме правду", () => {
+    expect(addedText({ ...added, login: "invited", mail_status: "accepted" })).toMatch(/приглашение отправлено/);
+    expect(addedText({ ...added, login: "invited", mail_status: "disabled" })).toMatch(/Письмо не отправлено/);
+    expect(addedText({ ...added, login: "opened" })).toMatch(/вход в кабинет открыт/);
   });
 
   it("разбор карточки: кто привел", () => {

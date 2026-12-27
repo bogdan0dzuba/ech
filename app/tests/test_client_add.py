@@ -19,6 +19,7 @@ from echo_api.finance.models import ClientPayment, FinTransaction
 from echo_api.models import (
     AccessGrant,
     AppUser,
+    AuditLog,
     AuditReport,
     Client,
     Membership,
@@ -105,6 +106,8 @@ def test_only_site_and_lead_are_needed(olga, db):
     assert (client.slug, client.referred_by, client.contact_email) == ("new", None, None)
     assert db.scalar(select(Site.url).where(Site.client_id == client.id)) == "https://www.new.example"
     assert db.scalar(select(Membership.user_id).where(Membership.client_id == client.id)) == uid(db, "olga")
+    made = db.scalar(select(AuditLog).where(AuditLog.client_id == client.id, AuditLog.action == "project.create"))
+    assert (made.actor_role, made.actor_user_id) == ("admin", uid(db, "olga"))
     card = olga.get(f"/api/admin/clients/{client.id}/overview").json()
     assert card["referred_by"] is None and card["owner"]["is_staff"] is True
 
@@ -228,6 +231,16 @@ def test_hidden_project_is_not_revealed(olga, boss, db):  # noqa: F811
     assert r.json()["error"] == "client_exists"
 
 
+def test_owner_of_a_hidden_project_cannot_lead_the_same_site_twice(olga, boss, db):  # noqa: F811
+    """Известный предел решения: второй такой же сайт этому ведущему не завести, карточка и ее номер не названы."""
+    top = db.scalar(select(AppUser.id).where(AppUser.platform_role == "super_admin"))
+    db.get(Client, project(db, top, "https://new.example")).hidden = True
+    db.commit()
+    before = footprint(db)
+    r = olga.post(URL, headers=H, json={"site": "new.example", "lead_id": str(top)})
+    assert (r.status_code, r.json()) == (409, {"error": "project_exists"}) and footprint(db) == before
+
+
 def test_hidden_projects_take_a_place_of_the_lead(olga, boss, db, monkeypatch):  # noqa: F811
     top = db.scalar(select(AppUser.id).where(AppUser.platform_role == "super_admin"))
     db.get(Client, project(db, top, "https://hidden.example")).hidden = True
@@ -329,3 +342,56 @@ def test_referrer_is_changed_in_the_card(olga, hire, db):
     db.commit()
     assert put(referred_by=str(uid(db, "petr")), phone="+7 900 000 00 00").status_code == 200  # прежнее имя не мешает
     assert put(referred_by=None).json()["referred_by"] is None
+
+
+def test_form_offers_only_what_can_be_chosen(hire, db, plan, money):
+    db.add(ServicePlan(title="Архивный", articles_per_month=1, term_months=1, price_minor=PRICE, active=False))
+    db.commit()
+    came(db, money)
+    nina = hire("nina", sections=("clients", "service_packages"))
+    form = nina.get(URL).json()
+    assert [p["id"] for p in form["plans"]] == [str(plan.id)] and "receipts" not in form
+
+
+def test_price_comes_from_the_plan_and_the_chosen_payment_is_taken(olga, db, plan, money):
+    other, tx = came(db, money, PRICE), came(db, money, PRICE * 2)
+    r = add(olga, db, plan={"plan_id": str(plan.id)}, receipt={"id": tx, "months": 2}, referred_by=str(uid(db, "olga")))
+    assert r.status_code == 201, r.text
+    assert db.scalars(select(ServicePackage)).one().price_minor == PRICE
+    assert str(db.scalars(select(ClientPayment)).one().fin_transaction_id) == tx
+    assert db.get(FinTransaction, uuid.UUID(other)).client_id is None
+    log = db.scalar(select(PlatformAuditLog.detail).where(PlatformAuditLog.action == "client.add"))
+    assert log["referred_by"] == log["lead_id"] == str(uid(db, "olga")) and log["receipt"] and not log["sale"]
+
+
+@pytest.mark.parametrize("state, status", [("cancelled", 201), ("pending", 409)])
+def test_card_left_after_a_cancelled_move_does_not_hold_the_site(olga, hire, db, monkeypatch, state, status):
+    hire("petr")
+    cid = project(db, uid(db, "petr"), "https://new.example")
+    monkeypatch.setattr("echo_api.domain_moves.unissued_ids", lambda _db: {cid: state})
+    assert add(olga, db).status_code == status
+
+
+def test_deleted_client_does_not_hold_the_site(olga, hire, db):
+    hire("petr")
+    db.get(Client, project(db, uid(db, "petr"), "https://new.example")).status = "deleted"
+    db.commit()
+    assert add(olga, db).status_code == 201
+
+
+def test_work_starts_only_without_the_strict_mode(olga, db, plan, money, monkeypatch):
+    seen = []
+    monkeypatch.setattr("echo_api.site_plan_service.after_save", lambda _db, cid, *_: seen.append(str(cid)))
+    first = add(olga, db).json()["id"]
+    assert seen == [first]
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    r = add(olga, db, site="two.example", plan={"plan_id": str(plan.id)},
+            receipt={"id": came(db, money), "months": 1})
+    assert r.status_code == 201 and seen == [first]
+
+
+def test_sale_of_a_person_who_came_alone_is_not_offered(olga, db):
+    rid = deal(db)
+    db.get(AuditReport, rid).client_id = project(db, uid(db, "olga"), "https://other.example")
+    db.commit()
+    assert olga.get(URL, params={"sale": str(rid)}).json()["sale"] == {"error": "already_client"}

@@ -187,7 +187,7 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
   useEffect(() => {
     if (!addSite || !index) return;
     setAdding(true);
-    setDraft((old) => (old.site || old.contact ? old : { ...EMPTY_LEAD, site: addSite, given: addSite }));
+    setDraft({ ...EMPTY_LEAD, site: addSite, given: addSite });
     goTo.current((old) => {
       const next = new URLSearchParams(old);
       next.delete("add");

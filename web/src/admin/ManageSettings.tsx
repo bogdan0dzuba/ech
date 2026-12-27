@@ -1,5 +1,5 @@
 import { useMe } from "../auth/session";
-import { canEditTariffs, hasSection } from "../roles";
+import { canEditTariffs, hasSection, readOnly } from "../roles";
 import { PageHead } from "../ui/kit";
 import { LinkCard, type LinkItem } from "./LinkCard";
 import { RECEIPTS_PATH } from "./Receipts";
@@ -16,7 +16,7 @@ export default function ManageSettings() {
       <LinkCard title="Аккаунт" items={only(
         { to: "/account", label: "Мой аккаунт", note: "Имя, способы входа, устройства, стартовая страница" },
         { to: "/admin/security", label: "Защита входа", note: "Приложение с кодами и коды восстановления" },
-        Boolean(me.client?.id) && !me.view_only && { to: "/notifications", label: "Уведомления", note: "Отчеты и сообщения об ошибках" },
+        Boolean(me.client?.id) && !readOnly(me) && { to: "/notifications", label: "Уведомления", note: "Отчеты и сообщения об ошибках" },
       )} />
       {/* у кого есть «Финансы», это стоит там */}
       <LinkCard title="Клиенты" items={only(

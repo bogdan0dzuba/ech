@@ -310,7 +310,7 @@ function AccountMenu({ onSignOut, tools = false }: { onSignOut: () => void; tool
             {ICONS.user}
             Настройки аккаунта
           </Link>
-          {!me.view_only && <Link to="/notifications" role="menuitem" onClick={() => setOpen(false)}>
+          {!readOnly(me) && <Link to="/notifications" role="menuitem" onClick={() => setOpen(false)}>
             {ICONS.bell}
             Уведомления
           </Link>}
@@ -402,7 +402,7 @@ export default function Layout() {
   const selected = viewedSite(me);
   // Меню управления только в управлении; в кабинете сайта сотрудник видит тот же экран, что клиент (решение 1666)
   // «Мой аккаунт» не про сайт: полос и переключателя сайта на нем нет
-  const personal = loc.pathname === "/account";
+  const personal = loc.pathname.replace(/\/$/, "") === "/account";
   const manage = admin && (inAdmin || personal || loc.pathname === "/sites" || !hasProject);
   useLastPlace(me, !admin ? null : manage ? "manage" : "site");
   const current = me.projects?.find((p) => p.id === me.client?.id);

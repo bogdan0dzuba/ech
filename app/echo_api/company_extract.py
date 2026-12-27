@@ -699,8 +699,7 @@ ARTICLE_TITLE_RE = re.compile(
 
 def _is_service_heading(text: str) -> bool:
     t = _low(text).strip(" .:!")
-    return (t not in data.GENERIC_HEADINGS and not ARTICLE_TITLE_RE.match(t)
-            and "?" not in text and len(_words(text)) <= 10 and len(text) <= 100
+    return (t not in data.GENERIC_HEADINGS and "?" not in text and len(_words(text)) <= 10 and len(text) <= 100
             and not PRICE_RE.search(text) and not numbers(text) and _kind_of_text(text) is None)
 
 
@@ -793,7 +792,9 @@ def _rule_services(pages: list[Page], home: Page | None, out: Facts):
     for value, page, rule in cands:
         if count >= MAX_SERVICES:
             break
-        if out.similar("services", value):
+        # только из услуг: тем же _is_service_heading выбирается заголовок цены, там заголовок статьи цену не теряет
+        # в JSON-LD сайт сам назвал это услугой («Советы стилиста»), догадка по первому слову там не нужна
+        if (rule != "ld_service" and ARTICLE_TITLE_RE.match(_low(value).strip(" .:!"))) or out.similar("services", value):
             continue
         if out.add("services", "service", value, [value], page, rule):
             count += 1

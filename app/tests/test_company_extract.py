@@ -829,11 +829,29 @@ SERVICE_NAMES = ["Гибкая черепица", "Монтаж кровли", "
                  "Топ женский", "Советская мебель", "Советник по инвестициям", "Плюсовые насосы", "Benefits consulting"]
 
 
+def _services_page(body: str) -> dict:
+    cap = page_capture.capture("https://site.example/uslugi/", 200, "<h1>Услуги</h1>" + body)
+    return ce.extract([cap])
+
+
 @pytest.mark.parametrize("title", ARTICLE_TITLES)
 def test_article_titles_are_not_services(title):
-    assert not ce._is_service_heading(title)
+    res = _services_page("<h2>%s</h2><h2>Монтаж кровли</h2>" % title)
+    assert [f["value"] for f in res["facts"] if f["field"] == "services"] == ["Монтаж кровли"]
 
 
 @pytest.mark.parametrize("name", SERVICE_NAMES)
 def test_service_names_stay_services(name):
-    assert ce._is_service_heading(name)
+    res = _services_page("<h2>%s</h2>" % name)
+    assert name in [f["value"] for f in res["facts"] if f["field"] == "services"]
+
+
+def test_price_under_article_like_heading_is_kept():
+    res = _services_page("<h2>Сколько стоит монтаж</h2><p>от 1 500 ₽ за м²</p>")
+    assert [f["field"] for f in res["facts"] if f["rule"].startswith("price")], res["facts"]
+    assert not [f for f in res["facts"] if f["field"] == "services"]
+
+
+def test_service_named_by_the_site_in_ld_is_kept():
+    res = _services_page('<script type="application/ld+json">{"@type": "Service", "name": "Советы стилиста"}</script>')
+    assert "Советы стилиста" in [f["value"] for f in res["facts"] if f["field"] == "services"]

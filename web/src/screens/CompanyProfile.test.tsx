@@ -59,6 +59,13 @@ describe("«О компании»: экран и шаг мастера (реше
     expect(await screen.findAllByRole("button", { name: "Сохранить" })).not.toHaveLength(0);
   });
 
+  it("чужой кабинет на просмотр: «только просмотр» и ход изучения не повторяются под полосой кабинета", async () => {
+    setup("ready", { wrap: (api) => ({ me: async () => ({ ...(await api.me())!, view_only: true, membership_role: "member" as const }) }) });
+    expect((await screen.findAllByText(/Чем занимается компания/, undefined, SLOW)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Только просмотр/)).toBeNull();
+    expect(screen.queryByText(/Прочитали не все страницы|нашли 31 сведение/)).toBeNull();
+  });
+
   it("шаг мастера: тексты раздела 6.1, состояние изучения, одна основная кнопка и «Дополнить позже»", async () => {
     const { onLater } = setup("ready", { wizard: true });
     expect(await screen.findByRole("heading", { name: "Проверьте информацию о вашей компании" })).toBeTruthy();

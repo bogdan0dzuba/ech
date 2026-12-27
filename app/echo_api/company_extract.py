@@ -33,7 +33,7 @@ from math import log, sqrt
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 6
+EXTRACTOR_VERSION = 7
 
 MAX_FACTS = 300
 MAX_SERVICES = 30
@@ -690,6 +690,13 @@ PRICE_RE = re.compile(
 FREE_RE = re.compile(r"(?i)^(?:бесплатно|free)$")
 
 
+# Заголовок статьи или раздела рассказа, а не название услуги: «Преимущества гибкой черепицы», «Как выбрать кровлю».
+ARTICLE_TITLE_RE = re.compile(
+    r"^(?:(?:\d+\s+)?(?:преимущества?|особенности|недостатки|достоинства|плюсы|советы|ошибки|ошибок|причины)\s"
+    r"|(?:как|почему|зачем|когда|что|чем|какой|какая|какие|сколько|где)\s"
+    r"|(?:обзор|сравнение|рейтинг)\s|топ[\s-]\d|(?:how|why|what|when|which)\s|(?:advantages|tips)\b)")
+
+
 def _is_service_heading(text: str) -> bool:
     t = _low(text).strip(" .:!")
     return (t not in data.GENERIC_HEADINGS and "?" not in text and len(_words(text)) <= 10 and len(text) <= 100
@@ -785,7 +792,10 @@ def _rule_services(pages: list[Page], home: Page | None, out: Facts):
     for value, page, rule in cands:
         if count >= MAX_SERVICES:
             break
-        if out.similar("services", value):
+        # только из услуг: тем же _is_service_heading выбирается заголовок цены, там заголовок статьи цену не теряет
+        # в JSON-LD сайт сам назвал это услугой («Советы стилиста»), догадка по первому слову там не нужна
+        article = rule != "ld_service" and ARTICLE_TITLE_RE.match(_low(value).strip(" .:!"))
+        if article or out.similar("services", value):
             continue
         if out.add("services", "service", value, [value], page, rule):
             count += 1

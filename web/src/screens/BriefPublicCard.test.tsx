@@ -5,8 +5,8 @@ import { SessionProvider, useSession } from "../auth/session";
 import { normalizeBriefPublic } from "../api/client";
 import { ApiRequestError, type Api, type BriefExports, type BriefPublic, type Me } from "../api/types";
 import BriefPublicPanel, { briefPublicErrorText } from "../admin/BriefPublic";
-import { briefExportErrorText } from "../admin/BriefExports";
-import BriefPublicCard, { briefChangedAfterExport, briefPublicProblems } from "./BriefPublicCard";
+import { BriefExportsByRef, briefExportErrorText } from "../admin/BriefExports";
+import BriefPublicCard, { briefChangedAfterExport, briefPublicProblems, readableBrief } from "./BriefPublicCard";
 
 const base: BriefPublic = {
   text: "# Облачный бриф\n\n## Компания\n\nВентПром\n",
@@ -133,24 +133,28 @@ describe("карточка «Бриф для ИИ-автора»", () => {
   });
 });
 
-describe("панель владельца: просмотр и выгрузка", () => {
+describe("текст брифа для глаз", () => {
+  it("без разметки и служебного заголовка, строки и их порядок те же", () => {
+    expect(readableBrief("# Облачный бриф\n\ndomain: a.ru\n\n## Компания\n\nВентПром\n\n## Регионы\n\nМосква\n"))
+      .toBe("Сайт: a.ru\n\nКомпания\n\nВентПром\n\nРегионы\n\nМосква");
+  });
+});
+
+describe("панель владельца: просмотр и одобрение", () => {
   const open = (api: Partial<Api>) =>
     render(
-      <ApiProvider api={{ getClientBriefExports: vi.fn().mockResolvedValue(journal()), ...api } as unknown as Api}>
+      <ApiProvider api={api as unknown as Api}>
         <BriefPublicPanel clientId="c1" onClose={() => {}} />
       </ApiProvider>,
     );
 
   const read = async (name = "Прочитать и одобрить") => fireEvent.click(await screen.findByRole("button", { name }));
 
-  it("выгрузка закрыта, пока версия не просмотрена; после просмотра выдает текст файла", async () => {
-    const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" };
-    const exportClientBriefPublic = vi.fn().mockResolvedValue({ ...approved, exported_sha: base.sha, exported_at: "2026-12-14T09:01:00Z", path: "content/c-7f3a9b21/brief-public.md" });
+  it("одобрить можно только открытый текст; ручной выгрузки, версий и журнала копий на экране нет", async () => {
+    const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z", exported_sha: base.sha, exported_at: "2026-12-14T09:01:00Z", path: "content/c-7f3a9b21/brief-public.md" };
     const approveClientBriefPublic = vi.fn().mockResolvedValue(approved);
-    open({ getClientBriefPublic: vi.fn().mockResolvedValue(base), approveClientBriefPublic, exportClientBriefPublic });
-    const exp = (await screen.findByText("Выгрузить файл")) as HTMLButtonElement;
-    expect(exp.disabled).toBe(true);
-    // одобрить можно только открытый текст
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue(base), approveClientBriefPublic });
+    expect(await screen.findByRole("button", { name: "Прочитать и одобрить" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Одобрить" })).toBeNull();
     expect(screen.queryByText(/## Компания/)).toBeNull();
     await read();
@@ -160,30 +164,19 @@ describe("панель владельца: просмотр и выгрузка"
     expect(screen.queryByRole("button", { name: "Одобрить" })).toBeNull();
     expect(screen.queryByText(/## Компания/)).toBeNull(); // дело сделано, текст свернулся
     expect(approveClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"));
-    expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true); // получатель не выбран
-    fireEvent.click(screen.getByLabelText(/ech-content/));
-    fireEvent.click(screen.getByRole("button", { name: "Выгрузить файл" }));
-    expect(await screen.findByText(/Скачайте файл и положите/)).toBeTruthy();
-    expect(screen.getByText("content/c-7f3a9b21/brief-public.md")).toBeTruthy(); // точный каталог клиента, а не «<клиент>» (Issue #320)
-    expect(exportClientBriefPublic).toHaveBeenCalledWith("c1", "abc123def456".padEnd(64, "0"), "ech-content");
+    expect(document.body.textContent).not.toMatch(/[Вв]ыгру|abc123def456|c-7f3a9b21|Копи[яи]|схема полей/);
   });
 
-  it("случайный slug: предупреждение, что имя заменится из адреса сайта, «Выгрузить файл» открыта (решение 825: имя назначает сервер при выгрузке); у читаемого slug предупреждения нет (Issue #696)", async () => {
-    const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" };
-    const { unmount } = open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...approved, path: "content/c-7f3a9b21/brief-public.md" }) });
-    expect(await screen.findByText(/Имя папки клиента пока случайное \(c-xxxxxxxx\)\. При выгрузке оно само сменится на имя по адресу сайта/)).toBeTruthy();
-    fireEvent.click(screen.getByLabelText(/ech-content/));
-    expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(false);
-    unmount();
-    open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...approved, path: "content/ventprom/brief-public.md" }) });
-    fireEvent.click(await screen.findByLabelText(/ech-content/));
-    expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByText(/Имя папки клиента пока случайное/)).toBeNull();
-  });
+  const openJournal = (api: Partial<Api>) =>
+    render(
+      <ApiProvider api={api as unknown as Api}>
+        <BriefExportsByRef clientRef="c1" />
+      </ApiProvider>,
+    );
 
-  it("журнал выгрузки: копии вне России и отметка «Копия удалена»", async () => {
+  it("журнал копий из заявок на удаление: отметка «Копия удалена» только после подтверждения", async () => {
     const markBriefCopyDeleted = vi.fn().mockResolvedValue(journal([entry({ copy_deleted_at: "2026-12-15T10:00:00Z" })]));
-    open({ getClientBriefPublic: vi.fn().mockResolvedValue(base), getClientBriefExports: vi.fn().mockResolvedValue(journal([entry()])), markBriefCopyDeleted });
+    openJournal({ getBriefExportsByRef: vi.fn().mockResolvedValue(journal([entry()])), markBriefCopyDeleted });
     expect(await screen.findByText(/не отмеченных удаленными: 1/)).toBeTruthy();
     expect(screen.getByText("content/c-1/brief-public.md")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Копия удалена" }));
@@ -198,36 +191,29 @@ describe("панель владельца: просмотр и выгрузка"
   });
 
   it("журнал без права отметки: кнопки нет, копия «не удалена»", async () => {
-    open({ getClientBriefPublic: vi.fn().mockResolvedValue(base), getClientBriefExports: vi.fn().mockResolvedValue(journal([entry()], false)) });
+    openJournal({ getBriefExportsByRef: vi.fn().mockResolvedValue(journal([entry()], false)) });
     expect(await screen.findByText("не удалена")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Копия удалена" })).toBeNull();
   });
 
-  it("публичный репозиторий для внешнего клиента: понятный отказ", () => {
-    expect(briefPublicErrorText(new ApiRequestError("recipient_not_allowed", 409))).toMatch(/ech-content/);
-    expect(briefPublicErrorText(new ApiRequestError("bad_recipient", 422))).toMatch(/куда выгрузить/);
+  it("отказ «уже отмечена» в журнале копий (он открывается из заявок на удаление)", () => {
     expect(briefExportErrorText(new ApiRequestError("copy_already_deleted", 409))).toMatch(/уже отмечена/);
   });
 
-  it("находки закрывают просмотр и выгрузку", async () => {
+  it("находки закрывают одобрение", async () => {
     open({ getClientBriefPublic: vi.fn().mockResolvedValue({ ...base, ready: false, findings: [{ field: "facts", kind: "email" }] }) });
     await read("Посмотреть текст");
     expect((screen.getByRole("button", { name: "Одобрить" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("действующая заявка на удаление: баннер, просмотр и выгрузка закрыты, текст читается", async () => {
+  it("действующая заявка на удаление: баннер, одобрить нельзя, текст читается", async () => {
     const approved = { ...base, approved: true, approved_at: "2026-12-14T09:00:00Z", deletion_pending: true };
     const approveClientBriefPublic = vi.fn();
-    const exportClientBriefPublic = vi.fn();
-    open({ getClientBriefPublic: vi.fn().mockResolvedValue(approved), approveClientBriefPublic, exportClientBriefPublic });
-    expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
+    open({ getClientBriefPublic: vi.fn().mockResolvedValue(approved), approveClientBriefPublic });
+    expect(await screen.findByText(/Клиент подал заявку на удаление данных/)).toBeTruthy();
     await read("Посмотреть текст");
     expect(screen.queryByRole("button", { name: "Одобрить" })).toBeNull();
-    expect((screen.getByRole("button", { name: "Выгрузить файл" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/## Компания/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Выгрузить файл" }));
-    expect(exportClientBriefPublic).not.toHaveBeenCalled();
     expect(approveClientBriefPublic).not.toHaveBeenCalled();
   });
 
@@ -283,7 +269,7 @@ describe("панель владельца: просмотр и выгрузка"
     open({ getClientBriefPublic, approveClientBriefPublic });
     await read();
     fireEvent.click(screen.getByRole("button", { name: "Одобрить" }));
-    expect(await screen.findByText(/Клиент подал заявку на удаление данных, выгрузка закрыта/)).toBeTruthy();
+    expect(await screen.findByText(/Клиент подал заявку на удаление данных/)).toBeTruthy();
     expect(getClientBriefPublic).toHaveBeenCalledTimes(2);
   });
 

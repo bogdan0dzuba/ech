@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { useEffect, useState, type ReactNode } from "react";
+import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
-import { isOwner } from "../roles";
+import { isOwner, readOnly } from "../roles";
 import type { DeletionStatus } from "../api/types";
 import { DELETION_STATUS } from "./deletion";
 import { useMe, useSession } from "../auth/session";
@@ -43,8 +43,14 @@ const YANDEX_SCOPE: Record<string, string> = {
 };
 export const scopesText = (scopes: string[]): string => (scopes.length ? scopes.map((x) => YANDEX_SCOPE[x] ?? x).join(", ") : "нет данных");
 
+/** Личное смотрящего: адреса внутри «Настроек», которые в чужом кабинете ведут в «Мой аккаунт». */
+const PERSONAL_HASH = new Set(["#profile", "#login-methods", "#sessions", "#start-page"]);
+
 export default function Settings() {
   const me = useMe();
+  // Чужой кабинет (просмотр сотрудником или поддержка): на экране только сайт клиента, личное смотрящего живет в «Моем аккаунте»
+  const foreign = readOnly(me);
+  const at = useLocation();
   const ya = yandex(me);
   const st = CONNECTION_STATUS[ya?.status ?? "not_connected"];
   const api = useApi();
@@ -64,8 +70,6 @@ export default function Settings() {
     .filter((c) => c.provider === "yandex" ? ["action_required", "error", "revoked"].includes(c.status)
       : c.provider === "google" && googleVisible(me) && ["action_required", "error"].includes(c.status))
     .map((c) => (c.provider === "yandex" ? "Яндекс" : "Google"));
-  // Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса.
-  const [params, setParams] = useSearchParams();
   const { hash, key } = useLocation();
   useEffect(() => {
     if (!hash) return;
@@ -85,33 +89,8 @@ export default function Settings() {
     const frame = requestAnimationFrame(() => target.scrollIntoView?.({ block: "center" }));
     return () => cancelAnimationFrame(frame);
   }, [hash, key]);
-  // При отказе слияния аккаунтов подсказываем про Google, только если Google в кабинете есть.
-  const googleHint = googleVisible(me);
-  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  useEffect(() => {
-    const err = params.get("link_error");
-    if (params.has("linked") || err) {
-      const login = document.querySelector<HTMLDetailsElement>('details[data-setting="login-methods"]');
-      if (login) login.open = true;
-    }
-    if (params.get("linked") === "yandex" && params.get("merged") === "1") {
-      setNotice({
-        ok: true,
-        text: "Этот Яндекс ID уже был в другом вашем аккаунте, и мы объединили их: вы работаете в аккаунте с данными, пустой аккаунт удален. Если входили по почте, привяжите почту здесь заново.",
-      });
-      void refresh();
-    } else if (params.get("linked") === "yandex") {
-      setNotice({ ok: true, text: "Яндекс ID привязан к аккаунту. Теперь можно входить через него." });
-      void refresh();
-    } else if (err) setNotice({ ok: false, text: linkErrorText(err, { googleHint }) ?? "" });
-    else return;
-    const rest = new URLSearchParams(params);
-    rest.delete("linked");
-    rest.delete("link_error");
-    rest.delete("merged");
-    setParams(rest, { replace: true });
-  }, [params, setParams, refresh, googleHint]);
-
+  // в чужом кабинете возврат с привязки разбирает «Мой аккаунт», куда уводит переход ниже
+  const notice = useLinkReturn(!foreign);
   const active = ya?.status === "connected" || ya?.status === "action_required" || ya?.status === "error";
 
   async function reconnect() {
@@ -145,32 +124,30 @@ export default function Settings() {
   const linked = [ya?.status === "connected" && "Яндекс", google(me)?.status === "connected" && "Google"].filter(Boolean);
   const services = broken.length > 0 ? <Badge tone="warn">Нужно действие: {broken.join(", ")}</Badge> : linked.length ? `Подключено: ${linked.join(", ")}` : "Не подключено";
   const goals = me.site?.lead_goal_ids?.length ?? 0;
-  const login = [me.user.yandex_linked || me.user.yandex_login ? "Яндекс ID" : null, me.user.email].filter(Boolean).join(", ");
   const off = me.client.site_off ?? null;
+
+  // возврат с привязки Яндекс ID и ссылки на личные строки из чужого кабинета: все это про смотрящего
+  if (foreign && (PERSONAL_HASH.has(at.hash) || new URLSearchParams(at.search).has("linked") || new URLSearchParams(at.search).has("link_error")))
+    return <Navigate replace to={{ pathname: "/account", search: at.search, hash: at.hash }} />;
+
+  // контактное лицо это сведения о клиенте, а не о смотрящем: здесь при включенном «О компании» (решение 935, раздел 6.5), иначе в анкете
+  const contact = company && <Row id="contact" title="Контактное лицо"><BriefPartIfMoved section="contact" /></Row>;
 
   return (
     <div className="set">
-      <PageHead title="Аккаунт и вход" />
+      <PageHead title={foreign ? "Настройки сайта" : "Аккаунт и вход"} />
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
-      <EmailNudge />
-
-      <Group title="Аккаунт">
-        <Row id="profile" title="Имя" value={me.user.display_name} />
-        <Row id="login-methods" title="Способы входа" value={login}><LoginMethodsCard /></Row>
-        {/* контактное лицо: здесь при включенном «О компании» (решение 935, раздел 6.5), иначе в анкете */}
-        {company && <Row id="contact" title="Контактное лицо"><BriefPartIfMoved section="contact" /></Row>}
-        <Row id="sessions" title="Устройства"><SessionsCard /></Row>
-        <StartPageRow />
-      </Group>
+      {!foreign && <AccountGroup>{contact}</AccountGroup>}
 
       <Group title="Сайт">
+        {foreign && contact}
         <Row id="project" title="Проект" value={me.client.name}>
           <dl className="settings-dl small">
             <ProjectName />
             <div><dt className="muted">Код проекта для поддержки</dt><dd style={{ margin: 0 }}><code>{me.client.slug}</code></dd></div>
           </dl>
         </Row>
-        {!me.support && <Row id="my-sites" title="Мои сайты"><MySites /></Row>}
+        {!foreign && <Row id="my-sites" title="Мои сайты"><MySites /></Row>}
         <Row id="package" title="Тариф и статьи" value={pack}><PackageCard onSummary={setPack} /></Row>
       </Group>
 
@@ -254,6 +231,59 @@ export default function Settings() {
         </Row>
       </Group>}
     </div>
+  );
+}
+
+/** Возврат с привязки Яндекс ID: ?linked=yandex или ?link_error=<код>. Читаем один раз и убираем из адреса. */
+export function useLinkReturn(active: boolean): { ok: boolean; text: string } | null {
+  const me = useMe();
+  const { refresh } = useSession();
+  const [params, setParams] = useSearchParams();
+  // При отказе слияния аккаунтов подсказываем про Google, только если Google в кабинете есть.
+  const googleHint = googleVisible(me);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const err = params.get("link_error");
+    if (params.has("linked") || err) {
+      const login = document.querySelector<HTMLDetailsElement>('details[data-setting="login-methods"]');
+      if (login) login.open = true;
+    }
+    if (params.get("linked") === "yandex" && params.get("merged") === "1") {
+      setNotice({
+        ok: true,
+        text: "Этот Яндекс ID уже был в другом вашем аккаунте, и мы объединили их: вы работаете в аккаунте с данными, пустой аккаунт удален. Если входили по почте, привяжите почту здесь заново.",
+      });
+      void refresh();
+    } else if (params.get("linked") === "yandex") {
+      setNotice({ ok: true, text: "Яндекс ID привязан к аккаунту. Теперь можно входить через него." });
+      void refresh();
+    } else if (err) setNotice({ ok: false, text: linkErrorText(err, { googleHint }) ?? "" });
+    else return;
+    const rest = new URLSearchParams(params);
+    rest.delete("linked");
+    rest.delete("link_error");
+    rest.delete("merged");
+    setParams(rest, { replace: true });
+  }, [active, params, setParams, refresh, googleHint]);
+  return notice;
+}
+
+/** Личное вошедшего человека: имя, входы, устройства, стартовая страница. В чужом кабинете не показывается. */
+export function AccountGroup({ children }: { children?: ReactNode }) {
+  const me = useMe();
+  const login = [me.user.yandex_linked || me.user.yandex_login ? "Яндекс ID" : null, me.user.email].filter(Boolean).join(", ");
+  return (
+    <>
+      <EmailNudge />
+      <Group title="Аккаунт">
+        <Row id="profile" title="Имя" value={me.user.display_name} />
+        <Row id="login-methods" title="Способы входа" value={login}><LoginMethodsCard /></Row>
+        {children}
+        <Row id="sessions" title="Устройства"><SessionsCard /></Row>
+        <StartPageRow />
+      </Group>
+    </>
   );
 }
 

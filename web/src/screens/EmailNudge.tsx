@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
+import { readOnly } from "../roles";
 import { Banner } from "../ui/kit";
 
 /**
@@ -18,7 +19,7 @@ export function EmailNudge() {
   const [emailOn, setEmailOn] = useState<boolean | null>(null);
   const { pathname } = useLocation();
   // сотруднику, который ведет сайты клиентов, о его почте напоминают «Настройки», а не каждый сайт
-  const needed = !me.user.email && !me.support && (me.platform_role === "client" || pathname === "/settings");
+  const needed = !me.user.email && !me.support && (me.platform_role === "client" || (pathname === "/settings" || pathname === "/account"));
   useEffect(() => {
     if (!needed) return;
     let alive = true;
@@ -35,7 +36,7 @@ export function EmailNudge() {
   if (!needed || emailOn !== true) return null;
   return (
     <Banner kind="info">
-      Привяжите почту: по ней можно будет войти без Яндекс ID, и поддержка сможет вам ответить. <Link to="/settings#login-methods">Указать почту</Link>
+      Привяжите почту: по ней можно будет войти без Яндекс ID, и поддержка сможет вам ответить. <Link to={readOnly(me) ? "/account#login-methods" : "/settings#login-methods"}>Указать почту</Link>
     </Banner>
   );
 }

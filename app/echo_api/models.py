@@ -28,6 +28,7 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
 from echo_api.database import Base
+from echo_api.domain_names import plain_name
 
 
 def now() -> datetime:
@@ -40,6 +41,17 @@ def _id():
 
 def _ts(**kw):
     return mapped_column(DateTime(timezone=True), **kw)
+
+
+class PlainName(sa.types.TypeDecorator):
+    """Название клиента читается без «https://», «www.» и косой черты, если это адрес сайта (как было введено,
+    остается в базе). Один читатель на все списки, подписи, письма и отчеты."""
+
+    impl = String
+    cache_ok = True
+
+    def process_result_value(self, value, dialect):
+        return None if value is None else plain_name(value)
 
 
 class Client(Base):
@@ -64,7 +76,7 @@ class Client(Base):
         CheckConstraint("contact_email = lower(contact_email)", name="ck_client_contact_email_lower"),
     )
     id: Mapped[uuid.UUID] = _id()
-    name: Mapped[str] = mapped_column(String(200))
+    name: Mapped[str] = mapped_column(PlainName(200))
     slug: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = _ts(default=now)
     # пауза публикаций клиента и пределы в сутки (решения 35, 42; публикатор #95)

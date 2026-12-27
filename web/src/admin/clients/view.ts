@@ -3,6 +3,7 @@
 import type { AdminClient, AdminClientCard, ClientLoginMethod, ClientSourceDetail, OwnerState, ClientSourceKey, ClientSourceState, ClientStage } from "../../api/types";
 import { setupLine } from "../../siteSetup";
 import type { Tone } from "../../ui/kit";
+import { decodeHost } from "../../domain";
 
 /** Этапы подключения. «Приглашен» этапом клиента не является: приглашение живет до регистрации (блок приглашений). */
 export const STAGE: Record<ClientStage, { label: string; hint: string }> = {
@@ -269,7 +270,7 @@ export function problemWhere(where: string): string {
 export function domainOf(url: string | null): string | null {
   if (!url) return null;
   const host = url.replace(/^[a-z]+:\/\//i, "").split("/")[0].toLowerCase();
-  return host.replace(/^www\./, "") || null;
+  return decodeHost(host.replace(/^www\./, "")) || null;
 }
 
 /** Давность: «сегодня», «вчера», «5 дн. назад»; нет данных (нет входов) честно словами. */

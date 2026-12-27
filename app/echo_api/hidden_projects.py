@@ -19,7 +19,7 @@ import uuid
 from functools import lru_cache
 
 from fastapi import HTTPException, Request
-from sqlalchemy import String, and_, cast, event, func, or_, select, true
+from sqlalchemy import String, and_, cast, event, func, or_, select, true, type_coerce
 from sqlalchemy.orm import Session, aliased, with_loader_criteria
 
 from echo_api.blog import OWN_DOMAIN
@@ -119,10 +119,12 @@ def unnamed_in_log(db: Session):
 def masker(db: Session):
     """Замена имени папки, названия и адреса скрытых проектов в тексте для общего чата команды."""
     names, kept = set(), {"echo ai", OWN_DOMAIN}
-    for hidden, slug, name, url in db.execute(select(Client.hidden, Client.slug, Client.name, Site.url).outerjoin(
+    typed = type_coerce(Client.name, String).label("typed")  # как введено: адрес мог уйти в текст и так
+    for hidden, slug, name, raw, url in db.execute(select(
+            Client.hidden, Client.slug, Client.name, typed, Site.url).outerjoin(
             Site, Site.client_id == Client.id).execution_options(**SEE)):
         host = re.sub(r"^https?://(www\.)?|[/:?#].*$", "", url or "")
-        forms = {n.casefold() for n in (slug, name, host, host and display_domain(host)) if n and len(n) > 2}
+        forms = {n.casefold() for n in (slug, name, raw, host, host and display_domain(host)) if n and len(n) > 2}
         if hidden:
             names |= forms
         else:

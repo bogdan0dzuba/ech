@@ -213,6 +213,14 @@ describe("Здоровье сайта", () => {
     expect(setupReason({ status: "not_connected", reason: null, items: src().items, observed_at: null })).toBeNull();
   });
 
+  it("числа Google скрыты от смотрящего: «Скрыто», а не «Нет данных»", async () => {
+    show(health([src({ key: "google_search", title: "Показы в Google", origin: "Google Search Console", status: "no_data", reason: "support_hidden", items: [], observed_at: null, period: null }), src()]));
+    const row = await screen.findByRole("article", { name: "Показы в Google" });
+    expect(within(row).getByText("Скрыто")).toBeTruthy();
+    expect(row.textContent).toMatch(/видит только тот, кто ведет сайт/);
+    expect(row.textContent).not.toMatch(/Нет данных|Данных пока нет/);
+  });
+
   it("ошибка загрузки показывает сообщение", async () => {
     show(new ApiRequestError("network", 0));
     expect(await screen.findByText("Не удалось загрузить страницу")).toBeTruthy();

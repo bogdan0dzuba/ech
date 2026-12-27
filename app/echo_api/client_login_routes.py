@@ -42,16 +42,16 @@ def open_login(client_id: str, body: LoginIn, response: Response, admin: Admin =
         db.commit()
     else:
         send(db, grant, settings, sender)
-    return client_seat.state(db, _client(db, client_id))
+    return client_seat.state(db, _client(db, client_id), admin.user, settings)
 
 
 @router.delete("/{user_id}")
 def close_login(client_id: str, user_id: uuid.UUID, admin: Admin = Depends(require_clients),
-                db: Session = Depends(get_db)):
+                db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     """Закрыть вход человеку, которого видит сотрудник. Приглашенного вместо него этим не задеть."""
     cid = _client(db, client_id).id
     if not client_seat.close(db, admin.user, cid, user_id):
         db.rollback()
         raise HTTPException(404, "not_found")
     db.commit()
-    return client_seat.state(db, _client(db, client_id))
+    return client_seat.state(db, _client(db, client_id), admin.user, settings)

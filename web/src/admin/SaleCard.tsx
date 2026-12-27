@@ -378,9 +378,9 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
                 {detail.projects?.map((p) => <option key={p.id} value={p.id}>{p.domain ?? `Сайт не указан · ${p.id.slice(0, 8)}`}</option>)}
               </select>
               <button type="button" className="btn" disabled={!!busy || !project} onClick={() => void short("link", { kind: "link", project_id: project })}>Связать</button>
-              <Link className="btn ghost" to="/admin/clients?add=1">Добавить нового</Link>
+              <Link className="btn ghost" to={`/admin/clients?add=1&site=${encodeURIComponent(lead.domain)}`}>Добавить нового</Link>
             </div>
-            <span className="small faint">Связь нужна для учета продаж. Доступа к кабинету она человеку не дает.</span>
+            <span className="small faint">Нового сначала добавьте, потом выберите здесь и свяжите. Связь нужна для учета продаж, доступа к кабинету она человеку не дает.</span>
           </>}
         </section>
       )}

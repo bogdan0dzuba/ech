@@ -111,6 +111,19 @@ table.t.tf-table td, table.t.tf-table th { vertical-align: middle; }
 .cl-waiting { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline; padding: 10px 16px; border-radius: var(--r); background: var(--warn-soft); font-size: 14px; }
 .cl-waiting a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .cl-one .site-filters .cl-order { flex: 0 1 15rem; }
+.cl-one .site-filters .cl-more[open] { flex: 1 1 100%; }
+/* телефон: отборы одной строкой, фильтры рядом с сортировкой */
+@media (max-width: 640px) {
+  .cl-one .site-filters > .seg-wrap:first-child { flex: 1 1 100%; }
+  .cl-one .site-filters > .seg-wrap:first-child .seg { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .cl-one .site-filters > .seg-wrap:first-child button { flex: 1 0 auto; padding: 6px 8px; white-space: nowrap; }
+  .cl-one .site-filters > input.input { flex: 1 1 100%; max-width: none; }
+  .cl-one .site-filters { gap: 8px; }
+  .cl-one .site-filters .seg-sm button { padding: 4px 8px; }
+  .cl-one > .stack:first-child > .row { gap: 8px; }
+  .cl-one > .stack:first-child > .row > .btn { padding-inline: 14px; }
+  .cl-one .site-filters .cl-order { flex: 1 1 9rem; min-width: 0; max-width: none; }
+}
 .cl-columns { display: none; }
 .cl-row { display: grid; gap: 6px 16px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .cl-row:first-of-type { border-top: 0; }

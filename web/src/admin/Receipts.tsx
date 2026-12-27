@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
-import { useMe } from "../auth/session";
+import { useMe, useSessionOptional } from "../auth/session";
 import { hasSection } from "../roles";
 import { Banner, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import AccountNotChosen from "./AccountNotChosen";
@@ -46,7 +46,8 @@ function staleText(e: unknown): string | null {
 interface FormProps { item: ReceiptItem; queue: ReceiptQueue; loading: boolean; onDone: (r: ReceiptAssigned) => void; onStale: (text: string) => void; onCancel: () => void }
 
 function AssignForm({ item, queue, loading, onDone, onStale, onCancel }: FormProps) {
-  const api = useApi();
+  const api = useApi(), session = useSessionOptional();
+  const addsClients = session?.state.status === "ready" && hasSection(session.state.me, "clients");
   const start = queue.clients.find((c) => c.id === item.suggestion?.client_id);
   const period = (from: string) => ({ from, to: plusMonthsMinusDay(from, 1) ?? from });
   const [clientId, setClientId] = useState(start?.id ?? "");
@@ -122,6 +123,7 @@ function AssignForm({ item, queue, loading, onDone, onStale, onCancel }: FormPro
           {!start ? "Однозначного совпадения нет. Выберите клиента." : clientId !== start.id ? "Клиент выбран вручную. Проверьте период."
             : item.suggestion?.by === "site" ? `Адрес ${site(start.site_url)} указан в назначении платежа.` : `Этот плательщик уже платил за «${start.name}».`}
         </span>
+        {addsClients && !clientId && <span className="hint">Клиента нет в списке? <Link to="/admin/clients?add=1">Добавьте его сайт</Link> и вернитесь: платеж подождет здесь.</span>}
       </div>
       {client && (waits ? (
         <div className="field">
@@ -296,10 +298,12 @@ export default function Receipts({ brief = false, version = 0, onChanged }: { br
   );
 }
 
-/** Сколько приходов ждут ответа, чьи они, и прочиталась ли выписка: для «Ждет решения» в «Клиентах». Нет права или еще грузится: undefined. null: не загрузилось. */
-export function useReceiptsWaiting(): ReceiptsWaiting | null | undefined {
+/** Сколько приходов ждут ответа, чьи они, и прочиталась ли выписка: для «Ждет решения» в «Клиентах». Нет права или еще грузится: undefined.
+ * null: не загрузилось. "no_account": счет Echo AI не выбран, это не сбой (решение 1696, п. 5). */
+export function useReceiptsWaiting(): ReceiptsWaiting | "no_account" | null | undefined {
   const api = useApi(), me = useMe();
   const may = hasSection(me, "receipts") || hasSection(me, "finance");
   const q = useAsync(() => (may ? api.getReceiptsWaiting() : Promise.resolve(undefined)), [api, may]);
-  return q.status === "error" ? null : q.status === "ready" ? q.data : undefined;
+  if (q.status === "error") return q.error instanceof ApiRequestError && q.error.code === "account_not_chosen" ? "no_account" : null;
+  return q.status === "ready" ? q.data : undefined;
 }

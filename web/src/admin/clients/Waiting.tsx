@@ -1,6 +1,7 @@
 import { Link, useLocation } from "react-router-dom";
 import type { AdminAttention, AdminDeletionList } from "../../api/types";
 import { fmtDate } from "../../ui/kit";
+import { useMe } from "../../auth/session";
 import { attentionCount } from "../attentionModel";
 import { RECEIPTS_PATH, useReceiptsWaiting } from "../Receipts";
 
@@ -12,8 +13,9 @@ export function Waiting({ attention, deletions }: { attention?: AdminAttention |
   const { search } = useLocation();
   const receipts = useReceiptsWaiting();
   const items: { label: string; note: string; to: Parameters<typeof Link>[0]["to"] }[] = [];
-  const income = receipts === null ? "не загрузилось" : [receipts && receipts.total > 0 && String(receipts.total), receipts?.read_failed && "выписка не прочиталась"].filter(Boolean).join(", ");
-  if (income) items.push({ label: "Поступления без клиента", note: income, to: RECEIPTS_PATH });
+  const boss = useMe().platform_role === "super_admin";
+  const income = receipts === null ? "не загрузилось" : receipts === "no_account" ? `не выбран счет${boss ? "" : ", его выбирает владелец"}` : [receipts && receipts.total > 0 && String(receipts.total), receipts?.read_failed && "выписка не прочиталась"].filter(Boolean).join(", ");
+  if (income) items.push({ label: "Поступления без клиента", note: income, to: receipts === "no_account" && boss ? "/admin/telegram-bot#bank" : RECEIPTS_PATH });
 
   const decisions = attention && attentionCount(attention);
   const note = attention === null ? "не загрузилось" : [decisions && decisions.count > 0 && `${decisions.cut ? "не менее " : ""}${decisions.count}`, attention?.counts_incomplete && "прочитано не все"].filter(Boolean).join(", ");

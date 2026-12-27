@@ -72,7 +72,7 @@ export default function ClientCard({ id }: { id: string }) {
       <BriefPublicPanel key={id} clientId={id} onClose={toCard} />
     </div>
   );
-  const top = q.status !== "error" ? back : <>{back}<ErrorState title="Карточка не обновилась" hint="Действие со входом клиента выполнено. Остальное в карточке может быть старым." onRetry={q.retry} /></>;
+  const top = q.status !== "error" ? back : <>{back}<ErrorState title="Карточка не обновилась" hint="Показаны прежние сведения, они могут быть старыми." onRetry={q.retry} /></>;
   return <Card key={id} c={c} rows={rows} back={top} payments={payments} acted={acted} onChanged={reread} onLogin={() => { setKept(c); q.retry(); }} onPlan={() => { setPlanVersion((v) => v + 1); reread(); }} />;
 }
 
@@ -210,24 +210,33 @@ function Part({ title, aside, children }: { title: string; aside?: ReactNode; ch
   return <div className="cl-part stack" role="region" aria-label={title}><div className="row-between"><h3>{title}</h3>{aside}</div>{children}</div>;
 }
 
-/** Что мешает сейчас и кто действует (client_progress). Слова и порядок дает сервер, экран только показывает. */
+/** Что мешает сейчас и кто действует (client_progress). Слова и порядок дает сервер. Первый шаг подробно, остальные раскрываются. */
 function Blockers({ p, trouble }: { p: ClientProgress | null | undefined; trouble: boolean }) {
   if (!p) return <p className="small muted">Ход работы не прочитался: нет данных. Откройте карточку позже.</p>;
   const blockers = p.steps.filter((s) => s.state === "blocked");
-  if (blockers.length === 0) return trouble ? null : <p className="small">{p.steps.every((s) => s.state === "done") ? "Все шаги пройдены." : "Сейчас ничего не мешает: следующий шаг ждет даты."}</p>;
+  const [first, ...rest] = blockers;
+  if (!first) return trouble ? null : <p className="small">{p.steps.every((s) => s.state === "done") ? "Все шаги пройдены." : "Сейчас ничего не мешает: следующий шаг ждет даты."}</p>;
   return (
-    <ul className="cl-problems" aria-label="Что мешает сейчас">
-      {blockers.map((s) => (
-        <li key={s.key} data-blocker={s.key}>
-          <div className="row-between">
-            <b>Шаг «{s.title}»</b>
-            {s.who && <Badge tone={PROGRESS_WHO[s.who].tone}>{PROGRESS_WHO[s.who].label}</Badge>}
-          </div>
-          <p className="small muted">{s.text}</p>
-          {s.since && <p className="xs muted">Мешает с {fmtDate(s.since)}</p>}
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="cl-problems" aria-label="Что мешает сейчас"><Blocker s={first} /></ul>
+      {rest.length > 0 && <details className="cl-more">
+        <summary>Мешает еще: {rest.length}</summary>
+        <ul className="cl-problems" aria-label="Что еще мешает">{rest.map((s) => <Blocker key={s.key} s={s} />)}</ul>
+      </details>}
+    </>
+  );
+}
+
+function Blocker({ s }: { s: ClientProgressStep }) {
+  return (
+    <li data-blocker={s.key}>
+      <div className="row-between">
+        <b>Шаг «{s.title}»</b>
+        {s.who && <Badge tone={PROGRESS_WHO[s.who].tone}>{PROGRESS_WHO[s.who].label}</Badge>}
+      </div>
+      <p className="small muted">{s.text}</p>
+      {s.since && <p className="xs muted">Мешает с {fmtDate(s.since)}</p>}
+    </li>
   );
 }
 

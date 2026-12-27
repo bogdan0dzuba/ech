@@ -57,3 +57,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* телефон: этапы друг под другом, листать вбок не нужно */
+@media (max-width: 640px) {
+  .leads-board { grid-template-columns: minmax(0, 1fr); overflow-x: visible; }
+  .leads-board > section { min-height: 0; }
+}

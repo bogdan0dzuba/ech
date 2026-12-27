@@ -2492,6 +2492,8 @@ GA4: текущий день;
   Раздел «clients».
   POST `{email}`, ответ 201: `status` `invited` (`invite_id`, `login`, `expires_at`, `mail_status`, `can_resend`, `resend_after`) или `joined` (`user_id`, `login`, `disabled`, `last_activity_at`), когда аккаунт уже есть.
   Повтор письма и отмена: `/api/admin/client-invites/{invite_id}`.
+  У `none`, `invited` и `expired` есть `signup_closed`: регистрация закрыта для приглашений этого сотрудника, а у готового приглашения для того, кто пригласил.
+  409 `already_invited` (этот адрес) и `seat_invited` (место ждет другой адрес).
   DELETE закрывает вход именно этому человеку (другого или уже закрытого нет: 404), ответ `none` с `can_invite`.
   То же поле `login` есть в `GET /api/admin/clients/{client_id}/overview`, там бывает еще `expired` и `own` (клиент сам владелец).
   PR: 1688

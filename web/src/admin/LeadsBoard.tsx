@@ -50,6 +50,8 @@ export default function LeadsBoard<Row extends { lead: AuditLead; expired: boole
     if (!drag || drag.pointer !== e.pointerId) return;
     const el = board.current;
     if (el && e.clientX > el.getBoundingClientRect().right - 36) el.scrollLeft += 20;
+    // на телефоне следующий этап ниже и бывает за краем экрана: страница едет за пальцем
+    if (window.innerWidth <= 640) window.scrollBy(0, e.clientY > window.innerHeight - 110 ? 20 : e.clientY < 150 ? -20 : 0);
     setDrag({ ...drag, x: e.clientX, y: e.clientY, over: overTarget(e, drag.target) });
   }
 

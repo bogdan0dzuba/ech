@@ -104,7 +104,7 @@ def pair(olga, box, listed, db):  # noqa: F811
 # ---- приглашение ------------------------------------------------------------------------------------------------
 
 def test_invite_letter_names_the_site_and_card_waits(olga, box, listed, db):  # noqa: F811
-    assert card(olga, olga.cid) == {"status": "none", "can_invite": True}
+    assert card(olga, olga.cid) == {"status": "none", "can_invite": True, "signup_closed": False}
     r = give(olga, olga.cid, " Shop@Mail.ru ")
     assert r.status_code == 201, r.text
     body = r.json()
@@ -217,7 +217,7 @@ def test_unsuitable_project_is_refused(olga, listed, db, breaks, code):
     if code == "client_owns":
         assert card(olga, olga.cid) == {"status": "own"}
     elif breaks != "deleted":
-        assert card(olga, olga.cid) == {"status": "none", "can_invite": False}
+        assert card(olga, olga.cid) == {"status": "none", "can_invite": False, "signup_closed": False}
 
 
 def test_wrong_person_or_address(olga, listed, db):
@@ -230,7 +230,9 @@ def test_wrong_person_or_address(olga, listed, db):
     db.commit()
     assert give(olga, olga.cid, "off@mail.ru").json() == {"error": "account_disabled"}
     assert give(olga, olga.cid).status_code == 201
-    assert give(olga, olga.cid, "new@mail.ru").json() == {"error": "already_invited"}
+    assert give(olga, olga.cid, "new@mail.ru").json() == {"error": "seat_invited"}  # место ждет другого
+    assert give(olga, olga.cid, " Shop@mail.ru").json() == {"error": "already_invited"}
+    assert card(olga, olga.cid)["login"] == MAIL
     assert give(olga, other).json() == {"error": "invited_elsewhere"}
 
 
@@ -242,7 +244,8 @@ def test_neighbour_projects_are_not_mixed_up(olga, box, listed, db):  # noqa: F8
         db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status=status, requested_by=uid(db, "olga")))
     db.commit()
     other = "second@mail.ru"
-    assert give(olga, two, other).status_code == 201 and card(olga, one) == {"status": "none", "can_invite": True}
+    assert give(olga, two, other).status_code == 201
+    assert card(olga, one) == {"status": "none", "can_invite": True, "signup_closed": False}
     assert give(olga, one).status_code == 201
     assert ["second.example" in letter for _, _, letter in box.sent] == [True, False]
 
@@ -267,11 +270,25 @@ def test_section_is_required(olga, hire):
 
 
 def test_closed_registration_belongs_to_the_owner_of_the_service(olga, boss, box, db):  # noqa: F811
+    assert card(olga, olga.cid)["signup_closed"] is True and card(boss, olga.cid)["signup_closed"] is False
     r = give(olga, olga.cid)
     assert (r.status_code, r.json()) == (403, {"error": "signup_closed"})
-    assert give(boss, olga.cid).status_code == 201
+    assert give(boss, olga.cid).json()["signup_closed"] is False
+    assert card(olga, olga.cid)["signup_closed"] is False  # пригласил суперадмин: вход открыт, письмо повторит и Ольга
     _, r = email_login(box, MAIL)
     assert r.status_code == 200 and seats(db) == {(olga.cid, "member")}
+
+
+def test_closed_after_the_invite_shows_that_the_letter_cannot_be_repeated(olga, boss, box, listed, db,  # noqa: F811
+                                                                          monkeypatch):
+    invite_id = give(olga, olga.cid).json()["invite_id"]
+    monkeypatch.setenv("ECHO_SIGNUP", "closed")
+    db.execute(text("UPDATE access_grant SET mail_sent_at = now() - interval '1 hour'"))
+    db.commit()
+    for c in (olga, boss):  # решает тот, кто пригласил, а не тот, кто смотрит
+        assert card(c, olga.cid)["signup_closed"] is True
+        assert c.post(f"{URL}/{invite_id}/resend", headers=H).json() == {"error": "signup_closed"}
+    assert email_login(box, MAIL)[1] is None
 
 
 def test_resend_cancel_and_expired(olga, box, listed, db):  # noqa: F811
@@ -295,7 +312,7 @@ def test_resend_cancel_and_expired(olga, box, listed, db):  # noqa: F811
     second = give(olga, olga.cid, "new@mail.ru").json()  # истекшее не держит место
     assert second["status"] == "invited" and second["login"] == "new@mail.ru"
     assert olga.delete(f"{URL}/{second['invite_id']}", headers=H).status_code == 204
-    assert card(olga, olga.cid) == {"status": "none", "can_invite": True}
+    assert card(olga, olga.cid) == {"status": "none", "can_invite": True, "signup_closed": False}
 
 
 def test_place_lost_before_login_leaves_no_account(olga, box, listed, db):  # noqa: F811
@@ -626,7 +643,7 @@ def test_closed_login_returns_decisions_to_staff(pair, box, db):  # noqa: F811
     assert olga.delete(path(olga.cid, uid(db, "olga")), headers=H).status_code == 404  # ведущего так не убрать
     assert olga.delete(path(olga.cid, uuid.uuid4()), headers=H).status_code == 404
     r = olga.delete(path(olga.cid, who), headers=H)
-    assert (r.status_code, r.json()) == (200, {"status": "none", "can_invite": True})
+    assert (r.status_code, r.json()) == (200, {"status": "none", "can_invite": True, "signup_closed": False})
     assert shop.get("/api/me").status_code == 403 and olga.get("/api/me").json()["decides"] is True
     assert person(db) is not None and seats(db) == set()
     assert olga.delete(path(olga.cid, who), headers=H).status_code == 404

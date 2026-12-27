@@ -2514,7 +2514,11 @@ export const scenarios = {
       const touch = await page.context().newCDPSession(page);
       const send = (type, points) => touch.send("Input.dispatchTouchEvent", { type, touchPoints: points });
       await send("touchStart", [{ x, y }]);
-      await send("touchMove", [{ x: dest, y }]);
+      // этапы друг под другом: палец у нижнего края прокручивает страницу до следующего этапа
+      const column = async () => (await target.boundingBox()).y + 30, edge = page.viewportSize().height - 60;
+      for (let i = 0; i < 60 && await column() > edge - 60; i++) await send("touchMove", [{ x: dest, y: edge - i % 2 }]);
+      check(await column() <= edge - 60, "следующий этап виден, пока карточку несут");
+      await send("touchMove", [{ x: dest, y: await column() }]);
       await send("touchEnd", []);
       await touch.detach();
     } else {

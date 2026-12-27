@@ -132,7 +132,8 @@ def invite(db: Session, actor: AppUser, client_id, raw_email, *, closed: bool) -
         raise ci.InviteError("signup_closed", 403)
     for old in db.scalars(_grants(client.id).with_for_update()):
         if old.expires_at > now():
-            raise ci.InviteError("already_invited", 409)
+            # место ждет другого человека: «этому адресу уже отправлено» было бы неправдой (старая вкладка)
+            raise ci.InviteError("already_invited" if old.identity == identity else "seat_invited", 409)
         db.delete(old)
     db.flush()
     if user is not None:
@@ -212,8 +213,9 @@ def close(db: Session, actor: AppUser, client_id, user_id) -> bool:
 
 # ---------- карточка ----------
 
-def state(db: Session, client: Client) -> dict:
-    """Вход клиента для карточки: own (клиент сам владелец), joined, invited, expired или none."""
+def state(db: Session, client: Client, actor: AppUser, settings) -> dict:
+    """Вход клиента для карточки: own (клиент сам владелец), joined, invited, expired или none.
+    signup_closed: письмо от этого сотрудника (у готового приглашения от того, кто звал) сейчас не откроет вход."""
     from echo_api import client_invite_mail as cim
 
     seat = db.execute(select(Membership, AppUser).join(AppUser, AppUser.id == Membership.user_id).where(
@@ -229,12 +231,13 @@ def state(db: Session, client: Client) -> dict:
         return {"status": "own"}
     grant = db.scalar(_grants(client.id).order_by(AccessGrant.created_at.desc(), AccessGrant.id).limit(1))
     if error or grant is None:
-        return {"status": "none", "can_invite": error is None}
+        return {"status": "none", "can_invite": error is None, "signup_closed": ci.closed_for(db, actor, settings)}
     after = cim.resend_after(grant)
+    closed = ci.closed_for(db, db.get(AppUser, grant.created_by) if grant.created_by else None, settings)
     return {"status": ci.status_of(grant), "can_invite": True, "invite_id": str(grant.id), "login": grant.label,
             "expires_at": grant.expires_at.isoformat(), "mail_status": grant.mail_status,
             "can_resend": (grant.mail_count or 0) < cim.MAX_PER_INVITE,
-            "resend_after": after.isoformat() if after else None}
+            "resend_after": after.isoformat() if after else None, "signup_closed": closed}
 
 
 def site_name(db: Session, grant: AccessGrant) -> str | None:

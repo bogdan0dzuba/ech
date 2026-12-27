@@ -446,6 +446,7 @@ describe("«Продажи»: карточка заявки", () => {
     const recordSale = vi.fn().mockResolvedValue(linked);
     await openCard({ recordSale, getSale: vi.fn().mockResolvedValue(detail({ can_link: true, projects: [{ id: "p1", domain: "a.example" }] })) });
     await screen.findByText("Клиент");
+    expect(screen.getByRole("link", { name: "Добавить нового" }).getAttribute("href")).toMatch(/^\/admin\/clients\?add=1&site=[^&]+$/); // только сайт, без контакта
     expect(button("Связать").disabled).toBe(true);
     type("Клиент из списка", "p1");
     fireEvent.click(button("Связать"));
@@ -498,6 +499,7 @@ describe("«Продажи»: заявка вручную и настройки"
     const router = open({ getSales: vi.fn().mockResolvedValue(index([lead("b")])) }, "/admin/leads?add=shop.example");
     await waitFor(() => expect(field("Сайт").value).toBe("shop.example"));
     expect(router.state.location.search).toBe("");
+    expect(router.state.historyAction).toBe("REPLACE"); // «Назад» форму снова не открывает
     type("Телефон или @имя в Telegram", "@demo_name");
     fireEvent.click(screen.getByText("Меню: клиенты"));
     expect(confirm).toHaveBeenCalledTimes(1);

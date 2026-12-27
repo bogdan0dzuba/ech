@@ -250,7 +250,7 @@ def migrate(db: Session, old_id: int, new_id: int) -> int:
         return 0
     # чат оповещений команды (решение 1228): группа стала супергруппой, иначе оповещения уходили бы по старому id
     db.execute(update(TeamAlertChat).where(TeamAlertChat.chat_type == "group", TeamAlertChat.tg_chat_id == old_id)
-               .values(tg_chat_id=new_id, chat_type="supergroup", tg_thread_id=None, updated_at=now()))
+               .values(tg_chat_id=new_id, chat_type="supergroup", tg_thread_id=None, topic_name=None, updated_at=now()))
     link.lock_group(db, new_id)
     rows = db.execute(select(NotifyChat.id, NotifyChat.client_id, NotifyChat.kinds, NotifyChat.status).where(
         NotifyChat.tg_chat_id == old_id, NotifyChat.chat_type == "group")).all()

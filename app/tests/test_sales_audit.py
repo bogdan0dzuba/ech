@@ -516,3 +516,19 @@ def test_real_crawl_goes_into_the_pdf(boss, probe, words):  # noqa: F811
     out = words()
     assert "12 из 12" in out and "Например:" in out
     assert access.ADMIN_DEFAULT >= {"clients"}
+
+
+def test_check_does_not_touch_the_session_of_the_request(boss, db, probe):  # noqa: F811
+    """Проверка идет в другом потоке. Запрос в это время перечитывает строку отчета, и ее поля пусты: чтение поля в
+    потоке открывало транзакцию в сеансе запроса, и соединение возвращалось в пул с ней (ответ 500 чужому запросу)."""
+    queue = Deferred()
+    with session_factory()() as request_db:
+        admin = request_db.scalar(select(AppUser).limit(1))
+        row, ready = sales_audit.start(request_db, admin, "lead-site.ru", probe, queue)
+        assert not ready and not request_db.in_transaction()
+        report_id = row.id
+        request_db.expire(row)  # то же состояние, что внутри refresh
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(queue.run).result(30)
+        assert not request_db.in_transaction()
+    assert db.get_one(AuditReport, report_id).status == "done"

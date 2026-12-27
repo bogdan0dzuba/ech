@@ -446,7 +446,8 @@ def accept(db: Session, url: str, host: str, explicit: bool, fresh: AuditReport 
     db.refresh(row)
     row.key = key  # только в памяти этого ответа: в базе ключа нет
     if fresh is None:
-        runner.submit(lambda: _run_job(row.id, url, explicit, prober))
+        report_id = row.id  # потоку только номер: чтение row в потоке идет через сеанс запроса и портит его соединение
+        runner.submit(lambda: _run_job(report_id, url, explicit, prober))
         db.refresh(row)
         row.key = key
     return row

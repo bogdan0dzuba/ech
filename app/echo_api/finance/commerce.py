@@ -107,8 +107,9 @@ def upgrades(db: Session, packages: dict, on: date) -> dict:
             ClientPayment.client_id.in_(packages), ClientPayment.voided_at.is_(None), ClientPayment.paid_on <= on)):
         paid[p.client_id].append(p)
     terms = defaultdict(list)
-    for old in db.scalars(select(ServicePackage).where(ServicePackage.client_id.in_(paid), ServicePackage.kind == "paid")
-                          .order_by(ServicePackage.created_at, ServicePackage.id)):
+    for old in db.scalars(select(ServicePackage).where(
+            ServicePackage.client_id.in_(paid), ServicePackage.kind == "paid")
+            .order_by(ServicePackage.created_at, ServicePackage.id)):
         terms[old.client_id].append(old)
     out = {}
     for cid, rows in paid.items():
@@ -133,7 +134,7 @@ def upgrades(db: Session, packages: dict, on: date) -> dict:
             continue
         out[cid] = {"title": old.plan_title, "price_minor": old.price_minor,
                     "articles_per_month": old.articles_per_month, "new_articles_per_month": pkg.articles_per_month,
-                    "changed_on": sp.local_day(pkg.created_at).isoformat()}
+                    "changed_on": pkg.created_at.astimezone(pay.MSK).date().isoformat()}
     return out
 
 

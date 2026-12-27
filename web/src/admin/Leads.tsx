@@ -382,7 +382,7 @@ export default function Leads({ siteAudit = false }: { siteAudit?: boolean }) {
           {actionError !== null && <Banner kind="crit">{leadErrorText(actionError)}</Banner>}
           {board && counts ? (
             <LeadsBoard rows={rows} counts={counts} busy={!!busy || more} onAdvance={(lead) => void advance(lead)}
-              hint="Перетащите карточку за точки в соседнюю колонку справа или смените статус кнопкой. Вернуть прежний статус нельзя."
+              hint="Перетащите карточку за точки на следующий этап или смените статус кнопкой. Вернуть прежний статус нельзя."
               card={({ lead, details, contact, expiry, actions }, grip) => <>
                 <div className="lead-heading">
                   <div><strong>{lead.domain}</strong><div className="small faint">{fmtDateTime(lead.lead_at)}</div></div>

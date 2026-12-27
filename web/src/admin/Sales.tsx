@@ -347,7 +347,7 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
             </p>
           ) : board ? (
             <LeadsBoard rows={items.map(row)} counts={counts} busy={busy || more} onAdvance={(lead) => void advance(lead)}
-              hint="Карточку можно перетащить за точки в соседнюю колонку." card={({ lead }, grip) => <>{grip && <div className="sale-grip">{grip}</div>}{view(lead)}</>} />
+              hint="Карточку можно перетащить за точки на следующий этап." card={({ lead }, grip) => <>{grip && <div className="sale-grip">{grip}</div>}{view(lead)}</>} />
           ) : <ul className="sales-list" aria-label="Заявки">{items.map((lead) => <li key={lead.id}>{view(lead)}</li>)}</ul>}
         {state === "ready" && index?.page.next_before && (
           <div><button type="button" className="btn" disabled={busy || more} onClick={() => void load({ before: index.page.next_before ?? undefined })}>

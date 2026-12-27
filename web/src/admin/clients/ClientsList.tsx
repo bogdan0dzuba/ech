@@ -61,9 +61,9 @@ function useFull(user: string): [boolean, (full: boolean) => void] {
 /**
  * Список клиентов: все строки одинаковые, остальное отборы в нем (просьба владельца 25.12.2026). Поиск,
  * отборы и сортировка на сервере по всем клиентам и хранятся в адресе: ссылкой можно поделиться, «Назад» возвращает поиск.
- * version: сменился, список перечитывается. quiet: ошибку перехода показывает форма над списком.
+ * version: сменился, список перечитывается.
  */
-export default function ClientsList({ rows, version = 0, quiet = false }: { rows: SiteRows; version?: number; quiet?: boolean }) {
+export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; version?: number }) {
   const api = useApi();
   const me = useMe();
   const [full, setFull] = useFull(me.user.id);
@@ -187,7 +187,7 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
       </div>}
       {gone && <Banner kind="info"><span role="status">{gone.name} убран в архив.</span> <button type="button" className="btn sm" disabled={back.busy} onClick={() => void back.archive(gone.id, false)}>Вернуть</button></Banner>}
       {back.error && <div className="err" role="alert">{back.error}</div>}
-      {rows.error && !quiet && <div className="err" role="alert">{withContact(rows.error)}</div>}
+      {rows.error && <div className="err" role="alert">{withContact(rows.error)}</div>}
       {failed && (data
         ? <Banner kind="warn">Список не обновился: {aiKeyErrorText(q.error)} <button type="button" className="btn sm" onClick={q.retry}>Повторить</button></Banner>
         : <ErrorState title="Не удалось загрузить клиентов" hint={aiKeyErrorText(q.error)} onRetry={q.retry} />)}

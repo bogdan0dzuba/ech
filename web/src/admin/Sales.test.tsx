@@ -446,7 +446,7 @@ describe("«Продажи»: карточка заявки", () => {
     const recordSale = vi.fn().mockResolvedValue(linked);
     await openCard({ recordSale, getSale: vi.fn().mockResolvedValue(detail({ can_link: true, projects: [{ id: "p1", domain: "a.example" }] })) });
     await screen.findByText("Клиент");
-    expect(screen.getByRole("link", { name: "Добавить нового" }).getAttribute("href")).toMatch(/^\/admin\/clients\?add=1&site=[^&]+$/); // только сайт, без контакта
+    expect(screen.getByRole("link", { name: "Добавить нового" }).getAttribute("href")).toMatch(/^\/admin\/clients\?add=1&sale=[^&]+$/); // только номер заявки, без сайта и контакта
     expect(button("Связать").disabled).toBe(true);
     type("Клиент из списка", "p1");
     fireEvent.click(button("Связать"));

@@ -56,6 +56,8 @@ const noDeletions = {
   getReceiptsWaiting: vi.fn().mockResolvedValue({ total: 0, read_failed: false }),
   listClientInvites: vi.fn().mockResolvedValue({ items: [] }),
   listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [] }),
+  getClientForm: vi.fn().mockResolvedValue({ me: "u", signup_closed: false, staff: [] }),
+  getClientOverview: vi.fn(() => new Promise(() => {})),
   sitesOverview: vi.fn().mockResolvedValue([]),
   teamSetting: vi.fn().mockResolvedValue({ project_id: null }),
   listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
@@ -373,24 +375,161 @@ describe("Клиенты: список", () => {
   });
 });
 
-describe("Клиенты: добавить сайт", () => {
+describe("Клиенты: добавить клиента", () => {
   const listClients = vi.fn().mockResolvedValue(list([item("1")]));
-  it("форма рядом с приглашением: новый сайт ведет к запросу доступов", async () => {
-    const createProject = vi.fn().mockResolvedValue({ ...helper, client: { id: "n", name: "new.example", slug: "n" } });
-    mount({ listClients, createProject });
-    fireEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
-    fireEvent.change(await screen.findByLabelText("Адрес сайта"), { target: { value: "new.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
-    await waitFor(() => expect(createProject).toHaveBeenCalledWith({ name: "new.example", site_url: "new.example" }));
-    await waitFor(() => expect(screen.getByTestId("where").textContent).not.toBe("/admin/clients"));
+  const seller = { ...helper, admin_sections: ["clients", "service_packages", "receipts", "leads"] };
+  const plans = [{ id: "p1", title: "Старт", articles_per_month: 8, term_months: 3, price_minor: 1_500_000, active: true }];
+  const receipts = [{ id: "r1", day: "2026-12-26", amount_minor: 4_500_000, currency: "RUB", payer: "ООО Сад", purpose: "По счету 7" }];
+  const staff = [{ id: "u", name: "Дарина" }, { id: "v", name: "Валерий" }];
+  const sale = { id: "s1", host: "окна.рф", lead_at: "2026-12-20T10:00:00Z", revision: "7", owner_id: "v" };
+  const form = (over = {}) => vi.fn().mockResolvedValue({ me: "u", signup_closed: false, staff, ...over });
+  const added = { id: "n", name: "new.example", login: null, mail_status: null };
+  const type = async (label: string | RegExp, value: string) => fireEvent.change(await screen.findByLabelText(label), { target: { value } });
+  const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+  const box = () => within(screen.getByRole("region", { name: "Новый клиент" }));
+  const send = () => fireEvent.click(box().getByRole("button", { name: "Добавить клиента" }));
+
+  it("достаточно адреса: ведет тот, кто добавляет, и открывается карточка; тариф и оплату без права не предлагаем", async () => {
+    const addClient = vi.fn().mockResolvedValue(added);
+    mount({ listClients, getClientForm: form(), addClient });
+    fireEvent.click(await screen.findByRole("button", { name: "Добавить клиента" }));
+    await type("Адрес сайта", " new.example ");
+    expect(value("Кто ведет")).toBe("u");
+    expect(screen.queryByLabelText("Тариф")).toBeNull();
+    expect(screen.getByText(/Тариф назначит сотрудник/)).toBeTruthy();
+    send();
+    await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "new.example", lead_id: "u", invite: false }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/admin/clients/n"));
   });
 
-  it("с ?add=1 ушли на другой экран до ответа сервера: поздний ответ назад не возвращает (№1206)", async () => {
+  it("из заявки: ее сайт и ответственный, связь уходит с версией заявки; «Отмена» убирает из адреса и ее", async () => {
+    const addClient = vi.fn().mockResolvedValue(added), getClientForm = form({ sale });
+    const { unmount } = mount({ listClients, getClientForm, addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&sale=s1");
+    expect(((await screen.findByLabelText("Адрес сайта")) as HTMLInputElement).value).toBe("окна.рф");
+    expect(getClientForm).toHaveBeenCalledWith("s1");
+    expect(value("Кто ведет")).toBe("v");
+    send();
+    await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "окна.рф", lead_id: "v", invite: false, sale: { id: "s1", expected_lead_at: sale.lead_at, revision: "7" } }));
+    unmount();
+    mount({ listClients, getClientForm }, "/admin/clients?add=1&sale=s1");
+    fireEvent.click(await screen.findByRole("button", { name: "Отмена" }));
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
+    fireEvent.click(screen.getByRole("button", { name: "Добавить клиента" }));
+    await screen.findByLabelText("Адрес сайта");
+    expect(getClientForm).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("из платежа: он выбран, расхождение с ценой видно, оплата уходит с тарифом", async () => {
+    const addClient = vi.fn().mockResolvedValue(added);
+    mount({ listClients, getClientForm: form({ plans, receipts }), addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&receipt=r1");
+    await type("Адрес сайта", "new.example");
+    expect([value("Оплата от клиента"), value("Тариф")]).toEqual(["r1", "p1"]);
+    expect(screen.getByText(/По тарифу за этот срок/)).toBeTruthy();
+    await type("Оплачено месяцев", "3");
+    expect(screen.queryByText(/По тарифу за этот срок/)).toBeNull();
+    send();
+    await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "new.example", lead_id: "u", invite: false, plan: { plan_id: "p1", kind: "paid" }, receipt: { id: "r1", months: 3 } }));
+  });
+
+  it("все поля уходят как введены: приглашение, кто привел, контакт, пробный период, своя цена", async () => {
+    const addClient = vi.fn().mockResolvedValue({ ...added, login: "invited", mail_status: "disabled" });
+    mount({ listClients, getClientForm: form({ plans, signup_closed: true }), addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1");
+    await type("Адрес сайта", "new.example");
+    fireEvent.click(screen.getByLabelText("Пригласить клиента в кабинет письмом"));
+    expect(screen.getByText(/Регистрация закрыта: новый адрес пригласит только суперадмин/)).toBeTruthy();
+    send();
+    expect((await screen.findByRole("alert")).textContent).toContain("введите почту клиента");
+    for (const [label, v] of [["Почта клиента (необязательно)", "shop@mail.example"], ["Компания (необязательно)", "Сад"], ["Кто ведет", "v"], ["Имя контактного лица", "Анна"], ["Телефон", "+7 900 000-00-00"], ["Кто привел", "u"], ["Тариф", "p1"], ["Своя цена в месяц, ₽", "12 300,50"]]) await type(label, v);
+    send();
+    const common = { site: "new.example", company: "Сад", lead_id: "v", referred_by: "u", contact_name: "Анна", contact_email: "shop@mail.example", contact_phone: "+7 900 000-00-00", invite: true };
+    await waitFor(() => expect(addClient).toHaveBeenLastCalledWith({ ...common, plan: { plan_id: "p1", kind: "paid", price_minor: 1_230_050 } }));
+  });
+
+  it("неверные цена, срок и платеж без платного тарифа до сервера не доходят", async () => {
+    const addClient = vi.fn();
+    mount({ listClients, getClientForm: form({ plans, receipts }), addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1");
+    await screen.findByLabelText("Адрес сайта");
+    const refused = async (text: RegExp) => { send(); expect((await screen.findByRole("alert")).textContent).toMatch(text); };
+    await refused(/Введите адрес сайта/);
+    await type("Адрес сайта", "new.example");
+    await type("Оплата от клиента", "r1");
+    await refused(/нужен платный тариф/);
+    await type("Тариф", "p1");
+    await type("Своя цена в месяц, ₽", "много");
+    await refused(/Цена в месяц/);
+    await type("Своя цена в месяц, ₽", "");
+    await type("Оплачено месяцев", "37");
+    await refused(/от 1 до 36/);
+    await type("Оплата от клиента", "");
+    await type("Условия", "trial");
+    await type("Дней пробного периода", "0");
+    await refused(/Пробный период/);
+    expect(addClient).not.toHaveBeenCalled();
+  });
+
+  it("отказ сервера оставляет введенное: сайт уже есть, нужен вход заново, другой такой же платеж", async () => {
+    const addClient = vi.fn().mockRejectedValueOnce(new ApiRequestError("client_exists", 409, { client_id: "b" }))
+      .mockRejectedValueOnce(new ApiRequestError("reauth_required", 403)).mockRejectedValueOnce(new ApiRequestError("similar_project_payment", 409)).mockResolvedValue(added);
+    mount({ listClients, getClientForm: form({ plans, receipts }), addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&receipt=r1");
+    await type("Адрес сайта", "new.example");
+    send();
+    expect((await screen.findByRole("link", { name: "Открыть карточку" })).getAttribute("href")).toBe("/admin/clients/b");
+    send();
+    await screen.findByText(/подтвердите вход/);
+    expect(value("Адрес сайта")).toBe("new.example");
+    send();
+    fireEvent.click(await screen.findByLabelText("Это отдельный платеж"));
+    send();
+    await waitFor(() => expect(addClient.mock.lastCall![0].receipt).toEqual({ id: "r1", months: 1, confirm_other_project: true }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/admin/clients/n"));
+  });
+
+  it("после отказа данные свежие: снятый тариф и занятый платеж молча не пропадают, заявка уходит с новой версией", async () => {
+    const getClientForm = vi.fn().mockResolvedValueOnce({ me: "u", signup_closed: false, staff, plans, receipts, sale }).mockResolvedValue({ me: "u", signup_closed: false, staff, plans: [], receipts: [], sale: { ...sale, revision: "8" } });
+    const addClient = vi.fn().mockRejectedValueOnce(new ApiRequestError("stale_sale", 409)).mockResolvedValue(added);
+    mount({ listClients, getClientForm, addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&sale=s1&receipt=r1");
+    await screen.findByLabelText("Адрес сайта");
+    send();
+    await screen.findByRole("option", { name: /Тариф убрали/ });
+    send();
+    await screen.findByText(/Выбранный тариф убрали/);
+    await type("Тариф", "");
+    send();
+    await screen.findByText(/Выбранный платеж уже привязали/);
+    await type("Оплата от клиента", "");
+    send();
+    await waitFor(() => expect(addClient.mock.lastCall![0]).toEqual({ site: "окна.рф", lead_id: "v", invite: false, sale: { id: "s1", expected_lead_at: sale.lead_at, revision: "8" } }));
+  });
+
+  it("заявка уже связана или закрыта: об этом сказано, связь не отправляется", async () => {
+    const addClient = vi.fn().mockResolvedValue(added);
+    mount({ listClients, getClientForm: form({ sale: { error: "already_linked" } }), addClient }, "/admin/clients?add=1&sale=s1");
+    await screen.findByText(/уже связана с клиентом/);
+    await type("Адрес сайта", "new.example");
+    send();
+    await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "new.example", lead_id: "u", invite: false }));
+  });
+
+  it("номер заявки без add=1 форму не открывает и в открытую кнопкой не попадает", async () => {
+    const getClientForm = form();
+    mount({ listClients, getClientForm }, "/admin/clients?sale=s1&receipt=r1");
+    fireEvent.click(await screen.findByRole("button", { name: "Добавить клиента" }));
+    await screen.findByLabelText("Адрес сайта");
+    expect(getClientForm).toHaveBeenCalledWith(undefined);
+  });
+
+  it("форма не загрузилась: повтор", async () => {
+    mount({ listClients, getClientForm: vi.fn().mockRejectedValueOnce(new Error("x")).mockResolvedValue({ me: "u", signup_closed: false, staff }) }, "/admin/clients?add=1");
+    fireEvent.click(within((await screen.findByText("Форма не загрузилась")).parentElement!).getByRole("button", { name: "Повторить" }));
+    await screen.findByLabelText("Адрес сайта");
+  });
+
+  it("ушли на другой экран до ответа сервера: поздний ответ назад не возвращает (№1206)", async () => {
     let done!: (v: unknown) => void;
-    const createProject = vi.fn().mockReturnValue(new Promise((r) => { done = r; }));
+    const addClient = vi.fn().mockReturnValue(new Promise((r) => { done = r; }));
     const Leave = () => { useTrackMoves(); const go = useNavigate(); return <button onClick={() => go("/admin/finance")}>Уйти</button>; };
     render(
-      <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(helper), listClients, createProject } as unknown as Api}>
+      <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(helper), listClients, addClient, getClientForm: form() } as unknown as Api}>
         <SessionProvider>
           <MemoryRouter initialEntries={["/admin/clients?add=1"]}>
             <Where /><Leave />
@@ -399,38 +538,29 @@ describe("Клиенты: добавить сайт", () => {
         </SessionProvider>
       </ApiProvider>,
     );
-    fireEvent.change(await screen.findByLabelText("Адрес сайта"), { target: { value: "new.example" } });
-    fireEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
-    await waitFor(() => expect(createProject).toHaveBeenCalled());
+    await type("Адрес сайта", "new.example");
+    send();
+    await waitFor(() => expect(addClient).toHaveBeenCalled());
     fireEvent.click(screen.getByRole("button", { name: "Уйти" }));
-    await act(async () => { done({ ...helper, client: { id: "n", name: "new.example", slug: "n" } }); });
+    await act(async () => { done(added); });
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(screen.getByTestId("where").textContent).toBe("/admin/finance");
   });
 
-  it("?add=1 открывает форму; уже добавленный сайт открывает свою карточку", async () => {
-    mount({ listClients, listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [project("b")] }), getClientOverview: vi.fn().mockResolvedValue(card(item("b"))) }, "/admin/clients?add=1");
-    fireEvent.change(await screen.findByLabelText("Адрес сайта"), { target: { value: "https://www.b.example/" } });
-    fireEvent.click(await screen.findByRole("button", { name: "Открыть карточку сайта" }));
-    expect(screen.getByTestId("where").textContent).toBe("/admin/clients/b");
+  it("карточка: кто привел виден и меняется, уйдя из команды остается по имени", async () => {
+    const setClientContacts = vi.fn().mockResolvedValue({ contacts: null, changed: true });
+    openCard(item("1"), { getClientForm: form(), setClientContacts }, { referred_by: { id: "old", name: "Иван" } });
+    expect(await screen.findByText("Иван")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /контакт$/ }));
+    expect(((await screen.findByLabelText("Кто привел клиента")) as HTMLSelectElement).selectedOptions[0].textContent).toBe("Иван");
+    await type("Кто привел клиента", "v");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(setClientContacts).toHaveBeenCalledWith("1", { referred_by: "v" }));
   });
 
-  it("из заявки форма открывается с ее сайтом; «Отмена» убирает из адреса и его", async () => {
-    mount({ listClients }, "/admin/clients?add=1&site=%D0%BE%D0%BA%D0%BD%D0%B0.%D1%80%D1%84");
-    expect(((await screen.findByLabelText("Адрес сайта")) as HTMLInputElement).value).toBe("окна.рф");
-    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
-    expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
-    fireEvent.click(screen.getByRole("button", { name: "Добавить сайт" }));
-    expect(((await screen.findByLabelText("Адрес сайта")) as HTMLInputElement).value).toBe("");
-  });
-
-  it("«Отмена» закрывает форму и чистит адрес; полный список сайтов закрывает кнопку", async () => {
-    const { unmount } = mount({ listClients }, "/admin/clients?add=1");
-    fireEvent.click(await screen.findByRole("button", { name: "Отмена" }));
-    expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
-    unmount();
-    mount({ listClients, listProjects: vi.fn().mockResolvedValue({ limit: 1, projects: [project("b")] }) });
-    await waitFor(() => expect((screen.getByRole("button", { name: "Добавить сайт" }) as HTMLButtonElement).disabled).toBe(true));
+  it("разбор карточки: кто привел", () => {
+    expect(normalizeClientCard(card(item("1"), { referred_by: { id: "v", name: "Валерий" } })).referred_by).toEqual({ id: "v", name: "Валерий" });
+    expect(normalizeClientCard(card(item("1"))).referred_by).toBeNull();
   });
 });
 
@@ -1322,7 +1452,7 @@ describe("Клиенты: отборы одного списка", () => {
   });
 
   it("поступления не загрузились: сверху так и сказано, а без права строки нет", async () => {
-    const getReceiptsWaiting = vi.fn().mockRejectedValue(new Error("сбой"));
+    const getReceiptsWaiting = vi.fn().mockRejectedValueOnce(new ApiRequestError("http_500", 500)).mockRejectedValue(new Error("сбой")); // и отказ сервера не «счет не выбран»
     const { unmount } = open("/admin/clients", { getReceiptsWaiting, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "receipts"] }) });
     expect((await screen.findByRole("link", { name: "Поступления без клиента · не загрузилось" })).getAttribute("href")).toMatch(/receipts/);
     unmount();

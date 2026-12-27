@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import { useMe, useSessionOptional } from "../auth/session";
-import { hasSection } from "../roles";
+import { canSetPlan, hasSection } from "../roles";
 import { Banner, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import AccountNotChosen from "./AccountNotChosen";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
@@ -47,7 +47,8 @@ interface FormProps { item: ReceiptItem; queue: ReceiptQueue; loading: boolean; 
 
 function AssignForm({ item, queue, loading, onDone, onStale, onCancel }: FormProps) {
   const api = useApi(), session = useSessionOptional();
-  const addsClients = session?.state.status === "ready" && hasSection(session.state.me, "clients");
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const addsClients = !!me && hasSection(me, "clients");
   const start = queue.clients.find((c) => c.id === item.suggestion?.client_id);
   const period = (from: string) => ({ from, to: plusMonthsMinusDay(from, 1) ?? from });
   const [clientId, setClientId] = useState(start?.id ?? "");
@@ -123,7 +124,7 @@ function AssignForm({ item, queue, loading, onDone, onStale, onCancel }: FormPro
           {!start ? "Однозначного совпадения нет. Выберите клиента." : clientId !== start.id ? "Клиент выбран вручную. Проверьте период."
             : item.suggestion?.by === "site" ? `Адрес ${site(start.site_url)} указан в назначении платежа.` : `Этот плательщик уже платил за «${start.name}».`}
         </span>
-        {addsClients && !clientId && <span className="hint">Клиента нет в списке? <Link to="/admin/clients?add=1">Добавьте его сайт</Link> и вернитесь: платеж подождет здесь.</span>}
+        {addsClients && !clientId && <span className="small muted">Клиента нет в списке? {canSetPlan(me!) ? <Link to={`/admin/clients?add=1&receipt=${encodeURIComponent(item.id)}`}>Добавьте клиента с этой оплатой</Link> : <><Link to="/admin/clients?add=1">Добавьте клиента</Link> и вернитесь: платеж подождет здесь.</>}</span>}
       </div>
       {client && (waits ? (
         <div className="field">

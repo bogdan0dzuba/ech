@@ -333,6 +333,7 @@ import {
   type PageLinkPlace,
   type PageWatch,
 } from "./types";
+import type { StaffName } from "../admin/clientAddTypes";
 import { emitLeftUnsaved, emitProjectChanged, emitProjectLost, emitUnauthorized } from "./events";
 import { ACCOUNT_HEADER, emitAccountChanged, expectedAccount } from "./account";
 import { CLIENT_HEADER, PROJECT_HEADER, SUPPORT_HEADER, activeProject, leftView, setActiveProject, tabView, type TabView } from "./project";
@@ -1335,6 +1336,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
     can_rename_slug: r.can_rename_slug === true,
     login: normalizeClientLogin(r.login),
     owner_state: OWNER_STATES.includes(r.owner_state as OwnerState) ? (r.owner_state as OwnerState) : owner ? owner.email_state : "absent",
+    referred_by: staffName(r.referred_by),
     contacts: normalizeContacts(r.contacts),
     duplicates: (Array.isArray(r.duplicates) ? r.duplicates : []).map(normalizeClientDup),
     progress: normalizeClientProgress(r.progress),
@@ -1377,6 +1379,12 @@ export function normalizeClientProgress(raw: unknown): ClientProgress | null {
     articles: counts(r.articles),
     pubs: counts(r.pubs),
   };
+}
+
+/** Кто привел клиента. Без номера человека выбирать не из чего: null. */
+function staffName(raw: unknown): StaffName | null {
+  const o = raw && typeof raw === "object" ? asObj(raw) : {};
+  return typeof o.id === "string" && o.id ? { id: o.id, name: strOrNull(o.name) ?? "без имени" } : null;
 }
 
 export function normalizeContacts(raw: unknown): ClientContacts | null {
@@ -4013,8 +4021,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown; brief_value?: unknown; draft_value?: unknown; new_items?: unknown; last_run_at?: unknown; shape?: unknown; overlaps?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown; brief_value?: unknown; draft_value?: unknown; new_items?: unknown; last_run_at?: unknown; shape?: unknown; overlaps?: unknown; client_id?: unknown };
         if (typeof j.error === "string") code = j.error;
+        if (typeof j.client_id === "string") data.client_id = j.client_id;
         if (typeof j.code === "string" && /^[a-z0-9_]{1,40}$/.test(j.code)) data.detail = j.code;
         if (Array.isArray(j.overlaps)) data.overlaps = j.overlaps.filter(isRec).filter((x) => isoDay(x.period_from) && isoDay(x.period_to))
           .map((x) => ({ period_from: String(x.period_from), period_to: String(x.period_to), same_money: x.same_money === true }));
@@ -4778,6 +4787,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
+    getClientForm: (sale) => must("GET", `/api/admin/client-add${sale ? `?sale=${encodeURIComponent(sale)}` : ""}`),
+    addClient: (input) => must("POST", "/api/admin/client-add", input),
     openClientLogin: async (clientId, email) => clientLogin(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(clientId)}/login`, { email })),
     closeClientLogin: async (clientId, userId) => clientLogin(await must<unknown>("DELETE", `/api/admin/clients/${encodeURIComponent(clientId)}/login/${encodeURIComponent(userId)}`)),
     setClientContacts: async (clientId, patch) => {

@@ -75,7 +75,7 @@ describe("Пригласить клиента (админка)", () => {
     expect(api.prepareClient).toHaveBeenCalledWith(expect.objectContaining({ email: "new@mail.ru", company: "Компания", plan_id: "p1", start_on: "2026-12-20" }));
     expect((await screen.findByRole("link", { name: "Внести оплату" })).getAttribute("href")).toBe("/admin/finance/payments/c1?from=invite");
     expect(api.createClientInvite).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.click(screen.getByRole("button", { name: "Пригласить без сайта" }));
     expect(screen.getByText(/Если первый день тарифа уже оплачен, пригласить клиента можно до старта работ/)).toBeTruthy();
     expect(screen.queryByLabelText("Вид")).toBeNull();
     expect((screen.getByLabelText("Электронная почта клиента") as HTMLInputElement).value).toBe("");
@@ -102,7 +102,7 @@ describe("Пригласить клиента (админка)", () => {
 
   it("отправляет только заполненные поля и пишет, что стало с письмом", async () => {
     const api = mount();
-    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), " new@mail.ru ");
     await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "p1");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
@@ -112,7 +112,7 @@ describe("Пригласить клиента (админка)", () => {
 
   it("контакт, комментарий, пробный период и начало после активации (решение 945, п. 7)", async () => {
     const api = mount();
-    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
     await userEvent.type(screen.getByLabelText("Контактное лицо (необязательно)"), "Анна");
     await userEvent.type(screen.getByLabelText("Телефон (необязательно)"), "+7 999 123-45-67");
@@ -132,7 +132,7 @@ describe("Пригласить клиента (админка)", () => {
 
   it("платный с ценой, сроком и датой; без даты форма не отправляет", async () => {
     const api = mount();
-    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
     await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "p1");
     await userEvent.type(screen.getByLabelText("Цена в месяц, ₽"), "12 300");
@@ -159,7 +159,7 @@ describe("Пригласить клиента (админка)", () => {
 
   it("пустая почта не уходит на сервер; ошибка сервера показана словами", async () => {
     const api = mount({ createClientInvite: vi.fn().mockRejectedValue(new ApiRequestError("already_registered", 409)) });
-    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
     expect(api.createClientInvite).not.toHaveBeenCalled();
     expect(screen.getByRole("alert").textContent).toBe("Введите адрес электронной почты клиента.");
@@ -170,19 +170,19 @@ describe("Пригласить клиента (админка)", () => {
 
   it("регистрация закрыта для приглашений этого админа: форма предупреждает", async () => {
     mount({ listClientInvites: vi.fn().mockResolvedValue(list([], { signup_closed: true })) });
-    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
     expect(screen.getByText(SIGNUP_CLOSED_NOTE)).toBeTruthy();
   });
 
   it("без права на тарифы поля тарифа нет", async () => {
     mount({ listClientInvites: vi.fn().mockResolvedValue(list([], { can_set_plan: false, plans: [] })) });
-    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
     expect(screen.queryByLabelText("Тариф (необязательно)")).toBeNull();
   });
 
   it("письмо не ушло: предлагает скопировать текст приглашения", async () => {
     mount({ createClientInvite: vi.fn().mockResolvedValue(inv({ id: "i3", mail_status: "disabled" })) });
-    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "shop@mail.ru");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
     expect(await screen.findByText(/отправка писем выключена/)).toBeTruthy();
@@ -203,7 +203,7 @@ describe("Пригласить клиента (админка)", () => {
 
   it("нужен свежий вход: плашка и текст у действия", async () => {
     mount({ createClientInvite: vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403)), totpVerify: vi.fn() });
-    await userEvent.click(await screen.findByRole("button", { name: "Пригласить клиента" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "a@b.ru");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/сервер просит подтвердить вход/);

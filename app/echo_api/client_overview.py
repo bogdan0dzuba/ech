@@ -524,6 +524,7 @@ def card(db: Session, client: Client) -> dict:
         "owner": None if owner is None else {k: v for k, v in owner.items() if k != "user_id"},
         "owner_state": owner["email_state"] if owner else cc.OWNER_ABSENT,
         "contacts": cc.contacts(client),
+        "referred_by": cc.referrer(db, client),
         # возможные дубли по сайту: этот клиент первым, затем остальные (решение 949, только подсказка)
         "duplicates": compare(db, [cid, *dups]) if dups else [],
         "plan": pack,

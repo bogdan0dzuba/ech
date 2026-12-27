@@ -72,16 +72,16 @@ describe("Поступления без клиента", () => {
     expect(api.assignReceipt).toHaveBeenCalledWith("b", { client_id: "c2", terms: "t2", period_from: "2027-01-31", period_to: "2027-03-30" });
   });
 
-  it("клиента в списке нет: ссылка на добавление сайта только тому, кому открыты «Клиенты»", async () => {
-    await open(me(["receipts"]));
-    await start("b");
-    expect(screen.queryByRole("link", { name: "Добавьте его сайт" })).toBeNull();
-    cleanup();
-    await open(me(["receipts", "clients"]));
-    await start("b");
-    expect(screen.getByRole("link", { name: "Добавьте его сайт" }).getAttribute("href")).toBe("/admin/clients?add=1");
-    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
-    expect(screen.queryByRole("link", { name: "Добавьте его сайт" })).toBeNull();
+  it("клиента в списке нет: добавить его может тот, кому открыты «Клиенты», а сразу с оплатой тот, кто назначает тариф", async () => {
+    const link = () => screen.queryByRole("link", { name: /^Добавьте клиента/ })?.getAttribute("href");
+    for (const [sections, href] of [[["receipts"], undefined], [["receipts", "clients"], "/admin/clients?add=1"], [["receipts", "clients", "service_packages"], "/admin/clients?add=1&receipt=b"]] as const) {
+      await open(me([...sections]));
+      await start("b");
+      expect(link()).toBe(href);
+      await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+      expect(link()).toBeUndefined();
+      cleanup();
+    }
   });
 
   it("занятый период: даты названы, без нового периода не отправить", async () => {

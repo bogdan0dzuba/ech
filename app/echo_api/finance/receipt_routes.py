@@ -225,6 +225,45 @@ def _linked(db: Session, account: FinAccount, limit: int) -> dict:
          "period_to": p.period_to.isoformat()} for p, tx, name in rows[:limit]]}
 
 
+def take(db: Session, account: FinAccount, tid: uuid.UUID) -> FinTransaction:
+    """Приход из очереди под блокировкой. 409: уже привязали, разметили другой статьей, банк отозвал, счет другой."""
+    tx = db.scalar(select(FinTransaction).where(FinTransaction.id == tid, *_open(account)).with_for_update()
+                   .execution_options(populate_existing=True))
+    if tx is None:
+        raise HTTPException(409, "receipt_not_open")
+    return tx
+
+
+def link(db: Session, actor, cid: uuid.UUID, tx: FinTransaction, start: date, end: date, *,
+         payment: ClientPayment | None = None, other_project: bool = False) -> ClientPayment:
+    """Отдать приход клиенту и отметить период оплаченным, без commit. payment: запись, внесенная руками раньше."""
+    entered = payment is not None
+    similar = payment is None and _similar_receipt(db, cid, tx.occurred_on, tx.amount_minor, tx.currency)
+    if similar and not other_project:
+        raise HTTPException(409, "similar_project_payment")
+    if payment is None:
+        payment = ClientPayment(client_id=cid, amount_minor=tx.amount_minor, currency=tx.currency,
+                                paid_on=tx.occurred_on, period_from=start, period_to=end, entered_by=actor.id)
+        db.add(payment)
+    payment.fin_transaction_id = tx.id
+    tx.client_id = cid
+    if tx.category_id is None:
+        income = db.scalar(select(FinCategory).where(
+            FinCategory.name == CLIENT_INCOME, FinCategory.direction == "in", FinCategory.is_active)
+            .order_by(FinCategory.sort, FinCategory.id).limit(1).execution_options(populate_existing=True))
+        if income is not None:
+            tx.category_id, tx.status = income.id, "categorized"
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "receipt_not_open") from None
+    # только id и флаги: журнал видит и admin без денег
+    access.audit(db, actor, "receipt.assign", payment.id, client_id=str(cid), transaction_id=str(tx.id),
+                 entered_before=entered, **({"other_project_confirmed": True} if similar else {}))
+    return payment
+
+
 @router.post("/{transaction_id}/assign")
 def assign(transaction_id: str, body: AssignIn, admin: Admin = Depends(require_receipts_fresh),
            db: Session = Depends(get_db)):
@@ -245,10 +284,7 @@ def assign(transaction_id: str, body: AssignIn, admin: Admin = Depends(require_r
                        .execution_options(populate_existing=True))
     if client is None or cid not in _payers(db):
         raise HTTPException(404, "client_not_found")
-    tx = db.scalar(select(FinTransaction).where(FinTransaction.id == tid, *_open(account)).with_for_update()
-                   .execution_options(populate_existing=True))
-    if tx is None:  # уже привязали, разметили другой статьей, банк отозвал или счет другой
-        raise HTTPException(409, "receipt_not_open")
+    tx = take(db, account, tid)
     if body.terms is not None and body.terms != _contract(db.scalar(select(ServicePackage).where(
             ServicePackage.closed_at.is_(None), ServicePackage.client_id == cid)
             .execution_options(populate_existing=True))):
@@ -266,7 +302,6 @@ def assign(transaction_id: str, body: AssignIn, admin: Admin = Depends(require_r
                     and body.payment_id in (None, str(p.id))), None)
     if body.payment_id is not None and payment is None:
         raise HTTPException(409, "payment_changed")
-    entered = payment is not None
     if payment is None:
         error = "period_overlap"
         found = [p for p in live if p.period_from <= end and p.period_to >= start]
@@ -279,29 +314,7 @@ def assign(transaction_id: str, body: AssignIn, admin: Admin = Depends(require_r
                 {"period_from": p.period_from.isoformat(), "period_to": p.period_to.isoformat(),
                  "same_money": p.id in same, **({"payment_id": str(p.id)} if p.id in same else {})}
                 for p in found]}, status_code=409)
-    similar = payment is None and _similar_receipt(db, cid, tx.occurred_on, tx.amount_minor, tx.currency)
-    if similar and not body.confirm_other_project:
-        raise HTTPException(409, "similar_project_payment")
-    if payment is None:
-        payment = ClientPayment(client_id=cid, amount_minor=tx.amount_minor, currency=tx.currency,
-                                paid_on=tx.occurred_on, period_from=start, period_to=end, entered_by=admin.user.id)
-        db.add(payment)
-    payment.fin_transaction_id = tx.id
-    tx.client_id = cid
-    if tx.category_id is None:
-        income = db.scalar(select(FinCategory).where(
-            FinCategory.name == CLIENT_INCOME, FinCategory.direction == "in", FinCategory.is_active)
-            .order_by(FinCategory.sort, FinCategory.id).limit(1).execution_options(populate_existing=True))
-        if income is not None:
-            tx.category_id, tx.status = income.id, "categorized"
-    try:
-        db.flush()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(409, "receipt_not_open") from None
-    # только id и флаги: журнал видит и admin без денег
-    access.audit(db, admin.user, "receipt.assign", payment.id, client_id=str(cid), transaction_id=str(tx.id),
-                 entered_before=entered, **({"other_project_confirmed": True} if similar else {}))
+    payment = link(db, admin.user, cid, tx, start, end, payment=payment, other_project=body.confirm_other_project)
     db.commit()
     return {"id": str(tx.id), "client_name": client.name, "period_from": payment.period_from.isoformat(),
             "period_to": payment.period_to.isoformat()}

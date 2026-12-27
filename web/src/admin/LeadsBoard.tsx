@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import type { AuditLead, AuditLeadCounts, LeadStatus } from "../api/types";
 import { nextStatus } from "./leadsModel";
 import "./LeadsBoard.css";
@@ -26,7 +26,17 @@ interface Drag {
   y: number;
   target: LeadStatus;
   over: boolean;
+  /** Куда едет страница, пока палец у края: -1 вверх, 1 вниз, 0 стоит. */
+  edge: -1 | 0 | 1;
+  /** Куда несут карточку, и самая дальняя точка в эту сторону: от нее считается разворот. */
+  way: number;
+  far: number;
 }
+/** Дрожание пальца это не разворот. */
+const TURN_PX = 12;
+/** Точек за шаг: около 500 в секунду. */
+const STEP_PX = 8;
+const STEP_MS = 16;
 
 export default function LeadsBoard<Row extends { lead: AuditLead; expired: boolean }>({ rows, counts, busy, hint, onAdvance, card }: Props<Row>) {
   const board = useRef<HTMLDivElement>(null);
@@ -38,11 +48,11 @@ export default function LeadsBoard<Row extends { lead: AuditLead; expired: boole
     if (!step || busy || drag || e.button !== 0 || !e.isPrimary) return;
     board.current?.focus({ preventScroll: true });
     e.currentTarget.setPointerCapture(e.pointerId);
-    setDrag({ pointer: e.pointerId, id: lead.id, target: step.to, x: e.clientX, y: e.clientY, over: false });
+    setDrag({ pointer: e.pointerId, id: lead.id, target: step.to, x: e.clientX, y: e.clientY, over: false, edge: 0, way: 0, far: e.clientY });
   }
 
-  function overTarget(e: PointerEvent<HTMLSpanElement>, target: LeadStatus) {
-    const column = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-lead-column]");
+  function overTarget(x: number, y: number, target: LeadStatus) {
+    const column = document.elementFromPoint(x, y)?.closest("[data-lead-column]");
     return !!column && !!board.current?.contains(column) && column.getAttribute("data-lead-column") === target;
   }
 
@@ -50,15 +60,28 @@ export default function LeadsBoard<Row extends { lead: AuditLead; expired: boole
     if (!drag || drag.pointer !== e.pointerId) return;
     const el = board.current;
     if (el && e.clientX > el.getBoundingClientRect().right - 36) el.scrollLeft += 20;
-    // на телефоне следующий этап ниже и бывает за краем экрана: страница едет за пальцем
-    if (window.innerWidth <= 640) window.scrollBy(0, e.clientY > window.innerHeight - 110 ? 20 : e.clientY < 150 ? -20 : 0);
-    setDrag({ ...drag, x: e.clientX, y: e.clientY, over: overTarget(e, drag.target) });
+    // на телефоне следующий этап ниже и бывает за краем экрана: страница едет туда, куда несут карточку, и не едет навстречу
+    const y = e.clientY, way = Math.abs(y - drag.far) >= TURN_PX ? Math.sign(y - drag.far) : drag.way;
+    const far = way !== drag.way ? y : way > 0 ? Math.max(drag.far, y) : way < 0 ? Math.min(drag.far, y) : drag.far;
+    const at = window.innerWidth > 640 ? 0 : y > window.innerHeight - 110 ? 1 : y < 150 ? -1 : 0;
+    setDrag({ ...drag, x: e.clientX, y, way, far, edge: way === at ? at : 0, over: overTarget(e.clientX, y, drag.target) });
   }
+
+  // палец замер у края: событий больше нет, а страница едет дальше
+  const edge = drag?.edge ?? 0;
+  useEffect(() => {
+    if (!edge) return;
+    const timer = window.setInterval(() => {
+      window.scrollBy(0, edge * STEP_PX);
+      setDrag((d) => d && { ...d, over: overTarget(d.x, d.y, d.target) });
+    }, STEP_MS);
+    return () => window.clearInterval(timer);
+  }, [edge]);
 
   function drop(e: PointerEvent<HTMLSpanElement>, lead: AuditLead) {
     if (!drag || drag.pointer !== e.pointerId || drag.id !== lead.id) return;
     setDrag(null);
-    if (!busy && nextStatus(lead.status)?.to === drag.target && overTarget(e, drag.target)) onAdvance(lead);
+    if (!busy && nextStatus(lead.status)?.to === drag.target && overTarget(e.clientX, e.clientY, drag.target)) onAdvance(lead);
   }
 
   return (

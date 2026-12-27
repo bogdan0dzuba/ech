@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { AdminAttention, AdminDeletionList, ProjectList } from "../api/types";
 import { useMe } from "../auth/session";
 import { projectErrorText } from "../errors";
-import { AddSite, siteLimit } from "../screens/AddSite";
 import { TeamSettings } from "../screens/TeamSettings";
 import { useSiteRows } from "../screens/useSiteRows";
-import { Banner, LoadingBlock, PageHead } from "../ui/kit";
+import { Banner, PageHead } from "../ui/kit";
 import Attention from "./Attention";
 import ClientInvites from "./ClientInvites";
 import { DeletionRequests } from "./DeletionRequests";
+import AddClient from "./clients/AddClient";
 import ClientCard from "./clients/ClientCard";
 import ClientsList from "./clients/ClientsList";
 import { Waiting } from "./clients/Waiting";
@@ -30,13 +30,14 @@ export default function Clients() {
 function ClientsHome() {
   const me = useMe();
   const api = useApi();
-  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const rows = useSiteRows();
   const [deletions, setDeletions] = useState<AdminDeletionList | null>();
   const [attention, setAttention] = useState<AdminAttention | null>();
   const [adding, setAdding] = useState(params.get("add") === "1");
-  // Свои сайты нужны только форме «Добавить сайт» и общему сайту команды: список клиентов их не ждет
+  const [from] = useState({ sale: params.get("sale") || undefined, receipt: params.get("receipt") || undefined });
+  const boss = me.platform_role === "super_admin";
+  // Свои сайты нужны только общему сайту команды: список клиентов их не ждет
   const [own, setOwn] = useState<ProjectList | null>(null);
   const [ownError, setOwnError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
@@ -44,31 +45,29 @@ function ClientsHome() {
     setOwnError(null);
     api.listProjects().then(setOwn).catch((e: unknown) => setOwnError(projectErrorText(e)));
   }, [api]);
-  useEffect(loadOwn, [loadOwn]);
-  const { full, limit } = own ? siteLimit(me, own) : { full: false, limit: 0 };
+  useEffect(() => { if (boss) loadOwn(); }, [boss, loadOwn]);
 
-  const closeForm = (left = false) => {
+  const closeForm = () => {
     setAdding(false);
-    if (left || !params.has("add")) return;
+    if (!params.has("add")) return;
     const next = new URLSearchParams(params);
     next.delete("add");
-    next.delete("site");
+    next.delete("sale");
+    next.delete("receipt");
     setParams(next, { replace: true });
   };
   return (
     <div className="stack-lg">
-      <PageHead title="Клиенты" />
+      <PageHead title="Клиенты">
+        {!adding && <button type="button" className="btn primary" onClick={() => setAdding(true)}>Добавить клиента</button>}
+      </PageHead>
+      {adding && <AddClient {...(params.get("add") === "1" ? from : {})} onClose={closeForm} />}
       <Waiting attention={attention} deletions={deletions} />
       <section className="card stack my-sites cl-one" id="all-clients" aria-label="Список клиентов">
-        <ClientInvites>
-          {!adding && <button type="button" className="btn" disabled={full || rows.busy} onClick={() => setAdding(true)}>Добавить сайт</button>}
-          {!adding && full && <span className="small muted">Своих сайтов уже {limit}, больше добавить нельзя</span>}
-        </ClientInvites>
-        {(adding || me.platform_role === "super_admin") && ownError && <Banner kind="warn">{ownError} <button type="button" className="btn sm" onClick={loadOwn}>Повторить</button></Banner>}
-        {adding && !own && !ownError && <LoadingBlock rows={1} label="Загружаем ваши сайты" />}
-        {adding && own && <AddSite list={own} rows={rows} initial={(params.get("add") === "1" && params.get("site")) || undefined} onList={setOwn} onFull={loadOwn} onClose={closeForm} onExisting={(p) => navigate(`/admin/clients/${encodeURIComponent(p.id)}`)} />}
-        <ClientsList rows={rows} version={version} quiet={adding} />
-        {me.platform_role === "super_admin" && own && <TeamSettings projects={own.projects} onChanged={() => { loadOwn(); setVersion((n) => n + 1); }} />}
+        <ClientInvites />
+        {boss && ownError && <Banner kind="warn">{ownError} <button type="button" className="btn sm" onClick={loadOwn}>Повторить</button></Banner>}
+        <ClientsList rows={rows} version={version} />
+        {boss && own && <TeamSettings projects={own.projects} onChanged={() => { loadOwn(); setVersion((n) => n + 1); }} />}
       </section>
       <Attention onLoaded={setAttention} />
       <DeletionRequests onLoaded={setDeletions} />

@@ -121,6 +121,9 @@ class Client(Base):
     contact_updated_at: Mapped[datetime | None] = _ts(nullable=True)
     contact_updated_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_contact_updated_by"), nullable=True)
+    # сотрудник, который привел клиента (миграция 0147). Только отметка: прав не дает, передача проекта ее не меняет
+    referred_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_referred_by"), nullable=True)
 
 
 class AppUser(Base):

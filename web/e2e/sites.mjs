@@ -205,8 +205,11 @@ export const siteScenarios = {
     await page.getByRole("button", { name: /Сайт: avto\.example/ }).waitFor();
     check(new URL(page.url()).pathname === "/connect", "смена сайта сохраняет раздел");
     await page.goto(new URL("/sites?add=1", page.url()).href);
-    await page.getByLabel("Адрес сайта", { exact: true }).fill("https://novyj.example/price");
-    await page.getByRole("button", { name: "Создать сайт" }).click();
+    const added = page.getByRole("region", { name: "Новый клиент" });
+    await added.getByLabel("Адрес сайта").fill("https://novyj.example/price");
+    await added.getByRole("button", { name: "Добавить клиента" }).click();
+    await heading(page, "novyj.example").waitFor();
+    await page.getByRole("button", { name: /^Запросить доступ/ }).first().click(); // из карточки один шаг до ссылки клиенту
     await at("/connect#access-invite");
     await page.getByRole("button", { name: /Сайт: novyj\.example/ }).waitFor();
   },
@@ -444,17 +447,35 @@ export const siteScenarios = {
     }
     await avto.getByRole("region", { name: "Подключения avto.example" }).getByRole("button", { name: "Закрыть" }).click();
     // пригласить, добавить сайт, общий сайт команды
-    await list.getByRole("button", { name: "Пригласить клиента" }).click();
+    await list.getByRole("button", { name: "Пригласить без сайта" }).click();
     await list.getByRole("button", { name: "Отмена" }).first().waitFor();
     await noOverflow("приглашение");
     await shot("04-invite");
     await list.getByRole("button", { name: "Отмена" }).first().click();
-    await list.getByRole("button", { name: "Добавить сайт" }).click();
-    await list.getByLabel("Адрес сайта", { exact: true }).fill("https://www.dental.example/");
-    await list.getByRole("button", { name: "Открыть карточку сайта" }).click();
-    await heading(page, "dental.example").waitFor();
+    const add = page.getByRole("region", { name: "Новый клиент" });
+    await page.getByRole("button", { name: "Добавить клиента" }).click();
+    await add.getByLabel("Адрес сайта").fill("https://www.ventprom.example/");
+    await noOverflow("новый клиент");
+    await noYo("новый клиент");
+    await shot("04-add-client");
+    await add.getByRole("button", { name: "Добавить клиента" }).click();
+    await add.getByRole("link", { name: "Открыть карточку" }).click();
+    await heading(page, "ventprom.example").waitFor();
+    // с предоплатой из «Поступлений»: клиент, тариф и оплата одной отправкой
+    await home("&add=1&receipt=r2");
+    await add.getByLabel("Адрес сайта").fill("novyj-sad.example");
+    await add.getByLabel("Тариф", { exact: true }).selectOption({ index: 1 });
+    await noOverflow("новый клиент с оплатой");
+    await add.getByRole("button", { name: "Добавить клиента" }).click();
+    await heading(page, "novyj-sad.example").waitFor();
+    // из заявки в «Продажах»: сайт перенесен
+    await home("&add=1&sale=l3");
+    check(await add.getByLabel("Адрес сайта").inputValue() === "parket.example", "сайт заявки уже в форме");
+    await noOverflow("новый клиент из заявки");
+    await add.getByRole("button", { name: "Добавить клиента" }).click();
+    await heading(page, "parket.example").waitFor();
     await home("&add=1");
-    await list.getByRole("button", { name: "Отмена" }).click();
+    await add.getByRole("button", { name: "Отмена" }).click();
     await at("/admin/clients");
     await list.getByText("Настроить общий сайт команды").click();
     await list.getByRole("combobox", { name: /сайт/i }).first().waitFor();

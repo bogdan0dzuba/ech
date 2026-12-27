@@ -109,7 +109,7 @@ export default function ClientLogin({ id, site, first, onChanged }: { id: string
           </div>
         ) : <div><button type="button" className="btn ghost sm" onClick={() => { setAsk(true); setError(null); }}>Закрыть вход</button></div>}
       </>}
-      {error && <Banner kind="crit">{error}{stale && <> <button type="button" className="btn sm" onClick={onChanged}>Обновить карточку</button></>}</Banner>}
+      {error && <Banner kind="crit">{error}{stale && <> <button type="button" className="btn sm" onClick={() => { setError(null); onChanged(); }}>Обновить карточку</button></>}</Banner>}
     </div>
   );
 }

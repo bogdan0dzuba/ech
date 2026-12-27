@@ -1,5 +1,6 @@
 import type { ReceiptAssign, ReceiptAssigned, ReceiptLinked, ReceiptOverlap, ReceiptQueue, ReceiptsWaiting } from "../admin/receiptTypes";
 import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
+import type { ClientAdded, ClientForm, NewClient, StaffName } from "../admin/clientAddTypes";
 import type { NewLead, SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
@@ -1766,6 +1767,8 @@ export interface AdminClientCard {
   /** Вход клиента в кабинет, который ведет сотрудник (Issue #1671). null: сервер его не назвал. */
   login: ClientLogin | null;
   owner_state?: OwnerState;
+  /** Сотрудник, который привел клиента (Issue #1671). null: не указан. */
+  referred_by: StaffName | null;
   /** Контакт для связи по клиенту (решение 949): задает админ. null или нет поля: не задан. */
   contacts?: ClientContacts | null;
   /** Возможные дубли по сайту: этот клиент первым, затем остальные. Пусто или нет поля: дублей нет. */
@@ -4946,8 +4949,12 @@ export interface Api {
   closeClientLogin(clientId: string, userId: string): Promise<ClientLogin>;
   /** GET /api/admin/clients/{id}/company-profile (решение 935, раздел 6.6): «О компании» клиента для админа и поддержки. 404 feature_off: не включено для клиента. */
   getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile>;
-  /** Контакт для связи по клиенту (решение 949): переданные поля меняются, null стирает. Раздел clients. */
-  setClientContacts(clientId: string, patch: Partial<Record<"name" | "email" | "phone", string | null>>): Promise<{ contacts: ClientContacts | null; changed: boolean }>;
+  /** Из чего выбирать в форме нового клиента. sale: форму открыли из этой заявки. */
+  getClientForm(sale?: string): Promise<ClientForm>;
+  /** Завести клиента одной записью: отказ ничего не меняет. 409 client_exists: такой сайт уже есть, в data.client_id чей. */
+  addClient(input: NewClient): Promise<ClientAdded>;
+  /** Контакт для связи по клиенту (решение 949) и кто его привел: переданные поля меняются, null стирает. Раздел clients. */
+  setClientContacts(clientId: string, patch: Partial<Record<"name" | "email" | "phone" | "referred_by", string | null>>): Promise<{ contacts: ClientContacts | null; changed: boolean }>;
   /** POST /api/admin/clients/{id}/test: метка «тестовый проект», работу проекта не меняет. Раздел clients. */
   setClientTest(clientId: string, test: boolean, tag?: TestTag | null): Promise<void>;
   /** Убрать из списка «Клиенты» в архив или вернуть; работу проекта не меняет. */
@@ -5106,6 +5113,8 @@ export interface ApiErrorData {
   overlaps?: ReceiptOverlap[];
   /** Вид непонятного ответа банка: имена полей без значений (Issue #1595). */
   shape?: string;
+  /** client_exists: клиент, у которого этот сайт уже есть (Issue #1671). */
+  client_id?: string;
   attempts_left?: number;
   retry_after?: number;
   /** Короткий код причины (site_error безопасной правки: auth, forbidden, network и т.п.). */

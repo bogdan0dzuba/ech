@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
 import { useSessionOptional } from "../auth/session";
 import type { Api, ClientInvite, ClientInviteList, InviteStartMode, PackageKind } from "../api/types";
@@ -145,8 +145,8 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
     if (await onSubmit(v, data.paid_only ? prepared : undefined)) setV(EMPTY);
   };
   return (
-    <form className="card stack" onSubmit={(e) => void submit(e)} noValidate aria-label="Пригласить клиента">
-      <h2>Пригласить клиента</h2>
+    <form className="card stack" onSubmit={(e) => void submit(e)} noValidate aria-label="Пригласить без сайта">
+      <h2>Пригласить без сайта</h2>
       <p className="muted">{data.paid_only ? "Выберите карточку клиента. Если первый день тарифа уже оплачен, пригласить клиента можно до старта работ. Перед отправкой проверим почту и оплату. Код для входа клиент запросит сам." : INVITE_HINT}</p>
       {data.signup_closed && <p className="hint">{SIGNUP_CLOSED_NOTE}</p>}
       <div className="field">
@@ -352,8 +352,8 @@ function InviteTable({ items, busyId, onResend, onCancel }: { items: ClientInvit
   );
 }
 
-/** Кнопка «Пригласить клиента» и список приглашений (раздел «Клиенты»). Ошибка загрузки списка не прячет кнопку. children: соседняя кнопка в том же ряду. */
-export default function ClientInvites({ children }: { children?: ReactNode } = {}) {
+/** Кнопка «Пригласить без сайта» (сайт клиент добавит сам) и список приглашений (раздел «Клиенты»). Ошибка загрузки списка не прячет кнопку. */
+export default function ClientInvites() {
   const api = useApi();
   // Без сеанса (отдельный показ) ничего не скрываем
   const session = useSessionOptional();
@@ -484,11 +484,10 @@ export default function ClientInvites({ children }: { children?: ReactNode } = {
       </section>}
       <div className="row">
         {!open && (!data?.paid_only || (data.can_set_plan && !data.signup_closed)) && (
-          <button className="btn primary" disabled={!data} onClick={() => { setOpen(true); setFormError(null); setNotice(null); }}>
-            Пригласить клиента
+          <button className="btn" disabled={!data} onClick={() => { setOpen(true); setFormError(null); setNotice(null); }}>
+            Пригласить без сайта
           </button>
         )}
-        {children}
         {pending.length > 0 && (
           <button className="btn ghost sm" aria-expanded={pendingOpen} onClick={() => setShowPending(!pendingOpen)}>
             {pendingOpen ? "Скрыть приглашения" : `Приглашения без регистрации: ${pending.length}`}

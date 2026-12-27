@@ -175,3 +175,12 @@ table.t.tf-table td, table.t.tf-table th { vertical-align: middle; }
 .cl-card :focus-visible:is([tabindex="-1"]) { outline: none; }
 .cl-tech > .cl-part:first-of-type { border-top: 0; }
 .cl-tech > .cl-part { padding-bottom: 14px; }
+
+/* Форма нового клиента: поля в две колонки, на телефоне в одну */
+.cl-add-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px 16px; align-items: start; }
+.cl-add-grid > .field { min-width: 0; }
+.cl-add-check { flex-wrap: nowrap; }
+.cl-add details > .cl-add-grid { padding-top: 12px; }
+.cl-add-part { border: 0; border-top: 1px solid var(--line); margin: 0; padding: 14px 0 0; min-width: 0; }
+.cl-add-part > legend { float: left; width: 100%; padding: 0; font-weight: 600; }
+.cl-add-part > legend + * { clear: both; }

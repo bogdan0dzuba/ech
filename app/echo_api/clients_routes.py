@@ -256,6 +256,7 @@ class ContactsIn(BaseModel):
     name: StrictStr | None = None
     email: StrictStr | None = None
     phone: StrictStr | None = None
+    referred_by: uuid.UUID | None = None  # кто из сотрудников привел клиента
 
 
 @router.put("/clients/{client_id}/contacts")
@@ -269,14 +270,21 @@ def put_contacts(client_id: str, body: ContactsIn, admin: Admin = Depends(requir
     if client.status == "deleted":
         raise HTTPException(409, "client_deleted")
     try:
-        changed = client_contacts.set_contacts(db, client, by=admin.user.id, **given)
+        changed = client_contacts.set_contacts(db, client, by=admin.user.id,
+                                               **{k: v for k, v in given.items() if k != "referred_by"})
     except client_contacts.ContactError as e:
         db.rollback()
         raise HTTPException(422, e.code) from None
+    if "referred_by" in given and body.referred_by != client.referred_by:
+        if body.referred_by and not access.is_staff(db, body.referred_by):
+            db.rollback()
+            raise HTTPException(409, "referrer_unavailable")
+        client.referred_by, changed = body.referred_by, True
     if changed:
         access.audit(db, admin.user, "client.contacts", client.id, fields=sorted(given))
     db.commit()
-    return {"contacts": client_contacts.contacts(client), "changed": changed}
+    return {"contacts": client_contacts.contacts(client), "changed": changed,
+            "referred_by": client_contacts.referrer(db, client)}
 
 
 class TestIn(BaseModel):

@@ -28,6 +28,7 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
 from echo_api.database import Base
+from echo_api.domain_names import plain_name
 
 
 def now() -> datetime:
@@ -40,6 +41,17 @@ def _id():
 
 def _ts(**kw):
     return mapped_column(DateTime(timezone=True), **kw)
+
+
+class PlainName(sa.types.TypeDecorator):
+    """Название клиента читается без «https://», «www.» и косой черты, если это адрес сайта (как было введено,
+    остается в базе). Один читатель на все списки, подписи, письма и отчеты."""
+
+    impl = String
+    cache_ok = True
+
+    def process_result_value(self, value, dialect):
+        return None if value is None else plain_name(value)
 
 
 class Client(Base):
@@ -64,7 +76,7 @@ class Client(Base):
         CheckConstraint("contact_email = lower(contact_email)", name="ck_client_contact_email_lower"),
     )
     id: Mapped[uuid.UUID] = _id()
-    name: Mapped[str] = mapped_column(String(200))
+    name: Mapped[str] = mapped_column(PlainName(200))
     slug: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = _ts(default=now)
     # пауза публикаций клиента и пределы в сутки (решения 35, 42; публикатор #95)
@@ -2359,6 +2371,9 @@ class TeamAlertChat(Base):
     chat_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # тема супергруппы (миграция 0142); у личного чата и обычной группы не читается (tg_target.make)
     tg_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # как группа и тема называются в Telegram (миграция 0148): из ответа на сообщение бота, только для экрана
+    chat_title: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    topic_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     linked_at: Mapped[datetime | None] = _ts(nullable=True)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
                                                          nullable=True)

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AdminClientList, AdminClientsQuery, ClientStage, ClientsView } from "../../api/types";
 import { useMe } from "../../auth/session";
@@ -181,6 +181,7 @@ export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; ver
         <Segmented<"short" | "full"> label="Вид списка" size="sm" value={full ? "full" : "short"} onChange={(v) => { rows.close(); setFull(v === "full"); }} options={[{ id: "short", label: "Простой" }, { id: "full", label: "Развернутый" }]} />
         {(data?.new ?? 0) > 0 && <Badge tone="warn">Новых за неделю: {data!.new}</Badge>}
       </form>
+      {waits && me.platform_role === "super_admin" && <p className="small muted">Раз в день после 10:00 по Москве бот присылает этот список в Telegram, если чат команды подключен. <Link to="/admin/telegram-bot">Выбрать группу и тему</Link></p>}
       {filtered && <div className="row" role="status">
         {data && <span className="small muted">Найдено: {data.matched} из {data.total}</span>}
         <button type="button" className="btn ghost sm" onClick={reset}>Сбросить</button>

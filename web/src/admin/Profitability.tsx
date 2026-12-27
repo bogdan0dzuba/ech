@@ -11,6 +11,7 @@ import type { CostEntry, CostInput, CostKind, ProfitabilityReport, ProfitOrganiz
 import { todayMsk } from "./ServicePackage";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
+import { clientLabel } from "../domain";
 
 const kinds: Record<CostKind, string> = {
   generation: "Модель · генерация статей", revision: "Модель · доработка", planning: "Модель · планирование",
@@ -28,7 +29,7 @@ export const ACCRUAL_REASON: Record<ProfitSite["accrual_state"], string> = {
   free: "Бесплатный или пробный пакет", price_missing: "Не задана цена", estimated: "Оценка по дням тарифа",
 };
 const money = (value: number | null) => value === null || !Number.isSafeInteger(value) ? "нет данных" : fmtMoney(value, "RUB");
-const siteLabel = (s: ProfitSite) => s.site_url ? s.name + " · " + s.site_url.replace(/^https?:\/\//, "") : s.name;
+const siteLabel = (s: ProfitSite) => clientLabel(s.name, s.site_url);
 
 function errorText(error: unknown) {
   if (isReauth(error)) return REAUTH_TEXT;

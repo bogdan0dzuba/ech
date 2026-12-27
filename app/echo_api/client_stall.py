@@ -47,7 +47,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, client_overview, domain_moves, hidden_projects, service_hold, tg_format
+from echo_api import alerts, client_overview, domain_moves, hidden_projects, service_hold, stall_words, tg_format
 from echo_api import client_progress as progress
 from echo_api.models import Client, PlatformAuditLog, Site
 
@@ -64,13 +64,12 @@ MAX_LINES = 15
 DIGEST = "client.queue_digest"  # суточная сводка очереди ушла
 DIGEST_FAILED = "client.queue_digest_failed"  # отдельно от FAILED: сбой сводки не должен глушить оповещения о застое
 DIGEST_HOURS = range(10, 20)  # по Москве
-DIGEST_LINES = 10
+DIGEST_CLIENTS = 10  # строк в каждой части сводки
 MSK = ZoneInfo("Europe/Moscow")
 
 LOCK_KEY = 1257_001  # pg_try_advisory_lock: ручной запуск и таймер не шлют одно сообщение дважды (Н2)
 WHO_TEXT = {"client": "ждем клиента", "team": "за Echo AI", "system": "ждем сервер"}
 PROGRESS_FAILED = "progress_failed"  # ход работы не посчитался: не шаг из `progress.STEPS`
-PROGRESS_FAILED_TITLE = "Ход работы не считается"
 PROGRESS_FAILED_TEXT = ("Расчет падает с ошибкой, в карточке вместо хода работы «нет данных»: смотрите журнал службы "
                         "echo-notify.")
 
@@ -167,7 +166,7 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
                 counts["seen"] += 1
             elif _due(state, moment):
                 due.append({"client_id": cid, "slug": slug, "step": PROGRESS_FAILED, "code": PROGRESS_FAILED,
-                            "who": "team", "title": PROGRESS_FAILED_TITLE, "text": PROGRESS_FAILED_TEXT,
+                            "who": "team", "title": stall_words.UNKNOWN, "text": PROGRESS_FAILED_TEXT,
                             "age": moment - state["since"]})
             continue
         blocked = {s["key"]: s for s in built["steps"] if s["state"] == "blocked"}
@@ -187,7 +186,8 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
                 _log(db, NOTE, cid, moment, step=step, code=s["code"], text=s["text"])
             if _due(state, moment):
                 due.append({"client_id": cid, "slug": slug, "step": step, "code": s["code"], "who": s["who"],
-                            "title": s["title"], "text": s["text"], "age": moment - state["since"]})
+                            "title": stall_words.todo(step, s["who"], s["code"]), "text": s["text"],
+                            "age": moment - state["since"]})
         db.commit()
         counts["clients"] += 1
     return counts, due
@@ -321,39 +321,65 @@ def queue(db: Session, moment: datetime) -> list[dict]:
             continue
         name, slug, url = clients[obj]
         out.append({"client_id": obj, "client_name": name, "slug": slug, "site_url": url, "step": step,
-                    "title": progress.TITLES.get(step, PROGRESS_FAILED_TITLE), "text": v["text"], "who": v["who"],
+                    "title": stall_words.todo(step, v["who"], v["code"]), "text": v["text"], "who": v["who"],
                     "since": v["since"].isoformat(),
                     "hours": max(0, int((moment - v["since"]).total_seconds() // 3600))})
     out.sort(key=lambda x: (x["since"], x["slug"], _order(x["step"])))
     return out
 
 
+# Части сводки по порядку: кто действует, заголовок, подписи столбцов с делом и сроком
+DIGEST_PARTS = (("client", "Напомнить клиенту", "Что ему сделать", "Ждем"),
+                ("team", "Сделать нам", "Что сделать", "Стоит"),
+                ("system", "Доделывает сервер", "Чего ждем", "Ждем"))
+DIGEST_HEAD = "Клиенты: кому напомнить и что сделать нам"
+
+
+def _whole_days(hours: int) -> str:
+    n = hours // 24
+    if n == 0:
+        return "меньше дня"
+    word = "дней" if n % 100 in range(11, 15) else {1: "день", 2: "дня", 3: "дня", 4: "дня"}.get(n % 10, "дней")
+    return "%d %s" % (n, word)
+
+
+def _tasks(group: list[dict]) -> str:
+    """Дела одного клиента одной фразой: «Подключить Яндекс, дать доступ к сайту для публикации»."""
+    titles = list(dict.fromkeys(x["title"] for x in group))
+    return ", ".join([titles[0], *(t[0].lower() + t[1:] for t in titles[1:])])
+
+
 def digest_message(items: list[dict], no_site: frozenset = frozenset()) -> str:
-    """`no_site`: client_id без сайта. У них вместо имени из адреса сайта случайный slug, об этом и пишем."""
-    by_who = Counter(x["who"] for x in items)
-    shown = items[:DIGEST_LINES]
-    head = "Очередь на сегодня: %d. За Echo AI: %d, ждем клиента: %d, ждем сервер: %d." % (
-        len(items), by_who["team"], by_who["client"], by_who["system"])
-    lines = [head]
-    rich = ["<h3>Очередь на сегодня: %d</h3>" % len(items),
-            tg_format.table(["За Echo AI", "Ждем клиента", "Ждем сервер"],
-                            [[by_who["team"], by_who["client"], by_who["system"]]])]
-    for slug, group in _by_client(shown).items():
-        label = slug + (", сайт не добавлен" if group[0].get("client_id") in no_site else "")
-        lines += ["", label]
+    """Строка на клиента в каждой части, срок по самому давнему делу. `no_site`: client_id без сайта, у них вместо
+    имени из адреса сайта случайный slug, об этом и пишем. Не влезает в сообщение: строк в частях меньше."""
+    for limit in range(DIGEST_CLIENTS, 0, -1):
+        message = _digest(items, no_site, limit)
+        if len(message) <= alerts.MAX_TEXT:
+            break
+    return message
+
+
+def _digest(items: list[dict], no_site: frozenset, limit: int) -> tg_format.Alert:
+    lines, rich = [DIGEST_HEAD], ["<h3>%s</h3>" % DIGEST_HEAD]
+    for who, title, column, age in DIGEST_PARTS:
+        groups = sorted(_by_client([x for x in items if x["who"] == who]).items(),
+                        key=lambda g: -max(x["hours"] for x in g[1]))
+        if not groups:
+            continue
+        lines += ["", "%s: %d" % (title, len(groups))]
         rows = []
-        for x in group:
-            age = _days(timedelta(hours=x["hours"]))
-            who = WHO_TEXT.get(x["who"], x["who"])
-            lines.append("- «%s», %s, %s%s" % (x["title"], who, age, "" if age.endswith(".") else "."))
-            rows.append([x["title"], who, age])
-        rich.append("<h4>%s</h4>%s" % (tg_format.esc(label), tg_format.table(["Не сделано", "Кто", "Срок"], rows)))
-    if len(items) > len(shown):
-        rest = "Показаны %d самых давних, еще пунктов: %d." % (len(shown), len(items) - len(shown))
-        lines += ["", rest]
-        rich.append("<p>%s</p>" % rest)
-    lines.append("Все пункты: админка, «Клиенты», «Что стоит».")
-    return tg_format.Alert("\n".join(lines), "".join(rich), ("Открыть «Что стоит»", "/admin/clients?tab=stalls"))
+        for slug, group in groups[:limit]:
+            label = slug + (", сайт не добавлен" if group[0].get("client_id") in no_site else "")
+            tasks, wait = _tasks(group), _whole_days(max(x["hours"] for x in group))
+            lines.append("- %s: %s. %s: %s." % (label, tasks[0].lower() + tasks[1:], age, wait))
+            rows.append([label, tasks, wait])
+        rich.append("<h4>%s: %d</h4>%s" % (title, len(groups), tg_format.table(["Клиент", column, age], rows)))
+        if len(groups) > limit:
+            rest = "И еще клиентов: %d." % (len(groups) - limit)
+            lines.append(rest)
+            rich.append("<p>%s</p>" % rest)
+    lines += ["", "Весь список: админка, «Клиенты», «Что стоит»."]
+    return tg_format.Alert("\n".join(lines), "".join(rich), ("Открыть список клиентов", "/admin/clients?tab=stalls"))
 
 
 def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_set) -> Counter:
@@ -371,7 +397,8 @@ def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_s
                 if db.scalar(select(PlatformAuditLog.id).where(
                         PlatformAuditLog.action == DIGEST, PlatformAuditLog.created_at >= day_start).limit(1)):
                     return Counter()
-                items = queue(db, moment)
+                # без исполнителя (запрет по доле страниц) это не застой: снимется сам, делать нечего
+                items = [x for x in queue(db, moment) if x["who"] in WHO_TEXT]
                 if not items or not ready() or _send_blocked(db, moment, DIGEST_FAILED):
                     return Counter()
                 with_site = {str(c) for c in db.scalars(select(Site.client_id))}

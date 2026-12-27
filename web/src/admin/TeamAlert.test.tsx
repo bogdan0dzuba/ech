@@ -7,13 +7,16 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type TeamAlertChat } from "../api/types";
 import TeamAlert from "./TeamAlert";
 
-const off: TeamAlertChat = { linked: false, chat_type: null, topic: null, linked_at: null, code_pending: false, code_expires_at: null, env_fallback: false };
+const off: TeamAlertChat = { linked: false, chat_type: null, topic: null, chat_title: null, topic_name: null, topic_url: null, linked_at: null, code_pending: false, code_expires_at: null, env_fallback: false };
 const on: TeamAlertChat = { ...off, linked: true, chat_type: "private", linked_at: "2026-12-16T18:00:00Z" };
 const CODE = {
   link: "https://t.me/echo_bot?start=team-AbCdEfGhIjKlMnOpQrStUv",
   group_link: "https://t.me/echo_bot?startgroup=team-AbCdEfGhIjKlMnOpQrStUv",
   expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
 };
+
+/** Строка «Приходят в ...» целиком: название темы внутри нее ссылкой. */
+const said = (words: RegExp) => (_: string, el: Element | null) => el?.tagName === "P" && words.test((el.textContent ?? "").trim());
 
 function makeApi(over: Record<string, unknown> = {}) {
   return {
@@ -105,7 +108,7 @@ describe("админка: оповещения команды", () => {
   });
 
   it("подключен: проверка и отключение с подтверждением", async () => {
-    const api = makeApi({ getTeamAlertChat: vi.fn().mockResolvedValueOnce(on).mockResolvedValue(off) });
+    const api = makeApi({ getTeamAlertChat: vi.fn().mockResolvedValueOnce(on).mockResolvedValueOnce(on).mockResolvedValue(off) });
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: "Отправить проверку" }));
     await waitFor(() => expect(api.testTeamAlertChat).toHaveBeenCalledTimes(1));
@@ -126,6 +129,16 @@ describe("админка: оповещения команды", () => {
     await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(on) }));
     await userEvent.click(screen.getByRole("button", { name: "Отключить" }));
     expect(screen.getByText(/только в журнал сервера/)).toBeTruthy();
+  });
+
+  it("сообщение ушло, а состояние не перечиталось: ошибки нет, второй раз слать не зовем", async () => {
+    const api = makeApi({ getTeamAlertChat: vi.fn().mockResolvedValueOnce(on).mockRejectedValue(new ApiRequestError("server_error", 500)) });
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: "Отправить проверку" }));
+    await waitFor(() => expect(api.getTeamAlertChat).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Отправить проверку" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText(/Повторите/)).toBeNull();
+    expect(screen.getByText("Подключены")).toBeTruthy();
   });
 
   it("Telegram не принял проверку: говорит, что делать", async () => {
@@ -162,17 +175,17 @@ describe("админка: оповещения команды", () => {
     const group = { ...on, chat_type: "supergroup" as const };
     const setTeamAlertTopic = vi.fn().mockRejectedValueOnce(new ApiRequestError("topic_closed", 409)).mockResolvedValueOnce({ ...group, topic: 77 }).mockResolvedValueOnce(group);
     await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(group), setTeamAlertTopic }));
-    expect(screen.getByText("общий чат группы")).toBeTruthy();
+    expect(screen.getByText(said(/^Приходят в общий чат группы\./))).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Указать тему" }));
     await userEvent.type(screen.getByLabelText("Ссылка на тему"), " https://t.me/c/1234567890/77 ");
     await userEvent.click(screen.getByRole("button", { name: "Сохранить тему" }));
     await screen.findByText(/Эта тема закрыта/);
     await userEvent.click(screen.getByRole("button", { name: "Сохранить тему" }));
-    await screen.findByText("тему № 77 группы");
+    await screen.findByText(said(/^Приходят в тему № 77 группы\./));
     expect(setTeamAlertTopic).toHaveBeenLastCalledWith("https://t.me/c/1234567890/77");
     await userEvent.click(screen.getByRole("button", { name: "Сменить тему" }));
     await userEvent.click(screen.getByRole("button", { name: "Писать в общий чат" }));
-    await screen.findByText("общий чат группы");
+    await screen.findByText(said(/^Приходят в общий чат группы\./));
     expect(setTeamAlertTopic).toHaveBeenLastCalledWith("");
   });
 
@@ -182,12 +195,23 @@ describe("админка: оповещения команды", () => {
     await screen.findByText(/ушло в общий чат группы/);
   });
 
+  it("тема названа и открывается ссылкой; названия нет: номер и подсказка, как его узнать", async () => {
+    const topic = { ...on, chat_type: "supergroup" as const, topic: 256, topic_url: "https://t.me/c/1234567890/256" };
+    const getTeamAlertChat = vi.fn().mockResolvedValueOnce(topic).mockResolvedValue({ ...topic, chat_title: "Клиенты", topic_name: "Отчеты ботов" });
+    await show(makeApi({ getTeamAlertChat }));
+    expect(screen.getByRole("link", { name: "№ 256" }).getAttribute("href")).toBe(topic.topic_url);
+    expect(screen.getByText(said(/Название темы появится после «Отправить проверку»/))).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Отправить проверку" }));
+    expect((await screen.findByRole("link", { name: "«Отчеты ботов»" })).getAttribute("href")).toBe(topic.topic_url);
+    expect(screen.getByText(said(/^Приходят в тему «Отчеты ботов» группы «Клиенты»\. Группа подключена /)).textContent).not.toContain("появится");
+  });
+
   it("личному чату и не суперадмину тему не предлагаем", async () => {
     await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue(on) }));
     expect(screen.queryByRole("button", { name: "Указать тему" })).toBeNull();
     cleanup();
     await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue({ ...on, chat_type: "supergroup", topic: 77 }) }), false);
-    await screen.findByText("тему № 77 группы");
+    await screen.findByText(said(/^Приходят в тему № 77 группы\./));
     expect(screen.queryByRole("button", { name: /тему/ })).toBeNull();
   });
 
@@ -196,11 +220,16 @@ describe("админка: оповещения команды", () => {
       linked: true,
       chat_type: "group",
       topic: null,
+      chat_title: null,
+      topic_name: null,
+      topic_url: null,
       linked_at: "x",
       code_pending: false,
       code_expires_at: null,
       env_fallback: false,
     });
+    const url = (topic_url: unknown) => normalizeTeamAlertChat({ linked: true, chat_type: "supergroup", topic: 7, topic_url }).topic_url;
+    expect([url("https://t.me/c/123/7"), url("https://evil.example/c/123/7"), url("javascript:alert(1)")]).toEqual(["https://t.me/c/123/7", null, null]);
     expect(normalizeTeamAlertChat({ linked: true, chat_type: "channel" }).linked).toBe(false);
     expect(normalizeTeamAlertCode({ ...CODE })).toEqual(CODE);
     expect(() => normalizeTeamAlertCode({ ...CODE, link: "https://evil.example/?start=team-x" })).toThrow();

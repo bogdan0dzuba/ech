@@ -41,6 +41,7 @@ import {
 } from "./teamModel";
 import TeamRights from "./TeamRights";
 import { TotpReauth } from "./Totp";
+import { readableSite } from "../domain";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
 type Notice = { kind: "info" | "warn" | "crit"; text: string };
@@ -499,7 +500,7 @@ export default function Team() {
                             <ul aria-label="Сайты этого человека">
                               {u.projects.map((p) => (
                                 <li key={p.id}>
-                                  <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{p.url || `${p.name} (адреса сайта нет)`}</Link>
+                                  <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{readableSite(p.url) ?? `${p.name} (адреса сайта нет)`}</Link>
                                 </li>
                               ))}
                             </ul>

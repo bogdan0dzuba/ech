@@ -522,3 +522,11 @@ def test_hidden_project_still_takes_its_address_quota_and_payment(boss, source, 
     r = staff.post(pay, headers=H, json=fields)
     assert (r.status_code, r.json()) == (409, {"error": "similar_project_payment"})
     assert staff.post(pay, headers=H, json={**fields, "confirm_other_project": True}).status_code == 200
+
+
+def test_prepared_card_keeps_www_address(boss, source, db):  # noqa: F811
+    """Название карточки читается без «www.», а адрес нового сайта берется как введен."""
+    card = prepare(boss, source, url="www.second.example")
+    assert card["url"] == "https://www.second.example"
+    assert boss.get(path(source)).json()["pending"] == card
+    assert db.get(Client, UUID(card["id"])).name == "second.example"

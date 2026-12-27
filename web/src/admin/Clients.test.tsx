@@ -968,7 +968,7 @@ describe("Клиенты: действия в карточке", () => {
   it("«Проверить» из списка открывает только проверку сведений", async () => {
     const getClientBriefPublic = vi.fn().mockReturnValue(new Promise(() => {}));
     const getClientOverview = vi.fn().mockResolvedValue(card(row()));
-    mount({ getClientOverview, getClientBriefPublic, getClientBriefExports: getClientBriefPublic }, "/admin/clients/7#brief");
+    mount({ getClientOverview, getClientBriefPublic }, "/admin/clients/7#brief");
     await waitFor(() => expect(getClientBriefPublic).toHaveBeenCalledWith("7"));
     // на экране только это дело, остальная карточка по кнопке
     expect(screen.queryByRole("button", { name: "Метка и архив a.ru" })).toBeNull();

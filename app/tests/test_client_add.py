@@ -419,6 +419,51 @@ def test_invited_person_takes_the_report_meanwhile(olga, box, db):  # noqa: F811
     assert (form.status_code, form.json().get("login"), seen) == (201, "opened", "done"), form.text
 
 
+def test_address_of_a_colleague_who_works_with_the_sale(olga, hire, db):
+    """Почта сотрудника: отказ. Он в эту секунду закрывает ту же заявку, и его работа не обрывается."""
+    petr = hire("petr")
+    db.get(AppUser, uid(db, "petr")).email = "petr@example.com"
+    db.commit()
+    rid = deal(db)
+    part = sale_part(olga, rid)
+    body = {"site": "new.example", "lead_id": str(uid(db, "olga")), "invite": True, "contact_email": "petr@example.com",
+            "sale": part}
+    done, form = meet(db, lambda: petr.post(f"/api/admin/audit-leads/{rid}/status", headers=H, json={
+        "status": "done", "expected_lead_at": part["expected_lead_at"]}),
+        r"^(INSERT INTO (platform_audit_log|sales_event)|UPDATE audit_report)",
+        lambda: olga.post(URL, headers=H, json=body))
+    assert (done.status_code, form.status_code, form.json()) == (200, 409, {"error": "stale_sale"}), done.text
+
+
+@pytest.mark.parametrize("who", ["form", "login"])
+def test_two_accounts_of_the_invited_person(olga, db, who):
+    """Вход по почте и через Яндекс: два аккаунта одного человека. Все берут их по номерам, а не по дате: занят
+    первый, значит, второй еще свободен, и двое не держат по одному."""
+    low, high = sorted((uuid.uuid4(), uuid.uuid4()))
+    mail = "ivan.shop@yandex.ru"
+    old = {"display_name": "Иван", "platform_role": "client"}
+    db.add(AppUser(id=low, email=mail, created_at=now(), **old))
+    db.add(AppUser(id=high, yandex_uid="9009", yandex_login="ivan-shop", created_at=now() - timedelta(days=9), **old))
+    db.commit()
+    cid = add(olga, db, site="other.example").json()["id"]
+    form = {"site": "new.example", "lead_id": str(uid(db, "olga")), "invite": True, "contact_email": mail}
+    url, body = (URL, form) if who == "form" else (f"/api/admin/clients/{cid}/login", {"email": mail})
+
+    def hold(s):
+        s.scalar(select(AppUser.id).where(AppUser.id == low).with_for_update())
+        s.execute(text("SELECT 1 /* держим */"))
+        return s.scalar(select(AppUser.id).where(AppUser.id == high).with_for_update(skip_locked=True))
+
+    free, r = meet(db, act(db, hold), "держим", lambda: olga.post(url, headers=H, json=body))
+    assert free == high and r.status_code in (200, 201), r.text
+    seats = db.scalars(select(Membership.user_id).where(Membership.role == "member")).all()
+    assert seats == [low]  # место получает аккаунт с этим самым адресом
+    # адрес записан иначе, чем у обоих: место получает тот, что заведен раньше
+    third = {**form, "site": "third.example", "contact_email": "ivan-shop@yandex.ru"}
+    cid = uuid.UUID(olga.post(URL, headers=H, json=third).json()["id"])
+    assert db.scalar(select(Membership.user_id).where(Membership.client_id == cid, Membership.role == "member")) == high
+
+
 def test_payment_is_linked_elsewhere_meanwhile(olga, db, plan, money):
     """Тот же платеж в эту секунду отдают другому клиенту: форма ждет и отказывает целиком."""
     tx = came(db, money)

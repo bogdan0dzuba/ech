@@ -140,12 +140,13 @@ def _existing(db: Session, url: str) -> UUID | None:
 
 
 def _guests(db: Session, body: ClientIn) -> set[UUID]:
-    """Аккаунты того, кого приглашаем. Адрес с ошибкой здесь не отказ: его назовет само приглашение."""
+    """Аккаунты того, кого приглашаем. Адрес с ошибкой здесь не отказ: его назовет само приглашение. Сотрудника не
+    берем: приглашение ему откажет, а FOR UPDATE на нем столкнулся бы с его собственной работой по заявке или платежу."""
     try:
         _, identity = ci.clean_email(body.contact_email) if body.invite else (None, None)
     except ci.InviteError:
         identity = None
-    return {u.id for u in access.users_by_identity(db, identity)} if identity else set()
+    return {u.id for u in access.users_by_identity(db, identity) if u.platform_role == "client"} if identity else set()
 
 
 def _lock_people(db: Session, admin: Admin, body: ClientIn) -> set[UUID]:

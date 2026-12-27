@@ -228,7 +228,7 @@ describe("экран «Команда»: админы", () => {
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: "Снять права у «anna.sidorova»" }));
     expect(screen.getByText(/останется их владельцем/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "https://kuhni.example" }).getAttribute("href")).toBe("/admin/clients/c%2F7");
+    expect(screen.getByRole("link", { name: "kuhni.example" }).getAttribute("href")).toBe("/admin/clients/c%2F7");
     expect(screen.getByRole("link", { name: "Окна (адреса сайта нет)" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Да, снять права" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Снять права, сайты оставить ему" }));

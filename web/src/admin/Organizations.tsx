@@ -7,6 +7,7 @@ import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeysMod
 import { fmtDay, fmtMoney, paymentErrorText } from "./paymentsModel";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
+import { readableSite } from "../domain";
 
 type Project = OrganizationData["projects"][number];
 type Edit = { project: Project; target: string };
@@ -226,7 +227,7 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
                     <tr key={p.id}>
                       <td className="card-title" data-label="Проект" style={{ overflowWrap: "anywhere" }}>
                         <strong>{p.name}</strong>
-                        <div className="small muted">{p.site_url?.replace(/^https?:\/\//, "") || "Адрес не указан"} · {p.slug}</div>
+                        <div className="small muted">{readableSite(p.site_url) === p.name ? "" : `${readableSite(p.site_url) ?? "Адрес не указан"} · `}{p.slug}</div>
                         {!!history.length && (
                           <details>
                             <summary>История связей</summary>

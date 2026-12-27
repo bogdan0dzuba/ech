@@ -12,6 +12,7 @@ import { fmtDay, fmtMoney, fmtRub } from "./paymentsModel";
 import { ACCRUAL_REASON } from "./Profitability";
 import type { FinanceViewTotal } from "./profitabilityTypes";
 import { todayMsk } from "./ServicePackage";
+import { readableSite } from "../domain";
 
 // Первые две вкладки «Финансов» (Issue #1671): прибыль по клиентам и движение по счету за месяц. Записи здесь нет.
 // Совладелец видит только их, у раздела «ДДС и финансы» отсюда есть ссылки на учет.
@@ -102,7 +103,7 @@ export function FinanceViewProfit() {
                     <tr key={r.id}>
                       <td className="card-title" data-label="Клиент">
                         {cards ? <Link to={`/admin/clients/${encodeURIComponent(r.id)}`}>{r.name}</Link> : r.name}
-                        {r.site_url && <div className="xs muted">{r.site_url.replace(/^https?:\/\//, "")}</div>}
+                        {r.site_url && readableSite(r.site_url) !== r.name && <div className="xs muted">{readableSite(r.site_url)}</div>}
                       </td>
                       <td data-label="Начислено">{rub(r.accrued_minor)}{r.accrued_minor === null && <div className="xs muted">{ACCRUAL_REASON[r.accrual_state]}</div>}</td>
                       <td data-label="Расходы">{r.cost_minor !== null ? rub(r.cost_minor) : r.cost_incomplete ? NO_DATA : "не внесены"}{r.cost_incomplete && <div className="xs muted">часть ждет сверки</div>}</td>

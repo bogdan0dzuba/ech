@@ -35,6 +35,7 @@ import {
 import { hasSection } from "../roles";
 import { rub } from "./ServicePackage";
 import { TotpReauth } from "./Totp";
+import { readableSite } from "../domain";
 
 type Notice = { kind: "info" | "warn" | "crit"; text: string; copy?: ClientInvite; cardId?: string };
 
@@ -277,14 +278,14 @@ function InviteRow({ inv, busy, onResend, onCancel }: { inv: ClientInvite; busy:
       <td className="card-title" data-label="Почта">
         <span className="stack">
           <span>{inv.email}</span>
-          {inv.company && <span className="xs muted">{inv.company}</span>}
+          {inv.company && readableSite(inv.company) !== readableSite(inv.site_url) && <span className="xs muted">{readableSite(inv.company)}</span>}
           {(inv.contact_name || inv.contact_phone) && <span className="xs muted">{[inv.contact_name, inv.contact_phone].filter(Boolean).join(", ")}</span>}
           {inv.note && <span className="xs muted">{`Комментарий: ${inv.note}`}</span>}
         </span>
       </td>
       <td data-label="Сайт и тариф">
         <span className="stack">
-          <span>{inv.site_url ? inv.site_url.replace(/^https?:\/\//, "") : "сайт не указан"}</span>
+          <span>{readableSite(inv.site_url) ?? "сайт не указан"}</span>
           <span className="xs muted">{termsText(inv, rub)}</span>
         </span>
       </td>

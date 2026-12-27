@@ -35,10 +35,16 @@ function decodeLabel(label: string): string {
 /** Имя хоста буквами: «xn--...» из адреса сайта клиент не узнает. */
 export const decodeHost = (host: string): string => host.split(".").map(decodeLabel).join(".");
 
-/** Адрес сайта для показа: без протокола и косой черты в конце, кириллический домен буквами. */
+/** Адрес сайта для показа: без протокола, «www.» и косой черты в конце, кириллический домен буквами. */
 export function readableSite(url: string | null | undefined): string | null {
-  const rest = url?.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+  const rest = url?.replace(/^https?:\/\//i, "").replace(/^www\.(?=[^/]+\.)/i, "").replace(/\/$/, "");
   if (!rest) return null;
   const [host, ...path] = rest.split("/");
   return [decodeHost(host), ...path].join("/");
+}
+
+/** Подпись клиента с адресом: название и сайт через «·», а если название и есть этот сайт, то один раз. */
+export function clientLabel(name: string, siteUrl: string | null | undefined, noSite?: string): string {
+  const site = readableSite(siteUrl) ?? noSite;
+  return !site || site.toLowerCase() === name.toLowerCase() ? name : `${name} · ${site}`;
 }

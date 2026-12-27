@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, func, or_, select, type_coerce
 from sqlalchemy.orm import Session
 
 from echo_api import (
@@ -134,9 +134,11 @@ def _target(db, event, *, lock):
     """Имя не доказывает право. Измененная карточка остается доступной для отмены только по номеру."""
     project = _get(db, select(Client).where(Client.id == uuid.UUID(event.object_id)), lock)
     url = ""
+    # Название здесь это адрес нового сайта и часть отпечатка: нужно как введено, а не как показывается.
+    name = project and db.scalar(select(type_coerce(Client.name, String)).where(Client.id == project.id))
     if (project and not project.internal and project.status != "deleted"
-            and event.detail.get("target_stamp") == _digest(project.id, project.slug, project.name)):
-        url = "https://" + project.name
+            and event.detail.get("target_stamp") == _digest(project.id, project.slug, name)):
+        url = "https://" + name
     return project, {"id": event.object_id, "url": url, **_display(url)}
 
 

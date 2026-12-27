@@ -9,6 +9,7 @@ import { isAdminOnly, isSectionClosed } from "./aiKeysModel";
 import { financeText, fmtDay, fmtRub, paymentErrorText, stateText, STATUS_LABEL, upgradeText } from "./paymentsModel";
 import Receipts from "./Receipts";
 import ServicePackagePanel from "./ServicePackage";
+import { readableSite } from "../domain";
 
 import "../styles/finance.css";
 
@@ -16,7 +17,7 @@ import "../styles/finance.css";
 
 const PAGE = 100;
 
-export const hostOf = (c: Pick<FinClient, "site_url">) => c.site_url?.replace(/^https?:\/\//, "").replace(/\/$/, "") || null;
+export const hostOf = (c: Pick<FinClient, "site_url">) => readableSite(c.site_url);
 
 /** Одна метка оплаты. Без тарифа или без ответа по договору говорит сам оплаченный период. */
 export function payBadge(c: Pick<FinClient, "payment" | "commerce">): { label: string; tone?: "ok" | "warn" | "crit"; note?: string } {

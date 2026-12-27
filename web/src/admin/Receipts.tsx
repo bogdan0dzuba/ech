@@ -12,6 +12,7 @@ import { fmtDay, fmtMoney, paymentErrorText, plusMonthsMinusDay } from "./paymen
 import type { ReceiptAssigned, ReceiptClient, ReceiptItem, ReceiptLinked, ReceiptOverlap, ReceiptQueue, ReceiptsWaiting } from "./receiptTypes";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
+import { clientLabel, readableSite } from "../domain";
 
 // «Поступления без клиента» (Issue #1671): менеджер говорит, чей это платеж и какой период оплачен. Отменяет только владелец.
 
@@ -20,7 +21,7 @@ const MAX_MONTHS = 36;
 /** Сколько поступлений стоит над списком оплат, остальные на своем экране. */
 const BRIEF = 3;
 const span = (p: { period_from: string; period_to: string }) => `${fmtDay(p.period_from)} – ${fmtDay(p.period_to)}`;
-const site = (url: string | null) => (url ? url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "") : "без сайта");
+const site = (url: string | null) => readableSite(url) ?? "без сайта";
 
 function errorText(e: unknown): string {
   if (isReauth(e)) return REAUTH_TEXT;
@@ -148,7 +149,7 @@ function AssignForm({ item, queue, loading, onDone, onStale, refused, onRefused,
         <label htmlFor="rc-client">Клиент</label>
         <select id="rc-client" className="input" value={clientId} disabled={busy} onChange={(e) => choose(e.target.value)}>
           <option value="">Выберите клиента</option>
-          {queue.clients.map((c) => <option key={c.id} value={c.id}>{c.name} · {site(c.site_url)}</option>)}
+          {queue.clients.map((c) => <option key={c.id} value={c.id}>{clientLabel(c.name, c.site_url, "без сайта")}</option>)}
         </select>
         <span className="hint">
           {clientId && !client ? "Этого клиента больше нельзя выбрать. Укажите другого." : !start ? "Однозначного совпадения нет. Выберите клиента." : clientId !== start.id ? "Клиент выбран вручную. Проверьте период."

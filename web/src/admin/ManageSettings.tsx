@@ -14,6 +14,7 @@ export default function ManageSettings() {
     <div className="stack-lg">
       <PageHead title="Настройки" />
       <LinkCard title="Аккаунт" items={only(
+        { to: "/account", label: "Мой аккаунт", note: "Имя, способы входа, устройства, стартовая страница" },
         { to: "/admin/security", label: "Защита входа", note: "Приложение с кодами и коды восстановления" },
         Boolean(me.client?.id) && { to: "/notifications", label: "Уведомления", note: "Отчеты и сообщения об ошибках" },
       )} />

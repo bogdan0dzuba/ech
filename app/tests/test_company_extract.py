@@ -821,3 +821,18 @@ def test_english_names_are_dropped_and_dr_does_not_split_sentence():
 ])
 def test_latin_person_names(text, person):
     assert ce.personal(text) is person
+
+
+ARTICLE_TITLES = ["Преимущества гибкой черепицы", "Как выбрать кровлю", "5 ошибок при монтаже кровли",
+                  "Почему течет крыша", "Обзор мягкой кровли", "Что такое ендова", "How to choose tiles"]
+SERVICE_NAMES = ["Гибкая черепица", "Монтаж кровли", "Топливные фильтры", "Чистка кровли", "Каркасные дома"]
+
+
+@pytest.mark.parametrize("title", ARTICLE_TITLES)
+def test_article_titles_are_not_services(title):
+    assert not ce._is_service_heading(title)
+
+
+@pytest.mark.parametrize("name", SERVICE_NAMES)
+def test_service_names_stay_services(name):
+    assert ce._is_service_heading(name)

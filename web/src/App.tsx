@@ -20,6 +20,7 @@ const ArticleView = screen(LOAD.article, (m) => m.default);
 const Strategy = screen(LOAD.strategy, (m) => m.default);
 const Published = screen(LOAD.published, (m) => m.default);
 const Settings = screen(LOAD.settings, (m) => m.default);
+const MyAccount = screen(LOAD.account, (m) => m.default);
 const CompanyProfileScreen = screen(LOAD.brief, (m) => m.default);
 const Notify = screen(LOAD.notifications, (m) => m.default);
 const Connect = screen(LOAD.connect, (m) => m.default);
@@ -57,6 +58,7 @@ export default function App() {
               <Route path="brief" element={<CompanyProfileScreen />} />
               <Route path="notifications" element={<Notify />} />
             </Route>
+            <Route path="account" element={<MyAccount />} />
             <Route path="connect" element={<Connect />} />
             {/* «Работа по сайту» (для команды; клиенту по прямой ссылке): здоровье, план оптимизации, правка, аудит */}
             <Route path="audit" element={<Audit />} />

@@ -47,16 +47,16 @@ export function briefDocument(brief: BriefPublic): BriefDocument | null {
 export default function BriefDownload({ brief }: { brief: BriefPublic }) {
   const [error, setError] = useState(false);
   const doc = briefDocument(brief);
+  // нечего скачать: мертвую кнопку и объяснение к ней не показываем
+  if (!doc) return null;
   return <div>
-    <button type="button" className="btn sm" disabled={!doc} onClick={() => {
-      if (!doc) return;
+    <button type="button" className="btn sm" onClick={() => {
       try {
         downloadDocument(renderBriefDocument(doc), `echo-brief-${doc.version}.html`);
         setError(false);
       } catch { setError(true); }
     }}>Скачать бриф (HTML)</button>
-    {!doc && <p className="small muted">Скачивание недоступно, пока бриф не готов или текст требует проверки.</p>}
-    {doc && <p className="small muted">Перед пересылкой проверьте текст: автоматическая проверка может пропустить личные данные.</p>}
+    <p className="small muted">Перед пересылкой проверьте текст: автоматическая проверка может пропустить личные данные.</p>
     {error && <p role="alert">Не удалось скачать бриф. Попробуйте еще раз.</p>}
   </div>;
 }

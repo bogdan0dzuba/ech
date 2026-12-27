@@ -3,7 +3,7 @@ import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
 import { beginConnect, beginGoogleConnect } from "../auth/login";
-import { hasSection, isTeam } from "../roles";
+import { hasSection, isTeam, readOnly } from "../roles";
 import { loadRest, needed } from "../screenLoad";
 import { ScreenApi, useApi } from "../api/context";
 import { onLeftUnsaved } from "../api/events";
@@ -248,7 +248,9 @@ function AccountMenu({ onSignOut, tools = false }: { onSignOut: () => void; tool
   const button = useRef<HTMLButtonElement>(null);
   const popId = useId();
   const path = useLocation().pathname;
-  const onSettings = path.startsWith("/settings") || path.startsWith("/notifications");
+  // в чужом кабинете «Настройки» это сайт клиента, а свой аккаунт отдельным экраном
+  const account = readOnly(me) ? "/account" : "/settings";
+  const onSettings = path === "/account" || path.startsWith("/settings") || path.startsWith("/notifications");
   const name = me.user.display_name;
   const ident = me.user.email ?? me.user.yandex_login;
   const role = ROLE_LABEL[me.platform_role];
@@ -304,7 +306,7 @@ function AccountMenu({ onSignOut, tools = false }: { onSignOut: () => void; tool
             {ident && <span>{ident}</span>}
             <span>{me.user.yandex_linked ? `Яндекс ID привязан${me.user.yandex_login && me.user.email ? `: ${me.user.yandex_login}` : ""}` : "Яндекс ID не привязан"}</span>
           </div>
-          <Link to="/settings" role="menuitem" onClick={() => setOpen(false)}>
+          <Link to={account} role="menuitem" onClick={() => setOpen(false)}>
             {ICONS.user}
             Настройки аккаунта
           </Link>
@@ -312,7 +314,7 @@ function AccountMenu({ onSignOut, tools = false }: { onSignOut: () => void; tool
             {ICONS.bell}
             Уведомления
           </Link>
-          {choosesStart(me) && <Link to="/settings#start-page" role="menuitem" onClick={() => setOpen(false)}>
+          {choosesStart(me) && <Link to={`${account}#start-page`} role="menuitem" onClick={() => setOpen(false)}>
             {ICONS.overview}
             Стартовая страница
           </Link>}
@@ -399,12 +401,14 @@ export default function Layout() {
   const hasProject = Boolean(me.client?.id);
   const selected = viewedSite(me);
   // Меню управления только в управлении; в кабинете сайта сотрудник видит тот же экран, что клиент (решение 1666)
-  const manage = admin && (inAdmin || loc.pathname === "/sites" || !hasProject);
+  // «Мой аккаунт» не про сайт: полос и переключателя сайта на нем нет
+  const personal = loc.pathname === "/account";
+  const manage = admin && (inAdmin || personal || loc.pathname === "/sites" || !hasProject);
   useLastPlace(me, !admin ? null : manage ? "manage" : "site");
   const current = me.projects?.find((p) => p.id === me.client?.id);
   // свой пустой проект сотрудника кабинетом не считается: возвращаться некуда
   const cabinet = manage && hasProject && !(current && emptyOwn(me, current));
-  const promotion = !hasProject || inAdmin || manage || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
+  const promotion = !hasProject || inAdmin || manage || personal || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const lead = current?.lead;
   const siteUrl = readableSite(selected.url) ?? "сайт не указан";
   const help = <Link className="btn sm v10-help" to={helpUrl(loc.pathname, loc.search)} aria-label="Нужна помощь">{ICONS.heart}<span>Нужна помощь</span></Link>;
@@ -440,14 +444,14 @@ export default function Layout() {
           </div>
         </header>
         <div className="content">
-          {!manage && !inAdmin && hasProject && <div className="v10-project-bar">
+          {!manage && !inAdmin && !personal && hasProject && <div className="v10-project-bar">
             {me.support ? <span>Сайт клиента</span> : admin ? <Link className="btn primary v10-to-manage" to={manageBack(me, adminHome)}>В управление</Link> : <Link to="/sites">Мои сайты</Link>}<ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}
           {IS_MOCK && (manage || inAdmin) && <div className="v10-demo"><DemoTag label="Демо-режим: данные вымышленные" /></div>}
             <>
               <SupportBanner />
-              {me.view_only && !manage && <Banner kind="info">
+              {me.view_only && !manage && !personal && <Banner kind="info">
                 Вы видите то же, что клиент. {lead && `Сайт ведет ${lead}. `}Изменения вносит только тот, кто ведет сайт.
               </Banner>}
               {unsaved && (
@@ -457,7 +461,7 @@ export default function Layout() {
                 </Banner>
               )}
               {/* Полосы об одном сайте в управлении не к месту: там все сайты сразу, и непонятно, о каком речь. */}
-              {hasProject && !manage && !inAdmin && <SiteOffBanner />}
+              {hasProject && !manage && !inAdmin && !personal && <SiteOffBanner />}
               {!onOverview && (promotion === "setup" || promotion === "awaiting_payment") && (
                 <Banner kind="info">
                   {promotion === "setup"
@@ -474,7 +478,7 @@ export default function Layout() {
               {!onOverview && promotion === "paused" && (
                 <Banner kind="warn">Продвижение приостановлено. Новые статьи не готовятся и не публикуются, а история и аналитика остаются доступны.</Banner>
               )}
-              {hasProject && !manage && !inAdmin && <ReconnectBanner />}
+              {hasProject && !manage && !inAdmin && !personal && <ReconnectBanner />}
               {!me.view_only && <AuditPendingClaim />}
               {/* экраны другого проекта и вход в поддержку или выход из нее монтируют экраны заново: данные прежнего
                   кабинета не остаются на странице (решение 107, Issue #623) */}

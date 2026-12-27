@@ -29,6 +29,11 @@ export function briefChangedAfterExport(v: Pick<BriefPublic, "sha" | "exported_s
   return v.exported_at !== null && v.exported_sha !== null && v.exported_sha !== v.sha;
 }
 
+/** Текст файла для глаз: без разметки и служебного заголовка, строки и их порядок те же, что уйдут автору. */
+export function readableBrief(text: string): string {
+  return text.replace(/^# Облачный бриф\n+/, "").replace(/^domain: /m, "Сайт: ").replace(/^## /gm, "").trim();
+}
+
 /** Ошибка подтверждения не дает согласия на новую версию. */
 function approvalError(e: unknown): string {
   if (e instanceof ApiRequestError) {
@@ -92,6 +97,8 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
   // в настройках пустые обязательные поля названы одной строкой, предупреждением остаются только находки проверки
   const problems = briefPublicProblems(compact ? { ...v, missing: [] } : v);
   const changed = briefChangedAfterExport(v);
+  // ни одного заполненного раздела: читать нечего, кроме адреса сайта
+  const filled = v.ready || /^## /m.test(v.text);
   // Одна строка на все состояния: при наборе текста в анкете меняются слова, а не высота карточки.
   const hint = dirty ? "Есть несохраненные правки. Проверить бриф можно после сохранения."
     // Место под строку остается: при первом знаке в поле карточка не растет.
@@ -107,7 +114,7 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
         {stale ? <Badge>Обновляем</Badge> : v.approved ? <Badge tone="ok">Подтвержден</Badge> : v.ready ? <Badge tone="warn">Ждет подтверждения</Badge> : <Badge tone="warn">Не готов</Badge>}
       </div>
       {compact && !v.deletion_pending && <p className="small muted">{hint}</p>}
-      {compact && !v.deletion_pending && (
+      {compact && !v.deletion_pending && filled && (
         <div className="row">
           <button type="button" className={offer ? "btn primary" : "btn"} aria-expanded={expanded}
             aria-controls="brief-preview" disabled={busy} onClick={() => setExpanded(!expanded)}>
@@ -139,8 +146,8 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
         <dd>{v.exported_at ? `${fmtDate(v.exported_at)}, версия ${v.exported_sha ?? "нет данных"}` : "еще не было"}</dd>
       </dl>
       </details>}
-      {!v.deletion_pending && <>
-        <pre className="small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{v.text}</pre>
+      {!v.deletion_pending && filled && <>
+        <p className="small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{readableBrief(v.text)}</p>
         <BriefDownload brief={v} />
       </>}
       {error && <Banner kind="crit">{error}</Banner>}

@@ -6,7 +6,7 @@ import { normalizeBriefPublic } from "../api/client";
 import { ApiRequestError, type Api, type BriefExports, type BriefPublic, type Me } from "../api/types";
 import BriefPublicPanel, { briefPublicErrorText } from "../admin/BriefPublic";
 import { BriefExportsByRef, briefExportErrorText } from "../admin/BriefExports";
-import BriefPublicCard, { briefChangedAfterExport, briefPublicProblems } from "./BriefPublicCard";
+import BriefPublicCard, { briefChangedAfterExport, briefPublicProblems, readableBrief } from "./BriefPublicCard";
 
 const base: BriefPublic = {
   text: "# Облачный бриф\n\n## Компания\n\nВентПром\n",
@@ -130,6 +130,13 @@ describe("карточка «Бриф для ИИ-автора»", () => {
   it("ошибка загрузки показывается", async () => {
     show(new ApiRequestError("server_error", 500));
     expect(await screen.findByText("Не удалось загрузить текст для ИИ-автора")).toBeTruthy();
+  });
+});
+
+describe("текст брифа для глаз", () => {
+  it("без разметки и служебного заголовка, строки и их порядок те же", () => {
+    expect(readableBrief("# Облачный бриф\n\ndomain: a.ru\n\n## Компания\n\nВентПром\n\n## Регионы\n\nМосква\n"))
+      .toBe("Сайт: a.ru\n\nКомпания\n\nВентПром\n\nРегионы\n\nМосква");
   });
 });
 

@@ -588,7 +588,8 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
             <BriefPublicCard compact key={me.client.id} version={version} dirty={dirtyNow || busy} onBusy={setApproving} />
           </div>
         </>}
-        {(!folded || status.running || status.tone === "warn") && <div className={`cp-status ${status.tone}`} role="status" aria-live="polite">
+        {/* смотрящему чужой кабинет ход изучения ни к чему: только пока изучаем */}
+        {(status.running || (!me.view_only && (!folded || status.tone === "warn"))) && <div className={`cp-status ${status.tone}`} role="status" aria-live="polite">
           {status.running && <span className="cp-spin" aria-hidden="true" />}
           <span>{status.text}.</span>
         </div>}
@@ -602,7 +603,8 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
             </button>
           </Banner>
         )}
-        {readOnly && <Banner kind="info">Только просмотр: менять сведения может владелец или редактор проекта.</Banner>}
+        {/* в чужом кабинете «только просмотр» уже сказано полосой сверху */}
+        {readOnly && !me.view_only && <Banner kind="info">Только просмотр: менять сведения может владелец или редактор проекта.</Banner>}
       </div>
 
       {showChanges && <ChangesList draft={draft} readOnly={readOnly} onClose={() => setShowChanges(false)} />}

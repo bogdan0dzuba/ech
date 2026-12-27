@@ -38,16 +38,16 @@ export function companyDraftDocument(profile: CompanyProfileState): BriefDocumen
 export default function CompanyDraftDownload({ profile, disabled = false }: { profile: CompanyProfileState; disabled?: boolean }) {
   const [error, setError] = useState(false);
   const doc = disabled ? null : companyDraftDocument(profile);
+  // нечего скачать: мертвую кнопку и объяснение к ней не показываем
+  if (!doc) return null;
   return <div>
-    <button type="button" className="btn sm" disabled={!doc} onClick={() => {
-      if (!doc) return;
+    <button type="button" className="btn sm" onClick={() => {
       try {
         downloadDocument(renderBriefDocument(doc), `echo-company-draft-${doc.version}.html`);
         setError(false);
       } catch { setError(true); }
     }}>Скачать черновик (HTML)</button>
-    {!doc && <p className="small muted">Для скачивания сохраните изменения и проверьте содержимое черновика.</p>}
-    {doc && <p className="small muted">Перед пересылкой проверьте текст: автоматическая проверка может пропустить личные данные.</p>}
+    <p className="small muted">Перед пересылкой проверьте текст: автоматическая проверка может пропустить личные данные.</p>
     {error && <p role="alert">Не удалось скачать черновик. Попробуйте еще раз.</p>}
   </div>;
 }

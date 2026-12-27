@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
+import { readOnly } from "../roles";
 import { Banner } from "../ui/kit";
 
 /**
@@ -35,7 +36,7 @@ export function EmailNudge() {
   if (!needed || emailOn !== true) return null;
   return (
     <Banner kind="info">
-      Привяжите почту: по ней можно будет войти без Яндекс ID, и поддержка сможет вам ответить. <Link to="/settings#login-methods">Указать почту</Link>
+      Привяжите почту: по ней можно будет войти без Яндекс ID, и поддержка сможет вам ответить. <Link to={readOnly(me) ? "/account#login-methods" : "/settings#login-methods"}>Указать почту</Link>
     </Banner>
   );
 }

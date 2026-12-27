@@ -30,7 +30,7 @@ async function show(who: Me, path = "/admin/settings", more: Record<string, unkn
 describe("«Настройки» управления (Issue #1671)", () => {
   it("владелец: аккаунт и вся система, без того, что стоит в «Финансах»", async () => {
     expect(await show(me("super_admin", []))).toEqual([
-      ["Защита входа", "/admin/security"], ["Уведомления", "/notifications"],
+      ["Мой аккаунт", "/account"], ["Защита входа", "/admin/security"], ["Уведомления", "/notifications"],
       ["Ключи и боты", "/admin/ai-keys"], ["Журнал действий", "/admin/audit"],
       ["Банк", "/admin/telegram-bot#bank"], ["Регистрация", "/admin/team#registration"],
     ]);
@@ -38,16 +38,16 @@ describe("«Настройки» управления (Issue #1671)", () => {
 
   it("менеджер: тарифы и поступления, системы нет", async () => {
     const links = await show(me("admin", ["clients", "tariffs", "receipts"]));
-    expect(links.map((x) => x[0])).toEqual(["Защита входа", "Уведомления", "Тарифы", "Поступления без клиента"]);
+    expect(links.map((x) => x[0])).toEqual(["Мой аккаунт", "Защита входа", "Уведомления", "Тарифы", "Поступления без клиента"]);
     expect(screen.queryByRole("heading", { name: "Система" })).toBeNull();
   });
 
   it("поступления без «Клиентов» стоят в меню, здесь их не повторяем", async () => {
-    expect((await show(me("admin", ["receipts"]))).map((x) => x[0])).toEqual(["Защита входа", "Уведомления"]);
+    expect((await show(me("admin", ["receipts"]))).map((x) => x[0])).toEqual(["Мой аккаунт", "Защита входа", "Уведомления"]);
   });
 
   it("«Банк» и «Регистрация» только у суперадмина; без сайта нет «Уведомлений»", async () => {
-    expect((await show(me("admin", ["finance", "ai_keys", "audit", "tariffs"], ""))).map((x) => x[0])).toEqual(["Защита входа", "Ключи и боты", "Журнал действий"]);
+    expect((await show(me("admin", ["finance", "ai_keys", "audit", "tariffs"], ""))).map((x) => x[0])).toEqual(["Мой аккаунт", "Защита входа", "Ключи и боты", "Журнал действий"]);
   });
 
   it.each([

@@ -19,6 +19,7 @@ export const LOAD = {
   strategy: () => import("./screens/Strategy"),
   published: () => import("./screens/Published"),
   settings: () => import("./screens/Settings"),
+  account: () => import("./screens/MyAccount"),
   brief: profile,
   notifications: () => import("./screens/Notify"),
   connect: () => import("./screens/Connect"),

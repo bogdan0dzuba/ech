@@ -1,6 +1,8 @@
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ScrollTabs } from "../ui/ScrollTabs";
 import { InTabs, PageHead } from "../ui/kit";
+import { useMe } from "../auth/session";
+import { readOnly } from "../roles";
 
 /**
  * Разделы с вкладками (решение 134, docs/SERVICE-CABINET.md, раздел 3). Из «Статей» можно перейти к плану месяца.
@@ -68,5 +70,8 @@ export function ArticlesSection() {
 }
 
 export function SettingsSection() {
-  return <Section title="Настройки" tabs={SETTINGS_TABS} />;
+  // чужой кабинет: вкладки только о сайте клиента; уведомления настраивает сам владелец
+  const foreign = readOnly(useMe());
+  const tabs = foreign ? SETTINGS_TABS.filter((t) => t.to !== "/notifications").map((t) => (t.to === "/settings" ? { ...t, label: "Сайт" } : t)) : SETTINGS_TABS;
+  return <Section title="Настройки" tabs={tabs} />;
 }

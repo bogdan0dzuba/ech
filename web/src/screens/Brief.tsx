@@ -274,7 +274,8 @@ export default function Brief() {
   return (
     <div className="set">
       <PageHead title="Бриф о компании" sub="Факты для статей берутся только отсюда. Все, кроме контактов, читает ИИ-автор." />
-      {readOnly && <Banner kind="admin">Бриф клиента только для просмотра, поля не редактируются.</Banner>}
+      {/* в чужом кабинете это уже сказано полосой сверху */}
+      {readOnly && !me?.view_only && <Banner kind="admin">Бриф клиента только для просмотра, поля не редактируются.</Banner>}
       <BriefPublicCard compact version={brief.updated_at} dirty={Object.values(dirtySections).some(Boolean)} />
       <Group title="Для статей">{rows(["company", "experience", "market", "rules"])}</Group>
       <Group title="Анонсы и связь">{rows(["channels", "contact"])}</Group>

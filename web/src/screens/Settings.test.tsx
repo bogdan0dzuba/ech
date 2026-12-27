@@ -31,7 +31,7 @@ function Ready() {
   );
 }
 
-async function show(me: Me, path = "/settings", over: Record<string, unknown> = {}) {
+async function show(me: Me, path = "/settings", over: Record<string, unknown> = {}, ready = "Способы входа") {
   const api = {
     me: vi.fn().mockResolvedValue(me),
     listProjects: vi.fn().mockResolvedValue({ projects: [], current: me.client.id, limit: 10 }),
@@ -57,7 +57,7 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
       </SessionProvider>
     </ApiProvider>,
   );
-  await screen.findByRole("heading", { name: "Способы входа" });
+  await screen.findByRole("heading", { name: ready });
   return api;
 }
 
@@ -130,7 +130,7 @@ describe("настройки: способы входа", () => {
     expect(document.querySelector('details[data-setting="site-off"] > summary')!.textContent).toBe("Сайт отключенОтключен 20.12.2026");
   });
 
-  it("число целей в строке, «Правки записей» только у WordPress, «Моих сайтов» в поддержке нет", async () => {
+  it("число целей в строке, «Правки записей» только у WordPress, в поддержке нет ни «Моих сайтов», ни личного", async () => {
     const site = (engine: string) => ({ url: "https://ventprom.example", engine, metrika_counter_id: "1", webmaster_host_id: null, lead_goal_ids: [1, 2] }) as unknown as Me["site"];
     const row = (id: string) => document.querySelector(`[data-setting="${id}"]`);
     const api = {
@@ -145,13 +145,17 @@ describe("настройки: способы входа", () => {
     expect(row("site-edits")).toBeTruthy();
     expect(row("my-sites")).toBeTruthy();
     cleanup();
-    await show({ ...yandexUser, site: site("tilda"), support: { expires_at: "2030-01-01T00:00:00Z" } as Me["support"] }, "/settings", api);
+    await show({ ...yandexUser, site: site("tilda"), support: { expires_at: "2030-01-01T00:00:00Z" } as Me["support"] }, "/settings", api, "Настройки сайта");
     expect(row("site-edits")).toBeNull();
     expect(row("my-sites")).toBeNull();
+    expect(row("profile")).toBeNull();
   });
 
-  it("в чужом кабинете нет отключения и удаления сайта", async () => {
-    await show({ ...yandexUser, platform_role: "admin", membership_role: "member", view_only: true });
+  it("в чужом кабинете только сайт клиента: ни имени, входов и устройств смотрящего, ни отключения и удаления", async () => {
+    await show({ ...yandexUser, platform_role: "admin", membership_role: "member", view_only: true }, "/settings", {}, "Настройки сайта");
+    for (const id of ["profile", "login-methods", "sessions", "start-page", "my-sites"]) expect(document.querySelector(`[data-setting="${id}"]`)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Способы входа|Привяжите почту/);
+    expect(document.querySelector('[data-setting="project"]')).toBeTruthy();
     expect(screen.queryByText("Отключение и удаление")).toBeNull();
     cleanup();
     await show(yandexUser);

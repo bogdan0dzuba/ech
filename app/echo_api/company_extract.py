@@ -33,7 +33,7 @@ from math import log, sqrt
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 6
+EXTRACTOR_VERSION = 7
 
 MAX_FACTS = 300
 MAX_SERVICES = 30
@@ -690,9 +690,17 @@ PRICE_RE = re.compile(
 FREE_RE = re.compile(r"(?i)^(?:бесплатно|free)$")
 
 
+# Заголовок статьи или раздела рассказа, а не название услуги: «Преимущества гибкой черепицы», «Как выбрать кровлю».
+ARTICLE_TITLE_RE = re.compile(
+    r"^(?:(?:\d+\s+)?(?:преимуществ|особенност|недостатк|достоинств|плюс|совет|ошиб[ко]|причин)\w*\b"
+    r"|(?:как|почему|зачем|когда|что|чем|какой|какая|какие|сколько|где)\s"
+    r"|(?:обзор|сравнение|рейтинг|топ)\s|(?:how|why|what|when|which)\s|(?:advantages|benefits|tips)\b)")
+
+
 def _is_service_heading(text: str) -> bool:
     t = _low(text).strip(" .:!")
-    return (t not in data.GENERIC_HEADINGS and "?" not in text and len(_words(text)) <= 10 and len(text) <= 100
+    return (t not in data.GENERIC_HEADINGS and not ARTICLE_TITLE_RE.match(t)
+            and "?" not in text and len(_words(text)) <= 10 and len(text) <= 100
             and not PRICE_RE.search(text) and not numbers(text) and _kind_of_text(text) is None)
 
 

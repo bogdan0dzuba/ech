@@ -92,9 +92,9 @@ describe("автономная выгрузка", () => {
     expect(html).toContain("Предложено системой:");
   });
 
-  it("не скачивает несохраненный черновик и сообщает об ошибке скачивания", () => {
+  it("несохраненный черновик скачать нечем, об ошибке скачивания сообщает", () => {
     const { rerender } = render(<CompanyDraftDownload profile={demoCompanyProfile("ready")} disabled />);
-    expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button")).toBeNull();
     rerender(<BriefDownload brief={brief} />);
     const original = URL.createObjectURL;
     URL.createObjectURL = () => { throw new Error("ошибка"); };

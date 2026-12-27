@@ -113,6 +113,9 @@ def test_digest_age_words(hours, words):
     ("publish_channel", "client", "publish_action_required.dns_pending", "Добавить запись домена для блога"),
     ("publish_channel", "team", "publish_team_pending.format_pending", "Подтвердить формат статей"),
     ("publish_channel", "team", "publish_team_pending", "Подключить публикацию на сайт"),
+    ("publish_channel", "client", "publish_error.engine_changed", "Уточнить, на чем сделан сайт"),
+    ("publish_channel", "client", "publish_developer_pending.no_access",
+     "Закончить подключение публикации у помощника"),
     ("plan", "client", "not_approved", "Согласовать план месяца"),
     ("plan", "system", "not_approved", "Собрать план месяца"),
     ("progress_failed", "team", "progress_failed", "Починить расчет хода работы")])

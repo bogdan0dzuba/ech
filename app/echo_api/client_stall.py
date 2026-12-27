@@ -397,7 +397,8 @@ def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_s
                 if db.scalar(select(PlatformAuditLog.id).where(
                         PlatformAuditLog.action == DIGEST, PlatformAuditLog.created_at >= day_start).limit(1)):
                     return Counter()
-                items = queue(db, moment)
+                # без исполнителя (запрет по доле страниц) это не застой: снимется сам, делать нечего
+                items = [x for x in queue(db, moment) if x["who"] in WHO_TEXT]
                 if not items or not ready() or _send_blocked(db, moment, DIGEST_FAILED):
                     return Counter()
                 with_site = {str(c) for c in db.scalars(select(Site.client_id))}

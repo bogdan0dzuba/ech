@@ -458,6 +458,61 @@ def test_check_learns_the_names_and_only_from_its_own_topic(admin, db, tg):
     assert admin.get(URL).json()["topic_name"] is None  # новая привязка чужого имени не носит
 
 
+@pytest.mark.parametrize("title", [None, 5, "", " \n "])
+def test_blank_names_do_not_replace_the_known_ones(admin, db, tg, title):
+    link_group(admin, thread=77)
+    topic_ok(tg)
+    admin.post(URL + "/test", headers=HEADERS)
+    before = admin.get(URL).json()
+    team.remember_names(db, {"message_id": 6, "message_thread_id": 77, "chat": {"id": SUPER, "title": title},
+                             "reply_to_message": {"forum_topic_created": {"name": title}}})
+    db.commit()
+    assert admin.get(URL).json() == before and before["chat_title"] and before["topic_name"]
+
+
+def test_names_need_a_linked_chat_and_a_chosen_topic(admin, db):
+    said = {"message_id": 6, "chat": {"title": "Ничья"}, "reply_to_message": {"forum_topic_created": {"name": "Т"}}}
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    issue(admin)  # код ждет, чата еще нет
+    team.remember_names(db, said)
+    db.commit()
+    assert admin.get(URL).json()["chat_title"] is None
+    link_group(admin)
+    team.remember_names(db, {**said, "chat": {"id": SUPER, "title": "Группа"}})
+    db.commit()
+    assert db.execute(text("SELECT chat_title, topic_name FROM team_alert_chat")).one() == ("Группа", None)
+
+
+@pytest.mark.parametrize("result", [True, None, {}, {"chat": 5}])
+def test_unusual_answer_is_still_a_sent_alert(admin, tg, result):
+    link_group(admin, thread=77)
+    for method in ("sendMessage", "sendRichMessage"):
+        tg.on(method, (200, {"ok": True, "result": result}))
+    assert admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True, "topic_lost": False}
+
+
+def test_without_a_topic_the_thread_of_the_answer_does_not_matter(admin, tg):
+    link_group(admin)
+    topic_ok(tg, thread=1)
+    assert admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True, "topic_lost": False}
+
+
+def test_chat_unlinked_during_the_check_is_not_an_error(admin, db, tg, monkeypatch):
+    link_group(admin, thread=77)
+    topic_ok(tg)
+    real = alerts.send
+
+    def send(*args, **kwargs):
+        ok = real(*args, **kwargs)
+        db.execute(text("DELETE FROM team_alert_chat"))
+        db.commit()
+        return ok
+
+    monkeypatch.setattr(alerts, "send", send)
+    assert admin.post(URL + "/test", headers=HEADERS).json()["sent"] is True
+    assert admin.get(URL).json()["linked"] is False
+
+
 def test_topic_link_is_only_for_the_super_admin(admin, db):
     link_group(admin, thread=77)
     assert team.view(db, False)["topic_url"] is None and team.view(db, False)["topic"] == 77

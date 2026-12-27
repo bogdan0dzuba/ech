@@ -371,7 +371,8 @@ def vk_key_remove(admin: Admin = Depends(require_super_fresh), db: Session = Dep
 
 @router.get("/telegram-bot/team-chat")
 def team_chat(response: Response, admin: Admin = Depends(require_ai_keys), db: Session = Depends(get_db)):
-    """Привязан ли чат оповещений команды (тип и время, без id чата), ждет ли непогашенный код, задан ли запасной
+    """Привязан ли чат оповещений команды (тип, названия и время). Id чата есть только внутри ссылки на тему,
+    ее видит один суперадмин. Еще: ждет ли непогашенный код, задан ли запасной
     TELEGRAM_ALERT_CHAT_ID. Видит раздел «Ключи ИИ»."""
     return notify_team.view(db, bool((os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()),
                             with_url=admin.user.platform_role == "super_admin")
@@ -407,7 +408,6 @@ def team_chat_test(response: Response, admin: Admin = Depends(require_super_fres
     sent = alerts.send(alerts.check_message(), api_provider=lambda: api, on_topic_lost=lambda: lost.append(True),
                        on_sent=said.append)
     if said:  # заодно узнаем, как группа и тема называются сейчас
-        db.expire_all()
         notify_team.remember_names(db, said[0])
         db.commit()
     return {"sent": sent, "topic_lost": bool(lost)}

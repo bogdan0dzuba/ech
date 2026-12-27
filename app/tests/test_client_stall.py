@@ -575,6 +575,16 @@ def test_daily_summary_once_a_day_in_moscow_hours(web, db, gw, monkeypatch):
     assert len(box.sent) == 2
 
 
+def test_daily_summary_skips_stops_without_anyone_to_act(web, db, gw, monkeypatch):
+    cid = new_client(web, db)
+    moment = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
+    client_stall._log(db, client_stall.SEEN, cid, T0, step="published", code="index_share_hold", who=None, text="Ждем.")
+    db.commit()
+    box = Box()
+    daily(box, moment)
+    assert len(client_stall.queue(db, moment)) == 1 and box.sent == []
+
+
 def test_daily_summary_marks_only_clients_without_site(web, db, gw, monkeypatch):
     with_site = new_client(web, db)
     other = fake_clients(db, 1)[0]

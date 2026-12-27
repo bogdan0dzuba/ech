@@ -134,6 +134,7 @@ def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[T
 
         if sender.is_topic_error(reply.description) or sender.is_topic_closed(reply.description):
             log.warning("Темы для оповещений нет или она закрыта: шлю в общий чат группы")
+            thread = None
             reply = _deliver(api, chat, text, None)
             if on_topic_lost is not None:
                 on_topic_lost()

@@ -5,8 +5,8 @@
 записывает id чата в `team_alert_chat`. `alerts.send` берет чат оттуда, а если не привязан, из окружения.
 
 Чат только личный или группа (в канал бот не отвечает, подтверждения не будет). Код выдает и чат отвязывает только
-super_admin (admin_routes). Ни токена, ни id чата в ответы API не попадает: админ видит тип чата и
-время.
+super_admin (admin_routes). Токен в ответы API не попадает, id чата есть только в ссылке на тему, ее получает
+суперадмин; админ видит тип чата, названия и время.
 """
 import hashlib
 import os
@@ -139,6 +139,7 @@ def choose_topic(db: Session, actor, raw: str, transport=None) -> None:
     row.topic_name = None
     row.tg_thread_id = thread  # updated_by не трогаем: по нему сверяют, кто выдал непогашенный код
     row.updated_at = now()
+    db.flush()
     if said:
         remember_names(db, said[0])
     _audit(db, actor, "team_alert.topic", topic=thread is not None)
@@ -155,6 +156,8 @@ def remember_names(db: Session, message: object) -> None:
         value = source.get(key) if isinstance(source, dict) else None
         return value if isinstance(value, dict) else {}
 
+    _lock(db)  # чат могли сменить или отвязать, пока Telegram отвечал
+    db.expire_all()
     row, chat = _row(db), part(message, "chat")
     if row is None or row.tg_chat_id is None or chat.get("id") != row.tg_chat_id:
         return

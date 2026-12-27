@@ -909,12 +909,15 @@ def test_two_clients_with_one_counter_see_only_their_own_weeks(db, gw, fr):
 
 @pytest.mark.parametrize("group", ["core", "time", "recirc"])
 def test_alert_after_three_days_and_reset(db, gw, fr, group):
-    cid, _, _ = setup(db)
+    cid, article, _ = setup(db)
     for day in range(3):
         fr.errors[group] = [ya.ApiError("bad_response", detail="http_bad_request")] * 20
         counts = collect(cid, gw, fr)
         assert ar.failed(counts) == (day == 2), counts
         assert counts["reading_rejected"] == int(day == 2)
+        if day == 2:
+            field = {"core": "error", "time": "time_state", "recirc": "recirc_state"}[group]
+            assert card(db, cid, article)["weeks"][-1][field] == "bad_response"
         age(db, cid)
     fr.errors[group] = []
     assert not ar.failed(collect(cid, gw, fr))

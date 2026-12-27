@@ -1,4 +1,4 @@
-import type { ClientInviteMailStatus, PackageKind, ServicePlan } from "../api/types";
+import type { ClientInviteMailStatus, PackageKind, SeenTerms, ServicePlan } from "../api/types";
 import type { ReceiptItem } from "./receiptTypes";
 
 export interface StaffName {
@@ -35,7 +35,7 @@ export interface NewClient {
   contact_email?: string;
   contact_phone?: string;
   invite: boolean;
-  plan?: { plan_id: string; kind: PackageKind; price_minor?: number; trial_days?: number };
+  plan?: { plan_id: string; kind: PackageKind; seen: SeenTerms; price_minor?: number; trial_days?: number };
   receipt?: { id: string; months: number; confirm_other_project?: boolean };
   sale?: { id: string; expected_lead_at: string; revision: string | null };
 }

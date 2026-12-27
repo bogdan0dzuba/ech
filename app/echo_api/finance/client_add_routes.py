@@ -57,6 +57,7 @@ class PlanPart(BaseModel):
     kind: Literal["paid", "trial", "free"] = "paid"
     price_minor: StrictInt | None = None  # своя цена за месяц; не передана: из тарифа
     trial_days: StrictInt | None = Field(default=None, ge=1, le=MAX_TRIAL)
+    seen: sp.SeenTerms | None = None  # условия с экрана; другие в справочнике: 409 plan_changed
 
 
 class ReceiptPart(BaseModel):
@@ -184,7 +185,7 @@ def _add(db: Session, admin: Admin, body: ClientIn, name: str, url: str, setting
         ends = today + timedelta(days=(plan.trial_days or 0) - 1) if plan.kind == "trial" else None
         price = plan.price_minor if "price_minor" in plan.model_fields_set else sp._FROM_PLAN
         pkg, _ = sp.assign(db, client.id, admin.user, plan.plan_id, today, kind=plan.kind, price_minor=price,
-                           ends_on=ends)
+                           ends_on=ends, seen=plan.seen)
         access.audit(db, admin.user, "package.assign", object_id=client.id, package=str(pkg.id),
                      plan=str(pkg.plan_id), started_on=pkg.started_on.isoformat(), carried=0, kind=pkg.kind)
     if body.receipt:

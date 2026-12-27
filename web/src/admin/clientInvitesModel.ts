@@ -1,4 +1,4 @@
-import { ApiRequestError, type ClientInvite, type ClientInviteInput, type ClientInviteMailStatus, type InviteStartMode, type PackageKind } from "../api/types";
+import { ApiRequestError, type ClientInvite, type ClientInviteInput, type ClientInviteMailStatus, type InviteStartMode, type PackageKind, type SeenTerms } from "../api/types";
 import { aiKeyErrorText } from "./aiKeysModel";
 
 /** Тексты и правила блока «Пригласить без сайта» (раздел «Клиенты», миграция 0083). Логика на сервере, здесь только слова. */
@@ -63,8 +63,13 @@ export interface InviteFormValues {
   startOn: string;
 }
 
+const PLAN_GONE = "Выбранного тарифа больше нет в списке. Выберите заново.";
+
+/** Условия, которые человек видел: тариф поправили, пока форма открыта, сервер откажет plan_changed. */
+export const seenTerms = (p: SeenTerms): SeenTerms => ({ articles_per_month: p.articles_per_month, term_months: p.term_months, price_minor: p.price_minor });
+
 /** Тело запроса из формы. Ошибка ввода: строка с текстом для админа. Условия тарифа уходят только вместе с тарифом. */
-export function inviteInput(v: InviteFormValues): ClientInviteInput | string {
+export function inviteInput(v: InviteFormValues, plans: (SeenTerms & { id: string })[]): ClientInviteInput | string {
   const out: ClientInviteInput = { email: v.email.trim() };
   const put = (key: "company" | "site_url" | "contact_name" | "contact_phone" | "note", raw: string) => {
     if (raw.trim()) out[key] = raw.trim();
@@ -75,7 +80,10 @@ export function inviteInput(v: InviteFormValues): ClientInviteInput | string {
   put("contact_phone", v.contactPhone);
   put("note", v.note);
   if (!v.plan) return out;
+  const plan = plans.find((p) => p.id === v.plan);
+  if (!plan) return PLAN_GONE; // на экране его уже нет: не отправлять то, чего человек не видит
   out.plan_id = v.plan;
+  out.seen = seenTerms(plan);
   out.kind = v.kind;
   if (v.kind === "paid" && v.price.trim()) {
     const n = Number(v.price.replace(/\s/g, "").replace(",", "."));
@@ -161,6 +169,7 @@ export const ERROR_TEXT: Record<string, string> = {
   already_invited: "Этому адресу уже отправлено действующее приглашение. Его можно отправить повторно в списке приглашений.",
   plan_not_found: "Такого тарифа нет. Обновите страницу.",
   plan_inactive: "Тариф в архиве. Выберите другой, верните его из архива в «Финансы» → «Тарифы» и повторите попытку.",
+  plan_changed: "Пока форма была открыта, тариф поменяли. Ничего не сохранено. Проверьте новую цену, срок и число статей и отправьте еще раз.",
   resend_too_soon: "Письмо уже отправлено недавно. Повторить можно через 10 минут после прошлой отправки.",
   resend_limit: "На этот адрес отправлено 5 писем, больше не отправляем. Передайте клиенту текст приглашения сами.",
   invite_save_failed: "Не удалось подтвердить сохранение. Обновите список перед повторной попыткой.",

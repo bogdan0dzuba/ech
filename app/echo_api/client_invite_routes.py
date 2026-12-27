@@ -29,6 +29,7 @@ class PrepareIn(BaseModel):
     email: StrictStr = Field(max_length=320)
     company: StrictStr = Field(max_length=400)
     plan_id: StrictStr = Field(max_length=64)
+    seen: sp.SeenTerms | None = None  # условия тарифа с экрана; другие в справочнике: 409 plan_changed
     price_minor: StrictInt | None = None
     months: StrictInt | None = None
     start_on: StrictStr = Field(max_length=10)
@@ -40,6 +41,7 @@ class InviteIn(BaseModel):
     company: StrictStr | None = Field(None, max_length=400)
     site_url: StrictStr | None = Field(None, max_length=300)
     plan_id: StrictStr | None = Field(None, max_length=64)
+    seen: sp.SeenTerms | None = None
     # решение 945, п. 7: контакт и внутренний комментарий (раздел «Клиенты»); условия пакета и начало обслуживания
     # (только тот, кто назначает тарифы)
     contact_name: StrictStr | None = Field(None, max_length=400)
@@ -194,7 +196,7 @@ def prepare(body: PrepareIn, response: Response, admin: Admin = Depends(require_
         _, identity = ci.clean_email(body.email)
         if access.users_by_identity(db, identity, lock=True):
             raise ci.InviteError("already_registered", 409)
-        plan = ci.clean_plan(db, body.plan_id)
+        plan = ci.clean_plan(db, body.plan_id, body.seen)
         if plan is None:
             raise ci.InviteError("paid_plan_required")
         terms = ci.clean_terms(plan, kind="paid", price_minor=body.price_minor, months=body.months,
@@ -237,7 +239,7 @@ def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(req
         if body.plan_id or body.terms_given():
             if not can_plan:
                 raise HTTPException(403, "section_closed")  # тариф, цену и срок задает тот, кто назначает тарифы
-        plan = ci.clean_plan(db, body.plan_id)
+        plan = ci.clean_plan(db, body.plan_id, body.seen)
         terms = ci.clean_terms(plan, kind=body.kind, price_minor=body.price_minor, months=body.months,
                                trial_days=body.trial_days, start_mode=body.start_mode, start_on=_day(body.start_on))
         grant = ci.create(db, admin.user, email=email, identity=identity, company=company, site_url=site_url,

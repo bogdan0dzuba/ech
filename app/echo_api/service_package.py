@@ -21,6 +21,7 @@ import unicodedata
 import uuid
 from datetime import date, datetime, timedelta
 
+from pydantic import BaseModel, ConfigDict, StrictInt
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -120,6 +121,20 @@ def plan_view(plan: ServicePlan) -> dict:
 def plans(db: Session) -> list[dict]:
     rows = db.scalars(select(ServicePlan).order_by(ServicePlan.active.desc(), ServicePlan.title)).all()
     return [plan_view(p) for p in rows]
+
+
+class SeenTerms(BaseModel):
+    """Условия тарифа, которые человек видел в форме."""
+    model_config = ConfigDict(extra="forbid")
+    articles_per_month: StrictInt
+    term_months: StrictInt
+    price_minor: StrictInt | None
+
+
+def check_seen(plan: ServicePlan, seen: SeenTerms | None) -> None:
+    """Пока форма была открыта, тариф поправили в справочнике: назначать молча нельзя, человек видел другие условия."""
+    if seen is not None and any(getattr(plan, k) != v for k, v in seen):
+        raise PackageError("plan_changed", 409)
 
 
 def price(value) -> int | None:
@@ -509,7 +524,7 @@ def _term(started_on: date, plan_term: int, months, ends_on, keep_end: bool = Fa
 
 def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool = True,
            at: date | None = None, *, kind: str = "paid", price_minor=_FROM_PLAN, months=None, ends_on=None,
-           note=None, reason=None) -> tuple[ServicePackage, int]:
+           note=None, reason=None, seen: SeenTerms | None = None) -> tuple[ServicePackage, int]:
     """Назначить тариф клиенту (админ, раздел finance). Открытый пакет закрывается как replaced; его остаток переносится
     в opening_balance нового, если carry_over (по умолчанию да: клиент не теряет оплаченное); вышедшее с даты начала
     нового пакета считает новый. Дата начала при замене начавшегося пакета не раньше его начала и не позже сегодняшнего
@@ -529,6 +544,7 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
         raise PackageError("plan_not_found", 404)
     if not plan.active:
         raise PackageError("plan_inactive", 409)
+    check_seen(plan, seen)
     if not isinstance(started_on, date) or isinstance(started_on, datetime) or not (
             at - timedelta(days=START_PAST_DAYS) <= started_on <= at + timedelta(days=START_FUTURE_DAYS)):
         raise PackageError("bad_start")

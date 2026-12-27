@@ -82,7 +82,10 @@ def clean_site(raw) -> str | None:
         raise InviteError("invalid_site") from None
 
 
-def clean_plan(db: Session, raw) -> ServicePlan | None:
+def clean_plan(db: Session, raw, seen=None) -> ServicePlan | None:
+    """Действующий тариф. seen: условия, которые видел сотрудник (service_package.SeenTerms)."""
+    from echo_api import service_package as sp
+
     if raw is None or raw == "":
         return None
     try:
@@ -94,6 +97,10 @@ def clean_plan(db: Session, raw) -> ServicePlan | None:
         raise InviteError("plan_not_found", 404)
     if not plan.active:
         raise InviteError("plan_inactive", 409)
+    try:
+        sp.check_seen(plan, seen)
+    except sp.PackageError as e:
+        raise InviteError(e.code, e.status) from None
     return plan
 
 

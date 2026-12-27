@@ -6,7 +6,7 @@ import { ApiRequestError, type PackageKind } from "../../api/types";
 import { useMe } from "../../auth/session";
 import { canEditTariffs, hasSection } from "../../roles";
 import { watchMoves } from "../../screens/lastMove";
-import { Banner, ErrorState, LoadingBlock, toast } from "../../ui/kit";
+import { Banner, ErrorState, LoadingBlock, plural, toast } from "../../ui/kit";
 import { useAlive } from "../../ui/useAlive";
 import { isReauth } from "../aiKeysModel";
 import { addedText, addErrorText, clientBody, expectedMinor, firstDraft, keepOpen, MAX_MONTHS, SALE_ERROR, saleOf, type ClientDraft } from "../clientAddModel";
@@ -140,6 +140,7 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
               <label htmlFor="ca-ref">Кто привел</label>
               <select id="ca-ref" className="input" disabled={busy} value={draft.referrer} onChange={(e) => set({ referrer: e.target.value })}>
                 <option value="">Не указан</option>
+                {draft.referrer && !form.staff.some((s) => s.id === draft.referrer) && <option value={draft.referrer}>Сотрудника нет в списке, выберите другого</option>}
                 {form.staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
             </div>
@@ -157,6 +158,7 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
                   {draft.plan && !plan && <option value={draft.plan}>Тариф убрали, выберите другой</option>}
                   {form.plans.map((p) => <option key={p.id} value={p.id}>{p.title}, {rub(p.price_minor)}</option>)}
                 </select>
+                {plan && <span className="hint">{plural(plan.articles_per_month, "статья", "статьи", "статей")} в месяц, срок {plan.term_months} мес.</span>}
                 {canEditTariffs(me) && <span className="small muted">Нет подходящего? <a href="/admin/finance/tariffs" target="_blank" rel="noopener">Создайте тариф</a> в новой вкладке, введенное здесь останется.</span>}
               </div>
               {draft.plan && (

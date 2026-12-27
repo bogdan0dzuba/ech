@@ -152,7 +152,8 @@ function AssignForm({ item, queue, loading, onDone, onStale, onCancel }: FormPro
       )}
       {same.map((o, i) => (
         <Banner key={i} kind="warn">
-          Такую же сумму уже внесли вручную за {span(o)}. <button type="button" className="btn sm" disabled={busy || loading} onClick={() => void submit({ period_from: o.period_from, period_to: o.period_to, payment_id: o.payment_id })}>Это та же оплата, связать</button>
+          Такую же сумму уже внесли вручную за {span(o)}. {/* без номера записи сервер завел бы новую оплату взамен аннулированной */}
+          {o.payment_id && <button type="button" className="btn sm" disabled={busy || loading} onClick={() => void submit({ period_from: o.period_from, period_to: o.period_to, payment_id: o.payment_id })}>Это та же оплата, связать</button>}
         </Banner>
       ))}
       {blocked && others.length > 0 && (

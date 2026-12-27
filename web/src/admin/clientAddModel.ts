@@ -2,7 +2,7 @@
 import { ApiRequestError, type PackageKind } from "../api/types";
 import { aiKeyErrorText } from "./aiKeysModel";
 import type { ClientAdded, ClientForm, NewClient, SaleForClient } from "./clientAddTypes";
-import { ERROR_TEXT, mailText } from "./clientInvitesModel";
+import { ERROR_TEXT, mailText, seenTerms } from "./clientInvitesModel";
 import { parseRubles } from "./paymentsModel";
 
 export const MAX_MONTHS = 36;
@@ -53,7 +53,9 @@ export function expectedMinor(d: ClientDraft, form: ClientForm): number | null {
 /** Тело запроса. Строка: чего не хватает. */
 export function clientBody(d: ClientDraft, form: ClientForm): NewClient | string {
   if (!d.site.trim()) return "Введите адрес сайта.";
-  if (!d.lead) return "Выберите, кто ведет клиента.";
+  const staff = (id: string) => form.staff.some((s) => s.id === id);
+  if (!staff(d.lead)) return "Выберите, кто ведет клиента.";
+  if (d.referrer && !staff(d.referrer)) return "Сотрудника, который привел клиента, больше нет в списке. Выберите другого или «Не указан».";
   if (d.invite && !d.email.trim()) return "Чтобы отправить приглашение, введите почту клиента.";
   const body: NewClient = { site: d.site.trim(), lead_id: d.lead, invite: d.invite };
   if (d.company.trim()) body.company = d.company.trim();
@@ -62,8 +64,9 @@ export function clientBody(d: ClientDraft, form: ClientForm): NewClient | string
   if (d.email.trim()) body.contact_email = d.email.trim();
   if (d.phone.trim()) body.contact_phone = d.phone.trim();
   if (d.plan) {
-    if (!form.plans?.some((p) => p.id === d.plan)) return "Выбранный тариф убрали в архив. Выберите другой.";
-    body.plan = { plan_id: d.plan, kind: d.kind };
+    const plan = form.plans?.find((p) => p.id === d.plan);
+    if (!plan) return "Выбранный тариф убрали в архив. Выберите другой.";
+    body.plan = { plan_id: d.plan, kind: d.kind, seen: seenTerms(plan) };
     if (d.kind === "paid" && d.price.trim()) {
       const price = parseRubles(d.price);
       if (price === null) return "Цена в месяц: рубли, например 12 300.";

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
 import { useSessionOptional } from "../auth/session";
+import { ApiRequestError } from "../api/types";
 import type { Api, ClientInvite, ClientInviteList, InviteStartMode, PackageKind } from "../api/types";
 import { Badge, Banner, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
@@ -61,7 +62,7 @@ function PrepareForm({ data, onSave }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (saving) return;
-    const body = inviteInput(values);
+    const body = inviteInput(values, data.plans);
     if (typeof body === "string") return setError(body);
     if (!body.email) return setError("Укажите почту нового клиента для проверки.");
     if (!body.company || !body.plan_id) return setError("Укажите компанию и выберите тариф.");
@@ -69,7 +70,7 @@ function PrepareForm({ data, onSave }: {
     setError(null);
     setSaving(true);
     try {
-      if (await onSave({ email: body.email, company: body.company, plan_id: body.plan_id, price_minor: body.price_minor,
+      if (await onSave({ email: body.email, company: body.company, plan_id: body.plan_id, seen: body.seen, price_minor: body.price_minor,
         months: body.months, start_on: values.startOn })) set(EMPTY);
     } finally {
       setSaving(false);
@@ -91,6 +92,7 @@ function PrepareForm({ data, onSave }: {
         <label>Платный тариф
           <select className="input" required value={values.plan} onChange={(e) => set({ ...values, plan: e.target.value })}>
             <option value="">Выберите тариф</option>
+            {values.plan && !plan && <option value={values.plan}>Тариф убрали, выберите другой</option>}
             {data.plans.map((p) => <option key={p.id} value={p.id}>{p.title} · {p.articles_per_month} в месяц</option>)}
           </select>
         </label>
@@ -129,20 +131,23 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
   };
   const shown = local ?? error;
   const plan = data.plans.find((p) => p.id === v.plan);
+  const card = data.paid_only ? data.prepared?.find((c) => c.id === prepared) : undefined;
   const submit = async (ev: FormEvent) => {
     ev.preventDefault();
     if (!v.email.trim()) {
       setLocal("Введите адрес электронной почты клиента.");
       return;
     }
-    const body = inviteInput(v);
+    // по карточке компания и тариф уже заданы, их полей на экране нет: набранное до смены режима не отправляем
+    const sent = data.paid_only ? { ...v, company: "", plan: "" } : v;
+    const body = inviteInput(sent, data.plans);
     if (typeof body === "string") {
       setLocal(body);
       return;
     }
     setLocal(null);
-    if (data.paid_only && !prepared) return setLocal("Выберите карточку клиента.");
-    if (await onSubmit(v, data.paid_only ? prepared : undefined)) setV(EMPTY);
+    if (data.paid_only && !card) return setLocal("Выберите карточку клиента.");
+    if (await onSubmit(sent, card?.id)) setV(EMPTY);
   };
   return (
     <form className="card stack" onSubmit={(e) => void submit(e)} noValidate aria-label="Пригласить без сайта">
@@ -156,7 +161,7 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
       {data.paid_only ? (
         <div className="field">
           <label htmlFor="ci-card">Карточка клиента</label>
-          <select id="ci-card" className="input" value={prepared} onChange={(e) => { setPrepared(e.target.value); setLocal(null); }}>
+          <select id="ci-card" className="input" value={card?.id ?? ""} onChange={(e) => { setPrepared(e.target.value); setLocal(null); }}>
             <option value="">Выберите карточку</option>
             {data.prepared?.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.slug}</option>)}
           </select>
@@ -183,13 +188,14 @@ function InviteForm({ data, busy, error, onSubmit, onCancel }: { data: ClientInv
         <input id="ci-site" className="input" value={v.site} maxLength={300} placeholder="company.ru" spellCheck={false} onChange={(e) => set("site", e.target.value)} aria-describedby="ci-site-h" />
         <span id="ci-site-h" className="hint">{SITE_HINT}</span>
       </div>
-      {!data.paid_only && data.can_set_plan && data.plans.length > 0 && (
+      {!data.paid_only && ((data.can_set_plan && data.plans.length > 0) || v.plan) && (
         <fieldset className="stack">
           <legend>Тариф и начало обслуживания</legend>
           <div className="field">
             <label htmlFor="ci-plan">Тариф (необязательно)</label>
             <select id="ci-plan" className="input" value={v.plan} onChange={(e) => set("plan", e.target.value)} aria-describedby="ci-plan-h">
               <option value="">Без тарифа</option>
+              {v.plan && !plan && <option value={v.plan}>Тариф убрали, выберите другой</option>}
               {data.plans.map((p) => (
                 <option key={p.id} value={p.id}>{`${p.title}: ${p.articles_per_month} в месяц, ${p.term_months} мес.`}</option>
               ))}
@@ -389,6 +395,7 @@ export default function ClientInvites() {
       setReauth(true);
       return REAUTH_NEAR;
     }
+    if (e instanceof ApiRequestError && ["plan_changed", "prepared_client_required", "mode_changed"].includes(e.code)) void load(); // тариф или режим сменили при открытой форме
     return inviteErrorText(e);
   };
 
@@ -408,7 +415,7 @@ export default function ClientInvites() {
   }
 
   async function create(v: InviteFormValues, prepared?: string): Promise<boolean> {
-    const body = inviteInput(v);
+    const body = inviteInput(v, data?.plans ?? []);
     if (typeof body === "string") {
       setFormError(body);
       return false;

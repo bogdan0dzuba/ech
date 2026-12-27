@@ -1,15 +1,18 @@
 """Первая диагностика сайта сама после сохранения (Issue #439): PUT /api/site, POST /api/projects и POST /api/site/plan/auto.
 Сайт и Яндекс не вызываются: сеть подменена (FakeTools). Автозапуск включается переменной ECHO_SITE_AUTO_PLAN (в тестах по умолчанию off)."""
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select
 from test_site_plan_api import FakeTools, Hold, expire, run, save_site
 
+from echo_api import company_profile_service, config
 from echo_api import site_plan_service as svc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AppUser, Membership, SitePlan
+from echo_api.models import AppUser, Membership, Site, SitePlan
 
 H = {"Origin": ORIGIN}
 
@@ -200,3 +203,28 @@ def test_no_site_means_nothing_to_wait_for(web, db, gw, tools):
     sign_in(web)
     body = auto(web).json()
     assert body["site"] is None and body["waiting"] is False and body["plan"] is None and tools.probe_calls == []
+
+
+def test_background_run_does_not_touch_the_session_of_the_request(web, db, gw, tools, monkeypatch):
+    """Запуск «О компании» сорвался и сбросил сайт в сеансе запроса. Поток не читает сайт через этот сеанс: иначе
+    соединение вернется в пул с открытой транзакцией (Issue #1720)."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")
+    sign_in(web)
+    save_site(web)
+    site, jobs = db.scalar(select(Site)), []
+
+    class Later:
+        submit = staticmethod(jobs.append)
+
+    def broken(*_args):
+        raise RuntimeError("сбой базы")
+
+    monkeypatch.setattr(config, "enabled_for", lambda *_args: True)
+    monkeypatch.setattr(company_profile_service, "_latest_run", broken)
+    assert svc.try_acquire()
+    assert svc.start(db, site.client_id, site, tools, Later()).kind == "run"
+    db.rollback()
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(jobs.pop()).result(30)
+    assert not db.in_transaction()
+    assert tools.probe_calls == ["https://shop.ru"]

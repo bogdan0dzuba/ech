@@ -314,10 +314,10 @@ def start(db: Session, client_id, site: Site, tools, runner, *, trigger: str = "
     if c.kind != "run":
         release()
         return c
-    engine = site.engine
+    url, engine = site.url, site.engine  # потоку только значения: сбой begin_run сбрасывает site в сеансе запроса
     profile_run = company_profile_service.begin_run(db, client_id, site, trigger, requested_by)  # не бросает
     try:
-        runner.submit(lambda: run_job(client_id, c.slot, site.url, host, engine, tools, profile_run))
+        runner.submit(lambda: run_job(client_id, c.slot, url, host, engine, tools, profile_run))
     except Exception:  # noqa: BLE001 - пул не принял работу: слот освобождается, запуск не остается «идущим»
         release()
         if profile_run is not None:

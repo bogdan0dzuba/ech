@@ -141,7 +141,7 @@ def _existing(db: Session, url: str) -> UUID | None:
 
 def _guests(db: Session, body: ClientIn) -> set[UUID]:
     """Аккаунты того, кого приглашаем. Адрес с ошибкой здесь не отказ: его назовет само приглашение. Сотрудника не
-    берем: приглашение ему откажет, а FOR UPDATE на нем столкнулся бы с его собственной работой по заявке или платежу."""
+    берем: приглашение ему откажет, а FOR UPDATE на нем столкнулся бы с его работой по заявке или платежу."""
     try:
         _, identity = ci.clean_email(body.contact_email) if body.invite else (None, None)
     except ci.InviteError:

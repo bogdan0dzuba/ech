@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useApi } from "../../api/context";
-import type { ClientInvite, ClientLogin as Login } from "../../api/types";
+import { ApiRequestError, type ClientInvite, type ClientLogin as Login } from "../../api/types";
 import { Badge, Banner } from "../../ui/kit";
-import { cabinetLoginUrl, dayText, inviteErrorText, mailShort, mailText, resendWait } from "../clientInvitesModel";
+import { cabinetLoginUrl, dayText, ERROR_TEXT, inviteErrorText, mailShort, mailText, resendWait } from "../clientInvitesModel";
 import { whenText } from "./view";
 
 type Invited = Extract<Login, { status: "invited" | "expired" }>;
@@ -15,6 +15,15 @@ export function loginCopyText(site: string, login: Invited, url = cabinetLoginUr
     `Приглашение действует до ${dayText(login.expires_at)}.`,
   ].join("\n");
 }
+
+/** Карточка на экране устарела: вход уже открыли или пригласили другого, пока вкладка стояла. */
+const STALE: Record<string, string> = {
+  already_invited: "Этот адрес уже приглашен в этот кабинет. Второе письмо не отправлено.",
+  seat_invited: ERROR_TEXT.seat_invited,
+  already_joined: "Клиент уже вошел в этот кабинет. Ваше приглашение не создано, письмо не отправлено.",
+  client_owns: "Клиент уже сам владеет этим кабинетом. Ваше приглашение не создано, письмо не отправлено.",
+};
+const CLOSED = "Регистрация закрыта: новый адрес пригласит только суперадмин.";
 
 /** Новое состояние после повторного письма: ответ приходит в виде строки приглашения. */
 const resent = (inv: ClientInvite): Login =>
@@ -33,12 +42,17 @@ export default function ClientLogin({ id, site, first, onChanged }: { id: string
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
   const [copied, setCopied] = useState(false);
 
   async function run(call: () => Promise<Login>) {
     if (busy) return;
     setBusy(true); setError(null); setCopied(false);
-    try { setLogin(await call()); setEmail(""); setAsk(false); onChanged(); } catch (e) { setError(inviteErrorText(e)); }
+    try { setLogin(await call()); setEmail(""); setAsk(false); onChanged(); } catch (e) {
+      const old = login.status === "none" && e instanceof ApiRequestError ? STALE[e.code] : undefined;
+      setStale(!!old);
+      setError(old ?? inviteErrorText(e));
+    }
     setBusy(false);
   }
   const copy = async (inv: Invited) => {
@@ -54,6 +68,7 @@ export default function ClientLogin({ id, site, first, onChanged }: { id: string
       {login.status === "none" && (login.can_invite ? (
         <form className="stack" onSubmit={(e) => { e.preventDefault(); void run(() => api.openClientLogin(id, email.trim())); }}>
           <p className="small">Клиент войдет в этот же кабинет по коду из письма. Сайт и дальше ведет сотрудник, а статьи согласует и разрешает менять сайт клиент.</p>
+          {login.signup_closed && <Banner kind="warn">{CLOSED} Человеку, у которого уже есть аккаунт в Echo AI, вход откроется сразу.</Banner>}
           <div className="field">
             <label htmlFor="cl-login-email">Почта клиента</label>
             <input id="cl-login-email" className="input" type="email" autoComplete="off" maxLength={320} value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -69,11 +84,12 @@ export default function ClientLogin({ id, site, first, onChanged }: { id: string
         </div>
         <p className="small muted">{invited.mail_status !== "accepted" && `${mailText(invited.mail_status)} `}Пока клиент не вошел, статьи согласует сотрудник, который ведет сайт.</p>
         <div className="row">
-          <button type="button" className="btn sm" disabled={busy || !invited.can_resend || wait !== null} onClick={() => void run(async () => resent(await api.resendClientInvite(invited.invite_id)))}>{busy ? "Подождите…" : "Отправить заново"}</button>
+          <button type="button" className="btn sm" disabled={busy || !invited.can_resend || wait !== null || invited.signup_closed} onClick={() => void run(async () => resent(await api.resendClientInvite(invited.invite_id)))}>{busy ? "Подождите…" : "Отправить заново"}</button>
           {invited.status === "invited" && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void copy(invited)}>{copied ? "Скопировано" : "Скопировать текст"}</button>}
           <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void run(async () => { await api.cancelClientInvite(invited.invite_id); return { status: "none", can_invite: true }; })}>Отменить приглашение</button>
-          {wait && <span className="xs muted">{wait}</span>}
+          {wait && !invited.signup_closed && <span className="xs muted">{wait}</span>}
         </div>
+        {invited.signup_closed && <p className="xs muted">Регистрация закрыта: по этому приглашению клиент пока не войдет, письмо не повторить. Отмените его, новое отправит суперадмин.</p>}
         {!invited.can_resend && <p className="xs muted">Писем больше не отправляем: передайте текст сами.</p>}
       </>}
 
@@ -93,7 +109,7 @@ export default function ClientLogin({ id, site, first, onChanged }: { id: string
           </div>
         ) : <div><button type="button" className="btn ghost sm" onClick={() => { setAsk(true); setError(null); }}>Закрыть вход</button></div>}
       </>}
-      {error && <Banner kind="crit">{error}</Banner>}
+      {error && <Banner kind="crit">{error}{stale && <> <button type="button" className="btn sm" onClick={onChanged}>Обновить карточку</button></>}</Banner>}
     </div>
   );
 }

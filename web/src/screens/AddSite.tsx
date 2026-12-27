@@ -24,8 +24,10 @@ export function siteLimit(me: Me, list: ProjectList): { owned: number; limit: nu
 }
 
 /** Форма «Добавить сайт». Сотрудник после нее сразу просит доступы у клиента, хозяин сайта начинает с обзора. */
-export function AddSite({ list, rows, onList, onExisting, onFull, onClose }: {
+export function AddSite({ list, rows, initial = "", onList, onExisting, onFull, onClose }: {
   list: ProjectList;
+  /** Адрес уже известен: например, из заявки в «Продажах». */
+  initial?: string;
   rows: SiteRows;
   onList: (list: ProjectList) => void;
   /** Такой сайт уже есть: открыть его. */
@@ -39,7 +41,7 @@ export function AddSite({ list, rows, onList, onExisting, onFull, onClose }: {
   const api = useApi();
   const { addProject } = useSession();
   const navigate = useNavigate();
-  const [address, setAddress] = useState("");
+  const [address, setAddress] = useState(initial);
   const [duplicate, setDuplicate] = useState<Project | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const { busy, setBusy, setError } = rows;

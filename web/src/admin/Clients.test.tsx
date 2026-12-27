@@ -415,6 +415,15 @@ describe("Клиенты: добавить сайт", () => {
     expect(screen.getByTestId("where").textContent).toBe("/admin/clients/b");
   });
 
+  it("из заявки форма открывается с ее сайтом; «Отмена» убирает из адреса и его", async () => {
+    mount({ listClients }, "/admin/clients?add=1&site=%D0%BE%D0%BA%D0%BD%D0%B0.%D1%80%D1%84");
+    expect(((await screen.findByLabelText("Адрес сайта")) as HTMLInputElement).value).toBe("окна.рф");
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients");
+    fireEvent.click(screen.getByRole("button", { name: "Добавить сайт" }));
+    expect(((await screen.findByLabelText("Адрес сайта")) as HTMLInputElement).value).toBe("");
+  });
+
   it("«Отмена» закрывает форму и чистит адрес; полный список сайтов закрывает кнопку", async () => {
     const { unmount } = mount({ listClients }, "/admin/clients?add=1");
     fireEvent.click(await screen.findByRole("button", { name: "Отмена" }));
@@ -550,8 +559,12 @@ describe("Клиенты: карточка", () => {
     const company = box.querySelector('[data-blocker="company"]') as HTMLElement;
     expect(within(company).getByText("Ждем клиента")).toBeTruthy();
     expect(within(company).getByText("Клиент еще не заполнил анкету о компании.")).toBeTruthy();
-    expect(within(box.querySelector('[data-blocker="package"]') as HTMLElement).getByText("За Echo AI")).toBeTruthy();
-    expect((box.querySelector('[data-blocker="package"]') as HTMLElement).textContent).toContain("Мешает с 16.12.2026");
+    // первый шаг подробно, остальные раскрываются
+    expect(box.querySelectorAll("[data-blocker]")).toHaveLength(1);
+    const more = screen.getByText("Мешает еще: 1").closest("details") as HTMLDetailsElement;
+    expect(more.open).toBe(false);
+    expect(within(more).getByText("За Echo AI")).toBeTruthy();
+    expect((more.querySelector('[data-blocker="package"]') as HTMLElement).textContent).toContain("Мешает с 16.12.2026");
     expect((box.querySelector('[data-blocker="company"]') as HTMLElement).textContent).not.toContain("Мешает с");
     expect(screen.getByText("Сделано шагов: 1 из 4")).toBeTruthy();
     // ждущий шаг не выдает свою причину за текущую: «после шага», а не текст сервера
@@ -1316,6 +1329,15 @@ describe("Клиенты: отборы одного списка", () => {
     open("/admin/clients", { getReceiptsWaiting, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients"] }) });
     await line("a.ru");
     expect(screen.queryByText(/Поступления без клиента/)).toBeNull();
+  });
+
+  it("счет Echo AI не выбран: это не сбой, сказано, кто выбирает; владельца ведем к выбору", async () => {
+    const getReceiptsWaiting = vi.fn().mockRejectedValue(new ApiRequestError("account_not_chosen", 409));
+    const { unmount } = open("/admin/clients", { getReceiptsWaiting, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "receipts"] }) });
+    expect((await screen.findByRole("link", { name: "Поступления без клиента · не выбран счет, его выбирает владелец" })).getAttribute("href")).toMatch(/receipts/);
+    unmount();
+    open("/admin/clients", { getReceiptsWaiting, me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }) });
+    expect((await screen.findByRole("link", { name: "Поступления без клиента · не выбран счет" })).getAttribute("href")).toBe("/admin/telegram-bot#bank");
   });
 
   it("столбец сортирует, повторное нажатие меняет направление; этот выбор виден и в списке сортировок", async () => {

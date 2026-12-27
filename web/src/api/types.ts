@@ -1776,9 +1776,10 @@ export interface AdminClientCard {
 /** own: клиент сам владеет кабинетом; joined: вошел в кабинет сотрудника; invited и expired: приглашение; none: входа нет. */
 export type ClientLogin =
   | { status: "own" }
-  | { status: "none"; can_invite: boolean }
+  /** signup_closed: регистрация закрыта. У none новый адрес пригласит только суперадмин, у готового приглашения вход по нему закрыт и письмо не повторить. */
+  | { status: "none"; can_invite: boolean; signup_closed?: boolean }
   | { status: "joined"; user_id: string; login: string | null; disabled: boolean; last_activity_at: string | null }
-  | { status: "invited" | "expired"; invite_id: string; login: string | null; expires_at: string; mail_status: ClientInviteMailStatus | null; can_resend: boolean; resend_after: string | null };
+  | { status: "invited" | "expired"; invite_id: string; login: string | null; expires_at: string; mail_status: ClientInviteMailStatus | null; can_resend: boolean; resend_after: string | null; signup_closed?: boolean };
 /** done: сделан; blocked: не сделан, а все нужные ему шаги сделаны (он и мешает); wait: ждет другого шага. */
 export type ClientProgressState = "done" | "blocked" | "wait";
 /** client: ждем клиента; team: действие команды Echo AI; system: сделает сервер сам. */

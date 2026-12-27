@@ -1279,12 +1279,12 @@ export function normalizeClientLogin(raw: unknown): ClientLogin | null {
   if (!raw || typeof raw !== "object") return null;
   const r = asObj(raw);
   if (r.status === "own") return { status: "own" };
-  if (r.status === "none") return { status: "none", can_invite: r.can_invite === true };
+  if (r.status === "none") return { status: "none", can_invite: r.can_invite === true, signup_closed: r.signup_closed === true };
   if (r.status === "joined" && typeof r.user_id === "string")
     return { status: "joined", user_id: r.user_id, login: strOrNull(r.login), disabled: r.disabled === true, last_activity_at: strOrNull(r.last_activity_at) };
   if ((r.status === "invited" || r.status === "expired") && typeof r.invite_id === "string")
     return { status: r.status, invite_id: r.invite_id, login: strOrNull(r.login), expires_at: str(r.expires_at), mail_status: CLIENT_INVITE_MAIL.find((x) => x === r.mail_status) ?? null,
-      can_resend: r.can_resend === true, resend_after: strOrNull(r.resend_after) };
+      can_resend: r.can_resend === true, resend_after: strOrNull(r.resend_after), signup_closed: r.signup_closed === true };
   return null;
 }
 function clientLogin(raw: unknown): ClientLogin {

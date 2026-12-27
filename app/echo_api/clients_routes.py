@@ -33,6 +33,7 @@ from echo_api import (
 from echo_api import brief as brief_svc
 from echo_api import site_baseline as sb
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super, require_super_fresh
+from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import AppUser, Client, Connection, Membership, Site, SupportSession, now
 from echo_api.publishing import content
@@ -231,7 +232,8 @@ def clients_list(
 
 
 @router.get("/clients/{client_id}/overview")
-def client_overview_card(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+def client_overview_card(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db),
+                         settings: Settings = Depends(get_settings)):
     """Карточка клиента: кто, как связаться, что подключено, какие данные идут, где проблема, что делать дальше.
     Числа Google не отдаются (решение 110); оплаты в разделе «ДДС и финансы»."""
     client = _client(db, client_id)
@@ -241,7 +243,7 @@ def client_overview_card(client_id: str, admin: Admin = Depends(require_clients)
     roles = {c.id: role for c, role in projects.memberships(db, admin.user)}
     data["row"]["summary"] = _summaries(db, admin.user, [client.id], roles).get(str(client.id))
     data["can_rename_slug"] = admin.user.platform_role == "super_admin"
-    data["login"] = client_seat.state(db, client)  # вход клиента в кабинет, который ведет сотрудник
+    data["login"] = client_seat.state(db, client, admin.user, settings)  # вход клиента в кабинет сотрудника
     return data
 
 

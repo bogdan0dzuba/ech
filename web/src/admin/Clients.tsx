@@ -52,6 +52,7 @@ function ClientsHome() {
     if (left || !params.has("add")) return;
     const next = new URLSearchParams(params);
     next.delete("add");
+    next.delete("site");
     setParams(next, { replace: true });
   };
   return (
@@ -65,7 +66,7 @@ function ClientsHome() {
         </ClientInvites>
         {(adding || me.platform_role === "super_admin") && ownError && <Banner kind="warn">{ownError} <button type="button" className="btn sm" onClick={loadOwn}>Повторить</button></Banner>}
         {adding && !own && !ownError && <LoadingBlock rows={1} label="Загружаем ваши сайты" />}
-        {adding && own && <AddSite list={own} rows={rows} onList={setOwn} onFull={loadOwn} onClose={closeForm} onExisting={(p) => navigate(`/admin/clients/${encodeURIComponent(p.id)}`)} />}
+        {adding && own && <AddSite list={own} rows={rows} initial={(params.get("add") === "1" && params.get("site")) || undefined} onList={setOwn} onFull={loadOwn} onClose={closeForm} onExisting={(p) => navigate(`/admin/clients/${encodeURIComponent(p.id)}`)} />}
         <ClientsList rows={rows} version={version} quiet={adding} />
         {me.platform_role === "super_admin" && own && <TeamSettings projects={own.projects} onChanged={() => { loadOwn(); setVersion((n) => n + 1); }} />}
       </section>

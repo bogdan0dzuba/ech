@@ -154,7 +154,7 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
     <div className="stack">
       <form className="site-filters" role="search" onSubmit={(e) => { e.preventDefault(); patch({ q: typed.trim() || null }); }}>
         <Segmented<ClientsView> label="Каких клиентов показать" value={view} onChange={(v) => patch({ tab: v === "all" ? null : TAB_OF[v], sort: null })} options={[
-          tab("all", "Все"), tab("stalls", "Что стоит", "Стоит"), tab("wait", "Ждем клиента"), tab("mine", "Мои"),
+          tab("all", "Все"), tab("stalls", "Что стоит", "Стоит"), tab("wait", "Ждем клиента", "Ждем"), tab("mine", "Мои"),
           ...(view === "tests" || (me.platform_role === "super_admin" && (counts?.views.tests ?? 0) > 0) ? [tab("tests", "Тесты")] : []),
           // пока архив пуст, отбора нет
           ...(view === "archive" || (counts?.views.archive ?? 0) > 0 ? [tab("archive", "Архив")] : []),
@@ -163,24 +163,24 @@ export default function ClientsList({ rows, version = 0, quiet = false }: { rows
         <select className="input cl-order" aria-label="Сортировка" value={sort.id} onChange={(e) => order(e.target.value)}>
           {sorts.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
         </select>
+        <details className="cl-more" open={extra > 0 || undefined}>
+          <summary>Фильтры{extra > 0 && <> <Badge>{extra}</Badge></>}</summary>
+          <div className="cl-filters">
+            <label className="cl-sort">
+              <span className="small muted">Этап аналитики</span>
+              <select className="input" value={stage ?? "all"} onChange={(e) => patch({ stage: e.target.value === "all" ? null : e.target.value })}>
+                <option value="all">Любой{all === null ? "" : ` · ${all}`}</option>
+                {STAGES.map((k) => <option key={k} value={k}>{STAGE[k].label}{counts ? ` · ${counts[k]}` : ""}</option>)}
+              </select>
+            </label>
+            {check("Нужно внимание", "problem", problem, counts?.problem)}
+            {check("Без почты", "no_email", noEmail, counts?.no_email)}
+            {(dup || (counts?.dup ?? 0) > 0) && check("Возможные дубли", "dup", dup, counts?.dup)}
+          </div>
+        </details>
         <Segmented<"short" | "full"> label="Вид списка" size="sm" value={full ? "full" : "short"} onChange={(v) => { rows.close(); setFull(v === "full"); }} options={[{ id: "short", label: "Простой" }, { id: "full", label: "Развернутый" }]} />
         {(data?.new ?? 0) > 0 && <Badge tone="warn">Новых за неделю: {data!.new}</Badge>}
       </form>
-      <details className="cl-more" open={extra > 0 || undefined}>
-        <summary>Фильтры{extra > 0 && <> <Badge>{extra}</Badge></>}</summary>
-        <div className="cl-filters">
-          <label className="cl-sort">
-            <span className="small muted">Этап аналитики</span>
-            <select className="input" value={stage ?? "all"} onChange={(e) => patch({ stage: e.target.value === "all" ? null : e.target.value })}>
-              <option value="all">Любой{all === null ? "" : ` · ${all}`}</option>
-              {STAGES.map((k) => <option key={k} value={k}>{STAGE[k].label}{counts ? ` · ${counts[k]}` : ""}</option>)}
-            </select>
-          </label>
-          {check("Нужно внимание", "problem", problem, counts?.problem)}
-          {check("Без почты", "no_email", noEmail, counts?.no_email)}
-          {(dup || (counts?.dup ?? 0) > 0) && check("Возможные дубли", "dup", dup, counts?.dup)}
-        </div>
-      </details>
       {filtered && <div className="row" role="status">
         {data && <span className="small muted">Найдено: {data.matched} из {data.total}</span>}
         <button type="button" className="btn ghost sm" onClick={reset}>Сбросить</button>

@@ -72,6 +72,18 @@ describe("Поступления без клиента", () => {
     expect(api.assignReceipt).toHaveBeenCalledWith("b", { client_id: "c2", terms: "t2", period_from: "2027-01-31", period_to: "2027-03-30" });
   });
 
+  it("клиента в списке нет: ссылка на добавление сайта только тому, кому открыты «Клиенты»", async () => {
+    await open(me(["receipts"]));
+    await start("b");
+    expect(screen.queryByRole("link", { name: "Добавьте его сайт" })).toBeNull();
+    cleanup();
+    await open(me(["receipts", "clients"]));
+    await start("b");
+    expect(screen.getByRole("link", { name: "Добавьте его сайт" }).getAttribute("href")).toBe("/admin/clients?add=1");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    expect(screen.queryByRole("link", { name: "Добавьте его сайт" })).toBeNull();
+  });
+
   it("занятый период: даты названы, без нового периода не отправить", async () => {
     const overlaps = [{ period_from: "2026-12-15", period_to: "2027-01-14", same_money: false }];
     const api = await open(me(["receipts"]), { assignReceipt: vi.fn().mockRejectedValue(new ApiRequestError("period_overlap", 409, { overlaps })) });

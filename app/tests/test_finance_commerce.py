@@ -722,3 +722,30 @@ def test_upgrade_counts_only_received_rubles_of_this_contract(db):
     swap(db, again, started=date(2026, 12, 5)).awaits_first_article = True
     db.commit()
     assert "upgrade" in one(db, again)
+
+
+def test_upgrade_extra_payment_before_first_article(db):
+    """Срок не идет, доплату внесли за часть первого оплаченного месяца: этого достаточно."""
+    client, pkg = setup(db, at=ON)
+    pkg.awaits_first_article = True
+    paid(db, client, date(2026, 12, 1), date(2026, 12, 31))
+    swap(db, client, PRICE * 2).awaits_first_article = True
+    db.commit()
+    assert "upgrade" in one(db, client)
+    paid(db, client, ON, date(2026, 12, 25))
+    assert "upgrade" not in one(db, client)
+
+
+@pytest.mark.parametrize("start,end,months", [
+    (date(2026, 12, 1), date(2027, 1, 1), 1), (date(2026, 11, 30), date(2026, 12, 30), 1),
+    (date(2026, 12, 1), date(2026, 12, 14), 1), (date(2026, 12, 1), date(2027, 11, 30), 12)])
+def test_upgrade_month_price_of_uneven_period(db, start, end, months):
+    """Лишний день в периоде не делает из месяца два: цена за месяц не занижается вдвое."""
+    client, _ = setup(db, started=start, months=months, at=ON)
+    db.add(ClientPayment(client_id=client.id, amount_minor=PRICE * 2 * months, paid_on=start, period_from=start,
+                         period_to=end))
+    db.commit()
+    swap(db, client, PRICE * 2, months=months)
+    assert "upgrade" not in one(db, client)
+    swap(db, client, PRICE * 2 + 1, months=months)
+    assert "upgrade" in one(db, client)

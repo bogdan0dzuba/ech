@@ -98,8 +98,8 @@ def upgrades(db: Session, packages: dict, on: date) -> dict:
     """Кому заменили тариф на дороже или больше по объему, а оплаченный период внесен еще по прежнему (Issue #1671).
     Оплата сверяется по датам, без суммы, поэтому публикации идут по новому тарифу, а деньгами его никто не подтвердил.
     Сравнивается тариф, который действовал при вводе последней оплаты этого дня (внесли до назначения или в пробный
-    период: первый платный после нее). Молчит, когда внесли доплату за этот же день, когда внесенного и так хватает на
-    новую цену и когда оплаченный по-старому период кончился. Возвращает прежние условия и день замены."""
+    период: первый платный после нее). Молчит, когда внесли доплату за этот же день, когда более высокую цену уже внесли
+    целиком и когда оплаченный по-старому период кончился. Возвращает прежние условия и день замены."""
     if not packages:
         return {}
     paid = defaultdict(list)
@@ -116,10 +116,10 @@ def upgrades(db: Session, packages: dict, on: date) -> dict:
         pkg = packages[cid]
         if pkg.awaits_first_article:  # оплаченные дни еще не идут: смотрим первый оплаченный период
             rows = [p for p in rows if p.period_to >= pkg.start_day]
-            day = min((p.period_from for p in rows), default=on)
+            first, last = min(((p.period_from, p.period_to) for p in rows), default=(on, on))
         else:
-            day = max(on, pkg.started_on)
-        rows = [p for p in rows if p.period_from <= day <= p.period_to]
+            first = last = max(on, pkg.started_on)
+        rows = [p for p in rows if p.period_from <= last and p.period_to >= first]
         if not rows:
             continue
         entered = max(p.created_at for p in rows)
@@ -128,7 +128,8 @@ def upgrades(db: Session, packages: dict, on: date) -> dict:
         dearer = priced and pkg.price_minor > old.price_minor
         if not (dearer or pkg.articles_per_month > old.articles_per_month):  # в том числе тот же самый тариф
             continue
-        month = sum(Fraction(p.amount_minor, len(pay.monthly(p.period_from, p.period_to, p.amount_minor)))
+        # месяцы округляем: 28.02-30.03 после переноса срока и 01.12-01.01 это один месяц, а не два
+        month = sum(Fraction(p.amount_minor, max(1, round(((p.period_to - p.period_from).days + 1) * 12 / 365.25)))
                     for p in rows if p.currency == "RUB")
         if dearer and month >= pkg.price_minor:
             continue

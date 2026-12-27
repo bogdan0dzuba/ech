@@ -81,7 +81,7 @@ function ProbeResults() {
   if (data.panel_version === null) {
     return (
       <div className="stack" data-probe="preparing">
-        <p className="small muted">Составляем вопросы, затем проведем первый замер.</p>
+        <p className="small muted">Замер пока не запущен. После запуска здесь будет видно, называют ли вас нейросети в ответах о вашей нише.</p>
       </div>
     );
   }

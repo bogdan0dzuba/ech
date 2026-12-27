@@ -6,7 +6,7 @@ import { errorText } from "../errors";
 import { useMe } from "../auth/session";
 import { NUMBERS_WAIT, numbersWait, yandexState } from "../home";
 import { useLoadable } from "./Connections";
-import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, needsLook, periodText, reasonText, setupReason, setupText, waitsFirst } from "./siteHealthModel";
+import { HEALTH_STATUS, hiddenNumbers, isGoogleSource, itemValue, needsConnectLink, needsLook, periodText, reasonText, setupReason, setupText, statusLabel, waitsFirst } from "./siteHealthModel";
 import type { SetupLead } from "../setupLead";
 import { withContact } from "../ui/contact";
 import { useSetupWhy } from "./setupWhy";
@@ -33,8 +33,7 @@ function SourceBody({ s, lead, quiet }: { s: HealthSource; lead: Lead; quiet: bo
         </dl>
       )}
       <p className="small muted">
-        Источник: {s.origin || "нет данных"}. {s.observed_at ? `Данные на ${fmtDate(s.observed_at)}` : "Данных пока нет"}
-        {s.observed_at && period ? `, ${period}` : ""}.
+        Источник: {s.origin || "нет данных"}.{!hiddenNumbers(s) && (s.observed_at ? ` Данные на ${fmtDate(s.observed_at)}${period ? `, ${period}` : ""}.` : " Данных пока нет.")}
       </p>
       {needsConnectLink(s) && !quiet && (
         <div>
@@ -55,7 +54,7 @@ export function SourceCard({ s, lead = null, quiet = false }: { s: HealthSource;
     <article className="card stack" aria-labelledby={h} data-source={s.key} data-status={s.status}>
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id={h}>{s.title}</h2>
-        {!quiet && <Badge tone={st.tone}>{st.label}</Badge>}
+        {!quiet && <Badge tone={st.tone}>{statusLabel(s)}</Badge>}
       </div>
       <SourceBody s={s} lead={lead} quiet={quiet} />
     </article>
@@ -71,7 +70,7 @@ function SourceRow({ s, lead = null }: { s: HealthSource; lead?: Lead }) {
       <details className="set-row" open={needsLook(s)}>
         <summary className="set-head">
           <h3 id={h} className="set-name">{s.title}</h3>
-          <span className="set-value"><Badge tone={st.tone}>{st.label}</Badge></span>
+          <span className="set-value"><Badge tone={st.tone}>{statusLabel(s)}</Badge></span>
         </summary>
         <div className="set-body stack">
           <SourceBody s={s} lead={lead} quiet={false} />

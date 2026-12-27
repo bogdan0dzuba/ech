@@ -31,7 +31,7 @@ const options = (values: Record<string, string>) =>
 export default function SaleCard({ lead, index, toResult, onBack, onLead, onErased, onRejected, onLate, guard }: {
   lead: AuditLead; index: ActiveSales; toResult: boolean; onBack: () => void;
   onLead: (change: Partial<AuditLead>) => void; onErased: () => void; onRejected: (e: unknown) => boolean;
-  onLate: (domain: string, e: unknown) => void; guard: ProposalGuard;
+  onLate: (domain: string, e: unknown, mild?: boolean) => void; guard: ProposalGuard;
 }) {
   const api = useApi();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -143,13 +143,13 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
       if (doing !== "report") onLate(lead.domain, null);
       return null;
     } catch (e) {
-      if (!alive.current) {
-        if (doing !== "report") onLate(lead.domain, e);
-        return null;
-      }
       const code = e instanceof ApiRequestError ? e.code : "";
       // Забрали раздел «Клиенты»: связать нельзя, но заявка открыта. Забрали и заявки: это скажет чтение ниже.
       const clientsClosed = doing === "link" && code === "section_closed";
+      if (!alive.current) {
+        if (doing !== "report") onLate(lead.domain, e, clientsClosed);
+        return null;
+      }
       if (!clientsClosed && onRejected(e)) return null;
       setError(e);
       if (code === "check_running") onLead({ report_status: "running", can_recheck: false });

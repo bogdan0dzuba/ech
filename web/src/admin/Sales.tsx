@@ -65,6 +65,7 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
   const generation = useRef(0);
   const me = useRef<string | null>(null);
   const shown = useRef(0); // сколько строк на экране: тихое обновление возвращает столько же
+  const phase = useRef(state);
   const cardId = useRef<string | null>(null);
   const closedId = useRef<string | null>(null); // закрыли сами, адрес еще прежний: заново не открываем
   const changed = useRef(false); // в карточке что-то записали: список перечитываем
@@ -100,6 +101,7 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
   }, []);
 
   shown.current = items.length;
+  phase.current = state;
   cardId.current = card?.id ?? null;
 
   /** quiet: строки остаются на месте, пока не придут новые, и список не укорачивается до первой страницы. */
@@ -130,7 +132,7 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
     } catch (e) {
       if (generation.current !== current) return;
       if (denied(e)) failPage(e);
-      else if (before || quiet) setActionError(e);
+      else if (before || (quiet && phase.current !== "loading")) setActionError(e);
       else { // обрыв связи или лимит: форма новой заявки и открытая карточка остаются
         setItems([]);
         setError(e);
@@ -152,7 +154,7 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
   }, [typed, q]);
 
   /** Ответ на запись пришел, когда на экране уже другое (сменили отбор, закрыли карточку): список перечитываем,
-   * неудачу называем. Открытую сейчас карточку не трогаем. e = null: запись прошла. */
+   * неудачу называем. Открытую сейчас карточку не трогаем. e = null: запись прошла. mild: закрыт другой раздел, не заявки. */
   const latest = useRef(load);
   latest.current = load;
   const alive = useRef(true);
@@ -160,9 +162,9 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
-  const settle = useCallback((domain: string, e: unknown) => {
+  const settle = useCallback((domain: string, e: unknown, mild = false) => {
     if (!alive.current) return;
-    if (denied(e)) return failPage(e);
+    if (denied(e) && !mild) return failPage(e);
     if (e !== null) setNotice(`${domain}: ${salesErrorText(e)}`);
     if (cardId.current) changed.current = true;
     else void latest.current({ quiet: true });

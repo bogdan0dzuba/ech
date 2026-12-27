@@ -102,6 +102,10 @@ describe("Нейросети: экран", () => {
       const { unmount } = setup("connected", health(over));
       const card = await screen.findByRole("article", { name: "Показы и клики в генеративном поиске Google" });
       expect(card.textContent).toMatch(text);
+      // скрытые числа это не «данных нет»
+      const hidden = over.reason === "support_hidden";
+      expect(within(card).queryByText("Скрыто") !== null).toBe(hidden);
+      if (hidden) expect(card.textContent).not.toMatch(/Нет данных|Данных пока нет/);
       expect(document.querySelector('.ai-lines [data-source="google_genai"]')).toBeNull();
       unmount();
     }
@@ -109,7 +113,8 @@ describe("Нейросети: экран", () => {
 
   it("вопросы не составлены: одна фраза, без нулей", async () => {
     setup("fresh");
-    expect(await screen.findByText("Составляем вопросы, затем проведем первый замер.")).toBeTruthy();
+    expect(await screen.findByText(/Замер пока не запущен\./)).toBeTruthy();
+    expect(screen.queryByText(/Составляем вопросы/)).toBeNull();
     expect(screen.queryByText("0%")).toBeNull();
   });
 

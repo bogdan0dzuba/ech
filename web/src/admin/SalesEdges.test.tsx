@@ -399,6 +399,7 @@ describe("«Продажи»: сбой и поздний ответ не сти�
     if (!fail) getSales.mockResolvedValue(index([lead("a")]));
     await act(async () => { if (fail) taken.no(fail); else taken.ok(lead("a")); });
     await waitFor(() => expect(getSales).toHaveBeenCalledTimes(3));
+    expect(getSales.mock.lastCall?.[0]).toMatchObject({ kind: "phone" });
     if (fail) await screen.findByText(/^a\.example: /);
     else await waitFor(() => expect(screen.queryByText("Взять в работу")).toBeNull());
   });

@@ -23,6 +23,7 @@
 """
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
+from fractions import Fraction
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -90,6 +91,49 @@ def row(pkg: ServicePackage | None, internal: bool, status: str | None, periods,
         out["finance_status"] = "overdue"
     else:
         out["finance_status"] = "awaiting_payment"  # оплат этого договора нет: назначение тарифа не оплата
+    return out
+
+
+def upgrades(db: Session, packages: dict, on: date) -> dict:
+    """Кому заменили тариф на дороже или больше по объему, а оплаченный период внесен еще по прежнему (Issue #1671).
+    Оплата сверяется по датам, без суммы, поэтому публикации идут по новому тарифу, а деньгами его никто не подтвердил.
+    Сравнивается тариф, который действовал при вводе последней оплаты этого дня (внесли до назначения или в пробный
+    период: первый платный после нее). Молчит, когда внесли доплату за этот же день, когда внесенного и так хватает на
+    новую цену и когда оплаченный по-старому период кончился. Возвращает прежние условия и день замены."""
+    if not packages:
+        return {}
+    paid = defaultdict(list)
+    for p in db.scalars(select(ClientPayment).where(
+            ClientPayment.client_id.in_(packages), ClientPayment.voided_at.is_(None), ClientPayment.paid_on <= on)):
+        paid[p.client_id].append(p)
+    terms = defaultdict(list)
+    for old in db.scalars(select(ServicePackage).where(ServicePackage.client_id.in_(paid), ServicePackage.kind == "paid")
+                          .order_by(ServicePackage.created_at, ServicePackage.id)):
+        terms[old.client_id].append(old)
+    out = {}
+    for cid, rows in paid.items():
+        pkg = packages[cid]
+        if pkg.awaits_first_article:  # оплаченные дни еще не идут: смотрим первый оплаченный период
+            rows = [p for p in rows if p.period_to >= pkg.start_day]
+            day = min((p.period_from for p in rows), default=on)
+        else:
+            day = max(on, pkg.started_on)
+        rows = [p for p in rows if p.period_from <= day <= p.period_to]
+        if not rows:
+            continue
+        entered = max(p.created_at for p in rows)
+        old = next(t for t in terms[cid] if t.closed_at is None or t.closed_at > entered)
+        priced = None not in (old.price_minor, pkg.price_minor)
+        dearer = priced and pkg.price_minor > old.price_minor
+        if not (dearer or pkg.articles_per_month > old.articles_per_month):  # в том числе тот же самый тариф
+            continue
+        month = sum(Fraction(p.amount_minor, len(pay.monthly(p.period_from, p.period_to, p.amount_minor)))
+                    for p in rows if p.currency == "RUB")
+        if dearer and month >= pkg.price_minor:
+            continue
+        out[cid] = {"title": old.plan_title, "price_minor": old.price_minor,
+                    "articles_per_month": old.articles_per_month, "new_articles_per_month": pkg.articles_per_month,
+                    "changed_on": sp.local_day(pkg.created_at).isoformat()}
     return out
 
 
@@ -273,6 +317,9 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
             continue
         priced += 1
         mrr += pkg.price_minor
+    covered = {cid: packages[cid] for cid, fields in per.items() if fields["finance_status"] in ("paid", "expiring")}
+    for cid, was in upgrades(db, covered, on).items():
+        per[cid]["upgrade"] = was
     summary = {"paying": paying, "mrr_minor": mrr, "avg_minor": (mrr // priced) if priced else None,
                "expected_30d_minor": expected, "price_missing": missing, "internal": internal_n,
                "today": on.isoformat()}

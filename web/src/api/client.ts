@@ -1528,7 +1528,15 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
     last_paid_on: strOrNull(o.last_paid_on),
     paid_beyond_term_until: strOrNull(o.paid_beyond_term_until),
     ...(o.awaits_first_article === true ? { awaits_first_article: true } : {}),
+    ...normalizeUpgrade(o.upgrade),
   };
+}
+
+function normalizeUpgrade(raw: unknown): Pick<FinCommerce, "upgrade"> {
+  const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const was = intOrNull(o.articles_per_month), now = intOrNull(o.new_articles_per_month);
+  if (typeof o.title !== "string" || typeof o.changed_on !== "string" || was === null || now === null) return {};
+  return { upgrade: { title: o.title, price_minor: intOrNull(o.price_minor), articles_per_month: was, new_articles_per_month: now, changed_on: o.changed_on } };
 }
 
 /** Проверяем даты, порядок и совпадение суммы со сводкой. Старые ответы без ряда допустимы. */

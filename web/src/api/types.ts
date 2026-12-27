@@ -2137,6 +2137,8 @@ export interface FinCommerce {
   paid_beyond_term_until: string | null;
   /** Срок начнет первая статья на сайте: дат конца и следующего платежа еще нет. */
   awaits_first_article?: boolean;
+  /** Тариф заменили на дороже или больше по объему, а оплаченный период внесен еще по этому, прежнему. Нет поля: доплаты не ждем. */
+  upgrade?: { title: string; price_minor: number | null; articles_per_month: number; new_articles_per_month: number; changed_on: string };
 }
 /** Сводка раздела «Финансы». Даты относятся к текущему месяцу по Москве. */
 export interface BusinessSummary {

@@ -583,3 +583,142 @@ def test_list_and_card_name_the_tariff_and_marks(boss, petr, db, monkeypatch):  
     pkg.closed_at, pkg.closed_reason = now(), "ended"
     db.commit()
     assert seen()["plan"] is None
+
+
+def swap(db, client, price=PRICE * 3, apm=60, **over):
+    """Замена тарифа сегодня с заданной ценой и объемом."""
+    plan = plan_of(db, apm=apm, term=1, title="Н-" + uuid.uuid4().hex[:6])
+    plan.price_minor = price
+    db.commit()
+    pkg, _ = sp.assign(db, client.id, None, plan.id, over.pop("started", ON), at=ON, carry_over=False, **over)
+    db.commit()
+    return pkg
+
+
+def test_upgrade_without_extra_payment_is_shown(db):
+    """Приемка PR 1682: менеджер сменил оплаченному клиенту тариф, а денег за новый никто не вносил."""
+    client, old = setup(db, at=ON)
+    paid(db, client, date(2026, 12, 1), date(2026, 12, 31))
+    assert "upgrade" not in one(db, client)
+    new = swap(db, client)
+    row = one(db, client)
+    assert row["finance_status"] == "paid" and row["price_minor"] == PRICE * 3
+    assert row["upgrade"] == {"title": old.plan_title, "price_minor": PRICE, "articles_per_month": 30,
+                              "new_articles_per_month": 60, "changed_on": sp.local_day(new.created_at).isoformat()}
+    # остальных клиентов это не касается, в общем списке та же строка
+    other, _ = setup(db, at=ON)
+    paid(db, other, date(2026, 12, 1), date(2026, 12, 31))
+    per = commerce.build(db, ON)[1]
+    assert per[client.id]["upgrade"] == row["upgrade"] and "upgrade" not in per[other.id]
+    # доплата за тот же период снимает строку, ее отмена возвращает
+    db.add(extra := ClientPayment(client_id=client.id, amount_minor=1, paid_on=ON, period_from=ON,
+                                  period_to=date(2026, 12, 31)))
+    db.commit()
+    assert "upgrade" not in one(db, client)
+    extra.voided_at, extra.void_reason = now(), "ошибка"
+    db.commit()
+    assert "upgrade" in one(db, client)
+
+
+def test_upgrade_ignores_payment_for_next_period_and_ends_with_paid_one(db):
+    client, _ = setup(db, months=3, at=ON)
+    paid(db, client, date(2026, 12, 1), date(2026, 12, 31))
+    swap(db, client, months=3)
+    paid(db, client, date(2027, 1, 1), date(2027, 1, 31), received=ON)
+    assert "upgrade" in one(db, client)  # следующий месяц оплачен по-новому, этот нет
+    assert "upgrade" in commerce.build(db, date(2026, 12, 31), [client.id])[1][client.id]
+    assert "upgrade" not in commerce.build(db, date(2027, 1, 1), [client.id])[1][client.id]
+
+
+@pytest.mark.parametrize("price,apm,shown", [
+    (PRICE + 1, 30, True), (PRICE, 31, True), (None, 31, True), (PRICE - 1, 31, True),  # больше статей за те же деньги
+    (PRICE, 30, False), (PRICE - 1, 30, False), (None, 30, False), (PRICE - 1, 10, False)])
+def test_upgrade_means_dearer_or_more_articles(db, price, apm, shown):
+    client, _ = setup(db, at=ON)
+    paid(db, client, date(2026, 12, 1), date(2026, 12, 31))
+    swap(db, client, price, apm)
+    assert ("upgrade" in one(db, client)) is shown
+
+
+def test_upgrade_is_silent_when_the_sum_already_fits(db):
+    """Внесли сразу по новой цене, тариф поправили потом. Сумма считается за месяц, части одного месяца складываются."""
+    client, _ = setup(db, months=3, at=ON)
+    db.add(ClientPayment(client_id=client.id, amount_minor=PRICE * 6, paid_on=ON, period_from=date(2026, 12, 1),
+                         period_to=date(2027, 2, 28)))
+    db.commit()
+    swap(db, client, PRICE * 2, months=3)
+    assert "upgrade" not in one(db, client)
+    swap(db, client, PRICE * 2 + 1, months=3)
+    assert "upgrade" in one(db, client)
+    parts, _ = setup(db, at=ON)
+    paid(db, parts, date(2026, 12, 1), date(2026, 12, 31))
+    paid(db, parts, date(2026, 12, 1), date(2026, 12, 31))
+    swap(db, parts, PRICE * 2)
+    assert "upgrade" not in one(db, parts)
+
+
+def test_upgrade_compares_with_the_tariff_of_the_payment(db):
+    """Замены подряд: сравнение с оплаченным тарифом, а не с соседним; возврат к нему доплаты не требует."""
+    client, old = setup(db, at=ON)
+    paid(db, client, date(2026, 12, 1), date(2026, 12, 31))
+    swap(db, client, PRICE * 3)
+    swap(db, client, PRICE * 2)
+    assert one(db, client)["upgrade"]["title"] == old.plan_title
+    swap(db, client, PRICE, 30)
+    assert "upgrade" not in one(db, client)
+
+
+def test_upgrade_after_trial_or_early_payment_is_the_paid_tariff(db):
+    """Оплату внесли в пробный период или до тарифа: она за первый платный тариф, а не «без доплаты»."""
+    client, _ = setup(db, kind="trial", at=ON)
+    paid(db, client, date(2026, 12, 1), date(2026, 12, 31))
+    first = swap(db, client, PRICE * 2)
+    assert "upgrade" not in one(db, client)
+    swap(db, client, PRICE * 4)
+    assert one(db, client)["upgrade"]["title"] == first.plan_title
+    early, _ = make_client(db)
+    paid(db, early, date(2026, 12, 1), date(2026, 12, 31))
+    swap(db, early, PRICE * 2)
+    assert "upgrade" not in one(db, early)
+
+
+def test_upgrade_before_first_article_and_before_start(db):
+    """Срок не идет: сравнивается первый оплаченный месяц, а два месяца подряд не складываются в одну цену."""
+    client, pkg = setup(db, months=2, at=ON)
+    pkg.awaits_first_article = True
+    paid(db, client, date(2026, 12, 20), date(2027, 1, 19), received=ON)
+    paid(db, client, date(2027, 1, 20), date(2027, 2, 19), received=ON)
+    swap(db, client, PRICE * 2, months=2).awaits_first_article = True
+    db.commit()
+    assert "upgrade" in one(db, client)
+    future = date(2027, 1, 10)
+    later, _ = setup(db, started=future, at=ON)
+    paid(db, later, future, date(2027, 2, 9), received=ON)
+    swap(db, later, started=future)
+    assert "upgrade" in one(db, later)
+
+
+def test_upgrade_counts_only_received_rubles_of_this_contract(db):
+    """Доплата с датой в будущем еще не поступила, чужая валюта с ценой в рублях не сравнивается, а оплата прошлого
+    договора к новому сроку не относится. Кончается оплаченный период: строка остается."""
+    client, _ = setup(db, at=ON)
+    paid(db, client, date(2026, 12, 1), date(2026, 12, 20))
+    swap(db, client)
+    paid(db, client, date(2026, 12, 1), date(2026, 12, 20), received=ON + timedelta(days=1))
+    assert (one(db, client)["finance_status"], "upgrade" in one(db, client)) == ("expiring", True)
+    foreign, _ = setup(db, at=ON)
+    db.add(ClientPayment(client_id=foreign.id, amount_minor=PRICE * 9, currency="USD", paid_on=ON,
+                         period_from=date(2026, 12, 1), period_to=date(2026, 12, 31)))
+    db.commit()
+    swap(db, foreign)
+    assert "upgrade" in one(db, foreign)
+    # прошлый договор кончился до начала этого: его большая сумма новый срок не закрывает
+    again, pkg = setup(db, started=date(2026, 12, 5), at=ON)
+    db.add(ClientPayment(client_id=again.id, amount_minor=PRICE * 9, paid_on=date(2026, 11, 1),
+                         period_from=date(2026, 11, 1), period_to=date(2026, 11, 30)))
+    paid(db, again, date(2026, 12, 5), date(2027, 1, 4))
+    pkg.awaits_first_article = True
+    db.commit()
+    swap(db, again, started=date(2026, 12, 5)).awaits_first_article = True
+    db.commit()
+    assert "upgrade" in one(db, again)

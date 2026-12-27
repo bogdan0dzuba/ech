@@ -353,6 +353,25 @@ describe("Оплаты клиентов (админка)", () => {
     expect(r.items[1].commerce).toMatchObject({ finance_status: "paid", price_minor: null, paid_until: "2027-01-01" });
   });
 
+  it("тариф заменили без доплаты: видно в списке и на странице клиента, строка стоит выше оплаченных", async () => {
+    const upgrade = { title: "Старт", price_minor: 1000000, articles_per_month: 8, new_articles_per_month: 21, changed_on: "2026-12-10" };
+    const row = (id: string, commerce: object) => ({ id, name: `Клиент ${id}`, created_at: "2026-12-01T00:00:00Z", payment: { ...noData }, plan: { title: "Рост", kind: "paid" }, commerce: { finance_status: "paid", price_minor: 3000000, paid_until: "2027-01-01", ...commerce } });
+    const list = normalizeFinClients({ total: 3, items: [row("c1", {}), row("c2", { upgrade }), row("c3", { finance_status: "overdue" })] });
+    expect(list.items[1].commerce?.upgrade).toEqual(upgrade);
+    // неполный ответ не показываем как догадку
+    expect(normalizeFinClients({ total: 1, items: [row("c1", { upgrade: { title: "Старт" } })] }).items[0].commerce).not.toHaveProperty("upgrade");
+    at("/admin/finance", { listPaymentClients: vi.fn().mockResolvedValue(list) });
+    const table = await screen.findByRole("table", { name: "Клиенты" });
+    const rows = [...table.querySelectorAll("tbody tr")].map((x) => (x.textContent ?? "").replace(/\u00a0|\u202f/g, " "));
+    expect(rows.map((x) => /Клиент (c\d)/.exec(x)?.[1])).toEqual(["c3", "c2", "c1"]);
+    const text = "Тариф без доплатыТариф заменили 10.12.2026. Оплачен «Старт»: 10 000 ₽, 8 статей в месяц. Сейчас 30 000 ₽, 21 статья в месяц.";
+    expect(rows[1]).toContain(text);
+    expect(rows[0] + rows[2]).not.toContain("без доплаты");
+    cleanup();
+    at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card({ commerce: { ...list.items[1].commerce! } })) });
+    expect(await screen.findByText(/^Тариф заменили 10\.12\.2026/)).toBeTruthy();
+  });
+
   it("ответ сервера с дробной суммой это сбой ответа, а не округление", () => {
     expect(() => normalizeClientPayment({ ...pay(), amount_minor: 10.5 })).toThrow("bad_response");
     const list = normalizeFinClients({ items: [{ id: "c1", payment: { state: "weird" } }] });

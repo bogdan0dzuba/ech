@@ -10,7 +10,7 @@ import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
 import { useSessionOptional } from "../auth/session";
 import { hasSection } from "../roles";
-import { hostOf, payBadge, TariffLine } from "./FinanceClients";
+import { hostOf, payBadge, TariffLine, UpgradeNote } from "./FinanceClients";
 import ServicePackagePanel from "./ServicePackage";
 import { financeText, fmtDay, fmtMoney, LINK_LABEL, nextPeriodFrom, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, STATUS_LABEL, STATUSES } from "./paymentsModel";
 
@@ -27,7 +27,7 @@ function Gatekeeper({ error, title, retry }: { error: unknown; title: string; re
 
 function PayBadge({ c }: { c: FinClientCard }) {
   const t = payBadge(c);
-  return <>{t.tone ? <Badge tone={t.tone}>{t.label}</Badge> : <Badge plain>{t.label}</Badge>}{t.note && <span className="small muted"> {t.note}</span>}</>;
+  return <>{t.tone ? <Badge tone={t.tone}>{t.label}</Badge> : <Badge plain>{t.label}</Badge>}{t.note && <span className="small muted"> {t.note}</span>}<UpgradeNote c={c} /></>;
 }
 
 interface Form {

@@ -50,24 +50,24 @@ export default function AddLead({ draft, setDraft, onAdded, onFind, onClose, onR
         <div className="lead-fields">
           <div className="field">
             <label htmlFor="lead-site">Сайт</label>
-            <input id="lead-site" className="input" autoFocus required maxLength={300} placeholder="company.ru" autoCapitalize="off"
+            <input id="lead-site" className="input" disabled={busy} autoFocus required maxLength={300} placeholder="company.ru" autoCapitalize="off"
               value={site} onChange={(e) => set({ site: e.target.value })} />
           </div>
           <div className="field">
             <label htmlFor="lead-contact">Телефон или @имя в Telegram</label>
-            <input id="lead-contact" className="input" required maxLength={64} autoComplete="off" autoCapitalize="off"
+            <input id="lead-contact" className="input" disabled={busy} required maxLength={64} autoComplete="off" autoCapitalize="off"
               value={contact} onChange={(e) => set({ contact: e.target.value })} />
           </div>
           <div className="field">
             <label htmlFor="lead-source">Откуда пришла</label>
-            <select id="lead-source" className="input" required value={source} onChange={(e) => set({ source: e.target.value as SaleSource | "" })}>
+            <select id="lead-source" className="input" disabled={busy} required value={source} onChange={(e) => set({ source: e.target.value as SaleSource | "" })}>
               <option value="">Выберите</option>
               {Object.entries(SOURCES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </div>
         </div>
         <label className="check-row">
-          <input type="checkbox" required checked={asked} onChange={(e) => set({ asked: e.target.checked })} />
+          <input type="checkbox" disabled={busy} required checked={asked} onChange={(e) => set({ asked: e.target.checked })} />
           <span>Человек обратился сам и ждет ответа</span>
         </label>
         {error !== null && (

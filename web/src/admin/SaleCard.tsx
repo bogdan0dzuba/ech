@@ -26,11 +26,12 @@ const options = (values: Record<string, string>) =>
   Object.entries(values).map(([id, label]) => <option key={id} value={id}>{label}</option>);
 
 /** Заявка целиком: контакт, отчет, что дальше, заметки и история. Открывается вместо списка.
- * onLead: свежие поля заявки для списка; onRejected: true, если заявка уже не та и карточку закрывает список. */
-export default function SaleCard({ lead, index, toResult, onBack, onLead, onErased, onRejected, guard }: {
+ * onLead: свежие поля заявки для списка; onRejected: true, если заявка уже не та и карточку закрывает список.
+ * onLate: ответ на запись пришел после ухода из карточки (e = null: запись прошла). */
+export default function SaleCard({ lead, index, toResult, onBack, onLead, onErased, onRejected, onLate, guard }: {
   lead: AuditLead; index: ActiveSales; toResult: boolean; onBack: () => void;
   onLead: (change: Partial<AuditLead>) => void; onErased: () => void; onRejected: (e: unknown) => boolean;
-  guard: ProposalGuard;
+  onLate: (domain: string, e: unknown) => void; guard: ProposalGuard;
 }) {
   const api = useApi();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -117,7 +118,7 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
   }, [detail, editing]);
 
   // Набранное не теряется молча: спрашивают и карточка, и форма предложения
-  const unsaved = (talks && lead.status === "in_work" && planChanged) || !!note.trim() || (!!editing && editing.text !== editing.was);
+  const unsaved = (talks && planChanged) || !!note.trim() || (!!editing && editing.text !== editing.was);
   useLayoutEffect(() => {
     guard.current = () => proposalGuard.current?.() !== false &&
       (!unsaved || window.confirm("Несохраненный текст будет потерян. Продолжить?"));
@@ -138,9 +139,14 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
     try {
       if (!lead.lead_at) throw new ApiRequestError("lead_changed", 409);
       const result = await fn(lead.lead_at);
-      return alive.current ? result : null;
+      if (alive.current) return result;
+      if (doing !== "report") onLate(lead.domain, null);
+      return null;
     } catch (e) {
-      if (!alive.current) return null;
+      if (!alive.current) {
+        if (doing !== "report") onLate(lead.domain, e);
+        return null;
+      }
       const code = e instanceof ApiRequestError ? e.code : "";
       // Забрали раздел «Клиенты»: связать нельзя, но заявка открыта. Забрали и заявки: это скажет чтение ниже.
       const clientsClosed = doing === "link" && code === "section_closed";
@@ -260,6 +266,9 @@ export default function SaleCard({ lead, index, toResult, onBack, onLead, onEras
             <button type="button" className="btn" disabled={!!busy} onClick={() => void short("reopen", { kind: "reopen" })}>Вернуть в работу</button>
             {last?.result && <ResultBadge result={last.result} reason={last.reason} />}
           </div>
+        )}
+        {ready && lead.status === "done" && planChanged && (
+          <span className="small" role="status">Набранное в «Что дальше» не записано. Нажмите «Вернуть в работу», и оно вернется на экран.</span>
         )}
         {talks && <Report lead={lead} busy={busy} onDownload={() => void download()} onRecheck={() => void recheck()} onPoll={stalled ? poll : null}
           offer={offer} onOffer={() => { if (!offer || proposalGuard.current?.() !== false) setOffer(!offer); }} />}

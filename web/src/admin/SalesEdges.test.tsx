@@ -1,10 +1,10 @@
 // «Продажи» на краях: коллега успел раньше, право отозвали, связь оборвалась, ушли с набранным текстом.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Api, AuditLead } from "../api/types";
+import { ApiRequestError, type Api, type AuditLead } from "../api/types";
 import { button, changed, detail, event, field, index, lead, leadAt, open, openCard, page, type } from "./salesFixtures";
 import { siteName } from "./salesModel";
-import type { SaleDetail } from "./salesTypes";
+import type { ActiveSales, SaleDetail } from "./salesTypes";
 
 const deferred = <T,>() => {
   let ok!: (value: T) => void, no!: (e: unknown) => void;
@@ -340,5 +340,140 @@ describe("«Продажи»: список на краях", () => {
     fireEvent.submit(code.closest("form") as HTMLFormElement);
     await waitFor(() => expect(screen.queryByLabelText("Код из приложения")).toBeNull());
     expect(getAuditConsent).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("«Продажи»: сбой и поздний ответ не стирают набранное", () => {
+  const net = () => new ApiRequestError("network", 0);
+  it("список не загрузился при отборе: форма новой заявки цела", async () => {
+    const getSales = vi.fn().mockResolvedValueOnce(index([lead("a")])).mockRejectedValueOnce(net()).mockResolvedValue(index([lead("a")]));
+    open({ getSales });
+    fireEvent.click(await screen.findByRole("button", { name: "Добавить заявку" }));
+    type("Сайт", "shop.example");
+    fireEvent.change(field("Отбор заявок"), { target: { value: "status:new" } });
+    await screen.findByText("Не удалось загрузить заявки");
+    expect(screen.queryByRole("button", { name: "a.example" })).toBeNull();
+    fireEvent.click(button("Повторить"));
+    await screen.findByRole("button", { name: "a.example" });
+    expect(field("Сайт").value).toBe("shop.example");
+  });
+  it("поиск сорвался при открытой карточке: текст цел; отозвали право: карточки нет", async () => {
+    const list = deferred<ActiveSales>();
+    const getSales = vi.fn().mockResolvedValueOnce(index([lead("a")])).mockReturnValueOnce(list.promise);
+    open({ getSales, getSale: vi.fn().mockResolvedValue(detail()), saveSaleNote: vi.fn().mockRejectedValue(new ApiRequestError("forbidden", 403)) });
+    const row = await screen.findByRole("button", { name: "a.example" });
+    type("Поиск заявок", "a.ex");
+    fireEvent.click(row); // поиск уйдет уже при открытой карточке
+    await screen.findByText("Что дальше");
+    type("Новая заметка", "Важное");
+    await waitFor(() => expect(getSales).toHaveBeenCalledTimes(2));
+    await act(async () => list.no(net()));
+    expect(field("Новая заметка").value).toBe("Важное");
+    fireEvent.click(button("Добавить заметку"));
+    await waitFor(() => expect(screen.queryByText("Что дальше")).toBeNull());
+    expect(screen.queryByRole("heading", { level: 1, name: "a.example" })).toBeNull();
+  });
+  it("коллега закрыл заявку, пока набирали шаг: экран это говорит, уход спрашивает, «Вернуть в работу» возвращает текст", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const done = detail({ status: "done", events: [event({ revision: "13", kind: "finish" }), event()] });
+    const recordSale = vi.fn().mockRejectedValueOnce(changed("stale_sale")).mockResolvedValue(detail());
+    await openCard({ getSale: vi.fn().mockResolvedValueOnce(detail()).mockResolvedValue(done), recordSale });
+    await screen.findByText("Что дальше");
+    type("Следующий шаг", "Важный текст");
+    fireEvent.click(button("Сохранить"));
+    await screen.findByText(/Набранное в «Что дальше» не записано/);
+    fireEvent.click(button("← Все заявки"));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    fireEvent.click(button("Вернуть в работу"));
+    await waitFor(() => expect(field("Следующий шаг").value).toBe("Важный текст"));
+    expect(screen.queryByText(/Набранное в «Что дальше» не записано/)).toBeNull();
+  });
+  it.each([["прошла", null], ["сорвалась", net()]])("сменили отбор, пока брали в работу, запись %s: список перечитан", async (_, fail) => {
+    const taken = deferred<AuditLead>();
+    const item = lead("a", { status: "new" });
+    const getSales = vi.fn().mockResolvedValue(index([item]));
+    open({ getSales, setAuditLeadStatus: vi.fn().mockReturnValue(taken.promise) });
+    fireEvent.click(await screen.findByText("Взять в работу"));
+    fireEvent.change(field("Отбор заявок"), { target: { value: "kind:phone" } });
+    await waitFor(() => expect(getSales).toHaveBeenCalledTimes(2));
+    if (!fail) getSales.mockResolvedValue(index([lead("a")]));
+    await act(async () => { if (fail) taken.no(fail); else taken.ok(lead("a")); });
+    await waitFor(() => expect(getSales).toHaveBeenCalledTimes(3));
+    if (fail) await screen.findByText(/^a\.example: /);
+    else await waitFor(() => expect(screen.queryByText("Взять в работу")).toBeNull());
+  });
+  it.each([["прошла", null], ["сорвалась", net()]])("ушли из карточки, пока запись идет, запись %s: список перечитан", async (_, fail) => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const record = deferred<SaleDetail>();
+    const { getSales } = await openCard({ recordSale: vi.fn().mockReturnValue(record.promise) });
+    await screen.findByText("Что дальше");
+    type("Следующий шаг", "x");
+    fireEvent.click(button("Сохранить"));
+    fireEvent.click(button("← Все заявки"));
+    await screen.findByRole("button", { name: "a.example" });
+    const before = getSales.mock.calls.length;
+    await act(async () => { if (fail) record.no(fail); else record.ok(detail()); });
+    await waitFor(() => expect(getSales).toHaveBeenCalledTimes(before + 1));
+    expect(!!screen.queryByText(/^a\.example: /)).toBe(!!fail);
+  });
+  it("поздний отказ в доступе убирает все; ответ после ухода из раздела ничего не запрашивает", async () => {
+    const first = deferred<AuditLead>(), second = deferred<AuditLead>();
+    const getSales = vi.fn().mockResolvedValue(index([lead("a", { status: "new" })]));
+    const set = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    open({ getSales, setAuditLeadStatus: set });
+    fireEvent.click(await screen.findByText("Взять в работу"));
+    fireEvent.change(field("Отбор заявок"), { target: { value: "kind:phone" } });
+    await waitFor(() => expect(getSales).toHaveBeenCalledTimes(2));
+    await act(async () => first.no(new ApiRequestError("forbidden", 403)));
+    expect(screen.queryByText("a.example")).toBeNull();
+    fireEvent.click(button("Повторить"));
+    fireEvent.click(await screen.findByText("Взять в работу"));
+    fireEvent.click(screen.getByText("Меню: клиенты"));
+    await screen.findByText("Другой экран");
+    const calls = getSales.mock.calls.length;
+    await act(async () => second.ok(lead("a")));
+    expect(getSales).toHaveBeenCalledTimes(calls);
+  });
+  it("открыта другая карточка: поздний ответ по прежней перечитывает список только после возврата", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const record = deferred<SaleDetail>();
+    const { getSales } = await openCard({ recordSale: vi.fn().mockReturnValue(record.promise), getSales: vi.fn().mockResolvedValue(index([lead("a"), lead("b")])) });
+    await screen.findByText("Что дальше");
+    type("Следующий шаг", "x");
+    fireEvent.click(button("Сохранить"));
+    fireEvent.click(button("← Все заявки"));
+    fireEvent.click(await screen.findByRole("button", { name: "b.example" }));
+    await screen.findByRole("heading", { level: 1, name: "b.example" });
+    const calls = getSales.mock.calls.length;
+    await act(async () => record.ok(detail()));
+    expect(getSales).toHaveBeenCalledTimes(calls);
+    fireEvent.click(button("← Все заявки"));
+    await waitFor(() => expect(getSales).toHaveBeenCalledTimes(calls + 1));
+  });
+  it("новая заявка: закрытие вкладки спрашивает, а пока идет запись, поля закрыты", async () => {
+    const added = deferred<AuditLead>();
+    open({ getSales: vi.fn().mockResolvedValue(index([lead("b")])), addLead: vi.fn().mockReturnValue(added.promise) });
+    fireEvent.click(await screen.findByRole("button", { name: "Добавить заявку" }));
+    const closing = () => { const e = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; };
+    expect(closing()).toBe(false);
+    type("Сайт", "shop.example");
+    expect(closing()).toBe(true);
+    type("Телефон или @имя в Telegram", "+7 999 000-00-00");
+    type("Откуда пришла", "referral");
+    fireEvent.click(field("Человек обратился сам и ждет ответа"));
+    fireEvent.click(within(screen.getByRole("region", { name: "Новая заявка" })).getByRole("button", { name: "Добавить заявку" }));
+    for (const name of ["Сайт", "Телефон или @имя в Telegram", "Откуда пришла", "Человек обратился сам и ждет ответа"]) expect(field(name).disabled).toBe(true);
+    await act(async () => added.no(net()));
+    expect(field("Телефон или @имя в Telegram").disabled).toBe(false);
+    expect(field("Телефон или @имя в Telegram").value).toBe("+7 999 000-00-00");
+  });
+  it("ушли с вкладки, пока контакт открывался: кнопка снова работает", async () => {
+    open({ getSales: vi.fn().mockResolvedValue(index([lead("a")])), revealAuditLead: vi.fn().mockReturnValue(new Promise(() => {})) });
+    fireEvent.click(await screen.findByRole("button", { name: "Показать контакт" }));
+    expect(button("Показать контакт").disabled).toBe(true);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    hidden.mockRestore();
+    expect(button("Показать контакт").disabled).toBe(false);
   });
 });

@@ -215,7 +215,7 @@ def close(db: Session, actor: AppUser, client_id, user_id) -> bool:
 
 def state(db: Session, client: Client, actor: AppUser, settings) -> dict:
     """Вход клиента для карточки: own (клиент сам владелец), joined, invited, expired или none.
-    signup_closed: письмо от этого сотрудника (а у готового приглашения от того, кто пригласил) сейчас не откроет вход."""
+    signup_closed: письмо от этого сотрудника (у готового приглашения от того, кто звал) сейчас не откроет вход."""
     from echo_api import client_invite_mail as cim
 
     seat = db.execute(select(Membership, AppUser).join(AppUser, AppUser.id == Membership.user_id).where(

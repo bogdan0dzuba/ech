@@ -244,7 +244,8 @@ def test_neighbour_projects_are_not_mixed_up(olga, box, listed, db):  # noqa: F8
         db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status=status, requested_by=uid(db, "olga")))
     db.commit()
     other = "second@mail.ru"
-    assert give(olga, two, other).status_code == 201 and card(olga, one) == {"status": "none", "can_invite": True, "signup_closed": False}
+    assert give(olga, two, other).status_code == 201
+    assert card(olga, one) == {"status": "none", "can_invite": True, "signup_closed": False}
     assert give(olga, one).status_code == 201
     assert ["second.example" in letter for _, _, letter in box.sent] == [True, False]
 

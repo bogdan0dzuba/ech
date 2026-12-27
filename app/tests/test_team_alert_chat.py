@@ -518,6 +518,28 @@ def test_topic_link_is_only_for_the_super_admin(admin, db):
     assert team.view(db, False)["topic_url"] is None and team.view(db, False)["topic"] == 77
 
 
+def test_staff_with_the_section_does_not_get_the_group_number(admin, db, gw):
+    from test_admin_ai_keys import staff_user
+
+    link_group(admin, thread=77)
+    staff = staff_user(gw, db)
+    r = (staff if hasattr(staff, "get") else staff[0]).get(URL)
+    assert r.status_code == 200 and r.json()["topic"] == 77 and r.json()["topic_url"] is None
+    assert TOPIC_LINK.split("/")[-2] not in r.text
+
+
+def test_new_topic_without_a_name_drops_the_old_name(admin, tg):
+    link_group(admin)
+    topic_ok(tg)
+    assert choose(admin).json()["topic_name"] == "Отчеты ботов"
+    topic_ok(tg)
+    for method in ("sendMessage", "sendRichMessage"):
+        tg.script[method].clear()
+        tg.on(method, (200, {"ok": True, "result": {"message_id": 9, "message_thread_id": 88, "chat": {"id": SUPER}}}))
+    r = choose(admin, TOPIC_LINK.rsplit("/", 1)[0] + "/88").json()
+    assert (r["topic"], r["topic_name"]) == (88, None)
+
+
 def test_check_says_the_message_missed_the_topic(admin, tg):
     link_group(admin, thread=77)
     topic_ok(tg, thread=None)  # Telegram принял, но показал в общем чате

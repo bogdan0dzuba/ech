@@ -116,6 +116,12 @@ def test_digest_age_words(hours, words):
     ("publish_channel", "client", "publish_error.engine_changed", "Уточнить, на чем сделан сайт"),
     ("publish_channel", "client", "publish_developer_pending.no_access",
      "Закончить подключение публикации у помощника"),
+    ("published", "team", "restore_hold", "Сверить публикации после восстановления базы"),
+    ("published", "team", "work_access", "Вернуть допуск к работе"),
+    ("published", "team", "auto_publish_blocked", "Разобраться, почему выпуск не разрешен"),
+    ("published", "team", "baseline_unsealed", "Зафиксировать исходный срез сайта"),
+    ("published", "team", "approved_no_publication", "Проверить, почему статья не встала в очередь"),
+    ("published", "team", "nothing_approved", "Подготовить статью к согласованию"),
     ("plan", "client", "not_approved", "Согласовать план месяца"),
     ("plan", "system", "not_approved", "Собрать план месяца"),
     ("progress_failed", "team", "progress_failed", "Починить расчет хода работы")])

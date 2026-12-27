@@ -8,6 +8,9 @@ export interface SalesQuery {
   owner?: string;
   due?: string;
   result?: string;
+  kind?: "phone" | "telegram";
+  /** Поиск по сайту, сотруднику, шагу и заметкам. */
+  q?: string;
 }
 export interface SaleSummary {
   revision: string;
@@ -15,11 +18,19 @@ export interface SaleSummary {
   next_on: string | null;
   result: SaleResult | null;
   reason: SaleReason | null;
+  /** Следующий шаг словами. */
+  step: string | null;
+  /** Откуда пришла заявка, внесенная вручную. */
+  source: SaleSource | null;
 }
+export type SaleSource = "call" | "telegram" | "referral" | "event" | "other";
 export interface ActiveSales {
   enabled: true;
   page: AuditLeadPage;
   staff: string[];
+  /** Имена сотрудников по идентификатору, включая тех, кто уже ушел, но остался в истории. */
+  names: Record<string, string>;
+  notes: Record<string, { count: number; last: string | null }>;
   me: string;
   today: string;
   summaries: Record<string, SaleSummary>;
@@ -30,18 +41,39 @@ export interface SaleEvent extends SaleSummary {
   actor_id: string | null;
   kind: "start" | "finish" | "plan" | "contact" | "link" | "unlink";
 }
+export interface SaleNote {
+  id: string;
+  author_id: string | null;
+  at: string;
+  edited_at: string | null;
+  /** null: заметка не расшифровалась. */
+  text: string | null;
+  mine: boolean;
+}
+export interface NewLead {
+  site: string;
+  contact_kind: "phone" | "telegram";
+  contact: string;
+  source: SaleSource;
+  /** Человек обратился сам и ждет ответа: без этого контакт не записываем. */
+  asked: true;
+}
 export interface SaleDetail {
   lead_at: string;
   status: "in_work" | "done";
   events: SaleEvent[];
+  notes: SaleNote[];
+  staff: string[];
+  names: Record<string, string>;
   can_link: boolean;
   projects?: { id: string; domain: string | null }[];
   project_id?: string | null;
 }
-type Plan = { owner_id: string; next_on: string | null };
+type Plan = { owner_id: string; next_on: string | null; step: string | null };
 export type SaleInput = { revision: string | null; expected_lead_at: string } & (
   | ({ kind: "plan" } & Plan)
   | ({ kind: "contact"; result: SaleResult; reason: SaleReason | null } & Plan)
   | { kind: "link"; project_id: string }
   | { kind: "unlink" }
+  | { kind: "reopen" }
 );

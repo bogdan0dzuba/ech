@@ -484,7 +484,7 @@ def spend(db: Session, host: str, free: bool, items: list, on_accept) -> None:
 
 def rerun(db: Session, report_id, url: str, host: str, fresh: AuditReport | None, items: list, prober: Prober, runner,
           take) -> AuditReport:
-    """Еще раз проверить сайт для той же строки: прежняя проверка сорвалась или сайт не открылся.
+    """Еще раз проверить сайт для той же строки: прежняя сорвалась, сайт не открылся или страницы не обошли.
     take: закрывает строку и сверяет, что проверка все еще нужна. Строка берется после лимитов, как в accept."""
     def put():
         row = take()

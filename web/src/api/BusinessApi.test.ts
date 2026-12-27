@@ -139,7 +139,7 @@ describe("HTTP-контракт управления", () => {
 
   it("список и изменение заявки: фильтры, экранирование и версия", async () => {
     const { api, request } = transport();
-    const event = { kind: "contact" as const, expected_lead_at: "stamp", revision: "rev-1", owner_id: "owner-1", next_on: "2026-12-20", result: "callback" as const, reason: null };
+    const event = { kind: "contact" as const, expected_lead_at: "stamp", revision: "rev-1", owner_id: "owner-1", next_on: "2026-12-20", step: "Позвонить", result: "callback" as const, reason: null };
     await api.getSales({ status: "in_work", owner: "a/b", due: "overdue", result: "callback", before: "cursor+1" });
     await api.getSales();
     await api.getSale("lead/1");
@@ -152,6 +152,22 @@ describe("HTTP-контракт управления", () => {
     expect(request(2)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "GET" });
     expect(request(3)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "POST", body: event });
     expect(request(4)).toMatchObject({ url: "https://example.test/api/admin/sales/lead%2F1", method: "POST", body: { kind: "link", expected_lead_at: "stamp", revision: "rev-2", project_id: "project-1" } });
+  });
+
+  it("заявка вручную, повторная проверка и заметки: свой адрес у каждого действия, время заявки в теле", async () => {
+    const { api, request } = transport();
+    const input = { site: "a.ru", contact_kind: "phone" as const, contact: "+79990000000", source: "call" as const, asked: true as const };
+    await expect(api.addLead(input)).rejects.toMatchObject({ code: "bad_response" }); // ответ без номера заявки за успех не считаем
+    await expect(api.recheckLead("lead/1", "stamp")).rejects.toMatchObject({ code: "bad_response" });
+    await api.saveSaleNote("lead/1", "stamp", "Текст");
+    await api.saveSaleNote("lead/1", "stamp", "Другой", "note/2");
+    await api.saveSaleNote("lead/1", "stamp", null, "note/2");
+    const base = "https://example.test/api/admin/sales";
+    expect(request(0)).toMatchObject({ url: base, method: "POST", body: input });
+    expect(request(1)).toMatchObject({ url: `${base}/lead%2F1/recheck`, method: "POST", body: { expected_lead_at: "stamp" } });
+    expect(request(2)).toMatchObject({ url: `${base}/lead%2F1/notes`, method: "POST", body: { expected_lead_at: "stamp", text: "Текст" } });
+    expect(request(3)).toMatchObject({ url: `${base}/lead%2F1/notes/note%2F2`, method: "PUT", body: { expected_lead_at: "stamp", text: "Другой" } });
+    expect(request(4)).toMatchObject({ url: `${base}/lead%2F1/notes/note%2F2/delete`, method: "POST", body: { expected_lead_at: "stamp" } });
   });
 
   it("предложения и атрибуция: отдельные адреса и контроль версии", async () => {

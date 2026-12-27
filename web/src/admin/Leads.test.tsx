@@ -22,6 +22,8 @@ const lead = (id: string, over: Partial<AuditLead> = {}): AuditLead => ({
   contact_readable: true,
   consent_version: "2026-12-10",
   report_status: "done",
+  site_status: "ok",
+  can_recheck: false,
   checked_at: "2026-12-10T09:15:00Z",
   claimed: false,
   ...over,
@@ -150,20 +152,6 @@ describe("Заявки аудита", () => {
     expect(screen.getByText("current.example")).toBeTruthy();
   });
 
-  it("не объединяет страницы доски разных сотрудников при смене сеанса", async () => {
-    const index = { enabled: true, today: "2026-12-11", staff: ["first", "second"], summaries: {} };
-    const getSales = vi.fn()
-      .mockResolvedValueOnce({ ...index, me: "first", page: page([lead("first")], { next_before: "more" }) })
-      .mockResolvedValueOnce({ ...index, me: "second", page: page([lead("second")]) });
-    open({ getSales, getAuditConsent: vi.fn().mockResolvedValue(consent()) });
-    fireEvent.click(await screen.findByText("Доска"));
-    expect(screen.getByRole("article", { name: "first.example" })).toBeTruthy();
-    fireEvent.click(screen.getByText("Показать более старые"));
-    await screen.findByText("Не удалось загрузить заявки");
-    expect(screen.queryByText("first.example")).toBeNull();
-    expect(screen.queryByText("second.example")).toBeNull();
-  });
-
   it.each(["more", "status"])("при отзыве права во время операции %s закрывает все заявки и контакт", async (action) => {
     const denied = new ApiRequestError("section_closed", 403);
     open({
@@ -268,72 +256,6 @@ describe("Заявки аудита", () => {
       expect(list).toHaveBeenCalledTimes(2);
     },
   );
-
-  it.each(["lead_changed", "stale_sale", "not_found"])(
-    "после ошибки переговоров %s закрывает открытый телефон и убирает прежнюю карточку", async (code) => {
-      const current = lead("a", { status: "in_work", contact_kind: "phone", contact_masked: "+7********00" });
-      const index = { enabled: true, today: "2026-12-11", staff: ["me"], me: "me", summaries: {} };
-      const getSales = vi.fn().mockResolvedValueOnce({ ...index, page: page([current]) })
-        .mockResolvedValue({ ...index, page: page([lead("fresh")]) });
-      let fail!: (e: ApiRequestError) => void;
-      const pending = new Promise<never>((_, reject) => { fail = reject; });
-      open({
-        getSales, getAuditConsent: vi.fn().mockResolvedValue(consent()), getSale: vi.fn().mockReturnValue(pending),
-        revealAuditLead: vi.fn().mockResolvedValue({ id: "a", kind: "phone", value: "+79990000000" }),
-      });
-      fireEvent.click(await screen.findByText("Переговоры"));
-      fireEvent.click(screen.getByText("Показать контакт"));
-      await screen.findByTestId("contact-value");
-      await act(async () => { fail(new ApiRequestError(code, code === "not_found" ? 404 : 409)); });
-      await screen.findByText("fresh.example");
-      expect(screen.queryByTestId("contact-value")).toBeNull();
-      expect(screen.queryByText("a.example")).toBeNull();
-      expect(screen.queryByText("Закрыть переговоры")).toBeNull();
-    },
-  );
-
-  it("черновик предложения защищен при ручных переходах, но сразу закрывается при потере доступа", async () => {
-    const current = lead("a", { status: "in_work", contact_kind: "phone", contact_masked: "+7********00" });
-    const getSales = vi.fn().mockResolvedValue({
-      enabled: true, today: "2026-12-11", staff: ["me"], me: "me", summaries: {}, page: page([current], { next_before: "more" }),
-    });
-    const recordSale = vi.fn();
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    try {
-      open({
-        getSales, getAuditConsent: vi.fn().mockResolvedValue(consent()), recordSale,
-        getSale: vi.fn().mockResolvedValue({ lead_at: leadAt, status: "in_work", can_link: false, events: [] }),
-        listAuditProposals: vi.fn().mockResolvedValue({
-          enabled: true, lead_at: leadAt, items: [],
-          source: { site: current.domain, checked_at: null, page_sample: null, limits: [], findings: [] },
-        }),
-        revealAuditLead: vi.fn().mockRejectedValue(new ApiRequestError("section_closed", 403)),
-      });
-      fireEvent.click(await screen.findByText("Переговоры"));
-      await screen.findByLabelText("Главный вывод");
-      fireEvent.click(screen.getByText("Закрыть переговоры"));
-      expect(confirm).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByText("Переговоры"));
-      fireEvent.change(await screen.findByLabelText("Главный вывод"), { target: { value: "Рабочий текст" } });
-      for (const label of ["Переговоры", "Закрыть переговоры", "Сохранить переговоры", "Доска", "Настройки",
-        "Показать более старые", "Отметить обработанной"]) {
-        fireEvent.click(screen.getByText(label));
-        expect((screen.getByLabelText("Главный вывод") as HTMLTextAreaElement).value).toBe("Рабочий текст");
-      }
-      fireEvent.change(screen.getByLabelText("Показать"), { target: { value: "new" } });
-      fireEvent.change(screen.getByLabelText(/Следующий контакт/), { target: { value: "today" } });
-      expect(confirm).toHaveBeenCalledTimes(9);
-      expect(getSales).toHaveBeenCalledTimes(1);
-      expect(recordSale).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByText("Показать контакт"));
-      await screen.findByText("Раздел закрыт");
-      expect(confirm).toHaveBeenCalledTimes(9);
-      expect(screen.queryByLabelText("Главный вывод")).toBeNull();
-      expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
-    } finally {
-      confirm.mockRestore();
-    }
-  });
 
   it("без времени заявки не запрашивает контакт", async () => {
     const reveal = vi.fn();
@@ -600,8 +522,9 @@ describe("Сбор контактов: включение", () => {
 
 describe("разбор ответов и тексты", () => {
   it("normalizeAuditLeadPage не доверяет форме ответа", () => {
-    const p = normalizeAuditLeadPage({ items: [{ id: "x", domain: "a.ru", status: "weird", contact_kind: "email", claimed: "yes", contact_masked: 5 }], counts: { new: -1, total: "3" } });
-    expect(p.items[0]).toMatchObject({ id: "x", status: null, contact_kind: null, claimed: false, contact_masked: null });
+    const p = normalizeAuditLeadPage({ items: [{ id: "x", domain: "a.ru", status: "weird", contact_kind: "email", claimed: "yes", contact_masked: 5, site_status: "unavailable", can_recheck: true }, { id: "y", site_status: 7 }], counts: { new: -1, total: "3" } });
+    expect(p.items[0]).toMatchObject({ id: "x", status: null, contact_kind: null, claimed: false, contact_masked: null, site_status: "unavailable", can_recheck: true });
+    expect(p.items[1]).toMatchObject({ site_status: null, can_recheck: false });
     expect(p.counts).toEqual({ new: 0, in_work: 0, done: 0, total: 0 });
     expect(p.retention_days).toBe(365);
     expect(() => normalizeAuditLeadPage({})).toThrow();

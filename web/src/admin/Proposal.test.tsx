@@ -14,7 +14,7 @@ const lead: AuditLead = {
   contact_masked: "+7*******01",
   contact_readable: true,
   consent_version: "2026-12-10",
-  report_status: "done",
+  report_status: "done", site_status: "ok", can_recheck: false,
   checked_at: "2026-12-10T09:15:00Z",
   claimed: false,
 };
@@ -76,8 +76,11 @@ describe("Коммерческое предложение", () => {
     expect(listAuditProposals).toHaveBeenCalledWith(lead.id);
   });
 
-  it("показывается только для готового аудита по телефонной заявке", () => {
-    const listAuditProposals = vi.fn();
+  it("показывается для телефонной и внесенной вручную заявки, по прежней форме с Telegram нет", async () => {
+    const listAuditProposals = vi.fn().mockResolvedValue({ lead_at: lead.lead_at, enabled: false, items: [], source: draft.source });
+    open({ listAuditProposals }, { ...lead, contact_kind: "telegram", consent_version: "manual" }).unmount();
+    expect(listAuditProposals).toHaveBeenCalledTimes(1);
+    listAuditProposals.mockClear();
     open({ listAuditProposals }, { ...lead, contact_kind: "telegram" });
     expect(listAuditProposals).not.toHaveBeenCalled();
     expect(screen.queryByRole("region", { name: "Коммерческое предложение" })).toBeNull();

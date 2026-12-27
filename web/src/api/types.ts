@@ -1,6 +1,6 @@
 import type { ReceiptAssign, ReceiptAssigned, ReceiptLinked, ReceiptOverlap, ReceiptQueue, ReceiptsWaiting } from "../admin/receiptTypes";
 import type { ProfitabilityReport, CostInput, FinanceViewAccount, FinanceViewProfit } from "../admin/profitabilityTypes";
-import type { SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
+import type { NewLead, SaleDetail, SaleInput, SalesIndex, SalesQuery } from "../admin/salesTypes";
 
 // Контракт API кабинета. Источник: docs/CABINET.md, раздел 4 (PR 74) и docs/ADMIN.md.
 // Строки, помеченные «ПРЕДЛОЖЕНИЕ», в CABINET.md не описаны: форма ответа выбрана здесь,
@@ -1464,6 +1464,10 @@ export interface AuditLead {
   contact_readable: boolean | null;
   consent_version: string | null;
   report_status: string;
+  /** "ok": сайт открылся; "unavailable": проверка прошла, но сайт не ответил; null: проверки еще нет. */
+  site_status: string | null;
+  /** Внесена вручную, а полного отчета нет: проверку сайта можно повторить. */
+  can_recheck: boolean;
   checked_at: string | null;
   /** Отчет привязан к клиенту: при удалении убирается только заявка, отчет остается. */
   claimed: boolean;
@@ -4378,6 +4382,12 @@ export interface Api {
   getSales(q?: SalesQuery): Promise<SalesIndex>;
   getSale(id: string): Promise<SaleDetail>;
   recordSale(id: string, input: SaleInput): Promise<SaleDetail>;
+  /** Заявка от человека, который обратился сам. 409 lead_exists: такая уже есть. */
+  addLead(input: NewLead): Promise<AuditLead>;
+  /** Повторить проверку сайта у внесенной вручную заявки без отчета. */
+  recheckLead(id: string, expectedLeadAt: string): Promise<AuditLead>;
+  /** Заметка: без noteId новая, с ним правка своей; text null удаляет свою. */
+  saveSaleNote(id: string, expectedLeadAt: string, text: string | null, noteId?: string): Promise<SaleDetail>;
   listAuditProposals(leadId: string): Promise<AuditProposalList>;
   createAuditProposal(leadId: string, content: AuditProposalContent, expectedLeadAt: string): Promise<AuditProposal>;
   approveAuditProposal(leadId: string, proposalId: string): Promise<AuditProposal>;

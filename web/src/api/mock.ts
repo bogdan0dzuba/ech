@@ -16,6 +16,7 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import type { SaleDetail, SaleEvent, SaleNote } from "../admin/salesTypes";
 import type { ReceiptAssigned, ReceiptItem } from "../admin/receiptTypes";
 import { expectedSite } from "../expectedSite";
 import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
@@ -1646,8 +1647,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
   // Заявки бесплатного аудита (Issue #202): демо-данные только в памяти страницы, настоящих контактов здесь нет.
   const demoLeads: (AuditLead & { value: string })[] = [
-    { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-10T09:15:00Z", claimed: false, value: "@demo_contact" },
-    { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-08T13:50:00Z", claimed: false, value: "+79990000000" },
+    { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-10T09:15:00Z", claimed: false, value: "@demo_contact" },
+    { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-08T13:50:00Z", claimed: false, value: "+79990000000" },
+    { id: "l3", domain: "parket.example", lead_at: "2026-12-07T10:00:00Z", expires_at: "2027-12-07T10:00:00Z", status: "in_work", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "unavailable", can_recheck: true, checked_at: "2026-12-07T10:02:00Z", claimed: false, value: "@demo_parket" },
+    { id: "l4", domain: "klen.example", lead_at: "2026-12-04T11:00:00Z", expires_at: "2027-12-04T11:00:00Z", status: "done", contact_kind: "phone", contact_masked: "+7********03", contact_readable: true, consent_version: "manual", report_status: "done", site_status: "ok", can_recheck: false, checked_at: "2026-12-04T11:05:00Z", claimed: false, value: "+79990000003" },
   ];
   // Аудит для продаж: проверка в демо «идет» до второго обновления списка, файла в демо нет.
   const demoSiteAudits: SiteAudit[] = [
@@ -1670,9 +1673,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   }
   const publicLead = ({ value: _value, ...l }: AuditLead & { value: string }): AuditLead => ({ ...l });
   // Изолированный пример для проверки печати в демо. Утверждение и содержимое живут до перезагрузки.
-  const proposalExample = params.get("mock_proposal") === "1";
+  const salesOn = params.get("mock_sales") !== "off";
   // В двух вкладках демо разделяем только признак отзыва тестовой заявки, без текста и контакта.
-  const revokeKey = proposalExample && params.get("mock_proposal_tabs") === "1" ? "echo.demo.proposal.revoked" : null;
+  const revokeKey = salesOn && params.get("mock_proposal_tabs") === "1" ? "echo.demo.proposal.revoked" : null;
   const initialRevocation = revokeKey && localStorage.getItem(revokeKey);
   const moveExample = params.get("mock_domain_move") === "1";
   let moveTarget: { id: string; url: string } | null = null;
@@ -1683,11 +1686,41 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const index = demoLeads.findIndex((item) => item.id === id && item.contact_kind === "phone");
       if (index >= 0) demoLeads.splice(index, 1);
     }
-    const lead = demoLeads.find((item) => item.id === id && item.contact_kind === "phone" && item.status === "in_work");
-    if (!proposalExample || !lead) throw new ApiRequestError("not_found", 404);
+    const lead = demoLeads.find((item) => item.id === id && item.status === "in_work");
+    if (!salesOn || !lead) throw new ApiRequestError("not_found", 404);
     return { site: lead.domain, checked_at: lead.checked_at, page_sample: 2,
       findings: [{ title: "Карта сайта", status: "problem", summary: "Файл sitemap.xml", area: "search" }],
       limits: ["Демонстрационные данные без внешних измерений."] };
+  }
+  const DEMO_STAFF: Record<string, string> = { demo: "Анна", demo2: "Кирилл" };
+  const saleEvent = (revision: string, at: string, kind: SaleEvent["kind"], more: Partial<SaleEvent> = {}): SaleEvent => ({
+    revision, at, kind, actor_id: "demo", owner_id: "demo", next_on: null, step: null, source: null, result: null, reason: null, ...more });
+  const saleEvents: Record<string, SaleEvent[]> = {
+    l1: [saleEvent("11", "2026-12-09T09:00:00Z", "plan", { next_on: DEMO_TODAY, step: "Позвонить после 14:00" }), saleEvent("10", "2026-12-09T08:00:00Z", "start")],
+    l3: [saleEvent("21", "2026-12-08T12:00:00Z", "contact", { owner_id: "demo2", actor_id: "demo2", result: "interested", next_on: "2026-12-10", step: "Уточнить сроки запуска", source: "referral" }),
+      saleEvent("20", "2026-12-07T10:00:00Z", "start", { source: "referral" })],
+    l4: [saleEvent("31", "2026-12-05T11:00:00Z", "contact", { result: "declined", reason: "no_need", source: "call" }), saleEvent("30", "2026-12-04T11:00:00Z", "start", { source: "call" })],
+  };
+  const demoNotes: Record<string, SaleNote[]> = {
+    l1: [{ id: "n1", author_id: "demo", at: "2026-12-09T09:05:00Z", edited_at: null, text: "Открывают вторую студию. Обсудить продвижение в двух районах.", mine: true }],
+    l3: [{ id: "n2", author_id: "demo2", at: "2026-12-08T12:05:00Z", edited_at: null, text: "Сайт на Tilda, правки делает подрядчик.", mine: false }],
+    l4: [{ id: "n3", author_id: "demo", at: "2026-12-05T11:01:00Z", edited_at: null, text: "Пока продвигают сайт сами.", mine: true }],
+  };
+  let demoSaleSeq = 100;
+  function demoSale(id: string, expectedLeadAt?: string) {
+    needAdmin();
+    const lead = expectedLeadAt === undefined ? demoLeads.find((item) => item.id === id) : currentDemoLead(id, expectedLeadAt);
+    if (!salesOn || !lead?.lead_at || (lead.status !== "in_work" && lead.status !== "done")) throw new ApiRequestError("not_found", 404);
+    return lead;
+  }
+  function demoSaleView(id: string): SaleDetail {
+    const lead = demoSale(id);
+    return structuredClone({ lead_at: lead.lead_at ?? "", status: lead.status as "in_work" | "done", events: saleEvents[id] ?? [], notes: demoNotes[id] ?? [],
+      staff: Object.keys(DEMO_STAFF), names: DEMO_STAFF, can_link: true, project_id: null, projects: [{ id: "c2", domain: "ventprom.example" }] });
+  }
+  function pushSale(id: string, kind: SaleEvent["kind"], change: Partial<SaleEvent>) {
+    const old = saleEvents[id] ?? [];
+    saleEvents[id] = [{ ...(old[0] ?? saleEvent("", NOW, kind)), ...change, kind, actor_id: "demo", at: new Date().toISOString(), revision: String(++demoSaleSeq) }, ...old];
   }
   const demoConsent = { enabled: false, version: null as string | null, retention: true };
   const consentView = (): AuditConsent => ({
@@ -4505,17 +4538,72 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listLeadAttribution() { return { enabled: false, total: 0, linked: 0, credited: 0, items: [] }; },
     async assignLeadCredit() { throw new ApiRequestError("demo_only", 409); },
     async getSales(q = {}) {
-      if (!proposalExample) return { enabled: false };
-      needSuper();
-      const items = demoLeads.filter((l) => !q.status || l.status === q.status).map(publicLead);
-      return { enabled: true, today: DEMO_TODAY, me: "demo", staff: ["demo"], summaries: {},
-        page: { items, next_before: null, counts: leadCounts(), retention_days: 365, revoke_working_days: 10 } };
+      if (!salesOn) return { enabled: false };
+      needAdmin();
+      const word = q.q?.trim().toLowerCase();
+      const items = demoLeads.filter((l) => {
+        const talk = saleEvents[l.id]?.[0], notes = demoNotes[l.id] ?? [];
+        return (!q.status || l.status === q.status) && (!q.kind || l.contact_kind === q.kind) && (!q.result || talk?.result === q.result)
+          && (!q.owner || (q.owner === "none" ? !talk : talk?.owner_id === q.owner))
+          && (q.due !== "now" || (!!talk?.next_on && talk.next_on <= DEMO_TODAY))
+          && (!word || [l.domain, DEMO_STAFF[talk?.owner_id ?? ""], talk?.step, ...notes.map((n) => n.text)].join(" ").toLowerCase().includes(word));
+      });
+      const count = (status: string) => items.filter((l) => l.status === status).length;
+      return structuredClone({ enabled: true as const, today: DEMO_TODAY, me: "demo", staff: Object.keys(DEMO_STAFF), names: DEMO_STAFF,
+        summaries: Object.fromEntries(items.flatMap((l) => (saleEvents[l.id] ? [[l.id, saleEvents[l.id][0]]] : []))),
+        notes: Object.fromEntries(items.flatMap((l) => (demoNotes[l.id]?.length ? [[l.id, { count: demoNotes[l.id].length, last: demoNotes[l.id][0].text }]] : []))),
+        page: { items: items.map(publicLead), next_before: null, counts: { new: count("new"), in_work: count("in_work"), done: count("done"), total: items.length },
+          retention_days: 365, revoke_working_days: 10 } });
     },
-    async getSale(id) {
-      demoEvidence(id);
-      return { status: "in_work", lead_at: demoLeads.find((item) => item.id === id)?.lead_at ?? "", events: [], can_link: false };
+    async getSale(id) { return demoSaleView(id); },
+    async recordSale(id, input) {
+      const lead = demoSale(id, input.expected_lead_at);
+      await delay(120);
+      if (input.kind === "link" || input.kind === "unlink") throw new ApiRequestError("demo_only", 409);
+      if ((saleEvents[id]?.[0]?.revision ?? null) !== input.revision) throw new ApiRequestError("stale_sale", 409);
+      if (input.kind === "reopen") {
+        lead.status = "in_work";
+        pushSale(id, "start", { next_on: null, step: null, ...(saleEvents[id]?.[0]?.result === "declined" ? { result: null, reason: null } : {}) });
+      } else {
+        const { owner_id, next_on, step } = input;
+        pushSale(id, input.kind, { owner_id, next_on, step, ...(input.kind === "contact" ? { result: input.result, reason: input.reason } : {}) });
+        if (input.kind === "contact" && input.result === "declined") lead.status = "done";
+      }
+      return demoSaleView(id);
     },
-    async recordSale() { throw new ApiRequestError("demo_only", 409); },
+    async addLead(input) {
+      needAdmin();
+      await delay(150);
+      const domain = input.site.replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase();
+      if (!domain.includes(".")) throw new ApiRequestError("bad_url", 422);
+      if (demoLeads.some((l) => l.domain === domain && l.value === input.contact)) throw new ApiRequestError("lead_exists", 409);
+      const at = new Date().toISOString(), id = `l${++demoSaleSeq}`;
+      const lead = { id, domain, lead_at: at, expires_at: "2027-12-11T09:00:00Z", status: "in_work" as const, contact_kind: input.contact_kind,
+        contact_masked: input.contact_kind === "phone" ? "+7********00" : "@de***", contact_readable: true, consent_version: "manual",
+        report_status: "queued", site_status: null, can_recheck: false, checked_at: null, claimed: false, value: input.contact };
+      demoLeads.unshift(lead);
+      pushSale(id, "start", { source: input.source, owner_id: "demo" });
+      window.setTimeout(() => Object.assign(lead, { report_status: "done", site_status: "ok", checked_at: new Date().toISOString() }), 3000);
+      return publicLead(lead);
+    },
+    async recheckLead(id, expectedLeadAt) {
+      const lead = demoSale(id, expectedLeadAt);
+      Object.assign(lead, { report_status: "queued", site_status: null, can_recheck: false });
+      window.setTimeout(() => Object.assign(lead, { report_status: "done", site_status: "ok", checked_at: new Date().toISOString() }), 3000);
+      return publicLead(lead);
+    },
+    async saveSaleNote(id, expectedLeadAt, text, noteId) {
+      demoSale(id, expectedLeadAt);
+      await delay(120);
+      const notes = demoNotes[id] ??= [];
+      const at = notes.findIndex((n) => n.id === noteId);
+      if (noteId && at < 0) throw new ApiRequestError("note_not_found", 404);
+      if (noteId && !notes[at].mine) throw new ApiRequestError("not_your_note", 403);
+      if (text === null) notes.splice(at, 1);
+      else if (noteId) notes[at] = { ...notes[at], text, edited_at: new Date().toISOString() };
+      else notes.unshift({ id: `n${++demoSaleSeq}`, author_id: "demo", at: new Date().toISOString(), edited_at: null, text, mine: true });
+      return demoSaleView(id);
+    },
     async listAuditProposals(id) {
       return { enabled: true, source: demoEvidence(id), lead_at: demoLeads.find((item) => item.id === id)?.lead_at ?? "", items: versions.slice() };
     },
@@ -4547,6 +4635,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const order = { new: 0, in_work: 1, done: 2 };
       if (order[status] <= order[l.status ?? "new"]) throw new ApiRequestError("bad_transition", 409);
       l.status = status;
+      pushSale(id, status === "in_work" ? "start" : "finish", { next_on: null, step: null, ...(saleEvents[id] ? {} : { owner_id: "demo" }) });
       return publicLead(l);
     },
     async eraseAuditLead(id, _input, expectedLeadAt) {

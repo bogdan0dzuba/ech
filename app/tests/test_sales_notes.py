@@ -222,6 +222,7 @@ def test_recheck_waits_for_the_running_one_and_leaves_site_leads(boss, db, probe
     db.execute(update(AuditReport).values(status="running", created_at=now()))
     db.commit()
     assert again(boss, db, rid).json() == {"error": "check_running"}
+    assert boss.get(URL).json()["page"]["items"][0]["can_recheck"] is False
     assert again(boss, db, rid, expected_lead_at="2020-01-01T00:00:00+00:00").json() == {"error": "lead_changed"}
     site = lead(db)
     db.execute(update(AuditReport).where(AuditReport.id == site).values(status="failed"))
@@ -491,6 +492,10 @@ def test_search_and_filters(boss, db, gw, probe):
     assert found({"q": "КАФЕ-сад"}) == {first} and found({"q": "скидк"}) == {second}
     assert found({"q": "https://www.Shop.ru/"}) == {second} and found({"q": "www.shop"}) == {second}
     assert found({"q": "shop.ru/catalog?x=1"}) == {second} and found({"q": "/"}) == found({"q": "www."}) == set()
+    assert found({"q": "s/b"}) == set() and found({"q": "shop.ru?utm=1"}) == {second}
+    # экран ждет отчет поиском по показанному имени: оно и то, что понимает поиск, одно и то же
+    shown = boss.get(URL, params={"q": "кафе-сад.рф"}).json()["page"]["items"]
+    assert [x["domain"] for x in shown] == ["кафе-сад.рф"]
     assert found({"q": "договор"}) == {first} and found({"q": "катя пров"}) == {first, second}
     assert found({"q": "9990000"}) == set() and found({"q": " "}) == {first, second, new}
     assert found({"kind": "telegram"}) == {first} and found({"kind": "phone"}) == {second, new}

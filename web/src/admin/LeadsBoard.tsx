@@ -1,6 +1,5 @@
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import type { AuditLead, AuditLeadCounts, LeadStatus } from "../api/types";
-import { fmtDateTime } from "./aiKeysModel";
 import { nextStatus } from "./leadsModel";
 import "./LeadsBoard.css";
 
@@ -10,20 +9,14 @@ export const STAGES: { id: LeadStatus; label: string }[] = [
   { id: "done", label: "Обработанные" },
 ];
 
-export interface LeadRow {
-  lead: AuditLead;
-  details: ReactNode;
-  contact: ReactNode;
-  expiry: ReactNode;
-  actions: ReactNode;
-  expired: boolean;
-}
-
-interface Props {
-  rows: LeadRow[];
+interface Props<Row> {
+  rows: Row[];
   counts: AuditLeadCounts;
   busy: boolean;
+  hint: string;
   onAdvance: (lead: AuditLead) => void;
+  /** Содержимое карточки; grip: точки, за которые ее переносят, или null. */
+  card: (row: Row, grip: ReactNode) => ReactNode;
 }
 
 interface Drag {
@@ -35,7 +28,7 @@ interface Drag {
   over: boolean;
 }
 
-export default function LeadsBoard({ rows, counts, busy, onAdvance }: Props) {
+export default function LeadsBoard<Row extends { lead: AuditLead; expired: boolean }>({ rows, counts, busy, hint, onAdvance, card }: Props<Row>) {
   const board = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const unknown = rows.filter(({ lead }) => !lead.status).length;
@@ -69,7 +62,7 @@ export default function LeadsBoard({ rows, counts, busy, onAdvance }: Props) {
   return (
     <>
       <p className="small faint" style={{ margin: 0 }}>
-        Перетащите карточку за точки в соседнюю колонку справа или смените статус кнопкой. Вернуть прежний статус нельзя.
+        {hint}
       </p>
       {unknown > 0 && <p className="small">Без статуса в списке остались заявки ({unknown}).</p>}
       <div className="leads-board" ref={board} role="region" aria-label="Доска заявок" tabIndex={0}
@@ -84,30 +77,26 @@ export default function LeadsBoard({ rows, counts, busy, onAdvance }: Props) {
                 <span className="small faint">{group.length < counts[id] ? `${group.length} из ${counts[id]}` : counts[id]}</span>
               </div>
               {group.length === 0 && <p className="small faint">{counts[id] ? "Загрузите более старые заявки" : "Нет заявок"}</p>}
-              {group.map(({ lead, details, contact, expiry, actions, expired }) => (
+              {group.map((row) => {
+                const { lead, expired } = row;
+                return (
                 <article key={lead.id} aria-label={lead.domain} id={`lead-card-${lead.id}`} tabIndex={-1}>
-                  <div className="lead-heading">
-                    <div><strong>{lead.domain}</strong><div className="small faint">{fmtDateTime(lead.lead_at)}</div></div>
-                    {!expired && !busy && nextStatus(lead.status) && (
-                      <span className="lead-grip" title="Перетащить в следующую колонку" aria-hidden="true"
-                        onPointerDown={(e) => start(e, lead)} onPointerMove={move}
-                        onPointerUp={(e) => drop(e, lead)} onPointerCancel={() => setDrag(null)}
-                        onLostPointerCapture={() => setDrag(null)}>
-                        <svg viewBox="0 0 16 24" width="16" height="24" fill="currentColor">
-                          {[5, 12, 19].map((y) => <g key={y}><circle cx="5" cy={y} r="1.8" /><circle cx="11" cy={y} r="1.8" /></g>)}
-                        </svg>
-                      </span>
-                    )}
-                  </div>
-                  {details}
-                  <div className="small">{contact}</div>
-                  <div className="small faint">Хранится до {expiry}</div>
-                  {actions}
+                  {card(row, !expired && !busy && nextStatus(lead.status) ? (
+                    <span className="lead-grip" title="Перетащить в следующую колонку" aria-hidden="true"
+                      onPointerDown={(e) => start(e, lead)} onPointerMove={move}
+                      onPointerUp={(e) => drop(e, lead)} onPointerCancel={() => setDrag(null)}
+                      onLostPointerCapture={() => setDrag(null)}>
+                      <svg viewBox="0 0 16 24" width="16" height="24" fill="currentColor">
+                        {[5, 12, 19].map((y) => <g key={y}><circle cx="5" cy={y} r="1.8" /><circle cx="11" cy={y} r="1.8" /></g>)}
+                      </svg>
+                    </span>
+                  ) : null)}
                   {drag?.id === lead.id && (
                     <span className="lead-drag" aria-hidden="true" style={{ left: drag.x, top: drag.y }}>{lead.domain}</span>
                   )}
                 </article>
-              ))}
+                );
+              })}
             </section>
           );
         })}

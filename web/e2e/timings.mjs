@@ -76,5 +76,6 @@ export const timings = {
   "siteHealthNoSite": {"iphone13": 1170, "desktop": 1064},
   "siteHealthRevoked": {"iphone13": 2348, "desktop": 2106},
   "mySitesSettings": {"iphone13": 5000, "desktop": 5000},
+  "sales": {"iphone13": 9000, "desktop": 9000},
   "proposalPrint": {"iphone13": 5000, "desktop": 5000},
 };

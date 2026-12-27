@@ -1,6 +1,7 @@
 // Логика экрана «Оплаты клиентов» (Issue #93): разбор суммы в копейки без дробных чисел, форматы, тексты.
 // Без React и сети. Решает всегда сервер: здесь только удобство и честные подписи («нет данных», а не ноль).
 import { ApiRequestError, type ClientPayment, type ClientStatus, type FinCommerce, type FinClientCard, type FinCommerceSummary, type PaymentState } from "../api/types";
+import { plural } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeysModel";
 
 export const STATUS_LABEL: Record<ClientStatus, string> = {
@@ -186,6 +187,14 @@ function financeLabel(c: FinCommerce): { label: string; tone?: "ok" | "warn" | "
     case "ended":
       return { label: "Договор завершен" };
   }
+}
+
+/** Тариф заменили, а оплачен еще прежний: что было и что стало. Решает сотрудник с финансами, запрета нет. */
+export function upgradeText(c: FinCommerce | null | undefined): string | null {
+  const u = c?.upgrade;
+  if (!u) return null;
+  const terms = (price: number | null, n: number) => `${price === null ? "цена не задана" : fmtRub(price)}, ${plural(n, "статья", "статьи", "статей")} в месяц`;
+  return `Тариф заменили ${fmtDay(u.changed_on)}. Оплачен «${u.title}»: ${terms(u.price_minor, u.articles_per_month)}. Сейчас ${terms(c.price_minor, u.new_articles_per_month)}.`;
 }
 
 /** Строка показателей по договорам: обещанные деньги, не поступившие. Пустое значение «нет данных», не ноль. */

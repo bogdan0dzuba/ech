@@ -18,14 +18,14 @@ afterEach(() => { vi.useRealTimers(); Object.assign(window, { innerWidth: width,
 function carry(fromY: number, phone = true) {
   if (!phone) Object.assign(window, { innerWidth: 1280 });
   const lead = { id: "l1", domain: "a.example", status: "new" } as AuditLead;
-  const board = (rows: AuditLead[], busy = false) => <LeadsBoard rows={rows.map((l) => ({ lead: l, expired: false }))} counts={{ new: 1, in_work: 0, done: 0 } as never} busy={busy} hint="" onAdvance={vi.fn()} card={(_, grip) => grip} />;
+  const board = (rows: AuditLead[], busy = false, expired = false) => <LeadsBoard rows={rows.map((l) => ({ lead: l, expired }))} counts={{ new: 1, in_work: 0, done: 0 } as never} busy={busy} hint="" onAdvance={vi.fn()} card={(_, grip) => grip} />;
   const { rerender } = render(board([lead]));
   const grip = document.querySelector(".lead-grip")!;
   const send = (type: string, y: number) => fireEvent(grip, Object.assign(new MouseEvent(type, { bubbles: true, clientX: 20, clientY: y, button: 0 }), { pointerId: 1, isPrimary: true }));
   send("pointerdown", fromY);
   const rides = () => { scrollBy.mockClear(); act(() => { vi.advanceTimersByTime(160); }); return scrollBy.mock.calls.length > 0; };
   /** Донести до y и замереть: сколько точек проехала страница. */
-  return { to: (y: number) => { send("pointermove", y); scrollBy.mockClear(); act(() => { vi.advanceTimersByTime(160); }); return scrollBy.mock.calls.reduce((n, [, dy]) => n + (dy as number), 0); }, drop: () => { send("pointerup", 0); }, lead, rides, show: (rows: AuditLead[], busy?: boolean) => rerender(board(rows, busy)) };
+  return { to: (y: number) => { send("pointermove", y); scrollBy.mockClear(); act(() => { vi.advanceTimersByTime(160); }); return scrollBy.mock.calls.reduce((n, [, dy]) => n + (dy as number), 0); }, drop: () => { send("pointerup", 0); }, lead, rides, show: (rows: AuditLead[], busy?: boolean, expired?: boolean) => rerender(board(rows, busy, expired)) };
 }
 
 it("палец замер у нижнего края: страница едет дальше, дрожание ее не останавливает; отпустили: стоит", () => {
@@ -50,10 +50,10 @@ it("на компьютере этапы рядом: страница стоит
   expect(carry(400, false).to(790)).toBe(0);
 });
 
-it.each([["карточка ушла из списка", [], false], ["коллега сменил этап", [{ status: "in_work" }], false], ["заявка занята", [{}], true]] as const)("палец у края, а %s: страница встает, новый перенос начинается", (_, rows, busy) => {
+it.each([["карточка ушла из списка", [], false, false], ["коллега сменил этап", [{ status: "in_work" }], false, false], ["заявка занята", [{}], true, false], ["срок заявки истек", [{}], false, true]] as const)("палец у края, а %s: страница встает, новый перенос начинается", (_, rows, busy, expired) => {
   const { to, rides, show, lead } = carry(400);
   expect(to(760)).toBeGreaterThan(0);
-  show(rows.map((r) => ({ ...lead, ...r })), busy);
+  show(rows.map((r) => ({ ...lead, ...r })), busy, expired);
   expect(rides()).toBe(false);
   show([lead]);
   expect(rides()).toBe(false);

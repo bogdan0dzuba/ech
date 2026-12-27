@@ -149,6 +149,7 @@ def test_everything_from_a_sale_and_a_payment(olga, hire, box, db, plan, money):
     assert entered.status_code == 200 and shop.get("/api/me").json()["client"]["id"] == str(client.id)
 
 
+@pytest.mark.parametrize("access", ["observe", "enforce"])  # в строгом режиме людей блокируют раньше общего отказа
 @pytest.mark.parametrize("over, code, status", [
     ({"site": "10.0.0.1"}, "bad_url", 422),
     ({"site": "vk.com"}, "social_url", 422),
@@ -156,12 +157,14 @@ def test_everything_from_a_sale_and_a_payment(olga, hire, box, db, plan, money):
     ({"contact_phone": "позвонить"}, "bad_phone", 422),
     ({"contact_email": "не адрес"}, "bad_email", 422),
     ({"invite": True}, "invalid_email", 422),
+    ({"invite": True, "contact_email": "не адрес"}, "bad_email", 422),
     ({"invite": True, "contact_email": "boss@example.com"}, "staff_account", 409),
     ({"lead_id": str(uuid.uuid4())}, "staff_unavailable", 409),
     ({"referred_by": str(uuid.uuid4())}, "referrer_unavailable", 409),
     ({"plan": {"plan_id": str(uuid.uuid4())}}, "plan_not_found", 404),
 ])
-def test_refusal_changes_nothing(olga, db, money, plan, box, over, code, status):  # noqa: F811
+def test_refusal_changes_nothing(olga, db, money, plan, box, over, code, status, access, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ECHO_PAID_ACCESS", access)
     db.get(AppUser, uid(db, "olga")).email = "boss@example.com"
     db.commit()
     rid, tx = deal(db), came(db, money)

@@ -1207,7 +1207,7 @@ describe("Клиенты: владелец, почта, контакт и дуб
       unmount();
       mount(api, "/admin/clients/7#dups");
       await screen.findByText("Возможный дубль");
-      expect(scroll.mock.results.map((r) => r.value)).toEqual(["dups"]);
+      await waitFor(() => expect(scroll.mock.results.map((r) => r.value)).toEqual(["dups"])); // прокрутка идет после показа
     } finally {
       Element.prototype.scrollIntoView = before;
     }

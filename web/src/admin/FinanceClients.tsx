@@ -6,7 +6,7 @@ import { Badge, EmptyState, ErrorState, LoadingBlock, PageHead, useAsync } from 
 import { SiteTags } from "../ui/SiteTags";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isSectionClosed } from "./aiKeysModel";
-import { financeText, fmtDay, fmtRub, paymentErrorText, stateText, STATUS_LABEL } from "./paymentsModel";
+import { financeText, fmtDay, fmtRub, paymentErrorText, stateText, STATUS_LABEL, upgradeText } from "./paymentsModel";
 import Receipts from "./Receipts";
 import ServicePackagePanel from "./ServicePackage";
 
@@ -33,6 +33,12 @@ export function payBadge(c: Pick<FinClient, "payment" | "commerce">): { label: s
   return { label: t.label, tone: t.tone, note: t.beyond ?? ([due && `Платеж с ${fmtDay(due)}`, got].filter(Boolean).join(". ") || undefined) };
 }
 
+/** Оплачен прежний тариф, а действует дороже или больше: сотрудник с финансами решает, просить ли доплату. */
+export function UpgradeNote({ c }: { c: Pick<FinClient, "commerce"> }) {
+  const text = upgradeText(c.commerce);
+  return text && <div><Badge tone="warn">Тариф без доплаты</Badge><div className="small muted">{text}</div></div>;
+}
+
 export function TariffLine({ c }: { c: Pick<FinClient, "plan" | "commerce"> }) {
   if (c.plan === undefined) return <span className="muted">Нет данных</span>;
   if (!c.plan) return <span className="muted">Тариф не назначен</span>;
@@ -47,7 +53,11 @@ export function TariffLine({ c }: { c: Pick<FinClient, "plan" | "commerce"> }) {
 
 /** Сначала те, с кем надо что-то сделать. Внутри группы порядок сервера. */
 const ORDER: FinanceStatus[] = ["overdue", "awaiting_payment", "expiring", "no_tariff", "unissued", "paid", "ended", "free"];
-const rank = (c: FinClient) => (c.commerce ? ORDER.indexOf(c.commerce.finance_status) : ORDER.length);
+/** Замена тарифа без доплаты стоит сразу за теми, у кого кончается оплата. */
+const rank = (c: FinClient) => {
+  const n = c.commerce ? ORDER.indexOf(c.commerce.finance_status) : ORDER.length;
+  return c.commerce?.upgrade ? Math.min(n, ORDER.indexOf("expiring") + 0.5) : n;
+};
 /** Кому предлагаем внести оплату прямо из списка; остальным она доступна в строке клиента. */
 const PAYS: FinanceStatus[] = ["overdue", "awaiting_payment", "expiring", "paid"];
 /** Статусы, при которых долг в строке читается иначе: клиент остановлен. */
@@ -77,6 +87,7 @@ function Row({ c, onChanged }: { c: FinClient; onChanged: () => void }) {
       <td data-label="Оплата">
         {pay.tone ? <Badge tone={pay.tone}>{pay.label}</Badge> : <Badge plain>{pay.label}</Badge>}
         {pay.note && <div className="small muted">{pay.note}</div>}
+        <UpgradeNote c={c} />
         {c.status && STOPPED.includes(c.status) && <div className="small muted">Аккаунт: {STATUS_LABEL[c.status].toLowerCase()}</div>}
       </td>
       <td data-label="Действие" className="fin-act">

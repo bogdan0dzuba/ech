@@ -1993,6 +1993,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       next_payment_on: next ?? (paid ? null : DEMO_TODAY),
       last_paid_on: p.last ? p.last.paid_on : null,
       paid_beyond_term_until: null,
+      ...(p.state === "paid" && params.get("mock_upgrade") === "1" ? { upgrade: { title: "Старт (демо)", price_minor: 600_000, articles_per_month: 8, new_articles_per_month: 30, changed_on: DEMO_TODAY } } : {}),
     };
   };
   /** Тариф и метка в «Финансах»: назначенный в демо пакет, иначе выдуманный. */

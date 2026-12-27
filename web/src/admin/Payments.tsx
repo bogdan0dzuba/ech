@@ -10,6 +10,7 @@ import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
 import { useSessionOptional } from "../auth/session";
 import { hasSection } from "../roles";
+import { isSiteName } from "../domain";
 import { hostOf, TariffLine, UpgradeNote } from "./FinanceClients";
 import ServicePackagePanel from "./ServicePackage";
 import { financeText, fmtDay, fmtMoney, LINK_LABEL, nextPeriodFrom, overlapping, parseRubles, payBadge, paymentErrorText, plusMonthsMinusDay, STATUS_LABEL, STATUSES } from "./paymentsModel";
@@ -319,7 +320,7 @@ function Card() {
           <h2>{hostOf(c) ?? c.name}</h2>
           {me && hasSection(me, "clients") && <Link to={`/admin/clients/${encodeURIComponent(c.id)}`}>Карточка клиента</Link>}
         </div>
-        {hostOf(c) && hostOf(c) !== c.name && <p className="muted">{c.name}</p>}
+        {hostOf(c) && !isSiteName(c.name, c.site_url) && <p className="muted">{c.name}</p>}
         <dl className="fin-facts">
           <div><dt>Тариф</dt><dd><TariffLine c={c} /> {!shown && <button type="button" className="btn sm ghost fin-edit" aria-expanded={tariff} onClick={() => (tariff ? closeTariff() : setTariff(true))}>{c.plan ? "Изменить" : "Назначить"}</button>}</dd></div>
           <div><dt>Оплата</dt><dd><PayBadge c={c} /></dd></div>

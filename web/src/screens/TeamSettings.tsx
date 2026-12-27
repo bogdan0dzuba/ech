@@ -5,6 +5,7 @@ import { ApiRequestError, type Project } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { LoadingBlock } from "../ui/kit";
 import { needed } from "../screenLoad";
+import { clientLabel } from "../domain";
 
 // Ввод кода живет в чанке админки: обычный клиент его не скачивает
 const TotpReauth = lazy(() => needed(() => import("../admin/Totp")).then((m) => ({ default: m.TotpReauth })));
@@ -51,7 +52,7 @@ export function TeamSettings({ projects, onChanged }: { projects: Project[]; onC
           <select style={{ width: "100%" }} disabled={busy} value={choice} onChange={(e) => setChoice(e.target.value)}>
             <option value="">Не предоставлять доступ</option>
             {current && !options.some((p) => p.id === current) && <option value={current} disabled>Ранее выбранный проект</option>}
-            {options.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.site_url} · {p.slug}</option>)}
+            {options.map((p) => <option key={p.id} value={p.id}>{clientLabel(p.name, p.site_url)} · {p.slug}</option>)}
           </select>
         </label>
         <div><button type="button" className="btn" disabled={busy || choice === current} onClick={() => void save()}>

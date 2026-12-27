@@ -1115,6 +1115,11 @@ export interface TeamAlertChat {
   chat_type: "private" | "group" | "supergroup" | null;
   /** Номер темы группы; null: общий чат. */
   topic: number | null;
+  /** Названия в Telegram; null: бот их еще не узнал (узнает из «Отправить проверку» и при выборе темы). */
+  chat_title: string | null;
+  topic_name: string | null;
+  /** Открывает тему в Telegram; только суперадмину. */
+  topic_url: string | null;
   linked_at: string | null;
   /** Выдан код, который еще не погашен и не истек. */
   code_pending: boolean;
@@ -1718,7 +1723,7 @@ export interface AdminClientOwner {
   registered_at?: string | null;
   last_login_at?: string | null;
 }
-/** Остановка в работе клиента: что не сделано, почему, кто действует и сколько часов. */
+/** Остановка в работе клиента: что нужно сделать (`title`), почему, кто действует и сколько часов. */
 export interface AdminClientStall {
   step: string;
   title: string;

@@ -5,8 +5,8 @@
 записывает id чата в `team_alert_chat`. `alerts.send` берет чат оттуда, а если не привязан, из окружения.
 
 Чат только личный или группа (в канал бот не отвечает, подтверждения не будет). Код выдает и чат отвязывает только
-super_admin (admin_routes). Ни токена, ни id чата в ответы API не попадает: админ видит тип чата и
-время.
+super_admin (admin_routes). Токен в ответы API не попадает, id чата есть только в ссылке на тему, ее получает
+суперадмин; админ видит тип чата, названия и время.
 """
 import hashlib
 import os
@@ -127,18 +127,53 @@ def choose_topic(db: Session, actor, raw: str, transport=None) -> None:
         db.expire_all()
         return target(db)
 
+    said: list[dict] = []
     try:
-        was, thread = report_topic.prove(db, raw, current, TEXT_TOPIC, transport)
+        was, thread = report_topic.prove(db, raw, current, TEXT_TOPIC, transport, said.append)
     except SendError as e:
         raise TopicError(e.code) from None
     _lock(db)
     row = _row(db)
     if row is None or current() != was:  # чат сменили, пока Telegram отвечал
         raise TopicError("chat_moved")
+    row.topic_name = None
     row.tg_thread_id = thread  # updated_by не трогаем: по нему сверяют, кто выдал непогашенный код
     row.updated_at = now()
+    db.flush()
+    if said:
+        remember_names(db, said[0])
     _audit(db, actor, "team_alert.topic", topic=thread is not None)
     db.commit()
+
+
+def remember_names(db: Session, message: object) -> None:
+    """Названия группы и темы из сообщения бота, которое принял Telegram: метода для имени темы в Bot API нет,
+    его несет служебное сообщение о создании темы, на которое «отвечает» первое сообщение цепочки. Сообщение не из
+    привязанного чата и темы ничего не меняет; нет названия в ответе: остается прежнее."""
+    from echo_api.notify.digest import clean
+
+    def part(source: object, key: str) -> dict:
+        value = source.get(key) if isinstance(source, dict) else None
+        return value if isinstance(value, dict) else {}
+
+    _lock(db)  # чат могли сменить или отвязать, пока Telegram отвечал
+    db.expire_all()
+    row, chat = _row(db), part(message, "chat")
+    if row is None or row.tg_chat_id is None or chat.get("id") != row.tg_chat_id:
+        return
+    title = chat.get("title")
+    if isinstance(title, str) and clean(title, 128):
+        row.chat_title = clean(title, 128)
+    assert isinstance(message, dict)
+    name = part(part(message, "reply_to_message"), "forum_topic_created").get("name")
+    if row.tg_thread_id is not None and message.get("message_thread_id") == row.tg_thread_id \
+            and isinstance(name, str) and clean(name, 128):
+        row.topic_name = clean(name, 128)
+
+
+def topic_url(to: Optional[Target]) -> Optional[str]:
+    """Ссылка, которая открывает тему в Telegram у участника группы. В ней номер группы: отдаем только суперадмину."""
+    return "https://t.me/c/%s/%d" % (to.chat.removeprefix("-100"), to.thread) if to and to.thread else None
 
 
 def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, thread: Optional[int] = None) -> bool:
@@ -155,6 +190,7 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, thread: Opti
                      .where(TeamAlertChat.name == NAME, TeamAlertChat.code_sha256 == _hash(code),
                             TeamAlertChat.code_expires_at > moment, TeamAlertChat.updated_by.in_(issuer))
                      .values(tg_chat_id=tg_chat_id, chat_type=chat_type, tg_thread_id=thread, linked_at=moment,
+                             chat_title=None, topic_name=None,
                              code_sha256=None, code_expires_at=None, updated_at=moment)
                      .returning(TeamAlertChat.updated_by)).first()
     if row is None:
@@ -179,7 +215,8 @@ def drop_blocked(db: Session, tg_chat_id: int, since) -> bool:
     rows = db.execute(update(TeamAlertChat)
                       .where(TeamAlertChat.name == NAME, TeamAlertChat.tg_chat_id == tg_chat_id,
                              TeamAlertChat.linked_at < since + timedelta(seconds=1))
-                      .values(tg_chat_id=None, chat_type=None, tg_thread_id=None, linked_at=None, updated_at=moment)
+                      .values(tg_chat_id=None, chat_type=None, tg_thread_id=None, linked_at=None, updated_at=moment,
+                              chat_title=None, topic_name=None)
                       .returning(TeamAlertChat.chat_type)).all()
     if rows:
         alert_channel.forget_after_commit(db)
@@ -219,14 +256,18 @@ def unlink_returning(db: Session, actor=None) -> tuple[bool, Optional[Target]]:
     return had, previous
 
 
-def view(db: Session, env_chat: bool) -> dict:
-    """Состояние для админки. id чата и кода здесь нет. env_chat: задан ли TELEGRAM_ALERT_CHAT_ID (запасной путь)."""
+def view(db: Session, env_chat: bool, with_url: bool = False) -> dict:
+    """Состояние для админки. Кода здесь нет, id чата только внутри ссылки на тему (with_url: суперадмину).
+    env_chat: задан ли TELEGRAM_ALERT_CHAT_ID (запасной путь)."""
     row, to = _row(db), target(db)
     moment = now()
     return {
         "linked": row is not None and row.tg_chat_id is not None,
         "chat_type": row.chat_type if row is not None else None,
         "topic": to.thread if to is not None else None,
+        "chat_title": row.chat_title if row is not None else None,
+        "topic_name": row.topic_name if to is not None and to.thread is not None and row is not None else None,
+        "topic_url": topic_url(to) if with_url else None,
         "linked_at": row.linked_at.isoformat() if row is not None and row.linked_at is not None else None,
         "code_pending": row is not None and row.code_expires_at is not None and row.code_expires_at > moment,
         "code_expires_at": row.code_expires_at.isoformat()

@@ -9,6 +9,7 @@ import { isAdminOnly, isSectionClosed } from "./aiKeysModel";
 import { fmtDay, fmtRub, payBadge, paymentErrorText, STATUS_LABEL, upgradeText } from "./paymentsModel";
 import Receipts from "./Receipts";
 import ServicePackagePanel from "./ServicePackage";
+import { isSiteName, readableSite } from "../domain";
 
 import "../styles/finance.css";
 
@@ -16,7 +17,7 @@ import "../styles/finance.css";
 
 const PAGE = 100;
 
-export const hostOf = (c: Pick<FinClient, "site_url">) => c.site_url?.replace(/^https?:\/\//, "").replace(/\/$/, "") || null;
+export const hostOf = (c: Pick<FinClient, "site_url">) => readableSite(c.site_url);
 
 /** Оплачен прежний тариф, а действует дороже или больше: сотрудник с финансами решает, просить ли доплату. */
 export function UpgradeNote({ c }: { c: Pick<FinClient, "commerce"> }) {
@@ -60,7 +61,7 @@ function Row({ c, version, onChanged, onSaved }: { c: FinClient; version: number
     <tr>
       <td className="card-title" data-label="Клиент">
         <Link to={to} className="fin-name">{host ?? c.name}</Link>
-        {host && host !== c.name && <div className="small muted">{c.name}</div>}
+        {host && !isSiteName(c.name, c.site_url) && <div className="small muted">{c.name}</div>}
         <SiteTags test={c.test} tag={c.test_tag} internal={c.internal} />
       </td>
       <td data-label="Тариф">

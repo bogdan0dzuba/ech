@@ -12,6 +12,7 @@ import { fmtDay, fmtMoney, paymentErrorText, plusMonthsMinusDay } from "./paymen
 import type { ReceiptAssigned, ReceiptClient, ReceiptItem, ReceiptLinked, ReceiptOverlap, ReceiptQueue, ReceiptsWaiting } from "./receiptTypes";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
+import { clientLabel, readableSite } from "../domain";
 
 // «Поступления без клиента» (Issue #1671): менеджер говорит, чей это платеж и какой период оплачен. Отменяет только владелец.
 
@@ -22,7 +23,7 @@ const BRIEF = 3;
 /** «Поступления» открыты: видно, чей платеж, и можно отметить оплату. */
 export const seesReceipts = (me: Me) => hasSection(me, "receipts") || hasSection(me, "finance");
 const span = (p: { period_from: string; period_to: string }) => `${fmtDay(p.period_from)} – ${fmtDay(p.period_to)}`;
-const site = (url: string | null) => (url ? url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "") : "без сайта");
+const site = (url: string | null) => readableSite(url) ?? "без сайта";
 
 function errorText(e: unknown): string {
   if (isReauth(e)) return REAUTH_TEXT;
@@ -159,13 +160,13 @@ function AssignForm({ only, item, queue, loading, onDone, onStale, refused, onRe
   return (
     <form className="stack fin-receipt-form" aria-label={`Чей это платеж: ${item.payer || "без имени"}`} onSubmit={(e) => { e.preventDefault(); void submit({ period_from: from, period_to: to }); }}>
       {only ? <>
-        {hinted && hinted.id !== only && <Banner kind="warn">Похоже, это платеж другого клиента: «{hinted.name}». Проверьте, прежде чем отмечать.</Banner>}
+        {hinted && hinted.id !== only && <Banner kind="warn">Похоже, это платеж другого клиента: {clientLabel(hinted.name, hinted.site_url, "без сайта")}. Проверьте, прежде чем отмечать.</Banner>}
         <span className="hint">{!client ? "Этому клиенту больше нельзя отметить оплату." : hinted?.id === only ? hintText(item, hinted) : !hinted && "Чей это платеж, по выписке не видно. Проверьте плательщика и назначение."}</span>
       </> : <div className="field">
         <label htmlFor={`${uid}-client`}>Клиент</label>
         <select id={`${uid}-client`} className="input" value={clientId} disabled={busy} onChange={(e) => choose(e.target.value)}>
           <option value="">Выберите клиента</option>
-          {queue.clients.map((c) => <option key={c.id} value={c.id}>{c.name} · {site(c.site_url)}</option>)}
+          {queue.clients.map((c) => <option key={c.id} value={c.id}>{clientLabel(c.name, c.site_url, "без сайта")}</option>)}
         </select>
         <span className="hint">
           {clientId && !client ? "Этого клиента больше нельзя выбрать. Укажите другого." : !start ? "Однозначного совпадения нет. Выберите клиента." : clientId !== start.id ? "Клиент выбран вручную. Проверьте период."
@@ -343,7 +344,8 @@ export default function Receipts({ brief = false, only, settled = false, version
   const queued = only ? [...own, ...d.items.filter((x) => !x.suggestion), ...d.items.filter((x) => x.suggestion && x.suggestion.client_id !== only)] : d.items;
   const few = own.length || (settled ? 0 : BRIEF);
   const items = brief || (only && !all) ? queued.filter((x, i) => i < few || x.id === open) : queued;
-  const whose = (x: ReceiptItem) => x.suggestion && (x.suggestion.client_id === only ? "Похоже, от этого клиента" : `Похоже, от «${d.clients.find((c) => c.id === x.suggestion?.client_id)?.name ?? "другого клиента"}»`);
+  const other = (x: ReceiptItem) => d.clients.filter((c) => c.id === x.suggestion?.client_id).map((c) => clientLabel(c.name, c.site_url, "без сайта"))[0];
+  const whose = (x: ReceiptItem) => x.suggestion && (x.suggestion.client_id === only ? "Похоже, от этого клиента" : `Похоже, другой клиент: ${other(x) ?? "нет в списке"}`);
   const messages = <>
     {notice && <div role="status"><Banner kind="info">{notice}</Banner></div>}
     {elsewhere}

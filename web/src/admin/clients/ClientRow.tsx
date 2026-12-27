@@ -56,7 +56,7 @@ export function ClientRow({ c, rows, stalls, about, full, onChanged, onArchived,
           {about === "activity" && <span className="small muted">в кабинете: {activityText(c.last_activity_at, c.owner?.last_login_at ?? c.last_login_at)}</span>}
         </div>
       </div>
-      <ClientTodo c={c} f={f} rows={rows}>{!stalls && oldest && <small>«{oldest.title}» стоит {stallAge(oldest.hours)}</small>}</ClientTodo>
+      <ClientTodo c={c} f={f} rows={rows}>{!stalls && oldest && <small>{oldest.title}: {oldest.who === "client" ? "ждем" : "стоит"} {stallAge(oldest.hours)}</small>}</ClientTodo>
       {site ? <><VisitsFact site={site} closed={!mine} /><PlanFact project={project} site={site} name={name} rows={rows} /></> : <><span /><span /></>}
       <div className="site-fact cl-lead"><span>Ведет: </span>{f.lead}{mine?.role === "member" && !ours && <small>Вы участник</small>}</div>
       <div className="cl-go">

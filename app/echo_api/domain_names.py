@@ -40,6 +40,25 @@ def display_domain(domain) -> str:
         return ascii_form
 
 
+_ADDRESS = re.compile(
+    r"(?:https?://)?(?:www\.(?=[^\s/]+\.))?([^\s/?#:@]+\.[^\W\d_][\w-]+)((?:/[^\s?#]*)?)", re.IGNORECASE)
+
+
+def plain_name(name: str) -> str:
+    """Название, записанное адресом сайта, для показа: без протокола, «www.» и косой черты в конце, punycode
+    буквами. Обычное название («Кухни на заказ», «ООО Ромашка») не меняется."""
+    found = _ADDRESS.fullmatch(name.strip())
+    if not found:
+        return name
+    host, path = found.group(1), found.group(2).rstrip("/")
+    if "xn--" in host.lower():
+        try:
+            host = display_domain(host)
+        except ValueError:
+            pass
+    return host + path
+
+
 def name_forms(domain) -> list[str]:
     """Обе записи домена: punycode и кириллическая (или иная национальная); модель может написать любую."""
     return sorted({ascii_domain(domain), display_domain(domain)})

@@ -1385,6 +1385,7 @@ describe("Клиенты: отборы одного списка", () => {
     const listClients = vi.fn().mockResolvedValue(list([]));
     const { unmount } = open("/admin/clients?tab=stalls", { listClients });
     expect(await screen.findByText("По клиентам ничего не стоит.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Выбрать группу и тему" })).toBeNull(); // чат выбирает только владелец
     unmount();
     open("/admin/clients?tab=sites", { listClients });
     expect(await screen.findByText("Сайтов, которые ведете вы, пока нет.")).toBeTruthy();
@@ -1581,7 +1582,7 @@ describe("Клиенты: отборы одного списка", () => {
     open("/admin/clients", { me: vi.fn().mockResolvedValue(boss), listClients: vi.fn().mockResolvedValue(list(rows)) });
     const row = await more("a.ru");
     expect(row.getByText(/^Яндекс: /).tagName).toBe("SPAN");
-    expect(row.getByText("«Давняя» стоит 4 дн.")).toBeTruthy();
+    expect(row.getByText("Давняя: стоит 4 дн.")).toBeTruthy();
     expect(row.getByRole("button", { name: "Передать сотруднику a.ru" })).toBeTruthy();
     expect((await more("moved.example")).queryByRole("button", { name: /Передать сотруднику/ })).toBeNull();
   });
@@ -1636,13 +1637,15 @@ describe("Клиенты: отборы одного списка", () => {
     const stalls = [{ step: "x", title: "Статьи выходят на сайте", text: "", who: "client", since: null, hours: 96 }];
     const listClients = vi.fn().mockResolvedValue(list([item("1", { stalls })], { counts: { ...counts, views } }));
     const { unmount } = open("/admin/clients", { listClients });
-    expect((await line("a.ru")).getByText("«Статьи выходят на сайте» стоит 4 дн.")).toBeTruthy();
+    expect((await line("a.ru")).getByText("Статьи выходят на сайте: ждем 4 дн.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Тесты/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Ждем клиента 2" }));
     expect(await screen.findByRole("list", { name: "Что стоит: a.ru" })).toBeTruthy();
     expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ view: "wait", sort: "waiting", dir: "asc" }));
     unmount();
     open("/admin/clients", { listClients, me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Ждем клиента 2" }));
+    expect((await screen.findByRole("link", { name: "Выбрать группу и тему" })).getAttribute("href")).toBe("/admin/telegram-bot");
     fireEvent.click(await screen.findByRole("button", { name: "Тесты 1" }));
     await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ view: "tests", sort: "created" })));
   });

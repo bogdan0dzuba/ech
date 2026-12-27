@@ -1791,10 +1791,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   /** Что стоит у клиентов: самое давнее первым. */
   const DEMO_STALLS: Record<string, AdminClientStall[]> = {
     c3: [
-      { step: "published", title: "Статьи выходят на сайте", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 },
-      { step: "topics", title: "Темы статей выбраны", text: "Подберите темы статей.", who: "team", hours: 30 },
+      { step: "published", title: "Согласовать статью", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 },
+      { step: "topics", title: "Подготовить стратегию", text: "Подберите темы статей.", who: "team", hours: 30 },
     ],
-    c2: [{ step: "strategy", title: "Стратегия согласована", text: "Стратегия ждет ответа клиента.", who: "client", hours: 20 }],
+    c2: [{ step: "strategy", title: "Собрать стратегию в кабинете", text: "Стратегия ждет ответа клиента.", who: "client", hours: 20 }],
   };
   const demoStaff: StaffName[] = [{ id: "demo", name: "Вы (демо)" }, ...Object.entries(DEMO_STAFF).filter(([id]) => id !== "demo").map(([id, name]) => ({ id, name }))];
   const demoReferrers: Record<string, StaffName> = {};
@@ -5357,6 +5357,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         linked,
         chat_type: linked ? "supergroup" : null,
         topic: linked ? (t.topic ?? null) : null,
+        chat_title: linked ? "Echo AI, команда" : null,
+        topic_name: linked && t.topic ? "Отчеты ботов" : null,
+        topic_url: linked && t.topic ? `https://t.me/c/1234567890/${t.topic}` : null,
         linked_at: t.linked_at,
         code_pending: t.polls !== null && !linked,
         code_expires_at: t.polls !== null && !linked ? new Date(Date.now() + 25 * 60_000).toISOString() : null,

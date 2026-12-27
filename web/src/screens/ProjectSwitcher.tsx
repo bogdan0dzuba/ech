@@ -6,7 +6,7 @@ import { hasSection } from "../roles";
 import { SiteTags } from "../ui/SiteTags";
 import { toast } from "../ui/kit";
 import type { Me, Project } from "../api/types";
-import { readableSite } from "../domain";
+import { isSiteName, readableSite } from "../domain";
 import { useTrackMoves, watchMoves } from "./lastMove";
 import { sectionFor } from "./siteNext";
 import { emptyOwn, SEARCH_FROM, siteGroups, siteLead, siteMatches, type SiteOrder } from "./siteSearch";
@@ -155,7 +155,7 @@ export function ProjectSwitcher() {
     // сотруднику клиент подписан всегда; остальным имя проекта нужно только там, где без него два пункта не различить или сайта нет
     const twins = projects.filter((x) => domain(x) === site).length > 1;
     const extra = [
-      !site ? "сайт не указан" : twins || (staff && p.name !== site) ? p.name : "",
+      !site ? "сайт не указан" : twins || (staff && !isSiteName(p.name, p.site_url)) ? p.name : "",
       p.lead || staff ? "" : p.team_shared ? "наш сайт" : p.role === "member" ? "вы участник" : "",
     ].filter(Boolean).join(" · ");
     return (

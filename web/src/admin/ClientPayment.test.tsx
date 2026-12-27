@@ -58,9 +58,9 @@ it("чужой платеж стоит последним, подписан и �
   const box = await pay();
   fireEvent.click(await box.findByRole("button", { name: "Другие платежи: 2" }));
   expect(box.getAllByRole("listitem").map((x) => /ООО (\S+),/.exec(x.textContent!)![1])).toEqual(["Мой", "А", "Сад"]);
-  expect(box.getByText("Похоже, от «Сад»")).toBeTruthy();
+  expect(box.getByText(/^Похоже, другой клиент: .*Сад/)).toBeTruthy();
   fireEvent.click(box.getByRole("button", { name: /ООО Сад/ }));
-  expect(box.getByText(/платеж другого клиента: «Сад»/)).toBeTruthy();
+  expect(box.getByText(/платеж другого клиента: .*Сад/)).toBeTruthy();
   fireEvent.click(box.getByRole("button", { name: "Отмена" }));
   fireEvent.click(box.getByRole("button", { name: /ООО А/ }));
   expect(box.getByText(/по выписке не видно/)).toBeTruthy();

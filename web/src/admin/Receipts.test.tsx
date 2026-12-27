@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
+import { createHttpApi } from "../api/client";
 import { ApiRequestError, type Api, type Me } from "../api/types";
 import { RequireAuth, SessionProvider } from "../auth/session";
 import AdminApp from "./AdminApp";
@@ -111,8 +112,29 @@ describe("Поступления без клиента", () => {
     expect(assign).toHaveBeenLastCalledWith("a", { client_id: "c1", terms: "t1", period_from: "2026-12-05", period_to: "2027-01-04", payment_id: "p9" });
   });
 
+  it("весь путь через настоящий разбор ответа: номер записи из отказа уходит обратно, без номера связывать не предлагаем", async () => {
+    const same = { period_from: "2026-12-01", period_to: "2026-12-31", same_money: true };
+    const answers = [[409, { error: "same_money_entered", overlaps: [{ ...same, payment_id: "p9" }] }], [409, { error: "payment_changed" }], [409, { error: "same_money_entered", overlaps: [same] }]] as const;
+    const sent: unknown[] = [];
+    const http = createHttpApi("https://api.test", (async (_: string, init: RequestInit) => {
+      const [status, body] = answers[sent.length];
+      sent.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch);
+    await open(me(["receipts"]), { assignReceipt: http.assignReceipt });
+    await start("a");
+    await userEvent.click(submit());
+    await userEvent.click(await screen.findByRole("button", { name: "Это та же оплата, связать" }));
+    expect(sent[1]).toEqual({ client_id: "c1", terms: "t1", period_from: same.period_from, period_to: same.period_to, payment_id: "p9" });
+    expect(await screen.findByText(/Записи об оплате, с которой вы связывали/)).toBeTruthy();
+    await start("a");
+    await userEvent.click(submit());
+    expect(await screen.findByText(/Такую же сумму уже внесли вручную/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Это та же оплата, связать" })).toBeNull();
+  });
+
   it("такую же сумму внесли вручную за другой период: связать или явно отметить отдельно", async () => {
-    const overlaps = [{ period_from: "2026-11-01", period_to: "2026-11-30", same_money: true }];
+    const overlaps = [{ period_from: "2026-11-01", period_to: "2026-11-30", same_money: true, payment_id: "p9" }];
     const assign = vi.fn().mockRejectedValueOnce(new ApiRequestError("same_money_entered", 409, { overlaps })).mockResolvedValue(done);
     await open(me(["receipts"]), { assignReceipt: assign });
     await start("a");

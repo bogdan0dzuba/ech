@@ -532,3 +532,23 @@ def test_sale_history_ends_with_the_client(olga, db):
     assert add(olga, db, sale=sale_part(olga, rid)).status_code == 201
     kinds = db.scalars(select(SalesEvent.kind).where(SalesEvent.report_id == rid).order_by(SalesEvent.id)).all()
     assert kinds[-2:] == ["link", "finish"]
+
+
+@pytest.mark.parametrize("change", [{"price_minor": PRICE * 2}, {"price_minor": None}, {"articles_per_month": 2},
+                                    {"term_months": 1}])
+def test_tariff_changed_while_the_form_was_open(olga, db, plan, money, change):
+    """Финальная проверка Codex 27.12: в форме стояла прежняя цена, а записались новые условия с прежней оплатой."""
+    tx = came(db, money)
+    seen = {"articles_per_month": 10, "term_months": 3, "price_minor": PRICE}
+    for key, value in change.items():
+        setattr(plan, key, value)
+    db.commit()
+    before = footprint(db)
+    body = {"plan": {"plan_id": str(plan.id), "seen": seen}, "receipt": {"id": tx, "months": 1}}
+    r = add(olga, db, **body)
+    assert (r.status_code, r.json()) == (409, {"error": "plan_changed"})
+    assert footprint(db) == before and db.get(FinTransaction, uuid.UUID(tx)).client_id is None
+    body["plan"]["seen"] = seen | change
+    assert add(olga, db, **body).status_code == 201
+    pkg = db.scalars(select(ServicePackage)).one()
+    assert {k: getattr(pkg, k) for k in seen} == seen | change

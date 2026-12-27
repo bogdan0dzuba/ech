@@ -388,6 +388,25 @@ def test_plan_errors(boss, db):
     assert db.scalar(select(AccessGrant.id).where(AccessGrant.kind == "client_invite")) is None
 
 
+@pytest.mark.parametrize("path", ["", "/prepare"])
+def test_tariff_changed_while_the_form_was_open(boss, box, db, monkeypatch, path):
+    """Цена приглашения и карточки берется из тарифа: если его поправили, пока форма открыта, человек это увидит."""
+    if path:
+        monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    p = plan(db)
+    seen = {"articles_per_month": p.articles_per_month, "term_months": p.term_months, "price_minor": p.price_minor}
+    p.price_minor = 777_000
+    db.commit()
+    body = {"email": "shop@mail.ru", "company": "Ромашка", "plan_id": str(p.id), "seen": seen,
+            **({"start_on": sp.today().isoformat()} if path else {})}
+    r = boss.post(URL + path, headers=H, json=body)
+    assert (r.status_code, r.json()) == (409, {"error": "plan_changed"}) and box.sent == []
+    assert db.scalar(select(AccessGrant.id).where(AccessGrant.kind == "client_invite")) is None
+    assert db.scalar(select(ServicePackage.id)) is None
+    body["seen"] = seen | {"price_minor": 777_000}
+    assert boss.post(URL + path, headers=H, json=body).status_code == 201
+
+
 def test_other_grant_kinds_cannot_carry_client_fields(db):
     from sqlalchemy.exc import IntegrityError
 

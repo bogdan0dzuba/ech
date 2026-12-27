@@ -1334,6 +1334,7 @@ export interface ClientInviteList {
 }
 export interface ClientInviteInput {
   prepared_client_id?: string;
+  seen?: SeenTerms;
   email: string;
   company?: string;
   site_url?: string;
@@ -5081,7 +5082,7 @@ export interface Api {
   cancelAdminInvite(inviteId: string): Promise<void>;
   /** Приглашения клиентов (раздел «Клиенты», миграция 0083). */
   listClientInvites(): Promise<ClientInviteList>;
-  prepareClient(input: { email: string; company: string; plan_id: string; price_minor?: number; months?: number; start_on: string }): Promise<PreparedClient>;
+  prepareClient(input: { email: string; company: string; plan_id: string; seen?: SeenTerms; price_minor?: number; months?: number; start_on: string }): Promise<PreparedClient>;
   createClientInvite(input: ClientInviteInput): Promise<ClientInvite>;
   resendClientInvite(inviteId: string): Promise<ClientInvite>;
   cancelClientInvite(inviteId: string): Promise<void>;
@@ -5147,6 +5148,9 @@ export interface ServicePlan {
   price_minor: number | null;
   active: boolean;
 }
+
+/** Условия тарифа с экрана: сервер сверяет их со справочником. */
+export type SeenTerms = Pick<ServicePlan, "articles_per_month" | "term_months" | "price_minor">;
 
 export type PackageKind = "paid" | "trial" | "free";
 

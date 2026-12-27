@@ -17,6 +17,8 @@ const inv = (over: Record<string, unknown> = {}): ClientInvite => normalizeClien
 const list = (items: ClientInvite[], over: Record<string, unknown> = {}) =>
   normalizeClientInviteList({ items, can_set_plan: true, plans: [{ id: "p1", title: "Старт", articles_per_month: 4, term_months: 3 }], ttl_days: 14, ...over });
 
+const seen = { articles_per_month: 4, term_months: 3, price_minor: null };
+
 function mount(over: Record<string, unknown> = {}) {
   const api = {
     prepareClient: vi.fn().mockResolvedValue({ id: "c1", name: "Компания", slug: "c-test" }),
@@ -72,7 +74,7 @@ describe("Пригласить клиента (админка)", () => {
     await userEvent.selectOptions(screen.getByLabelText("Платный тариф"), "p1");
     await userEvent.type(screen.getByLabelText("Дата начала тарифа"), "2026-12-20");
     await userEvent.click(screen.getByRole("button", { name: "Создать карточку без доступа" }));
-    expect(api.prepareClient).toHaveBeenCalledWith(expect.objectContaining({ email: "new@mail.ru", company: "Компания", plan_id: "p1", start_on: "2026-12-20" }));
+    expect(api.prepareClient).toHaveBeenCalledWith(expect.objectContaining({ email: "new@mail.ru", company: "Компания", plan_id: "p1", seen, start_on: "2026-12-20" }));
     expect((await screen.findByRole("link", { name: "Внести оплату" })).getAttribute("href")).toBe("/admin/finance/payments/c1?from=invite");
     expect(api.createClientInvite).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Пригласить без сайта" }));
@@ -106,8 +108,85 @@ describe("Пригласить клиента (админка)", () => {
     await userEvent.type(screen.getByLabelText("Электронная почта клиента"), " new@mail.ru ");
     await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "p1");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
-    expect(api.createClientInvite).toHaveBeenCalledWith({ email: "new@mail.ru", plan_id: "p1", kind: "paid", start_mode: "signup" });
+    expect(api.createClientInvite).toHaveBeenCalledWith({ email: "new@mail.ru", plan_id: "p1", seen, kind: "paid", start_mode: "signup" });
     expect(await screen.findByText(/Приглашение для new@mail.ru создано\. Письмо принято/)).toBeTruthy();
+  });
+
+  it.each(["приглашение", "карточка для оплаты"])("%s: тариф поправили, пока форма открыта, список перечитан и повтор уходит с новыми условиями", async (which) => {
+    const paid_only = which !== "приглашение", old = { id: "p1", title: "Старт", articles_per_month: 4, term_months: 3, price_minor: 100_000 };
+    const listClientInvites = vi.fn().mockResolvedValueOnce(list([], { paid_only, plans: [old] })).mockResolvedValue(list([], { paid_only, plans: [{ ...old, price_minor: 200_000 }] }));
+    const refuse = () => vi.fn().mockRejectedValue(new ApiRequestError("plan_changed", 409));
+    const api = mount({ listClientInvites, createClientInvite: refuse(), prepareClient: refuse() });
+    if (paid_only) {
+      await userEvent.click(await screen.findByText("Создать карточку для оплаты"));
+      await userEvent.type(screen.getByLabelText("Почта нового клиента"), "new@mail.ru");
+      await userEvent.type(screen.getByLabelText("Компания"), "Компания");
+      await userEvent.selectOptions(screen.getByLabelText("Платный тариф"), "p1");
+      await userEvent.type(screen.getByLabelText("Дата начала тарифа"), "2026-12-20");
+    } else {
+      await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
+      await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
+      await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "p1");
+    }
+    const send = () => userEvent.click(screen.getByRole("button", { name: paid_only ? "Создать карточку без доступа" : "Отправить приглашение" }));
+    await send();
+    expect(await screen.findByText(/тариф поменяли\. Ничего не сохранено/)).toBeTruthy();
+    await vi.waitFor(() => expect((screen.getByLabelText("Цена в месяц, ₽") as HTMLInputElement).placeholder).toMatch(/2.?000/));
+    await send();
+    const calls = (paid_only ? api.prepareClient : api.createClientInvite).mock.calls;
+    expect(calls.map((c: { seen: object }[]) => c[0].seen)).toEqual([100_000, 200_000].map((price_minor) => ({ ...seen, price_minor })));
+  });
+
+  it("тариф ушел в архив, пока форма открыта: он назван в поле и не отправляется, пока не выберут заново", async () => {
+    const listClientInvites = vi.fn().mockResolvedValueOnce(list([])).mockResolvedValue(list([], { plans: [] }));
+    const createClientInvite = vi.fn().mockRejectedValueOnce(new ApiRequestError("plan_changed", 409)).mockResolvedValue(inv());
+    const api = mount({ listClientInvites, createClientInvite });
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
+    await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "p1");
+    const send = () => userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    await send();
+    expect(await screen.findByRole("option", { name: "Тариф убрали, выберите другой", selected: true })).toBeTruthy();
+    await send();
+    expect(screen.getByRole("alert").textContent).toMatch(/больше нет в списке/);
+    expect(api.createClientInvite).toHaveBeenCalledTimes(1);
+    await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "");
+    await send();
+    expect(api.createClientInvite).toHaveBeenLastCalledWith({ email: "new@mail.ru" });
+  });
+
+  it("карточка для оплаты: тариф ушел в архив, поле говорит об этом, кнопка выключена", async () => {
+    const listClientInvites = vi.fn().mockResolvedValueOnce(list([], { paid_only: true })).mockResolvedValue(list([], { paid_only: true, plans: [] }));
+    mount({ listClientInvites, prepareClient: vi.fn().mockRejectedValue(new ApiRequestError("plan_changed", 409)) });
+    await userEvent.click(await screen.findByText("Создать карточку для оплаты"));
+    await userEvent.type(screen.getByLabelText("Почта нового клиента"), "new@mail.ru");
+    await userEvent.type(screen.getByLabelText("Компания"), "Компания");
+    await userEvent.selectOptions(screen.getByLabelText("Платный тариф"), "p1");
+    await userEvent.type(screen.getByLabelText("Дата начала тарифа"), "2026-12-20");
+    const button = screen.getByRole("button", { name: "Создать карточку без доступа" }) as HTMLButtonElement;
+    await userEvent.click(button);
+    expect(await screen.findByRole("option", { name: "Тариф убрали, выберите другой", selected: true })).toBeTruthy();
+    expect(button.disabled).toBe(true);
+  });
+
+  it("режим оплаты включили при открытой форме: скрытые компания и тариф не уходят; карточки нет в списке, ее просят выбрать", async () => {
+    const prepared = [{ id: "c1", name: "Одна", slug: "one" }], paid = (cards: typeof prepared) => list([], { paid_only: true, prepared: cards } as never);
+    const listClientInvites = vi.fn().mockResolvedValueOnce(list([])).mockResolvedValueOnce(paid(prepared)).mockResolvedValue(paid([]));
+    const createClientInvite = vi.fn().mockRejectedValue(new ApiRequestError("prepared_client_required", 409));
+    const api = mount({ listClientInvites, createClientInvite });
+    await userEvent.click(await screen.findByRole("button", { name: "Пригласить без сайта" }));
+    await userEvent.type(screen.getByLabelText("Электронная почта клиента"), "new@mail.ru");
+    await userEvent.type(screen.getByLabelText("Компания (необязательно)"), "Ромашка");
+    await userEvent.selectOptions(screen.getByLabelText("Тариф (необязательно)"), "p1");
+    const send = () => userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
+    await send();
+    await userEvent.selectOptions(await screen.findByLabelText("Карточка клиента"), "c1");
+    await send();
+    expect(api.createClientInvite).toHaveBeenLastCalledWith({ email: "new@mail.ru", prepared_client_id: "c1" });
+    expect(await screen.findByText(/Нет свободных карточек/)).toBeTruthy();
+    await send();
+    expect(screen.getByRole("alert").textContent).toBe("Выберите карточку клиента.");
+    expect(api.createClientInvite).toHaveBeenCalledTimes(2);
   });
 
   it("контакт, комментарий, пробный период и начало после активации (решение 945, п. 7)", async () => {
@@ -125,7 +204,7 @@ describe("Пригласить клиента (админка)", () => {
     expect(screen.getByText(/В карточке клиента появится «Тариф ждет активации»/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
     expect(api.createClientInvite).toHaveBeenCalledWith({
-      email: "new@mail.ru", contact_name: "Анна", contact_phone: "+7 999 123-45-67", note: "с вебинара", plan_id: "p1", kind: "trial",
+      email: "new@mail.ru", contact_name: "Анна", contact_phone: "+7 999 123-45-67", note: "с вебинара", plan_id: "p1", seen, kind: "trial",
       trial_days: 10, start_mode: "admin",
     });
   });
@@ -144,7 +223,7 @@ describe("Пригласить клиента (админка)", () => {
     await userEvent.type(screen.getByLabelText("Дата начала"), "2027-01-10");
     await userEvent.click(screen.getByRole("button", { name: "Отправить приглашение" }));
     expect(api.createClientInvite).toHaveBeenCalledWith({
-      email: "new@mail.ru", plan_id: "p1", kind: "paid", price_minor: 1_230_000, months: 6, start_mode: "date", start_on: "2027-01-10",
+      email: "new@mail.ru", plan_id: "p1", seen, kind: "paid", price_minor: 1_230_000, months: 6, start_mode: "date", start_on: "2027-01-10",
     });
   });
 

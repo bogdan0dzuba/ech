@@ -380,6 +380,7 @@ describe("Клиенты: добавить клиента", () => {
   const listClients = vi.fn().mockResolvedValue(list([item("1")]));
   const seller = { ...helper, admin_sections: ["clients", "service_packages", "receipts", "leads"] };
   const plans = [{ id: "p1", title: "Старт", articles_per_month: 8, term_months: 3, price_minor: 1_500_000, active: true }];
+  const seen = { articles_per_month: 8, term_months: 3, price_minor: 1_500_000 };
   const receipts = [{ id: "r1", day: "2026-12-26", amount_minor: 4_500_000, currency: "RUB", payer: "ООО Сад", purpose: "По счету 7" }];
   const staff = [{ id: "u", name: "Дарина" }, { id: "v", name: "Валерий" }];
   const sale = { id: "s1", host: "окна.рф", lead_at: "2026-12-20T10:00:00Z", revision: "7", owner_id: "v" };
@@ -429,7 +430,7 @@ describe("Клиенты: добавить клиента", () => {
     await type("Оплачено месяцев", "3");
     expect(screen.queryByText(/По тарифу за этот срок/)).toBeNull();
     send();
-    await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "new.example", lead_id: "u", invite: false, plan: { plan_id: "p1", kind: "paid" }, receipt: { id: "r1", months: 3 } }));
+    await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "new.example", lead_id: "u", invite: false, plan: { plan_id: "p1", kind: "paid", seen }, receipt: { id: "r1", months: 3 } }));
   });
 
   it("все поля уходят как введены: приглашение, кто привел, контакт, пробный период, своя цена", async () => {
@@ -443,7 +444,7 @@ describe("Клиенты: добавить клиента", () => {
     for (const [label, v] of [["Почта клиента (необязательно)", "shop@mail.example"], ["Компания (необязательно)", "Сад"], ["Кто ведет", "v"], ["Имя контактного лица", "Анна"], ["Телефон", "+7 900 000-00-00"], ["Кто привел", "u"], ["Тариф", "p1"], ["Своя цена в месяц, ₽", "12 300,50"]]) await type(label, v);
     send();
     const common = { site: "new.example", company: "Сад", lead_id: "v", referred_by: "u", contact_name: "Анна", contact_email: "shop@mail.example", contact_phone: "+7 900 000-00-00", invite: true };
-    await waitFor(() => expect(addClient).toHaveBeenLastCalledWith({ ...common, plan: { plan_id: "p1", kind: "paid", price_minor: 1_230_050 } }));
+    await waitFor(() => expect(addClient).toHaveBeenLastCalledWith({ ...common, plan: { plan_id: "p1", kind: "paid", seen, price_minor: 1_230_050 } }));
   });
 
   it("неверные цена, срок и платеж без платного тарифа до сервера не доходят", async () => {
@@ -475,7 +476,7 @@ describe("Клиенты: добавить клиента", () => {
     await type("Условия", "trial");
     await type("Дней пробного периода", "7");
     send();
-    await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "new.example", lead_id: "u", invite: false, plan: { plan_id: "p1", kind: "trial", trial_days: 7 } }));
+    await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "new.example", lead_id: "u", invite: false, plan: { plan_id: "p1", kind: "trial", seen, trial_days: 7 } }));
   });
 
   it("сумму сверяем только с платным тарифом и только в рублях; создать тариф предлагаем тому, кто вправе", async () => {
@@ -513,6 +514,47 @@ describe("Клиенты: добавить клиента", () => {
     send();
     await waitFor(() => expect(addClient.mock.lastCall![0].receipt).toEqual({ id: "r1", months: 1, confirm_other_project: true }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/admin/clients/n"));
+  });
+
+  it("тариф поправили, пока форма открыта: сервер отказал, видны новые условия и расхождение, повтор уходит с ними", async () => {
+    const now = [{ ...plans[0], articles_per_month: 2, price_minor: 3_000_000 }];
+    const getClientForm = vi.fn().mockResolvedValueOnce({ me: "u", signup_closed: false, staff, plans, receipts }).mockResolvedValue({ me: "u", signup_closed: false, staff, plans: now, receipts });
+    const addClient = vi.fn().mockRejectedValueOnce(new ApiRequestError("plan_changed", 409)).mockResolvedValue(added);
+    mount({ listClients, getClientForm, addClient, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&receipt=r1");
+    await type("Адрес сайта", "new.example");
+    await type("Оплачено месяцев", "3");
+    expect(screen.getByText("8 статей в месяц, срок 3 мес.")).toBeTruthy();
+    expect(screen.queryByText(/По тарифу за этот срок/)).toBeNull();
+    send();
+    expect((await screen.findByRole("alert")).textContent).toContain("тариф поменяли");
+    expect(await screen.findByText("2 статьи в месяц, срок 3 мес.")).toBeTruthy();
+    expect(screen.getByText(/По тарифу за этот срок/)).toBeTruthy();
+    send();
+    await waitFor(() => expect(addClient).toHaveBeenCalledTimes(2));
+    expect(addClient.mock.calls.map(([b]) => b.plan.seen)).toEqual([seen, { ...seen, articles_per_month: 2, price_minor: 3_000_000 }]);
+  });
+
+  it("сотрудника убрали из списка: прежний выбор назван недоступным и не уходит, пока его не сменят", async () => {
+    const left = [staff[0]];
+    const getClientForm = vi.fn().mockResolvedValueOnce({ me: "u", signup_closed: false, staff }).mockResolvedValue({ me: "u", signup_closed: false, staff: left });
+    const addClient = vi.fn().mockRejectedValueOnce(new ApiRequestError("referrer_unavailable", 409)).mockResolvedValue(added);
+    mount({ listClients, getClientForm, addClient }, "/admin/clients?add=1");
+    await type("Адрес сайта", "new.example");
+    await type("Кто ведет", "v");
+    await type("Кто привел", "v");
+    const shown = (label: string) => (screen.getByLabelText(label) as HTMLSelectElement).selectedOptions[0].textContent;
+    send();
+    await waitFor(() => expect(shown("Кто привел")).toBe("Сотрудника нет в списке, выберите другого"));
+    expect(shown("Кто ведет")).toBe("Выберите сотрудника");
+    send();
+    expect((await screen.findByRole("alert")).textContent).toContain("Выберите, кто ведет клиента");
+    await type("Кто ведет", "u");
+    send();
+    expect((await screen.findByRole("alert")).textContent).toContain("который привел клиента, больше нет в списке");
+    expect(addClient).toHaveBeenCalledTimes(1);
+    await type("Кто привел", "");
+    send();
+    await waitFor(() => expect(addClient).toHaveBeenLastCalledWith({ site: "new.example", lead_id: "u", invite: false }));
   });
 
   it("после отказа данные свежие: снятый тариф и занятый платеж молча не пропадают, заявка уходит с новой версией", async () => {

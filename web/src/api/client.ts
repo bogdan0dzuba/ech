@@ -4034,7 +4034,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
         if (typeof j.client_id === "string") data.client_id = j.client_id;
         if (typeof j.code === "string" && /^[a-z0-9_]{1,40}$/.test(j.code)) data.detail = j.code;
         if (Array.isArray(j.overlaps)) data.overlaps = j.overlaps.filter(isRec).filter((x) => isoDay(x.period_from) && isoDay(x.period_to))
-          .map((x) => ({ period_from: String(x.period_from), period_to: String(x.period_to), same_money: x.same_money === true }));
+          .map((x) => ({ period_from: String(x.period_from), period_to: String(x.period_to), same_money: x.same_money === true,
+            ...(typeof x.payment_id === "string" ? { payment_id: x.payment_id } : {}) }));
         if (typeof j.shape === "string") data.shape = j.shape.slice(0, 1500);
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
         if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));

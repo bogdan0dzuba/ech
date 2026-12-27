@@ -493,6 +493,20 @@ describe("«Продажи»: заявка вручную и настройки"
     await waitFor(() => expect(getSales).toHaveBeenCalledTimes(2));
   });
 
+  it("«В заявки» из аудита: форма открыта с сайтом, адрес чистый, без набранного текста уход не спрашивает", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const router = open({ getSales: vi.fn().mockResolvedValue(index([lead("b")])) }, "/admin/leads?add=shop.example");
+    await waitFor(() => expect(field("Сайт").value).toBe("shop.example"));
+    expect(router.state.location.search).toBe("");
+    type("Телефон или @имя в Telegram", "@demo_name");
+    fireEvent.click(screen.getByText("Меню: клиенты"));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    type("Телефон или @имя в Telegram", "");
+    fireEvent.click(screen.getByText("Меню: клиенты"));
+    expect(await screen.findByText("Другой экран")).toBeTruthy();
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
   it("такая заявка уже есть: форма цела, «Найти» ищет ее по сайту", async () => {
     const getSales = vi.fn().mockResolvedValue(index([lead("b")]));
     open({ getSales, addLead: vi.fn().mockRejectedValue(changed("lead_exists")) });

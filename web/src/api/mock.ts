@@ -450,7 +450,7 @@ const SECTION_CATALOG: AdminSection[] = [
   { key: "receipts", label: "Поступления", hint: "Приходы на счет Echo AI без клиента: указать, чей платеж, и отметить оплаченный период. Видны плательщик, назначение и все клиенты: сайт, первый неоплаченный день, при совпадении периодов даты прежних оплат. Расходов, остатка и прибыли нет", default_for_admin: false, grantable: true },
   { key: "api", label: "API и интеграции", hint: "Ключи и подключения внешних сервисов компании", default_for_admin: false, grantable: true },
   { key: "audit", label: "Журнал действий", hint: "Кто что менял в админке", default_for_admin: false, grantable: true },
-  { key: "leads", label: "Заявки аудита", hint: "Контакты бесплатного аудита: показ, статус, удаление", default_for_admin: false, grantable: true },
+  { key: "leads", label: "Продажи", hint: "Заявки: контакт, результат разговора, заметки, предложение, удаление", default_for_admin: false, grantable: true },
   { key: "settings", label: "Настройки платформы", hint: "Общие настройки кабинета", default_for_admin: false, grantable: true },
   { key: "team", label: "Команда", hint: "Люди, роли, доступы и регистрация: только суперадмин", default_for_admin: false, grantable: false },
 ];
@@ -1736,7 +1736,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       { key: "consent_text", text: "Текст согласия и политика утверждены юристом, версия равна consent.version сайта" },
       { key: "operator", text: "Уведомление РКН подано, реквизиты оператора опубликованы на сайте" },
       { key: "caddy_log", text: "Журнал ошибок Caddy не содержит ключ отчета (проверено на сервере)" },
-      { key: "revocation", text: "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву (экран «Заявки аудита»)" },
+      { key: "revocation", text: "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву («Продажи», «Настройки и отзыв согласия»)" },
     ],
     counts: leadCounts(),
     fresh_until: freshUntil(),

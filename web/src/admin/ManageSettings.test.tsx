@@ -71,4 +71,15 @@ describe("«Настройки» управления (Issue #1671)", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Аудит для продаж" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "← Продажи" })).toBeNull();
   });
+
+  it("«В заявки» у готового отчета видит только тот, кому открыты «Продажи»", async () => {
+    const report = { id: "r", domain: "shop.example", status: "done", site_status: "ok", by: null, created_at: "2026-12-24T15:00:00Z", checked_at: null, pages_checked: null, pages_total: null, error: null, pdf: true };
+    const audit = { listSiteAudits: vi.fn().mockResolvedValue([report]) };
+    draw(me("admin", ["clients"]), "/admin/site-audit", audit);
+    await screen.findByRole("button", { name: "Скачать PDF: shop.example" });
+    expect(screen.queryByRole("link", { name: "В заявки: shop.example" })).toBeNull();
+    cleanup();
+    draw(me("admin", ["clients", "leads"]), "/admin/site-audit", audit);
+    expect((await screen.findByRole("link", { name: "В заявки: shop.example" })).getAttribute("href")).toBe("/admin/leads?add=shop.example");
+  });
 });

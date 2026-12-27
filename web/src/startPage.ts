@@ -25,7 +25,7 @@ const ITEMS: Item[] = [
   { key: "finance", label: "Финансы", to: "/admin/finance/view", section: "finance" },
   { key: "profit", label: "Прибыль по клиентам", to: "/admin/finance/view", section: "finance_view", unless: "finance" },
   { key: "receipts", label: "Поступления", to: "/admin/finance/receipts", section: "receipts", unless: "finance" },
-  { key: "leads", label: "Заявки аудита", to: "/admin/leads", section: "leads" },
+  { key: "leads", label: "Продажи", to: "/admin/leads", section: "leads" },
   { key: "tariffs", label: "Тарифы", to: "/admin/finance/tariffs", section: "tariffs", unless: "finance" },
   { key: "bank", label: "Движение по счету", to: "/admin/finance/view/account", section: "finance_view", unless: "finance" },
   { key: "audit_sales", label: "Аудит для продаж", to: "/admin/site-audit", section: "clients" },

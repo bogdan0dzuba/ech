@@ -1193,7 +1193,7 @@ describe("Клиенты: отборы одного списка", () => {
     expect(screen.queryByText(/убран в архив/)).toBeNull();
     fireEvent.click(box().getByRole("button", { name: "Убрать в архив" }));
     expect(await screen.findByText("a.ru убран в архив.")).toBeTruthy();
-    expect(listClients).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(listClients).toHaveBeenCalledTimes(3)); // список перечитывает эффект, он идет после надписи
     fireEvent.click(screen.getByRole("button", { name: "Вернуть" }));
     await waitFor(() => expect(screen.queryByText("a.ru убран в архив.")).toBeNull());
     expect(setClientArchived.mock.calls).toEqual([["1", true], ["1", true], ["1", false]]);

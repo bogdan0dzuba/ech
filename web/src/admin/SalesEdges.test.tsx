@@ -399,6 +399,7 @@ describe("«Продажи»: сбой и поздний ответ не сти�
     if (!fail) getSales.mockResolvedValue(index([lead("a")]));
     await act(async () => { if (fail) taken.no(fail); else taken.ok(lead("a")); });
     await waitFor(() => expect(getSales).toHaveBeenCalledTimes(3));
+    expect(getSales.mock.lastCall?.[0]).toMatchObject({ kind: "phone" });
     if (fail) await screen.findByText(/^a\.example: /);
     else await waitFor(() => expect(screen.queryByText("Взять в работу")).toBeNull());
   });
@@ -449,6 +450,27 @@ describe("«Продажи»: сбой и поздний ответ не сти�
     expect(getSales).toHaveBeenCalledTimes(calls);
     fireEvent.click(button("← Все заявки"));
     await waitFor(() => expect(getSales).toHaveBeenCalledTimes(calls + 1));
+  });
+  it("сменили отбор, поздний ответ на запись опередил список, чтение сорвалось: есть «Повторить»", async () => {
+    const taken = deferred<AuditLead>();
+    const getSales = vi.fn().mockResolvedValueOnce(index([lead("a", { status: "new" })])).mockReturnValueOnce(new Promise(() => {})).mockRejectedValue(net());
+    open({ getSales, setAuditLeadStatus: vi.fn().mockReturnValue(taken.promise) });
+    fireEvent.click(await screen.findByText("Взять в работу"));
+    fireEvent.change(field("Отбор заявок"), { target: { value: "kind:phone" } });
+    await waitFor(() => expect(getSales).toHaveBeenCalledTimes(2));
+    await act(async () => taken.ok(lead("a")));
+    expect(await screen.findByRole("button", { name: "Повторить" })).toBeTruthy();
+  });
+  it("связь записывали и ушли, раздел «Клиенты» забрали: заявки остаются, неудача названа", async () => {
+    const record = deferred<SaleDetail>();
+    await openCard({ getSale: vi.fn().mockResolvedValue(detail({ can_link: true, projects: [{ id: "p", domain: "p.example" }] })), recordSale: vi.fn().mockReturnValue(record.promise) });
+    fireEvent.change(await screen.findByLabelText("Клиент из списка"), { target: { value: "p" } });
+    fireEvent.click(button("Связать"));
+    fireEvent.click(button("← Все заявки"));
+    await screen.findByRole("button", { name: "a.example" });
+    await act(async () => record.no(changed("section_closed", 403)));
+    await screen.findByText(/^a\.example: /);
+    expect(screen.getByRole("button", { name: "a.example" })).toBeTruthy();
   });
   it("новая заявка: закрытие вкладки спрашивает, а пока идет запись, поля закрыты", async () => {
     const added = deferred<AuditLead>();

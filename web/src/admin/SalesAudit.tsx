@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type SiteAudit } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from "../ui/kit";
@@ -47,8 +48,9 @@ function state(a: SiteAudit): { tone?: "warn" | "crit"; label: string; note?: st
   return { tone: "warn", label: "Нет отчета", note: "Сайт не открылся." };
 }
 
-/** Аудит для продаж: сотрудник вводит сайт потенциального клиента и скачивает PDF, чтобы отправить его самому. */
-export default function SalesAudit() {
+/** Аудит для продаж: сотрудник вводит сайт потенциального клиента и скачивает PDF, чтобы отправить его самому.
+ * leads: человеку открыты заявки, проверенный сайт можно сразу внести в «Продажи». */
+export default function SalesAudit({ leads = false }: { leads?: boolean }) {
   const api = useApi();
   const alive = useAlive();
   const [items, setItems] = useState<SiteAudit[] | null>(null);
@@ -159,7 +161,8 @@ export default function SalesAudit() {
                     <td>{a.domain}</td>
                     <td>{!a.pdf && <Badge tone={s.tone}>{s.label}</Badge>}{s.note && <div className="faint small">{s.note}</div>}
                       {a.pdf && <button className="btn nowrap" type="button" aria-label={`Скачать PDF: ${a.domain}`} disabled={busy !== null} onClick={() => void download(a)}>{busy === a.id ? "Готовим" : "Скачать PDF"}</button>}
-                      {a.pdf && <button className="btn ghost sm nowrap" type="button" aria-label={`Правки сайта: ${a.domain}`} disabled={busy !== null} onClick={() => void download(a, true)}>{busy === `${a.id}:fixes` ? "Готовим" : "Правки сайта"}</button>}</td>
+                      {a.pdf && <button className="btn ghost sm nowrap" type="button" aria-label={`Правки сайта: ${a.domain}`} disabled={busy !== null} onClick={() => void download(a, true)}>{busy === `${a.id}:fixes` ? "Готовим" : "Правки сайта"}</button>}
+                      {a.pdf && leads && <Link className="btn ghost sm nowrap" aria-label={`В заявки: ${a.domain}`} to={`/admin/leads?add=${encodeURIComponent(a.domain)}`}>В заявки</Link>}</td>
                     <td className="nowrap">{fmtDateTime(a.created_at)}</td>
                     <td>{a.by ?? "нет данных"}</td>
                   </tr>

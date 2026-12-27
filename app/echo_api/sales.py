@@ -305,6 +305,38 @@ def detail(db: Session, actor: AppUser, report_id: uuid.UUID) -> dict:
 
 
 def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dict:
+    _apply(db, actor, report_id, data)
+    result = detail(db, actor, report_id)
+    db.commit()
+    return result
+
+
+def won(db: Session, actor: AppUser, report_id: uuid.UUID, expected_lead_at: str, revision: str | None,
+        project_id: uuid.UUID) -> None:
+    """Человек стал клиентом: заявка связана с его новым проектом и обработана. Без commit."""
+    row = _apply(db, actor, report_id, {"kind": "link", "expected_lead_at": expected_lead_at, "revision": revision,
+                                        "project_id": project_id})
+    if row.lead_status == "in_work":
+        row.lead_status = "done"
+        stage_changed(db, actor, row)
+        access.audit(db, actor, "audit_lead.status", row.id, before="in_work", after="done")
+
+
+def brief(db: Session, report_id: uuid.UUID) -> dict:
+    """Что из заявки нужно форме нового клиента. Контакта здесь нет: его показ пишется в журнал отдельно."""
+    row = _lead(db, report_id)
+    latest = _current(db, row.id)
+    if row.client_id is not None:
+        raise LeadError("already_client", 409)  # человек сам забрал отчет в свой кабинет
+    if latest and latest.client_id:
+        raise LeadError("already_linked", 409)
+    return {"id": str(row.id), "host": row.host, "lead_at": row.lead_at.isoformat(),
+            "revision": str(latest.id) if latest else None,
+            "owner_id": str(latest.owner_id) if latest and latest.owner_id else None}
+
+
+def _apply(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> AuditReport:
+    """Одна запись в переговорах под блокировкой заявки, без commit."""
     row = _lead(db, report_id)
     kind = data["kind"]
     if kind in ("link", "unlink") and "clients" not in access.sections_of(db, actor):
@@ -363,9 +395,7 @@ def record(db: Session, actor: AppUser, report_id: uuid.UUID, data: dict) -> dic
     db.add(event)
     access.audit(db, actor, "audit_lead.sales", row.id)
     db.flush()
-    result = detail(db, actor, report_id)
-    db.commit()
-    return result
+    return row
 
 
 def _text(raw: str, limit: int, error: str) -> str:

@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import email_auth
+from echo_api import access, email_auth
 from echo_api.models import AppUser, Client, EmailChallenge, now
 from echo_api.name_chars import has_format_char
 
@@ -112,6 +112,12 @@ def contacts(client: Client) -> dict | None:
         return None
     return {"name": client.contact_name, "email": client.contact_email, "phone": client.contact_phone,
             "updated_at": client.contact_updated_at.isoformat() if client.contact_updated_at else None}
+
+
+def referrer(db: Session, client: Client) -> dict | None:
+    """Кто из сотрудников привел клиента. Человек мог уже уйти из команды: имя остается."""
+    user = db.get(AppUser, client.referred_by) if client.referred_by else None
+    return {"id": str(user.id), "name": access.staff_name(user)} if user else None
 
 
 def name_known(user: AppUser) -> bool:

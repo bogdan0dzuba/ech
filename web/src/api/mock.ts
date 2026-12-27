@@ -16,6 +16,8 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { siteHost } from "../screens/siteSearch";
+import type { ClientForm, StaffName } from "../admin/clientAddTypes";
 import type { SaleDetail, SaleEvent, SaleNote } from "../admin/salesTypes";
 import type { ReceiptAssigned, ReceiptItem } from "../admin/receiptTypes";
 import { expectedSite } from "../expectedSite";
@@ -1794,6 +1796,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     ],
     c2: [{ step: "strategy", title: "Стратегия согласована", text: "Стратегия ждет ответа клиента.", who: "client", hours: 20 }],
   };
+  const demoStaff: StaffName[] = [{ id: "demo", name: "Вы (демо)" }, ...Object.entries(DEMO_STAFF).filter(([id]) => id !== "demo").map(([id, name]) => ({ id, name }))];
+  const demoReferrers: Record<string, StaffName> = {};
   const demoContacts: Record<string, ClientContacts> = {
     c2: { name: "Сергей (директор, демо)", email: "office@ventprom.example", phone: "+7 000 555-01-23", updated_at: "2026-12-11T09:00:00Z" },
   };
@@ -5044,6 +5048,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         can_rename_slug: state.scenario === "admin",
         login: demoLogin(c.id, c.owner?.is_staff === true),
         owner_state: c.owner_state,
+        referred_by: demoReferrers[c.id] ?? null,
         contacts: demoContacts[c.id] ?? null,
         duplicates: !c.duplicates?.length ? [] : [c, ...demoClients.filter((x) => c.duplicates?.includes(x.id))].map((x) => ({
           id: x.id, name: x.name, slug: x.slug, created_at: x.created_at,
@@ -5067,12 +5072,53 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       return (demoLogins[clientId] = { status: "none", can_invite: true });
     },
+    async getClientForm(sale) {
+      await delay(120);
+      needAdmin();
+      const form: ClientForm = { me: demoStaff[0].id, signup_closed: params.get("mock_signup") === "closed", staff: demoStaff };
+      if (state.scenario === "admin") Object.assign(form, { plans: demoPlans.filter((p) => p.active), receipts: demoReceipts.filter((x) => !x.bound).map(({ bound: _, suggestion: __, ...x }) => x) });
+      const lead = sale === undefined ? null : demoLeads.find((x) => x.id === sale);
+      if (sale !== undefined) form.sale = lead ? { id: lead.id, host: lead.domain, lead_at: lead.lead_at ?? "", revision: saleEvents[lead.id]?.[0]?.revision ?? null, owner_id: saleEvents[lead.id]?.[0]?.owner_id ?? null } : { error: "not_found" };
+      return structuredClone(form);
+    },
+    async addClient(input) {
+      await delay(250);
+      needAdmin();
+      const host = siteHost(input.site);
+      if (!host || !host.includes(".")) throw new ApiRequestError("bad_url", 422);
+      const same = [...demoClients, ...state.extraProjects].find((x) => x.site_url && siteHost(x.site_url) === host);
+      if (same) throw new ApiRequestError("client_exists", 409, { client_id: same.id });
+      if (input.contact_email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(input.contact_email)) throw new ApiRequestError("bad_email", 422);
+      const paid = input.receipt && demoReceipts.find((x) => x.id === input.receipt!.id && !x.bound);
+      if (input.receipt && !paid) throw new ApiRequestError("receipt_not_open", 409);
+      const name = input.company ?? host, site_url = `https://${host}`, plan = demoPlans.find((p) => p.id === input.plan?.plan_id);
+      const lead = demoStaff.find((x) => x.id === input.lead_id), mine = lead?.id === demoStaff[0].id;
+      const id = mine ? `p${state.extraProjects.length + 2}` : `new${demoClients.length + 1}`;
+      if (mine) {
+        state.extraProjects.push({ id, name, site_url });
+        save();
+      } else demoClients.unshift({ ...demoClients.find((x) => x.id === "c1")!, id, name, slug: id, slug_locked: null, site_url, created_at: new Date().toISOString(), publishing_paused: null, baseline: { state: "none", waiting: 0 },
+        owner: { name: lead?.name ?? null, email: null, email_state: "no_email", yandex_email: null, login_methods: ["yandex"], is_staff: true, members: 1 }, plan: null, stage: "site_added" });
+      if (plan) await this.assignClientPackage(id, { plan_id: plan.id, started_on: DEMO_TODAY, carry_over: false, kind: input.plan!.kind, price_minor: input.plan!.price_minor, ...(input.plan!.kind === "trial" ? { ends_on: DEMO_TODAY } : {}) });
+      if (paid) paid.bound = { client_name: name, period_from: DEMO_TODAY, period_to: DEMO_TODAY };
+      if (input.contact_name || input.contact_email || input.contact_phone) demoContacts[id] = { name: input.contact_name ?? null, email: input.contact_email ?? null, phone: input.contact_phone ?? null, updated_at: new Date().toISOString() };
+      const by = demoStaff.find((x) => x.id === input.referred_by);
+      if (by) demoReferrers[id] = by;
+      const won = demoLeads.find((x) => x.id === input.sale?.id);
+      if (won) won.status = "done";
+      if (input.invite) await this.openClientLogin(id, input.contact_email ?? "");
+      return { id, name, login: input.invite ? "invited" : null, mail_status: input.invite ? "accepted" : null };
+    },
     async setClientContacts(clientId, patch) {
       await delay(100);
       needAdmin();
       if (!demoClients.some((x) => x.id === clientId)) throw new ApiRequestError("not_found", 404);
       if (patch.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(patch.email)) throw new ApiRequestError("bad_email", 422);
       if (patch.phone && (patch.phone.replace(/\D/g, "").length < 5 || !/^\+?[0-9][0-9 ()-]+$/.test(patch.phone))) throw new ApiRequestError("bad_phone", 422);
+      if (patch.referred_by !== undefined) {
+        const by = demoStaff.find((x) => x.id === patch.referred_by);
+        if (by) demoReferrers[clientId] = by; else delete demoReferrers[clientId];
+      }
       const was = demoContacts[clientId] ?? { name: null, email: null, phone: null, updated_at: null };
       const next = { ...was };
       for (const k of ["name", "email", "phone"] as const) if (k in patch) next[k] = patch[k]?.trim() || null;

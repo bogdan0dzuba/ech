@@ -275,6 +275,12 @@ def test_closed_registration_belongs_to_the_owner_of_the_service(olga, boss, box
     assert (r.status_code, r.json()) == (403, {"error": "signup_closed"})
     assert give(boss, olga.cid).json()["signup_closed"] is False
     assert card(olga, olga.cid)["signup_closed"] is False  # пригласил суперадмин: вход открыт, письмо повторит и Ольга
+    owner = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
+    owner.disabled_at = now()  # закрыли вход тому, кто пригласил: по его письму уже не войти, и карточка это говорит
+    db.commit()
+    assert card(olga, olga.cid)["signup_closed"] is True
+    owner.disabled_at = None
+    db.commit()
     _, r = email_login(box, MAIL)
     assert r.status_code == 200 and seats(db) == {(olga.cid, "member")}
 

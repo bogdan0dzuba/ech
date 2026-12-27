@@ -283,32 +283,39 @@ def existing_site(db, user, site_url, own_id=None) -> bool:
     return any(cid != own_id and _host(url) == _host(site_url) for cid, url in mine)
 
 
-def create(db: Session, user: AppUser, name: str, site_url: str | None) -> Client:
-    """Новый проект человека: он владелец. site_url уже нормализован (api_routes.normalize_site_url) или None.
+def add(db: Session, user: AppUser, name: str, site_url: str | None, by: AppUser | None = None) -> Client:
+    """Новый проект человека без commit: он владелец. site_url уже нормализован (api_routes.normalize_site_url) или
+    None. by: сотрудник, который завел проект другому.
 
     Строка человека блокируется до конца транзакции: две одновременные «Новый проект» не обходят предел. Тот же сайт
     дважды в одном аккаунте не заводится (имя без www то же), чужие аккаунты друг на друга не смотрят.
     """
+    db.execute(select(AppUser.id).where(AppUser.id == user.id).with_for_update(key_share=True))
+    # скрытые проекты (решение 1687) занимают место ведущего, хотя сотрудник, который заводит клиента, их не видит
+    owned = db.scalar(select(func.count()).select_from(Membership).where(
+        Membership.user_id == user.id, Membership.role == "owner"), execution_options=hidden_projects.SEE)
+    if owned + len(domain_moves.reservations(db, user.id)) >= MAX_OWNED:
+        db.rollback()
+        raise ProjectError("project_limit")
+    if site_url is not None and site_taken(db, user, site_url):
+        db.rollback()
+        raise ProjectError("project_exists")
+    client = Client(name=name, slug=svc._new_slug(db))
+    db.add(client)
+    db.flush()
+    db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
+    if site_url is not None:
+        db.add(Site(client_id=client.id, url=site_url, engine="unknown"))
+        client_slug.auto_assign(db, client.id, site_url)  # читаемый slug из адреса сайта (решение 825)
+    db.add(AuditLog(client_id=client.id, actor_user_id=(by or user).id, actor_role="admin" if by else "client",
+                    action="project.create", object_id=str(client.id), detail={}))
+    return client
+
+
+def create(db: Session, user: AppUser, name: str, site_url: str | None) -> Client:
+    """Новый проект человека, который он завел сам."""
     for attempt in (1, 2):
-        db.execute(select(AppUser.id).where(AppUser.id == user.id).with_for_update(key_share=True))
-        owned = db.scalar(select(func.count()).select_from(Membership).where(
-            Membership.user_id == user.id, Membership.role == "owner"))
-        if owned + len(domain_moves.reservations(db, user.id)) >= MAX_OWNED:
-            db.rollback()
-            raise ProjectError("project_limit")
-        if site_url is not None:
-            if site_taken(db, user, site_url):
-                db.rollback()
-                raise ProjectError("project_exists")
-        client = Client(name=name, slug=svc._new_slug(db))
-        db.add(client)
-        db.flush()
-        db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
-        if site_url is not None:
-            db.add(Site(client_id=client.id, url=site_url, engine="unknown"))
-            client_slug.auto_assign(db, client.id, site_url)  # читаемый slug из адреса сайта (решение 825)
-        db.add(AuditLog(client_id=client.id, actor_user_id=user.id, actor_role="client", action="project.create",
-                        object_id=str(client.id), detail={}))
+        client = add(db, user, name, site_url)
         try:
             db.commit()
             return client

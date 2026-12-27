@@ -59,6 +59,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "domain_move.activate": "Выдан доступ к новому домену",
   "domain_move.cancel": "Подготовка нового домена отменена",
   "project.handoff": "Проект передан другому сотруднику",
+  "client.add": "Добавлен клиент",
   "client.stall_seen": "Замечен застой в ходе работы клиента",
   "client.stall_cleared": "Застой клиента снят",
   "client.stall_alert": "Команде отправлено оповещение о застое",

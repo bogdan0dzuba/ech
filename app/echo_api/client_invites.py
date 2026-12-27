@@ -166,9 +166,10 @@ def clean_terms(plan: ServicePlan | None, *, kind=None, price_minor=None, months
 
 
 def closed_for(db: Session, actor: AppUser | None, settings) -> bool:
-    """Регистрация закрыта: приглашение этого сотрудника ее не откроет, только приглашение суперадмина (решение 894)."""
+    """Регистрация закрыта: приглашение этого сотрудника ее не откроет, только приглашение суперадмина (решение 894).
+    Отключенный суперадмин ее тоже не открывает, как и при самом входе (access.registration_target)."""
     return access.signup_mode(db, settings)[0] == "closed" and (
-        actor is None or actor.platform_role != "super_admin")
+        actor is None or actor.platform_role != "super_admin" or actor.disabled_at is not None)
 
 
 def prepare_client(db: Session, actor: AppUser, company, plan, terms: dict) -> Client:

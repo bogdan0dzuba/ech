@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AdminClientCard, AdminClientDup } from "../../api/types";
+import type { StaffName } from "../clientAddTypes";
 import { Badge, fmtDate } from "../../ui/kit";
 import { domainOf, loginText, OWNER_STATE, publishLabel, SOURCE, SOURCE_KEYS, STAGE, STATE } from "./view";
 
@@ -15,6 +16,7 @@ const CONTACT_ERRORS: Record<string, string> = {
   bad_name: "Имя: только имя, без адресов и ссылок, до 200 знаков.",
   bad_email: "Почта записана с ошибкой.",
   bad_phone: "Телефон: цифры, пробелы, плюс в начале, скобки и дефис; не меньше 5 цифр.",
+  referrer_unavailable: "Этого сотрудника больше нет в списке. Выберите другого.",
   client_deleted: "Данные клиента удалены: контакт не сохраняется.",
 };
 
@@ -25,8 +27,16 @@ export function ContactsEditor({ c, onChanged }: { c: AdminClientCard; onChanged
   const [name, setName] = useState(k?.name ?? "");
   const [email, setEmail] = useState(k?.email ?? "");
   const [phone, setPhone] = useState(k?.phone ?? "");
+  const [referrer, setReferrer] = useState(c.referred_by?.id ?? "");
+  const [staff, setStaff] = useState<StaffName[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    api.getClientForm().then((f) => live && setStaff(f.staff)).catch(() => live && setStaff(null)); // без списка остальные поля правятся как прежде
+    return () => { live = false; };
+  }, [api, open]);
   const [copied, setCopied] = useState(false);
 
   function start() {
@@ -34,18 +44,20 @@ export function ContactsEditor({ c, onChanged }: { c: AdminClientCard; onChanged
     setName(k?.name ?? "");
     setEmail(k?.email ?? "");
     setPhone(k?.phone ?? "");
+    setReferrer(c.referred_by?.id ?? "");
     setError(null);
     setOpen(true);
   }
 
   async function save() {
     // шлем только измененные поля: правку другого админа в нетронутом поле не затираем прежним значением
-    const patch: Partial<Record<"name" | "email" | "phone", string | null>> = {};
+    const patch: Partial<Record<"name" | "email" | "phone" | "referred_by", string | null>> = {};
     const typed = { name, email, phone };
     for (const f of ["name", "email", "phone"] as const) {
       const v = typed[f].trim() || null;
       if (v !== (k?.[f] ?? null)) patch[f] = v;
     }
+    if (referrer !== (c.referred_by?.id ?? "")) patch.referred_by = referrer || null;
     if (Object.keys(patch).length === 0) {
       setOpen(false);
       return;
@@ -97,6 +109,16 @@ export function ContactsEditor({ c, onChanged }: { c: AdminClientCard; onChanged
           <span className="small">Телефон</span>
           <input type="tel" value={phone} maxLength={32} autoComplete="off" onChange={(e) => setPhone(e.target.value)} />
         </label>
+        {staff && (
+          <label className="stack cl-tight">
+            <span className="small">Кто привел клиента</span>
+            <select className="input" value={referrer} onChange={(e) => setReferrer(e.target.value)}>
+              <option value="">Не указан</option>
+              {c.referred_by && !staff.some((s) => s.id === c.referred_by!.id) && <option value={c.referred_by.id}>{c.referred_by.name}</option>}
+              {staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>
+        )}
         {error && <p className="small" role="alert">{error}</p>}
         <div className="row">
           <button className="btn primary sm" type="submit" disabled={busy}>{busy ? "Сохраняем" : "Сохранить"}</button>
@@ -114,6 +136,7 @@ export function ContactsEditor({ c, onChanged }: { c: AdminClientCard; onChanged
         <dd>{k?.email ? <span className="cl-email" title={k.email}>{k.email}</span> : <span className="muted">не указана</span>}</dd>
         <dt>Телефон</dt>
         <dd>{k?.phone ?? <span className="muted">не указан</span>}</dd>
+        {c.referred_by && <><dt>Кто привел</dt><dd>{c.referred_by.name}</dd></>}
       </dl>
       <div className="row">
         <button className="btn sm" onClick={start}>{k ? "Изменить контакт" : "Добавить контакт"}</button>

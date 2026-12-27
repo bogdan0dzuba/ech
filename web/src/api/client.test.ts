@@ -877,6 +877,15 @@ describe("клиент ответа и режим поддержки (A10-01, A1
     off();
   });
 
+  it("дубль сайта у нового клиента: из отказа 409 доходит номер его карточки, чужой тип отбрасываем", async () => {
+    const f = vi.fn().mockResolvedValueOnce(json({ error: "client_exists", client_id: "c7" }, 409)).mockResolvedValueOnce(json({ error: "client_exists", client_id: 7 }, 409));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const input = { site: "site.example" } as Parameters<typeof api.addClient>[0];
+    await expect(api.addClient(input)).rejects.toMatchObject({ code: "client_exists", status: 409, data: { client_id: "c7" } });
+    const e = await api.addClient(input).catch((x: ApiRequestError) => x);
+    expect((e as ApiRequestError).data.client_id).toBeUndefined();
+  });
+
   it("409 project_mismatch и 400 project_required подают сигнал перечитать /api/me", async () => {
     const cb = vi.fn();
     const off = onProjectChanged(cb);

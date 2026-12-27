@@ -280,6 +280,21 @@ def may(db: Session, user: AppUser, *sections: str) -> bool:
     return bool(set(sections) & set(sections_of(db, user)))
 
 
+def client_staff():
+    """Сотрудники, которым открыты «Клиенты»: их можно назначить ведущим и отметить, что они привели клиента."""
+    opened = select(AdminAccess.user_id).where(AdminAccess.section == "clients")
+    return select(AppUser).where(AppUser.disabled_at.is_(None), (AppUser.platform_role == "super_admin") | (
+        (AppUser.platform_role == "admin") & AppUser.id.in_(opened)))
+
+
+def is_staff(db: Session, user_id) -> bool:
+    return db.scalar(client_staff().where(AppUser.id == user_id)) is not None
+
+
+def staff_name(user: AppUser) -> str:
+    return user.display_name or user.yandex_login or user.email or "без имени"
+
+
 def set_sections(db: Session, user: AppUser, sections, actor: AppUser | None) -> tuple[list[str], list[str]]:
     """Заменить набор разделов админа. Вернуть (добавлено, убрано). Ключи уже проверены вызывающим."""
     want = set(sections) & GRANTABLE

@@ -2516,7 +2516,8 @@ export const scenarios = {
       await send("touchStart", [{ x, y }]);
       // этапы друг под другом: палец у нижнего края прокручивает страницу до следующего этапа
       const column = async () => (await target.boundingBox()).y + 30, edge = page.viewportSize().height - 60;
-      for (let i = 0; i < 60 && await column() > edge - 60; i++) await send("touchMove", [{ x: dest, y: edge - i % 2 }]);
+      await send("touchMove", [{ x: dest, y: edge }]);
+      for (let i = 0; i < 60 && await column() > edge - 60; i++) await page.waitForTimeout(50); // палец стоит, страница едет
       check(await column() <= edge - 60, "следующий этап виден, пока карточку несут");
       await send("touchMove", [{ x: dest, y: await column() }]);
       await send("touchEnd", []);

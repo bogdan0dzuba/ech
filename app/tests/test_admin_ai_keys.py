@@ -128,6 +128,7 @@ AI_KEYS = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check", 
 AUDIT = {("/api/admin/audit", "GET")}  # журнал: раздел «Журнал действий» (Issue #191)
 CLIENTS = {("/api/admin/clients", "GET"),
            # приглашения клиентов: раздел «clients» (миграция 0083)
+           ("/api/admin/client-add", "GET"), ("/api/admin/client-add", "POST"),  # форма нового клиента (Issue #1671)
            ("/api/admin/client-invites", "GET"), ("/api/admin/client-invites", "POST"),
            ("/api/admin/client-invites/prepare", "POST"),
            ("/api/admin/client-invites/{invite_id}/resend", "POST"),

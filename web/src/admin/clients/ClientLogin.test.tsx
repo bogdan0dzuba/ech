@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeClientInvite, normalizeClientLogin } from "../../api/client";
@@ -61,6 +61,7 @@ describe("Вход клиента в карточке (Issue #1671)", () => {
     expect(api.changed).not.toHaveBeenCalled();
     await userEvent.click(button("Обновить карточку"));
     expect(api.changed).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull(); // то приглашение могли уже отменить: карточка прежняя, а отказ нет
     await userEvent.click(button("Пригласить в кабинет")); // обычный отказ: обновлять нечего
     expect(await screen.findByText(/адрес сотрудника/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Обновить карточку" })).toBeNull();
@@ -74,10 +75,27 @@ describe("Вход клиента в карточке (Issue #1671)", () => {
     expect(await screen.findByText("Доступ открыт")).toBeTruthy();
   });
 
+  it("отказ по уже открытому приглашению: пригласить другого не предлагаем, карточка не названа устаревшей", async () => {
+    show(invited, { resendClientInvite: vi.fn().mockRejectedValue(new ApiRequestError("already_joined", 409)) });
+    await userEvent.click(button("Отправить заново"));
+    expect((await screen.findByRole("alert")).textContent).not.toMatch(/приглашение не создано/);
+    expect(screen.queryByRole("button", { name: "Обновить карточку" })).toBeNull();
+  });
+
+  it("регистрация открыта: о закрытой в ожидании ни слова", () => {
+    show(invited);
+    expect(screen.queryByText(/Регистрация закрыта/)).toBeNull();
+    show({ ...invited, resend_after: new Date(Date.now() + 5 * 60_000).toISOString() });
+    expect(screen.getByText(/Повторно через/)).toBeTruthy();
+  });
+
   it("регистрацию закрыли после приглашения: письмо не повторить, отменить можно", () => {
     show({ ...invited, signup_closed: true });
     expect(button("Отправить заново").disabled).toBe(true);
     expect(screen.getByText(/по этому приглашению клиент пока не войдет/)).toBeTruthy();
+    cleanup();
+    show({ ...invited, signup_closed: true, resend_after: new Date(Date.now() + 5 * 60_000).toISOString() });
+    expect(screen.queryByText(/Повторно через/)).toBeNull(); // ждать нечего: письмо не уйдет и потом
     expect(button("Отменить приглашение").disabled).toBe(false);
   });
 

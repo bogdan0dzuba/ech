@@ -41,6 +41,7 @@ class Mailbox:
     def __call__(self, to, subject, body, html=None):
         if self.fail:
             raise self.fail
+        assert html and html.startswith("<!")  # оформленная версия уходит вместе с текстовой
         self.sent.append((to, subject, body))
 
     def code(self, to):

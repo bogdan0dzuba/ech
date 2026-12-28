@@ -44,8 +44,13 @@ for impl in "$(readlink -f "$(command -v sudo.ws || command -v sudo)")" "$(comma
   [[ "$out" == current=1 ]] || fail "$impl: зависшая команда не запустилась: $out"
   [[ $rc == 124 || $rc == 137 ]] || fail "$impl: код зависшей команды: $rc"
   (( SECONDS - t0 < 20 )) || fail "$impl: ждали зависшую команду $((SECONDS - t0)) с"
-  left=$(pgrep -af 'probe|sleep 300' || true)
+  # убитый процесс исчезает из списка не мгновенно, а зомби (Z) уже ничего не держит
+  for _ in {1..50}; do
+    left=$(ps -eo stat=,args= | awk '$1 !~ /^Z/ && /probe|sleep 300/ && !/awk/')
+    [[ -n "$left" ]] || break
+    sleep 0.1
+  done
   [[ -z "$left" ]] || fail "$impl: остались процессы: $left"
-  flock -n /run/probe.lock true || fail "$impl: блокировка не освобождена"
+  flock -w 5 /run/probe.lock true || fail "$impl: блокировка не освобождена"
 done
 echo "зависшая команда под sudo снимается целиком: все проверки прошли"

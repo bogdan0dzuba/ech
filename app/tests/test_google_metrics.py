@@ -233,6 +233,30 @@ def test_clients_are_collected_in_order_of_last_google_attempt(genv, web, db, gw
     assert order == [cid2, first]  # без записей Google первым, потом самый давний сбор
 
 
+def test_source_removed_long_ago_does_not_keep_the_client_first(genv, web, db, gw, ggw, api, monkeypatch):
+    """Строка источника, который клиент убрал, не обновляется: очередь считает самую позднюю попытку клиента."""
+    first = world(web, db, ggw)
+    collect(first, ggw, api)
+    cid2 = db.scalar(text("INSERT INTO client (id, name, slug, created_at) VALUES (gen_random_uuid(), 'x', 'c-two', "
+                          "now()) RETURNING id"))
+    db.execute(text("INSERT INTO connection (id, client_id, provider, provider_uid, scopes, status, check_failures, "
+                    "created_at, updated_at, access_token_enc) VALUES (gen_random_uuid(), :c, 'google', '', :sc, "
+                    "'active', 0, now(), now(), :a)"),
+               {"c": cid2, "sc": BOTH, "a": crypto.encrypt("T2", cid2, "google", "access")})
+    db.execute(text("INSERT INTO site_metric (client_id, source, subject, status, error, fetched_at, attempted_at) "
+                    "SELECT :c, 'google_search', 'sc-domain:x.ru', 'error', 'no_rows', now(), "
+                    "min(attempted_at) - interval '1 hour' FROM site_metric"), {"c": cid2})
+    db.execute(text("UPDATE site_metric SET attempted_at = now() - interval '90 days', "
+                    "fetched_at = now() - interval '90 days' "
+                    "WHERE client_id = :c AND source = 'google_traffic'"), {"c": first})
+    db.commit()
+    order = []
+    monkeypatch.setattr(google_metrics, "collect_one",
+                        lambda f, c, g_, a, today=None, budget=None: order.append(c) or google_metrics.Counter())
+    google_metrics.run(session_factory(), ggw, api)
+    assert order == [cid2, first]
+
+
 def test_zero_numbers_from_google_are_zero_not_missing(genv, web, db, gw, ggw, api):
     cid = world(web, db, ggw)
     api.ga4 = {"sessions": 0, "users": 0}  # строка есть, значения нулевые: это данные
@@ -565,14 +589,13 @@ def test_token_health_entry_collects_google_numbers_in_its_own_try(genv, web, db
 
     sent = []
     monkeypatch.setattr(google_metrics, "run", fake_run)
-    monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: google_metrics.Counter())  # шаг статей отдельно
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
-    assert token_health._collect_google_numbers(session_factory, 0.0) is True
+    assert token_health._collect_google_site_numbers(session_factory, 0.0) is True
     assert seen["deadline"] == token_health.METRICS_DEADLINE and len(sent) == 1
     assert "RuntimeError" in sent[0] and G_ACCESS not in sent[0]
 
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: google_metrics.Counter(ok=2))
-    assert token_health._collect_google_numbers(session_factory, 0.0) is False
+    assert token_health._collect_google_site_numbers(session_factory, 0.0) is False
 
 
 # ---- база и миграция -------------------------------------------------------------------------------------

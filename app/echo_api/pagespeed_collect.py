@@ -646,7 +646,7 @@ def run(factory, api=None, only_slug=None, force=False, deadline: float | None =
             return counts
         api = PsiApi(key)
     started = time.monotonic()
-    stop_at = min(started + RUN_DEADLINE, deadline) if deadline is not None else started + RUN_DEADLINE
+    stop_at = deadline if deadline is not None else started + RUN_DEADLINE
     with factory() as db:
         ids = eligible(db, only_slug)
     queue, lock, closed = iter(ids), threading.Lock(), threading.Event()

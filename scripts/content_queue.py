@@ -26,7 +26,9 @@
 (согласованный план не старше брифа, есть темы без статьи), `improve` (в `improve-tasks.json` есть страницы без ответа;
 раз в IMPROVE_EVERY_H часов у клиента, считая и неудачные попытки, идет раньше статей, а среди клиентов в общем круге с ними), `posts`
 (у статей ближайших дней нет постов для соцсетей, `social_posts.due`; тот же порядок и та же частота; ветка `gen/<slug>/posts-...`, поэтому
-проверяет и сливает ее `review`, но в отказы статей она не идет и зависший PR снимается сам). Внутри одного вида первым идет клиент, у которого дольше
+проверяет и сливает ее `review`, но в отказы статей она не идет и зависший PR снимается сам), `research` (раз в RESEARCH_DAYS дней
+разбор свежих чужих материалов, docs/TOPIC-RESEARCH.md; у клиента идет раньше набора тем и статей, ветка `topics/<slug>/research-...`: ни
+идущая, ни неудавшаяся попытка набор и статьи не держит, повтор после неудачи через REJECT_DAYS дней). Внутри одного вида первым идет клиент, у которого дольше
 всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных. Набор тем, который за последние
 REJECT_DAYS дней уже не удался, важнее статей не считается: повтор ждет в общем круге со статьями.
 
@@ -71,6 +73,7 @@ from collections import Counter
 from pathlib import Path
 
 import check_improve
+import check_research
 import check_topic_set as cts
 import generate_articles as ga
 import social_posts
@@ -92,12 +95,19 @@ REJECT_DAYS, MAX_REJECTS = 7, 3  # столько отклоненных поп�
 NEXT_SET_DAYS = 28  # новый набор по тому же брифу не чаще: сервер успевает собрать план из предыдущего
 # ветка gen с постами для соцсетей: ее неудачи статьям клиента не мешают
 POSTS_RE = re.compile(r"(?:partial-\d+-)?posts-")
+# ветка topics с разбором чужих материалов: ее неудачи набору тем и статьям клиента не мешают
+RESEARCH_RE = re.compile(r"research-")
+RESEARCH_DAYS = 28  # разбор чужих материалов: не чаще на клиента
 IMPROVE_EVERY_H = 20  # заголовки вышедших страниц: не чаще раза в день на клиента, остальное время идет статьям
-ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "merge_improve": 2, "topics": 3, "articles": 4, "improve": 4, "posts": 4}
+ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "merge_improve": 2, "topics": 3, "articles": 4, "improve": 4, "posts": 4,
+         "research": 4}
 
 
 def rank(item: dict) -> int:
-    """Место действия в очереди. Повтор неудавшегося набора тем статьи других клиентов не обгоняет."""
+    """Место действия в очереди. Повтор неудавшегося набора тем статьи других клиентов не обгоняет. Разбор клиента, у
+    которого еще нет набора тем, идет наравне с набором: иначе он задержал бы первый план."""
+    if item["action"] == "research" and not item["topic_set"]:
+        return ORDER["topics"]
     if item["action"] == "topics" and item.get("rejected", {}).get("topics"):
         return ORDER["articles"]
     return ORDER[item["action"]]
@@ -224,6 +234,7 @@ def need_next_set(repo: Path, cdir: Path, brief_sha: str, now: int, only_hard: b
     """План написан: нужен ли новый набор. Да, если свободных тем не хватит на план того же размера, и да, если план не
     менялся NEXT_SET_DAYS: сервер не собрал следующий, значит, свободные темы ему не годятся (отклонены клиентом, отказ
     Echo AI, есть своя страница), а очередь этих решений не видит.
+    И да, если после набора вышел новый разбор чужих материалов: иначе его вопросы до тем не дойдут.
     only_hard: в плане остались одни трижды отклоненные темы. Если и в наборе свободных тем нет, срок короче: ждать, что
     сервер соберет план из него, незачем."""
     today = dt.datetime.fromtimestamp(now, dt.timezone.utc).date()
@@ -233,6 +244,9 @@ def need_next_set(repo: Path, cdir: Path, brief_sha: str, now: int, only_hard: b
     free = free_topics(queries, plan + written)
     if day and today - day < dt.timedelta(days=REJECT_DAYS if only_hard and not free else NEXT_SET_DAYS):
         return False
+    research = check_research.latest(cdir, today)
+    if day and research and research[1]["angles"] and research[1]["date"] > day.isoformat():
+        return True
     planned = last_commit_time(repo, f"content/{cdir.name}/plan.tsv")
     if day and planned and now - planned >= NEXT_SET_DAYS * 86400:
         return True
@@ -315,7 +329,9 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
         m = WORK_RE.match(name) or REJECTED_RE.match(name)
         if not m:
             continue
-        kind, slug = m.group(1), m.group(2)
+        prefix, slug = m.group(1), m.group(2)
+        tail = m.group(4) if name.startswith("rejected/") else m.group(3)
+        kind = "research" if prefix == "topics" and RESEARCH_RE.match(tail) else prefix
         rec = by.setdefault(slug, {"work": {}, "rejected": {}, "last": 0, "no_services": False,
                                     "topic_rejects": Counter(), "gen_rejects": [], "breaks": 0, "improve_rejected": 0, "posts_rejected": 0})
         if name.startswith("rejected/"):
@@ -351,10 +367,10 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
             continue  # перенос входа человеком без открытого PR (слит или брошен): очередь его не касается
         # PR закрыт после приема части статей, а ветка осталась: ее проверенная вершина уже в partial
         parent = "" if pr else (_git(repo, "rev-parse", "--verify", "-q", f"{sha}^") or "").strip()
-        cut = (kind, slug, parent) in trimmed and only_removes(repo, parent, sha)
+        cut = (prefix, slug, parent) in trimmed and only_removes(repo, parent, sha)
         merged = not pr and kind != "plan" and is_merged(repo, f"refs/remotes/origin/{name}")
         rec["work"].setdefault(kind, []).append({"branch": name, "age_h": (now - ts) / 3600, "pr": pr,
-                                                 "merged": merged, "moved": cut or (kind, slug, sha) in moved})
+                                                 "merged": merged, "moved": cut or (prefix, slug, sha) in moved})
     for rec in by.values():
         for lst in rec["work"].values():
             lst.sort(key=lambda w: w["branch"])
@@ -378,11 +394,13 @@ def branch_action(kind: str, lst: list) -> tuple:
         if w["age_h"] > ABANDON_H:
             return "cleanup", w["branch"], "abandoned"
         return None, w["branch"], "in_progress"
-    if w["age_h"] > STUCK_H and (kind == "improve" or POSTS_RE.match(w["branch"].split("/")[2])):
-        # заголовки и посты не держат статьи клиента: попросим заново
+    if w["age_h"] > STUCK_H and (kind in ("improve", "research") or POSTS_RE.match(w["branch"].split("/")[2])):
+        # заголовки, посты и разбор не держат статьи клиента: попросим заново
         return "cleanup", w["branch"], "abandoned"
     if w["age_h"] > STUCK_H:
         return None, w["branch"], "stuck"
+    if kind == "research":  # PR разбора сливает запуск, который его открыл
+        return None, w["branch"], "in_progress"
     return {"gen": "review", "topics": "merge_topics", "improve": "merge_improve"}[kind], w["branch"], None
 
 
@@ -449,15 +467,28 @@ def want_posts(repo: Path, cdir: Path, info: dict, now: int) -> bool:
         return False
 
 
+def want_research(repo: Path, cdir: Path, info: dict, now: int) -> bool:
+    """Пора посмотреть свежие чужие материалы (docs/TOPIC-RESEARCH.md). Идет другая попытка, прежняя за REJECT_DAYS не
+    удалась или в брифе нет услуг: набор тем и статьи идут без разбора."""
+    if info.get("work", {}).get("research") or info.get("rejected", {}).get("research") or info.get("no_services"):
+        return False
+    month = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%Y-%m")
+    if (cdir / check_research.FOLDER / f"{month}.json").exists():  # файл один на месяц
+        return False
+    return now - (last_commit_time(repo, f"content/{cdir.name}/{check_research.FOLDER}") or 0) >= RESEARCH_DAYS * 86400
+
+
 def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = frozenset(), improve: bool = True) -> dict:
-    """improve=False: только статьи и темы (исполнитель scripts/author_cycle.py заголовков и постов не пишет)."""
-    posts = improve
+    """improve=False: только статьи и темы (исполнитель scripts/author_cycle.py заголовков, постов и разбора не пишет)."""
+    posts = research = improve
     slug = cdir.name
     item = {"slug": slug, "action": None, "branch": None, "reason": None}
     work, rejected = info.get("work", {}), info.get("rejected", {})
     # 1. Ветки работы: сначала то, что разблокирует (снять брошенное, проверить, слить)
-    for kind in ("gen", "topics", "improve"):
+    for kind in ("gen", "topics", "improve", "research"):
         act, br, why = branch_action(kind, work.get(kind, []))
+        if kind == "research" and (not act or br in skip):
+            continue  # чужой разбор идет или не снялся: набор тем и статьи его не ждут
         if act == "cleanup" and br in skip and kind == "improve":
             improve = False  # неснятая ветка заголовков ждет следующего запуска, статьи клиента идут дальше
             continue
@@ -499,6 +530,9 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
         return item
     if HOLD_MARK in pages.read_text(encoding="utf-8", errors="replace").splitlines()[:1]:
         item["reason"] = "index_hold"  # новое не пишем, начатое выше доводится до конца
+        return item
+    if research and want_research(repo, cdir, info, now):  # до набора тем: он берет вопросы из разбора
+        item["action"] = "research"
         return item
     # 2. Новая работа: предел попыток держит вне очереди клиента, у которого вид работы не получается
     hard = hard_topics(plan["ready"], info) if plan["state"] == "ok" else []

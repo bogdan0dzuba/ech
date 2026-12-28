@@ -330,6 +330,7 @@ def test_collects_three_periods_with_site_totals_and_only_our_pages(web, db, gw,
                ("https://example.ru/price/", 100, {7: 9}), (None, 1, {})]
     c = collect(cid, gw, fg, fm, ggw=ggw)
     assert c["ok"] == 6, c  # два источника, три периода
+    assert c["google_ok"] == 3 and c["metrika_ok"] == 3, c  # по источникам: видно, что читался Google (Issue #875)
     body = view(db, cid)
     g, m = body["google_search"], body["metrika"]
     assert g["status"] == "ok" and g["values"] == {"impressions": 330, "clicks": 13}
@@ -347,6 +348,7 @@ def test_collects_three_periods_with_site_totals_and_only_our_pages(web, db, gw,
     n, k = len(fg.calls), len(fm.calls)
     again = collect(cid, gw, fg, fm, ggw=ggw)
     assert again["fresh"] == 6 and (len(fg.calls), len(fm.calls)) == (n, k)
+    assert again["google_fresh"] == 3 and again["metrika_fresh"] == 3, again
 
 
 def test_google_addresses_with_www_and_labels_belong_to_the_article(web, db, gw, genv, ggw, fg, fm,  # noqa: F811
@@ -525,10 +527,27 @@ def test_google_rate_limit_stops_google_periods_metrika_goes_on(web, db, gw, gen
     fg.errors = [ga.ApiError("rate_limited")]
     c = collect(cid, gw, fg, fm, ggw=ggw)
     assert c["failed_rate_limited"] == 1 and c["ok"] == 2  # Метрика: 28 и 90 (даты начала нет)
+    assert c["google_failed_rate_limited"] == 1 and c["metrika_ok"] == 2 and not c["google_ok"], c
     assert view(db, cid)["google_search"]["status"] == "error"
     # сразу повтор: после сбоя MIN_GAP не бьем в тот же отказ
     c = collect(cid, gw, fg, fm, ggw=ggw)
     assert c["fresh"] == 3
+    assert c["google_last_failed"] == 1 and c["metrika_fresh"] == 2, c  # сбой не выдается за свежий снимок
+
+
+def test_every_counter_name_passes_the_server_white_list(web, db, gw, genv, ggw, fg, fm, started_on,  # noqa: F811
+                                                         monkeypatch):
+    """echo-ctl token-health-run печатает строку итога, только если все коды из строчных латинских букв и
+    подчеркиваний: один код с заглавной (имя класса отказа) спрятал бы всю строку (Issue #875)."""
+    cid, a, b = setup(web, db, ggw)
+
+    def refused(*a, **k):
+        raise ac.conns.TemporaryError("временный отказ")
+
+    monkeypatch.setattr(ac, "client_token", refused)
+    c = collect(cid, gw, fg, fm, ggw=ggw)
+    assert c["skipped_temporaryerror"] == 2, c  # оба источника
+    assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in c), c
 
 
 def test_our_error_counts_as_failure(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811

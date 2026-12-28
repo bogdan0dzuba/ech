@@ -108,6 +108,13 @@ def test_no_place_below_what_the_browser_or_the_plugin_reads_as_open(before):
     assert found(before + closed + P)
 
 
+def test_place_between_a_lone_bracket_and_its_end_in_old_text():
+    """Старый редактор: один кусок текста на много абзацев. До «]» плагин ссылку не ставит, после ставит."""
+    bare = P[3:-4]
+    assert found("[ абзац.\n\n" + bare + "\n\nконец ] вот.\n\n") == []
+    assert found("[ абзац.\n\nконец ] вот.\n\n" + bare) and found(bare + "\n\n[ абзац")
+
+
 def test_long_and_broken_markup_does_not_take_seconds():
     """Тысячи незакрытых тегов: отказ; длинная обычная статья разбирается до конца."""
     for bit in ("<b>слово\n\n", "<div>слово ", "<b>x</i>\n\n"):

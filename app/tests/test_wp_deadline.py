@@ -5,6 +5,7 @@ import socket
 import threading
 import time
 
+import httpcore
 import httpx
 import pytest
 from test_publishing_wordpress import FakeWordPress, art, resolve_public
@@ -69,8 +70,8 @@ def silent(conn, stop):
 
 
 def adapter(address, scheme="http"):
-    return WordPressAdapter(WordPressCredentials("%s://%s" % (scheme, address), "echo-ai", "x" * 24), marker_secret=SECRET,
-                            allow_local=True)
+    creds = WordPressCredentials("%s://%s" % (scheme, address), "echo-ai", "x" * 24)
+    return WordPressAdapter(creds, marker_secret=SECRET, allow_local=True)
 
 
 @contextlib.contextmanager
@@ -80,7 +81,8 @@ def in_time(limit=LIMIT):
     assert time.monotonic() - began < limit + SPARE
 
 
-@pytest.mark.parametrize("scheme,talk", [("http", drip(HEAD * 9)), ("http", drip_body), ("http", silent), ("https", silent),
+@pytest.mark.parametrize("scheme,talk", [("http", drip(HEAD * 9)), ("http", drip_body), ("http", silent),
+                                         ("https", silent),
                                          ("https", drip(b"\x16\x03\x03\x0f\xff" + b"x" * 4000))],
                          ids=["headers", "body", "no answer", "no handshake", "slow handshake"])
 def test_slow_site_is_left_when_the_time_is_over(scheme, talk):
@@ -99,10 +101,11 @@ def test_whole_check_of_the_cabinet_fits_the_deadline(monkeypatch):
             count.append(1)
             if len(count) > 1:
                 return drip_body(conn, stop)
-            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(me), me))
+            conn.sendall(HEAD.replace(b"4000", b"%d" % len(me)) + me)
     monkeypatch.setattr(wpc, "CABINET_DEADLINE", LIMIT)
+    creds = WordPressCredentials("https://client.example", "a", "b")
     with site(talk) as (address, _), in_time():
-        result = wpc.Checker(lambda creds: adapter(address)).check("клиент", WordPressCredentials("https://client.example", "a", "b"))
+        result = wpc.Checker(lambda c: adapter(address)).check("клиент", creds)
     assert result.problem is None and len(count) == 2  # права прочитали, на остальное срока не осталось
 
 
@@ -137,6 +140,41 @@ def test_quick_answers_after_a_slow_one_reuse_the_connection():
         assert ad.find_posts("x", deadline=ad.deadline_in(LIMIT)) == []
         time.sleep(LIMIT + 0.1)
         assert ad.find_posts("x", deadline=ad.deadline_in(LIMIT)) == [] and len(seen) == 1
+
+
+def test_every_step_of_the_connection_gets_only_what_is_left():
+    """Соединение, рукопожатие и каждая часть отправки по секунде: срок у следующего шага на секунду меньше."""
+    class Net:
+        now, given = 0.0, []
+
+        def step(self, timeout):
+            self.given.append(timeout)
+            self.now += 1
+
+        def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            self.step(timeout)
+            return self
+
+        def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            self.step(timeout)
+            return self
+
+        def write(self, buffer, timeout=None):
+            self.step(timeout)
+
+        def read(self, max_bytes, timeout=None):
+            self.step(timeout)
+            return b""
+    net = Net()
+    wire = wordpress._Wire(lambda: net.now)
+    wire._net, wire.until = net, 6.5
+    stream = wire.connect_tcp("client.example", 443, timeout=60).start_tls(None, timeout=60)
+    stream.write(b"x" * (wordpress._WireStream.PIECE * 2 + 1), timeout=60)
+    stream.read(1, timeout=60)
+    assert net.given == [6.5, 5.5, 4.5, 3.5, 2.5, 1.5]
+    with pytest.raises(httpcore.ReadTimeout):
+        stream.read(1, timeout=60)
+        stream.read(1, timeout=60)
 
 
 # ---------- поиск имени ----------

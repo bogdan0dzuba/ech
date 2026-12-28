@@ -232,6 +232,7 @@ describe("Разбор ответа и тексты", () => {
     expect(editReason({ status: "failed", error: "mismatch" })).toContain("вернули прежнее значение");
     expect(editReason({ status: "unknown", error: "reply_error" })).toContain("Сайт ответил ошибкой");
     expect(editReason({ status: "unknown", error: "too_early" })).toContain("через 3 минуты");
+    expect(editReason({ status: "unknown", error: "rollback_early" })).toContain("возврат может дойти");
     expect(editErrorText(new ApiRequestError("target_protected", 409))).toContain("закрыта паролем");
     expect(editReason({ status: "failed", error: "mismatch", field: "link" })).toContain("убрали ссылку");
     expect(editReason({ status: "verified", error: "changed_since", field: "link" })).toContain("сначала верните ее");

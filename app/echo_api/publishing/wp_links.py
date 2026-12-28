@@ -204,7 +204,7 @@ def paragraphs(raw: str) -> list[Para]:
         if kind == "junk" and raw[start] == "[":
             lone = start if lone is None else lone
         elif kind == "text" and lone is not None and "]" in raw[start:end]:
-            loose.append((lone, start))
+            loose.append((lone, raw.index("]", start, end)))
             lone = None
         shut = {"close": name, "wp_close": "wp:" + name, "code_close": "[" + name}.get(kind)
         if kind in ("open", "close", "void") and name in _BLOCKS:

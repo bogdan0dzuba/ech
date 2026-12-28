@@ -205,7 +205,7 @@ def refused(fn, *a, **kw):
 
 def later(db):
     """Прошло SETTLE с последней записи на сайт: запоздавший запрос уже не ляжет."""
-    db.execute(update(SiteEditEvent).where(SiteEditEvent.action == "write").values(at=SiteEditEvent.at - se.SETTLE))
+    db.execute(update(SiteEditEvent).where(SiteEditEvent.outcome == "sent").values(at=SiteEditEvent.at - se.SETTLE))
     db.commit()
 
 
@@ -608,6 +608,55 @@ def test_late_write_after_lost_reply_is_unknown_and_check_finds_it(db):
     assert reload(db, edit).status == "verified"  # теперь есть и откат кнопкой
 
 
+def test_late_rollback_after_lost_reply_is_not_called_done(db):
+    """Возврат дошел, но ложится позже: сверка раньше срока не говорит «выполнено» про нашу правку."""
+    fake = LateWriteSite()
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    approve(db, fake, cid, edit)
+    fake.land()
+    args = {"client_id": cid, "site": site_of(db, cid), "user_id": None, "edit_id": edit.id, "editor": editor_for(fake),
+            "runner": se.InlineRunner()}
+    se.start_check(db, **args)
+    assert reload(db, edit).status == "verified"
+    se.start_rollback(db, **args)
+    assert reload(db, edit).status == "unknown"
+    se.start_check(db, **args)
+    e = reload(db, edit)
+    assert (e.status, e.error) == ("unknown", "rollback_early")
+    fake.land()
+    se.start_check(db, **args)
+    assert reload(db, edit).status == "rolled_back" and p["title"]["raw"] == "Кухни"
+
+
+def test_rollback_that_never_came_leaves_the_edit_after_the_wait(db):
+    fake = LateWriteSite()
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    approve(db, fake, cid, edit)
+    fake.land()
+    args = {"client_id": cid, "site": site_of(db, cid), "user_id": None, "edit_id": edit.id, "editor": editor_for(fake),
+            "runner": se.InlineRunner()}
+    se.start_check(db, **args)
+    se.start_rollback(db, **args)
+    later(db)
+    se.start_check(db, **args)
+    assert reload(db, edit).status == "verified"  # возврат можно повторить
+
+
+def test_fresh_write_of_another_edit_does_not_delay_the_answer(db):
+    fake = LateWriteSite()
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    approve(db, fake, cid, edit)
+    later(db)
+    other = SiteEdit(**{c.key: getattr(edit, c.key) for c in SiteEdit.__table__.columns if c.key != "id"} | {"status": "failed"})
+    db.add(other)
+    db.flush()
+    db.add(SiteEditEvent(client_id=cid, site_id=edit.site_id, edit_id=other.id, actor_role="system", action="write", outcome="sent", detail={}))
+    db.commit()
+    se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
+                   runner=se.InlineRunner())
+    assert reload(db, edit).error == "not_applied"
+
+
 @pytest.mark.parametrize("status", [400, 408, 500, 502])
 def test_error_answer_to_the_write_is_not_called_silence(db, fake, status):
     """Сайт ответил ошибкой, а не промолчал: исход тоже неизвестен, но слова другие (#488)."""
@@ -666,6 +715,16 @@ def test_rollback_that_cannot_be_confirmed_is_unknown(db, fake):
     approve(db, fake, cid, edit)
     e = reload(db, edit)
     assert e.status == "unknown" and e.error == "rollback_unverified"
+    args = {"client_id": cid, "site": site_of(db, cid), "user_id": None, "edit_id": edit.id, "editor": editor_for(fake),
+            "runner": se.InlineRunner()}
+    se.start_check(db, **args)
+    assert reload(db, edit).error == "rollback_early"  # возврат только что ушел, на сайте еще наше значение
+    later(db)
+    db.add(SiteEditEvent(client_id=cid, site_id=edit.site_id, edit_id=edit.id, actor_role="system", action="auto_rollback",
+                         outcome="refused", detail={}))  # до записи не дошло: ждать нечего
+    db.commit()
+    se.start_check(db, **args)
+    assert reload(db, edit).status == "verified"
 
 
 def test_unreadable_verification_leaves_unknown_then_check_resolves(db, fake):
@@ -1142,6 +1201,7 @@ def test_rollback_writes_count_against_limits(db, fake):
     for _ in range(se.MAX_ROLLBACKS_PER_EDIT):
         se.start_rollback(db, site=site_of(db, cid), **kw)
         assert reload(db, edit).status == "unknown"
+        later(db)
         se.start_check(db, site=site_of(db, cid), **kw)
         assert reload(db, edit).status == "verified"
     n = len(fake.writes)

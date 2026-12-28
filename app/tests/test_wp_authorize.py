@@ -692,7 +692,7 @@ def test_revoke_failure_does_not_change_outcome_or_leak(web, db, gw, wp, monkeyp
     assert result_of(r) == "network" and wp.deleted == [] and PLAIN not in app_log(caplog)
     unlimit(db)
     state = begin(web)
-    monkeypatch.setattr(wpc.Checker, "discard", lambda self, client_id, creds: (_ for _ in ()).throw(RuntimeError(PLAIN)))
+    monkeypatch.setattr(wpc.Checker, "discard", lambda self, whose, creds: (_ for _ in ()).throw(RuntimeError(PLAIN)))
     assert result_of(grant(web, state, site_url="https://client.example/blog")) == "host_mismatch"
     assert PLAIN not in app_log(caplog)
 

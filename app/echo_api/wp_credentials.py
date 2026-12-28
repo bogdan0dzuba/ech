@@ -36,7 +36,7 @@ from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 PROVIDER = "wordpress"
 CHECK_INTERVAL = 10  # секунд между обращениями к сайту клиента (сохранение, проверка, отключение)
 # запрос кабинета ждет сайт клиента в потоке API: один общий срок на все вызовы проверки (как у пробы сайта) и не больше
-# MAX_PARALLEL проверок на процесс, а у одного клиента одна, остальным 503 busy (медленный сайт не занимает ни пул потоков
+# MAX_PARALLEL проверок на процесс, а у одного клиента одна, остальным 503 busy (медленный сайт не занимает ни потоки
 # API, ни проверки других клиентов). Отзыв пароля проверок не ждет: у него свои места.
 CABINET_DEADLINE = 25.0
 MAX_PARALLEL = 4
@@ -47,25 +47,28 @@ class Busy(Exception):
 
 
 class Places:
-    """Места для обращений к сайтам клиентов в этом процессе: не больше limit сразу и не больше одного на клиента."""
+    """Места для обращений к сайтам клиентов в этом процессе: не больше limit сразу и не больше each на клиента."""
 
-    def __init__(self, limit: int):
-        self._limit, self._taken, self._lock = limit, set(), threading.Lock()
+    def __init__(self, limit: int, each: int = 1):
+        self._limit, self._each, self._lock = limit, each, threading.Lock()
+        self._taken: list = []
 
     @contextmanager
     def take(self, client_id):
         with self._lock:
-            if client_id in self._taken or len(self._taken) >= self._limit:
+            if self._taken.count(client_id) >= self._each or len(self._taken) >= self._limit:
                 raise Busy()
-            self._taken.add(client_id)
+            self._taken.append(client_id)
         try:
             yield
         finally:
             with self._lock:
-                self._taken.discard(client_id)
+                self._taken.remove(client_id)
 
 
-CHECKS, REVOKES = Places(MAX_PARALLEL), Places(MAX_PARALLEL)
+CHECKS = Places(MAX_PARALLEL)
+# отказ в отзыве оставил бы пароль на сайте: второй отзыв клиента не ждет зависшего первого
+REVOKES = Places(MAX_PARALLEL, each=2)
 APP_PASSWORD_RE = re.compile(r"[A-Za-z0-9]{24}")  # только fullmatch: «$» пропустил бы перевод строки в конце
 USERNAME_BAD = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})  # управляющие, невидимые, смена направления
 PATH_RE = re.compile(r"^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,39}){0,3}$")  # без «.» и «..» в начале части
@@ -138,7 +141,7 @@ def same_site(wp_site_url: str | None, site_url: str) -> bool:
 class Checker:
     """Проверка на сайте клиента. Тесты подменяют adapter_factory (поддельный WordPress).
 
-    Все вызовы одной проверки укладываются в CABINET_DEADLINE. client_id: чей это сайт, по нему считаются места (Places)."""
+    Все вызовы одной проверки укладываются в CABINET_DEADLINE. client_id: чей сайт, по нему считаются места."""
 
     def __init__(self, adapter_factory=None):
         self._factory = adapter_factory or self._real

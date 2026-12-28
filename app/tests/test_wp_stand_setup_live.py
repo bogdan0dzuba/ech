@@ -561,7 +561,8 @@ def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F
             assert text_of(page_or_locked) == text
         # текст показывает конструктор или его пишут в другом виде (Markdown): ссылку в записи не ставим
         for built_by in ("update_post_meta(%d,'_elementor_edit_mode','builder');",
-                         "global $wpdb;$wpdb->update($wpdb->posts,array('post_content_filtered'=>'# x'),array('ID'=>%d));"):
+                         "global $wpdb;$wpdb->update($wpdb->posts,array('post_content_filtered'=>'# x'),"
+                         "array('ID'=>%d));"):
             built = made_by_admin(post_status="publish")
             put(built, text)
             php(built_by % built)
@@ -577,7 +578,7 @@ def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F
             assert a.put_link(post, link) and php("echo get_post_meta(%d,'_pingme',true);" % post) == ""
             a.put_link(post, link, undo=True)
             php("wp_update_post(array('ID'=>%d,'post_excerpt'=>'x'));" % post)
-            assert php("echo get_post_meta(%d,'_pingme',true);" % post) == "1"  # проверка видит уведомление, когда оно есть
+            assert php("echo get_post_meta(%d,'_pingme',true);" % post) == "1"  # уведомление, когда оно есть, видно
         finally:
             php("update_option('default_pingback_flag',0);")
     save_form("author_test")

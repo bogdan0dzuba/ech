@@ -616,7 +616,7 @@ def test_disconnect_does_not_wait_for_checks_of_others(web, db, gw, site):
 
 
 def test_slow_site_of_one_client_takes_one_check(env):
-    """Сайт клиента А висит, он жмет «Проверить» и «Разрешить» снова и снова: занято одно место, клиент Б проверяется."""
+    """Сайт клиента А висит, он жмет «Проверить» и «Разрешить» без конца: занято одно место, клиент Б проверяется."""
     hang, inside = threading.Event(), threading.Event()
     fake = FakeSite()
 
@@ -645,6 +645,17 @@ def test_slow_site_of_one_client_takes_one_check(env):
         hang.set()
         first.join(20)
     assert results[0].problem is None and checker(fake).check("А", creds).problem is None  # место возвращено
+
+
+def test_second_revoke_of_a_client_does_not_wait_for_the_first(env):
+    """Первый отзыв завис: второй пароль того же клиента все равно отозван, третий места других не занимает."""
+    fake, creds = FakeSite(), wpc.WordPressCredentials("https://client.example", "echo-ai", PLAIN)
+    checker = wpc.Checker(lambda c: WordPressAdapter(c, marker_secret=b"S" * 32, transport=httpx.MockTransport(fake),
+                                                     resolver=resolve_public))
+    with wpc.REVOKES.take("А"):
+        assert checker.revoke("А", creds, UUID) is True
+        with wpc.REVOKES.take("А"):
+            assert checker.revoke("А", creds, UUID) is False and checker.revoke("Б", creds, UUID) is True
 
 
 @pytest.mark.parametrize("call", ["check", "find_authorize", "discard", "revoke"])

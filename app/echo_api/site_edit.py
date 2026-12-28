@@ -875,7 +875,7 @@ def _proposal_limits(db: Session, site_id, before_id: int | None = None) -> None
         SiteEditEvent.site_id == site_id, SiteEditEvent.action == "proposal_read", SiteEditEvent.at > now() - timedelta(hours=1))
     if before_id is not None:
         q = q.where(SiteEditEvent.id < before_id)
-    hour = db.scalar(q)
+    hour = db.scalar(q) or 0
     if hour >= MAX_PROPOSALS_PER_HOUR:
         raise Refused("rate_limited", 429, retry_after=600)
     if db.scalar(select(func.count()).select_from(SiteEdit).where(SiteEdit.site_id == site_id,
@@ -1317,13 +1317,15 @@ def _check(db: Session, edit_id, editor, phase) -> None:
         if code:
             return _finish(db, edit_id, "rolling_back", "unknown", code, "refused", "check")
         if _is(st, edit, "after"):
+            if _just_sent(db, edit_id, "rollback_write", "auto_rollback"):  # возврат еще может лечь на сайт
+                return _finish(db, edit_id, "rolling_back", "unknown", "rollback_early", "ok", "check")
             if phase == "apply" and edit.link is not None and not wp_links.has(st.rendered, edit.link["url"], st.link):
                 return _undo(db, edit, adapter, st, state="rolling_back")  # на странице ее не видно: убираем, как сразу после записи
             return _finish(db, edit_id, "rolling_back", "verified", None, "ok", "check", verified_at=now())
         if _is(st, edit, "before"):
             if phase == "rollback":
                 return _finish(db, edit_id, "rolling_back", "rolled_back", None, "ok", "check", rolled_back_at=now())
-            if _just_sent(db, edit_id):  # «не выполнено» закрыло бы и сверку, и возврат, а запись еще может лечь на сайт
+            if _just_sent(db, edit_id, "write"):  # «не выполнено» закрыло бы и сверку, и возврат, а запись еще может лечь на сайт
                 return _finish(db, edit_id, "rolling_back", "unknown", "too_early", "ok", "check")
             return _finish(db, edit_id, "rolling_back", "failed", "not_applied", "ok", "check")
         _finish(db, edit_id, "rolling_back", "unknown", "diverged", "refused", "check")
@@ -1331,9 +1333,10 @@ def _check(db: Session, edit_id, editor, phase) -> None:
         adapter.close()
 
 
-def _just_sent(db: Session, edit_id) -> bool:
-    return db.scalar(select(SiteEditEvent.id).where(SiteEditEvent.edit_id == edit_id, SiteEditEvent.action == "write",
-                                                    SiteEditEvent.at > now() - SETTLE).limit(1)) is not None
+def _just_sent(db: Session, edit_id, *actions) -> bool:
+    return db.scalar(select(SiteEditEvent.id).where(SiteEditEvent.edit_id == edit_id, SiteEditEvent.action.in_(actions),
+                                                    SiteEditEvent.outcome == "sent", SiteEditEvent.at > now() - SETTLE)
+                     .limit(1)) is not None
 
 
 # ---------- что видит кабинет ----------

@@ -20,7 +20,7 @@ import { useSetupPending, useSetupWhy, useStopWhy } from "./setupWhy";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealthModel";
 import {
-  blockedText, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, indexingNotes, lineChangeText, trafficBlocked, trafficNotes,
+  blockedText, periodLabel, SYSTEM_LABEL, fmtValue, hasNumbers, indexingLines, indexingNotes, pastDaysNote, lineChangeText, trafficBlocked, trafficNotes,
   type System,
 } from "./analyticsModel";
 import { GOOGLE_HIDDEN, readOnly } from "../roles";
@@ -138,6 +138,7 @@ function Indexing() {
   const setupWhy = useSetupWhy(src ? [src, graph] : [graph], true);
   const graphLead = setupWhy(graph);
   const notes = indexingNotes(src, lines, fmtDate);
+  const past = hist.status === "ready" ? pastDaysNote(hist.data) : null;
   return (
     <div className="stack-lg">
       {health.status === "loading" && <LoadingBlock rows={4} label="Загружаем индексацию" />}
@@ -156,6 +157,7 @@ function Indexing() {
           <>
             <LineChart series={lines} ariaLabel="Страницы сайта и статьи в поиске Яндекса по дням" height={220} />
             {notes.chart && !off && <p className="small" data-role="indexing-chart-note">{notes.chart}</p>}
+            {past && <p className="small" data-role="indexing-past-note">{past}</p>}
             <p className="small muted">Точка ряда это состояние на этот день (не сумма за период). День без сбора оставлен пропуском. Источник: Яндекс Вебмастер.</p>
           </>
         )}

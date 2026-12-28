@@ -253,6 +253,13 @@ export function indexingNotes(src: Pick<HealthSource, "items"> | undefined, line
   return { card, chart };
 }
 
+/** На графике есть дни из истории Вебмастера (Issue #940): в них только страницы сайта, почему ряд статей короче. */
+export function pastDaysNote(series: MetricSeries | null | undefined): string | null {
+  return series?.status === "ok" && series.points.some((p) => p.origin === "backfilled" && p.values?.pages_in_search != null)
+    ? "Дни, когда Echo AI еще не собирал числа, взяты из истории Яндекс Вебмастера: в них есть только страницы сайта, по нашим статьям данных нет."
+    : null;
+}
+
 /** Подпись строки источников: «данные с ...», причины. */
 export function trafficNotes(t: TrafficSources, fmtDate: (iso: string) => string, off = false): string[] {
   const out: string[] = [];

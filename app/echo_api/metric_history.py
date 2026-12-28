@@ -97,7 +97,10 @@ def _compare(db: Session, client_id, key: str, subject: str, spec: dict, current
         prev = next((p for p in (_point(r, spec, site) for r in candidates)
                      if p is not None and _local(p["_row"].period_to) < start), None)
     else:
-        candidates = db.scalars(q.where(SiteMetricHistory.day <= row.day - timedelta(days=COMPARE_DAYS)).limit(30))
+        # точка сбора важнее точки из истории сервиса (Issue #940): в той нет чисел по статьям
+        candidates = db.scalars(q.where(SiteMetricHistory.day <= row.day - timedelta(days=COMPARE_DAYS))
+                                .order_by(None).order_by((SiteMetricHistory.origin == "observed").desc(),
+                                                         SiteMetricHistory.day.desc()).limit(30))
         prev = next((p for p in (_point(r, spec, site) for r in candidates) if p is not None), None)
     out = {"current": _public(current), "previous": None, "reason": None, "changes": None, "gap_days": None,
            "same_length": None}

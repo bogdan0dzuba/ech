@@ -329,6 +329,30 @@ def _remember_safely(db: Session, values: dict) -> None:
         log.warning("история чисел: точка %s не записана (%s)", values["source"], type(sys.exc_info()[1]).__name__)
 
 
+def remember_past(factory, client_id, source: str, subject: str, days: dict, fetched_at: datetime) -> bool:
+    """Точки прошлых дней источника без периода (состояние на день) из истории самого сервиса (Issue #940): {день:
+    {числа}}, происхождение backfilled. Точка сбора (observed) не затирается никогда: в ней больше чисел. Чего сервис
+    за прошлый день не знает, того в точке нет, нуля нет. Отдельная транзакция: сбой не трогает нынешние числа, в
+    журнал идет только класс ошибки."""
+    with factory() as db:
+        try:
+            rows = [{"client_id": client_id, "source": source, "subject": norm_subject(subject), "day": day,
+                     "grain": "snapshot", "origin": "backfilled", "data": _clean(source, data), "period_from": None,
+                     "period_to": None, "fetched_at": fetched_at} for day, data in days.items()]
+            stmt = insert(SiteMetricHistory).values(rows)
+            db.execute(stmt.on_conflict_do_update(
+                constraint="uq_site_metric_history_day",
+                set_={k: getattr(stmt.excluded, k) for k in ("data", "fetched_at")},
+                where=(SiteMetricHistory.origin == "backfilled")
+                & (SiteMetricHistory.fetched_at <= stmt.excluded.fetched_at)))
+            db.commit()
+            return True
+        except Exception:  # noqa: BLE001 - прошлые дни не должны ронять сбор
+            db.rollback()
+            log.warning("история чисел: прошлые дни %s не записаны (%s)", source, type(sys.exc_info()[1]).__name__)
+            return False
+
+
 def _finish(db: Session, savepoint, written: bool) -> bool:
     """Записано: фиксируем сессию. Отброшено: возврат к точке сохранения, чтобы не держать блокировку строки
     (INSERT ... ON CONFLICT блокирует строку, даже если условие обновления ложно); остальное в сессии не трогаем."""

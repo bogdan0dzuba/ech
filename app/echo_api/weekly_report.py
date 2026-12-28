@@ -610,7 +610,8 @@ def part_indexing(ctx: Ctx) -> dict:
             SiteMetricHistory.client_id == ctx.client_id, SiteMetricHistory.source == "indexing",
             SiteMetricHistory.subject == subject, SiteMetricHistory.grain == "snapshot",
             SiteMetricHistory.day >= end - timedelta(days=3), SiteMetricHistory.day <= end)
-            .order_by(SiteMetricHistory.day.desc()).limit(1))
+            # точка сбора важнее точки из истории Вебмастера (Issue #940): в той нет чисел по статьям
+            .order_by((SiteMetricHistory.origin == "observed").desc(), SiteMetricHistory.day.desc()).limit(1))
         if row is None or not isinstance(row.data, dict):
             return {"day": None, "values": None}
         keys = [m[0] for m in sh.public_metrics("indexing")]

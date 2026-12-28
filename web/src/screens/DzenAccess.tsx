@@ -36,22 +36,26 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
   const root = useRef<HTMLElement>(null);
   useHashAnchor("#dzen", root, !loading);
 
-  const show = useCallback((r: Access) => {
+  // имя Telegram-канала берем только из последнего запроса: ответы могут прийти в обратном порядке
+  const last = useRef(0);
+  const fetchDzen = useCallback(async (run: () => Promise<Access>, keepUrl = false) => {
+    const mine = ++last.current;
+    const r = await run();
     if (!alive.current) return;
-    setData(r);
-    setUrl(r.url ?? "");
+    setData((d) => ({ url: keepUrl && d ? d.url : r.url, telegram: d && mine !== last.current ? d.telegram : r.telegram }));
+    if (!keepUrl) setUrl(r.url ?? "");
   }, []);
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      show(await api.getDzenAccess());
+      await fetchDzen(() => api.getDzenAccess());
     } catch (e) {
       if (alive.current) setError(dzenError(e));
     } finally {
       if (alive.current) setLoading(false);
     }
-  }, [api, show]);
+  }, [api, fetchDzen]);
   useEffect(() => {
     alive.current = true;
     void load();
@@ -65,8 +69,8 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
     if (channel === null || before === channel) return;
     seen.current = channel;
     if (before === null) return;
-    api.getDzenAccess().then((r) => { if (alive.current) setData((d) => d && { ...d, telegram: r.telegram }); }, () => undefined);
-  }, [api, channel]);
+    fetchDzen(() => api.getDzenAccess(), true).catch(() => undefined);
+  }, [api, channel, fetchDzen]);
 
   async function act(run: () => Promise<Access>, done: string) {
     if (!owner || busy) return;
@@ -75,7 +79,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
     setError(null);
     setNotice(null);
     try {
-      show(await run());
+      await fetchDzen(run);
       if (alive.current) setNotice(done);
     } catch (e) {
       if (alive.current) setError(dzenError(e));
@@ -101,7 +105,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
         {!data.telegram && <Banner kind="warn">Сначала подключите открытый Telegram-канал: Дзен берет посты оттуда.</Banner>}
         {owner ? <form className="stack" onSubmit={save}>
           <label htmlFor="dzen-url">Адрес канала в Дзене</label>
-          <input id="dzen-url" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={500} placeholder="https://dzen.ru/…" value={url} onChange={(e) => setUrl(e.target.value)} />
+          <input id="dzen-url" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={500} placeholder="https://dzen.ru/…" value={url} disabled={busy} onChange={(e) => setUrl(e.target.value)} />
           <div className="row">
             <button className="btn" type="submit" disabled={busy || url.trim() === (data.url ?? "")}>{busy ? "Сохраняем…" : "Сохранить адрес"}</button>
             {data.url && <button className="btn ghost" type="button" disabled={busy} onClick={() => void act(() => api.removeDzenAccess(), "Адрес убран. Перенос постов отключают в самом Дзене.")}>Убрать адрес</button>}

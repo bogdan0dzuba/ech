@@ -1,0 +1,301 @@
+"""Маска запросов клиента перед передачей за границу (Issue #1773, docs/STRATEGY.md, раздел 12).
+
+Катя 28.12.2026: запросы сайта внешнего клиента можно отдать автору тем, но данные клиента маскировать. Наружу годится
+только общая фраза об услуге. Порядок разрешительный: фраза проходит, если КАЖДОЕ ее слово есть в услугах и тематике
+одобренной анкеты или в списке обычных слов ниже. Лишнее слово не вырезается и не заменяется звездочками: фраза
+отбрасывается целиком. Сомнение решается в пользу отказа, поэтому часть хороших фраз теряется.
+
+Слово анкеты годится, если словарь русского языка (pymorphy3, OpenCorpora) его знает и ни в одном разборе не считает
+именем, фамилией, отчеством, местом или маркой: незнакомое слово («хабибуллин», «рехау») не проходит. Сверх словаря:
+- название, домен и slug клиента, конкуренты: по словам, целиком, слитно и латиницей (skeleton);
+- слова анкеты, похожие на названия: в кавычках, с заглавной буквы посреди фразы, пункт списка из одного слова;
+- слово рядом с именем, после профессии и в адресе; родня и должности; два человека в одной фразе;
+- города, цифры и знаки, латиница не из списка, фраза длиннее MAX_WORDS слов.
+Показов, кликов, позиций, дат и адресов на выходе нет, порядок по алфавиту: место в списке не выдает частоту.
+
+Пределы: чужое название, которое словарь знает как обычное слово и которое в анкете стоит строчными («ромашка»), и
+фамилия вида «Белых» от обычных слов не отличаются.
+Модуль ничего не отправляет и не читает базу: анкету и имена передает queries_export.masked.
+"""
+import re
+from collections.abc import Iterable
+from functools import lru_cache
+from typing import NamedTuple
+
+import pymorphy3  # type: ignore[import-untyped]
+
+from echo_api import query_norm
+from echo_api import strategy as st
+from echo_api.webmaster_queries import looks_personal
+
+MAX_WORDS = 6  # длиннее: чаще вопрос одного человека, чем общая фраза
+MIN_SHOWS = 10  # как у двух наших сайтов (queries_export): редкую фразу мог набрать один человек
+MIN_PHRASES = 3  # меньше: работаем как с сайтом без истории
+MAX_PHRASES = 100
+
+SERVICE_FIELDS = ("services", "topic")  # отсюда слова разрешаются
+NAMED_FIELDS = ("company", "services", "topic", "price_note", "experience", "sources", "audience", "regions",
+                "competitors", "goal", "facts")  # отсюда берутся названия, которые запрещены
+ALL_WORDS_FIELDS = ("regions", "competitors")  # здесь название каждое слово, кроме обычных
+
+# Слова запроса и общие слова об услугах: проходят у любого клиента, даже если входят в его название (само название
+# целиком не проходит). Слова, которых нет в словаре, действуют только в тех формах, что написаны.
+_ORDINARY = """
+и в во на по с со к из от до для как что это под при о об за или ли не без через между после перед над у какой какая
+какое какие каких какую какого где когда зачем почему чем нужно нужен нужна можно надо сколько кто купить куплю
+покупка заказать заказ заказы закажу цена цены цену ценам стоимость стоит прайс тариф тарифы расчет рассчитать
+расценки смета недорого дешево дешевый недорогой бюджетный выгодно скидка скидки акция рассрочка кредит оплата оптом
+опт розница срочно срочный быстро быстрый круглосуточно круглосуточный бесплатно бесплатный платный ключ
+самостоятельно самому своими руками выбрать выбор подобрать подбор лучший лучшие хороший качественный качество
+надежный профессиональный современный готовый индивидуальный новый отзывы рейтинг сравнение отличие отличия разница
+виды типы размеры размер срок сроки гарантия договор этапы процесс порядок правила советы инструкция пример примеры
+ошибки проблемы причины плюсы минусы преимущества недостатки список онлайн дистанционно удаленно рядом услуга услуги
+сервис работа работы компания компании фирма фирмы организация предприятие производство производитель производители
+изготовление изготовить продажа продажи поставка поставки поставщик поставщики доставка доставить установка установить
+монтаж демонтаж сборка настройка настроить подключение подключить обслуживание обслужить ремонт отремонтировать замена
+заменить восстановление диагностика проверка проверить осмотр замер консультация консультации помощь поддержка
+сопровождение разработка разработать создание создать проектирование проект проекты дизайн оформление оформить аренда
+арендовать прокат обучение обучиться курс курсы урок уроки занятия тренинг магазин магазины магазинов салон салоны
+студия студии центр центры клиника клиники мастерская агентство бюро школа склад офис офиса офисов бизнес бизнеса
+клиент клиенты клиентов покупатель покупатели человек людей взрослый взрослых новых ребенок ребенка дети детей детский
+детская детское детские детских детского мужской мужская мужские женский женская женские дом дома домов квартира
+квартиры квартир комната комнаты ванная ванна ванны ванн ванну кухня кухни кухонь кухонный коттедж дача гараж здание
+помещение помещения участок окно окна окон двери дверь дверей крыша крыши кровля фасад фасады забор заборы потолок
+потолки пол полы стена стены лестница лестницы мебель шкаф шкафы стол столы стул стулья диван диваны кровать кровати
+материал материалы дерево деревянный металл металлический пластиковый пластиковые пластиковых натяжной натяжные
+натяжных керамический строительство строительный отделка отопление водоснабжение канализация вентиляция кондиционер
+кондиционеры котел котлы электрика сантехника утепление плитка авто автомобиль автомобиля автомобилей автомобили
+машина машины машин автосервис шины запчасти двигатель кузов грузовой легковой перевозка перевозки грузоперевозки
+переезд стоматология стоматологический стоматологическая стоматолог зуб зубы зубов имплантация имплант импланты
+протезирование брекеты пломба лечение лечить удаление отбеливание чистка анализы обследование узи мрт врач врача
+массаж косметология косметолог маникюр педикюр стрижка окрашивание эпиляция процедура процедуры реабилитация юрист
+юриста юристов адвокат адвоката юридический юридическая юридические бухгалтер бухгалтерия бухгалтерский бухгалтерские
+бухгалтерское налог налоги налоговый банкротство регистрация лицензия сертификат сертификация документы аудит оценка
+страхование недвижимость ипотека сделка сайт сайты сайта сайтов интернет реклама рекламный рекламная маркетинг
+маркетинговый продвижение поиск поисковый программа программы программный приложение приложения автоматизация система
+системы данные чат бот боты нейросеть нейросети искусственный интеллект статья статьи контент текст тексты логотип
+печать полиграфия фото фотосъемка видео съемка оборудование станок станки инструмент инструменты техника насос насосы
+кабель упаковка этикетка одежда обувь ткань ткани подарок подарки цветы букет букеты продукты питание еда кофе чай
+торт торты праздник праздники мероприятие мероприятия свадьба свадебный свадебная отель гостиница гостиницы тур туры
+экскурсия экскурсии фитнес тренировки тренировка бассейн бассейны ип ооо seo smm crm erp cms api it виниры винир
+виниров клининг клининга клининговый ламинат ламината кейтеринг лендинг лендинга лендинги лендингов септик септики
+медицинский хозяйственный городской слесарный технический практический физический математический экономический
+химический электрический механический гидравлический стратегический управленческий логистический туристический
+спортивный торговый ипотечный земельный семейный трудовой жилищный уголовный гражданский арбитражный нотариальный
+кадровый складской компьютерный мобильный облачный печатный наружный внутренний входной межкомнатный кровельный
+фасадный сварочный малярный штукатурный электромонтажный сантехнический отделочный ландшафтный натуральный
+автоматический стоматологии стоматологию бассейнов котлов полов магазина
+"""
+# Люди: родня и должности. По такой фразе узнают человека, даже если слово есть в анкете.
+_PEOPLE = """
+муж жена супруг супруга сын дочь дочка мать мама отец папа брат сестра бабушка дедушка внук внучка теща свекровь невеста
+жених вдова сосед соседка коллега одноклассник знакомый друг подруга фамилия имя отчество директор учитель учительница
+начальник депутат судья прокурор мэр глава полковник священник блогер певец певица актер актриса
+"""
+_PLACES = frozenset("улица ул проспект просп пр переулок пер метро станция микрорайон мкр район область обл край "
+                    "республика респ бульвар шоссе площадь набережная проезд тц трц бц жк город г поселок село деревня "
+                    "корпус корп".split())
+_LEGAL = frozenset("ип ооо оао зао пао ао нко ано гк тд группа компания компаний".split())
+
+_PROPER = frozenset(("Name", "Surn", "Patr", "Geox", "Orgn", "Trad"))
+_POSSESSIVE = re.compile(r"[а-я]+(?:ов|ев|ин|ын)(?:а|о|ы)?")  # краткое «соснова», «дубова» от прилагательного: фамилия
+_FROM_PLACE = re.compile(r"[а-я]+(?:ск|цк)(?:ий|ой)")  # «зеленодольский», «волжский»
+_ACTION = re.compile(r"[а-я]{3,}(?:ние|тие|ция|сия|ство|вка|аж)")  # «тонировка», «остекление»: не марка и не фамилия
+_WORD = re.compile(r"[^\W\d_]+")
+_QUOTED = re.compile(r"[«\"“„‘'`]([^«»\"“”„‘’'`\n]{1,100})[»\"”“’'`]")
+_ITEM = re.compile(r"[^\w\n«\"“„]*(?:\d{1,2}[.)])?[^\w\n«\"“„]*")  # от начала строки до слова только маркер списка
+# слово короче четырех букв с точкой и эти пять это сокращения, фразу они не кончают
+_SENTENCE = re.compile(r"(?:(?!проф|просп|респ|корп|акад)\b[а-яё]{4,}[)»\"”]?[.!?]|;)\s*$", re.IGNORECASE)
+_ALONE = re.compile(r"[ \t]*(?:$|[,;:.!?\n(])")  # после слова пункт списка кончился
+
+
+class Word(NamedTuple):
+    lemmas: frozenset  # начальные формы
+    known: bool  # словарь знает слово, это не имя, место или марка и не фамилия по форме («соснова»)
+    from_place: bool  # «сибирский»: такое слово анкеты не берем, обычные («детский») перечислены в списке
+    person: bool  # имя или отчество
+    animate: bool  # человек: «стоматолог», «ребенок»
+    adjective: bool
+
+
+@lru_cache(maxsize=1)
+def _morph() -> pymorphy3.MorphAnalyzer:
+    return pymorphy3.MorphAnalyzer()  # словарь около 25 МБ в памяти: грузится при первой маске, а не при старте службы
+
+
+@lru_cache(maxsize=20000)
+def look(word: str) -> Word:
+    """Что словарь знает о слове (строчными, «е» вместо «ё»)."""
+    parses = _morph().parse(word)
+    tags = [p.tag for p in parses]
+    lemmas = frozenset(query_norm.norm_text(p.normal_form) for p in parses)
+    listed = _morph().word_is_known(word)
+    proper = any(name in tag for tag in tags for name in _PROPER)
+    surname = _POSSESSIVE.fullmatch(word) and any("ADJS" in tag for tag in tags)
+    person = any("Patr" in tag or (listed and "Name" in tag) for tag in tags) and word not in query_norm.STOP_WORDS
+    return Word(lemmas, listed and not proper and not surname, any(_FROM_PLACE.fullmatch(x) for x in lemmas), person,
+                listed and "anim" in tags[0], tags[0].POS in ("ADJF", "ADJS", "PRTF"))
+
+
+def _words(text: str) -> list[str]:
+    return _WORD.findall(query_norm.norm_text(text))
+
+
+def _keys(word: str) -> frozenset:
+    """Чем слово сравнивается с названием: начальные формы и основа."""
+    return look(word).lemmas | {query_norm.stems([word])[0]}
+
+
+@lru_cache(maxsize=1)
+def _lists() -> tuple[frozenset, frozenset, frozenset]:
+    """Обычные слова как написаны, их начальные формы и начальные формы слов о людях."""
+    exact, people = frozenset(_words(_ORDINARY)), _words(_PEOPLE)
+    return (exact, frozenset(x for w in exact for x in look(w).lemmas),
+            frozenset(x for w in people for x in look(w).lemmas))
+
+
+def ordinary(word: str) -> bool:
+    exact, lemmas, _ = _lists()
+    return word in exact or (look(word).known and bool(look(word).lemmas & lemmas))
+
+
+_CYR = dict(zip("абвгдежзийклмнопрстуфхцчшщъыьэюя",
+                ["a", "b", "v", "g", "d", "e", "z", "z", "i", "i", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u",
+                 "f", "h", "c", "c", "s", "s", "", "i", "", "e", "u", "a"], strict=True))
+_LAT = [(re.compile(a), b) for a, b in (
+    ("shch|sch|sh", "s"), ("ch|ts|tz", "1"), ("zh", "z"), ("kh", "h"), ("ph", "f"), ("ck", "k"), ("c(?=[eiy])", "1"),
+    ("c|q", "k"), ("w", "v"), ("x", "ks"), ("[yj]", "i"), ("1", "c"))]
+
+
+def skeleton(text: str) -> str:
+    """Грубая запись звуков, одна для русского слова и его латиницы: «Улыбка», `ulybka` и `ulibka` дают одно и то же."""
+    out = re.sub(r"[^а-яa-z]", "", query_norm.norm_text(text))
+    for rx, to in _LAT:
+        out = rx.sub(to, out)
+    out = "".join(_CYR.get(ch, ch) for ch in out)
+    out = re.sub(r"i(?=[aeou])", "", re.sub(r"(.)\1+", r"\1", out))
+    return re.sub(r"(.)\1+", r"\1", out)
+
+
+class Mask:
+    """Правила одного клиента. brief: поля одобренной анкеты; identity: название, slug, домены и контакт клиента."""
+
+    def __init__(self, brief: dict, identity: Iterable[str]):
+        self.lemmas: set[str] = set()  # слова услуг
+        self.denied: set[str] = set()  # слова названий
+        self.names: set[str] = set()  # названия целиком, слитной записью
+        self.sounds: set[str] = set()  # все, внутри чего ищется слово запроса
+        for value in identity:
+            self._name(value)
+        for item in re.split(r"[,;\n]", brief.get("competitors") or ""):
+            if len(_words(item)) > 1:
+                self._name(item)
+        for field in NAMED_FIELDS:
+            self._read(field, brief.get(field) or "")
+
+    def _name(self, value: str) -> None:
+        words = [w for w in _words(value) if w not in _LEGAL]
+        self.names.add(skeleton("".join(words)))
+        for word in words:
+            self._deny(word)
+
+    def _deny(self, word: str) -> None:
+        self.denied |= _keys(word)
+        self.sounds.add(skeleton(word))
+
+    def _read(self, field: str, text: str) -> None:
+        """Названия поля запомнить, обычные слова услуг разрешить."""
+        for m in _QUOTED.finditer(text):
+            if field in ("company", "competitors") or not all(ordinary(w) for w in _words(m.group(1))):
+                self._name(m.group(1))  # «под ключ» в услугах это не название
+        found = [(m.group(0), m.start(), m.end()) for m in _WORD.finditer(text)]
+        low = [query_norm.norm_text(w) for w, _, _ in found]
+        gaps = [text[a[2]:b[1]] for a, b in zip([("", 0, 0), *found], found, strict=False)]  # что перед словом
+        run: list[str] = []  # слова с заглавной подряд: «Дом Кухни»
+        street = 0  # сколько следующих слов еще могут быть адресом
+        for i, (word, at, end) in enumerate(found):
+            lower, seen, gap = word == word.lower(), look(low[i]), gaps[i]
+            run = [] if lower else [*(run if gap == " " else []), word]
+            if len(run) > 1:
+                self._name(" ".join(run))
+            sentence = _SENTENCE.search(text[max(0, at - 20):at]) is not None
+            start = sentence or _ITEM.fullmatch(text, text.rfind("\n", 0, at) + 1, at) is not None
+            # одно слово с заглавной может быть и услугой, и маркой: верим только названию действия
+            titled = word[1:] == word[1:].lower() and (
+                (start and _ALONE.match(text, end) is None) or _ACTION.fullmatch(low[i]) is not None)
+            near = [found[k][0] for k, between in ((i - 1, gap), (i + 1, "".join(gaps[i + 1:i + 2])))
+                    if 0 <= k < len(found) and "\n" not in between]
+            person = any(look(query_norm.norm_text(w)).person or (len(w) == 1 and w.isupper()) for w in near)
+            role = i > 0 and not re.search(r"[,;\n]", gap) and look(low[i - 1]).animate
+            if sentence or re.search(r"[,;\n]", gap):
+                street = 0
+            if _keys(low[i]) & _PLACES:
+                street = 5
+            place = street > 0 or any(_keys(w) & _PLACES for w in low[i + 1:i + 2])
+            street -= 1
+            known = ordinary(low[i]) or (seen.known and not seen.from_place)
+            if field in ALL_WORDS_FIELDS or person or role or place or not known \
+                    or (not lower and (field == "company" or not (start or gap.rstrip()[-1:] in (",", ":")))):
+                self._deny(low[i])
+            elif field in SERVICE_FIELDS and (lower or titled):
+                self.lemmas |= seen.lemmas
+
+    def _branded(self, word: str) -> bool:
+        sound = skeleton(query_norm.stems([word])[0])
+        if _keys(word) & self.denied:
+            return True
+        labels = self.sounds | self.names
+        if len(sound) >= 4:
+            return any(sound in label for label in labels)
+        return len(sound) == 3 and any(label.startswith(sound) or label.endswith(sound) for label in labels)
+
+    def _service(self, word: str) -> bool:
+        return word in self.lemmas or (look(word).known and bool(look(word).lemmas & self.lemmas))
+
+    def _named(self, words: list[str]) -> bool:
+        """Название целиком: одно слово, равное ему, или два любых его слова, в том числе в записи домена."""
+        parts = {skeleton(query_norm.stems([w])[0]) for w in words if w not in query_norm.STOP_WORDS}
+        whole = {skeleton(w) for w in words} | {skeleton(x) for w in words for x in look(w).lemmas}
+        return any(name in whole or sum(part in name for part in parts if len(part) >= 3) > 1 for name in self.names)
+
+    def passes(self, phrase: str) -> bool:
+        """Фразу можно отдать. Непонятное слово, цифра или знак: нет, их нет ни в одном списке."""
+        text = " ".join(query_norm.norm_text(phrase).split())
+        if looks_personal(text):
+            return False
+        words = re.split("[ -]", text)
+        if len(words) > MAX_WORDS or not any(self._service(w) for w in words):
+            return False  # ни одного слова из услуг: это не фраза об услуге
+        if any(look(w).lemmas & _lists()[2] for w in words):
+            return False
+        if not all(ordinary(w) or (self._service(w) and not self._branded(w)) for w in words):
+            return False
+        people = [i for i, w in enumerate(words) if look(w).animate]
+        if len(people) > 1:
+            return False
+        if people:  # «стоматолог зубов», «врач белая», «мастер кедр»: после профессии может стоять фамилия
+            following = words[people[0] + 1:people[0] + 2]
+            if any(not ordinary(w) or look(w).adjective for w in following) \
+                    or any(not look(w).known and re.search("[а-я]{3}", w) for w in words):
+                return False
+        return not self._named(words)
+
+
+def select(mask: Mask, rows: Iterable[dict]) -> list[str]:
+    """Общие фразы из снимка Вебмастера по алфавиту. Тема, по которой сайт хоть одной словоформой уже на первой
+    странице, не берется: новая статья спорила бы со своей страницей (как wordstat_keys.py site). Меньше MIN_PHRASES
+    фраз: пусто. Строка не разобралась или проверка сломалась: эта фраза не уходит."""
+    groups: dict[str, dict] = {}
+    for row in rows:
+        try:
+            phrase, shows, position = row["query"], row["shows"], row.get("position")
+            group = groups.setdefault(st.topic_key(phrase), {"first": False, "best": None})
+            if position is not None and position <= st.FIRST_PAGE:
+                group["first"] = True
+            found = (shows, " ".join(query_norm.norm_text(phrase).split()))
+            if shows >= MIN_SHOWS and (group["best"] is None or found > group["best"]) and mask.passes(phrase):
+                group["best"] = found
+        except Exception:  # noqa: BLE001 - сомнение решается отказом, текст ошибки мог бы назвать фразу
+            continue
+    best = sorted((g["best"] for g in groups.values() if g["best"] and not g["first"]), reverse=True)[:MAX_PHRASES]
+    return sorted(phrase for _, phrase in best) if len(best) >= MIN_PHRASES else []

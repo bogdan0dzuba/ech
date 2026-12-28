@@ -313,6 +313,7 @@ def test_token_health_main_runs_repo_health_and_reports_failure(monkeypatch, cap
     for mod in ("index_gate", "article_contribution", "article_reading", "fresh_numbers", "article_results",
                 "google_metrics", "metrika_collect", "webmaster_collect", "metric_days"):
         monkeypatch.setattr("echo_api.%s.run" % mod, lambda *a, **k: Counter())
+    monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
     until = []

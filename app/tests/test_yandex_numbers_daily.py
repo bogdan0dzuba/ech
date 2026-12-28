@@ -12,6 +12,7 @@ SECRET = "y0_SECRET-TOKEN"
 
 def _patch_entry(monkeypatch, token_counts=None):
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
+    monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
     monkeypatch.setattr(token_health, "_day", lambda: 0)  # порядок: Google, Метрика, Вебмастер
     monkeypatch.setattr(token_health, "run", lambda *a, **k: token_counts or Counter(ok=1))
     monkeypatch.setattr(google_metrics, "run", lambda *a, **k: Counter(ok=1))

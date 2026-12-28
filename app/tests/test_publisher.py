@@ -1925,8 +1925,9 @@ def test_busy_since(now, limit, since):
     assert publish_pace.busy_since(now, limit) == since
 
 
-@pytest.mark.parametrize("apm,limit", [(30, 1), (31, 1), (32, 2), (60, 2)])
-def test_tariff_pace_boundary(db, apm, limit):
+@pytest.mark.parametrize("apm,limit", [(30, 1), (31, 1), (32, 1), (60, 1)])
+def test_tariff_pace_is_one_a_day_for_any_package(db, apm, limit):
+    """Оферта, п. 2.2: не больше одной статьи в день, в том числе из пакета больше 31 статьи (Issue #1569, п. 4)."""
     cid = make_client(db, site_daily_limit=2)
     _pkg(db, cid, apm)
     assert publish_pace.site_limit(db, db.get(Client, cid), T0) == limit
@@ -1963,7 +1964,7 @@ def test_tariff_pace_follows_month_override(db):
         strategy_month_override=45, strategy_month_override_reason="согласовано", strategy_month_override_at=T0))
     db.commit()
     client = db.get(Client, cid)
-    assert publish_pace.site_limit(db, client, T0) == 2
+    assert publish_pace.site_limit(db, client, T0) == 1  # 45 в месяц: все равно одна в день
     other = make_client(db, slug="drugoi", site="https://drugoi.ru", site_daily_limit=2)
     db.execute(update(Client).where(Client.id == other).values(
         strategy_month_override=20, strategy_month_override_reason="пилот", strategy_month_override_at=T0))

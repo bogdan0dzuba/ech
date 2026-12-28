@@ -1,7 +1,7 @@
 """Страницы сайта по дням (Issue #760): сбор кусками, окно «7 дней» и своих дат, честные «нет данных». Яндекс не
 вызывается: поддельная Метрика World из test_metrika_collect."""
 from collections import Counter
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from helpers import sign_in
@@ -13,7 +13,7 @@ from echo_api import numbers_summary
 from echo_api import site_page_days as spd
 from echo_api import site_pages as sp
 from echo_api.collect_budget import Budget
-from echo_api.models import Client, Connection, Site, SitePageDay, SitePageWindow, SiteTrafficDay, now
+from echo_api.models import Client, Connection, ServicePackage, Site, SitePageDay, SitePageWindow, SiteTrafficDay, now
 from echo_api.yandex_api import ApiError
 
 
@@ -153,6 +153,73 @@ def test_new_site_name_rereads_days(db, gw, world):
     assert [r["visits"] for r in body["rows"]] == [14] and body["other"] is None
 
 
+def test_days_of_different_site_names_are_not_summed(db, gw, world):
+    cid = setup_client(db, world, rows=days(60, lambda i: [("organic", "https://journal.example.org/a", 2, {})]))
+    assert collect(gw, world, cid) == "ok"
+    publish(db, cid, "a", "https://journal.example.org/a", last_day() - timedelta(days=50))
+    assert collect(gw, world, cid, budget=Budget(spd.RESERVE - 1)) == "ok"  # перечитана только неделя
+    body = week(db, cid)
+    assert body["total"]["visits"] == 14 and body["previous_reason"] == "no_previous_window"  # не рост с нуля
+    assert body["days"]["from"] == (last_day() - timedelta(days=6)).isoformat()
+    assert report(db, cid, last_day() - timedelta(days=27), last_day())["reason"] == "incomplete_window"
+
+
+def test_article_published_after_the_window_does_not_take_old_visits(db, gw, world):
+    cid = setup_client(db, world, rows=days(60, lambda i: PAGE_ROWS))
+    publish(db, cid, "s", SITE + "/blog/staraya-statya", last_day() - timedelta(days=7))
+    assert collect(gw, world, cid) == "ok"
+    assert row(week(db, cid), "/blog/staraya-statya")["group"] == "echo"
+    assert row(week(db, cid, back=7), "/blog/staraya-statya")["group"] == "echo"  # вышла в последний день окна
+    past = week(db, cid, back=8)
+    assert row(past, "/blog/staraya-statya")["group"] == "blog" and past["groups"][0]["pages"] == 0
+
+
+def test_start_period_failure_does_not_stop_days(db, gw, world, monkeypatch):
+    cid = setup_client(db, world)
+    db.add(ServicePackage(client_id=cid, plan_title="Тест", articles_per_month=4, term_months=6,
+                          started_on=last_day() - timedelta(days=100)))
+    db.commit()
+    real, order = sp.fetch, []
+
+    def fetch(api, token, counter, first, last, *a, **kw):
+        order.append((last - first).days + 1)
+        if order[-1] == 101:
+            raise ApiError("unavailable")
+        return real(api, token, counter, first, last, *a, **kw)
+
+    monkeypatch.setattr(sp, "fetch", fetch)
+    collect(gw, world, cid)
+    assert order == [28, 28, 90, 90, 101] and count(db) == spd.BACKFILL_DAYS
+    # и наоборот: отказ дней не отменяет «с начала работы»
+    monkeypatch.setattr(sp, "fetch", real)
+
+    def refuse(*a, **kw):
+        raise ApiError("bad_response")
+
+    monkeypatch.setattr(spd, "fetch", refuse)
+    notes = Counter()
+    assert collect(gw, world, cid, notes=notes) == "ok" and notes == {"pages_bad_response": 1}
+    db.expire_all()
+    assert db.get(SitePageWindow, (cid, "start")).status == "ok"
+
+
+def test_dates_before_the_counter_are_no_data(db, gw, world):
+    cid = setup_client(db, world, rows=days(10, lambda i: PAGE_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    visited(db, cid, last_day() - timedelta(days=9))
+    body = week(db, cid, back=10)
+    assert (body["status"], body["reason"], body["total"], body["rows"]) == ("no_data", "before_counter", None, [])
+    body = week(db, cid, back=5)
+    assert body["status"] == "ok" and body["data_from"] == (last_day() - timedelta(days=9)).isoformat()
+    assert week(db, cid)["data_from"] is None
+
+
+def test_first_date_of_the_calendar_is_an_answer(db, gw, world):
+    cid = setup_client(db, world)
+    assert collect(gw, world, cid) == "ok"
+    assert report(db, cid, date.min, date.min)["reason"] == "incomplete_window"
+
+
 def test_visits_metrika_did_not_return_are_without_page(db, gw, world):
     cid = setup_client(db, world, rows=days(60, lambda i: PAGE_ROWS))
     world.counters[111]["days_lost"] = True
@@ -208,7 +275,8 @@ def test_rejected_old_chunk_does_not_stop_the_rest(db, gw, world, monkeypatch):
     monkeypatch.setattr(spd, "fetch", fetch)
     notes = Counter()
     assert collect(gw, world, cid, notes=notes) == "ok" and notes == {"pages_bad_response": 1}
-    assert count(db) == spd.BACKFILL_DAYS - spd.CHUNK_DAYS and week(db, cid)["status"] == "ok"
+    assert db.scalars(select(SitePageDay.day)).all() and count(db) == spd.BACKFILL_DAYS - 1  # нет одного плохого дня
+    assert count(db, SitePageDay.day == bad) == 0 and week(db, cid)["status"] == "ok"
     monkeypatch.setattr(spd, "fetch", real)
     assert collect(gw, world, cid) == "ok" and count(db) == spd.BACKFILL_DAYS
 
@@ -258,10 +326,16 @@ def test_counter_change_drops_days_of_the_old_one(db, gw, world):
 
 def test_first_visit_stale_and_retention(db, gw, world):
     cid = setup_client(db, world, rows=days(10, lambda i: PAGE_ROWS))
-    db.add(SitePageDay(client_id=cid, subject="111", day=last_day() - timedelta(days=spd.sh.HISTORY_DAYS + 1),
-                       data={}, basis="x", fetched_at=now()))
+    mark = spd.basis(frozenset({"site1.example.ru"}))
+    site_id = db.scalar(select(Site.id).where(Site.client_id == cid))
+    old = {"client_id": cid, "site_id": site_id, "subject": "111", "data": {}, "fetched_at": now()}
+    ages = [(spd.sh.HISTORY_DAYS + 1, mark), (spd.sh.HISTORY_DAYS - 1, mark), (spd.BACKFILL_DAYS + 3, "x")]
+    db.add_all([SitePageDay(**old, day=last_day() - timedelta(days=n), basis=b) for n, b in ages])
     db.commit()
-    assert collect(gw, world, cid) == "ok" and count(db) == spd.BACKFILL_DAYS  # старше срока хранения стерто
+    assert collect(gw, world, cid) == "ok"
+    # стерты день старше срока хранения и день с прежними именами, который уже не перечитать
+    assert count(db) == spd.BACKFILL_DAYS + 1
+    assert count(db, SitePageDay.day == last_day() - timedelta(days=spd.sh.HISTORY_DAYS - 1)) == 1
     visited(db, cid, last_day() - timedelta(days=9))
     assert week(db, cid)["previous_reason"] == "before_first_visit"
     db.execute(update(SitePageDay).values(fetched_at=now() - timedelta(days=sp.FRESH_DAYS, hours=1)))
@@ -274,7 +348,11 @@ def test_other_client_with_the_same_counter_keeps_own_days(db, gw, world):
     other = Client(name="Сосед", slug="sosed")
     db.add(other)
     db.flush()
-    db.add(SitePageDay(client_id=other.id, subject="111", day=last_day(), basis="x", fetched_at=now(), data={
+    site = Site(client_id=other.id, url="https://sosed.example.ru", engine="wordpress", metrika_counter_id=111)
+    db.add(site)
+    db.flush()
+    db.add(SitePageDay(client_id=other.id, site_id=site.id, subject="111", day=last_day(), basis="x", fetched_at=now(),
+                       data={
         "rows": [["site1.example.ru/sosed", 9, 9, None]], "other": [0, 0, None], "no_page": [0, 0, None], "cut": None,
         "total": [9, 9, None]}))
     db.commit()
@@ -313,14 +391,17 @@ def test_route(web, db, gw, world):
 def test_numbers_summary_compares_days_with_the_snapshot(db, gw, world):
     def flags():
         db.expire_all()
-        line = next(x for x in numbers_summary.run() if "metrika/pages:" in x)
-        return line[line.index("pagedays="):]
+        line = next(x for x in numbers_summary.run() if "metrika/page days:" in x)
+        return line.split(": ")[1]
 
     cid = setup_client(db, world)
     assert flags() == "pagedays=- pagedaysum=-"
     assert collect(gw, world, cid) == "ok"
     assert flags() == "pagedays=%d pagedaysum=ok" % spd.BACKFILL_DAYS
     day = db.scalar(select(SitePageDay).where(SitePageDay.day == last_day()))
+    day.data = {**day.data, "total": [15, 0, 0]}
+    db.commit()
+    assert flags().endswith("pagedaysum=near")  # 474 против 476
     day.data = {**day.data, "total": [1, 0, 0]}
     db.commit()
     assert flags().endswith("pagedaysum=differ")

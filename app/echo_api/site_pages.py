@@ -372,10 +372,16 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
     ids = lead_goals.normalize(list(lead_ids)) or []
     fp = lead_goals.fingerprint(ids) if ids else None
     db.rollback()  # на время запросов к Яндексу транзакции нет
+    from echo_api import site_page_days  # site_page_days -> site_pages: импорт на месте, без цикла
+
     outcome = "ok"
-    for period in PERIODS:
-        span = bounds(period, last, start)
+    # дни до «с начала работы»: длинный период у большого сайта может падать каждый день, 7 дней от него не зависят
+    for period in ("28", "90", "days", "start"):
         try:
+            if period == "days":
+                site_page_days.refresh(db, api, token, client_id, site_id, counter, last, ids, hosts, budget)
+                continue
+            span = bounds(period, last, start)
             if isinstance(span, str):
                 _save(db, client_id, site_id, period, subject, started, skip=span)
                 continue
@@ -392,24 +398,17 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
             code = _exception_code(e)
             if code == "error" and not isinstance(e, ApiError):
                 log.error("страницы метрики клиента %s: ошибка %s", client_id, type(e).__name__)
+            outcome = code.split(":", 1)[0] if outcome == "ok" else outcome
+            if period == "days":
+                log.info("страницы по дням клиента %s: %s", client_id, code)
+                continue  # у дней нет строки снимка: собранные дни остаются, «с начала работы» от них не зависит
             try:
                 _save(db, client_id, site_id, period, subject, started, error=code)
             except Exception as e2:  # noqa: BLE001 - запись сбоя не должна ронять сбор
                 db.rollback()
                 log.error("страницы метрики клиента %s: сбой не записан (%s)", client_id, type(e2).__name__)
-            outcome = code.split(":", 1)[0] if outcome == "ok" else outcome
             if isinstance(e, ClientTimeout | ApiError):
-                return outcome  # время вышло или Яндекс отказал: остальное в этот раз не читаем
-    from echo_api import site_page_days  # site_page_days -> site_pages: импорт на месте, без цикла
-
-    try:
-        site_page_days.refresh(db, api, token, client_id, counter, last, ids, hosts, budget)
-    except Exception as e:  # noqa: BLE001 - сбой дней снимки окон не меняет, собранные дни остаются
-        db.rollback()
-        code = _exception_code(e)
-        log.log(logging.ERROR if code == "error" else logging.INFO, "страницы по дням клиента %s: %s (%s)", client_id,
-                code, type(e).__name__)
-        outcome = code.split(":", 1)[0] if outcome == "ok" else outcome
+                break  # время вышло или Яндекс отказал: остальное в этот раз не читаем
     return outcome
 
 
@@ -446,7 +445,7 @@ def _empty(period: str) -> dict:
     return {"status": "no_data", "reason": None, "period": period, "origin": ORIGIN, "range": None,
             "previous_range": None, "previous_reason": None, "fetched_at": None, "leads": None, "leads_text": None,
             "total": None, "groups": [], "rows": [], "rest": None, "other": None, "no_page": None,
-            "cut": None, "blog_url": None, "blog_by": None, "days": None, "notes": list(NOTES)}
+            "cut": None, "blog_url": None, "blog_by": None, "days": None, "data_from": None, "notes": list(NOTES)}
 
 
 def _values(v: list | None) -> dict:
@@ -597,10 +596,16 @@ def report(db: Session, client_id, period: str = "28", window: tuple | None = No
     cur, prev = row.data["cur"], row.data.get("prev")
     body["range"] = {"from": row.first_day.isoformat(), "to": row.last_day.isoformat()}
     body["fetched_at"] = sh._iso(row.fetched_at)
+    oldest, first = _first_visit(db, client_id, subject)
+    counted = first is not None and oldest is not None and first > oldest  # до первого визита счетчика еще не было
+    if counted and first > row.first_day:
+        body["data_from"] = first.isoformat()
     if not cur["total"][0]:
-        oldest, first = _first_visit(db, client_id, subject)
         if first is None and status == "ok":
             body.update(status="no_data", reason="no_visits_yet", range=None)
+            return body
+        if counted and first > row.last_day:
+            body.update(status="no_data", reason="before_counter", range=None)
             return body
         if status == "ok":
             reason = "no_visits_in_window"
@@ -610,8 +615,7 @@ def report(db: Session, client_id, period: str = "28", window: tuple | None = No
     elif prev is None:
         body["previous_reason"] = "no_previous_window"
     else:
-        oldest, first = _first_visit(db, client_id, subject)
-        if first is not None and oldest is not None and first > oldest and first > row.prev_first:
+        if counted and first > row.prev_first:
             prev, body["previous_reason"] = None, "before_first_visit"
         elif not prev["total"][0]:
             prev, body["previous_reason"] = None, "no_visits_in_previous"
@@ -633,6 +637,8 @@ def report(db: Session, client_id, period: str = "28", window: tuple | None = No
 
     ours = _ours(db, client_id)
     hidden_ours = ours.pop(None, 0)
+    # статья вышла после окна: визиты этого адреса были у прежней страницы сайта, не у нее
+    ours = {key: v for key, v in ours.items() if v[2] <= row.last_day}
     blog = _blog_prefix(site)
     main = _host(site.url)
     prev_rows = {r[0]: r[1:] for r in prev["rows"]} if prev else {}
@@ -645,8 +651,8 @@ def report(db: Session, client_id, period: str = "28", window: tuple | None = No
     prev_whole, cur_whole = whole(prev), whole(cur)
     rows = [(r[0], r[1:]) for r in cur["rows"]]
     shown = {k for k, _ in rows}
-    for key, (_title, _url, day) in ours.items():
-        if key not in shown and day <= row.last_day:
+    for key in ours:
+        if key not in shown:
             # полный отчет, где у каждого визита есть адрес входа: строки нет = 0; иначе число неизвестно (null)
             zero = 0 if cur_whole else None
             rows.append((key, [zero, zero, zero if cur["total"][2] is not None else None]))

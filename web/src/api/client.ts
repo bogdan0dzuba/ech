@@ -2713,6 +2713,7 @@ export function normalizeSitePages(raw: unknown, period: AnalyticsPeriod): SiteP
     blog_url: strOrNull(r.blog_url),
     blog_by: r.blog_by === "site" || r.blog_by === "path_names" ? r.blog_by : null,
     days: dateRange(r.days),
+    data_from: strOrNull(r.data_from),
     notes: stringList(r.notes),
   };
 }

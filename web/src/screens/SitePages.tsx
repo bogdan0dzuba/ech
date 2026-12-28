@@ -87,7 +87,7 @@ export function SitePagesBody({ p }: { p: SitePages }) {
           </div>
         ))}
       </div>
-      {count("echo") === 0 && <p className="small" data-role="no-echo">Статей Echo AI на сайте пока нет: ниже существующие страницы и статьи сайта.</p>}
+      {count("echo") === 0 && <p className="small" data-role="no-echo">{p.period === "custom" ? "За эти даты статей Echo AI на сайте нет" : "Статей Echo AI на сайте пока нет"}: ниже существующие страницы и статьи сайта.</p>}
       <div className="row an-filters">
         <div className="seg" role="group" aria-label="Группа страниц">
           {options.map((o) => (

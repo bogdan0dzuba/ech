@@ -894,17 +894,21 @@ GA4 дополнительный: доступ к нему просится вм
 - **site_page_day (Issue #760, решение __PR__, миграция 0159)**
   Те же страницы сайта по дням: из них складывается окно «7 дней» и своих дат.
   Ключ client_id (CASCADE), subject (счетчик Метрики), day;
+  site_id (составной ключ на site);
   data (JSONB: `rows` до 500 страниц `[ключ, визиты, из поиска, заявки]`, `other`, `no_page`, `cut`, `total`), leads_set (отпечаток целей-заявок), basis (отпечаток имен сайта и правил ключа страницы), fetched_at.
   Строка есть значит день собран;
   адреса хранятся по тем же правилам, что в `site_page_window`.
-  Пишет `site_page_days.refresh` из `site_pages.refresh` после снимков окон: последние 7 дней каждый сбор и недостающие дни до 182 назад кусками до 30 дней, новые первыми, каждый кусок отдельной транзакцией;
+  Пишет `site_page_days.refresh` из `site_pages.refresh` после снимков 28 и 90 дней: последние 7 дней каждый сбор и недостающие дни до 182 назад кусками до 30 дней, новые первыми, каждый кусок отдельной транзакцией;
   при остатке времени клиента меньше 60 секунд старые дни ждут следующего сбора.
-  Смена целей-заявок или имен сайта перечитывает дни, смена счетчика стирает дни прежнего.
+  Дни, собранные по разным именам сайта, в одном окне не складываются.
+  Смена целей-заявок или имен сайта перечитывает последние 182 дня, дни старше с прежними именами стираются;
+  смена счетчика стирает дни прежнего.
   Два отчета на кусок: визиты по источнику и дню (сумма равна итогу) и по странице входа с днем;
-  страниц не больше, чем всего визитов, иначе кусок не принят и прежние дни остаются.
+  визитов по страницам не больше, чем всего, иначе кусок не принят, делится пополам (до 6 делений за сбор), прежние дни остаются.
   Срок хранения `site_health.HISTORY_DAYS`;
   при слиянии аккаунтов BLOCK, при удалении данных клиента удаляется.
-  Сверка на сервере: `pagedays` и `pagedaysum` в строке `metrika/pages` (`echo-ctl numbers`)
+  Сверка на сервере: `pagedays` (сколько дней подряд собрано) и `pagedaysum` (`ok`, `near`, `differ`: сумма дней против снимка 28 дней;
+  поздние поправки Метрики старше недели входят только в снимок) в строке `metrika/page days` (`echo-ctl numbers`)
 - **weekly_report_part (Issue #719, B5.9, решение 744, миграция 0068; план docs/WEEKLY-REPORT.md)**
   client_id (CASCADE), week_start (понедельник по Москве), part (`header`, `summary_yandex`, `traffic`, `articles`, `indexing`, `ai`, `start_yandex`, `notes` и части Google `header_google`, `summary_google`, `start_google`, `notes_google`;
   разбор вышедших статей `article_review` и `article_review_google`, #721;
@@ -2137,6 +2141,9 @@ GA4: текущий день;
   кто видит, решает `site_health.gate` источника `goals` (участники клиента и поддержка: маршрут в `support.ALLOWED_GET`, данных Google в ответе нет).
   Ответ: `status`, `reason` (`not_collected_yet`, `no_visits_yet`, `no_visits_in_window`, `subject_changed`, `start_unknown`, `too_early`, причины закрытого источника), `period`, `origin`, `range`, `previous_range`, `previous_reason` (`no_previous_for_start`, `no_previous_window`, `before_first_visit`, `no_visits_in_previous`), `fetched_at`, `leads` (ok, not_chosen, no_data) и `leads_text`, `total` с `previous`, `groups[]` (`echo`, `blog`, `pages`: визиты, из поиска, заявки, число страниц), `rows[]` (`key`, `path`, `url` https или null у адреса со скрытым сегментом `*`, `title` из индекса сайта, `group`, `visits`, `search`, `leads` (null у статьи Echo AI без строки в неполном снимке), `previous` или null (у статьи Echo AI, вышедшей после прошлого периода), `published_on` у статей Echo AI), `rest`, `other`, `no_page`, `cut`, `blog_url`, `blog_by` (`site`, `path_names`), `notes`.
   У `custom` еще `days` (`from`, `to`: дни, собранные подряд) и причина `incomplete_window`: в окне есть несобранный день, чисел нет.
+  `data_from`: день первого визита на счетчике, если он позже начала периода;
+  весь период раньше него: `before_counter`, чисел нет.
+  Статья, вышедшая после периода, в «Статьи Echo AI» не входит: визиты этого адреса были у прежней страницы.
   Нет данных = null, не ноль;
   422 при другом `period`, датах без `custom` (`bad_range`) и диапазоне длиннее 366 дней (`range_too_long`)
   PR: Issue #613

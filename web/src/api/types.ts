@@ -3047,6 +3047,8 @@ export interface SitePages {
   blog_by: "site" | "path_names" | null;
   /** Только у своих дат: за какие дни подряд страницы собраны. */
   days: DateRange | null;
+  /** День первого визита на счетчике, если он внутри периода: раньше данных нет. */
+  data_from: string | null;
   notes: string[];
 }
 

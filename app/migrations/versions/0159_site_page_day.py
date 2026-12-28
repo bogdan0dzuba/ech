@@ -24,6 +24,7 @@ def upgrade() -> None:
     op.create_table(
         'site_page_day',
         sa.Column('client_id', sa.Uuid(), nullable=False),
+        sa.Column('site_id', sa.Uuid(), nullable=False),
         sa.Column('subject', sa.String(length=300), nullable=False),
         sa.Column('day', sa.Date(), nullable=False),
         sa.Column('data', sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), 'postgresql'),
@@ -32,6 +33,8 @@ def upgrade() -> None:
         sa.Column('basis', sa.String(length=16), nullable=False),
         sa.Column('fetched_at', sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(['client_id'], ['client.id'], ondelete='CASCADE'),
+        sa.ForeignKeyConstraint(['site_id', 'client_id'], ['site.id', 'site.client_id'],
+                                name='fk_site_page_day_site', ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('client_id', 'subject', 'day'),
     )
 

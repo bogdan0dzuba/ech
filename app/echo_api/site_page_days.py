@@ -3,12 +3,12 @@
 Снимки site_pages есть только за 28, 90 дней и «с начала работы». Здесь те же числа (страница входа, визиты без роботов,
 визиты из поиска, заявки) хранятся за каждый день, и окно любых дат складывается при чтении.
 
-Сбор (refresh, после снимков окон, тот же токен, блокировка и предел времени): раз в сутки последние REFRESH_DAYS дней,
-а недостающие дни до BACKFILL_DAYS назад кусками по CHUNK_DAYS, начиная с новых; каждый кусок сохраняется отдельно,
-поэтому первый сбор может занять несколько суток и не съедает время остальных чисел. Два отчета на кусок: основа по
+Сбор (refresh, после снимков 28 и 90 дней, тот же токен, блокировка и предел времени): раз в сутки последние
+REFRESH_DAYS дней, а недостающие дни до BACKFILL_DAYS назад кусками по CHUNK_DAYS, начиная с новых; каждый кусок сохраняется отдельно,
+поэтому первый сбор может занять несколько суток, если времени клиента не хватило. Два отчета на кусок: основа по
 источнику и дню (сумма обязана совпасть с итогом) и отчет по страницам с днем. Визиты дня, которых нет в отчете по
-страницам, это визиты без адреса входа (no_page). Кусок, не вошедший в предел отчета, делится пополам; один день больше
-предела хранится с остатком cut. Отчет, который нельзя принять, дни не меняет.
+страницам, это визиты без адреса входа (no_page). Кусок, не вошедший в предел отчета или не принятый, делится пополам:
+один плохой день не закрывает соседние. День больше предела хранится с остатком cut. Непринятый отчет дни не меняет.
 
 Чтение (snapshot): день без строки не собран, и окно с таким днем не показывается (incomplete_window), частичной суммы
 нет. Адреса хранятся по тем же правилам, что в снимках (site_pages.page_key): без параметров запроса, сегменты с
@@ -35,7 +35,8 @@ log = logging.getLogger("echo_api.site_page_days")
 REFRESH_DAYS = 7  # поздние данные и переразметка роботов Метрикой, как у разрезов по источнику
 BACKFILL_DAYS = 182  # как у разрезов по источнику: 90 дней и прежние 90 дней
 CHUNK_DAYS = 30
-RESERVE = 60  # секунд времени клиента, при которых новый старый кусок уже не начинаем
+RESERVE = 60  # секунд времени клиента, при которых новый старый кусок уже не начинаем: они для «с начала работы»
+SPLITS = 6  # делений непринятых кусков за сбор: хватает, чтобы из 30 дней отделить один плохой
 KEY_RULES = 1  # версия правил ключа страницы (site_pages.page_key): смена перечитывает хранимые дни
 DAY_DIMENSIONS = ["ym:s:startURLDomain", "ym:s:startURLPath", "ym:s:date", "ym:s:lastTrafficSource"]
 BASE_DIMENSIONS = ["ym:s:lastTrafficSource", "ym:s:date"]
@@ -46,7 +47,8 @@ class TooLarge(Exception):
 
 
 def basis(hosts: frozenset) -> str:
-    """Отпечаток имен сайта и правил ключа: день, собранный по другим именам, перечитывается."""
+    """Отпечаток имен сайта и правил ключа. Дни с разными отпечатками не складываются (у одних адрес сайта, у других
+    «другие адреса»): день с прежним перечитывается, старше BACKFILL_DAYS стирается."""
     return hashlib.sha256("\n".join([str(KEY_RULES), *sorted(hosts)]).encode()).hexdigest()[:16]
 
 
@@ -204,26 +206,29 @@ def chunks(need: list[date], last: date) -> list[tuple[date, date]]:
     return out
 
 
-def save(db: Session, client_id, subject: str, got: dict, fp: int | None, mark: str, last: date) -> None:
-    """Переписать дни куска одной транзакцией, стереть дни прежнего счетчика и старше срока хранения."""
+def save(db: Session, client_id, site_id, subject: str, got: dict, fp: int | None, mark: str, last: date) -> None:
+    """Переписать дни куска одной транзакцией, стереть дни прежнего счетчика, старше срока хранения и те, что с
+    прежним отпечатком уже не перечитать."""
     stamp = now()
     db.execute(delete(SitePageDay).where(SitePageDay.client_id == client_id,
                                          (SitePageDay.subject != subject) | SitePageDay.day.in_(list(got))
-                                         | (SitePageDay.day < last - timedelta(days=sh.HISTORY_DAYS))))
-    db.execute(insert(SitePageDay), [{"client_id": client_id, "subject": subject, "day": day, "data": data,
-                                      "leads_set": fp, "basis": mark, "fetched_at": stamp}
-                                     for day, data in got.items()])
+                                         | (SitePageDay.day < last - timedelta(days=sh.HISTORY_DAYS))
+                                         | ((SitePageDay.basis != mark)
+                                            & (SitePageDay.day <= last - timedelta(days=BACKFILL_DAYS)))))
+    same = {"client_id": client_id, "site_id": site_id, "subject": subject, "leads_set": fp, "basis": mark,
+            "fetched_at": stamp}
+    db.execute(insert(SitePageDay), [{**same, "day": day, "data": data} for day, data in got.items()])
     db.commit()
 
 
-def refresh(db: Session, api, token: str, client_id, counter: int, last: date, lead_ids, hosts: frozenset,
+def refresh(db: Session, api, token: str, client_id, site_id, counter: int, last: date, lead_ids, hosts: frozenset,
             budget=None) -> None:
     """Собрать дни клиента. Сбой поднимается вызывающему (site_pages.refresh), сохраненные куски остаются."""
     subject, mark = str(counter), basis(hosts)
     fp = lead_goals.fingerprint(list(lead_ids)) if lead_ids else None
     queue = chunks(missing(db, client_id, subject, last, fp, mark), last)
     db.rollback()  # на время запросов к Яндексу транзакции нет
-    fresh, bad = queue[0], None
+    fresh, bad, splits = queue[0], None, SPLITS
     while queue:
         first, end = queue.pop(0)
         if end < fresh[0] and budget is not None and budget.left() < RESERVE:
@@ -231,14 +236,16 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
             break
         try:
             got = fetch(api, token, counter, first, end, hosts, lead_ids, budget.check if budget is not None else None)
-        except TooLarge:
+        except (TooLarge, sp.SourceError) as e:
+            if isinstance(e, sp.SourceError):
+                bad = bad or e  # этот кусок не принят, остальные дни от него не зависят
+                splits -= 1
+                if first == end or splits < 0:
+                    continue
             half = first + (end - first) // 2
             queue[:0] = [(half + timedelta(days=1), end), (first, half)]
             continue
-        except sp.SourceError as e:
-            bad = bad or e  # этот кусок не принят, остальные дни от него не зависят
-            continue
-        save(db, client_id, subject, got, fp, mark, last)
+        save(db, client_id, site_id, subject, got, fp, mark, last)
     if bad is not None:
         raise bad
 
@@ -274,27 +281,33 @@ def _sum(rows: list, fp: int | None) -> dict:
 
 
 def collected(db: Session, client_id, subject: str) -> tuple[date, date] | None:
-    """(первый, последний) из собранных подряд дней, считая от последнего: какие даты сейчас можно выбрать."""
-    days = db.scalars(select(SitePageDay.day).where(SitePageDay.client_id == client_id, SitePageDay.subject == subject)
-                      .order_by(SitePageDay.day.desc())).all()
+    """(первый, последний) из дней, собранных подряд по одним именам сайта, считая от последнего: какие даты сейчас
+    можно выбрать."""
+    days = db.execute(select(SitePageDay.day, SitePageDay.basis).where(
+        SitePageDay.client_id == client_id, SitePageDay.subject == subject).order_by(SitePageDay.day.desc())).all()
     if not days:
         return None
-    first = days[0]
-    for day in days[1:]:
-        if day != first - timedelta(days=1):
+    first, mark = days[0]
+    for day, other in days[1:]:
+        if day != first - timedelta(days=1) or other != mark:
             break
         first = day
-    return first, days[0]
+    return first, days[0].day
 
 
 def snapshot(db: Session, client_id, subject: str, first: date, last: date, fp: int | None):
     """Окно first..last и прежнее окно той же длины в виде строки SitePageWindow либо None: в окне есть несобранный
-    день. Прежнее окно с несобранным днем это нет сравнения."""
+    день. Прежнее окно с несобранным днем это нет сравнения. День с иным отпечатком, чем у последнего собранного,
+    считается несобранным: сумма по разным именам сайта была бы занижена."""
     size = (last - first).days + 1
+    if (first - date.min).days < size:
+        return None  # прежнее окно не помещается в календарь
+    mark = db.scalar(select(SitePageDay.basis).where(
+        SitePageDay.client_id == client_id, SitePageDay.subject == subject).order_by(SitePageDay.day.desc()).limit(1))
     prev_first, prev_last = first - timedelta(days=size), first - timedelta(days=1)
     rows = db.execute(select(SitePageDay.day, SitePageDay.data, SitePageDay.leads_set).where(
         SitePageDay.client_id == client_id, SitePageDay.subject == subject,
-        SitePageDay.day >= prev_first, SitePageDay.day <= last)).all()
+        SitePageDay.basis == mark, SitePageDay.day >= prev_first, SitePageDay.day <= last)).all()
     cur = [r for r in rows if r.day >= first]
     prev = [r for r in rows if r.day < first]
     if len(cur) != size:

@@ -258,7 +258,8 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     «счетчик на страницах блога не ставит просмотры» только при pageblogby=site или блоге в разделе с обычным именем:
     блог на поддомене (раздел статей в корне другого имени) эти признаки не различают. Страницы по дням (Issue #760):
     pagedays= сколько дней подряд собрано, считая от последнего; pagedaysum= ok (визиты дней за окно 28 дней равны
-    снимку), differ, nocmp (дни окна собраны не все)."""
+    снимку), near (разница до 2 процентов: поздние поправки Метрики старше недели входят только в снимок), differ,
+    nocmp (дни окна собраны не все)."""
     out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-", "pagenp": "-", "pageoth": "-",
            "pageseg": "-", "pageblogby": "-", "pagerows": "-", "pvrows": "-", "pvblog": "-", "pvseg": "-",
            "pagedays": "-", "pagedaysum": "-"}
@@ -286,8 +287,11 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
             and row.period_to.astimezone(sh.MSK).date() == win.last_day)
     window = spd.snapshot(db, client_id, subject, win.first_day, win.last_day, None) if win.first_day and win.last_day \
         else None
-    out["pagedaysum"] = "nocmp" if window is None or total is None else (
-        "ok" if window.data["cur"]["total"][0] == total else "differ")
+    if window is None or total is None:
+        out["pagedaysum"] = "nocmp"
+    else:
+        gap = abs(window.data["cur"]["total"][0] - total)
+        out["pagedaysum"] = "ok" if gap == 0 else "near" if gap * 50 <= total else "differ"
     out["pagesum"] = "nocmp" if humans is None or total is None or not same else (
         "ok" if humans == total else "differ")
     # обрезанный отчет (cut): остаток до итога считается своим, его страницы неизвестны
@@ -828,8 +832,13 @@ def _pages_line(s: dict) -> str:
     """Признаки страниц сайта (решение 872) отдельной строкой: в строке metrika/goals они не помещались в предел
     echo-ctl (300 знаков) при длинных кодах сбоя."""
     keys = ("pages", "pagesum", "pageown", "pageblog", "pagenp", "pageoth", "pageseg", "pageblogby", "pagerows",
-            "pvrows", "pvblog", "pvseg", "pagedays", "pagedaysum")
+            "pvrows", "pvblog", "pvseg")
     return "  metrika/pages: " + " ".join("%s=%s" % (k, s.get(k, "-")) for k in keys)
+
+
+def _page_days_line(s: dict) -> str:
+    """Страницы по дням (Issue #760) своей строкой: в metrika/pages они не помещаются в тот же предел."""
+    return "  metrika/page days: pagedays=%s pagedaysum=%s" % (s.get("pagedays", "-"), s.get("pagedaysum", "-"))
 
 
 def render(views: list[dict], moment: datetime) -> list[str]:
@@ -868,6 +877,7 @@ def render(views: list[dict], moment: datetime) -> list[str]:
                 lines.append(_line(group, s))
                 if group == "metrika" and s["key"] == "goals":
                     lines.append(_pages_line(s))
+                    lines.append(_page_days_line(s))
             totals[group][sources[0]["status"]] += 1  # итог группы по ее основному источнику (первому в списке)
         for d in v.get("days", []):
             extra = "" if "empty" not in d else " empty90=%s since=%s chart90=%s" % (d["empty"], d["since"],

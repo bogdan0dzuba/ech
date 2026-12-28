@@ -7,13 +7,21 @@ from urllib.parse import urlsplit
 
 import pytest
 from helpers import sign_in
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 from test_company_draft import FACTS
-from test_company_profile import MAIN, H, brief_data, confirm, get, owner, tools  # noqa: F401 - фикстуры
+from test_company_profile import MAIN, H, brief_data, confirm, get, owner, refresh, tools  # noqa: F401 - фикстуры
 from test_site_plan_api import FakeTools, expire, save_site
 from test_sites_overview import join, make
 
-from echo_api import audit_crawl, client_analysis, client_progress, company_extract, numbers_summary, site_probe
+from echo_api import (
+    audit_crawl,
+    client_analysis,
+    client_progress,
+    company_extract,
+    numbers_summary,
+    page_capture,
+    site_probe,
+)
 from echo_api import company_draft as cd
 from echo_api import company_profile_service as cps
 from echo_api import site_plan_service as svc
@@ -33,12 +41,12 @@ def page(body, nav="", foot=""):
             "</body></html>" % (nav, body, foot))
 
 
-def crawl(routes, nav="", foot="<p>г. Казань, ул. Мира, 5</p>", probe=None):
+def crawl(routes, nav="", foot="<p>г. Казань, ул. Мира, 5</p>", probe=None, truncated=False):
     """Настоящий обход вымышленного сайта без сети."""
     def fetch(url, limit):
         body = routes.get(urlsplit(url).path or "/")
         return site_probe.Response(url, 200 if body else 404, [("content-type", "text/html; charset=utf-8")],
-                                   page(body or "", nav, foot).encode(), False, [], 1)
+                                   page(body or "", nav, foot).encode(), truncated, [], 1)
 
     probe = probe or {"status": "ok", "url": "https://shop.ru/", "final_url": "https://shop.ru/",
                       "response": {"status": 200}, "sitemap": {"status": "no_data"}}
@@ -52,6 +60,12 @@ def extract(routes, **kw):
 
 
 # ---------------------------------------------------------------- правила извлечения
+
+def test_page_that_was_not_downloaded_whole_is_marked_as_cut():
+    """Последний ответ такой страницы мог прочитаться без своего «только постоянным клиентам»."""
+    for truncated in (False, True):
+        assert {c["cut"] for c in crawl(CARDS, truncated=truncated)["captures"]} == {truncated}
+
 
 def test_service_cards_under_section_heading():
     got = extract(CARDS)
@@ -475,6 +489,58 @@ def test_new_rules_do_not_touch_confirmed_draft(owner, db):  # noqa: F811
     older(db, confirmed_at=now())
     drop_field(db, "regions")
     assert not cps.needs_run(db, cid_uuid(db), db.scalar(select(Site)))
+
+
+def test_confirmed_client_without_own_facts_is_read_again_once(owner, db, tools):  # noqa: F811
+    """Статьям нужны сведения компании: у подтвержденного без них новые правила читают сайт еще раз."""
+    cid, site = cid_uuid(db), db.scalar(select(Site))
+    older(db, confirmed_at=now())
+    db.merge(Brief(client_id=cid, data={"services": "Кухни", "facts": " "}))
+    db.commit()
+    assert cps.needs_run(db, cid, site)
+    db.execute(update(Brief).values(data={"experience": "Работаем с 2011 года"}))
+    db.commit()
+    db.expire_all()
+    assert not cps.needs_run(db, cid, site)
+    db.execute(update(Brief).values(data={}))
+    db.scalar(select(CompanyProfileRun)).extractor_version = company_extract.EXTRACTOR_VERSION
+    db.commit()
+    db.expire_all()
+    assert not cps.needs_run(db, cid, site)
+
+
+def test_accepted_offers_beyond_the_limit_are_not_offered_for_removal(owner, db, tools):  # noqa: F811
+    """Правило берет восемь вопросов: принятый девятый стоит на странице по-прежнему."""
+    def answers(numbers, days=0):
+        ask = "<h2>Успеете ли вы за %d дней?</h2><p>Мы успеем за %d дней.</p>"
+        body = "<html><body><h1>Вопросы</h1>%s</body></html>" % "".join(ask % (n, n + days) for n in numbers)
+        pages = [page_capture.capture("https://shop.ru/faq/", 200, body)]
+        return [f for f in company_extract.extract(pages)["facts"] if f["rule"] == "faq_answer"]
+
+    def offers():
+        got = owner.get("/api/company-profile/changes", headers=H).json()["changes"]
+        return [c for c in got if c["field"] == "facts"]
+
+    row = db.scalar(select(CompanyProfileDraft))
+    row.data = {**row.data, "fields": {**row.data["fields"], "experience": [], "facts": []}}
+    older(db, confirmed_at=now())
+    db.merge(Brief(client_id=cid_uuid(db), data={"services": "Кухни"}))
+    db.commit()
+    other = [f for f in tools.facts if f["field"] not in ("experience", "facts")]
+    tools.paths, tools.facts = ["/", "/faq/"], other + answers(range(21, 29))
+    refresh(owner, db)
+    got = offers()
+    assert [c["action"] for c in got] == ["add"] * company_extract.MAX_PAIRS
+    done = owner.post("/api/company-profile/changes/decide", headers=H, json={
+        "version": get(owner)["version"], "ids": [c["id"] for c in got], "accept": True})
+    assert done.status_code == 200 and "21 дней" in brief_data(db)["facts"]
+    tools.facts = other + answers(range(20, 29))  # вопрос добавили сверху, прежние на месте
+    refresh(owner, db)
+    assert [(c["action"], "20 дней" in c["new_text"]) for c in offers()] == [("add", True)]
+    tools.facts = other + answers([21], days=9)  # список короче предела: ответ сменился, остальных на странице нет
+    refresh(owner, db)
+    left = sorted(c["action"] for c in offers() if "20 дней" not in (c["new_text"] or ""))
+    assert left == ["remove"] * 7 + ["replace"]
 
 
 # ---------------------------------------------------------------- сводка сервера

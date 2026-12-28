@@ -28,7 +28,7 @@ import copy
 import hashlib
 import re
 
-from echo_api import brief, pii, query_norm, site_pages
+from echo_api import brief, company_extract, pii, query_norm, site_pages
 
 # Поля экрана «О компании» (каналы и контакты переехали на другие экраны, раздел 6.5), в порядке показа.
 PROFILE_FIELDS = ("company", "services", "regions", "audience", "goal", "banned_words", "price_note", "experience",
@@ -195,10 +195,24 @@ def _words_in_quotes(value: str, quotes: list) -> bool:
     return bool(want) and want <= have
 
 
+# правила, которые берут не больше MAX_PAIRS находок. Снимок источника хранит их код и ключ: предложение доходит до
+# анкеты только текстом и источниками, а diff обязан узнать принятое
+PAIR_RULES = ("faq_answer", "case")
+
+
 def snapshot(fact: dict) -> dict:
-    return {"fact_id": str(fact["id"]) if fact.get("id") else None, "page_path": fact["page_path"],
-            "page_title": fact.get("page_title"), "quotes": list(fact.get("quotes") or []),
-            "captured_at": fact.get("captured_at")}
+    out = {"fact_id": str(fact["id"]) if fact.get("id") else None, "page_path": fact["page_path"],
+           "page_title": fact.get("page_title"), "quotes": list(fact.get("quotes") or []),
+           "captured_at": fact.get("captured_at")}
+    if fact.get("rule") in PAIR_RULES:
+        out.update(rule=fact["rule"], group=fact.get("group_key"))
+    return out
+
+
+def _pair(sources) -> dict:
+    """rule и group вопроса или примера из снимка источника; у прочих правил пусто."""
+    first = next(iter(sources or []), None) or {}
+    return {k: first[k] for k in ("rule", "group") if first.get("rule") in PAIR_RULES and k in first}
 
 
 def _new_item(field, fact, version) -> dict:
@@ -396,6 +410,9 @@ def diff(confirmed: dict, facts, pages_read, *, fields=None, rejected=frozenset(
         new_items = [i for i in new.get(field, []) if i["status"] != NEEDS_INPUT]
         new_keys = {i["key"] for i in new_items}
         new_groups = {i.get("group") for i in new_items if i.get("group")}
+        # правило взяло сколько могло: чего нет среди взятого, на странице может стоять по-прежнему
+        full = {r for r in PAIR_RULES
+                if sum(i.get("rule") == r for i in new_items) >= company_extract.MAX_PAIRS}
         for item in new_items:
             if item["key"] in known:
                 continue
@@ -420,7 +437,7 @@ def diff(confirmed: dict, facts, pages_read, *, fields=None, rejected=frozenset(
             if item.get("origin") != SITE or item.get("status") != CONFIRMED or field in SINGLE_FIELDS:
                 continue  # одиночное поле не опустошается предложением (описание компании обязательно)
             paths = {s.get("page_path") for s in item.get("sources") or []}
-            if not paths or not paths <= pages_read:
+            if not paths or not paths <= pages_read or item.get("rule") in full:
                 continue
             if item.get("key") in new_keys or (item.get("group") and item["group"] in new_groups):
                 continue
@@ -579,7 +596,7 @@ def accept(data: dict, current: dict, changes, *, version: int, origin: str = ""
             item = _new_item(field, {"value": new, "status": FOUND, "sensitive": field in SENSITIVE_FIELDS,
                                      "page_path": "/", "kind": None, "rule": None, "group_key": None}, version)
             item.update(id=_unique(_hid(field, item["key"], "change", c.get("id")), used),
-                        sources=list(c.get("sources") or []), status=CONFIRMED, ctext=new)
+                        sources=list(c.get("sources") or []), status=CONFIRMED, ctext=new, **_pair(c.get("sources")))
             items.append(item)
         elif target is not None and c["action"] == "replace":
             target.update(text=new, key=key_of(new), sources=list(c.get("sources") or []), status=CONFIRMED,

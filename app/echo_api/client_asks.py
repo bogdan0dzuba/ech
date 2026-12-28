@@ -4,9 +4,9 @@
 Просим только то, чего не можем сами: клиенты не технические, и каждая лишняя просьба хуже ее отсутствия. Повторы
 страниц, слабые тексты, отправку карты сайта в Вебмастер и все, что делает движок, сюда не добавлять.
 
-Данные только сохраненные: причины Яндекса (search_problem), чтение карты сайта (wm_sync), запись домена блога. Сайты и
-Яндекс здесь не опрашиваются. Причин и чисел Google нет ни на экране, ни в тексте: Telegram посторонний, а сотруднику
-без доступа к кабинету клиента их не показываем (решение 110).
+Данные только сохраненные: причины Яндекса (search_problem), чтение карты сайта (wm_sync), запись домена блога, анкета и
+«О компании». Сайты и Яндекс здесь не опрашиваются. Причин и чисел Google нет ни на экране, ни в тексте: Telegram
+посторонний, а сотруднику без доступа к кабинету клиента их не показываем (решение 110).
 """
 import hashlib
 from collections import defaultdict
@@ -16,15 +16,30 @@ from datetime import datetime, timedelta
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import access_site, audit_pdf, domain_names, search_problems, service_hold, tg_format
+from echo_api import access_site, audit_pdf, brief, domain_names, search_problems, service_hold, tg_format
 from echo_api.access_invites import readable
-from echo_api.models import AuditLog, ClientBlog, SearchProblem, Site, SiteProbe, WmSnapshot, WmSync, now
+from echo_api.models import (
+    AuditLog,
+    Brief,
+    ClientBlog,
+    CompanyProfileChange,
+    CompanyProfileDraft,
+    CompanyProfileRun,
+    SearchProblem,
+    Site,
+    SiteProbe,
+    WmSnapshot,
+    WmSync,
+    now,
+)
 from echo_api.yandex_api import host_of
 
 FRESH = timedelta(days=7)  # старше: могли уже исправить, клиента зря не просим
 OPENED = timedelta(days=3)  # столько верим своей проверке «сайт открывается»
 AGAIN = timedelta(days=7)  # отправили и не исправлено: через столько снова подсвечиваем
 UNSURE = timedelta(days=1)  # Telegram отправку не подтвердил: сообщение могло и не дойти, напоминаем раньше
+ONCE = ("facts",)  # не поломка, а просьба: повторяем не раньше REMEMBER
+FACTS_RULES = 10  # версия правил сайта, с которой читаются примеры работ и вопросы
 SEND, RESULT = "notify.ask_send", "notify.ask_result"
 REMEMBER = timedelta(days=90)
 
@@ -34,7 +49,8 @@ YANDEX = {
     "URL_ALERT_5XX": "pages", "SSL_CERTIFICATE_ERROR": "ssl", "THREATS": "threats",
     "DISALLOWED_IN_ROBOTS": "robots", "ERRORS_IN_SITEMAPS": "sitemap_errors", "SLOW_AVG_RESPONSE_TIME": "slow",
 }
-ORDER = ("domain", "unavailable", "ssl", "threats", "robots", "sitemap", "sitemap_errors", "pages", "dns", "slow")
+ORDER = ("domain", "unavailable", "ssl", "threats", "robots", "sitemap", "sitemap_errors", "pages", "dns", "slow",
+         "facts")
 DOWN = ("domain", "unavailable")  # сайт не открывается: сначала это, остальное потом
 
 
@@ -71,6 +87,14 @@ def _build(code: str, engine: str, site: str) -> Ask | None:
     """Просьба простыми шагами под движок сайта; None: клиент здесь ничего не решает."""
     if code in ("domain", "ssl") and domain_names.on_platform(site):
         return None  # адрес конструктора (client.tilda.ws): своего домена и сертификата у клиента нет
+    if code == "facts":
+        return Ask(code, "Факты о вашей работе для статей", "Статья с вашими цифрами и случаями полезнее читателю, чем "
+                   "общие слова, какие есть у всех. Таких фактов о вас у нас пока нет.",
+                   ("Ответьте одним сообщением, своими словами: хватит двух-трех фактов.",
+                    "Подойдет: сколько лет работаете и сколько работ сделали, сколько обычно занимает работа, о чем "
+                    "чаще всего спрашивают и что вы отвечаете.",
+                    "Еще лучше один случай: с чем к вам пришли и что вы сделали.",
+                    "Имена, телефоны и адреса заказчиков не пишите."))
     if code == "sitemap":
         title = "На сайте нет карты сайта"
         why = "Это список страниц для поисковиков. Без него новые страницы дольше попадают в поиск."
@@ -162,9 +186,28 @@ def _sent(db: Session, ids: list, moment: datetime) -> dict:
     return out
 
 
-def _recent(sent: tuple | None, at: datetime) -> bool:
+def _recent(code: str, sent: tuple | None, at: datetime) -> bool:
     """Отправили недавно: не подсвечиваем и в просмотре не отмечаем заранее."""
-    return sent is not None and sent[0] >= at - (AGAIN if sent[1] else UNSURE)
+    return sent is not None and sent[0] >= at - (UNSURE if not sent[1] else REMEMBER if code in ONCE else AGAIN)
+
+
+def _no_facts(db: Session, sites: dict) -> set:
+    """«О компании» подтвердили, а опыта и фактов в анкете нет: на сайте не нашлось, знает только клиент. Не подтвердили
+    или есть непринятые находки: сначала дело сотрудника, клиента не трогаем. Сайт читали прежними правилами: сначала
+    он, повтор запускается сам (company_profile_service._rules_grew)."""
+    empty = {cid for cid, data, host in db.execute(select(Brief.client_id, Brief.data, CompanyProfileDraft.host).join(
+        CompanyProfileDraft, CompanyProfileDraft.client_id == Brief.client_id).where(
+        Brief.client_id.in_(list(sites)), CompanyProfileDraft.confirmed_at.is_not(None)))
+        # адрес сменили: сначала читаем новый сайт
+        if not brief.has_own_facts(data) and host == host_of(sites[cid].url)}
+    read = set(db.scalars(select(CompanyProfileRun.client_id).join(
+        CompanyProfileDraft, (CompanyProfileDraft.client_id == CompanyProfileRun.client_id)
+        & (CompanyProfileDraft.host == CompanyProfileRun.host)).where(
+        CompanyProfileRun.client_id.in_(empty), CompanyProfileRun.status.in_(("done", "partial")),
+        CompanyProfileRun.extractor_version >= FACTS_RULES)))
+    return read - set(db.scalars(select(CompanyProfileChange.client_id).where(
+        CompanyProfileChange.client_id.in_(read), CompanyProfileChange.field.in_(brief.OWN_FACTS),
+        CompanyProfileChange.status == "pending")))
 
 
 def found(db: Session, ids: list, at: datetime | None = None) -> dict:
@@ -203,6 +246,8 @@ def found(db: Session, ids: list, at: datetime | None = None) -> dict:
             SiteProbe.result_at >= at - OPENED)):
         if (result or {}).get("status") == "ok" and host_of(host) == host_of(sites[cid].url):
             codes[cid] -= {c for c in DOWN if (cid, c) in first and seen > first[cid, c]}
+    for cid in _no_facts(db, sites):
+        codes[cid].add("facts")
     out: dict = {cid: [] for cid in ids}
     blogs = set(db.scalars(select(ClientBlog.client_id).where(
         ClientBlog.client_id.in_(list(sites)), ClientBlog.enabled,
@@ -224,7 +269,7 @@ def briefly(db: Session, ids: list, at: datetime | None = None) -> dict:
     asks = found(db, ids, at)
     sent = _sent(db, [c for c, x in asks.items() if x], at)
     return {cid: [{"code": a.code, "title": a.title} for a in some
-                  if not _recent(sent.get(cid, {}).get(a.code), at)]
+                  if not _recent(a.code, sent.get(cid, {}).get(a.code), at)]
             for cid, some in asks.items()}
 
 
@@ -281,7 +326,7 @@ def view(db: Session, client_id, at: datetime | None = None) -> dict:
             "items": [{"code": a.code, "title": a.title, "why": a.why, "steps": list(a.steps), "forward": a.forward,
                        "sent_at": sent[a.code][0].isoformat() if a.code in sent else None,
                        "confirmed": a.code in sent and sent[a.code][1],
-                       "recent": _recent(sent.get(a.code), at)} for a in asks]}
+                       "recent": _recent(a.code, sent.get(a.code), at)} for a in asks]}
 
 
 def _nothing(db: Session, client_id, at: datetime) -> str:

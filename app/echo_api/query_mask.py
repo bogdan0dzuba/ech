@@ -220,7 +220,8 @@ _LAT = [(re.compile(a), b) for a, b in (
     ("c|q", "k"), ("w", "v"), ("x", "ks"), ("[yj]", "i"), ("1", "c"))]
 # где латиницу читают по-разному: `cvetov` «цветов», `service` «сервис», `pizza` «пицца», `mex` «мех», `auto` «авто»
 _UNCLEAR = re.compile(r"auto|euro|zz|x|c(?!h)")
-_OTHER = {"auto": ("avto",), "euro": ("evro",), "zz": ("ts",), "x": ("h",), "c": ("ts", "s")}
+# «c» по всем трем: на разрезе (`tanec|elok`) она теряет соседнюю букву, и обычное прочтение меняется
+_OTHER = {"auto": ("avto",), "euro": ("evro",), "zz": ("ts",), "x": ("h",), "c": ("ts", "s", "k")}
 
 
 def _join(sounds: str) -> str:
@@ -238,7 +239,8 @@ def skeleton(text: str) -> str:
 
 
 def _readings(name: str) -> set[str]:
-    """Все прочтения латинского названия. Обычное остается всегда: новое прочтение только добавляет запреты."""
+    """Все прочтения латинского названия, по первым четырем неясным местам. Обычное остается всегда: новое прочтение
+    только добавляет запреты."""
     out = {name}
     for m in list(_UNCLEAR.finditer(name))[:4][::-1]:  # с конца, чтобы места впереди не сдвигались
         out |= {x[:m.start()] + other + x[m.end():] for x in out for other in _OTHER[m.group(0)]}

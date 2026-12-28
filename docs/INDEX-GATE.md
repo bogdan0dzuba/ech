@@ -1,6 +1,6 @@
 # Калитка выпуска статей по индексации
 
-Обновлено: 28.12.2026. Issue #609 и #1569, карта B7.16, решения 147 и __PR__. Основание: кандидат К3 кейса Лиды (docs/LIDA-ANALYTICS-CASE.md, раздел 2.3), решение 35 (автоматика только сигналит, паузу ставит человек). Код: `app/echo_api/index_gate.py`, админка `app/echo_api/admin_index_gate_routes.py`, миграция `0055_index_gate.py`. Тесты: `app/tests/test_index_gate.py`.
+Обновлено: 28.12.2026. Issue #609 и #1569, карта B7.16, решения 147 и 1792. Основание: кандидат К3 кейса Лиды (docs/LIDA-ANALYTICS-CASE.md, раздел 2.3), решение 35 (автоматика только сигналит, паузу ставит человек). Код: `app/echo_api/index_gate.py`, админка `app/echo_api/admin_index_gate_routes.py`, миграция `0055_index_gate.py`. Тесты: `app/tests/test_index_gate.py`.
 
 ## 1. Зачем
 

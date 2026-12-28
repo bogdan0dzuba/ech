@@ -580,6 +580,7 @@ def test_section_of_questions_on_a_service_page_is_read_too():
     ("Боитесь переплатить за кухню?", "Гарантия на монтаж 3 года."),
     ("Как заказать замер кухни?", "Оставьте заявку, ответим за 15 минут."),
     ("Сколько стоит выезд за город?", "Выезд от 1500 по городу."),
+    ("Есть ли у вас минимальный заказ?", "Наш минимум 1,5 млн на объект."),
     ("Берете ли вы доплату за этаж?", "Мы берем 1500 за каждый выезд."),
     ("С какого заказа вы работаете?", "Мы работаем от 5000."),
     ("Какой у вас минимальный договор?", "Наш минимальный договор 100 тысяч."),
@@ -633,14 +634,17 @@ def test_dropped_line_beside_the_answer_cancels_the_pair(html):
         assert _found([page], "faq_answer") == []
 
 
-def test_answer_before_a_dropped_question_or_a_footer_is_whole():
+def test_answer_before_a_dropped_question_is_whole():
     named = "<h2>Когда приедет Иван Сергеевич Петров?</h2><p>Скоро.</p>"
     page = _page("/faq/", "<h1>Вопросы</h1>" + ASK + PART + named)
     assert [f["quotes"][1] for f in _found([page], "faq_answer")] == ["Да, мы даем рассрочку."]
-    foot = "<div>Кухни на заказ</div>"
-    pages = [_page(p, "<h1>Раздел</h1><p>Делаем кухни.</p>" + foot) for p in ("/a/", "/b/", "/c/")]
-    page = _page("/faq/", "<h1>Вопросы</h1>" + ASK + PART + foot)
-    assert _found([page], "faq_answer") == [] and len(_found([*pages, page], "faq_answer")) == 1
+
+
+def test_reservation_shared_by_all_pages_is_not_a_footer():
+    pages = [_page("/uslugi/u%d/" % n, "<h1>Монтаж %d</h1><p>Ставим кухни номер %d.</p><h2>Частые вопросы</h2>"
+                   "<h3>Сколько длится монтаж кухни %d?</h3><p>Мы успеем за %d дней.</p>"
+                   "<p>Но только если замер делали мы.</p>" % (n, n, n, n + 20)) for n in range(4)]
+    assert _found(pages, "faq_answer") == []
 
 
 @pytest.mark.parametrize("more", [
@@ -712,6 +716,9 @@ def test_example_of_work_becomes_experience_with_its_name():
 
 
 def test_numbers_that_are_not_money_stay():
+    page = _page("/faq/", "<h1>Вопросы</h1><h2>По какому стандарту вы работаете?</h2><p>Мы работаем по ГОСТ 30971.</p>"
+                          "<h2>Какие у вас фасады?</h2><p>Наши фасады по ГОСТ Р 52078.</p>")
+    assert len(_found([page], "faq_answer")) == 2
     page = _page("/faq/", "<h1>Вопросы</h1><h2>Давно ли вы работаете?</h2>"
                           "<p>Мы работаем с 2011 и сделали 1200 кухонь.</p>")
     assert len(_found([page], "faq_answer")) == 1

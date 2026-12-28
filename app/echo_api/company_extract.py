@@ -1458,10 +1458,10 @@ _INVITE = re.compile(
     r"(?i)(?<![а-яёa-z])(?:оставьте|позвоните|напишите|свяжитесь|закажите|перезвоним|call\s+us|contact\s+us)")
 # сумму без знака рубля от срока не отличить, а цены разбирают свои правила
 _MONEY_TALK = re.compile(
-    r"(?i)стоит|стоимост|(?<![а-яё])цен[аыуе]?(?![а-яё])|тариф|(?<![а-яё])тыс(?:яч\w*)?(?![а-яё])|скидк|бюджет|потрат|"
+    r"(?i)стоит|стоимост|(?<![а-яё])цен[аыуе]?(?![а-яё])|тариф|(?<![а-яё])тыс(?:яч\w*)?(?![а-яё])|\d\s*млн(?![а-яё])|скидк|бюджет|потрат|"
     r"доплат|\bcost|\bprice|\bbudget|"
-    # число от тысячи, за которым не названо, чего столько: «от 5000.», «1500 за выезд»; год не сумма
-    r"(?<![\d.,])(?!(?:19|20)\d\d(?!\d))(?:\d{1,3}(?:[ \u00a0]\d{3})+|\d{4,})(?![\d.,]*\d)"
+    # число от тысячи, за которым не названо, чего столько: «от 5000.», «1500 за выезд»; год и номер ГОСТ не сумма
+    r"(?<![\d.,])(?<!гост )(?<!гост р )(?!(?:19|20)\d\d(?!\d))(?:\d{1,3}(?:[ \u00a0]\d{3})+|\d{4,})(?![\d.,]*\d)"
     r"\s*(?:[^\w\s]|$|(?:за|и|в|на|с|по|при)\b)")
 # ответ о самой компании: число или речь от своего лица
 _OWN_WORDS = re.compile(
@@ -1505,13 +1505,13 @@ def _names(text: str) -> bool:
     return False
 
 
-def _answer_ends(reply: Line, after: Line | None, lost: tuple) -> bool:
-    """Ответ кончился на этом абзаце: дальше заголовок, новый вопрос, подвал или конец страницы. Сомнение решается в
-    пользу продолжения. lost: строки, отброшенные отбором сразу за ответом. Если на страницах повторяется и сам
-    ответ, это общий раздел вопросов, а не подвал."""
+def _answer_ends(after: Line | None, lost: tuple) -> bool:
+    """Ответ кончился на этом абзаце: дальше заголовок, новый вопрос или конец страницы. Сомнение решается в пользу
+    продолжения: строку подвала от оговорки, общей для всех страниц, не отличить. lost: строки, отброшенные отбором
+    сразу за ответом."""
     if lost:
         return lost[0] == "heading"
-    return (after is None or after.source == "heading" or after.boiler and not reply.boiler or after.text.endswith("?")
+    return (after is None or after.source == "heading" or after.text.endswith("?")
             or after.tag == "dt")
 
 
@@ -1527,7 +1527,7 @@ def _rule_answers(pages: list[Page], out: Facts):
             if not (ask.faq or page.kind == "faq"):
                 continue
             if (not left or not question.endswith("?") or len(sentences(question)) > 1 or reply.source != "block"
-                    or reply.lost or not _answer_ends(reply, after, after.lost if after else page.lost)
+                    or reply.lost or not _answer_ends(after, after.lost if after else page.lost)
                     or not 3 <= len(question.split()) <= 25 or _EMPTY_QUESTION.search(question)
                     or not 3 <= len(answer.split()) or len(answer) > MAX_QUOTE or "?" in answer):
                 continue

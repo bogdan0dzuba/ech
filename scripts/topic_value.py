@@ -69,13 +69,14 @@ def split(asset: str) -> tuple[str | None, str, str]:
 
 
 def facts(brief: str) -> list:
-    """Предложения брифа, которые бывают источником ценности, приведенные к виду для сравнения."""
+    """[(предложение брифа, сведение в нем)] в виде для сравнения. Они разные у вопроса с ответом: «Сколько длится монтаж?
+    Обычно 2 дня» это одно предложение, а сведение в нем только ответ, вопрос задают всем."""
     brief = brief.replace("\r\n", "\n")
     lines = [(x, False) for x in section(brief, *FACTS)] + [(re.sub(r"^\s*\d+[.)]", "", x), True) for x in section(brief, *NUMBERS_ONLY)]
-    parts = [(s, number) for x, number in lines for s in re.split(r"(?<=[.!?])(?<!\bг\.)(?<!\bул\.)\s+(?=[«\"]?[A-ZА-Я])", x)]
-    # «Сколько длится монтаж? Обычно 2 дня»: сведение это ответ, а вопрос задают всем
-    parts = [(s.rsplit("?", 1)[-1], number) for s, number in parts]
-    return [norm(s) for s, number in parts if norm(s) and not LIMIT.match(s) and (not number or re.search(r"\b\d", s))]
+    parts = [(s, number) for x, number in lines for s in re.split(r"(?<=[.!])(?<!\bг\.)(?<!\bул\.)\s+(?=[«\"]?[A-ZА-Я])", x)]
+    parts = [(s, s.rsplit("?", 1)[-1], number) for s, number in parts]
+    return [(norm(s), norm(x)) for s, x, number in parts
+            if norm(x) and not LIMIT.match(x) and (not number or re.search(r"\b\d", x))]
 
 
 def problems(assets: list, brief: str) -> list:
@@ -84,9 +85,9 @@ def problems(assets: list, brief: str) -> list:
     bad, used, general = [], [], 0
     for i, asset in enumerate(assets):
         kind, quote, rest = split(asset)
-        key = norm(quote.rsplit("?", 1)[-1])
-        # целые слова: «1 500 руб» не подтверждается строкой «11 500 руб»
-        lines = {n for n, x in enumerate(known) if f" {key} " in f" {x} "}
+        words, key = norm(quote), norm(quote.rsplit("?", 1)[-1])
+        # целые слова: «1 500 руб» не подтверждается строкой «11 500 руб»; сверяем и вопрос, он тоже уходит автору
+        lines = {n for n, (x, fact) in enumerate(known) if f" {words} " in f" {x} " and f" {key} " in f" {fact} "}
         if kind is None:
             why = "источник ценности не назван: " + FORM
         elif len(rest) < REST_MIN:
@@ -94,7 +95,7 @@ def problems(assets: list, brief: str) -> list:
         elif kind == GENERAL:
             general += 1
             why = general > GENERAL_MAX and "общих тем больше %d: нужны сведения компании, а не еще один шаблон" % GENERAL_MAX
-        elif len(key.split()) < MIN_WORDS:
+        elif len(words.split()) < MIN_WORDS:
             why = "нет слов брифа в кавычках «» (не меньше %d слов подряд)" % MIN_WORDS
         elif not lines:
             why = ("слов в кавычках нет в разделах брифа %s; из разделов %s годятся только строки с числом"

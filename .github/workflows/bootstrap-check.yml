@@ -265,6 +265,8 @@ jobs:
           ops/test-echo-ctl-publisher-status.sh
           shellcheck -S warning ops/test-echo-ctl-weekly-rebuild.sh
           ops/test-echo-ctl-weekly-rebuild.sh
+          shellcheck -S warning ops/test-echo-ctl-client-delete.sh
+          ops/test-echo-ctl-client-delete.sh
           sudo ops/test-echo-ctl-site-live.sh
   ops-sysupdate:
     name: 'Системные обновления, часть ${{ matrix.part }}'

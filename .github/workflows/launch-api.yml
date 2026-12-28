@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, upkeep-status, upkeep-check, upkeep-run, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, publisher-run, publisher-enable, publisher-disable, token-health-run, set-public, unset-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide, weekly-rebuild, metrika-probe]
+        options: [status, upkeep-status, upkeep-check, upkeep-run, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, publisher-run, publisher-enable, publisher-disable, token-health-run, set-public, unset-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide, weekly-rebuild, client-delete, metrika-probe]
       release:
         description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
         type: string
@@ -40,6 +40,19 @@ on:
         description: 'weekly-rebuild: source_corrected (источник уточнил числа), late_data (данные пришли после сборки), bug_fixed (исправлена ошибка расчета)'
         type: choice
         options: [не выбрана, source_corrected, late_data, bug_fixed]
+        required: false
+      delete_step:
+        description: 'client-delete: revoke (отзыв доступов, необратимо), dry-run (только счет), apply (удаление, необратимо), apply-overdue (то же после 25-го дня), verify. revoke и apply только по слову Кати для этой заявки'
+        type: choice
+        options: [не выбран, dry-run, revoke, apply, apply-overdue, verify]
+        required: false
+      delete_client:
+        description: 'client-delete: id клиента (UUID строчными). Имя и адрес не вводить: входы видны в публичном журнале'
+        type: string
+        required: false
+      delete_request:
+        description: 'client-delete apply: номер заявки из строки «итог: dry-run request=...», защита от чужого клиента'
+        type: string
         required: false
       probe_site:
         description: 'metrika-probe: метка сайта из закрытого списка (проба контентной аналитики Метрики, только чтение, Issue 857). Список выбора, чтобы значение нельзя было ввести в публичный вход'
@@ -90,6 +103,9 @@ jobs:
       WEEK_CLIENT: ${{ inputs.week_client }}
       WEEK_START: ${{ inputs.week_start }}
       WEEK_REASON: ${{ inputs.week_reason }}
+      DELETE_STEP: ${{ inputs.delete_step }}
+      DELETE_CLIENT: ${{ inputs.delete_client }}
+      DELETE_REQUEST: ${{ inputs.delete_request }}
       PROBE_SITE: ${{ inputs.probe_site }}
       COMPANY_CLIENTS: ${{ inputs.company_clients }}
       REPO_IDS: ${{ inputs.repo_ids }}
@@ -223,6 +239,18 @@ jobs:
               who="${GITHUB_ACTOR//\[bot\]/-bot}:$GITHUB_RUN_ID"
               [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || { echo "::error::неожиданный логин запуска"; exit 1; }
               ssh $SSH_OPTS echo "$ctl weekly-rebuild $WEEK_CLIENT $WEEK_START $WEEK_REASON $who" ;;
+            # удаление данных клиента по одобренной заявке (Issue #627, docs/DATA-DELETION.md, 5.2): необратимо, только по слову Кати для этой заявки
+            client-delete)
+              uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+              [[ "$DELETE_CLIENT" =~ ^$uuid$ ]] || { echo "::error::delete_client: id клиента, UUID строчными"; exit 1; }
+              case "$DELETE_STEP" in
+                dry-run|revoke|verify) DELETE_REQUEST=- ;;
+                apply|apply-overdue) [[ "$DELETE_REQUEST" =~ ^$uuid$ ]] || { echo "::error::delete_request: номер заявки из dry-run"; exit 1; } ;;
+                *) echo "::error::delete_step: шаг из списка"; exit 1 ;;
+              esac
+              who="${GITHUB_ACTOR//\[bot\]/-bot}:$GITHUB_RUN_ID"
+              [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || { echo "::error::неожиданный логин запуска"; exit 1; }
+              ssh $SSH_OPTS echo "$ctl client-delete $DELETE_STEP $DELETE_CLIENT $DELETE_REQUEST $who" ;;
           esac
       - name: Проверка после запуска
         if: ${{ inputs.action == 'start-api' }}

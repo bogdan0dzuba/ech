@@ -658,6 +658,25 @@ def verify(db: Session, client_ref: str) -> dict:
 
 def _print(kind: str, data: dict) -> None:
     print("%s: %s" % (kind, json.dumps(data, ensure_ascii=False, sort_keys=True)))
+    print(brief(kind, data))
+
+
+def brief(kind: str, data: dict) -> str:
+    """Строка для публичного журнала Actions (echo-ctl client-delete): номер заявки, даты и коды, без чисел строк по
+    таблицам. Полный ответ остается в журнале сервера."""
+    if kind == "revoke":
+        out = {k: v if isinstance(v, str) else "chats" for k, v in data.items()}
+    elif kind == "dry-run":
+        out = {"request": data["request_id"], "from": data["window"]["start"], "to": data["window"]["last_day"],
+               "revoked": "yes" if data["revoked"] else "no", "live_access": ",".join(data["live_access"]) or "none",
+               "accounts": data["counts"]["people"]["delete"], "rows": sum(data["counts"]["tables"].values())}
+    elif kind == "apply":
+        out = {"request": data["request_id"], "at": data["executed_at"], "act_files": len(data["files"]),
+               "residual": len(data["residual"])}
+    else:
+        out = {"ok": "yes" if data["ok"] else "no", "stub": "yes" if data["stub"] else "no",
+               "residual": len(data["residual"])}
+    return "итог: %s %s" % (kind, " ".join("%s=%s" % kv for kv in out.items()))
 
 
 # ошибка базы не говорит, успела ли фиксация: apply и revoke не обещают, что изменений нет
@@ -678,6 +697,7 @@ def main(argv=None) -> int:
         p.add_argument("client_ref")
         if name == "apply":
             p.add_argument("--backup-at", required=True, help="время проверенной копии базы (ISO 8601 с поясом)")
+            p.add_argument("--request", required=True, help="номер заявки из dry-run: защита от чужого клиента")
             p.add_argument("--overdue", action="store_true", help="подтвердить исполнение после 25-го дня")
     args = parser.parse_args(argv)
     from echo_api.database import session_factory
@@ -696,6 +716,10 @@ def main(argv=None) -> int:
             backup_at = datetime.fromisoformat(args.backup_at)
             if backup_at.tzinfo is None:
                 raise DeleteError("bad_backup_at", "время копии с часовым поясом")
+            found = str(approved_request(db, args.client_ref).id)
+            db.rollback()
+            if args.request != found:
+                raise DeleteError("wrong_request", "номер заявки не тот, что у этого клиента")
             _print("apply", apply(db, args.client_ref, backup_at=backup_at, overdue=args.overdue))
         return 0
     except DeleteError as e:

@@ -659,7 +659,22 @@ def test_cli_prints_no_values(db, world, capsys):
     assert cd.main(["dry-run", world["ref"]]) == 0
     out = capsys.readouterr().out
     assert out.startswith("dry-run: ") and "ivan" not in out and "example" not in out
-    assert cd.main(["apply", world["ref"], "--backup-at", "2026-12-20T10:00:00"]) == 2  # время без пояса
+    late = ["apply", world["ref"], "--request", str(world["req"]), "--backup-at"]
+    assert cd.main([*late, "2026-12-20T10:00:00"]) == 2  # время без пояса
+    assert "bad_backup_at" in capsys.readouterr().err
+
+
+def test_apply_needs_the_request_number_of_this_client(db, world, capsys):
+    """Оператор вставляет номер заявки из dry-run: id чужого клиента с ним не сойдется, и ничего не удалится."""
+    cd.revoke(db, world["ref"], gw=gw())
+    cd.dry_run(db, world["ref"])
+    at = datetime.now(UTC).isoformat()
+    assert cd.main(["apply", world["ref"], "--request", str(uuid.uuid4()), "--backup-at", at]) == 2
+    assert "отказ wrong_request" in capsys.readouterr().err
+    db.expire_all()
+    assert db.get(Client, world["a"]).status != "deleted" and n(db, Site, client_id=world["a"]) == 1
+    with pytest.raises(SystemExit):
+        cd.main(["apply", world["ref"], "--backup-at", at])
 
 
 # ------------------------------------------------------------------ отзыв доступов при одобрении

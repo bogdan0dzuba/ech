@@ -3,13 +3,14 @@
 from datetime import date, datetime, time, timedelta
 
 import pytest
-from sqlalchemy import select
-from test_webmaster_collect import FakeWm, collect, setup_client
+from sqlalchemy import delete, select
+from test_webmaster_collect import HOST, FakeWm, collect, setup_client
 
+from echo_api import insights
 from echo_api import metric_history as mh
 from echo_api import site_health as sh
 from echo_api import webmaster_collect as wc
-from echo_api.models import Site, SiteMetricHistory, now
+from echo_api.models import Client, Site, SiteMetricHistory, now
 from echo_api.yandex_api import ApiError
 
 D = date(2026, 12, 10)
@@ -50,9 +51,10 @@ def points(db, cid):
     ([("2026-12-09T22:00:00+00:00", 8)], 8),  # 01:00 следующего дня по Москве
     ([(stamp(date(2026, 12, 31)), 5)], None),
     ([(stamp(date(2026, 11, 30)), 5)], None),
+    ([("9999-12-31T23:59:59Z", 5), ("0001-01-01T00:00:00,000+0300", 5), (stamp(D), 6)], 6),  # край календаря
 ])
 def test_pages_by_day(rows, want):
-    got = wc.pages_by_day(rows, date(2026, 12, 1), date(2026, 12, 30))
+    got = wc.pages_by_day([(at, n, "") for at, n in rows], date(2026, 12, 1), date(2026, 12, 30))
     assert got == ({} if want is None else {D: want})
 
 
@@ -92,23 +94,57 @@ def test_collected_point_is_never_overwritten(web, db, gw):
     db.commit()
     api.hist_points = [(stamp(ago(2)), 33), (stamp(ago(1)), 44)]
     counts = collect(gw, api, force=True)
-    assert counts["index_history_days"] == 2 and counts["index_history_differs"] == 0  # 44 и 40 в сводке: близко
+    assert counts["index_history_days"] == 1 and counts["index_history_differs"] == 0  # 44 и 40 в сводке: близко
     rows = stored(db, cid)
     assert rows[ago(1)].origin == "observed" and rows[ago(1)].data == full
     assert rows[ago(2)].data == {"pages_in_search": 33} and len(rows) == 3  # поправка Яндекса, без повторов
 
 
-def test_failed_source_and_failed_write_keep_the_rest(web, db, gw, monkeypatch):
+def test_impossible_number_and_failed_source_keep_the_rest(web, db, gw):
     cid, _ = setup_client(web, db, gw)
     api = FakeWm()
-    api.hist_points = [(stamp(ago(5)), 10**9)]  # число вне каталога: прошлые дни не пишутся, сбор остается
+    api.hist_points = [(stamp(ago(5)), 10**9), (stamp(ago(4)), 40)]  # число вне каталога: без этого дня, сбор остается
     counts = collect(gw, api)
-    assert counts["indexing_ok"] == 1 and counts["error"] == 0 and counts["index_history_days"] == 0
-    assert set(stored(db, cid)) == {ago(0)}
+    assert counts["indexing_ok"] == 1 and counts["error"] == 0 and counts["index_history_days"] == 1
+    assert set(stored(db, cid)) == {ago(0), ago(4)}
     api.hist_points = [(stamp(ago(5)), 10)]
     api.fail["history_indexing"] = ApiError("rate_limited", 90)  # источник не дописан: прошлых дней тоже нет
     collect(gw, api, force=True)
-    assert set(stored(db, cid)) == {ago(0)}
+    assert set(stored(db, cid)) == {ago(0), ago(4)}
+
+
+@pytest.mark.parametrize("now_pages, days", [(40, {5, 4, 3}), (None, {5, 4, 3}), (0, {5, 4, 3, 2, 1})])
+def test_frozen_tail_of_zeros_is_not_an_empty_search(web, db, gw, now_pages, days):
+    """Сводка видит страницы, а история кончается нулями: она застыла (Issue #607). Ноль внутри ряда остается."""
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.summary["searchable_pages"] = now_pages
+    api.hist_points = [(stamp(ago(n)), v) for n, v in ((5, 40), (4, 0), (3, 40), (2, 0), (1, 0))]
+    collect(gw, api)
+    assert set(stored(db, cid)) - {ago(0)} == {ago(n) for n in days}
+
+
+def test_history_of_several_indicators_is_not_pages(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.hist_points = [(stamp(ago(5), 9), 100, "SEARCHABLE"), (stamp(ago(5), 10), 7, "EXCLUDED")]
+    counts = collect(gw, api)
+    assert counts["indexing_ok"] == 1 and set(stored(db, cid)) == {ago(0)}
+
+
+def test_other_client_with_the_same_site_keeps_own_days(web, db, gw):
+    cid, _ = setup_client(web, db, gw)
+    other = Client(name="Сосед", slug="sosed")
+    db.add(other)
+    db.flush()
+    db.add(SiteMetricHistory(client_id=other.id, source="indexing", subject=HOST.lower(), day=ago(5), grain="snapshot",
+                             origin="backfilled", fetched_at=now() - timedelta(days=1), data={"pages_in_search": 7}))
+    db.commit()
+    api = FakeWm()
+    api.hist_points = [(stamp(ago(5)), 40), (stamp(ago(4)), 41)]
+    collect(gw, api)
+    assert stored(db, other.id)[ago(5)].data == {"pages_in_search": 7} and set(stored(db, other.id)) == {ago(5)}
+    assert stored(db, cid)[ago(5)].data == {"pages_in_search": 40}
 
 
 def test_other_site_does_not_get_the_days(web, db, gw):
@@ -123,18 +159,21 @@ def test_other_site_does_not_get_the_days(web, db, gw):
     assert mh.series(db, cid, "indexing", 13)["reason"] == "not_collected_yet"
 
 
-def test_comparison_prefers_a_collected_point(web, db, gw):
+def test_conclusions_use_collected_points_only(web, db, gw):
+    """История может быть в другом масштабе, чем сводка: 400 против 40 это не падение, вывода нет."""
     cid, _ = setup_client(web, db, gw)
     api = FakeWm()
-    api.hist_points = [(stamp(ago(28)), 25)]
-    collect(gw, api)
-    compare = mh.series(db, cid, "indexing", 13)["compare"]
-    assert compare["changes"]["pages_in_search"]["delta"] == 15  # до подключения сравнить можно только страницы
-    assert compare["changes"]["articles_published"]["delta"] is None
+    api.hist_points = [(stamp(ago(n)), 400) for n in range(1, 40)]
+    assert collect(gw, api)["index_history_differs"] == 1
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    assert mh.series(db, cid, "indexing", 13)["compare"]["reason"] == "no_previous_window"
+    assert insights.indexing_change(db, cid, site, ago(27), ago(0)) is None
     subject = stored(db, cid)[ago(0)].subject
-    db.add(SiteMetricHistory(client_id=cid, source="indexing", subject=subject, day=ago(29), grain="snapshot",
+    db.execute(delete(SiteMetricHistory).where(SiteMetricHistory.day == ago(28)))
+    db.add(SiteMetricHistory(client_id=cid, source="indexing", subject=subject, day=ago(28), grain="snapshot",
                              origin="observed", fetched_at=now(),
                              data={"articles_published": 0, "pages_in_search": 20}))
     db.commit()
     compare = mh.series(db, cid, "indexing", 13)["compare"]
-    assert compare["previous"]["day"] == ago(29).isoformat() and compare["changes"]["pages_in_search"]["delta"] == 20
+    assert compare["previous"]["day"] == ago(28).isoformat() and compare["changes"]["pages_in_search"]["delta"] == 20
+    assert insights.indexing_change(db, cid, site, ago(27), ago(0))["before"] == 20

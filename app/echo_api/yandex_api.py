@@ -1159,7 +1159,8 @@ class YandexApi:
     }
 
     def webmaster_history(self, token, host_id, kind, date_from, date_to):
-        """GET история Вебмастера: строки ответа [(дата как прислал Яндекс, число)] за date_from..date_to (даты date).
+        """GET история Вебмастера: строки ответа [(дата как прислал Яндекс, число, имя показателя или "")] за
+        date_from..date_to (даты date).
         Ответ принимается в двух формах: {"history": [{"date", "value"}]} и {"indicators": {ИМЯ: [{"date", "value"}]}}.
         За один день строк бывает несколько: складывать их нельзя, у истории «в поиске» это обновления одного числа
         (webmaster_collect.pages_by_day). Пустой ответ это []: «Яндекс дней не прислал», не ноль. Неизвестный вид, не
@@ -1172,13 +1173,13 @@ class YandexApi:
         if not isinstance(data, dict):
             raise ApiError("bad_response")
         if isinstance(data.get("history"), list):
-            series = [data["history"]]
+            series = {"": data["history"]}
         elif isinstance(data.get("indicators"), dict):
-            series = list(data["indicators"].values())
+            series = data["indicators"]
         else:
             raise ApiError("bad_response")
-        out: list[tuple[str, float]] = []
-        for points in series:
+        out: list[tuple[str, float, str]] = []
+        for name, points in series.items():
             if not isinstance(points, list):
                 raise ApiError("bad_response")
             for point in points:
@@ -1192,7 +1193,7 @@ class YandexApi:
                     date.fromisoformat(day[:10])  # 2026-13-45 по форме дата, по сути нет
                 except ValueError:
                     raise ApiError("bad_response") from None
-                out.append((day, value))
+                out.append((day, value, name))
         return out
 
     def _wm_post(self, token, host_id, tail, body):

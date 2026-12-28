@@ -267,8 +267,8 @@ def test_indexing_sums_from_a_fresh_point_and_cohorts_are_as_of_build_date(db, f
     assert body["cohorts"]["0-6"]["no_state"] == 1 and body["cohorts"]["0-6"]["share_in_search"] is None
 
 
-def test_indexing_prefers_a_collected_point_to_webmaster_history(db, full):
-    """Issue #940: точка из истории Вебмастера новее, но чисел по статьям в ней нет. Другой точки нет: берется она."""
+def test_indexing_uses_collected_points_only(db, full):
+    """Issue #940: точка из истории Вебмастера только для графика, в отчет она не идет, даже если другой нет."""
     full_data = {"articles_published": 7, "articles_in_search": 6, "articles_not_in_search_14d": 0,
                  "pages_in_search": 100}
     for day, origin, data in ((date(2026, 12, 26), "observed", full_data),
@@ -280,8 +280,7 @@ def test_indexing_prefers_a_collected_point_to_webmaster_history(db, full):
     build(full)
     body = parts_of(db, full)["indexing"].body
     assert body["point"] == {"day": "2026-12-26", "values": full_data}
-    assert body["previous_point"]["values"] == {"articles_published": None, "articles_in_search": None,
-                                                "articles_not_in_search_14d": None, "pages_in_search": 80}
+    assert body["previous_point"] == {"day": None, "values": None}
 
 
 def test_indexing_point_older_than_three_days_before_sunday_is_not_used(db, full):

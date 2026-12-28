@@ -314,14 +314,14 @@ def test_webmaster_history_both_shapes_and_request():
     points = [{"date": "2026-12-01", "value": 5}, {"date": "2026-12-02T00:00:00", "value": 0}]
     api, rec = api_with((200, {"history": points}))
     assert api.webmaster_history("T", HOST, "in_search", date(2026, 12, 1), date(2026, 12, 2)) == [
-        ("2026-12-01", 5), ("2026-12-02T00:00:00", 0)]
+        ("2026-12-01", 5, ""), ("2026-12-02T00:00:00", 0, "")]
     method, url, _, _ = rec.calls[1]
     assert method == "GET" and url.startswith(BASE + "search-urls/in-search/history/?")
     assert "date_from=2026-12-01" in url and "date_to=2026-12-02" in url
     api, rec = api_with((200, {"indicators": {"DOWNLOADED": [{"date": "2026-12-01", "value": 3}],
                                               "OTHER": [{"date": "2026-12-01", "value": 2}]}}))
     assert api.webmaster_history("T", HOST, "indexing", date(2026, 12, 1), date(2026, 12, 2)) == [
-        ("2026-12-01", 3), ("2026-12-01", 2)]
+        ("2026-12-01", 3, "DOWNLOADED"), ("2026-12-01", 2, "OTHER")]
     url = rec.calls[1][1]
     assert url.startswith(BASE + "indexing/history/?") and "indexing_indicator=DOWNLOADED" in url
     api, _ = api_with((200, {"history": []}))

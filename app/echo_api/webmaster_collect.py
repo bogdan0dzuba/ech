@@ -114,13 +114,16 @@ def pages_by_day(points: list, first: date, last: date) -> dict[date, int]:
     """{день по Москве: страниц в поиске} из строк истории «в поиске» (Issue #940) за first..last. Число это остаток, а
     не поток: из нескольких обновлений за день берется последнее по времени, строки не складываются. День, где
     последнее значение не определить (одно время с разными числами, время не разобрать) или число не целое, не
-    берется: «нет данных», а не догадка. Дни, которых Яндекс не прислал, не заполняются."""
+    берется: «нет данных», а не догадка. Дни, которых Яндекс не прислал, не заполняются. Строки разных показателей
+    вперемешку: который из них «страниц в поиске», не знаем, дней нет."""
+    if len({name for _, _, name in points}) > 1:
+        return {}
     seen: dict[date, list] = {}
-    for raw, value in points:
+    for raw, value, _name in points:
         try:
             at = datetime.fromisoformat(raw)
             day = (at if at.tzinfo is None else at.astimezone(sh.MSK)).date()
-        except ValueError:  # дату проверил yandex_api, непонятно только время
+        except (ValueError, OverflowError):  # дату проверил yandex_api; время не разобрать или край календаря
             at, day = None, date.fromisoformat(raw[:10])
         if first <= day <= last:
             seen.setdefault(day, []).append((at, value))
@@ -410,7 +413,7 @@ class ClientRun:
                 continue
             if kind == "in_search":
                 self._past_pages(points, begin, end, pages)
-            real = [d[:10] for d, v in points if v > 0 and begin.isoformat() <= d[:10] <= end.isoformat()]
+            real = [d[:10] for d, v, _ in points if v > 0 and begin.isoformat() <= d[:10] <= end.isoformat()]
             if not real:
                 self.counts["history_%s_no_real_days" % kind] += 1
                 continue
@@ -423,8 +426,12 @@ class ClientRun:
     def _past_pages(self, points: list, begin: date, end: date, pages: int | None) -> None:
         """Число страниц в поиске за прошлые дни из той же истории (Issue #940): лишнего вызова нет, пишется в историю
         по дням после того, как легли нынешние числа (site_health.remember_past). Сегодняшний день не берется: его
-        точка это сам сбор. По статьям прошлых дней Яндекс не знает: этих чисел в точке нет."""
+        точка это сам сбор. По статьям прошлых дней Яндекс не знает: этих чисел в точке нет. Нули в конце истории, когда
+        сводка страницы видит, это застывшая история (Issue #607), а не пустой поиск: они не пишутся."""
         days = pages_by_day(points, begin, min(end, self.clock().astimezone(sh.MSK).date() - timedelta(days=1)))
+        if pages != 0:
+            real = max((day for day, n in days.items() if n), default=begin)
+            days = {day: n for day, n in days.items() if day <= real}
         if not days:
             return
         last = days[max(days)]
@@ -433,8 +440,8 @@ class ClientRun:
 
         def write():
             past = {day: {"pages_in_search": n} for day, n in days.items()}
-            if sh.remember_past(self.factory, self.client_id, "indexing", self.subject, past, self.clock()):
-                self.counts["index_history_days"] += len(past)
+            self.counts["index_history_days"] += sh.remember_past(self.factory, self.client_id, "indexing",
+                                                                  self.subject, past, self.clock())
 
         self._after.append(write)
 

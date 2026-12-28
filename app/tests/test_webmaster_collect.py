@@ -114,11 +114,11 @@ class FakeWm:
         self._hit("history_" + kind, token, host_id, (date_from, date_to))
         ago = self.hist_ago[kind]
         if self.hist_points is not None and kind == "in_search":
-            return list(self.hist_points)
+            return [p if len(p) == 3 else (*p, "") for p in self.hist_points]
         if ago is None:
             return []
         last = date_to - timedelta(days=ago)
-        return [((date_from + timedelta(days=i)).isoformat(), 5 if date_from + timedelta(days=i) <= last else 0)
+        return [((date_from + timedelta(days=i)).isoformat(), 5 if date_from + timedelta(days=i) <= last else 0, "")
                 for i in range((date_to - date_from).days + 1)]
 
     def webmaster_diagnostics(self, token, host_id):
@@ -1671,7 +1671,7 @@ def test_future_history_days_are_ignored(web, db, gw):
         def webmaster_history(self, token, host_id, kind, date_from, date_to):
             self._hit("history_" + kind, token, host_id)
             future = (date_to + timedelta(days=3)).isoformat()  # «завтра» по Москве и дальше: за окном
-            return [(future, 7), (date_to.isoformat(), 0), ((date_to - timedelta(days=2)).isoformat(), 4)]
+            return [(future, 7, ""), (date_to.isoformat(), 0, ""), ((date_to - timedelta(days=2)).isoformat(), 4, "")]
 
     counts = collect(gw, Api())
     assert counts["indexing_ok"] == 1 and counts["error"] == 0  # день из будущего не превращается в сбой источника
@@ -1753,7 +1753,7 @@ def test_history_days_before_the_window_are_ignored_and_all_zero_history_has_no_
     class Api(FakeWm):
         def webmaster_history(self, token, host_id, kind, date_from, date_to):
             self._hit("history_" + kind, token, host_id)
-            return [((date_from - timedelta(days=5)).isoformat(), 9), (date_to.isoformat(), 0)]
+            return [((date_from - timedelta(days=5)).isoformat(), 9, ""), (date_to.isoformat(), 0, "")]
 
     counts = collect(gw, Api())
     assert counts["history_in_search_no_real_days"] == 1 and counts["history_indexing_no_real_days"] == 1

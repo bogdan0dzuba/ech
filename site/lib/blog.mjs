@@ -204,11 +204,12 @@ ${also.length ? html`<nav aria-labelledby="echo_read_also"><h2 id="echo_read_als
 <p class="small muted">Echo AI не обещает позиции, трафик и упоминания в нейросетях. Нашли ошибку: <a href="/kontakty/">напишите нам</a>.</p>
 </article>`;
   return {
-    path: `/blog/${p.slug}/`, title: p.title, description: p.description, body, nav: '/blog/', ogType: 'article',
+    path: `/blog/${p.slug}/`, title: p.title, description: p.description, body, nav: '/blog/', ogType: 'article', ...(p.image ? { image: p.image } : {}),
     breadcrumbs: [{ name: 'Главная', path: '/' }, { name: 'Блог', path: '/blog/' }, { name: p.title, path: `/blog/${p.slug}/` }],
     ld: [{
       '@type': 'BlogPosting', '@id': bodyUrl, mainEntityOfPage: url, url: bodyUrl, headline: p.title, description: p.description,
       datePublished: p.date, dateModified: p.updated, inLanguage: 'ru', wordCount: p.words,
+      ...(p.image ? { image: abs(p.image.path) } : {}),
       author: { '@id': abs('/#org') }, publisher: { '@id': abs('/#org') }, isPartOf: { '@id': abs('/blog/#blog') },
     }],
   };

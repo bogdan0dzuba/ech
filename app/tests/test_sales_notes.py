@@ -378,7 +378,9 @@ def test_site_funnel_counts_sites_not_checks(boss, db):
     client = Client(name="К", slug="k-1")
     db.add(client)
     db.commit()
-    make_lead(db, "left.ru", "phone", "+79990000001")
+    left = make_lead(db, "left.ru", "phone", "+79990000001")
+    seen = {"expected_lead_at": stamp(db, left)}  # запись журнала о заявке с сайта из воронки ее не убирает
+    assert boss.post(f"/api/admin/audit-leads/{left}/contact", headers=H, json=seen).status_code == 200
     make_lead(db, "manual.ru", version=audit_leads.MANUAL)
     check("left.ru", 3)
     check("quiet.ru", 5)

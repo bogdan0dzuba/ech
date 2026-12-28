@@ -26,7 +26,7 @@ async function open(path: string, role: Me["platform_role"], sections: string[],
   const api = {
     me: vi.fn().mockResolvedValue({ ...me(role, sections), ...more }),
     listAuditLeads: vi.fn().mockResolvedValue({ counts: { new: 2, in_work: 3, done: 1 } }),
-    listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], limit: 200 }),
+    listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], formats: [], limit: 200 }),
     listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [] }),
     sitesOverview: vi.fn().mockResolvedValue([]),
     listTariffs: vi.fn().mockResolvedValue([]),

@@ -85,7 +85,7 @@ def _retry_after(value) -> float:
 def _read(resp, sock, deadline: float, clock) -> bytes:
     """Тело ответа не длиннее MAX_BODY + 1 и не позже срока. Вышло время: TimeoutError, запрос уже отправлен."""
     parts, size = [], 0
-    while size <= MAX_BODY:
+    while size <= MAX_BODY and not resp.isclosed():  # тело прочитано целиком: сокет уже закрыт, срок ему не ставим
         left = deadline - clock()
         if left <= 0:
             raise TimeoutError

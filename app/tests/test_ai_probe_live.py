@@ -1,5 +1,8 @@
 """Платные адаптеры и включение замера (Issue #662). Сети нет: соединение и отправка поддельные."""
+import http.client as http_client
 import json
+import socket
+import threading
 import time
 from datetime import UTC, date, datetime, timedelta
 
@@ -65,6 +68,9 @@ class Conn:
             raise self.fail_read
         return self
 
+    def isclosed(self):
+        return False
+
     def read1(self, limit):
         part, self.body = self.body[:limit], self.body[limit:]
         return part
@@ -105,6 +111,35 @@ def test_post_tells_what_was_sent_and_what_may_be_repeated():
         with pytest.raises(ProviderError) as got:
             send(status=status, body=body)
         assert type(got.value) is ProviderError and got.value.code == code
+
+
+@pytest.mark.parametrize("head", [
+    b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n",
+    b"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n", b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"])
+def test_paid_answer_is_read_whatever_the_server_does_with_the_connection(head):
+    """Настоящий сокет: http.client закрывает его, как только тело прочитано, и ответ на этом не теряется."""
+    body = b"9\r\n{\"ok\": 1}\r\n0\r\n\r\n" if b"chunked" in head else b'{"ok": 1}'
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def answer():
+        peer, _ = server.accept()
+        with peer:
+            data = b""
+            while b"\r\n\r\n" not in data or not data.endswith(b"}"):
+                data += peer.recv(65_536)
+            peer.sendall(head + body)
+
+    thread = threading.Thread(target=answer)
+    thread.start()
+    try:
+        got = live.post_json("127.0.0.1", "/p", {}, {"a": 1}, connection=lambda host, port, timeout, context:
+                             http_client.HTTPConnection(host, server.getsockname()[1], timeout=5))
+    finally:
+        thread.join()
+        server.close()
+    assert got == {"ok": 1}
 
 
 def test_answer_that_never_ends_is_cut_by_the_total_time():

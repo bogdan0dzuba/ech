@@ -193,6 +193,31 @@ def test_markdown_swapped_to_javascript_link_with_same_html_never_reaches_repo(d
     assert gh.writes() == [] and not gh.prs
 
 
+def test_heavy_markdown_is_rejected_without_parsing(db, monkeypatch):
+    """Issue 1706: тяжелое тело публикатор не разбирает ни для сверки с HTML, ни при сборке файла."""
+    from echo_api.publishing import publisher
+
+    gh = FakeGitHub()
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
+    repo_access.set_format(db, cid, {**FORMAT, "generator": "custom", "body": "markdown", "dir": "blog"}, None)
+    md = "слово " * 30_000
+    r = c.import_article(db, cid, c.ImportedArticle(
+        slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html=mdrender.render_markdown(md), body_md=md,
+        content_sha256=sha("kak-vybrat-heavy"), merge_sha=MERGE), now=T0)
+    db.commit()
+    approve(db, cid, r.article_id)
+    monkeypatch.setattr(publisher, "render_markdown", lambda *a, **k: pytest.fail("начался разбор"))
+    monkeypatch.setattr(mdrender, "render_markdown", lambda *a, **k: pytest.fail("начался разбор"))
+    Env(db, gh).run()
+    p = row(db, r.article_id)
+    assert p.status == "failed" and "too_big" in p.last_reason
+    assert gh.writes() == [] and not gh.prs
+
+
 def test_owner_edited_title_is_checked_against_merged_file(db):
     """Issue #589, п. 1: правка заголовка в PR не дает ложного «не вышло»; вышла не согласованная версия."""
     cid, gh = setup_client(db)

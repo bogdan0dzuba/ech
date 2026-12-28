@@ -85,6 +85,7 @@ from .content import MERGE_STOPPED, MERGE_TRIES, audit, lock_client, sha256_byte
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
 from .marker import VariantError, render_variant, sha256_text
 from .mdrender import render_markdown
+from .repo_format import too_heavy
 
 STALE_AFTER = timedelta(minutes=10)
 _MEDIA_STEM = re.compile(r"([A-Za-z0-9._-]+)\.media/")  # каталог картинок статьи в ссылках markdown (importer)
@@ -1331,6 +1332,8 @@ class Publisher:
         md = art.body_md or ""
         if not md:
             return "", False
+        if too_heavy(md):  # разбор занял бы публикатор (Issue 1706); канал с телом markdown откажет сам: too_big
+            return md, False
         dims = {i.name: (i.width, i.height) for i in images}
         stems = sorted(set(_MEDIA_STEM.findall(md)))[:5] if dims else []
         for stem in stems or [None]:

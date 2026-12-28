@@ -659,8 +659,12 @@ def test_markdown_limit_before_parse(monkeypatch):
 @pytest.mark.parametrize("body", [
     "[a](/b) " * 112_500,  # 0,9 МБ ссылок: разбирались 8-11 с
     "[" * 5001, "![" * 2501, "*a* " * 2501, "[" * 20 + "@" * 130_000, "# a\n" * 501, "a\n" * 3001, "a\r" * 3001,
-    "слово " * 12_000, ("a.co " * 8 + "\n") * 2999,
-], ids=["links", "brackets", "images", "emphasis", "at-signs", "headings", "lines", "cr-lines", "bytes", "domains"])
+    "слово " * 12_000, ("a.co " * 8 + "\n") * 2999, ("я.я " * 2 + "\n") * 1600, "- # a\n> # a\n" * 251,
+    "a" + "|www.a" * 3000, "a" + ("|www.я" + "a" * 35) * 3000, "  http://" * 501, "> a\n" * 51,
+    "- > a\n" * 26 + "1. > a\n" * 25, ">" * 51 + "a", "[a]: /b\n> [a]: /b\na.ru-" * 444, "\n**\n=\n   > # www.>" * 400,
+], ids=["links", "brackets", "images", "emphasis", "at-signs", "headings", "lines", "cr-lines", "bytes", "domains",
+        "cyrillic-domains", "nested-headings", "glued", "glued-long", "schemes",
+        "quotes", "quotes-in-lists", "deep-quote", "quote-references", "quote-headings"])
 def test_heavy_markdown_rejected_before_parse(monkeypatch, body):
     from echo_api.publishing import repo_format, repo_reach
 
@@ -701,3 +705,27 @@ def test_markdown_at_limits_passes_unchanged():
                  "я" * (rf.MAX_MD_BYTES // 2 + 1), refs + " [a]"):
         with pytest.raises(FormatError, match="too_big"):
             rf.markdown_body(body)
+
+
+@pytest.mark.parametrize("mark", list("[]<>*_`~!|&#{}$%+-:=@\\^"))
+def test_every_markup_mark_counts(mark):
+    from echo_api.publishing import repo_format as rf
+
+    assert rf.too_heavy((mark + " ") * (rf.MAX_MD_MARKS + 1))
+
+
+def test_glued_and_reference_limits():
+    from echo_api.publishing import repo_format as rf
+
+    for mark in "$+<=>^`|\uff5c":
+        run = mark + "a" * (rf.MAX_MD_GLUED - 1)
+        assert rf._glued(run) == rf.MAX_MD_GLUED
+    at_limit = "|" + "a" * (rf.MAX_MD_BYTES // 2) + " "  # отрезки считаются по отдельности
+    assert not rf.too_heavy(at_limit)
+    assert not rf.too_heavy("a|b " * 2000)
+    assert not rf.too_heavy("> a\n" * rf.MAX_MD_QUOTES + "2 больше 1: a -> b\n" * 100)  # `>` внутри строки не в счет
+    assert rf.too_heavy("|" * 1300 + "a" * 100)
+    assert not rf.too_heavy("://" * rf.MAX_MD_SCHEMES)
+    long = "x" * 100_000
+    assert rf.too_heavy('[a]: /u "' + long + '"\n\n' + "[a] " * 2)  # подпись ссылки тоже раскрывается
+    assert rf.too_heavy("[a]: /" + long + "\n\n" + "![[a]](/i.png) " * 2)  # и ссылка внутри подписи картинки

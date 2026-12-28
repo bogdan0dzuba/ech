@@ -4393,7 +4393,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async totpSetup(): Promise<TotpSetup> {
       await delay(80);
       // демо-секрет: в демо нет сервера, подключать его в настоящее приложение незачем
-      return { secret: "DEMODEMODEMODEMODEMODEMODEMODEMO", otpauth_uri: "otpauth://totp/Echo%20AI%3Ademo?secret=DEMODEMODEMODEMODEMODEMODEMODEMO&issuer=Echo%20AI", qr_svg: "", expires_in: 900 };
+      return { secret: "DEMODEMODEMODEMODEMODEMODEMODEMO", otpauth_uri: "otpauth://totp/Echo%20AI%3Ademo?secret=DEMODEMODEMODEMODEMODEMODEMODEMO&issuer=Echo%20AI", qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 3" width="200" height="200"><path d="M0 0h1v1h-1zM2 0h1v1h-1zM1 1h1v1h-1zM0 2h1v1h-1z"/></svg>', expires_in: 900 };
     },
     async totpConfirm(code: string): Promise<string[]> {
       await delay(80);

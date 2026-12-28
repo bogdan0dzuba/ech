@@ -99,7 +99,7 @@ describe("тексты Google", () => {
     expect(googleSourceErrorText("zzz")).toContain("zzz");
   });
   it("ни в одном тексте нет буквы «ё» и слова CMS", () => {
-    const all = [...["denied", "scopes_missing", "session_expired", "storage", "oauth_failed"].map((c) => googleConnectErrorText(c)), ...["token_rejected", "scope_missing", "app_unavailable", "forbidden", "rate_limited", "unavailable"].map(googleSourceErrorText), ...["scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected"].flatMap((r) => [googleReasonText(r), googleReasonText(r, GSC_ONLY), googleReasonText(r, GA4_ONLY)]), googleNotOfferedText("ga4"), googleNotOfferedText("gsc"), googleConnectErrorText("scopes_missing", GSC_ONLY) ?? ""];
+    const all = [...["denied", "scopes_missing", "session_expired", "storage", "oauth_failed"].map((c) => googleConnectErrorText(c)), ...["token_rejected", "scope_missing", "app_unavailable", "forbidden", "rate_limited", "unavailable"].map((c) => googleSourceErrorText(c)), ...["scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected"].flatMap((r) => [googleReasonText(r), googleReasonText(r, GSC_ONLY), googleReasonText(r, GA4_ONLY)]), googleNotOfferedText("ga4"), googleNotOfferedText("gsc"), googleConnectErrorText("scopes_missing", GSC_ONLY) ?? ""];
     for (const t of all) {
       expect(t).not.toMatch(/[ёЁ]/);
       expect(t).not.toMatch(/CMS/i);

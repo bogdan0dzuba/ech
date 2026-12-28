@@ -28,12 +28,13 @@ ALL = list(audit_leads.CHECKLIST_KEYS)
 LEAD_ACTIONS = (("contact", {}), ("pdf", {}), ("status", {"status": "in_work"}), ("erase", {}))
 
 
-def make_lead(db, host="a-site.ru", kind="telegram", value="@ivan_seo", days=1, status="new", client=None):
+def make_lead(db, host="a-site.ru", kind="telegram", value="@ivan_seo", days=1, status="new", client=None,
+              version="2026-12-10"):
     rid = uuid.uuid4()
     db.add(AuditReport(
         id=rid, key_sha256=hashlib.sha256(str(rid).encode()).hexdigest(), host=host, url="https://" + host,
         status="done", contact_kind=kind, contact_enc=crypto.encrypt(value, rid, "audit", "contact"),
-        consent_version="2026-12-10", lead_at=datetime.now(UTC) - timedelta(days=days), lead_status=status,
+        consent_version=version, lead_at=datetime.now(UTC) - timedelta(days=days), lead_status=status,
         client_id=client))
     db.commit()
     return rid
@@ -159,6 +160,7 @@ def test_access_matrix(web, db, gw, monkeypatch):
     assert klient.post("/api/admin/audit-leads/%s/contact" % uuid.uuid4(), headers=H).status_code == 403
     olga, _ = login_as(gw, "3003", "olga")
     web.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     assert olga.get("/api/admin/audit-leads").json() == {"error": "section_closed"}
     assert olga.get("/api/admin/audit-consent").json() == {"error": "section_closed"}
     rid = make_lead(db, kind="phone", value="+79990000000", status="in_work")
@@ -179,6 +181,7 @@ def test_access_matrix(web, db, gw, monkeypatch):
 def test_lead_actions_check_access_again_after_section_revocation(boss, db, gw):
     olga, _ = login_as(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code < 300
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     olga_id = db.scalar(text("SELECT id FROM app_user WHERE yandex_login = 'olga'"))
     sections = f"/api/admin/admins/{olga_id}/sections"
     assert boss.put(sections, json={"sections": ["leads"]}, headers=H).status_code == 200

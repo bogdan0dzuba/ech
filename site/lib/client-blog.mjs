@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { join, dirname, resolve } from 'node:path';
 import { esc, html, raw } from './html.mjs';
 import { ARTICLE_BODY_ID, dateRu, sortPosts, validDate } from './blog.mjs';
+import { METRIKA, policy, scriptHashes } from './csp.mjs';
 
 const OWN_DOMAIN = 'echo-ai.tech';
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -160,6 +161,16 @@ function metrika(cfg) {
   return `<script>(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${cfg.metrikaId},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true,webvisor:false});</script>`;
 }
 
+/**
+ * Политика содержимого страниц (docs/PAGE-POLICY.md) в метатеге: у каждого блога свой счетчик, значит и свой отпечаток, а
+ * заголовок Caddy у всех блогов общий. Браузер применяет метатег к тому, что ниже, поэтому он стоит сразу после charset.
+ */
+function pagePolicy(cfg) {
+  const code = metrika(cfg);
+  const text = policy({ hashes: scriptHashes(code), img: ['https:'], meta: true, ...(code ? METRIKA : {}) });
+  return `<meta http-equiv="Content-Security-Policy" content="${esc(text)}">`;
+}
+
 // Поисковики ищут метатег только на главной.
 function verification(cfg) {
   return [['yandex-verification', cfg.yandexVerification], ['google-site-verification', cfg.googleVerification]]
@@ -180,6 +191,7 @@ function layout(cfg, page) {
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+${pagePolicy(cfg)}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(page.title)}</title>
 <meta name="description" content="${esc(page.description)}">

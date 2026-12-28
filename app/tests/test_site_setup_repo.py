@@ -12,6 +12,7 @@ import httpx
 import pytest
 from fake_github import TOKEN
 from helpers import FakeGateway
+from notify_support import restore_hold
 from sqlalchemy import event, func, select, update
 from sqlalchemy.orm import Session
 from test_person_locks import until_waits
@@ -2322,3 +2323,27 @@ def test_lost_access_stops_the_installation(db, world):
     begin(db, cid, uid)
     go(db, cid, world)
     assert codes(db, cid) == ["reconnect_yandex"] and world.plugin_writes == 0
+
+
+def test_nothing_is_written_after_restore(db, world):
+    """Issue #1635: база из копии. Ни прохода, ни отмены до решения человека; потом работа продолжается сама."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    restore_hold(db)
+    assert go(db, cid, world) == "skipped" and world.github.writes() == [] and ops(db, cid) == []
+    wait = ss.setup_of(db, cid).next_at - now()
+    assert timedelta(minutes=9) < wait <= timedelta(minutes=10)
+    with pytest.raises(ss.Refused) as e:
+        ss.check_now(db, cid)
+    assert e.value.code == "restore_hold"
+    restore_hold(db, None)
+    go(db, cid, world, 2)
+    op = ops(db, cid, "install_repo")[0]
+    writes = len(world.github.writes())
+    restore_hold(db)
+    with pytest.raises(ss.Refused) as e:
+        undo(db, world, cid, uid, op.id)
+    assert e.value.code == "restore_hold" and len(world.github.writes()) == writes
+    assert ops(db, cid, "install_repo")[0].status != "rolled_back"
+    restore_hold(db, None)
+    assert undo(db, world, cid, uid, op.id).status == "rolled_back"

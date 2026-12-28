@@ -65,7 +65,7 @@ class Element extends EventTarget {
   }
 }
 
-function visit(initial = report(), { serverApi = api } = {}) {
+function visit(initial = report(), { serverApi = api, consent = consentVersion } = {}) {
   const requests = [];
   const downloads = [];
   const files = new Map();
@@ -77,7 +77,7 @@ function visit(initial = report(), { serverApi = api } = {}) {
     parent.appendChild(element);
     return element;
   }
-  const form = add(body, 'form', { class: 'audit', 'data-api': serverApi, 'data-mail': 'audit@example.com', 'data-consent': consentVersion });
+  const form = add(body, 'form', { class: 'audit', 'data-api': serverApi, 'data-mail': 'audit@example.com', 'data-consent': consent });
   const website = add(form, 'input', { 'data-f': 'url' });
   add(form, 'button', { type: 'submit' });
   add(form, 'p', { class: 'audit-note' });
@@ -161,8 +161,8 @@ function visit(initial = report(), { serverApi = api } = {}) {
     start: () => form.dispatchEvent(new Event('submit', { cancelable: true })),
     tick: () => interval(),
     button: (act) => out.querySelector('[data-act=' + act + ']'),
-    submit() {
-      input.value = phone;
+    submit(contact = phone) {
+      input.value = contact;
       agree.checked = true;
       leadForm.dispatchEvent(new Event('submit', { cancelable: true }));
     },
@@ -315,6 +315,43 @@ test('после принятия заявки старый ответ отбр�
   assert.doesNotMatch(browser.notice.textContent, /менеджер|Заявка принята/);
   assert.doesNotMatch(browser.out.textContent, /Закрытые сведения/);
   assert.match(browser.button('pdf').textContent, /предварительный/);
+});
+
+test('имя в Telegram уходит как Telegram, опечатка до сервера не доходит', async () => {
+  const browser = visit();
+  await openForm(browser);
+  const sent = () => browser.requests.filter((r) => r.path.endsWith('/lead'));
+  for (const bad of ['@iva', '@иван_петров', 'ivan petrov', '@1ivan', 'tel89990000000', '', '12345']) {
+    browser.submit(bad);
+    await flush();
+    assert.equal(sent().length, 0, bad);
+  }
+  browser.submit(' https://t.me/Ivan_Seo/ ');
+  await flush();
+  assert.deepEqual(JSON.parse(sent()[0].body).contact, { kind: 'telegram', value: '@Ivan_Seo' });
+});
+
+for (const consent of ['', consentVersion]) test(`контакты сервер не принимает${consent && ', хотя согласие на сайте есть'}: полный отчет предлагаем запросить письмом, телефон не спрашиваем`, async () => {
+  const page = visit(report(false, { open: false, consent_version: null }), { consent });
+  page.start();
+  await flush();
+  const text = page.out.textContent;
+  assert.match(text, /Напишите нам на audit@example\.com: пришлем полный отчет бесплатно/);
+  assert.doesNotMatch(text, /номер телефона|не принимаются/);
+  assert.equal(page.button('get-full'), null);
+  assert.equal(page.button('write').href, `mailto:audit@example.com?subject=${encodeURIComponent('Полный отчет по сайту')}&body=${encodeURIComponent('Пришлите, пожалуйста, полный отчет по сайту: ' + page.report.domain)}`);
+});
+
+test('«Главное, что мешает» говорит, что не так, а не как должно быть', async () => {
+  const item = { id: 'noindex', title: 'Главная не закрыта от индексации' };
+  const page = visit({ ...report(), summary: { scores: {}, counts: {}, top_problems: [item, { id: 'page_title', title: 'Нет title' }] },
+    preview: { totals: {}, checks: [{ ...item, group: 'site', status: 'problem', summary: 'Главная закрыта от индексации' }] } });
+  page.start();
+  await flush();
+  const top = page.out.querySelector('.arep-top').textContent;
+  assert.match(top, /Главная закрыта от индексации/);
+  assert.match(top, /Нет title/);
+  assert.doesNotMatch(top, /не закрыта/);
 });
 
 test('сервер проверки не подключен: форма открывает письмо с адресом сайта и ничего не отправляет сама', () => {

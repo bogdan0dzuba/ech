@@ -1,10 +1,22 @@
+import io
+import re
 import smtplib
+from email.generator import BytesGenerator
+from html import unescape
 
 import pytest
 
-from echo_api import mail, mail_check, mail_templates
+from echo_api import email_auth, mail, mail_check, mail_templates
 
 CFG = mail.MailConfig("key-id", "key-secret", "noreply@echo-ai.tech")
+OFF = "https://api.echo-ai.tech/mail/unsubscribe?t=abc"
+VALUES = dict(project="П", items=["Т"], code="123456", about="ваш сайт", site="a.ru", until="01.01.2027")
+
+
+def letter(name, **values):
+    """Письмо по шаблону; ссылка отписки только там, где она положена."""
+    off = OFF if name in mail_templates.OPTIONAL else None
+    return mail_templates.render(name, "https://app.echo-ai.tech", unsubscribe=off, **{**VALUES, **values})
 
 
 class FakeSmtp:
@@ -102,14 +114,15 @@ def test_errors_do_not_leak_address_or_secret(error, words):
 
 
 def test_templates_render_one_line_values():
-    subject, text = mail_templates.render("client_action", "https://app.echo-ai.tech/", project="Как выбрать\nBcc: x",
-                                          items=["Статья\nTo: y", "{app_origin}"])
-    assert "\n" not in subject and "Как выбрать Bcc: x" in text
+    subject, text, html = mail_templates.render(
+        "client_action", "https://app.echo-ai.tech/", project="Как выбрать\nBcc: x",
+        items=["Статья\nTo: y", "{app_origin}"], unsubscribe=OFF)
+    assert "\n" not in subject and "Как выбрать Bcc: x" in text and "Как выбрать Bcc: x" in html
     assert "Статья To: y\n{app_origin}\n" in text  # каждый пункт своей строкой, скобки из значения не подставляются
     with pytest.raises(mail_templates.UnknownTemplate):
         mail_templates.render("nope", "https://x.ru")
     with pytest.raises(mail_templates.UnknownTemplate):
-        mail_templates.render("client_action", "https://x.ru")  # нет project и items
+        mail_templates.render("client_action", "https://x.ru", unsubscribe=OFF)  # нет project и items
 
 
 def test_sender_and_templates_use_product_name():
@@ -117,18 +130,16 @@ def test_sender_and_templates_use_product_name():
     msg = mail.build(CFG, "a@example.ru", "Тема", "Текст")
     assert msg["From"].startswith("Echo AI <") and "noreply@echo-ai.tech" in msg["From"]
     for name in mail_templates.TEMPLATES:
-        values = dict(project="П", items=["Т"], code="123456", about="ваш сайт", site="a.ru", until="01.01.2027")
-        subject, text = mail_templates.render(name, "https://app.echo-ai.tech", **values)
-        assert "Эхо" not in subject and "Эхо" not in text, name
-    subject, _ = mail_templates.render("login_code", "https://app.echo-ai.tech", code="123456")
+        subject, text, html = letter(name)
+        assert "Эхо" not in subject + text + html, name
+    subject = letter("login_code").subject
     assert subject == "Код для входа в Echo AI: 123456"
 
 
 def test_all_templates_build_valid_messages():
     for name in mail_templates.TEMPLATES:
-        values = dict(project="П", items=["Т"], code="123456", about="ваш сайт", site="a.ru", until="01.01.2027")
-        subject, text = mail_templates.render(name, "https://app.echo-ai.tech", **values)
-        assert mail.build(CFG, "a@example.ru", subject, text)["Subject"]
+        subject, text, html = letter(name)
+        assert mail.build(CFG, "a@example.ru", subject, text, html)["Subject"]
 
 
 def test_mail_check_requires_yes_and_valid_address(capsys):
@@ -165,10 +176,10 @@ def test_quit_failure_after_send_is_not_an_error():
 
 
 def test_template_values_cannot_override_origin_and_bad_template_is_controlled(monkeypatch):
-    _, text = mail_templates.render("client_action", "https://app.echo-ai.tech", project="T", items=[],
-                                    app_origin="https://evil.ru")
+    _, text, _ = mail_templates.render("client_action", "https://app.echo-ai.tech", project="T", items=[],
+                                       unsubscribe=OFF, app_origin="https://evil.ru")
     assert "evil.ru" not in text
-    monkeypatch.setitem(mail_templates.TEMPLATES, "bad", ("s", "{ oops"))
+    monkeypatch.setitem(mail_templates.TEMPLATES, "bad", ("s", (mail_templates.P, "{ oops")))
     with pytest.raises(mail_templates.UnknownTemplate):
         mail_templates.render("bad", "https://x.ru")
 
@@ -218,3 +229,85 @@ def test_key_or_sender_refusal_blocks_every_letter(error):
     FakeSmtp.fail = error
     with pytest.raises(mail.MailBlocked):
         mail.send("a@example.ru", "t", "x", CFG, FakeSmtp)
+
+
+@pytest.mark.parametrize("name", sorted(mail_templates.TEMPLATES))
+def test_both_versions_say_the_same(name):
+    """Текстовая и оформленная версии несут одни слова: код, адреса кнопок и пункты есть в обеих."""
+    _, text, html = letter(name)
+    words = unescape(re.sub(r"<[^>]+>", " ", html.split("</h1>", 1)[1]))
+    for line in filter(None, text.split("\n")):
+        shown = line.split(": https://")[0]  # у кнопки и отписки адрес в href
+        assert " ".join(shown.split()) in " ".join(words.split()), (name, line)
+        for url in re.findall(r"https://\S+", line):
+            assert 'href="%s"' % url in html, (name, url)
+
+
+def test_values_cannot_bring_markup_into_the_letter():
+    _, text, html = letter("client_action", project='<img src="https://evil.example/x">', items=["<b>a</b> & {code}"])
+    assert "<b>a</b> & {code}" in text
+    assert "evil.example/x\"" not in html and "<b>" not in html and "&lt;b&gt;a&lt;/b&gt; &amp; {code}" in html
+
+
+@pytest.mark.parametrize("name", sorted(mail_templates.TEMPLATES))
+def test_no_letter_lets_markup_through(name):
+    """Название компании и сайт стоят и в скрытой строке предпросмотра, она экранируется отдельно от текста."""
+    evil = "<u>зло</u>"
+    html = letter(name, **{k: [evil] if isinstance(v, list) else evil for k, v in VALUES.items()}).html
+    assert "<u>" not in html
+
+
+@pytest.mark.parametrize("name", sorted(mail_templates.TEMPLATES))
+def test_only_chosen_letters_can_be_refused(name):
+    """Код входа, безопасность и приглашения не рассылка: ссылки отписки в них нет, а письмо по выбору без нее не
+    собирается."""
+    optional = name in ("client_action", "client_report")
+    assert ("Отписаться" in letter(name).html) is optional
+    with pytest.raises(mail_templates.UnknownTemplate):
+        mail_templates.render(name, "https://x.ru", unsubscribe=None if optional else OFF, **VALUES)
+
+
+def test_letter_has_no_tracking():
+    for name in mail_templates.TEMPLATES:
+        assert re.findall(r'src="([^"]+)"', letter(name).html) == ["https://app.echo-ai.tech/icon-192.png"], name
+
+
+def test_unsubscribe_headers_reach_the_wire_unencoded():
+    """Длинную ссылку стандартная политика превращает в =?utf-8?q?...?=: кнопки «Отписаться» не будет."""
+    url = "https://api.echo-ai.tech/mail/unsubscribe?t=" + "Ab1_" * 16
+    made = letter("client_action")
+    mail.send("a@example.ru", made.subject, made.text, CFG, FakeSmtp, html=made.html, unsubscribe=url)
+    msg = FakeSmtp.log[3][1]
+    out = io.BytesIO()
+    BytesGenerator(out).flatten(msg, linesep="\r\n")  # так письмо пишет smtplib.send_message
+    head = out.getvalue().split(b"\r\n\r\n")[0].decode("ascii").split("\r\n")
+    assert "List-Unsubscribe: <%s>" % url in head and "List-Unsubscribe-Post: List-Unsubscribe=One-Click" in head
+    assert msg.get_content_type() == "multipart/alternative"  # иначе почта покажет обе версии подряд
+    assert [p.get_content_type() for p in msg.iter_parts()] == ["text/plain", "text/html"]
+    assert all(len(line) <= 998 for line in out.getvalue().split(b"\r\n"))
+
+
+def test_letter_without_unsubscribe_has_no_list_headers():
+    msg = mail.build(CFG, "a@example.ru", "t", "x", "<p>x</p>")
+    assert msg["List-Unsubscribe"] is None and msg["List-Unsubscribe-Post"] is None
+
+
+@pytest.mark.parametrize("url", ["", "javascript:alert(1)",
+                                 OFF + "\r\nBcc: x@y.ru", OFF + ">", "https://a.ru/" + "x" * 401])
+def test_bad_unsubscribe_link_never_connects(url):
+    with pytest.raises(mail.MailError):
+        mail.send("a@example.ru", "t", "x", CFG, FakeSmtp, unsubscribe=url)
+    assert FakeSmtp.log == []
+
+
+def test_answers_go_to_a_real_mailbox():
+    """У отправителя noreply@ ящика нет: ответ человека должен прийти туда, где его прочтут."""
+    assert mail.build(CFG, "a@example.ru", "t", "x")["Reply-To"] == mail.SUPPORT == "info@echo-ai.tech"
+    assert all(mail.SUPPORT in letter(name).text for name in mail_templates.TEMPLATES)
+
+
+def test_code_and_notice_go_out_in_both_versions():
+    sent = []
+    email_auth.send_code(lambda *a, **k: sent.append((a, k)), "login_code", "a@example.ru", "482915", "https://x.ru")
+    email_auth.send_notice(lambda *a, **k: sent.append((a, k)), "password_set", "a@example.ru", "https://x.ru")
+    assert "482915" in sent[0][0][2] and "482915" in sent[0][1]["html"] and "пароль" in sent[1][1]["html"]

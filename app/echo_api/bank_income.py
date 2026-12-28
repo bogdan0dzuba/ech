@@ -19,6 +19,7 @@
   присылаем уточнение;
 - токен другой компании (ни одного прежнего счета): чат, код и показ плательщика сбрасываются, получателя подтверждают
   заново;
+- чат отключили и подключили снова: приходы между этим в чат не шлем и прямо говорим, с какого времени (missed_since);
 - тему удалили или закрыли: привязка остается, приходы ждут, пока тему не укажут заново.
 """
 import hashlib
@@ -39,6 +40,7 @@ from sqlalchemy.orm import Session
 from echo_api import crypto
 from echo_api.bank_api import TOKEN_RE, Account, BankApi, BankError, Income
 from echo_api.models import AppUser, BankFeed, BankIncomeSeen, PlatformAuditLog, now
+from echo_api.publishing import restore_guard
 from echo_api.telegram_publisher import OK, REJECTED, Reply, TelegramApi
 from echo_api.tg_target import SUPERGROUP_MAX_ID, Target
 from echo_api.tg_target import make as make_target
@@ -78,11 +80,14 @@ TEXT_REFUSED = ("Echo AI: банк не дает выписку, сообщен�
                 "открыт просмотр выписки, или выпустите новый.")
 TEXT_ACCOUNT = ("Echo AI: банк перестал давать выписку по одному из счетов, о приходах на него мы не узнаем. "
                 "Какой счет: админка, Telegram-бот, «Приходы на счет». Если вы сами закрыли "
-                "счет, делать ничего не нужно.")
+                "счет, укажите его последний день: «Финансы», «Еще», «Счета и статьи».")
 TEXT_UNCLEAR = ("Echo AI: банк прислал операцию, которую мы не смогли разобрать: это может быть приход. "
                 "Проверьте выписку в Т-Бизнесе. Об остальных приходах сообщаем как обычно.")
 TEXT_STATUS = "Сюда приходят сообщения о поступлениях на счет. Остановить: /stop"
-TEXT_STOPPED = "Сообщения о поступлениях на счет остановлены. Включить снова можно в админке: Telegram-бот."
+TEXT_STOPPED = ("Сообщения о поступлениях на счет остановлены. Включить снова можно в админке: Telegram-бот. Приходы, "
+                "которые пройдут до этого, сюда уже не придут: они останутся в админке, «Финансы», «Операции».")
+TEXT_MISSED = ("Пока сообщения были отключены, приходы могли пройти мимо этого чата: с %s по московскому времени до "
+               "этой минуты. Проверьте их в админке: «Финансы», «Операции».")
 TEXT_SILENT = ("Echo AI: не получается прочитать выписку больше трех часов, сообщения о приходах могут опаздывать. "
                "Подробности в админке: Telegram-бот, «Приходы на счет».")
 
@@ -148,16 +153,29 @@ def view(db: Session) -> dict:
     if row is None:
         return {"server_ip": server_ip, "configured": False, "key_hint": "", "linked": False, "group": False,
                 "topic": None, "code_pending": False, "show_payer": False, "error": None, "ok_at": None,
-                "accounts": []}
-    to = make_target(row.tg_chat_id, row.tg_thread_id)
+                "missed_since": None, "accounts": []}
+    to, missed = make_target(row.tg_chat_id, row.tg_thread_id), missed_since(row)
     return {"server_ip": server_ip, "configured": True, "key_hint": "…" + row.token_hint,
             "linked": to is not None, "group": row.tg_chat_id is not None and row.tg_chat_id < 0,
             "topic": to.thread if to is not None else None,
             "code_pending": row.code_expires_at is not None and row.code_expires_at > now(),
             "show_payer": row.show_payer, "error": row.error,
             "ok_at": row.ok_at.isoformat() if row.ok_at else None,
+            "missed_since": missed.isoformat() if missed else None,
             "accounts": [{"key": a["key"], "name": a["name"], "last4": a["last4"], "error": a["error"],
                           "picked": is_picked(row.only, a["key"])} for a in row.accounts]}
+
+
+def missed_since(row: BankFeed) -> Optional[datetime]:
+    """С какого времени приходы никуда не ушли: чат был и отключен. ok_at это последний удачный проход, но счет, который
+    банк тогда не отдал или где мешала непонятная операция, прочитан только до своего read_at, а ни разу не читанный
+    ждет с подключения чата. Берем самое раннее. None: чат подключен или его у этой компании еще не было."""
+    if row.tg_chat_id is not None or row.since_at is None:
+        return None
+    since = row.since_at  # что было до подключения чата, не обещали
+    read = [max(since, datetime.fromisoformat(a["read_at"])) if a.get("read_at") else since
+            for a in row.accounts if is_picked(row.only, a["key"])]
+    return min([row.ok_at or since, *read])
 
 
 def is_picked(only: Optional[list], key: str) -> bool:
@@ -243,7 +261,7 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
     if foreign:  # прежний круг людей чужих сумм и плательщиков видеть не должен
         dropped = row.tg_chat_id is not None
         row.only, row.show_payer, row.code_sha256, row.code_expires_at = None, False, None, None
-        row.tg_chat_id = row.tg_thread_id = row.linked_at = row.linked_by = None
+        row.tg_chat_id = row.tg_thread_id = row.linked_at = row.linked_by = row.since_at = row.ok_at = None
         if dropped:
             _audit(db, actor, "bank_feed.unlinked", other_company=True)
         db.flush()
@@ -323,12 +341,14 @@ def issue(db: Session, actor) -> tuple[str, datetime]:
     return code, expires
 
 
-def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, thread: Optional[int] = None) -> bool:
-    """Webhook: погасить код в личном чате или группе. commit делает webhook."""
+def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, thread: Optional[int] = None) -> Optional[str]:
+    """Webhook: погасить код в личном чате или группе. Возвращает ответ чату, None: код не подошел. commit делает
+    webhook."""
     if chat_type not in CHAT_TYPES:
-        return False
+        return None
     _lock(db)
-    old = target(db)
+    row, old = db.get(BankFeed, NAME, populate_existing=True), target(db)
+    missed = missed_since(row) if row is not None else None
     moment, previous = now(), int(old.chat) if old is not None else None
     # чата не было: отсчет заново с этой минуты; перенос в другой чат отсчет продолжает
     fresh: dict[str, Any] = {"since_at": moment, "ok_at": None} if previous is None else {}
@@ -339,14 +359,16 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, thread: Opti
                            BankFeed.code_expires_at > moment, BankFeed.updated_by.in_(_boss()))
                     .values(tg_chat_id=tg_chat_id, tg_thread_id=thread, linked_at=moment, linked_by=BankFeed.updated_by,
                             code_sha256=None, code_expires_at=None, error=None, told=None, updated_at=moment, **fresh))
-    if done:
-        _audit(db, None, "bank_feed.linked", chat_type=chat_type, topic=thread is not None)
-        if old is not None and previous != tg_chat_id:  # тихая подмена опасна, как у чата команды (решение 1228)
-            from echo_api import alerts
+    if not done:
+        return None
+    _audit(db, None, "bank_feed.linked", chat_type=chat_type, topic=thread is not None)
+    if old is not None and previous != tg_chat_id:  # тихая подмена опасна, как у чата команды (решение 1228)
+        from echo_api import alerts
 
-            db.info.setdefault("after_commit", []).append(
-                lambda: alerts.send_async_to(old.chat, TEXT_MOVED, old.thread))
-    return done
+        db.info.setdefault("after_commit", []).append(
+            lambda: alerts.send_async_to(old.chat, TEXT_MOVED, old.thread))
+    reply = TEXT_OK if chat_type == "private" else TEXT_OK_GROUP if thread is None else TEXT_OK_TOPIC
+    return reply if missed is None else f"{reply}\n\n{TEXT_MISSED % missed.astimezone(MSK).strftime('%d.%m.%Y %H:%M')}"
 
 
 def choose_topic(db: Session, actor, raw: str, transport=None) -> dict:
@@ -475,6 +497,8 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
     row = db.get(BankFeed, NAME)
     if row is None or row.tg_chat_id is None or row.since_at is None:
         return counts
+    if restore_guard.outbound_block(db) is not None:  # база из копии: о чем уже сообщили, мы не помним
+        return Counter(restore_hold=1)
     if db.scalar(_boss().where(AppUser.id == row.linked_by)) is None:  # чат подключал тот, кто больше не суперадмин
         unlink(db, row.tg_chat_id)
         db.commit()
@@ -550,14 +574,10 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
             reply = send(telegram, chat, message(account, income, False, fixed))
         if reply.kind != OK:
             counts["tg_rejected" if reply.kind == REJECTED else "tg_retry"] += 1
-            if reply.migrate_to_chat_id is not None:  # весть о новом id группы не дошла через webhook
-                from echo_api.notify import webhook
-
-                webhook.migrate(db, int(chat.chat), reply.migrate_to_chat_id)
-                db.commit()
+            follow(db, chat, reply)
             refused = _refused(reply)
             if refused == "gone":  # человек заблокировал бота или бота удалили из группы
-                unlink(db, int(chat.chat))
+                unlink(db, int(chat.chat), moment)  # бота могли вернуть и подключить, пока шел проход
                 db.commit()
                 return counts
             complete, error = False, refused or "telegram"
@@ -580,6 +600,15 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
     if values:
         _save(db, sealed, values)
     return counts
+
+
+def follow(db: Session, chat: Target, reply: Reply) -> None:
+    """Telegram назвал новый id группы (она стала супергруппой), а весть об этом через webhook не дошла."""
+    if reply.migrate_to_chat_id is not None:
+        from echo_api.notify import webhook
+
+        webhook.migrate(db, int(chat.chat), reply.migrate_to_chat_id)
+        db.commit()
 
 
 def _mark(account: Account, income: Income) -> bytes:
@@ -674,8 +703,12 @@ def _tell(db: Session, telegram, chat: Target, sealed: bytes, kind: str, body: s
     """Одно сообщение на причину: о том же второй раз не пишем, пока все не заработает."""
     told = db.scalar(select(BankFeed.told).where(BankFeed.name == NAME))
     db.commit()
-    if told != kind and _current(db, sealed, chat) and send(telegram, chat, body).kind == OK:
-        _save(db, sealed, {"told": kind})
+    if told != kind and _current(db, sealed, chat):
+        reply = send(telegram, chat, body)
+        if reply.kind == OK:
+            _save(db, sealed, {"told": kind})
+        else:
+            follow(db, chat, reply)  # уйдет следующим проходом
 
 
 def _failed(db: Session, telegram, chat: Target, sealed: bytes, code: str, counts: Counter) -> Counter:

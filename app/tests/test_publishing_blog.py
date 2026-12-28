@@ -682,6 +682,7 @@ def test_second_run_is_idempotent(db):
 def test_map_has_only_the_blog_rows_not_wordpress_or_manual(db):
     """Три статьи одного клиента: через WordPress, вручную (на поддомене), через блог. В карте только третья."""
     cid = blog_client(db, engine="wordpress", site="https://client.example", host="blog.client.example")
+    db.execute(update(Client).values(internal=True))  # три статьи за один день
     user = make_user(db)
     # 1) вышла через WordPress: строка с назначением wordpress:
     wp_art = new_article(db, cid, slug="cherez-wp")

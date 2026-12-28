@@ -411,6 +411,24 @@ def test_database_refuses_changes_to_sealed_baseline_and_items(db):
     assert sb.baseline_of(db, cid).id == b
 
 
+def test_database_gives_the_baseline_only_to_the_deletion_of_that_client(db):
+    """Миграция 0164 (Issue #627): прямое удаление проходит только у транзакции, которая назвала этого клиента."""
+    cid, u = sealed(db)
+    ours = {"c": cid, "v": str(cid)}
+    named = "SELECT set_config('echo.client_delete', :v, true)"
+    for value in (str(uuid.uuid4()), ""):
+        for table in ("site_baseline_item", "site_baseline"):
+            db.execute(text(named), {"v": value})
+            assert "site_baseline" in blocked(db, "DELETE FROM %s WHERE client_id = :c" % table, c=cid)
+    db.execute(text(named), ours)
+    assert "append_only" in blocked(db, "UPDATE site_baseline_item SET data = '{}'::jsonb WHERE client_id = :c", c=cid)
+    db.execute(text(named), ours)
+    for table in ("site_baseline_item", "site_baseline"):
+        assert db.execute(text("DELETE FROM %s WHERE client_id = :c" % table), ours).rowcount > 0
+    db.rollback()
+    assert "append_only" in blocked(db, "DELETE FROM site_baseline_item WHERE client_id = :c", c=cid)
+
+
 def test_database_keeps_draft_items_append_only_and_unique_per_client(db, draft):
     cid, u = draft
     item(db, cid, u, "speed")
@@ -497,6 +515,7 @@ def test_admin_api_needs_open_section(web, db, gw, monkeypatch):
     url = "/api/admin/clients/%s/baseline" % cid
     assert olga.get(url).json() == {"error": "admin_only"}
     b.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     assert olga.get(url).status_code == 200
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     b.put("/api/admin/admins/%s/sections" % uid, json={"sections": []}, headers=H)

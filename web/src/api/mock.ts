@@ -30,6 +30,7 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi } from "./mockOldPosts";
+import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoPostResults } from "./mockPostResults";
@@ -363,6 +364,7 @@ function setupView(site: Site | null, yandex: boolean, link = false): SiteSetup 
       counter_code: site.metrika_counter_id ? `<script>/* счетчик ${site.metrika_counter_id} */</script>` : null,
       verification_code: "a1b2c3d4e5f60718",
       verification_tag: '<meta name="yandex-verification" content="a1b2c3d4e5f60718" />',
+      google_tag: null,
     },
     checked_at: on ? "2026-12-08T12:00:00Z" : null,
     next_at: null,
@@ -497,7 +499,7 @@ function mockTopic(link: string): number | null {
   return found ? Number(found[1]) : null;
 }
 const bankOff = (): BankIncome => ({
-  server_ip: "159.194.252.11", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [],
+  server_ip: "159.194.252.11", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, missed_since: null, accounts: [],
 });
 function canon(raw: string): string {
   const v = raw.trim().toLowerCase();
@@ -1758,7 +1760,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     retention_last_run: demoConsent.retention ? NOW : null,
     retention_fresh: demoConsent.retention,
     checklist: [
-      { key: "consent_text", text: "Текст согласия и политика утверждены юристом, версия равна consent.version сайта" },
+      { key: "consent_text", text: "Текст согласия и политика утверждены владельцем, версия равна consent.version сайта" },
       { key: "operator", text: "Уведомление РКН подано, реквизиты оператора опубликованы на сайте" },
       { key: "caddy_log", text: "Журнал ошибок Caddy не содержит ключ отчета (проверено на сервере)" },
       { key: "revocation", text: "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву («Продажи», «Настройки и отзыв согласия»)" },
@@ -4672,7 +4674,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         summaries: Object.fromEntries(items.flatMap((l) => (saleEvents[l.id] ? [[l.id, saleEvents[l.id][0]]] : []))),
         notes: Object.fromEntries(items.flatMap((l) => (demoNotes[l.id]?.length ? [[l.id, { count: demoNotes[l.id].length, last: demoNotes[l.id][0].text }]] : []))),
         page: { items: items.map(publicLead), next_before: null, counts: { new: count("new"), in_work: count("in_work"), done: count("done"), total: items.length },
-          retention_days: 365, revoke_working_days: 10 } });
+          retention_days: 365, revoke_working_days: 10 },
+        site: { days: 28, runs: 14, checked: 9, shown: 8, leads: 3, without: [
+          { domain: "primer-okna.ru", at: `${DEMO_TODAY}T09:20:00+03:00`, shown: true },
+          { domain: "primer-mebel.ru", at: `${DEMO_TODAY}T08:05:00+03:00`, shown: false }] } });
     },
     async getSale(id) { return demoSaleView(id); },
     async recordSale(id, input) {
@@ -5409,6 +5414,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.signup.allowlist = state.signup.allowlist.filter((x) => x.id !== id);
       save();
     },
+    ...demoAiProbeApi(needFresh, () => delay(200)),
     async getThreadsApp() {
       needAdmin();
       await delay(150);

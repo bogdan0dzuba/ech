@@ -1,100 +1,130 @@
-"""Тексты писем: данные, не логика. Простой текст, без картинок и отслеживания открытий."""
+"""Письма: данные, не логика. Из одного описания собираются две версии одного письма, текстовая и оформленная.
 
-# Строка про отключение уведомлений добавляется вместе с тумблером в настройках (до него писем не отправляем).
-FOOTER = "\n\nЭто письмо отправлено автоматически."
+Письмо это тема и блоки: абзац P, код CODE, список ITEMS, кнопка BUTTON, сноска NOTE. Слова у версий одни и те же.
+Отслеживания открытий нет: единственная картинка (значок) у всех одна, адрес без параметров.
+"""
+from html import escape
+from typing import NamedTuple
 
-TEMPLATES = {
-    "test": ("Проверка почты Echo AI", "Если вы читаете это письмо, отправка работает."),
+from echo_api.mail import SUPPORT
+
+P, CODE, ITEMS, BUTTON, NOTE = "p", "code", "items", "button", "note"
+
+AUTO = "Письмо отправлено автоматически. Вопросы: ответьте на него или напишите на %s." % SUPPORT
+WHY = "Вы получаете это письмо, потому что включили письма в кабинете Echo AI, раздел «Уведомления»."
+SITE = "https://echo-ai.tech"
+
+
+class Letter(NamedTuple):
+    subject: str
+    text: str
+    html: str
+
+
+_INVITE_LOGIN = (
+    (BUTTON, "Открыть кабинет", "{app_origin}/login"),
+    (P, "Введите этот адрес почты: на него придет код для входа. Пароль не нужен. "
+        "Если эта почта на Яндексе, можно войти и кнопкой «Войти через Яндекс ID»."),
+)
+_INVITE_NOTE = "Сама ссылка не дает доступа. Если вы не ожидали приглашения, ничего не делайте."
+
+TEMPLATES: dict[str, tuple] = {
+    "test": ("Проверка почты Echo AI", (P, "Если вы читаете это письмо, отправка работает.")),
     # коды входа и привязки почты (решение 50): письмо по запросу самого человека, не рассылка
     "login_code": (
         "Код для входа в Echo AI: {code}",
-        "Ваш код для входа в кабинет Echo AI: {code}\n"
-        "Код действует 15 минут. Введите его в том же браузере, где запросили.\n"
-        "Если вы не запрашивали код, ничего не делайте: без кода в кабинет не войти.",
+        (CODE, "Ваш код для входа в кабинет Echo AI", "{code}"),
+        (P, "Код действует 15 минут. Введите его в том же браузере, где запросили."),
+        (NOTE, "Если вы не запрашивали код, ничего не делайте: без кода в кабинет не войти."),
     ),
     "link_code": (
         "Код для подтверждения почты в Echo AI: {code}",
-        "Этот адрес добавляют для входа в кабинет Echo AI. Код подтверждения: {code}\n"
-        "Код действует 15 минут.\n"
-        "Если это не вы, ничего не делайте: без кода адрес не добавится.",
+        (P, "Этот адрес добавляют для входа в кабинет Echo AI."),
+        (CODE, "Код подтверждения", "{code}"),
+        (P, "Код действует 15 минут."),
+        (NOTE, "Если это не вы, ничего не делайте: без кода адрес не добавится."),
     ),
     "email_changed": (
         "Почта для входа в Echo AI изменена",
-        "Адрес для входа в кабинет Echo AI только что заменили на другой, этот адрес больше не дает входа.\n"
-        "Если это сделали вы, ничего делать не нужно. Если нет, срочно сообщите поддержке Echo AI.",
+        (P, "Адрес для входа в кабинет Echo AI только что заменили на другой, этот адрес больше не дает входа."),
+        (P, "Если это сделали вы, ничего делать не нужно. Если нет, срочно сообщите поддержке Echo AI."),
     ),
     # пароль и способы входа (Issue #889): уведомление без ссылок и кодов, по действию самого человека
     "password_set": (
         "Для входа в Echo AI задан пароль",
-        "К вашему аккаунту Echo AI добавлен пароль: теперь войти можно по почте и паролю без письма.\n"
-        "Остальные сеансы закрыты. Если это сделали не вы, войдите по коду из письма, удалите пароль в настройках\n"
-        "и сообщите поддержке Echo AI.",
+        (P, "К вашему аккаунту Echo AI добавлен пароль: теперь войти можно по почте и паролю без письма. "
+            "Остальные сеансы закрыты."),
+        (P, "Если это сделали не вы, войдите по коду из письма, удалите пароль в настройках "
+            "и сообщите поддержке Echo AI."),
     ),
     "password_changed": (
         "Пароль для входа в Echo AI изменен",
-        "Пароль вашего аккаунта Echo AI только что изменили. Остальные сеансы закрыты.\n"
-        "Если это сделали не вы, войдите по коду из письма, задайте новый пароль в настройках и сообщите поддержке.",
+        (P, "Пароль вашего аккаунта Echo AI только что изменили. Остальные сеансы закрыты."),
+        (P, "Если это сделали не вы, войдите по коду из письма, задайте новый пароль в настройках "
+            "и сообщите поддержке."),
     ),
     "password_removed": (
         "Пароль для входа в Echo AI удален",
-        "Из вашего аккаунта Echo AI удален пароль: войти можно по коду из письма или через Яндекс ID.\n"
-        "Если это сделали не вы, срочно сообщите поддержке Echo AI.",
+        (P, "Из вашего аккаунта Echo AI удален пароль: войти можно по коду из письма или через Яндекс ID."),
+        (P, "Если это сделали не вы, срочно сообщите поддержке Echo AI."),
     ),
     "login_method_removed": (
         "Способ входа в Echo AI отвязан",
-        "От вашего аккаунта Echo AI отвязан Яндекс ID: войти можно по этой почте. Остальные сеансы закрыты.\n"
-        "Если это сделали не вы, срочно сообщите поддержке Echo AI.",
+        (P, "От вашего аккаунта Echo AI отвязан Яндекс ID: войти можно по этой почте. Остальные сеансы закрыты."),
+        (P, "Если это сделали не вы, срочно сообщите поддержке Echo AI."),
     ),
     "email_unlinked": (
         "Почта отвязана от входа в Echo AI",
-        "Этот адрес только что отвязали от входа в кабинет Echo AI: войти по нему больше нельзя, пароль удален.\n"
-        "Войти можно через Яндекс ID. Если это сделали не вы, срочно сообщите поддержке Echo AI.",
+        (P, "Этот адрес только что отвязали от входа в кабинет Echo AI: войти по нему больше нельзя, пароль удален. "
+            "Войти можно через Яндекс ID."),
+        (P, "Если это сделали не вы, срочно сообщите поддержке Echo AI."),
     ),
     "admin_invite": (
         "Приглашение в команду Echo AI",
-        "Вас пригласили стать администратором в Echo AI. Приглашение действует 7 дней.\n"
-        "Откройте кабинет: {app_origin}/\n"
-        "Войдите с приглашенной учетной записью: по этому адресу почты или соответствующему Яндекс ID.\n"
-        "Права появятся после подтвержденного входа. Сама ссылка не дает доступа.\n"
-        "Если вы не ожидали приглашения, ничего не делайте.",
+        (P, "Вас пригласили стать администратором в Echo AI. Приглашение действует 7 дней."),
+        (BUTTON, "Открыть кабинет", "{app_origin}/"),
+        (P, "Войдите с приглашенной учетной записью: по этому адресу почты или соответствующему Яндекс ID. "
+            "Права появятся после подтвержденного входа."),
+        (NOTE, _INVITE_NOTE),
     ),
     # приглашение клиента из раздела «Клиенты» админки (миграция 0083): письмо по действию админа, одно на приглашение,
     # повтор только кнопкой; ссылка не дает доступа, вход кодом на этот адрес
     "client_invite": (
         "Приглашение в Echo AI",
-        "Вас пригласили подключить {about} к Echo AI: сервис следит за видимостью сайта в поиске и нейросетях "
-        "и готовит статьи.\n"
-        "Откройте кабинет: {app_origin}/login\n"
-        "Введите этот адрес почты: на него придет код для входа. Пароль не нужен.\n"
-        "Если эта почта на Яндексе, можно войти и кнопкой «Войти через Яндекс ID».\n"
-        "Дальше кабинет шаг за шагом покажет, что подключить. Приглашение действует до {until}.\n"
-        "Сама ссылка не дает доступа. Если вы не ожидали приглашения, ничего не делайте.",
+        (P, "Вас пригласили подключить {about} к Echo AI: сервис следит за видимостью сайта в поиске и нейросетях "
+            "и готовит статьи."),
+        *_INVITE_LOGIN,
+        (P, "Дальше кабинет шаг за шагом покажет, что подключить. Приглашение действует до {until}."),
+        (NOTE, _INVITE_NOTE),
     ),
     # вход клиента в кабинет, который завел сотрудник (Issue #1671, echo_api.client_seat)
     "client_seat": (
         "Ваш кабинет в Echo AI",
-        "Для вас открыт кабинет сайта {site} в Echo AI. Сайт ведет ваш менеджер, а вы видите результат "
-        "и согласуете статьи.\n"
-        "Откройте кабинет: {app_origin}/login\n"
-        "Введите этот адрес почты: на него придет код для входа. Пароль не нужен.\n"
-        "Если эта почта на Яндексе, можно войти и кнопкой «Войти через Яндекс ID».\n"
-        "Приглашение действует до {until}.\n"
-        "Сама ссылка не дает доступа. Если вы не ожидали приглашения, ничего не делайте.",
+        (P, "Для вас открыт кабинет сайта {site} в Echo AI. Сайт ведет ваш менеджер, а вы видите результат "
+            "и согласуете статьи."),
+        *_INVITE_LOGIN,
+        (P, "Приглашение действует до {until}."),
+        (NOTE, _INVITE_NOTE),
     ),
     # письмо о том, что по проекту нужно действие (Issue #626, echo_api.client_mail): только тому, кто сам включил
     # письма в «Уведомлениях»; items это список строк, каждая приводится к одной строке
     "client_action": (
         "Echo AI: нужно ваше действие",
-        "Проект «{project}».\n\n{items}\n\nОткройте кабинет: {app_origin}/\n"
-        "Отключить эти письма: кабинет Echo AI, «Уведомления».",
+        (P, "Проект «{project}»."),
+        (ITEMS, "items"),
+        (BUTTON, "Открыть кабинет", "{app_origin}/"),
     ),
     # то же письмо, когда в нем только готовые отчеты (выключатель ECHO_REPORT_MAIL): действия от человека не нужно
     "client_report": (
         "Echo AI: готов отчет",
-        "Проект «{project}».\n\n{items}\n\nОткройте кабинет: {app_origin}/\n"
-        "Отключить эти письма: кабинет Echo AI, «Уведомления».",
+        (P, "Проект «{project}»."),
+        (ITEMS, "items"),
+        (BUTTON, "Открыть кабинет", "{app_origin}/"),
     ),
 }
+
+# Письма, от которых можно отказаться: без ссылки отписки они не собираются, остальные собираются только без нее.
+OPTIONAL = frozenset({"client_action", "client_report"})
 
 
 class UnknownTemplate(KeyError):
@@ -106,16 +136,92 @@ def _clean(value) -> str:
     return " ".join(str(value).split())[:200]
 
 
-def render(name: str, app_origin: str, /, **values) -> tuple[str, str]:
-    if name not in TEMPLATES:
+_FONT = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;"
+_TEXT = _FONT + "font-size:16px;line-height:24px;color:#1d1d1f;"
+_SMALL = _FONT + "font-size:13px;line-height:20px;color:#5e5e64;"
+
+
+def _text_block(kind: str, args: tuple, values: dict) -> str:
+    if kind == ITEMS:
+        return "\n".join(values[args[0]])
+    if kind in (CODE, BUTTON):
+        return "%s: %s" % (args[0], args[1].format(**values))
+    return args[0].format(**values)
+
+
+def _html_block(kind: str, args: tuple, values: dict) -> str:
+    """values уже экранированы."""
+    if kind == ITEMS:
+        rows = "".join(
+            '<tr><td style="padding:12px 16px;%s%s">%s</td></tr>'
+            % ("border-top:1px solid #e5e5ea;" if n else "", _TEXT, line) for n, line in enumerate(values[args[0]]))
+        return ('<table role="presentation" width="100%%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 '
+                '20px;background:#f5f5f7;border-radius:10px;">%s</table>' % rows)
+    words = escape(args[0]).format(**values)
+    if kind == CODE:
+        return ('<p style="margin:0 0 8px;%s">%s:</p><p style="margin:0 0 20px;padding:16px;background:#eef2ff;'
+                'border-radius:10px;text-align:center;%sfont-size:32px;line-height:40px;font-weight:700;'
+                'letter-spacing:6px;color:#1d1d1f;">%s</p>' % (_TEXT, words, _FONT, args[1].format(**values)))
+    if kind == BUTTON:
+        return ('<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 20px;"><tr>'
+                '<td bgcolor="#2146e0" style="border-radius:10px;"><a href="%s" style="display:inline-block;'
+                'padding:13px 24px;%sfont-size:16px;line-height:22px;font-weight:600;color:#ffffff;'
+                'text-decoration:none;">%s</a></td></tr></table>' % (args[1].format(**values), _FONT, words))
+    return '<p style="margin:0 0 16px;%s">%s</p>' % (_SMALL if kind == NOTE else _TEXT, words)
+
+
+def _page(subject: str, preview: str, body: str, footer: str, app_origin: str) -> str:
+    """Верстка таблицей и стилями в строках: так письмо одинаково выглядит в Gmail, Яндексе, Mail.ru и Outlook."""
+    return (
+        '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">'
+        '<title>{subject}</title></head>'
+        '<body style="margin:0;padding:0;background:#f5f5f7;">'
+        '<div style="display:none;max-height:0;overflow:hidden;opacity:0;">{preview}</div>'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f5f5f7"><tr>'
+        '<td align="center" style="padding:24px 12px;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">'
+        '<tr><td style="padding:0 4px 16px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>'
+        '<td width="32" height="32" bgcolor="#2146e0" style="border-radius:8px;"><img src="{app_origin}/icon-192.png" '
+        'width="32" height="32" alt="" style="display:block;border:0;border-radius:8px;"></td>'
+        '<td style="padding-left:10px;{font}font-size:18px;line-height:32px;font-weight:700;color:#1d1d1f;">'
+        'Echo AI</td>'
+        '</tr></table></td></tr>'
+        '<tr><td bgcolor="#ffffff" style="padding:28px 24px 12px;border:1px solid #e5e5ea;border-radius:14px;'
+        'overflow-wrap:anywhere;word-break:break-word;">'
+        '<h1 style="margin:0 0 16px;{font}font-size:22px;line-height:28px;font-weight:700;color:#1d1d1f;">'
+        '{subject}</h1>'
+        '{body}</td></tr>'
+        '<tr><td style="padding:16px 4px 0;">{footer}</td></tr>'
+        '</table></td></tr></table></body></html>'
+    ).format(subject=subject, preview=preview, body=body, footer=footer, app_origin=app_origin, font=_FONT)
+
+
+def render(name: str, app_origin: str, /, *, unsubscribe: str | None = None, **values) -> Letter:
+    if name not in TEMPLATES or (unsubscribe is None) == (name in OPTIONAL):
         raise UnknownTemplate(name)
-    subject, body = TEMPLATES[name]
-    values = {k: "\n".join(map(_clean, v)) if isinstance(v, list) else _clean(v)
+    subject, *blocks = TEMPLATES[name]
+    values = {k: list(map(_clean, v)) if isinstance(v, list) else _clean(v)
               for k, v in values.items() if k != "app_origin"}
     values["app_origin"] = app_origin.rstrip("/")
+    safe = {k: list(map(escape, v)) if isinstance(v, list) else escape(v) for k, v in values.items()}
+    why = [WHY] if unsubscribe else []
     try:
-        text = (body + FOOTER).format(**values)
-        subject = subject.format(**values)
+        title = subject.format(**values)
+        parts = [_text_block(b[0], b[1:], values) for b in blocks]
+        shown = [_html_block(b[0], b[1:], safe) for b in blocks]
+        # значок с названием стоит над заголовком, а сам код крупно под ним
+        heading = subject.removeprefix("Echo AI: ").split(":")[0]
     except (KeyError, IndexError, ValueError) as e:
         raise UnknownTemplate("письмо %s: %s" % (name, type(e).__name__)) from None
-    return subject, text
+    text = "\n\n".join([*parts, "\n".join([*why, *(["Отписаться: %s" % unsubscribe] if unsubscribe else []), AUTO])])
+    links = '<a href="%s" style="color:#5e5e64;">echo-ai.tech</a>' % SITE
+    if unsubscribe:
+        links = '<a href="%s" style="color:#5e5e64;">Отписаться</a> &nbsp;·&nbsp; %s' % (escape(unsubscribe), links)
+    footer = '<p style="margin:0 0 8px;%s">%s</p><p style="margin:0;%s">%s</p>' % (
+        _SMALL, " ".join([*why, AUTO]), _SMALL, links)
+    items = next((" ".join(safe[b[1]]) for b in blocks if b[0] == ITEMS), "")
+    preview = items or _text_block(blocks[0][0], blocks[0][1:], safe)
+    heading = escape(heading[:1].upper() + heading[1:])
+    return Letter(title, text, _page(heading, preview, "".join(shown), footer, escape(app_origin.rstrip("/"))))

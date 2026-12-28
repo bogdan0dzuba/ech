@@ -348,7 +348,8 @@ def test_all_chunks_rejected_stop_after_a_few_splits(db, gw, world, monkeypatch)
 
     monkeypatch.setattr(spd, "fetch", fetch)
     assert collect(gw, world, cid) == "ok" and count(db) == 0
-    assert len(calls) <= 7 + 2 * spd.SPLITS  # семь кусков и не больше двух новых за деление, дальше Яндекс не трогаем
+    # при шести делениях 13 запросов, дальше Яндекс не трогаем. Число, а не SPLITS: рост предела тест должен заметить
+    assert len(calls) <= 13
 
 
 def test_page_report_bigger_than_base_is_rejected(db, gw, world, monkeypatch):
@@ -440,6 +441,11 @@ def test_other_client_with_the_same_counter_keeps_own_days(db, gw, world):
     body = week(db, cid)
     assert body["total"]["visits"] == 119 and "sosed" not in str(body)
     assert body["days"]["to"] == last_day().isoformat()
+    # свежесть тоже своя: сосед собран только что, а наши дни старые
+    db.execute(update(SitePageDay).where(SitePageDay.client_id == cid).values(
+        fetched_at=now() - timedelta(days=sp.FRESH_DAYS, hours=1)))
+    db.commit()
+    assert week(db, cid)["status"] == "stale"
 
 
 def test_nothing_about_visitors_is_stored_or_logged(db, gw, world, caplog):

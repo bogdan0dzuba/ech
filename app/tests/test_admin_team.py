@@ -27,7 +27,8 @@ def invitation_mailbox(monkeypatch):
     """Ни один тест команды не обращается к настоящему Postbox."""
     sent = []
 
-    def send(to, subject, body):
+    def send(to, subject, body, html=None):
+        assert html and html.startswith("<!")  # оформленная версия уходит вместе с текстовой
         sent.append((to, subject, body))
 
     monkeypatch.setattr(mail, "send", send)
@@ -106,6 +107,7 @@ def test_grant_existing_user_admin_at_once(boss, db, gw, monkeypatch):
     assert olga.get("/api/admin/ai-keys").json() == {"error": "admin_only"}
     r = boss.post("/api/admin/admins", json={"login": "olga-k@yandex.ru"}, headers=H)
     assert r.status_code == 200, r.text
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     assert r.json()["result"] == "granted" and r.json()["item"]["platform_role"] == "admin"
     me = olga.get("/api/me").json()  # роль и разделы читаются на каждый запрос
     assert (me["platform_role"], me["admin_sections"]) == ("admin", ["clients", "articles"])
@@ -230,6 +232,8 @@ def test_revoke_admin_ends_all_sessions(boss, db, gw, monkeypatch):
     olga, _ = login_as(gw, "3003", "olga")
     olga2, _ = login_as(gw, "3003", "olga")  # второй браузер
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежние сеансы
+    sign_in(olga2)
     oid = user(db, "olga").id
     assert db.scalar(select(UserSession.id).where(UserSession.user_id == oid).limit(1)) is not None
     cookies = [olga.cookies.get("echo_session"), olga2.cookies.get("echo_session")]
@@ -255,6 +259,7 @@ def test_super_admin_cannot_be_removed_or_changed_by_anyone(boss, db, gw, monkey
     open_signup(db, monkeypatch)
     olga, _ = login_as(gw, "3003", "olga")
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     r = olga.delete(f"/api/admin/admins/{me.id}", headers=H)
     assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
     assert boss.delete("/api/admin/admins/00000000-0000-0000-0000-000000000000", headers=H).status_code == 404
@@ -268,6 +273,7 @@ def test_admin_cannot_promote_self_to_super(boss, db, gw, monkeypatch):
     open_signup(db, monkeypatch)
     olga, _ = login_as(gw, "3003", "olga")
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     # роль super_admin нельзя ни запросить через API, ни получить второй в базе
     assert olga.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 403
     with pytest.raises(IntegrityError):
@@ -422,6 +428,7 @@ def _staff(boss, db, gw, monkeypatch, uid="3003", login="olga"):
     open_signup(db, monkeypatch)
     c, _ = login_as(gw, uid, login)
     boss.post("/api/admin/admins", json={"login": login}, headers=H)
+    sign_in(c)  # выдача роли закрыла прежний сеанс
     return c, user(db, login).id
 
 
@@ -576,7 +583,8 @@ def test_owner_by_code_hash_gets_super_admin_on_existing_account_with_closed_sig
 def test_mail_only_after_commit_and_status_survives_reload(boss, db, monkeypatch):
     sent = []
 
-    def send(to, subject, body):
+    def send(to, subject, body, html=None):
+        assert html and html.startswith("<!")  # оформленная версия уходит вместе с текстовой
         # Другая сессия видит уже зафиксированное приглашение и резерв попытки.
         with session_factory()() as other:
             grant = other.scalar(select(AccessGrant).where(AccessGrant.identity == "email:new@example.test"))
@@ -629,7 +637,7 @@ def test_existing_admin_grant_does_not_send(boss, db, gw, monkeypatch, invitatio
 def test_mail_failure_keeps_invite_and_no_retry(boss, monkeypatch, error, status):
     calls = []
 
-    def send(*args):
+    def send(*args, **parts):
         calls.append(1)
         raise error("test failure")
 
@@ -665,6 +673,7 @@ def test_mail_not_sent_without_permissions(boss, db, gw, monkeypatch, invitation
     open_signup(db, monkeypatch)
     other, _ = login_as(gw, "4004", "other")
     boss.post("/api/admin/admins", json={"login": "other"}, headers=H)
+    sign_in(other)  # выдача роли закрыла прежний сеанс
     body = {"login": "new@example.test"}
     assert other.post("/api/admin/admins", json=body, headers=H).status_code == 403
     assert invitation_mailbox == []
@@ -733,7 +742,7 @@ def test_mail_result_commit_failure_leaves_unknown_no_retry(boss, db, monkeypatc
     calls = []
     original_commit = Session.commit
 
-    def send(*args):
+    def send(*args, **parts):
         calls.append(1)
 
     def commit(session):
@@ -779,6 +788,7 @@ def test_disable_admin_closes_sessions_and_blocks_login_until_enabled(boss, db, 
     olga, _ = login_as(gw, "3003", "olga")
     uid = str(user(db, "olga").id)
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     assert olga.get("/api/admin/clients").status_code == 200
     cookie = olga.cookies.get("echo_session")
     assert known_sessions.kind(cookie)

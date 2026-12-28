@@ -14,7 +14,7 @@ from sqlalchemy import func, select, update
 from test_site_setup import ALL, WRITE, SiteWorld, again, codes, ops
 from test_webmaster import api_with
 
-from echo_api import connections
+from echo_api import connections, google_site
 from echo_api import site_setup as ss
 from echo_api import yandex_oauth as y
 from echo_api.main import app
@@ -181,8 +181,12 @@ def test_support_mode_reads_but_cannot_act(web, db, gw, world, monkeypatch):
     assert admin.get("/api/site/setup").json()["needs"] == [{"code": "check_account"}]
     db.execute(update(SiteSetup).values(needs=kept))
     db.commit()
+    waits = {"need": "install_code", "tag": "<meta g1>", "channel": "tilda"}
+    monkeypatch.setattr(google_site, "view", lambda *a: waits)
+    assert petr.get("/api/site/setup").json()["values"]["google_tag"] == "<meta g1>"
     v = admin.get("/api/site/setup").json()
     assert v["values"]["verification_code"] is None and v["values"]["verification_tag"] is None
+    assert v["values"].pop("google_tag") is None
     assert v["status"] == "active" and "google" not in str(v).lower().replace("google_verification", "")
     created = world.created
     for r in (admin.post("/api/site/setup", json=START, headers=H), admin.delete("/api/site/setup", headers=H),

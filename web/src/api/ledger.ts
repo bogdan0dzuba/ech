@@ -57,7 +57,7 @@ const ranges = (v: unknown): [string, string][] =>
 const DIRECTIONS: FinCategoryDirection[] = ["in", "out", "transfer"];
 const SECTIONS: DdsSectionKey[] = ["operating", "investing", "financing"];
 const KINDS: FinAccountKind[] = ["bank", "cash", "payment_system"];
-const COVERAGE: CoverageState[] = ["full", "partial", "none", "future"];
+const COVERAGE: CoverageState[] = ["full", "partial", "none", "future", "closed"];
 const STATUSES: LedgerStatus[] = ["new", "categorized", "confirmed"];
 
 export function normalizeFinCategory(raw: unknown): FinCategory {
@@ -87,6 +87,7 @@ export function normalizeFinAccount(raw: unknown): FinAccount {
     kind: pick(o.kind, KINDS, "bank"),
     currency: str(o.currency),
     is_active: o.is_active === true,
+    closed_on: strOrNull(o.closed_on),
     opening_date: strOrNull(o.opening_date),
     opening_balance_minor: moneyOrNull(o.opening_balance_minor),
     bank: o.bank && typeof o.bank === "object" ? normalizeBank(o.bank) : null,
@@ -136,6 +137,7 @@ export function normalizeOverview(raw: unknown): FinOverview {
         latest: { ...normalizeBalance(o.latest), end_of: o.latest && typeof o.latest === "object" ? strOrNull((o.latest as Record<string, unknown>).end_of) : null },
         last_statement: strOrNull(o.last_statement),
         coverage: normalizeCoverage(o.coverage),
+        leftover_minor: moneyOrNull(o.leftover_minor),
       };
     }),
     month: {

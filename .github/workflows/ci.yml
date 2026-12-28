@@ -467,7 +467,7 @@ jobs:
         if: ${{ needs.changes.outputs.code != 'false' }}
         run: |
           python -m pip install --require-hashes -r scripts/requirements-articles.txt
-          (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack test_check_content_range test_check_gen_branch test_generate_articles test_check_topic_set test_check_improve test_check_research test_content_input_apply test_key_diagnose test_content_queue test_social_posts test_content_queue_walkthrough test_content_capacity test_content_cost test_content_review_check test_revision_feedback test_article_facts test_wordstat_keys test_sales_data)
+          (cd scripts && python -m unittest test_check_public_content test_content_repo_template test_content_ext_pack test_check_content_range test_check_gen_branch test_generate_articles test_check_topic_set test_topic_value test_check_improve test_check_research test_content_input_apply test_key_diagnose test_content_queue test_social_posts test_content_queue_walkthrough test_content_capacity test_content_cost test_content_review_check test_revision_feedback test_article_facts test_wordstat_keys test_sales_data test_check_other_clients)
       - name: Проверка индекса git
         run: |
           if [ "$EVENT" = pull_request ]; then
@@ -614,6 +614,16 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:5174/ >/dev/null && up=1 && break; sleep 1; done
           if [ "$up" != 1 ]; then echo "Демо-кабинет не запустился за 30 секунд:"; cat /tmp/vite.log; exit 1; fi
           BASE=http://127.0.0.1:5174 node e2e/run.mjs --shots
+      - name: Сайт и блог клиента с действующей политикой страниц (docs/PAGE-POLICY.md)
+        # один раз на все части: страницы сайта от устройства не зависят
+        if: matrix.device == 'desktop' && matrix.part == 1
+        working-directory: site
+        env:
+          E2E_CHANNEL: chrome
+        run: |
+          npm ci
+          npm install --no-save playwright@1.66.0
+          node e2e/policy.mjs
       - name: Скриншоты
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

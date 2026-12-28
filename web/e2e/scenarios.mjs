@@ -659,6 +659,9 @@ export const scenarios = {
     await page.getByRole("button", { name: "Подставить blog.nocounter.example" }).click();
     check((await page.getByLabel("Адрес блога").inputValue()) === "blog.nocounter.example", "«Подставить» ставит имя");
     await page.getByRole("button", { name: "Подключить блог", exact: true }).click();
+    // После подключения статус перечитывается и карточка переезжает из свернутого раздела наверх, заново загружаясь:
+    // проверки ждут ее на новом месте, иначе они попадают в миг переезда.
+    await page.locator("[data-blog-more] #blog-h").waitFor({ state: "detached" });
     await page.getByText("Откройте настройки домена").waitFor();
     check((await page.getByText("Подробнее для специалиста").count()) === 0, "блока «для специалиста» нет");
     check(!(await page.locator("details", { has: page.locator("summary", { hasText: "Настройки блога" }) }).last().getAttribute("open")), "настройки подключенного блога свернуты");
@@ -1463,7 +1466,7 @@ export const scenarios = {
     // права существующему пользователю
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("Existing.User@yandex.ru");
     await page.getByRole("button", { name: "Добавить админа" }).click();
-    await page.getByText("Права выданы, действуют сразу.").waitFor();
+    await page.getByText("Права выданы. Человеку нужно войти заново: прежние входы закрыты.").waitFor();
     check(await page.getByRole("group", { name: "Доступы: existing.user" }).isVisible(), "у нового человека сразу открыты права");
     await page.getByRole("button", { name: "＋ Добавить администратора" }).click();
     // приглашение

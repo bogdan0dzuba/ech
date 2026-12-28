@@ -247,7 +247,7 @@ def _index_point(db: Session, client_id, subject: str, edge: date) -> SiteMetric
     return db.scalar(select(SiteMetricHistory).where(
         SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == "indexing",
         SiteMetricHistory.subject == subject, SiteMetricHistory.grain == sh.history_grain("indexing"),
-        SiteMetricHistory.day <= edge, SiteMetricHistory.day > edge - timedelta(days=INDEX_EDGE_DAYS))
+        SiteMetricHistory.day <= edge, SiteMetricHistory.day > edge - timedelta(days=INDEX_EDGE_DAYS), sh.COLLECTED)
         .order_by(SiteMetricHistory.day.desc()).limit(1))
 
 

@@ -8,7 +8,7 @@
 import uuid
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import Boolean, ForeignKey, String, and_, func, or_, select
+from sqlalchemy import Boolean, ForeignKey, ForeignKeyConstraint, String, and_, func, or_, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from echo_api import access, client_seat, service_hold
@@ -24,6 +24,12 @@ SAVED = "service.activation"  # событие журнала платформы
 
 class ServiceActivation(Base):
     __tablename__ = "service_activation"
+    __table_args__ = (  # сайт и пакет того же клиента (миграция 0166)
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_service_activation_site_id_client"),
+        ForeignKeyConstraint(["package_id", "client_id"], ["service_package.id", "service_package.client_id"],
+                             ondelete="CASCADE", name="fk_service_activation_package_id_client"),
+    )
 
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
     site_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("site.id", ondelete="CASCADE"))
@@ -115,6 +121,11 @@ def contract_ok(db: Session, client: Client, site: Site | None, pkg, on: date) -
     if site is None:
         return _accepted_kind(client, pkg)
     return _contract(db, client, site, pkg, on) is None
+
+
+def contract_gap(db: Session, client: Client, site: Site, pkg, on: date) -> str | None:
+    """Какое условие тарифа нарушено. Для мест, где причину видит сотрудник с правом на тарифы."""
+    return _contract(db, client, site, pkg, on)
 
 
 def eligibility(db: Session, client_id, site_id, package_id, on: date, *, lock=False) -> str | None:

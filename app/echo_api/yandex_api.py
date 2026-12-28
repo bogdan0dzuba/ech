@@ -1006,12 +1006,11 @@ class YandexApi:
     def webmaster_host_verified(self, token, host_id):
         """Подтверждены ли права на сайт: GET .../user/{id}/hosts (список сайтов, право webmaster:hostinfo), поле
         verified у нашего сайта. True или False; None, если поля нет или оно не логическое («нет данных»), или сайта
-        нет в списке,
-        а список обрезан до MAX_ITEMS; нет сайта в полном списке это host_not_found. Список тем же доступом у Лиды
-        читается, а GET одного сайта (.../hosts/{id}/) получал 403 (Issue #758), поэтому читаем список: он же дает
-        кабинету
-        «подтвержден». Ничего не создает в аккаунте клиента (в отличие от GET .../verification). Формат по справочнику
-        Яндекса, живьем не проверен."""
+        нет в списке из MAX_ITEMS и более строк; нет сайта в списке короче это host_not_found. MAX_ITEMS наш порог, а не
+        предел Яндекса: листание и предел этого списка в справочнике не названы, поэтому длинный список полным не
+        считаем. Список тем же доступом у Лиды читается, а GET одного сайта (.../hosts/{id}/) получал 403 (Issue #758),
+        поэтому читаем список: он же дает кабинету «подтвержден». Ничего не создает в аккаунте клиента (в отличие от
+        GET .../verification). Формат по справочнику Яндекса, живьем не проверен."""
         if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):
             raise ApiError("bad_host_id")
         data = self._wm_data(*self._write_call("GET", WEBMASTER_HOSTS % self._wm_user_id(token), token))
@@ -1159,10 +1158,12 @@ class YandexApi:
     }
 
     def webmaster_history(self, token, host_id, kind, date_from, date_to):
-        """GET история Вебмастера по дням: {"YYYY-MM-DD": число} за date_from..date_to (даты date). Ответ принимается
-        в двух формах: {"history": [{"date", "value"}]} и {"indicators": {ИМЯ: [{"date", "value"}]}} (значения
-        показателей за один день складываются). Пустой ответ это {}: «Яндекс дней не прислал», не ноль. Неизвестный
-        вид, не список, дата или число вне формы: ApiError("bad_response")."""
+        """GET история Вебмастера: строки ответа [(дата как прислал Яндекс, число, имя показателя или "")] за
+        date_from..date_to (даты date).
+        Ответ принимается в двух формах: {"history": [{"date", "value"}]} и {"indicators": {ИМЯ: [{"date", "value"}]}}.
+        За один день строк бывает несколько: складывать их нельзя, у истории «в поиске» это обновления одного числа
+        (webmaster_collect.pages_by_day). Пустой ответ это []: «Яндекс дней не прислал», не ноль. Неизвестный вид, не
+        список, дата или число вне формы: ApiError("bad_response")."""
         if kind not in self.HISTORY_KINDS:
             raise ApiError("bad_response")
         tail, extra = self.HISTORY_KINDS[kind]
@@ -1171,13 +1172,13 @@ class YandexApi:
         if not isinstance(data, dict):
             raise ApiError("bad_response")
         if isinstance(data.get("history"), list):
-            series = [data["history"]]
+            series = {"": data["history"]}
         elif isinstance(data.get("indicators"), dict):
-            series = list(data["indicators"].values())
+            series = data["indicators"]
         else:
             raise ApiError("bad_response")
-        days: dict[str, float] = {}
-        for points in series:
+        out: list[tuple[str, float, str]] = []
+        for name, points in series.items():
             if not isinstance(points, list):
                 raise ApiError("bad_response")
             for point in points:
@@ -1191,8 +1192,8 @@ class YandexApi:
                     date.fromisoformat(day[:10])  # 2026-13-45 по форме дата, по сути нет
                 except ValueError:
                     raise ApiError("bad_response") from None
-                days[day[:10]] = days.get(day[:10], 0) + value
-        return days
+                out.append((day, value, name))
+        return out
 
     def _wm_post(self, token, host_id, tail, body):
         """(статус, данные) POST по сайту Вебмастера. Для чтения через POST (мониторинг запросов): ничего не меняет."""

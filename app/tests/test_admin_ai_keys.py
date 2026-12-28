@@ -240,6 +240,7 @@ FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"
            ("/api/admin/finance/categories/seed", "POST"),
            ("/api/admin/finance/categories/{category_id}", "POST"),
            ("/api/admin/finance/accounts/{account_id}", "POST"),
+           ("/api/admin/finance/accounts/{account_id}/remove", "POST"),
            ("/api/admin/finance/transactions", "GET"), ("/api/admin/finance/transactions.csv", "GET"),
            ("/api/admin/finance/transactions/label", "POST"),
            ("/api/admin/finance/dds", "GET"), ("/api/admin/finance/income", "GET")}
@@ -266,6 +267,7 @@ SUPER_ONLY = {
     ("/api/admin/clients/{client_id}/hidden", "POST"),  # скрыть проект от остальных администраторов (Issue #1671)
     # лимиты расходов на замеры нейросетей и флаг live: только суперадмин (Issue #661)
     ("/api/admin/ai-probe", "GET"), ("/api/admin/ai-probe/limits", "PUT"), ("/api/admin/ai-probe/live", "PUT"),
+    ("/api/admin/ai-probe/launch", "POST"),
     ("/api/admin/ai-keys", "POST"), ("/api/admin/ai-keys/{key_id}", "PATCH"), ("/api/admin/ai-keys/{key_id}", "DELETE"),
     ("/api/admin/admins", "GET"), ("/api/admin/admins", "POST"), ("/api/admin/admins/{user_id}", "DELETE"),
     ("/api/admin/admins/{user_id}/disable", "POST"), ("/api/admin/admins/{user_id}/enable", "POST"),

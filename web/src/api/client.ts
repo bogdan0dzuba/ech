@@ -9,6 +9,7 @@ import {
   normalizeLedgerPage,
   normalizeOverview,
 } from "./ledger";
+import { normalizeAiPanel, normalizeAiProbe } from "./aiProbe";
 import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
   ANALYSIS_KEYS,
@@ -140,6 +141,7 @@ import {
   type DzenAccess,
   type ThreadsAccess,
   type ThreadsAppState,
+  type AiProbeLaunch,
   type VkAccess,
   type VkConnect,
   type WordPressAccess,
@@ -2140,6 +2142,7 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
     show_payer: r.show_payer === true,
     error: strOrNull(r.error),
     ok_at: strOrNull(r.ok_at),
+    missed_since: strOrNull(r.missed_since),
     accounts: (Array.isArray(r.accounts) ? r.accounts : []).map((x) => {
       const a = asObj(x);
       return { key: strOrNull(a.key) ?? "", name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error), picked: a.picked !== false };
@@ -3277,6 +3280,7 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       counter_code: strOrNull(values.counter_code),
       verification_code: strOrNull(values.verification_code),
       verification_tag: strOrNull(values.verification_tag),
+      google_tag: strOrNull(values.google_tag),
     },
     ...(typeof r.blog_counter === "string" && /^\d+$/.test(r.blog_counter) ? { blog_counter: r.blog_counter } : {}),
     checked_at: strOrNull(r.checked_at),
@@ -4665,6 +4669,19 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("DELETE", `/api/admin/ai-keys/${encodeURIComponent(id)}`);
     },
     checkAiKey: async (id: string) => normalizeAiKeyCheck(await must<unknown>("POST", `/api/admin/ai-keys/${encodeURIComponent(id)}/check`)),
+    getAiProbe: async () => normalizeAiProbe(await must<unknown>("GET", "/api/admin/ai-probe")),
+    launchAiProbe: async (input: AiProbeLaunch) => normalizeAiProbe(await must<unknown>("POST", "/api/admin/ai-probe/launch", input)),
+    stopAiProbe: async () => normalizeAiProbe(await must<unknown>("PUT", "/api/admin/ai-probe/live", { enabled: false as const })),
+    getAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel`)),
+    startAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft`)),
+    dropAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("DELETE", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft`)),
+    approveAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/approve`)),
+    setAiPanelQuestion: async (id: string, key: string, text: string) =>
+      normalizeAiPanel(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/questions/${encodeURIComponent(key)}`, { text })),
+    removeAiPanelQuestion: async (id: string, key: string) =>
+      normalizeAiPanel(await must<unknown>("DELETE", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/questions/${encodeURIComponent(key)}`)),
+    setAiPanelBrands: async (id: string, brands: string[], keep) =>
+      normalizeAiPanel(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/aliases`, { brands, domains: keep.domains, competitors: keep.competitors })),
     getThreadsApp: async () => normalizeThreadsApp(await must<unknown>("GET", "/api/admin/threads-app")),
     setThreadsApp: async (app_id: string, secret: string) => normalizeThreadsApp(await must<unknown>("PUT", "/api/admin/threads-app", { app_id, secret })),
     removeThreadsApp: async () => normalizeThreadsApp(await must<unknown>("DELETE", "/api/admin/threads-app")),
@@ -4932,6 +4949,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     createFinAccount: async (input: FinAccountInput) => normalizeFinAccount(await must<unknown>("POST", "/api/admin/finance/accounts", input)),
     updateFinAccount: async (accountId: string, patch: FinAccountPatch) =>
       normalizeFinAccount(await must<unknown>("POST", `/api/admin/finance/accounts/${encodeURIComponent(accountId)}`, patch)),
+    removeFinAccount: async (accountId: string) => {
+      await must<unknown>("POST", `/api/admin/finance/accounts/${encodeURIComponent(accountId)}/remove`);
+    },
     listFinCategories: async () => {
       const r = await must<{ items?: unknown }>("GET", "/api/admin/finance/categories");
       if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);

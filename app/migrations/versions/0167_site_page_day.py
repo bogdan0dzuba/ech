@@ -5,7 +5,7 @@
 раздел 6).
 
 Revision ID: 0167
-Revises: 0162
+Revises: 0166
 Create Date: 2026-12-28
 """
 from typing import Sequence, Union
@@ -15,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0167'
-down_revision: Union[str, Sequence[str], None] = '0162'
+down_revision: Union[str, Sequence[str], None] = '0166'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -116,6 +116,10 @@ def bank_test(response: Response, admin: Admin = Depends(require_super_fresh), d
     if row is None or chat is None:
         return _error(response, "not_configured" if row is None else "not_linked", 409)
     reply = bank_income.send(notify_bot.api_for(row, transport), chat, bank_income.TEXT_TEST)
+    if reply.migrate_to_chat_id is not None:  # у группы новый id: второй раз нажимать не заставляем
+        bank_income.follow(db, chat, reply)
+        chat = bank_income.target(db) or chat
+        reply = bank_income.send(notify_bot.api_for(row, transport), chat, bank_income.TEXT_TEST)
     return {"sent": reply.kind == OK}
 
 

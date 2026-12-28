@@ -262,12 +262,18 @@ def _rows(internal: bool, rows: list) -> list[tuple[str, str, str]]:
     return said
 
 
-def _site_name(url: str | None, slug: str) -> str:
+def site_name(url: str | None, slug: str) -> str:
     """Адрес сайта, как его пишут люди. Названия клиента в Telegram не отдаем (alerts), адреса нет: метка проекта."""
     try:
         return display_domain((urllib.parse.urlsplit(url or "").hostname or "").removeprefix("www."))
     except ValueError:
         return slug
+
+
+def search_link(client_id) -> str | None:
+    """Адрес раздела «Поиск» в кабинете этого клиента для оповещения команде."""
+    origin = get_settings().app_origin.rstrip("/")
+    return "%s/admin/clients/%s/search" % (origin, client_id) if origin.startswith("https://") else None
 
 
 @dataclass(frozen=True)
@@ -279,8 +285,7 @@ class Found:
 
     @property
     def link(self) -> str | None:
-        origin = get_settings().app_origin.rstrip("/")
-        return "%s/admin/clients/%s/search" % (origin, self.client_id) if origin.startswith("https://") else None
+        return search_link(self.client_id)
 
 
 HEAD = "Почему страницы сайтов не попадают в поиск"
@@ -375,7 +380,7 @@ def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: b
                     opened, new = _look(db, cid, at)
                     counts["open"] += opened
                     if new and cid not in silent:
-                        found.append(Found(cid, _site_name(url, slug), _rows(internal, new),
+                        found.append(Found(cid, site_name(url, slug), _rows(internal, new),
                                            [(r.engine, r.code, r.pages) for r in new]))
             except Exception as e:  # noqa: BLE001 - один клиент не должен остановить остальных
                 log.error("Причины поиска: клиент упал (%s)", type(e).__name__)

@@ -44,6 +44,15 @@ def url_key(url: str | None) -> str | None:
 _TRACK = "(?i:(?:%s)[^=&#]*|%s)(?:=[^&#]*)?" % ("|".join(TRACKING_PREFIXES), "|".join(sorted(TRACKING_PARAMS)))
 
 
+def in_section(subject: str | None, url: str | None) -> bool:
+    """Входит ли адрес в раздел, выбранный в Search Console (https://имя/blog/): Google отдает по нему только адреса
+    этого раздела. Ресурс всего сайта и домена (sc-domain:) раздела не задает."""
+    if not subject or subject.startswith("sc-domain:"):
+        return True
+    section, path = (urllib.parse.unquote(urllib.parse.urlsplit(u or "").path) for u in (subject, url))
+    return path.startswith(section) or section == "/"
+
+
 def google_regex(page_url: str, exact: bool = True) -> str | None:
     """Регулярное выражение (RE2) фильтра страницы Search Console: этот адрес с www и без, http и https, с косой чертой
     на конце и без, с якорем (Google отдает такие строки у ссылок на часть страницы). Адрес приводится к виду, в каком

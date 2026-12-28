@@ -4,6 +4,7 @@
 заглушка, люди, обезличивание журналов, акт только шифротекстом, отзыв доступов при одобрении. Реальных данных нет:
 все строки создает тест в одноразовой базе.
 """
+import hashlib
 import json
 import subprocess
 import time
@@ -51,6 +52,7 @@ from echo_api.models import (
     Membership,
     NotifyChat,
     PlatformAuditLog,
+    PlatformSetting,
     Site,
     SupportSession,
     UserSession,
@@ -392,6 +394,198 @@ def test_act_is_only_ciphertext_and_has_no_personal_values(db, world):
             assert secret not in shown, secret
 
 
+def test_act_names_people_by_hash_and_keeps_consent_facts(db, world):
+    """Приказ № 179, п. 3 (Issue #627, В5 и В6): человека в акте находят по хешу названного им адреса."""
+    contact = db.get(Client, world["a"])
+    contact.contact_name, contact.contact_email, contact.contact_phone = "Анна", "buh@example.com", "+79990001122"
+    db.commit()
+    run_apply(db, world)
+    [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".json.age")]
+    act = json.loads(decrypt(world, path))
+    [person] = act["subject"]["people"]  # участник с другим клиентом не уничтожен и в акте не назван
+    assert person["user_id"] == str(world["owner"])
+    assert person["identity_sha256"] == [hashlib.sha256(b"email:ivan@example.com").hexdigest()]
+    assert [(c["kind"], c["version"]) for c in person["consents"]] == [("pd", "1")]
+    assert act["subject"]["contact_sha256"] == hashlib.sha256(b"email:buh@example.com").hexdigest()
+    assert act["subject"]["contact_fields"] == ["имя", "почта", "телефон"]
+    assert "Анна" not in json.dumps(act, ensure_ascii=False) and "9990001122" not in json.dumps(act)
+    assert "ОГРНИП" in act["operator"] and act["system"] and all(k["why"] for k in act["kept"])
+    assert {k["table"]: k["rows"] for k in act["kept"]}["finance.client_payment"] == 1
+
+
+def test_paper_act_says_what_was_erased_and_what_is_kept(db, world):
+    db.get(Client, world["a"]).contact_email = "buh@example.com"
+    nameless = AppUser(yandex_uid="5", yandex_login="_", display_name="Без адреса")  # ключ не построить
+    db.add(nameless)
+    db.flush()
+    nameless_id = str(nameless.id)
+    db.add(Membership(user_id=nameless.id, client_id=world["a"], role="member"))
+    db.commit()
+    run_apply(db, world)
+    [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".txt.age")]
+    lines = decrypt(world, path).decode().splitlines()
+
+    def has(*parts):
+        return any(all(p in line for p in parts) for line in lines)
+
+    owner = hashlib.sha256(b"email:ivan@example.com").hexdigest()
+    assert has(str(world["owner"]), owner, "согласия: pd 1 от 20")
+    assert has(nameless_id, "адреса не было; согласия: нет")
+    assert has("- контакт клиента (почта): " + hashlib.sha256(b"email:buh@example.com").hexdigest())
+    assert has("сайты клиента: удалено, записей 1") and has("журнал выгрузок брифа", "обезличено, записей 2")
+    assert has("оплаты клиента: запись сохранена, свободный текст стерт, записей 1")
+    kept = lines[lines.index("Что сохраняется и почему:"):]
+    assert any("оплаты: сумма" in x and "5 лет" in x for x in kept)
+    assert not any("операции из выписки" in x for x in kept)  # операций клиента не было
+
+
+def test_paper_act_without_contact_does_not_invent_it(db, world):
+    run_apply(db, world)
+    [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".txt.age")]
+    assert "контакт клиента" not in decrypt(world, path).decode()
+
+
+def test_person_is_found_by_the_hash_of_any_login_name(db, world):
+    """Логин с «_» и почта Яндекса дают тот же ключ, что вход (access.keys_for), иначе человека в акте не найти."""
+    owner = db.get(AppUser, world["owner"])
+    owner.yandex_uid = "77"
+    owner.yandex_login, owner.yandex_email = "Ivan_Petrov", "ivan.p+shop@ya.ru"
+    db.commit()
+    run_apply(db, world)
+    [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".json.age")]
+    [person] = json.loads(decrypt(world, path))["subject"]["people"]
+    assert person["identity_sha256"] == sorted(hashlib.sha256(k).hexdigest() for k in (
+        b"email:ivan@example.com", b"ya:ivan_petrov", b"ya:ivan-p"))
+
+
+def test_database_error_is_printed_without_values(db, world, monkeypatch, capsys):
+    """Текст ошибки базы содержит параметры запроса: в вывод (журнал Actions) идет только ее вид."""
+    from sqlalchemy.exc import OperationalError
+
+    def broken(*a, **kw):
+        raise OperationalError("SELECT 1", {"email": "ivan@example.com"}, Exception("ivan@example.com"))
+
+    monkeypatch.setattr(cd, "dry_run", broken)
+    assert cd.main(["dry-run", world["ref"]]) == 3
+    out = capsys.readouterr()
+    assert "OperationalError" in out.err and "ivan" not in out.out + out.err
+
+
+def test_contact_without_email_is_named_in_the_act(db, world):
+    db.get(Client, world["a"]).contact_phone = "+79990001122"
+    db.commit()
+    run_apply(db, world)
+    [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".txt.age")]
+    shown = decrypt(world, path).decode("utf-8")
+    assert "контакт клиента (телефон): почты не было" in shown and "9990001122" not in shown
+
+
+def lost(*a, **kw):
+    from sqlalchemy.exc import OperationalError
+    raise OperationalError("SELECT 1", {"email": "ivan@example.com"}, Exception("server closed the connection"))
+
+
+def ready(db, world):
+    """Окно заявки открыто по настоящим часам: команда берет время сама."""
+    now = datetime.now(UTC)
+    req = db.get(DeletionRequest, world["req"])
+    req.created_at, req.decided_at = now - timedelta(days=10), now - timedelta(days=8)
+    db.commit()
+    cd.revoke(db, world["ref"], gw=gw())
+    cd.dry_run(db, world["ref"])
+    return ["apply", world["ref"], "--request", str(world["req"]), "--backup-at", now.isoformat()]
+
+
+def test_connection_lost_after_commit_is_not_reported_as_no_change(db, world, monkeypatch, capsys):
+    """Связь пропала уже после фиксации: данных нет, и команда не говорит, что изменения не сохранены."""
+    args = ready(db, world)
+    monkeypatch.setattr(cd, "residual", lost)
+    assert cd.main(args) == 3
+    err = capsys.readouterr().err
+    assert "исход неизвестен: проверьте командой verify" in err and "не сохранены" not in err and "ivan" not in err
+    db.expire_all()
+    assert db.get(Client, world["a"]).status == "deleted"
+    assert len([f for f in world["acts"].iterdir() if f.suffix == ".age"]) == 2
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_act_survives_connection_lost_on_commit(db, world, monkeypatch, capsys, saved):
+    """Ответ на фиксацию не пришел: база могла ее принять, поэтому единственный акт не стирается."""
+    from sqlalchemy.orm import Session
+
+    args, real = ready(db, world), Session.commit
+
+    def commit(self):
+        if saved:
+            real(self)
+        lost()
+
+    db.commit()
+    monkeypatch.setattr(Session, "commit", commit)
+    assert cd.main(args) == 3
+    assert "исход неизвестен" in capsys.readouterr().err
+    db.expire_all()
+    assert (db.get(Client, world["a"]).status == "deleted") is saved
+    files = sorted(world["acts"].iterdir())
+    assert len(files) == 2 and all(f.name.startswith(".tmp-") for f in files)
+    assert any(json.loads(decrypt(world, f))["client_ref"] == world["ref"] for f in files
+               if decrypt(world, f).startswith(b"{"))
+    # verify дает имя акту только исполненного удаления; файл прошлой неудачной попытки не трогает
+    monkeypatch.undo()
+    monkeypatch.setenv(cd.ACTS_DIR_ENV, str(world["acts"]))
+    old = world["acts"] / (".tmp-act-%s-20200101T000000.json.age.x" % world["req"])
+    old.write_bytes(b"old")
+    result = cd.verify(db, world["ref"])
+    assert (result["ok"], result["act"]) == (saved, saved) and old.read_bytes() == b"old"
+    named = [f for f in world["acts"].iterdir() if f.name.startswith("act-")]
+    assert len(named) == (2 if saved else 0)
+    if saved:
+        [data] = [f for f in named if f.name.endswith(".json.age")]
+        assert json.loads(decrypt(world, data))["request_id"] == str(world["req"])
+        for f in named:
+            f.unlink()
+        assert cd.verify(db, world["ref"])["act"] is False  # актов нет: проверка это говорит
+
+
+def test_connection_lost_in_the_middle_of_revoke(db, world, monkeypatch, capsys):
+    """Отзыв сохраняется по видам доступа: ошибка на последнем не отменяет прежние."""
+    from echo_api import deletion_revoke as dr
+    real = dr.revoke_all
+    monkeypatch.setattr(cd, "revoke_all", lambda d, r, g, at=None: real(d, r, gw(), at=at))
+    monkeypatch.setattr(dr, "_threads", lost)
+    db.commit()
+    assert cd.main(["revoke", world["ref"], "--request", str(world["req"])]) == 3
+    err = capsys.readouterr().err
+    assert "часть доступов могла быть отозвана: повторите revoke" in err and "ivan" not in err
+    db.expire_all()
+    req = db.get(DeletionRequest, world["req"])
+    assert set(req.revoke_state) >= {"yandex", "telegram"} and req.revoked_at is None
+
+
+@pytest.mark.parametrize("whose", ["a", "b"])
+def test_team_project_setting_goes_only_with_its_client(db, world, whose):
+    """Общий проект команды хранится номером без внешнего ключа (решение 1240)."""
+    db.add(PlatformSetting(key="team_project_id", value=str(world[whose])))
+    db.commit()
+    run_apply(db, world)
+    assert n(db, PlatformSetting, key="team_project_id") == (1 if whose == "b" else 0)
+
+
+def test_kept_payments_lose_free_text(db, world):
+    """Для налогового учета остаются сумма и даты; что сотрудник написал о клиенте словами, стирается (В2)."""
+    void = dict(amount_minor=100, paid_on=date(2026, 12, 2), period_from=date(2026, 12, 1),
+                period_to=date(2026, 12, 31), voided_at=AT, void_reason="Иван ошибся", note="звонил Иван")
+    db.add_all([ClientPayment(client_id=world[k], **void) for k in ("a", "b")])
+    db.commit()
+    run_apply(db, world)
+    db.expire_all()
+    rows = {k: db.execute(select(ClientPayment.note, ClientPayment.void_reason, ClientPayment.amount_minor)
+                          .where(ClientPayment.client_id == world[k]).order_by(ClientPayment.amount_minor)).all()
+            for k in ("a", "b")}
+    assert rows["a"] == [("", "стерто при удалении данных клиента", 100), ("", None, 150000)]
+    assert rows["b"] == [("звонил Иван", "Иван ошибся", 100), ("оплата", None, 150000)]
+
+
 def test_apply_twice_is_refused(db, world):
     run_apply(db, world)
     with pytest.raises(cd.DeleteError) as e:
@@ -480,7 +674,71 @@ def test_cli_prints_no_values(db, world, capsys):
     assert cd.main(["dry-run", world["ref"]]) == 0
     out = capsys.readouterr().out
     assert out.startswith("dry-run: ") and "ivan" not in out and "example" not in out
-    assert cd.main(["apply", world["ref"], "--backup-at", "2026-12-20T10:00:00"]) == 2  # время без пояса
+    late = ["apply", world["ref"], "--request", str(world["req"]), "--backup-at"]
+    assert cd.main([*late, "2026-12-20T10:00:00"]) == 2  # время без пояса
+    assert "bad_backup_at" in capsys.readouterr().err
+
+
+def test_apply_needs_the_request_number_of_this_client(db, world, capsys):
+    """Оператор вставляет номер заявки из dry-run: id чужого клиента с ним не сойдется, и ничего не удалится."""
+    cd.revoke(db, world["ref"], gw=gw())
+    cd.dry_run(db, world["ref"])
+    at = datetime.now(UTC).isoformat()
+    assert cd.main(["apply", world["ref"], "--request", str(uuid.uuid4()), "--backup-at", at]) == 2
+    assert "отказ wrong_request" in capsys.readouterr().err
+    db.expire_all()
+    assert db.get(Client, world["a"]).status != "deleted" and n(db, Site, client_id=world["a"]) == 1
+    for args in (["apply", world["ref"], "--backup-at", at], ["revoke", world["ref"]]):
+        with pytest.raises(SystemExit):
+            cd.main(args)
+
+
+def test_revoke_needs_the_request_number_of_this_client(db, world, monkeypatch, capsys):
+    monkeypatch.setattr(cd, "revoke_all", lost)  # до отзыва дойти не должно
+    db.commit()
+    assert cd.main(["revoke", world["ref"], "--request", str(uuid.uuid4())]) == 2
+    assert "отказ wrong_request" in capsys.readouterr().err
+
+
+def test_verify_says_what_is_missing(db, world, capsys):
+    """По строке итога оператор решает, удалено ли: ни один признак не «yes» просто так, код 0 только при всех."""
+    db.commit()
+    assert cd.main(["verify", world["ref"]]) == 1
+    assert "итог: verify ok=no stub=no act=no" in capsys.readouterr().out
+    assert cd.main(["dry-run", world["ref"]]) == 0
+    assert " revoked=no " in capsys.readouterr().out
+    assert cd.main(ready(db, world)) == 0
+    assert " act_files=2 residual=0" in capsys.readouterr().out
+    assert cd.main(["verify", world["ref"]]) == 0
+    assert "итог: verify ok=yes stub=yes act=yes residual=0" in capsys.readouterr().out
+    next(world["acts"].glob("act-*.txt.age")).unlink()  # из двух файлов акта остался один
+    assert cd.main(["verify", world["ref"]]) == 1
+    assert "итог: verify ok=no stub=yes act=no residual=0" in capsys.readouterr().out
+
+
+def test_late_row_makes_the_run_red(db, world, monkeypatch, capsys):
+    """Процесс, который ждал блокировку, дописал строку клиента после удаления: запуск не зеленый."""
+    args = ready(db, world)
+    monkeypatch.setattr(cd, "residual", lambda *a: {"site": 1})
+    assert cd.main(args) == 1
+    assert " residual=1" in capsys.readouterr().out
+
+
+def test_unconfirmed_telegram_exit_is_shown():
+    line = cd.brief("revoke", {"google": "not_confirmed", "telegram": {"left": 1, "failed": 2, "private": 0}})
+    assert line == "итог: revoke google=not_confirmed telegram=left:1,failed:2,private:0"
+
+
+def test_finish_act_never_overwrites_or_guesses(db, world):
+    req = db.get(DeletionRequest, world["req"])
+    req.executed_at = AT
+    world["acts"].mkdir()
+    done, txt = cd._act_files(req.id, cd._iso(AT), world["acts"])
+    done.write_bytes(b"done")
+    for name in (done.name, txt.name, txt.name):
+        (world["acts"] / (".tmp-%s.%s" % (name, uuid.uuid4().hex))).write_bytes(b"other")
+    assert cd.finish_act(req, world["acts"]) is False  # два кандидата на один файл: решает человек
+    assert done.read_bytes() == b"done" and not txt.exists()
 
 
 # ------------------------------------------------------------------ отзыв доступов при одобрении

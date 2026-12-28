@@ -25,6 +25,7 @@ from notify_support import (
     member_update,
     post_update,
     private_msg,
+    restore_hold,
     web_user,
 )
 from sqlalchemy import select, text, update
@@ -1542,3 +1543,159 @@ def test_correction_that_did_not_reach_telegram_is_repeated(db, tg, bank, feed):
     go(db, tg, bank)
     go(db, tg, bank)
     assert texts(tg)[-1].startswith("Уточнение")
+
+
+# ---------- отключили и подключили снова (замечания приемки PR 1680, Issue #1618) ----------
+def relink(db, boss, chat=777, kind="private", thread=None):
+    code, _ = bank_income.issue(db, boss)
+    reply = bank_income.redeem(db, code, chat, kind, thread)
+    db.commit()
+    return reply
+
+
+def moscow(moment):
+    return moment.astimezone(bank_income.MSK).strftime("%d.%m.%Y %H:%M")
+
+
+def test_new_link_after_stop_names_the_gap(db, tg, bank, feed):
+    go(db, tg, bank)
+    assert bank_income.view(db)["missed_since"] is None
+    read_at = now() - timedelta(hours=30)
+    db.execute(update(BankFeed).values(ok_at=read_at))
+    bank_income.unlink(db, 777)
+    db.commit()
+    assert bank_income.view(db)["missed_since"] == read_at.isoformat()
+    reply = relink(db, feed)
+    assert reply.startswith(bank_income.TEXT_OK) and moscow(read_at) in reply
+    assert bank_income.view(db)["missed_since"] is None
+    bank.ops[RS] = [op("gap", operationDate=ago(hours=5))]
+    assert go(db, tg, bank)["sent"] == 0  # как и сказали
+    assert relink(db, feed, SUPER, "supergroup", 77) == bank_income.TEXT_OK_TOPIC  # перенос ничего не теряет
+
+
+@pytest.mark.parametrize("trouble", ["refused", "missing", "unclear", "never_read"])
+def test_gap_starts_where_the_lagging_account_was_read(db, tg, bank, feed, trouble):
+    """Проход удачный, но один счет банк не отдал: приход на нем не отправлен, и время называем по этому счету."""
+    linked, lag = now() - timedelta(days=5), now() - timedelta(days=2)
+    if trouble != "never_read":
+        go(db, tg, bank)
+    row = db.get(BankFeed, "bank")
+    row.since_at = linked
+    row.accounts = [{**a, "read_at": lag.isoformat()} if a["last4"] == BOX[-4:] and a["read_at"] else a
+                    for a in row.accounts]
+    db.commit()
+    if trouble == "missing":
+        bank.accounts = [a for a in bank.accounts if a["accountNumber"] != BOX]
+    elif trouble == "unclear":
+        bank.ops[BOX] = [op("odd", operationDate=ago(hours=30), typeOfOperation="?")]
+    else:
+        bank.status[BOX] = 403
+    go(db, tg, bank)
+    assert db.get(BankFeed, "bank").ok_at > now() - timedelta(minutes=5)
+    bank_income.unlink(db, 777)
+    db.commit()
+    start = linked if trouble == "never_read" else lag
+    assert bank_income.view(db)["missed_since"] == start.isoformat()
+    assert moscow(start) in relink(db, feed)
+    bank_income.unlink(db, 777)  # второй раз: о прежнем пропуске уже сказали
+    db.commit()
+    assert bank_income.view(db)["missed_since"] == db.get(BankFeed, "bank").since_at.isoformat()
+
+
+def test_unpicked_account_does_not_move_the_gap(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank_income.set_accounts(db, feed, [a["key"] for a in bank_income.view(db)["accounts"] if a["last4"] == RS[-4:]])
+    go(db, tg, bank)
+    ok_at = db.get(BankFeed, "bank").ok_at
+    bank_income.unlink(db, 777)
+    db.commit()
+    assert bank_income.view(db)["missed_since"] == ok_at.isoformat()
+
+
+def test_gap_before_the_first_reading_starts_with_the_link(db, tg, bank, feed):
+    linked = db.get(BankFeed, "bank").since_at
+    bank_income.unlink(db, 777)
+    db.commit()
+    assert bank_income.view(db)["missed_since"] == linked.isoformat()
+    assert moscow(linked) in relink(db, feed, SUPER, "supergroup")
+
+
+def test_first_link_and_another_company_have_no_gap(admin, db, bank):
+    put_token(admin)
+    assert admin.get(URL).json()["missed_since"] is None
+    boss = db.scalar(select(AppUser))
+    assert relink(db, boss) == bank_income.TEXT_OK
+    bank.accounts = [{"accountNumber": "4080281000000000" + "9999", "name": "Чужой", "currency": "643"}]
+    bank.ops["4080281000000000" + "9999"] = []
+    assert put_token(admin).json()["chat_dropped"] is True
+    db.expire_all()
+    assert admin.get(URL).json()["missed_since"] is None and relink(db, boss) == bank_income.TEXT_OK
+
+
+def test_stop_and_start_say_it_in_the_chat(admin, db, tg):
+    put_token(admin)
+
+    def code():
+        return admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
+
+    def says(uid, words):
+        return post_update(admin, private_msg(uid, words, chat_id=5)).json()["text"]
+
+    assert says(1, "/start " + code()) == bank_income.TEXT_OK
+    assert says(2, "/stop") == bank_income.TEXT_STOPPED and "не придут" in bank_income.TEXT_STOPPED
+    late = code()
+    assert "могли пройти мимо" in says(3, "/start " + late)
+    bank_income.remove(db, db.scalar(select(AppUser)))  # токен удалили раньше, чем открыли ссылку
+    assert says(4, "/start " + late) == bank_income.TEXT_BAD
+
+
+def test_check_message_follows_the_group_to_its_new_id(admin, db, tg):
+    put_token(admin)
+    link_group(db, db.scalar(select(AppUser)), -5, "group")
+    tg.on("sendMessage", fail(400, "Bad Request: message is too long"))
+    assert admin.post(URL + "/test", headers=HEADERS).json()["sent"] is False
+    db.expire_all()
+    assert bank_income.chat_id(db) == -5  # другой отказ чат не меняет
+    tg.on("sendMessage", fail(400, "Bad Request: group chat was upgraded", migrate_to_chat_id=SUPER))
+    assert admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True}
+    assert where(tg)[-2:] == [("-5", None), (str(SUPER), None)]
+    db.expire_all()
+    assert bank_income.chat_id(db) == SUPER
+
+
+def test_trouble_message_follows_the_group_to_its_new_id(db, tg, bank, feed):
+    link_group(db, feed, -5, "group")
+    bank.status["accounts"] = 401
+    tg.on("sendMessage", fail(400, "Bad Request: group chat was upgraded", migrate_to_chat_id=SUPER))
+    go(db, tg, bank)
+    go(db, tg, bank)
+    assert where(tg) == [("-5", None), (str(SUPER), None)] and texts(tg)[-1] == bank_income.TEXT_REJECTED
+
+
+def test_refusal_does_not_drop_a_link_made_during_the_run(db, tg, bank, feed):
+    link_group(db, feed)
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    tg.on("sendMessage", fail(403, "Forbidden: bot was kicked from the supergroup chat"))
+
+    def again():
+        with session_factory()() as other:
+            relink(other, other.merge(feed), SUPER, "supergroup")
+            other.execute(update(BankFeed).values(linked_at=now() + timedelta(seconds=5)))  # проход идет дольше секунды
+            other.commit()
+
+    tg.gate = once(again)
+    go(db, tg, bank)
+    assert bank_income.chat_id(db) == SUPER
+
+
+def test_income_waits_after_restore(db, tg, bank, feed):
+    """Issue #1635: о приходе могли сообщить после копии базы. До решения человека в банк не ходим и ничего не шлем."""
+    go(db, tg, bank)
+    bank.ops[RS] = [op("new")]
+    restore_hold(db)
+    bank.calls.clear()
+    assert go(db, tg, bank) == {"restore_hold": 1} and texts(tg) == [] and bank.calls == []
+    restore_hold(db, None)
+    go(db, tg, bank)
+    assert len(texts(tg)) == 1

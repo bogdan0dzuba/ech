@@ -14,6 +14,7 @@ model`, и в запросе, активе и отрасли не должно �
 короче 10 знаков, похожая своя страница или статья (заголовки статей из каталогов месяцев входа), нет списка страниц. Решает все равно сервер при сборке стратегии, а не скрипт.
 Разбор чужих материалов (`research/` входа, docs/TOPIC-RESEARCH.md): запрос и актив не повторяют чужой заголовок, отметка
 «Разбор ...» в reason сверяется с последним файлом. Сервер этого не проверяет: файл на него не доставляется.
+Источник ценности (topic_value.py): asset начинается с источника, его слова в кавычках стоят в брифе. Сервер asset хранит как есть.
 
 Сеть, база и модели не вызываются. Зависимость: snowballstemmer (scripts/requirements-articles.txt).
 """
@@ -31,6 +32,7 @@ from echo_api import strategy as st  # noqa: E402
 
 import check_articles as ca  # noqa: E402
 import check_research as cr  # noqa: E402
+import topic_value as tv  # noqa: E402
 import wordstat_keys as wk  # noqa: E402
 
 SEGMENT_SHOWS = 10  # показов в месяц у запроса страницы отрасли: реже людей почти нет (порог предварительный)
@@ -187,6 +189,9 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
             notes.append((i, "asset", "нет своего актива (таблица, расчет, шаблон): сервер поставит отказ"))
         elif len(t["asset"]) < ASSET_MIN:
             notes.append((i, "asset", "актив короче %d знаков: выгрузка для генерации тему пропустит" % ASSET_MIN))
+    if brief is not None and not manual:  # темы сотрудника решает человек; тему без актива отклонит сервер
+        found = tv.problems([t["asset"] for t in clean["topics"]], brief.decode("utf-8", "replace"))
+        errors += [(i + 1, "asset", why) for i, why in found if clean["topics"][i]["asset"]]
     return errors, notes, clean
 
 
@@ -223,6 +228,7 @@ def main(argv=None) -> int:
         print("тем: %d, из них страниц под отрасль: %d, кластеров: %d, намерения: %s" % (
             len(clean["topics"]), sum("segment" in t for t in clean["topics"]), len(clusters),
                                                        ", ".join("%s %d" % kv for kv in intents.items() if kv[1])))
+        print("источник ценности: %s" % ", ".join("%s %d" % (k.lower(), n) for k, n in tv.counts([t["asset"] for t in clean["topics"]]).items()))
     print("итог: %s" % ("ошибки, набор не загружать" if errors else "можно загружать"))
     return 1 if errors else 0
 

@@ -310,6 +310,8 @@ def _read_body(resp, sock, deadline: float) -> bytes:
             break
         parts.append(part)
         size += len(part)
+        if resp.isclosed():  # тело прочитано до конца, сокет закрыт: ставить ему предел уже нельзя (Issue #1823)
+            break
     return b"".join(parts)
 
 

@@ -16,7 +16,7 @@ SHA = hashlib.sha256(BRIEF).hexdigest()
 PAGES = [("https://shop.ru/divany", "Диваны с доставкой по Москве", "Диваны с доставкой")]
 
 
-def topic(query, asset="таблица размеров по брифу", intent="покупка", **extra):
+def topic(query, asset="Общая тема: таблица размеров", intent="покупка", **extra):
     return {"cluster": "Мебель", "query": query, "intent": intent, "asset": asset, "reason": "услуга из брифа", **extra}
 
 
@@ -129,7 +129,7 @@ class Check(unittest.TestCase):
         self.assertEqual(self.run_check(raw, manual=True)[0], [])
 
     def test_pii_in_query_or_asset_is_error(self):
-        for t in (topic("кухонный уголок звоните +7 912 345-67-89"), topic("кухонный уголок", asset="пишите ivan@example.org")):
+        for t in (topic("кухонный уголок звоните +7 912 345-67-89"), topic("кухонный уголок", asset="Общая тема: пишите ivan@example.org")):
             errors, _, _ = self.run_check(body(t))
             self.assertEqual(len(errors), 1)
             self.assertIn("персональные", errors[0][2])
@@ -144,6 +144,16 @@ class Check(unittest.TestCase):
         self.assertIn("https://shop.ru/divany", by[(3, "query")])
         self.assertIn("актива", by[(4, "asset")])
         self.assertIn("значимых слов", by[(5, "query")])
+
+    def test_source_of_value_is_required_and_checked(self):
+        brief = BRIEF + "\n## Опыт компании\n\nПеретянули 40 диванов за год\n".encode()
+        sha = hashlib.sha256(brief).hexdigest()
+        own = topic("кухонный уголок", asset="Данные компании: «перетянули 40 диванов»; что чинили чаще")
+        made_up = topic("шкаф купе на заказ", asset="Данные компании: «перетянули 90 диванов»; что чинили чаще")
+        errors, _, _ = self.run_check(body(own, made_up, topic("пуф", asset="таблица размеров"), sha=sha), brief=brief)
+        self.assertEqual([(n, f) for n, f, _ in errors], [(2, "asset"), (3, "asset")])
+        # набор сотрудника решает человек
+        self.assertEqual(self.run_check(body(made_up, source="manual", sha=sha), brief=brief, manual=True)[0], [])
 
     def test_no_pages_is_one_general_note(self):
         _, notes, _ = self.run_check(body(topic("кухонный уголок")), pages=())
@@ -192,6 +202,7 @@ class Cli(unittest.TestCase):
             ok = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
             self.assertIn("можно загружать", ok.stdout)
+            self.assertIn("источник ценности: общая тема 1", ok.stdout)
             no = subprocess.run(cmd + [str(bad)], capture_output=True, text=True)
             self.assertEqual(no.returncode, 1)
             self.assertIn("brief_sha", no.stdout)

@@ -60,6 +60,8 @@ class FinAccount(Base):
     bank_balance_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # остаток, который назвал банк
     # владелец снял галочку со счета (bank_income.set_accounts): в отчетах его нет, операции помечены удаленными
     hidden_at: Mapped[datetime | None] = _ts(nullable=True)
+    # последний день закрытого счета (миграция 0165): выписок после него отчеты не ждут
+    closed_on: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     @validates("opening_balance_minor", "bank_balance_minor")
     def _money(self, key, value):

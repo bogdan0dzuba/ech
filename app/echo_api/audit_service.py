@@ -24,7 +24,7 @@ from uuid import UUID
 from sqlalchemy import and_, delete, func, null, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import audit_activity, audit_checks, audit_crawl, audit_leads, crypto, site_probe
+from echo_api import audit_activity, audit_alerts, audit_checks, audit_crawl, audit_leads, crypto, site_probe
 from echo_api.config import Settings
 from echo_api.database import session_factory
 from echo_api.db_locks import person_first
@@ -388,9 +388,11 @@ def _run_job(report_id, url: str, explicit_scheme: bool, prober: Prober) -> None
                                   checked_at=checked, finished_at=func.now(), progress=None)
             except Exception:  # noqa: BLE001 - проба не бросает, но страховка нужна: отчет получает честный сбой
                 values = dict(status="failed", error_code="internal", finished_at=func.now(), progress=None)
-            db.execute(update(AuditReport).where(AuditReport.id == report_id, AuditReport.status == "running")
-                       .values(**values))
+            saved = db.execute(update(AuditReport).where(AuditReport.id == report_id, AuditReport.status == "running")
+                               .values(**values).returning(AuditReport.id)).first()
             db.commit()
+        if saved is not None:  # иначе проверку уже оборвала reap()
+            audit_alerts.tell(report_id)
     except Exception:  # noqa: BLE001 - поток не должен падать молча с необработанным исключением
         return
 
@@ -421,7 +423,11 @@ def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> Audi
     items = [("visitor", "create", visitor, LIMIT_CREATE)]
     if network:
         items.append(("network", "create48", network, LIMIT_CREATE_NET))
-    return accept(db, url, host, explicit, fresh_copy(db, host), items, prober, runner)
+    fresh = fresh_copy(db, host)
+    row = accept(db, url, host, explicit, fresh, items, prober, runner)
+    if fresh is not None:  # готовый результат: проверки, после которой сообщают команде, не будет
+        audit_alerts.tell(row.id)
+    return row
 
 
 def fresh_copy(db: Session, host: str) -> AuditReport | None:
@@ -657,10 +663,10 @@ def _check_lead_consent(db: Session, settings: Settings, version, *, lock: bool 
 
 
 def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, version, settings: Settings) -> None:
-    """Записать заявку: телефон (зашифрован), версию согласия и время. Повтор действующей заявки с тем же телефоном
-    безвреден. Номер действующей заявки можно заменить до ее обработки менеджером."""
+    """Записать заявку: телефон или имя в Telegram (зашифрованы), версию согласия и время. Повтор действующей заявки с
+    тем же контактом безвреден. Контакт действующей заявки можно заменить до ее обработки менеджером."""
     _check_lead_consent(db, settings, version)
-    if kind != "phone":
+    if kind != "phone" and not audit_leads.telegram_allowed(version):
         raise AuditError("bad_contact")
     contact = normalize_contact(kind, value)
     if contact.startswith("+7") and len(contact) != 12:
@@ -689,6 +695,7 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
     locked.contact_enc = crypto.encrypt(contact, locked.id, "audit", "contact")
     locked.lead_at, locked.lead_status = func.now(), "new"
     db.commit()
+    audit_alerts.tell(locked.id)
     db.refresh(row)
 
 

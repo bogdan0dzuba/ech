@@ -85,6 +85,7 @@ def test_finance_route_roles(web, db, gw, monkeypatch):
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)  # «finance» по умолчанию закрыт
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     r = olga.get("/api/admin/finance")
     assert (r.status_code, r.json()) == (403, {"error": "section_closed"})
     assert "СекретныйСчет" not in r.text
@@ -163,7 +164,7 @@ def test_only_finance_package_touches_finance_tables():
                       "bank_income.py": {"echo_api.finance"},
                   # исполнение удаления данных клиента (Issue #627): правила таблиц finance, число строк, удаление
                   # правил сопоставления плательщика; только через finance_db, без сумм и содержимого
-                  "deletion_rules.py": {"echo_api.finance.finance_db", "DELETION_RULES_FINANCE"},
+                  "deletion_rules.py": {"echo_api.finance.finance_db", "DELETION_RULES_FINANCE", "REMAINS_FINANCE"},
                   "client_delete.py": {"echo_api.finance", "finance_db"}}
     import re
     raw_sql = re.compile(r"\bfinance\.(fin_|client_payment|organization|site_cost|lead_credit)")

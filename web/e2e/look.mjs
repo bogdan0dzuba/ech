@@ -8,7 +8,7 @@ const SITE = [
 const ADMIN = [
   "/admin/clients", "/admin/clients?tab=all", "/admin/clients?tab=wait", "/admin/clients/c2", "/sites",
   "/admin/settings", "/admin/site-audit", "/admin/team", "/admin/leads", "/admin/audit",
-  "/admin/ai-keys", "/admin/telegram-bot", "/admin/security",
+  "/admin/ai-keys", "/admin/ai-probe", "/admin/telegram-bot", "/admin/security",
 ];
 
 const FINANCE = [

@@ -1102,6 +1102,71 @@ export interface VkKeyState {
   key_hint: string;
   updated_at: string | null;
 }
+/** Нейросеть в выборе замера. client_kop: цена одного замера одного клиента сверху, копейки. */
+export interface AiProbeSystem {
+  system: string;
+  title: string;
+  /** search: ответ с поиском и ссылками; model: только знания модели. */
+  kind: "search" | "model";
+  key: "ok" | "failed" | "missing";
+  /** Что вписать в «Ключи ИИ»: адрес API и поле «Модель». */
+  key_url: string;
+  key_model: string;
+  chosen: boolean;
+  client_kop: number;
+}
+export interface AiProbeClient {
+  id: string;
+  name: string;
+  site: string;
+  approved: boolean;
+  draft: boolean;
+  last_done: string | null;
+}
+/** GET /api/admin/ai-probe: платный замер нейросетей (Issue #662). Деньги в копейках. */
+export interface AiProbeState {
+  /** Режим сервера: платный замер возможен только при live. */
+  server_on: boolean;
+  /** Суперадмин включил замер. */
+  launched: boolean;
+  per_month: 1 | 2;
+  budget_short: boolean;
+  /** Клиентов с утвержденными вопросами: на них считается сумма месяца. */
+  clients: number;
+  client_cap_kop: number;
+  limit_kop: number;
+  spent_kop: number;
+  systems: AiProbeSystem[];
+  client_list: AiProbeClient[];
+}
+export interface AiProbeLaunch {
+  systems: string[];
+  per_month: 1 | 2;
+  /** Сумма с экрана: сервер включит замер, только если она равна его расчету. */
+  month_kop: number;
+}
+export interface AiPanelIssue {
+  code: string;
+  key: string | null;
+  keys: string[];
+  value: string | null;
+}
+/** Список вопросов клиента к нейросетям в админке. */
+export interface AiPanelDraft {
+  version: number;
+  questions: { key: string; kind: "general" | "branded"; text: string }[];
+  brands: string[];
+  domains: string[];
+  competitors: { label: string; names: string[]; domains: string[] }[];
+  /** Мешает утвердить. */
+  problems: AiPanelIssue[];
+  /** Замечания, утвердить можно. */
+  warnings: AiPanelIssue[];
+}
+export interface AiPanelAdmin {
+  approved: AiPanelDraft | null;
+  draft: AiPanelDraft | null;
+}
 /** Приложение Echo AI в Meta для Threads: секрет сервер не отдает. */
 export interface ThreadsAppState {
   configured: boolean;
@@ -1166,6 +1231,8 @@ export interface BankIncome {
   show_payer: boolean;
   error: string | null;
   ok_at: string | null;
+  /** Чат отключен: с какого времени приходы никуда не ушли. null: чат подключен или его еще не было. */
+  missed_since: string | null;
   /** picked: счет ведем (сообщения и «Финансы»). */
   accounts: { key: string; name: string; last4: string; error: string | null; picked: boolean }[];
   /** Только в ответе на сохранение токена: что бот прочитал за неделю. shape: вид непонятого, без значений. */
@@ -2332,6 +2399,8 @@ export interface FinAccount {
   kind: FinAccountKind;
   currency: string;
   is_active: boolean;
+  /** Последний день закрытого счета: после него выписок не ждем. null: счет открыт. */
+  closed_on: string | null;
   /** Дата начального остатка. null: остатки не считаются («нет данных»). */
   opening_date: string | null;
   opening_balance_minor: number | null;
@@ -2353,9 +2422,9 @@ export interface FinAccountInput {
   opening_balance_minor: number;
   opening_date: string | null;
 }
-export type FinAccountPatch = Partial<Omit<FinAccountInput, "currency"> & { is_active: boolean }>;
-/** Покрытие выписками: full (каждый прошедший день в выписке без ошибок), partial, none, future (период еще не начался). */
-export type CoverageState = "full" | "partial" | "none" | "future";
+export type FinAccountPatch = Partial<Omit<FinAccountInput, "currency"> & { is_active: boolean; closed_on: string | null }>;
+/** Покрытие выписками: full (каждый прошедший день в выписке без ошибок), partial, none, future (период еще не начался), closed (счет закрыт раньше периода). */
+export type CoverageState = "full" | "partial" | "none" | "future" | "closed";
 export interface FinCoverage {
   state: CoverageState;
   until: string | null;
@@ -2374,8 +2443,8 @@ export interface FinBalance {
 export interface FinOverview {
   accounts: FinAccount[];
   today: string;
-  /** closing: остаток на сегодня (часто «нет данных»); latest: на конец последнего полностью покрытого дня (end_of). */
-  balances: { id: string; closing: FinBalance; latest: FinBalance & { end_of: string | null }; last_statement: string | null; coverage: FinCoverage }[];
+  /** closing: остаток на сегодня (часто «нет данных»); latest: на конец последнего полностью покрытого дня (end_of); leftover_minor: остаток закрытого счета по операциям, null у открытого. */
+  balances: { id: string; closing: FinBalance; latest: FinBalance & { end_of: string | null }; last_statement: string | null; coverage: FinCoverage; leftover_minor: number | null }[];
   /** no_data: за месяц нет ни выписок, ни операций по валюте, суммы null. */
   month: { period: string; currencies: { currency: string; in_minor: number | null; out_minor: number | null; net_minor: number | null; uncategorized: DdsFlow; complete: boolean; no_data: boolean }[] };
   to_label: number;
@@ -2413,7 +2482,7 @@ export interface DdsCurrency {
   in_minor: number | null;
   out_minor: number | null;
   net_minor: number | null;
-  /** За период нет ни одной выписки ни по одному счету валюты и нет операций: суммы null. */
+  /** За период нет ни одной принятой выписки ни по одному счету валюты и нет операций: суммы null. */
   no_data: boolean;
   opening_minor: number | null;
   closing_minor: number | null;
@@ -2894,7 +2963,7 @@ export interface MetricDay {
 
 /**
  * Ряд источника по дням (GET /api/site/health/history, Issue #602, решение 136). У источников с периодом точка дня это
- * сумма за окно сборщика (28 дней), закончившееся в этот день, а не число одного дня. День без сбора: values = null.
+ * сумма за окно сборщика (28 дней), закончившееся в этот день, а не число одного дня. День без точки: values = null.
  */
 export interface MetricPoint {
   day: string;
@@ -3417,7 +3486,7 @@ export interface PageWatch {
 export type AiRunNote = "small_sample" | "not_done" | "limit";
 export interface AiRunRow {
   planned_for: string;
-  /** Дата замера для показа: день фактического окончания по Москве (замер мог быть создан задним числом). */
+  /** Дата замера для показа: день фактического окончания по Москве (замер мог ждать ключа или службы). */
   measured_on: string;
   status: "done" | "limit" | "failed";
   panel_version: number;
@@ -4405,6 +4474,8 @@ export interface SiteSetupValues {
   counter_code: string | null;
   verification_code: string | null;
   verification_tag: string | null;
+  /** Код подтверждения Google, если его вставляет человек (карточка Google ждет того же кода). */
+  google_tag: string | null;
 }
 /** GET /api/site/setup. null: сайт еще не указан. */
 /** Добавление сайта в Search Console за клиента (Issue #357). need: причина словом сервера, тексты в src/googleSite.ts. */
@@ -5010,6 +5081,19 @@ export interface Api {
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;
   removeVkKey(): Promise<VkKeyState>;
+  /** /api/admin/ai-probe: выбор, цена и включение платного замера нейросетей, только super_admin. */
+  getAiProbe(): Promise<AiProbeState>;
+  launchAiProbe(input: AiProbeLaunch): Promise<AiProbeState>;
+  stopAiProbe(): Promise<AiProbeState>;
+  /** /api/admin/clients/{id}/ai-panel: вопросы клиента к нейросетям (раздел «Клиенты»). */
+  getAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  startAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  dropAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  approveAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  setAiPanelQuestion(clientId: string, key: string, text: string): Promise<AiPanelAdmin>;
+  removeAiPanelQuestion(clientId: string, key: string): Promise<AiPanelAdmin>;
+  /** Названия компании; домены и конкуренты уходят прежними: сервер заменяет весь набор. */
+  setAiPanelBrands(clientId: string, brands: string[], keep: Pick<AiPanelDraft, "domains" | "competitors">): Promise<AiPanelAdmin>;
   /** /api/admin/threads-app: смотреть может раздел «Ключи ИИ», менять только super_admin. */
   getThreadsApp(): Promise<ThreadsAppState>;
   setThreadsApp(appId: string, secret: string): Promise<ThreadsAppState>;
@@ -5081,7 +5165,7 @@ export interface Api {
   listAuditLeads(q?: AuditLeadQuery): Promise<AuditLeadPage>;
   /** POST /api/admin/audit-leads/{id}/contact: контакт целиком; каждый показ пишется в журнал действий. */
   revealAuditLead(id: string, expectedLeadAt: string): Promise<LeadContact>;
-  /** Полный PDF по телефонной заявке. Не отправляет файл и не меняет статус. */
+  /** Полный PDF по заявке в работе. Не отправляет файл и не меняет статус. */
   getAuditLeadPdf(id: string, expectedLeadAt: string): Promise<Blob>;
   /** POST /api/admin/audit-leads/{id}/status: new -> in_work -> done, назад нельзя. */
   setAuditLeadStatus(id: string, status: "in_work" | "done", expectedLeadAt: string): Promise<AuditLead>;
@@ -5208,6 +5292,8 @@ export interface Api {
   createFinAccount(input: FinAccountInput): Promise<FinAccount>;
   /** POST /api/admin/finance/accounts/{id}: имя, вид, активность, начальный остаток и его дата. */
   updateFinAccount(accountId: string, patch: FinAccountPatch): Promise<FinAccount>;
+  /** POST /api/admin/finance/accounts/{id}/remove: убрать счет без номера и операций, которого в банке больше нет. */
+  removeFinAccount(accountId: string): Promise<void>;
   /** GET /api/admin/finance/categories: статьи ДДС (и неактивные). */
   listFinCategories(): Promise<FinCategory[]>;
   createFinCategory(input: FinCategoryInput): Promise<FinCategory>;

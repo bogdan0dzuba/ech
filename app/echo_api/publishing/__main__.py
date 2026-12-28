@@ -244,12 +244,14 @@ def import_cmd(argv) -> int:
 
 
 def _totals(counts, reports) -> str:
-    """Счетчики итогов и отдельно `file_removed N`: статьи, файла которых в снимке нет (снятые и отказы, Issue #619).
+    """Счетчики итогов и отдельно причины отказа: `file_removed N` (файла статьи в снимке нет, Issue #619) и
+    `brief_stale N` (статья написана по другой версии брифа).
     Формат «слово число» через запятую читает echo-ctl (content-import-ext), другие слова сюда не добавлять."""
     from .importer import NO_FILE, REMOVED
 
     removed = sum(1 for r in reports if r.path == NO_FILE and r.status in ("withdrawn", "refused"))
-    items = sorted(counts.items()) + ([(REMOVED, removed)] if removed else [])
+    stale = sum(1 for r in reports if r.status == "refused" and r.reason == "brief_stale")
+    items = sorted(counts.items()) + [(k, n) for k, n in ((REMOVED, removed), ("brief_stale", stale)) if n]
     return ", ".join("%s %d" % kv for kv in items) or "нет файлов"
 
 

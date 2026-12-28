@@ -5,6 +5,7 @@
 """
 import hashlib
 import re
+from itertools import combinations
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
@@ -327,6 +328,17 @@ def public_full_sha(text: str) -> str:
     """Полный sha256: им владелец подтверждает версию. Короткий хеш подбирается за секунды (пара текстов с равными
     12 знаками), поэтому допуск по нему недопустим."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def shas_before_channels(data: dict, domain: str | None = None) -> set[str]:
+    """Полные sha256 того же облачного брифа до того, как в него добавили часть нынешних каналов. Каналов пять, поэтому
+    вариантов не больше 31. Убранный канал сюда не входит: статья могла быть написана вместе с постом для него."""
+    try:
+        now = [c for c in normalize_channels(data.get("channels") or "").split(", ") if c]
+    except (BriefError, AttributeError):  # в базе чужое значение: строки каналов в тексте нет, сравнивать нечего
+        return set()
+    return {public_full_sha(public_text({**data, "channels": ", ".join(some)}, domain))
+            for n in range(len(now)) for some in combinations(now, n)}
 
 
 def public_sha(text: str) -> str:

@@ -38,7 +38,8 @@
   выгрузок брифа этого клиента в журнале `brief_export`; пусто, не hex или чужой бриф: `error brief_sha_missing`,
   `brief_sha_format`, `brief_mismatch`, файл не импортируется (статья по брифу клиента А в каталоге клиента Б).
   Если бриф есть в базе, новая статья, правка и возврат снятой требуют текущей одобренной и выгруженной версии брифа,
-  иначе `refused brief_stale` (код 3; каналы после причины уже начаты и не менялись). Файл в main тот же, что в базе:
+  иначе `refused brief_stale` (код 3; каналы после причины уже начаты и не менялись). Версия, после которой в бриф только
+  добавили каналы, тоже текущая (docs/CONTENT-REPO.md, раздел 2). Файл в main тот же, что в базе:
   `skipped brief_stale_unchanged`, согласование и очередь сохраняются; посты для каналов к ней принимаются. Файл другой:
   новый текст не принимается, а
   прежняя версия с не начатой публикацией снимается (как черновик), у начатой останавливается автослияние.
@@ -441,11 +442,14 @@ def _stale_brief(db, client_id, parsed: ParsedArticle, *, now: datetime) -> Impo
         return None
     # Домен тоже входит в публичный текст. Блокировки действуют до завершения транзакции файла.
     db.scalar(select(Site.id).where(Site.client_id == client_id).with_for_update(read=True))
-    current = brief.public_full_sha(brief.public_text(row.data, brief.site_domain(db, client_id)))
-    if current.startswith(parsed.brief_sha) and row.approved_sha == current:
-        exported = db.scalar(select(BriefExport.id).where(BriefExport.client_ref == str(client_id),
-                                                         BriefExport.sha == current).limit(1))
-        if exported is not None:
+    domain = brief.site_domain(db, client_id)
+    current = brief.public_full_sha(brief.public_text(row.data, domain))
+    if row.approved_sha == current:
+        # Клиент только добавил площадку: слова брифа те же, статья по прежней версии остается годной
+        same = {s for s in {current} | brief.shas_before_channels(row.data, domain) if s.startswith(parsed.brief_sha)}
+        exported = set(db.scalars(select(BriefExport.sha).where(BriefExport.client_ref == str(client_id),
+                                                                BriefExport.sha.in_(same | {current}))))
+        if current in exported and same & exported:
             return None
 
     # Снятую статью не восстанавливаем: ее вернет только версия по текущему брифу.

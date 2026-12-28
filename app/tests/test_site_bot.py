@@ -16,6 +16,7 @@ from notify_support import (
     member_update,
     post_update,
     private_msg,
+    restore_hold,
     tg_now,
     web_user,
 )
@@ -963,3 +964,13 @@ def test_again_after_a_new_vk_key_checks_at_once(linked, tg):
     assert linked.text("lead-site.ru заново") == site_bot.TEXT_STARTED % "lead-site.ru"
     linked.finish()
     assert linked.text("lead-site.ru заново") != site_bot.TEXT_STARTED % "lead-site.ru"  # ключа нет совсем: 15 минут
+
+
+def test_audit_file_waits_after_restore(linked, db, tg):
+    """Issue #1635: файл мог уйти после копии базы."""
+    linked.say("lead-site.ru")
+    restore_hold(db)
+    linked.finish()
+    assert linked.deliver() == {"restore_hold": 1} and tg.files() == [] and linked.statuses() == ["pending"]
+    restore_hold(db, None)
+    assert linked.deliver() == {"sent": 1} and len(tg.files()) == 1

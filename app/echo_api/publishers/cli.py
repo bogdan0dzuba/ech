@@ -5,7 +5,7 @@
   python -m echo_api.publishers.cli login                 (в окне браузера, вход делает человек; на сервере по решению 69, вариант А)
   python -m echo_api.publishers.cli session-info          (сколько куки в файле сессии и когда истекают; без имен и значений)
   python -m echo_api.publishers.cli build-csv статья.json out.csv
-  python -m echo_api.publishers.cli publish статья.json   (ТОЛЬКО тестовый проект: обходит лимит 2 в сутки и согласование)
+  python -m echo_api.publishers.cli publish статья.json   (ТОЛЬКО тестовый проект: обходит суточный предел и согласование)
   python -m echo_api.publishers.cli reconcile статья.json
 
 Окружение (не из репозитория): TILDA_ACCOUNT_NAME, TILDA_STORAGE_STATE, TILDA_ACCOUNT_LOCK, TILDA_HALT_FLAG, TILDA_SESSION_KEY

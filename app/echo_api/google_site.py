@@ -11,7 +11,8 @@ Console. Дальше сайт выбирается в проекте и пер�
   клиента. Подтвердивший сайт становится его владельцем в Google, поэтому чужой аккаунт допустить нельзя.
 - На сайт пишем только через плагин. Доступ дан по ссылке: нужно согласие сотрудника на запись через плагин
   (`site_setup`, install_wordpress), иначе показываем код для ручной установки. Чужое значение не заменяем.
-- Перед каждой записью (`_guard`) перечитываются аренда, подключение, адрес сайта, остановка клиента и выключатель.
+- Перед каждой записью (`_guard`) перечитываются аренда, подключение, адрес сайта, остановка клиента, выключатель и
+  запрет после восстановления базы.
 - Все три вызова Google можно повторять: исход прошлого не важен, следующий проход начинает со списка сайтов.
 - Ничего не удаляем: ни сайт в Search Console, ни владельцев. GA4 не создаем и не ставим (решения 802 и 1044).
 Журнал службы: id клиента и короткие коды, без адресов, кодов подтверждения и ответов Google."""
@@ -30,6 +31,7 @@ from echo_api import (
     connections,
     crypto,
     first_collect,
+    job_health,
     service_hold,
     shown_version,
     site_check,
@@ -40,10 +42,12 @@ from echo_api import google_oauth as go
 from echo_api import yandex_oauth as y
 from echo_api.google_api import MAX_ITEMS, TAG_RE, ApiError, gsc_exact, gsc_order, gsc_part
 from echo_api.models import AuditLog, GoogleSite, Site, SiteSetup, now
+from echo_api.publishing import restore_guard
 from echo_api.publishing.wordpress import EditError, WordPressAdapter
 from echo_api.yandex_api import host_of
 
 log = logging.getLogger("echo_api.google_site")
+passes = job_health.Passes()  # итоги проходов для `job_health`
 
 LEASE = timedelta(minutes=10)  # проход: проба до 33 с, до пяти вызовов Google по 20 с, WordPress до 100 с
 DEADLINE = timedelta(days=30)
@@ -214,6 +218,8 @@ class Refused(Exception):
 
 def check_now(db: Session, client_id, user_id) -> None:
     """«Проверить сейчас» и повторный запуск после остановки. Не чаще CHECK_INTERVAL."""
+    if restore_guard.outbound_block(db) is not None:  # прохода не будет, ждать итога нечего
+        raise Refused("restore_hold")
     row = _row(db, client_id)
     current = shown_version.of(connections.get(db, client_id, provider=connections.GOOGLE))
     # подключение другое, а запуск после него не дошел (служба перезапустилась): начинаем с нынешним, ниже
@@ -279,15 +285,18 @@ def run(client_id, deps=None) -> str:
         current = _begin(client_id, deps)
     except Exception as e:  # noqa: BLE001
         log.error("добавление сайта клиента %s: проход не начат (%s)", client_id, type(e).__name__)
+        passes.failed(e)
         return "error"
     if current is None:
         return "skipped"
     need = None
     try:
         current.work()
+        passes.fine()
         return "done"
     except Need as e:
         need = e.code
+        passes.fine()  # проход дошел до шага человека
     except Later:
         need = current.need  # прежняя причина еще в силе: сбой ее не отменяет
     except Stopped:
@@ -296,6 +305,7 @@ def run(client_id, deps=None) -> str:
     except Exception as e:  # noqa: BLE001 - один клиент не роняет остальных
         log.error("добавление сайта клиента %s: ошибка %s", client_id, type(e).__name__)
         need = current.need
+        passes.failed(e)
     try:
         current.wait(need)
     except Exception as e:  # noqa: BLE001 - база недоступна: аренда кончится сама
@@ -313,6 +323,10 @@ def _begin(client_id, deps) -> "Pass | None":
             return None
         if service_hold.is_held(db, client_id):
             row.next_at = now() + HELD_DELAY
+            db.commit()
+            return None
+        if restore_guard.outbound_block(db) is not None:  # база из копии: наружу ничего, пока не решит человек
+            row.next_at = now() + site_setup.RESTORE_DELAY
             db.commit()
             return None
         if row.deadline_at is None or row.deadline_at <= now():
@@ -362,7 +376,8 @@ class Pass:
                 .values(lease_until=func.now() + _seconds(int(LEASE.total_seconds())))).rowcount
             db.commit()
             url = db.scalar(select(Site.url).where(Site.id == self.site_id, Site.client_id == self.client_id))
-            if held != 1 or host_of(url) != self.host or service_hold.is_held(db, self.client_id):
+            if (held != 1 or host_of(url) != self.host or service_hold.is_held(db, self.client_id)
+                    or restore_guard.outbound_block(db) is not None):
                 raise Stopped()
             self._conn(db)
             self._owner(db)

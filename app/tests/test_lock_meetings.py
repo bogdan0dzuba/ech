@@ -194,7 +194,7 @@ def test_letter_about_the_plan_and_handing_the_project_to_the_team(cycle, db, mo
     sent = []
 
     def letter():
-        return client_mail._one(session_factory(), lambda *a: sent.append(a), uid, cid, datetime.now(UTC),
+        return client_mail._one(session_factory(), lambda *a, **k: sent.append(a), uid, cid, datetime.now(UTC),
                                 "https://app.example.ru")
 
     out = meet(db, letter, r"FROM notify_chat", act(db, lambda s: team_project.assign(s, s.get(AppUser, uid), cid)))

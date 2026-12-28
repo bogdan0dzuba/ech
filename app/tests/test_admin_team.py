@@ -27,7 +27,7 @@ def invitation_mailbox(monkeypatch):
     """Ни один тест команды не обращается к настоящему Postbox."""
     sent = []
 
-    def send(to, subject, body):
+    def send(to, subject, body, html=None):
         sent.append((to, subject, body))
 
     monkeypatch.setattr(mail, "send", send)
@@ -582,7 +582,7 @@ def test_owner_by_code_hash_gets_super_admin_on_existing_account_with_closed_sig
 def test_mail_only_after_commit_and_status_survives_reload(boss, db, monkeypatch):
     sent = []
 
-    def send(to, subject, body):
+    def send(to, subject, body, html=None):
         # Другая сессия видит уже зафиксированное приглашение и резерв попытки.
         with session_factory()() as other:
             grant = other.scalar(select(AccessGrant).where(AccessGrant.identity == "email:new@example.test"))
@@ -635,7 +635,7 @@ def test_existing_admin_grant_does_not_send(boss, db, gw, monkeypatch, invitatio
 def test_mail_failure_keeps_invite_and_no_retry(boss, monkeypatch, error, status):
     calls = []
 
-    def send(*args):
+    def send(*args, **parts):
         calls.append(1)
         raise error("test failure")
 
@@ -740,7 +740,7 @@ def test_mail_result_commit_failure_leaves_unknown_no_retry(boss, db, monkeypatc
     calls = []
     original_commit = Session.commit
 
-    def send(*args):
+    def send(*args, **parts):
         calls.append(1)
 
     def commit(session):

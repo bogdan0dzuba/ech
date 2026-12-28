@@ -54,7 +54,7 @@ _WP_OPEN = (
     "Откройте «Настройки», затем «Чтение».",
     "Если стоит галочка «Попросить поисковые системы не индексировать сайт», снимите ее и нажмите «Сохранить "
     "изменения».",
-    "Если галочки не было, напишите об этом здесь: разберемся сами.",
+    "Если галочки не было, напишите нам: разберемся сами.",
 )
 _TILDA_OPEN = (
     "Войдите в Тильду и откройте настройки сайта, раздел «SEO».",
@@ -64,7 +64,7 @@ _TILDA_OPEN = (
 
 
 def _forward(to: str) -> tuple[str, ...]:
-    return ("Перешлите текст ниже %s." % to, "Когда ответят, напишите здесь: дальше проверим сами.")
+    return ("Перешлите текст ниже %s." % to, "Когда ответят, напишите нам: дальше проверим сами.")
 
 
 def _build(code: str, engine: str, site: str) -> Ask | None:
@@ -94,8 +94,8 @@ def _build(code: str, engine: str, site: str) -> Ask | None:
             return Ask(code, title, why, _TILDA_OPEN)
         text = ("Здравствуйте! Файл robots.txt на сайте %s запрещает Яндексу обходить сайт. Уберите, пожалуйста, этот "
                 "запрет." % site)
-        return Ask(code, title, why, (*_WP_OPEN[:3], "Если галочки не было, перешлите текст ниже %s." % MAKER)
-                   if engine == "wordpress" else _forward(MAKER), text)
+        # и у WordPress: галочка «не индексировать» в нынешних версиях robots.txt не меняет, снять ее мало
+        return Ask(code, title, why, _forward(MAKER), text)
     if code == "domain":
         return Ask(code, "Яндекс не находит домен сайта", "Пока домен не работает, сайт не открывается ни у людей, ни "
                    "у поисковиков.",
@@ -209,7 +209,7 @@ def found(db: Session, ids: list, at: datetime | None = None) -> dict:
         or_(ClientBlog.verified_at.is_(None), ClientBlog.dns_status.is_distinct_from("ok")))))
     for cid, site in sites.items():
         name = site_name(site)
-        if "robots" in codes[cid]:  # сначала открыть сайт: у WordPress и Тильды это те же шаги, и карта появится сама
+        if "robots" in codes[cid] and site.engine == "tilda":  # шаги те же, и карта появится сама
             codes[cid].discard("sitemap")
         asks = {c: _build(c, site.engine, name) for c in codes[cid]}
         if cid in blogs and (data := access_site._dns(db, cid, {})) is not None:
@@ -232,7 +232,7 @@ def briefly(db: Session, ids: list, at: datetime | None = None) -> dict:
 
 HEAD = "Нужна ваша помощь с сайтом %s"
 INTRO = "Почти все по продвижению мы делаем сами. Здесь без вас не обойтись:"
-OUTRO = "Непонятно или некому сделать? Ответьте здесь, поможем. Больше от вас ничего не нужно."
+OUTRO = "Непонятно или некому сделать? Напишите нам, поможем. Больше от вас ничего не нужно."
 
 
 def message(site: str, asks: list[Ask]) -> tg_format.Alert:

@@ -413,7 +413,10 @@ def test_some_failing_pages_are_not_a_dead_site(db, kuhni):
 
 def test_builder_address_and_closed_site_ask_only_what_client_can_do(db, kuhni):
     trouble(db, kuhni, "DISALLOWED_IN_ROBOTS")
-    assert codes(db, kuhni) == ["robots"]  # про карту в том же сообщении были бы те же шаги
+    assert codes(db, kuhni) == ["robots", "sitemap"]
+    db.execute(update(Site).values(engine="tilda"))
+    db.commit()
+    assert codes(db, kuhni) == ["robots"]  # на Тильде про карту в том же сообщении были бы те же шаги
     db.execute(delete(WmSync))
     db.execute(update(SearchProblem).values(resolved_at=now()))
     db.execute(update(Site).values(url="https://kuhni.tilda.ws", engine="tilda"))
@@ -449,11 +452,12 @@ def test_engine_steps_and_what_builder_owner_cannot_do():
              for e in ("wordpress", "tilda", "other")}
     assert {k for k, v in built.items() if v is None} == {("slow", "tilda"), ("pages", "tilda")}
     said = {k: " ".join(v.steps) for k, v in built.items() if v}
+    assert "/wp-admin" in said["sitemap", "wordpress"]
     for code in ("sitemap", "robots"):
-        assert "/wp-admin" in said[code, "wordpress"] and "Тильду" in said[code, "tilda"]
+        assert "Тильду" in said[code, "tilda"]
         assert "Перешлите текст ниже" in said[code, "other"]
     assert "Тильду" in said["sitemap_errors", "tilda"] and "Перешлите" in said["sitemap_errors", "wordpress"]
-    assert "перешлите текст ниже" in said["robots", "wordpress"]
+    assert said["robots", "wordpress"] == said["robots", "other"]  # галочка WordPress robots.txt не меняет
 
 
 def test_neighbour_clients_do_not_mix(web, db, tg, kuhni):
@@ -549,3 +553,33 @@ def test_blog_record_is_not_asked_when_nothing_to_do(db, kuhni):
     db.commit()
     ask, = client_asks.found(db, [kuhni])[kuhni]
     assert any(x.startswith("Нужная запись: тип A") for x in ask.steps)
+
+
+def test_probe_of_the_previous_address_does_not_count(db, kuhni):
+    db.execute(delete(WmSync))
+    trouble(db, kuhni, "CONNECT_FAILED", first=now() - timedelta(hours=2))
+    db.add(SiteProbe(client_id=kuhni, host="staryj.example", result={"status": "ok"}, result_at=now()))
+    db.commit()
+    assert codes(db, kuhni) == ["unavailable"]
+
+
+def test_project_handed_over_during_sending_is_not_written_to(web, db, tg, kuhni, monkeypatch):
+    """Право проверено маршрутом, а до отправки проект передали: решает проверка под замком."""
+    chat = group(db, kuhni)
+    version = web.get(url(kuhni)).json()["version"]
+    db.execute(delete(Membership).where(Membership.client_id == kuhni))
+    db.commit()
+    monkeypatch.setattr("echo_api.client_asks_routes._owns", lambda *_: True)
+    assert send(web, kuhni, chat, version=version).status_code == 404 and tg.sent() == []
+
+
+def test_group_without_digest_choice_gets_the_ask_but_not_after_stop(web, db, tg, kuhni):
+    """Решение 51 о рассылках: разовую просьбу разрешает само нажатие владельца, а /stop держит и ее."""
+    chat = group(db, kuhni, kinds=[])
+    db.execute(update(NotifyChat).values(consent_at=None))
+    db.commit()
+    assert send(web, kuhni, chat).json() == {"result": "sent"}
+    db.execute(update(NotifyChat).values(status="stopped"))
+    db.execute(delete(AuditLog))
+    db.commit()
+    assert send(web, kuhni, chat).json() == {"error": "chat_stopped"} and len(tg.sent()) == 1

@@ -392,6 +392,79 @@ def test_changed_brief_and_new_set_need_no_buttons(auto, db, tmp_path):
     assert "# plan_sha=" + versions(db, cid)[-1].plan_sha in item["files"]["plan.tsv"]
 
 
+def test_changed_brief_with_articles_in_stock_is_not_a_stop(auto, db):
+    """Echo AI 28.12: бриф сменили, набор по нему загружен, но написанных статей хватает. План соберется сам, когда запас
+    сократится, а до этого система не говорит, что работа стоит (иначе через сутки команде уходит ложная тревога)."""
+    cid, row = auto
+    write(db, cid, planned(row), published=False)
+    brief = db.get(Brief, cid)
+    brief.data = {**brief.data, "company": "Мебель Плюс и партнеры"}
+    db.commit()
+    db.expire_all()
+    brief = db.get(Brief, cid)
+    brief.approved_sha, brief.approved_at = svc.cloud_brief_sha(db, cid), PAST
+    ts = svc.topic_set_of(db, cid, svc.site_of(db, cid))
+    old_sha, ts.brief_sha = ts.brief_sha, svc.cloud_brief_sha(db, cid)
+    db.commit()
+    assert svc.approved_plan(db, cid)["reason"] == "brief_changed"
+
+    def work():
+        db.expire_all()
+        return client_progress.build(db, db.get(Client, cid))
+
+    assert tick(db) == 0
+    assert {step(db, cid, k)["done"] for k in ("review", "plan", "ymyl")} == {True}
+    assert step(db, cid, "plan")["code"] == "postponed" and "сократится" in step(db, cid, "plan")["text"]
+    out = work()
+    assert not {"strategy", "plan", "handoff"} & set(out["blockers"]) and out["codes"]["plan"] == "postponed"
+    # набора по новому брифу нет: это настоящая остановка
+    ts = svc.topic_set_of(db, cid, svc.site_of(db, cid))
+    new_sha, ts.brief_sha = ts.brief_sha, old_sha
+    db.commit()
+    assert "strategy" in work()["blockers"] and step(db, cid, "plan")["code"] == "brief_changed"
+    svc.topic_set_of(db, cid, svc.site_of(db, cid)).brief_sha = new_sha
+    db.commit()
+    # без потолка план не соберется и после выхода статей: обещать его нельзя
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(service_package, "month_cap", lambda *a: (None, None))
+        assert strategy_next.postponed(db, cid) is False
+    # запас сократился: план собирается и согласуется без человека
+    for art in db.scalars(select(Article).where(Article.client_id == cid)).all()[1:]:
+        art.withdrawn_at = PAST
+    db.commit()
+    assert tick(db) == 1 and current(db, cid) == ("ok", 2)
+    assert step(db, cid, "plan")["code"] == "ok"
+
+
+def test_topic_nobody_writes_does_not_hold_the_next_plan(auto, db, monkeypatch):
+    """При потолке 3 одна ненаписанная тема это 10 дней работы. Тему, которая не вышла за две недели (три отказа автору,
+    нет специалиста), новый план больше не ждет."""
+    cid, row = auto
+    old = planned(row)
+
+    def age(plan, article):
+        at = datetime.now(UTC)
+        versions(db, cid)[0].approved_at = at - timedelta(days=plan)
+        for art in db.scalars(select(Article).where(Article.client_id == cid)):
+            art.created_at = at - timedelta(days=article)
+        db.commit()
+        db.expire_all()
+
+    age(15, 0)
+    assert tick(db) == 0  # ни одной статьи: план не пишут целиком, дело не в теме
+    write(db, cid, old[:2])
+    age(15, 15)
+    with monkeypatch.context() as m:
+        m.setattr(strategy_next.page_watch_gate, "blocked", lambda *a: True)
+        assert strategy_next.stock(db, cid).unwritten == 1  # новые статьи стоят по индексу
+    for fresh_plan_or_article in ((13, 15), (15, 13)):  # план новый или его еще пишут
+        age(*fresh_plan_or_article)
+        assert tick(db) == 0
+    age(15, 15)
+    assert tick(db) == 1 and current(db, cid) == ("ok", 2)
+    assert set(QUERIES) - set(old) <= set(planned(versions(db, cid)[-1]))
+
+
 def test_first_plan_from_manual_set_needs_no_button(auto, db):
     """Набор есть, а версии нет (набор вставил админ или при доставке не было списка страниц)."""
     cid, row = auto

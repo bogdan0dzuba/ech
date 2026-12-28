@@ -7,6 +7,7 @@
 `due` это проверка условий (без блокировки, чтобы не считать стратегию на каждом проходе, и второй раз под блокировкой
 сайта внутри `strategy_service.build`), `accept` проверяет готовый расчет, `approve_ready` согласует готовый план,
 `run` делает оба шага. Повтор второй версии не создает: актуальный несогласованный план `due` не пересобирает."""
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from sqlalchemy import func, select
@@ -14,10 +15,10 @@ from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
-from echo_api import service_hold, service_package
+from echo_api import page_watch_gate, service_hold, service_package
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
-from echo_api.models import Article, Publication, Site, Strategy, StrategyTopicSet
+from echo_api.models import Article, Publication, Site, Strategy, StrategyTopicSet, now
 
 # Запас работы, при котором пора готовить следующий план. Ненаписанных тем осталось не больше чем на неделю, а вместе с
 # написанными, но еще не вышедшими статьями не больше чем на две: неделя на согласование (если планы согласует клиент)
@@ -69,21 +70,60 @@ def _outdated(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet) -> b
     return svc.auto_approves(db, row.client_id) or (row.built_by is None and "vetoes_changed" not in why)
 
 
-def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> tuple[frozenset | None, str | None]:
-    """Пора ли собирать следующий план: (ключи тем действующего плана, None), новый план обязан принести хотя бы одну
-    тему сверх них. (None, None): план есть. (None, код WHY): план нужен, но собрать его не из чего."""
-    row = svc.latest(db, client_id, site)
-    if row is not None and row.approved_sha is None and not _outdated(db, row, site, ts):
-        return None, None  # план ждет согласования
-    cap = service_package.month_cap(db, client_id)[0]
+class Stock(NamedTuple):
+    known: frozenset  # ключи тем действующего плана
+    unwritten: int  # темы плана, статьи по которым еще ждем
+    enough: bool  # работы хватает: следующий план пока не нужен
+
+
+def _leftover(db: Session, client_id, plan: dict, skipped: list) -> bool:
+    """Остаток плана, который уже не напишут: часть статей есть, а новых у клиента нет AHEAD_DAYS (автору трижды
+    отказали, нет специалиста). Без этого при малом потолке одна такая тема держала бы следующий план всегда. Пока
+    новые статьи стоят по индексу (page_watch_gate), их не пишут по другой причине: это не остаток."""
+    if not any(s["kind"] == "written" for s in skipped):
+        return False
+    at = now()
+    last = db.scalar(select(func.max(Article.created_at)).where(Article.client_id == client_id))
+    moved = max(datetime.fromisoformat(plan["approved_at"]), last)
+    return at - moved >= timedelta(days=AHEAD_DAYS) and not page_watch_gate.blocked(db, client_id, at)
+
+
+def stock(db: Session, client_id) -> Stock:
+    cap = service_package.month_cap(db, client_id)[0] or 0
     plan = svc.approved_plan(db, client_id)
     known, unwritten = frozenset(), 0  # плана не было или он по прежнему брифу или адресу: его никто уже не пишет
     if plan["status"] == "ok":
-        known, unwritten = frozenset(t["key"] for t in plan["topics"]), len(gen.rows_of(db, client_id, plan["topics"])[0])
+        known = frozenset(t["key"] for t in plan["topics"])
+        rows, skipped = gen.rows_of(db, client_id, [t for t in plan["topics"] if t["decision"] == "new"])
+        unwritten = 0 if rows and _leftover(db, client_id, plan, skipped) else len(rows)
     ahead = unwritten + _waiting_articles(db, client_id)
-    if unwritten * MONTH_DAYS > (cap or 0) * UNWRITTEN_DAYS or ahead * MONTH_DAYS > (cap or 0) * AHEAD_DAYS:
-        return None, None  # работы хватает; без потолка следующий план не нужен, пока осталась хоть какая-то
-    if service_hold.service_hold(db, client_id) is not None or not cap:
+    # без потолка следующий план не нужен, пока осталась хоть какая-то работа
+    return Stock(known, unwritten, unwritten * MONTH_DAYS > cap * UNWRITTEN_DAYS or ahead * MONTH_DAYS > cap * AHEAD_DAYS)
+
+
+def _waits_approval(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> bool:
+    row = svc.latest(db, client_id, site)
+    return row is not None and row.approved_sha is None and not _outdated(db, row, site, ts)
+
+
+def postponed(db: Session, client_id) -> bool:
+    """Действующего плана нет (сменились бриф или адрес), но написанных статей хватает: новый план соберем, когда запас
+    сократится. Это обычное ожидание, а не остановка."""
+    site = svc.site_of(db, client_id)
+    return (site is not None and bool(service_package.month_cap(db, client_id)[0])
+            and not _waits_approval(db, client_id, site, svc.topic_set_of(db, client_id, site))
+            and stock(db, client_id).enough)
+
+
+def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> tuple[frozenset | None, str | None]:
+    """Пора ли собирать следующий план: (ключи тем действующего плана, None), новый план обязан принести хотя бы одну
+    тему сверх них. (None, None): план есть. (None, код WHY): план нужен, но собрать его не из чего."""
+    if _waits_approval(db, client_id, site, ts):
+        return None, None
+    known, unwritten, enough = stock(db, client_id)
+    if enough:
+        return None, None
+    if service_hold.service_hold(db, client_id) is not None or not service_package.month_cap(db, client_id)[0]:
         return None, "limit"
     if ts is None or ts.site_url != site.url:
         return None, "topics"

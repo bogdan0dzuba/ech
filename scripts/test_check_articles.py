@@ -1192,6 +1192,13 @@ class TemplateAndCliches(Base):
                      "<% if %>", "сумма ${x", "{% if"):
             with self.subTest(body=body):
                 self.assertEqual(self._codes(body), ["template-text"])
+        found = []
+        for body in ("Поле {{ name }}", "Заголовок {.c}"):
+            r = Repo(self)
+            r.art(body=GOOD_BODY + "\n" + body)
+            found += [f.message for f in ca.run(r.content, None, TODAY) if f.code == "template-text"]
+        self.assertIn("«{{»", found[0])
+        self.assertIn("{...}", found[1])
         self.assertEqual(self._codes(description="Шаблон {{ x"), ["template-text"])
 
     def test_harmless_braces(self):
@@ -1215,9 +1222,9 @@ class TemplateAndCliches(Base):
             self.assertEqual(ns["_attr_list"](text), ca.attr_list(text), repr(text))
 
     def test_cliches_warn_once_and_plain_text_does_not(self):
-        self.assertEqual(self._codes("В современном мире важно понимать спрос. Стоит отметить и сроки."), ["cliche"])
+        self.assertEqual(self._codes("В современном мире важно понимать, что спрос меняется. Это ключ к успеху."), ["cliche"])
         self.assertEqual(self._codes("Это не просто сайт, а витрина."), ["cliche"])
-        self.assertEqual(self._codes("Важно измерить спрос. Инструмент показывает сроки. Новый уровень цен. Итог запишите."), [])
+        self.assertEqual(self._codes("Важно помнить пароль. Стоит отметить дату галочкой. Инструмент показывает сроки. Новый уровень цен. Итог запишите."), [])
 
 
 class ChangedFilesGit(unittest.TestCase):

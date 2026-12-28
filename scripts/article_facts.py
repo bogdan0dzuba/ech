@@ -6,7 +6,11 @@
 
 - опора `бриф`: цитата опоры дословно стоит в brief-public.md, дата «-»;
 - опора `https://...`: страница справки, цитата опоры это найденные слова, дата ДД.ММ.ГГГГ;
-- опора `совет`: фраза только говорит, что сделать или посмотреть, о работе сервиса ничего не утверждает; дальше «-».
+- опора `совет`: предложение только говорит, что сделать или посмотреть; `название`: сервис лишь назван (пример, перечень,
+  общее слово вроде «метрики»). О работе сервиса и о компании такое предложение ничего не утверждает. Цитата это предложение
+  целиком, дальше «-».
+
+Строка таблицы закрывает одно предложение.
 
     python3 -E -s article_facts.py --article <файл статьи> --brief <brief-public.md> --facts <тема>.tsv
 
@@ -33,6 +37,9 @@ DATE = re.compile(r"(\d{2})\.(\d{2})\.(20\d{2})")
 SOURCES = re.compile(r"^##\s+Источники\b", re.IGNORECASE)
 
 
+PLAIN = {"совет", "название"}
+
+
 def norm(text: str) -> str:
     """Сравнение без разметки, регистра, вида кавычек, тире и пробелов."""
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
@@ -46,8 +53,9 @@ def company(brief: str) -> re.Pattern | None:
     тогда опору требуют только сервисы. Регистр важен: «Лида» это компания, «лида» это заявка."""
     m = re.search(r"^##\s+Компания\s*\n+(.+)", brief, re.MULTILINE)
     head = m.group(1)[:80] if m else ""
-    m = (re.search(r"[«\"]([^»\"]{3,40})[»\"]", head) or re.match(r"\W*([A-Z][\w.-]*(?: [A-Z][\w.-]*)*)", head)
-         or re.match(r"\W*(?!Наш|Мы|Компани|Сервис|Студи|Это)([А-Я][а-я-]{2,})(?=\s*[,(—–-])", head))
+    m = (re.search(r"[«\"]([A-ZА-Я][^»\"]{2,40})[»\"]", head)
+         or re.match(r"\W*([A-Z][A-Za-z0-9.&]*(?: [A-Z][A-Za-z0-9.&]*)*)(?![\w-])", head)
+         or re.match(r"\W*(?!Наш|Мы|Компани|Сервис|Студи|Это)([А-Я][а-я-]{2,})(?=[\s*_]*[,:(—–-])", head))
     if not m:
         return None
     word = m.group(1)
@@ -78,15 +86,22 @@ def sentences(article: str) -> list:
     return out
 
 
+def clean_url(url: str) -> str:
+    """Адрес без знаков препинания после него и без скобки разметки, которая его закрывает."""
+    while url and (url[-1] in ".,;" or (url[-1] == ")" and url.count(")") > url.count("("))):
+        url = url[:-1]
+    return url
+
+
 def source_urls(article: str) -> set:
     tail = re.split(r"^##\s+Источники\b.*$", article, maxsplit=1, flags=re.MULTILINE | re.IGNORECASE)
-    return set(re.findall(r"https://[^\s)>\]]+", tail[1])) if len(tail) == 2 else set()
+    return {clean_url(u) for u in re.findall(r"https://[^\s<>\]]+", tail[1])} if len(tail) == 2 else set()
 
 
 def check(article: str, brief: str, facts: str, today: dt.date) -> tuple[list, list]:
     """(замечания, опоры). Опора: (номер строки статьи, текст для описания PR)."""
-    bad, rows, quotes, used = [], [], [], set()
-    text = sentences(article)
+    bad, rows, covered, used = [], [], set(), set()
+    text = [(n, s, norm(s)) for n, s in sentences(article)]
     brief_lines = [norm(x) for x in brief.splitlines()]
     listed = source_urls(article)
     for n, line in enumerate(facts.splitlines(), 1):
@@ -97,18 +112,22 @@ def check(article: str, brief: str, facts: str, today: dt.date) -> tuple[list, l
             bad.append(f"bad_row: строка {n} таблицы, нужно 4 колонки через табуляцию")
             continue
         quote, kind, support, date = norm(cells[0]), cells[1], norm(cells[2]), cells[3]
-        at = next((ln for ln, s in text if quote in norm(s)), None)
-        if len(quote.split()) < MIN_WORDS or at is None:
-            bad.append(f"quote_missing: строка {n} таблицы, такой фразы в одном предложении статьи нет")
+        whole = [i for i, (_n, _s, x) in enumerate(text) if quote and quote == x]
+        found = whole if kind in PLAIN else whole or [i for i, (_n, _s, x) in enumerate(text)
+                                                      if len(quote.split()) >= MIN_WORDS and quote in x]
+        if not found:
+            bad.append(f"quote_missing: строка {n} таблицы, " + ("нужно предложение статьи целиком" if kind in PLAIN else
+                       f"нет предложения статьи с такой цитатой (от {MIN_WORDS} слов или предложение целиком)"))
             continue
-        if kind == "совет":
-            shown = "совет"
+        at = next((i for i in found if i not in covered), found[0])  # одинаковые предложения закрываются по очереди
+        if kind in PLAIN:
+            shown = kind
         elif kind == "бриф":
-            found = next((i for i, x in enumerate(brief_lines, 1) if support in x), None)
-            if len(support.split()) < MIN_WORDS or found is None:
+            line_no = next((i for i, x in enumerate(brief_lines, 1) if support in x), None)
+            if len(support.split()) < MIN_WORDS or line_no is None:
                 bad.append(f"brief_missing: строка {n} таблицы, таких слов в брифе нет")
                 continue
-            shown = f"бриф, строка {found}"
+            shown = f"бриф, строка {line_no}"
         elif re.fullmatch(r"https://[^\s<>|]+", kind):
             m = DATE.fullmatch(date)
             try:
@@ -121,27 +140,27 @@ def check(article: str, brief: str, facts: str, today: dt.date) -> tuple[list, l
             if len(support.split()) < MIN_WORDS:
                 bad.append(f"no_support: строка {n} таблицы, нет слов справки, которые подтверждают фразу")
                 continue
-            used.add(kind)
-            shown = f"{kind} ({date})" + ("" if kind in listed else ", нет в «Источниках»")
+            url = clean_url(kind)
+            used.add(url)
+            shown = f"{url} ({date})" + ("" if url in listed else ", нет в «Источниках»")
         else:
-            bad.append(f"bad_support: строка {n} таблицы, опора это «бриф», «совет» или https-адрес")
+            bad.append(f"bad_support: строка {n} таблицы, опора это «бриф», «совет», «название» или https-адрес")
             continue
-        quotes.append(quote)
-        rows.append((at, shown))
+        covered.add(at)
+        rows.append((text[at][0], shown))
     brand = company(brief)
-    for n, s in text:
-        if (SERVICES.search(s) or (brand and brand.search(s))) and not any(q in norm(s) for q in quotes):
+    for i, (n, s, _x) in enumerate(text):
+        if i not in covered and (SERVICES.search(s) or (brand and brand.search(s))):
             bad.append(f"uncovered: строка {n} статьи, предложение о сервисе или компании без опоры")
     bad += [f"source_unused: {url} есть в «Источниках», а какую фразу подтверждает, не показано" for url in sorted(listed - used)]
     return bad, sorted(rows)
 
 
 def summary(rows: list) -> str:
-    """Строка для описания PR: опоры по номерам строк, советы одним списком."""
-    tips = sorted({n for n, shown in rows if shown == "совет"})
-    parts = [f"{n}: {shown}" for n, shown in dict.fromkeys(rows) if shown != "совет"]
-    if tips:
-        parts.append("только совет: " + ", ".join(map(str, tips)))
+    """Строка для описания PR: опоры по номерам строк, советы и названия одним списком."""
+    parts = [f"{n}: {shown}" for n, shown in dict.fromkeys(rows) if shown not in PLAIN]
+    if plain := sorted({n for n, shown in rows if shown in PLAIN}):
+        parts.append("без утверждений (совет, название): " + ", ".join(map(str, plain)))
     return "Опоры (строка статьи: источник). " + ("; ".join(parts) or "утверждений о сервисах и компании нет") + "."
 
 
@@ -151,7 +170,10 @@ def main(argv=None) -> int:
         ap.add_argument(name, type=Path, required=True)
     a = ap.parse_args(argv)
     today = (dt.datetime.now(dt.UTC) + dt.timedelta(hours=3)).date()
-    bad, rows = check(*(p.read_text(encoding="utf-8") for p in (a.article, a.brief, a.facts)), today)
+    article, brief, facts = (p.read_text(encoding="utf-8") for p in (a.article, a.brief, a.facts))
+    bad, rows = check(article, brief, facts, today)
+    if company(brief) is None:
+        print("Название компании в брифе не распознано: предложения о ней найдите и добавьте в таблицу сами")
     print("\n".join(bad) if bad else summary(rows))
     return 1 if bad else 0
 

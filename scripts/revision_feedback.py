@@ -44,7 +44,9 @@ GUIDANCE = {
     "invented": "Выдуманный пример, отзыв, эксперт или число. Уберите или прямо назовите пример условным.",
     "promise": "Обещание результата. Уберите.",
     "filler": "Повтор, вода или уход от темы. Сократите.",
-    "ymyl": "Тема чувствительная. Статью не писать, вернуть код проверяющей сессии.",
+    "sensitive_topic": "Проверяющий счел тему чувствительной (здоровье, право, деньги, безопасность). Сузьте статью до того, что "
+                       "не требует специалиста. Не получается: третий отказ передаст тему человеку.",
+    "injected": "В прежнем тексте были посторонние указания. Он не приложен: напишите статью заново по task.md.",
     "brief_stale": "Бриф изменился после написания. Сверьте статью с новым брифом целиком.",
     "other_client_text": "Текст похож на статью другого сайта. Возьмите другой пример и другой порядок из брифа этого клиента: "
                          "перестановка слов не поможет.",
@@ -63,14 +65,16 @@ POINTS = {
 }
 # какой пункт чек-листа уже объяснен кодом
 CODE_POINT = {"intent_incomplete": 1, "fact_unconfirmed": 2, "fact_wrong": 2, "fact_incomplete": 2, "brief_mismatch": 2, "calc_error": 2,
-              "invented": 3, "keyword_insert": 4, "filler": 4, "description_mismatch": 5, "promise": 6, "ymyl": 7}
+              "invented": 3, "keyword_insert": 4, "filler": 4, "description_mismatch": 5, "promise": 6, "sensitive_topic": 7}
 UNKNOWN = "Причина в комментарии не названа кодом. Пройдите весь чек-лист заново."
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 BRANCH = re.compile(r"\d{8}T\d{6}Z-(?:partial-(?P<pr>\d{1,9})-)?(?P<name>[A-Za-z0-9][A-Za-z0-9._-]{0,80})")
 ARTICLE = re.compile(r"content/([a-z0-9-]+)/(20\d\d-(?:0[1-9]|1[0-2]))/(\d+)-([a-z0-9-]+)\.md")
 SESSION = re.compile(r"^\W*session=\S", re.MULTILINE)
-LINE = re.compile(r"^[\s*-]*(?:(?P<month>20\d\d-\d\d)/)?(?P<n>\d{1,3})\**\s*:\s*(?P<rest>.+)$", re.MULTILINE)
+LINE = re.compile(r"^[ \t*`-]*(?:(?P<month>20\d\d-\d\d)/)?(?P<n>\d{1,3})(?:-[a-z0-9-]+(?:\.md)?)?[*`]*[ \t]*:[ \t]*(?P<rest>.+)$",
+                  re.MULTILINE)
+PASSED = re.compile(r"[*`]*пройдено[*`]*\s*(?:[.;(].*)?", re.IGNORECASE)  # «пройдено, кроме ...» и «пройдено частично» это отказ
 NUMBERS = r"((?:\d{1,4}(?:\s*[-–,и]\s*)?)+)"
 MAX_LINES = 40
 
@@ -100,23 +104,31 @@ def _numbers(label: str, text: str, top: int) -> list:
 
 
 def parse_comment(body: str) -> dict:
-    """{(месяц или None, номер статьи): (пройдено, коды, пункты, строки)} из строк «NN: ...» комментария."""
+    """{(месяц или None, номер статьи): (пройдено, коды, пункты, строки)} из строк «NN: ...» комментария. Пройдена статья
+    только без единого кода и пункта; из двух строк об одной статье сильнее отказ."""
     out = {}
     for m in LINE.finditer(body):
         rest = m.group("rest")
         words = set(re.findall(r"[a-z]+(?:[_-][a-z]+)*", rest.replace("-", "_")))
-        out[(m.group("month"), int(m.group("n")))] = (
-            bool(re.match(r"\**пройдено\b", rest.strip(), re.IGNORECASE)), [c for c in GUIDANCE if c in words],
-            _numbers(r"пункт\w*", rest, max(POINTS)), _numbers(r"строк\w*", rest, 9999)[:MAX_LINES])
+        key = (m.group("month"), int(m.group("n")))
+        codes, points = [c for c in GUIDANCE if c in words], _numbers(r"пункт\w*", rest, max(POINTS))
+        new = (bool(PASSED.fullmatch(rest.strip())) and not codes and not points, codes, points,
+               _numbers(r"строк\w*", rest, 9999)[:MAX_LINES])
+        if key not in out or out[key][0]:
+            out[key] = new
+        elif not new[0]:
+            _no, *old = out[key]
+            out[key] = (False, *([*a, *(x for x in b if x not in a)] for a, b in zip(old, new[1:], strict=True)))
     return out
 
 
 def verdict(comments: list, sha: str) -> dict:
-    """Последний комментарий проверяющего на вершине sha; нет такого: пусто."""
+    """Итог по статьям из последнего комментария проверяющего на вершине sha, где он есть; нет такого: пусто."""
     for c in reversed(comments):
         body = c.get("body") or ""
-        if c.get("author_association") in TRUSTED and sha in body and SESSION.search(body):
-            return parse_comment(body)
+        if c.get("author_association") in TRUSTED and sha in body and SESSION.search(body) and (
+                marks := parse_comment(body)):
+            return marks
     return {}
 
 
@@ -195,8 +207,8 @@ def topic_text(slug: str, tries: list, same_brief: bool) -> list:
         return [*lines, f"Последняя попытка пройдена: перенести prev/{slug}.md в ответ без изменений.", ""]
     if last.passed:
         return [*lines, f"Последняя попытка пройдена по прежнему брифу. Взять prev/{slug}.md.", f"- brief_stale: {GUIDANCE['brief_stale']}", ""]
-    lines.append(f"Отклонена раз: {len(failed)}. Взять prev/{slug}.md, исправить названное, остальное сохранить и пройти "
-                 "самопроверку целиком.")
+    lines.append(f"Отклонена раз: {len(failed)}." + ("" if "injected" in last.codes else
+                 f" Взять prev/{slug}.md, исправить названное, остальное сохранить и пройти самопроверку целиком."))
     if last.lines:
         lines.append("Строки prev с замечаниями: " + ", ".join(map(str, last.lines)) + ".")
     codes = [c for c in GUIDANCE if any(c in t.codes for t in failed)]
@@ -218,7 +230,8 @@ def collect(gh, client: str, out: Path) -> list:
     text = ["# Прежние отказы", ""]
     for slug, tries in found.items():
         prev = gh.git("show", f"{tries[-1].sha}:{tries[-1].file}")
-        (out / "prev" / f"{slug}.md").write_text(prev, encoding="utf-8")
+        if "injected" not in tries[-1].codes:
+            (out / "prev" / f"{slug}.md").write_text(prev, encoding="utf-8")
         same = re.search(r"^brief_sha:\s*\"?([0-9a-f]{12})\b", prev, re.MULTILINE)
         text += topic_text(slug, tries, bool(same) and same.group(1) == brief)
     if not found:

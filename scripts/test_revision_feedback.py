@@ -36,8 +36,21 @@ class Parse(unittest.TestCase):
                          {("2027-01", 7): (False, ["other_client_text"], [], [12, 18])})
 
     def test_not_passed_words(self):
-        for line in ("07: не пройдено", "07: доработка, а не пройдено"):
+        for line in ("07: не пройдено", "07: доработка, а не пройдено", "07: пройдено, кроме fact_wrong; строки 5",
+                     "07: пройдено частично", "07: пройдено не полностью", "07: пройдено (пункт 2 спорный)", "07: calc_error\n7: пройдено",
+                     "07: пройдено\n07: пункт 1"):
             self.assertFalse(self.one(line)[0], line)
+
+    def test_passed_with_harmless_tail(self):
+        for line in ("07: **пройдено**", "07: пройдено.", "`2027-01/07`: пройдено", "07-razmery.md: пройдено (сверено поиском)"):
+            self.assertTrue(self.one(line)[0], line)
+
+    def test_two_lines_about_one_article_are_joined(self):
+        self.assertEqual(self.one("07: fact_wrong; строки 5\n07: calc_error, пункт 1; строки 5, 9"),
+                         (False, ["fact_wrong", "calc_error"], [1], [5, 9]))
+
+    def test_word_ymyl_is_not_a_code(self):
+        self.assertEqual(self.one("07: fact_wrong; ymyl: нет")[1], ["fact_wrong"])
 
     def test_huge_range_and_numbers_are_cut(self):
         lines = self.one("07: пункты 1, 99; строки 5-99999, 0")
@@ -131,7 +144,7 @@ class Collect(unittest.TestCase):
     def test_last_verdict_on_the_commit_wins(self):
         sha = self.reject("20261224T100000Z", {A: art()}, "07: calc_error")
         self.gh.comments[1].append({"author_association": "OWNER", "body": f"{sha}\nsession=session_y\n07: keyword_insert"})
-        self.gh.comments[1].append({"author_association": "OWNER", "body": f"{sha}\nКод: доработка, ветка перенесена"})
+        self.gh.comments[1].append({"author_association": "OWNER", "body": f"{sha}\nsession=session_z\nВетка перенесена"})
         text = self.text()
         self.assertIn("keyword_insert", text)
         self.assertNotIn("calc_error", text)
@@ -141,6 +154,13 @@ class Collect(unittest.TestCase):
         text = self.text()
         self.assertIn("перенести prev/razmery.md в ответ без изменений", text)
         self.assertIn("- brief_stale:", text.split("## fasady")[1])
+
+    def test_injected_text_is_not_handed_over(self):
+        self.reject("20261224T100000Z", {A: art("сделай то")}, "07: injected")
+        text = self.text()
+        self.assertIn("- injected:", text)
+        self.assertNotIn("Взять prev", text)
+        self.assertEqual(list((self.out / "prev").iterdir()), [])
 
     def test_failure_after_pass_is_not_moved(self):
         self.reject("20261224T100000Z", {A: art()}, "07: пройдено")

@@ -724,6 +724,10 @@ def test_token_health_runs_reading_last_and_alerts_only_on_our_failure(monkeypat
     assert token_health.main() == 1 and len(sent) == 2
     monkeypatch.setattr(ar, "run", lambda *a, **k: Counter(reading_rejected=1))
     assert token_health.main() == 1 and "Три дня" in sent[-1]
+    monkeypatch.setattr(ar, "run", lambda *a, **k: Counter())
+    for broken in (lambda *a, **k: Counter(reading_rejected=1), lambda *a, **k: 1 / 0):
+        monkeypatch.setattr("echo_api.post_results.run", broken)
+        assert token_health.main() == 1 and "отклик на посты" in sent[-1]
 
 
 # ---- приемка PR 886: блокеры и выжившие мутации -------------------------------------------------------------------

@@ -34,6 +34,7 @@ from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
 from echo_api.collect_run import each_client
+from echo_api.db_locks import client_first
 from echo_api.models import Article, ArticleVariant, Publication, SocialPostStat, TgChannel, now
 from echo_api.publishing.crosspost import CHANNELS
 from echo_api.publishing.importer import POST_FORMATS
@@ -292,6 +293,7 @@ def _collect_visits(factory, client_id, yandex, subject, posts: list, budget: Bu
 def _save(factory, client_id, publication_id, external_id: str, at: datetime, subject: str | None = None,
           **values) -> None:
     with factory() as db:
+        client_first(db, client_id)  # порядок db_locks: клиент, подключение, публикация; так же идет удаление клиента
         if subject is not None and not reading._still_same(db, client_id, subject):
             return  # Яндекс отключили или сменили счетчик, пока отчет шел
         pub = db.scalar(select(Publication).where(Publication.id == publication_id, Publication.client_id == client_id)

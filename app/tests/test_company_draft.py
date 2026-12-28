@@ -155,6 +155,19 @@ def test_diff_add_replace_remove_and_never_remove_client_or_brief():
     assert not any(c["new_text"] == "Чистка воздуховодов" for c in got)
 
 
+def test_full_list_of_answers_is_no_reason_to_remove_one():
+    """Правило берет до восьми вопросов: девятый мог остаться на сайте, просто не вошел."""
+    names = ("монтаж", "доставка", "замер", "сборка", "ремонт", "склад", "краска", "дерево", "стекло")
+
+    def answers(some):
+        return [{**fact("facts", "Быстро ли %s? Мы успеем за 9 дней" % n, path="/faq"), "rule": "faq_answer"}
+                for n in some]
+
+    data = confirmed(cd.build(answers(names[1:]), {}, None, {}, version=1, host="h"))
+    assert [c["action"] for c in cd.diff(data, answers(names[:8]), {"/faq"})] == ["add"]
+    assert [c["action"] for c in cd.diff(data, answers(names[:7]), {"/faq"})] == ["add", "remove", "remove"]
+
+
 def test_diff_skips_text_already_in_old_brief():
     data = cd.build([], {"services": "Монтаж приточной вентиляции, обслуживание"}, None, {}, version=1, host="h")
     got = cd.diff(data, [fact("services", "Монтаж приточной вентиляции")], {"/"})

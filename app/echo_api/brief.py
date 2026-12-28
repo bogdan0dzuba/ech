@@ -80,6 +80,13 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 CHANNELS = ("tg", "max", "vk", "ok", "dzen")
 
 
+OWN_FACTS = ("experience", "facts")  # сведения, из которых статья ценнее чужих (docs/CONTENT-QUALITY.md, раздел 3)
+
+
+def has_own_facts(data: dict | None) -> bool:
+    return any(str((data or {}).get(k) or "").strip() for k in OWN_FACTS)
+
+
 def normalize_channels(value: str) -> str:
     """Коды через запятую или пробел в каноническую строку «tg, vk». Пусто и одни «site» дают пустую строку (только
     сайт). Незнакомый код (в том числе похожий знак другого алфавита) это bad_value, а не молчаливая потеря."""

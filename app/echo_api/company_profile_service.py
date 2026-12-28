@@ -145,12 +145,16 @@ def needs_run(db: Session, client_id, site: Site | None) -> bool:
 
 def _rules_grew(db: Session, client_id, run: CompanyProfileRun | None) -> bool:
     """Прежние правила не нашли на сайте обязательное, а с тех пор вышли новые: один повтор на версию правил. Готовый
-    или уже подтвержденный человеком черновик ради новой версии не пересобираем (решение 1184, п. 1)."""
+    черновик ради новой версии не пересобираем (решение 1184, п. 1). Подтвержденный тоже, но без опыта и фактов сайт
+    перечитываем: придут только предложения, а статьям нужны сведения компании."""
     if run is None or run.status not in FINISHED_OK or run.extractor_version >= _extractor_version():
         return False
     draft = db.get(CompanyProfileDraft, client_id)
-    if draft is None or draft.host != run.host or draft.confirmed_at is not None:
+    if draft is None or draft.host != run.host:
         return False
+    if draft.confirmed_at is not None:
+        row = db.get(Brief, client_id)
+        return row is not None and not brief_mod.has_own_facts(row.data)
     return bool(cd.required_missing(draft.data, draft.answers))
 
 

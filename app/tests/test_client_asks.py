@@ -17,8 +17,12 @@ from echo_api.main import app
 from echo_api.models import (
     AppUser,
     AuditLog,
+    Brief,
     Client,
     ClientBlog,
+    CompanyProfileChange,
+    CompanyProfileDraft,
+    CompanyProfileRun,
     Membership,
     NotifyChat,
     SearchProblem,
@@ -585,3 +589,43 @@ def test_group_without_digest_choice_gets_the_ask_but_not_after_stop(web, db, tg
     db.execute(delete(AuditLog))
     db.commit()
     assert send(web, kuhni, chat).json() == {"error": "chat_stopped"} and len(tg.sent()) == 1
+
+
+def test_facts_are_asked_once_and_only_when_nobody_else_has_them(web, db, tg, kuhni):
+    """Статье нужны сведения компании: сначала сайт и сотрудник, клиента просим последним и один раз."""
+    db.add(Brief(client_id=kuhni, data={"services": "Кухни", "experience": " "}))
+    db.add(CompanyProfileDraft(client_id=kuhni, host="kuhni.example"))
+    db.commit()
+    assert "facts" not in codes(db, kuhni)  # «О компании» еще не подтвердили: может, на сайте все есть
+    db.execute(update(CompanyProfileDraft).values(confirmed_at=now()))
+    site = db.scalar(select(Site.id).where(Site.client_id == kuhni))
+    run = CompanyProfileRun(client_id=kuhni, site_id=site, host="kuhni.example", trigger="refresh", status="done",
+                            extractor_version=9)
+    db.add(run)
+    db.commit()
+    assert "facts" not in codes(db, kuhni)  # сайт читали правилами, которые примеров и вопросов не знали
+    run.extractor_version, run.status = 10, "unavailable"
+    db.commit()
+    assert "facts" not in codes(db, kuhni)
+    run.status = "done"
+    db.commit()
+    assert codes(db, kuhni) == ["sitemap", "facts"]
+    found = CompanyProfileChange(client_id=kuhni, field="facts", action="add", status="pending")
+    db.add(found)
+    db.commit()
+    assert "facts" not in codes(db, kuhni)  # нашли на сайте, ждет сотрудника
+    found.field = "services"
+    db.commit()
+    assert "facts" in codes(db, kuhni)
+    for field in ("experience", "facts"):
+        db.execute(update(Brief).values(data={field: "Работаем с 2011 года"}))
+        db.commit()
+        assert "facts" not in codes(db, kuhni)
+    db.execute(update(Brief).values(data={}))
+    db.commit()
+    shown = client_asks.view(db, kuhni)["items"][1]
+    assert shown["code"] == "facts" and not shown["forward"] and "Имена, телефоны" in shown["steps"][-1]
+    assert send(web, kuhni, group(db, kuhni), ["facts"]).json() == {"result": "sent"}
+    for days, again in ((1, False), (60, False), (91, True)):
+        rows = client_asks.briefly(db, [kuhni], now() + timedelta(days=days))[kuhni]
+        assert ("facts" in [a["code"] for a in rows]) is again, days

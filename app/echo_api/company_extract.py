@@ -33,11 +33,12 @@ from math import log, sqrt
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 9
+EXTRACTOR_VERSION = 10
 
 MAX_FACTS = 300
 MAX_SERVICES = 30
 MAX_MENU_SERVICES = 10  # предложенных по меню, когда других признаков услуг нет
+MAX_PAIRS = 8  # вопросов с ответом и отдельно примеров работ: подтверждает человек, длинный список не прочтет
 MAX_VALUE = 500
 MAX_QUOTE = 300
 MAX_PAGE_TITLE = 200
@@ -51,9 +52,9 @@ PAGE_KINDS = data.PAGE_KINDS
 INJECTION_MARKERS = data.INJECTION_MARKERS
 
 SENSITIVE_FIELDS = frozenset({"price_note", "experience", "facts"})
-# виды страниц, с которых не берутся факты (кроме адреса страницы вопросов в sources)
+# виды страниц, с которых не берутся факты (кроме адреса страницы вопросов в sources и правил faq_answer и case)
 NO_FACT_KINDS = frozenset({"faq", "blog", "cases", "reviews", "legal"})
-# адреса-источники (4.2 и 4.3а): кейсы не входят, там имена клиентов и отзывы, фактов с них не берем
+# адреса-источники (4.2 и 4.3а): кейсы не входят, там имена клиентов и отзывы
 SOURCE_KINDS = ("about", "prices", "faq", "documents", "guarantee", "delivery", "payment", "branches")
 REGION_KINDS = frozenset({"home", "contacts", "branches", "delivery", "about"})
 PRICE_KINDS = frozenset({"home", "prices", "services", "catalog", "about", "delivery", "payment", "branches", None})
@@ -202,7 +203,7 @@ class Line:
         self.source, self.text, self.tag, self.pos, self.row, self.level = source, text, tag, pos, row, level
         self.foreign_offer = False
         self.boiler = False
-        self.faq = False  # строка раздела частых вопросов на странице: фактом не становится (раздел 4.2)
+        self.faq = False  # строка раздела частых вопросов на странице: ее читает только правило faq_answer (раздел 4.2)
 
 
 class Page:
@@ -1429,6 +1430,117 @@ def _rule_facts(pages: list[Page], used: set[str], out: Facts):
                     out.add("facts", "achievement", clause, [sent], page, "achievement")
 
 
+# ---- частые вопросы и примеры работ: то, чего нет в чужих статьях
+
+# общая справка и зазывные вопросы («Боитесь переплатить?»): о компании они не говорят
+_EMPTY_QUESTION = re.compile(
+    r"(?i)^(?:что\s+такое|что\s+значит|чем\s+отлича\w*|зачем|what\s+is|why)\b|не\s+нашли|(?:остались|есть|появились)\s+вопрос|"
+    r"^(?:боитесь|хотите|устали|надоел\w*|готовы|ищете|мечтаете|планируете|need|want|ready|looking)\b")
+_INVITE = re.compile(
+    r"(?i)(?<![а-яёa-z])(?:оставьте|позвоните|напишите|свяжитесь|закажите|перезвоним|call\s+us|contact\s+us)")
+# сумму без знака рубля от срока не отличить, а цены разбирают свои правила
+_MONEY_TALK = re.compile(
+    r"(?i)стоит|стоимост|(?<![а-яё])цен[аыуе]?(?![а-яё])|тариф|(?<![а-яё])тыс(?![а-яё])|скидк|\bcost|\bprice")
+# ответ о самой компании: число или речь от своего лица
+_OWN_WORDS = re.compile(
+    r"(?i)\d|(?<![а-яёa-z])(?:мы|нас|нам|нами|наш\w*|we|our|(?:дела|работа|выезжа|бер|принима|предоставля|да|привоз|"
+    r"отправля|использу|заключа|составля|помога|начина|оформля|провод|постав)(?:ем|ём|им))(?![а-яёa-z])")
+_CASE_PART = re.compile(  # раздел внутри одного примера, а не его название
+    r"(?i)^(?:задача|цель|проблема|решение|результат\w*|итог\w*|что\s+(?:сделали|было)|как\s+(?:делали|было)|о\s+проекте|"
+    r"ход\s+работ|этапы|task|solution|results?|challenge)\b")
+_NOT_CASE = re.compile(  # заголовок страницы, а не пример: «Почему выбирают нас», «Что говорят клиенты»
+    r"(?i)^(?:что|как|почему|зачем|кто|где|когда|сколько|why|how|what)\b|отзыв|клиент|преимуществ|каталог|(?<![а-яё])наш|"
+    r"(?<![а-яё])нас(?![а-яё])|похожи|другие|review|testimonial")
+_FOOTER = re.compile(r"(?i)©|права\s+защищен|all\s+rights|\d{4}\s*[-–—]\s*\d{4}")
+# чужая компания, человек или сайт: их согласия у нас нет, а отличить «Ивановых» от «Яндекса» правило не может
+_OTHER_NAME = re.compile(
+    r"[«\"“„][A-ZА-ЯЁ]|(?<![А-Яа-яЁё])(?:ООО|ОАО|ЗАО|ПАО|АО|ИП)(?![А-Яа-яЁё])|\w\.(?i:ru|рф|com|net|org|su)\b")
+_NAME_WORD = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
+_AREA = re.compile(r"\s+(?:район\w*|област\w*|кра[йяе]|округ\w*|республик\w*)(?![а-яё])")
+_POLITE = re.compile(r"Ва[сшм]\w*|Вы")
+
+
+def _names(text: str) -> bool:
+    """В строке есть чужое имя: слово с большой буквы внутри предложения (кроме мест, сокращений и «Вы») или латиница с
+    большой буквы в начале русской строки."""
+    if _OTHER_NAME.search(text):
+        return True
+    known = stem_key(" ".join(regions_in(text)))
+    russian = re.search(r"[а-яё]", text)
+    for sent in sentences(text):
+        for n, m in enumerate(_NAME_WORD.finditer(sent)):
+            word = m.group(0)
+            if not word[0].isupper() or word.isupper() and len(word) <= 5 or _POLITE.fullmatch(word):
+                continue
+            if n == 0 and not (russian and word[0].isascii()):
+                continue
+            if _AREA.match(sent, m.end()) or stem_key(word) <= known:
+                continue
+            return True
+    return False
+
+
+def _rule_answers(pages: list[Page], out: Facts):
+    """Вопрос со страницы вопросов или из раздела вопросов и ответ под ним: одним абзацем и целиком. От длинного ответа
+    часть не берем: «это не так» и «только для постоянных» стоят в конце."""
+    left = MAX_PAIRS
+    for page in pages:
+        if page.product or page.kinds & {"blog", "reviews", "legal"}:
+            continue
+        lines = [ln for ln in page.lines if ln.faq or page.kind == "faq"]
+        for ask, reply, after in zip(lines, lines[1:], [*lines[2:], None], strict=False):
+            question, answer = ask.text, reply.text
+            ends = (after is None or after.source == "heading" or after.text.endswith("?") or after.tag == "dt"
+                    or after.tag == "div" and reply.tag != "div")
+            if (not left or not question.endswith("?") or len(sentences(question)) > 1 or reply.source != "block"
+                    or not ends or not 3 <= len(question.split()) <= 25 or _EMPTY_QUESTION.search(question)
+                    or not 3 <= len(answer.split()) or len(answer) > MAX_QUOTE or "?" in answer):
+                continue
+            pair = "%s %s" % (question, answer)
+            if (not _OWN_WORDS.search(answer) or _INVITE.search(answer) or PRICE_RE.search(answer)
+                    or re.search(r"\d", answer) and _MONEY_TALK.search(pair) or _names(question) or _names(answer)
+                    or len(pair) > MAX_VALUE or _foreign_offer(question) or _foreign_offer(answer)
+                    or any(covered(answer, f["quotes"]) for f in out.items if f["sensitive"])):
+                continue
+            left -= out.add("facts", "answer", pair, [question, answer], page, "faq_answer",
+                            key="answer|" + _low(question)) is not None
+
+
+def _case_lines(page: Page):
+    """(название примера, строка под ним). На отдельной странице примера название в h1, прочие заголовки либо его
+    разделы («Результат»), либо не о нем («Похожие проекты»)."""
+    main = title = None
+    for ln in page.lines:
+        if ln.source != "heading":
+            if title and not (ln.boiler or ln.faq):
+                yield title, ln
+        elif _CASE_PART.search(ln.text):
+            title = main if page.depth > 1 else title
+        else:
+            named = (len(ln.text.split()) > 1 and "?" not in ln.text and not _kind_of_text(ln.text)
+                     and not _NOT_CASE.search(ln.text) and (page.depth < 2 or ln.level == 1))
+            title = ln.text if named else None
+            main = main or title
+
+
+def _rule_cases(pages: list[Page], out: Facts):
+    """Название примера работ и первая фраза с числом под ним. Без сумм, имен людей и чужих компаний."""
+    left = MAX_PAIRS
+    for page in pages:
+        if page.kind != "cases" or page.product:
+            continue
+        for title, ln in _case_lines(page):
+            for sent in sentences(ln.text):
+                value = "%s: %s" % (_bare(title), sent)
+                if (not left or not re.search(r"\d", sent) or len(sent.split()) < 4 or len(sent) > MAX_QUOTE
+                        or "?" in sent or PRICE_RE.search(value) or _MONEY_TALK.search(sent) or _FOOTER.search(sent)
+                        or _COUNT_RE.search(sent) or _foreign_offer(sent) or _names(title) or _names(sent)):
+                    continue
+                left -= out.add("experience", "case", value, [title, sent], page, "case",
+                                key="case|" + _low(title)) is not None
+                break
+
+
 # ---- адреса страниц-источников
 
 def _rule_sources(pages: list[Page], out: Facts):
@@ -1548,6 +1660,8 @@ def extract(pages: list[dict], probe: dict | None = None) -> dict:
     _rule_topic(home, out, [f for f in out.items if f["field"] == "services"], prepared)
     _rule_audience(prepared, out)
     _rule_tone(home, out)
+    _rule_answers(prepared, out)  # последними: в пределе MAX_FACTS прочее важнее
+    _rule_cases(prepared, out)
     _conflicts(out.items)
     kinds: dict[str, list[str]] = {}
     for p in prepared:

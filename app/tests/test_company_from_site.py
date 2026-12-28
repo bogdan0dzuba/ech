@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from helpers import sign_in
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 from test_company_draft import FACTS
 from test_company_profile import MAIN, H, brief_data, confirm, get, owner, tools  # noqa: F401 - фикстуры
 from test_site_plan_api import FakeTools, expire, save_site
@@ -475,6 +475,24 @@ def test_new_rules_do_not_touch_confirmed_draft(owner, db):  # noqa: F811
     older(db, confirmed_at=now())
     drop_field(db, "regions")
     assert not cps.needs_run(db, cid_uuid(db), db.scalar(select(Site)))
+
+
+def test_confirmed_client_without_own_facts_is_read_again_once(owner, db, tools):  # noqa: F811
+    """Статьям нужны сведения компании: у подтвержденного без них новые правила читают сайт еще раз."""
+    cid, site = cid_uuid(db), db.scalar(select(Site))
+    older(db, confirmed_at=now())
+    db.merge(Brief(client_id=cid, data={"services": "Кухни", "facts": " "}))
+    db.commit()
+    assert cps.needs_run(db, cid, site)
+    db.execute(update(Brief).values(data={"experience": "Работаем с 2011 года"}))
+    db.commit()
+    db.expire_all()
+    assert not cps.needs_run(db, cid, site)
+    db.execute(update(Brief).values(data={}))
+    db.scalar(select(CompanyProfileRun)).extractor_version = company_extract.EXTRACTOR_VERSION
+    db.commit()
+    db.expire_all()
+    assert not cps.needs_run(db, cid, site)
 
 
 # ---------------------------------------------------------------- сводка сервера

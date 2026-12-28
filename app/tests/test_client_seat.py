@@ -454,7 +454,7 @@ def test_invite_used_by_the_other_account_of_the_same_mailbox_stays(olga, db):
     db.add_all([Membership(user_id=mail_user.id, client_id=olga.cid, role="member"),
                 AccessGrant(kind="client_invite", identity="ya:shop", label="shop@yandex.ru", used_by=yandex.id,
                             used_at=now(), expires_at=now(), invited_client_id=other.id),
-                AccessGrant(kind="signup", identity="ya:shop", label="shop")])
+                AccessGrant(kind="signup", identity="ya:shop", label="shop", used_by=mail_user.id, used_at=now())])
     db.commit()
     ppl = client_delete.people(db, olga.cid)
     assert ppl.delete == [mail_user.id]

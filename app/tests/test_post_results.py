@@ -2,6 +2,7 @@
 import json
 import math
 import random
+import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -15,9 +16,9 @@ from test_metrika_collect import make_client
 from test_publisher import new_article, pub, variant
 
 from echo_api import connections as conns
+from echo_api import crypto, vk_reader
 from echo_api import generation_input as gen
 from echo_api import post_results as pr
-from echo_api import vk_reader
 from echo_api import yandex_api as ya
 from echo_api.collect_budget import Budget
 from echo_api.database import session_factory
@@ -298,6 +299,25 @@ def test_replaced_post_starts_over(db, gw):
     assert (shown["views"], shown["visits"], shown["waiting"]) == (None, None, True)
     collect(cid, gw, at=OUT + 16 * DAY, fetch=lambda _u: message(30, "8", day="2027-01-07"))
     assert (stat(db, pid).views, stat(db, pid).visits, stat(db, pid).external_id) == (8, None, "30")
+
+
+def test_counters_pass_the_public_log_filter(db, gw, monkeypatch):
+    """echo-ctl token-health-run не печатает строку, в которой хоть один ключ не из a-z и _."""
+    cid = make_client(db)
+    channel(db, cid)
+    post(db, cid)
+    post(db, cid, "b", net="vk", number="5")
+    counts = collect(cid, gw, Metrika(), at=OUT + 9 * DAY)
+    for error in (conns.TemporaryError("сбой"), crypto.CryptoError("сбой")):
+        def refuse(*_a, _e=error, **_k):
+            raise _e
+        monkeypatch.setattr(pr.reading, "_token", refuse)
+        db.execute(SocialPostStat.__table__.delete())
+        db.commit()
+        counts.update(collect(cid, gw, Metrika(), at=OUT + 9 * DAY))
+    assert {"visits_ok", "skipped_temporaryerror", "skipped_cryptoerror", "views_unavailable",
+            "views_no_key"} <= set(counts)
+    assert all(re.fullmatch("[a-z_]{1,40}", key) for key in counts)
 
 
 def test_each_post_has_its_own_seven_days(db, gw):

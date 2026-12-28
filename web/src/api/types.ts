@@ -4401,6 +4401,8 @@ export interface SiteSetupValues {
   counter_code: string | null;
   verification_code: string | null;
   verification_tag: string | null;
+  /** Код подтверждения Google, если его вставляет человек (карточка Google ждет того же кода). */
+  google_tag: string | null;
 }
 /** GET /api/site/setup. null: сайт еще не указан. */
 /** Добавление сайта в Search Console за клиента (Issue #357). need: причина словом сервера, тексты в src/googleSite.ts. */

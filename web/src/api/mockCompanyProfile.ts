@@ -95,10 +95,10 @@ function base(analysis: CompanyProfileState["analysis"], fields: CompanyField[],
   };
 }
 
-const emptyMain = (): CompanyField[] => [
-  { id: "company", required: true, collapsed: false, empty_text: "Не нашли на сайте", items: [] },
-  { id: "services", required: true, collapsed: false, empty_text: "Не нашли на сайте", items: [] },
-  { id: "regions", required: true, collapsed: false, empty_text: "Не нашли на сайте", items: [] },
+const emptyMain = (words = "Не нашли на сайте"): CompanyField[] => [
+  { id: "company", required: true, collapsed: false, empty_text: words, items: [] },
+  { id: "services", required: true, collapsed: false, empty_text: words, items: [] },
+  { id: "regions", required: true, collapsed: false, empty_text: words, items: [] },
 ];
 
 export function demoCompanyProfile(k: CompanyDemoKind = companyDemoKind()): CompanyProfileState {
@@ -106,10 +106,10 @@ export function demoCompanyProfile(k: CompanyDemoKind = companyDemoKind()): Comp
     case "researching": {
       // Изучение идет: первые сведения уже есть, остальное появится само (раздел 3, наложение фактов).
       const first = readyFields().filter((f) => f.id === "company" || f.id === "services").map((f) => (f.id === "services" ? { ...f, items: f.items.slice(0, 1) } : f));
-      return base({ status: "running", pages_read: 7, facts: 4, finished_at: null, reason_text: null }, [...first, emptyMain()[2]]);
+      return base({ status: "running", pages_read: 7, facts: 4, finished_at: null, reason_text: null }, [...first, emptyMain("Ищем на сайте")[2]]);
     }
     case "unavailable":
-      return base({ status: "unavailable", pages_read: 0, facts: 0, finished_at: NOW, reason_text: "сайт не отвечает" }, emptyMain());
+      return base({ status: "unavailable", pages_read: 0, facts: 0, finished_at: NOW, reason_text: "сайт не отвечает" }, emptyMain("Сайт не прочитан"));
     case "browser_site": {
       const f = emptyMain();
       f[0] = { ...f[0], items: [found("i1", "ВентПром: вентиляция для склада и цеха", "Главная")] };

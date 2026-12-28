@@ -479,10 +479,11 @@ def compare(db: Session, client_ids) -> list[dict]:
     return out
 
 
-def card(db: Session, client: Client) -> dict:
+def card(db: Session, client: Client, *, tariffs: bool = False) -> dict:
     """Карточка клиента (GET /api/admin/clients/{id}/overview). Группы источников берут состояние из `client_stage`,
     как список, поэтому заголовок карточки и строка списка не расходятся; части групп (`parts`) из `site_health.build`
-    несут дату и причину. Публикация: единый статус кабинета клиента (`publish_connection`)."""
+    несут дату и причину. Публикация: единый статус кабинета клиента (`publish_connection`).
+    tariffs: сотруднику открыты тарифы или оплаты, ему называем и причину остановки из-за них."""
     from echo_api import publish_connection as pc
 
     cid = client.id
@@ -539,11 +540,19 @@ def card(db: Session, client: Client) -> dict:
         "next_publish": progress.staff_publish(db, cid, stage_mod.next_publish(site is not None, publish)),
         # ход работы от сайта до вышедших статей и что мешает дальше (поручение 18.12, направление 6): тот же расчет,
         # что у строки cycle в echo-ctl numbers и у экрана «Стратегия»
-        "progress": _progress(db, client, info, publish),
+        "progress": _progress(db, client, info, publish, tariffs),
     }
 
 
-def _progress(db: Session, client: Client, info: dict, publish: dict | None) -> dict | None:
+HOLDS = {
+    "payment_required": "Статья готова, согласовывать ее не нужно, но сегодняшний день тарифа не оплачен. Оплату "
+                        "отмечают в тарифе клиента: после этого статья встанет в очередь по своей дате и объему тарифа.",
+    "package_ended": "Статья готова, согласовывать ее не нужно, но срок тарифа закончился. Когда тариф продлят, статья "
+                     "встанет в очередь по своей дате и объему.",
+}
+
+
+def _progress(db: Session, client: Client, info: dict, publish: dict | None, tariffs: bool) -> dict | None:
     """Сбой хода работы не роняет карточку: «нет данных» (null), остальная карточка видна."""
     from echo_api import client_progress
 
@@ -553,6 +562,9 @@ def _progress(db: Session, client: Client, info: dict, publish: dict | None) -> 
         db.rollback()
         return None
     out.pop("codes", None)  # коды для сводки сервера; экрану хватает шагов
+    hold = out.pop("tariff_hold", None)
+    if tariffs and hold in HOLDS:
+        out["steps"][-1]["text"] = out["steps"][-1]["text"].replace(client_progress.TARIFF_HOLD, HOLDS[hold])
     try:  # с какого времени шаг мешает (client_stall: отсчет с первого расчета, где шаг стал blocked)
         from echo_api import client_stall
 

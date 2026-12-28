@@ -16,7 +16,7 @@ import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, r
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { needsDecision } from "../ui/status";
 import { decides, isOwner, isSeat, isTeam, readOnly } from "../roles";
-import { launchMode, launchProgress, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
+import { launchMode, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
 import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics, { midSentence, siteGaveUp } from "./FirstDiagnostics";
@@ -235,7 +235,6 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const need = firstSite && suggested && suggested !== "loading" && (suggested.stepId === "site" || suggested.code === "add_site") ? null : suggested;
   const sum = connectionsSummary(me, views);
   const mode = seat ? "line" : launchMode(steps, pending);
-  const progress = launchProgress(steps);
   // Сайт отключен: работа стоит, просить нечего. О паузе и «Включить сайт» говорит плашка на всех экранах (№1206, замечание 41)
   const off = useSiteOff();
   const head = off ? "" : seat ? "Подключения и настройку ведет ваш менеджер Echo AI." : headline(steps, articles, pending);
@@ -330,12 +329,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const launchCard = mode === "card" ? (
     <>
       <section className="sec stack" aria-labelledby="steps-h" data-launch="card" data-pending={String(pending)}>
-        <div className="panel-title" style={{ marginBottom: 0 }}>
-          <h2 id="steps-h">Запуск</h2>
-          <span className="small muted" data-testid="launch-progress">
-            выполнено {progress.done} из {progress.total}
-          </span>
-        </div>
+        <h2 id="steps-h">Запуск</h2>
         {summaryLine}
         {me.site && <ReadinessRows steps={steps} pending={pending} />}
         <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>

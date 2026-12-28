@@ -3275,6 +3275,7 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       counter_code: strOrNull(values.counter_code),
       verification_code: strOrNull(values.verification_code),
       verification_tag: strOrNull(values.verification_tag),
+      google_tag: strOrNull(values.google_tag),
     },
     ...(typeof r.blog_counter === "string" && /^\d+$/.test(r.blog_counter) ? { blog_counter: r.blog_counter } : {}),
     checked_at: strOrNull(r.checked_at),

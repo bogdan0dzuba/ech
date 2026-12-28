@@ -175,10 +175,14 @@ def clients(
     admin: Admin = Depends(require_finance),
     db: Session = Depends(get_db),
 ):
-    """Сводка и список: статус аккаунта, последний заход, оплаченный период, состояние оплаты, последняя сумма."""
+    """Сводка и список: статус аккаунта, последний заход, оплаченный период, состояние оплаты, последняя сумма.
+    Пустых проектов, которые создались сотрудникам при входе, здесь нет, как и в «Клиентах». Проект, по которому
+    оплату уже вносили (хотя бы аннулированную), остается: деньги из списка не пропадают."""
     on = pay.today()
     periods = pay.live_periods(db)
-    every = db.execute(select(Client.id, Client.status)).all()
+    empty = client_overview.empty_staff_ids(db)
+    empty -= set(db.scalars(select(ClientPayment.client_id).where(ClientPayment.client_id.in_(empty))))
+    every = db.execute(select(Client.id, Client.status).where(Client.id.not_in(empty))).all()
     states = [pay.state_of(periods.get(cid, []), on)["state"] for cid, _ in every]
     summary = {
         "total": len(every),
@@ -196,7 +200,7 @@ def clients(
     rows = db.execute(
         select(Client.id, Client.name, Client.status, Client.status_changed_at, Client.created_at, pay.site_sq(),
                pay.last_login_sq(), Client.test, Client.test_tag, Client.internal)
-        .order_by(Client.created_at.desc(), Client.id).limit(limit).offset(offset)).all()
+        .where(Client.id.not_in(empty)).order_by(Client.created_at.desc(), Client.id).limit(limit).offset(offset)).all()
     last = pay.last_payments(db, [r[0] for r in rows]) if rows else {}
     plans = client_overview.plans(db, [r[0] for r in rows])
     return {

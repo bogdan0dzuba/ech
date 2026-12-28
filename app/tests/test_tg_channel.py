@@ -1645,7 +1645,7 @@ def blocked(bind):
 
 def meet(monkeypatch, bind, module, name, first, second):
     """first доходит до module.name, тут стартует second(сеанс) и доходит до ожидания (или до конца). Итоги обоих."""
-    real, jobs = getattr(module, name), []
+    real, jobs, claimed = getattr(module, name), [], []
 
     def run():
         with Session(bind=bind) as s:
@@ -1654,7 +1654,10 @@ def meet(monkeypatch, bind, module, name, first, second):
     with ThreadPoolExecutor(1) as pool:
         def slow(*a, **kw):
             result = real(*a, **kw) if name == "lock_client" else None
-            if not jobs:
+            # отметка до submit: под нагрузкой second доходит сюда раньше, чем заполнится jobs, и встает в очередь
+            # за самим собой (Issue #1712)
+            if not claimed:
+                claimed.append(True)
                 jobs.append(pool.submit(run))
                 until = time.monotonic() + 10
                 while not blocked(bind) and not jobs[0].done():

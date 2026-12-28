@@ -17,7 +17,10 @@ export function Waiting({ attention, deletions }: { attention?: AdminAttention |
   const income = receipts === null ? "не загрузилось" : receipts === "no_account" ? `не выбран счет${boss ? "" : ", его выбирает владелец"}` : [receipts && receipts.total > 0 && String(receipts.total), receipts?.read_failed && "выписка не прочиталась"].filter(Boolean).join(", ");
   if (income) items.push({ label: "Поступления без клиента", note: income, to: receipts === "no_account" && boss ? "/admin/telegram-bot#bank" : RECEIPTS_PATH });
 
-  const decisions = attention && attentionCount(attention);
+  const formats = attention?.formats.length ?? 0;
+  if (formats > 0) items.push({ label: "Формат статей", note: String(formats), to: { search, hash: "#decisions" } });
+
+  const decisions = attention && attentionCount({ ...attention, formats: [] });
   const note = attention === null ? "не загрузилось" : [decisions && decisions.count > 0 && `${decisions.cut ? "не менее " : ""}${decisions.count}`, attention?.counts_incomplete && "прочитано не все"].filter(Boolean).join(", ");
   if (note) items.push({ label: "Публикации и правки", note, to: { search, hash: "#decisions" } });
 

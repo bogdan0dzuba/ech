@@ -38,6 +38,15 @@ describe("метка строки «Ждет решения» (решение 81
     expect(reason("NotSentFree: площадка занята")).toBe("площадка занята");
     expect(reason("ambiguous: две записи")).toBe("на площадке нашлось несколько похожих записей: две записи");
     expect(reason("target_changed_since_attempt")).toContain("сменилось место публикации");
+    expect(reason("human:failed")).toBe("отмечено человеком: не выйдет");
+    // чужие файлы publisher.py находит только после слияния: экран не говорит, что изменение еще ждет
+    for (const r of ["pr_files_foreign", "merged_held_48h"]) {
+      const v = publicationStatusView({ status: "awaiting", reason: r });
+      expect(v.label).toBe("Изменение слито, ждет проверки");
+      expect(v.reason).toContain("слито");
+    }
+    expect(reason("pr_files_foreign")).toBe("изменение на сайте слито, и в нем кроме статьи есть другие файлы: проверьте, что слито");
+    expect(reason("pr_files_foreign_7d")).toContain("слежение остановлено");
     expect(publicationStatusView({ status: "failed", reason: "x" }).label).toBe("Не вышла");
   });
 });

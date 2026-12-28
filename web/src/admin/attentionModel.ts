@@ -54,10 +54,10 @@ export const REASON_TEXT: Record<string, string> = {
   pr_closed_unmerged: "запрос на изменение сайта закрыт без слияния",
   pr_open_7d: "запрос на изменение сайта клиента ждет слияния 7 дней",
   pr_open_14d: "запрос на изменение сайта клиента не слит за 14 дней",
-  pr_files_foreign: "в запрос на изменение сайта добавлены чужие файлы",
-  pr_files_foreign_7d: "в запросе на изменение сайта чужие файлы уже 7 дней",
-  merged_held_48h: "изменение слито, но статья придержана уже 48 часов",
-  merged_held_rejected: "изменение слито, а статья отклонена",
+  pr_files_foreign: "изменение на сайте слито, и в нем кроме статьи есть другие файлы: проверьте, что слито",
+  pr_files_foreign_7d: "изменение на сайте слито, и в нем кроме статьи есть другие файлы: за 7 дней никто не решил, слежение остановлено, проверьте, что слито",
+  merged_held_48h: "изменение слито с правкой владельца сайта, блог 48 часов не выпускает файл: решите в «Ждет решения» (файлы блога)",
+  merged_held_rejected: "изменение слито с правкой владельца сайта, ее не выпустили: статьи на сайте нет, решите судьбу публикации",
   merged_not_live_48h: "изменение слито, но страница не открылась за 48 часов",
   merged_not_live_7d: "изменение слито, но страница не открылась за 7 дней",
   restore_awaiting: "после восстановления из копии: запрос на изменение ждет слияния",
@@ -68,6 +68,14 @@ export const REASON_TEXT: Record<string, string> = {
   target_changed_since_attempt: "после прошлой попытки сменилось место публикации: где статья, надо проверить самим",
   not_found_again_after_auto_retry: "статьи нет на площадке и после автоматического повтора",
   reconcile_bad_outcome: "сверка с площадкой вернула непонятный ответ",
+  // отметка человека (publishing/content.py)
+  "human:published": "отмечено человеком: вышла",
+  "human:not_published": "отмечено человеком: не вышла",
+  "human:failed": "отмечено человеком: не выйдет",
+  "human:retry": "человек запустил повтор",
+  "human:manual": "клиент ставит статью сам",
+  "human:manual_released": "ручная публикация отменена",
+  "human:manual_taken": "статью забрали на ручную публикацию",
 };
 
 /** Приставки причин публикатора «что_не_вышло: подробности». */
@@ -96,7 +104,10 @@ export function reasonText(reason: string): string {
   return text.replace(/^telegram: /, "Telegram: ");
 }
 
-/** Метка и причина строки: у строк Тильды и блога на поддомене не «Ждет слияния PR», а ожидание страницы. */
+/** Причины, при которых изменение на сайте уже слито (publisher.py): «ждет слияния» про них было бы неправдой. */
+const MERGED_WAIT = new Set(["pr_files_foreign", "merged_not_live_48h", "merged_held", "merged_held_48h", "merged_waiting_live"]);
+
+/** Метка и причина строки: у строк Тильды и блога на поддомене не ожидание слияния, а ожидание страницы. */
 export function publicationStatusView(p: Pick<AdminAttentionPublication, "status" | "reason">): { label: string; tone: "warn" | "crit"; reason: string } {
   if (isTildaWait(p)) {
     const reason = TILDA_PAGE_REASON[p.reason] ?? p.reason;
@@ -104,6 +115,7 @@ export function publicationStatusView(p: Pick<AdminAttentionPublication, "status
   }
   const blog = p.status === "awaiting" ? BLOG_PAGE_REASON[p.reason] : undefined;
   if (blog) return { label: "Ждет страницы блога", tone: "warn", reason: blog };
+  if (p.status === "awaiting" && MERGED_WAIT.has(p.reason)) return { label: "Изменение слито, ждет проверки", tone: "warn", reason: reasonText(p.reason) };
   return { ...PUBLICATION_STATUS[p.status], reason: p.reason && reasonText(p.reason) };
 }
 

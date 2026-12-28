@@ -30,6 +30,7 @@ from echo_api.models import (
     now,
 )
 from echo_api.publishing import content as c
+from echo_api.publishing import crosspost
 from echo_api.publishing.live import LiveSource
 from echo_api.threads_api import ThreadsApi, ThreadsError, get_threads_api
 
@@ -268,7 +269,18 @@ def test_no_site_hold_and_former_owner_get_nothing(web, db, meta):
     assert start(web).json() == {"error": "service_hold"} and back(web, state) == "service_hold"
 
 
-def test_profile_belongs_to_one_client(web, db, gw, meta):
+def test_refusal_of_replaced_token_does_not_touch_new_access(web, db, meta):
+    enter(web, db)
+    connect(web)
+    cid, old = row(db).client_id, row(db).token_enc
+    connect(web)
+    assert threads_access.mark_problem(db, cid, old, "token_invalid") is False and row(db).status == "active"
+    assert crosspost._broken(db, cid, "threads") is False
+    assert threads_access.mark_problem(db, cid, row(db).token_enc, "token_invalid") is True
+    assert row(db).status == "needs_action" and crosspost._broken(db, cid, "threads") is True
+
+
+def test_profile_belongs_to_one_client(web, db, gw, meta, monkeypatch):
     enter(web, db)
     connect(web)
     other = web_user(gw, "4004", "kirill")
@@ -277,7 +289,10 @@ def test_profile_belongs_to_one_client(web, db, gw, meta):
     meta.answers = {"me": DEAD}
     web.post(URL + "/check", headers=H)
     meta.answers = {}
+    holder, locked, lock = row(db).client_id, [], crosspost.lock_change
+    monkeypatch.setattr(crosspost, "lock_change", lambda db, ids, user: locked.append(list(ids)) or lock(db, ids, user))
     assert connect(other) == OK
+    assert holder in locked[0] and len(locked[0]) == 2  # прежний держатель меняется под своим замком
     assert web.get(URL).json()["reason"] == "profile_released"
     assert [a.enabled for a in db.scalars(select(ChannelAutopost).order_by(ChannelAutopost.since))] == [False, True]
 

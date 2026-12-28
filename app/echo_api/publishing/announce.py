@@ -70,10 +70,14 @@ def utf16(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+# знаки Юникода, которые бывают эмодзи: с запасом (стрелки, фигуры, часы, ©, ™), но без кавычек, тире, № и ₽
+_EMOJI = re.compile("[\u00a9\u00ae\u200d\u203c\u2049\u20e3\u2122\u2139\u2190-\u2bff\u3030\u303d\u3297\u3299\ufe0f"
+                    "\U0001f000-\U0010ffff]")
+
+
 def text_size(text: str) -> int:
     """Длина по правилу Threads: эмодзи считаются байтами UTF-8, остальное знаками. Считаем не меньше, чем площадка."""
-    return sum(len(c.encode("utf-8")) if ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF or ord(c) in (0x200D, 0xFE0F, 0x20E3)
-               else 1 for c in text)
+    return len(_EMOJI.sub(lambda m: "-" * len(m[0].encode("utf-8")), text))
 
 
 def _plain(text: str) -> str:

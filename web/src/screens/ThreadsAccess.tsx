@@ -158,7 +158,7 @@ export function ThreadsAccess({ onState }: { onState?: (s: ChannelState) => void
             <span>Публиковать посты о новых статьях автоматически</span>
           </label>
           : <p className="small muted">{data.autopost ? "Посты о новых статьях публикуются автоматически." : "Автоматические посты выключены."}</p>)}
-        {!live && <p className="small muted">Сюда Echo AI будет публиковать короткие посты о новых статьях со ссылкой на сайт. Нажмите кнопку, войдите в нужный профиль Threads и разрешите доступ.</p>}
+        {!live && <p className="small muted">Сюда Echo AI будет публиковать короткие посты о новых статьях со ссылкой на сайт. Нажмите кнопку, войдите в нужный профиль Threads и разрешите доступ. Профиль должен быть открытым.</p>}
         {!owner && <p className="small muted">Профилем управляет владелец проекта.</p>}
         {owner && canStart && !confirm && data.status !== "active" && <p className="small muted">{THREADS_CONSENT_TEXT}</p>}
         {owner && outdated && <Banner kind="warn">{threadsReason("consent_outdated")}</Banner>}

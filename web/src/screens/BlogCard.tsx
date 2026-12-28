@@ -93,7 +93,7 @@ function DnsSteps({ view, access, owner, busy, past, onCheck }: { view: BlogView
       <li className="step">
         <StepHead n={2}>{n === 1 ? "Добавьте запись" : `Добавьте ${plural(n, "запись", "записи", "записей")}`}</StepHead>
         {rows.map((r, i) => (
-          <DnsRecordCard key={r.key} rec={r} n={i + 1} total={n} zone={zone} state={states[i]} hint={rowHint(states[i], r, zone, view.dns.problems, proxyMaybe)} cloudflare={cloudflare} />
+          <DnsRecordCard key={r.key} rec={r} n={i + 1} total={n} zone={zone} state={states[i]} hint={rowHint(states[i], r, zone, view.dns.problems, proxyMaybe, view.record_overdue)} cloudflare={cloudflare} />
         ))}
         <p className="xs muted" style={{ margin: 0 }}>
           Остальные записи домена не трогайте.
@@ -112,7 +112,14 @@ function DnsSteps({ view, access, owner, busy, past, onCheck }: { view: BlogView
       </li>
       <li className="step">
         <StepHead n={3}>Проверьте</StepHead>
-        {!ready && !broken && owner && (
+        {view.record_overdue && !ready && (
+          <Banner kind="warn">
+            Прошло больше двух дней, а домен все еще не подтвержден. Проверьте: {n === 1 ? "запись добавлена" : "записи добавлены"} там, где настроены записи домена
+            {zone ? ` ${zone}` : ""}{access.kind === "provider" ? ` (по нашей проверке это ${PROVIDERS[access.provider].name})` : ", это не всегда компания, где домен куплен"};
+            имя и значение без опечаток{cloudflare ? ", прокси выключен" : ""}. {owner && "Исправили: нажмите «Проверить запись», мы снова будем проверять и сами."}
+          </Banner>
+        )}
+        {!ready && !broken && owner && !view.record_overdue && (
           <p className="small muted" style={{ margin: 0 }}>
             Мы проверяем и сами двое суток после выдачи записей, потом нажмите «Проверить запись».
           </p>
@@ -135,7 +142,7 @@ function DnsSteps({ view, access, owner, busy, past, onCheck }: { view: BlogView
         ))}
         {trouble && (
           <p className="small" style={{ margin: 0 }} data-trouble>
-            <b>Если не получилось:</b> записи доходят до суток, проверьте позже. Не выходит: отдайте задание ИИ или помощнику (кнопка «Скопировать задание» вверху) {withContact("или напишите нам.")}
+            <b>Если не получилось:</b> {view.record_overdue ? "" : "записи доходят до суток, проверьте позже. Не выходит: "}отдайте задание ИИ или помощнику (кнопка «Скопировать задание» вверху) {withContact("или напишите нам.")}
           </p>
         )}
       </li>
@@ -148,7 +155,9 @@ function DnsSteps({ view, access, owner, busy, past, onCheck }: { view: BlogView
         <Banner kind="info">
           {past
             ? `Место для новых статей теперь сам сайт. Те, что уже вышли в блоге https://${view.host}/, остаются там, пока блог включен.`
-            : `Домен подтвержден. Статьи выкладываем мы, блог по адресу https://${view.host}/ открывается с выхода первой статьи. Ссылку «Блог» на основной сайт добавляйте, когда эта страница открывается.`}
+            : view.opens_https
+              ? `Блог открывается по адресу https://${view.host}/. Статьи выходят в нем сами. Ссылку «Блог» на основной сайт можно добавить.`
+              : `Домен подтвержден. Статьи выкладываем мы, блог по адресу https://${view.host}/ открывается с выхода первой статьи. Ссылку «Блог» на основной сайт добавляйте, когда эта страница открывается.`}
         </Banner>
         <details className="small">
           <summary>Записи домена</summary>
@@ -335,12 +344,12 @@ export function BlogCard({ onlyIfEnabled = false, past = false, onChange }: { on
   async function checkByButton(): Promise<BlogView> {
     setAsked(true);
     try {
-      return await api.checkBlog();
+      return await api.checkBlog(true);
     } catch (e) {
       const wait = lastAuto.current + CHECK_LIMIT_MS - Date.now();
       if (!(e instanceof ApiRequestError && e.code === "rate_limited") || wait <= 0) throw e;
       await new Promise((resolve) => setTimeout(resolve, wait));
-      return api.checkBlog();
+      return api.checkBlog(true);
     }
   }
 
@@ -577,6 +586,7 @@ export function BlogCard({ onlyIfEnabled = false, past = false, onChange }: { on
                 <div className="field">
                   <label htmlFor="blog-counter">Номер счетчика Яндекс Метрики (необязательно)</label>
                   <input id="blog-counter" className="input" inputMode="numeric" value={counter} maxLength={12} onChange={(e) => setCounter(e.target.value)} />
+                  {view.site_metrika_id && <span className="small muted">Пусто: ставим счетчик вашего сайта, {view.site_metrika_id}.</span>}
                 </div>
                 <label className="check-row">
                   <input type="checkbox" checked={indexable} onChange={(e) => setIndexable(e.target.checked)} />

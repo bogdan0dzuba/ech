@@ -970,6 +970,9 @@ export function normalizeBlog(raw: unknown): BlogView {
       checked_at: strOrNull(dns.checked_at),
     },
     issues: Array.isArray(r.issues) ? r.issues.filter((x): x is string => typeof x === "string") : [],
+    site_metrika_id: strOrNull(r.site_metrika_id),
+    record_overdue: r.record_overdue === true,
+    opens_https: r.opens_https === true,
   };
 }
 
@@ -4038,7 +4041,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   /** Запись прежнего экрана прервана либо закончилась уже после смены: код экрана дальше не идет, остальное не сохранено. */
   function leftUnsaved(method: string, path: string): void {
     if (!screen || screen.support || !leftView(screen) || !WRITE_METHODS.has(method)) return;
-    if (!LOOKUP_PATHS.has(path) && !LOOKUP_BY_ID.test(path) && !under(path, PROJECT_FREE_PATHS)) emitLeftUnsaved(screen.client);
+    if (!LOOKUP_PATHS.has(path.split("?")[0]!) && !LOOKUP_BY_ID.test(path) && !under(path, PROJECT_FREE_PATHS)) emitLeftUnsaved(screen.client);
   }
 
   async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string; signal?: AbortSignal } = {}): Promise<T | null> {
@@ -4669,7 +4672,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     webmasterVerify: async (method: WebmasterMethod) => normalizeWebmaster(await must<unknown>("POST", "/api/site/webmaster/verify", { method })),
     getBlog: async () => normalizeBlog(await must<unknown>("GET", "/api/blog")),
     saveBlog: async (input: BlogInput) => normalizeBlog(await must<unknown>("PUT", "/api/blog", input)),
-    checkBlog: async () => normalizeBlog(await must<unknown>("POST", "/api/blog/check")),
+    checkBlog: async (pressed) => normalizeBlog(await must<unknown>("POST", pressed ? "/api/blog/check?pressed=true" : "/api/blog/check")),
     disableBlog: async (seen) => {
       const q = new URLSearchParams({ ...(seen.version ? { version: seen.version } : {}), verified: String(seen.ownership.verified) });
       return normalizeBlog(await must<unknown>("DELETE", `/api/blog?${q}`));

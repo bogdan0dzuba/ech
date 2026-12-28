@@ -312,11 +312,13 @@ def _dns(db, client_id, data) -> dict | None:
     target = site_target(db, client_id)  # туда же отправит статьи публикатор
     elsewhere = target["kind"] != "blog" and target["reason"] not in ("no_access", "place_conflict")
     names = {"host": row.host, "name": invites.readable(row.host)}
-    found, extra = blog.view(row, site), {}
+    found = blog.view(row, site)
+    extra: dict = {}
     if row.verified_at is None:
         if elsewhere:
             return None
         kinds = ["cname"] if found["primary_records"] == "cname" else ["a", "txt"]
+        extra = {"overdue": blog.overdue(db, row)}
     else:  # владение подтверждено и второй раз не спрашивается, но без рабочего адреса блог не откроется
         if row.dns_status == "ok":
             return {"status": "done", **names} if target["ready"] and not elsewhere else None

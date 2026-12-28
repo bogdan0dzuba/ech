@@ -19,6 +19,7 @@ from test_person_locks import paused_at
 from echo_api import access_invites as invites
 from echo_api import access_providers as providers
 from echo_api import (
+    blog,
     connections,
     crypto,
     deletion_revoke,
@@ -1381,6 +1382,12 @@ def test_first_unproven_access_warns_until_the_site_is_added(web, staff, phone, 
     assert give(phone, token, create=True) == UNPROVEN and give(phone, token, "google") == UNPROVEN
     assert site(db, staff).metrika_counter_id == 666  # выбранный счетчик предупреждение не гасит
     assert status(web, staff)["reasons"] == {"yandex": "unproven", "google": "unproven"}
+
+    def blog_counter():  # счетчик сайта, который уйдет на страницы блога (Issue #499)
+        db.rollback()
+        return blog.site_counter(db, cid(staff), site(db, staff))
+
+    assert blog_counter() is None  # аккаунт с сайтом не связан: посещения блога в него не отправляем
     assert web.get("/api/site/webmaster", headers=staff).json()["unproven"] is True
     issue(web, staff)  # новая ссылка предупреждение не теряет
     assert status(web, staff)["reasons"] == {"yandex": "unproven", "google": "unproven"}
@@ -1388,9 +1395,11 @@ def test_first_unproven_access_warns_until_the_site_is_added(web, staff, phone, 
     assert web.get("/api/site/webmaster", headers=staff).json()["unproven"] is True
     probe(db, staff, counters=["666"])
     assert web.get("/api/site/webmaster", headers=staff).json().get("unproven") is None
+    assert blog_counter() == 666  # стоит в коде самого сайта
     change(db, SiteProbe.__table__.delete())
     assert web.post("/api/site/webmaster/add", headers=staff).status_code == 200
     assert status(web, staff)["reasons"]["yandex"] is None
+    assert blog_counter() == 666  # сотрудник подтвердил аккаунт и добавил сайт
 
 
 def test_abandoned_login_keeps_the_warning_for_the_next_link(web, staff, phone, ya, db, monkeypatch):

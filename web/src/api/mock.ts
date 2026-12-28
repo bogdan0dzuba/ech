@@ -319,7 +319,7 @@ let setupDemo: SetupDemo = { status: "off", actions: [], checks: 0, journal: [] 
 const SETUP_VERSION = "demo.1";
 const SETUP_TEXT: Record<string, string> = {
   counter_create: "Создать счетчик Метрики в подключенном аккаунте Яндекса, если подходящего нет. Вебвизор будет выключен.",
-  webmaster_add: "Добавить сайт в Вебмастер подключенного аккаунта Яндекса и подтвердить права на него.",
+  webmaster_add: "Добавить сайт в Вебмастер подключенного аккаунта Яндекса, подтвердить права на него и отправлять туда карту сайта.",
   install_wordpress: "Передать номер счетчика и код подтверждения плагину Echo AI на вашем WordPress.",
 };
 const setupOp = (action: string, status: SiteSetupOp["status"], resource: string | null = null): SiteSetupOp => ({

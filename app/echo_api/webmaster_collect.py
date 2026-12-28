@@ -15,7 +15,8 @@
   (links_samples) и число внешних ссылок по дням (links_history); коды проблем диагностики (kind diagnostics) пишет
   источник diagnostics из того же ответа без лишнего вызова. Счетчики details_* без значений и адресов;
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
-  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только при отдельном согласии и праве webmaster:verify;
+  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только с правом webmaster:verify и если клиент,
+  давший доступ по ссылке, не выбрал «Только чтение» (may_send_sitemap);
 - probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
   (webmaster_probe): статус и код Яндекса по каждому методу в строку итога (p_*), без текстов, адресов и токена;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
@@ -91,11 +92,12 @@ CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", 
             "not_loaded": "wm_not_loaded", "not_indexed": "wm_not_indexed"}
 
 
-def sitemap_write_consent(client_id) -> bool:
-    """Разрешение Яндекса на статистику не означает согласие на запись.
-    До появления отдельного согласия на отправку карты всегда отказываем (Refs #837).
-    """
-    return False
+def may_send_sitemap(conn: Connection) -> bool:
+    """Можно ли отправить карту сайта в Вебмастер этого подключения. Право `webmaster:verify` дал Яндексу владелец
+    аккаунта, отдельно ни о чем не спрашиваем. Нельзя, если доступ дан по ссылке с кнопкой «Только чтение, ничего не
+    добавлять» (`write_consent_at` пусто): это прямой отказ клиента."""
+    agreed = conn.delegated_domain is None or conn.write_consent_at is not None
+    return agreed and PERMIT <= set(conn.scopes.split())
 
 
 class Stop(Exception):
@@ -132,7 +134,6 @@ class ClientRun:
         self.subject = sh.norm_subject(host_id)
         self._token = None
         self._issued = None  # поколение токенов Яндекса, с которым взят _token (webmaster_queries.generation)
-        self._scopes = frozenset()
         self._stop = None
         self._after = None  # действие после удачной записи источника (журнал клиента)
         self._forbidden = False  # в этом прогоне Яндекс ответил отказом 403: после чтений идет проба методов
@@ -160,8 +161,6 @@ class ClientRun:
                 except y.OAuthError:  # отозвано или отказ по существу: статус уже выставлен, клиента не трогаем
                     self._stop = "not_active"
                     raise Stop(self._stop) from None
-                self._scopes = frozenset((db.scalar(select(Connection.scopes).where(Connection.id == conn.id)) or "")
-                                         .split())
                 self._issued = wq.generation(db, self.client_id, used)  # токен сменился после access: None
             self._token = token
         return self._token
@@ -756,9 +755,9 @@ class ClientRun:
                 self.counts["sitemap_" + why] += 1
                 if action != "submit":
                     return
-                self.token()  # статус и права подключения известны только после его чтения
-                if not PERMIT <= self._scopes or not sitemap_write_consent(self.client_id):
-                    sm.mark_permission_missing(db, row)  # запись в аккаунт клиента только с отдельным согласием
+                self.token()  # обновление токена может сменить статус и права: подключение читаем после него
+                if not may_send_sitemap(conns.get(db, self.client_id)):
+                    sm.mark_permission_missing(db, row)
                     self.counts["sitemap_permission_missing"] += 1
                     return
                 if not sm.claim(db, self.client_id, at):

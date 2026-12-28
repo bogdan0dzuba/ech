@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { AdminAttention, AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AttentionOutcome, BlogFileOutcome } from "../api/types";
 import { useMe } from "../auth/session";
@@ -18,6 +19,7 @@ import {
   CHANNEL_LABEL,
   CONFIRM_NOT_PUBLISHED,
   CONFIRM_RETRY,
+  formatRequestText,
   PII_NOTE,
   publicationStatusView,
   safeHttpsUrl,
@@ -40,7 +42,8 @@ function ExtLink({ href, children }: { href: string | null; children: string }) 
 
 /**
  * «Ждет решения» (Issue #621, решение 150): публикации, исход которых неясен или не вышел, статьи, которые клиент
- * вернул на правки или отклонил, и файлы блога, которые держит выкладка (решение 895, часть 5в). Список видит раздел «Клиенты», права проверяет сервер.
+ * вернул на правки или отклонил, файлы блога, которые держит выкладка (решение 895, часть 5в), и формат статей, который
+ * клиент ждет от команды (Issue #1020): его подтверждают в карточке клиента. Список видит раздел «Клиенты», права проверяет сервер.
  */
 export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttention | null) => void } = {}) {
   const api = useApi();
@@ -99,7 +102,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
   // пока список перечитывается после решения, прежний остается на экране: раздел не сворачивается под рукой
   const data = q.status === "ready" ? q.data : last;
   if (!data) return null;
-  const { publications, articles, files, exhausted = [] } = data;
+  const { publications, articles, files, formats, exhausted = [] } = data;
   const { count, cut } = attentionCount(data);
   // сервер прислал строки, которых эта версия кабинета не понимает: молчать нельзя, это не «решений нет»
   const partial = data.counts_incomplete && <Banner kind="warn">«Ждет решения» прочитано не полностью: могут быть строки, которых здесь не видно. <button className="btn sm" disabled={q.status !== "ready"} onClick={() => q.status === "ready" && q.retry()}>Повторить</button></Banner>;
@@ -133,6 +136,44 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
             ))}
           </ul>
           {exhausted.length === data.limit && <p className="xs muted">Показаны первые {data.limit} статей.</p>}
+        </section>
+      )}
+      {formats.length > 0 && (
+        <section className="card stack" aria-labelledby="att-format-h">
+          <div className="panel-title">
+            <h2 id="att-format-h">Формат статей</h2>
+            <Badge tone="warn">{formats.length}</Badge>
+          </div>
+          <p className="small muted">Клиент подключил репозиторий сайта и ждет нас. Пока формат не подтвержден, статьи на сайт не выходят.</p>
+          <div className="table-wrap cards">
+            <table className="t t-cards">
+              <thead>
+                <tr>
+                  <th>Клиент</th>
+                  <th>Что проверить</th>
+                  <th>С какого времени</th>
+                  <th>Решение</th>
+                </tr>
+              </thead>
+              <tbody>
+                {formats.map((f) => (
+                  <tr key={f.client_id}>
+                    <td data-label="Клиент" className="card-title">
+                      {f.client_name}
+                      <div className="xs">
+                        <ExtLink href={f.site_url}>Открыть сайт</ExtLink>
+                      </div>
+                    </td>
+                    <td data-label="Что проверить" className="wide">{formatRequestText(f.reasons)}</td>
+                    <td data-label="С какого времени" className="nowrap">{fmtDate(f.since)}</td>
+                    <td data-label="Решение">
+                      <Link className="btn sm" to={`/admin/clients/${encodeURIComponent(f.client_id)}/format`}>{f.has_format ? "Проверить формат" : "Вписать формат"}</Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
       {publications.length > 0 && (

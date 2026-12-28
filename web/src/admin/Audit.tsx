@@ -117,6 +117,8 @@ export const ACTION_LABEL: Record<string, string> = {
   "receipt.undo": "Отменена привязка поступления",
   "repo.format": "Изменен формат статей репозитория",
   "repo.format_suggest": "Предложен формат статей репозитория",
+  "repo.format_alert": "Команде отправлено: формат статей ждет решения",
+  "repo.format_alert_done": "Формат статей больше не ждет решения",
   "repo_blob.decision": "Принято решение по файлу репозитория",
   "sales.credit": "Изменен учет продажи",
   "strategy.generation_export": "Выгружен план для написания статей",

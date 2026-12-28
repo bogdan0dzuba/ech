@@ -80,7 +80,7 @@ describe("HTTP-контракт управления", () => {
     expect((await missing.listAuditLeads()).counts_incomplete).toBe(true);
     expect((await missing.listAttention()).counts_incomplete).toBe(true);
     const complete = transport(200, { items: [], exhausted: [], counts: { new: 0, in_work: 0, done: 0, total: 0,
-      unknown: 0, unknown_needs_human: 0, failed: 0, awaiting_needs_human: 0, revision_requested: 0, rejected: 0, blog_files: 0 } }).api;
+      unknown: 0, unknown_needs_human: 0, failed: 0, awaiting_needs_human: 0, revision_requested: 0, rejected: 0, blog_files: 0, formats: 0 } }).api;
     expect((await complete.listAuditLeads()).counts_incomplete).toBeUndefined();
     expect((await complete.listAttention()).counts_incomplete).toBeUndefined();
   });

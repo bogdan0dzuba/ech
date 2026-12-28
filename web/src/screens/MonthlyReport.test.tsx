@@ -195,6 +195,18 @@ describe("страница отчета", () => {
     expect((await screen.findByRole("region", { name: "Откуда пришли люди" })).textContent).not.toContain("Визиты есть с");
     expect(screen.getByRole("region", { name: "Что вышло" }).textContent).not.toContain("неизвестна");
   });
+  it("строка о разборе чужих материалов: сколько посмотрели и какие темы добавили", async () => {
+    const r = demo();
+    page({ ...r, materials: { ...r.materials, research: { materials: 2, topics: ["А", "Б", "В", "Г", "Д", "Е"] } } });
+    const text = (await screen.findByRole("region", { name: "Что вышло" })).textContent;
+    expect(text).toContain("посмотрели 2 свежих материала о ваших услугах");
+    expect(text).toContain("В список тем добавили: «А», «Б», «В», «Г», «Д» и еще 1.");
+    cleanup();
+    page({ ...r, materials: { ...r.materials, research: null } });
+    expect((await screen.findByRole("region", { name: "Что вышло" })).textContent).not.toContain("посмотрели");
+    expect(normalizeMonthlyReport({ month: "2027-01", parts: { materials: { body: { research: { materials: 12, topics: ["Т", 5] } } } } }).materials.research).toEqual({ materials: 12, topics: ["Т"] });
+    expect(normalizeMonthlyReport({ month: "2027-01", parts: { materials: { body: {} } } }).materials.research).toBeNull();
+  });
   it("поддержка: чисел Google нет, сказано почему", async () => {
     page({ ...demo(), google: [], google_hidden: true });
     expect(await screen.findByText("Числа Google видит только тот, кто ведет сайт.")).toBeTruthy();

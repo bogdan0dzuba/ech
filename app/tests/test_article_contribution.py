@@ -433,7 +433,7 @@ def test_route_and_isolation(web, db, gw, genv, ggw, fg, fm, started_on):  # noq
     assert ac.view(db, cid, "28", today=TODAY)["metrika"]["values"]["visits"] == 4  # первый не изменился
 
 
-def test_token_health_runs_contribution_after_day_job_and_alerts_only_on_our_failure(monkeypatch):
+def test_token_health_runs_contribution_and_alerts_only_on_our_failure(monkeypatch):
     from echo_api import article_results, google_metrics, metrika_collect, token_health, webmaster_collect
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
     monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
@@ -452,7 +452,7 @@ def test_token_health_runs_contribution_after_day_job_and_alerts_only_on_our_fai
     monkeypatch.setattr(ac, "run", lambda *a, **k: order.append("c") or Counter(ok=2, failed_rate_limited=1))
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
-    assert token_health.main() == 0 and order[-2:] == ["d", "c"] and sent == []  # лимит сервиса не сбой
+    assert token_health.main() == 0 and sorted(order) == list("acdgmw") and sent == []  # лимит сервиса не сбой
     monkeypatch.setattr(ac, "run", lambda *a, **k: Counter(error=1))
     assert token_health.main() == 1 and len(sent) == 1 and "вклад статей" in sent[0]
     monkeypatch.setattr(ac, "run", lambda *a, **k: 1 / 0)

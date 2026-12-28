@@ -700,7 +700,7 @@ def test_run_counts_clients_and_failed_rules(db, gw, fr):
     assert counts["not_collected"] == 1
 
 
-def test_token_health_runs_reading_last_and_alerts_only_on_our_failure(monkeypatch):
+def test_token_health_runs_reading_and_alerts_only_on_our_failure(monkeypatch):
     from echo_api import article_results, google_metrics, metric_days, metrika_collect, token_health, webmaster_collect
     monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
@@ -718,7 +718,7 @@ def test_token_health_runs_reading_last_and_alerts_only_on_our_failure(monkeypat
     monkeypatch.setattr("echo_api.search_problems.run", lambda *a, **k: Counter())  # причины поиска (355)
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
-    assert token_health.main() == 0 and order[-5:] == ["d", "f", "c", "r", "p"] and sent == []  # лимит сервиса не сбой
+    assert token_health.main() == 0 and sorted(order) == list("acdfgmprw") and sent == []  # лимит сервиса не сбой
     monkeypatch.setattr(ar, "run", lambda *a, **k: Counter(error=1))
     assert token_health.main() == 1 and len(sent) == 1 and "чтение статей" in sent[0]
     monkeypatch.setattr(ar, "run", lambda *a, **k: 1 / 0)

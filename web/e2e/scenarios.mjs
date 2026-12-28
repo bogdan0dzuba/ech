@@ -1911,6 +1911,18 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Клиенты", exact: true }).waitFor();
   },
 
+  async adminTotpQr({ page, check, go, start }) {
+    // QR второго фактора это картинка data: внутри страницы: политика содержимого страниц обязана ее пропускать
+    await start("admin");
+    await adminNav(page).waitFor();
+    await go("/admin/security");
+    await page.getByRole("button", { name: "Сменить приложение" }).click();
+    await page.getByRole("button", { name: "Подключить новое приложение" }).click();
+    const qr = page.getByRole("img", { name: "QR-код для приложения с кодами" });
+    await qr.waitFor();
+    check(await qr.evaluate((img) => img.decode().then(() => img.naturalWidth > 0, () => false)), "QR-код нарисован");
+  },
+
   async notifyClient({ page, check, go, noOverflow, noYo, shot, start }) {
     // Кабинет: «Уведомления». Привязка чата кодом, выбор частоты и видов сводок, согласие, пауза, отвязка.
     await start("connected");

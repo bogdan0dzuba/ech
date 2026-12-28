@@ -1129,7 +1129,7 @@ export const scenarios = {
     check((await tabs.getByRole("link", { name: "Ключи ИИ" }).getAttribute("aria-current")) === "page", "открыта вкладка «Ключи ИИ»");
     check((await page.getByRole("heading", { level: 1 }).count()) === 1, "один крупный заголовок, название вкладки не повторено");
     await page.getByText("…a1b2").waitFor();
-    check(await page.getByText(/Хранится зашифрованным/).isVisible(), "объяснено, что ключ хранится зашифрованным");
+    check(await page.getByText(/хранится на сервере зашифрованным/).isVisible(), "объяснено, что ключ хранится зашифрованным");
     await noOverflow("ключи ИИ");
     await noYo("ключи ИИ");
     await shot("20-admin-ai-keys");

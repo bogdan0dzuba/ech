@@ -31,7 +31,7 @@ export function useClientFacts(c: AdminClient) {
   const ours = c.internal === true || mine?.team_shared === true;
   const staffOwner = c.owner?.is_staff === true;
   const person = c.owner?.name ?? c.owner?.email?.split("@")[0] ?? "коллега";
-  const lead = !staffOwner ? (ours ? "Команда" : c.owner ? c.owner.email ?? c.owner.yandex_email ?? "Почты нет" : "Владельца нет") : mine?.role === "owner" ? "Вы" : person;
+  const lead = !staffOwner ? (ours ? "Команда" : c.owner ? c.owner.email ?? c.owner.yandex_email ?? OWNER_STATE[ownerStateOf(c)].label : "Владельца нет") : mine?.role === "owner" ? "Вы" : person;
   const project: Project = { id: c.id, name: c.name, slug: c.slug, role: mine?.role ?? "team_viewer", site_url: c.site_url, current: false, ...(staffOwner && mine?.role !== "owner" && !ours ? { lead: person } : {}) };
   const view = project.role === "team_viewer";
   const site = c.summary ?? undefined;

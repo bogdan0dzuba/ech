@@ -222,6 +222,14 @@ describe("Клиенты: список", () => {
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/overview"));
   });
 
+  it("«Ведет» у клиента без подтвержденной почты: адрес из Яндекс ID или состояние почты словами", async () => {
+    const none = { ...owner, email: null, email_state: "pending" as const };
+    mount({ listClients: vi.fn().mockResolvedValue(list([item("1", { owner: none }),
+      item("2", { site_url: "https://two.example", owner: { ...none, email_state: "yandex_only", yandex_email: "two@yandex.example" } })])) });
+    expect((await line("a.ru")).getByText("Почта ждет подтверждения")).toBeTruthy();
+    expect((await line("two.example")).getByText("two@yandex.example")).toBeTruthy();
+  });
+
   it("нажатие по «Не заполнены сведения о компании» открывает их и в чужом кабинете на просмотр", async () => {
     for (const next of [{ code: "fill_company" }, { code: "ok" }]) {
       const gaps = next.code === "ok" ? [{ code: "fill_company", who: "me" }] : [];

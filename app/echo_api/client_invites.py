@@ -16,14 +16,16 @@
   дни до регистрации не идут), «после активации» (пакет не создается, карточка клиента предлагает активировать,
   activate); сайт только для админа: адрес сайта клиент вводит сам (там проверка и первая диагностика, put_site);
 - вход уже существующего человека с ключом приглашения гасит приглашение, но его клиента не меняет;
-- отмена удаляет строку (как у приглашения админа), след остается в журнале платформы без адресов.
+- отмена удаляет строку (как у приглашения админа), след остается в журнале платформы без адресов;
+- через KEEP после конца срока строка удаляется сама (purge_expired).
 Этапы после регистрации («Добавил сайт», «Подключает аналитику»...) считает модуль списка клиентов, не этот.
 """
 import re
+import unicodedata
 import uuid
 from datetime import date, timedelta
 
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import String, cast, delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -33,12 +35,16 @@ from echo_api.name_chars import has_format_char
 
 KIND = "client_invite"
 TTL = timedelta(days=14)
+KEEP = timedelta(days=30)  # сколько хранится приглашение после срока, а контакт в нем после входа (Issue #997)
 COMPANY_MAX = 200
 NOTE_MAX = 500
 START_MODES = ("signup", "admin", "date")
 TRIAL_MAX_DAYS = 366
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_LINKISH = re.compile(r"://|www\.|@", re.IGNORECASE)
+# адрес со схемой, почта и «домен.ру/путь»: из них почтовые программы делают ссылку. Имя вида «shop.ru» оставляем, как и
+# «ул.Ленина/2»: кириллицей только настоящие зоны
+_LINKISH = re.compile(r"://|www\.|@|(\w\.[a-z][a-z0-9-]+|\w\w\.(рф|рус|москва|онлайн|сайт|дети|орг|ком|бел|укр)|"
+                      r"\d\.\d+\.\d+\.\d+)\.?(:\d+)?[/\\?#]", re.IGNORECASE)
 
 
 class InviteError(Exception):
@@ -63,11 +69,16 @@ def clean_email(raw) -> tuple[str, str]:
     return email, identity
 
 
+def _linkish(value: str) -> bool:
+    """Полноширинные «：／．＠» и точка «。» для почтовой программы те же знаки."""
+    return _LINKISH.search(unicodedata.normalize("NFKC", value).replace("\u3002", ".")) is not None
+
+
 def clean_company(raw) -> str | None:
     if raw is None:
         return None
     value = " ".join(str(raw).split())
-    if has_format_char(value) or _CONTROL.search(value) or len(value) > COMPANY_MAX or _LINKISH.search(value):
+    if has_format_char(value) or _CONTROL.search(value) or len(value) > COMPANY_MAX or _linkish(value):
         raise InviteError("invalid_company")  # название уходит в письмо на чужой адрес: без ссылок и адресов
     return value or None
 
@@ -319,6 +330,27 @@ def cancel(db: Session, actor: AppUser, invite_id) -> None:
         raise InviteError("already_registered", 409)
     db.delete(grant)
     access.audit(db, actor, "client.invite_cancel", grant.id)
+
+
+def purge_expired(db: Session) -> tuple[int, int]:
+    """Срок хранения, раз в сутки (audit_retention), без commit. Приглашение, по которому не вошли, удаляется целиком
+    через KEEP после конца срока. После входа через KEEP стираются имя и телефон, если они не ушли в контакт клиента, а
+    у приглашения без своего проекта и комментарий. Вернуть (удалено, очищено). Занятые строки ждут следующего раза."""
+    edge = now() - KEEP
+    mine = select(AccessGrant.id).where(AccessGrant.kind == KIND)
+    alone = AccessGrant.invited_client_id.is_(None)
+    old = db.scalars(mine.where(AccessGrant.used_at.is_(None), AccessGrant.expires_at < edge)
+                     .with_for_update(skip_locked=True)).all()
+    used = db.scalars(mine.where(AccessGrant.used_at < edge, or_(
+        AccessGrant.contact_name.is_not(None), AccessGrant.contact_phone.is_not(None),
+        alone & AccessGrant.note.is_not(None))).with_for_update(skip_locked=True)).all()
+    if old:
+        db.execute(delete(AccessGrant).where(AccessGrant.id.in_(old)))
+        access.audit(db, None, "client.invite_expired", count=len(old))
+    if used:
+        db.execute(update(AccessGrant).where(AccessGrant.id.in_(used)).values(contact_name=None, contact_phone=None))
+        db.execute(update(AccessGrant).where(AccessGrant.id.in_(used), alone).values(note=None))
+    return len(old), len(used)
 
 
 def owner_clients(db: Session, user_ids) -> dict:

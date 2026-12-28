@@ -32,6 +32,7 @@ import datetime as dt
 import hashlib
 import html
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -1144,6 +1145,24 @@ def promo_module():
     return mod
 
 
+@functools.cache
+def covers_module():
+    """Обложка поста кодом сервера (app/echo_api/publishing/covers.py): те же слова и предметы, что он нарисует."""
+    spec = importlib.util.spec_from_file_location("echo_covers", ROOT / "app" / "echo_api" / "publishing" / "covers.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@functools.cache
+def research_module():
+    """Сверка с чужими заголовками месячного разбора (app/echo_api/topic_research.py): одна для тем, постов и статей."""
+    spec = importlib.util.spec_from_file_location("echo_topic_research", ROOT / "app" / "echo_api" / "topic_research.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def media_module():
     """Модуль картинок статьи сервера (app/echo_api/publishing/media.py), загруженный по пути файла: одни и те же правила в CI
     и при импорте (Issue #806). Нужны Pillow и markdown-it-py (scripts/requirements-articles.txt)."""
@@ -1661,6 +1680,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     extra = numbers_in(body) - numbers_in(art.body) - numbers_in(art.meta.get("title", ""))
     for n in sorted(extra):
         err("variant-number", f"число {n} есть в варианте, но нет в статье: новый факт сначала в статью")
+    check_cover(doc, c, plain, out)
     check_link_schemes(doc, out)
     if re.search(r"ё", doc.text, re.I):
         err("yo", "буква «ё» не используется")
@@ -1669,6 +1689,62 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     for phrase in LINK_PHRASES:
         for mm in re.finditer(phrase, norm_text(body)):
             out.append(Finding("review", doc.rel, "no-source-phrase", f"фраза «{mm.group(0)}» без источника"))
+
+
+_DIGIT_WORDS = ("", "од[ин]", "дв[аеу]", "тр[ие]", "четыр", "пят", "шест", "сем[ьи]", "вос[ье]м", "девят")
+
+
+def check_cover(doc: Doc, c: Client, plain: str, out: list):
+    """Обложка поста (docs/SOCIAL-POSTS.md, раздел 9): слова честные и свои. Выполнено ли обещание, решает читающий."""
+    def add(level, code, msg):
+        out.append(Finding(level, doc.rel, code, msg))
+
+    covers, tg = covers_module(), doc.meta.get("channel") == "tg"
+    try:
+        cover = covers.read(doc.meta)
+    except covers.CoverError as e:
+        add("error", "cover-spec", str(e))
+        return
+    if cover is None:
+        if tg:
+            add("review", "cover-missing", "у поста нет обложки: поля cover и cover_text")
+        return
+    if not tg:
+        add("error", "cover-spec", "обложка есть только у поста tg: ВКонтакте показывает картинку страницы статьи")
+        return
+    scene, _, text = cover.partition(": ")
+    said, first = text.replace("| ", ""), plain.splitlines()[0] if plain else ""
+    bad = [covers.bait(said)] + [frag for kind, frag in promises(said) if kind]
+    bad += [m.group(0) for rule in (promo_module().AD, re.compile(BUY_VERBS)) if (m := rule.search(norm_text(said)))]
+    bad += [phrase for phrase in c.forbidden if phrase_in(_stem_line(said), phrase)]
+    if money_values(said) or any(bad):
+        add("error", "cover-words", f"на обложке приманка, реклама, цена или обещание: «{next(filter(None, bad), said)}»")
+    promo = promo_module()
+    maybe, brand = promo.MAYBE.search(said), promo.brand_of(brief_domain(c.brief) or "")
+    if maybe or (brand is not None and brand.search(said)):
+        add("review", "cover-maybe", f"«{maybe.group(0) if maybe else said}» на обложке: проверить, что это не реклама и не имя компании")
+    extra = numbers_in(said) - numbers_in(plain)  # меньше 10 общая проверка чисел не видит, а «7 ошибок» на обложке обещание
+    extra |= {n for n in re.findall(r"(?<!\d)[1-9](?!\d)", said)
+              if not re.search(rf"(?<!\d){n}(?!\d)|\b{_DIGIT_WORDS[int(n)]}", plain.lower())}
+    if extra:
+        add("error", "cover-number", f"числа {', '.join(map(str, sorted(extra)))} с обложки нет в посте")
+    mine = set(word_stems(covers.words(norm_text(said)))) - _SERVICE_STEMS
+    if mine <= set(word_stems(covers.words(norm_text(first)))):
+        add("error", "cover-title", "слова обложки повторяют первую строку поста: нужны другие")
+    if scene in cover_scenes(c, doc)[-2:]:
+        add("review", "cover-repeat", f"предмет «{scene}» был на одной из двух прошлых обложек: возьмите другой")
+    add("review", "cover-promise", f"обложка «{said}»: обещание с нее выполнено в первых абзацах поста?")
+
+
+def cover_scenes(c: Client, before: Doc | None = None) -> list:
+    """Предметы на обложках постов tg клиента по порядку выхода статей; before: только до этого поста."""
+    days = {(a.path.parent.name, a.path.stem): a.meta.get("date", "") for a in c.articles}
+
+    def order(v):
+        return days.get((v.path.parent.parent.name, v.path.name.split(".")[0]), ""), v.rel
+
+    return [v.meta.get("cover") for v in sorted(c.variants, key=order) if v.meta.get("channel") == "tg"
+            and v.meta.get("cover") and (before is None or order(v) < order(before))]
 
 
 def _utf16_len(s: str) -> int:
@@ -1822,6 +1898,7 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
             if v.rel in targets_v:
                 check_variant(v, c, cfg, findings)
         check_duplicate_slugs(c, targets_a, findings)
+        check_source_titles(c, added or set(), findings)
         check_orphan_media(c, changed, repo, findings)
         check_missing_variants(c, targets_a, findings)
         check_prices_files(c, changed, repo, findings)
@@ -1835,6 +1912,26 @@ def run(content: Path = CONTENT, changed: set | None = None, today: dt.date | No
                                     "перепроверены все статьи и варианты клиента, а не только измененные"))
             recheck_untouched(c, targets_a, targets_v, inputs, cfg, today, findings)
     return findings
+
+
+def check_source_titles(c: Client, added: set, out: list):
+    """Новая статья и новый пост не берут заголовок чужого материала, который читали при месячном разборе
+    (docs/TOPIC-RESEARCH.md). Вышедшее раньше не проверяется: похожий чужой материал мог появиться после нас."""
+    docs = [d for d in c.articles + c.variants if d.rel in added]
+    foreign = []
+    for path in sorted((c.dir / "research").glob("*.json")) if docs else []:
+        try:
+            foreign += [m["title"] for m in json.loads(path.read_text(encoding="utf-8"))["materials"] if isinstance(m["title"], str)]
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            continue  # испорченный файл разбора статьи не держит: его судит check_research.py
+    for doc in docs if foreign else []:
+        lines = [x for x in doc.body.splitlines() if x.strip()]
+        heads = [doc.meta.get("title", ""), *lines[:1], *(x for x in lines[1:] if x.startswith("#"))]
+        article = next((a for a in c.articles if a.path.stem == doc.meta.get("article")), doc)
+        query = article.meta.get("primary_query", "")
+        for line in [x for x in heads if research_module().copied(x, foreign, query)]:
+            out.append(Finding("error", doc.rel, "source-title", f"строка «{line[:80]}» повторяет заголовок чужого материала из "
+                               "месячного разбора: взять вопрос, а сказать своими словами (docs/TOPIC-RESEARCH.md)"))
 
 
 def check_duplicate_slugs(c: Client, targets_a: set, out: list):

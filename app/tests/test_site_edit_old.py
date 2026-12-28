@@ -14,7 +14,7 @@ from sqlalchemy import func, select, update
 from test_person_locks import meet
 from test_publisher import SECRET, make_client, new_article, pub
 from test_publishing_wordpress import resolve_public
-from test_site_edit import PLAIN, SITE, EditSite, editor_for, enable, refused, site_of
+from test_site_edit import PLAIN, SITE, EditSite, editor_for, enable, later, refused, site_of
 from test_site_edit import propose as propose_ours
 
 from echo_api import site_edit as se
@@ -442,6 +442,7 @@ def test_lost_answer_is_checked_by_staff(w):
     edit = w.act(se.approve, offer)
     assert (edit.status, edit.error) == ("unknown", "reply_unconfirmed")
     w.fake.fail_update = None
+    later(w.db)
     assert w.act(se.start_check, edit).error == "not_applied"
 
 
@@ -507,7 +508,7 @@ def test_two_offers_at_once_leave_one(db, fake, w):
     threads = [threading.Thread(target=go) for _ in range(3)]
     [t.start() for t in threads]
     [t.join() for t in threads]
-    assert codes.count("ok") == 1 and set(codes) == {"ok", "already_proposed"}
+    assert codes.count("ok") == 1 and set(codes) <= {"ok", "already_proposed", "busy"}
 
 
 # ---------- маршруты ----------

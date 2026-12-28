@@ -64,6 +64,7 @@ export function demoMonthlyReport(st: MockAnalyticsState, month: string): Monthl
           ],
           site_total: first ? 0 : 2, date_unknown: 0,
           package: first ? null : { started_on: "2027-01-11", ends_on: "2027-04-10", articles: 24, published: 2 },
+          research: first ? null : { materials: 12, topics: ["Приточная или вытяжная вентиляция: что нужно цеху", "Почему вентиляция шумит и кто это исправляет"] },
         },
       },
       summary_yandex: {

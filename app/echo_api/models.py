@@ -3608,6 +3608,34 @@ class ArticleReadingPage(Base):
     recirculated: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
+class SocialPostStat(Base):
+    """Отклик на пост в соцсети (Issue #1131, миграция 0152, echo_api.post_results): числа поста в возрасте семи дней и
+    переходы на сайт за эти дни. NULL это «нет данных», причина кодом в views_state и visits_state (ok: число снято).
+    Числа без адресов и людей: при отключении Яндекса остаются, как числа «Здоровья сайта».
+    external_id: номер поста, к которому относятся числа. Пост удалили и выпустили заново: строка пишется с начала."""
+
+    __tablename__ = "social_post_stat"
+    __table_args__ = (
+        CheckConstraint("(views IS NULL OR views >= 0) AND (reactions IS NULL OR reactions >= 0)"
+                        " AND (comments IS NULL OR comments >= 0) AND (reposts IS NULL OR reposts >= 0)"
+                        " AND (visits IS NULL OR visits >= 0)", name="ck_social_post_stat_counts"),
+        Index("ix_social_post_stat_client", "client_id"),
+    )
+    publication_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("publication.id", ondelete="CASCADE"),
+                                                      primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    external_id: Mapped[str] = mapped_column(String(255))
+    views: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reactions: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    comments: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reposts: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    views_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    views_at: Mapped[datetime | None] = _ts(nullable=True)
+    visits: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    visits_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    visits_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 class ArticleDay(Base):
     """Вклад статей за один день (остаток Issue 865, миграция 0087): то же, что article_window, но снимок одного дня,
     чтобы считать «свои даты» суммой дней. Строка на клиента, источник и день; числа это последний удачный сбор дня

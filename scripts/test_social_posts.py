@@ -78,6 +78,54 @@ class Tasks(unittest.TestCase):
             used = [t["format"] for t in got if t["channel"] == net]
             self.assertEqual({used.count(f) for f in ca.POST_FORMATS}, {2}, net)
 
+    def ten(self, mark):
+        for n in range(1, 11):
+            self.art(f"{n:02d}-a", n)
+        self.put("site-pages.tsv", mark + "\n# url\ttitle\th1\nhttps://acme.example/\tГ\tГ\n")
+        got = self.tasks()
+        return {net: [t["format"] for t in got if t["channel"] == net] for net in sp.NETWORKS}
+
+    def test_server_verdict_shifts_the_share_but_drops_nothing(self):
+        used = self.ten("# new_articles=index_share_hold\n# post_long=tg\n# note\n" + sp.POSTS_MARK + "tg:chek:more,tg:primer:less")
+        self.assertGreaterEqual(used["tg"].count("chek"), 4)
+        self.assertLessEqual(used["tg"].count("primer"), 1)
+        self.assertEqual(set(ca.POST_FORMATS) - {"primer"}, set(used["tg"]) - {"primer"})
+        for tg, vk in zip(used["tg"], used["vk"], strict=True):
+            self.assertNotEqual(tg, vk)
+
+    def test_unknown_verdict_is_ignored(self):
+        plain = self.ten("# url")
+        for mark in ("tg:chek:best", "tg:roman:more", "tg", "", "ok:chek:more", ":::,,"):
+            self.assertEqual(self.ten(sp.POSTS_MARK + mark), plain, mark)
+        self.assertEqual(self.ten("https://a.example/\tА\tА\n" * 3 + sp.POSTS_MARK + "tg:chek:more"), plain)  # отметка только сверху
+
+    def test_new_verdict_works_after_long_history(self):
+        for n in range(1, 41):
+            month = self.art(f"{n:02d}-old", -n)
+            self.post(month, f"{n:02d}-old", "tg", "chek" if n > 15 else list(ca.POST_FORMATS)[n % 5])
+        self.assertGreaterEqual(self.ten(sp.POSTS_MARK + "tg:chek:more")["tg"].count("chek"), 4)
+
+    def test_weak_format_goes_half_as_often(self):
+        self.assertEqual(self.ten("# url")["tg"].count("primer"), 2)
+        self.assertEqual(self.ten(sp.POSTS_MARK + "tg:primer:less")["tg"].count("primer"), 1)
+
+    def test_no_format_ever_disappears(self):
+        for n in range(1, 31):
+            self.post(self.art(f"{n:02d}-old", n - 40), f"{n:02d}-old", "tg", list(ca.POST_FORMATS)[n % 4])
+        absent = list(ca.POST_FORMATS)[4]
+        mark = ",".join(f"tg:{f}:{'less' if f == absent else 'more'}" for f in ca.POST_FORMATS)
+        self.assertEqual(self.ten(sp.POSTS_MARK + mark)["tg"][0], absent)
+
+    def test_equal_recent_share_prefers_the_format_rarer_in_all_history(self):
+        formats = list(ca.POST_FORMATS)
+        for n, kind in enumerate(formats[:1] * 5 + formats * 3):
+            self.post(self.art(f"{n:02d}-old", n - 30), f"{n:02d}-old", "tg", kind)
+        self.assertNotEqual(self.ten("# url")["tg"][0], formats[0])
+
+    def test_mark_is_the_same_as_on_the_server(self):
+        src = (Path(__file__).resolve().parents[1] / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
+        self.assertIn(f'FORMATS_MARK = "{sp.POSTS_MARK}"', src)
+
     def test_due_only_when_the_nearest_article_is_close(self):
         self.art("01-a", sp.SOON + 1)
         self.assertFalse(sp.due(self.dir, TODAY))

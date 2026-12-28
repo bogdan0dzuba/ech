@@ -11,6 +11,7 @@ import { PageWatchPanel } from "../PageWatch";
 import { PublishedList } from "../Published";
 import { SitePagesPanel } from "../SitePages";
 import { PagesOutcome } from "./PagesOutcome";
+import { PostResults } from "./PostResults";
 
 /** Якорь инструментов команды: ссылка с ним открывает их сразу. */
 const TOOLS = "team-tools";
@@ -45,6 +46,7 @@ export function Pages({ period, custom = false, week = false, support }: { perio
         <h2 className="an-h">Статьи Echo AI: что стало после выхода</h2>
         {support ? <EmptyState title="В режиме поддержки не показываются">Эти данные видит только клиент.</EmptyState> : <PublishedList />}
       </section>
+      {!support && <PostResults />}
       {/* в режиме поддержки очереди нет: остается одна «Правка страниц», если сайт ее допускает */}
       {support ? <PageEditPanel request={request} batch={batch} onReady={setCanEdit} /> : team && (
         <TeamTools onClose={() => setClosed((n) => n + 1)}>

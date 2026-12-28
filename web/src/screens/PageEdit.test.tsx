@@ -218,7 +218,7 @@ describe("Правка страниц", () => {
   it("кнопка в очереди «Переписать заголовок» открывает страницу в форме", async () => {
     const watch = demoPageWatch(true, { enabled: true, hold_new: false, decided: [] });
     const read = vi.fn(async (url: string) => ({ ...demoReadPage(URL), url }));
-    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), readPageForEdit: read, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) }, "admin");
+    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), readPageForEdit: read, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), getPostResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) }, "admin");
     render(<MemoryRouter initialEntries={["/analytics?tab=pages#team-tools"]}><ApiProvider api={api as unknown as Api}><SessionProvider><Pages period="28" support={false} /></SessionProvider></ApiProvider></MemoryRouter>);
     const button = await screen.findByRole("button", { name: "Предложить текст", hidden: true });
     fireEvent.click(button);
@@ -230,7 +230,7 @@ describe("Правка страниц", () => {
     const row = { ...demoPageWatch(true, { enabled: true, hold_new: false, decided: [] }).groups.flatMap((g) => g.rows)[0], url: URL };
     const watch = { ...demoPageWatch(true, { enabled: true, hold_new: false, decided: [] }), groups: [{ kind: "links" as const, count: 1, rows: [row] }] };
     const find = vi.fn(async (u: string, s: string | null) => demoLinks(u, s));
-    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), findPageLinks: find, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) }, "admin");
+    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), findPageLinks: find, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), getPostResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) }, "admin");
     render(<MemoryRouter initialEntries={["/analytics?tab=pages#team-tools"]}><ApiProvider api={api as unknown as Api}><SessionProvider><Pages period="28" support={false} /></SessionProvider></ApiProvider></MemoryRouter>);
     await screen.findByRole("form", { name: "Новая ссылка" });
     // кнопка в очереди появляется на шаг позже формы: когда панель правки сообщит, что правка включена
@@ -243,7 +243,7 @@ describe("Правка страниц", () => {
   it("«Подобрать ссылки на все страницы» в проверке ссылок запускает подбор в форме", async () => {
     const watch = demoPageWatch(true, { enabled: true, hold_new: false, decided: [], trial: true });
     const auto = vi.fn(async () => demoPageEdit({ edits: [] }));
-    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), autoPageLink: auto, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) }, "admin");
+    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), autoPageLink: auto, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), getPostResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) }, "admin");
     render(<MemoryRouter initialEntries={["/analytics?tab=pages#team-tools"]}><ApiProvider api={api as unknown as Api}><SessionProvider><Pages period="28" support={false} /></SessionProvider></ApiProvider></MemoryRouter>);
     fireEvent.click(await screen.findByRole("button", { name: /Подобрать ссылки на все страницы/, hidden: true }));
     await waitFor(() => expect(auto).toHaveBeenCalledWith(watch.trial?.running?.todo[0]));

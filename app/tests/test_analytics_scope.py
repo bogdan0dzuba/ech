@@ -598,7 +598,10 @@ def test_markers_of_foreign_publication_never_leak(web, db, cid):
     db.add(Site(client_id=other.id, url="https://other.ru", engine="wordpress"))
     db.commit()
     x = published(db, other.id, "x", today() - timedelta(days=3), url="https://other.ru/x/")
-    edit(db, cid, x, "https://other.ru/x/")  # правка этого клиента, ссылающаяся на публикацию чужого
+    # такую правку база отклоняет (миграция 0166), но старая строка могла остаться: кладем ее в обход ключа
+    db.execute(text("SET LOCAL session_replication_role = replica"))
+    edit(db, cid, x, "https://other.ru/x/")
+    assert db.scalar(select(SiteEdit).where(SiteEdit.client_id == cid)).publication_id == x
     body = get(web, "/api/site/health/markers", period="28")
     assert body["markers"] == []
 

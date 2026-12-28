@@ -15,6 +15,7 @@ import re
 
 import check_articles as ca
 import check_topic_set as cts
+import topic_value as tv
 from author_editor import data_rule, fence_all, load_one_json
 
 st, pii, query_norm = cts.st, cts.pii, cts.query_norm
@@ -68,23 +69,24 @@ def topic_messages(brief: str, pages_tsv: str, have_titles: list, have_queries: 
 
 Правила:
 - Темы только по услугам, товарам и регионам брифа. Каждая тема отвечает на реальный вопрос будущего клиента, а не существует ради ключевого слова.
-- У каждой темы свой актив: таблица, расчет, шаблон или чек-лист, который можно собрать из фактов и цен брифа. Нельзя собрать: такую тему не предлагай. Назови, что именно в активе.
+- У каждой темы свой актив: таблица, расчет, шаблон или чек-лист из фактов и цен брифа. Нельзя собрать: такую тему не предлагай.
+- asset начинается с источника ценности, слова в «» взяты из брифа дословно ({", ".join(tv.FACTS)}; из других разделов только строка с числом), одно предложение брифа не больше чем у {tv.QUOTE_TOPICS} тем: «Данные компании: «слова брифа»; что будет в статье», «Свой расчет: «слова брифа с числом»; что считаем» или «Разбор случая: «слова брифа о том, что сделали»; что из него видно». Своего источника нет: «Общая тема: что будет в статье», таких не больше {tv.GENERAL_MAX}.
 - Одна тема на одно намерение. Не повторяй страницы сайта, написанные статьи и занятые запросы, в том числе другой словоформой, городом, «цена», «стоимость», «купить», «как выбрать в этом году».
 - Темы порции не похожи друг на друга: у каждой свои значимые слова в запросе.
 - Медицина, право, финансы, безопасность людей: только если в брифе есть строка «Специалист: <роль>».
-- Без обещаний позиций, трафика и результата, без личных имен, телефонов и адресов, без чисел спроса (они тебе неизвестны), без буквы е с двумя точками, без кавычек и угловых скобок внутри значений.
-- Мало фактов в брифе: дай меньше тем, а не общие темы.
+- Без обещаний позиций, трафика и результата, без личных имен, телефонов и адресов, без чисел спроса (они тебе неизвестны), без буквы е с двумя точками, без угловых скобок и кавычек внутри значений, кроме «» у слов брифа в asset.
+- Мало фактов в брифе: дай меньше тем, а не общие темы сверх предела.
 
 Поля темы, все строки в одну строку:
 - cluster: услуга или товар брифа, до 40 знаков, одинаково для тем одной услуги;
 - query: поисковый запрос, как его пишет человек, строчными, до 80 знаков;
 - intent: одно из слов {", ".join(st.INTENTS)};
-- asset: что будет в статье, чего нет в выдаче, 10-120 знаков;
+- asset: источник ценности и что будет в статье, 20-250 знаков;
 - reason: зачем тема клиенту, одна фраза до 100 знаков;
 - pages: номера строк из СТРАНИЦЫ САЙТА, до {st.MAX_TOPIC_PAGES}, где страница про ту же услугу, что cluster. Главную и общие страницы не называй. Таких нет: [].
 
 Ответ: строго один объект JSON без текста до и после, других полей нет:
-{{"topics": [{{"cluster": "...", "query": "...", "intent": "обучение", "asset": "...", "reason": "...", "pages": [1]}}]}}"""  # noqa: E501
+{{"topics": [{{"cluster": "...", "query": "...", "intent": "обучение", "asset": "Данные компании: «...»; ...", "reason": "...", "pages": [1]}}]}}"""  # noqa: E501
     return [{"role": "system", "content": system},
             {"role": "user", "content": f"{data}\n\nПредложи до {count} новых тем и верни один JSON."}]
 
@@ -94,7 +96,8 @@ def _tidy(raw: dict) -> dict:
     return {k: _line(re.sub(r"[<>\"]", "", raw.get(k) or ""), 10_000).replace("ё", "е").replace("Ё", "Е") for k in TOPIC_FIELDS}
 
 
-def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), have_queries: list = ()) -> tuple[list, list]:
+def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), have_queries: list = (),
+                  brief: str | None = None) -> tuple[list, list]:
     """(пригодные темы, отброшенные [(запрос, причина)]). Правила сервера (strategy) и check_topic_set, но вместо «нужна
     проверка» тема отбрасывается: человека, который решил бы, в этом пути нет."""
     pages = [(st.stemset(text), st.home_head(u, text)) for u, t, h in pages_of(pages_tsv) for text in (t, h)]
@@ -122,6 +125,8 @@ def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), hav
             reason = "неизвестное намерение"
         elif len(t["asset"]) < cts.ASSET_MIN:
             reason = "нет актива"
+        elif brief is not None and tv.problems([t["asset"]], brief):  # до сверки запросов: негодная тема запрос не занимает
+            reason = "нет источника ценности"
         elif any(pii.kinds(t[k], names=False) for k in ("query", "asset", "reason", "cluster")):
             reason = "похоже на персональные данные"
         elif any(kind for kind, _ in ca.promises(text)):
@@ -184,14 +189,21 @@ def build_set(text: str, brief_bytes: bytes, generator: str, *, pages_tsv: str =
     """Набор из ответа модели на одну порцию. linked: список страниц тот же, что видела модель (иначе ее номера страниц
     не читаются). brief_bytes: байты файла brief-public.md. Негодные темы отброшены (причины дает
     filter_topics); ни одной годной: TopicsError."""
-    kept, _ = filter_topics(_link(parse_topics(text), pages_tsv if linked else ""), pages_tsv, have_titles, have_queries)
-    return _envelope(kept, hashlib.sha256(brief_bytes).hexdigest(), generator)
+    brief = brief_bytes.decode("utf-8", "replace")
+    kept, _ = filter_topics(_link(parse_topics(text), pages_tsv if linked else ""), pages_tsv, have_titles, have_queries, brief)
+    return _envelope(valued(kept, brief), hashlib.sha256(brief_bytes).hexdigest(), generator)
+
+
+def valued(topics: list, brief: str) -> list:
+    """Темы с источником ценности (topic_value): пределы считаются на все темы сразу."""
+    bad = {i for i, _ in tv.problems([t["asset"] for t in topics], brief)}
+    return [t for i, t in enumerate(topics) if i not in bad]
 
 
 def merge_sets(sets: list, *, pages_tsv: str = "", have_titles: list = (), have_queries: list = (),
-               limit: int = st.MAX_TOPICS) -> dict:
+               limit: int = st.MAX_TOPICS, brief: str) -> dict:
     """Один набор из порций: порядок сохраняется, повторы и близкие темы между порциями отсеиваются, не больше limit тем.
-    Порции по разным брифам не объединяются."""
+    Порции по разным брифам не объединяются. brief: в разных порциях бывают куски одного его предложения."""
     if not sets:
         raise TopicsError("нет порций")
     if len({s["brief_sha"] for s in sets}) != 1:
@@ -199,4 +211,4 @@ def merge_sets(sets: list, *, pages_tsv: str = "", have_titles: list = (), have_
     if not 1 <= limit <= st.MAX_TOPICS:
         raise ValueError(f"limit от 1 до {st.MAX_TOPICS}")
     kept, _ = filter_topics([t for s in sets for t in s["topics"]], pages_tsv, have_titles, have_queries)
-    return _envelope(kept[:limit], sets[0]["brief_sha"], sets[0]["generator"])
+    return _envelope(valued(kept, brief)[:limit], sets[0]["brief_sha"], sets[0]["generator"])

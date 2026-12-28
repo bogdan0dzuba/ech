@@ -215,6 +215,15 @@ def test_dates_before_the_counter_are_no_data(db, gw, world):
     assert week(db, cid)["data_from"] is None
 
 
+def test_quiet_dates_after_the_first_visit_are_zeros(db, gw, world):
+    """Визиты были раньше, а в окне их нет: это ноль с пояснением, а не «счетчика еще не было»."""
+    cid = setup_client(db, world, rows=days(1, lambda i: PAGE_ROWS))
+    assert collect(gw, world, cid) == "ok"
+    visited(db, cid, last_day() - timedelta(days=9))
+    body = week(db, cid, back=1)
+    assert (body["status"], body["reason"], body["total"]["visits"]) == ("ok", "no_visits_in_window", 0)
+
+
 def test_first_date_of_the_calendar_is_an_answer(db, gw, world):
     cid = setup_client(db, world)
     assert collect(gw, world, cid) == "ok"
@@ -330,6 +339,18 @@ def test_too_big_report_is_not_read_to_the_end(monkeypatch):
     assert api.pages_read == 1
 
 
+def test_all_chunks_rejected_stop_after_a_few_splits(db, gw, world, monkeypatch):
+    cid, calls = setup_client(db, world), []
+
+    def fetch(api, token, counter, first, last, *a, **kw):
+        calls.append((first, last))
+        raise sp.SourceError("sampled")
+
+    monkeypatch.setattr(spd, "fetch", fetch)
+    assert collect(gw, world, cid) == "ok" and count(db) == 0
+    assert len(calls) <= 7 + 2 * spd.SPLITS  # семь кусков и не больше двух новых за деление, дальше Яндекс не трогаем
+
+
 def test_page_report_bigger_than_base_is_rejected(db, gw, world, monkeypatch):
     cid = setup_client(db, world)
     real = world.pages
@@ -404,15 +425,21 @@ def test_other_client_with_the_same_counter_keeps_own_days(db, gw, world):
     site = Site(client_id=other.id, url="https://sosed.example.ru", engine="wordpress", metrika_counter_id=111)
     db.add(site)
     db.flush()
-    db.add(SitePageDay(client_id=other.id, site_id=site.id, subject="111", day=last_day(), fetched_at=now(),
-                       basis=spd.basis(frozenset({"site1.example.ru"})), data={
-        "rows": [["site1.example.ru/sosed", 9, 9, None]], "other": [0, 0, None], "no_page": [0, 0, None], "cut": None,
-        "total": [9, 9, None]}))
+    mine = spd.basis(frozenset({"site1.example.ru"}))
+    picked = db.scalar(select(Site.lead_goal_ids).where(Site.client_id == cid))
+    # те же имена сайта и цели за давний день (не «уже собран» для первого клиента) и день новее с другими именами
+    for ago, basis in ((0, mine), (20, mine), (-1, "x")):
+        db.add(SitePageDay(client_id=other.id, site_id=site.id, subject="111", day=last_day() - timedelta(days=ago),
+                           fetched_at=now(), basis=basis, leads_set=lead_goals.fingerprint(picked) if picked else None,
+                           data={"rows": [["site1.example.ru/sosed", 9, 9, None]], "other": [0, 0, None],
+                                 "no_page": [0, 0, None], "cut": None, "total": [9, 9, None]}))
     db.commit()
     assert collect(gw, world, cid) == "ok"
-    assert count(db, SitePageDay.client_id == other.id) == 1
+    assert count(db, SitePageDay.client_id == other.id) == 3
+    assert count(db, SitePageDay.client_id == cid) == spd.BACKFILL_DAYS
     body = week(db, cid)
     assert body["total"]["visits"] == 119 and "sosed" not in str(body)
+    assert body["days"]["to"] == last_day().isoformat()
 
 
 def test_nothing_about_visitors_is_stored_or_logged(db, gw, world, caplog):

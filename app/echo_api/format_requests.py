@@ -63,22 +63,21 @@ class Waiting:
     row: RepoAccess
     site_url: str
     key: str
-
-    @property
-    def reasons(self) -> list[str]:
-        prop = self.row.format_proposal
-        return list(prop.get("reasons") or []) if isinstance(prop, dict) else [UNFIT]
-
-    @property
-    def since(self) -> datetime:
-        return self.row.format_proposed_at or self.row.updated_at
+    reasons: list[str]
+    since: datetime
+    has_format: bool
 
 
 def _key(row: RepoAccess, site: Site) -> str | None:
-    """О чем спрашиваем команду: отпечаток предложения либо формата, который не подходит к сайту. None: вопроса нет
-    (в том числе после отключения: оно стирает и формат, и предложение)."""
+    """О чем спрашиваем команду: отпечаток предложения либо формата, который не подходит к сайту. None: вопроса нет.
+    Предложения без формата различаются причинами: другая причина значит другое дело для команды."""
+    if row.status == "revoked":
+        return None
     if row.format_confirmed_at is None:
-        return repo_access.proposal_hash(row.format_proposal)
+        prop, mark = row.format_proposal, repo_access.proposal_hash(row.format_proposal)
+        if prop is None or mark is None or prop.get("format") is not None:
+            return mark
+        return hashlib.sha256(json.dumps([mark, sorted(prop.get("reasons") or [])]).encode()).hexdigest()[:16]
     if repo_access.format_fits(row, site):
         return None
     raw = json.dumps([row.format, site.url], sort_keys=True, ensure_ascii=False)
@@ -91,25 +90,51 @@ def _rows(db: Session):
                       .order_by(RepoAccess.format_proposed_at, Client.id)).all()
 
 
-def _waiting(client: Client, row: RepoAccess, site: Site) -> Waiting | None:
+def _waiting(client: Client, row: RepoAccess, site: Site, told: dict) -> Waiting | None:
     if repo_access.state_of(row, site) != "no_format" or repo_access.format_wait(row) != "team":
         return None
     key = _key(row, site)
-    return Waiting(client, row, site.url, key) if key is not None else None
+    if key is None:
+        return None
+    # время предложения обновляет каждое изучение и проверка: о том же вопросе ждут с первого сообщения о нем
+    since = row.format_proposed_at or row.updated_at
+    said, at = told.get(str(client.id), (None, None))
+    prop = row.format_proposal if row.format_confirmed_at is None else None
+    return Waiting(client, row, site.url, key, list(prop.get("reasons") or []) if prop else [UNFIT],
+                   min(since, at) if said == key else since, bool(prop and prop.get("format")))
 
 
-def waiting(db: Session) -> list[Waiting]:
-    """Клиенты, чей формат ждет команду, самые давние сверху."""
+@dataclass(frozen=True)
+class Look:
+    waiting: list[Waiting]  # самые давние сверху
+    open: set[str]  # id клиентов, чей вопрос не закрыт (и тех, кого не удалось разобрать)
+    failed: int
+
+
+def look(db: Session, told: dict) -> Look:
+    """Все клиенты с доступом к репозиторию. Кривая строка одного не прячет остальных."""
     held = set(db.scalars(service_hold.held_ids(service_hold.LIGHT)))
-    found = [_waiting(*r) for r in _rows(db) if r[0].id not in held]
-    return sorted((w for w in found if w is not None), key=lambda w: (w.since, str(w.client.id)))
+    found, still, failed = [], set(), 0
+    for client, row, site in _rows(db):
+        try:
+            if _key(row, site) is not None:
+                still.add(str(client.id))
+            item = _waiting(client, row, site, told) if client.id not in held else None
+        except Exception as e:  # noqa: BLE001 - только тип, без текста: в нем бывает адрес
+            log.error("Формат статей: строка клиента не разобрана (%s)", type(e).__name__)
+            still.add(str(client.id))
+            failed += 1
+            continue
+        if item is not None:
+            found.append(item)
+    return Look(sorted(found, key=lambda w: (w.since, str(w.client.id))), still, failed)
 
 
 def queue(db: Session, limit: int) -> list[dict]:
     """Строки для «Ждет решения»."""
     return [{"client_id": str(w.client.id), "client_name": w.client.name, "site_url": w.site_url, "repo": w.row.repo,
-             "reasons": w.reasons, "has_format": bool((w.row.format_proposal or {}).get("format")),
-             "since": w.since.isoformat()} for w in waiting(db)[:limit]]
+             "reasons": w.reasons, "has_format": w.has_format, "since": w.since.isoformat()}
+            for w in look(db, _told(db)).waiting[:limit]]
 
 
 HEAD = "Формат статей ждет нашего решения"
@@ -158,14 +183,15 @@ def _batches(items: list[Note]) -> list[list[Note]]:
     return out
 
 
-def _told(db: Session) -> dict[str, str]:
-    """{id клиента: отпечаток}, о чем уже сказали и что еще не закрыто."""
-    out: dict[str, str] = {}
-    for action, obj, detail in db.execute(select(PlatformAuditLog.action, PlatformAuditLog.object_id,
-                                                 PlatformAuditLog.detail).where(
+def _told(db: Session) -> dict[str, tuple[str, datetime]]:
+    """{id клиента: (отпечаток, когда сказали)}: о чем уже сказали и что еще не закрыто."""
+    out: dict[str, tuple[str, datetime]] = {}
+    for action, obj, detail, at in db.execute(select(
+            PlatformAuditLog.action, PlatformAuditLog.object_id, PlatformAuditLog.detail,
+            PlatformAuditLog.created_at).where(
             PlatformAuditLog.action.in_((ALERT, DONE))).order_by(PlatformAuditLog.id)):
         if action == ALERT:
-            out[obj] = (detail or {}).get("key") or ""
+            out[obj] = ((detail or {}).get("key") or "", at)
         else:
             out.pop(obj, None)
     return out
@@ -186,18 +212,19 @@ def run(factory, notify=alerts.send, at: datetime | None = None,
             return Counter(busy=1)
         with factory() as db:
             told = _told(db)
-            asked = {str(c.id) for c, row, site in _rows(db) if _key(row, site) is not None}
-            for cid in told.keys() - asked:
+            now_ = look(db, told)
+            if now_.failed:
+                counts["client_failed"] = now_.failed
+            for cid in told.keys() - now_.open:
                 _log(db, DONE, cid, at)
                 counts["done"] += 1
-            db.commit()
             # чат команды общий: скрытые, тестовые и убранные в архив проекты в него не идут
             silent = client_overview.not_client_ids(db) | hidden_projects.ids(db) | set(domain_moves.unissued_ids(db))
-            items = waiting(db)
-            counts["waiting"] = len(items)
+            counts["waiting"] = len(now_.waiting)
             fresh = [Note(w.client.id, _site_name(w.site_url, w.client.slug), words(w.reasons), w.key)
-                     for w in items if w.client.id not in silent and told.get(str(w.client.id)) != w.key]
-            db.rollback()
+                     for w in now_.waiting
+                     if w.client.id not in silent and told.get(str(w.client.id), ("",))[0] != w.key]
+            db.commit()
         if not fresh:
             return counts
         if not ready():

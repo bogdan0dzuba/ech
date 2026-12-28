@@ -156,6 +156,82 @@ def test_held_client_is_silent_everywhere(web, db, remote, det, boss, hold):  # 
     assert boss().get(LIST).json()["formats"] == []
 
 
+def test_no_format_with_other_reason_is_other_question(web, db, remote, det):  # noqa: F811
+    asked(web, db, det)
+    box = Box()
+    prop = {**row(db).format_proposal, "format": None, "reasons": ["no_collection", "url_unconfirmed"]}
+    for reasons, sent in ((["no_collection", "url_unconfirmed"], 1), (["url_unconfirmed", "no_collection"], 1),
+                          (["contract_invalid"], 2)):
+        row(db).format_proposal = {**prop, "reasons": reasons}
+        db.commit()
+        go(box)
+        assert len(box.sent) == sent
+    assert ".echo-ai.json" in box.sent[-1]
+
+
+def test_since_is_first_alert_not_last_study(web, db, remote, det, boss):  # noqa: F811
+    asked(web, db, det)
+    start = now() - timedelta(days=8)
+    db.execute(text("UPDATE repo_access SET format_proposed_at = :t"), {"t": start})
+    db.commit()
+    team = boss()
+    assert team.get(LIST).json()["formats"][0]["since"] == start.isoformat()
+    go(Box(), at=start + timedelta(minutes=5))
+    detect(web, db)  # кабинет изучил репозиторий снова: вопрос прежний
+    assert team.get(LIST).json()["formats"][0]["since"] == (start + timedelta(minutes=5)).isoformat()
+
+
+@pytest.mark.parametrize("bad", [{"evidence": ["не словарь"]}, {"reasons": [{"a": 1}]}])
+def test_one_broken_row_does_not_stop_others_and_is_not_closed(web, db, remote, det, boss, bad):  # noqa: F811
+    asked(web, db, det)
+    box = Box()
+    go(box)
+    good = dict(row(db).format_proposal)
+    other = Client(name="Второй", slug="vtoroy")
+    db.add(other)
+    db.flush()
+    db.add(Site(client_id=other.id, url="https://two.example", engine="static"))
+    db.add(RepoAccess(client_id=other.id, repo="two/site", status="active", method="app", installation_id=5,
+                      repository_id=77, consented_at=now(), format_proposal={**good, "repo": "two/site"},
+                      format_proposed_at=now()))
+    row_ = db.scalar(select(RepoAccess).where(RepoAccess.repo == REPO))
+    row_.format_proposal = {**good, "format": None, **bad}
+    db.commit()
+    assert go(box) == Counter(waiting=1, client_failed=1, sent=1) and "two.example" in box.sent[-1]
+    assert [f["client_name"] for f in boss().get(LIST).json()["formats"]] == ["Второй"]
+    row_.format_proposal = good
+    db.commit()
+    assert go(box) == Counter(waiting=2) and len(box.sent) == 2
+
+
+def test_client_confirmed_proposal_is_not_offered_again(web, db, remote, det, boss):  # noqa: F811
+    """Клиент подтвердил сам: предложение в базе остается, сотруднику брать нечего; формат перестал подходить: причина
+    названа, отключение закрывает вопрос."""
+    owner_with_site(web)
+    det["files"]()
+    connect(web)
+    p = detect(web, db).json()["proposal"]
+    assert web.post("/api/repo-access/format/confirm", json={"proposal": p["hash"]}, headers=H).status_code == 200
+    cid, team, box = client_of(db), boss(), Box()
+    assert row(db).format_proposal is not None
+    got = team.get("/api/admin/clients/%s/repo-access" % cid).json()
+    assert got["status"] == "active" and got["proposal"] is None and go(box) == Counter(waiting=0)
+    row(db).format = {**row(db).format, "url": "https://other.example/blog/{slug}/"}
+    db.commit()
+    got = team.get("/api/admin/clients/%s/repo-access" % cid).json()
+    assert got["status"] == "no_format" and got["proposal"] is None
+    item = team.get(LIST).json()["formats"][0]
+    assert item["reasons"] == [format_requests.UNFIT] and item["has_format"] is False
+    assert go(box)["sent"] == 1 and "не подходит к адресу сайта" in box.sent[0]
+    row(db).format_proposed_at = now()  # сотрудник прочитал репозиторий заново
+    db.commit()
+    assert team.get("/api/admin/clients/%s/repo-access" % cid).json()["proposal"]["format"]
+    assert web.delete("/api/repo-access", headers=H).status_code == 200
+    db.expire_all()
+    assert go(box) == Counter(waiting=0, done=1)
+    assert team.get("/api/admin/clients/%s/repo-access" % cid).json()["proposal"] is None
+
+
 def test_test_project_is_listed_but_not_sent_to_chat(web, db, remote, det, boss):  # noqa: F811
     asked(web, db, det)
     db.execute(update(Client).values(test=True))

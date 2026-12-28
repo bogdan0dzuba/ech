@@ -14,12 +14,14 @@ import { TotpReauth } from "../Totp";
 
 /** У какого клиента раскрыто «Техническое»: после действия карточка собирается заново, итог должен остаться на виду. */
 let techOpen: string | null = null;
+/** Переход по ссылке на форму, который уже открыл ее: карточка перечитана, а закрытая форма сама не открывается. */
+let startUsed: string | null = null;
 
 /**
  * «Техническое» карточки (children: состояние источников и аккаунта): исходный срез, автопубликация, сведения о компании, стратегия, формат статьи,
  * папка. Каждое действие проверяет сервер на своем маршруте. canSupport: кабинет сайта сотруднику не открыт (нет адреса), остается вход на просмотр с причиной.
  */
-export default function ClientActions({ row, canRename, canSupport, canManageService, onChanged, start = null, children }: { row: AdminClient; /** раздел, с которым открыть карточку по ссылке */ start?: "repo" | null; canRename: boolean; canSupport: boolean; canManageService: boolean; onChanged: () => void; children: ReactNode }) {
+export default function ClientActions({ row, canRename, canSupport, canManageService, onChanged, start = null, children }: { row: AdminClient; /** переход по ссылке на «Формат статьи» (location.key): форма открыта сразу */ start?: string | null; canRename: boolean; canSupport: boolean; canManageService: boolean; onChanged: () => void; children: ReactNode }) {
   const api = useApi();
   const c = row;
   const [asking, setAsking] = useState(false);
@@ -27,9 +29,13 @@ export default function ClientActions({ row, canRename, canSupport, canManageSer
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reauth, setReauth] = useState(false);
-  const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(() => { if (start) techOpen = c.id; return start; });
+  const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(() => { if (!start || start === startUsed) return null; techOpen = c.id; return "repo"; });
   const format = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (start) format.current?.scrollIntoView?.({ block: "start" }); }, [start]);
+  useEffect(() => {
+    if (!start || start === startUsed) return;
+    startUsed = start;
+    format.current?.scrollIntoView?.({ block: "start" });
+  }, [start]);
   const toggle = (what: NonNullable<typeof panel>) => setPanel((now) => (now === what ? null : what));
   const [baselineNow, setBaselineNow] = useState<AdminClient["baseline"] | null>(null);
   const baseline = baselineNow ?? c.baseline;

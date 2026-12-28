@@ -83,9 +83,12 @@ describe("Формат статьи на сайте (этап 4а, Issue #754)",
     expect(screen.getByText(/не смог предложить формат/)).toBeTruthy();
     expect(screen.queryByText("Взять предложение")).toBeNull();
     cleanup();
-    show({ status: "needs_action", repo: "acme-web/site", proposal: SAVED });
-    expect(await screen.findByText("Доступ сломан")).toBeTruthy();
-    expect(screen.queryByTestId("repo-format-hint")).toBeNull();
+    for (const [status, badge] of [["needs_action", "Доступ сломан"], ["active", "Подтвержден"]]) {
+      show({ status, repo: "acme-web/site", format: FORMAT, proposal: SAVED });
+      expect(await screen.findByText(badge)).toBeTruthy();
+      expect(screen.queryByTestId("repo-format-hint")).toBeNull();
+      cleanup();
+    }
   });
 
   it("признаки кода продукта видны по названиям (приемка PR 953, Н1)", async () => {

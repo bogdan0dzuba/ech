@@ -26,7 +26,7 @@ export default function RepoFormatPanel({ clientId, name, onClose }: { clientId:
   if (q.status === "error") return <ErrorState title="Не удалось загрузить доступ к репозиторию" hint={repoFormatErrorText(q.error)} onRetry={q.retry} />;
   const v = view ?? q.data;
   // сохраненное предложение: его составил сервер, пока экран был открыт у клиента или у другого сотрудника
-  const saved = hint ? null : v.proposal;
+  const saved = hint || v.status !== "no_format" ? null : v.proposal;
   const shown = hint ?? saved;
 
   async function suggest() {

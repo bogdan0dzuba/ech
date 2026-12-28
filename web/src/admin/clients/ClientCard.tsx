@@ -82,7 +82,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
   const { me } = f;
   const [plan, setPlan] = useState(false);
   const box = useRef<HTMLDivElement>(null), panels = useRef<HTMLDivElement>(null);
-  const { hash, pathname } = useLocation();
+  const { hash, pathname, key } = useLocation();
   // Карточка появляется после ответа сервера, поэтому к якорю переходим сами
   useEffect(() => {
     if (acted.current) box.current?.focus();
@@ -182,7 +182,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
           <ClientPlan c={c} payments={payments} canAssign={canSetPlan(me)} open={plan} setOpen={openPlan} onChanged={after(onPlan)} />
           <ClientTools c={c.row} f={f} rows={one} owner={false} />
           <div className="cl-panels" ref={panels}><ClientPanels c={c.row} f={f} rows={rows} box={box} onChanged={after(onChanged)} onInvite={() => {}} /></div>
-          <ClientActions row={c.row} canRename={c.can_rename_slug} canSupport={!f.opens} canManageService={canSetPlan(me)} onChanged={onChanged} start={/\/format\/?$/.test(pathname) ? "repo" : null}>
+          <ClientActions row={c.row} canRename={c.can_rename_slug} canSupport={!f.opens} canManageService={canSetPlan(me)} onChanged={onChanged} start={/\/format\/?$/.test(pathname) ? id + key : null}>
             <Part title="Ход работы">
               <Steps p={c.progress} />
               <p className="small muted"><StageBadge stage={c.stage} ready={c.ready} /> {STAGE[c.stage].hint}.</p>

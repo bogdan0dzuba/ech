@@ -1711,7 +1711,8 @@ class SiteMetricHistory(Base):
     """История чисел источника по дням (Issue #602, решение 136 предв., миграция 0049): строка на клиента, источник,
     объект измерения и день. Нужна для графиков и сравнения окон; «Здоровье сайта» по-прежнему читает site_metric.
 
-    Пишет только site_health.record в той же транзакции, что и site_metric (успешный сбор, запись легла); сбой сбора
+    Пишет site_health.record в той же транзакции, что и site_metric (успешный сбор, запись легла); прошлые дни
+    индексации после нее дописывает site_health.remember_past (Issue #940, origin backfilled). Сбой сбора
     строку не пишет, поэтому пропуск сбора это пропущенный день (разрыв ряда), а не ноль. day: для источников с периодом
     это последний день окна чисел (period_to по Москве), для остальных день получения чисел (fetched_at по Москве);
     два сбора за один день: остается более поздний по fetched_at. Ключ включает grain: сумма окна и число одного дня
@@ -3157,6 +3158,18 @@ class AiProbeSpend(Base):
     outcome: Mapped[str] = mapped_column(String(14), default="reserved", server_default="reserved")
     created_at: Mapped[datetime] = _ts(default=now)
     settled_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class AiProbeSpendPast(Base):
+    """Расходы замеров удаленных клиентов по дням и системам, без клиента (Issue #627). Их складывает сюда исполнение
+    удаления (ai_probe_store.keep_spend): иначе общий лимит месяца разрешил бы потратить те же деньги второй раз."""
+
+    __tablename__ = "ai_probe_spend_past"
+    __table_args__ = (CheckConstraint("kop > 0", name="ck_ai_probe_spend_past_kop"),)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    system: Mapped[str] = mapped_column(String(32), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(4), primary_key=True)
+    kop: Mapped[int] = mapped_column(BigInteger)
 
 
 # Роботы нейросетей на блоге клиента на нашем поддомене (Issue #611, решение 152 предв., docs/AI-BOTS.md). Агрегаты:

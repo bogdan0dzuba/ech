@@ -1,5 +1,8 @@
 """Платные адаптеры и включение замера (Issue #662). Сети нет: соединение и отправка поддельные."""
+import http.client as http_client
 import json
+import socket
+import threading
 import time
 from datetime import UTC, date, datetime, timedelta
 
@@ -65,8 +68,12 @@ class Conn:
             raise self.fail_read
         return self
 
-    def read(self, limit):
-        return self.body[:limit]
+    def isclosed(self):
+        return False
+
+    def read1(self, limit):
+        part, self.body = self.body[:limit], self.body[limit:]
+        return part
 
     def getheader(self, name):
         return self.headers.get(name)
@@ -106,7 +113,52 @@ def test_post_tells_what_was_sent_and_what_may_be_repeated():
         assert type(got.value) is ProviderError and got.value.code == code
 
 
-@pytest.mark.parametrize("header, seconds", [("5", 5), ("600", 30), ("-1", 0), ("завтра", 0), (None, 0)])
+@pytest.mark.parametrize("head", [
+    b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n",
+    b"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n", b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"])
+def test_paid_answer_is_read_whatever_the_server_does_with_the_connection(head):
+    """Настоящий сокет: http.client закрывает его, как только тело прочитано, и ответ на этом не теряется."""
+    body = b"9\r\n{\"ok\": 1}\r\n0\r\n\r\n" if b"chunked" in head else b'{"ok": 1}'
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def answer():
+        peer, _ = server.accept()
+        with peer:
+            data = b""
+            while b"\r\n\r\n" not in data or not data.endswith(b"}"):
+                data += peer.recv(65_536)
+            peer.sendall(head + body)
+
+    thread = threading.Thread(target=answer)
+    thread.start()
+    try:
+        got = live.post_json("127.0.0.1", "/p", {}, {"a": 1}, connection=lambda host, port, timeout, context:
+                             http_client.HTTPConnection(host, server.getsockname()[1], timeout=5))
+    finally:
+        thread.join()
+        server.close()
+    assert got == {"ok": 1}
+
+
+def test_answer_that_never_ends_is_cut_by_the_total_time():
+    now = [0.0]
+
+    class Drip(Conn):
+        def read1(self, limit):
+            now[0] += 50  # каждый кусок быстрее срока ожидания, весь ответ нет
+            return b" "
+
+    Conn.log = []
+    with pytest.raises(SentNoAnswer):
+        live.post_json("h.example", "/p", {}, {}, connection=Drip, clock=lambda: now[0])
+    # ждем кусок не дольше того, что осталось от общего срока
+    assert [x[1] for x in Conn.log if x[0] == "wait"] == [90, 90, 70, 20] and now[0] == 150
+
+
+@pytest.mark.parametrize("header, seconds", [("5", 5), ("600", 30), ("-1", 0), ("завтра", 0), (None, 0), ("nan", 0),
+                                             ("inf", 30)])
 def test_retry_after_is_followed_but_not_for_long(header, seconds):
     slept: list = []
     with pytest.raises(Retryable):
@@ -473,8 +525,8 @@ def test_only_a_paid_run_without_answers_pauses_the_system(db, launched):
             rn.st.record_answer(db, run, "g02", text="Ответ")
         rn.st.finish_run(db, run, "failed")
     db.commit()
-    assert rn.st.silent_systems(db, "live", since) == set()
-    assert rn.st.silent_systems(db, "fake", since) == {("alice", "search")}
+    assert rn.st.silent_systems(db, "live", since, 5) == set()
+    assert rn.st.silent_systems(db, "fake", since, 5) == {("alice", "search")}
 
 
 def test_refused_key_is_not_tried_for_the_next_client(db, launched):
@@ -492,9 +544,73 @@ def test_refused_key_is_not_tried_for_the_next_client(db, launched):
     assert counts["access_refused"] == 1 and counts["skipped"] == 1 and len(alice.calls) == 1
 
 
-def test_failures_after_an_answer_do_not_stop_the_run(db, launched):
-    reg, alice = paid(script=[http("http_500"), http("http_500"), None] + [http("http_500")] * 4)
+def test_rare_failures_after_an_answer_do_not_stop_the_run(db, launched):
+    bad = [http("http_500")]
+    reg, alice = paid(script=bad * 2 + [None] + bad * 4 + [None] + bad * 4)
     assert go(Notes(), reg)["done"] == 2 and len(alice.calls) == 20
+
+
+def test_system_silent_in_the_middle_is_reported_and_costs_no_more(db, launched):
+    approved_panel(db, "second", "https://second.ru")
+    lim.launch(db, launched[0], {"alice": 508}, 1, 23_368)
+    db.commit()
+    notes, start = Notes(), datetime.now(UTC)
+    reg, alice = paid(script=[None] * 14 + [http("http_402")] * 60)
+    assert go(notes, reg, moment=start)["system_silent"] == 1 and len(alice.calls) == 19  # 14 ответов, пять отказов
+    assert go(notes, reg, moment=start + timedelta(hours=1))["skipped"] == 1 and len(alice.calls) == 19  # пауза всем
+    db.expire_all()
+    run = db.scalar(select(AiProbeRun).where(AiProbeRun.system == "alice", AiProbeRun.status != "planned"))
+    assert run.status == "done" and rn.st.summary(db, run)["conclusion"] is True  # 14 из 15 вопросов хватает
+    assert "http_402" in next(n for n in notes.items if "не отвечает" in n)
+
+
+@pytest.mark.parametrize("answers, outcome, calls, conclusion", [
+    (5, "system_silent", 13, False), (10, "system_silent", 18, False), (14, "system_silent", 22, True),
+    (18, "done", 23, True)])
+def test_paid_retries_do_not_eat_the_money_of_other_questions(db, launched, answers, outcome, calls, conclusion):
+    """Запас замера три попытки: повторы берут только его, замер не обрывается по лимиту и ответы не пропадают."""
+    reg, alice = paid(script=[None] * answers + [Retryable()] * 60)
+    notes = Notes()
+    counts = go(notes, reg)
+    assert counts[outcome] >= 1 and counts["limit"] == 0 and len(alice.calls) == calls
+    db.expire_all()
+    run = db.scalar(select(AiProbeRun).where(AiProbeRun.system == "alice"))
+    assert run.status == "done" and run.cost_kop == calls * 508 <= 11_684
+    assert rn.st.summary(db, run)["conclusion"] is conclusion
+    assert not any("лимит расходов «" in n for n in notes.items)
+
+
+def test_retries_of_one_run_do_not_take_the_share_of_another(db, launched):
+    """Два замера в месяц, лимит на оба: первый берет только свой запас, три попытки."""
+    lim.launch(db, launched[0], {"alice": 508}, 2, 23_368)
+    db.commit()
+    reg, alice = paid(script=[None] + [Retryable(), Retryable(), None] * 19)
+    assert go(Notes(), reg)["done"] == 1 and len(alice.calls) == 23
+
+
+def test_retries_respect_what_the_client_spent_this_month(db, launched):
+    lim.set_limit(db, launched[0], "client_month", 45_000)
+    lim.set_limit(db, launched[0], "total_month", 45_000)
+    lim.set_limit(db, launched[0], "day_total", 45_000)
+    lim.set_limit(db, launched[0], "system_month", 45_000, "alice")
+    old = rn.st.create_run(db, launched[1], system="alice", kind="search", route="x",
+                           planned_for=DAY - timedelta(days=40), mode="live")
+    for key in ("g01", "g02", "g03"):
+        rn.st.settle(db, rn.st.reserve(db, old, key, 1, 508), "sent_no_answer")
+    rn.st.finish_run(db, old, "failed")
+    old.finished_at = datetime.now(UTC) - timedelta(days=2)
+    db.commit()
+    reg, alice = paid(script=[None] + [Retryable(), Retryable(), None] * 19)
+    assert go(Notes(), reg)["done"] == 2 and len(alice.calls) == 20  # запас ушел на неудачное начало
+
+
+def test_week_after_a_server_failure_the_money_is_enough_for_a_full_run(db, launched):
+    """Платный отказ до первого ответа не повторяем: три вопроса по 5,08 руб., остатка хватает на все 20."""
+    notes = Notes()
+    down, alice = paid(script=[Retryable()] * 60)
+    assert go(notes, down)["system_silent"] == 1 and len(alice.calls) == 3
+    later = datetime.now(UTC) + timedelta(days=7)
+    assert go(notes, paid()[0], DAY + timedelta(days=7), moment=later)["done"] == 1
 
 
 def test_replaced_key_is_not_blamed_for_the_old_one(db, launched):
@@ -560,13 +676,23 @@ def test_fake_run_does_not_move_the_paid_schedule(db, launched):
 
 
 def test_run_returned_to_plan_keeps_paid_attempts(db, launched):
-    """Сначала оплаченная попытка без ответа, потом отказ ключа: расход остается, замер закрыт."""
+    """Оплаченная попытка без ответа, потом отказ ключа: расход остается, в назначенные замер не вернуть."""
+    st = rn.st
+    run = st.create_run(db, launched[1], system="alice", kind="search", route="x", planned_for=DAY, mode="live")
+    st.start_run(db, run)
+    st.settle(db, st.reserve(db, run, "g01", 1, 508), "sent_no_answer")
+    st.settle(db, st.reserve(db, run, "g01", 2, 508), "not_sent")
+    assert st.return_to_plan(db, run) is False
+    db.commit()
+    assert list(db.scalars(select(AiProbeSpend.outcome).where(AiProbeSpend.run_id == run.id))) == ["sent_no_answer"]
+
+
+def test_key_refused_after_a_paid_failure_closes_the_run(db, launched):
     reg, alice = paid(script=[Retryable(), AccessRefused()])
-    assert go(Notes(), reg)["access_refused"] == 1
+    assert go(Notes(), reg)["access_refused"] == 1 and len(alice.calls) == 2
     db.expire_all()
     run = db.scalar(select(AiProbeRun).where(AiProbeRun.system == "alice"))
     assert run.status == "failed" and run.cost_kop == 508
-    assert list(db.scalars(select(AiProbeSpend.outcome).where(AiProbeSpend.run_id == run.id))) == ["sent_no_answer"]
 
 
 def test_list_shows_only_finished_paid_runs(web, db, gw, monkeypatch):

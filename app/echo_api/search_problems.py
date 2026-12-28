@@ -250,7 +250,8 @@ def due(row: SearchProblem, total: int | None) -> bool:
 
 
 def _stopped(internal: bool, stuck: int) -> tuple[str, str, str]:
-    """Строка об остановке выпуска по последним статьям. stuck 0: состояния с тех пор стерли, числа не знаем."""
+    """Строка об остановке выпуска по последним статьям. stuck 0: с тех пор состояния стерли или Google взял часть
+    статей, числа не называем."""
     if not internal:
         return "Новые статьи остановлены", NO_COUNT, "Причину видит в кабинете тот, кто ведет сайт"
     return ("Новые статьи остановлены: Google не взял больше половины из %d последних" % page_watch_recent.ARTICLES,
@@ -353,8 +354,9 @@ def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem
     db.commit()
     watch = db.get(PageWatch, client_id)
     stopped = watch is not None and watch.recent_state == "held" and watch.recent_alerted_at is None
+    got = page_watch_recent.look(db, client_id, at) if stopped else None
     return (len(rows), [r for r in rows if due(r, watch.total if watch is not None else None)],
-            page_watch_recent.look(db, client_id, at).stuck if stopped else None)
+            (got.stuck if got.bad else 0) if got is not None else None)
 
 
 def _mark(db: Session, client_id, keys: list, stopped: bool, at: datetime) -> None:

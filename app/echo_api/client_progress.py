@@ -260,7 +260,7 @@ def article_counts(db: Session, client_ids) -> dict:
     out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0, "index_wait": 0}
            for cid in ids}
     page = and_(Publication.status == "awaiting", or_(*(Publication.target.startswith(p) for p in PAGE_WAIT_PREFIXES)))
-    # PR держим мы сами: запрет новых статей по доле страниц в индексе (решение 1344)
+    # PR держим мы сами: запрет новых статей (page_watch_gate)
     held = and_(Publication.status == "awaiting", func.coalesce(Publication.last_reason, "") == "index_share_hold")
     held = held.label("held")
     page = func.coalesce(page, False).label("page")  # ждет страницу (Тильда, блог на поддомене), а не слияния у клиента

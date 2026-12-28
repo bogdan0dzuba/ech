@@ -4,12 +4,14 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select, text, update
 from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
-from test_page_watch import NOINDEX, NOT_TAKEN, NOVEL, SITE, UNKNOWN, Api, cid, go, row, save, site_of  # noqa: F401
+from test_page_watch import NOINDEX, NOT_TAKEN, NOVEL, SITE, UNKNOWN, Api, H, cid, go, row, save, site_of  # noqa: F401
 from test_publisher import new_article, pub
 from test_search_problems import Box, clone, known, removed_by_us, scan
 
+from echo_api import connections as conns
 from echo_api import page_watch_gate as gate
 from echo_api import page_watch_recent as recent
+from echo_api import search_problems as sp
 from echo_api.config import get_settings
 from echo_api.models import Article, AuditLog, Client, PageWatch, PageWatchPage, now
 
@@ -69,36 +71,42 @@ def test_site_errors_and_unknown_answers_do_not_stop(young, db, ggw, answer):  #
 
 
 def test_unknown_does_not_resume(young, db, ggw):  # noqa: F811
-    """Поставленный запрет не открывается от устаревших данных и непонятных ответов, а от ошибки сайта уходит."""
+    """Поставленный запрет не открывают ни устаревшие данные, ни непонятные ответы, ни ошибки сайта."""
     check(db, young, ggw, 6)
     db.execute(update(PageWatchPage).values(inspected_at=now() - recent.FRESH - timedelta(minutes=1)))
     db.commit()
-    assert recent.look(db, young, now()) == (10, 0, 10)
+    assert recent.look(db, young, now()) == (10, 0, 0)
     assert check(db, young, ggw, 6, NOVEL).recent_state == "held"
-    assert check(db, young, ggw, 6, NOINDEX).recent_state is None
+    assert check(db, young, ggw, 6, NOINDEX).recent_state == "held"
+    assert recent.look(db, young, now()) == (10, 0, 4) and gate.blocked(db, young, now())
 
 
 def test_window_is_ten_newest_ripe_articles_of_this_site(young, db, ggw):  # noqa: F811
     look = lambda: recent.look(db, young, now())  # noqa: E731
     check(db, young, ggw, 6, extra=("/old/", "/new/"), answers={"/new/": UNKNOWN})
-    assert look() == (10, 6, 0)
+    assert look() == (10, 6, 4)
     article(db, young, "/old/", 90)  # старая взятая статья новых не прикрывает
     article(db, young, "/new/", 13)  # не отстоялась
     article(db, young, "/chuzhoy/", 15, "https://blog.drugoy.ru")  # прежний адрес или другой сайт
-    assert look() == (10, 6, 0)
+    article(db, young, "/dva/", 15, "https://www.example.ru")
+    db.execute(text("UPDATE publication SET url = 'https://www.example.ru/st-0' WHERE url LIKE '%/dva/'"))
+    db.commit()  # та же страница, записанная иначе: в окне один раз
+    assert look() == (10, 6, 4)
     article(db, young, "/net-v-karte/", 14)
-    assert look() == (10, 6, 1)  # самая старая из десяти, взятая, вышла из окна
+    assert look() == (10, 6, 3)  # самая старая из десяти, взятая, вышла из окна
 
 
 def test_removed_articles_leave_the_window(young, db, ggw):  # noqa: F811
     """Слабые статьи убрали: выпуск возобновляется, хотя полного окна уже нет."""
     check(db, young, ggw, 6)
     removed_by_us(db, young, "/st-0/")
-    assert recent.look(db, young, now()) == (9, 5, 0) and check(db, young, ggw, 6).recent_state == "held"
+    removed_by_us(db, young, "/st-2/", merged=False)  # запрос не слит: статья на сайте
+    removed_by_us(db, clone(db, "sosed"), "/st-3/")  # убрал другой клиент
+    assert recent.look(db, young, now()) == (9, 5, 4) and check(db, young, ggw, 6).recent_state == "held"
     db.execute(update(Article).where(Article.id == db.scalar(select(Article.id).where(
         Article.slug == "st-1"))).values(withdrawn_at=now()))
     db.commit()
-    assert recent.look(db, young, now()) == (8, 4, 0) and check(db, young, ggw, 6).recent_state is None
+    assert recent.look(db, young, now()) == (8, 4, 4) and check(db, young, ggw, 6).recent_state is None
 
 
 def test_nine_articles_are_not_enough(young, db, ggw):  # noqa: F811
@@ -113,7 +121,8 @@ def test_owner_resumes_and_no_rule_stops_until_it_let_go(young, db, ggw, web):  
     assert (view["hold_new"], view["auto"], view["by"], view["stuck"]) == (False, "released", [], None)
     assert row(db, young).released_at and not gate.blocked(db, young, now())
     r = check(db, young, ggw, 8)
-    assert r.recent_state == "released" and not gate.blocked(db, young, now())
+    assert (r.recent_state, r.auto_state) == ("released", None) and not gate.blocked(db, young, now())
+    assert web.get("/api/site/page-watch").json()["gate"]["auto"] == "released"
     assert check(db, young, ggw, 4).recent_state is None
     assert check(db, young, ggw, 6).recent_state == "held"
 
@@ -134,6 +143,26 @@ def test_owner_lifting_one_rule_is_not_overruled_by_the_other(young, db, ggw, we
     save(web, False)
     r = check(db, young, ggw, 6, extra=many, good=0, answers={p: UNKNOWN for p in many})
     assert r.gate_reason == "low" and not gate.blocked(db, young, now())
+
+
+def test_word_given_before_ten_articles_ripened_still_counts(young, db, ggw):  # noqa: F811
+    """Запрет по доле снят до появления этого правила или до десятой статьи: оно ждет, пока доля не дойдет до порога."""
+    many = ["/m%d/" % n for n in range(gate.AUTO_MIN_STUCK)]
+    db.execute(update(PageWatch).values(auto_state="released"))
+    db.commit()
+    r = check(db, young, ggw, 6, extra=many, good=0, answers={p: UNKNOWN for p in many})
+    assert (r.auto_state, r.recent_state) == ("released", "released") and not gate.blocked(db, young, now())
+    assert db.scalar(select(AuditLog.id).where(AuditLog.action == "page_watch.auto_hold")) is None
+    check(db, young, ggw, 0, extra=many, good=0)
+    assert check(db, young, ggw, 6, extra=many, good=0).recent_state == "held"
+
+
+def test_window_is_asked_first(young, db, ggw, monkeypatch):  # noqa: F811
+    from echo_api import page_watch as pw
+    monkeypatch.setattr(pw, "DAILY_LIMIT", 10)
+    api = Api()
+    go(young, ggw, api, site_of("/", *("/a%d/" % n for n in range(30)), *TEN))
+    assert sorted(api.asked) == sorted(SITE + p for p in TEN)
 
 
 def test_both_rules_must_let_go(young, db, ggw):  # noqa: F811
@@ -169,6 +198,22 @@ def test_stop_survives_switch_off_and_goes_with_the_site(young, db, ggw, web):  
     assert row(db, young).recent_state is None and not gate.blocked(db, young, now())
 
 
+def test_owner_resumes_even_when_states_are_erased(young, db, ggw, web):  # noqa: F811
+    check(db, young, ggw, 6)
+    conns.revoke(db, young, provider=conns.GOOGLE)
+    r = web.put("/api/site/page-watch/settings", headers=H, json={"hold_new": False})
+    assert (r.json()["gate"]["blocked"], r.json()["gate"]["by"]) == (False, [])
+    assert row(db, young).recent_state == "released" and not gate.blocked(db, young, now())
+
+
+def test_server_summary_says_the_system_stopped(young, db, ggw):  # noqa: F811
+    from echo_api import numbers_summary
+    check(db, young, ggw, 6)
+    db.execute(update(Client).where(Client.id == young).values(internal=True))
+    db.commit()
+    assert numbers_summary._auto(db, db.get(Client, young))["new"] == "auto"
+
+
 def test_neighbour_articles_and_pages_do_not_count(young, db, ggw):  # noqa: F811
     other = clone(db, "sosed")
     db.add(PageWatch(client_id=other, enabled=True))
@@ -176,14 +221,23 @@ def test_neighbour_articles_and_pages_do_not_count(young, db, ggw):  # noqa: F81
         db.add(PageWatchPage(client_id=other, url=SITE + path, bucket="not_crawled", inspected_at=now()))
     db.commit()
     assert recent.look(db, other, now()) == (0, 0, 0)  # своих статей нет
+    assert recent.look(db, young, now()) == (10, 0, 0)  # страницы соседа с теми же адресами не наши
     check(db, young, ggw, 0)
-    assert recent.look(db, young, now()) == (10, 0, 0)
+    assert recent.look(db, young, now()) == (10, 0, 10)
     db.execute(update(PageWatch).where(PageWatch.client_id == other).values(recent_state="held"))
     db.commit()
     assert not gate.blocked(db, young, now()) and gate.blocked(db, other, now())
+    sp._mark(db, young, [], True, now())
+    assert row(db, other).recent_alerted_at is None  # отметка о сообщении чужую остановку не гасит
 
 
 # ---------- сообщение команде ----------
+
+def scan_text():
+    box = Box(ok=False)
+    scan(box)
+    return box.sent[0]
+
 
 def test_team_is_told_once_per_stop(young, db, ggw):  # noqa: F811
     db.execute(update(Client).where(Client.id == young).values(internal=True))
@@ -199,6 +253,10 @@ def test_team_is_told_once_per_stop(young, db, ggw):  # noqa: F811
     assert "%s/admin/clients/%s/search" % (get_settings().app_origin, young) in plain
     assert known(db, young)["google", "not_crawled"].alerted_at
 
+    check(db, young, ggw, 0)
+    check(db, young, ggw, 6)
+    check(db, young, ggw, 5)  # не ушло вчера, а сегодня Google взял одну: половина, числа не называем
+    assert "из 10 последних. Улучшить" in str(scan_text())
     check(db, young, ggw, 0)
     check(db, young, ggw, 7)
     assert scan(box)["sent"] == 1 and "страниц 7" in str(box.sent[-1])  # остановился снова: снова сообщение
@@ -221,7 +279,6 @@ def test_lifted_before_the_message_is_not_reported(young, db, ggw, web):  # noqa
 
 
 def test_stop_is_reported_without_a_number_when_states_are_erased(young, db, ggw):  # noqa: F811
-    from echo_api import connections as conns
     db.execute(update(Client).where(Client.id == young).values(internal=True))
     db.commit()
     check(db, young, ggw, 6)

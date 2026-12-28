@@ -273,7 +273,8 @@ def _inspect(to: _Target, google: _Google, api, budget: Budget, counts: Counter)
     client_id, subject = to.client_id, to.subject
     with to.factory() as db:
         trial = page_trials.running(db, client_id)  # ее страницы первыми: у итога есть срок
-        first = case((PageWatchPage.url.in_([p["url"] for p in trial.pages] if trial else []), 0), else_=1)
+        urgent = [p["url"] for p in trial.pages] if trial else []
+        first = case((PageWatchPage.url.in_(urgent + page_watch_recent.urls(db, client_id, now())), 0), else_=1)
         todo = list(db.scalars(
             select(PageWatchPage.url).where(
                 PageWatchPage.client_id == client_id,

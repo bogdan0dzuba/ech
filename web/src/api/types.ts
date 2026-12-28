@@ -731,7 +731,7 @@ export interface AutoAccept {
   can_enable?: boolean;
 }
 export type ArticleSiteState =
-  // held: PR держит запрет новых статей по доле страниц в индексе (решение 1344), сольем сами
+  // held: PR держит запрет новых статей (docs/PAGE-WATCH.md, раздел 3), сольем сами
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null; held?: boolean }
   // страница не открылась; place: блог на Тильде (по умолчанию) или на поддомене; mismatch: открылась, но текст не тот; stuck: решает команда (Тильда 6 часов, поддомен 48 часов)
   | { kind: "awaiting_page"; place?: "tilda" | "blog"; mismatch: boolean; stuck: boolean }

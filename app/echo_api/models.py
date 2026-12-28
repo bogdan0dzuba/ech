@@ -3160,6 +3160,18 @@ class AiProbeSpend(Base):
     settled_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
+class AiProbeSpendPast(Base):
+    """Расходы замеров удаленных клиентов по дням и системам, без клиента (Issue #627). Их складывает сюда исполнение
+    удаления (ai_probe_store.keep_spend): иначе общий лимит месяца разрешил бы потратить те же деньги второй раз."""
+
+    __tablename__ = "ai_probe_spend_past"
+    __table_args__ = (CheckConstraint("kop > 0", name="ck_ai_probe_spend_past_kop"),)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    system: Mapped[str] = mapped_column(String(32), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(4), primary_key=True)
+    kop: Mapped[int] = mapped_column(BigInteger)
+
+
 # Роботы нейросетей на блоге клиента на нашем поддомене (Issue #611, решение 152 предв., docs/AI-BOTS.md). Агрегаты:
 # адреса и строки агента в базу не попадают. Пишет служба echo-ai-bots, кабинет читает по client_id. Срок 400 дней.
 AI_BOT_CLASS = "bot_class IN ('search', 'ai_training', 'ai_search', 'ai_user')"

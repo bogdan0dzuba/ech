@@ -28,6 +28,7 @@ def invitation_mailbox(monkeypatch):
     sent = []
 
     def send(to, subject, body, html=None):
+        assert html and html.startswith("<!")  # оформленная версия уходит вместе с текстовой
         sent.append((to, subject, body))
 
     monkeypatch.setattr(mail, "send", send)
@@ -583,6 +584,7 @@ def test_mail_only_after_commit_and_status_survives_reload(boss, db, monkeypatch
     sent = []
 
     def send(to, subject, body, html=None):
+        assert html and html.startswith("<!")  # оформленная версия уходит вместе с текстовой
         # Другая сессия видит уже зафиксированное приглашение и резерв попытки.
         with session_factory()() as other:
             grant = other.scalar(select(AccessGrant).where(AccessGrant.identity == "email:new@example.test"))

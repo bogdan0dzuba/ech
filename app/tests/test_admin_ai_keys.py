@@ -240,6 +240,7 @@ FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"
            ("/api/admin/finance/categories/seed", "POST"),
            ("/api/admin/finance/categories/{category_id}", "POST"),
            ("/api/admin/finance/accounts/{account_id}", "POST"),
+           ("/api/admin/finance/accounts/{account_id}/remove", "POST"),
            ("/api/admin/finance/transactions", "GET"), ("/api/admin/finance/transactions.csv", "GET"),
            ("/api/admin/finance/transactions/label", "POST"),
            ("/api/admin/finance/dds", "GET"), ("/api/admin/finance/income", "GET")}

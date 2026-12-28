@@ -34,7 +34,7 @@ export function leadErrorText(e: unknown): string {
       case "not_found":
         return "Такой заявки уже нет. Обновите список.";
       case "pdf_unavailable":
-        return "Возьмите телефонную заявку в работу и обновите список.";
+        return "Возьмите заявку в работу и обновите список.";
       case "not_ready":
         return "Отчет пока не готов. Обновите список позже.";
       case "rate_limited":

@@ -7,7 +7,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type BankIncome as Feed } from "../api/types";
 import BankIncome, { bankProblem } from "./BankIncome";
 
-const off: Feed = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
+const off: Feed = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, missed_since: null, accounts: [] };
 const saved: Feed = { ...off, configured: true, key_hint: "…6789", accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: true }] };
 const on: Feed = { ...saved, linked: true, ok_at: "2026-12-24T10:00:00Z" };
 const CODE = { link: "https://t.me/echo_bot?start=bank-AbCdEfGhIjKlMnOpQrStUv", group_link: "https://t.me/echo_bot?startgroup=bank-AbCdEfGhIjKlMnOpQrStUv", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
@@ -132,7 +132,7 @@ describe("админка: приходы на счет", () => {
 
   it("экран открывается с настоящим ответом сервера: checked в нем есть только после сохранения токена", async () => {
     // тела ответов bank_income.view и set_token, без демо-API: он этот разбор обходит
-    const empty = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
+    const empty = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, missed_since: null, accounts: [] };
     const filled = { ...empty, configured: true, key_hint: "…6789", accounts: [{ key: "k2", name: "Копилка", last4: "2222", error: null, picked: true }] };
     const checked = { incomes: 4, unclear: 0, shape: "" };
     const answers = [empty, filled, { ...filled, checked }];
@@ -185,6 +185,17 @@ describe("админка: приходы на счет", () => {
     expect(screen.queryByText(/увидят все участники/)).toBeNull();
     expect(bankProblem({ ...on, group: true, topic: 77, error: "topic" })).toMatch(/Приходы ждут/);
     expect(bankProblem({ ...on, group: true, error: "telegram" })).toMatch(/боту разрешено писать/);
+  });
+
+  it("чат отключили: сказано, с какого времени приходы не придут", async () => {
+    const cut = normalizeBankIncome({ ...saved, missed_since: "2026-12-26T11:05:00Z" });
+    await show({ getBankIncome: vi.fn().mockResolvedValue(cut) });
+    expect(screen.getByText(/Приходы с 26\.12\.2026, 14:05 МСК в Telegram не придут/)).toBeTruthy();
+  });
+
+  it("чата еще не было: о пропуске не говорим", async () => {
+    await show({ getBankIncome: vi.fn().mockResolvedValue(saved) });
+    expect(screen.queryByText(/в Telegram не придут/)).toBeNull();
   });
 
   it("чужой вид ответа сервера не принимается", () => {

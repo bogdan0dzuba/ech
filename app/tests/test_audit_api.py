@@ -289,6 +289,20 @@ def leads_on(db, monkeypatch):
     db.commit()
 
 
+@pytest.mark.parametrize("version,ok", [("2026-12-27", False), ("2026-12-28", True), ("2027-01-15", True)])
+def test_telegram_name_needs_the_consent_that_names_it(pub, db, version, ok):
+    db.add(PlatformSetting(key="audit_consent_version", value=version))
+    db.commit()
+    key = start(pub).json()["key"]
+    assert lead(pub, key, "telegram", "ivan petrov", version).status_code == 422
+    r = lead(pub, key, "telegram", "https://t.me/Ivan_Seo", version)
+    row = db.scalar(select(AuditReport))
+    assert (r.status_code, row.contact_kind) == ((200, "telegram") if ok else (422, None))
+    if ok:
+        from echo_api import crypto
+        assert crypto.decrypt(row.contact_enc, row.id, "audit", "contact") == "@Ivan_Seo"
+
+
 def lead(c, key, kind="phone", value="+79990000000", version="2026-12-10", **kw):
     body = {"contact": {"kind": kind, "value": value}}
     if version is not None:

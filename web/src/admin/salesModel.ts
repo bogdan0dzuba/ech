@@ -20,9 +20,11 @@ export const STEP_MAX = 200;
 
 export const isManual = (lead: AuditLead) => lead.consent_version === "manual";
 export const isExpired = (lead: AuditLead) => (daysLeft(lead.expires_at) ?? 1) <= 0;
-/** Заявку с Telegram по прежней форме сервер вести не дает: по ней доступны только контакт, этап и удаление. */
+/** Имя в Telegram форма сайта принимает с согласия этой даты (audit_leads.TELEGRAM_SINCE). Более раннюю заявку с Telegram
+ *  сервер вести не дает: по ней доступны только контакт, этап и удаление. */
+const TELEGRAM_SINCE = "2026-12-28";
 export const isWorkable = (lead: AuditLead) =>
-  isManual(lead) || (lead.contact_kind === "phone" && !!lead.consent_version);
+  isManual(lead) || (!!lead.consent_version && (lead.contact_kind === "phone" || lead.consent_version >= TELEGRAM_SINCE));
 /** Переговоры (заметки, шаг, отчет) открываются после «Взять в работу». */
 export const hasTalks = (lead: AuditLead) =>
   isWorkable(lead) && !isExpired(lead) && (lead.status === "in_work" || lead.status === "done");

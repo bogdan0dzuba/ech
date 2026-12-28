@@ -13,8 +13,8 @@ eval "$(sed -n '/^numbers_summary() {/,/^}/p' "$here/echo-ctl")"
 [[ "$(type -t numbers_summary)" == function ]] || fail "функция numbers_summary не найдена в echo-ctl"
 
 SHA=$(printf 'b%.0s' {1..40})
-ROOT=$T/opt; VENVS=$T/venvs
-mkdir -p "$ROOT/releases/$SHA/api" "$VENVS/vid/bin"; ln -s "$ROOT/releases/$SHA" "$ROOT/current"; : > "$VENVS/vid/bin/python"; chmod +x "$VENVS/vid/bin/python"
+ROOT=$T/opt; VENVS=$T/venvs; ETC=$T/etc
+mkdir -p "$ETC" "$ROOT/releases/$SHA/api" "$VENVS/vid/bin"; ln -s "$ROOT/releases/$SHA" "$ROOT/current"; : > "$VENVS/vid/bin/python"; chmod +x "$VENVS/vid/bin/python"
 release_api() { [[ "$1" =~ ^[0-9a-f]{40}$ ]] || die "неверный идентификатор релиза"; echo "$1" >> "$T/rel"; printf '%s' "$ROOT/releases/$1/api"; }
 lock_id() { printf vid; }
 MODE=ok
@@ -25,6 +25,7 @@ run_py_as_echo() {  # run_py_as_echo VID API args...
   case "$*" in
     "-m alembic current") echo "${HEADS:-0046 (head)}"; return 0 ;;
     "-m echo_api.numbers_summary")
+      env | sed -n 's/^ECHO_COMPANY_PROFILE=//p' > "$T/profile"   # именно окружение дочернего процесса, а не переменная оболочки
       case "$MODE" in
         ok) printf '%s\n' "$OK_OUT" ;;
         crash) echo "Traceback: postgresql+psycopg://echo_app:TOPSECRET@127.0.0.1:5432/echo" >&2; return 1 ;;
@@ -52,6 +53,12 @@ try numbers_summary
 [[ $rc -eq 0 && "$(cat "$T/o")" == "$OK_OUT" ]] || fail "вывод изменен или код не 0 (rc=$rc): $(cat "$T/o" "$T/e")"
 [[ "$(sort -u "$T/rel")" == "$SHA" ]] || fail "использован не текущий релиз: $(cat "$T/rel")"
 grep -q 'py: -m echo_api.numbers_summary$' "$T/calls" || fail "модуль сводки не вызван"
+# 1a. выключатель «О компании» доходит до python таким же, каким его читает служба API (последняя строка файла); файла или строки нет: пусто, то есть off
+[[ "$(cat "$T/profile")" == "" ]] || fail "без api-public.env выключатель не пуст: $(cat "$T/profile")"
+printf 'ECHO_COMPANY_PROFILE=off\nECHO_SIGNUP=closed\nECHO_COMPANY_PROFILE=all\n' > "$ETC/api-public.env"; try numbers_summary
+[[ $rc -eq 0 && "$(cat "$T/profile")" == all ]] || fail "выключатель «О компании» не передан (rc=$rc): $(cat "$T/profile")"
+printf 'ECHO_SIGNUP=closed\n' > "$ETC/api-public.env"; ECHO_COMPANY_PROFILE=all try numbers_summary
+[[ $rc -eq 0 && "$(cat "$T/profile")" == "" ]] || fail "без строки взято чужое значение: $(cat "$T/profile")"
 # 2. сбой python: отказ; в канал SSH ни текста ошибки, ни адреса базы; в журнал сервера без пароля
 : > "$LOG"
 MODE=crash; try numbers_summary

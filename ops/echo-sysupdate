@@ -94,7 +94,7 @@ invariant_hash() {  # обновление не должно трогать до
     [[ -e "$p" || -L "$p" ]] && paths+=("$p")
   done
   { if (( ${#paths[@]} )); then
-      find "${paths[@]}" -xdev -type f -size -2M -print0 | sort -z | xargs -0r timeout 60 sha256sum
+      find "${paths[@]}" -xdev -type f -size -2M -print0 | sort -z | xargs -0r timeout --kill-after=5 60 sha256sum
       find "${paths[@]}" -xdev -printf '%p %U:%G %m %y %s\n' | sort
     fi
     find /home/echo-deploy/.ssh -xdev -maxdepth 2 -printf '%p %i %s %T@ %U:%G %m %y\n' 2>/dev/null | sort || true
@@ -138,20 +138,31 @@ applied_files_ok() {  # только после применения: устан
   done
 }
 
+as_deploy() {  # as_deploy СЕКУНД КОМАНДА...: sudo от echo-deploy, как в Actions, с пределом времени на всю цепочку (Issue 462)
+  # Одного timeout мало: runuser по TERM завершает sudo, а команда под sudo остается сиротой, держит вывод $(...) и блокировку
+  # deploy-switch. Поэтому цепочка идет своим сеансом, и после предела времени убивается весь сеанс.
+  local limit=$1 pid rc=0; shift
+  setsid timeout --kill-after=10 "$limit" runuser -u echo-deploy -- sudo -n "$@" </dev/null 2>/dev/null &
+  pid=$!
+  wait "$pid" || rc=$?
+  if (( rc == 124 || rc == 137 )); then pkill -KILL -s "$pid" || true; fi
+  return "$rc"
+}
+
 health() {  # печатает первую найденную проблему; код 0 = все в порядке
   local u en ac
   systemctl is-active --quiet caddy.service || { echo "caddy не работает"; return 1; }
   live_ok || { echo "сайты не отвечают по HTTPS"; return 1; }
-  timeout 300 runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl status >/dev/null 2>&1 || { echo "echo-ctl status не проходит от echo-deploy"; return 1; }
+  as_deploy 300 /opt/echo/bin/echo-ctl status >/dev/null || { echo "echo-ctl status не проходит от echo-deploy"; return 1; }
   # deploy-switch (Issue #392) запускает выкат из Actions от root: после замены он должен отвечать и отвергать чужое, как после root-apply.sh
   local ds=/opt/echo/bin/deploy-switch dsout
   [[ -f $ds && ! -L $ds && -s $ds && -x $ds && "$(head -n 1 "$ds")" == '#!/bin/bash' && "$(stat -c '%u:%a' "$ds")" == 0:755 ]] && /bin/bash -n "$ds" 2>/dev/null \
     || { echo "deploy-switch отсутствует, пуст, не исполняемый, не bash, не проходит bash -n или владелец не root, права не 755"; return 1; }
-  dsout=$(timeout --kill-after=10 120 runuser -u echo-deploy -- sudo -n "$ds" status 2>/dev/null) && grep -q '^current=' <<< "$dsout" && grep -q '^previous=' <<< "$dsout" \
+  dsout=$(as_deploy 120 "$ds" status) && grep -q '^current=' <<< "$dsout" && grep -q '^previous=' <<< "$dsout" \
     || { echo "deploy-switch status не проходит от echo-deploy"; return 1; }
-  if timeout --kill-after=10 120 runuser -u echo-deploy -- sudo -n "$ds" nonsense >/dev/null 2>&1; then echo "deploy-switch принял неизвестную команду"; return 1; fi
+  if as_deploy 120 "$ds" nonsense >/dev/null; then echo "deploy-switch принял неизвестную команду"; return 1; fi
   # сам канал обновлений: команда echo-ctl и проверка подписи после обновления должны работать (приемка 1, Б3)
-  timeout 60 runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl sysupdate-status >/dev/null 2>&1 || { echo "канал обновлений сломан: echo-ctl sysupdate-status не проходит"; return 1; }
+  as_deploy 60 /opt/echo/bin/echo-ctl sysupdate-status >/dev/null || { echo "канал обновлений сломан: echo-ctl sysupdate-status не проходит"; return 1; }
   # echo-backup (Issue #18) работает от root по таймеру: испорченный файл не должен остаться после обновления
   # (приемка «сломай» PR 291: пустой файл, режим без x и чужой шебанг проходили `bash -n`; выполнение скрипта не запускается)
   local eb=/opt/echo/bin/echo-backup
@@ -159,7 +170,7 @@ health() {  # печатает первую найденную проблему;
     || { echo "echo-backup отсутствует, пуст, не исполняемый, не bash или не проходит bash -n"; return 1; }
   # root запускает его по таймеру: владелец root, права ровно 755 (приемка «сломай» PR 297, Н2)
   [[ "$(stat -c '%u:%a' "$eb")" == 0:755 ]] || { echo "echo-backup: владелец не root или права не 755"; return 1; }
-  timeout 120 env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 /usr/bin/python3 -I "$VERIFY" selftest "$POLICY" >/dev/null 2>&1 || { echo "канал обновлений сломан: самопроверка sysupdate_verify.py не прошла"; return 1; }
+  timeout --kill-after=10 120 env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 /usr/bin/python3 -I "$VERIFY" selftest "$POLICY" >/dev/null 2>&1 || { echo "канал обновлений сломан: самопроверка sysupdate_verify.py не прошла"; return 1; }
   if [[ "$api_before" == active ]]; then systemctl is-active --quiet echo-api.service || { echo "echo-api была active, стала нет"; return 1; }; fi
   while read -r u en ac; do
     [[ "$u" == *.timer && "$en" == enabled ]] || continue
@@ -254,7 +265,7 @@ if [[ -f $INPROGRESS ]]; then
 fi
 
 # Проверка происхождения и целостности, копия и распаковка: только в каталоге root (решение 62).
-if ! info=$(env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 timeout 120 /usr/bin/python3 -I "$VERIFY" verify "$cmd" "$INBOX" "$work/in" "$POLICY" "$STATE" 2>"$work/verify.err"); then
+if ! info=$(env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 timeout --kill-after=10 120 /usr/bin/python3 -I "$VERIFY" verify "$cmd" "$INBOX" "$work/in" "$POLICY" "$STATE" 2>"$work/verify.err"); then
   log "$cmd: $(tr '\n' ' ' < "$work/verify.err")"
   die "$cmd: архив не прошел проверку происхождения или целостности, ничего не изменено"
 fi

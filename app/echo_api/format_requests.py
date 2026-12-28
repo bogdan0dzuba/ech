@@ -28,7 +28,7 @@ from echo_api import alerts, client_overview, domain_moves, hidden_projects, rep
 from echo_api.collect_run import run_lock
 from echo_api.config import get_settings
 from echo_api.models import Client, PlatformAuditLog, RepoAccess, Site, now
-from echo_api.search_problems import _site_name
+from echo_api.search_problems import site_name
 
 log = logging.getLogger("echo_api.format_requests")
 
@@ -221,7 +221,7 @@ def run(factory, notify=alerts.send, at: datetime | None = None,
             # чат команды общий: скрытые, тестовые и убранные в архив проекты в него не идут
             silent = client_overview.not_client_ids(db) | hidden_projects.ids(db) | set(domain_moves.unissued_ids(db))
             counts["waiting"] = len(now_.waiting)
-            fresh = [Note(w.client.id, _site_name(w.site_url, w.client.slug), words(w.reasons), w.key)
+            fresh = [Note(w.client.id, site_name(w.site_url, w.client.slug), words(w.reasons), w.key)
                      for w in now_.waiting
                      if w.client.id not in silent and told.get(str(w.client.id), ("",))[0] != w.key]
             db.commit()

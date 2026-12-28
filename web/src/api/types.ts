@@ -3939,7 +3939,7 @@ export interface VkAccess {
 /** Канал клиента в Дзене (GET /api/connections/dzen): адрес назвал владелец проекта, сам перенос Echo AI не видит. */
 export interface DzenAccess {
   url: string | null;
-  /** Публичное имя работающего Telegram-канала без @: из него Дзен берет посты. null: переносить нечего. */
+  /** Публичное имя подключенного Telegram-канала без @: из него Дзен берет посты. null: переносить нечего. */
   telegram: string | null;
 }
 export interface VkConnect {

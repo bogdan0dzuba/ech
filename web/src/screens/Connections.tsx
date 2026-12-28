@@ -276,7 +276,7 @@ export function Connections() {
         <VkAccess key={vkKey} onState={setVk} />
       </ChannelRow>
       <ChannelRow id="dzen" title="Дзен" note="Берет посты из Telegram-канала, по желанию" state={dzen} unfold={!staff}>
-        <DzenAccess key={`dzen:${telegramKey}:${tg.status}:${tg.name ?? ""}`} onState={setDzen} />
+        <DzenAccess key={`dzen:${telegramKey}`} channel={tg.status === "loading" ? null : `${tg.status}:${tg.name ?? ""}`} onState={setDzen} />
       </ChannelRow>
     </>
   );

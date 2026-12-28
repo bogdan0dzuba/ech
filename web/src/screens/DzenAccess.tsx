@@ -22,7 +22,7 @@ const BOT = "https://t.me/zen_sync_bot";
 const out = { target: "_blank", rel: "noopener noreferrer" };
 
 /** Дзен забирает посты из Telegram-канала сам. Здесь адрес канала и шаги: идет ли перенос, Echo AI не видит. */
-export function DzenAccess({ onState }: { onState?: (s: ChannelState) => void } = {}) {
+export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelState) => void; channel?: string | null } = {}) {
   const api = useApi();
   const me = useMe();
   const owner = isOwner(me) && !me.support;
@@ -57,6 +57,16 @@ export function DzenAccess({ onState }: { onState?: (s: ChannelState) => void } 
     void load();
     return () => { alive.current = false; };
   }, [load]);
+
+  // Telegram подключили или отключили рядом: обновляем только имя канала, набранный адрес не трогаем
+  const seen = useRef(channel);
+  useEffect(() => {
+    const before = seen.current;
+    if (channel === null || before === channel) return;
+    seen.current = channel;
+    if (before === null) return;
+    api.getDzenAccess().then((r) => { if (alive.current) setData((d) => d && { ...d, telegram: r.telegram }); }, () => undefined);
+  }, [api, channel]);
 
   async function act(run: () => Promise<Access>, done: string) {
     if (!owner || busy) return;

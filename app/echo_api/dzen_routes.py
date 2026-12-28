@@ -24,8 +24,8 @@ HOSTS = ("dzen.ru", "www.dzen.ru", "m.dzen.ru")
 # Канал: /id/<24 знака> или короткое имя. Остальные короткие пути это разделы Дзена и сами публикации.
 _BY_ID = re.compile(r"/id/[0-9a-f]{24}/?", re.ASCII)
 _BY_NAME = re.compile(r"/[A-Za-z0-9][A-Za-z0-9_.-]{2,63}/?", re.ASCII)
-SECTIONS = frozenset({"about", "articles", "help", "legal", "media", "news", "profile", "search", "shorts", "studio",
-                      "suite", "topic", "user", "video"})
+SECTIONS = frozenset({"about", "articles", "away", "editor", "help", "legal", "live", "media", "news", "profile", "search",
+                      "share", "shorts", "studio", "subscriptions", "suite", "topic", "user", "video"})
 
 
 def channel_url(raw: str) -> str | None:
@@ -44,10 +44,10 @@ def channel_url(raw: str) -> str | None:
 
 
 def _view(db: Session, client_id) -> dict:
-    """telegram: публичное имя работающего канала Telegram. Без него бот Дзена посты забрать не может."""
+    """telegram: публичное имя канала Telegram, даже если наш бот потерял доступ: бот Дзена от нашего не зависит."""
     row = tg_channel.get(db, client_id)
     return {"url": db.scalar(select(Client.dzen_url).where(Client.id == client_id)),
-            "telegram": row.chat_username if row is not None and row.status == "active" else None}
+            "telegram": row.chat_username if row is not None and row.status in ("active", "needs_action") else None}
 
 
 class DzenBody(BaseModel):

@@ -225,13 +225,17 @@ class ApiError(RuntimeError):
     номера пользователя приставка u_; Issue #758). Сборщик Вебмастера выводит любую подробность такого вида счетчиком
     в итог (ClientRun._detail). Третий вид (решение 805, раздел (6)): у unavailable из ответа 5xx вызова с записью
     (_http_call) http_<статус>; в цифрах, поэтому шаблон [a-z_] сборщика и список DETAILS разреза источников его не
-    пропускают, читает только проба методов Вебмастера (webmaster_probe)."""
+    пропускают, читает только проба методов Вебмастера (webmaster_probe).
+    status и error_code: HTTP-статус ответа (у 5xx и у отправки Sitemap) и код ошибки Яндекса из белого списка (только у
+    отправки Sitemap); сборщик выводит их в итог, иначе отказ Яндекса не отличить от «Яндекс не отвечает»."""
 
-    def __init__(self, code, retry_after=None, detail=None):
+    def __init__(self, code, retry_after=None, detail=None, status=None):
         super().__init__(code)
         self.code = code
         self.retry_after = retry_after
         self.detail = detail
+        self.status = status
+        self.error_code = None
 
 
 def _metrika_numbers(values, count: int) -> list:
@@ -343,7 +347,7 @@ def _http_call(method, url, headers, body=None):
     if status == 429:
         raise ApiError("rate_limited", _retry_after(raw, retry_header))
     if status >= 500:  # статус в подробности только для пробы методов Вебмастера (webmaster_probe), без тела
-        raise ApiError("unavailable", detail="http_%d" % status if status < 600 else None)
+        raise ApiError("unavailable", detail="http_%d" % status if status < 600 else None, status=status)
     try:
         parsed = json.loads(raw) if raw else {}
     except ValueError:
@@ -982,26 +986,31 @@ class YandexApi:
         return self._wm_data(*self._write_call("GET", url, token))
 
     def webmaster_submit_sitemap(self, token, host_id, sitemap_url):
-        """POST /v4/user/{user-id}/hosts/{host-id}/user-added-sitemaps/, тело {"url": ...} (не /sitemaps: реестр
-        интеграций, раздел 11). Права по реестру: webmaster:hostinfo и webmaster:verify. 2xx = принято (в ответе
-        sitemap_id, если он есть и безопасен); успех запроса не значит индексацию. 409 SITEMAP_ALREADY_ADDED (код по
-        справочнику, живьем не проверен) = уже добавлена; иной 409 это ApiError("conflict")."""
+        """POST /v4/user/{user-id}/hosts/{host-id}/user-added-sitemaps, тело {"url": ...} (не /sitemaps: реестр
+        интеграций, раздел 11; без «/» в конце, как на странице метода в справочнике). Права по реестру:
+        webmaster:hostinfo и webmaster:verify. 2xx = принято (в ответе sitemap_id, если он есть и безопасен); успех
+        запроса не значит индексацию. 409 SITEMAP_ALREADY_ADDED (код по справочнику, живьем не проверен) = уже
+        добавлена; иной 409 это ApiError("conflict")."""
         address = _sitemap_address(sitemap_url)
         status, data = self._write_call(
-            "POST", self._wm_url(token, host_id, "user-added-sitemaps/"), token, {"url": address}
+            "POST", self._wm_url(token, host_id, "user-added-sitemaps"), token, {"url": address}
         )
         code = _error_code(data)
         if 200 <= status < 300:
             sid = data.get("sitemap_id")
             return {"sitemap_id": sid if isinstance(sid, str) and SITEMAP_ID_RE.fullmatch(sid) else None,
                     "already_added": False}
-        if status == 409:
-            if code == "SITEMAP_ALREADY_ADDED":
-                return {"sitemap_id": None, "already_added": True}
-            raise ApiError("conflict")
-        if status == 400 and code in ("INVALID_URL", "ENTITY_VALIDATION_ERROR"):
-            raise ApiError("bad_url")
-        return self._wm_data(status, data)  # всегда ApiError: 2xx выше
+        if status == 409 and code == "SITEMAP_ALREADY_ADDED":
+            return {"sitemap_id": None, "already_added": True}
+        try:
+            if status == 409:
+                raise ApiError("conflict")
+            if status == 400 and code in ("INVALID_URL", "ENTITY_VALIDATION_ERROR"):
+                raise ApiError("bad_url")
+            return self._wm_data(status, data)  # всегда ApiError: 2xx выше
+        except ApiError as e:
+            e.status, e.error_code = status, code
+            raise
 
     def webmaster_host_verified(self, token, host_id):
         """Подтверждены ли права на сайт: GET .../user/{id}/hosts (список сайтов, право webmaster:hostinfo), поле

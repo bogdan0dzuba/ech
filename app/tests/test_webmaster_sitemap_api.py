@@ -44,7 +44,7 @@ def test_submit_sitemap_uses_user_added_sitemaps_path_exactly():
     assert got == {"sitemap_id": "9f1c-22", "already_added": False}
     assert rec.calls[0][:2] == ("GET", USER)
     method, url, headers, body = rec.calls[1]
-    assert (method, url, body) == ("POST", BASE + "user-added-sitemaps/", {"url": "https://example.ru/sitemap.xml"})
+    assert (method, url, body) == ("POST", BASE + "user-added-sitemaps", {"url": "https://example.ru/sitemap.xml"})
     assert headers == {"Authorization": "OAuth T"}
     assert url != BASE + "sitemaps" and not url.endswith("/sitemaps/")  # реестр, раздел 11: не /sitemaps
 
@@ -74,6 +74,8 @@ def test_submit_sitemap_error_mapping(reply, code):
     with pytest.raises(ApiError) as e:
         api.webmaster_submit_sitemap("T", HOST, "https://example.ru/s.xml")
     assert e.value.code == code
+    if reply[0] != 401:  # отказ токену разбирается раньше, статус сборщику там не нужен
+        assert (e.value.status, e.value.error_code) == (reply[0], reply[1].get("error_code"))
 
 
 def test_submit_sitemap_already_added_is_not_an_error():

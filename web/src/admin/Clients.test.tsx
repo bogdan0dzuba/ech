@@ -432,7 +432,8 @@ describe("Клиенты: добавить клиента", () => {
     const { unmount } = mount({ listClients, getClientForm, addClient, findClientBySite, me: vi.fn().mockResolvedValue(seller) }, "/admin/clients?add=1&sale=s1");
     expect(((await screen.findByLabelText("Адрес сайта")) as HTMLInputElement).value).toBe("окна.рф");
     expect(getClientForm).toHaveBeenCalledWith("s1");
-    expect(findClientBySite).toHaveBeenCalledWith("окна.рф"); // адрес из заявки проверен сразу
+    // эффект формы идет следом за отрисовкой: под нагрузкой поле видно раньше запроса
+    await waitFor(() => expect(findClientBySite).toHaveBeenCalledWith("окна.рф"));
     expect(value("Кто ведет")).toBe("v");
     send();
     await waitFor(() => expect(addClient).toHaveBeenCalledWith({ site: "окна.рф", lead_id: "v", invite: false, sale: { id: "s1", expected_lead_at: sale.lead_at, revision: "7" } }));

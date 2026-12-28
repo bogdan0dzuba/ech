@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from echo_api import alerts, audit_checks, audit_leads, tg_format
 from echo_api.config import get_settings
 from echo_api.database import session_factory
-from echo_api.domain_names import display_domain
+from echo_api.domain_names import shown_host
 from echo_api.models import AuditReport
 
 LIMIT_SITE = ((86400, 1),)  # об одном сайте раз в сутки: человек проверяет его и до правок, и после
@@ -44,9 +44,10 @@ _NAMES = frozenset("""
 _SURNAME = re.compile(r"[a-z]{2,}(ov|ova|ev|eva|yov|yova|skiy|skij|sky|skaya|enko|chuk)")
 _SURNAME_AFTER_NAME = re.compile(r"[a-z]{2,}(in|ina|uk|yuk|ko|yan|ich|dze|shvili)")
 _LATIN = str.maketrans({
-    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l",
-    "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "h", "ц": "c", "ч": "ch",
-    "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya"})
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "\u0451": "e", "ж": "zh", "з": "z", "и": "i",
+    "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu",
+    "я": "ya"})
 
 
 def _personal(label: str) -> bool:
@@ -65,7 +66,7 @@ def _personal(label: str) -> bool:
 
 def site_name(host: str) -> str:
     """Адрес сайта для чата: ivan-petrov.ru -> iv***.ru, 79990000000.ru -> 79***.ru, company.ru как есть."""
-    *labels, zone = display_domain(host).split(".")
+    *labels, zone = shown_host(host).split(".")
     return ".".join([*(x[:2] + "***" if _personal(x) else x for x in labels), zone])
 
 

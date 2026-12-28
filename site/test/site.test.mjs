@@ -296,6 +296,8 @@ test('главная: форма аудита по адресу сайта, FAQP
   const version = agree.match(/Версия от (\d{4}-\d{2}-\d{2})/)[1];
   assert.equal((h.match(new RegExp(`data-consent="${version}"`, 'g')) || []).length, 2);
   assert.match(agree, /Номер телефона или имя в Telegram, которые я указал в форме/);
+  // сообщение о заявке несет в Telegram адрес сайта и оценки: согласие говорит об этом так же, как политика
+  assert.match(agree, /Адрес сайта и оценки его проверки приходят сотрудникам Оператора в Telegram, это зарубежный сервис/);
   assert.match(agree, /Написать на <a href="mailto:info@echo-ai\.tech">/);
   assert.match(policy, /оставить номер телефона или имя в Telegram и дать отдельное <a href="\/soglasie\/">согласие<\/a>/);
   assert.doesNotMatch(policy, /форма пока не собирает/);

@@ -40,6 +40,15 @@ def display_domain(domain) -> str:
         return ascii_form
 
 
+def shown_host(host: str) -> str:
+    """Имя сайта из отчета для показа. Форма принимает и имена, которые IDNA не разбирает (ab--cd.ru, xn--a.ru):
+    одна такая строка не должна ронять список, показываем ее как есть."""
+    try:
+        return display_domain(host)
+    except ValueError:
+        return host
+
+
 _ADDRESS = re.compile(
     r"(?:https?://)?(?:www\.(?=[^\s/]+\.))?([^\s/?#:@]+\.[^\W\d_][\w-]+)((?:/[^\s?#]*)?)", re.IGNORECASE)
 

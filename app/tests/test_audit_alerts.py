@@ -60,7 +60,8 @@ def test_lead_is_told_without_the_contact(pub, db, told, leads_on):  # noqa: F81
     assert lead(pub, key, kind, value).status_code == 200
     assert len(told) == 1 and "новая заявка с сайта" in told[0] and words in told[0] and "Сайт: пример.рф" in told[0]
     assert told[0].button == ("Открыть заявку", "/admin/leads?lead=%s" % rid(db, "xn--e1afmkfd.xn--p1ai"))
-    everything = told[0] + told[0].rich + str(told[0].button)
+    # номер заявки случайный и сам может содержать «999»: его из сверки убираем
+    everything = (told[0] + told[0].rich + str(told[0].button)).replace(str(rid(db, "xn--e1afmkfd.xn--p1ai")), "")
     for secret in ("999", "0001", key):
         assert secret not in everything
     assert lead(pub, key, kind, value).status_code == 200  # повтор того же контакта
@@ -127,7 +128,7 @@ def test_finished_check_does_not_touch_a_neighbour(pub, db, told):  # noqa: F811
     ("petrovivan.ru", "pe***.ru"), ("fominivan.ru", "fo***.ru"), ("divan.ru", "divan.ru"),
     ("dr-olga.ru", "dr***.ru"), ("a-kovalenko.ru", "a-***.ru"), ("79990000001.ru", "79***.ru"), ("8-999-000-01.ru", "8-***.ru"),
     ("ivan-petrov.tilda.ws", "iv***.tilda.ws"), ("blog.sidorov.com.ru", "blog.si***.com.ru"),
-    ("иван-щукин.рф", "ив***.рф"), ("пример.рф", "пример.рф"), ("filtromir.ru", "filtromir.ru"), ("okna-24.ru", "okna-24.ru"),
+    ("иван-щукин.рф", "ив***.рф"), ("п\u0451тр-ильин.рф", "п\u0451***.рф"), ("пример.рф", "пример.рф"), ("filtromir.ru", "filtromir.ru"), ("okna-24.ru", "okna-24.ru"),
     ("999000.ru", "999000.ru"), ("magazin-dverey.ru", "magazin-dverey.ru"), ("romantika.ru", "romantika.ru"),
     ("echo-ai.tech", "echo-ai.tech")])
 def test_personal_site_name_is_masked(host, shown):
@@ -192,3 +193,16 @@ def test_told_only_after_the_report_is_saved(pub, told, monkeypatch):  # noqa: F
     assert seen == []  # проверка еще в очереди
     queue.run()
     assert seen == ["done"]
+
+
+@pytest.mark.parametrize("host", ["ab--cd.ru", "r3---sn.example.ru", "xn--a.ru", "xn--zzzzzz.ru"])
+def test_name_that_idna_refuses_breaks_neither_chat_nor_sales(pub, db, told, leads_on, boss, monkeypatch, host):  # noqa: F811
+    """Форма такие имена принимает: одна проверка не должна закрыть команде «Продажи»."""
+    monkeypatch.setenv("ECHO_SALES_WORKSPACE", "on")
+    key = start(pub, host).json()["key"]
+    assert len(told) == 1 and f"Сайт: {host}" in told[0]
+    assert [x["domain"] for x in boss.get("/api/admin/sales").json()["site"]["without"]] == [host]
+    assert lead(pub, key, "phone", "+7 999 000-00-01").status_code == 200
+    assert len(told) == 2 and f"Сайт: {host}" in told[1]
+    page = boss.get("/api/admin/sales")
+    assert page.status_code == 200 and [x["domain"] for x in page.json()["page"]["items"]] == [host]

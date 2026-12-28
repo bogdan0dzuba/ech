@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access, crypto, hidden_projects
 from echo_api.config import Settings
-from echo_api.domain_names import display_domain
+from echo_api.domain_names import shown_host
 from echo_api.models import AppUser, AuditReport, PlatformSetting, now
 
 RETENTION_DAYS = 365  # контакт хранится не дольше (условие включения сбора, Issue #202)
@@ -35,7 +35,7 @@ SCAN_LIMIT = 200_000  # предохранитель поиска по конт�
 SCAN_BATCH = 500
 VERSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECKLIST = (
-    ("consent_text", "Текст согласия и политика утверждены юристом и называют телефон и имя в Telegram, версия равна consent.version сайта"),
+    ("consent_text", "Текст согласия и политика утверждены владельцем и называют телефон и имя в Telegram, версия равна consent.version сайта"),
     ("operator", "Уведомление РКН подано, реквизиты оператора опубликованы на сайте"),
     ("caddy_log", "Журнал ошибок Caddy не содержит ключ отчета (проверено на сервере)"),
     ("revocation", "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву («Продажи», «Настройки и отзыв согласия»)"),
@@ -127,7 +127,7 @@ def lead_view(row: AuditReport) -> dict:
             readable = False  # ключ не подошел: показать нельзя, но удалить заявку можно
     return {
         "id": str(row.id),
-        "domain": display_domain(row.host),
+        "domain": shown_host(row.host),
         "lead_at": row.lead_at.isoformat() if row.lead_at else None,
         "expires_at": expires.isoformat() if expires else None,
         "status": row.lead_status,

@@ -30,7 +30,7 @@ from echo_api import access, audit_leads, audit_service, crypto, domain_moves, h
 from echo_api.audit_leads import LeadError
 from echo_api.audit_service import AuditError
 from echo_api.database import Base
-from echo_api.domain_names import display_domain
+from echo_api.domain_names import shown_host
 from echo_api.models import AdminAccess, AppUser, AuditReport, Client, DeletionRequest, PlatformAuditLog, Site, now
 
 MSK = ZoneInfo("Europe/Moscow")
@@ -210,7 +210,7 @@ def site_funnel(db: Session) -> dict:
         AuditReport.created_at > since, AuditReport.status.in_(("done", "failed")),
         cast(AuditReport.id, String).not_in(added),
     ).group_by(AuditReport.host).order_by(at.desc())).all()
-    quiet = [{"domain": display_domain(host), "at": when.isoformat(), "shown": bool(ok)}
+    quiet = [{"domain": shown_host(host), "at": when.isoformat(), "shown": bool(ok)}
              for host, ok, left, taken, when, _ in found if not left and not taken]
     return {"days": SITE_DAYS, "runs": sum(n for *_, n in found), "checked": len(found),
             "shown": sum(bool(ok) for _, ok, *_ in found),

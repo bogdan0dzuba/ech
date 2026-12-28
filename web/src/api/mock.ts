@@ -1756,7 +1756,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     retention_last_run: demoConsent.retention ? NOW : null,
     retention_fresh: demoConsent.retention,
     checklist: [
-      { key: "consent_text", text: "Текст согласия и политика утверждены юристом, версия равна consent.version сайта" },
+      { key: "consent_text", text: "Текст согласия и политика утверждены владельцем, версия равна consent.version сайта" },
       { key: "operator", text: "Уведомление РКН подано, реквизиты оператора опубликованы на сайте" },
       { key: "caddy_log", text: "Журнал ошибок Caddy не содержит ключ отчета (проверено на сервере)" },
       { key: "revocation", text: "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву («Продажи», «Настройки и отзыв согласия»)" },

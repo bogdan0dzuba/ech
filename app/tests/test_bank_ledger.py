@@ -1481,7 +1481,7 @@ def test_hidden_account_is_not_removed_and_neighbours_do_not_hold(db, bank, gw, 
     assert boss.post(url, headers=H).status_code == 200  # операции и сверки другого счета не мешают
 
 
-@pytest.mark.parametrize("keep", ["operation", "deleted", "number", "typed"])
+@pytest.mark.parametrize("keep", ["operation", "deleted", "number", "typed", "file"])
 def test_account_with_a_trace_is_not_removed(db, bank, gw, boss, keep):
     blank = numberless(db, bank)
     blank.bank_error = "missing"
@@ -1491,6 +1491,9 @@ def test_account_with_a_trace_is_not_removed(db, bank, gw, boss, keep):
                               deleted_at=now() if keep == "deleted" else None))
     elif keep == "number":
         blank.bank_last4 = "1234"
+    elif keep == "file":
+        db.add(FinImport(account_id=blank.id, sha256="f" * 64, source="file", status="parsed", filename="f.csv",
+                         format_profile="echo"))
     else:
         blank.bank_key = None
     db.commit()
@@ -1576,6 +1579,37 @@ def test_account_read_long_after_its_last_day_can_be_closed(db, bank, gw, boss):
     assert patch(boss, account(db).id, closed_on=day(44)[:10]).status_code == 200
 
 
+def test_two_accounts_gone_and_only_one_closed_is_still_an_error(db, bank):
+    bank.accounts.append({**bank.accounts[1], "accountNumber": OTHER})
+    bank.ops[OTHER] = []
+    go(db, bank)
+    account(db, BOX).closed_on = reports.today()
+    db.commit()
+    bank.accounts = bank.accounts[:1]
+    go(db, bank)
+    assert feed(db).ledger_error == "account"
+
+
+def test_closed_and_unpicked_account_stays_out_after_a_rollback(db, bank, gw, boss):
+    """Прежний код мог вернуть операции скрытого счета: закрытый и снятый с выбора убирается снова, хотя его уже нет
+    на экране. И его прежняя ошибка раздел не тревожит."""
+    bank.ops[BOX] = [came("b", "50")]
+    go(db, bank)
+    sign_in(boss)
+    account(db, BOX).closed_on = reports.today()
+    db.commit()
+    choose(db, RS[-4:])
+    go(db, bank, again=False)
+    another_company(db, bank, RS)
+    db.execute(update(FinTransaction).values(deleted_at=None))
+    db.commit()
+    go(db, bank)
+    assert live(db) == [] and account(db, BOX).hidden_at is not None
+    account(db, BOX).closed_on, account(db, BOX).bank_error, feed(db).ledger_error = None, "missing", "account"
+    db.commit()
+    assert boss.get("/api/admin/finance").json()["bank"]["error"] is None
+
+
 def test_money_left_on_a_closed_account_is_named(db, bank, gw, boss):
     """Последний день прочитали не до конца, вывода не видели: деньги по операциям видны, хотя день не покрыт."""
     bank.ops[RS], bank.balance[RS] = [came("a", "5000", operationDate=day(0, "00:00:01"))], 5000
@@ -1591,6 +1625,10 @@ def test_money_left_on_a_closed_account_is_named(db, bank, gw, boss):
     acc.closed_on = reports.today()
     db.commit()
     assert shown() == 500000
+    acc.closed_on = reports.today() - timedelta(days=1)  # остаток на день закрытия, а не на сегодня
+    db.commit()
+    assert shown() == 0
+    acc.closed_on = reports.today()
     db.execute(delete(FinImport).where(FinImport.account_id == acc.id, FinImport.period_from < reports.today()
                                        .replace(day=1)))  # выписок не хватает
     db.commit()

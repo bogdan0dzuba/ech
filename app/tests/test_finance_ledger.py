@@ -641,10 +641,14 @@ def test_closed_account_does_not_vouch_for_another_one(boss, db):
     only = block(dds_of(boss, "2026-11"))  # других счетов нет: движения не было, и это известно
     assert (only["in_minor"], only["complete"], only["no_data"]) == (0, True, False)
     assert business.receipts(db, TODAY)["statement_minor"] == 0
-    account(boss, name="Новый", opening_date="2026-10-01", opening=0)
+    fresh = account(boss, name="Новый", opening_date="2026-10-01", opening=0)
     b = block(dds_of(boss, "2026-11"))
     assert (b["in_minor"], b["complete"], b["no_data"]) == (None, False, True)
     assert business.receipts(db, TODAY)["statement_minor"] is None
+    db.add(FinTransaction(account_id=fresh, direction="in", amount_minor=700, currency="RUB", dedup_key="hand",
+                          occurred_on=TODAY.replace(day=1), status="new"))
+    db.commit()  # приход без выписки: число есть, но неполное
+    assert business.receipts(db, TODAY)["unassigned_minor"] == 700
     assert acc_view(dds_of(boss, "2027-02"), old)["coverage"]["state"] == "future"
 
 

@@ -1572,6 +1572,45 @@ def test_new_link_after_stop_names_the_gap(db, tg, bank, feed):
     assert relink(db, feed, SUPER, "supergroup", 77) == bank_income.TEXT_OK_TOPIC  # перенос ничего не теряет
 
 
+@pytest.mark.parametrize("trouble", ["refused", "missing", "unclear", "never_read"])
+def test_gap_starts_where_the_lagging_account_was_read(db, tg, bank, feed, trouble):
+    """Проход удачный, но один счет банк не отдал: приход на нем не отправлен, и время называем по этому счету."""
+    linked, lag = now() - timedelta(days=5), now() - timedelta(days=2)
+    if trouble != "never_read":
+        go(db, tg, bank)
+    row = db.get(BankFeed, "bank")
+    row.since_at = linked
+    row.accounts = [{**a, "read_at": lag.isoformat()} if a["last4"] == BOX[-4:] and a["read_at"] else a
+                    for a in row.accounts]
+    db.commit()
+    if trouble == "missing":
+        bank.accounts = [a for a in bank.accounts if a["accountNumber"] != BOX]
+    elif trouble == "unclear":
+        bank.ops[BOX] = [op("odd", operationDate=ago(hours=30), typeOfOperation="?")]
+    else:
+        bank.status[BOX] = 403
+    go(db, tg, bank)
+    assert db.get(BankFeed, "bank").ok_at > now() - timedelta(minutes=5)
+    bank_income.unlink(db, 777)
+    db.commit()
+    start = linked if trouble == "never_read" else lag
+    assert bank_income.view(db)["missed_since"] == start.isoformat()
+    assert moscow(start) in relink(db, feed)
+    bank_income.unlink(db, 777)  # второй раз: о прежнем пропуске уже сказали
+    db.commit()
+    assert bank_income.view(db)["missed_since"] == db.get(BankFeed, "bank").since_at.isoformat()
+
+
+def test_unpicked_account_does_not_move_the_gap(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank_income.set_accounts(db, feed, [a["key"] for a in bank_income.view(db)["accounts"] if a["last4"] == RS[-4:]])
+    go(db, tg, bank)
+    ok_at = db.get(BankFeed, "bank").ok_at
+    bank_income.unlink(db, 777)
+    db.commit()
+    assert bank_income.view(db)["missed_since"] == ok_at.isoformat()
+
+
 def test_gap_before_the_first_reading_starts_with_the_link(db, tg, bank, feed):
     linked = db.get(BankFeed, "bank").since_at
     bank_income.unlink(db, 777)

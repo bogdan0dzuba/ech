@@ -166,9 +166,15 @@ def view(db: Session) -> dict:
 
 
 def missed_since(row: BankFeed) -> Optional[datetime]:
-    """С какого времени приходы никуда не ушли: чат был и отключен. До ok_at отправлено все. None: чат подключен или его
-    у этой компании еще не было."""
-    return (row.ok_at or row.since_at) if row.tg_chat_id is None else None
+    """С какого времени приходы никуда не ушли: чат был и отключен. ok_at это последний удачный проход, но счет, который
+    банк тогда не отдал или где мешала непонятная операция, прочитан только до своего read_at, а ни разу не читанный
+    ждет с подключения чата. Берем самое раннее. None: чат подключен или его у этой компании еще не было."""
+    if row.tg_chat_id is not None or row.since_at is None:
+        return None
+    since = row.since_at  # что было до подключения чата, не обещали
+    read = [max(since, datetime.fromisoformat(a["read_at"])) if a.get("read_at") else since
+            for a in row.accounts if is_picked(row.only, a["key"])]
+    return min([row.ok_at or since, *read])
 
 
 def is_picked(only: Optional[list], key: str) -> bool:

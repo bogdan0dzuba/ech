@@ -230,6 +230,9 @@ describe("Разбор ответа и тексты", () => {
   it("причины состояния: известные словами, чтения и записи общим текстом, чужой код усечен", () => {
     expect(editReason({ status: "verified", error: null })).toBeNull();
     expect(editReason({ status: "failed", error: "mismatch" })).toContain("вернули прежнее значение");
+    expect(editReason({ status: "unknown", error: "reply_error" })).toContain("Сайт ответил ошибкой");
+    expect(editReason({ status: "unknown", error: "too_early" })).toContain("через 3 минуты");
+    expect(editErrorText(new ApiRequestError("target_protected", 409))).toContain("закрыта паролем");
     expect(editReason({ status: "failed", error: "mismatch", field: "link" })).toContain("убрали ссылку");
     expect(editReason({ status: "verified", error: "changed_since", field: "link" })).toContain("сначала верните ее");
     expect(editReason({ status: "unknown", error: "diverged", field: "link" })).toContain("Текст записи");

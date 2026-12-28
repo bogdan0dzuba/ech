@@ -1317,6 +1317,8 @@ export interface ClientInvite {
   registered_at: string | null;
   client_id: string | null;
   client_name: string | null;
+  /** Где клиент сейчас: этап подключения или ready. null: клиента нет или ответ незнакомый. */
+  stage: ClientStage | "ready" | null;
   mail_status: ClientInviteMailStatus | null;
   mail_sent_at: string | null;
   mail_count: number;

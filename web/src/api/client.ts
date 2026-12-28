@@ -846,6 +846,7 @@ export function normalizeClientInvite(raw: unknown): ClientInvite {
     registered_at: strOrNull(r.registered_at),
     client_id: strOrNull(r.client_id),
     client_name: strOrNull(r.client_name),
+    stage: r.stage === "ready" ? "ready" : CLIENT_STAGES.find((x) => x === r.stage) ?? null,
     mail_status: CLIENT_INVITE_MAIL.find((x) => x === r.mail_status) ?? null,
     mail_sent_at: strOrNull(r.mail_sent_at),
     mail_count: count,

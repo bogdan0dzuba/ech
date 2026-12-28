@@ -303,6 +303,35 @@ describe("Пригласить клиента (админка)", () => {
     expect(await screen.findByText("shop@mail.ru")).toBeTruthy();
   });
 
+  it("у вошедшего клиента виден этап подключения, незнакомый этап не ломает строку", async () => {
+    const came = (id: string, stage: unknown) => inv({ id, email: `${id}@mail.ru`, status: "registered", registered_at: "2026-12-18T11:00:00Z", client_id: id, client_name: id, stage });
+    mount({ listClientInvites: vi.fn().mockResolvedValue(list([came("site", "site_added"), came("full", "ready"), came("new", "future")])) });
+    await userEvent.click(await screen.findByRole("button", { name: "Зарегистрированы по приглашению: 3" }));
+    const status = (mail: string) => screen.getByText(mail).closest("tr")!.querySelector('[data-label="Статус"] .badge')!.textContent;
+    expect([status("site@mail.ru"), status("full@mail.ru"), status("new@mail.ru")]).toEqual(["Добавил сайт", "Подключения готовы", "Зарегистрирован"]);
+  });
+
+  it("приглашение истекло: текст не копируем, без писем просим пригласить заново", async () => {
+    const old = { status: "expired", expires_at: "2026-12-20T10:00:00Z" };
+    const resendClientInvite = vi.fn().mockResolvedValue(inv({ ...old, mail_status: "disabled" }));
+    mount({ listClientInvites: vi.fn().mockResolvedValue(list([inv(old), inv({ ...old, id: "i9", email: "spent@mail.ru", can_resend: false }), inv({ id: "i8", email: "live@mail.ru", can_resend: false })])), resendClientInvite });
+    const row = async (mail: string) => within((await screen.findByText(mail)).closest("tr")!);
+    expect((await row("shop@mail.ru")).queryByRole("button", { name: "Скопировать текст" })).toBeNull();
+    expect((await row("spent@mail.ru")).getByText("Срок приглашения истек. Отмените его и пригласите клиента заново.")).toBeTruthy();
+    expect((await row("live@mail.ru")).getByText("Писем больше не отправляем: передайте текст сами")).toBeTruthy();
+    expect((await row("live@mail.ru")).getByRole("button", { name: "Скопировать текст" })).toBeTruthy();
+    await userEvent.click((await row("shop@mail.ru")).getByRole("button", { name: "Отправить заново" }));
+    expect(await screen.findByText(/отправка писем выключена\. Срок приглашения истек\. Отмените/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Скопировать текст приглашения" })).toBeNull();
+  });
+
+  it("предел писем в час: истекшее приглашение отправляют позже, действующее текстом", () => {
+    expect(mailText("rate_limited", true)).toMatch(/клиент по нему не войдет\. Отправьте позже/);
+    expect(mailText("rate_limited")).not.toMatch(/истек/);
+    expect(mailText("disabled")).toMatch(/отправка писем выключена/);
+    expect(mailText("accepted", true)).toBe(mailText("accepted"));
+  });
+
   it("зарегистрированные отдельно и свернуты", async () => {
     mount({ listClientInvites: vi.fn().mockResolvedValue(list([inv(), inv({ id: "r1", email: "done@mail.ru", status: "registered", registered_at: "2026-12-18T11:00:00Z", client_id: "c1", client_name: "Готово" })])) });
     await screen.findByRole("button", { name: "Приглашения без регистрации: 1" });

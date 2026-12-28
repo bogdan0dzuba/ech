@@ -4452,7 +4452,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         term_months: input.months ?? null, trial_days: input.trial_days ?? null,
         start_mode: input.plan_id ? input.start_mode ?? "signup" : null, start_on: input.start_on ?? null, package_applied_at: null,
         status: "invited", created_at: new Date(at).toISOString(), created_by: "Иван",
-        expires_at: new Date(at + 14 * 86_400_000).toISOString(), registered_at: null, client_id: null, client_name: null,
+        expires_at: new Date(at + 14 * 86_400_000).toISOString(), registered_at: null, client_id: null, client_name: null, stage: null,
         mail_status: "accepted", mail_sent_at: new Date(at).toISOString(), mail_count: 1, can_resend: true,
         resend_after: new Date(at + 10 * 60_000).toISOString(),
       };

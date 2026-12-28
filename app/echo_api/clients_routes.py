@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     access,
+    client_asks,
     client_contacts,
     client_overview,
     client_seat,
@@ -173,6 +174,21 @@ def _summaries(db: Session, user: AppUser, ids: list, roles: dict) -> dict[str, 
         return {}
 
 
+def _asked(row: dict) -> bool:
+    """В своем, тестовом и архивном проекте просить некого: не подсвечиваем."""
+    return not (row["internal"] or row["test"] or row["archived"])
+
+
+def _asks(db: Session, ids: list) -> dict | None:
+    """Что пора отправить клиенту (client_asks). Сбой список не роняет: у строк asks null."""
+    try:
+        with db.begin_nested():
+            return client_asks.briefly(db, ids)
+    except Exception as exc:  # noqa: BLE001 - в журнале только тип ошибки
+        log.warning("просьбы к клиентам не прочитаны (%s)", type(exc).__name__)
+        return None
+
+
 @router.get("/clients")
 def clients_list(
     limit: int = Query(100, ge=1, le=200),
@@ -206,7 +222,9 @@ def clients_list(
     page = rows[offset:offset + limit]
     items = _items(db, page)
     summaries = _summaries(db, admin.user, [r["id"] for r in page], roles)
+    asks = _asks(db, [r["id"] for r in page if _asked(r)])
     for item, row in zip(items, page, strict=True):
+        item["asks"] = None if asks is None else asks.get(row["id"], [])
         item["summary"] = summaries.get(item["id"])  # null: сводка не прочиталась
         item["stalls"] = row["stalls"]
     summary = db.execute(
@@ -242,6 +260,8 @@ def client_overview_card(client_id: str, admin: Admin = Depends(require_clients)
     # следующий шаг, подключения и отчет: тот же расчет, что в строке списка; null: не прочитался
     roles = {c.id: role for c, role in projects.memberships(db, admin.user)}
     data["row"]["summary"] = _summaries(db, admin.user, [client.id], roles).get(str(client.id))
+    asks = _asks(db, [client.id] if _asked(data["row"]) else [])
+    data["row"]["asks"] = None if asks is None else asks.get(client.id, [])
     data["can_rename_slug"] = admin.user.platform_role == "super_admin"
     data["login"] = client_seat.state(db, client, admin.user, settings)  # вход клиента в кабинет сотрудника
     return data

@@ -9,7 +9,7 @@ import { emitLeftUnsaved } from "../../api/events";
 import { activeProject, onBeforeProjectSwitch } from "../../api/project";
 import { ApiRequestError, type CompanyConfirmResult, type CompanyDraftOp, type CompanyProfileState } from "../../api/types";
 import { briefErrorText } from "../../brief-fields";
-import { applyOps, fieldLabel, refreshWaitText, valueLimit } from "../../companyForm";
+import { applyOps, fieldLabel, fitSingle, refreshWaitText, valueLimit } from "../../companyForm";
 import { errorText } from "../../errors";
 
 export const SAVE_DELAY_MS = 800;
@@ -29,6 +29,10 @@ export type ConfirmOutcome =
 
 const isRunning = (s: CompanyProfileState | null) => s !== null && (s.analysis.status === "running" || s.analysis.status === "queued");
 const itemIds = (s: CompanyProfileState | null) => new Set((s?.fields ?? []).flatMap((f) => f.items.map((i) => i.id)));
+
+/** Напечатанное в открытых полях правками; пустые поля правкой не становятся. */
+const typedOps = (typed: Readonly<Record<string, CompanyDraftOp>>) =>
+  Object.values(typed).flatMap((op) => (op.value?.trim() ? [{ ...op, value: op.value.trim() }] : []));
 
 /** Текст отказа записи черновика (PATCH и подтверждение) для клиента. */
 export function draftErrorText(e: unknown): string {
@@ -95,6 +99,9 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
   const [startNote, setStartNote] = useState<string | null>(null);
+  /** Открытые поля «Дополнить» и «Свой вариант»: напечатанное живет здесь, а не в поле, чтобы подтверждение, уход с
+   * экрана и смена проекта забирали его сами, без нажатия «Добавить» (№1778). Ключ называет поле и его место. */
+  const [typed, setTyped] = useState<Readonly<Record<string, CompanyDraftOp>>>({});
   const r = useRef({
     server: null as CompanyProfileState | null,
     version: 0,
@@ -123,7 +130,18 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     /** Набор текста, отвергнутый как слишком длинный: на экране, но не уходит, пока клиент его не исправит. */
     held: [] as CompanyDraftOp[],
     heldText: null as string | null,
+    /** То же, что `typed`: для обработчиков вне отрисовки. */
+    typed: {} as Readonly<Record<string, CompanyDraftOp>>,
   });
+  const putTyped = (next: Readonly<Record<string, CompanyDraftOp>>) => {
+    r.current.typed = next;
+    setTyped(next);
+  };
+  /** Напечатать в открытом поле; null закрывает его без записи. */
+  const type = useCallback((key: string, op: CompanyDraftOp | null) => {
+    const { [key]: _old, ...rest } = r.current.typed;
+    putTyped(op ? { ...rest, [key]: op } : rest);
+  }, []);
   const mine = () => activeProject() === r.current.project && expectedAccount() === r.current.account;
   /** Проект вкладки сменили раньше, чем правки ушли: в чужой черновик их не пишем, о потере скажет плашка Layout (Issue #1269). */
   const abandon = () => {
@@ -141,6 +159,9 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     st.server = s;
     st.version = s.version;
     st.seenVersion = s.version;
+    // Пока человек печатал свое описание, пришло описание с сайта: правка в очереди заменяет его, а не идет вторым.
+    st.inflight = fitSingle(st.inflight, s);
+    st.pending = fitSingle(st.pending, s);
     return true;
   }, []);
 
@@ -312,9 +333,11 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
 
   /** Правка клиента: сразу на экране, на сервер через 800 мс после последней правки. */
   const edit = useCallback(
-    (op: CompanyDraftOp) => {
+    (raw: CompanyDraftOp) => {
       const st = r.current;
       if (!canWrite) return;
+      const [op] = fitSingle([raw], st.server);
+      if (!op) return;
       // Набор текста в одном элементе: одна операция с последним значением, а не по операции на каждую букву. Ищем
       // по всей очереди: после отказа 422 исправленный текст заменяет непринятый, а не идет за ним следом.
       // Исправление отвергнутого длинного текста: операция возвращается в очередь с новым значением.
@@ -353,12 +376,22 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     [canWrite, flush],
   );
 
+  /** Напечатанное без «Добавить» становится обычной правкой: одно поле (кнопка «Добавить») или все открытые. */
+  const takeTyped = useCallback((key?: string) => {
+    const all = r.current.typed;
+    const ops = typedOps(key === undefined ? all : all[key] ? { [key]: all[key] } : {});
+    if (key === undefined) putTyped({});
+    else type(key, null);
+    ops.forEach(edit);
+  }, [edit, type]);
+
   /** Дождаться всех сохранений (кнопка «Дополнить позже», уход со страницы). */
   const flushAll = useCallback(async () => {
     const st = r.current;
+    if (mine()) takeTyped();
     st.failed = false;
     while (st.flight || st.confirming || (st.pending.length && !st.noSave && !st.failed && mine())) await flush();
-  }, [flush]);
+  }, [flush, takeTyped]);
 
   /** Подтверждение (раздел 8.3): несохраненные правки уходят в том же запросе, 409 не повторяется. */
   const confirmRun = useCallback(
@@ -409,6 +442,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     async (seen: string[]): Promise<ConfirmOutcome> => {
       const st = r.current;
       if (st.confirming) return { kind: "error", text: "Подтверждение уже идет." };
+      if (mine()) takeTyped();
       const p = confirmRun(seen);
       st.confirming = p;
       try {
@@ -418,7 +452,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
         if (st.alive && st.pending.length && !st.noSave && !st.timer) st.timer = setTimeout(() => void flush(), SAVE_DELAY_MS);
       }
     },
-    [confirmRun, flush],
+    [confirmRun, flush, takeTyped],
   );
 
   // Первая загрузка; у клиента без запуска изучения редактор запускает его сам (раздел 3), наблюдатель и поддержка нет.
@@ -456,6 +490,8 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
       st.alive = false;
       if (st.poll) clearTimeout(st.poll);
       if (st.timer) clearTimeout(st.timer);
+      st.pending.push(...fitSingle(typedOps(st.typed), st.server)); // напечатанное без «Добавить» уходит вместе с правками
+      putTyped({});
       // Уход со страницы с несохраненными правками: отправляем без ожидания (тем же циклом, с 409 и повтором), но только
       // в свой проект; если сохранение уже идет, его finally отправит и эти правки.
       if (st.pending.length && !st.flight && !st.noSave) {
@@ -479,7 +515,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
       const st = r.current;
-      if (!st.pending.length && !st.inflight.length && !st.held.length) return;
+      if (!st.pending.length && !st.inflight.length && !st.held.length && !typedOps(st.typed).length) return;
       e.preventDefault();
       e.returnValue = "";
     };
@@ -528,7 +564,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     }
   }, [api, reload]);
 
-  const dirty = () => r.current.pending.length > 0 || r.current.inflight.length > 0 || r.current.held.length > 0;
+  const dirty = () => r.current.pending.length > 0 || r.current.inflight.length > 0 || r.current.held.length > 0 || typedOps(r.current.typed).length > 0;
   const retryLoad = useCallback(() => {
     setLoad({ status: "loading" });
     reload(null).then(
@@ -537,5 +573,5 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     );
   }, [reload]);
 
-  return { load, view, saveStatus, saveError, savedAt, fresh, clearFresh: () => setFresh(new Set()), startNote, edit, flushAll, confirm, decide, refresh, reload, retryLoad, dirty };
+  return { load, view, saveStatus, saveError, savedAt, fresh, clearFresh: () => setFresh(new Set()), startNote, edit, typed, type, takeTyped, flushAll, confirm, decide, refresh, reload, retryLoad, dirty };
 }

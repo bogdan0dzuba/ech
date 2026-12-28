@@ -3251,6 +3251,39 @@ export interface PageTrial {
   apply_days: number;
   watch_days: number;
 }
+/** Формат поста автора (docs/SOCIAL-POSTS.md). */
+export type PostFormat = "oshibka" | "chek" | "vopros" | "vybor" | "primer";
+/** Числа поста снимаются один раз, в возрасте age_days. null: нет данных, это не ноль. */
+export interface PostResult {
+  title: string;
+  url: string | null;
+  day: string;
+  /** null: анонс собрал сервер, в сравнение форматов он не входит. */
+  format: PostFormat | null;
+  views: number | null;
+  reactions: number | null;
+  comments: number | null;
+  reposts: number | null;
+  visits: number | null;
+  /** Рано: посту меньше age_days. */
+  waiting: boolean;
+  visits_waiting: boolean;
+}
+export interface PostChannel {
+  channel: string;
+  /** По чему сравнили форматы. null: постов или чисел пока мало. */
+  basis: "visits" | "views" | null;
+  formats: { format: PostFormat; state: "more" | "test" | "less"; posts: number; views: number | null; visits: number | null }[];
+  posts: PostResult[];
+}
+/** GET /api/site/post-results (Issue #1131). next: день следующего пересчета. */
+export interface PostResults {
+  channels: PostChannel[];
+  age_days: number;
+  min_posts: number;
+  next: string;
+}
+
 /** Итог последних закончившихся двух недель (docs/LEARNING-CYCLE.md). before и after null: сравнить не с чем. */
 export interface PageCycle {
   from: string;
@@ -4871,6 +4904,7 @@ export interface Api {
   listPublished(): Promise<PublishedList>;
   /** Результаты по вышедшим статьям: индексация, показы и клики до и после выхода (Issue #453). */
   listPublishedResults(): Promise<PublishedResults>;
+  getPostResults(): Promise<PostResults>;
   /** GET /api/articles/{id}/card: карточка статьи по запросу (показы, переходы, цели, история, рекомендации). 404 not_found: чужая и несуществующая одинаково. */
   getArticleCard(id: string): Promise<ArticleCard>;
   /** GET /api/articles/{id}/reading: как читают статью по закрытым неделям (Issue 858). Режим поддержки получает 403. */

@@ -244,9 +244,18 @@ INTRO += "Высоту меряйте в трех местах, потому ч�
 
 
 @pytest.mark.parametrize("line", ["Echo AI сделает замер сам.", "У Echo-AI в услугах есть замер.",
-                                  "Наш сервис сделает замер сам.", "Мы поможем с замером.", "Закажите замер."])
+                                  "Наш сервис сделает замер сам.", "Мы поможем с замером.",
+                                  "Закажите замер.", "У нас замер входит в договор.", "Подключите сервис за день.",
+                                  "Попробуйте прямо сейчас.",
+                                  "Поможем снять размеры.", "Специальное предложение до пятницы.",
+                                  "Лучший замер в городе.",
+                                  "Наши юристы разберут договор.", "Мы проверим план.", "Записывайтесь на замер.",
+                                  "Приезжайте к нам в шоурум.", "Подберем кухню под размер.",
+                                  "Самые низкие цены в городе.",
+                                  "Подписывайтесь на канал.", "Нам доверяют сотни семей.", "Оставьте номер."])
 def test_company_and_its_services_are_not_advertised(line):
-    """Пост информационный (docs/SOCIAL-POSTS.md, 1а): предложение о компании и все после него в абзаце не берутся."""
+    """Пост информационный (docs/SOCIAL-POSTS.md, 1а): предложение о компании и все после него в абзаце не берутся.
+    Собранный анонс никто не читает, поэтому и сомнительные слова (promo.MAYBE) в него не идут."""
     body = INTRO + "\n\n## Замер Echo AI\n\nТекст.\n\n## Таблица\n\nТекст.\n\n## Вывод\n\nЗапишите размеры в план. "
     text = announce.build(TITLE, DESC, body + line, "tg", link_len=announce.utf16(LINK),
                           brand=promo.brand_of("https://www.echo-ai.tech/"))
@@ -264,6 +273,80 @@ def test_company_name_stays_out_of_title_description_and_text(desc):
     assert (DESC in text) is (desc == DESC)
 
 
+def test_advice_is_dropped_together_with_its_caveat():
+    """Оговорка не подошла анонсу (в ней «мы»): совет перед ней без оговорки говорит другое."""
+    text = make(body=INTRO + " Плинтус можно оставить на месте. Но мы советуем снять его, если стена неровная.")
+    assert "Высоту меряйте" in text and "Плинтус" not in text and "советуем" not in text
+
+
+def test_advice_is_dropped_when_its_caveat_does_not_fit_by_length():
+    filler = "".join(" Стену номер %s меряйте у пола и у потолка, числа запишите в план рядом." % w
+                     for w in ("один", "два", "три", "четыре"))
+    text = make(body=INTRO + filler + " Плинтус можно оставить на месте. Но снимите его, если стена неровная. Конец.")
+    assert "номер четыре" in text and "Плинтус" not in text and "Но снимите" not in text
+
+
+def test_two_caveats_in_a_row_go_together_and_an_addition_is_not_a_caveat():
+    start = INTRO + " Плинтус можно оставить на месте."
+    text = make(body=start + " Но снимите его, если стена неровная. Однако мы советуем снять.")
+    assert "Высоту меряйте" in text and "Плинтус" not in text and "Но снимите" not in text
+    assert "Плинтус можно оставить" in make(body=start + " Кроме того, мы советуем взять рулетку.")
+
+
+@pytest.mark.parametrize("turn", ["Но", "Однако", "Хотя", "Зато", "Впрочем,", "Правда,", "А вот",
+                                  "За исключением ванной", "Кроме ванной", "Исключение:", "Если стена неровная,",
+                                  "А если стена неровная,", "Это не относится к ванной:"])
+def test_every_caveat_takes_its_advice_away(turn):
+    text = make(body=INTRO + " Плинтус можно оставить на месте. %s мы советуем снять его." % turn)
+    assert "Высоту меряйте" in text and "Плинтус" not in text
+
+
+def test_row_of_ifs_is_a_list_and_not_a_chain_of_caveats():
+    rows = ["Если стены %s, меряйте их у пола и у потолка и запишите меньшее число в план." % w
+            for w in ("бетонные", "кирпичные", "деревянные", "каркасные", "из блоков", "из гипса", "из бруса")]
+    text = make(body=" ".join(rows))
+    assert text.count("Если стены") >= 4
+    spoiled = make(body=" ".join([*rows[:3], "Если стена на схеме справа, мы ее пропустим."]))
+    assert spoiled.count("Если стены") == 3
+
+
+@pytest.mark.parametrize("line", ["Хотя мы советуем снять его.", "Зато у нас есть монтажник."])
+def test_conclusion_does_not_give_advice_without_its_caveat(line):
+    text = make(body=INTRO + "\n\n## Вывод\n\nПлинтус можно оставить на месте. " + line)
+    assert "Плинтус" not in text
+
+
+def test_at_least_is_not_a_caveat():
+    assert "Плинтус" in make(body=INTRO + " Плинтус снимите до замера. Хотя бы раз мы проверим стену.")
+
+
+def test_dropped_advice_gives_its_place_back():
+    """Снятое предложение не занимает место: следующий абзац в анонс входит."""
+    advice = "Плинтус " + "и порог " * 45 + "можно оставить на месте."
+    text = make(body=INTRO + " " + advice + " Но мы советуем снять его.\n\nПотолок проверьте по уровню в двух углах.")
+    assert "Плинтус" not in text and "Потолок проверьте" in text
+
+
+def test_doubtful_word_in_the_title_is_the_topic():
+    assert make(title="Лучшие способы замера кухни").startswith("**Лучшие способы замера кухни**")
+    assert "Наш сервис" not in make(title="Наш сервис замера кухни")
+
+
+@pytest.mark.parametrize("title", [
+    "Почему наши кухни лучшие в городе", "Приезжайте к нам на замер", "Как мы делаем кухню"])
+def test_title_about_the_company_is_not_the_topic(title):
+    assert title not in make(title=title)
+
+
+@pytest.mark.parametrize("sentence,ok", [
+    ("Подключите обе панели до начала работ.", True), ("Подключайте второй счетчик сразу.", True),
+    ("Подключите сервис до начала работ.", False), ("Заполните форму до начала работ.", False),
+    ("Ждем вас каждый день до вечера.", False), ("Переходите на сайт за примером.", False),
+    ("Подпишитесь, чтобы не пропустить.", False)])
+def test_connect_is_advice_unless_it_sells_a_service(sentence, ok):
+    assert announce.clean(sentence) is ok
+
+
 def test_brand_is_the_whole_name_from_the_address():
     brand = promo.brand_of("https://blog.echo-ai.tech")
     assert all(brand.search(s) for s in ("Echo AI", "echo-ai", "«EchoAI»")) and not brand.search("echo aim")
@@ -274,11 +357,14 @@ def test_brand_is_the_whole_name_from_the_address():
 @pytest.mark.parametrize("line, is_ad", [
     ("Наша опытная команда приедет.", True), ("Мы подберем решение.", True),
     ("Оставьте свою заявку.", True),
-    ("Напишите нам о задаче.", True), ("Отправьте нам план.", True), ("Подключитесь к сервису.", True),
+    ("Напишите нам о задаче.", True), ("Отправьте нам план.", True), ("Свяжитесь с нами.", True), ("Пишите нам.", True),
     ("Наши цены ниже.", True),
     ("Вы нашли компанию по отзывам.", False), ("Если нашли цену ниже, сравните состав.", False),
     ("Наш центр города.", False),
-    ("Мы видим сроки в договоре.", False), ("Напишите подрядчику.", False)])
+    ("Мы делаем вывод по трем месяцам.", False), ("Наш магазин не находят по названию.", False),
+    ("Посетитель не может оставить заявку.", False), ("Проверьте, что видно после отправки заявки.", False),
+    ("Оставшиеся номера страниц закройте от поиска.", False), ("Подключитесь к Wi-Fi и повторите замер.", False),
+    ("Напишите подрядчику.", False)])
 def test_ad_words_do_not_catch_useful_text(line, is_ad):
     assert bool(promo.AD.search(line)) is is_ad
 

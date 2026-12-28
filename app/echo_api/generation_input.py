@@ -245,10 +245,24 @@ def plan_tsv(rows: list, ymyl: dict) -> str:
 HOLD_MARK = "# new_articles=index_share_hold"
 
 
-def site_pages_tsv(pages: list, hold: bool = False) -> str:
+# у клиента есть канал в Дзене, а Дзен берет посты из его Telegram: автор пишет туда развернутый текст, а не короткий
+# пост (scripts/social_posts.py, тест сверяет строку)
+LONG_MARK = "# post_long=tg"
+FORMATS_MARK = "# post_formats="  # вывод по откликам соцсетей (post_results), читает scripts/social_posts.py
+
+
+def formats_line(standings: dict) -> str:
+    """Одна строка «сеть:формат:слово» через запятую, без чисел; вывода нет, нет и строки."""
+    said = ["%s:%s:%s" % (net, kind, word) for net, kinds in standings.items() for kind, word in kinds.items()]
+    return FORMATS_MARK + ",".join(said) + "\n" if said else ""
+
+
+def site_pages_tsv(pages: list, hold: bool = False, long_posts: bool = False, standings: dict | None = None) -> str:
     if not pages:
         return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
-    return (HOLD_MARK + "\n" if hold else "") + "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
+    marks = (HOLD_MARK + "\n" if hold else "") + (LONG_MARK + "\n" if long_posts else "")
+    marks += formats_line(standings or {})
+    return marks + "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
 
 
 def stored_ymyl(prep: dict) -> dict:

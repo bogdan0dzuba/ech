@@ -714,9 +714,10 @@ def test_token_health_runs_reading_last_and_alerts_only_on_our_failure(monkeypat
     monkeypatch.setattr(ac, "run", lambda *a, **k: order.append("c") or Counter())
     monkeypatch.setattr("echo_api.fresh_numbers.run", lambda *a, **k: order.append("f") or Counter())  # решение 937
     monkeypatch.setattr(ar, "run", lambda *a, **k: order.append("r") or Counter(ok=2, failed_rate_limited=1))
+    monkeypatch.setattr("echo_api.post_results.run", lambda *a, **k: order.append("p") or Counter())  # #1131
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
-    assert token_health.main() == 0 and order[-4:] == ["d", "f", "c", "r"] and sent == []  # лимит сервиса не сбой
+    assert token_health.main() == 0 and order[-5:] == ["d", "f", "c", "r", "p"] and sent == []  # лимит сервиса не сбой
     monkeypatch.setattr(ar, "run", lambda *a, **k: Counter(error=1))
     assert token_health.main() == 1 and len(sent) == 1 and "чтение статей" in sent[0]
     monkeypatch.setattr(ar, "run", lambda *a, **k: 1 / 0)

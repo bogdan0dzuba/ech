@@ -54,6 +54,14 @@ VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\
 HIDDEN_LINK = re.compile(r"\[([^\[\]\n*]{0,200}[0-9A-Za-zА-Яа-я][^\[\]\n*]{0,200})\]\(\{\{article_url\}\}\)")
 CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
 CHANNEL_MIN = 200
+# развернутый пост Telegram, который забирает Дзен (docs/SOCIAL-POSTS.md, раздел 7): длина и доля пятисловий,
+# дословно стоящих в статье
+LONG_POST = (1800, 2900)
+LONG_COPY = 0.3
+LONG_MARK = "# post_long=tg"  # как app/echo_api/generation_input.LONG_MARK (тест test_social_posts сверяет)
+# граница предложений в заголовке: дальше с большой буквы, и перед ней не сокращение («г. Москва») и не номер пункта
+_SENTENCE_END = re.compile(r"[.!?…][»\"]?\s+(?=[«\"(]*[A-ZА-Я])")
+_NOT_END = re.compile(r"(?:^\d+|(?:^|[\s(«\"])(?:[А-ЯA-Zа-яa-z]|им|ул|рис|табл|стр|гл|ст|обл|тыс|млн|млрд|руб|кв|см|др|пр))\.$")
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
 # форматы постов (docs/SOCIAL-POSTS.md): по ним сервер сравнивает отклик, коды те же, что в importer.POST_FORMATS
 POST_FORMATS = {
@@ -106,9 +114,6 @@ LINK_PHRASES = [
 BUY_VERBS = (r"\b(?:купи\w*|покупа(?:й\w*|ем|ет|ют|ть)\b|закаж\w*|заказа(?:ть|л\w*|ем|ет|ют|йте|й)\b"
              r"|заказыва\w*|оформ\w*\s+заказ\w*)")
 
-# слова, которые бывают и рекламой, и пользой («обращайтесь к врачу», «дешевле исправить сразу»): решает читающий
-AD_MAYBE = re.compile(r"\b(?:дешевле|бесплатн|рассрочк|акци\w+\s+(?:действ|до\b|на\b)|(?:по)?звоните|запишитесь|записаться"
-                      r"|обращайтесь|приобре|у\s+нас\b|лучш(?:ий|ая|ие|их)\b)\w*", re.I)
 # упоминание страницы ВКонтакте: публикатор такой пост не отправит (publishing/vk_channel.py, _MENTION)
 VK_MENTION = re.compile(r"\[[^\[\]|\n]+\|[^\]\n]*\]|[*@](?:id|club|public|event)\d|(?<![\w.])@[A-Za-z]")
 
@@ -179,6 +184,7 @@ class Client:
     forbidden_unparsed: bool = False
     extra_briefs: list = field(default_factory=list)  # brief*.md, кроме brief-public.md
     prices_files: list = field(default_factory=list)
+    long_telegram: bool = False  # посты Telegram забирает Дзен: сервер просит развернутые (LONG_MARK)
 
 
 # ---------- разбор ----------
@@ -994,6 +1000,7 @@ def load_client(cdir: Path, errors: list, repo: Path | None = None) -> Client:
     sp = cdir / "site-pages.tsv"
     if sp.exists():
         for line in sp.read_text(encoding="utf-8").splitlines():
+            c.long_telegram = c.long_telegram or line == LONG_MARK
             if line.strip() and not line.startswith("#"):
                 parts = (line.split("\t") + ["", ""])[:3]
                 c.site_pages.append(tuple(x.strip() for x in parts))
@@ -1110,6 +1117,16 @@ def check_link_schemes(doc: "Doc", out: list):
         else:
             out.append(Finding("error", doc.rel, "link-scheme",
                                f"небезопасная схема ссылки «{scheme}:» ({target.strip()[:60]}): разрешены http(s), относительные адреса и #"))
+
+
+@functools.cache
+def telegram_module():
+    """Публикатор Telegram сервера, загруженный по пути файла: разметку и символы поста судит тот же код, что отправляет."""
+    spec = importlib.util.spec_from_file_location("echo_telegram_publisher", ROOT / "app" / "echo_api" / "telegram_publisher.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # без этого dataclass не находит свой модуль
+    spec.loader.exec_module(mod)
+    return mod
 
 
 _MEDIA_MODULE = None
@@ -1572,7 +1589,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     plain = re.sub(r"\*\*(.+?)\*\*", r"\1", HIDDEN_LINK.sub(r"\1", body.strip()) if code == "tg" else body.strip())
     if code == "tg":  # публикатор ставит точку списка вместо «- »: длина та же, что у отправленного текста
         plain = re.sub(r"(?m)^- (?=\S)", "• ", plain)
-    else:
+    elif code != "vk":  # во ВКонтакте «- » в начале строки уходит как есть и входит в длину
         plain = re.sub(r"(?m)^\s*[-*]\s+", "", plain)
     domain = brief_domain(c.brief)
     slug = re.sub(r"^\d+-", "", m.group("stem"))
@@ -1581,11 +1598,35 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         f"?utm_source={code}&utm_medium=social&utm_campaign=echo&utm_content={'0' * 24}") + v["slug_reserve"]
     length = _utf16_len(plain.replace("{{article_url}}", "")) + url_len * plain.count("{{article_url}}")
     limit = CHANNEL_LIMITS[code]
-    if not CHANNEL_MIN <= length <= limit:
+    long_post = code == "tg" and length > limit
+    if long_post and not LONG_POST[0] <= length <= LONG_POST[1]:
+        err("variant-length", f"длина {length} (UTF-16), нужно {CHANNEL_MIN}-{limit} или развернутый текст {LONG_POST[0]}-{LONG_POST[1]}")
+    elif not long_post and not CHANNEL_MIN <= length <= limit:
         err("variant-length", f"длина {length} (UTF-16, с адресом и метками), нужно {CHANNEL_MIN}-{limit} для «{code}»")
+    elif code == "tg" and n_url == 1:
+        link = "https://" + "x" * (url_len - 9) + "/"
+        tp = telegram_module()
+        try:
+            tp.prepare_text(body.replace("{{article_url}}", link), link)
+        except tp.PostError as e:
+            err("variant-markup", f"публикатор Telegram такой пост не отправит: {e}")
     first = plain.splitlines()[0] if plain else ""
     if _utf16_len(first) > v["hook_max"]:
         err("variant-hook", f"зацепка (первая строка) {_utf16_len(first)} знаков, не больше {v['hook_max']}")
+    if long_post:
+        # заголовок материала Дзен берет из первого предложения поста
+        ends = [e for e in _SENTENCE_END.finditer(first) if not _NOT_END.search(first[:e.start() + 1])]
+        if ends or tokens(first) == tokens(art.meta.get("title", "")):
+            err("long-title", "первая строка станет заголовком в Дзене: одно предложение, не повторяющее заголовок статьи")
+        if not hidden:
+            err("variant-url", "в развернутом посте ссылка прячется в слова: [слова]({{article_url}})")
+        if not c.long_telegram:
+            out.append(Finding("review", doc.rel, "variant-long", "развернутый пост нужен только клиенту с каналом в Дзене: обычному посту хватает 1000 знаков"))
+        size = cfg["shingles"]["size"]
+        mine = shingles(plain, size)
+        copied = len(mine & shingles(body_without_sources(art.body), size)) / max(len(mine), 1)
+        if copied >= LONG_COPY:
+            err("long-copy", f"{copied:.0%} текста дословно из статьи (порог {LONG_COPY:.0%}): нужен самостоятельный текст, а не копия")
     if len(re.findall(r"#\w+", body)) > v["hashtags_max"]:
         err("variant-hashtags", f"хештегов больше {v['hashtags_max']}")
 
@@ -1606,14 +1647,16 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         out.append(Finding("review", doc.rel, "variant-order-noun", "слово «заказ» без глагола: проверить, что это не призыв"))
     said, promo = body.replace("**", ""), promo_module()
     brand = promo.brand_of(domain or "")
-    if ad := promo.AD.search(said):
+    ad = promo.AD.search(said)
+    if ad and meta.get("format") != "primer":  # в образце письма «наша компания» это слова читателя
         err("variant-ad", f"похоже на рекламу: «{ad.group(0)}». Пост только информационный (docs/SOCIAL-POSTS.md, раздел 1а)")
-    elif ad := AD_MAYBE.search(said):
-        out.append(Finding("review", doc.rel, "variant-ad-maybe", f"«{ad.group(0)}»: проверить, что это не реклама"))
-    if brand is not None and brand.search(said):
-        err("variant-ad", "в посте названа компания клиента: пост о пользе, а не о ней (docs/SOCIAL-POSTS.md, раздел 1а)")
-    if any(line.count("**") % 2 for line in body.splitlines()) or "****" in body or "\t" in body \
-            or (code == "vk" and VK_MENTION.search(body)):
+    elif found := list(dict.fromkeys(m.group(0).lower() for rule in (promo.AD, promo.MAYBE) for m in rule.finditer(said))):
+        out.append(Finding("review", doc.rel, "variant-ad-maybe", f"«{'», «'.join(found)}»: проверить, что это не реклама"))
+    if brand is not None and brand.search(said):  # не блок: адрес бывает обычным словом темы и меняется у вышедших постов
+        out.append(Finding("review", doc.rel, "variant-brand", "названа компания клиента: оставить, только если это слово темы, а не она"))
+    if any(line.count("**") % 2 or not all(p.strip() for p in line.split("**")[1::2]) for line in body.splitlines()) \
+            or re.search("[\t\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", body) \
+            or (code == "vk" and VK_MENTION.search(said)):
         err("variant-markup", "площадка отвергнет пост: выделение ** парное и в одну строку, без табуляции, у ВКонтакте без @имя")
     extra = numbers_in(body) - numbers_in(art.body) - numbers_in(art.meta.get("title", ""))
     for n in sorted(extra):

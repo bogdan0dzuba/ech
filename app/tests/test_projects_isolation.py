@@ -382,6 +382,8 @@ ISOLATION = {
     # чтение статей читателями (Issue #858): пишет задание article_reading, кабинет читает по client_id из current
     "article_reading_week": ROUTE + " (articles/{id}/reading, articles-reading); запись: " + WORKER,
     "article_reading_page": ROUTE + " (articles/{id}/reading, articles-reading); запись: " + WORKER,
+    # отклик на посты в соцсетях (Issue #1131): пишет задание post_results, кабинет читает по client_id из current
+    "social_post_stat": ROUTE + " (site/post-results); запись: " + WORKER,
     # вклад статей по дням (остаток Issue 865): пишет article_days в том же задании, кабинет читает по client_id
     "article_day": ROUTE + " (articles-contribution, свои даты); запись: " + WORKER,
     "article_day_page": ROUTE + " (articles-contribution, свои даты); запись: " + WORKER,

@@ -141,6 +141,7 @@ DELETION_RULES: dict[str, Rule] = {
     "article_window": Rule(DELETE, "Д", "снимки вклада статей за период (#604)"),
     "article_window_page": Rule(DELETE, "Д", "числа статей в снимках вклада (#604)"),
     "article_reading_week": Rule(DELETE, "Д", "недели чтения статей: снимки контентной аналитики Метрики (#858)"),
+    "social_post_stat": Rule(DELETE, "Д", "отклик на посты в соцсетях: просмотры, реакции, переходы (#1131)"),
     "article_reading_page": Rule(DELETE, "Д", "чтение каждой статьи по неделям: просмотры, прокрутка, дочтения (#858)"),
     "article_day": Rule(DELETE, "Д", "вклад статей по дням для своих дат (остаток #865)"),
     "article_day_page": Rule(DELETE, "Д", "числа статей во вкладе по дням (остаток #865)"),
@@ -192,7 +193,7 @@ FINANCE_DELETE: tuple[str, ...] = tuple(sorted(n for n, r in DELETION_RULES_FINA
 DELETE_ORDER: tuple[str, ...] = (
     "ai_bot_visit",
     "ai_brand_alias", "ai_probe_answer", "ai_probe_spend", "article_result", "article_search_day",
-    "article_window_page", "article_window", "article_reading_page", "article_reading_week",
+    "article_window_page", "article_window", "social_post_stat", "article_reading_page", "article_reading_week",
     "article_day_page", "article_day", "audit_log",
     "audit_proposal", "sales_note", "sales_event", "audit_report",
     "brief", "client_blog", "company_profile_fact", "company_profile_run", "company_profile_draft",

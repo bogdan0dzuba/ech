@@ -521,11 +521,62 @@ class Variants(Base):
             self.variant(head + "а" * (room - 1 + extra) + "\n" + rows + "\n[Читать статью]({{article_url}})\n")
             self.assertEqual("variant-length" in codes(self.r.run()), bad, extra)
 
+    def test_list_marks_count_in_vk_length(self):
+        """Публикатор ВКонтакте отправляет «- » как есть: пост со списком у предела он бы отверг."""
+        base = VARIANT_TG.replace("**", "").replace("Читать: {{article_url}}", "%s\n\nЧитать: {{article_url}}")
+        found = {}
+        for mark in ("- ", ""):
+            for n in range(20, 60):
+                self.variant(base % "\n".join([mark + "Пункт списка для меры."] * n), channel="vk", name="01-seo-price.vk")
+                if "variant-length" in codes(self.r.run()):
+                    found[mark] = n
+                    break
+        self.assertLess(found["- "], found[""])
+
     def test_length_limits(self):
         self.variant("**Короткий анонс**\n\nЧитать: {{article_url}}\n")
         self.assertIn("variant-length", codes(self.r.run()))
-        self.variant(VARIANT_TG + ("Слово " * 200))
+        for words, bad in [(200, True), (320, False), (480, True)]:  # короткий до 1000 или развернутый 1800-2900
+            self.variant(VARIANT_TG.replace("Читать: {{article_url}}", "[Таблица]({{article_url}})") + ("Слово " * words))
+            self.assertEqual("variant-length" in codes(self.r.run()), bad, words)
+
+    def test_long_post_is_only_for_telegram(self):
+        self.r.art(meta=card(channels="site, vk"))
+        self.variant(VARIANT_TG + ("Слово " * 320), channel="vk")
         self.assertIn("variant-length", codes(self.r.run()))
+
+    def test_long_post_title_for_dzen(self):
+        for title, bad in [("Пять проверок до договора", False), ("Пять проверок. Без программиста", True), (TITLE + ".", True),
+                           (f"«{TITLE}»", True), ("«Сколько ждать?» Три ответа", True), ("Как разорвать договор по ст. 450 кодекса", False),
+                           ("Кухня до 10 кв. м: пять проверок", False), ("1. Проверьте договор", False), ("Ремонт в г. Москва: с чего начать", False)]:
+            self.variant(f"**{title}**\n\n" + "Слово " * 320 + "\n\n[Шаблон таблицы]({{article_url}})\n")
+            self.assertEqual("long-title" in codes(self.r.run()), bad, title)
+        self.variant("**Пять проверок. Без программиста**\n\n" + "Слово " * 50 + "\n\n[Шаблон]({{article_url}})\n")
+        self.assertNotIn("long-title", codes(self.r.run()))
+
+    def test_long_post_hides_the_link_and_is_asked_by_the_server(self):
+        self.variant("**Пять проверок**\n\n" + "Слово " * 320 + "\n\nЧитать: {{article_url}}\n")
+        self.assertIn("variant-url", codes(self.r.run()))
+        self.variant("**Пять проверок**\n\n" + "Слово " * 320 + "\n\n[Таблица]({{article_url}})\n")
+        f = self.r.run()
+        self.assertEqual((codes(f), "variant-long" in codes(f, "review")), ([], True))
+        self.r.write("site-pages.tsv", ca.LONG_MARK + "\n# url\ttitle\th1\n")
+        self.assertNotIn("variant-long", codes(self.r.run(), "review"))
+
+    def test_post_the_publisher_would_refuse_is_blocked(self):
+        for size in (20, 320):
+            for bad in ["**Шаг один\nдва**", "** **", "Шаг **один", "а\tб", "а\u202eб"]:
+                self.variant("**Пять проверок**\n\n" + "Слово " * 30 + "Слово " * size + bad + "\n\n[Таблица]({{article_url}})\n")
+                self.assertIn("variant-markup", codes(self.r.run()), (size, bad))
+
+    def test_long_post_is_not_a_copy_of_the_article(self):
+        own = " ".join(f"свое{n:03d}" for n in range(240))
+        copied = " ".join(f"общее{n:03d}" for n in range(240))
+        self.r.art(meta=card(channels="site, tg"), body=GOOD_BODY + "\n\n" + copied + "\n")
+        for text, bad in [(own, False), (" ".join(own.split()[:200] + copied.split()[:40]), False),
+                          (" ".join(own.split()[:120] + copied.split()[:120]), True)]:
+            self.variant("**Пять проверок до договора**\n\n" + text + "\n\n[Шаблон таблицы]({{article_url}})\n")
+            self.assertEqual("long-copy" in codes(self.r.run()), bad, text[:20])
 
     def test_price_buy_call_hashtags_numbers(self):
         self.variant(VARIANT_TG + "\nЦена 7 500 руб. Закажите сейчас. Купить можно. Выросло на 99%. #a #b #c #d\n")
@@ -535,7 +586,8 @@ class Variants(Base):
 
     def test_post_that_looks_like_an_ad_blocks(self):
         for line, bad in [("Наш сервис делает это сам.", True), ("Мы поможем разобраться.", True), ("Оставьте заявку на сайте.", True),
-                          ("Скидка до конца недели.", True), ("Acme проверит договор.", True),
+                          ("Скидка до конца недели.", True), ("Посетитель не смог оставить заявку.", False),
+                          ("Отправьте тестовую заявку со своего телефона.", False),
                           ("Если у нас нет своего программиста, работа встанет.", False), ("Нашли ошибку: исправьте договор.", False),
                           ("Обратитесь к тому, кто вел договор.", False), ("Мы видим сроки в договоре.", False),
                           ("Вы нашли компанию по отзывам.", False), ("Наш **сервис** сделает это.", True)]:
@@ -543,20 +595,46 @@ class Variants(Base):
             self.assertEqual("variant-ad" in codes(self.r.run()), bad, line)
 
     def test_words_that_may_be_an_ad_go_to_the_reader(self):
-        for line in ("Обращайтесь к юристу, если срок прошел.", "Дешевле исправить договор до подписи.", "Первый аудит бесплатный."):
+        for line in ("Обращайтесь к юристу, если срок прошел.", "Дешевле исправить договор до подписи.", "Первый аудит бесплатный.",
+                     "Попробуйте сверить два отчета.", "Самый лучший срок назвать нельзя."):
             self.variant(VARIANT_TG + "\n" + line + "\n")
             found = self.r.run()
             self.assertEqual(codes(found), [], line)
             self.assertIn("variant-ad-maybe", codes(found, "review"), line)
 
-    def test_markup_the_network_would_reject_blocks(self):
-        for line in ("Текст **на двух\nстроках** рядом.", "Тут ** одна пара.", "Пусто **** внутри.", "Знак\tтабуляции."):
+    def test_reader_gets_every_doubtful_word(self):
+        self.variant(VARIANT_TG + "\nОставьте номер. У нас это бесплатно.\n")
+        note = next(f for f in self.r.run() if f.code == "variant-ad-maybe")
+        for word in ("оставьте номер", "у нас", "бесплатно"):
+            self.assertIn(word, note.message)
+
+    def test_company_name_goes_to_the_reader(self):
+        """Не блок: имя бывает словом темы, а после смены домена блок остановил бы доставку из-за старого поста."""
+        for line, named in (("Acme проверит договор.", True), ("Договор проверит юрист.", False)):
             self.variant(VARIANT_TG + "\n" + line + "\n")
-            self.assertIn("variant-markup", codes(self.r.run()), line)
+            found = self.r.run()
+            self.assertEqual(codes(found), [], line)
+            self.assertEqual("variant-brand" in codes(found, "review"), named, line)
+
+    def test_letter_sample_may_speak_for_the_reader(self):
+        """Формат primer это образец письма: «наша компания» в нем говорит читатель, решает проверяющий."""
+        for kind, level in (("primer", "review"), ("chek", "error")):
+            self.variant(VARIANT_TG + "\n«Наша компания выбирает подрядчика. Отправьте нам план работ».\n", kind=kind)
+            found = codes(self.r.run(), level)
+            self.assertTrue({"variant-ad", "variant-ad-maybe"} & set(found), kind)
+        self.variant(VARIANT_TG + "\n«Наша компания выбирает подрядчика».\n", kind="primer")
+        self.assertEqual(codes(self.r.run()), [])
+        self.variant(VARIANT_TG + "\n«Скидка входит в договор».\n", kind="primer")
+        self.assertIn("variant-ad-maybe", codes(self.r.run(), "review"))
+
+    def test_markup_the_network_would_reject_blocks(self):
         self.variant(VARIANT_TG + "\nПишите @name в сети.\n")
         self.assertNotIn("variant-markup", codes(self.r.run()))
-        self.variant(VARIANT_TG + "\nПишите @name в сети.\n", channel="vk")
-        self.assertIn("variant-markup", codes(self.r.run()))
+        self.variant()  # пост для Telegram верный: его разметку проверяет сам публикатор, здесь ВКонтакте
+        for line in ("Текст **на двух\nстроках** рядом.", "Тут ** одна пара.", "Пусто **** внутри.", "Пробел ** ** внутри.",
+                     "Знак \u202e поворота.", "Знак\tтабуляции.", "Пишите @name в сети."):
+            self.variant(VARIANT_TG + "\n" + line + "\n", channel="vk")
+            self.assertEqual(codes(self.r.run()).count("variant-markup"), 1, line)
 
     def test_noun_zakaz_is_review_only(self):
         self.variant(VARIANT_TG + "\nПорядок заказа описан в статье.\n")
@@ -1001,14 +1079,14 @@ class InputChange(Base):
         self.art.write_text(article(card(channels="site, tg"), self.PRICE_BODY), encoding="utf-8")
         tg = self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\n---\n" + VARIANT_TG)
         self.assertEqual(codes(self.r.run()), [])
-        brief = self.r.write("brief-public.md", BRIEF.replace("domain: acme.example", "domain: " + "a" * 1500 + ".example"))
+        brief = self.r.write("brief-public.md", BRIEF.replace("domain: acme.example", "domain: " + "a" * 900 + ".example"))
         self.assertIn("variant-length", codes(self.run_changed(brief)))
         self.assertTrue(tg.exists())
 
     def test_released_article_variant_goes_to_refresh_list(self):
         self.art.write_text(article(card(channels="site, tg", status="published", date="2026-12-01"), self.PRICE_BODY), encoding="utf-8")
         self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\n---\n" + VARIANT_TG)
-        brief = self.r.write("brief-public.md", BRIEF.replace("domain: acme.example", "domain: " + "a" * 1500 + ".example"))
+        brief = self.r.write("brief-public.md", BRIEF.replace("domain: acme.example", "domain: " + "a" * 900 + ".example"))
         f = self.run_changed(brief)
         self.assertEqual(codes(f), [])
         self.assertIn("refresh-needed", codes(f, "review"))

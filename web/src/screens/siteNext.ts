@@ -75,6 +75,9 @@ export function brokenService(site: SiteSummary) {
   return site.group === "stopped" || ownStep(site) ? undefined : SERVICES.find((s) => (site.next.code === "ok" || ["google", "telegram", "vk"].includes(s.key)) && site.services[s.key] === "act");
 }
 
+/** Шаги о сведениях о компании: в «Клиентах» нажатие по самим словам открывает их, и на просмотр тоже. */
+export const COMPANY_STEPS = ["Не заполнены сведения о компании", "Уберите личные данные из сведений о компании"];
+
 /** Дела сотрудника, которые не видны за следующим шагом: те же слова и места, что у самого шага. */
 export const siteGaps = (site: SiteSummary, project: Project, me: Me): SiteStep[] =>
   (site.gaps ?? []).map((g) => siteStep({ ...site, group: "act", next: { reason: null, date: null, ...g } }, project, me));
@@ -131,8 +134,8 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     revision_requested: () => ({ text: "Статья на доработке" }),
     nothing_approved: () => ({ text: "Согласованных статей нет" }),
     publish_team_pending: () => ({ text: "Проверяем публикацию на сайте" }),
-    fill_company: () => ({ text: "Не заполнены сведения о компании", action: { label: "Заполнить", to: "/brief" } }),
-    fix_company: () => ({ text: "Уберите личные данные из сведений о компании", action: { label: "Исправить", to: "/brief" } }),
+    fill_company: () => ({ text: COMPANY_STEPS[0], action: { label: "Заполнить", to: "/brief" } }),
+    fix_company: () => ({ text: COMPANY_STEPS[1], action: { label: "Исправить", to: "/brief" } }),
     // чужую анкету одобряет только суперадмин, в карточке клиента; свою владелец проекта у себя в «О компании»
     approve_brief: () => ({ text: staff ? "Сведения о компании ждут проверки" : "Сведения о компании не подтверждены",
       action: me.platform_role === "super_admin" && project.role !== "owner" ? { label: "Проверить", to: `${card}#brief`, account: true } : { label: "Проверить", to: "/brief" } }),

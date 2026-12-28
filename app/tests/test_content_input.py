@@ -25,7 +25,18 @@ from echo_api import brief as brief_mod
 from echo_api import content_input as ci
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
-from echo_api.models import Brief, BriefExport, Client, DeletionRequest, PageWatch, PlatformAuditLog, SitePlan, Strategy
+from echo_api.models import (
+    Brief,
+    BriefExport,
+    Client,
+    DeletionRequest,
+    PageWatch,
+    PlatformAuditLog,
+    SitePlan,
+    Strategy,
+    now,
+)
+from echo_api.publishing import crosspost
 
 H = {"Origin": ORIGIN}
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -288,6 +299,24 @@ def test_index_hold_marks_pages_and_goes_away(full, db):
     db.commit()
     after = {**first, "files": {**first["files"], **held}}
     assert item_of(run(db, manifest_of(after)))["files"] == {"site-pages.tsv": first["files"]["site-pages.tsv"]}
+
+
+def test_dzen_client_gets_long_post_mark(full, db):
+    """Дзен берет посты из Telegram клиента: автор узнает об этом из списка страниц. Анонсы выключены: отметки нет."""
+    plain = item_of(run(db))["files"]["site-pages.tsv"]
+    client = db.get(Client, full[1])
+    client.dzen_url = "https://dzen.ru/acme"
+    db.commit()
+    assert item_of(run(db))["files"]["site-pages.tsv"] == plain
+    crosspost.grant(db, client.id, "tg", "-1001234567890", user_id=None, now=now())
+    db.commit()
+    assert item_of(run(db))["files"]["site-pages.tsv"] == gen.LONG_MARK + "\n" + plain
+    db.add(PageWatch(client_id=client.id, auto_state="held"))
+    db.commit()
+    assert item_of(run(db))["files"]["site-pages.tsv"] == gen.HOLD_MARK + "\n" + gen.LONG_MARK + "\n" + plain
+    client.dzen_url = None
+    db.commit()
+    assert item_of(run(db))["files"]["site-pages.tsv"] == gen.HOLD_MARK + "\n" + plain
 
 
 def test_index_hold_does_not_wait_for_brief_approval(full, db):

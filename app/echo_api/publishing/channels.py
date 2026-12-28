@@ -344,7 +344,7 @@ class TelegramChannel:
         except tp.PostError as e:
             raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
         # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью
-        cover = self._cover(item)
+        cover = self._cover(item) if tp.tg_len(plain) <= tp.CAPTION_LIMIT else None  # длинный текст в подпись не войдет
         sent_at = now()
         try:
             if cover is not None:

@@ -7,7 +7,8 @@
   brief-public.md  облачный бриф последней одобренной владельцем версии, побайтно (текст как у выгрузки из админки);
                    запись в журнал выгрузки брифа (получатель ech-content, решение 87) сервер делает ДО выдачи файла
   site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input); первой строкой
-                   HOLD_MARK, пока новые статьи стоят по доле страниц в индексе (page_watch_gate): новое не пишется
+                   HOLD_MARK, пока новые статьи стоят по доле страниц в индексе (page_watch_gate): новое не пишется;
+                   следом LONG_MARK, если назван канал в Дзене и включены анонсы в Telegram: пост туда развернутый
   queries-yandex.tsv  запросы Яндекс Вебмастера, только у двух наших сайтов (queries_export, #679)
   improve-tasks.json  вышедшие страницы, которым нужен новый заголовок (page_improve.tasks, docs/PAGE-IMPROVE.md):
                    только с разрешения владельца на правку страниц, без чисел поиска; ответы идут обратно доставкой
@@ -54,6 +55,7 @@ from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
 from echo_api.models import Client, now
+from echo_api.publishing import crosspost
 
 log = logging.getLogger("echo_api.content_input")
 
@@ -205,6 +207,11 @@ def _improve(db: Session, client_id, have: str | None, counts: Counter, served: 
     return None if have == sha256(text) or (have is None and not tasks) else text
 
 
+def _pages_text(db: Session, client: Client, pages: list) -> str:
+    long_posts = client.dzen_url is not None and crosspost.enabled(db, client.id, "tg")
+    return gen.site_pages_tsv(pages, page_watch_gate.blocked(db, client.id, now()), long_posts)
+
+
 def _size(text: str) -> int:
     return len(text.encode("utf-8"))
 
@@ -253,7 +260,7 @@ def build(db: Session, manifest: dict) -> dict:
         have = manifest.get(client.slug, {})
         full_sha = view["brief"]["full_sha"]
         files: dict = {}
-        pages_text = gen.site_pages_tsv(pages, page_watch_gate.blocked(db, client.id, now()))
+        pages_text = _pages_text(db, client, pages)
         plan, seen = _plan_file(db, client, full_sha, have.get("plan.tsv"), counts,
                                 have.get("brief-public.md") != full_sha)
         if _size(pages_text) > MAX_FILE_BYTES or (plan is not None and _size(plan) > MAX_FILE_BYTES):
@@ -317,7 +324,7 @@ def build(db: Session, manifest: dict) -> dict:
         pages = gen.site_pages(db, client.id) if client.id in waiting else []
         old = manifest[client.slug].get("site-pages.tsv")
         if pages and old and total < MAX_TOTAL_BYTES:
-            pages_text = gen.site_pages_tsv(pages, page_watch_gate.blocked(db, client.id, now()))
+            pages_text = _pages_text(db, client, pages)
             if sha256(pages_text) != old and _size(pages_text) <= MAX_FILE_BYTES:
                 files["site-pages.tsv"] = pages_text
                 total += _size(pages_text)

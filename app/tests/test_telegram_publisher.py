@@ -351,7 +351,7 @@ def test_bold_offsets_count_utf16_units():
 
 
 def test_too_long_variant_is_failed_without_call_and_never_truncated():
-    template = TEMPLATE.replace("Размеры модулей", "Размеры модулей " + "и еще слова " * 80)
+    template = TEMPLATE.replace("Размеры модулей", "Размеры модулей " + "и еще слова " * 240)
     text = text_for(template=template)
     assert tp.tg_len(text) > tp.MAX_TEXT
     alerts = []
@@ -362,11 +362,12 @@ def test_too_long_variant_is_failed_without_call_and_never_truncated():
 
 
 def test_limits_are_measured_without_markup_in_utf16_units():
-    body = "а" * 700  # ссылка с метками тоже входит в длину (14.1)
+    link = tp.tg_len(tp.prepare_text(text_for(template="а" * 300 + " {{article_url}}"))[0]) - 301
+    body = "а" * (tp.MAX_TEXT - 20 - 1 - link)  # ссылка с метками тоже входит в длину (14.1)
     ok = "**" + "б" * 20 + "**" + body + " {{article_url}}"
     plain, _ = tp.prepare_text(text_for(template=ok))
-    assert tp.tg_len(plain) <= tp.MAX_TEXT  # звездочки разметки не считаются
-    emoji = "😀" * 480 + " {{article_url}}"  # 960 единиц UTF-16 и ссылка
+    assert tp.tg_len(plain) == tp.MAX_TEXT  # звездочки разметки не считаются
+    emoji = "😀" * 1430 + " {{article_url}}"  # 2860 единиц UTF-16 и ссылка
     with pytest.raises(tp.PostError):
         tp.prepare_text(text_for(template=emoji))
 
@@ -852,11 +853,11 @@ def test_only_a_leading_dash_becomes_a_list_dot():
 
 
 def test_hidden_address_is_not_counted_in_the_length():
-    template = "а" * 900 + " [Читать статью]({{article_url}})"
+    template = "а" * (tp.MAX_TEXT - 14) + " [Читать статью]({{article_url}})"
     plain, _ = tp.prepare_text(text_for(template=template), LINK)
-    assert tp.tg_len(plain) == 914
+    assert tp.tg_len(plain) == tp.MAX_TEXT
     with pytest.raises(tp.PostError):
-        tp.prepare_text(text_for(template="а" * 90 + template), LINK)
+        tp.prepare_text(text_for(template="а" + template), LINK)
     with pytest.raises(tp.PostError):  # виден только короткий текст: адрес его не удлиняет
         tp.prepare_text(text_for(template="а" * 150 + " [Читать статью]({{article_url}})"), LINK)
 

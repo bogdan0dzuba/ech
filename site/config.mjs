@@ -8,8 +8,11 @@ function normTelegram(v) {
   throw new Error('CONTACT_TELEGRAM: нужен https://t.me/имя или @имя');
 }
 
-function normApi(v) {
-  if (!v) return '';
+const ECHO_AUDIT_API = 'https://api.echo-ai.tech';
+function normApi(env) {
+  const v = (env || '').trim();
+  if (!v) return ECHO_AUDIT_API;
+  if (v.toLowerCase() === 'off') return '';
   // Только адрес сервера (https://api.echo-ai.tech), без пути и параметров: пути задает site.js.
   if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) throw new Error('AUDIT_API: нужен https-адрес сервера без пути, например https://api.echo-ai.tech');
   return v;
@@ -47,9 +50,9 @@ export const SITE = {
     email: env.CONTACT_EMAIL || 'bogdan.info.dzuba@gmail.com',
     telegram: normTelegram(env.CONTACT_TELEGRAM || ''), // https://t.me/имя или @имя
   },
-  // Бесплатный аудит по адресу сайта (форма на главной). AUDIT_API = адрес сервера проверки.
-  // Пусто = форма открывает письмо с адресом сайта, и аудит делаем мы; тексты вокруг формы это и говорят.
-  auditApi: normApi(env.AUDIT_API || ''),
+  // Бесплатный аудит по адресу сайта (форма на главной). AUDIT_API заменяет адрес сервера проверки, пустая ничего не меняет.
+  // AUDIT_API=off: форма открывает письмо с адресом сайта, и аудит делаем мы; тексты вокруг формы это и говорят.
+  auditApi: normApi(env.AUDIT_API),
   // Согласие на обработку номера телефона для полного отчета: отдельный документ /soglasie/
   // (152-ФЗ с 01.09.2025). auditConsent = HTML текста согласия, auditConsentVersion = его версия (дата),
   // та же, что lead.consent_version на сервере. Пока пусто: окно контакта не показывается, контакты не собираем.

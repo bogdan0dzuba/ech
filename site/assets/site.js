@@ -251,7 +251,11 @@
         var top = el('div', 'arep-top');
         top.appendChild(el('b', '', 'Главное, что мешает'));
         var ol = el('ol');
-        sm.top_problems.slice(0, 3).forEach(function (p) { ol.appendChild(el('li', '', p.title || '')); });
+        sm.top_problems.slice(0, 3).forEach(function (p) {
+          // название проверки сайта говорит, как должно быть («Главная не закрыта»), а ее итог, что не так
+          var check = part && part.checks ? part.checks.filter(function (c) { return c.id === p.id; })[0] : null;
+          ol.appendChild(el('li', '', (check && check.summary) || p.title || ''));
+        });
         top.appendChild(ol);
         rep.appendChild(top);
       }
@@ -315,8 +319,15 @@
         get.setAttribute('data-act', 'get-full');
         get.addEventListener('click', function () { openLead(state); });
         cardL.appendChild(get);
-      } else {
+      } else if (form.getAttribute('data-consent')) {
         cardL.appendChild(el('span', '', consentNotice(state, d)));
+      } else { // контакты сайт не собирает: письмо отправляет сам посетитель
+        cardL.appendChild(el('span', '', 'Напишите нам на ' + state.mail + ': пришлем полный отчет бесплатно.'));
+        var write = el('a', 'btn btn-accent ym-disable-tracklink', 'Запросить полный отчет');
+        write.setAttribute('data-act', 'write');
+        write.href = 'mailto:' + state.mail + '?subject=' + encodeURIComponent('Полный отчет по сайту') +
+          '&body=' + encodeURIComponent('Пришлите, пожалуйста, полный отчет по сайту: ' + (d.domain || ''));
+        cardL.appendChild(write);
       }
       lock.appendChild(cardL);
       rep.appendChild(lock);

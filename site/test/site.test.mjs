@@ -147,11 +147,13 @@ test('SITE_INDEX: опечатка останавливает сборку, а �
 test('тексты не обещают лишнего: выключенная проверка, площадки, чужие домены в примерах, индексация кейса', () => {
   const h = read(out, 'index.html');
   // проверка на странице выключена: ни кнопки «проверить», ни сроков автоматического отчета
-  assert.ok(!/Проверить сайт бесплатно|5-10 секунд|часть отчета увидите сразу/.test(h));
-  assert.equal((h.match(/Заказать бесплатный аудит/g) || []).length, 2);
-  assert.match(h, /отправьте письмо, которое откроется/);
-  const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
-  assert.ok(/Проверить сайт бесплатно/.test(on) && /5-10 секунд/.test(on) && !/Заказать бесплатный аудит/.test(on));
+  const off = read(build({ AUDIT_API: 'off' }).out, 'index.html');
+  assert.ok(!/Проверить сайт бесплатно|5-10 секунд|часть отчета увидите сразу/.test(off));
+  assert.equal((off.match(/Заказать бесплатный аудит/g) || []).length, 2);
+  assert.match(off, /отправьте письмо, которое откроется/);
+  assert.ok(/Проверить сайт бесплатно/.test(h) && /5-10 секунд/.test(h) && !/Заказать бесплатный аудит/.test(h));
+  // контакты сайт не собирает: о телефоне не говорим, полный отчет обещаем письмом
+  assert.ok(/если написать нам на почту/.test(h) && !/оставить номер телефона/.test(h));
   // площадки по оферте, п. 2.1: сайт, Telegram и ВКонтакте, остальное по договоренности
   assert.ok(!/VC\.ru|Одноклассники|\bMAX\b|Threads/.test(h));
   // блок об откликах: пример подписан, оговорка о малых данных на месте, без превосходных степеней
@@ -275,7 +277,6 @@ test('файл подтверждения Вебмастера попадает 
 test('главная: форма аудита по адресу сайта, FAQPage, скрипт; сервер только https, контакты только с согласием', () => {
   const h = read(out, 'index.html');
   assert.equal((h.match(/<form class="audit"/g) || []).length, 2);
-  assert.match(h, /data-api=""/); // по умолчанию форма никуда не ходит
   assert.match(h, /data-f="url"/);
   assert.ok(!h.includes('data-f="email"'));
   assert.match(h, /<script src="\/site\.js" defer><\/script>/);
@@ -292,8 +293,9 @@ test('главная: форма аудита по адресу сайта, FAQP
   assert.match(readFileSync(join(root, '..', '.github', 'workflows', 'server-verify.yml'), 'utf8'), /data-api=/);
   // Поля формы без name: без скрипта ничего не уйдет
   assert.ok(!/<input[^>]*\sname=/.test(h));
-  const ok = build({ AUDIT_API: 'https://api.echo-ai.tech' });
-  assert.match(read(ok.out, 'index.html'), /data-api="https:\/\/api\.echo-ai\.tech"/);
+  assert.equal((h.match(/data-api="https:\/\/api\.echo-ai\.tech"/g) || []).length, 2);
+  assert.match(read(build({ AUDIT_API: ' OFF ' }).out, 'index.html'), /data-api=""/);
+  assert.match(read(build({ AUDIT_API: 'https://other.example.com' }).out, 'index.html'), /data-api="https:\/\/other\.example\.com"/);
   assert.throws(() => build({ AUDIT_API: 'http://api.echo-ai.tech' }), /AUDIT_API/);
   assert.throws(() => build({ AUDIT_API: 'https://api.echo-ai.tech/public' }), /AUDIT_API/);
   assert.throws(() => build({ AUDIT_API: 'https://api.echo-ai.tech/x?a="><script>' }), /AUDIT_API/);
@@ -333,9 +335,8 @@ test('с текстом согласия: страница /soglasie/ с title 5
 });
 
 test('кнопка «Уже есть кабинет?»: адрес кабинета только при включенной проверке, в адрес уходит одноразовый токен, не ключ', () => {
-  const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
-  assert.equal((on.match(/data-app="https:\/\/app\.echo-ai\.tech"/g) || []).length, 2); // обе формы
-  assert.match(read(out, 'index.html'), /data-app=""/); // проверка выключена: ссылки в кабинет нет
+  assert.equal((read(out, 'index.html').match(/data-app="https:\/\/app\.echo-ai\.tech"/g) || []).length, 2); // обе формы
+  assert.match(read(build({ AUDIT_API: 'off' }).out, 'index.html'), /data-app=""/); // проверка выключена: ссылки в кабинет нет
   const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
   assert.match(js, /\/claim-token'/); // токен выдает сервер по ключу в момент нажатия (Issue #284, решение 81)
   assert.match(js, /app \+ '\/login#audit=' \+ t\b/); // фрагмент, не параметр запроса: на сервер не уходит

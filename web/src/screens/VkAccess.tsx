@@ -5,7 +5,7 @@ import type { VkAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
 import { isConnectionChanged } from "../expectedSite";
 import { isOwner } from "../roles";
-import { Badge, Banner, fmtDate } from "../ui/kit";
+import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { VK_CONSENT_TEXT, VK_CONSENT_VERSION, vkError, vkHidden, vkReason } from "../vkChannel";
 import { useAsked } from "../ui/useAsked";
 import { type ChannelState, useChannelState } from "./channelState";
@@ -48,10 +48,11 @@ export function VkAccess({ onState }: { onState?: (s: ChannelState) => void } = 
   }, [load]);
 
   /** Одно изменение за раз и только в том проекте, который открыт. */
-  async function act(run: () => Promise<void>) {
+  async function act(run: () => Promise<void>, say?: (text: string) => void) {
     if (!owner || busy) return;
     if (activeProject() !== me.client.id) {
       setError("Проект изменился. Обновите страницу.");
+      say?.("Проект изменился. Обновите страницу.");
       return;
     }
     setBusy(true);
@@ -60,7 +61,7 @@ export function VkAccess({ onState }: { onState?: (s: ChannelState) => void } = 
     try {
       await run();
     } catch (e) {
-      if (alive.current) setError(vkError(e));
+      if (alive.current) { setError(vkError(e)); say?.(vkError(e)); }
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -91,12 +92,15 @@ export function VkAccess({ onState }: { onState?: (s: ChannelState) => void } = 
     else if (r.status === "active") setNotice("Все в порядке.");
   });
 
-  const autopost = (enabled: boolean) => act(async () => {
+  /** say: нажали выключатель свернутой строки, итог внутри карточки не виден. */
+  const autopost = (enabled: boolean, say?: (text: string) => void) => act(async () => {
     const r = await api.setVkAutopost(enabled);
     if (!alive.current) return;
     setData(r);
-    setNotice(r.autopost ? "Анонсы включены: придут для статей, которые выйдут с этого момента." : "Анонсы выключены. Вышедшие записи остаются на стене.");
-  });
+    const done = r.autopost ? "Анонсы включены: придут для статей, которые выйдут с этого момента." : "Анонсы выключены. Вышедшие записи остаются на стене.";
+    setNotice(done);
+    say?.(done);
+  }, say);
 
   const disconnect = () => act(async () => {
     const r = await api.disconnectVk(data?.version).catch(async (e) => {
@@ -116,7 +120,7 @@ export function VkAccess({ onState }: { onState?: (s: ChannelState) => void } = 
 
   const gone = (!data && loading) || (vkHidden(data) && !(data && error));
   useChannelState(onState, data?.status ?? null, loading, gone && !loading, data?.group ?? null,
-    { reason: data?.reason, muted: data?.autopost === false, url: data?.group_url });
+    { reason: data?.reason, muted: data?.autopost === false, busy, set: owner ? (on) => void autopost(on, toast) : undefined, url: data?.group_url });
   const live = data?.status === "active" || data?.status === "needs_action";
   const outdated = data !== null && data.consent_version !== VK_CONSENT_VERSION;
   if (gone) return null; // до ответа сервера карточка не мелькает, итог нажатия не пропадает

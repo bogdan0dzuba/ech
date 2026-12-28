@@ -57,7 +57,7 @@ function extra(c: SiteConnection): string {
 /** Метка строки теми же словами, что на «Подключениях» (hide: на телефоне ее заменяет галочка); подробность (когда проверено, чего не хватает) стоит в пояснении. */
 function mark(c: SiteConnection): { icon: string; tone: string; label: string; hide?: string } {
   if (byHand(c)) return { icon: "", tone: "", label: "Настроено" };
-  if (c.state === "on" && c.autopost === false) return { icon: "!", tone: "warn", label: "Анонсы выключены" };
+  if (c.state === "on" && c.autopost === false) return { icon: "!", tone: "warn", label: "На паузе" };
   // перенос постов в Дзен идет без нас, поэтому «Подключено» не говорим
   if (c.key === "dzen" && c.state === "on") return { icon: "✓", tone: "ok", label: "Адрес указан" };
   switch (c.state) {

@@ -28,7 +28,6 @@ import { NowStep } from "./NowStep";
 import { ReportGroup, reportGroupShown } from "./ReportGroup";
 import { TelegramAccess } from "./TelegramAccess";
 import { DzenAccess } from "./DzenAccess";
-import { PublishingCard } from "./PublishingCard";
 import { VkAccess } from "./VkAccess";
 import "./connections-screen.css";
 
@@ -186,7 +185,6 @@ export function Connections() {
   const [tg, setTg] = useState<ChannelState>(CHANNEL_LOADING);
   const [vk, setVk] = useState<ChannelState>(CHANNEL_LOADING);
   const [dzen, setDzen] = useState<ChannelState>(CHANNEL_LOADING);
-  const [paused, setPaused] = useState<boolean | "error" | null>(null);
   const [group, setGroup] = useState<ChannelState>(CHANNEL_LOADING);
   // Ссылку создали или отозвали, настройку запустили: дело на сейчас могло смениться.
   const [asks, setAsks] = useState(0);
@@ -277,11 +275,8 @@ export function Connections() {
       <ChannelRow id="vk" title="Сообщество ВКонтакте" state={vk} unfold={!staff}>
         <VkAccess key={vkKey} onState={setVk} />
       </ChannelRow>
-      <ChannelRow id="dzen" title="Дзен" note="Берет посты из Telegram-канала, по желанию" state={dzen} unfold={!staff}>
+      <ChannelRow id="dzen" title="Дзен" note="Берет посты из Telegram-канала, по желанию" state={{ ...dzen, muted: dzen.status === "active" && Boolean(tg.muted) }} unfold={!staff}>
         <DzenAccess key={`dzen:${telegramKey}`} channel={tg.status === "loading" ? null : `${tg.status}:${tg.name ?? ""}`} onState={setDzen} />
-      </ChannelRow>
-      <ChannelRow id="pause" title="Пауза публикаций" note="Остановить выпуск статей и анонсов" state={{ ...CHANNEL_LOADING, status: paused === null ? "loading" : paused === "error" ? "failed" : "none", muted: paused === true }} unfold={!staff}>
-        <PublishingCard key={`pause:${telegramKey}`} onPaused={setPaused} />
       </ChannelRow>
     </>
   );
@@ -375,18 +370,14 @@ const CHANNEL_BADGE: Record<ChannelState["status"], { label: string; tone?: Tone
 };
 /** Группа подключена, но оба отчета выключены: то же слово, что внутри карточки. */
 const GROUP_OFF: (typeof CHANNEL_BADGE)["none"] = { label: "Отчеты выключены", state: "not_connected" };
-const CHANNEL_MUTED: (typeof CHANNEL_BADGE)["active"] = { label: "Анонсы выключены", tone: "warn", state: "action_required" };
+const CHANNEL_MUTED: (typeof CHANNEL_BADGE)["active"] = { label: "На паузе", tone: "warn", state: "action_required" };
 
 /** Перенос в Дзен идет без нас, поэтому «Подключено» здесь не говорим. */
 const DZEN_NAMED: (typeof CHANNEL_BADGE)["active"] = { label: "Адрес указан", state: "connected" };
 
-/** Пауза остановила статьи и анонсы: те же слова, что в «Настройках». */
-const PAUSED: (typeof CHANNEL_BADGE)["none"] = { label: "На паузе", tone: "warn", state: "action_required" };
-const PAUSE_OFF: (typeof CHANNEL_BADGE)["none"] = { label: "Выключена", state: "not_connected" };
-
 /** Канал для анонсов строкой того же списка: карточка раскрывается здесь же и по ссылке `/connect#telegram`. Свернутая остается на странице и знает состояние.
  * Клиенту строка с вопросом или причиной сбоя (alert) открывается сама. */
-function ChannelRow({ id, title, note = "Анонсы статей, по желанию", state, unfold, children }: { id: "telegram" | "vk" | "dzen" | "report-group" | "pause"; title: string; note?: string; state: ChannelState; unfold: boolean; children: React.ReactNode }) {
+function ChannelRow({ id, title, note = "Анонсы статей, по желанию", state, unfold, children }: { id: "telegram" | "vk" | "dzen" | "report-group"; title: string; note?: string; state: ChannelState; unfold: boolean; children: React.ReactNode }) {
   const { hash, key } = useLocation();
   const [open, setOpen] = useState(hash === `#${id}`);
   useEffect(() => {
@@ -397,8 +388,7 @@ function ChannelRow({ id, title, note = "Анонсы статей, по жел�
     if (alert) setOpen(true);
   }, [alert]);
   const off = id === "report-group" && state.status === "none" && state.name !== null;
-  const pause = id === "pause" && state.status === "none";
-  const badge = state.asks ? CHANNEL_BADGE.needs_action : pause ? (state.muted ? PAUSED : PAUSE_OFF) : state.muted ? CHANNEL_MUTED : id === "dzen" && state.status === "active" ? DZEN_NAMED : off ? GROUP_OFF : CHANNEL_BADGE[state.status];
+  const badge = state.asks ? CHANNEL_BADGE.needs_action : state.muted ? CHANNEL_MUTED : id === "dzen" && state.status === "active" ? DZEN_NAMED : off ? GROUP_OFF : CHANNEL_BADGE[state.status];
   const warn = badge.tone === "warn";
   return (
     <li className={`cx-row${open ? " is-open" : ""}`} data-service={id} data-state={badge.state} hidden={state.hidden}>
@@ -407,10 +397,14 @@ function ChannelRow({ id, title, note = "Анонсы статей, по жел�
       </span>
       <h3 className="cx-name">{title}</h3>
       <p className="cx-note">{state.asks ? "Нашли канал, ответьте, ваш ли он" : state.name && state.url ? <a href={state.url} target="_blank" rel="noopener noreferrer">{state.name}</a> : state.name ?? note}</p>
-      <span className={`badge ${badge.tone ?? ""} st-${badge.state}`}>{badge.label}</span>
+      {state.pause && !state.asks
+        ? <button className="cx-switch" role="switch" aria-checked={!state.muted} aria-label={`${title}: анонсы`} disabled={state.pause.busy} onClick={() => state.pause?.set(Boolean(state.muted))}>
+          {state.muted ? "На паузе" : "Включено"}
+        </button>
+        : <span className={`badge ${badge.tone ?? ""} st-${badge.state}`}>{badge.label}</span>}
       <span className="cx-act">
         <button className="cx-link" aria-expanded={open} aria-controls={`b-${id}`} aria-label={`${title}: ${open ? "свернуть" : "открыть"}`} onClick={() => setOpen((x) => !x)}>
-          {open ? "Свернуть" : state.status === "none" && !state.asks && !off && !pause ? "Подключить" : "Открыть"}
+          {open ? "Свернуть" : state.status === "none" && !state.asks && !off ? "Подключить" : "Открыть"}
         </button>
       </span>
       <div className="cx-body cx-channel" id={`b-${id}`} hidden={!open}>

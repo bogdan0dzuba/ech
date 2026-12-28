@@ -6,7 +6,7 @@ import { useMe } from "../auth/session";
 import { isConnectionChanged } from "../expectedSite";
 import { isOwner } from "../roles";
 import { TELEGRAM_CHANGED, TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION, telegramError, telegramReason } from "../tgChannel";
-import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
+import { Badge, Banner, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CopyButton } from "./ProviderGuide";
 import { useAsked } from "../ui/useAsked";
 import { type ChannelState, useChannelState } from "./channelState";
@@ -126,10 +126,11 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
   }, [read, waiting]);
 
   /** Одно изменение за раз и только в том проекте, который открыт. */
-  async function act(run: () => Promise<void>) {
+  async function act(run: () => Promise<void>, say?: (text: string) => void) {
     if (!owner || busy) return;
     if (activeProject() !== me.client.id) {
       setError("Проект изменился. Обновите страницу.");
+      say?.("Проект изменился. Обновите страницу.");
       return;
     }
     setBusy(true);
@@ -139,7 +140,7 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
     try {
       await run();
     } catch (e) {
-      if (alive.current) setError(telegramError(e));
+      if (alive.current) { setError(telegramError(e)); say?.(telegramError(e)); }
     } finally {
       order.current.acting = false;
       if (alive.current) setBusy(false);
@@ -164,7 +165,8 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
     else if (r.status === "active") setNotice("Все в порядке.");
   });
 
-  const autopost = (enabled: boolean) => act(async () => {
+  /** say: нажали выключатель свернутой строки, итог внутри карточки не виден. */
+  const autopost = (enabled: boolean, say?: (text: string) => void) => act(async () => {
     let r: Access;
     try {
       r = await api.setTelegramAutopost(enabled, data?.autopost_version ?? null);
@@ -175,8 +177,10 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
     }
     if (!alive.current) return;
     show(r);
-    setNotice(r.autopost ? "Анонсы включены: придут для статей, которые выйдут с этого момента." : "Анонсы выключены. Вышедшие посты остаются в канале.");
-  });
+    const done = r.autopost ? "Анонсы включены: придут для статей, которые выйдут с этого момента." : "Анонсы выключены. Вышедшие посты остаются в канале.";
+    setNotice(done);
+    say?.(done);
+  }, say);
 
   const disconnect = () => act(async () => {
     const r = await api.disconnectTelegram(data?.version).catch(async (e) => {
@@ -197,7 +201,7 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
   const live = data?.status === "active" || data?.status === "needs_action";
   const pending = owner && !hidden ? data?.pending ?? null : null;
   useChannelState(onState, data?.status ?? null, loading, false, data && data.status !== "none" ? channelName(data) : null,
-    { reason: data?.reason, muted: data?.autopost === false, asks: pending?.state === "found", url: channelUrl(data?.channel) });
+    { reason: data?.reason, muted: data?.autopost === false, busy, set: owner ? (on) => void autopost(on, toast) : undefined, asks: pending?.state === "found", url: channelUrl(data?.channel) });
   // право вернули: хватит проверки; бота убирали: канал подключают заново (сервер вернет reconnect_needed)
   const checkable = data?.status === "active" || data?.reason === "no_post_right";
   const outdated = data !== null && data.consent_version !== TELEGRAM_CONSENT_VERSION;

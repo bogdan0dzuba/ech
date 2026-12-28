@@ -106,7 +106,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
       {notice && <Banner kind="info">{notice}</Banner>}
       {!loading && !data && <div className="row"><button className="btn" onClick={() => void load()}>Повторить</button></div>}
       {data && <>
-        <p className="small muted">Дзен сам забирает посты из вашего Telegram-канала через своего бота. Echo AI этой связи не видит: проверьте в Дзене, что пост появился.</p>
+        <p className="small muted">Дзен сам забирает посты из вашего Telegram-канала через своего бота. Echo AI этой связи не видит: проверьте в Дзене, что пост появился. Отдельной паузы здесь нет: выключите анонсы в строке Telegram, и в Дзен они тоже не попадут. Ваши собственные посты канала Дзен продолжит забирать. Остановить перенос целиком можно у его бота: команда <code>/changemode</code>, ручной режим.</p>
         {!data.telegram && <Banner kind="warn">Сначала подключите открытый Telegram-канал: Дзен берет посты оттуда.</Banner>}
         {owner ? <form className="stack" onSubmit={save}>
           <label htmlFor="dzen-url">Адрес канала в Дзене</label>

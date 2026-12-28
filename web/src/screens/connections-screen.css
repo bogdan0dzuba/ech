@@ -20,3 +20,9 @@
 .cx-row[hidden], .cx-channel[hidden] { display: none; }
 .cx-list .cx-row .cx-channel > .tg-card { padding: 0; border: 0; box-shadow: none; background: none; }
 .cx-list .cx-row .cx-channel > .tg-card > .panel-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+/* Выключатель анонсов канала прямо в строке, на месте отметки */
+.cx-switch { grid-area: badge; justify-self: end; display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0; border: 0; background: none; color: var(--fg); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; }
+.cx-switch::after { content: ""; width: 36px; height: 20px; border-radius: 10px; background: radial-gradient(circle at 10px 10px, #fff 7px, transparent 7.5px) var(--switch-off, #8a94a3); }
+.cx-switch[aria-checked="true"]::after { background: radial-gradient(circle at 26px 10px, #fff 7px, transparent 7.5px) var(--accent); }
+.cx-switch:disabled { opacity: .6; cursor: wait; }
+@media (pointer: coarse) { .cx-switch { min-height: 44px; } }

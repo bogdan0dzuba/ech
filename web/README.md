@@ -19,7 +19,7 @@ npm run dev:mock      # демо-API, http://127.0.0.1:5174
 npm run typecheck
 npm test              # vitest
 npm run build && npm run check:bundle
-npm run dev:mock &    # затем:
+npm run build:mock && node e2e/serve.mjs &    # как в CI: сборка с действующей политикой страниц (docs/PAGE-POLICY.md); затем:
 BASE=http://127.0.0.1:5174 node e2e/run.mjs --shots   # desktop 1360×900 и iPhone 13, нужен Playwright
 ```
 

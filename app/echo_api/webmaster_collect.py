@@ -15,7 +15,8 @@
   (links_samples) и число внешних ссылок по дням (links_history); коды проблем диагностики (kind diagnostics) пишет
   источник diagnostics из того же ответа без лишнего вызова. Счетчики details_* без значений и адресов;
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
-  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только при отдельном согласии и праве webmaster:verify;
+  отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только с правом webmaster:verify и если клиент,
+  давший доступ по ссылке, не выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту не отправляет;
 - probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
   (webmaster_probe): статус и код Яндекса по каждому методу в строку итога (p_*), без текстов, адресов и токена;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
@@ -79,7 +80,6 @@ EVENTS_PAGES = 5  # страниц событий страниц по 100 стр
 LINKS_PAGES = 2  # страниц образцов внешних ссылок по 100 строк
 HISTORY_DAYS = 90  # окно историй «в поиске» и «индексации» для даты реального наблюдения (Issue #607)
 MIN_WAIT = 60  # секунд: минимальная пауза после 429
-PERMIT = frozenset({"webmaster:hostinfo", "webmaster:verify"})  # права на отправку Sitemap (реестр, раздел 11)
 SEVERITY_KEYS = {"FATAL": "problems_fatal", "CRITICAL": "problems_critical", "POSSIBLE_PROBLEM": "problems_possible",
                  "RECOMMENDATION": "problems_recommendation"}
 # код ApiError -> код сбоя сбора из site_health.ERROR_CODES (иное это error)
@@ -89,13 +89,6 @@ RIGHTS_REFUSAL = {"forbidden": "forbidden", "host_not_found": "not_found", "unav
 CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", "forbidden": "forbidden",
             "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable",
             "not_loaded": "wm_not_loaded", "not_indexed": "wm_not_indexed"}
-
-
-def sitemap_write_consent(client_id) -> bool:
-    """Разрешение Яндекса на статистику не означает согласие на запись.
-    До появления отдельного согласия на отправку карты всегда отказываем (Refs #837).
-    """
-    return False
 
 
 class Stop(Exception):
@@ -132,7 +125,6 @@ class ClientRun:
         self.subject = sh.norm_subject(host_id)
         self._token = None
         self._issued = None  # поколение токенов Яндекса, с которым взят _token (webmaster_queries.generation)
-        self._scopes = frozenset()
         self._stop = None
         self._after = None  # действие после удачной записи источника (журнал клиента)
         self._forbidden = False  # в этом прогоне Яндекс ответил отказом 403: после чтений идет проба методов
@@ -160,8 +152,6 @@ class ClientRun:
                 except y.OAuthError:  # отозвано или отказ по существу: статус уже выставлен, клиента не трогаем
                     self._stop = "not_active"
                     raise Stop(self._stop) from None
-                self._scopes = frozenset((db.scalar(select(Connection.scopes).where(Connection.id == conn.id)) or "")
-                                         .split())
                 self._issued = wq.generation(db, self.client_id, used)  # токен сменился после access: None
             self._token = token
         return self._token
@@ -756,9 +746,18 @@ class ClientRun:
                 self.counts["sitemap_" + why] += 1
                 if action != "submit":
                     return
-                self.token()  # статус и права подключения известны только после его чтения
-                if not PERMIT <= self._scopes or not sitemap_write_consent(self.client_id):
-                    sm.mark_permission_missing(db, row)  # запись в аккаунт клиента только с отдельным согласием
+                if service_hold.is_held(db, self.client_id):  # чтение разрешено и на легкой ступени, запись нет
+                    self.counts["sitemap_hold"] += 1
+                    return
+                self.token()
+                conn = conns.get(db, self.client_id)
+                # пока шел прогон, Яндекс отключили или подключили другой аккаунт: согласие там уже не к нашему токену
+                if (conn is None or conn.status != "active"
+                        or wq.generation(db, self.client_id) != self._issued):
+                    self.counts["sitemap_connection_changed"] += 1
+                    return
+                if not sm.may_send(conn):
+                    sm.mark_permission_missing(db, row)
                     self.counts["sitemap_permission_missing"] += 1
                     return
                 if not sm.claim(db, self.client_id, at):
@@ -773,6 +772,7 @@ class ClientRun:
         except ApiError as e:
             status = CODE_MAP.get(e.code, "error")
             wait = e.retry_after if e.code == "rate_limited" else None
+            self._detail("sitemap_submit_" + status, e)
         with self.factory() as db:
             sm.finish(db, self.client_id, status, found.digest, self.clock())
             db.commit()

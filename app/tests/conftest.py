@@ -8,11 +8,15 @@ from shard_timing import ShardTimings
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
-from echo_api import site_check
+from echo_api import site_check, token_health
 from echo_api.gateway import get_gateway
 from echo_api.main import app
 from echo_api.models import Base
 from echo_api.publishing.restore_guard import IDENTITY_SQL
+
+# Весь код загружен до тестов. Проверка токенов сама загружает все модули (_preload), а ее тесты в это время
+# подменяют database.session_factory: модуль, загруженный впервые там, запоминал подмену, и следующий тест падал.
+token_health._preload()
 
 GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_pending, release_note, updated_at) "
              "SELECT 1, %s, '', false, '', now()" % IDENTITY_SQL)

@@ -398,7 +398,7 @@ function ChannelRow({ id, title, note = "Анонсы статей, по жел�
       <h3 className="cx-name">{title}</h3>
       <p className="cx-note">{state.asks ? "Нашли канал, ответьте, ваш ли он" : state.name && state.url ? <a href={state.url} target="_blank" rel="noopener noreferrer">{state.name}</a> : state.name ?? note}</p>
       {state.pause && !state.asks
-        ? <button className="cx-switch" role="switch" aria-checked={!state.muted} aria-label={`${title}: анонсы`} disabled={state.pause.busy} onClick={() => state.pause?.set(Boolean(state.muted))}>
+        ? <button className="cx-switch" role="switch" aria-checked={!state.muted} aria-label={`${title}: анонсы`} aria-disabled={state.pause.busy} onClick={() => state.pause?.set(Boolean(state.muted))}>
           {state.muted ? "На паузе" : "Включено"}
         </button>
         : <span className={`badge ${badge.tone ?? ""} st-${badge.state}`}>{badge.label}</span>}

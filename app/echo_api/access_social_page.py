@@ -1,0 +1,179 @@
+"""Карточки соцсетей на странице /access-link: вопрос «что у вас есть», ВКонтакте и Дзен (access_social).
+
+Карточка Telegram остается в access_page: здесь только решение, показывать ли ее. Общие помощники (add, run, request,
+notice, show, copyButton) объявлены на странице.
+"""
+from echo_api import access_social, vk_access
+
+SCRIPT = r""" // Соцсети: вопрос, что у клиента есть, затем шаги только для отмеченного. Правила: access_social
+ const nets = {tg:'Telegram-канал', vk:'Сообщество ВКонтакте', dzen:'Канал в Дзене'};
+ const netTexts = {
+   key_format:'Это не похоже на ключ сообщества. Скопируйте его целиком.',
+   key_invalid:'Ключ не действует: его удалили или скопировали не полностью. Создайте новый.',
+   not_community_key:'Нужен ключ сообщества, а не личный. Создайте его в настройках сообщества.',
+   no_wall_right:'У ключа нет доступа к стене. Создайте новый ключ и отметьте доступ к стене сообщества.',
+   group_taken:'Это сообщество уже подключено к другому проекту. Напишите тому, кто прислал ссылку.',
+   no_site:'Сообщество пока не подключить. Напишите тому, кто прислал ссылку.',
+   not_open:'Подключение ВКонтакте сейчас закрыто. Пропустите этот шаг.',
+   network:'ВКонтакте не отвечает. Повторите позже.',
+   busy:'Сейчас много проверок. Повторите через 10 секунд.',
+   rate_limited:'Слишком часто. Повторите через 10 секунд.',
+   consent_outdated:'Страница обновилась. Откройте ссылку еще раз.',
+   already_connected:'Уже подключено. Чтобы сменить, напишите тому, кто прислал ссылку.',
+   bad_url:'Нужен адрес канала, например https://dzen.ru/vash-kanal. Ссылка на статью не подойдет.',
+   service_hold:'Работа с сайтом сейчас приостановлена. Напишите тому, кто прислал ссылку.'
+ };
+ // введенное живет только на странице: карточки рисуются заново, а ключ в память браузера не пишем
+ let picks = null, vkKey = '', dzenUrl = '', netsEdit = false;
+ const netAsk = async (path, body) => {
+   try {
+     show({...last, ...await request('social/' + path, {token, ...body}, netTexts)});
+     return true;
+   } catch (error) {
+     if (!Object.hasOwn(netTexts, error.message) || error.message === 'service_hold') throw error;
+     if (error.message === 'already_connected') show(await request('status', {token}));
+     notice(netTexts[error.message]);
+     return false;
+   }
+ };
+ const netChoose = channels => run(async () => {
+   if (!await netAsk('choose', {channels})) return;
+   picks = null; netsEdit = false; show(last);
+ });
+ const netDrop = id => netChoose((last.social.chosen || []).filter(c => c !== id));
+ const netLink = (parent, text, href) => {
+   const link = add(parent, 'a', text, 'button');
+   link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+ };
+ const netField = (parent, label, limit, value, changed) => {
+   const field = add(parent, 'input', '');
+   field.ariaLabel = label; field.maxLength = limit;
+   field.value = value; field.autocomplete = 'off'; field.spellcheck = false;
+   field.oninput = () => changed(field.value);
+   return field;
+ };
+ const netCard = (cards, title) => {
+   const card = document.createElement('section'); card.className = 'card';
+   cards.append(card); add(card, 'h2', title);
+   return card;
+ };
+ function netQuestion(cards, social, joined) {
+   const rest = social.offer.filter(id => !joined(id)), chosen = social.chosen;
+   if (!rest.length) return 0;
+   if (chosen && !netsEdit) {
+     const names = chosen.map(id => nets[id]).join(', ');
+     const card = netCard(cards, 'Соцсети для анонсов');
+     add(card, 'p', names ? 'Вы выбрали: ' + names + '.' : 'Вы ответили, что соцсетей нет.');
+     add(card, 'button', 'Изменить выбор', 'secondary').onclick = () => { netsEdit = true; show(last); };
+     return 0;
+   }
+   const card = netCard(cards, 'Какие соцсети у вас есть?');
+   add(card, 'p', 'Когда на сайте выйдет статья, мы сами опубликуем там анонс со ссылкой на нее. Отметьте, что у вас ' +
+     'есть: ниже появятся шаги только для отмеченного.');
+   picks = picks || new Set(chosen || []);
+   const boxes = {};
+   for (const id of rest) {
+     const label = add(card, 'label', ''), box = add(label, 'input', '');
+     box.type = 'checkbox'; box.checked = picks.has(id); boxes[id] = box;
+     add(label, 'span', nets[id] + (id === 'dzen' ? '. Дзен берет посты из Telegram, поэтому нужен и Telegram-канал'
+       : ''));
+     box.onchange = () => {
+       picks[box.checked ? 'add' : 'delete'](id);
+       const [other, on] = id === 'dzen' && box.checked ? ['tg', true] : id === 'tg' && !box.checked ? ['dzen', false]
+         : [];
+       if (other && boxes[other]) { boxes[other].checked = on; picks[on ? 'add' : 'delete'](other); }
+     };
+   }
+   const ready = social.offer.filter(joined);
+   add(card, 'button', 'Продолжить').onclick = () => picks.size ? netChoose([...new Set([...ready, ...picks])])
+     : notice('Отметьте, что у вас есть, или нажмите «Ничего из этого нет».');
+   add(card, 'button', 'Ничего из этого нет', 'secondary').onclick = () => netChoose(ready);
+   return chosen ? 0 : 1;
+ }
+ function vkCard(cards, vk) {
+   const card = netCard(cards, nets.vk), name = vk.group ? '«' + vk.group + '» ' : '';
+   if (vk.status === 'connected') {
+     add(card, 'p', 'Подключено', 'status');
+     add(card, 'p', 'Сообщество ' + name + 'подключено. ' + (vk.autopost === false
+       ? 'Автоматические анонсы сейчас выключены, сами они выходить не будут.'
+       : 'Анонсы новых статей будут выходить сами.'));
+     return;
+   }
+   if (vk.status === 'lost') add(card, 'p', 'Прежний ключ сообщества ' + name + 'больше не действует, нужен новый.');
+   add(card, 'p', 'Подключает администратор сообщества. Удобнее с компьютера.');
+   const steps = add(card, 'ol', '');
+   add(steps, 'li', 'В своем сообществе откройте «Управление», «Работа с API» и нажмите «Создать ключ».');
+   add(steps, 'li', 'Отметьте только доступ к стене сообщества и подтвердите.');
+   const paste = add(steps, 'li', 'Скопируйте ключ и вставьте сюда:');
+   netField(paste, 'Ключ сообщества ВКонтакте', 2000, vkKey, value => { vkKey = value; }).type = 'password';
+   add(card, 'p', 'VKCONSENT', 'muted');
+   add(card, 'button', 'Разрешить и подключить').onclick = () => run(async () => {
+     if (!vkKey.trim()) return notice(netTexts.key_format);
+     if (await netAsk('vk', {key:vkKey.trim(), consent:true, consent_version:'VKVERSION'})) vkKey = '';
+   });
+   add(card, 'button', 'Пропустить', 'secondary').onclick = () => { vkKey = ''; return netDrop('vk'); };
+ }
+ function dzenCard(cards, url, tg) {
+   const card = netCard(cards, nets.dzen);
+   if (url) {
+     add(card, 'p', 'Адрес сохранен', 'status');
+     add(card, 'p', url + '. Дзен сам берет посты из вашего Telegram-канала. Когда выйдет первый анонс, проверьте, ' +
+       'что он появился и в Дзене.');
+     return;
+   }
+   const skip = () => { add(card, 'button', 'Пропустить', 'secondary').onclick = () => netDrop('dzen'); };
+   if (tg.status !== 'connected') {
+     add(card, 'p', 'Дзен берет посты из Telegram-канала. Сначала подключите его выше, тогда здесь появятся шаги.');
+     return skip();
+   }
+   if (!tg.channel) {
+     add(card, 'p', 'Дзен берет посты только из открытого Telegram-канала, а у вашего нет адреса вида t.me/имя. ' +
+       'Задайте его в настройках канала и напишите тому, кто прислал ссылку, или пропустите шаг.');
+     return skip();
+   }
+   const steps = add(card, 'ol', ''), address = 'https://t.me/' + tg.channel;
+   add(steps, 'li', 'В Студии Дзена откройте «Настройки», «Кросспостинг», «Telegram» и скопируйте код.');
+   netLink(add(steps, 'li', 'Отправьте код боту Дзена @zen_sync_bot.'), 'Открыть бота Дзена',
+     'https://t.me/zen_sync_bot');
+   add(steps, 'li', 'Добавьте @zen_sync_bot администратором канала @' + tg.channel + '. Права ему не нужны.');
+   const sync = add(steps, 'li', 'Отправьте боту команду /sync, а затем адрес канала:');
+   add(sync, 'code', address);
+   copyButton(sync, 'Скопировать адрес Telegram-канала', address);
+   add(steps, 'li', 'Отправьте боту команду /changemode и выберите автоматический режим: в Дзен будут попадать все ' +
+     'новые посты канала.');
+   netField(add(steps, 'li', 'Вставьте сюда адрес своего канала в Дзене:'), 'Адрес канала в Дзене', 500, dzenUrl,
+     value => { dzenUrl = value; }).placeholder = 'https://dzen.ru/…';
+   add(card, 'button', 'Готово, сохранить адрес').onclick = () => run(async () => {
+     if (!dzenUrl.trim()) return notice(netTexts.bad_url);
+     if (await netAsk('dzen', {url:dzenUrl.trim()})) dzenUrl = '';
+   });
+   skip();
+ }
+ // social нет: предложить нечего, вопроса тоже нет
+ function socialCards(cards, data) {
+   const social = data.social, tg = data.telegram || {status:'off'};
+   const joined = id => id === 'tg' ? tg.status === 'connected' : id === 'vk' ? social.vk.status === 'connected'
+     : Boolean(social.dzen);
+   const wants = id => social.offer.includes(id) && (social.chosen || []).includes(id);
+   let open = social ? netQuestion(cards, social, joined) : 0, connected = 0;
+   // начатое подключение Telegram видно и до ответа на вопрос
+   if (!social || joined('tg') || wants('tg') || (!social.chosen && ['waiting', 'found'].includes(tg.status))) {
+     const state = telegramCard(cards, tg);
+     open += state.open ? 1 : 0; connected += state.connected ? 1 : 0;
+   } else tgStatus = '';
+   if (!social) return {open, connected};
+   if (joined('vk') || wants('vk')) {
+     vkCard(cards, social.vk);
+     if (joined('vk')) connected += 1; else open += 1;
+   }
+   if (joined('dzen') || wants('dzen')) {
+     dzenCard(cards, social.dzen, tg);
+     if (joined('dzen')) connected += 1; else open += 1;
+   }
+   return {open, connected};
+ }
+"""
+
+
+def script() -> str:
+    return SCRIPT.replace("VKCONSENT", access_social.VK_CONSENT_TEXT).replace("VKVERSION", vk_access.CONSENT_VERSION)

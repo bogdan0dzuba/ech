@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from echo_api import access_invites, repo_access
+from echo_api import access_invites, access_social, access_social_page, repo_access, vk_access
 from echo_api.access_page import page
 
 
@@ -58,3 +58,17 @@ def test_page_behaviour(tmp_path):
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
     assert "проверены" in done.stdout
+
+
+def test_every_social_refusal_has_words():
+    """Отказ по ВКонтакте или Дзену назван словами, а не общим «проверьте интернет»."""
+    codes = {*vk_access.PERMANENT, "key_format", "group_taken", "no_site", "not_open", "network", "busy",
+             "rate_limited", "consent_outdated", "already_connected", "bad_url", "service_hold"}
+    for code in codes:
+        assert re.search(rf"^   {code}:'", access_social_page.script(), re.M), code
+
+
+def test_vk_consent_is_the_cabinet_text():
+    cabinet = (Path(__file__).resolve().parents[2] / "web/src/vkChannel.ts").read_text(encoding="utf-8")
+    assert f'VK_CONSENT_TEXT = "{access_social.VK_CONSENT_TEXT}"' in cabinet
+    assert access_social.VK_CONSENT_TEXT in script() and "VKVERSION" not in script()

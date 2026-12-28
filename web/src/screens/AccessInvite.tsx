@@ -36,6 +36,22 @@ const TELEGRAM: Record<NonNullable<AccessLink["telegram"]>, string> = {
   lost: "доступ к каналу потерян, причина в строке «Telegram-канал»",
 };
 
+const SOCIAL = { tg: "Telegram", vk: "ВКонтакте", dzen: "Дзен" } as const;
+
+/** Что клиент ответил про соцсети и что из этого сделал. Ответа еще нет: говорим только о подключенном. */
+function socialRows({ social, active }: AccessLink): string[] {
+  if (!social) return [];
+  const chosen = social.chosen, wait = active ? "ждем клиента" : "не подключено";
+  return [
+    chosen === null ? (active ? "Соцсети: клиент еще не ответил, какие у него есть" : null)
+      : chosen.length ? `Соцсети клиента: ${chosen.map((c) => SOCIAL[c]).join(", ")}` : "Соцсети: клиент ответил, что их нет",
+    social.vk === "connected" ? `Сообщество ВКонтакте: подключено${social.vk_group ? `, «${social.vk_group}». Проверьте, что это сообщество клиента` : ""}`
+      : social.vk === "lost" ? "Сообщество ВКонтакте: ключ перестал действовать, причина в строке «Сообщество ВКонтакте»"
+        : chosen?.includes("vk") ? `Сообщество ВКонтакте: ${wait}` : null,
+    social.dzen ? `Дзен: адрес указан, ${social.dzen.replace("https://", "")}` : chosen?.includes("dzen") ? `Дзен: ${active ? "ждем адрес канала" : "адрес не указан"}` : null,
+  ].filter((row): row is string => row !== null);
+}
+
 const WORDPRESS: Record<NonNullable<AccessLink["wordpress"]>, string> = {
   pending: "ждем клиента",
   connected: "доступ для статей есть",
@@ -494,11 +510,13 @@ function InviteCard({ onlyActive, main, project, domain, site, sender, team, eng
     !data.wordpress || said(data.wordpress) ? null : `Сайт на WordPress: ${wordpressText(data)}`,
     !data.github || said(data.github.status) ? null : `Сайт на GitHub: ${githubText(data.github, data.active)}`,
     !data.blog || data.blog.status === "offer" || !data.active && data.blog.status === "pending" ? null : `Блог ${data.blog.name}: ${blogText(data.blog.status, data.active)}`,
-    !data.telegram || said(data.telegram) ? null
+    ...socialRows(data),
+    // клиент ответил без Telegram: ждать от него канал незачем
+    !data.telegram || said(data.telegram) || (data.social?.chosen && !data.social.chosen.includes("tg") && data.telegram === "pending") ? null
       : `Telegram-канал: ${TELEGRAM[data.telegram] ?? "нет данных"}${data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}`,
   ].filter((row): row is string => row !== null) : [];
 
-  const asks = ["Яндекс", data?.google_available !== false && "Google", (data?.wordpress || data?.github) && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
+  const asks = ["Яндекс", data?.google_available !== false && "Google", (data?.wordpress || data?.github) && "сайт", data?.social ? "соцсети" : data?.telegram && "Telegram-канал"].filter(Boolean);
 
   const nextGithub = githubNext(data?.github, team);
 

@@ -14,6 +14,7 @@ from echo_api import (
     access_page,
     access_providers,
     access_site,
+    access_social,
     access_telegram,
     connections,
     first_collect,
@@ -35,6 +36,7 @@ log = logging.getLogger("echo_api.access")
 router = APIRouter()
 router.add_api_route("/access-link", access_page.page, methods=["GET"])
 router.include_router(access_telegram.subrouter)
+router.include_router(access_social.subrouter)
 router.include_router(access_site.subrouter)
 router.include_router(access_github.subrouter)
 
@@ -161,6 +163,7 @@ def _status(db, cur, domain):
             asked = provider in last["steps"] and step["status"] == "missing"
             out["google_missing"] = asked and state == "missing" and reason is None
     out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
+    out.update(access_social.staff_state(db, cur.client.id))
     out.update(access_site.staff_state(db, cur.client.id, last["active"]))
     out.update(access_github.staff_state(db, cur.client.id, last if last["created_at"] is not None else None))
     return out
@@ -303,6 +306,7 @@ def _view(db, token):
             "google_ga4": google_oauth.GA4_SCOPE in (google_oauth.requested_scopes() or ()),
             "counter_offered": y.write_enabled(), "google_add": google_site.wanted(db, data["client_id"]),
             "telegram": access_telegram.page_state(db, data["client_id"]),
+            "social": access_social.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"], data),
             "github": access_github.page_state(db, data["client_id"], data)}
 

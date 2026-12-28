@@ -3,7 +3,7 @@ import secrets
 
 from fastapi.responses import HTMLResponse
 
-from echo_api import access_github_page, access_telegram, tg_channel
+from echo_api import access_github_page, access_social_page, access_telegram, tg_channel
 
 
 def page() -> HTMLResponse:
@@ -71,7 +71,8 @@ a { color: #2358b8 }
 <p id="done" class="card status" hidden></p>
 <button class="secondary" id="copy">Скопировать ссылку</button>
 <p class="muted">Отозвать доступ можно в любой момент в настройках аккаунта Яндекса или Google,
-а бота убрать из администраторов канала. <span id="wpoff" hidden>Доступ к сайту закроется, когда вы удалите на нем
+а бота убрать из администраторов канала, ключ ВКонтакте удалить в настройках сообщества.
+<span id="wpoff" hidden>Доступ к сайту закроется, когда вы удалите на нем
 пользователя «Echo AI», его записи передайте другому.</span>
 <a href="https://echo-ai.tech/politika-konfidencialnosti/" target="_blank" rel="noopener noreferrer">Как мы
 обращаемся с данными</a></p>
@@ -291,7 +292,7 @@ a { color: #2358b8 }
    tgSkipButton(card);
    return {open:true, connected:false};
  }
-GITHUBSCRIPT // состояние без действия человека: опрос, возврат на вкладку
+GITHUBSCRIPTSOCIALSCRIPT // состояние без действия человека: опрос, возврат на вкладку
  let turn = 0, answered = 0; // чтения идут разом: начатое раньше уже полученного устарело, даже если экран тот же
  async function reread() {
    if (!last) return load(); // на экране ничего нет: обычная загрузка со своими сообщениями
@@ -304,9 +305,16 @@ GITHUBSCRIPT // состояние без действия человека: о�
    if (!data || JSON.stringify(data) === JSON.stringify(before)) return;
    const text = by('notice').textContent, own = text && text === siteNote;
    // остальные слова на экране относятся к тому, что было: переживают только перемены в коде и записи домена
-   const parts = d => JSON.stringify([d.held, d.yandex, d.google, d.telegram, d.github, d.site && d.site.wordpress]);
+   const parts = d => JSON.stringify([d.held, d.yandex, d.google, d.telegram, d.github, d.social,
+     d.site && d.site.wordpress]);
    const same = parts(data) === parts(before);
+   const field = document.activeElement || {}, label = field.tagName === 'INPUT' && field.ariaLabel;
+   const caret = label && field.selectionStart;
    show(data);
+   if (label) { // человек печатал, а карточки нарисованы заново: возвращаем его в то же поле
+     const same = [...document.querySelectorAll('input')].find(item => item.ariaLabel === label);
+     if (same) { same.focus(); same.setSelectionRange(caret, caret); }
+   }
    if (own) siteNote = siteWait();
    if (by('notice').hidden || !by('notice').textContent) notice(own ? siteNote : same ? text : '');
  }
@@ -670,7 +678,7 @@ GITHUBSCRIPT // состояние без действия человека: о�
  function showHeld(cards, data) {
    tgStatus = ''; tgCode = ''; clearTimeout(tgTimer); clearTimeout(siteTimer);
    const names = [...Object.entries(services).map(([id, service]) => [service.name, data[id]]),
-     ['Telegram-канал', data.telegram]];
+     ['Telegram-канал', data.telegram], ['Сообщество ВКонтакте', data.social && data.social.vk]];
    for (const [name, item] of names) {
      if (!item || item.status !== 'connected') continue;
      const card = document.createElement('section'); card.className = 'card';
@@ -800,10 +808,9 @@ GITHUBSCRIPT // состояние без действия человека: о�
      cards.append(card);
      if (id === 'google') by('inapp').hidden = !inApp || open === before; // Google еще ждет входа
    }
-   if (data.telegram) {
-     const tg = telegramCard(cards, data.telegram);
-     if (tg.open) open += 1;
-     if (tg.connected) connected += 1;
+   if (data.telegram || data.social) {
+     const social = socialCards(cards, data);
+     open += social.open; connected += social.connected;
      tgPoll();
    }
    if (data.github) {
@@ -987,8 +994,8 @@ GITHUBSCRIPT // состояние без действия человека: о�
    : 'Откройте ссылку из сообщения еще раз. Если она не открывается, попросите новую.');
 })();
 </script></body></html>""".replace("GITHUBSCRIPT", access_github_page.script()).replace(
-        "NONCE", nonce).replace("TGVERSION", tg_channel.CONSENT_VERSION).replace(
-        "TGCONSENT", access_telegram.CONSENT_TEXT)
+        "SOCIALSCRIPT", access_social_page.script()).replace("NONCE", nonce).replace(
+        "TGVERSION", tg_channel.CONSENT_VERSION).replace("TGCONSENT", access_telegram.CONSENT_TEXT)
     return HTMLResponse(html, headers={
         "Content-Security-Policy": (
             f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "

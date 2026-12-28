@@ -673,7 +673,7 @@ def _sitemap_source(db: Session, client_id, site: Site | None, conn) -> dict:
                        items=items)
     # остальные отказы (403, 409, незнакомый код) говорят о карте, а не о числах: общий текст сбоя сбора не подходит
     return _source("sitemap", title, origin, "error",
-                   reason=sent if sent in SITEMAP_SEND_COMMON else "sitemap_submit_failed",
+                   reason=sent if sent in SITEMAP_SEND_COMMON else "sitemap_send_failed",
                    observed_at=observed, items=items)
 
 

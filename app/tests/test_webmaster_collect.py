@@ -1076,7 +1076,7 @@ def test_failed_submit_is_retried_but_not_more_than_once_a_day(web, db, gw):
     assert c1["sitemap_submit_forbidden"] == 1
     assert state(db, cid).submit_status == "forbidden" and state(db, cid).submit_hash is None
     src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
-    assert src["status"] == "error" and src["reason"] == "sitemap_submit_failed"
+    assert src["status"] == "error" and src["reason"] == "sitemap_send_failed"
     c2 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=2), force=True)
     assert c2["sitemap_daily_limit"] == 1 and api.names().count("submit") == 1  # в тот же день не повторяем
     c3 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=25), force=True)

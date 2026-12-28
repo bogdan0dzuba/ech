@@ -1921,7 +1921,7 @@ export function normalizeAdminDeletion(raw: unknown): AdminDeletion {
   };
 }
 
-const HOLD_PROCESSES: readonly HoldProcess[] = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"];
+const HOLD_PROCESSES: readonly HoldProcess[] = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"];
 const holdProcesses = (v: unknown): HoldProcess[] => (Array.isArray(v) ? v.filter((x): x is HoldProcess => HOLD_PROCESSES.includes(x as HoldProcess)) : []);
 
 /** Блок остановки у действующей заявки. Неизвестные коды процессов отбрасываются: на экран идут только подписи из закрытого списка. */

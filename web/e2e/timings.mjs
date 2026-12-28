@@ -22,6 +22,7 @@ export const timings = {
   "adminReauth": {"iphone13": 2297, "desktop": 2197},
   "adminStaff": {"iphone13": 5984, "desktop": 5160},
   "adminTablesWidths": {"iphone13": 4752, "desktop": 4806},
+  "adminTotpQr": {"iphone13": 2500, "desktop": 2500},
   "adminTeam": {"iphone13": 7707, "desktop": 5851},
   "adminTeamReauth": {"iphone13": 5083, "desktop": 4379},
   "articles": {"iphone13": 4497, "desktop": 3934},

@@ -2,6 +2,7 @@
 // Запуск после `npm run build`: node scripts/check-bundle.mjs
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { scriptHashes } from "../../site/lib/csp.mjs";
 
 const dir = new URL("../dist/assets/", import.meta.url).pathname;
 // Код админки живет только в чанке AdminApp-*.js: в остальных файлах его быть не должно.
@@ -39,4 +40,9 @@ const note = html.indexOf("Загружаем кабинет");
 if (note < 0 || styles.length !== 1 || styles[0] < note) { console.error("dist/index.html: стили должны быть одним файлом после надписи «Загружаем кабинет» (stylesAfterRoot)"); process.exit(1); }
 const css = readdirSync(dir).filter((x) => x.endsWith(".css"));
 if (css.length !== 1) { console.error(`dist/assets: файлов стилей ${css.length}, нужен один (порядок стилей админки)`); process.exit(1); }
+// Политика содержимого страниц (Issue #637): csp.txt разрешает встроенный код именно этой страницы и адрес сервера из этого кода, без них кабинет не откроется.
+const policy = existsSync(join(dir, "../csp.txt")) ? readFileSync(join(dir, "../csp.txt"), "utf8") : "";
+const code = readdirSync(dir).filter((x) => x.endsWith(".js")).map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
+const api = /connect-src 'self' (https:\/\/[^\s;]+);/.exec(policy)?.[1];
+if (!policy.includes(`script-src 'self' ${scriptHashes(html).join(" ")};`) || !api || !code.includes(api)) { console.error("dist/csp.txt: нет политики страниц, отпечатка кода или адреса сервера (scripts/csp.mjs)"); process.exit(1); }
 console.log("боевая сборка чистая: демо-кода нет, админка в отдельном чанке");

@@ -897,17 +897,18 @@ GA4 дополнительный: доступ к нему просится вм
   части `signals` и `signals_google` с статусами правил сигналов, #720), google (флаг;
   CHECK: истина ровно у частей с именем на `_google`), status (`ok`, `partial`, `no_data`, `skipped`), body JSON (числа недели и прошлой недели, окна, `days_missing`, `days_empty`, причины, у `header` код метода К5 и `failed_parts`), rules_version, built_at, data_as_of, late;
   ключ клиент, неделя, часть.
-  Снимок недели не меняется после сборки (прошлая неделя пересчитывается в следующем отчете);
+  Снимок недели не меняется после сборки, кроме стирания данных при отключении Google и Яндекса (прошлая неделя пересчитывается в следующем отчете);
   пересборка только «Запуск API» → `weekly-rebuild` (`echo-ctl weekly-rebuild`, docs/WEEKLY-REPORT.md, раздел 12; запись в журнале платформы).
   Пишет `echo_api.weekly_report` из `site_metric_history` (`metric_days.aggregate`) и `site_traffic_day`, внешних вызовов нет;
   число недели только если есть все 7 дней, иначе null с причиной;
   процент только если прошлая неделя не меньше `MIN_BASE` (20 кликов, 100 показов, 20 визитов, 5 заявок), позиция сравнивается при 50 показах в обеих неделях.
-  Неделя собирается в среду (воскресенье плюс 3 дня), если у каждого подключенного источника (в том числе источников визитов `site_traffic_day`, когда их сбор работал) есть воскресенье, иначе ждет до пятницы и собирается как неполная;
+  Неделя собирается в среду (воскресенье плюс 3 дня), если ни один подключенный источник не отстал (docs/WEEKLY-REPORT.md, раздел 2;
+  источники визитов `site_traffic_day` в том числе), иначе ждет до пятницы и собирается как неполная;
   4 пропущенные недели досоздаются с `late`, старше 4 недель и позже нижней границы: заглушка `skipped` и одно оповещение на запуск.
   Нижняя граница: не раньше `SINCE` (14.12.2026) и первая полная неделя после самого раннего `fetched_at` истории (не по дням чисел: догрузка дает 180 дней до подключения).
   Сборка: первым шагом `python -m echo_api.notify run` (до проверки бота, вне замка сводок, сбой не останавливает сводки) и запасным первым шагом `token_health` (60 с);
   одна транзакция REPEATABLE READ на неделю, блокировка клиента `pg_try_advisory_xact_lock`;
-  ту же блокировку (ожидающую) первой берет `erase_google_data`, поэтому отключение Google посреди сборки ждет ее и стирает ее части Google.
+  ту же блокировку (ожидающую) первой берет `erase_google_data`, поэтому отключение Google посреди сборки ждет ее (зависшую база прерывает сама) и стирает ее части Google.
   Чтение: `GET /api/reports/weekly` (список недель и ближайшая несобранная) и `GET /api/reports/weekly/{понедельник}`;
   проект берется из заголовка вкладки (решение 107), поддержка видит части Google как `support_hidden` без чисел (решение 110);
   стирание Google (`connections.erase_google_data`) удаляет части с флагом `google`, остальное остается.
@@ -2462,7 +2463,7 @@ GA4: текущий день;
   `pending` есть, пока ближайшая неделя ждет данных (`waiting`) или должна была собраться и не собрана (`error`).
   Неделя: `{week_start, week_end, status, late, built_at, data_as_of, rules_version, parts: {часть: {status, body}}, signals, project_id}`;
   `signals` (решение 786): `{status: ok|partial|no_data, rules_version, window, rules: [{rule, system, status: counted|not_counted, reason, reason_text, skipped, capped}], items: [{rule, system, audience, place, subject_kind, subject, numbers, refs, score, is_new, label (статья: заголовок и адрес) или query: {text, queries} (текст из нынешнего снимка запросов) либо {text: null, reason: not_in_snapshot}}], google_counts}`, у недели без сигналов `{status: not_available, reason: signals_not_built_yet, items: []}`;
-  клиент видит находки `client`, админ в режиме «поддержка» еще `team`, а находки и статусы правил Google заменены числом по правилу в `google_counts`;
+  клиент видит находки `client` (правило, у которого все находки `team`, приходит ему с `reason: team_review`), админ в режиме «поддержка» еще `team`, а находки и статусы правил Google заменены числом по правилу в `google_counts`;
   у поддержки части Google `{status: no_data, reason: support_hidden, body: null}`.
   Статусы правил сигналов лежат только в `signals.rules` (в `parts` частей `signals` и `signals_google` нет;
   правило `site_problems` клиент не видит).
@@ -2606,7 +2607,8 @@ GA4: текущий день;
 - **GET, PUT /api/admin/clients/{id}/service-activation**
   Что делает: автопубликация выбранного сайта (раздел `service_packages` или `finance`): GET возвращает `site_id, package_id, sites, enabled, by_default, earlier_client, client_decides, confirm_address, site_changed, eligible, reason`: `by_default` значит, что режим не меняли и он включен по умолчанию, `earlier_client` сайт переехал из проекта, где статьи согласовал клиент, и режим еще не включали, `client_decides` режим выключен, а клиент вошел в кабинет сотрудника (решение 1688), `confirm_address` режим включен, клиент вошел, а адрес сменили: PUT с `enabled: true` подтверждает новый адрес без выключения, `site_changed` требует сверки адреса, `reason` называет недостающее условие;
   PUT `{site_id, package_id, site_url, enabled}`.
-  409 `assignment_changed` при смене сайта или пакета, `site_changed` при смене адреса включенного сайта (сначала выключить; с вошедшим клиентом сразу подтверждается, но только здесь: `auto_publish` в `service-package` отвечает `site_changed`);
+  409 `assignment_changed` при смене сайта или пакета, `site_changed` при смене адреса включенного сайта (сначала выключить;
+  с вошедшим клиентом сразу подтверждается, но только здесь: `auto_publish` в `service-package` отвечает `site_changed`);
   403 `client_decides`: выключенный режим включает только вошедший клиент; то же у `auto_publish` в `PUT /api/admin/clients/{id}/service-package`;
   выключение разрешено и при непройденном допуске;
   при отказе в допуске 409 с кодом причины (в том числе `paid_package_required`, `payment_required`, `service_hold`, `publishing_paused`, `package_exhausted`, `monthly_limit`, `package_ended`).

@@ -178,7 +178,7 @@ def attempts(gh, client: str) -> dict:
     heads = [line.split("\t") for line in gh.git("ls-remote", "--heads", "origin", prefix + "*").splitlines()]
     for sha, ref in sorted(heads, key=lambda h: h[1]):
         m = BRANCH.fullmatch(ref[len(prefix):])
-        if not m or m.group("name").startswith("posts-"):
+        if not m:
             continue
         gh.git("fetch", "-q", "origin", ref)
         base = gh.git("merge-base", "origin/main", sha).strip()

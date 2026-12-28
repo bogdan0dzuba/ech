@@ -140,6 +140,11 @@ class Collect(unittest.TestCase):
         text = self.text()
         self.assertNotIn("calc_error", text)
         self.assertEqual(text.count(rf.UNKNOWN), 2)
+        c = self.gh.comments[1][0]
+        c["author_association"] = "OWNER"
+        self.assertIn("calc_error", self.text())
+        c["body"] = c["body"].replace("session=", "сессия ")  # без сессии это не итог проверки
+        self.assertNotIn("calc_error", self.text())
 
     def test_last_verdict_on_the_commit_wins(self):
         sha = self.reject("20261224T100000Z", {A: art()}, "07: calc_error")

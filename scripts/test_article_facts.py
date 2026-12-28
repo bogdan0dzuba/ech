@@ -78,12 +78,12 @@ class Facts(unittest.TestCase):
     def test_company_name(self):
         for head, yes, no in (("Echo AI — российский сервис", "в Echo AI", "эхо"), ("ООО «Ромашка» шьет шторы", "у «Ромашки»", "ромашки"),
                               ("Лида, сервис поиска", "в Лиде", "стоимость лида"),
-                              ("**Вектор**: сервис", "у Вектора", "вектор")):
+                              ("Лида помогает продавцам", "Лидой", "лидов"), ("**Вектор**: сервис", "у Вектора", "вектор")):
             with self.subTest(head=head):
                 rx = af.company(f"## Компания\n\n{head}\n")
                 self.assertTrue(rx.search(yes))
                 self.assertFalse(rx.search(no))
-        for head in ("Наша компания, основанная давно", "", "делаем мебель", "IT-компания, основанная давно", "Делаем «под ключ» мебель"):
+        for head in ("Наша компания, основанная давно", "", "делаем мебель", "Магазин продает шторы", "IT-компания, основанная давно", "Делаем «под ключ» мебель"):
             self.assertIsNone(af.company(f"## Компания\n\n{head}\n"), head)
 
     def test_plain_row_covers_only_its_own_sentence(self):

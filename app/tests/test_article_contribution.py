@@ -198,6 +198,9 @@ def test_wide_filter_finds_own_parameters_in_any_order():
     (SITE, None, False), (None, ADDRESS, False), (SITE, "https://example.ru/a b", False),
     (SITE, "https://example.ru/?p=" + "%D1%81" * 60, True),
     ("https://example.ru/", ADDRESS, True), ("https://example.ru/blog/", ADDRESS, True),
+    ("https://example.ru/статьи/", "https://example.ru/%D1%81%D1%82%D0%B0%D1%82%D1%8C%D0%B8/a/", True),
+    ("https://example.ru/%D1%81%D1%82%D0%B0%D1%82%D1%8C%D0%B8/", "https://example.ru/статьи/a/", True),
+    ("https://example.ru/", "https://example.ru", True),  # главная без косой черты
     ("https://example.ru/archive/", ADDRESS, False),  # выбран другой раздел сайта: ноль был бы ложным
 ])
 def test_which_addresses_the_chosen_google_site_can_show(subject, url, ok):
@@ -434,6 +437,24 @@ def test_top_has_no_zero_for_article_whose_address_moved(web, db, genv, ggw):  #
     top = {t["publication_id"]: t for t in ac._top(db, cid, pages, google, visits, True, SITE, LAST)}
     assert (top[str(old)]["visits"], top[str(old)]["clicks"], top[str(old)]["impressions"]) == (4, None, None)
     assert (top[str(new)]["visits"], top[str(new)]["clicks"]) == (0, 1)
+
+
+def test_top_of_moved_address_with_google_at_the_old_article(web, db, genv, ggw):  # noqa: F811
+    """Зеркальный случай: клики у прежней статьи, визиты уже у новой. До перехода адреса ноль остается нулем."""
+    cid = gworld(web, db, ggw)
+    old = published(db, cid, "old", LAST - timedelta(days=30), url="https://example.ru/blog/a/")
+    new = published(db, cid, "new", LAST - timedelta(days=5), url="https://www.example.ru/blog/a")
+    pages = article_results.site_pages(db, cid)
+    google = [SimpleNamespace(publication_id=old, impressions=7, clicks=1)]
+    visits = [SimpleNamespace(publication_id=new, visits=4, leads=0)]
+
+    def top(last):
+        return {t["publication_id"]: t for t in ac._top(db, cid, pages, google, visits, True, SITE, last)}
+
+    got = top(LAST)
+    assert (got[str(old)]["visits"], got[str(old)]["leads"], got[str(old)]["clicks"]) == (None, None, 1)
+    assert (got[str(new)]["visits"], got[str(new)]["clicks"]) == (4, 0)
+    assert top(LAST - timedelta(days=10))[str(old)]["visits"] == 0
 
 
 def test_article_without_pretty_url_does_not_take_home_page_visits(web, db, gw, genv, ggw, fg, fm,  # noqa: F811

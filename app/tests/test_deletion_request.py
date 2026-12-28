@@ -8,6 +8,7 @@ from helpers import ORIGIN, sign_in
 from sqlalchemy import func, select, text
 from test_email_login import age, box, email_login, link_email, link_verify  # noqa: F401
 
+from echo_api import alerts
 from echo_api import deletion_routes as dr
 from echo_api import service_hold as sh
 from echo_api import yandex_oauth as y
@@ -297,6 +298,23 @@ def test_admin_access_matrix(boss, petr, anna, gw, db):
     oid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance"]}, headers=H)
     assert listing(olga).json() == {"error": "section_closed"}
+
+
+@pytest.mark.parametrize("applies", [False, True])
+def test_approve_alerts_owner_before_access_is_revoked(boss, petr, db, monkeypatch, applies):
+    seen = []
+    monkeypatch.setattr(alerts, "send_async", seen.append)
+    monkeypatch.setattr(dr, "execution_enabled", lambda: applies)
+    monkeypatch.setattr(dr, "revoke_all", lambda *a: seen.append("revoke"))
+    assert ask(petr).status_code == 201
+    rid = str(rows(db)[0].id)
+    r = boss.post(f"/api/admin/deletion-requests/{rid}/approve", json={}, headers=H)
+    assert r.status_code == 200
+    text_ = alerts.DELETION_APPROVED_TEXT % (rid[:8], alerts.DELETION_REVOKES_TEXT if applies else "")
+    assert seen == ([text_, "revoke"] if applies else [text_])
+    assert "petr" not in text_ and rid not in text_
+    assert boss.post(f"/api/admin/deletion-requests/{rid}/approve", json={}, headers=H).status_code == 409
+    assert seen.count(text_) == 1
 
 
 def test_approve_marks_only_and_keeps_all_data(boss, petr, db):

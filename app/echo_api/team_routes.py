@@ -323,6 +323,7 @@ def reset_totp(user_id: str, response: Response, admin: Admin = Depends(require_
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount
     access.audit(db, admin.user, "admin.totp_reset", uid, sessions_ended=ended)
     db.commit()
+    alerts.send_async(alerts.TOTP_RESET_TEXT)
     known_sessions.forget_user(uid)  # приоритет в ограничителях снимается сразу (Issue #715)
     return _admin_view(db, user, admin.user)
 
@@ -347,6 +348,9 @@ def set_sections(user_id: str, body: SectionsIn, response: Response, admin: Admi
     if added or removed:
         access.audit(db, admin.user, "admin.sections", uid, added=added, removed=removed)
     db.commit()
+    opened = [str(x["label"]) for x in access.SECTIONS if x["key"] in added and x["key"] in access.SENSITIVE_SECTIONS]
+    if opened:
+        alerts.send_async(alerts.ADMIN_SECTIONS_TEXT % ", ".join(opened))
     return _admin_view(db, user, admin.user)
 
 
@@ -392,6 +396,8 @@ def set_signup(body: ModeIn, response: Response, admin: Admin = Depends(require_
         "value": stmt.excluded.value, "updated_by": stmt.excluded.updated_by, "updated_at": stmt.excluded.updated_at}))
     access.audit(db, admin.user, "signup.mode", access.SIGNUP_MODE, before=before, after=body.mode, source=source)
     db.commit()
+    if body.mode == "open" and before != "open":
+        alerts.send_async(alerts.SIGNUP_OPEN_TEXT)
     return _signup_view(db, settings, admin)
 
 

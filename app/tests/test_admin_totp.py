@@ -10,7 +10,7 @@ from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
 from test_admin_ai_keys import _admin_routes, _call, client_user, staff_user
 
-from echo_api import mfa, totp
+from echo_api import alerts, mfa, totp
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import PlatformAuditLog, UserSession, UserTotp
@@ -417,7 +417,9 @@ def test_replace_app_needs_fresh_code_and_logs_out_codes_elsewhere(owner, gw, db
         == "bad_code"
 
 
-def test_super_admin_resets_admin_totp(owner, gw, db):
+def test_super_admin_resets_admin_totp(owner, gw, db, monkeypatch):
+    told = []
+    monkeypatch.setattr(alerts, "send_async", told.append)
     enroll(owner)
     staff = staff_user(gw, db)
     staff_id = db.scalar(text("SELECT id FROM app_user WHERE yandex_login = 'olga'"))
@@ -436,6 +438,7 @@ def test_super_admin_resets_admin_totp(owner, gw, db):
     assert "admin.totp_reset" in actions(db)
     r = owner.post("/api/admin/admins/%s/totp/reset" % staff_id, headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "totp_not_enrolled"})
+    assert told == [alerts.TOTP_RESET_TEXT]  # отказ без сброса не шумит
     me = db.scalar(text("SELECT id FROM app_user WHERE yandex_login = 'ivan'"))
     r = owner.post("/api/admin/admins/%s/totp/reset" % me, headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "cannot_change_self"})

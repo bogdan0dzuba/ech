@@ -1,5 +1,6 @@
 """Админы и допуск регистрации (решение 52): инварианты ролей, приглашения, режим регистрации, журнал."""
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from echo_api.models import AccessGrant, AppUser, PlatformAuditLog, UserSession
 from echo_api.source_limit import sessions as known_sessions
 
 H = {"Origin": ORIGIN}
+REAL_SEND_ASYNC = alerts.send_async
 
 
 @pytest.fixture(autouse=True)
@@ -967,6 +969,49 @@ def test_alert_on_enable_only_and_counts_sensitive_sections(boss, db, gw, monkey
     age(db, 11)
     assert boss.post(f"/api/admin/admins/{oid}/enable", headers=H).status_code == 200
     assert owner_alerts == [alerts.ADMIN_ENABLED_TEXT % (2, "да")]  # давний вход виден владельцу в оповещении
+
+
+def test_alert_on_opening_sections_with_money_and_keys(boss, db, gw, monkeypatch, owner_alerts):
+    _, oid = _staff(boss, db, gw, monkeypatch)
+    url = f"/api/admin/admins/{oid}/sections"
+
+    def put(*sections):
+        owner_alerts.clear()
+        assert boss.put(url, json={"sections": list(sections)}, headers=H).status_code == 200
+        return owner_alerts
+
+    assert put("clients") == []  # разделы по умолчанию и их снятие не опасны
+    assert put("clients", "finance", "ai_keys", "articles") == [alerts.ADMIN_SECTIONS_TEXT % "Ключи ИИ, ДДС и финансы"]
+    assert put("clients", "finance", "ai_keys", "articles") == []  # без изменений
+    assert put("clients", "finance") == []  # снятие защитное
+    assert put("clients", "finance", "tariffs") == [alerts.ADMIN_SECTIONS_TEXT % "Создание тарифов"]
+    assert not any("olga" in t for t in owner_alerts)
+
+
+def test_alert_when_signup_opens_for_everyone(boss, db, owner_alerts):
+    def put(mode):
+        owner_alerts.clear()
+        assert boss.put("/api/admin/signup", json={"mode": mode}, headers=H).status_code == 200
+        return owner_alerts
+
+    assert put("allowlist") == []
+    assert put("open") == [alerts.SIGNUP_OPEN_TEXT]
+    assert put("open") == []  # уже открыта
+    assert put("closed") == []
+
+
+def test_telegram_failure_does_not_break_dangerous_action(boss, db, monkeypatch):
+    called = threading.Event()
+
+    def broken(text, *a, **k):
+        called.set()
+        raise RuntimeError("Telegram не отвечает")
+
+    monkeypatch.setattr(alerts, "send", broken)
+    monkeypatch.setattr(alerts, "send_async", REAL_SEND_ASYNC)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)  # сбой в потоке ожидаем
+    assert boss.put("/api/admin/signup", json={"mode": "open"}, headers=H).status_code == 200
+    assert called.wait(5)
 
 
 def test_paid_only_blocks_public_and_listed_signup_but_keeps_team(boss, gw, monkeypatch):

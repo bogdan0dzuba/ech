@@ -223,7 +223,7 @@ def env(monkeypatch):
     monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # 32 нулевых байта в base64url: только для тестов
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики (Issue #439) включают только его тесты
     monkeypatch.setenv("ECHO_SITE_SETUP_SWEEP", "off")  # обход настройки сайтов (Issue #1207): тесты зовут его сами
-    monkeypatch.setenv("ECHO_PAGE_EDIT_SWEEP", "off")  # обходы правки, улучшения и объединения страниц: тесты зовут их сами
+    monkeypatch.setenv("ECHO_PAGE_EDIT_SWEEP", "off")  # обходы страниц (правка, улучшение, объединение)
     from echo_api import blog_sweep, repo_reach
 
     monkeypatch.setattr(repo_reach, "check_later", lambda client_id: None)  # Issue #1584: фон зовут только его тесты

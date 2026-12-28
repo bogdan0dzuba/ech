@@ -143,6 +143,7 @@ def test_full_run_on_a_copy_leaves_only_what_is_named(copy):
         state = cd.revoke(s, ref, gw=Gateways(google=Silent(), wordpress=Silent(), repo=Silent(), telegram=Telegram()))
     assert BRIEF.fullmatch(cd.brief("revoke", state))
     assert BRIEF.pattern[6:] in (APP.parent / "ops/echo-ctl").read_text(encoding="utf-8")
+    assert ref in [r["client_ref"] for r in cli(copy, "list")["requests"]]
     plan = cli(copy, "dry-run", ref)
     assert plan["live_access"] == [] and plan["revoked"] is True
     done = cli(copy, "apply", ref, "--request", plan["request_id"], "--backup-at", datetime.now(UTC).isoformat())

@@ -3128,11 +3128,11 @@ export interface SitePageGroupSum extends PageNumbers {
   label: string;
   pages: number;
 }
-/** Страницы и статьи сайта по данным Метрики (GET /api/site/pages?period=28|90|start, решение 872). */
+/** Страницы и статьи сайта по данным Метрики (GET /api/site/pages?period=28|90|start|custom, решение 872, Issue #760). */
 export interface SitePages {
   status: HealthStatus;
   reason: string | null;
-  period: MetricPeriod;
+  period: AnalyticsPeriod;
   origin: string;
   range: { from: string; to: string } | null;
   previous_range: { from: string; to: string } | null;
@@ -3154,6 +3154,10 @@ export interface SitePages {
   blog_url: string | null;
   /** site: раздел статей указан клиентом; path_names: определен по обычным именам раздела (blog, news, ...). */
   blog_by: "site" | "path_names" | null;
+  /** Только у своих дат: за какие дни подряд страницы собраны. */
+  days: DateRange | null;
+  /** День первого визита на счетчике, если он внутри периода: раньше данных нет. */
+  data_from: string | null;
   notes: string[];
 }
 
@@ -4882,7 +4886,7 @@ export interface Api {
   /** GET /api/site/articles-contribution: вклад статей Echo AI за период (решение 864). Режиму поддержки 403. */
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
   getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
-  getSitePages(period: MetricPeriod): Promise<SitePages>;
+  getSitePages(period: AnalyticsPeriod, range?: DateRange): Promise<SitePages>;
   /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1344). */
   getPageWatch(): Promise<PageWatch>;
   /** PUT /api/site/page-watch/settings: только владелец проекта. 409 not_connected, action_required, no_permission, no_site. */

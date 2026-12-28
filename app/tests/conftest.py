@@ -8,11 +8,15 @@ from shard_timing import ShardTimings
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
-from echo_api import site_check
+from echo_api import site_check, token_health
 from echo_api.gateway import get_gateway
 from echo_api.main import app
 from echo_api.models import Base
 from echo_api.publishing.restore_guard import IDENTITY_SQL
+
+# Весь код загружен до тестов. Проверка токенов сама загружает все модули (_preload), а ее тесты в это время
+# подменяют database.session_factory: модуль, загруженный впервые там, запоминал подмену, и следующий тест падал.
+token_health._preload()
 
 GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_pending, release_note, updated_at) "
              "SELECT 1, %s, '', false, '', now()" % IDENTITY_SQL)
@@ -224,6 +228,17 @@ def site_alerts_silent(monkeypatch):
     monkeypatch.setattr(audit_alerts, "alerts", SimpleNamespace(send_async=lambda text: None))
 
 
+@pytest.fixture(autouse=True)
+def no_sweepers(monkeypatch):
+    """Обходы тесты зовут сами. Поток, поднятый запуском службы, жил бы до конца процесса и через минуту писал в базу
+    уже другого теста, поэтому запрет действует и там, где `env` не взят."""
+    from echo_api import blog_sweep
+
+    monkeypatch.setenv("ECHO_SITE_SETUP_SWEEP", "off")  # обход настройки сайтов (Issue #1207)
+    monkeypatch.setenv("ECHO_PAGE_EDIT_SWEEP", "off")  # обходы страниц (правка, улучшение, объединение)
+    monkeypatch.setattr(blog_sweep, "start_sweeper", lambda *a, **k: False)  # Issue #499
+
+
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setenv("OAUTH_STATE_KEY", "k" * 40)
@@ -233,12 +248,9 @@ def env(monkeypatch):
     monkeypatch.setenv("ECHO_SIGNUP", "open")  # по умолчанию в коде регистрация закрыта
     monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # 32 нулевых байта в base64url: только для тестов
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики (Issue #439) включают только его тесты
-    monkeypatch.setenv("ECHO_SITE_SETUP_SWEEP", "off")  # обход настройки сайтов (Issue #1207): тесты зовут его сами
-    monkeypatch.setenv("ECHO_PAGE_EDIT_SWEEP", "off")  # обходы страниц (правка, улучшение, объединение)
-    from echo_api import blog_sweep, repo_reach
+    from echo_api import repo_reach
 
     monkeypatch.setattr(repo_reach, "check_later", lambda client_id: None)  # Issue #1584: фон зовут только его тесты
-    monkeypatch.setattr(blog_sweep, "start_sweeper", lambda *a, **k: False)  # Issue #499: тесты зовут sweep_once сами
     monkeypatch.setenv("ECHO_FIRST_COLLECT", "off")  # первый сбор после подключения включают только его тесты
     monkeypatch.setenv("ECHO_WM_QUERIES", "0")  # запросы Вебмастера (в коде on, решение 958): только их тесты
     monkeypatch.setenv("ECHO_WM_DETAILS", "off")  # подробности Вебмастера (в коде on, Issue #973): только их тесты

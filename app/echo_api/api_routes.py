@@ -164,16 +164,16 @@ ACTIVE_EVERY = timedelta(minutes=10)
 def mark_active(db: Session, user_id, client_id) -> None:
     """Последняя активность человека в кабинете этого клиента (решение 945): только его собственный запрос к кабинету
     (режим поддержки сюда не доходит, админка и фоновые процессы не зовут `current`). Запись не чаще раза в
-    ACTIVE_EVERY, коротким commit, чтобы не держать строку membership до конца запроса. Зовется в зависимости
-    `current` до тела маршрута: этот commit фиксирует и то, что сессия базы накопила раньше в зависимостях (сейчас
-    только продление сессии входа); маршрут свои изменения коммитит сам."""
+    ACTIVE_EVERY, коротким commit, чтобы не держать строку membership до конца запроса. commit и когда обновлено 0
+    строк: дождавшись соседнего запроса, UPDATE ничего не меняет, но строку держит, и передача проекта встает с ним
+    накрест (Issue #1750). Зовется в зависимости `current` до тела маршрута: этот commit фиксирует и то, что сессия
+    базы накопила раньше в зависимостях (сейчас только продление сессии входа); маршрут свои изменения коммитит сам."""
     at = now()
-    done = db.execute(update(Membership).where(
+    db.execute(update(Membership).where(
         Membership.user_id == user_id, Membership.client_id == client_id,
         or_(Membership.last_active_at.is_(None), Membership.last_active_at < at - ACTIVE_EVERY))
-        .values(last_active_at=at)).rowcount
-    if done:
-        db.commit()
+        .values(last_active_at=at))
+    db.commit()
 
 
 def current(

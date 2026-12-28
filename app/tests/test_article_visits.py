@@ -65,3 +65,18 @@ def test_incomplete_window_never_returns_partial_or_zero(monkeypatch):
     assert result["items"][0]["visits"] is None
     with pytest.raises(HTTPException):
         routes.get_article_visits("7", client, connection())
+
+
+def test_article_whose_address_is_taken_has_no_number(monkeypatch):
+    """Адрес занят новой статьей (Issue #928): у прежней не ноль и не часть окна до выхода новой, а «нет данных»."""
+    client = SimpleNamespace(client=SimpleNamespace(id=42), support=None)
+    monkeypatch.setattr(routes.analytics_scope, "today_msk", lambda: date(2026, 12, 19))
+    monkeypatch.setattr(routes.article_days, "view", lambda db, cid, first, last, hide_google: {
+        "metrika": {"status": "ok", "to": last.isoformat(), "site": {"visits": 100}}})
+    monkeypatch.setattr(routes.article_results, "site_pages", lambda db, cid: [
+        (1, "https://www.example.test/a", date(2026, 12, 1)), (2, "https://example.test/a/", date(2026, 1, 1)),
+        (3, "https://example.test/c", date(2026, 1, 1))])
+    monkeypatch.setattr(routes.article_days, "_page_sums", lambda *a: [
+        SimpleNamespace(source="metrika", publication_id=2, visits=51)])
+    items = routes.get_article_visits("28", client, connection())["items"]
+    assert [row["visits"] for row in items] == [None, None, 0]

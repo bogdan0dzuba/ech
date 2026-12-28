@@ -119,6 +119,15 @@ def test_numbers_are_hidden_after_google_is_disconnected(web, db, gw, genv, ggw,
     assert (google["status"], google["reason"]) == ("no_data", "not_connected")
 
 
+def test_days_of_articles_outside_the_google_site_name_the_reason(web, db, gw, genv, ggw, fg, fm):  # noqa: F811
+    cid, _, _ = setup(web, db, ggw)
+    collect_all(cid, gw, fg, fm, ggw=ggw)
+    db.scalar(select(Site).where(Site.client_id == cid)).gsc_site_url = "sc-domain:other.ru"
+    db.commit()
+    google = view(db, cid, LAST - timedelta(days=6), LAST)["google_search"]
+    assert (google["status"], google["reason"]) == ("no_data", "other_site")
+
+
 def test_missing_day_gives_no_number_not_partial_sum(web, db, gw, genv, ggw, fg, fm):  # noqa: F811
     cid, a, b = setup(web, db, ggw)
     fm.rows = [("https://example.ru/blog/a/", 3, {})]

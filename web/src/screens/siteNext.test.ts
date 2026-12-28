@@ -17,6 +17,7 @@ describe("следующее действие по сайту", () => {
   it("блог заведен, осталась запись домена: не «некуда публиковать»", () => {
     expect(siteStep(row("publish_action_required", { reason: "dns_pending" }), project, me("admin")).text).toBe("Добавьте запись домена для блога");
     expect(siteStep(row("publish_action_required"), project, me("admin")).text).toBe("Некуда публиковать статьи");
+    expect(siteStep(row("publish_action_required"), project, me("admin")).action?.label).toBe("Подключить блог"); // сайт уже указан (Issue #1778)
   });
 
   it("сотрудник просит доступ ссылкой, владелец сайта подключает сам", () => {
@@ -118,6 +119,10 @@ describe("следующее действие по сайту", () => {
     expect(siteStep(yandex, project, me("admin"))).toEqual({ text: "Настраиваем счетчик и Вебмастер сами" });
     expect(siteStep({ ...yandex, next: row("ok").next }, project, me("admin")).text).toBe("Яндекс: нужно действие");
     expect(siteStep(broken("fill_company", "act"), project, me("admin")).text).toBe("Не заполнены сведения о компании");
+    // сведения собраны с сайта: сотрудник проверяет их, а не заполняет; пока собираются, кнопки нет
+    expect(siteStep(row("confirm_company"), project, me("admin"))).toEqual({ text: "Сведения о компании собраны с сайта, подтвердите их", action: { label: "Проверить", to: "/brief" } });
+    expect(siteStep(row("complete_company"), project, me("admin"))).toEqual({ text: "Сведения о компании собраны с сайта не все: дополните и подтвердите", action: { label: "Проверить", to: "/brief" } });
+    expect(siteStep(row("wait_company"), project, me("admin"))).toEqual({ text: "Собираем сведения о компании с сайта" });
   });
 
   it("снять паузу предлагает только тому, кто ее поставил", () => {

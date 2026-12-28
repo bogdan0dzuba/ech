@@ -117,6 +117,11 @@ def contract_ok(db: Session, client: Client, site: Site | None, pkg, on: date) -
     return _contract(db, client, site, pkg, on) is None
 
 
+def contract_gap(db: Session, client: Client, site: Site, pkg, on: date) -> str | None:
+    """Какое условие тарифа нарушено. Для мест, где причину видит сотрудник с правом на тарифы."""
+    return _contract(db, client, site, pkg, on)
+
+
 def eligibility(db: Session, client_id, site_id, package_id, on: date, *, lock=False) -> str | None:
     """Причина отказа. После срока разрешена сдача остатка только там, где режим уже действовал."""
     client = db.scalar(select(Client).where(Client.id == client_id))

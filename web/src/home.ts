@@ -28,12 +28,6 @@ export function launchMode(steps: SetupStep[], pending: boolean): "card" | "line
   return open.length > 0 ? "card" : "line";
 }
 
-/** «Запуск: выполнено N из M»: все шаги, которые сервер предлагает (недоступные не считаются). */
-export function launchProgress(steps: SetupStep[]): { done: number; total: number } {
-  const shown = steps.filter((s) => s.state !== "not_offered");
-  return { done: shown.filter((s) => s.state === "done").length, total: shown.length };
-}
-
 /** Адрес сайта без схемы для подзаголовка: «ventprom.example». */
 export function siteHost(url: string | null | undefined): string | null {
   if (!url) return null;
@@ -234,6 +228,7 @@ const REASON_TEXT: Record<string, { text: string; link?: string; linkText?: stri
   support_hidden: { text: "Числа Google видит только тот, кто ведет сайт" },
   start_unknown: { text: "Дата начала работы еще не назначена" },
   too_early: { text: "Работа только началась, чисел пока нет" },
+  other_site: { text: "Адреса статей не входят в сайт, выбранный в Search Console" },
   start_before_history: { text: "Google хранит историю только за 16 месяцев" },
   not_enabled: { text: "Правка страниц не включена", link: "/edit", linkText: "Включить" },
   not_available: { text: "Для вашего сайта пока недоступно" },

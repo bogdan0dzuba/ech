@@ -85,6 +85,7 @@ def test_finance_route_roles(web, db, gw, monkeypatch):
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)  # «finance» по умолчанию закрыт
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     r = olga.get("/api/admin/finance")
     assert (r.status_code, r.json()) == (403, {"error": "section_closed"})
     assert "СекретныйСчет" not in r.text

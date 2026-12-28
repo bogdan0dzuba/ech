@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from helpers import sign_in
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from test_admin_team import age, login_as, user
@@ -270,6 +271,7 @@ def test_proposal_routes_require_leads_permission(boss, db, gw, enabled):
     client, _ = login_as(gw, "5231", "testclient")
     manager, _ = login_as(gw, "5232", "testmanager")
     assert boss.post("/api/admin/admins", json={"login": "testmanager"}, headers=H).status_code < 300
+    sign_in(manager)  # выдача роли закрыла прежний сеанс
     for session, error in ((anonymous, "unauthorized"), (client, "admin_only"), (manager, "section_closed")):
         assert session.get(uri).json() == {"error": error}
         assert session.post(uri, json={**CONTENT, "expected_lead_at": "previous"}, headers=H).json() == {"error": error}

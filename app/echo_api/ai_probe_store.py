@@ -14,7 +14,7 @@ docs/AI-VISIBILITY.md, 3.3-3.6). Сети и моделей нет: провай
 """
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -131,6 +131,41 @@ def start_run(db: Session, run: AiProbeRun) -> None:
     if result.rowcount != 1:
         raise PanelError("already_started", 409)
     db.refresh(run)
+
+
+def return_to_plan(db: Session, run: AiProbeRun) -> bool:
+    """Вернуть начатый замер без единого ответа в назначенные (ключ не принят на первом вопросе). Попытки остаются в
+    расходах с нулем, поэтому повторить их номера нельзя: строки снятых резервов удаляем. Есть ответ: False."""
+    if db.scalar(select(func.count()).select_from(AiProbeAnswer).where(AiProbeAnswer.run_id == run.id)):
+        return False
+    db.execute(delete(AiProbeSpend).where(AiProbeSpend.run_id == run.id, AiProbeSpend.outcome == "not_sent"))
+    if db.scalar(select(func.count()).select_from(AiProbeSpend).where(AiProbeSpend.run_id == run.id)):
+        return False
+    run.status, run.started_at = "planned", None
+    db.flush()
+    return True
+
+
+def has_answers(db: Session, run: AiProbeRun) -> bool:
+    """Есть ли в замере хоть один ответ нейросети, полный или оборванный."""
+    return db.scalar(select(AiProbeAnswer.run_id).where(
+        AiProbeAnswer.run_id == run.id, AiProbeAnswer.status.in_(("ok", "partial"))).limit(1)) is not None
+
+
+def last_error(db: Session, run: AiProbeRun) -> str:
+    return db.scalar(select(AiProbeAnswer.error).where(AiProbeAnswer.run_id == run.id, AiProbeAnswer.error.is_not(None))
+                     .order_by(AiProbeAnswer.asked_at.desc()).limit(1)) or "error"
+
+
+def silent_systems(db: Session, mode: str, since: datetime) -> set:
+    """Пары (система, вид), у которых после `since` закрыт замер с вопросами, но без единого ответа."""
+    def answer(*where):
+        return select(AiProbeAnswer.run_id).where(AiProbeAnswer.run_id == AiProbeRun.id, *where).exists()
+
+    rows = db.execute(select(AiProbeRun.system, AiProbeRun.kind).where(
+        AiProbeRun.mode == mode, AiProbeRun.status == "failed", AiProbeRun.finished_at > since,
+        answer(AiProbeAnswer.status == "no_answer"), ~answer(AiProbeAnswer.status.in_(("ok", "partial")))).distinct())
+    return {(system, kind) for system, kind in rows}
 
 
 def fail_planned_run(db: Session, run: AiProbeRun) -> None:

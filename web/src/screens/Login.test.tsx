@@ -81,6 +81,19 @@ describe("экран входа", () => {
     expect(api.verifyEmailLogin).toHaveBeenCalledTimes(1);
   };
 
+  it("вошли, а кабинета нет: после «Выйти» нет ложной плашки про cookie (Issue #1778)", async () => {
+    const me = vi.fn().mockResolvedValueOnce(null).mockRejectedValue(new ApiRequestError("no_client", 403));
+    const logout = vi.fn().mockResolvedValue(undefined);
+    await setup("/login", { me, logout, browserAccounts: vi.fn().mockResolvedValue([]) });
+    const user = userEvent.setup();
+    await toCodeStep(user);
+    await user.type(screen.getByLabelText("Код из письма"), "123456");
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+    await user.click(await screen.findByRole("button", { name: "Выйти" }));
+    expect(await screen.findByRole("heading", { name: "Вход в кабинет" })).toBeTruthy();
+    expect(screen.queryByText(/браузер его не сохранил/)).toBeNull();
+  });
+
   it("код принят, /api/me молчит: видно проверку входа, затем сбой с «Повторить», а не пустая форма", async () => {
     const { me, wait } = answers();
     await setup("/login", { me });
@@ -186,7 +199,7 @@ describe("экран входа", () => {
     expect(screen.queryByRole("button", { name: "Получить код" })).toBeNull();
     expect(screen.queryByText("или по почте")).toBeNull();
     expect(screen.getByRole("button", { name: "Войти через Яндекс ID" })).toBeTruthy();
-    expect(screen.getByText(/Через Яндекс мы просим логин, имя и права/).textContent).not.toContain("По почте");
+    expect(screen.getByText(/Через Яндекс мы просим логин, имя и доступ/).textContent).not.toContain("По почте");
   });
 
   it("ошибка сети при запросе способов: только Яндекс", async () => {

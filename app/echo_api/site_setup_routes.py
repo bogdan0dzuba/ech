@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from echo_api import google_site
 from echo_api import site_setup as ss
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
@@ -27,6 +28,17 @@ class CheckBody(BaseModel):
     closed: int | None = Field(default=None, ge=1, le=2**31)  # номер нашего запроса, который человек закрыл сам
 
 
+def _view(db: Session, client_id) -> dict:
+    """Состояние настройки и код подтверждения Google (`google_site`), если его вставляет человек: задание с кодом
+    одно, на сайт дважды не заходят. На WordPress код ставит плагин, как и на странице клиента (`access_site`)."""
+    out = ss.view(db, client_id)
+    if "values" in out:
+        found = google_site.view(db, client_id)
+        by_hand = found["need"] == "install_code" and found["channel"] != "wordpress"
+        out["values"]["google_tag"] = found["tag"] if by_hand else None
+    return out
+
+
 def _error(e: ss.Refused) -> JSONResponse:
     headers = {"Retry-After": str(e.retry_after)} if e.retry_after else None
     return JSONResponse({"error": e.code}, status_code=e.status, headers=headers)
@@ -34,9 +46,9 @@ def _error(e: ss.Refused) -> JSONResponse:
 
 @router.get("/api/site/setup")
 def get_setup(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    out = ss.view(db, cur.client.id)
+    out = _view(db, cur.client.id)
     if cur.outsider and "values" in out:  # код подтверждения сайта поддержке не показываем, как в /connections
-        out["values"].update(verification_code=None, verification_tag=None)
+        out["values"].update(verification_code=None, verification_tag=None, google_tag=None)
         out["needs"] = [{k: v for k, v in n.items() if k != "account"} for n in out["needs"]]  # логин клиента тоже
     return out
 
@@ -50,7 +62,7 @@ def post_start(body: StartBody, cur: Current = Depends(owner), db: Session = Dep
     except ss.Refused as e:
         return _error(e)
     ss.submit(cur.client.id, runner, deps)
-    return JSONResponse(ss.view(db, cur.client.id), status_code=202)
+    return JSONResponse(_view(db, cur.client.id), status_code=202)
 
 
 @router.post("/api/site/setup/check")
@@ -61,16 +73,16 @@ def post_check(body: CheckBody | None = None, cur: Current = Depends(owner), db:
     except ss.Refused as e:
         return _error(e)
     if not going:
-        return ss.view(db, cur.client.id)
+        return _view(db, cur.client.id)
     ss.submit(cur.client.id, runner, deps)
-    return JSONResponse(ss.view(db, cur.client.id), status_code=202)
+    return JSONResponse(_view(db, cur.client.id), status_code=202)
 
 
 @router.delete("/api/site/setup")
 def delete_setup(cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Остановить и отозвать согласие. Сделанное на сайте остается, его отменяют отдельной кнопкой."""
     ss.stop(db, cur.client.id, user_id=cur.user.id)
-    return ss.view(db, cur.client.id)
+    return _view(db, cur.client.id)
 
 
 @router.post("/api/site/setup/ops/{op_id}/undo")
@@ -80,7 +92,7 @@ def post_undo(op_id: str, cur: Current = Depends(owner), db: Session = Depends(g
         ss.undo(db, cur.client.id, op_id, user_id=cur.user.id, runner=runner, deps=deps)
     except ss.Refused as e:
         return _error(e)
-    return JSONResponse(ss.view(db, cur.client.id), status_code=202)
+    return JSONResponse(_view(db, cur.client.id), status_code=202)
 
 
 @router.get("/api/public/echo-ai-connect.zip")

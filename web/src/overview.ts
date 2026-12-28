@@ -90,9 +90,9 @@ function blockedNote(a: ArticleSummary, siteUrl?: string | null): string {
       : "Блог не подключен. Подключите его на экране «Подключение блога», и статьи встанут в очередь публикации.";
   }
   if (t?.reason === "place_unknown") return "Блог не подключен. Откройте «Подключение блога» и нажмите главную кнопку подключения, и статьи встанут в очередь публикации.";
-  if (t?.reason === "needs_attention") return "Доступ к сайту не работает: проверка не прошла или он выдан для другого адреса. Обновите доступ, и статьи встанут в очередь публикации.";
+  if (t?.reason === "needs_attention") return "Подключение блога не работает: проверка не прошла или доступ выдан для другого адреса. Обновите доступ, и статьи встанут в очередь публикации.";
   if (t?.kind === "blog") return "Не подключен блог на поддомене: на ваш сайт мы публиковать не можем. Подключите блог, и статьи встанут в очередь публикации.";
-  return "Нет доступа к сайту. Выдайте доступ WordPress, и статьи встанут в очередь публикации.";
+  return "Блог не подключен. Выдайте доступ WordPress на экране «Подключение блога», и статьи встанут в очередь публикации.";
 }
 
 function blockedLinkText(t: ArticleSummary["publish_target"], siteUrl?: string | null): string {
@@ -101,8 +101,8 @@ function blockedLinkText(t: ArticleSummary["publish_target"], siteUrl?: string |
   if (t?.reason === "place_conflict") return "Открыть «Подключение блога»";
   if (t?.reason === "engine_unknown" || t?.reason === "engine_changed") return "Открыть шаг «Сайт»";
   if (t?.kind === "repo" || t?.reason === "place_unknown") return "Открыть «Подключение блога»";
-  if (t?.reason === "needs_attention") return "Обновить доступ к сайту";
-  return t?.kind === "blog" ? "Подключить блог" : "Подключить доступ к сайту";
+  if (t?.reason === "needs_attention") return "Открыть «Подключение блога»";
+  return "Подключить блог";
 }
 
 /** Шаг публикации (доступ WordPress или блог на поддомене) отмечен «пропущено»: без него статьи не выйдут (Issue #568). */
@@ -110,9 +110,9 @@ const isSkippedPublishing = (s: SetupStep) => s.id === "access" && s.state === "
 
 /**
  * Одно главное действие по порядку важности:
- * 1) утвержденные статьи не выходят (клиент уже сказал «да», а статьи стоят);
- * 2) нужно действие: доступ отозван или сломан (обязательные раньше);
- * 3) не сделан шаг, нужный для всего (сайт); затем, пока не подключен ни один источник чисел, первый шаг аналитики
+ * 1) перестали поступать числа (источник аналитики требует действия), затем не указан адрес сайта (Issue #903);
+ * 2) утвержденные статьи не выходят (клиент уже сказал «да», а статьи стоят);
+ * 3) нужно действие: доступ отозван или сломан (обязательные раньше); затем, пока не подключен ни один источник чисел, первый шаг аналитики
  *    (решение 926: блог, который еще не подключен, не загораживает Яндекс и Google); затем обязательный шаг статей;
  * 4) статьи ждут решения клиента;
  * 5) пропущен шаг публикации (доступ к сайту или блог): статьи не будут выходить, хотя клиент мог об этом забыть;
@@ -122,6 +122,12 @@ const isSkippedPublishing = (s: SetupStep) => s.id === "access" && s.state === "
  * и «не сделано» решения не принимаем (loading): шапка в это время пишет «Загружаем…», блок не должен ее опережать.
  */
 export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending: boolean, canDecide = true, siteUrl?: string | null): Need | null | "loading" {
+  const step = (s: SetupStep | undefined): Need | null =>
+    s ? { kind: "step", title: s.title, note: s.note, link: s.lead?.to ?? STEP_LINKS[s.id] ?? "/connect", linkText: s.lead?.label ?? "Открыть", stepId: s.id, required: !s.optional, track: TRACK[s.id] } : null;
+  const pick = (f: (x: SetupStep) => boolean) => steps.find((x) => !x.lead?.self && f(x)); // что настройка сайта делает сама, от человека не просим
+  // Числа перестали собираться или адрес сайта не указан: без этого остальное не имеет смысла (Issue #903).
+  const first = step(pick((x) => (x.id === "metrika" || x.id === "webmaster") && x.state === "attention") ?? pick((x) => x.id === "site" && x.state === "todo"));
+  if (first) return first;
   const blocked = blockedArticles(articles);
   if (blocked.length > 0) {
     const first = blocked[0];
@@ -134,9 +140,6 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
       linkText: blockedLinkText(first.publish_target, siteUrl),
     };
   }
-  const step = (s: SetupStep | undefined): Need | null =>
-    s ? { kind: "step", title: s.title, note: s.note, link: s.lead?.to ?? STEP_LINKS[s.id] ?? "/connect", linkText: s.lead?.label ?? "Открыть", stepId: s.id, required: !s.optional, track: TRACK[s.id] } : null;
-  const pick = (f: (x: SetupStep) => boolean) => steps.find((x) => !x.lead?.self && f(x)); // что настройка сайта делает сама, от человека не просим
   const attention = step(pick((x) => !x.optional && x.state === "attention") ?? pick((x) => x.state === "attention"));
   if (attention) return attention;
   const base = step(pick((x) => !x.optional && TRACK[x.id] === "base" && x.state === "todo"));

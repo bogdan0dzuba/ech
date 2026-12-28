@@ -74,8 +74,9 @@ STRATEGIES = ("mobile", "desktop")
 MAX_PAGES = 5  # страниц сайта кроме главной
 WEEK_GAP = timedelta(days=6)  # успешный замер не повторяется раньше (сбор раз в неделю, запас на суточный запуск)
 RUN_DEADLINE = 25 * 60
-# секунд на один ответ PSI: прогон Lighthouse обычно 10-40 с, на тяжелых страницах дольше; с 60 с главная Лиды
-# два запуска подряд не измерялась (timeout, Issue #38, 19.12.2026), поэтому 120 с
+# секунд на весь вызов PSI, от соединения до конца тела (_deadline; заголовки
+# ответа приходят разом, их предел на одну операцию): прогон Lighthouse обычно 10-40 с, на
+# тяжелых страницах дольше; с 60 с главная Лиды два запуска подряд не измерялась (timeout, Issue #38), поэтому 120 с
 CALL_TIMEOUT = 120.0
 # предел клиента у скорости свой: 12 вызовов по 10-40 с не укладываются в общий CLIENT_LIMIT (4 мин, вызовы до 25 с).
 # Не уложились: недособранное идет завтра (пауза считается по каждому адресу и стратегии), это не сбой.
@@ -108,14 +109,22 @@ _AUDIT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _KEY_REASONS = frozenset({"API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED",
                           "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_NOT_FOUND", "PERMISSION_DENIED"})
 _REASON = re.compile(r"[A-Z_]{3,60}")
+# почему ответ PSI не годится (код bad_response): закрытый список для итога сбора (why_<подробность>), без адресов и
+# текстов. Имена Lighthouse: https://github.com/GoogleChrome/lighthouse/blob/main/core/lib/lh-error.js
+LH_CODES = frozenset({"NO_FCP", "NO_LCP", "NOT_HTML", "PAGE_HUNG", "DNS_FAILURE", "FAILED_DOCUMENT_REQUEST",
+                      "ERRORED_DOCUMENT_REQUEST", "INSECURE_DOCUMENT_REQUEST", "CHROME_INTERSTITIAL_ERROR",
+                      "PROTOCOL_TIMEOUT", "NO_NAVSTART", "NO_SPEEDLINE_FRAMES", "TARGET_CRASHED"})
+_LH_CODE = re.compile(r"[A-Z]+(?:_[A-Z]+)+")
 
 
 class PsiError(RuntimeError):
-    """Сбой вызова PSI. code: код из site_health.ERROR_CODES. Без текстов ответа, адресов и ключа."""
+    """Сбой вызова PSI. code: код из site_health.ERROR_CODES. Без текстов ответа, адресов и ключа. detail: почему ответ
+    не годится, строчными буквами и «_» (lh_<код Lighthouse>, http, no_result, no_score, not_json, too_big)."""
 
-    def __init__(self, code: str, status: int | None = None):
+    def __init__(self, code: str, status: int | None = None, detail: str | None = None):
         super().__init__(code)
         self.code = code
+        self.detail = detail
         self.status = status
 
 
@@ -208,14 +217,20 @@ def _field(experience) -> dict | None:
     return None if all(v is None for v in out.values()) else out
 
 
+def _lighthouse(error) -> str:
+    """Код сбоя Lighthouse из закрытого списка LH_CODES (lh_no_fcp), иначе lh_other."""
+    code = error.get("code") if isinstance(error, dict) else None
+    return "lh_" + (code.lower() if isinstance(code, str) and code in LH_CODES else "other")
+
+
 def parse(body) -> dict:
     """Ответ runPagespeed в поля замера: score, lcp_ms, cls, tbt_ms, inp_ms, field, audits. Нет числа = None. Ответ без
     lighthouseResult: PsiError(bad_response) (замер не засчитывается и в ноль не превращается)."""
     result = body.get("lighthouseResult") if isinstance(body, dict) else None
     if not isinstance(result, dict) or not isinstance(result.get("audits"), dict):
-        raise PsiError("bad_response")
+        raise PsiError("bad_response", detail="no_result")
     if result.get("runtimeError"):  # Lighthouse не смог прогнать страницу (NO_FCP и т. п.), ответ при этом 200
-        raise PsiError("bad_response")
+        raise PsiError("bad_response", detail=_lighthouse(result["runtimeError"]))
     audits = result["audits"]
 
     def value(name):
@@ -225,7 +240,7 @@ def parse(body) -> dict:
     perf = result.get("categories", {}).get("performance") if isinstance(result.get("categories"), dict) else None
     score = percent(perf.get("score")) if isinstance(perf, dict) else None
     if score is None:  # замер без оценки не успех: иначе пауза в неделю закрыла бы повтор, а причина потерялась
-        raise PsiError("bad_response")
+        raise PsiError("bad_response", detail="no_score")
     lcp, cls = value("largest-contentful-paint"), value("cumulative-layout-shift")
     tbt, inp = value("total-blocking-time"), value("interaction-to-next-paint")
     return {"score": score, "lcp_ms": None if lcp is None else round(lcp),
@@ -276,6 +291,36 @@ def error_code(status: int, raw: bytes = b"") -> str:
     return "unavailable"
 
 
+def _http_detail(raw: bytes) -> str:
+    """Подробность отказа 4xx: код Lighthouse, если Google назвал его в ответе («Lighthouse returned error: ...»)."""
+    found = set(_LH_CODE.findall(raw.decode("utf-8", "replace"))) & LH_CODES
+    return "lh_" + min(found).lower() if found else "http"
+
+
+def _read_body(resp, sock, deadline: float) -> bytes:
+    """Тело ответа не длиннее MAX_BODY + 1 к сроку deadline. Предел сокета действует на одну операцию, поэтому медленная
+    отдача по кусочку растянула бы вызов: перед каждым чтением предел сокета это остаток срока (Issue #38)."""
+    parts, size = [], 0
+    while size <= MAX_BODY:
+        _deadline(sock, deadline)
+        part = resp.read1(min(64 * 1024, MAX_BODY + 1 - size))
+        if not part:
+            if getattr(resp, "length", None):  # соединение закрылось раньше обещанной длины
+                raise http.client.IncompleteRead(b"")
+            break
+        parts.append(part)
+        size += len(part)
+    return b"".join(parts)
+
+
+def _deadline(sock, deadline: float) -> None:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    if sock is not None:
+        sock.settimeout(left)
+
+
 class PsiApi:
     """Один вызов runPagespeed: ключ в заголовке X-Goog-Api-Key (не в адресе, адрес может попасть в журнал прокси)."""
 
@@ -285,13 +330,16 @@ class PsiApi:
 
     def run(self, url: str, strategy: str) -> dict:
         query = urllib.parse.urlencode({"url": url, "strategy": strategy, "category": "performance"})
+        deadline = time.monotonic() + CALL_TIMEOUT
         conn = self._connection(ENDPOINT_HOST, 443, timeout=CALL_TIMEOUT)
         try:
             conn.request("GET", ENDPOINT_PATH + "?" + query, headers={"X-Goog-Api-Key": self._key,
                                                                       "Accept": "application/json"})
+            sock = conn.sock  # до ответа: после «Connection: close» соединение забывает сокет, а тело еще не прочитано
+            _deadline(sock, deadline)
             resp = conn.getresponse()
             status = resp.status
-            raw = resp.read(MAX_BODY + 1)
+            raw = _read_body(resp, sock, deadline)
         except TimeoutError:
             raise PsiError("timeout") from None
         except (OSError, http.client.HTTPException):
@@ -299,15 +347,17 @@ class PsiApi:
         finally:
             conn.close()
         if status != 200:
-            raise PsiError(error_code(status, raw[:64 * 1024]), status)
+            raw = raw[:64 * 1024]
+            code = error_code(status, raw)
+            raise PsiError(code, status, _http_detail(raw) if code == "bad_response" else None)
         if len(raw) > MAX_BODY:
-            raise PsiError("bad_response", status)
+            raise PsiError("bad_response", status, "too_big")
         try:
             body = json.loads(raw)
         except ValueError:
-            raise PsiError("bad_response", status) from None
+            raise PsiError("bad_response", status, "not_json") from None
         if not isinstance(body, dict):
-            raise PsiError("bad_response", status)
+            raise PsiError("bad_response", status, "no_result")
         return body
 
 
@@ -517,6 +567,8 @@ def collect_one(factory, client_id, api, budget: Budget | None = None, force: bo
                         _store(db, client_id, url, strategy, at, None, e.code if e.code in sh.ERROR_CODES else "error")
                     counts["measure_error"] += 1
                     counts["error_" + (e.code if e.code in sh.ERROR_CODES else "error")] += 1
+                    if e.detail:
+                        counts["why_" + e.detail] += 1  # почему ответ не годится: иначе причина не видна в итоге
                     if url == home:
                         home_measured = True
                         first_error = first_error or e.code

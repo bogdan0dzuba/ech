@@ -564,7 +564,7 @@ function InviteCard({ onlyActive, main, project, domain, site, sender, team, eng
       {data.active && data.expires_at && <p className="small muted">Ссылка действует до {new Date(data.expires_at).toLocaleString("ru-RU", { dateStyle: "long", timeStyle: "short" })}.</p>}
       {data.active && !url && <p className="small muted">Ссылку показываем один раз. Если она потерялась, создайте новую: прежняя перестанет действовать.</p>}
       {url && data.active && <>
-        <label>Ссылка для клиента<input readOnly value={url} onFocus={(event) => event.currentTarget.select()} /></label>
+        <label className="field"><span className="label">Ссылка для клиента</span><input className="input" readOnly value={url} onFocus={(event) => event.currentTarget.select()} /></label>
         <div className="row">
           <button type="button" className="btn" disabled={typing} onClick={() => void copy(message)}>Скопировать сообщение</button>
           <button type="button" className="btn" onClick={() => void copy(url)}>Скопировать ссылку</button>
@@ -572,7 +572,7 @@ function InviteCard({ onlyActive, main, project, domain, site, sender, team, eng
           <button type="button" className="btn" disabled={typing} aria-expanded={showMessage} onClick={() => setShowMessage(!showMessage)}>{showMessage ? "Скрыть текст" : "Текст сообщения"}</button>
         </div>
         {showQr && <InviteQr url={url} />}
-        {showMessage && !typing && <textarea readOnly rows={9} aria-label="Сообщение клиенту" value={message} onFocus={(event) => event.currentTarget.select()} />}
+        {showMessage && !typing && <textarea className="input" readOnly rows={9} aria-label="Сообщение клиенту" value={message} onFocus={(event) => event.currentTarget.select()} />}
       </>}
       {looking && <p className="small muted" role="status">Проверяем сайт, обычно до полуминуты: на чем он сделан и есть ли на нем свой блог.{url ? " Затем сообщение клиенту будет готово." : ""}</p>}
       {!confirm && data.active && offer && <div className="stack" data-blog-add>

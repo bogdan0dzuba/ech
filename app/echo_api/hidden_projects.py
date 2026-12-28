@@ -80,7 +80,7 @@ def _skip(state) -> None:
         state.statement = state.statement.options(*state.session.info[KEY + "_criteria"])
 
 
-def _number(raw) -> uuid.UUID | None:
+def number(raw) -> uuid.UUID | None:
     """Номер в любой записи, которую понимает и маршрут: со скобками, без дефисов, с приставкой urn:uuid."""
     try:
         return uuid.UUID(str(raw).strip())
@@ -96,7 +96,7 @@ def hide(db: Session, request: Request, user: AppUser) -> None:
     if not hidden:
         return
     db.info[KEY], db.info[KEY + "_criteria"] = hidden, _criteria(hidden)
-    if any(_number(v) in hidden for v in (*request.path_params.values(), *request.query_params.values())):
+    if any(number(v) in hidden for v in (*request.path_params.values(), *request.query_params.values())):
         raise HTTPException(404, "not_found")
 
 

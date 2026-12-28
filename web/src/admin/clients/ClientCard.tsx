@@ -299,7 +299,8 @@ function Contacts({ c, onChanged }: { c: AdminClientCard; onChanged: () => void 
   const ownerState = ownerStateOf(c);
   return (
     <div className="stack">
-      {o && (ownerState === "no_email" || ownerState === "pending") && (
+      {/* владелец из команды: почту просить не у кого, вход клиента показан отдельно (Issue #1778) */}
+      {o && !o.is_staff && (ownerState === "no_email" || ownerState === "pending") && (
         <Banner kind="warn">
           {ownerState === "pending"
             ? "Владелец ввел почту, но еще не подтвердил ее кодом из письма."
@@ -310,7 +311,7 @@ function Contacts({ c, onChanged }: { c: AdminClientCard; onChanged: () => void 
       {!o && <Banner kind="warn">В кабинете этого клиента нет ни одного человека: связаться не с кем.</Banner>}
       <dl className="kv">
         <dt>Владелец</dt>
-        <dd>{o ? (o.name ?? <span className="muted">имя не указано</span>) : <span className="muted">владельца нет</span>}{o?.disabled ? ", вход отключен" : ""}</dd>
+        <dd>{o ? (o.name ?? <span className="muted">имя не указано</span>) : <span className="muted">владельца нет</span>}{o?.is_staff ? " (из команды Echo AI)" : ""}{o?.disabled ? ", вход отключен" : ""}</dd>
         <dt>Сайт</dt>
         <dd>{c.site ? <a href={c.site.url} target="_blank" rel="noreferrer noopener">{domainOf(c.site.url) ?? c.site.url}</a> : "не указан"}</dd>
         <dt>Почта владельца</dt>
@@ -329,7 +330,7 @@ function Contacts({ c, onChanged }: { c: AdminClientCard; onChanged: () => void 
         <dd>{activityText(o?.last_activity_at, o?.last_login_at)}</dd>
       </dl>
       <ContactsEditor c={c} onChanged={onChanged} />
-      {o && !o.email && (
+      {o && !o.is_staff && !o.email && (
         <details>
           <summary className="small">Готовый текст для клиента</summary>
           <div className="stack cl-tight">

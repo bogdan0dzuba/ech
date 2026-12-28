@@ -446,7 +446,8 @@ LINE_MAX = 300  # предел строки в ops/echo-ctl: длиннее от
 
 
 def _fit(line: str) -> str:
-    """Строка cycle длиннее предела ops/echo-ctl заменяется пометкой: иначе сводка пропала бы у всех клиентов."""
+    """Строка длиннее предела ops/echo-ctl заменяется пометкой: иначе сводка пропала бы у всех клиентов. Применяется ко
+    всем строкам сводки (render, Issue #773)."""
     return line if len(line) <= LINE_MAX else line.split(":", 1)[0] + ": too_long"
 
 
@@ -924,7 +925,7 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append("  days %s: p28=%s p90=%s missing90=%s%s" % (d["key"], d.get("p28", "-"), d.get("p90", "-"),
                                                                     d.get("missing", "-"), extra))
         if v.get("analysis"):
-            lines.append(_fit("  analysis: " + " ".join("%s=%s/%s" % a for a in v["analysis"])))
+            lines.append("  analysis: " + " ".join("%s=%s/%s" % a for a in v["analysis"]))
         for f in v.get("fresh", []):
             lines.append("  fresh %s: status=%s reason=%s days=%s today=%s fetched=%s last_error=%s" % (
                 f["key"], f["status"], f["reason"], f["days"], f["today"], f["fetched"], f["last_error"]))
@@ -933,22 +934,22 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append("  cycle: failed (%s)" % c["error"])
         elif c is not None:
             # несколько строк: ни одна не подходит к пределу 300 знаков ops/echo-ctl (приемка PR 950, Д1)
-            lines.append(_fit("  cycle: service=%s package=%s cap=%s per_month=%s brief=%s pages=%s index=%s topics=%s "
+            lines.append("  cycle: service=%s package=%s cap=%s per_month=%s brief=%s pages=%s index=%s topics=%s "
                               "review_left=%d plan=%s ymyl_left=%d handoff=%s" % (
                                   c["service"], c["package"], c["cap"], c["per_month"], c["brief"], c["pages"],
                                   c["index"], c["topics"], c["review_left"], c["plan"], c["ymyl_left"],
-                                  c["handoff"])))
-            lines.append(_fit("  cycle articles: %s" % c["articles"]))
-            lines.append(_fit("  cycle pubs: %s" % c["pubs"]))
-            lines.append(_fit("  cycle blocked: %s" % c["blocked"]))
+                                  c["handoff"]))
+            lines.append("  cycle articles: %s" % c["articles"])
+            lines.append("  cycle pubs: %s" % c["pubs"])
+            lines.append("  cycle blocked: %s" % c["blocked"])
         a = v.get("auto")
         if a is not None and "error" in a:
             lines.append("  cycle auto: failed (%s)" % a["error"])
         elif a is not None and "external" in a:
             lines.append("  cycle auto: external")
         elif a is not None:
-            lines.append(_fit("  cycle auto: mode=%s hold=%s ready=%d client=%d new=%s" % (
-                a["mode"], a["hold"], a["ready"], a["client"], a["new"])))
+            lines.append("  cycle auto: mode=%s hold=%s ready=%d client=%d new=%s" % (
+                a["mode"], a["hold"], a["ready"], a["client"], a["new"]))
         b = v.get("brief")
         if b is not None and "error" in b:
             lines.append("  brief: failed (%s)" % b["error"])
@@ -975,12 +976,12 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         if pw is not None and "error" in pw:
             lines.append("  page watch: failed (%s)" % pw["error"])
         elif pw is not None:
-            lines.append(_fit("  page watch: state=%s run=%s status=%s why=%s google=%s yandex=%s" % (
-                pw["state"], pw["run"], pw["status"], pw["why"], pw["google"], pw["yandex"])))
+            lines.append("  page watch: state=%s run=%s status=%s why=%s google=%s yandex=%s" % (
+                pw["state"], pw["run"], pw["status"], pw["why"], pw["google"], pw["yandex"]))
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic, speed):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))
-    return lines
+    return [_fit(line) for line in lines]
 
 
 def in_order(db: Session) -> list[Client]:

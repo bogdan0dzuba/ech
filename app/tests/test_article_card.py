@@ -192,6 +192,22 @@ def test_article_published_before_snapshot_end_but_not_in_it_is_not_zero(web, db
     assert block_of(build(db, cid, article_id(db, b)))["values"]["visits"] == 0
 
 
+def test_shared_address_and_other_site_are_named_not_zero(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    """Адрес занят другой публикацией (Issue #928) или вне сайта Search Console: причина вместо нуля."""
+    cid, a, b = setup(web, db, ggw)
+    twin = published(db, cid, "twin", TODAY - timedelta(days=20), url="https://www.example.ru/blog/a/")
+    away = published(db, cid, "away", TODAY - timedelta(days=20), url="https://blog.other.ru/x/")
+    fm.rows, fg.pages = [("https://example.ru/blog/a/", 30, {})], {"https://example.ru/blog/a/": (9, 1)}
+    collect(cid, gw, fg, fm, ggw=ggw)
+    old = build(db, cid, article_id(db, a))
+    for src in ("google", "metrika"):
+        blk = block_of(old, source=src)
+        assert (blk["status"], blk["reason"]) == ("no_data", "shared_address")
+    assert block_of(build(db, cid, article_id(db, twin)))["values"]["visits"] == 30
+    got = build(db, cid, article_id(db, away))
+    assert block_of(got, source="google")["reason"] == "other_site" and block_of(got)["values"]["visits"] == 0
+
+
 def test_article_older_snapshot_does_not_zero_new_article(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
     cid, a, b = setup(web, db, ggw)
     started_on["day"] = TODAY - timedelta(days=90)

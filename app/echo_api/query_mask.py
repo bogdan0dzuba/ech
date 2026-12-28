@@ -265,6 +265,17 @@ def _like_street(word: str, before: str = "") -> bool:
     return (many or _has(word, _STREETS)) and any(number == "plur" or not many for _, number in forms)
 
 
+def _language(word: str) -> bool:
+    """«Курсы английского»: язык сам существительное. Улица была бы женского рода («на английской»)."""
+    forms = _forms(word, "ADJF")
+    return _has(word, _LANGUAGES) and any(number == "sing" for _, number, _ in forms) \
+        and all(gender != "femn" for *_, gender in forms)
+
+
+def _nouns(word: str) -> frozenset:
+    return _forms(word, "ADJF" if _language(word) else "NOUN")
+
+
 class Mask:
     """Правила одного клиента. brief: поля одобренной анкеты; identity: название, slug, домены и контакт клиента."""
 
@@ -377,34 +388,25 @@ class Mask:
         return bool(joined & self.names) or any(sum(part in name for part in parts) > 1 for name in self.names) \
             or any(self._glued(a, b) for a in content for b in content)
 
-    def _language(self, word: str) -> bool:
-        """«Курсы английского»: язык из услуг сам существительное. Улица была бы женского рода («на английской»)."""
-        forms = _forms(word, "ADJF")
-        return _has(word, _LANGUAGES) and self._service(word) \
-            and any(number == "sing" for _, number, _ in forms) and all(gender != "femn" for *_, gender in forms)
-
-    def _nouns(self, word: str) -> frozenset:
-        return _forms(word, "ADJF" if self._language(word) else "NOUN")
-
     def _street(self, words: list[str]) -> bool:
         """«Двери на строительной»: у прилагательного нет своего существительного, это улица или район. Стоять после
         существительного («стоматология детская») в единственном числе может только слово услуг."""
         # «ванная» по первому разбору существительное
-        adjectives = [_forms(w, "ADJF", "PRTF") if look(w).adjective and not self._language(w) else frozenset()
+        adjectives = [_forms(w, "ADJF", "PRTF") if look(w).adjective and not _language(w) else frozenset()
                       for w in words]
         for i, (word, forms) in enumerate(zip(words, adjectives, strict=True)):
-            if self._language(word) and i and words[i - 1] in _NEAR - {"на", "по", "с"} \
+            if _language(word) and words[i - 1] in _NEAR - {"на", "по", "с"} \
                     and not _forms(word, "ADJF") & _forms(words[min(i + 1, len(words) - 1)], "NOUN"):
                 return True  # «клуб за английским», но «на английском» и «в английском языке»
             if not forms:
                 continue
             case = _CASES.get(words[i - 1]) if i else None
             after = next((words[k] for k in range(i + 1, len(words)) if not adjectives[k]), "")
-            fits = {f for f in forms if not case or f[0] in case} & self._nouns(after)
+            fits = {f for f in forms if not case or f[0] in case} & _nouns(after)
             if (fits or re.search("[a-z]", after)) and not (case and look(after).lemmas & _PRICE):
                 continue
             before = next((words[k] for k in range(i - 1, -1, -1) if not adjectives[k]), "")
-            agreed = forms & self._nouns(before)
+            agreed = forms & _nouns(before)
             if not agreed or not (self._service(word) or any(number == "plur" for _, number, _ in agreed)):
                 return True
         return False
@@ -443,7 +445,7 @@ class Mask:
             return False
         if people:  # «стоматолог зубов», «врач белая», «мастер кедр»: после профессии может стоять фамилия
             following = [w for w in words[people[0] + 1:people[0] + 2]
-                         if not (self._language(w) and _has(words[people[0]], _LEARN))]
+                         if not (_language(w) and _has(words[people[0]], _LEARN))]
             if any(not ordinary(w) for w in following) \
                     or any(not look(w).known and re.search("[а-я]{3}", w) for w in words):
                 return False

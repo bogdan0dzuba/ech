@@ -160,6 +160,7 @@ class Outgoing:
     description: str = ""  # описание статьи (meta_description): «репозиторий сайта» пишет его во frontmatter, WordPress в краткое описание
     repo_round: int = 0  # раунд PR канала «репозиторий сайта» (решение 131): растет только по решению человека
     images: tuple = ()   # Image: картинки версии (site или обложка для tg); адаптер без `supports_media` их не получает, публикатор не вызывает
+    cover: str = ""      # канал: обложка поста «предмет: слова», картинку рисует адаптер (covers.py); важнее обложки статьи
     markdown: str = ""   # текст статьи после front matter, как в файле (только канал site)
     # markdown в базе не дает согласованный html (изменен мимо импорта): канал, которому нужен markdown, отказывает
     # (markdown_hash_mismatch), остальные идут по html, он сверен отдельно (html_hash_mismatch)
@@ -187,7 +188,7 @@ class ChannelAdapter(Protocol):
         """Пустая строка: можно брать строки. Иначе причина (флаг остановки Тильды): строки клиента не берутся."""
 
     def publish(self, item: Outgoing) -> Published:
-        """Один вызов площадки не дольше 2 минут. NotSent -> pending, Rejected -> failed, Unknown -> unknown."""
+        """Попытка не дольше 3 минут, вместе с повтором без картинки. NotSent -> pending, Rejected -> failed, Unknown -> unknown."""
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         """Только из unknown и не раньше RECONCILE_MIN_DELAY после начала попытки. ReconcileError оставляет unknown."""

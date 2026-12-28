@@ -206,7 +206,8 @@ def _token_call(data, post, now, old_refresh=None, check_scopes=True, revoker=No
 
 def exchange_code(code, post=_post, now=None, revoker=None, revoke_missing=True):
     """Обмен кода на токены. revoke_missing=False: если права на данные не выданы, выданный токен у Google не
-    отзываем. Так вызывает маршрут, когда у клиента уже есть рабочее подключение Google: отзыв токена пустого согласия
+    отзываем. Так вызывает маршрут, когда у клиента уже есть рабочее подключение Google или этим аккаунтом может быть
+    подключен другой проект (connections.google_shared): отзыв токена пустого согласия
     может снять весь грант аккаунта вместе с прежним refresh-токеном (RFC 7009, п. 2.1), а наша строка осталась бы
     active (приемка PR 339, F1). Пустое согласие без прав ничего не открывает, отзывать его незачем."""
     now = now if now is not None else time.time()

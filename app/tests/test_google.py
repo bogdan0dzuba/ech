@@ -1962,7 +1962,8 @@ def test_disconnect_leaves_the_grant_only_while_another_project_uses_it(genv, we
 
 @pytest.mark.parametrize("case, shared", [
     ("numbers", True), ("no_rows", True), ("failed_later", True), ("never_read", False), ("other_subject", False),
-    ("not_chosen", False), ("other_site", False), ("neighbour_off", False)])
+    ("not_chosen", False), ("other_site", False), ("neighbour_off", False), ("subdomain", True), ("parent", False),
+    ("part", False)])
 def test_disconnect_of_a_duplicate_under_another_login(genv, web, db, gw, ggw, case, shared):
     """Тот же сайт под другим входом: разрешение оставляем, только если Google уже отдавал данные сайта этому проекту.
     Иначе по ответу можно было бы узнать, что чужой сайт у нас есть: адрес сайта и выбор человек пишет сам."""
@@ -1970,7 +1971,8 @@ def test_disconnect_of_a_duplicate_under_another_login(genv, web, db, gw, ggw, c
 
     first, second, foreign = _two_projects_and_a_stranger(genv, web, db, gw, ggw)
     _set(db, Connection, second, status="revoked")
-    _set(db, Site, foreign, url="https://www.example.ru/blog" if case != "other_site" else "https://blog.example.ru")
+    _set(db, Site, foreign, url={"other_site": "https://notexample.ru", "subdomain": "https://blog.example.ru",
+                                 "parent": "https://ru"}.get(case, "https://www.example.ru/blog"))
     search = SiteMetric.client_id == uuid.UUID(first), SiteMetric.source == "google_search"
     if case in ("no_rows", "failed_later", "never_read"):
         db.execute(update(SiteMetric).where(*search).values(
@@ -1978,6 +1980,9 @@ def test_disconnect_of_a_duplicate_under_another_login(genv, web, db, gw, ggw, c
             **({} if case == "failed_later" else {"period_from": None, "period_to": None})))
     if case == "other_subject":
         db.execute(update(SiteMetric).where(*search).values(subject="sc-domain:mine.example"))
+    if case == "part":  # свой раздел на общем хосте подтвердит любой
+        db.execute(update(SiteMetric).where(*search).values(subject="https://example.ru/me/"))
+        _set(db, Site, first, gsc_site_url="https://example.ru/me/")
     db.commit()
     if case == "not_chosen":
         _set(db, Site, first, gsc_site_url=None)

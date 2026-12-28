@@ -286,6 +286,8 @@ def test_incomplete_week_is_built_on_friday_after_the_last_collection(db, cid, m
     friday = date(2027, 1, 1)
     monkeypatch.setattr(wr, "_moment", lambda: datetime(2027, 1, 1, hour, 5, tzinfo=sh.MSK))
     assert action(db, cid, friday)[0] == want
+    monkeypatch.setattr(wr, "_moment", lambda: datetime(2027, 1, 2, 0, 5, tzinfo=sh.MSK))
+    assert action(db, cid, friday)[0] == "build"  # час считается только у сегодняшней пятницы
     assert action(db, cid, friday + timedelta(days=1)) == ("build", "partial")  # опоздавшую неделю больше не держим
 
 

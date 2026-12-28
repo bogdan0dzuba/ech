@@ -1,6 +1,7 @@
 """Недельный отчет: Google, API, режим «поддержка», сбои сборки, команды и стык с рассылкой (Issue #719, решение 744)."""
 import json
 import pathlib
+import sys
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
@@ -671,7 +672,8 @@ def test_slow_query_cancels_the_whole_build(db, both, monkeypatch, where):
             real = conns.get
 
             def get(s, client_id, provider=conns.PROVIDER):
-                return slow(s) if provider == conns.GOOGLE else real(s, client_id, provider=provider)
+                health = sys._getframe(1).f_globals["__name__"] == sh.__name__  # только чтение «Здоровья сайта»
+                return slow(s) if provider == conns.GOOGLE and health else real(s, client_id, provider=provider)
 
             m.setattr(sh.conns, "get", get)
         with pytest.raises(DBAPIError):

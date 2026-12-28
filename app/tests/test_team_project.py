@@ -709,6 +709,10 @@ def test_internal_project_is_shared_unless_super_admin_owns_it(boss, db, gw):
         assert (first["id"], first["role"], first["team_shared"]) == (pid, role, True)
         assert viewer(session, pid).status_code == 200
     assert "lead" not in listed(admin)[0]
+    # владельца называем тем, кто ведет клиентов: «Подключения» на просмотр говорят, чей аккаунт их меняет
+    owner_name = db.scalar(select(AppUser.display_name).where(AppUser.id == user_id(db, "petr")))
+    assert listed(boss)[0]["owner_name"] == owner_name and owner_name
+    assert "owner_name" not in listed(admin)[0] and "owner_name" not in listed(company)[0]
     outsider = login(gw, "6006", "oleg")  # обычный клиент внутренний сайт не видит
     assert viewer(outsider, pid).status_code == 404 and pid not in {p["id"] for p in listed(outsider)}
     # Сводка с тарифом и подключениями только с разделом «Клиенты».

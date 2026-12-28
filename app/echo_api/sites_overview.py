@@ -382,7 +382,7 @@ def build(db: Session, user: AppUser) -> list[dict]:
     if team_project.sees_clients(db, user):
         try:
             with db.begin_nested():
-                out += _rows(db, user, [(client, role) for client, _url, _lead, role in team_project.led(db, user)])
+                out += _rows(db, user, [(client, role) for client, _, _, role, _ in team_project.led(db, user)])
         except Exception as exc:  # noqa: BLE001 - чужой сайт не роняет сводку по своим, в журнале только тип ошибки
             log.warning("сводка сайтов коллег не прочитана (%s)", type(exc).__name__)
     return out

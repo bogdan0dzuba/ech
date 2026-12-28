@@ -84,10 +84,11 @@ def sees_clients(db: Session, user: AppUser) -> bool:
 
 
 def led(db: Session, user: AppUser, project_id=None):
-    """Проекты с адресом сайта, где человека нет: [(клиент, адрес, кто ведет, роль)] (решение 1666).
+    """Проекты с адресом сайта, где человека нет: [(клиент, адрес, кто ведет, роль, владелец)] (решение 1666).
 
     Кто ведет None: внутренний проект компании или клиент, который ведет сайт сам. Роль member: сайт самой компании из
     обычного аккаунта, работаем в нем как участники. Роль viewer: кабинет целиком, но только на чтение.
+    Владелец: имя аккаунта внутреннего проекта, только с разделом «Клиенты»; у клиентов его называет «кто ведет».
     Права считаются на каждый запрос. Без раздела «Клиенты» виден только сайт компании и тоже на чтение.
     """
     if not _is_staff(user):
@@ -113,7 +114,8 @@ def led(db: Session, user: AppUser, project_id=None):
             continue
         staff = person.platform_role != "client"
         found.append((client, url, (person.display_name or "коллега") if staff and not client.internal else None,
-                      "member" if works and client.internal and not staff else "viewer"))
+                      "member" if works and client.internal and not staff else "viewer",
+                      person.display_name or None if works and client.internal else None))
     return found
 
 
@@ -130,7 +132,7 @@ def role_in(db: Session, user: AppUser, project_id):
     политика обещает их одному ведущему сотруднику."""
     if project_id is None or not _is_staff(user):
         return None
-    found = next(((client, role) for client, _url, _lead, role in led(db, user, project_id)), None)
+    found = next(((client, role) for client, _url, _lead, role, _owner in led(db, user, project_id)), None)
     if found is None:
         common = shared(db, user)
         found = (common[0], "viewer") if common is not None and common[0].id == project_id else None

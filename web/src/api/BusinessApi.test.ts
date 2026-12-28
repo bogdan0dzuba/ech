@@ -26,6 +26,8 @@ describe("HTTP-контракт управления", () => {
     const row = { id: "p", name: "Сайт", role: "member", current: true, promotion: "paused" };
     expect(normalizeProject({ ...row, role: "owner", has_package: true })?.has_package).toBe(true);
     for (const extra of [{ has_package: true }, { role: "owner", has_package: "true" }, { role: "owner" }]) expect(normalizeProject({ ...row, ...extra })).not.toHaveProperty("has_package");
+    expect(normalizeProject({ ...row, role: "member", team_shared: true, owner_name: "ai.elevetex" })?.owner_name).toBe("ai.elevetex");
+    expect(normalizeProject({ ...row, owner_name: "ai.elevetex" })).not.toHaveProperty("owner_name");
     expect(normalizeProject({ ...row, test: true, internal: true })).toMatchObject({ test: true, internal: true });
     for (const key of ["test", "internal"]) expect(normalizeProject({ ...row, test: "true", internal: null })).not.toHaveProperty(key);
     expect(normalizeProject({ ...row, hidden: true })).toMatchObject({ hidden: true });

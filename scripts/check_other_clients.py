@@ -56,7 +56,7 @@ def listed(repo: Path, ref: str) -> dict:
     out = {}
     for row in git(repo, "ls-tree", "-r", "-z", ref, "--", "content/").decode("utf-8", "surrogateescape").split("\0"):
         head, _, path = row.partition("\t")
-        if ARTICLE.fullmatch(path):
+        if ARTICLE.fullmatch(path) and head.split()[1] == "blob":
             out[path] = head.split()[2]
     return out
 
@@ -119,6 +119,10 @@ def lines_of(text: str, code: str, common, cfg: dict) -> list:
         if (ca.query_stemset(m.group(1), cfg) in common if m else False) if code == "other-client-headings" \
                 else ca.shingles(line, cfg["shingles"]["size"]) & common:
             out.append(n)
+    if not out and code == "other-client-text":  # совпали короткие строки списка: кусок переходит со строки на строку
+        rows = text.splitlines()
+        out = [n for n, line in enumerate(rows, 1) if line.strip()
+               and ca.shingles(" ".join(rows[n - 1:n + cfg["shingles"]["size"]]), cfg["shingles"]["size"]) & common]
     return out
 
 
@@ -130,8 +134,11 @@ def neighbours(repo: Path, base: str | None, branch: str) -> list:
         for ref in refs:
             slug = ref.removeprefix(GEN).split("/")[0]
             for path, sha in listed(repo, ref).items():
-                if ARTICLE.fullmatch(path).group(1) == slug and (path, sha) not in out:
-                    out[path, sha] = (written_at(repo, base, ref, path), ref)
+                # чужие папки в ветке это копии main: смотреть время каждой из тысяч незачем
+                if ARTICLE.fullmatch(path).group(1) != slug or (path, sha) in out:
+                    continue
+                if at := written_at(repo, base, ref, path):  # 0: ветка статью не писала, это прежний текст из main
+                    out[path, sha] = (at, ref)
     return [(path, sha, at) for (path, sha), at in out.items()]
 
 

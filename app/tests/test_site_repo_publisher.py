@@ -51,7 +51,7 @@ class Address:
 
 
 def setup_client(db, gh=None, *, limit=2, confirm=True, fmt=FORMAT):
-    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=limit)
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=limit, internal=True)  # больше одной в сутки
     db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
     db.commit()
     gh = gh or FakeGitHub()
@@ -112,7 +112,7 @@ def test_pr_then_merge_then_live_is_published_with_our_version(db):
 def test_markdown_format_writes_article_markdown_and_follows_it(db):
     """Решение 895, часть 2: свой сборщик (generator custom) получает текст статьи как в файле контента, не HTML."""
     gh = FakeGitHub()
-    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2, internal=True)
     db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
     db.commit()
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,

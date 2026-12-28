@@ -132,6 +132,38 @@ def test_hidden_project_is_silent(db, cid, monkeypatch):
     assert run(sent) == Counter() and sent.texts == []
 
 
+def test_unissued_project_is_silent(db, cid, monkeypatch):
+    """Проект готовят и еще не выдали клиенту."""
+    many(db, cid, 20, 0)
+    monkeypatch.setattr(ig.domain_moves, "unissued_ids", lambda _db: {cid: "pending"})
+    sent = Sent()
+    assert run(sent) == Counter() and sent.texts == []
+
+
+def test_google_alone_does_not_turn_the_gate_on(db, cid):
+    many(db, cid, 20, 0)
+    db.execute(text("DELETE FROM connection WHERE client_id = :c AND provider = 'google'"), {"c": cid})
+    db.execute(text("UPDATE connection SET provider = 'google' WHERE client_id = :c AND provider = 'yandex'"),
+               {"c": cid})
+    db.commit()
+    assert run() == Counter() and gate(db, cid) is None
+
+
+def test_person_switches_off_during_the_run(db, cid, monkeypatch):
+    """Человек выключил калитку, пока проход собирал список: его выбор остается, сбоя нет."""
+    many(db, cid, 20, 0)
+
+    def meanwhile(_db):
+        with session_factory()() as other:
+            ig.configure(other, cid, enabled=False, min_share=None, min_pages=None, user_id=None)
+            other.commit()
+        return set()
+
+    monkeypatch.setattr(ig, "silent_ids", meanwhile)
+    sent = Sent()
+    assert run(sent) == Counter() and sent.texts == [] and gate(db, cid).enabled is False
+
+
 def test_alert_is_a_table_with_the_site_and_own_link(db, cid, monkeypatch):
     monkeypatch.setattr(ig.search_problems, "search_link", lambda c: "https://app.test/admin/clients/%s/search" % c)
     many(db, cid, 20, 5)
@@ -141,7 +173,8 @@ def test_alert_is_a_table_with_the_site_and_own_link(db, cid, monkeypatch):
     link = "https://app.test/admin/clients/%s/search" % cid
     assert said.startswith("Яндекс не берет новые статьи в поиск\n\nexample.ru\n")
     assert "- В поиске: 5 из 20 последних статей старше 14 дней (25%)." in said and link in said
-    assert "<h4>example.ru</h4><table" in said.rich and '<a href="%s">Открыть example.ru в кабинете</a>' % link in said.rich
+    assert "<h4>example.ru</h4><table" in said.rich
+    assert '<a href="%s">Открыть example.ru в кабинете</a>' % link in said.rich
     assert db.get(Client, cid).slug not in said and "st-1" not in said  # ни кода проекта, ни адресов статей
 
 

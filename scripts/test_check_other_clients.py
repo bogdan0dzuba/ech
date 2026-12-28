@@ -93,6 +93,9 @@ class OtherClients(unittest.TestCase):
         self.assertEqual(set(oc.compare(oc.Prints(set("абвг"), []), oc.Prints(set("абдежз"), []), conf)), {"other-client-text"})
         self.assertEqual(oc.compare(oc.Prints(set("абвгд"), []), oc.Prints(set("абежзи"), []), conf), {})
         self.assertEqual(oc.compare(oc.Prints(set(), []), oc.Prints(set(), []), conf), {})
+        # короткая статья целиком внутри длинной, в обе стороны
+        short, long = oc.Prints(set("аб"), []), oc.Prints(set("абвгдежзик"), [])
+        self.assertTrue(oc.compare(short, long, conf) and oc.compare(long, short, conf))
 
     def test_same_plan_with_another_city_is_blocked(self):
         """Текст свой, а план чужой: город, цена, порядок слов и окончания не различают подзаголовки."""
@@ -110,6 +113,7 @@ class OtherClients(unittest.TestCase):
         conf = oc.DEFAULTS
         self.assertIn("other-client-headings", oc.compare(plan(4, 4), plan(4, 5), conf))
         self.assertEqual(oc.compare(plan(3), plan(3), conf), {})             # три совпавших мало
+        self.assertTrue(oc.compare(plan(4), plan(4, 9), conf) and oc.compare(plan(4, 9), plan(4), conf))  # план внутри плана
         self.assertEqual(oc.compare(plan(4, 5), oc.Prints(set(), plan(4).headings + [frozenset({c}) for c in "абвгд"]), conf), {})
 
     def test_one_heading_is_matched_once(self):
@@ -144,6 +148,42 @@ class OtherClients(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "позже")
         self.assertEqual(self.run_check("gen/gamma/2027-01-01-1")[0], 0)
         self.assertEqual(self.run_check("gen/alfa/2027-01-01-1")[0], 1)
+
+    def test_same_second_blocks_exactly_one(self):
+        text = article(("Раздел", words("общий", 80)))
+        self.branch("gamma", text)
+        self.clock -= 180  # checkout, add, commit: та же секунда записи
+        self.branch("alfa", text)
+        times = {self.git("log", "-1", "--format=%ct", f"gen/{c}/2027-01-01-1") for c in ("alfa", "gamma")}
+        self.assertEqual(len(times), 1)
+        self.assertEqual({self.run_check(f"gen/{c}/2027-01-01-1")[0] for c in ("alfa", "gamma")}, {0, 1})
+
+    def test_merged_article_with_leftover_branch_is_not_later(self):
+        """Статья соседа слита в main, его ветка осталась: статья уже принята, копия не проходит, хотя записана раньше."""
+        text = article(("Раздел", words("общий", 80)))
+        self.branch("alfa", text)
+        self.branch("gamma", text)
+        self.git("checkout", "-q", "main")
+        self.put("gamma", "01-novaya.md", text)
+        self.commit("слияние одним коммитом")
+        self.assertEqual(self.run_check("gen/alfa/2027-01-01-1")[0], 1)
+
+    def test_old_text_in_untouched_branch_does_not_count(self):
+        """Сосед переписал статью в main, а его ветка о другой статье начата раньше и хранит прежний текст."""
+        self.branch("beta", article(("Другое", words("гамма", 80))), "02-drugaya.md")
+        self.git("checkout", "-q", "main")
+        self.put("beta", "01-vzyal.md", article(("Новое", words("дельта", 80))))
+        self.commit("переписали")
+        self.branch("alfa", article(("Второй", words("бетаб", 60))))
+        self.assertEqual(self.run_check("gen/alfa/2027-01-01-1")[0], 0)
+
+    def test_match_across_short_lines_still_names_lines(self):
+        bits = words("бетаб", 60).split()
+        text = article(("Свой", "\n".join("- " + " ".join(bits[i:i + 3]) for i in range(0, 60, 3))))
+        self.branch("alfa", text)
+        code, out = self.run_check("gen/alfa/2027-01-01-1")
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"строки \d+(, \d+)+\n")
 
     def test_rejected_and_stale_branches_do_not_count(self):
         text = article(("Раздел", words("общий", 80)))
@@ -180,6 +220,14 @@ class OtherClients(unittest.TestCase):
     def test_broken_front_matter_is_still_compared(self):
         self.branch("alfa", "без карточки\n\n" + words("бетаб", 60) + "\n")
         self.assertEqual(self.run_check("gen/alfa/2027-01-01-1")[0], 1)
+
+    def test_link_instead_of_file_does_not_break_the_check(self):
+        """В чужой ветке под именем статьи лежит ссылка на репозиторий: проверка остальных работает."""
+        self.git("checkout", "-q", "-b", "gen/gamma/2027-01-01-1")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},content/gamma/2027-01/01-x.md")
+        self.git("commit", "-q", "-m", "ссылка")
+        self.branch("alfa", article(("Свой", words("альфа", 80))))
+        self.assertEqual(self.run_check("gen/alfa/2027-01-01-1")[0], 0)
 
     def test_failure_is_not_silence(self):
         self.branch("alfa", article(("Свой", words("альфа", 80))))

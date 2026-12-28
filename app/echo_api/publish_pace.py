@@ -4,7 +4,7 @@
 У клиента с действующим потолком статей месяца (`service_package.month_cap` на день по Москве: открытый начавшийся пакет
 или исключение с причиной, решения 145 и 827) на сайт выходит одна статья в сутки при любом объеме: из пакета больше 31
 статьи остаток выходит в следующие дни. Нет ни пакета, ни исключения: предел клиента `client.site_daily_limit`
-(решение 35, 0..2, по умолчанию 2). Внешнему клиенту без оплаченного пакета выпуск закрывает work_access.
+(решение 35, 0..2, по умолчанию 2), а у внешнего клиента все равно не больше одной: оферта обещает это и ему.
 
 При одной статье в сутки счет идет по дням Москвы (`busy_since`): скользящие 24 часа сдвигали каждую следующую статью на
 время ее доставки (PR на сайт больше часа), и за месяц выходило меньше статей, чем дней."""
@@ -23,12 +23,6 @@ SEND_FROM, SEND_TO = 10, 21  # часы по Москве, когда начин
 SITE_PER_DAY = 1  # статей в сутки по тарифу: столько обещает оферта, больше не выпускаем и при большом пакете
 
 
-def pace(db: Session, client_id, on: date) -> int | None:
-    """Публикаций на сайт в сутки у клиента с потолком месяца или None, если потолка нет."""
-    cap, _ = sp.month_cap(db, client_id, on)
-    return None if cap is None else SITE_PER_DAY
-
-
 def channel_limit(client: Client, site_cap: int) -> int:
     """Действующий предел канала с автоматическими анонсами: не реже сайта, иначе анонсы не успевают за статьями и
     устаревают (решение 1286). 0 останавливает канал."""
@@ -36,10 +30,11 @@ def channel_limit(client: Client, site_cap: int) -> int:
 
 
 def site_limit(db: Session, client: Client, at: datetime | date) -> int:
-    """Действующий предел публикаций на сайт за сутки: min(site_daily_limit, темп). Сутки по Москве."""
+    """Действующий предел публикаций на сайт за сутки. Больше одной только у внутреннего проекта без потолка месяца."""
     on = at.astimezone(MSK).date() if isinstance(at, datetime) else at
-    p = pace(db, client.id, on)
-    return client.site_daily_limit if p is None else min(client.site_daily_limit, p)
+    if client.internal and sp.month_cap(db, client.id, on)[0] is None:
+        return client.site_daily_limit
+    return min(client.site_daily_limit, SITE_PER_DAY)
 
 
 def send_time(now: datetime) -> bool:

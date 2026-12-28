@@ -512,6 +512,6 @@ def test_zz_disconnect_revokes_password_on_site(db, pw):
     creds, uuid_ = wpc.load(db, cid)[0], wpc.get(db, cid).app_password_uuid
     erased = wpc.revoke(db, cid, None)
     assert erased is not None and wpc.get(db, cid).status == "revoked"
-    assert wpc.Checker(factory).revoke(erased[0], erased[1]) is True and uuid_ == erased[1]
+    assert wpc.Checker(factory).revoke(cid, erased[0], erased[1]) is True and uuid_ == erased[1]
     with factory(creds) as a:
         assert not a.check_access().ok

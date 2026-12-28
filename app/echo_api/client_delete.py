@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, text, union, update
 from sqlalchemy.orm import Session
 
 from echo_api import access, client_slug, sales
@@ -61,6 +61,7 @@ from echo_api.deletion_rules import (
 )
 from echo_api.finance import finance_db
 from echo_api.models import (
+    AccessGrant,
     AppUser,
     AuditLog,
     AuditReport,
@@ -153,22 +154,40 @@ class People:
     identities: list = field(default_factory=list)
 
 
+def _persons(client_id):
+    """Люди проекта: участники и те, кто входил в него как клиент, но потом ему закрыли вход (решение 1688). Без
+    проекта человек сам заявку на удаление подать не может, его аккаунт и почта остались бы навсегда (Issue #1689)."""
+    return union(
+        select(Membership.user_id).where(Membership.client_id == client_id),
+        select(AccessGrant.used_by).where(AccessGrant.invited_client_id == client_id, AccessGrant.used_by.is_not(None)),
+        select(AuditLog.actor_user_id).where(AuditLog.client_id == client_id, AuditLog.action == "client.joined",
+                                             AuditLog.actor_user_id.is_not(None)))
+
+
+def _awaited(db: Session, user: AppUser, client_id) -> bool:
+    """Человека, который уже не участник, ждут в другом проекте: его аккаунт еще нужен."""
+    return db.scalar(access._active(select(AccessGrant.id).where(
+        AccessGrant.kind != "signup", AccessGrant.identity.in_(access.keys_for(user)),
+        AccessGrant.invited_client_id.is_distinct_from(client_id))).limit(1)) is not None
+
+
 def people(db: Session, client_id, lock: bool = False) -> People:
     """Человек удаляется целиком, только если он обычный клиент (не админ) и не состоит в других клиентах.
     lock (исполнение): строки людей под FOR UPDATE до подсчета других членств. Вступление в другого клиента ждет эту
     блокировку (внешний ключ на app_user), поэтому человек, вступивший в другого клиента, не удалится каскадом
     вместе с новым членством (приемка PR 680, С3): либо он виден подсчету, либо ждет конца исполнения."""
     out = People()
-    members = db.scalars(select(Membership.user_id).where(Membership.client_id == client_id)
-                         .order_by(Membership.user_id)).all()
-    if lock and members:
-        db.execute(select(AppUser.id).where(AppUser.id.in_(members)).order_by(AppUser.id).with_for_update())
-    for uid in members:
+    members = set(db.scalars(select(Membership.user_id).where(Membership.client_id == client_id)))
+    persons = sorted(db.scalars(_persons(client_id)))
+    if lock and persons:
+        db.execute(select(AppUser.id).where(AppUser.id.in_(persons)).order_by(AppUser.id).with_for_update())
+    for uid in persons:
         user = db.get(AppUser, uid)
         others = db.scalar(select(func.count()).select_from(Membership).where(
             Membership.user_id == uid, Membership.client_id != client_id))
-        if user is None or user.platform_role != "client" or others:
-            out.membership_only += 1
+        if user is None or user.platform_role != "client" or others or (
+                uid not in members and _awaited(db, user, client_id)):
+            out.membership_only += uid in members
             continue
         out.delete.append(uid)
         if user.email:
@@ -215,8 +234,10 @@ def _person_where(name: str, ppl: People, client_id):
     if name == "email_challenge":
         return (t.c.user_id.in_(ppl.delete)) | (t.c.email.in_(ppl.emails))
     if name == "access_grant":
-        # и приглашение в этот проект, по которому не вошли: в нем почта клиента
-        return t.c.identity.in_(ppl.identities) | ((t.c.invited_client_id == client_id) & t.c.used_at.is_(None))
+        # и приглашения в этот проект, даже использованные: в них почта, контакт и комментарий (Issue #997)
+        # почта на Яндексе и логин это один ключ: приглашение, по которому вошел другой аккаунт, остается ему
+        mine = t.c.used_by.is_(None) | t.c.used_by.in_(ppl.delete)
+        return (t.c.identity.in_(ppl.identities) & mine) | (t.c.invited_client_id == client_id)
     return t.c.user_id.in_(ppl.delete)
 
 
@@ -415,8 +436,7 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
     # одна транзакция: строка клиента под FOR UPDATE, новые строки клиента ждут ее
     # люди раньше клиента, как смена адреса сайта и отключение канала. Запись, которая держит клиента и потом ссылается
     # на человека (контакты клиента, привязка аудита), может прервать исполнение: все откатится, повтор после dry-run
-    members = select(Membership.user_id).where(Membership.client_id == req.client_id)
-    db.execute(select(AppUser.id).where(AppUser.id.in_(members)).order_by(AppUser.id).with_for_update())
+    db.execute(select(AppUser.id).where(AppUser.id.in_(_persons(req.client_id))).order_by(AppUser.id).with_for_update())
     client = db.scalar(select(Client).where(Client.id == req.client_id).with_for_update())
     req = approved_request(db, client_ref, lock=True)
     if client is None or client.status == "deleted":

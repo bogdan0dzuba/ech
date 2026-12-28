@@ -118,6 +118,12 @@ describe("Вход клиента в карточке (Issue #1671)", () => {
     expect(screen.queryByRole("button", { name: "Скопировать текст" })).toBeNull();
   });
 
+  it.each([["disabled", false], ["rejected", false], ["unknown", true], ["accepted", false]] as const)("истекло, письмо %s: текст передать не советуем, совет один раз", (mail_status, can_resend) => {
+    show({ ...invited, status: "expired", mail_status, can_resend });
+    expect(screen.getAllByText(/Отмените его и пригласите клиента заново/)).toHaveLength(1);
+    expect(document.body.textContent).not.toMatch(/передайте|скопируйте/i);
+  });
+
   it("текст для клиента называет сайт, адрес и срок", () => {
     const text = loginCopyText("shop.ru", invited, "https://app.example/login");
     for (const part of ["shop.ru", "https://app.example/login", "shop@mail.ru", "09.01.2027"]) expect(text).toContain(part);

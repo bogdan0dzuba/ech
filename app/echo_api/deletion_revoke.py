@@ -123,7 +123,7 @@ def _wordpress(db: Session, client_id, gw: Gateways) -> str:
     if creds is None:
         return "not_confirmed"
     try:
-        return "revoked" if gw.wordpress().revoke(creds, uuid) else "not_confirmed"
+        return "revoked" if gw.wordpress().revoke(client_id, creds, uuid) else "not_confirmed"
     except Exception:  # noqa: BLE001 - у нас стерто; на сайте пароль удаляет клиент
         return "not_confirmed"
 

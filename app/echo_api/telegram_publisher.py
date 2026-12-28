@@ -18,6 +18,7 @@
 """
 
 import hashlib
+import html
 import http.client
 import json
 import logging
@@ -39,7 +40,7 @@ MIN_TEXT = (
     200  # наши пределы варианта для Telegram: docs/CONTENT-QUALITY.md, раздел 14.1 (после снятия разметки, UTF-16)
 )
 # развернутый пост, который из канала забирает Дзен (docs/SOCIAL-POSTS.md, раздел 7). Обычный пост до 1000 знаков держат
-# announce.LIMITS и check_articles. Длиннее CAPTION_LIMIT пост уходит без обложки
+# announce.LIMITS и check_articles. Длиннее CAPTION_LIMIT обложка уходит внутри оформленного сообщения (send_rich)
 MAX_TEXT = 2900
 URL_LIMIT = 400
 TOKEN_LEN = 24  # знаков hex в токене повтора (решение 42, раздел 14.7)
@@ -250,6 +251,24 @@ def article_post(text: str, link: str) -> "tuple[str, list, str]":
     return plain, entities, link
 
 
+def rich_post(plain: str, entities: list) -> str:
+    """Готовый пост (article_post) разметкой оформленного сообщения: те же слова, абзацы, выделение и ссылка."""
+    tags = {"bold": lambda e: ("<b>", "</b>"),
+            "text_link": lambda e: ('<a href="%s">' % html.escape(e["url"], quote=True), "</a>")}
+    raw, out, end = plain.encode("utf-16-le"), "", 0  # смещения entities в единицах UTF-16
+
+    def cut(a: int, b: Optional[int]) -> str:
+        return html.escape(raw[2 * a:None if b is None else 2 * b].decode("utf-16-le"), quote=False)
+
+    for e in sorted(entities, key=lambda e: e["offset"]):  # выделения не вложены: их ставит prepare_text
+        opening, closing = tags[e["type"]](e)
+        stop = e["offset"] + e["length"]
+        out += cut(end, e["offset"]) + opening + cut(e["offset"], stop) + closing
+        end = stop
+    out += cut(end, None)
+    return "".join("<p>%s</p>" % p.strip().replace("\n", "<br>") for p in re.split(r"\n{2,}", out) if p.strip())
+
+
 # ---------- вызов Bot API: исход по правилам повтора ----------
 
 OK, RETRY, REJECTED, UNKNOWN_REPLY = "ok", "retry", "rejected", "unknown"
@@ -419,14 +438,22 @@ class TelegramApi:
         return self.call("sendMessage", payload)
 
     def send_rich(self, chat_id: str, rich_html: str, reply_markup: Optional[dict] = None,
-                  thread: Optional[int] = None) -> Reply:
-        """Оформленное сообщение (заголовки, таблицы, списки), Bot API 10.1."""
-        payload: dict = {"chat_id": chat_id, "rich_message": {"html": rich_html}}
+                  thread: Optional[int] = None, photo: Optional[tuple] = None) -> Reply:
+        """Оформленное сообщение (заголовки, таблицы, списки), Bot API 10.1. photo: (байты, имя, тип) картинки сверху,
+        загружается вместе с сообщением (`rich_message.media`, Bot API 10.2)."""
+        message: dict = {"html": rich_html}
+        if photo is not None:
+            message = {"html": '<img src="tg://photo?id=cover"/>' + rich_html,
+                       "media": [{"id": "cover", "media": {"type": "photo", "media": "attach://cover"}}]}
+        payload: dict = {"chat_id": chat_id, "rich_message": message}
         if thread is not None:
             payload["message_thread_id"] = thread
         if reply_markup:
             payload["reply_markup"] = reply_markup
-        return self.call("sendRichMessage", payload)
+        if photo is None:
+            return self.call("sendRichMessage", payload)
+        data, filename, mime = photo
+        return self.call("sendRichMessage", payload, file=("cover", filename, mime, data))
 
 
 # ---------- состояния публикации ----------

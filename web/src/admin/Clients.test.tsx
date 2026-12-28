@@ -8,6 +8,7 @@ import { ApiRequestError, type Api } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { useTrackMoves } from "../screens/lastMove";
 import { addedText } from "./clientAddModel";
+import { asksText, lateInMoscow } from "./clients/ClientAsks";
 import Clients from "./Clients";
 
 const owner = { email: "owner@example.test", login_methods: ["email"], is_staff: false, members: 1 };
@@ -1931,4 +1932,110 @@ it("тариф назначают вверху карточки: карточк�
   expect(getClientOverview).toHaveBeenCalledTimes(2);
   answer(given);
   await waitFor(() => expect(getClientOverview).toHaveBeenCalledTimes(3));
+});
+
+describe("Что отправить клиенту", () => {
+  const ask = (code: string, over = {}) => ({ code, title: `Просьба ${code}`, why: `Зачем ${code}`, steps: [`Шаг ${code}`], forward: null, sent_at: null, confirmed: false, recent: false, ...over });
+  const group = { id: "g1", title: "Клиент и мы", state: "active" };
+  const asks = (over = {}) => ({ head: "Нужна помощь", intro: "Сами не можем:", outro: "Ответьте здесь", version: "v1", nothing: null, can_send: true, bot: true, items: [ask("sitemap"), ask("slow", { forward: "Перешлите это" })], groups: [group], ...over });
+  const row = item("1", { asks: [{ code: "sitemap", title: "Нет карты" }, { code: "slow", title: "Медленно" }] });
+  const open = async (over = {}, extra = {}) => {
+    const api = { listClients: vi.fn().mockResolvedValue(list([row])), getClientAsks: vi.fn().mockResolvedValue(asks(over)), sendClientAsks: vi.fn().mockResolvedValue({ result: "sent" }), clientAsksPdf: vi.fn().mockResolvedValue(new Blob(["x"])), ...extra };
+    mount(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить клиенту: «Нет карты» и еще 1" }));
+    const panel = await screen.findByRole("region", { name: /^Что отправить клиенту/ });
+    return { api, panel: within(panel) };
+  };
+
+  it("подсвечено в строке, текст виден до отправки, уходит одной кнопкой и только показанное", async () => {
+    const { api, panel } = await open();
+    expect(await panel.findByText("Шаг sitemap")).toBeTruthy();
+    expect(panel.getByText("Перешлите это")).toBeTruthy();
+    expect(api.sendClientAsks).not.toHaveBeenCalled();
+    fireEvent.click(panel.getByRole("button", { name: "Отправить в группу «Клиент и мы»" }));
+    expect(await panel.findByText("Отправлено в группу «Клиент и мы».")).toBeTruthy();
+    expect(api.sendClientAsks).toHaveBeenCalledExactlyOnceWith("1", "g1", ["sitemap", "slow"], "v1");
+    await waitFor(() => expect(api.listClients).toHaveBeenCalledTimes(2));
+  });
+
+  it("снятая галочка не уходит ни в группу, ни в файл; без галочек кнопки не нажимаются", async () => {
+    const { api, panel } = await open();
+    const box = await panel.findByRole("checkbox", { name: /Просьба sitemap/ });
+    fireEvent.click(box);
+    fireEvent.click(panel.getByRole("button", { name: "Скачать PDF" }));
+    await waitFor(() => expect(api.clientAsksPdf).toHaveBeenCalledWith("1", ["slow"], "v1"));
+    const send = panel.getByRole("button", { name: /^Отправить в группу/ }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(panel.getByRole("checkbox", { name: /Просьба slow/ }));
+    expect(send.disabled).toBe(true);
+    expect((panel.getByRole("button", { name: "Скачать PDF" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(panel.getByRole("checkbox", { name: /Просьба slow/ }));
+    fireEvent.click(send);
+    await waitFor(() => expect(api.sendClientAsks).toHaveBeenCalledWith("1", "g1", ["slow"], "v1"));
+  });
+
+  it("неизвестный исход не выдан за отправку, отказ сказан словами", async () => {
+    const send = vi.fn().mockResolvedValueOnce({ result: "unknown" }).mockRejectedValueOnce(new ApiRequestError("already_sent", 409));
+    const { panel } = await open({}, { sendClientAsks: send });
+    const button = await panel.findByRole("button", { name: /^Отправить в группу/ });
+    fireEvent.click(button);
+    expect(await panel.findByText(/Отправка не подтверждена/)).toBeTruthy();
+    expect(panel.queryByText(/^Отправлено/)).toBeNull();
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    expect((await panel.findByRole("alert")).textContent).toContain("меньше суток назад");
+  });
+
+  it("отправленное недавно заранее не отмечено и второй раз не уходит", async () => {
+    const { api, panel } = await open({ items: [ask("sitemap", { sent_at: "2026-12-27T10:00:00Z", confirmed: false, recent: true }), ask("ssl")] });
+    expect((await panel.findByRole("checkbox", { name: /Просьба sitemap/ }) as HTMLInputElement).checked).toBe(false);
+    expect(panel.getByText(/отправка не подтверждена, 27.12.2026/)).toBeTruthy();
+    fireEvent.click(panel.getByRole("button", { name: /^Отправить в группу/ }));
+    await waitFor(() => expect(api.sendClientAsks).toHaveBeenCalledWith("1", "g1", ["ssl"], "v1"));
+  });
+
+  it("связь оборвалась на отправке: не «повторите», а «посмотрите в группе»", async () => {
+    const { api, panel } = await open({}, { sendClientAsks: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    fireEvent.click(await panel.findByRole("button", { name: /^Отправить в группу/ }));
+    expect(await panel.findByText(/Посмотрите в группе «Клиент и мы»/)).toBeTruthy();
+    expect(panel.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(api.getClientAsks).toHaveBeenCalledTimes(2));
+  });
+
+  it("список изменился: показан новый текст, сам не ушел", async () => {
+    const get = vi.fn().mockResolvedValueOnce(asks()).mockResolvedValue(asks({ version: "v2", items: [ask("robots")] }));
+    const { panel } = await open({}, { getClientAsks: get, sendClientAsks: vi.fn().mockRejectedValue(new ApiRequestError("asks_changed", 409)) });
+    fireEvent.click(await panel.findByRole("button", { name: /^Отправить в группу/ }));
+    expect(await panel.findByText("Шаг robots")).toBeTruthy();
+    expect(panel.getByRole("alert").textContent).toContain("список изменился");
+  });
+
+  it("нет группы: зовет подключить; не владельцу только файл и текст", async () => {
+    const first = await open({ groups: [{ ...group, state: "stopped" }] });
+    expect(await first.panel.findByRole("button", { name: "Подключить группу клиента" })).toBeTruthy();
+    expect(first.panel.queryByRole("button", { name: /^Отправить в группу/ })).toBeNull();
+    expect(first.panel.getByText(/бот не может писать/)).toBeTruthy();
+    cleanup();
+    const second = await open({ can_send: false, groups: [] });
+    expect(await second.panel.findByText(/Отправляет тот, кто ведет сайт/)).toBeTruthy();
+    expect(second.panel.queryByRole("button", { name: /группу/ })).toBeNull();
+    expect(second.panel.getByRole("button", { name: "Скачать PDF" })).toBeTruthy();
+  });
+
+  it("просить не о чем: в строке ничего, в «Еще» честный ответ", async () => {
+    mount({ listClients: vi.fn().mockResolvedValue(list([item("1", { asks: [] })])), getClientAsks: vi.fn().mockResolvedValueOnce(asks({ items: [], nothing: "ok" })).mockResolvedValue(asks({ items: [], nothing: "no_data" })) });
+    fireEvent.click(await screen.findByRole("button", { name: /^Еще/ }));
+    expect(screen.queryByRole("button", { name: /^Отправить клиенту/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Что отправить клиенту/ }));
+    expect(await screen.findByText(/просить клиента не о чем/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Что отправить клиенту/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Что отправить клиенту/ }));
+    expect(await screen.findByText(/Свежей проверки сайта Яндексом пока нет/)).toBeTruthy();
+  });
+
+  it("текст для копирования повторяет показанное без снятых просьб, вечер считается по Москве", () => {
+    const d = asks() as Parameters<typeof asksText>[0];
+    expect(asksText(d, [d.items[1]])).toBe("Нужна помощь\nСами не можем:\n\nПросьба slow\nЗачем slow\n1. Шаг slow\nТекст для пересылки:\nПерешлите это\n\nОтветьте здесь");
+    expect(["05:59", "06:00", "16:59", "17:00"].map((t) => lateInMoscow(new Date(`2026-12-28T${t}:00Z`)))).toEqual([true, false, false, true]);
+  });
 });

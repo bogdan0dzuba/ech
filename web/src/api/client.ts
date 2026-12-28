@@ -258,6 +258,7 @@ import {
   type NotifyKind,
   type NotifyOverview,
   type AdminClientStall,
+  type ClientAsks,
   type ClientsView,
   type TestTag,
   type MailNotify,
@@ -1214,6 +1215,20 @@ function normalizeStalls(raw: unknown): AdminClientStall[] {
   });
 }
 
+export function normalizeClientAsks(raw: unknown): ClientAsks {
+  const o = asObj(raw);
+  return {
+    head: str(o.head), intro: str(o.intro), outro: str(o.outro), version: str(o.version), can_send: o.can_send === true, bot: o.bot === true,
+    items: (Array.isArray(o.items) ? o.items : []).map(asObj).filter((a) => str(a.code) && str(a.title)).map((a) => ({
+      code: str(a.code), title: str(a.title), why: str(a.why), steps: stringList(a.steps), forward: strOrNull(a.forward), sent_at: strOrNull(a.sent_at), confirmed: a.confirmed === true, recent: a.recent === true,
+    })),
+    nothing: o.nothing === "ok" || o.nothing === "held" ? o.nothing : "no_data",
+    groups: (Array.isArray(o.groups) ? o.groups : []).map(asObj).map((g) => ({
+      id: reqId(g.id), title: strOrNull(g.title), state: g.state === "active" || g.state === "paused" || g.state === "stopped" ? g.state : "blocked",
+    })),
+  };
+}
+
 function normalizeAdminClient(x: unknown): AdminClient {
   const o = asObj(x);
   const YA = ["connected", "action_required", "revoked"];
@@ -1252,6 +1267,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
     duplicates: Array.isArray(o.duplicates) ? o.duplicates.filter((d): d is string => typeof d === "string" && d !== "") : [],
     summary: o.summary ? normalizeSites({ sites: [o.summary] })[0] ?? null : null,
     stalls: normalizeStalls(o.stalls),
+    asks: Array.isArray(o.asks) ? o.asks.map(asObj).filter((a) => str(a.code) && str(a.title)).map((a) => ({ code: str(a.code), title: str(a.title) })) : o.asks === null ? null : [],
     site_off: normalizeSiteOff(o.site_off),
     publishing_paused: o.publishing_paused
       ? {
@@ -4878,6 +4894,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     activateDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/activate`, body),
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
+    getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
+    clientAsksPdf: async (id, codes, version) => (await raw("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks.pdf?${new URLSearchParams([["version", version], ...codes.map((c) => ["codes", c])])}`, undefined, undefined, "application/pdf, application/json")).blob(),
+    sendClientAsks: async (id, chatId, codes, version) => ({
+      result: asObj(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/asks/telegram`, { chat_id: chatId, codes, version })).result === "sent" ? "sent" : "unknown",
+    }),
     findClientBySite: (site) => must("GET", `/api/admin/client-add/exists?site=${encodeURIComponent(site)}`),
     getClientForm: (sale) => must("GET", `/api/admin/client-add${sale ? `?sale=${encodeURIComponent(sale)}` : ""}`),
     addClient: (input) => must("POST", "/api/admin/client-add", input),

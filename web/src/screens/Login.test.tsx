@@ -186,7 +186,7 @@ describe("экран входа", () => {
     expect(screen.queryByRole("button", { name: "Получить код" })).toBeNull();
     expect(screen.queryByText("или по почте")).toBeNull();
     expect(screen.getByRole("button", { name: "Войти через Яндекс ID" })).toBeTruthy();
-    expect(screen.getByText(/Через Яндекс мы просим логин, имя и права/).textContent).not.toContain("По почте");
+    expect(screen.getByText(/Через Яндекс мы просим логин, имя и доступ/).textContent).not.toContain("По почте");
   });
 
   it("ошибка сети при запросе способов: только Яндекс", async () => {

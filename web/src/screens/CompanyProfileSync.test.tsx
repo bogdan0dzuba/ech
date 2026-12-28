@@ -803,3 +803,78 @@ describe("split422: какая правка виновата в отказе 422
     expect(r.fix.length + r.drop.length).toBe(0);
   });
 });
+
+describe("напечатанное без «Добавить» не теряется (№1778)", () => {
+  const noRegions = (s: CompanyProfileState): CompanyProfileState => ({
+    ...s, required_missing: ["regions"], fields: s.fields.map((f) => (f.id === "regions" ? { ...f, items: [] } : f)),
+  });
+  const regions = (s: CompanyProfileState) => s.fields.find((f) => f.id === "regions")!.items.map((i) => i.text);
+  const block = () => screen.getByRole("heading", { name: "Регионы работы" }).closest(".cp-field") as HTMLElement;
+  async function typeRegion(text: string) {
+    await screen.findByRole("heading", { name: "Регионы работы" }, SLOW);
+    await userEvent.click(within(block()).getByRole("button", { name: "Дополнить" }));
+    fireEvent.change(within(block()).getByRole("textbox"), { target: { value: text } });
+  }
+
+  it("подтверждение забирает напечатанное, обязательное поле больше не просят", async () => {
+    const srv = await fakeServer("ready", noRegions);
+    mount(srv.api);
+    await screen.findByText(/Не заполнено обязательное: Регионы работы/, undefined, SLOW);
+    await typeRegion("  Тверь ");
+    expect(screen.queryByText(/Не заполнено обязательное/)).toBeNull();
+    const own = screen.getAllByRole("button", { name: "Свой вариант" }).at(-1)!;
+    const question = own.closest("fieldset") as HTMLElement;
+    await userEvent.click(own);
+    fireEvent.change(within(question).getByRole("textbox"), { target: { value: "Свой ответ" } });
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить изменения" }));
+    await waitFor(() => expect(srv.log.filter((l) => l.op === "confirm")).toHaveLength(1), SLOW);
+    expect(regions(srv.state)).toEqual(["Тверь"]);
+    expect(srv.state.questions.some((q) => q.own === "Свой ответ")).toBe(true);
+    await waitFor(() => expect(within(block()).queryByRole("textbox")).toBeNull());
+    expect(within(block()).getByText("Тверь")).toBeTruthy();
+    expect(srv.patches()).toHaveLength(0); // одним запросом с подтверждением и без повтора
+  }, 20000);
+
+  it("уход с экрана сохраняет напечатанное, перезагрузка переспрашивает, «Отмена» и пробелы ничего не пишут", async () => {
+    const srv = await fakeServer("ready", noRegions);
+    const view = mount(srv.api);
+    const asks = () => {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    await typeRegion("   ");
+    expect(asks()).toBe(false);
+    expect(within(block()).getByRole("button", { name: "Добавить" })).toHaveProperty("disabled", true);
+    fireEvent.change(within(block()).getByRole("textbox"), { target: { value: "Псков" } });
+    expect(asks()).toBe(true);
+    await userEvent.click(within(block()).getByRole("button", { name: "Отмена" }));
+    expect(asks()).toBe(false);
+    await typeRegion("Тула");
+    view.unmount();
+    await waitFor(() => expect(regions(srv.state)).toEqual(["Тула"]), SLOW);
+  }, 20000);
+
+  it("отказ подтверждения: напечатанное остается на экране строкой", async () => {
+    const srv = await fakeServer("ready", noRegions);
+    srv.setConfirm(async () => { throw new ApiRequestError("service_hold", 409); });
+    mount(srv.api);
+    await typeRegion("Тверь");
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить изменения" }));
+    await screen.findByText(/Работа по проекту приостановлена/, undefined, SLOW);
+    expect(within(block()).getByText("Тверь")).toBeTruthy();
+  }, 20000);
+
+  it("«Дополнить позже» и смена проекта дописывают напечатанное (flushAll)", async () => {
+    const empty = (s: CompanyProfileState): CompanyProfileState => ({ ...s, fields: s.fields.map((f) => (f.id === "company" ? { ...f, items: [] } : f)) });
+    const srv = await fakeServer("ready", empty);
+    const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={srv.api}>{children}</ApiProvider>;
+    const { result } = renderHook(() => useCompanyDraft({ canWrite: true }), { wrapper });
+    await waitFor(() => expect(result.current.load.status).toBe("ready"), SLOW);
+    act(() => result.current.type("company|x", { op: "add", field: "company", item_id: "n1", value: "Свое описание" }));
+    expect(result.current.dirty()).toBe(true);
+    await act(async () => { await result.current.flushAll(); });
+    expect(srv.state.fields.find((f) => f.id === "company")!.items.map((i) => i.text)).toEqual(["Свое описание"]);
+    expect(result.current.typed).toEqual({});
+  }, 20000);
+});

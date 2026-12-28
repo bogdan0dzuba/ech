@@ -25,6 +25,7 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import delete, func, select, tuple_, update
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -43,6 +44,7 @@ from echo_api.models import (
     CompanyProfileFact,
     CompanyProfileRun,
     Site,
+    SitePlan,
     now,
 )
 from echo_api.yandex_api import host_of
@@ -141,10 +143,10 @@ def needs_run(db: Session, client_id, site: Site | None) -> bool:
     return _rules_grew(db, client_id, run)
 
 
-def _rules_grew(db: Session, client_id, run: CompanyProfileRun) -> bool:
+def _rules_grew(db: Session, client_id, run: CompanyProfileRun | None) -> bool:
     """Прежние правила не нашли на сайте обязательное, а с тех пор вышли новые: один повтор на версию правил. Готовый
     или уже подтвержденный человеком черновик ради новой версии не пересобираем (решение 1184, п. 1)."""
-    if run.status not in FINISHED_OK or run.extractor_version >= _extractor_version():
+    if run is None or run.status not in FINISHED_OK or run.extractor_version >= _extractor_version():
         return False
     draft = db.get(CompanyProfileDraft, client_id)
     if draft is None or draft.host != run.host or draft.confirmed_at is not None:
@@ -176,10 +178,13 @@ def draft_states(db: Session, sites: list[Site]) -> dict:
     runs = {r.client_id: r for r in db.scalars(
         select(CompanyProfileRun).where(tuple_(CompanyProfileRun.client_id, CompanyProfileRun.host)
                                         .in_(list(hosts.items())))
-        .distinct(CompanyProfileRun.client_id)
+        .ext(distinct_on(CompanyProfileRun.client_id))
         .order_by(CompanyProfileRun.client_id, CompanyProfileRun.started_at.desc(), CompanyProfileRun.id.desc()))}
-    starting = _start_themselves(db, [cid for cid in hosts if cid not in runs])
-    return {cid: _draft_view(drafts.get(cid), host, _effective_status(runs.get(cid)), cid in starting)
+    new = [s for s in sites if s.client_id in hosts and s.client_id not in runs]
+    closed = _closed(db, new)
+    starting = _start_themselves(db, [s.client_id for s in new if s.client_id not in closed])
+    return {cid: _draft_view(drafts.get(cid), host,
+                             "unavailable" if cid in closed else _effective_status(runs.get(cid)), cid in starting)
             for cid, host in hosts.items()}
 
 
@@ -196,10 +201,25 @@ def _draft_view(draft: CompanyProfileDraft | None, host: str, status: str, start
     return {"state": "unread" if status == "unavailable" else "none", "missing": missing}
 
 
+def _closed(db: Session, sites: list[Site]) -> set:
+    """Чья проверка сайта закончилась «нет данных», а изучения еще не было: сведения пойдут за проверкой, когда сайт
+    откроется (решение 1518). До того «собираем» было бы неправдой."""
+    from echo_api import site_plan_service as plan_svc  # он сам импортирует этот модуль
+
+    urls = {s.client_id: s.url for s in sites}
+    if not urls:
+        return set()
+    return {row.client_id for row in db.scalars(select(SitePlan).where(SitePlan.client_id.in_(list(urls))))
+            if row.site_url == urls[row.client_id]
+            and plan_svc.failed_result(plan_svc.own_result(row.result, row.site_url))}
+
+
 def _start_themselves(db: Session, ids: list) -> set:
     """Чей сайт сервер начнет изучать сам: иначе «собираем» обещало бы то, чего не будет. Те же условия, что у досылки:
     она включена, проект не остановлен, проверка сайта ему разрешена."""
-    if not ids or not config.get_settings().site_auto_plan:
+    from echo_api import site_plan_service as plan_svc
+
+    if not ids or not plan_svc.sweep_enabled(config.get_settings()):
         return set()
     held = set(db.scalars(select(Client.id).where(Client.id.in_(ids), service_hold.hold_clause())))
     return {cid for cid in ids if cid not in held
@@ -401,7 +421,10 @@ def merge_facts(db: Session, client_id, run: CompanyProfileRun, facts: list, pat
         return
     proposal_fields = cd.confirmed_fields(draft.data, draft.confirmed_at is not None)
     if len(proposal_fields) < len(cd.PROFILE_FIELDS):
-        data, changed = cd.overlay(draft.data, facts, draft.version + 1, skip_fields=proposal_fields)
+        skip = set(proposal_fields)
+        if run.trigger != "refresh":  # повтор сервера, а не человека: прочитал меньше прежнего, собранное не стираем
+            skip |= set(cd.PROFILE_FIELDS) - {f["field"] for f in facts}
+        data, changed = cd.overlay(draft.data, facts, draft.version + 1, skip_fields=skip)
         if changed:
             data["origin"] = origin or data.get("origin", "")
             draft.data, draft.version, draft.updated_at = data, draft.version + 1, now()

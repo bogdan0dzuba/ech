@@ -720,7 +720,9 @@ def _service_cards(page: Page):
     level = None  # захват хранит h1-h3 (page_capture), поэтому карточки это h3 под разделом h2
     for ln in page.headings():
         if level is not None and ln.level > level:
-            if _is_service_heading(ln.text):
+            if data.NOT_SERVICE_PAGE.search(_low(ln.text)):
+                level = None  # «Этапы работы», «Отзывы»: дальше уже не услуги, хотя уровень заголовка тот же
+            elif _is_service_heading(ln.text):
                 yield ln
             continue
         level = ln.level if ln.level > 1 and _service_section(ln.text) else None
@@ -935,7 +937,7 @@ def regions_in(text: str) -> list[str]:
 def city_marked(text: str) -> list[str]:
     """Город с пометкой «г.» или «город»: неоднозначные имена («г. Киров», «г. Владимир») здесь уже не слово и не
     фамилия. Без пометки они по-прежнему не берутся."""
-    return [data.AMBIGUOUS_CITY[_low(m.group(1))] for m in data.MARKED_CITY.finditer(text)]
+    return [data.AMBIGUOUS_CITY[_low(m.group(1)).replace("ё", "е")] for m in data.MARKED_CITY.finditer(text)]
 
 
 def _rule_regions(pages: list[Page], home: Page | None, out: Facts):

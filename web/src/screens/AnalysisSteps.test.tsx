@@ -45,11 +45,11 @@ describe("тексты этапов анализа", () => {
 
   it("ссылка только у шага клиента", () => {
     expect(stageLink(stage({ state: "action", reason: "no_site" }))?.to).toBe("/connect?step=site");
-    expect(stageLink(stage({ key: "company", state: "action", reason: "brief_empty" }))?.to).toBe("/settings");
+    expect(stageLink(stage({ key: "company", state: "action", reason: "brief_empty" }))?.to).toBe("/brief");
     for (const reason of ["company_draft_ready", "company_draft_gaps"]) {
       expect(stageLink(stage({ key: "company", state: "action", reason }))).toEqual({ to: "/brief", label: "Проверить" });
     }
-    expect(stageLink(stage({ key: "company", state: "action", reason: "company_draft_unread" }))?.to).toBe("/settings");
+    expect(stageLink(stage({ key: "company", state: "action", reason: "company_draft_unread" }))?.to).toBe("/brief");
     expect(stageLink(stage({ key: "directions", state: "action", reason: "strategy_not_built" }))?.to).toBe("/strategy");
     expect(stageLink(stage({ key: "directions", state: "waiting", reason: "topic_set_missing" }))).toBeNull();
   });
@@ -91,7 +91,7 @@ describe("блок «Что Echo AI уже изучил»", () => {
     );
     await waitFor(() => expect(screen.getByText("Информация о компании.")).toBeTruthy());
     expect(document.querySelectorAll("[data-stage]").length).toBe(ANALYSIS_KEYS.length);
-    expect(screen.getByText("Анкета").getAttribute("href")).toBe("/settings");
+    expect(screen.getByText("Анкета").getAttribute("href")).toBe("/brief");
     expect(screen.getByText(/rival\.ru/).textContent).toContain("не проверенные конкуренты");
   });
 
@@ -217,7 +217,7 @@ describe("этапы во время «Настройки сайта» (№1206,
     await waitFor(() => expect(row("sources")?.textContent).toContain(REASON_TEXT.sources_partial));
     cleanup();
     const api = show(meOf({}), Promise.resolve(setupOf()), [stage({ key: "company", state: "action", reason: "brief_empty" })]);
-    await waitFor(() => expect(href("company")).toBe("/settings"));
+    await waitFor(() => expect(href("company")).toBe("/brief"));
     expect(api.getSiteSetup).not.toHaveBeenCalled();
   });
 });

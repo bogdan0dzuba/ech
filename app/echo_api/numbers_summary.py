@@ -417,7 +417,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     goals.update(_pages_flags(db, client.id, site, rows.get("goals")))
     out["days"] = _days(db, client.id)
     out["fresh"] = _fresh(db, client.id)
-    out["analysis"] = _analysis(db, client.id)
+    out["analysis"] = _analysis(db, client.id, client.internal)
     out["cycle"] = _cycle(db, client)
     out["auto"] = _auto(db, client)
     out["brief"] = _brief(db, client.id)
@@ -428,11 +428,13 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     return out
 
 
-def _analysis(db: Session, client_id) -> list[tuple[str, str, str]]:
-    """Этапы анализа бизнеса и сайта (решение 958): [(этап, состояние, причина)] только кодами, без чисел и адресов."""
+def _analysis(db: Session, client_id, internal: bool) -> list[tuple[str, str, str]]:
+    """Этапы анализа бизнеса и сайта (решение 958): [(этап, состояние, причина)] только кодами, без чисел и адресов.
+    Как и у `cycle`, у внешнего клиента без проверки оплаты: журнал публичный (Issue 1380)."""
     try:
         auto = os.getenv("ECHO_SITE_AUTO_PLAN", "on").strip().lower() != "off"
-        one = client_analysis.stages(db, [client_id], auto)[client_id]
+        with nullcontext() if internal else work_access.unchecked():
+            one = client_analysis.stages(db, [client_id], auto)[client_id]
     except Exception:  # noqa: BLE001 - строка анализа необязательна: остальная сводка клиента важнее
         db.rollback()
         return []

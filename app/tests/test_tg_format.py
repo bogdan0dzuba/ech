@@ -122,6 +122,11 @@ def test_digest_age_words(hours, words):
     ("published", "team", "baseline_unsealed", "Зафиксировать исходный срез сайта"),
     ("published", "team", "approved_no_publication", "Проверить, почему статья не встала в очередь"),
     ("published", "team", "nothing_approved", "Подготовить статью к согласованию"),
+    ("company", "client", "none", "Заполнить анкету о компании"),
+    ("company", "team", "draft_ready", "Подтвердить сведения о компании"),
+    ("company", "client", "draft_gaps", "Дополнить и подтвердить сведения о компании"),
+    ("company", "system", "draft_pending", "Дождаться, пока соберутся сведения о компании с сайта"),
+    ("company", "team", "draft_unread", "Заполнить сведения о компании: сайт не открылся"),
     ("plan", "client", "not_approved", "Согласовать план месяца"),
     ("plan", "system", "not_approved", "Собрать план месяца"),
     ("progress_failed", "team", "progress_failed", "Починить расчет хода работы")])

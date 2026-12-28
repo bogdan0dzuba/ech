@@ -8,7 +8,7 @@ import pytest
 from helpers import sign_in
 from sqlalchemy import event, select
 from test_company_draft import FACTS
-from test_company_profile import MAIN, H, brief_data, cid_of, confirm, get, owner, tools  # noqa: F401 - фикстуры
+from test_company_profile import MAIN, H, brief_data, confirm, get, owner, tools  # noqa: F401 - фикстуры
 from test_site_plan_api import FakeTools, expire, save_site
 from test_sites_overview import join, make
 
@@ -65,7 +65,8 @@ def test_section_headings(head):
 
 
 @pytest.mark.parametrize("head", [
-    "Услуги партнеров", "Наши преимущества", "Какие услуги вам нужны?", "Услуги нужны срочно?"])
+    "Услуги партнеров", "Что мы предлагаем", "Мы предлагаем", "Наши услуги выбирают", "Услуги для кого",
+    "Наши преимущества", "Какие услуги вам нужны?", "Услуги нужны срочно?"])
 def test_other_sections_give_no_services(head):
     assert extract({"/": "<h1>Ателье</h1><h2>%s</h2><h3>Пошив штор</h3>" % head})["services"] == []
 
@@ -82,6 +83,20 @@ def test_menu_pages_are_only_suggested_and_only_without_other_signs():
     assert extract(MENU, nav=NAV)["services"] == [("Пошив штор", "suggested", "menu_page")]
     both = {**MENU, "/": CARDS["/"]}
     assert {r for _, _, r in extract(both, nav=NAV)["services"]} == {"service_cards"}
+
+
+def test_cards_end_at_service_heading_of_the_same_level():
+    """Конструкторы ставят всем блокам один уровень: после «Этапы работы» идут не услуги."""
+    for stop in ("Наша команда", "Этапы работы", "Отзывы клиентов", "Оставьте заявку", "Почему мы", "Полезные статьи"):
+        body = "<h1>Ателье</h1><h2>Наши услуги</h2><h3>Пошив штор</h3><h3>%s</h3><h3>Раскрой кожи</h3>" % stop
+        assert [v for v, _, _ in extract({"/": body})["services"]] == ["Пошив штор"], stop
+
+
+@pytest.mark.parametrize("name", ["Франшиза", "Калькулятор", "Оптовикам", "Наши специалисты", "Обмен и возврат",
+                                  "Условия работы", "Бренды", "Договор", "Фотографии"])
+def test_menu_service_pages_are_not_suggested(name):
+    nav = '<li><a href="/x/">%s</a></li>' % name
+    assert extract({"/": "<h1>Ателье</h1>", "/x/": "<h1>%s</h1>" % name}, nav=nav)["services"] == []
 
 
 def test_menu_suggestion_needs_top_level_page_linked_from_menu():
@@ -117,7 +132,9 @@ def test_marked_city_becomes_region_once():
 @pytest.mark.parametrize("text,cities", [
     ("г. Киров, ул. Мира, 3", ["Киров"]), ("Работаем в г. Кирове", ["Киров"]), ("город Орел", ["Орел"]),
     ("г.Клин", ["Клин"]), ("В 2010 г. Владимир открыл цех", []), ("г. Владимир Петров", []), ("Владимир", []),
-    ("Пригород Клин", []),
+    ("Пригород Клин", []), ("г. Орёл", ["Орел"]), ("г. Королёв", ["Королев"]), ("Г. Киров", ["Киров"]),
+    ("г. Киров Кировская область", ["Киров"]), ("2010-2015 г.г. Владимир", []), ("город Октябрьский район", []),
+    ("г. Владимир Петровский", []),
 ])
 def test_marked_city(text, cities):
     assert company_extract.city_marked(text) == cities
@@ -176,6 +193,15 @@ def test_staff_project_draft_waits_for_staff(owner, db):  # noqa: F811
     assert (step_of(db, cid)["code"], step_of(db, cid)["who"]) == ("draft_pending", "system")  # собирает сервер
 
 
+def test_typed_region_sent_with_confirm_reaches_brief(owner, db):  # noqa: F811
+    """Напечатанное без «Добавить» кабинет шлет операцией вместе с подтверждением (№1778)."""
+    drop_field(db, "regions")
+    v = get(owner)["version"]
+    assert confirm(owner, v, v, seen=MAIN, ops=[
+        {"op": "add", "field": "regions", "item_id": "n1", "value": "Тверь"}]).status_code == 200
+    assert "Тверь" in brief_data(db)["regions"]
+
+
 # ---------------------------------------------------------------- состояния черновика
 
 def drop_field(db, field):
@@ -232,9 +258,21 @@ def test_states_without_draft(owner, db, monkeypatch):  # noqa: F811
     db.delete(run)
     db.commit()
     assert cps.draft_state(db, cid)["state"] == "pending"  # досылка возьмет сама
-    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")
-    assert cps.draft_state(db, cid)["state"] == "none"
-    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    for flag in ("ECHO_SITE_AUTO_PLAN", "ECHO_SITE_PLAN_SWEEP"):
+        monkeypatch.setenv(flag, "off")
+        assert cps.draft_state(db, cid)["state"] == "none"
+        monkeypatch.setenv(flag, "on")
+    plan = db.scalar(select(SitePlan))
+    good, plan.result = plan.result, {"status": "no_data", "site_url": plan.site_url, "reason": "Сайт недоступен"}
+    db.commit()
+    assert not svc.waiting(db, cid, db.scalar(select(Site)))
+    assert cps.draft_state(db, cid)["state"] == "unread"  # сайт не открылся, изучение за ним еще не пойдет
+    plan.site_url = "https://old.example"
+    plan.result = {**plan.result, "site_url": plan.site_url}
+    db.commit()
+    assert cps.draft_state(db, cid)["state"] == "pending"  # не открылся прежний адрес, а новый проверят
+    plan.result, plan.site_url = good, db.scalar(select(Site)).url
+    db.commit()
     monkeypatch.setattr(cps.work_access, "enforcing", lambda: True)  # тариф не оплачен: проверка сайта не разрешена
     assert cps.draft_state(db, cid)["state"] == "none"
     monkeypatch.setenv("ECHO_COMPANY_PROFILE", "off")
@@ -339,6 +377,22 @@ def test_new_rules_rerun_incomplete_draft_once(owner, db, tools):  # noqa: F811
     assert not cps.needs_run(db, cid, site)  # черновик не этого запуска: по нему не судим
 
 
+def test_automatic_rerun_does_not_wipe_what_was_read(owner, db, tools):  # noqa: F811
+    """Повтор сервера прочитал меньше (заглушка вместо сайта): собранное остается. Кнопка человека заменяет."""
+    cid = cid_uuid(db)
+    older(db)
+    drop_field(db, "regions")
+    tools.facts = [f for f in FACTS if f["field"] == "company"]
+    expire(db)
+    svc.sweep_once(tools=tools, runner=svc.InlineRunner())
+    db.expire_all()
+    assert tools.profile_calls == 2 and cps.draft_state(db, cid) == {"state": "gaps", "missing": ["regions"]}
+    expire(db)
+    assert owner.post("/api/company-profile/refresh", headers=H).status_code in (200, 202)
+    db.expire_all()
+    assert cps.draft_state(db, cid)["missing"] == ["services", "regions"]
+
+
 def test_new_rules_do_not_touch_confirmed_draft(owner, db):  # noqa: F811
     older(db, confirmed_at=now())
     drop_field(db, "regions")
@@ -382,6 +436,8 @@ def test_numbers_line_without_profile_and_does_not_reveal_payment(owner, db, mon
     db.commit()
     monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
     assert cps.draft_state(db, cid)["state"] == "none"  # не оплачено: сотруднику правда
+    analysis = [ln for ln in numbers_summary.render(numbers_summary.collect(db), now()) if "company=" in ln]
+    assert analysis and "running" in analysis[0] and "company_draft_pending" in analysis[0]
     assert "draft=pending " in company_line(db)  # публичный журнал не различает оплату (Issue 1380)
     monkeypatch.setenv("ECHO_COMPANY_PROFILE", "off")
     assert company_line(db) == ("  company: draft=- missing=- run=not_started/- pages=- facts=- rules=0 opened=no "
@@ -401,4 +457,4 @@ def test_old_brief_still_wins(owner, db):  # noqa: F811
     cid = cid_uuid(db)
     db.add(Brief(client_id=cid, data=dict.fromkeys(cd.REQUIRED, "Окна")))
     db.commit()
-    assert step_of(db, cid)["code"] == "not_approved" and cid_of(owner) == str(cid) and H
+    assert step_of(db, cid)["code"] == "not_approved"

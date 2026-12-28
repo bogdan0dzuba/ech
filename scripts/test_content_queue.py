@@ -1362,6 +1362,7 @@ class Research(Base):
         item = self.one(self.run_queue([self.CLAIM]))
         self.assertEqual((item["action"], item["code"], item["branch"]), ("cleanup", "abandoned", self.CLAIM))
         self.assertEqual(self.action([self.CLAIM], skip=(self.CLAIM,)), ("articles", None))
+        self.assertEqual(self.action([self.CLAIM], cleanup=False), ("articles", None))  # удаление не прошло: второй счет
         self.git("update-ref", "-d", "refs/remotes/origin/" + self.CLAIM)
         failed = f"rejected/topics/kuhni/{self.stamp(1)}-research-2023-11-16"
         self.work_branch(failed, files)
@@ -1417,25 +1418,57 @@ class Research(Base):
         self.commit()
         self.assertEqual(cq.rank(self.one(self.run_queue())), cq.ORDER["articles"])
 
+    def test_client_that_needs_a_human_keeps_its_mark(self):
+        self.client()
+        self.article()
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.work_branch(f"rejected/gen/kuhni/{self.stamp(n + 1)}-x", {"content/kuhni/2023-11/01-kuhnya-razmery.md": ARTICLE})
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], res["stuck"]), (None, ["kuhni"]))
+
+    def test_started_work_and_missing_input_come_first(self):
+        self.client()
+        self.client("dveri", pages=False)
+        self.article()
+        self.commit()
+        self.branch("gen/kuhni/2023-11-16-1")
+        res = self.run_queue()
+        self.assertEqual([(i["action"], i["reason"]) for i in res["clients"]], [(None, "no_input"), (None, "in_progress")])
+
+    def test_hard_topics_stay_listed(self):
+        self.client()
+        self.article()
+        self.commit()
+        with patch.object(cq, "hard_topics", return_value=["kuhnya-zamer"]):
+            res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], res["hard_topics"]), ("research", ["kuhni"]))
+
     def test_new_research_brings_the_next_topic_set(self):
         sha = self.client()
         self.plan("kuhni", [ROW])
         self.put("content/kuhni/2023-11/01-kuhnya-razmery.md", ARTICLE)
+        old, free = self.days_ago(29), [f"тема номер {n} кухни" for n in range(30)]
+        self.topics("kuhni", sha, name=old, queries=free)
         self.commit()
-        self.topics("kuhni", sha, name=self.days_ago(29), queries=[f"тема номер {n} кухни" for n in range(30)])
-        self.research(self.days_ago(1))
+        self.assertEqual(cq.need_next_set(self.repo, self.repo / "content/kuhni", sha, self.now), False)
+        self.research(self.days_ago(12), angles=0)
         self.commit()
-        with patch.object(cq, "last_commit_time", return_value=self.now):  # план свежий, темы в запасе есть
-            self.assertEqual(self.action(), ("topics", None))
-            self.research(self.days_ago(1), angles=0)
-            self.assertEqual(self.action(), (None, "plan_done"))
-            self.research(self.days_ago(1))
-            self.topics("kuhni", sha, name=self.days_ago(27), queries=[f"тема номер {n} кухни" for n in range(30)])
-            self.assertEqual(self.action(), (None, "plan_done"))
-            (self.repo / f"content/kuhni/topics/{self.days_ago(27)}.json").unlink()
-            (self.repo / f"content/kuhni/research/{self.days_ago(1)[:7]}.json").unlink()
-            self.research(self.days_ago(29))  # набор уже собран с этим разбором
-            self.assertEqual(self.action(), (None, "plan_done"))
+        self.assertEqual(self.action(), (None, "plan_done"))  # ничего не нашли: повода для набора нет
+        self.research(self.days_ago(12))
+        self.commit()
+        self.assertEqual(self.action(), ("topics", None))
+        (self.repo / f"content/kuhni/topics/{old}.json").unlink()
+        self.topics("kuhni", sha, name=self.days_ago(27), queries=free)
+        self.assertEqual(self.action(), (None, "plan_done"))  # набору меньше 28 дней
+        (self.repo / f"content/kuhni/topics/{self.days_ago(27)}.json").unlink()
+        self.topics("kuhni", sha, name=self.days_ago(28), queries=free)
+        self.commit()  # набор пришел после разбора: вопросы в нем уже есть
+        self.assertEqual(self.action(), (None, "plan_done"))
+        self.put("content/kuhni/topics/" + self.days_ago(28) + ".json", (self.repo / f"content/kuhni/topics/{self.days_ago(28)}.json").read_text() + "\n")
+        self.put(f"content/kuhni/research/{self.days_ago(12)[:7]}.json", (self.repo / f"content/kuhni/research/{self.days_ago(12)[:7]}.json").read_text() + "\n")
+        self.commit()  # пришли вместе
+        self.assertEqual(self.action(), (None, "plan_done"))
 
 
 class Contract(unittest.TestCase):

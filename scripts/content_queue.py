@@ -245,8 +245,11 @@ def need_next_set(repo: Path, cdir: Path, brief_sha: str, now: int, only_hard: b
     if day and today - day < dt.timedelta(days=REJECT_DAYS if only_hard and not free else NEXT_SET_DAYS):
         return False
     research = check_research.latest(cdir, today)
-    if day and research and research[1]["angles"] and research[1]["date"] > day.isoformat():
-        return True
+    if research:
+        rel = f"content/{cdir.name}"
+        found = last_commit_time(repo, f"{rel}/{check_research.FOLDER}/{research[0]}.json")
+        if (found or 0) > (last_commit_time(repo, f"{rel}/topics/{day}.json") or 0):
+            return True
     planned = last_commit_time(repo, f"content/{cdir.name}/plan.tsv")
     if day and planned and now - planned >= NEXT_SET_DAYS * 86400:
         return True
@@ -478,16 +481,16 @@ def want_research(repo: Path, cdir: Path, info: dict, now: int) -> bool:
     return now - (last_commit_time(repo, f"content/{cdir.name}/{check_research.FOLDER}") or 0) >= RESEARCH_DAYS * 86400
 
 
-def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = frozenset(), improve: bool = True) -> dict:
-    """improve=False: только статьи и темы (исполнитель scripts/author_cycle.py заголовков, постов и разбора не пишет)."""
-    posts = research = improve
+def base_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset, improve: bool, cleanup: bool) -> dict:
+    """Действие клиента без учета разбора чужих материалов."""
+    posts = improve
     slug = cdir.name
     item = {"slug": slug, "action": None, "branch": None, "reason": None}
     work, rejected = info.get("work", {}), info.get("rejected", {})
     # 1. Ветки работы: сначала то, что разблокирует (снять брошенное, проверить, слить)
     for kind in ("gen", "topics", "improve", "research"):
         act, br, why = branch_action(kind, work.get(kind, []))
-        if kind == "research" and (not act or br in skip):
+        if kind == "research" and (not act or br in skip or not cleanup):
             continue  # чужой разбор идет или не снялся: набор тем и статьи его не ждут
         if act == "cleanup" and br in skip and kind == "improve":
             improve = False  # неснятая ветка заголовков ждет следующего запуска, статьи клиента идут дальше
@@ -531,9 +534,6 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
     if HOLD_MARK in pages.read_text(encoding="utf-8", errors="replace").splitlines()[:1]:
         item["reason"] = "index_hold"  # новое не пишем, начатое выше доводится до конца
         return item
-    if research and want_research(repo, cdir, info, now):  # до набора тем: он берет вопросы из разбора
-        item["action"] = "research"
-        return item
     # 2. Новая работа: предел попыток держит вне очереди клиента, у которого вид работы не получается
     hard = hard_topics(plan["ready"], info) if plan["state"] == "ok" else []
     if plan["state"] == "ok" and plan["pending"]:
@@ -570,6 +570,19 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
     return item
 
 
+def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = frozenset(), improve: bool = True,
+                cleanup: bool = True) -> dict:
+    """improve=False: только статьи и темы (исполнитель scripts/author_cycle.py заголовков, постов и разбора не пишет).
+    cleanup=False: второй счет за запуск, снимать ветки уже пробовали."""
+    item = base_item(repo, cdir, info, now, skip, improve, cleanup)
+    # Разбор идет раньше набора тем и статей: они берут из него вопросы. Начатую работу он не прерывает, а там, где ждут
+    # человека или сервер запретил новое, не нужен. Поле plan есть, только если очередь дошла до выбора новой работы.
+    free = "plan" in item and item["reason"] not in ("stuck", "plan_error", "index_hold")
+    if improve and free and want_research(repo, cdir, info, now):
+        item.update(action="research", reason=None)
+    return item
+
+
 def has_current_set(cdir: Path) -> bool:
     raw = valid_brief(cdir / "brief-public.md")
     return raw is not None and hashlib.sha256(raw).hexdigest() in topic_set_shas(cdir)
@@ -599,7 +612,7 @@ def build(repo: Path, prs: list, now: int | None = None, skip: tuple = (), clean
         if cdir.is_symlink() or not cdir.is_dir() or not ga.CLIENT_RE.fullmatch(cdir.name):
             continue
         info = idx.get(cdir.name, {})
-        item = client_item(repo, cdir, info, now, frozenset(skip))
+        item = client_item(repo, cdir, info, now, frozenset(skip), cleanup=cleanup)
         if item["branch"]:
             item.update(human_marks(repo, cdir, info))
         items.append(item)

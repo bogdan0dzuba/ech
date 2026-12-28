@@ -88,7 +88,7 @@ OpenSEO коммит 90ec204eea64ac7ee6347f01ddd50f3c8edbd246, Echo AI main a408
 
 ## 2. Что есть в Echo AI
 
-Решения (`docs/DECISIONS.md`): 59, 71 (бесплатный аудит, GEO), 96 (план оптимизации, #364 закрыт), 128 (IndexNow), 147 (калитка). Публичная форма аудита выключена (`AUDIT_API` не передается, `docs/SITE-INDEX-READINESS.md`).
+Решения (`docs/DECISIONS.md`): 59, 71 (бесплатный аудит, GEO), 96 (план оптимизации, #364 закрыт), 128 (IndexNow), 147 (калитка). Публичная форма аудита включена решением 1795.
 
 - **E1 Проба** `E:echo_api/site_probe.py`: HTTPS, robots.txt, sitemap, noindex главной, ответ, движок, Метрика, GA4; SSRF-защита с закреплением IP (L227), `is_bot_wall` (L750).
 - **E2 Реестр** `E:echo_api/audit_checks.py` (вес 1-10): `robots` 10 (L61), `https` 7 (L82), `sitemap` 6 (L107), `noindex` 10 (L123), `metrika` 4, `response` 8 (L154; больше 2 переходов), `speed` 5 (L175; больше 3000 мс), `engine` 1; GEO: ИИ-роботы 9 (L223), текст главной (меньше 60 слов) 8 (L243), schema.org 7 (L261), структура h1+h2 5 (L280), контакты 4 (L299). 401/403/429 дают «нет данных» (L161).

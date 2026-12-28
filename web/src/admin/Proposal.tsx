@@ -61,7 +61,7 @@ function errorText(error: unknown) {
       return "Доступно сотрудникам с правом работы с заявками.";
     if (error.code === "not_found") return "Заявка или версия больше недоступна.";
     if (error.code === "proposal_unavailable" || error.code === "not_ready")
-      return "Для предложения нужна готовая проверка и действующая телефонная заявка в работе.";
+      return "Для предложения нужна готовая проверка и действующая заявка в работе.";
     if (error.code === "proposals_disabled") return "Сохранение коммерческих предложений выключено.";
   }
   return "Не удалось выполнить действие. Повторите попытку.";

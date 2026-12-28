@@ -158,6 +158,20 @@ describe("«Продажи»: список и доска", () => {
     }
   });
 
+  it("воронка с сайта: числа и сайты без контакта; пустая говорит об этом", async () => {
+    const site = { days: 28, runs: 14, checked: 9, shown: 8, leads: 3, without: [
+      { domain: "tihij.ru", at: "2026-12-12T09:00:00+03:00", shown: true }, { domain: "zakryt.ru", at: "2026-12-11T09:00:00+03:00", shown: false }] };
+    open({ getSales: vi.fn().mockResolvedValue(index([lead("a")], { site })) });
+    const box = (await screen.findByText(/Диагностика на сайте/)).closest("section")!;
+    expect([...box.querySelectorAll("dt, dd")].map((e) => e.textContent)).toEqual(
+      ["Запустили проверку", "14", "Проверили сайтов", "9", "Увидели отчет", "8", "Оставили контакт", "3"]);
+    expect([...box.querySelectorAll("li")].map((e) => e.textContent)).toEqual(["tihij.ruСегодня", "zakryt.ruВчера, отчета не увидели"]);
+  });
+  it("с сайта никто не проверял: вместо нулей слова", async () => {
+    open({ getSales: vi.fn().mockResolvedValue(index([], { site: { days: 28, runs: 0, checked: 0, shown: 0, leads: 0, without: [] } })) });
+    expect(await screen.findByText("Сайты пока не проверяли.")).toBeTruthy();
+    expect(screen.queryByText("Увидели отчет")).toBeNull();
+  });
   it("истекшую заявку не взять и контакт не показать", async () => {
     open({ getSales: vi.fn().mockResolvedValue(index([lead("a", { status: "new", expires_at: "2000-01-01T00:00:00Z" })])) });
     expect(await screen.findByText("Срок хранения вышел")).toBeTruthy();
@@ -430,6 +444,12 @@ describe("«Продажи»: карточка заявки", () => {
     await waitFor(() => expect(set).toHaveBeenCalledWith("a", "done", leadAt));
     expect(getSale).not.toHaveBeenCalled();
     expect(screen.queryByText("Полный отчет")).toBeNull();
+  });
+
+  it("заявку с Telegram по новому согласию ведут как телефонную", async () => {
+    await openCard({ getSale: vi.fn().mockResolvedValue(detail()) }, lead("a", { contact_kind: "telegram", consent_version: "2026-12-28" }));
+    expect(await screen.findByText("Полный отчет")).toBeTruthy();
+    expect(screen.queryByText(/по прежней форме/)).toBeNull();
   });
 
   it("контакт в карточке: Telegram открывается ссылкой, телефон звонком", async () => {

@@ -9,6 +9,7 @@ import { ConsentCard, eraseText, RevokeCard } from "./LeadConsent";
 import { daysLeft, KIND_LABEL, leadErrorText, nextStatus, STATUS_LABEL } from "./leadsModel";
 import LeadsBoard, { STAGES } from "./LeadsBoard";
 import { saveBlob } from "./ledgerModel";
+import { isWorkable } from "./salesModel";
 
 const BOARD_KEY = "echo.admin.leads.view";
 
@@ -262,7 +263,7 @@ export default function Leads({ siteAudit = false }: { siteAudit?: boolean }) {
     const left = daysLeft(l.expires_at);
     const step = nextStatus(l.status);
     const expired = left !== null && left <= 0;
-    const canDownload = l.contact_kind === "phone" && l.consent_version && !expired &&
+    const canDownload = isWorkable(l) && !expired &&
       (l.status === "in_work" || l.status === "done") && l.report_status === "done";
     const statusButton = step && (
       <button className="btn sm" disabled={!!busy || more || expired} onClick={() => void advance(l)}>
@@ -439,8 +440,8 @@ export default function Leads({ siteAudit = false }: { siteAudit?: boolean }) {
             <h2>Как поступает заявка</h2>
             <ol className="stack small" style={{ margin: 0, paddingLeft: 20 }}>
               <li>Посетитель вводит адрес сайта и видит открытую треть отчета.</li>
-              <li>При включенном сборе он может оставить номер телефона и дать согласие. После этого ему открывается полный отчет, а заявка появляется у менеджера.</li>
-              <li>Возьмите заявку в работу, откройте телефон и позвоните. Уточните сайт и согласуйте, куда отправить полный отчет.</li>
+              <li>При включенном сборе он может оставить телефон или имя в Telegram и дать согласие. После этого ему открывается полный отчет, а заявка появляется у менеджера.</li>
+              <li>Возьмите заявку в работу, откройте контакт и свяжитесь с человеком. Уточните сайт и согласуйте, куда отправить полный отчет.</li>
               <li>Скачайте PDF и отправьте его вручную. Скачивание не меняет статус заявки.</li>
             </ol>
             {!consent.enabled && <Banner kind="info">Сбор выключен. Посетитель видит только открытую часть отчета. Ранее полученные заявки остаются доступны до отзыва или окончания срока хранения.</Banner>}

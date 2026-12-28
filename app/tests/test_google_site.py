@@ -897,3 +897,15 @@ def test_nothing_is_written_after_restore(db, world):
     _run_sql(db, update(GoogleSite).values(next_at=now()))()
     assert google_site.run(client, world) == "stopped"
     assert "add" not in world.log and chosen(db, client) is None
+
+
+def test_setup_task_carries_the_google_code(web, staff, goo, db, monkeypatch):
+    """Issue #1778, п. 6: в задании сотруднику тот же код Google, что у клиента на странице ссылки. На WordPress код
+    ставит плагин, поддержке код не показываем."""
+    seen = {"tag": "<meta google>", "need": "install_code", "channel": "tilda"}
+    monkeypatch.setattr(google_site, "view", lambda *a: seen)
+    values = lambda c=web, h=staff: c.get("/api/site/setup", headers=h).json()["values"]  # noqa: E731
+    assert values()["google_tag"] == "<meta google>"
+    for change in ({"channel": "wordpress"}, {"need": "plugin"}, {"tag": None, "need": None}):
+        seen.update({"tag": "<meta google>", "need": "install_code", "channel": "tilda", **change})
+        assert values()["google_tag"] is None

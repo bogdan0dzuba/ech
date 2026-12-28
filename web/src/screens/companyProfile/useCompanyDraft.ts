@@ -357,10 +357,12 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
           return;
         }
       }
+      // Строку в этой же очереди убрали: новый текст идет после, а не внутрь прежней правки.
+      const after = st.pending.reduce((last, p, n) => (p.op === "remove" && p.field === op.field && p.item_id === op.item_id ? n : last), -1);
       // Выбор в вопросе несет весь выбор целиком: последний заменяет прежний в очереди.
       const same =
         op.op === "set_text"
-          ? st.pending.findIndex((p) => (p.op === "set_text" || p.op === "add") && p.field === op.field && p.item_id === op.item_id)
+          ? st.pending.findIndex((p, n) => n > after && (p.op === "set_text" || p.op === "add") && p.field === op.field && p.item_id === op.item_id)
           : op.op === "choose"
             ? st.pending.findIndex((p) => p.op === "choose" && p.field === op.field)
             : -1;

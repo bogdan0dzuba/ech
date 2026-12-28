@@ -1110,3 +1110,36 @@ def test_any_2xx_with_verification_body_is_success(status):
 def test_dns_instruction_uses_host_name_without_port():
     got = wm.instructions(UIN, "https://example.ru:8443")
     assert "example.ru" in got["DNS"]["where"] and "8443" not in got["DNS"]["where"]
+
+
+@pytest.mark.parametrize("where, wait", [("read", 1800), ("summary", 1800), ("get", 1800), ("read", None), ("read", 5)])
+def test_429_on_the_button_holds_the_collector_too(web, db, gw, fake, where, wait):
+    """Issue #782, Ж6: срок ожидания записан там же, где его читает сборщик; более поздний срок не сокращаем."""
+    from datetime import UTC, datetime, timedelta
+
+    from echo_api.models import WmSync
+
+    verified_site(web, db, fake)
+    fake.error[where] = ApiError("rate_limited", wait)
+    started = datetime.now(UTC)
+    r = web.post("/api/site/webmaster/check", headers=H)
+    assert r.status_code == 429 if where == "get" else r.json()["read"] == "unknown"
+    row = db.scalar(select(WmSync).execution_options(populate_existing=True))
+    seconds = max(wait or 0, 60)
+    assert timedelta(seconds=seconds) <= row.retry_after_at - started < timedelta(seconds=seconds + 60)
+    assert row.host_id == HOST
+    later = started + timedelta(hours=20)
+    row.retry_after_at = later
+    db.commit()
+    reset_limit(db)
+    web.post("/api/site/webmaster/check", headers=H)
+    assert db.scalar(select(WmSync.retry_after_at)) == later
+
+
+def test_429_before_the_site_is_added_writes_nothing(web, db, gw, fake):
+    from echo_api.models import WmSync
+
+    ready(web)
+    fake.error["add"] = ApiError("rate_limited", 3600)
+    assert web.post("/api/site/webmaster/add", headers=H).status_code == 429
+    assert db.scalar(select(WmSync)) is None

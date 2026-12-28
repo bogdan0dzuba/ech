@@ -7,6 +7,7 @@ import { visibleAdminItems } from "../screens/Layout";
 import { InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
 import AiKeys from "./AiKeys";
+import AiProbe from "./AiProbe";
 import Audit from "./Audit";
 import Organizations from "./Organizations";
 import Profitability from "./Profitability";
@@ -44,6 +45,11 @@ function Gate({ section, children }: { section: string; children: ReactNode }) {
 function TeamRoute() {
   const me = useMe();
   return me.platform_role === "super_admin" ? <Team /> : <SuperAdminOnlyNotice />;
+}
+
+/** Деньги: только суперадмин, как и на сервере. */
+function AiProbeRoute() {
+  return useMe().platform_role === "super_admin" ? <AiProbe /> : <SuperAdminOnlyNotice />;
 }
 
 function LeadsRoute() {
@@ -180,6 +186,7 @@ export default function AdminApp() {
       <Route path="settings" element={<ManageSettings />} />
       <Route element={<Under to="/admin/settings" label="Настройки" />}>
         <Route path="security" element={<Security />} />
+        <Route path="ai-probe" element={<AiProbeRoute />} />
         <Route
           element={
             <Gate section="ai_keys">

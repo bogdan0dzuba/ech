@@ -40,11 +40,10 @@ def test_super_admin_reads_and_sets_limits_within_the_owner_cap(web, db, gw, mon
     assert boss.put(URL + "/limits", json={"name": "day_total", "kop": 5, "x": 1}, headers=H).status_code == 422
     assert boss.put(URL + "/limits", json={"name": "day_total", "kop": 5, "system": "a"}, headers=H).json() == {
         "error": "bad_system"}
-    r = boss.put(URL + "/live", json={"enabled": True}, headers=H)  # клиентский лимит еще ноль
-    assert r.status_code == 409 and r.json() == {"error": "no_budget"}
     boss.put(URL + "/limits", json={"name": "client_month", "kop": 45_500}, headers=H)
-    assert boss.put(URL + "/live", json={"enabled": True}, headers=H).json()["live"] is True
-    assert lim.live_flag(db)
+    monkeypatch.setenv(lim.MODE_ENV, "live")  # даже так: включает только launch, где сверяются сумма и ключи
+    assert boss.put(URL + "/live", json={"enabled": True}, headers=H).status_code == 422 and not lim.live_flag(db)
+    assert boss.put(URL + "/live", json={"enabled": False}, headers=H).json()["live"] is False
     rows = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.like("ai_probe.%"))).all()
     assert {r.action for r in rows} == {"ai_probe.limit", "ai_probe.live"}
     assert all("key" not in str(r.detail).lower() for r in rows)

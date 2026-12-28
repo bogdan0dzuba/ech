@@ -42,6 +42,9 @@ def test_common_query_is_not_a_foreign_title():
     assert tr.copied(query + ": мастер", [query + " мастер"], query) is False
     common = "Сколько стоит построить дом из газобетона"
     assert tr.copied(common, [common]) is False
+    # длинный свой запрос не прячет чужой заголовок рядом с ним
+    long = "монтаж водяного теплого пола гараж дача баня стяжка утепление"
+    assert tr.copied(long + ": " + TITLE, [TITLE], long) is True and tr.copied(long + ": " + TITLE, [TITLE]) is False
     assert tr.copied(TITLE, [TITLE], "ремонт котла") is True  # сверх запроса взят весь чужой заголовок
 
 

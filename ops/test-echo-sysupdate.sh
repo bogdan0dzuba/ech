@@ -191,6 +191,7 @@ chk 'grep -q "старый deploy-switch" /var/backups/echo-root-apply/*/deploy-
 chk 'cmp -s "$repo/ops/echo-watch" /opt/echo/bin/echo-watch && [[ "$(stat -c %U:%G:%a /opt/echo/bin/echo-watch)" == root:root:755 ]]' "сторож echo-watch установлен root:root 755 (Issue 628)"
 chk '[[ -f $ST/enabled_echo-watch.timer && -f $ST/active_echo-watch.timer ]]' "таймер сторожа включен и запущен"
 chk 'cmp -s "$repo/ops/echo-upkeep" /opt/echo/bin/echo-upkeep && [[ -f $ST/enabled_echo-upkeep.timer && -f $ST/active_echo-upkeep.timer ]]' "еженедельное обслуживание установлено, таймер включен"
+chk 'cmp -s "$repo/ops/systemd/echo-ai-probe.service" /etc/systemd/system/echo-ai-probe.service && [[ -f $ST/enabled_echo-ai-probe.timer && -f $ST/active_echo-ai-probe.timer ]]' "контрольные вопросы нейросетям: служба установлена, таймер включен (Issue 662)"
 chk 'cmp -s "$repo/ops/echo-api.service" /etc/systemd/system/echo-api.service && cmp -s "$repo/ops/echo-backup.service" /etc/systemd/system/echo-backup.service' "unit-файлы echo-api и echo-backup установлены (Issue 314)"
 chk '! grep -Eq "systemctl (restart|start|stop|try-restart).*echo-(api|backup)\.service" "$ST/calls"' "echo-api и echo-backup не перезапускались"
 # песочница: ключи GitHub заменяем своими (сеть не нужна), политику меняет только root вручную
@@ -508,9 +509,10 @@ chk '[[ $rc == 0 ]] && th_on && [[ -e $ST/active_echo-token-health.timer && "$(c
 bundle th2 b $((NOW+301)) 'echo "# th2" >> ops/echo-ctl'
 ctl sysupdate-apply
 chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && th_on && grep -q "запуск подтвержден" "$ST/out"' "следующее применение: pending -> done, таймер не трогается"
-th_off
+th_off; rm -f "$ST/enabled_echo-ai-probe.timer" "$ST/active_echo-ai-probe.timer"
 bundle th3 c $((NOW+302)) 'echo "# th3" >> ops/echo-ctl'
 ctl sysupdate-apply
+chk '[[ $rc == 0 && ! -e $ST/enabled_echo-ai-probe.timer && ! -e $ST/active_echo-ai-probe.timer ]] && grep -q "echo-ai-probe.timer выключен владельцем: не включаю" "$ST/out"' "выключенный таймер контрольных вопросов автоматика не включает (Issue 662)"
 chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && ! th_on && grep -q "уже включался автоматикой: не трогаю" "$ST/out"' "выключен владельцем после отметки: автоматика не включает"
 # check (--dry-run) отметку не меняет и не подтверждает; план говорит, что будет
 printf 'pending=%s\n' "$(last_applied)" > "$mark"; a=$(cat "$mark")

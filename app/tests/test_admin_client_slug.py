@@ -187,6 +187,7 @@ def test_roles_and_unknown_client(web, db, gw, monkeypatch):
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     r = olga.post(url(cid), json={"slug": "lida"}, headers=H)
     assert (r.status_code, r.json()) == (403, {"error": "super_admin_only"})
     assert olga.get("/api/admin/clients").json()["can_rename_slug"] is False

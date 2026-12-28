@@ -8,6 +8,7 @@ from sqlalchemy import String, and_, cast, or_, select
 from sqlalchemy.orm import aliased
 
 from echo_api import service_activation
+from echo_api import service_package as sp
 from echo_api.models import Article, AuditLog, Client, Publication, Site
 
 from . import content, restore_guard
@@ -113,6 +114,19 @@ def automatic_ids(db, client_id, now: datetime) -> set:
     """Статьи на рассмотрении, которые выйдут без решения клиента: для кабинета, сводки и учета пакета."""
     ids = acceptable_ids(db, client_id)
     return ids if ids and releases(db, client_id, now) else set()
+
+
+def tariff_hold(db, client, now: datetime) -> str | None:
+    """Статьи готовы к автоматическому выходу, а держит их только тариф: "package_ended" или "payment_required".
+    None: мешает не он (режим выключен, адрес сменили, статьи ставит клиент, тарифа с автопубликацией нет или он еще не
+    начался). Называет причину только сотруднику с правом на тарифы (`client_overview`), остальным без уточнения."""
+    site, pkg, on = db.scalar(select(Site).where(Site.client_id == client.id)), sp.open_package(db, client.id), _day(now)
+    if (site is None or pkg is None or pkg.started_on > on or service_activation.client_approves(db, client)
+            or service_activation.site_changed(db, client.id, site)
+            or site_target(db, client.id)["reason"] == "manual_section"):
+        return None
+    reason = service_activation.contract_gap(db, client, site, pkg, on)
+    return reason if reason in ("package_ended", "payment_required") else None
 
 
 def _event(db, art, action, field):

@@ -23,9 +23,11 @@ B14.16; сумм нет, журнал видит и admin без раздела 
 вызывающий фиксирует транзакцию сразу после резерва, до запроса к системе (запрос под блокировкой недопустим).
 
 Выключатель `ECHO_AI_PROBE_MODE`: `off` (по умолчанию и при любом неизвестном значении), `fake` (только тесты с
-поддельным адаптером) и `live` (опознается, но отказывает до запроса: платных адаптеров нет). Лимиты fake-замеров
+поддельным адаптером) и `live` (платный замер возможен, но идет только при флаге `ai_probe.live`, который ставит
+суперадмин вместе с лимитами: `launch`). Лимиты fake-замеров
 считаются отдельно от live: тесты лимитов идут с поддельным адаптером и не расходуют настоящий бюджет.
 """
+import math
 import os
 from calendar import monthrange
 from dataclasses import dataclass, field
@@ -36,7 +38,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import ai_probe_store as st
-from echo_api.ai_providers import SYSTEM_RE
+from echo_api import service_hold
+from echo_api.ai_providers import SYSTEM_RE, LiveDisabled
 from echo_api.models import AiPanel, AiProbeRun, AiProbeSpend, AppUser, PlatformAuditLog, PlatformSetting, now
 
 MODE_ENV = "ECHO_AI_PROBE_MODE"
@@ -47,6 +50,11 @@ MAX_LIMIT_KOP = 1_000_000_000
 LOCK_KEY = (661, 1)  # pg_advisory_xact_lock(int, int): замок резервов и лимитов
 PREFIX = "ai_probe.limit."
 LIVE_KEY = "ai_probe.live"
+SYSTEMS_KEY = "ai_probe.systems"  # какие нейросети спрашиваем: имена через запятую
+PER_MONTH_KEY = "ai_probe.per_month"  # замеров в месяц
+GAP_DAYS = {1: 31, 2: 16}  # замеров в месяц -> дней между замерами: в календарном месяце их не больше обещанного
+QUESTIONS = 20  # вопросов в панели не больше
+RESERVE = 1.15  # запас на повторы вопросов
 ALERT_PREFIX = "ai_probe.alert80."
 WAIT_PREFIX = "ai_probe.wait."  # с какого времени поставщик не отдает список моделей
 WAIT_TOLD = "|sent"  # хвост значения отметки: о начале ожидания уже сообщили
@@ -101,8 +109,9 @@ def _int(raw) -> int:
 
 
 def clients_with_panel(db: Session) -> int:
-    """Клиенты с утвержденной панелью: по ним считается общий предел месяца."""
-    return int(db.scalar(select(func.count(func.distinct(AiPanel.client_id))).where(AiPanel.status == "approved")))
+    """Клиенты с утвержденной панелью, кроме остановленных: по ним считается общий предел месяца."""
+    return int(db.scalar(select(func.count(func.distinct(AiPanel.client_id))).where(
+        AiPanel.status == "approved", service_hold.not_held(AiPanel.client_id, service_hold.FULL))))
 
 
 def total_cap(db: Session) -> int:
@@ -135,6 +144,51 @@ def effective(db: Session) -> Limits:
 def live_flag(db: Session) -> bool:
     row = db.get(PlatformSetting, LIVE_KEY)
     return row is not None and row.value == "on"
+
+
+def chosen(db: Session) -> tuple[list[str], int]:
+    """(выбранные системы, замеров в месяц). Ничего не выбрано: пустой список, замеров нет."""
+    rows = {key: value for key, value in db.execute(select(PlatformSetting.key, PlatformSetting.value).where(
+        PlatformSetting.key.in_((SYSTEMS_KEY, PER_MONTH_KEY))))}
+    systems = [s for s in rows.get(SYSTEMS_KEY, "").split(",") if SYSTEM_RE.fullmatch(s)]
+    per_month = _int(rows.get(PER_MONTH_KEY))
+    return systems, per_month if per_month in GAP_DAYS else 1
+
+
+def month_plan(quotes: dict, per_month: int, clients: int) -> dict:
+    """Сколько денег просит выбор (копейки): на систему по всем клиентам, на клиента, всего. quotes: система -> оценка
+    одного вопроса."""
+    one = {name: math.ceil(quote * QUESTIONS * RESERVE) * per_month for name, quote in quotes.items()}
+    return {"system": {name: kop * clients for name, kop in one.items()}, "client": sum(one.values()),
+            "total": sum(one.values()) * clients}
+
+
+def launch(db: Session, actor, quotes: dict, per_month: int, total_kop: int) -> dict:
+    """Включить платный замер одним шагом: системы, частота, лимиты ровно под этот выбор и флаг. total_kop это сумма,
+    которую человек видел на экране: разошлась с расчетом (появился клиент, сменилась цена): `changed`, ничего не
+    записано. Вызывать под `lock`, изменение до COMMIT вызывающего."""
+    _super(actor)
+    if not quotes or per_month not in GAP_DAYS:
+        raise LimitError("bad_value")
+    clients = clients_with_panel(db)
+    if clients == 0:
+        raise LimitError("no_panels", 409)
+    plan = month_plan(quotes, per_month, clients)
+    if plan["client"] > CLIENT_MONTH_CAP_KOP:
+        raise LimitError("over_owner_cap")
+    if plan["total"] != total_kop:
+        raise LimitError("changed", 409)
+    for name in set(load(db).system_month) - set(quotes):
+        set_limit(db, actor, "system_month", 0, name)
+    for name, kop in plan["system"].items():
+        set_limit(db, actor, "system_month", kop, name)
+    set_limit(db, actor, "client_month", plan["client"])
+    set_limit(db, actor, "total_month", plan["total"])
+    set_limit(db, actor, "day_total", plan["total"])
+    _put(db, actor, SYSTEMS_KEY, ",".join(sorted(quotes)))
+    _put(db, actor, PER_MONTH_KEY, str(per_month))
+    set_live(db, actor, True)
+    return plan
 
 
 def _super(actor) -> None:
@@ -181,8 +235,8 @@ def set_limit(db: Session, actor, name: str, kop, system: str | None = None) -> 
 
 
 def set_live(db: Session, actor, enabled) -> bool:
-    """Флаг `live`. Только суперадмин; без ненулевого общего месячного лимита не включается. Флаг сам запросов не
-    включает: платных адаптеров пока нет, а выключатель среды `ECHO_AI_PROBE_MODE` решает отдельно."""
+    """Флаг `live`. Только суперадмин; без ненулевого общего месячного лимита не включается. Выключатель сервера
+    `ECHO_AI_PROBE_MODE` решает отдельно: пока там не `live`, флаг ничего не запускает."""
     _super(actor)
     if not isinstance(enabled, bool):
         raise LimitError("bad_value")
@@ -225,9 +279,12 @@ def check(db: Session, *, run_mode: str, client_id, system: str, need_kop: int, 
 def reserve_attempt(db: Session, run: AiProbeRun, key: str, attempt: int, quote_kop: int,
                     day: date | None = None) -> AiProbeSpend:
     """Резерв попытки: проверка лимитов и строка расхода одним шагом под замком. Не прошел: LimitExceeded, строки
-    нет. Прошел: строка `reserved` во flush; вызывающий обязан сразу сделать COMMIT (замок держится до него)."""
+    нет. Прошел: строка `reserved` во flush; вызывающий обязан сразу сделать COMMIT (замок держится до него). Замер
+    выключили на ходу: LiveDisabled, следующий вопрос не уходит."""
     when = day or st.moscow_day()
     lock(db)
+    if run.mode == "live" and not live_flag(db):
+        raise LiveDisabled("замер выключили")
     check(db, run_mode=run.mode, client_id=run.client_id, system=run.system, need_kop=quote_kop, day=when)
     return st.reserve(db, run, key, attempt, quote_kop, day=when)
 
@@ -282,7 +339,9 @@ def models_wait(db: Session, run_mode: str, system: str, kind: str, waiting: boo
     db.execute(insert(PlatformSetting).values(key=key, value=moment.isoformat(), updated_by=None, updated_at=moment)
                .on_conflict_do_nothing(index_elements=["key"]))
     row = db.scalars(select(PlatformSetting).where(PlatformSetting.key == key).with_for_update()
-                     .execution_options(populate_existing=True)).one()
+                     .execution_options(populate_existing=True)).one_or_none()
+    if row is None:  # другая копия службы список получила и отметку сняла
+        return moment
     try:
         since = datetime.fromisoformat(row.value.removesuffix(WAIT_TOLD))
     except ValueError:
@@ -333,6 +392,6 @@ def status(db: Session, day: date | None = None) -> dict:
     return out
 
 
-__all__ = ["CLIENT_MONTH_CAP_KOP", "LimitError", "LimitExceeded", "Limits", "check", "claim_alert",
-           "claim_wait_alert", "effective", "forget_waits", "load", "mode", "models_wait", "precheck",
-           "release_wait_alert", "reserve_attempt", "set_limit", "set_live", "status"]
+__all__ = ["CLIENT_MONTH_CAP_KOP", "LimitError", "LimitExceeded", "Limits", "check", "chosen",
+           "claim_alert", "claim_wait_alert", "effective", "forget_waits", "launch", "load", "mode", "models_wait",
+           "month_plan", "precheck", "release_wait_alert", "reserve_attempt", "set_limit", "set_live", "status"]

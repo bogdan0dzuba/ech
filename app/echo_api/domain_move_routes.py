@@ -23,13 +23,14 @@ from echo_api import (
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.api_routes import bad_url, normalize_site_url
 from echo_api.audit_service import display_domain
-from echo_api.database import Base, get_db
+from echo_api.database import get_db
 from echo_api.domain_moves import ACTIVATE, CANCEL, PREPARE
 from echo_api.domain_moves import digest as _digest
 from echo_api.models import AccessGrant, AppUser, Client, DeletionRequest, Membership, PlatformAuditLog, Site
 
 router = APIRouter(prefix="/api/admin/clients/{client_id}/domain-move", dependencies=[
-    Depends(require_admin), Depends(require_section("clients")), Depends(require_section("finance")),
+    # след просмотра пишет последняя проверка: без права «Финансы» отказ не просмотр
+    Depends(require_admin), Depends(require_section("clients", trace=False)), Depends(require_section("finance")),
 ])
 
 
@@ -156,8 +157,7 @@ def _clean(db, project):
     for name in auth_service.MERGE_RULES:
         if name in ("service_package", "service_package_event"):
             continue
-        table = Base.metadata.tables[name]
-        checks.append(select(table.c.client_id).where(table.c.client_id == project.id).exists())
+        checks.append(auth_service.client_rows(name, project.id))
     return not db.scalar(select(or_(*checks)))
 
 

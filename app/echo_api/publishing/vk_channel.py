@@ -22,7 +22,7 @@ API_ROOT = "https://api.vk.com/method/"
 API_URL = API_ROOT + "wall.post"
 API_VERSION = "5.199"
 MAX_TEXT = 1500  # предел Echo AI, docs/CONTENT-QUALITY.md, 14.1
-CALL_DEADLINE = 90.0  # весь вызов: контракт ChannelAdapter дает не больше 2 минут, timeout httpx считает каждое чтение
+CALL_DEADLINE = 90.0  # весь вызов: контракт ChannelAdapter дает не больше 3 минут, timeout httpx считает каждое чтение
 # отказ по доступу, а не по тексту: подключение ждет владельца, анонс остается в очереди. Те же причины у vk_access
 ACCESS = {5: "key_invalid", 7: "no_wall_right", 15: "no_wall_right", 27: "key_invalid", 28: "not_community_key",
           1051: "not_community_key"}

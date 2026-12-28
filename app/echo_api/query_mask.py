@@ -90,12 +90,13 @@ _ORDINARY = """
 фасадный сварочный малярный штукатурный электромонтажный сантехнический отделочный ландшафтный натуральный
 автоматический стоматологии стоматологию бассейнов котлов полов магазина язык
 """
-# Берем только из услуг: у остальных клиентов это может быть фамилия («адвокат Турецкий»).
+# Берем только из услуг и только как язык: «турецкий массаж» не в счет, а «Турецкий» бывает фамилией адвоката.
 _LANGUAGES = """
 английский немецкий французский испанский итальянский китайский японский корейский турецкий арабский португальский
 польский чешский греческий русский
 """
-_LEARN = "репетитор преподаватель переводчик ребенок взрослый"  # после них язык не фамилия: «репетитор английского»
+_LEARN = "репетитор преподаватель переводчик ребенок взрослый"  # рядом с ними язык не фамилия: «репетитор английского»
+_SCHOOL = "язык репетитор переводчик экзамен егэ огэ"  # без такого слова в анкете «Турецкий» языком не считаем
 # Люди: родня и должности. По такой фразе узнают человека, даже если слово есть в анкете.
 _PEOPLE = """
 муж жена супруг супруга сын дочь дочка мать мама отец папа брат сестра бабушка дедушка внук внучка теща свекровь невеста
@@ -145,9 +146,10 @@ _ITEM = re.compile(r"[^\w\n«\"“„]*(?:\d{1,2}[.)])?[^\w\n«\"“„]*")  # �
 # слово короче четырех букв с точкой и эти пять это сокращения, фразу они не кончают
 _SENTENCE = re.compile(r"(?:(?!проф|просп|респ|корп|акад)\b[а-яё]{4,}[)»\"”]?[.!?]|;)\s*$", re.IGNORECASE)
 # после слова номер дома: «победы, 5», «победы, дом №5», «победы 5 вход со двора», но не «охрана труда, 40 часов»
-_HOUSE = re.compile(r"[ \t,(]*(?:(?:д|дом|стр|строение|корп|корпус|вл|владение)\b\.?[ \t]*)?(?:№[ \t]*)?\d{1,3}"
-                    r"(?!\d|(?:-\d+)?[ \t]*(?:час|ч\b|мин|день|дн|недел|мес|год|лет|урок|занят|чел|руб|р\b|₽|%|шт))",
-                    re.IGNORECASE)
+_UNIT = (r"(?:час(?:а|ов)?|ч|день|дн(?:я|ей)|недел[иья]|месяц(?:а|ев)?|года?|лет|урок(?:а|ов)?|заняти[еяй]"
+         r"|человека?|чел|руб(?:л[яь]|лей)?|р|шт(?:ук)?)(?![а-я-])|₽|%")
+_HOUSE = re.compile(r"[ \t,(/#–—-]*(?:(?:д|дом|стр|строение|к|корп|корпус|вл|владение|оф|офис|кв)\.?[ \t]*)?"
+                    r"(?:№[ \t]*)?\d{1,3}(?!\d|(?:-\d+)?[ \t]*(?:" + _UNIT + "))", re.IGNORECASE)
 _ALONE = re.compile(r"[ \t]*(?:$|[,;:.!?\n(])")  # после слова пункт списка кончился
 
 
@@ -208,10 +210,18 @@ def ordinary(word: str) -> bool:
 
 _CYR = dict(zip("абвгдежзийклмнопрстуфхцчшщъыьэюя",
                 ["a", "b", "v", "g", "d", "e", "z", "z", "i", "i", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u",
-                 "f", "h", "c", "c", "s", "s", "", "i", "", "e", "u", "a"], strict=True))
+                 "f", "h", "k", "c", "s", "s", "", "i", "", "e", "u", "a"], strict=True))
 _LAT = [(re.compile(a), b) for a, b in (
-    ("shch|sch|sh", "s"), ("ch|ts|tz", "1"), ("zh", "z"), ("kh", "h"), ("ph", "f"), ("ck", "k"), ("c(?=[eiy])", "1"),
-    ("c|q", "k"), ("w", "v"), ("x", "ks"), ("[yj]", "i"), ("1", "c"))]
+    ("shch|sch|sh", "s"), ("ch", "1"), ("zh", "z"), ("kh", "h"), ("ph", "f"), ("ts|tz|zz|ck|c|q", "k"),
+    ("w", "v"), ("x", "ks"), ("[yj]", "i"), ("1", "c"))]
+# «ц» пишут и `ts`, и `c` («cvetov»), поэтому «ц» и «к» звучат одинаково. Английское `c` бывает и «с» («service»)
+_SOFT_C = re.compile(r"c(?=[eiy])")
+
+
+def _join(sounds: str) -> str:
+    """Звуки, которые сливаются рядом: двойная буква, «и» перед гласной, «авто» и `auto`, «евро» и `euro`."""
+    out = re.sub(r"i(?=[aeou])", "", re.sub(r"(.)\1+", r"\1", sounds))
+    return re.sub(r"(.)\1+", r"\1", re.sub(r"(?<=[ae])u", "v", out))
 
 
 def skeleton(text: str) -> str:
@@ -220,8 +230,15 @@ def skeleton(text: str) -> str:
     for rx, to in _LAT:
         out = rx.sub(to, out)
     out = "".join(_CYR.get(ch, ch) for ch in out)
-    out = re.sub(r"i(?=[aeou])", "", re.sub(r"(.)\1+", r"\1", out))
-    return re.sub(r"(.)\1+", r"\1", out)
+    return _join(out)
+
+
+def _readings(name: str) -> set[str]:
+    """Как прочесть латинское название: `service` это и «сервис», а `centr` в том же названии «центр»."""
+    out = {name}
+    for m in list(_SOFT_C.finditer(name))[:4]:
+        out |= {x[:m.start()] + "s" + x[m.end():] for x in out}
+    return out
 
 
 def _sounds(word: str) -> set[str]:
@@ -239,6 +256,12 @@ def _spoken(word: str) -> frozenset:
 def _links() -> frozenset:
     """Чем в слитном названии связаны два слова: ничем или служебным словом («edadlyadoma»)."""
     return frozenset(skeleton(w) for w in query_norm.STOP_WORDS) | {""}
+
+
+@lru_cache(maxsize=20000)
+def _linked(word: str) -> tuple[str, ...]:
+    """Слово во всех формах, само и после служебного."""
+    return tuple({_join(link + x) for x in _spoken(word) for link in _links()})
 
 
 def _cuts(name: str) -> set[tuple[str, str]]:
@@ -272,8 +295,31 @@ def _language(word: str) -> bool:
         and all(gender != "femn" for *_, gender in forms)
 
 
+def _tongues(words: list[str], gaps: list[str]) -> set[int]:
+    """Где в анкете язык назван языком: рядом слово «язык» или нет своего существительного («курсы английского»).
+    «Турецкий массаж» и «массаж турецкий» это не язык."""
+    out = set()
+    for i, word in enumerate(words):
+        if not _has(word, _LANGUAGES):
+            continue
+        after, before = i + 1, i - 1
+        while after < len(words) and gaps[after] == " " and look(words[after]).adjective:
+            after += 1
+        beside = [words[k] for k, gap in ((after, gaps[after:after + 1]), (before, [gaps[i]]))
+                  if 0 <= k < len(words) and not re.search(r"[,;.\n]", gap[0])
+                  and words[k] not in query_norm.STOP_WORDS]
+        if any(_has(w, "язык") for w in beside) \
+                or (_language(word) and not any(_forms(word, "ADJF") & _forms(w, "NOUN")
+                                               for w in beside if not _has(w, _LEARN))):
+            out.add(i)
+    return out
+
+
 def _nouns(word: str) -> frozenset:
-    return _forms(word, "ADJF" if _language(word) else "NOUN")
+    """Формы существительного. Язык не одушевлен: «на английского» это не винительный падеж."""
+    if not _language(word):
+        return _forms(word, "NOUN")
+    return frozenset(f for f in _forms(word, "ADJF") if f[0] != "acc" or not word.endswith("ого"))
 
 
 class Mask:
@@ -298,8 +344,9 @@ class Mask:
 
     def _name(self, value: str) -> None:
         words = [w for w in _words(value) if w not in _LEGAL]
-        self.names.add(skeleton("".join(words)))
-        self.cuts |= _cuts("".join(words))
+        for name in _readings("".join(words)):
+            self.names.add(skeleton(name))
+            self.cuts |= _cuts(name)
         if words:
             self.titles.append([_sounds(w) for w in words])
         for word in words:
@@ -317,8 +364,7 @@ class Mask:
         found = [(m.group(0), m.start(), m.end()) for m in _WORD.finditer(text)]
         low = [query_norm.norm_text(w) for w, _, _ in found]
         gaps = [text[a[2]:b[1]] for a, b in zip([("", 0, 0), *found], found, strict=False)]  # что перед словом
-        tongues = {w for w in low if _has(w, _LANGUAGES)}
-        school = len(tongues) > 1 or any(_has(w, "язык") for w in low)  # «Адвокат, Турецкий» это фамилия, а не язык
+        tongues = _tongues(low, gaps) if any(_has(w, _SCHOOL) for w in low) else set()
         run: list[str] = []  # слова с заглавной подряд: «Дом Кухни»
         street = 0  # сколько следующих слов еще могут быть адресом
         for i, (word, at, end) in enumerate(found):
@@ -331,12 +377,12 @@ class Mask:
             # одно слово с заглавной может быть и услугой, и маркой: верим только названию действия
             titled = word[1:] == word[1:].lower() and (
                 (start and _ALONE.match(text, end) is None) or _ACTION.fullmatch(low[i]) is not None
-                or (school and low[i] in tongues))
+                or i in tongues)
             near = [found[k][0] for k, between in ((i - 1, gap), (i + 1, "".join(gaps[i + 1:i + 2])))
                     if 0 <= k < len(found) and "\n" not in between]
             person = any(look(query_norm.norm_text(w)).person or (len(w) == 1 and w.isupper()) for w in near)
             role = i > 0 and not re.search(r"[,;\n]", gap) and look(low[i - 1]).animate \
-                and not (_has(low[i], _LANGUAGES) and _has(low[i - 1], _LEARN))
+                and not (i in tongues and _has(low[i - 1], _LEARN))
             if sentence or re.search(r"[,;\n]", gap):
                 street = 0
             if _keys(low[i]) & _PLACES:
@@ -346,7 +392,7 @@ class Mask:
             house = _like_street(low[i]) and _HOUSE.match(text, end) is not None  # «цветы победы, 5»
             if house or (place and (seen.adjective or not lower)):  # «ул. Строительная», но не «площадь кухни»
                 self.streets |= _keys(low[i])
-            known = ordinary(low[i]) or (seen.known and not seen.from_place) or _has(low[i], _LANGUAGES)
+            known = ordinary(low[i]) or (seen.known and not seen.from_place) or i in tongues
             if field in ALL_WORDS_FIELDS or person or role or place or not known \
                     or (not lower and (field == "company" or not (start or gap.rstrip()[-1:] in (",", ":")))):
                 self._deny(low[i])
@@ -371,8 +417,7 @@ class Mask:
     def _glued(self, first: str, second: str) -> bool:
         """В слитном названии эти слова стоят подряд или одно в начале, другое в конце (`domvkusnoieda`)."""
         ends, starts = tuple(_spoken(first)), tuple(_spoken(second))
-        linked = tuple(link + x for x in starts for link in _links())
-        return any(left.endswith(ends) and right.startswith(linked) for left, right in self.cuts) \
+        return any(left.endswith(ends) and right.startswith(_linked(second)) for left, right in self.cuts) \
             or any(name.startswith(ends) and name.endswith(starts) for name in self.names)
 
     def _named(self, words: list[str]) -> bool:
@@ -415,7 +460,7 @@ class Mask:
         """«Медосмотр на труда», «цветы победы»: существительное не в том падеже, какой бывает после предлога, либо им
         называют улицы, а рядом нет того же слова, что в анкете («охрана труда»). После «для» это не адрес."""
         for i, word in enumerate(words):
-            forms = _forms(word, "NOUN")
+            forms = _nouns(word)
             before = next((w for w in words[:i][::-1] if not look(w).adjective), "")
             if not forms or before == "для":
                 continue
@@ -438,6 +483,8 @@ class Mask:
             return False  # ни одного слова из услуг: это не фраза об услуге
         if any(look(w).lemmas & _lists()[2] or _keys(w) & self.streets for w in words):
             return False
+        if any(_has(w, _LANGUAGES) for w in words) and any(look(w).animate and not _has(w, _LEARN) for w in words):
+            return False  # «польский адвокат отзывы»: рядом с человеком это может быть фамилия
         if not all(ordinary(w) or (self._service(w) and not self._branded(w)) for w in words):
             return False
         people = [i for i, w in enumerate(words) if look(w).animate]
@@ -445,7 +492,7 @@ class Mask:
             return False
         if people:  # «стоматолог зубов», «врач белая», «мастер кедр»: после профессии может стоять фамилия
             following = [w for w in words[people[0] + 1:people[0] + 2]
-                         if not (_language(w) and _has(words[people[0]], _LEARN))]
+                         if not _language(w)]
             if any(not ordinary(w) for w in following) \
                     or any(not look(w).known and re.search("[а-я]{3}", w) for w in words):
                 return False

@@ -249,10 +249,13 @@ def sources_complete(db: Session, client_id, end: date, today: date) -> tuple[bo
     return not missing, missing
 
 
-def _before_collection(today: date) -> bool:
-    """Утренний сбор чисел этого дня еще мог не закончиться: в пятницу он последний, неполную неделю собираем после."""
+def _overdue(end: date, today: date) -> bool:
+    """Срок недели, которая кончается днем end, вышел: отставшие источники больше не ждем. В саму пятницу только с
+    COLLECTED_BY часов: утренний сбор чисел этого дня еще мог не закончиться, а он для недели последний."""
     moment = _moment().astimezone(sh.MSK)
-    return moment.date() == today and moment.hour < COLLECTED_BY
+    if moment.date() == today and moment.hour < COLLECTED_BY:
+        today -= timedelta(days=1)
+    return (today - end).days >= WAIT_UNTIL
 
 
 def plan_client(db: Session, client_id, today: date) -> dict:
@@ -277,7 +280,7 @@ def plan_client(db: Session, client_id, today: date) -> dict:
                 complete, _ = sources_complete(db, client_id, end, today) if age >= READY_AFTER else (False, [])
                 if age < READY_AFTER:
                     out["actions"].append({"week": week, "action": "wait", "reason": "no_data_yet", "late": False})
-                elif complete or age > WAIT_UNTIL or age == WAIT_UNTIL and not _before_collection(today):
+                elif complete or _overdue(end, today):
                     out["actions"].append({"week": week, "action": "build", "reason": "ok" if complete else "partial",
                                            "late": age > WAIT_UNTIL})
                 else:
@@ -1080,10 +1083,10 @@ def status_of(db: Session, client_id, today: date | None = None) -> dict:
     if header is None:
         if lo > week:
             return out | {"report": "waiting", "reason": "no_data_yet"}
-        age = (today - (week + timedelta(days=6))).days
-        if age < READY_AFTER:
+        end = week + timedelta(days=6)
+        if (today - end).days < READY_AFTER:
             return out | {"report": "waiting", "reason": "no_data_yet"}
-        if age < WAIT_UNTIL:
+        if not _overdue(end, today):
             return out | {"report": "waiting", "reason": "sources_incomplete"}
         return out | {"report": "error", "reason": "not_built"}
     out["built"] = _iso(header.built_at)
@@ -1104,7 +1107,7 @@ def expected(db: Session, client_id, today: date | None = None) -> dict | None:
     week = max(lo, last_complete_week(today))
     end = week + timedelta(days=6)
     age = (today - end).days
-    if age >= WAIT_UNTIL:
+    if _overdue(end, today):
         return None
     return {"week_start": week.isoformat(), "week_end": end.isoformat(), "first": week == lo,
             "ready_on": (end + timedelta(days=READY_AFTER if age <= READY_AFTER else WAIT_UNTIL)).isoformat()}

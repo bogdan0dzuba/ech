@@ -13,7 +13,7 @@
 6. пределы Telegram: по одному сообщению, не меньше 50 мс между ними, один слот на чат за прогон, не больше 1000
    сообщений за прогон, 429 останавливает прогон. У отчетов первый 429 прогона пропускает только свой чат (предел
    бывает у одного чата), второй, у другого чата, значит общий предел и останавливает прогон; строки после 429
-   берутся последними.
+   берутся последними, сначала те, которые брали реже.
 7. отчеты за неделю и месяц и примеры (Issue #722, docs/WEEKLY-REPORT.md, раздел 7.2) идут второй очередью той же
    машины (таблица notify_report_message, ключ (chat_id, period, week_start)) после сводок: те же инварианты 1-6
    (предел 1000 сообщений общий на прогон; у отчета повтор после 429, 401 и несостоявшегося соединения без предела
@@ -275,9 +275,10 @@ class Runner:
     def _pending(self, limit: int) -> list:
         moment = self._clock()
         model = self._queue.model
-        # отчет с недавним 429 идет после остальных: чат с собственным пределом не держит очередь каждый прогон
-        order = ((NotifyReportMessage.error.is_not_distinct_from("rate_limited"), model.created_at)
-                 if self._queue is REPORTS else (model.slot_at,))
+        # отчет с недавним 429 идет после остальных, среди таких сначала те, кого спрашивали реже: чат с собственным
+        # пределом не держит очередь каждый прогон
+        order = ((NotifyReportMessage.error.is_not_distinct_from("rate_limited"),
+                  NotifyReportMessage.attempts, model.created_at) if self._queue is REPORTS else (model.slot_at,))
         with self._sessions() as db:
             return list(db.execute(
                 select(model.id, model.chat_id, NotifyChat.tg_chat_id)

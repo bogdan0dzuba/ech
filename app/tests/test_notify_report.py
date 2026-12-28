@@ -547,6 +547,18 @@ def test_429_of_one_chat_does_not_hold_the_others(db, full, tgw):
     assert sorted(r.status for r in rows(db)) == ["pending", "sent", "sent"]
 
 
+def test_two_chats_with_constant_429_do_not_starve_the_third(db, full, tgw):
+    for i in range(3):
+        tick(db, full, 1001 + i)
+    built(full)
+    db.execute(text("UPDATE notify_report_message m SET created_at = m.created_at + (c.tg_chat_id - 1001) * "
+                    "interval '1 second', attempts = CASE WHEN c.tg_chat_id = 1003 THEN 1 ELSE 4 END, "
+                    "error = 'rate_limited' FROM notify_chat c WHERE c.id = m.chat_id"))
+    db.commit()
+    asked = limited_chats(tgw, 1001, 1002)
+    assert run(tgw)["rpt_sent"] == 1 and asked == [1003, 1001, 1002]
+
+
 def test_lost_connection_stops_the_run_at_once(db, full, tgw):
     for i in range(3):
         tick(db, full, 1001 + i)

@@ -286,6 +286,12 @@ def test_incomplete_week_is_built_on_friday_after_the_last_collection(db, cid, m
     friday = date(2027, 1, 1)
     monkeypatch.setattr(wr, "_moment", lambda: datetime(2027, 1, 1, hour, 5, tzinfo=sh.MSK))
     assert action(db, cid, friday)[0] == want
+    waits, promised = wr.status_of(db, cid, friday), wr.expected(db, cid, friday)  # экран говорит то же, что план
+    if want == "wait":
+        assert (waits["report"], waits["reason"]) == ("waiting", "sources_incomplete")
+        assert promised["ready_on"] == "2027-01-01"
+    else:
+        assert waits["report"] == "error" and promised is None
     monkeypatch.setattr(wr, "_moment", lambda: datetime(2027, 1, 2, 0, 5, tzinfo=sh.MSK))
     assert action(db, cid, friday)[0] == "build"  # час считается только у сегодняшней пятницы
     assert action(db, cid, friday + timedelta(days=1)) == ("build", "partial")  # опоздавшую неделю больше не держим

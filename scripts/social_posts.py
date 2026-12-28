@@ -19,7 +19,7 @@ import check_articles as ca
 
 NETWORKS = ("tg", "vk")  # сети, куда сервер отправляет пост сам (crosspost.CHANNELS)
 # сервер пишет эту строку в site-pages.tsv, когда посты Telegram клиента забирает Дзен (generation_input.LONG_MARK)
-LONG_MARK = "# post_long=tg"
+LONG_MARK = ca.LONG_MARK
 AHEAD = 10  # писать на столько дней вперед: раньше незачем, статья еще может измениться
 SOON = 3  # ближайшая статья без поста выходит не позже: пора писать всю пачку сразу, а не по одному посту в день
 

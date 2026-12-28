@@ -58,6 +58,10 @@ CHANNEL_MIN = 200
 # дословно стоящих в статье
 LONG_POST = (1800, 2900)
 LONG_COPY = 0.3
+LONG_MARK = "# post_long=tg"  # как app/echo_api/generation_input.LONG_MARK (тест test_social_posts сверяет)
+# граница предложений в заголовке: дальше с большой буквы, и перед ней не сокращение («г. Москва») и не номер пункта
+_SENTENCE_END = re.compile(r"[.!?…][»\"]?\s+(?=[«\"(]*[A-ZА-Я])")
+_NOT_END = re.compile(r"(?:^\d+|(?:^|[\s(«\"])(?:[А-ЯA-Zа-яa-z]|им|ул|рис|табл|стр|гл|ст|обл|тыс|млн|млрд|руб|кв|см|др|пр))\.$")
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
 # форматы постов (docs/SOCIAL-POSTS.md): по ним сервер сравнивает отклик, коды те же, что в importer.POST_FORMATS
 POST_FORMATS = {
@@ -177,6 +181,7 @@ class Client:
     forbidden_unparsed: bool = False
     extra_briefs: list = field(default_factory=list)  # brief*.md, кроме brief-public.md
     prices_files: list = field(default_factory=list)
+    long_telegram: bool = False  # посты Telegram забирает Дзен: сервер просит развернутые (LONG_MARK)
 
 
 # ---------- разбор ----------
@@ -992,6 +997,7 @@ def load_client(cdir: Path, errors: list, repo: Path | None = None) -> Client:
     sp = cdir / "site-pages.tsv"
     if sp.exists():
         for line in sp.read_text(encoding="utf-8").splitlines():
+            c.long_telegram = c.long_telegram or line == LONG_MARK
             if line.strip() and not line.startswith("#"):
                 parts = (line.split("\t") + ["", ""])[:3]
                 c.site_pages.append(tuple(x.strip() for x in parts))
@@ -1108,6 +1114,21 @@ def check_link_schemes(doc: "Doc", out: list):
         else:
             out.append(Finding("error", doc.rel, "link-scheme",
                                f"небезопасная схема ссылки «{scheme}:» ({target.strip()[:60]}): разрешены http(s), относительные адреса и #"))
+
+
+_TELEGRAM_MODULE = None
+
+
+def telegram_module():
+    """Публикатор Telegram сервера, загруженный по пути файла: разметку и символы поста судит тот же код, что отправляет."""
+    global _TELEGRAM_MODULE
+    if _TELEGRAM_MODULE is None:
+        spec = importlib.util.spec_from_file_location("echo_telegram_publisher", ROOT / "app" / "echo_api" / "telegram_publisher.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod  # без этого dataclass не находит свой модуль
+        spec.loader.exec_module(mod)
+        _TELEGRAM_MODULE = mod
+    return _TELEGRAM_MODULE
 
 
 _MEDIA_MODULE = None
@@ -1574,13 +1595,25 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         err("variant-length", f"длина {length} (UTF-16), нужно {CHANNEL_MIN}-{limit} или развернутый текст {LONG_POST[0]}-{LONG_POST[1]}")
     elif not long_post and not CHANNEL_MIN <= length <= limit:
         err("variant-length", f"длина {length} (UTF-16, с адресом и метками), нужно {CHANNEL_MIN}-{limit} для «{code}»")
+    elif code == "tg" and n_url == 1:
+        link = "https://" + "x" * (url_len - 9) + "/"
+        tp = telegram_module()
+        try:
+            tp.prepare_text(body.replace("{{article_url}}", link), link)
+        except tp.PostError as e:
+            err("variant-markup", f"публикатор Telegram такой пост не отправит: {e}")
     first = plain.splitlines()[0] if plain else ""
     if _utf16_len(first) > v["hook_max"]:
         err("variant-hook", f"зацепка (первая строка) {_utf16_len(first)} знаков, не больше {v['hook_max']}")
     if long_post:
         # заголовок материала Дзен берет из первого предложения поста
-        if re.search(r"[.!?…]\s", first) or norm_text(first).strip(" .!?") == norm_text(art.meta.get("title", "")).strip(" .!?"):
+        ends = [e for e in _SENTENCE_END.finditer(first) if not _NOT_END.search(first[:e.start() + 1])]
+        if ends or tokens(first) == tokens(art.meta.get("title", "")):
             err("long-title", "первая строка станет заголовком в Дзене: одно предложение, не повторяющее заголовок статьи")
+        if not hidden:
+            err("variant-url", "в развернутом посте ссылка прячется в слова: [слова]({{article_url}})")
+        if not c.long_telegram:
+            out.append(Finding("review", doc.rel, "variant-long", "развернутый пост нужен только клиенту с каналом в Дзене: обычному посту хватает 1000 знаков"))
         size = cfg["shingles"]["size"]
         mine = shingles(plain, size)
         copied = len(mine & shingles(body_without_sources(art.body), size)) / max(len(mine), 1)

@@ -525,7 +525,7 @@ class Variants(Base):
         self.variant("**Короткий анонс**\n\nЧитать: {{article_url}}\n")
         self.assertIn("variant-length", codes(self.r.run()))
         for words, bad in [(200, True), (320, False), (480, True)]:  # короткий до 1000 или развернутый 1800-2900
-            self.variant(VARIANT_TG + ("Слово " * words))
+            self.variant(VARIANT_TG.replace("Читать: {{article_url}}", "[Таблица]({{article_url}})") + ("Слово " * words))
             self.assertEqual("variant-length" in codes(self.r.run()), bad, words)
 
     def test_long_post_is_only_for_telegram(self):
@@ -534,11 +534,28 @@ class Variants(Base):
         self.assertIn("variant-length", codes(self.r.run()))
 
     def test_long_post_title_for_dzen(self):
-        for title, bad in [("Пять проверок до договора", False), ("Пять проверок. Без программиста", True), (TITLE + ".", True)]:
+        for title, bad in [("Пять проверок до договора", False), ("Пять проверок. Без программиста", True), (TITLE + ".", True),
+                           (f"«{TITLE}»", True), ("«Сколько ждать?» Три ответа", True), ("Как разорвать договор по ст. 450 кодекса", False),
+                           ("Кухня до 10 кв. м: пять проверок", False), ("1. Проверьте договор", False), ("Ремонт в г. Москва: с чего начать", False)]:
             self.variant(f"**{title}**\n\n" + "Слово " * 320 + "\n\n[Шаблон таблицы]({{article_url}})\n")
             self.assertEqual("long-title" in codes(self.r.run()), bad, title)
         self.variant("**Пять проверок. Без программиста**\n\n" + "Слово " * 50 + "\n\n[Шаблон]({{article_url}})\n")
         self.assertNotIn("long-title", codes(self.r.run()))
+
+    def test_long_post_hides_the_link_and_is_asked_by_the_server(self):
+        self.variant("**Пять проверок**\n\n" + "Слово " * 320 + "\n\nЧитать: {{article_url}}\n")
+        self.assertIn("variant-url", codes(self.r.run()))
+        self.variant("**Пять проверок**\n\n" + "Слово " * 320 + "\n\n[Таблица]({{article_url}})\n")
+        f = self.r.run()
+        self.assertEqual((codes(f), "variant-long" in codes(f, "review")), ([], True))
+        self.r.write("site-pages.tsv", ca.LONG_MARK + "\n# url\ttitle\th1\n")
+        self.assertNotIn("variant-long", codes(self.r.run(), "review"))
+
+    def test_post_the_publisher_would_refuse_is_blocked(self):
+        for size in (20, 320):
+            for bad in ["**Шаг один\nдва**", "** **", "Шаг **один", "а\tб", "а\u202eб"]:
+                self.variant("**Пять проверок**\n\n" + "Слово " * 30 + "Слово " * size + bad + "\n\n[Таблица]({{article_url}})\n")
+                self.assertIn("variant-markup", codes(self.r.run()), (size, bad))
 
     def test_long_post_is_not_a_copy_of_the_article(self):
         own = " ".join(f"свое{n:03d}" for n in range(240))

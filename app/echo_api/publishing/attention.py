@@ -42,7 +42,8 @@ ARTICLE_STATUSES = ("revision_requested", "rejected")
 OUTCOMES = {"unknown": ("published", "not_published", "failed"), "awaiting": ("published", "failed")}
 # площадки каналов для адреса «вышло»: правила ручной публикации (content.CHANNEL_HOSTS) и Telegram; канал без списка
 # площадок адрес не принимает (список расширяется решением, не вводом человека)
-DECISION_HOSTS = {**content.CHANNEL_HOSTS, "tg": ("t.me", "telegram.me")}
+DECISION_HOSTS = {**content.CHANNEL_HOSTS, "tg": ("t.me", "telegram.me"),
+                  "threads": ("threads.com", "threads.net")}
 MAX_ROWS = 200
 
 

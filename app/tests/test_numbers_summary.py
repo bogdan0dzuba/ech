@@ -498,11 +498,11 @@ def test_channels_line_tells_whether_announcements_and_merges_go_by_themselves(d
     db.add(TgChannel(client_id=a.id, status="active", chat_id="-1001", chat_title="Канал", chat_username="secret_name",
                      created_at=now(), updated_at=now()))
     db.commit()
-    assert lines_of(summary(db), "channels:")[0].strip() == "channels: tg=active/off vk=- merge=-"
+    assert lines_of(summary(db), "channels:")[0].strip() == "channels: tg=active/off vk=- threads=- merge=-"
     crosspost.grant(db, a.id, "tg", "-1001", user_id=None, now=now())
     db.commit()
     out = summary(db)
-    assert lines_of(out, "channels:")[0].strip() == "channels: tg=active/on vk=- merge=-"
+    assert lines_of(out, "channels:")[0].strip() == "channels: tg=active/on vk=- threads=- merge=-"
     assert "secret_name" not in out and "-1001" not in out
 
 

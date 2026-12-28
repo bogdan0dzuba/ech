@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, account_switch, ai_keys, crypto, hidden_projects, mfa, vk_reader
+from echo_api import access, account_switch, ai_keys, crypto, hidden_projects, mfa, threads_app, vk_reader
 from echo_api import auth_service as svc
 from echo_api import support as support_mod
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
@@ -342,6 +342,35 @@ def vk_key_set(body: VkKeyIn, response: Response, admin: Admin = Depends(require
     except vk_reader.KeyRefused as e:
         db.rollback()
         return _error(response, e.code, 502 if e.code == "vk_unavailable" else 400)
+
+
+# Приложение Echo AI в Meta для Threads (Issue #1133): номер и секрет, без них профиль не подключить.
+
+class ThreadsAppIn(BaseModel):
+    app_id: str = Field(max_length=64)
+    secret: SecretStr = Field(max_length=300)
+
+
+@router.get("/threads-app")
+def threads_app_view(admin: Admin = Depends(require_ai_keys), db: Session = Depends(get_db),
+                     settings: Settings = Depends(get_settings)):
+    """redirect_uri: адрес возврата, который вписывают в приложение Meta. Секрета в ответе нет."""
+    return {**threads_app.view(db), "redirect_uri": settings.api_origin + threads_app.CALLBACK}
+
+
+@router.put("/threads-app")
+def threads_app_set(body: ThreadsAppIn, response: Response, admin: Admin = Depends(require_super_fresh),
+                    db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    if threads_app.save(db, admin.user, body.app_id, body.secret.get_secret_value()) is None:
+        return _error(response, "app_format", 400)
+    return {**threads_app.view(db), "redirect_uri": settings.api_origin + threads_app.CALLBACK}
+
+
+@router.delete("/threads-app")
+def threads_app_remove(admin: Admin = Depends(require_super_fresh), db: Session = Depends(get_db),
+                       settings: Settings = Depends(get_settings)):
+    threads_app.remove(db, admin.user)
+    return {"configured": False, "redirect_uri": settings.api_origin + threads_app.CALLBACK}
 
 
 @router.delete("/vk-key")

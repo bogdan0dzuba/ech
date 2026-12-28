@@ -28,6 +28,7 @@ import { NowStep } from "./NowStep";
 import { ReportGroup, reportGroupShown } from "./ReportGroup";
 import { TelegramAccess } from "./TelegramAccess";
 import { DzenAccess } from "./DzenAccess";
+import { ThreadsAccess } from "./ThreadsAccess";
 import { VkAccess } from "./VkAccess";
 import "./connections-screen.css";
 
@@ -184,6 +185,7 @@ export function Connections() {
   const staff = isStaff(me);
   const [tg, setTg] = useState<ChannelState>(CHANNEL_LOADING);
   const [vk, setVk] = useState<ChannelState>(CHANNEL_LOADING);
+  const [threads, setThreads] = useState<ChannelState>({ ...CHANNEL_LOADING, hidden: true }); // открыт не всем: строка появится, когда ответит сервер
   const [dzen, setDzen] = useState<ChannelState>(CHANNEL_LOADING);
   const [group, setGroup] = useState<ChannelState>(CHANNEL_LOADING);
   // Ссылку создали или отозвали, настройку запустили: дело на сейчас могло смениться.
@@ -274,6 +276,9 @@ export function Connections() {
       )}
       <ChannelRow id="vk" title="Сообщество ВКонтакте" state={vk} unfold={!staff}>
         <VkAccess key={vkKey} onState={setVk} />
+      </ChannelRow>
+      <ChannelRow id="threads" title="Профиль Threads" state={threads} unfold={!staff}>
+        <ThreadsAccess key={`threads:${telegramKey}`} onState={setThreads} />
       </ChannelRow>
       <ChannelRow id="dzen" title="Дзен" note="Берет посты из Telegram-канала, по желанию" state={{ ...dzen, muted: dzen.status === "active" && Boolean(tg.muted) }} unfold={!staff}>
         <DzenAccess key={`dzen:${telegramKey}`} channel={tg.status === "loading" ? null : `${tg.status}:${tg.name ?? ""}`} onState={setDzen} />
@@ -377,7 +382,7 @@ const DZEN_NAMED: (typeof CHANNEL_BADGE)["active"] = { label: "Адрес ука
 
 /** Канал для анонсов строкой того же списка: карточка раскрывается здесь же и по ссылке `/connect#telegram`. Свернутая остается на странице и знает состояние.
  * Клиенту строка с вопросом или причиной сбоя (alert) открывается сама. */
-function ChannelRow({ id, title, note = "Анонсы статей, по желанию", state, unfold, children }: { id: "telegram" | "vk" | "dzen" | "report-group"; title: string; note?: string; state: ChannelState; unfold: boolean; children: React.ReactNode }) {
+function ChannelRow({ id, title, note = "Анонсы статей, по желанию", state, unfold, children }: { id: "telegram" | "vk" | "threads" | "dzen" | "report-group"; title: string; note?: string; state: ChannelState; unfold: boolean; children: React.ReactNode }) {
   const { hash, key } = useLocation();
   const [open, setOpen] = useState(hash === `#${id}`);
   useEffect(() => {

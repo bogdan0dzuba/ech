@@ -62,6 +62,7 @@ async function show(ui: React.ReactNode, me: Me, path = "/connect", over: Record
     siteReport: vi.fn().mockResolvedValue({ week_start: null, week_end: null, lines: [], waiting: "no_sources", bot: true, chats: [] }),
     getDzenAccess: vi.fn().mockResolvedValue({ url: null, telegram: null }),
     getPublishing: vi.fn().mockResolvedValue({ site: null, paused: null, limits: { site_per_day: 1, channel_per_day: 1 }, channels: [] }),
+    getThreadsAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, profile: null, profile_url: null, checked_at: null, autopost: false, available: false, ready: false, consent_version: "", problem: null }),
     getVkAccess: vi.fn().mockResolvedValue({ ...none, group: null, group_url: null, available: true }),
     getTelegramAccess: vi.fn().mockResolvedValue({ ...none, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, pending: null }),
     getAccessLink: vi.fn(async () => ({ active: false, domain: "", yandex: "missing", google: "missing", expires_at: null })),

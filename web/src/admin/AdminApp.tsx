@@ -17,6 +17,7 @@ import Clients from "./Clients";
 import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
 import Sales from "./Sales";
 import SalesAudit from "./SalesAudit";
+import ThreadsApp from "./ThreadsApp";
 import VkKey from "./VkKey";
 import NotifyBot from "./NotifyBot";
 import FinanceClients from "./FinanceClients";
@@ -60,6 +61,10 @@ function NotifyBotRoute() {
   return <NotifyBot canEdit={me.platform_role === "super_admin"} />;
 }
 
+function ThreadsAppRoute() {
+  return <ThreadsApp canEdit={useMe().platform_role === "super_admin"} />;
+}
+
 function VkKeyRoute() {
   return <VkKey canEdit={useMe().platform_role === "super_admin"} />;
 }
@@ -78,6 +83,7 @@ const KEYS_TABS = [
   { to: "/admin/ai-keys", label: "Ключи ИИ" },
   { to: "/admin/telegram-bot", label: "Telegram-бот" },
   { to: "/admin/vk-key", label: "ВКонтакте" },
+  { to: "/admin/threads-app", label: "Threads" },
 ];
 
 /** Общая рамка вкладок: при переключении вкладки заголовок и вкладки не пересоздаются, меняется только содержимое. */
@@ -184,6 +190,7 @@ export default function AdminApp() {
           <Route path="ai-keys" element={<AiKeysRoute />} />
           <Route path="telegram-bot" element={<NotifyBotRoute />} />
           <Route path="vk-key" element={<VkKeyRoute />} />
+          <Route path="threads-app" element={<ThreadsAppRoute />} />
         </Route>
         <Route
           path="audit/*"

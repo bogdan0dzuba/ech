@@ -15,6 +15,7 @@ const ITEMS: Record<SiteConnection["key"], { service: SiteService | null; name: 
   site: { service: "site", name: "Публикация статей" },
   telegram: { service: "telegram", name: "Telegram-канал" },
   vk: { service: "vk", name: "Сообщество ВКонтакте" },
+  threads: { service: null, name: "Профиль Threads", to: "/connect#threads" },
   dzen: { service: null, name: "Дзен", to: "/connect#dzen" },
   notify: { service: null, name: "Уведомления в Telegram", to: "/notifications" },
 };

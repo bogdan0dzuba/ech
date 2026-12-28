@@ -466,6 +466,24 @@ def test_posts_of_the_previous_channel_are_not_compared(db, gw):
     assert pr.standings(db, cid, datetime(2027, 1, 18, 12, tzinfo=UTC)) == {}
 
 
+def test_threads_post_counts_visits_and_does_not_promise_views(db, gw):
+    cid = make_client(db)
+    pid = post(db, cid)
+    row = db.get(Publication, pid)
+    old = db.get(ArticleVariant, row.variant_id)
+    made = ArticleVariant(**{c.name: getattr(old, c.name) for c in ArticleVariant.__table__.columns
+                             if c.name != "id"} | {"channel": "threads"})
+    db.add(made)
+    db.flush()
+    row.channel, row.target, row.variant_id = "threads", "threads:1", made.id
+    db.commit()
+    collect(cid, gw, Metrika([(OUT.date(), "threads", LINK, 7), (OUT.date(), "tg", LINK, 50)]), at=OUT + 9 * DAY,
+            vk=lambda group, ids: pytest.fail("просмотры Threads не снимаем"))
+    assert (stat(db, pid).visits, stat(db, pid).views) == (7, None)
+    [channel_view] = pr.view(db, cid, OUT + 2 * DAY)["channels"]
+    assert channel_view["channel"] == "threads" and channel_view["posts"][0]["waiting"] is False
+
+
 def test_view_shows_posts_and_averages(db, gw):
     cid = make_client(db)
     channel(db, cid)

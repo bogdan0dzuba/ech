@@ -50,6 +50,7 @@ BEFORE_DAYS = 30  # за столько дней до поста ищем виз
 TG_REQUESTS = 3  # страниц канала за запуск, на странице около 20 постов
 RUN_DEADLINE = 5 * 60
 METRICS = ("ym:s:visits",)
+WITH_VIEWS = ("tg", "vk")  # у Threads просмотры не снимаем: только переходы на сайт
 DIMENSIONS = ("ym:s:date", "ym:s:UTMSource", "ym:s:startURL")
 MOVED, NO_NAME, NOT_FOUND, UNAVAILABLE = "moved", "no_name", "not_found", "unavailable"
 NO_DATA = "no_data"
@@ -213,7 +214,7 @@ def collect_client(factory, client_id, yandex, budget: Budget, at: datetime | No
             row = have.get(pub.id)
             if row is not None and row.external_id != pub.external_id:
                 row = None  # пост удалили и выпустили заново: числа прежнего к нему не относятся
-            if pub.channel in ("tg", "vk") and _views_due(row, pub.published_at, at):
+            if pub.channel in WITH_VIEWS and _views_due(row, pub.published_at, at):
                 views.setdefault((pub.channel, pub.target or ""), {})[pub.external_id] = (pub.id, pub.published_at)
             if url and _visits_due(row, pub.published_at, _day(at)):
                 visits.append((pub.id, pub.external_id, pub.channel, ac.url_key(url), _day(pub.published_at)))
@@ -467,5 +468,5 @@ def _post(pub, kind, title: str, stat: SocialPostStat | None, names: dict, at: d
     number = {k: getattr(stat, k, None) for k in ("views", "reactions", "comments", "reposts", "visits")}
     age, days = (at - pub.published_at).days, (_day(at) - _day(pub.published_at)).days
     return {"title": title, "url": url, "day": _day(pub.published_at).isoformat(), "format": kind, **number,
-            "waiting": number["views"] is None and age < AGE_DAYS,
+            "waiting": pub.channel in WITH_VIEWS and number["views"] is None and age < AGE_DAYS,
             "visits_waiting": number["visits"] is None and days < AGE_DAYS - 1 + VISITS_LAG}

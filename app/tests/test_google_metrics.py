@@ -623,6 +623,7 @@ def test_token_text_never_reaches_logs_or_error_codes(genv, web, db, gw, ggw, ap
 def test_main_exit_code_follows_collector_and_skips_it_without_key(monkeypatch):
     from collections import Counter
 
+    monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
     monkeypatch.setattr(token_health.alerts, "send", lambda m: True)
     ran = []

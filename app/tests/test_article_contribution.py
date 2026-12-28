@@ -436,6 +436,7 @@ def test_route_and_isolation(web, db, gw, genv, ggw, fg, fm, started_on):  # noq
 def test_token_health_runs_contribution_after_day_job_and_alerts_only_on_our_failure(monkeypatch):
     from echo_api import article_results, google_metrics, metrika_collect, token_health, webmaster_collect
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
+    monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     order = []
     for mod, mark in ((google_metrics, "g"), (metrika_collect, "m"), (webmaster_collect, "w"), (article_results, "a"),

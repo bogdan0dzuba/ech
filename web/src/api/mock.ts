@@ -22,6 +22,7 @@ import type { SaleDetail, SaleEvent, SaleNote } from "../admin/salesTypes";
 import type { ReceiptAssigned, ReceiptItem } from "../admin/receiptTypes";
 import { expectedSite } from "../expectedSite";
 import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
+import { THREADS_CONSENT_VERSION } from "../threadsChannel";
 import { VK_CONSENT_VERSION } from "../vkChannel";
 import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
@@ -1560,6 +1561,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const vkEmpty = (): import("./types").VkAccess => ({
     status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null,
   });
+  const threadsStates = new Map<string, import("./types").ThreadsAccess>();
+  const threadsEmpty = (): import("./types").ThreadsAccess => ({
+    status: "none", reason: null, profile: null, profile_url: null, checked_at: null, autopost: false, available: true, ready: true, consent_version: THREADS_CONSENT_VERSION, problem: null,
+  });
+  const threadsNow = () => ({ ...(threadsStates.get(telegramKey()) ?? threadsEmpty()) });
   const telegramKey = () => activeProject() ?? "default";
   const declinedAnnouncements = new Set<string>();
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
@@ -1662,6 +1668,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "s1", domain: "ventprom.example", status: "done", site_status: "ok", by: "Анна", created_at: "2026-12-10T09:10:00Z", checked_at: "2026-12-10T09:11:00Z", pages_checked: null, pages_total: null, error: null, pdf: true },
     { id: "s0", domain: "closed-site.example", status: "done", site_status: "unavailable", by: "Анна", created_at: "2026-12-10T08:00:00Z", checked_at: "2026-12-10T08:01:00Z", pages_checked: null, pages_total: null, error: null, pdf: false },
   ];
+  let demoThreadsApp: import("./types").ThreadsAppState = { configured: false, app_id: null, updated_at: null, redirect_uri: "https://api.echo-ai.tech/auth/threads/callback" };
   let demoVkKey: VkKeyState = { configured: false, key_hint: "", updated_at: null };
   let demoSiteBot = { linked: false, code_pending: false, bot: "echo_demo_bot" };
   const leadCounts = () => ({
@@ -3829,6 +3836,38 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       return { ...(vkStates.get(telegramKey()) ?? vkEmpty()) };
     },
+    async getThreadsAccess() {
+      need();
+      return threadsNow();
+    },
+    async startThreads(consentVersion) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (consentVersion !== THREADS_CONSENT_VERSION) throw new ApiRequestError("consent_outdated", 409);
+      threadsStates.set(telegramKey(), {
+        ...threadsEmpty(), status: "active", profile: "ventprom", profile_url: "https://www.threads.com/@ventprom", checked_at: new Date().toISOString(), autopost: true,
+      });
+      return { url: "" }; // в демо вход в Threads не открываем: профиль подключен сразу
+    },
+    async checkThreadsAccess() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      return threadsNow();
+    },
+    async setThreadsAutopost(enabled) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const now = threadsStates.get(telegramKey());
+      if (!now) throw new ApiRequestError("not_connected", 409);
+      threadsStates.set(telegramKey(), { ...now, autopost: enabled });
+      return threadsNow();
+    },
+    async disconnectThreads() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      threadsStates.delete(telegramKey());
+      return { disconnected: true };
+    },
     async getDzenAccess() {
       need();
       return dzenView();
@@ -5317,6 +5356,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!state.signup.allowlist.some((x) => x.id === id)) throw new ApiRequestError("not_found", 404);
       state.signup.allowlist = state.signup.allowlist.filter((x) => x.id !== id);
       save();
+    },
+    async getThreadsApp() {
+      needAdmin();
+      await delay(150);
+      return { ...demoThreadsApp };
+    },
+    async setThreadsApp(appId: string, secret: string) {
+      needFresh();
+      await delay(300);
+      if (!/^\d{5,32}$/.test(appId) || !/^[A-Za-z0-9]{16,128}$/.test(secret)) throw new ApiRequestError("app_format", 400);
+      demoThreadsApp = { ...demoThreadsApp, configured: true, app_id: appId, updated_at: new Date().toISOString() };
+      return { ...demoThreadsApp };
+    },
+    async removeThreadsApp() {
+      needFresh();
+      await delay(150);
+      demoThreadsApp = { ...demoThreadsApp, configured: false, app_id: null, updated_at: null };
+      return { ...demoThreadsApp };
     },
     async getVkKey() {
       needAdmin();

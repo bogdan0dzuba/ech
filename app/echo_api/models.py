@@ -705,6 +705,35 @@ class VkChannelAccess(Base):
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
+class ThreadsChannelAccess(Base):
+    """Профиль Threads клиента для анонсов (Issue #1133, docs/THREADS.md): токен только зашифрованным, в AAD клиент и
+    номер профиля. Один на клиента, один профиль у одного клиента. У отключенного только статус и причина."""
+
+    __tablename__ = "threads_channel"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_threads_channel_client"),
+        CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_threads_channel_status"),
+        CheckConstraint("(status = 'revoked') = (user_id IS NULL) AND (status = 'revoked') = (token_enc IS NULL) "
+                        "AND (status = 'revoked') = (username IS NULL)", name="ck_threads_channel_access"),
+        Index("ux_threads_channel_user", "user_id", unique=True, postgresql_where=text("user_id IS NOT NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[datetime | None] = _ts(nullable=True)  # срок токена, 60 дней от выдачи
+    refreshed_at: Mapped[datetime | None] = _ts(nullable=True)  # когда токен выдан или продлен
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к Threads
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 class WpCredential(Base):
     """Доступ к сайту клиента на WordPress (решение 76): логин и пароль приложения, пароль только зашифрованным
     (crypto.py, TOKEN_ENC_KEY, в AAD клиент, адрес сайта и логин). Один на клиента. Отключенный доступ хранит только
@@ -1966,7 +1995,7 @@ class SiteBaselineItem(Base):
 
 # awaiting: канал «репозиторий сайта» (решение 131): PR со статьей открыт или слит, страницы на сайте еще нет
 PUB_STATUSES = "('pending', 'publishing', 'published', 'failed', 'unknown', 'awaiting')"
-CHANNELS = "('site', 'tg', 'max', 'vk', 'ok', 'dzen')"
+CHANNELS = "('site', 'tg', 'max', 'vk', 'ok', 'dzen', 'threads')"
 
 
 class Article(Base):
@@ -2076,7 +2105,7 @@ class ChannelAutopost(Base):
     since: с какого момента; статьи, вышедшие на сайте раньше, сами в канал не уходят."""
 
     __tablename__ = "channel_autopost"
-    __table_args__ = (CheckConstraint("channel IN ('tg', 'vk')", name="ck_channel_autopost_channel"),
+    __table_args__ = (CheckConstraint("channel IN ('tg', 'vk', 'threads')", name="ck_channel_autopost_channel"),
                       CheckConstraint("target <> ''", name="ck_channel_autopost_target"))
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
     channel: Mapped[str] = mapped_column(String(8), primary_key=True)
@@ -2293,6 +2322,18 @@ class VkReaderKey(Base):
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
     key_enc: Mapped[bytes] = mapped_column(LargeBinary)
     key_hint: Mapped[str] = mapped_column(String(8))
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    updated_at: Mapped[datetime] = _ts()
+
+
+class ThreadsApp(Base):
+    """Приложение Echo AI в Meta для Threads: номер и секрет (threads_app, миграция 0153)."""
+
+    __tablename__ = "threads_app"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_threads_app_single"),)
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    app_id: Mapped[str] = mapped_column(String(32))
+    secret_enc: Mapped[bytes] = mapped_column(LargeBinary)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts()
 

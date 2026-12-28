@@ -12,7 +12,16 @@ from sqlalchemy.orm import Session
 
 from echo_api import client_stage, publish_connection, service_hold
 from echo_api import webmaster as wm
-from echo_api.models import Client, ClientBlog, NotifyChat, NotifyReportMessage, Site, TgChannel, VkChannelAccess
+from echo_api.models import (
+    Client,
+    ClientBlog,
+    NotifyChat,
+    NotifyReportMessage,
+    Site,
+    TgChannel,
+    ThreadsChannelAccess,
+    VkChannelAccess,
+)
 from echo_api.notify import link
 from echo_api.notify import report as notify_report
 from echo_api.publishing import crosspost
@@ -129,6 +138,11 @@ def view(db: Session, client_id, owner: bool = False) -> list[dict]:
         at = row.checked_at.isoformat() if row is not None and row.checked_at else None
         add(key, CHANNEL.get(row.status, "off") if row is not None else "off", name, at=at, checked="access",
             url=url or None, autopost=crosspost.enabled(db, client_id, channel) if row is not None else None)
+    threads = db.scalar(select(ThreadsChannelAccess).where(ThreadsChannelAccess.client_id == client_id))
+    if threads is not None and threads.status != "revoked":  # не подключен: строки нет, канал открыт не всем
+        add("threads", CHANNEL[threads.status], "@%s" % threads.username, checked="access",
+            at=threads.checked_at.isoformat() if threads.checked_at else None,
+            url="https://www.threads.com/@%s" % threads.username, autopost=crosspost.enabled(db, client_id, "threads"))
     dzen = db.scalar(select(Client.dzen_url).where(Client.id == client_id))  # адрес со слов владельца, перенос не видим
     add("dzen", "on" if dzen else "off", dzen and dzen.removeprefix("https://"), url=dzen, optional=not dzen)
     if owner:

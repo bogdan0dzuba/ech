@@ -29,7 +29,7 @@ from datetime import datetime
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import connections, crypto, repo_access, tg_channel, vk_access
+from echo_api import connections, crypto, repo_access, tg_channel, threads_access, vk_access
 from echo_api import wp_credentials as wpc
 from echo_api.models import (
     AuditLog,
@@ -38,6 +38,7 @@ from echo_api.models import (
     NotifyChat,
     RepoAccess,
     TgChannel,
+    ThreadsChannelAccess,
     VkChannelAccess,
     WpCredential,
     now,
@@ -49,7 +50,7 @@ from echo_api.telegram_publisher import OK, REJECTED
 log = logging.getLogger(__name__)
 
 NONE = "none"
-KINDS = ("google", "yandex", "wordpress", "repo", "telegram", "tg_channel", "vk")
+KINDS = ("google", "yandex", "wordpress", "repo", "telegram", "tg_channel", "vk", "threads")
 
 
 class Gateways:
@@ -216,6 +217,11 @@ def _vk(db: Session, client_id) -> str:
     return "erased_client_must_revoke" if vk_access.revoke(db, client_id, None, reason="client") else NONE
 
 
+def _threads(db: Session, client_id) -> str:
+    """Токен профиля стираем у нас. Метода отзыва у Threads нет: разрешение приложению клиент снимает в настройках."""
+    return "erased_client_must_revoke" if threads_access.revoke(db, client_id, None, reason="client") else NONE
+
+
 def _merge(old: dict | None, new: dict) -> dict:
     """Новый итог, но none не затирает прежний итог отзыва того же доступа; итоги Telegram складываются."""
     merged = dict(old or {})
@@ -245,6 +251,7 @@ def live_access(db: Session, client_id) -> list:
                                       ("repo", RepoAccess, RepoAccess.status, "revoked"),
                                       ("tg_channel", TgChannel, TgChannel.status, "revoked"),
                                       ("vk", VkChannelAccess, VkChannelAccess.status, "revoked"),
+                                      ("threads", ThreadsChannelAccess, ThreadsChannelAccess.status, "revoked"),
                                       ("telegram", NotifyChat, NotifyChat.status, "unlinked")):
         if db.scalar(select(func.count()).select_from(model).where(model.client_id == client_id, column != gone)):
             out.append(kind)
@@ -267,7 +274,8 @@ def revoke_all(db: Session, request_id, gw: Gateways | None = None, at: datetime
              ("wordpress", lambda: _wordpress(db, client_id, gw)), ("repo", lambda: _repo(db, client_id, gw)),
              ("telegram", lambda: _telegram(db, client_id, gw)),
              ("tg_channel", lambda: _tg_channel(db, client_id, gw)),
-             ("vk", lambda: _vk(db, client_id)))
+             ("vk", lambda: _vk(db, client_id)),
+             ("threads", lambda: _threads(db, client_id)))
     state = {}
     for key, step in steps:
         state[key] = step()

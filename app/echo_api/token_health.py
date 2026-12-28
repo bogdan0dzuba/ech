@@ -544,6 +544,7 @@ def _main() -> int:
     bad = ("key_unavailable", "error", "alert_failed", "not_checked")
     failed = any(counts[k] or counts["google_" + k] for k in bad)
     repo_failed = _repo_health(session_factory, started)
+    repo_failed = _threads_health(session_factory) or repo_failed
     numbers_failed = _collect_numbers(session_factory, started, counts)
     gate_failed = _index_gate(session_factory)
     return 1 if numbers_failed or gate_failed or repo_failed or failed else 0
@@ -564,6 +565,24 @@ def _repo_health(session_factory, started: float) -> bool:
     _line("итог сверки репозиториев: " + (", ".join("%s=%d" % kv for kv in sorted(rcounts.items()))
                                           or "доступов нет"))
     return repo_health.failed(rcounts)
+
+
+def _threads_health(session_factory) -> bool:
+    """Профили Threads (Issue #1133): действует ли токен, и его продление раз в неделю (threads_access.daily).
+    True = сбой у нас; недоступность Threads и отозванный токен не сбой."""
+    from echo_api import threads_access
+    from echo_api.threads_api import ThreadsApi
+
+    try:
+        counts = threads_access.daily(session_factory(), ThreadsApi())
+    except Exception as e:  # noqa: BLE001 - проверка не должна ронять сборщиков
+        log.error("Проверка профилей Threads упала: %s", type(e).__name__)
+        return True
+    _line("итог Threads: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "профилей нет"))
+    if counts["expiring"]:
+        alerts.send("Echo AI: Threads не продлевает доступ, до конца срока меньше 14 дней. Профилей: %d. "
+                    "Смотрите журнал echo-token-health." % counts["expiring"])
+    return bool(counts["error"] or counts["key_unavailable"] or counts["expiring"])
 
 
 WEEKLY_REPORT_LIMIT = 60  # секунд на запасную сборку недельного отчета: только чтение базы

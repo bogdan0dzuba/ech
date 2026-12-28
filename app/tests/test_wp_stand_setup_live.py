@@ -24,7 +24,16 @@ import pytest
 from sqlalchemy import select, update
 from test_publisher import make_client, new_article, pub
 from test_site_setup import ALL, UIN, SiteWorld, begin, codes, go, make, ops
-from test_wp_stand_live import LIVE, STAND, _ctx, connect_author, factory, live_requirements, pw, run_publisher  # noqa: F401
+from test_wp_stand_live import (  # noqa: F401
+    LIVE,
+    STAND,
+    _ctx,
+    connect_author,
+    factory,
+    live_requirements,
+    pw,
+    run_publisher,
+)
 
 from echo_api import improve_wp, page_improve, site_probe
 from echo_api import site_edit as se

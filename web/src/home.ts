@@ -358,7 +358,7 @@ export function compareSplit(part: number | null | undefined, whole: number | nu
 }
 
 const FIELD_TEXT: Record<string, string> = { title: "заголовок", excerpt: "описание" };
-const CHANNEL_TEXT: Record<string, string> = { tg: "Telegram", vk: "ВКонтакте", ok: "Одноклассники", max: "MAX", dzen: "Дзен" };
+const CHANNEL_TEXT: Record<string, string> = { tg: "Telegram", vk: "ВКонтакте", ok: "Одноклассники", max: "MAX", dzen: "Дзен", threads: "Threads" };
 
 /** Строка «Выполнено» простыми словами. */
 export function doneText(d: HomeDone): { text: string; title?: string | null; href?: string | null } {

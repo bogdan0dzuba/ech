@@ -34,17 +34,17 @@ _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _KEY = re.compile(r"echo-(?:%s-%s|[0-9]{1,18}-[0-9]{1,18})-vk" % (_UUID, _UUID))
 
 
-def _plain(text: str) -> str:
+def plain_text(text: str) -> str:
     """Согласованный текст без служебных `**`: у wall.post нет разметки, звездочки увидел бы читатель. Длина по 14.1
     считается по результату. ValueError: непарная или пустая разметка, управляющие знаки, смена направления текста."""
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     for c in text:
         kind = unicodedata.category(c)
         if (c != "\n" and kind == "Cc") or kind in ("Cs", "Zl", "Zp") or c in _BIDI:
-            raise ValueError("vk: служебный символ в тексте")
+            raise ValueError("служебный символ в тексте")
     parts = text.split("**")
     if len(parts) % 2 == 0 or any(not p.strip() or "\n" in p for p in parts[1::2]):
-        raise ValueError("vk: неверная разметка")
+        raise ValueError("неверная разметка")
     return "".join(parts)
 
 
@@ -112,7 +112,7 @@ class VkChannel:
         if item.channel != self.channel or not _KEY.fullmatch(item.key):
             raise Rejected("vk: неверный ключ канала")
         try:
-            text = _plain(item.body)
+            text = plain_text(item.body)
             length = len(text.encode("utf-16-le")) // 2
             link = marker.article_link(item.article_url, self.channel, marker.token(self._secret, item.key))
         except (ValueError, UnicodeError):

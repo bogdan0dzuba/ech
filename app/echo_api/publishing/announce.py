@@ -13,7 +13,9 @@ import re
 from . import promo
 from .marker import ARTICLE_URL_MARK
 
-LIMITS = {"tg": 1000, "vk": 1500}  # раздел 14.1: UTF-16 вместе со ссылкой
+LIMITS = {"tg": 1000, "vk": 1500, "threads": 500}  # раздел 14.1: UTF-16 вместе со ссылкой
+CARD_LINK = frozenset({"threads"})  # ссылка уходит карточкой под постом (threads_channel): в длину не входит
+NO_INSIDE = frozenset({"threads"})  # 500 знаков нужны самому ответу, а не перечню разделов
 MIN_LEN = 200
 BODY_TARGET = 500  # набрали столько знаков текста статьи: анонс готов
 TAIL = "Читать статью: " + ARTICLE_URL_MARK
@@ -66,6 +68,12 @@ class NoText(ValueError):
 
 def utf16(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
+
+
+def text_size(text: str) -> int:
+    """Длина по правилу Threads: эмодзи считаются байтами UTF-8, остальное знаками. Считаем не меньше, чем площадка."""
+    return sum(len(c.encode("utf-8")) if ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF or ord(c) in (0x200D, 0xFE0F, 0x20E3)
+               else 1 for c in text)
 
 
 def _plain(text: str) -> str:
@@ -168,7 +176,9 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
     brand: имя компании (promo.brand_of), о ней анонс молчит."""
     tail = TAILS.get(channel, TAIL)
     # адрес, спрятанный в словах, в длину поста не входит
-    tail_len = utf16(TAIL.replace(ARTICLE_URL_MARK, "")) + link_len if tail == TAIL else utf16(_plain(tail))
+    tail_len = utf16(TAIL.replace(ARTICLE_URL_MARK, "")) if tail == TAIL else utf16(_plain(tail))
+    if tail == TAIL and channel not in CARD_LINK:
+        tail_len += link_len
     limit = LIMITS[channel] - tail_len
     title, description = _plain(title or ""), _plain(description or "")
     lead, parts = sections(body_md)
@@ -176,8 +186,10 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
     said: list[str] = []
     taken = 0
 
+    measure = text_size if channel == "threads" else utf16  # Threads считает эмодзи байтами
+
     def size(extra: str = "") -> int:
-        return sum(utf16(b.replace("**", "")) + 2 for b in blocks) + utf16(extra)
+        return sum(measure(b.replace("**", "")) + 2 for b in blocks) + measure(extra)
 
     def take(md: str) -> None:
         nonlocal taken
@@ -203,7 +215,7 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
                 blocks.append(" ".join(kept))
                 said.extend(kept)
 
-    if clean(title, brand, title=True) and utf16(title) <= limit:
+    if clean(title, brand, title=True) and measure(title) <= limit:
         blocks.append("**%s**" % title)
         said.append(title)
     head, start = list(blocks), list(said)
@@ -222,7 +234,7 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
     if todo and size(todo) + 2 <= limit:
         blocks.append(todo)
     items: list[str] = []
-    for h in inside([h for h, _ in parts], brand):
+    for h in inside([h for h, _ in parts], brand) if channel not in NO_INSIDE else ():
         if size("\n".join([INSIDE.replace("**", ""), *items, "- " + h])) + 2 <= limit:
             items.append("- " + h)
     if len(items) >= 2:  # одна строка списком не выглядит

@@ -24,6 +24,7 @@
 import hashlib
 import hmac
 import logging
+import math
 from collections import Counter
 from datetime import date, datetime, timedelta
 
@@ -88,6 +89,7 @@ TEAM_ONLY_RULES = ("site_problems",)  # правило только для ко�
 QUERY_KEY_LABEL = "weekly-signal-query-v1"
 
 REASONS = {
+    "team_review": "есть наблюдения для команды, она их уже видит",
     "internal": "правило не посчиталось из-за сбоя сервиса, команда видит его в журнале",
     "no_articles": "наших вышедших статей на сайте пока нет",
     "index_not_checked": "состояние статей в поиске Яндекса еще не проверялось",
@@ -192,6 +194,8 @@ class Result:
 def _finding(rule: str, system: str, audience: str, kind: str, subject: str, numbers: dict, refs: list,
              score: float) -> dict:
     # находка на данных Google всегда client (решение 110, п. 4): поддержке числа Google не видны
+    if not all(math.isfinite(v) for v in (score, *numbers.values()) if isinstance(v, float)):
+        raise ValueError("не число")  # база такую строку не примет: без находок остается правило, а не вся неделя
     return {"rule": rule, "system": system, "audience": "client" if system == "google" else audience,
             "subject_kind": kind, "subject": subject, "numbers": numbers, "refs": refs, "score": float(score)}
 
@@ -704,6 +708,8 @@ def compute(ctx) -> tuple[dict, list]:
                 savepoint.commit()
             except Exception as e:  # noqa: BLE001 - одно правило не отменяет остальные; значения в журнал не пишем
                 savepoint.rollback()
+                if sh.timed_out(e):
+                    raise
                 log.error("сигналы недели: правило %s, %s (%s)", func_.__name__, scope, type(e).__name__)
                 failed.append((func_, scope))
                 for rule in RULES_OF_FUNCTION[func_]:
@@ -733,7 +739,7 @@ def compute(ctx) -> tuple[dict, list]:
 
 
 def build(ctx) -> dict:
-    """Части сигналов для build_parts; не бросает исключений. Строки находок остаются в ctx.signal_rows."""
+    """Части сигналов для build_parts; бросает только при тайм-ауте базы (site_health.timed_out). Строки находок остаются в ctx.signal_rows."""
     ctx.signal_rows, ctx.signal_failed = [], []
     savepoint = ctx.db.begin_nested()
     try:
@@ -747,6 +753,8 @@ def build(ctx) -> dict:
         return parts
     except Exception as e:  # noqa: BLE001 - сигналы не должны отменять отчет; значения в журнал не пишем
         savepoint.rollback()
+        if sh.timed_out(e):
+            raise
         log.error("сигналы недели не собраны (%s)", type(e).__name__)
         ctx.errors.append("signals")
         ctx.g_errors.append("signals_google")
@@ -837,15 +845,20 @@ def view(db: Session, client_id, week: date, team: bool = False, hide_google: bo
     visible = [p for name, p in parts.items() if not (p.google and hide_google)]
     statuses = {p.status for p in visible}
     status = "ok" if statuses == {"ok"} else "no_data" if statuses == {"no_data"} else "partial"
+    rows = db.scalars(select(WeeklySignal).where(WeeklySignal.client_id == client_id, WeeklySignal.week_start == week)
+                      .order_by(WeeklySignal.rule, WeeklySignal.system, WeeklySignal.place)).all()
+    # правило, у которого все находки для команды: клиенту нельзя отдать его как «считалось, наблюдений нет»
+    for_client = {(r.rule, r.system) for r in rows if r.audience == "client"}
+    for_team = {(r.rule, r.system) for r in rows if r.audience == "team"} - for_client
     rules = []
     for p in visible:
         for rec in (p.body or {}).get("rules", []):
             if rec["rule"] in TEAM_ONLY_RULES and not team:
                 continue
+            if not team and (rec["rule"], rec["system"]) in for_team:
+                rec = dict(rec, reason="team_review")
             rules.append(dict(rec, reason_text=reason_text(rec.get("reason")),
                               skipped=[dict(s, text=reason_text(s["reason"])) for s in rec.get("skipped", [])]))
-    rows = db.scalars(select(WeeklySignal).where(WeeklySignal.client_id == client_id, WeeklySignal.week_start == week)
-                      .order_by(WeeklySignal.rule, WeeklySignal.system, WeeklySignal.place)).all()
     items, hidden = [], Counter()
     for r in rows:
         if r.google and hide_google:

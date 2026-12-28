@@ -217,12 +217,23 @@ const DEMO_REPO_FORMAT: AdminRepoFormat = {
   generator: "astro", dir: "src/content/blog", file: "{slug}.md", url: "https://example.com/blog/{slug}/",
   fields: { title: "title", description: "description", date: "pubDate" }, date_format: "date", static: { draft: false }, body: "html",
 };
-let demoRepoAccess: AdminRepoAccess = { status: "no_format", reason: null, repo: "example/site", checked_at: null, format: null };
+let demoRepoAccess: AdminRepoAccess = { status: "no_format", reason: null, repo: "example/site", checked_at: null, format: null, proposal: null };
+const demoRepoSuggestion = (): AdminRepoFormatSuggestion => ({
+  repo: demoRepoAccess.repo ?? "",
+  format: { ...DEMO_REPO_FORMAT },
+  warnings: ["unfilled_keys", "no_deploy_workflow"],
+  evidence: {
+    branch: "main", dir: DEMO_REPO_FORMAT.dir, dirs: [{ dir: DEMO_REPO_FORMAT.dir, count: 12 }], files: { md: 12 }, samples: 3,
+    unfilled_keys: ["heroImage"], url_confirmed: true, deploy_workflows: [], workflows_read: 1, workflows_total: 1, any_branch_workflows: [], unparsed_workflows: [], product_signs: [],
+  },
+});
+const demoFormats = (): AdminAttention["formats"] =>
+  demoRepoAccess.status === "no_format" ? [{ client_id: "c2", client_name: "Кухни на заказ (демо)", site_url: "https://kitchens.example", reasons: ["unfilled_keys", "no_deploy_workflow"], has_format: true, since: "2026-12-15T10:00:00Z" }] : [];
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
-const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"] as const;
+const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] as const;
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] } },
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] } },
   { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: null, delete_near: false, hold: null },
 ];
 // «Ждет решения» (Issue #621): вымышленные клиенты, действия только в памяти страницы.
@@ -319,7 +330,7 @@ let setupDemo: SetupDemo = { status: "off", actions: [], checks: 0, journal: [] 
 const SETUP_VERSION = "demo.1";
 const SETUP_TEXT: Record<string, string> = {
   counter_create: "Создать счетчик Метрики в подключенном аккаунте Яндекса, если подходящего нет. Вебвизор будет выключен.",
-  webmaster_add: "Добавить сайт в Вебмастер подключенного аккаунта Яндекса и подтвердить права на него.",
+  webmaster_add: "Добавить сайт в Вебмастер подключенного аккаунта Яндекса, подтвердить права на него и отправлять туда карту сайта.",
   install_wordpress: "Передать номер счетчика и код подтверждения плагину Echo AI на вашем WordPress.",
 };
 const setupOp = (action: string, status: SiteSetupOp["status"], resource: string | null = null): SiteSetupOp => ({
@@ -2662,6 +2673,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         publications: demoAttentionPubs,
         articles: demoAttentionArticles,
         files: demoBlogFiles,
+        formats: demoFormats(),
         exhausted: [],
         counts: {
           unknown: c("unknown").length,
@@ -2671,6 +2683,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           revision_requested: demoAttentionArticles.filter((a) => a.status === "revision_requested").length,
           rejected: demoAttentionArticles.filter((a) => a.status === "rejected").length,
           blog_files: demoBlogFiles.length,
+          formats: demoFormats().length,
         },
         limit: 200,
       };
@@ -2747,7 +2760,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         decided_at: null,
         note: null,
         overdue_from: "2026-12-26",
-        hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] },
+        hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] },
       };
       return demoAdminDeletions[i];
     },
@@ -4791,20 +4804,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getClientRepoAccess(): Promise<AdminRepoAccess> {
       needAdmin();
       await delay(80);
-      return { ...demoRepoAccess };
+      return { ...demoRepoAccess, proposal: demoRepoAccess.status === "no_format" ? { ...demoRepoSuggestion(), proposed_at: "2026-12-15T10:00:00Z", stale: false } : null };
     },
     async suggestClientRepoFormat(): Promise<AdminRepoFormatSuggestion> {
       needAdmin();
       await delay(150);
-      return {
-        repo: demoRepoAccess.repo ?? "",
-        format: { ...DEMO_REPO_FORMAT },
-        warnings: ["unfilled_keys"],
-        evidence: {
-          branch: "main", dir: DEMO_REPO_FORMAT.dir, dirs: [{ dir: DEMO_REPO_FORMAT.dir, count: 12 }], files: { md: 12 }, samples: 3,
-          unfilled_keys: ["heroImage"], url_confirmed: true, deploy_workflows: ["deploy.yml"], workflows_read: 1, workflows_total: 1, any_branch_workflows: [], unparsed_workflows: [], product_signs: [],
-        },
-      };
+      return demoRepoSuggestion();
     },
     async setClientRepoFormat(_clientId: string, format: AdminRepoFormat, _repo?: string | null): Promise<AdminRepoAccess> {
       needAdmin();

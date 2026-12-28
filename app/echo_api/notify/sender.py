@@ -11,7 +11,9 @@
 4. 403 и «чат не найден»: чат blocked, сводки cancelled; migrate_to_chat_id: обновить id, строка остается pending;
 5. один запуск за раз: pg_try_advisory_lock(97, 0);
 6. пределы Telegram: по одному сообщению, не меньше 50 мс между ними, один слот на чат за прогон, не больше 1000
-   сообщений за прогон, 429 останавливает прогон.
+   сообщений за прогон, 429 останавливает прогон. У отчетов первый 429 прогона пропускает только свой чат (предел
+   бывает у одного чата), второй, у другого чата, значит общий предел и останавливает прогон; строки после 429
+   берутся последними, сначала те, которые брали реже.
 7. отчеты за неделю и месяц и примеры (Issue #722, docs/WEEKLY-REPORT.md, раздел 7.2) идут второй очередью той же
    машины (таблица notify_report_message, ключ (chat_id, period, week_start)) после сводок: те же инварианты 1-6
    (предел 1000 сообщений общий на прогон; у отчета повтор после 429, 401 и несостоявшегося соединения без предела
@@ -273,13 +275,16 @@ class Runner:
     def _pending(self, limit: int) -> list:
         moment = self._clock()
         model = self._queue.model
-        order = model.created_at if self._queue is REPORTS else model.slot_at
+        # отчет с недавним 429 идет после остальных, среди таких сначала те, кого спрашивали реже: чат с собственным
+        # пределом не держит очередь каждый прогон
+        order = ((NotifyReportMessage.error.is_not_distinct_from("rate_limited"),
+                  NotifyReportMessage.attempts, model.created_at) if self._queue is REPORTS else (model.slot_at,))
         with self._sessions() as db:
             return list(db.execute(
                 select(model.id, model.chat_id, NotifyChat.tg_chat_id)
                 .join(NotifyChat, NotifyChat.id == model.chat_id)
                 .where(model.status == "pending", (model.not_before.is_(None)) | (model.not_before <= moment))
-                .order_by(order, model.id).limit(limit)).all())
+                .order_by(*order, model.id).limit(limit)).all())
 
     def _claim(self, message_id):
         """pending -> sending одним UPDATE: условия инварианта 1 в нем же; send_started_at ставится здесь.
@@ -354,6 +359,7 @@ class Runner:
         """Отправить готовые строки очереди. True: прогон надо остановить (429, нет соединения, отозван токен).
         sent_chats по tg_chat_id: один Telegram-чат могут привязать несколько клиентов."""
         sent_chats = set() if sent_chats is None else sent_chats
+        limited = False  # в этом прогоне уже был 429 на отчете
         for message_id, chat_id, pending_tg_chat in self._pending(self._max):
             if self._total >= self._max:
                 self._count("run_limit")
@@ -391,6 +397,9 @@ class Runner:
                                  | {"text": body, "link_preview_options": {"is_disabled": True}})
             self._last_request = self._mono()
             if self._settle(message_id, chat_id, tg_chat_id, attempts, reply, chat_type, thread):
+                if self._queue is REPORTS and reply.code == 429 and not limited:
+                    limited = True  # возможно, предел только у этого чата: проверяем одним следующим
+                    continue
                 return True  # 429 или нет соединения: дальше в этом прогоне не шлем
         return False
 
@@ -534,6 +543,13 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 - только тип, без текста
         print("застой клиентов: ошибка %s" % type(e).__name__, file=sys.stderr)
         counts["stall_error"] += 1
+    try:  # формат статей клиента ждет команду (Issue #1020): одно сообщение на предложение
+        from echo_api import format_requests
+
+        counts.update({"format_" + k: v for k, v in format_requests.run(factory or session_factory()).items()})
+    except Exception as e:  # noqa: BLE001 - только тип, без текста
+        print("формат статей: ошибка %s" % type(e).__name__, file=sys.stderr)
+        counts["format_error"] += 1
     # письма клиентам без Telegram (Issue #626): после сводок, свой сбой им не мешает и код выхода не меняет
     try:
         from echo_api import client_mail

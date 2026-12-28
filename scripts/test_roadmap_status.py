@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -573,6 +574,55 @@ class Collect(unittest.TestCase):
         body = "<!--\nКарта: B1.1\n-->\n```\nКарта: B1.1\n```\nКарта: B1.2"
         s, _ = self.run_collect([pr(9, body=body)])
         self.assertEqual(s["marked"], {"B1.2": [9]})
+
+    def test_invisible_marks_ignored(self):
+        hidden = [
+            '[x]: https://e.ru "\nКарта: B1.1\n"',
+            '[a](https://e.ru "\nКарта: B1.1\n")',
+            '<a title="\nКарта: B1.1\n">a</a>',
+            '<?php\nКарта: B1.1\n?>',
+            '<![CDATA[\nКарта: B1.1\n]]>',
+            '    Карта: B1.1',
+            '````\n```\nКарта: B1.1\n````',
+            '~~~\nКарта: B1.1\n~~~',
+            '`код\nКарта: B1.1\nкод`',
+            '![\nКарта: B1.1\n](x.png)',
+            '<!--\n```\nКарта: B1.1\n```',
+        ]
+        for body in hidden:
+            self.assertEqual(R.MARK.findall(R.visible_text(body)), [], body)
+
+    def test_visible_mark_survives_unclosed_comment_in_code_and_crlf(self):
+        for body in ("Пишем `<!--` в тексте\n\nКарта: B1.1", "```\n<!--\n```\nКарта: B1.1", "Текст\r\nКарта: B1.1\r\n",
+                     "<!--\n```\n-->\nКарта: B1.1", "<!-- ` -->\nКарта: B1.1\n`", "``` a`b\nКарта: B1.1",
+                     "Пишем <!-- в тексте\n\nКарта: B1.1", "Знак \\` один\nКарта: B1.1\nи \\` второй"):
+            self.assertEqual(R.MARK.findall(R.visible_text(body)), ["B1.1"], body)
+
+    def test_long_hostile_body_is_fast(self):
+        for body in ("\n" * 65536, "](" * 32768, "<a " * 21000, "` " * 32768, "[x]:" * 16000, "<a x=\"" * 9000, "a<!--" * 13000, "a<?" * 21000, "![" * 32768, "\n<!--" * 13000):
+            start = time.monotonic()
+            R.MARK.findall(R.visible_text(body))
+            self.assertLess(time.monotonic() - start, 5, body[:10])
+
+    def test_underscore_is_escaped_not_dropped(self):
+        self.assertEqual(R.clean("GOOGLE_CLIENT_ID"), "GOOGLE\\_CLIENT\\_ID")
+
+    def test_unmapped_with_one_unknown_date_still_lists_found(self):
+        a = {"level": "verified", "evidence": "запуск", "sha": SHA_A}
+        b = {"level": "verified", "evidence": "запуск", "sha": SHA_B}
+        gh = FakeGH([pr(331, state="closed", merged_at="2026-12-14T13:00:00Z", sha="c" * 40)])
+        gh.commit_dates = {SHA_A: "2026-12-14T08:00:00Z"}
+        gh.files = {331: ["app/x.py"]}
+        d = data(item("B1.1", manual=a), item("B1.2", manual=b))
+        orig = R.fetch_health
+        R.fetch_health = lambda url: None
+        try:
+            s = R.collect(d, gh, None, "x")
+        finally:
+            R.fetch_health = orig
+        md = R.render(d, s, R.compute(d, s))
+        self.assertIn("#331", md)
+        self.assertIn(f"дата проверки {SHA_B[:7]} неизвестна", md)
 
     def test_token_never_sent_to_absolute_url(self):
         with self.assertRaises(ValueError):

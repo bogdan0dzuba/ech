@@ -697,7 +697,7 @@ def _key_in_latest(db: Session, client_id, site: Site, key: str) -> dict:
     row = latest(db, client_id, site)
     card = None
     if row is not None:
-        card = next((t for t in _current(row.result)["topics"] if t.get("key") == key), None)
+        card = st.cards_by_key(_current(row.result)["topics"]).get(key)
     if card is None:
         raise StrategyError("topic_not_found", 404)
     return card
@@ -793,7 +793,7 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
     result = _current(row.result)
     plan = result.get("month_plan") or {}
     plan_keys = list(plan.get("topics") or [])
-    by_key = {t["key"]: t for t in result["topics"] if t.get("key")}
+    by_key = st.cards_by_key(result["topics"])
     if plan.get("status") != "ok" or out_key not in plan_keys or out_key not in by_key:
         raise StrategyError("topic_not_found", 404)
     card = by_key.get(in_key)
@@ -1093,7 +1093,7 @@ def approved_plan(db: Session, client_id) -> dict:
     vetoes = _vetoes(db, client_id, site)
     reviews = _reviews(db, client_id, site)
     result = _current(row.result)
-    by_key = {t["key"]: t for t in result["topics"]}
+    by_key = st.cards_by_key(result["topics"])
     plan = result.get("month_plan") or {}
     keys = [k for k in plan.get("topics") or [] if k in by_key]
 

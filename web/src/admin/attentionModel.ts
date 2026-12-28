@@ -1,4 +1,5 @@
 // Тексты и правила экрана «Ждет решения» (Issue #621, решение 150). Без React и без сети.
+import { FORMAT_REASON_OTHER, formatReasonTexts } from "../repoAccess";
 import { ApiRequestError, type AdminAttention, type AdminAttentionArticle, type AdminAttentionPublication, type AttentionChannel, type BlogFileKind } from "../api/types";
 import { aiKeyErrorText } from "./aiKeysModel";
 import { REAUTH_TEXT } from "./totpModel";
@@ -191,7 +192,17 @@ export function blogFileErrorText(e: unknown): string {
 }
 
 /** Сколько строк ждут решения. cut: список сервера обрезан пределом, точного числа нет. */
-export function attentionCount({ publications, articles, files, exhausted = [], limit }: AdminAttention): { count: number; cut: boolean } {
-  const lists = [publications, articles, files, exhausted];
+export function attentionCount({ publications, articles, files, formats, exhausted = [], limit }: AdminAttention): { count: number; cut: boolean } {
+  const lists = [publications, articles, files, formats, exhausted];
   return { count: lists.reduce((n, rows) => n + rows.length, 0), cut: lists.some((rows) => rows.length >= limit) };
+}
+
+/** Почему формат статей ждет команду (Issue #1020): причины предложения одной фразой. */
+export function formatRequestText(reasons: string[]): string {
+  if (reasons.includes("format_unfit")) return "Подтвержденный формат не подходит к адресу сайта: составьте его заново.";
+  // поля, которые мы не заполняем, клиенту не называем; прочее, чему нет слов, последним
+  const own = reasons.includes("unfilled_keys") ? ["в статьях есть поля, которые мы не заполняем"] : [];
+  const texts = formatReasonTexts(reasons.filter((r) => r !== "unfilled_keys"));
+  const text = [...own, ...texts.filter((t) => t !== FORMAT_REASON_OTHER), ...(texts.includes(FORMAT_REASON_OTHER) || !reasons.length ? [FORMAT_REASON_OTHER] : [])].join("; ");
+  return text[0].toUpperCase() + text.slice(1) + ".";
 }

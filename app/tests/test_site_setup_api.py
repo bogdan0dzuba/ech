@@ -69,6 +69,17 @@ def test_requires_login_origin_and_owner(web, db, gw, world):
     assert db.scalar(select(func.count()).select_from(SiteSetup)) == 0 and world.created == 0
 
 
+def test_consent_to_the_same_actions_is_not_asked_again(web, db, world):
+    """Версию 2026-12-23.1 сменило только слово об отправке карты: кабинет видит согласие действующим."""
+    enter(web, db)
+    assert web.post("/api/site/setup", json=START, headers=H).status_code == 202
+    for stored, same in (("2026-12-23.1", True), ("2026-01-01.1", False)):
+        db.execute(update(SiteSetup).values(consent_version=stored))
+        db.commit()
+        v = web.get("/api/site/setup").json()
+        assert (v["consent"]["version"] == v["offer"]["version"]) is same
+
+
 def test_start_check_stop_and_undo_through_the_cabinet(web, db, world):
     sign_in(web)
     assert web.get("/api/site/setup").json() == {"site": None}

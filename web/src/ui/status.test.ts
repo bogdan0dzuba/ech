@@ -42,6 +42,15 @@ describe("автоматическое принятие", () => {
   });
 });
 
+describe("запрос на слияние (#764)", () => {
+  const item = (site_state: ArticleSummary["site_state"]) => ({ id: "a", slug: "a", title: "Статья", status: "awaiting_merge", publish_at: null, updated_at: D, publish_target: null, site_state }) as ArticleSummary;
+  const at = (merged: boolean | null, held = false) => workBadge(item({ kind: "awaiting", merged, pr_url: null, held })).label;
+  it("бейдж не спорит с подписью рядом", () => {
+    expect([at(false), at(true), at(null), at(false, true)]).toEqual(["Ждет слияния", "Ждет выкладки сайта", "Проверьте запрос", "Ждет выпуска"]);
+    expect(workBadge(item(null)).label).toBe("Ждет слияния");
+  });
+});
+
 describe("статья, которой некуда выйти (Issue #574)", () => {
   const none = { ready: false, kind: "wordpress" as const, reason: "no_access" as const };
   const ok = { ready: true, kind: "wordpress" as const, reason: null };

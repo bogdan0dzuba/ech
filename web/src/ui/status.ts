@@ -49,6 +49,12 @@ export const releaseStatus = (a: Pick<ArticleSummary, "status" | "auto_accept">)
 
 /** Бейдж статьи в работе: у автоматически принимаемой решение не нужно, но препятствие для выхода не прячем. */
 export function workBadge(a: ArticleSummary): { label: string; tone?: Tone } {
+  // подпись рядом (articleSiteNote) говорит то же: слитый или неизвестный запрос слияния уже не ждет (#764)
+  if (a.status === "awaiting_merge" && a.site_state?.kind === "awaiting") {
+    if (a.site_state.held) return { label: "Ждет выпуска", tone: "accent" };
+    if (a.site_state.merged === true) return { label: "Ждет выкладки сайта", tone: "accent" };
+    if (a.site_state.merged !== false) return { label: "Проверьте запрос", tone: "warn" };
+  }
   const badge = articleBadge(releaseStatus(a), a.publish_target);
   return a.auto_accept && badge === ARTICLE_STATUS.approved ? AUTO_ACCEPT_BADGE : badge;
 }

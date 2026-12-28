@@ -568,6 +568,12 @@ def test_label_on_another_site_does_not_borrow_a_visit_without_page(db, gw, worl
     assert notes["rest_utm_found"] == 0 and notes["rest_utm_rejected"] == 0
 
 
+def test_label_counts_when_the_page_address_cannot_be_read(db, gw, world):
+    rows = [("referral", "не адрес", 3, {1: 1})]
+    cid, _ = silent(db, gw, world, rows=rows, utm=lambda r: "chatgpt.com")
+    assert by_group(report(db, cid)) == {"ai": (3, 1)}
+
+
 def test_ai_page_without_label_does_not_hide_a_labelled_visit_without_page(db, gw, world):
     rows = [("referral", "https://chatgpt.com/", 2, {}), ("referral", None, 3, {1: 1})]
     cid, _ = silent(db, gw, world, rows=rows, utm=lambda r: None if r[2] else "chatgpt.com")

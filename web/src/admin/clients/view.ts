@@ -150,6 +150,7 @@ const REASON: Record<string, string> = {
   wm_not_loaded: "Яндекс еще собирает данные по сайту",
   wm_not_indexed: "Яндекс отвечает, что сайта нет в поиске",
   yandex_unavailable: "Яндекс не ответил при сборе",
+  sitemap_send_failed: "Яндекс не принял карту сайта",
   token_rejected: "Яндекс отклонил доступ, нужно подключить заново",
   refresh_rejected: "Доступ к Яндексу истек, нужно подключить заново",
   no_refresh_token: "Яндекс не выдал право на продление доступа",

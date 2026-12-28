@@ -1181,6 +1181,30 @@ def test_failed_submit_is_retried_but_not_more_than_once_a_day(web, db, gw):
     assert c5["sitemap_unchanged"] == 1 and api.names().count("submit") == 3
 
 
+@pytest.mark.parametrize("status, code, reason, counters", [
+    (404, "RESOURCE_NOT_FOUND", "sitemap_send_failed",
+     {"sitemap_submit_error": 1, "sitemap_submit_http_not_found": 1, "sitemap_submit_code_resource_not_found": 1}),
+    (301, None, "sitemap_send_failed", {"sitemap_submit_error": 1, "sitemap_submit_http_redirect": 1}),
+    (503, None, "yandex_unavailable",
+     {"sitemap_submit_yandex_unavailable": 1, "sitemap_submit_http_server": 1}),
+    (None, None, "yandex_unavailable",
+     {"sitemap_submit_yandex_unavailable": 1, "sitemap_submit_no_answer": 1}),
+])
+def test_refused_submit_names_the_reply(web, db, gw, status, code, reason, counters):
+    """Отказ Яндекса это не «Яндекс не отвечает», и по строке итога видно, чем именно он ответил."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    api = FakeWm()
+    refusal = ApiError("unavailable", status=status)
+    refusal.error_code = code
+    api.fail["submit"] = [refusal]
+    counts = collect(gw, api, fetch=FakeSite())
+    got = {k: v for k, v in counts.items() if k.startswith("sitemap_submit_") and v}
+    assert got == counters
+    assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in got)  # иначе итог token-health-run строку не пропустит
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert (src["status"], src["reason"]) == ("error", reason)
+
+
 def test_submit_429_waits_and_does_not_retry_same_run(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api = FakeWm()

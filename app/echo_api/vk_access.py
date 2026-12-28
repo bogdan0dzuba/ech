@@ -14,6 +14,7 @@ import threading
 import unicodedata
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 
 import httpx
 from sqlalchemy import func, select, update
@@ -160,12 +161,23 @@ def _allow_call(db: Session, client_id) -> None:
         raise ConnectError("rate_limited", 429)
 
 
-def _still_owner(db: Session, client_id, user_id) -> None:
+def _still_owner(db: Session, client_id, user_id, link_valid=None) -> None:
     """Проект передали другому сотруднику, пока запрос ждал ВКонтакте или блокировку (решение 1263). Вызывать до
-    блокировки строк vk_channel, как у tg_channel."""
+    блокировки строк vk_channel, как у tg_channel. link_valid: сообщество подключает клиент по ссылке этого сотрудника
+    (access_social), ссылка тоже должна действовать."""
     if not svc.lock_owner(db, user_id, client_id):
         db.rollback()
         raise ConnectError("owner_only", 403)
+    if link_valid is not None and not link_valid(db):
+        db.rollback()
+        raise ConnectError("invalid_link", 410)
+
+
+def _keep_active(db: Session, row: VkChannelAccess | None, link_valid) -> None:
+    """По ссылке работающее сообщество не меняют, для этого есть кабинет."""
+    if link_valid is not None and row is not None and row.status == "active":
+        db.rollback()
+        raise ConnectError("already_connected", 409)
 
 
 def _has_site(db: Session, client_id) -> None:
@@ -228,8 +240,9 @@ def _check_holder(db: Session, checker: Checker, client_id, group_id: int) -> No
 
 
 def connect(db: Session, checker: Checker, client_id, user_id, key: str, *, consent: bool,
-            consent_version: str) -> VkChannelAccess:
-    """Проверить ключ и подключить сообщество, которому он принадлежит. Отказ ничего не меняет."""
+            consent_version: str, link_valid=None) -> VkChannelAccess:
+    """Проверить ключ и подключить сообщество, которому он принадлежит. Отказ ничего не меняет. link_valid: ключ дал
+    клиент по ссылке сотрудника user_id, в журнале автора нет, есть отметка by_link."""
     if not consent:
         raise ConnectError("consent_required")
     if consent_version != CONSENT_VERSION:
@@ -238,6 +251,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, key: str, *, cons
     if not _KEY.fullmatch(key):
         raise ConnectError("key_format")
     _has_site(db, client_id)
+    _keep_active(db, get(db, client_id), link_valid)
     _allow_call(db, client_id)
     try:
         report = checker.check(key)
@@ -249,7 +263,10 @@ def connect(db: Session, checker: Checker, client_id, user_id, key: str, *, cons
         raise ConnectError("busy", 503) from None
     holders = db.scalars(select(VkChannelAccess.client_id).where(VkChannelAccess.group_id == gid)).all()
     crosspost.lock_change(db, [client_id, *holders], user_id)
-    _still_owner(db, client_id, user_id)
+    _still_owner(db, client_id, user_id, link_valid)
+    by_link: dict[str, Any] = {"by_link": True} if link_valid is not None else {}
+    if by_link:
+        user_id = None  # разрешение дал клиент по ссылке, а не сотрудник, который ее выпустил
     # свою строку и строку, которая держит сообщество, берем в порядке id: встречные подключения не ждут друг друга
     db.execute(select(VkChannelAccess.id).where((VkChannelAccess.client_id == client_id)
                                                 | (VkChannelAccess.group_id == gid))
@@ -260,12 +277,14 @@ def connect(db: Session, checker: Checker, client_id, user_id, key: str, *, cons
         db.rollback()
         raise ConnectError("group_taken", 409)
     row = get(db, client_id, lock=True)
+    _keep_active(db, row, link_valid)
     replaced, same = row.status != "revoked", row.group_id == gid
     row.token_enc, row.group_id = crypto.encrypt(key, client_id, PROVIDER, _field(gid)), gid
     row.group_name, row.screen_name = report.group_name, report.screen_name
     row.status, row.reason, row.revoked_at, row.created_by = "active", None, None, user_id
     row.created_at = row.updated_at = row.checked_at = now()
-    _audit(db, client_id, user_id, "vk.connect", replaced=replaced, same_group=same, consent_version=consent_version)
+    _audit(db, client_id, user_id, "vk.connect", replaced=replaced, same_group=same, consent_version=consent_version,
+           **by_link)
     try:
         crosspost.grant(db, client_id, CHANNEL, target(gid), user_id=user_id, now=now())
         db.commit()

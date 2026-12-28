@@ -1011,6 +1011,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {me.site?.webmaster_host_id && !(skipped.has("webmaster") && leads.webmaster) ? leadLine(leads.webmaster) ?? webmasterLine(me) : skipped.has("webmaster") ? "пропущен, можно подключить позже" : leadLine(leads.webmaster) ?? "не подключен"}</li>
               {showGoogle && <GoogleLines me={me} />}
               <li>{publishing}</li>
+              <li>Соцсети для анонсов: <Link to="/connect#telegram">подключить Telegram, ВКонтакте или Дзен</Link></li>
             </ul>
             <div className="row">
               <button

@@ -13,6 +13,7 @@ const base = (domain) => ({
   held: false, domain, name: domain, counter_offered: true, google_available: true, google_add: true, yandex_extend: false,
   yandex: idle, google: idle,
   telegram: { status: 'none', bot: 'echo_ai_bot', add_url: 'https://t.me/', expires_at: null, found_at: null },
+  social: { offer: ['tg', 'vk', 'dzen'], chosen: null, vk: { status: 'none' }, dzen: null },
   site: null,
 });
 const site = (over) => ({ wordpress: null, code: null, dns: null, google: null, review: false, checking: false, stopped: false, ...over });
@@ -32,7 +33,8 @@ const DOMAIN = 'vash-sait.ru';
 const SHOTS = [
   ['yandex', base(DOMAIN), 'Яндекс', ['Подключить и добавить недостающее']],
   ['google', base(DOMAIN), 'Google', ['Подключить Google']],
-  ['telegram', base(DOMAIN), 'Telegram-канал', ['Подключить Telegram']],
+  ['social', base(DOMAIN), 'Какие соцсети у вас есть?', ['Продолжить']],
+  ['telegram', { ...base(DOMAIN), social: { ...base(DOMAIN).social, chosen: ['tg'] } }, 'Telegram-канал', ['Подключить Telegram']],
   ['wordpress', { ...base(DOMAIN), site: site({ wordpress }) }, 'Сайт на WordPress', ['Скачать плагин', 'Открыть загрузку плагинов', 'Подключить сайт']],
   // движок не узнали: шаг свернут под вопросом, полный с условиями занял бы три экрана
   ['github', { ...base(DOMAIN), github }, 'Сайт на GitHub', ['Да, сайт лежит на GitHub']],

@@ -4335,6 +4335,8 @@ export interface AccessLink {
   telegram?: "pending" | "waiting" | "connected" | "missing" | "lost" | null;
   /** Название или имя подключенного канала: по нему сотрудник заметит чужой. */
   telegram_channel?: string | null;
+  /** Соцсети для анонсов со слов клиента на странице по ссылке. chosen: null, если еще не ответил, пусто, если соцсетей нет. */
+  social?: { chosen: ("tg" | "vk" | "dzen")[] | null; vk: "none" | "connected" | "lost"; vk_group: string | null; dzen: string | null };
   /** Сайт на WordPress, доступ к нему дает плагин по той же ссылке. null: сайт на другом движке, строки нет. */
   wordpress?: "pending" | "connected" | "missing" | "lost" | null;
   /** Сайт из репозитория GitHub, приложение ставит клиент по той же ссылке. null или нет поля: шаг сайту не нужен, строки нет.

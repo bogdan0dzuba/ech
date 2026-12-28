@@ -263,6 +263,7 @@ def test_apply_forgets_unaccepted_articles_of_client(db, world):
 def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     db.get(Client, world["a"]).referred_by = world["both"]
     db.get(Client, world["a"]).dzen_url = "https://dzen.ru/kuhni"
+    db.get(Client, world["a"]).social_chosen = "tg,dzen"
     db.commit()
     out = run_apply(db, world)
     db.expire_all()
@@ -273,7 +274,7 @@ def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     assert out["residual"] == {} and out["tables"]["site"] == 1
     stub = db.get(Client, a)
     assert stub.status == "deleted" and stub.slug.startswith("deleted-") and "Иван" not in stub.name
-    assert stub.dzen_url is None
+    assert stub.dzen_url is None and stub.social_chosen is None
     assert stub.referred_by is None  # кто привел клиента (Issue #1671)
     assert (stub.strategy_month_override, stub.strategy_month_override_reason, stub.strategy_month_override_at) == (
         None, None, None)

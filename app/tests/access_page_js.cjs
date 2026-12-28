@@ -1229,5 +1229,97 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const lone = setup('', {search:'?github=requested'});
   assert.match(lone.elements.notice.textContent, /Заявка отправлена.*откройте ссылку из сообщения/);
   }
+  {
+  // соцсети: вопрос, затем шаги только для отмеченного
+  const every = ['tg', 'vk', 'dzen'], soc = (over = {}) => ({offer:every, chosen:null, vk:{status:'none'}, dzen:null, ...over});
+  const calm = {...status, yandex:step('connected'), google:step('connected')}, noTg = tg('none');
+  const titles = page => page.elements.cards.children.map(c => c.children[0].textContent);
+  const box = (page, index, name) => page.card(index).children.filter(c => c.tag === 'label')
+    .find(c => c.children[1].textContent.startsWith(name)).children[0];
+  const tick = (page, index, name, on = true) => { const b = box(page, index, name); b.checked = on; b.onchange(); };
+  const input = card => { const find = e => e.tag === 'input' ? e : e.children.map(find).find(Boolean); return find(card); };
+  const asks = setup('#secret', {replies: [{...calm, telegram:noTg, social:soc()}, {social:soc({chosen:['vk']})},
+    {error:'no_wall_right', code:422}, {social:soc({chosen:['vk'], vk:{status:'connected', group:'Кухни', autopost:true}})}]});
+  await settle();
+  assert.deepEqual(titles(asks), ['Яндекс', 'Google', 'Какие соцсети у вас есть?']);
+  assert.equal(asks.elements.done.hidden, true);
+  await asks.press(2, 'Продолжить');
+  assert.match(asks.elements.notice.textContent, /Отметьте, что у вас есть/);
+  assert.equal(asks.calls.length, 1);
+  tick(asks, 2, 'Канал в Дзене'); // Дзен берет посты из Telegram: отмечаются и снимаются вместе
+  assert.equal(box(asks, 2, 'Telegram').checked, true);
+  tick(asks, 2, 'Telegram', false);
+  assert.equal(box(asks, 2, 'Канал в Дзене').checked, false);
+  tick(asks, 2, 'Сообщество');
+  await asks.press(2, 'Продолжить');
+  assert.deepEqual(asks.calls[1], ['/access-link/social/choose', {token:'secret', channels:['vk']}]);
+  assert.deepEqual(titles(asks), ['Яндекс', 'Google', 'Соцсети для анонсов', 'Сообщество ВКонтакте']);
+  await asks.press(3, 'Разрешить и подключить');
+  assert.equal(asks.calls.length, 2); // пустой ключ не отправляем
+  const field = input(asks.card(3)); field.value = ' vk1.key '; field.oninput();
+  assert.equal(field.type, 'password');
+  await asks.press(3, 'Разрешить и подключить');
+  assert.match(asks.elements.notice.textContent, /нет доступа к стене/);
+  assert.equal(input(asks.card(3)).value, ' vk1.key '); // отказ не стирает введенное
+  await asks.press(3, 'Разрешить и подключить');
+  assert.deepEqual(asks.calls[3][1], {token:'secret', key:'vk1.key', consent:true, consent_version:asks.calls[3][1].consent_version});
+  assert.match(asks.text(3), /Подключено.*«Кухни»/);
+  assert.equal(asks.elements.done.hidden, false);
+  assert.ok(!JSON.stringify(asks.storage).includes('vk1.key'));
+  // ничего нет: шагов нет, страница закончена, ответ можно изменить
+  const nothing = setup('#secret', {replies: [{...calm, telegram:noTg, social:soc()}, {social:soc({chosen:[]})}]});
+  await settle();
+  await nothing.press(2, 'Ничего из этого нет');
+  assert.deepEqual(nothing.calls[1][1].channels, []);
+  assert.match(nothing.text(2), /соцсетей нет.*Изменить выбор/);
+  assert.equal(nothing.elements.done.hidden, false);
+  nothing.press(2, 'Изменить выбор');
+  assert.equal(titles(nothing)[2], 'Какие соцсети у вас есть?');
+  // Дзен ждет Telegram, затем дает шаги с готовым адресом канала; подключенное заново не спрашиваем
+  const joinedTg2 = {status:'connected', channel:'kuhni', channel_title:'Кухни', autopost:true};
+  const waits = setup('#secret', {replies: [{...calm, telegram:noTg, social:soc({chosen:['tg', 'dzen']})}]});
+  await settle();
+  assert.deepEqual(titles(waits).slice(2), ['Соцсети для анонсов', 'Telegram-канал', 'Канал в Дзене']);
+  assert.match(waits.text(4), /Сначала подключите его выше/);
+  const zen = setup('#secret', {replies: [{...calm, telegram:joinedTg2, social:soc({chosen:['tg', 'dzen']})},
+    {error:'bad_url', code:422}, {social:soc({chosen:['tg', 'dzen'], dzen:'https://dzen.ru/kuhni'})}]});
+  await settle();
+  const sync = zen.card(4).children.find(c => c.tag === 'ol').children[3];
+  await sync.children.find(c => c.textContent === 'Скопировать адрес Telegram-канала').onclick();
+  assert.deepEqual(zen.copied, ['https://t.me/kuhni']);
+  input(zen.card(4)).value = 'dzen.ru/a/1'; input(zen.card(4)).oninput();
+  await zen.press(4, 'Готово, сохранить адрес');
+  assert.match(zen.elements.notice.textContent, /Ссылка на статью не подойдет/);
+  await zen.press(4, 'Готово, сохранить адрес');
+  assert.match(zen.text(4), /Адрес сохранен.*проверьте, что он появился и в Дзене/);
+  const closed = setup('#secret', {replies: [{...calm, telegram:{...joinedTg2, channel:null}, social:soc({chosen:['tg', 'dzen']})}]});
+  await settle();
+  assert.match(closed.text(4), /только из открытого Telegram-канала/);
+  await closed.press(4, 'Пропустить');
+  // пропуск ответ не меняет: запроса нет, выбор на месте, страница закончена, вернуться можно
+  assert.equal(closed.calls.length, 1);
+  assert.match(closed.text(2), /Вы выбрали: Telegram-канал, Канал в Дзене/);
+  assert.match(closed.text(4), /Пропущено/);
+  assert.equal(closed.elements.done.hidden, false);
+  await closed.press(4, 'Подключить сейчас');
+  assert.match(closed.text(4), /только из открытого Telegram-канала/);
+  assert.equal(closed.elements.done.hidden, true);
+  // пропуск переживает уход в Яндекс и обратно, единственная пропущенная соцсеть не превращается в «соцсетей нет»
+  const onlyVk = {...calm, telegram:noTg, social:soc({chosen:['vk']})};
+  const later = setup('#secret', {replies: [onlyVk]});
+  await settle();
+  await later.press(3, 'Пропустить');
+  assert.equal(later.storage.echo_access_net_skip, 'vk');
+  const back = setup('', {storage: {echo_access_token:'secret', echo_access_net_skip:'vk'}, replies: [onlyVk]});
+  await settle();
+  assert.match(back.text(2), /Вы выбрали: Сообщество ВКонтакте/);
+  assert.match(back.text(3), /Пропущено/);
+  // уже подключенное остается в ответе и не спрашивается
+  const partly = setup('#secret', {replies: [{...calm, telegram:joinedTg2, social:soc()}, {social:soc({chosen:['tg']})}]});
+  await settle();
+  assert.equal(partly.card(2).children.filter(c => c.tag === 'label').length, 2);
+  await partly.press(2, 'Ничего из этого нет');
+  assert.deepEqual(partly.calls[1][1].channels, ['tg']);
+  }
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

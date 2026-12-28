@@ -138,6 +138,8 @@ class Client(Base):
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_referred_by"), nullable=True)
     # канал в Дзене со слов владельца проекта (миграция 0149, dzen_routes.py): только адрес, в Дзен не обращаемся
     dzen_url: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # какие соцсети есть, со слов клиента по ссылке: "tg,vk" (0150, access_social.py); пусто: нет, NULL: не спрашивали
+    social_chosen: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class AppUser(Base):

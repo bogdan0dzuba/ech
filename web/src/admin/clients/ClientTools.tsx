@@ -2,7 +2,7 @@ import { type ReactNode, type RefObject } from "react";
 import type { AdminClient, Project } from "../../api/types";
 import { ACCESS_INVITE_PATH } from "../../accessLink";
 import { offersGroup, RowPanels, useGaps, useSiteFacts, useStep, useStepRun } from "../../screens/SiteRow";
-import { ALL_CONNECTED, brokenService, reportNote, SERVICE_STATE, SERVICES } from "../../screens/siteNext";
+import { ALL_CONNECTED, brokenService, COMPANY_STEPS, reportNote, SERVICE_STATE, SERVICES } from "../../screens/siteNext";
 import type { SiteRows } from "../../screens/useSiteRows";
 import { withContact } from "../../ui/contact";
 import { Badge } from "../../ui/kit";
@@ -31,7 +31,7 @@ export function useClientFacts(c: AdminClient) {
   const ours = c.internal === true || mine?.team_shared === true;
   const staffOwner = c.owner?.is_staff === true;
   const person = c.owner?.name ?? c.owner?.email?.split("@")[0] ?? "коллега";
-  const lead = !staffOwner ? (ours ? "Команда" : c.owner ? c.owner.email ?? c.owner.yandex_email ?? "Почты нет" : "Владельца нет") : mine?.role === "owner" ? "Вы" : person;
+  const lead = !staffOwner ? (ours ? "Команда" : c.owner ? c.owner.email ?? c.owner.yandex_email ?? OWNER_STATE[ownerStateOf(c)].label : "Владельца нет") : mine?.role === "owner" ? "Вы" : person;
   const project: Project = { id: c.id, name: c.name, slug: c.slug, role: mine?.role ?? "team_viewer", site_url: c.site_url, current: false, ...(staffOwner && mine?.role !== "owner" && !ours ? { lead: person } : {}) };
   const view = project.role === "team_viewer";
   const site = c.summary ?? undefined;
@@ -62,14 +62,16 @@ const SITE_STEPS = ["publish_action_required", "publish_error", "publish_unknown
 export function ClientTodo({ c, f, rows, quiet = false, paused = c.publishing_paused, children }: { c: AdminClient; f: ClientFacts; rows: SiteRows; quiet?: boolean; paused?: AdminClient["publishing_paused"]; children?: ReactNode }) {
   const run = useStepRun(rows);
   const { site, step, project, note } = f;
+  // Сведения о компании открываются по самим словам, и когда кнопки шага нет (чужой кабинет на просмотр)
+  const company = (text: string) => f.opens && COMPANY_STEPS.includes(text) ? () => void rows.choose(project, "/brief") : undefined;
   return (
     <div className="cl-todo">
-      {quiet && site?.next.code === "ok" && !step?.action ? null : f.fine && step ? <Badge tone="ok">{step.text}</Badge> : step ? <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span>
+      {quiet && site?.next.code === "ok" && !step?.action ? null : f.fine && step ? <Badge tone="ok">{step.text}</Badge> : step ? company(step.text) ? <button type="button" className={`site-next site-${site?.group} cl-gap`} disabled={rows.busy} onClick={company(step.text)}>{step.text}</button> : <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span>
         : <span className="small muted">{c.site_url ? "нет данных" : "сайт не указан"}</span>}
       {/* шаг строки может назвать другое дело, тогда о паузе говорит метка */}
       {paused && (site?.next.code === "paused" ? paused.reason && <small>{paused.reason}</small> : <Badge tone="warn">Публикации на паузе</Badge>)}
       {children}
-      {f.gaps.map((g) => <Todo key={g.text} text={g.text} busy={rows.busy} go={g.action && (() => run(project, g.action!))} />)}
+      {f.gaps.map((g) => <Todo key={g.text} text={g.text} busy={rows.busy} go={company(g.text) ?? (g.action && (() => run(project, g.action!)))} />)}
       {f.broken.map((s) => <Todo key={s.key} text={`${s.name}: ${SERVICE_STATE.act.text}`} busy={rows.busy} go={f.view ? undefined : () => void rows.choose(project, s.to)} />)}
       {f.silent.length > 0 && <small>{f.silent.map((s) => s.name).join(", ")}: {SERVICE_STATE.unknown.text}</small>}
       {note?.warn && <Todo text={`Отчет: ${note.text}`} busy={false} go={f.canReport ? () => rows.toggle(c.id, "report") : undefined} />}

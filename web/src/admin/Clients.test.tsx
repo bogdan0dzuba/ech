@@ -222,6 +222,27 @@ describe("Клиенты: список", () => {
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/overview"));
   });
 
+  it("«Ведет» у клиента без подтвержденной почты: адрес из Яндекс ID или состояние почты словами", async () => {
+    const none = { ...owner, email: null, email_state: "pending" as const };
+    mount({ listClients: vi.fn().mockResolvedValue(list([item("1", { owner: none }),
+      item("2", { site_url: "https://two.example", owner: { ...none, email_state: "yandex_only", yandex_email: "two@yandex.example" } })])) });
+    expect((await line("a.ru")).getByText("Почта ждет подтверждения")).toBeTruthy();
+    expect((await line("two.example")).getByText("two@yandex.example")).toBeTruthy();
+  });
+
+  it("нажатие по «Не заполнены сведения о компании» открывает их и в чужом кабинете на просмотр", async () => {
+    for (const next of [{ code: "fill_company" }, { code: "ok" }]) {
+      const gaps = next.code === "ok" ? [{ code: "fill_company", who: "me" }] : [];
+      const selectProject = vi.fn().mockResolvedValue(project("led"));
+      const view = mount({ me: vi.fn().mockResolvedValue({ ...helper, projects: [project("led", { role: "team_viewer", lead: "Дарина" })] }), selectProject,
+        listClients: vi.fn().mockResolvedValue(list([item("led", { site_url: "https://led.example", owner: { ...owner, is_staff: true, name: "Дарина" }, summary: summary("led", { group: "act", next, gaps }) })])) });
+      fireEvent.click((await line("led.example")).getByRole("button", { name: "Не заполнены сведения о компании" }));
+      await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/brief"));
+      expect(selectProject).toHaveBeenCalledWith("led");
+      view.unmount();
+    }
+  });
+
   it("тариф назначают окном под строкой, список перечитывается; без «Финансов» тариф ведет в карточку", async () => {
     const plans = [{ id: "p1", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: 1_000_000, active: true }];
     const none = { package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: [], plans, client: { internal: false, status: null, status_changed_at: null } };

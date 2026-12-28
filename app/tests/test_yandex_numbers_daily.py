@@ -12,6 +12,8 @@ from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from echo_api import article_results, google_metrics, index_gate, metrika_collect, token_health, webmaster_collect
 
 SECRET = "y0_SECRET-TOKEN"
@@ -120,6 +122,15 @@ def test_failed_lane_neither_cuts_the_others_nor_hides_new_search_problems(monke
     monkeypatch.setattr(token_health, "_search_problems", lambda *a: looked.append(set(done)) and False)
     assert token_health.main() == 1
     assert looked == [set(MODULES)]
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_crash_of_the_lane_itself_is_a_failure():
+    def crash():
+        raise RuntimeError("полоса упала")
+
+    assert token_health._alongside(crash)() is True
+    assert token_health._alongside(lambda: False)() is False
 
 
 def test_late_token_check_leaves_each_collector_a_share_not_the_whole_remainder(monkeypatch):

@@ -34,7 +34,7 @@ function restore(def: SectionDef, saved: BriefData, stored: SectionDraft | null)
   return edits;
 }
 
-/** Раздел анкеты с кнопкой «Сохранить раздел». Экспорт: каналы и контакт при включенном «О компании» живут на других экранах (BriefPart.tsx). */
+/** Раздел анкеты с кнопкой «Сохранить раздел». Экспорт: контакт при включенном «О компании» живет на другом экране (BriefPart.tsx). */
 export function Section({ def, saved, owner, onSaved, onDirty, row = false, readOnly = false }: { row?: boolean; readOnly?: boolean; def: SectionDef; saved: BriefData; owner: string | null; onSaved: (b: BriefDto) => void; onDirty?: (id: string, dirty: boolean) => void }) {
   const api = useApi();
   const [initial] = useState(() => restore(def, saved, owner ? loadSectionDraft(owner, def.id) : null));

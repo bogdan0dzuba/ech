@@ -253,6 +253,8 @@ describe("отчет сайта в списке", () => {
   it("номер темы из ответа сервера не теряется", () => {
     const row = { id: "c1", type: "supergroup", state: "active" };
     expect(normalizeSiteReport({ chats: [{ ...row, thread_id: 77 }, row] }).chats.map((c) => c.thread_id)).toEqual([77, null]);
+    const url = "https://t.me/c/1234567890/77";
+    expect(normalizeSiteReport({ chats: [{ ...row, url }, { ...row, url: "javascript:alert(1)" }, row] }).chats.map((c) => c.url)).toEqual([url, null, null]);
   });
 
   it("пример отправляется без отчета с числами, в остановленный чат его не предлагаем", async () => {

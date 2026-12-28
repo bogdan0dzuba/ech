@@ -666,6 +666,26 @@ def test_rules_and_week_do_not_give_zero_to_a_taken_or_foreign_address(db, full,
     assert google.article(old).search[0].after is not None  # своя статья без показов: ноль по полному отчету
     assert general.article(taken).goals is None and general.article(new).goals.entries > 0
     assert general.article(away).goals.entries == 0  # Метрике сайт Search Console не важен
+    put_days(db, full, "google_search", AFTER[1] + DAY, END, (5000, 100), {new: (30, 2)})
+    put_days(db, full, "metrika", AFTER[1] + DAY, END, (100, None), {new: (7, None)})
+    build(full)
+    rows = parts_of(db, full)
+    week = {name: {i["publication_id"]: i["week"] for i in rows[name].body["items"]}
+            for name in ("article_review", "article_review_google")}
+    assert week["article_review"][str(taken)] is None and week["article_review_google"][str(taken)] is None
+    assert week["article_review_google"][str(away)] is None and week["article_review_google"][str(old)]["clicks"] == 0
+    assert week["article_review"][str(away)]["visits"] == 0 and week["article_review"][str(new)]["visits"] == 49
+
+
+def test_week_waits_for_google_days_read_by_the_present_address_rule(db, full, old):  # noqa: F811
+    """Дни Google, прочитанные прежним правилом адресов (Issue #875), неделе не годятся: ждем перечитывания."""
+    connect_google(db, full)
+    put_days(db, full, "google_search", END - 6 * DAY, END, (5000, 100))
+    assert rv.collected(db, full, END) is True
+    seen = article_contribution.pages_in(article_results.site_pages(db, full), END)
+    db.get(ArticleDay, (full, "google_search", END)).pages_fp = article_contribution.fingerprint(seen)
+    db.commit()
+    assert rv.collected(db, full, END) is False
 
 
 def test_silent_group_keeps_a_named_priority():

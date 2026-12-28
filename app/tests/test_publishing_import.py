@@ -411,6 +411,82 @@ def _approved_then_new_brief(db, cid, tmp_path, **kw):
     return old, p
 
 
+def _save_channels(db, cid, channels, company="Профиль"):
+    from echo_api import brief
+    from echo_api.models import Brief
+
+    data = {"company": company, "channels": channels}
+    full = brief.public_full_sha(brief.public_text(data, brief.site_domain(db, cid)))
+    db.merge(Brief(client_id=cid, data=data, approved_sha=full, exported_sha=full))
+    export_brief(db, cid, sha=full)
+    return full
+
+
+@pytest.mark.parametrize("before,after,ok", [
+    ("tg", "tg, vk", True), ("", "vk", True), ("vk", "tg, max, vk, ok, dzen", True),
+    ("tg, vk", "tg", False), ("tg", "vk", False), ("tg", "max, vk", False), ("tg", "", False),
+])
+def test_added_channel_keeps_brief_version_current(db, cid, tmp_path, before, after, ok):
+    """Клиент подключил еще одну соцсеть: слова брифа те же. Убранный или замененный канал это другая версия."""
+    old = _save_channels(db, cid, before)
+    _save_channels(db, cid, after)
+    write(tmp_path, brief_sha=old[:12])
+    expected = ("created", "") if ok else ("refused", "brief_stale")
+    for dry_run in (True, False):
+        assert [(r.status, r.reason) for r in run_import(tmp_path, dry_run=dry_run)] == [expected]
+
+
+def test_added_channel_lets_accepted_article_be_edited(db, cid, tmp_path):
+    old = _save_channels(db, cid, "tg")
+    write(tmp_path, brief_sha=old[:12])
+    assert run_import(tmp_path)[0].status == "created"
+    _save_channels(db, cid, "tg, vk")
+    assert run_import(tmp_path)[0].status == "unchanged"
+    write(tmp_path, brief_sha=old[:12], body=BODY + "Правка.\n")
+    assert run_import(tmp_path)[0].status == "updated"
+    assert art(db).withdrawn_at is None
+
+
+def test_added_channel_together_with_other_text_is_stale(db, cid, tmp_path):
+    old = _save_channels(db, cid, "tg")
+    _save_channels(db, cid, "tg, vk", company="Новый профиль")
+    write(tmp_path, brief_sha=old[:12])
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+
+
+@pytest.mark.parametrize("broken", ["approved", "exported"])
+def test_added_channel_still_needs_approved_and_exported_brief(db, cid, tmp_path, broken):
+    from echo_api.models import Brief
+
+    old = _save_channels(db, cid, "tg")
+    current = _save_channels(db, cid, "tg, vk")
+    if broken == "approved":
+        db.get(Brief, cid).approved_sha = old
+    else:
+        db.delete(db.scalar(select(BriefExport).where(BriefExport.sha == current)))
+    db.commit()
+    write(tmp_path, brief_sha=old[:12])
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+
+
+def test_added_channel_needs_full_sha_of_old_version_in_export_log(db, cid, tmp_path):
+    from echo_api import brief
+
+    old = brief.public_full_sha(brief.public_text({"company": "Профиль", "channels": "tg"}, brief.site_domain(db, cid)))
+    export_brief(db, cid, sha=old[:12] + ("0" if old[12] != "0" else "1") + old[13:])
+    _save_channels(db, cid, "tg, vk")
+    write(tmp_path, brief_sha=old[:12])
+    assert run_import(tmp_path)[0].reason == "brief_stale"
+
+
+def test_totals_name_articles_refused_for_another_brief():
+    from echo_api.publishing.importer import FileReport
+
+    reports = [FileReport("a", "refused", "brief_stale", "a"), FileReport("b", "refused", "article_published", "b"),
+               FileReport("c", "skipped", "brief_stale_unchanged", "c")]
+    assert cli._totals({"refused": 2, "skipped": 1}, reports) == "refused 2, skipped 1, brief_stale 1"
+
+
 def _site_pub(db):
     db.expire_all()
     return db.scalar(select(Publication).where(Publication.channel == "site"))

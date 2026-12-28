@@ -71,6 +71,9 @@ from echo_api.yandex_api import MAX_ITEMS, UIN_RE, ApiError, clean_text, host_of
 log = logging.getLogger("echo_api.site_setup")
 
 CONSENT_VERSION = "2026-12-28.1"  # меняется вместе с любым текстом CONSENT: прежнее согласие новых действий не дает
+# прежние версии с тем же списком действий: новая лишь назвала отправку карты сайта, а карта уходит у всех и без нового
+# нажатия (выбор Кати 28.12.2026), поэтому законченную настройку не раскрываем и «Разрешить» заново не просим
+SAME_CONSENT = frozenset({"2026-12-23.1"})
 CONSENT = {
     "counter_create": ("Создать счетчик Метрики в подключенном аккаунте Яндекса, если подходящего нет. "
                        "Вебвизор будет выключен."),
@@ -2211,7 +2214,8 @@ def view(db: Session, client_id) -> dict:
         "yandex": connected,
         "channel": channel,
         "consent": None if setup is None or setup.consent_at is None else {
-            "at": _iso(setup.consent_at), "version": setup.consent_version, "actions": setup.consent_actions,
+            "at": _iso(setup.consent_at), "actions": setup.consent_actions,
+            "version": CONSENT_VERSION if setup.consent_version in SAME_CONSENT else setup.consent_version,
             "source": setup.consent_source},
         "offer": {"version": CONSENT_VERSION, "actions": [
             {"code": a, "text": CONSENT[a], "separate": a in SEPARATE}

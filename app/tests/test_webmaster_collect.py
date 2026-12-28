@@ -23,7 +23,7 @@ from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, Connection, Site, SiteMetric, WmSync, now
+from echo_api.models import AuditLog, Client, Connection, DeletionRequest, Site, SiteMetric, WmSync, now
 from echo_api.yandex_api import ApiError
 
 H = {"Origin": ORIGIN}
@@ -977,6 +977,55 @@ def test_sitemap_waiting_for_permission_goes_out_when_it_appears(web, db, gw):
     assert collect(gw, api, clock=lambda: t0 + timedelta(days=1))["sitemap_submit_ok"] == 1
 
 
+@pytest.mark.parametrize("reason", ["suspended", "deletion_request"])
+def test_stopped_client_gets_numbers_but_no_sitemap(web, db, gw, reason):
+    """Легкая остановка: сбор чисел идет, а в аккаунт клиента не пишем ничего."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    if reason == "suspended":
+        db.execute(text("UPDATE client SET status = 'suspended' WHERE id = :c"), {"c": cid})
+    else:
+        db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
+    db.commit()
+    api = FakeWm()
+    counts = collect(gw, api)
+    assert metric(db, cid, "indexing").status == "ok" and counts["sitemap_hold"] == 1
+    assert "submit" not in api.names() and state(db, cid).attempted_at is None
+
+
+@pytest.mark.parametrize("change", ["revoked", "reconnected"])
+def test_connection_changed_while_collecting_sends_nothing(web, db, gw, change):
+    """Доступ «Только чтение» отключили или заменили, пока читалась карта: разрешение к нашему токену не относится."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    by_link(db, cid, agreed=False)
+
+    class Changing(FakeSite):
+        def __call__(self, url, limit):
+            if not self.calls:
+                with session_factory()() as other:
+                    if change == "revoked":
+                        conn_svc.revoke(other, cid)
+                    else:
+                        conn = conn_svc.get(other, cid)
+                        conn_svc.save_tokens(other, cid, conn.created_by, "other-uid",
+                                             y.Tokens("NEW", "R", 9999999999, VERIFY))
+                    other.commit()
+            return super().__call__(url, limit)
+
+    api = FakeWm()
+    counts = collect(gw, api, fetch=Changing())
+    assert counts["sitemap_connection_changed"] == 1 and "submit" not in api.names()
+    assert state(db, cid).attempted_at is None
+
+
+def test_health_does_not_blame_read_only_access_once_sending_is_allowed(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    by_link(db, cid, agreed=False)
+    collect(gw, FakeWm())
+    by_link(db, cid, agreed=True)  # до ближайшего сбора в базе еще прежняя отметка permission_missing
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert src["reason"] == "sitemap_not_sent_yet"
+
+
 def test_sitemap_submitted_once_then_only_on_change(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api = FakeWm()
@@ -1027,11 +1076,13 @@ def test_failed_submit_is_retried_but_not_more_than_once_a_day(web, db, gw):
     assert c1["sitemap_submit_forbidden"] == 1
     assert state(db, cid).submit_status == "forbidden" and state(db, cid).submit_hash is None
     src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
-    assert src["status"] == "error" and src["reason"] == "forbidden"
+    assert src["status"] == "error" and src["reason"] == "sitemap_submit_failed"
     c2 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=2), force=True)
     assert c2["sitemap_daily_limit"] == 1 and api.names().count("submit") == 1  # в тот же день не повторяем
     c3 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=25), force=True)
     assert c3["sitemap_submit_yandex_unavailable"] == 1 and api.names().count("submit") == 2
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert src["reason"] == "yandex_unavailable"
     assert journal(db, cid, "webmaster.sitemap_submit")[-1].detail["reason"] == "retry"
     c4 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=50), force=True)
     assert c4["sitemap_submit_ok"] == 1 and state(db, cid).submit_status == "ok"

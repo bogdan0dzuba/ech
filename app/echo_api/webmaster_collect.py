@@ -16,7 +16,7 @@
   источник diagnostics из того же ответа без лишнего вызова. Счетчики details_* без значений и адресов;
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
   отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только с правом webmaster:verify и если клиент,
-  давший доступ по ссылке, не выбрал «Только чтение» (may_send_sitemap);
+  давший доступ по ссылке, не выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту не отправляет;
 - probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
   (webmaster_probe): статус и код Яндекса по каждому методу в строку итога (p_*), без текстов, адресов и токена;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
@@ -80,7 +80,6 @@ EVENTS_PAGES = 5  # страниц событий страниц по 100 стр
 LINKS_PAGES = 2  # страниц образцов внешних ссылок по 100 строк
 HISTORY_DAYS = 90  # окно историй «в поиске» и «индексации» для даты реального наблюдения (Issue #607)
 MIN_WAIT = 60  # секунд: минимальная пауза после 429
-PERMIT = frozenset({"webmaster:hostinfo", "webmaster:verify"})  # права на отправку Sitemap (реестр, раздел 11)
 SEVERITY_KEYS = {"FATAL": "problems_fatal", "CRITICAL": "problems_critical", "POSSIBLE_PROBLEM": "problems_possible",
                  "RECOMMENDATION": "problems_recommendation"}
 # код ApiError -> код сбоя сбора из site_health.ERROR_CODES (иное это error)
@@ -90,14 +89,6 @@ RIGHTS_REFUSAL = {"forbidden": "forbidden", "host_not_found": "not_found", "unav
 CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", "forbidden": "forbidden",
             "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable",
             "not_loaded": "wm_not_loaded", "not_indexed": "wm_not_indexed"}
-
-
-def may_send_sitemap(conn: Connection) -> bool:
-    """Можно ли отправить карту сайта в Вебмастер этого подключения. Право `webmaster:verify` дал Яндексу владелец
-    аккаунта, отдельно ни о чем не спрашиваем. Нельзя, если доступ дан по ссылке с кнопкой «Только чтение, ничего не
-    добавлять» (`write_consent_at` пусто): это прямой отказ клиента."""
-    agreed = conn.delegated_domain is None or conn.write_consent_at is not None
-    return agreed and PERMIT <= set(conn.scopes.split())
 
 
 class Stop(Exception):
@@ -755,8 +746,17 @@ class ClientRun:
                 self.counts["sitemap_" + why] += 1
                 if action != "submit":
                     return
-                self.token()  # обновление токена может сменить статус и права: подключение читаем после него
-                if not may_send_sitemap(conns.get(db, self.client_id)):
+                if service_hold.is_held(db, self.client_id):  # чтение разрешено и на легкой ступени, запись нет
+                    self.counts["sitemap_hold"] += 1
+                    return
+                self.token()
+                conn = conns.get(db, self.client_id)
+                # пока шел прогон, Яндекс отключили или подключили другой аккаунт: согласие там уже не к нашему токену
+                if (conn is None or conn.status != "active"
+                        or wq.generation(db, self.client_id) != self._issued):
+                    self.counts["sitemap_connection_changed"] += 1
+                    return
+                if not sm.may_send(conn):
                     sm.mark_permission_missing(db, row)
                     self.counts["sitemap_permission_missing"] += 1
                     return
@@ -772,6 +772,7 @@ class ClientRun:
         except ApiError as e:
             status = CODE_MAP.get(e.code, "error")
             wait = e.retry_after if e.code == "rate_limited" else None
+            self._detail("sitemap_submit_" + status, e)
         with self.factory() as db:
             sm.finish(db, self.client_id, status, found.digest, self.clock())
             db.commit()

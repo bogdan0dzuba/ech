@@ -27,6 +27,7 @@ from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import lead_goals, site_check
 from echo_api import webmaster as wm
+from echo_api import webmaster_sitemap as sm
 from echo_api.models import Site, SiteMetric, SiteMetricHistory, WmSync, now
 
 log = logging.getLogger("echo_api.site_health")
@@ -612,6 +613,7 @@ def webmaster_rights(db: Session, site: Site | None) -> str | None:
 
 
 # что значит неудачное чтение карты на сайте клиента: (статус источника, причина)
+SITEMAP_SEND_COMMON = ("rate_limited", "token_rejected", "yandex_unavailable")
 SITEMAP_READ_FAILS = {
     "not_found": ("action_required", "sitemap_not_found"),
     "empty": ("action_required", "sitemap_empty"),
@@ -658,6 +660,8 @@ def _sitemap_source(db: Session, client_id, site: Site | None, conn) -> dict:
         stale = row.read_at is None or _old(row.read_at, SITEMAP_FRESH_DAYS)
         return _source("sitemap", title, origin, "stale" if stale else "ok", observed_at=observed, items=items,
                        note=note)
+    if sent == "permission_missing" and sm.may_send(conn):
+        sent = None  # право появилось после прошлого сбора: отправит ближайший
     if sent == "permission_missing":
         return _source("sitemap", title, origin, "no_data", reason="sitemap_permission_missing", observed_at=observed,
                        items=items)
@@ -667,7 +671,9 @@ def _sitemap_source(db: Session, client_id, site: Site | None, conn) -> dict:
     if sent is None:
         return _source("sitemap", title, origin, "no_data", reason="sitemap_not_sent_yet", observed_at=observed,
                        items=items)
-    return _source("sitemap", title, origin, "error", reason=sent if sent in ERROR_CODES else "error",
+    # остальные отказы (403, 409, незнакомый код) говорят о карте, а не о числах: общий текст сбоя сбора не подходит
+    return _source("sitemap", title, origin, "error",
+                   reason=sent if sent in SITEMAP_SEND_COMMON else "sitemap_submit_failed",
                    observed_at=observed, items=items)
 
 

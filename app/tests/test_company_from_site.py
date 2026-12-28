@@ -33,12 +33,12 @@ def page(body, nav="", foot=""):
             "</body></html>" % (nav, body, foot))
 
 
-def crawl(routes, nav="", foot="<p>г. Казань, ул. Мира, 5</p>", probe=None):
+def crawl(routes, nav="", foot="<p>г. Казань, ул. Мира, 5</p>", probe=None, truncated=False):
     """Настоящий обход вымышленного сайта без сети."""
     def fetch(url, limit):
         body = routes.get(urlsplit(url).path or "/")
         return site_probe.Response(url, 200 if body else 404, [("content-type", "text/html; charset=utf-8")],
-                                   page(body or "", nav, foot).encode(), False, [], 1)
+                                   page(body or "", nav, foot).encode(), truncated, [], 1)
 
     probe = probe or {"status": "ok", "url": "https://shop.ru/", "final_url": "https://shop.ru/",
                       "response": {"status": 200}, "sitemap": {"status": "no_data"}}
@@ -52,6 +52,12 @@ def extract(routes, **kw):
 
 
 # ---------------------------------------------------------------- правила извлечения
+
+def test_page_that_was_not_downloaded_whole_is_marked_as_cut():
+    """Последний ответ такой страницы мог прочитаться без своего «только постоянным клиентам»."""
+    for truncated in (False, True):
+        assert {c["cut"] for c in crawl(CARDS, truncated=truncated)["captures"]} == {truncated}
+
 
 def test_service_cards_under_section_heading():
     got = extract(CARDS)

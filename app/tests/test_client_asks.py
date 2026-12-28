@@ -607,6 +607,12 @@ def test_facts_are_asked_once_and_only_when_nobody_else_has_them(web, db, tg, ku
     run.extractor_version, run.status = 10, "unavailable"
     db.commit()
     assert "facts" not in codes(db, kuhni)
+    run.status, run.host = "partial", "prezhniy.example"
+    db.commit()
+    assert "facts" not in codes(db, kuhni)  # читали прежний сайт
+    run.host = "kuhni.example"
+    db.commit()
+    assert codes(db, kuhni) == ["sitemap", "facts"]
     run.status = "done"
     db.commit()
     assert codes(db, kuhni) == ["sitemap", "facts"]

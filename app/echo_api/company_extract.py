@@ -15,7 +15,8 @@
 - цитата факта это подстрока нормализованного текста захваченной строки страницы page_path (тест на каждом правиле);
 - чувствительный факт (цены и условия, опыт и числа о компании, гарантии, лицензии, достижения, ограничения): каждое
   число и значимое слово значения есть в цитатах, иначе status = needs_input; чувствительное никогда не suggested;
-- частые вопросы фактами не пишутся: страница вопросов дает только свой адрес в sources;
+- страница частых вопросов дает свой адрес в sources и пары «вопрос и целый ответ» (faq_answer), прочие правила ее не
+  читают; отброшенная рядом строка отменяет пару, отброшенный заголовок закрывает пример работы (Line.lost);
 - текст сайта это данные: правила ничего не исполняют, значения только короткие строки по видам таблицы 4.2.
 
 Статусы факта: found (дословно со страницы), suggested (вывод правила: тематика, аудитория, стиль; цитаты это
@@ -43,6 +44,7 @@ MAX_VALUE = 500
 MAX_QUOTE = 300
 MAX_PAGE_TITLE = 200
 MAX_BLOCK = page_capture.MAX_BLOCK
+MAX_HEADINGS = page_capture.MAX_HEADINGS
 PRIORITY_PAGES = 30  # страниц приоритета в начале очереди обхода (раздел 4.1)
 DESCRIPTION_PAGES = 6  # главная и до пяти страниц о компании
 DESCRIPTION_BLOCKS = 24  # предел кандидатов на страницу
@@ -197,13 +199,16 @@ def profile_order(urls: list[str], probe: dict | None = None, index_hints=()) ->
 # ---------------------------------------------------------------- подготовка страниц: отбор строк
 
 class Line:
-    __slots__ = ("source", "text", "tag", "pos", "row", "level", "boiler", "faq", "foreign_offer")
+    __slots__ = ("source", "text", "tag", "pos", "row", "level", "boiler", "faq", "foreign_offer", "lost")
 
     def __init__(self, source, text, tag=None, pos=0, row=None, level=None):
         self.source, self.text, self.tag, self.pos, self.row, self.level = source, text, tag, pos, row, level
         self.foreign_offer = False
         self.boiler = False
         self.faq = False  # строка раздела частых вопросов на странице: ее читает только правило faq_answer (раздел 4.2)
+        # источники строк, отброшенных отбором прямо перед этой, по порядку: правило, которое читает соседние строки
+        # вместе, иначе склеит чужие
+        self.lost: tuple = ()
 
 
 class Page:
@@ -214,6 +219,7 @@ class Page:
         self.kinds: set[str] = set()
         self.depth = 0
         self.lines: list[Line] = []  # блоки и заголовки по порядку на странице
+        self.lost: tuple = ()  # то же после последней строки (Line.lost); обрезанный захват это потерянный блок
         self.meta = None
         self.og = None
         self.title_text = None
@@ -417,17 +423,29 @@ def _prepare(capture: dict, dropped: dict) -> Page | None:
         if isinstance(b, dict) and isinstance(b.get("text"), str):
             items.append((b.get("pos") or 0, "block", b))
     items.sort(key=lambda x: x[0])
+    headings = [pos for pos, source, _ in items if source == "heading"]
+    # заголовки сверх предела захват не отдает: после последнего неизвестно, чей это блок
+    last_heading = headings[-1] if len(headings) >= MAX_HEADINGS else None
+    lost: list[str] = []
     for pos, source, item in items:
+        if last_heading is not None and pos > last_heading:
+            lost.append("heading")
         if source == "block" and item.get("long"):
             dropped["long"] += 1
+            lost.append(source)
             continue
         text = _admit(item["text"], dropped, block=source == "block")
         if text is None:
+            if clean(item["text"]):
+                lost.append(source)
             continue
         if source == "heading":
-            page.lines.append(Line("heading", text, "h%d" % item.get("level", 2), pos, level=item.get("level")))
+            line = Line("heading", text, "h%d" % item.get("level", 2), pos, level=item.get("level"))
         else:
-            page.lines.append(Line("block", text, item.get("tag"), pos, row=item.get("row")))
+            line = Line("block", text, item.get("tag"), pos, row=item.get("row"))
+        line.lost, lost = tuple(lost), []
+        page.lines.append(line)
+    page.lost = (*lost, "block") if capture.get("cut") else tuple(lost)
     for n in capture.get("nav") or ():
         if isinstance(n, dict) and isinstance(n.get("text"), str):
             text = _admit(n["text"], dropped)
@@ -1450,7 +1468,8 @@ _CASE_PART = re.compile(  # раздел внутри одного пример�
     r"ход\s+работ|этапы|task|solution|results?|challenge)\b")
 _NOT_CASE = re.compile(  # заголовок страницы, а не пример: «Почему выбирают нас», «Что говорят клиенты»
     r"(?i)^(?:что|как|почему|зачем|кто|где|когда|сколько|why|how|what)\b|отзыв|клиент|преимуществ|каталог|(?<![а-яё])наш|"
-    r"(?<![а-яё])нас(?![а-яё])|похожи|другие|review|testimonial")
+    r"(?<![а-яё])нас(?![а-яё])|review|testimonial")
+_NEIGHBOURS = re.compile(r"(?i)похожи|другие|related|similar")  # дальше на странице примера чужие примеры
 _FOOTER = re.compile(r"(?i)©|права\s+защищен|all\s+rights|\d{4}\s*[-–—]\s*\d{4}")
 # чужая компания, человек или сайт: их согласия у нас нет, а отличить «Ивановых» от «Яндекса» правило не может
 _OTHER_NAME = re.compile(
@@ -1480,6 +1499,15 @@ def _names(text: str) -> bool:
     return False
 
 
+def _answer_ends(after: Line | None, lost: tuple) -> bool:
+    """Ответ кончился на этом абзаце: дальше заголовок, новый вопрос, подвал или конец страницы. Сомнение решается в
+    пользу продолжения. lost: строки, отброшенные отбором сразу за ответом."""
+    if lost:
+        return lost[0] == "heading"
+    return (after is None or after.source == "heading" or after.boiler or after.text.endswith("?")
+            or after.tag == "dt")
+
+
 def _rule_answers(pages: list[Page], out: Facts):
     """Вопрос со страницы вопросов или из раздела вопросов и ответ под ним: одним абзацем и целиком. От длинного ответа
     часть не берем: «это не так» и «только для постоянных» стоят в конце."""
@@ -1487,13 +1515,13 @@ def _rule_answers(pages: list[Page], out: Facts):
     for page in pages:
         if page.product or page.kinds & {"blog", "reviews", "legal"}:
             continue
-        lines = [ln for ln in page.lines if ln.faq or page.kind == "faq"]
-        for ask, reply, after in zip(lines, lines[1:], [*lines[2:], None], strict=False):
+        for ask, reply, after in zip(page.lines, page.lines[1:], [*page.lines[2:], None], strict=False):
             question, answer = ask.text, reply.text
-            ends = (after is None or after.source == "heading" or after.text.endswith("?") or after.tag == "dt"
-                    or after.tag == "div" and reply.tag != "div")
+            if not (ask.faq or page.kind == "faq"):
+                continue
             if (not left or not question.endswith("?") or len(sentences(question)) > 1 or reply.source != "block"
-                    or not ends or not 3 <= len(question.split()) <= 25 or _EMPTY_QUESTION.search(question)
+                    or reply.lost or not _answer_ends(after, after.lost if after else page.lost)
+                    or not 3 <= len(question.split()) <= 25 or _EMPTY_QUESTION.search(question)
                     or not 3 <= len(answer.split()) or len(answer) > MAX_QUOTE or "?" in answer):
                 continue
             pair = "%s %s" % (question, answer)
@@ -1508,16 +1536,20 @@ def _rule_answers(pages: list[Page], out: Facts):
 
 def _case_lines(page: Page):
     """(название примера, строка под ним). На отдельной странице примера название в h1, прочие заголовки либо его
-    разделы («Результат»), либо не о нем («Похожие проекты»)."""
+    разделы («Результат»), либо не о нем («Похожие проекты»). Отброшенный заголовок был чьим-то названием: до
+    следующего названия строки ничьи."""
     main = title = None
     for ln in page.lines:
+        neighbours = ln.source == "heading" and _NEIGHBOURS.search(ln.text)
+        if "heading" in ln.lost or neighbours:
+            main = title = None
         if ln.source != "heading":
             if title and not (ln.boiler or ln.faq):
                 yield title, ln
         elif _CASE_PART.search(ln.text):
             title = main if page.depth > 1 else title
         else:
-            named = (len(ln.text.split()) > 1 and "?" not in ln.text and not _kind_of_text(ln.text)
+            named = (not neighbours and len(ln.text.split()) > 1 and "?" not in ln.text and not _kind_of_text(ln.text)
                      and not _NOT_CASE.search(ln.text) and (page.depth < 2 or ln.level == 1))
             title = ln.text if named else None
             main = main or title

@@ -892,6 +892,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         page = parse_page(response.url, response)
         if profile and response.status < 400 and captured_chars < MAX_CAPTURE_RUN:
             item = page_capture.capture(response.url, response.status, response.text)
+            item["cut"] = item["cut"] or response.truncated  # последняя строка могла прочитаться не до конца
             captured_chars += page_capture.size(item)  # весь захват: блоки, заголовки, меню, мета, JSON-LD
             captures.append(item)
         links = page.pop("links")

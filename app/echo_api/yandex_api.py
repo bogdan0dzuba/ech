@@ -953,7 +953,7 @@ class YandexApi:
             if not 200 <= status < 300:
                 code = _error_code(data)
                 raise ApiError(_write_error(status, code) or "unavailable",
-                               detail=_forbidden_detail(status, code, "u_"))
+                               detail=_forbidden_detail(status, code, "u_"), status=status)
             try:
                 self._uids[token] = int(data["user_id"])
             except (KeyError, TypeError, ValueError):

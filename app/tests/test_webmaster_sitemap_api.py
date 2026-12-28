@@ -78,6 +78,13 @@ def test_submit_sitemap_error_mapping(reply, code):
         assert (e.value.status, e.value.error_code) == (reply[0], reply[1].get("error_code"))
 
 
+def test_refused_user_id_call_keeps_the_status():
+    api, rec = api_with((404, {}), user=False)  # Яндекс ответил: в итоге это не «ответа нет»
+    with pytest.raises(ApiError) as e:
+        api.webmaster_submit_sitemap("T", HOST, "https://example.ru/s.xml")
+    assert (e.value.code, e.value.status, len(rec.calls)) == ("unavailable", 404, 1)
+
+
 def test_submit_sitemap_already_added_is_not_an_error():
     api, _ = api_with((409, {"error_code": "SITEMAP_ALREADY_ADDED"}))
     assert api.webmaster_submit_sitemap("T", HOST, "https://example.ru/s.xml")["already_added"] is True

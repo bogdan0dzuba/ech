@@ -1180,7 +1180,7 @@ def test_web_names_every_code():
                                                                "no_access"}
     codes |= {*so._SYSTEM, *service_hold.REASONS, "ask_access", "ask_access_again", "fix_metrika", "fix_webmaster",
               "pick_counter", "pick_host", "publish_action_required", "publish_error", "fill_company", "fix_company",
-              "approve_brief"}
+              "approve_brief", "confirm_company", "complete_company"}
     assert "review_articles" in codes and "site_off" in codes
     web = (root / "web/src/screens/siteNext.ts").read_text(encoding="utf-8")
     assert len(codes) > 25

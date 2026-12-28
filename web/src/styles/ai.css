@@ -6,6 +6,8 @@
 .v10-questions > summary h3 { display: inline; margin: 0; }
 .v10-questions[open] > summary { margin-bottom: 12px; }
 .v10-questions > .stack { grid-template-columns: minmax(0, 1fr); }
+.ai-headline { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.ai-headline b { font-weight: 500; }
 .ai-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
 .ai-lines li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 10px 0; }
 .ai-lines li + li { border-top: 1px solid var(--line); }

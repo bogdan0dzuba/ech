@@ -187,6 +187,8 @@ import {
   type TestTag,
   type AdminClientCard,
   type AdminClientStall,
+  type ClientAsk,
+  type ClientAsks,
   type ClientContacts,
   type ClientProgress,
   type ClientProgressStep,
@@ -1419,8 +1421,8 @@ function aiBotsDemo(scenario: MockScenario): AiBots {
     flushed_at: "2026-12-16T20:00:00+00:00",
     classes: [
       { class: "search", label: "Поисковые системы", hits: 120, confirmed: 96 },
-      { class: "ai_training", label: "Обучение нейросетей", hits: 41, confirmed: 30 },
-      { class: "ai_search", label: "Индекс ИИ-поиска", hits: 18, confirmed: 18 },
+      { class: "ai_training", label: "Собирают тексты для обучения нейросетей", hits: 41, confirmed: 30 },
+      { class: "ai_search", label: "Собирают страницы для ответов нейросетей", hits: 18, confirmed: 18 },
       { class: "ai_user", label: "Нейросеть открыла страницу по вопросу человека", hits: 3, confirmed: 3 },
     ],
     families: [
@@ -1456,7 +1458,7 @@ function trafficAiDemo(scenario: MockScenario): TrafficAi {
       { key: "chatgpt", label: "ChatGPT", visits: 25, leads: 2, previous: { visits: 15, leads: 1 } },
       { key: "perplexity", label: "Perplexity", visits: 12, leads: 1, previous: { visits: 7, leads: 0 } },
     ],
-    notes: ["Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек."],
+    notes: ["Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек, или есть метка нейросети в ссылке."],
   };
 }
 
@@ -1817,6 +1819,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     ],
     c2: [{ step: "strategy", title: "Собрать стратегию в кабинете", text: "Стратегия ждет ответа клиента.", who: "client", hours: 20 }],
   };
+  // Тексты сервера: app/echo_api/client_asks.py
+  const DEMO_ASKS: Record<string, ClientAsk[]> = {
+    c2: [
+      {
+        code: "sitemap", title: "На сайте нет карты сайта", why: "Это список страниц для поисковиков. Без него новые страницы дольше попадают в поиск.",
+        steps: ["Войдите в управление сайтом: это адрес сайта и /wp-admin.", "Откройте «Настройки», затем «Чтение».", "Если стоит галочка «Попросить поисковые системы не индексировать сайт», снимите ее и нажмите «Сохранить изменения».", "Если галочки не было, напишите нам: разберемся сами."],
+        forward: null, sent_at: null, confirmed: false, recent: false,
+      },
+      {
+        code: "slow", title: "Сайт медленно отвечает", why: "Яндекс долго ждет ответа и из-за этого обходит меньше страниц.",
+        steps: ["Перешлите текст ниже в поддержку, где размещен сайт.", "Когда ответят, напишите нам: дальше проверим сами."],
+        forward: "Здравствуйте! Сервер сайта ventprom.example долго отвечает роботу Яндекса. Проверьте, пожалуйста, нагрузку и скорость ответа и подскажите, что поможет.", sent_at: null, confirmed: false, recent: false,
+      },
+    ],
+  };
+  const demoAsksSent: Record<string, string> = {};
+  const demoAsks = (id: string): ClientAsk[] => (DEMO_ASKS[id] ?? []).map((a) => { const at = demoAsksSent[`${id}:${a.code}`]; return { ...a, sent_at: at ?? null, confirmed: !!at, recent: !!at }; });
+  const demoAsksRow = (id: string) => demoAsks(id).filter((a) => !a.sent_at).map(({ code, title }) => ({ code, title }));
   const demoStaff: StaffName[] = [{ id: "demo", name: "Вы (демо)" }, ...Object.entries(DEMO_STAFF).filter(([id]) => id !== "demo").map(([id, name]) => ({ id, name }))];
   const demoReferrers: Record<string, StaffName> = {};
   const demoContacts: Record<string, ClientContacts> = {
@@ -5034,7 +5054,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const all: AdminClient[] = [...demoClients, ...own.filter((p) => !demoClients.some((c) => c.id === p.id)).map((p): AdminClient => ({
         ...demoClients[2], id: p.id, name: p.name, slug: `c-demo-${p.id}`, site_url: p.site_url, duplicates: [], plan: null, test: p.test === true, created_at: "2026-12-05T09:00:00Z", problem: false,
         owner: { ...demoClients[1].owner!, name: p.lead ?? "Иван Петров", is_staff: true }, ...(demoSiteRow(p.id) ? { stage: demoClient(p.id)!.stage } : {}),
-      }))].map((c) => ({ ...c, ...demoMarks[c.id], summary: summary(c), stalls: DEMO_STALLS[c.id] ?? [] }));
+      }))].map((c) => ({ ...c, ...demoMarks[c.id], summary: summary(c), stalls: DEMO_STALLS[c.id] ?? [], asks: demoAsksRow(c.id) }));
       const q = (query.q ?? "").trim().toLowerCase();
       const matched = all.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? "", c.owner?.name ?? "", demoContacts[c.id]?.name ?? "", demoContacts[c.id]?.email ?? "", demoContacts[c.id]?.phone ?? ""].some((t) => t.toLowerCase().includes(q)));
       const found = matched.filter((c) => !c.archived), archive = matched.filter((c) => c.archived);
@@ -5104,6 +5124,30 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       moveTarget = null;
       return old;
     },
+    async getClientAsks(clientId: string): Promise<ClientAsks> {
+      await delay(120);
+      needAdmin();
+      const c = demoClient(clientId);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      return {
+        head: `Нужна ваша помощь с сайтом ${new URL(c.site_url ?? "https://example").hostname}`, intro: "Почти все по продвижению мы делаем сами. Здесь без вас не обойтись:",
+        outro: "Непонятно или некому сделать? Напишите нам, поможем. Больше от вас ничего не нужно.",
+        version: "demo", items: demoAsks(clientId), nothing: "ok", can_send: true, bot: true,
+        groups: DEMO_ASKS[clientId] ? [{ id: `${clientId}-chat`, title: "Клиент и Echo AI", state: "active" }] : [],
+      };
+    },
+    async clientAsksPdf(): Promise<Blob> {
+      await delay(120);
+      needAdmin();
+      return new Blob(["%PDF-1.4 demo"], { type: "application/pdf" });
+    },
+    async sendClientAsks(clientId: string, _chatId: string, codes: string[]): Promise<{ result: "sent" | "unknown" }> {
+      await delay(200);
+      needAdmin();
+      if (codes.some((code) => demoAsksSent[`${clientId}:${code}`])) throw new ApiRequestError("already_sent", 409);
+      for (const code of codes) demoAsksSent[`${clientId}:${code}`] = new Date().toISOString();
+      return { result: "sent" };
+    },
     async getClientOverview(clientId: string): Promise<AdminClientCard> {
       await delay(120);
       needAdmin();
@@ -5131,7 +5175,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         problems: c.publish === "error" ? [{ where: "publish", reason: "no_access" }] : [],
         next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : c.sources.metrika === "no_visits" ? { code: "visits_delayed", who: "none", reason: "metrika_no_visits" } : { code: "none", who: "none" },
         next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
-        row: { ...c, ...demoMarks[c.id], summary: clientSummary(await this.sitesOverview().catch(() => null), c) },
+        row: { ...c, ...demoMarks[c.id], asks: demoAsksRow(c.id), summary: clientSummary(await this.sitesOverview().catch(() => null), c) },
         can_rename_slug: state.scenario === "admin",
         login: demoLogin(c.id, c.owner?.is_staff === true),
         owner_state: c.owner_state,

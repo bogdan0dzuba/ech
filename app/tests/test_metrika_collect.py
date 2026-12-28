@@ -39,7 +39,8 @@ class World:
 
     def add(self, counter, token, goals=(), visits=100, reaches=None, sampled=False, human=None, table=None,
             table_page=None, table_totals=None, table_sampled=False, drop_undefined=False, pages=None,
-            pages_page=None, pages_totals=None, pages_sampled=False, pages_dup=False, views=None):
+            pages_page=None, pages_totals=None, pages_sampled=False, pages_dup=False, views=None, engine=None,
+            utm=None):
         """human: визиты без роботов (ответ на запрос с фильтром); по умолчанию столько же, сколько всех визитов.
         table: строки отчета с группировками (Issue #613): (день, источник, ссылающаяся страница, визиты, {цель:
         достижения}); по умолчанию строк нет. table_page: строк на страницу (по умолчанию limit запроса);
@@ -50,7 +51,8 @@ class World:
         pages_sampled как у table; pages_dup: страница отчета повторяет последнюю строку прежней. Отказ отчета
         страниц задается видом «pages» в fail. views: строки отчета просмотров (решение 1042): (день, адрес,
         просмотры); по умолчанию каждая строка pages с адресом это столько же просмотров ее страницы. Отказ отчета
-        просмотров задается видом «views» в fail."""
+        просмотров задается видом «views» в fail. engine и utm: функция строки table -> поисковая система и метка
+        ссылки в уточняющих отчетах (Issue #793); по умолчанию система по адресу страницы, меток нет."""
         self.counters[counter] = {"token": token, "goals": list(goals), "visits": visits, "sampled": sampled,
                                   "human": visits if human is None else human,
                                   "reaches": reaches if reaches is not None else {g: 1 for g in goals},
@@ -59,7 +61,15 @@ class World:
                                   "drop_undefined": drop_undefined, "pages": list(pages or []),
                                   "pages_page": pages_page, "pages_totals": pages_totals,
                                   "pages_sampled": pages_sampled, "pages_dup": pages_dup,
-                                  "views": None if views is None else list(views)}
+                                  "views": None if views is None else list(views),
+                                  "engine": engine or self.engine_of, "utm": utm or (lambda row: None)}
+
+    @staticmethod
+    def engine_of(row):
+        """Поисковая система перехода из поиска, как ее назвала бы Метрика по адресу страницы (id из справочника)."""
+        if row[1] != "organic" or not row[2]:
+            return None
+        return next((name for name in ("yandex", "google") if name in row[2]), "other")
 
     def request(self, method, url, headers, body=None):
         assert method == "GET" and body is None  # только чтение: ничего не создаем и не меняем
@@ -116,7 +126,10 @@ class World:
         """Ответ отчета с группировками по строкам table: только дни периода, без роботов (фильтр обязателен)."""
         assert params["filters"] == METRIKA_NO_ROBOTS and params["accuracy"] == "full"
         by_referer = params["dimensions"] == "ym:s:referer,ym:s:date,ym:s:lastTrafficSource"
-        assert by_referer or params["dimensions"] == "ym:s:date,ym:s:lastTrafficSource"  # отчет и основа (Issue #759)
+        extra = {"ym:s:lastSearchEngineRoot,ym:s:date,ym:s:lastTrafficSource": "engine",
+                 "ym:s:lastUTMSource,ym:s:date,ym:s:lastTrafficSource": "utm"}.get(params["dimensions"])  # Issue #793
+        # отчет и основа (Issue #759)
+        assert by_referer or extra or params["dimensions"] == "ym:s:date,ym:s:lastTrafficSource"
         d1, d2 = date.fromisoformat(params["date1"]), date.fromisoformat(params["date2"])
         names = params["metrics"].split(",")
         rows = []
@@ -126,27 +139,32 @@ class World:
             values = [float(visits)] + [float(reaches.get(int(m[len("ym:s:goal"):-len("reaches")]), 0))
                                         for m in names[1:]]
             src = {"id": source, "name": "Источник %s" % source}
-            dims = ([{"name": referer, "id": None}, {"name": day.isoformat()}, src] if by_referer
-                    else [{"name": day.isoformat()}, src])
+            if extra:
+                name = c[extra]((day, source, referer, visits, reaches))
+                dims = [{"name": name, "id": None}, {"name": day.isoformat()}, src]
+            else:
+                dims = ([{"name": referer, "id": None}, {"name": day.isoformat()}, src] if by_referer
+                        else [{"name": day.isoformat()}, src])
             rows.append({"dimensions": dims, "metrics": values})
         if not by_referer:  # основа: строки дня и источника сложены (визиты без ссылающейся страницы внутри)
             merged = {}
             for r in rows:
-                key = (r["dimensions"][0]["name"], r["dimensions"][1]["id"])
+                key = tuple((d.get("id"), d.get("name")) for d in r["dimensions"])
                 if key in merged:
                     merged[key]["metrics"] = [a + b for a, b in zip(merged[key]["metrics"], r["metrics"], strict=True)]
                 else:
                     merged[key] = r
             rows = list(merged.values())
         totals = [sum(r["metrics"][i] for r in rows) for i in range(len(names))]
-        if by_referer and c["drop_undefined"] and (c["drop_undefined"] == "always"
+        if (by_referer or extra) and c["drop_undefined"] and (c["drop_undefined"] == "always"
                                                     or params.get("include_undefined") != "true"):
             first = lambda r: r["dimensions"][0]  # noqa: E731 - include_undefined действует только на первую группировку
             rows = [r for r in rows if first(r).get("name") is not None or first(r).get("id") is not None]
         offset, limit = int(params["offset"]), int(params["limit"])
         page = c["table_page"] or limit
         return {"query": {}, "data": rows[offset - 1:offset - 1 + min(page, limit)], "total_rows": len(rows),
-                "totals": (c["table_totals"] if not by_referer else None) or totals, "sampled": c["table_sampled"]}
+                "totals": (c["table_totals"] if not (by_referer or extra) else None) or totals,
+                "sampled": c["table_sampled"]}
 
     def pages(self, c, params):
         """Отчет по странице входа и источнику визита (решение 872): строки pages за период сложены по (адрес,

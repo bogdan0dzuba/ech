@@ -12,6 +12,27 @@ export const MAIN_FIELDS = ["company", "services", "regions"] as const;
 export const SENSITIVE_FIELDS = ["price_note", "experience"] as const;
 /** Поля списком (строки с порядком), а не одним текстом. */
 const LIST_FIELDS = new Set(["services", "regions"]);
+/** Поля с одним значением: второе сервер не принимает (company_draft.SINGLE_FIELDS, сверяет test_company_from_site.py). */
+export const SINGLE_FIELDS: readonly string[] = ["company", "topic", "tone"];
+
+/** Правки очереди под нынешний черновик сервера. Человек вписал свое значение поля, где допустимо одно, а оно тем
+ * временем пришло с сайта: его правка становится заменой пришедшего, иначе сервер отказал бы и текст пропал бы (№1778).
+ * Свое значение, которое человек сам же и убрал, чужого не трогает. */
+export function fitSingle(ops: CompanyDraftOp[], server: CompanyProfileState | null): CompanyDraftOp[] {
+  const taken = (op: CompanyDraftOp) => {
+    if (!SINGLE_FIELDS.includes(op.field) || !op.item_id?.startsWith("n")) return null;
+    const items = server?.fields.find((f) => f.id === op.field)?.items ?? [];
+    return items.length && !items.some((i) => i.id === op.item_id) ? items[0].id : null;
+  };
+  const dropped = new Set(ops.filter((o) => o.op === "remove" && taken(o)).map((o) => o.item_id));
+  return ops.flatMap((op): CompanyDraftOp[] => {
+    const id = taken(op);
+    if (!id) return [op];
+    if (dropped.has(op.item_id)) return [];
+    return op.op === "add" || op.op === "set_text" ? [{ ...op, op: "set_text", item_id: id }] : [];
+  });
+}
+
 /** Сколько первых услуг и регионов помечены «в первую очередь» без отметки сервера (раздел 6.1). */
 export const PRIORITY_TOP = 3;
 

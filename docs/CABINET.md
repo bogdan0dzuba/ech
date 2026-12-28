@@ -836,15 +836,17 @@ GA4 дополнительный: доступ к нему просится вм
   `site_traffic_day`: client_id, subject (счетчик Метрики), day, bucket (`total` итог дня, `search_yandex`, `search_google`, `search_other`, `ai`, `ads`, `direct`, `links`, `other`), system (система ИИ у `ai`, иначе пустая строка), visits, leads (достижения целей-заявок, NULL = цели не выбраны или цели нет в счетчике), leads_set (отпечаток набора целей), fetched_at;
   ключ клиент, счетчик, день, группа, система.
   Только агрегаты по дням, без адресов страниц и данных посетителей;
-  визиты и заявки без роботов, источник это источник самого визита (`ym:s:lastTrafficSource`), нейросети по домену ссылающейся страницы из списка `traffic_sources.AI_DOMAINS`.
+  визиты и заявки без роботов, источник это источник самого визита (`ym:s:lastTrafficSource`), нейросети по домену ссылающейся страницы или метки ссылки (`ym:s:lastUTMSource`) из списка `traffic_sources.AI_DOMAINS`.
   Строка `total` значит «день собран»;
   группы без строки за собранный день это ноль по полному отчету.
   `site_traffic_state`: одна строка на клиента, итог последнего сбора (`error` пуст при ok, иначе `основной код[:подробность]`: основной код из `ERROR_CODES`, подробность из закрытого списка `traffic_sources.DETAILS`, всего не больше 32 знаков, решение 765;
   вкладка и API отдают только основной код, `echo-ctl numbers` печатает `sources=error:<подробность или код>`;
-  сборщик Метрики возвращает исход `sources_<подробность или код>`, и `token-health-run` печатает его счетчиком, `sources_error` это наша ошибка и она одна поднимает код выхода), даты, служебные счетчики `unknown_sources`, `unknown_engines` (переход из поиска без ссылающегося домена) и `ai_ads` (рекламные визиты с сайта нейросети) для живой сверки, версия списка доменов ИИ. Пишет `metrika_collect` через `traffic_sources.refresh` сразу после удачной записи итогов `goals` (тот же токен, блокировка и предел времени): первый сбор, дыра в днях или смена набора целей берут 182 дня, иначе последние 7;
+  сборщик Метрики возвращает исход `sources_<подробность или код>`, и `token-health-run` печатает его счетчиком, `sources_error` это наша ошибка и она одна поднимает код выхода), даты, служебные счетчики `unknown_sources`, `unknown_engines` (переход из поиска без ссылающегося домена, систему не назвала и Метрика) и `ai_ads` (рекламные визиты с сайта нейросети) для живой сверки, версия списка доменов ИИ. Пишет `metrika_collect` через `traffic_sources.refresh` сразу после удачной записи итогов `goals` (тот же токен, блокировка и предел времени): первый сбор, дыра в днях, смена набора целей или версии правил (`AI_DOMAINS_VERSION`) берут 182 дня, иначе последние 7;
   отчет принимается только полным (без выборки, сумма строк равна итогу, до 10 страниц на каждый отчет;
   два отчета за сбор: основа по дню и источнику визита (сумма строк равна итогу) и отчет со ссылающейся страницей, визиты без страницы это остаток основы: остаток принимается в любом источнике (в `referral` тоже, причина не установлена, решение 792), дубль строки сбой `duplicate_row`, источники с остатком печатает `token-health-run` счетчиками `rest_<источник>` и `rest_big_<источник>` (остаток от половины визитов источника), решение 788;
   запрос с `include_undefined=true` и страницей первой группировкой, решение 765), иначе дни не трогаются.
+  Визиты без ссылающейся страницы уточняют еще два отчета (Issue #793), каждый только при таких визитах: поисковая система по Метрике (`ym:s:lastSearchEngineRoot`) делит их между Яндексом, Google и другими, если сходится с отчетом страниц за этот день, а метка ссылки на домене нейросети относит визит к «Нейросетям» (кроме поиска, рекламы и внутренних переходов);
+  отчет не принят (отказ запроса, выборка, чисел больше основы): остается прежнее правило, `token-health-run` печатает `rest_engines_rejected` или `rest_utm_rejected`, день с расхождением дает `rest_engines_mismatch`, найденные меткой переходы `rest_utm_found`.
   Срок хранения `site_health.HISTORY_DAYS`, смена счетчика стирает дни прежнего;
   CASCADE по клиенту, при слиянии аккаунтов BLOCK
 - **page_trial (Issue #861, миграция 0115; docs/PAGE-TRIALS.md)**
@@ -1565,7 +1567,9 @@ GA4: текущий день;
 *Что · Откуда · Где хранится*
 
 - **показы и клики Google по страницам статей, итог сайта по страницам (доля)**
-  Откуда: Search Console: разрез по странице с фильтром по адресам статей (`gsc_pages`, до 25 адресов в запросе) и итог сайта с `aggregationType=byPage` (`gsc_site_by_page`); поисковых фраз нет
+  Откуда: Search Console: разрез по странице с фильтром по адресам статей (`gsc_pages`, до 25 адресов и 4000 знаков в запросе) и итог сайта с `aggregationType=byPage` (`gsc_site_by_page`);
+  поисковых фраз нет;
+  строка относится к статье по тому же ключу `url_key`, что у Метрики (`app/echo_api/page_address.py`): с www и без, с метками и якорем
   Где хранится: `article_window`, `article_window_page`, источник `google_search`
 - **визиты людей из поиска, вошедших через страницу статьи, и заявки в них; итог сайта (все визиты из поиска)**
   Откуда: Метрика: отчет `metrika_landing` с единственной группировкой `ym:s:startURL` и единственным фильтром «без роботов и последний переход из поиска» (`METRIKA_ORGANIC`);
@@ -1575,6 +1579,8 @@ GA4: текущий день;
 
 Периоды: 28 и 90 дней по «сегодня минус 3 дня» и «с начала работы» (дата из `metric_days.start_date`, пакет #601) по тот же день;
 статья, вышедшая после конца периода, в него не входит.
+Адрес у двух публикаций один: числа по дням и неделям у новой с дня ее выхода, в снимке за период все у новой (отчет по дням не делится), у прежней причина `shared_address`, а не ноль (Issue #928).
+Статьи не входят в сайт или раздел, выбранный в Search Console: причина `other_site`, а не ноль.
 Каждый период это снимок: задание `app/echo_api/article_contribution.py` в суточном запуске `token_health.main` (раздел «Срок суточной службы», тот же предел клиента, решение 124;
 вручную `python -m echo_api.article_contribution`) перечитывает период, когда сдвинулись даты, сменились объект, набор статей или набор целей-заявок, и заменяет снимок целиком.
 Отчет Метрики принимается только полным (без выборки, сумма строк равна итогу, до 5 страниц по 10 тысяч строк);
@@ -2025,7 +2031,8 @@ GA4: текущий день;
   режим «поддержка» 403, как `/api/ai-panel`).
   `results`: `{panel_version (null: вопросы не утверждены), next_planned (около какой даты следующий замер по расписанию `ai_probe_runner.slot_dates`; только если последний замер `live` закрыт не раньше 45 дней назад, иначе null), systems[], questions[]}`;
   у системы `system`, `kind` (search или model), `model`, `model_version`, `region_applied`, `history[]` (до 12 закрытых замеров `live`, новые сверху: `planned_for`, `measured_on` (день окончания замера по Москве: его показывает экран, замер мог быть создан задним числом), `status`, `panel_version`, `conclusion`, `mention_share` и `link_share` (null без вывода), `note` (`small_sample`, `limit`, `not_done`), `general_total`, `general_answered`, `branded` {total, answered, linked}, `series_break`);
-  у вопроса `key`, `kind`, `text`, `answers[]` последнего замера каждой системы по той же версии панели (`status`, `mentioned` и `linked`: true, false или null = нет данных).
+  замер `failed` без единого ответа (не начинался: нет имени модели или списка моделей) в `history` не попадает;
+  у вопроса `key`, `kind`, `text`, `answers[]` последнего замера каждой системы по той же версии панели, у которого есть хоть один полный ответ, а если такого нет, просто последнего (`status`, `mentioned` и `linked`: true, false или null = нет данных).
   `results/{key}`: `{key, text, answers[]}` с `text` (null: ответа нет или удален через 400 дней, `purged`), `sources[]`, `planned_for`, `measured_on`, `model`;
   нет панели или вопроса 404.
   Замеры `fake`, суммы, токены, маршрут доступа (`route`), варианты названия и конкуренты не отдаются.
@@ -2178,6 +2185,8 @@ GA4: текущий день;
   Пока счетчик и сайт в Вебмастере ведет «Настройка сайта», «Поисковый спрос» и «Данные Яндекса и Google» говорят ее шаг со ссылкой на нее (`useSetupWhy`);
   пометка «Нужно ваше действие» остается, только когда шаг за человеком.
   Google не предлагается сервером и не подключен: этап называется «Данные Яндекса», переходы из Google по Метрике в «Источниках визитов» остаются (#783).
+  Этап `company`, пока анкета не заполнена, называет черновик по сайту: `company_draft_pending` (собирается), `company_draft_ready` (собран, осталось подтвердить), `company_draft_gaps` (на сайте нашлось не все обязательное), `company_draft_unread` (сайт не открылся);
+  черновика нет: прежние `brief_empty` и `brief_partial`.
   Источник без чисел (`no_visits`, `error` при подтвержденном доступе) считается подключенным: `sources_partial`, а не `sources_none`;
   Метрика и Вебмастер подключены оба, а числа есть не все: `sources_no_numbers`.
   Этапы запускают существующие механизмы;
@@ -2655,14 +2664,14 @@ GA4: текущий день;
   По умолчанию 28 дней;
   иной период дает 422 `bad_period`.
   Ответ `{period, from, to, status, reason, items: [{article_id, url, published_on, visits}]}`: `status` = `ok` или `no_data`;
-  `visits` = null при отсутствии полного окна или если статья вышла после его начала.
+  `visits` = null при отсутствии полного окна или если статья вышла после его начала или ее адрес занят другой нашей статьей (Issue #928).
   В список попадают только адреса с публикацией на сайте этого проекта.
   Поддержка может читать этот маршрут.
   Данных Google в ответе нет.
   PR: 1051, 1052, 1053
 - **GET /api/site/articles-contribution?period=28|90|start**
   Что делает: вариант «Статьи Echo AI» блока результатов (Issue #604, B14.8, решение 864): только чтение, сервисы не вызываются.
-  Ответ: `status` (ok, no_data), `reason` (`no_articles`, `start_unknown`, `too_early`, `not_collected_yet`), `google_search` и `metrika`: `status` (ok, no_data, error), `reason` (`not_connected`, `action_required`, `no_permission`, `no_site`, `counter_not_selected`, `start_before_history`, `not_collected_yet`, `support_hidden`), `source`, `from`, `to`, `fetched_at`, `stale` (старше 3 дней или набор статей уже другой), `articles`, `values` (статьи), `site` (итог сайта на той же основе), `share` (доля статей в процентах, null при нуле или нет данных), `last_error`;
+  Ответ: `status` (ok, no_data), `reason` (`no_articles`, `start_unknown`, `too_early`, `not_collected_yet`), `google_search` и `metrika`: `status` (ok, no_data, error), `reason` (`not_connected`, `action_required`, `no_permission`, `no_site`, `counter_not_selected`, `start_before_history`, `other_site`, `not_collected_yet`, `support_hidden`), `source`, `from`, `to`, `fetched_at`, `stale` (старше 3 дней или набор статей уже другой), `articles`, `values` (статьи), `site` (итог сайта на той же основе), `share` (доля статей в процентах, null при нуле или нет данных), `last_error`;
   у Метрики `leads_reason` (`not_chosen`, `no_data`);
   `top[]` до 10 статей: `publication_id`, `title`, `url`, `published_on`, `impressions`, `clicks`, `visits`, `leads` (заявки, затем визиты, затем клики).
   Нет строк Google у сайта за период: числа null, не ноль.
@@ -2671,7 +2680,7 @@ GA4: текущий день;
   PR: Issue #604
 - **GET /api/site/articles/{publication_id}/reading?weeks=1..12**
   Что делает: чтение одной статьи читателями (Issue #858, решение 886): только чтение, сервисы не вызываются.
-  Ответ: `status` (ok, no_data), `reason` (`not_published`, `not_connected`, `no_counter`, `action_required`, `too_early`, `not_collected_yet`, `content_off`, `no_rows`, `error`, `inconsistent`, `markup_changed`), `boundary_confirmed` (false: граница текста статьи в разметке еще не подтверждена в отладчике Метрики), `min_base` (30), `weeks[]` по возрастанию: `week_start`, `week_end`, `state` (ok, not_in_report, no_rows, not_collected, error, inconsistent, markup_changed), `first_week`, `markup`, `tz`, `views`, `full_scroll`, `full_read`, `seconds`, `users`, `recirculated` (null = нет данных, не ноль), `time_state`, `recirc_state`, `shares` и `recirculation` с подписью основания (`label`, `basis`, `base`, `percent`, `reason`: no_data, zero, small_base);
+  Ответ: `status` (ok, no_data), `reason` (`not_published`, `not_connected`, `no_counter`, `action_required`, `too_early`, `not_collected_yet`, `content_off`, `no_rows`, `error`, `inconsistent`, `markup_changed`, `shared_address`), `boundary_confirmed` (false: граница текста статьи в разметке еще не подтверждена в отладчике Метрики), `min_base` (30), `weeks[]` по возрастанию: `week_start`, `week_end`, `state` (ok, not_in_report, no_rows, not_collected, error, inconsistent, markup_changed, shared_address: числа недели у другой статьи с тем же адресом), `first_week`, `markup`, `tz`, `views`, `full_scroll`, `full_read`, `seconds`, `users`, `recirculated` (null = нет данных, не ноль), `time_state`, `recirc_state`, `shares` и `recirculation` с подписью основания (`label`, `basis`, `base`, `percent`, `reason`: no_data, zero, small_base);
   `window`: суммы и доли за недели одной серии, `series`, `other_series`, `weeks_with_data`, `weeks_without_rows`, `complete`;
   `goals`: входы из поиска и заявки через статью по периодам снимков вклада (#604) со своим `definition`.
   404 при публикации не этого клиента, 422 при `weeks` вне 1..12;
@@ -2711,7 +2720,7 @@ GA4: текущий день;
 - **GET /api/articles/{id}/card**
   Что делает: карточка статьи по запросу (Issue #865, пакет «Статьи», `app/echo_api/article_card.py`): `{article_id, title, status, withdrawn, published: [{channel, title, url, published_at, status}], published_on, age_days, url, results: {google, yandex, min_age_days, reason, item}, periods: {28, 90, start}, history, recommendation, optimizations, reading}`;
   `results.item` это строка `/api/published/results` этой статьи, `reason`: `not_published`, `withdrawn`, `not_in_collection` (дальше потолка сбора Search Console);
-  `periods[p]`: `{from, to, reason, google, metrika}` с блоками как у вклада статей (`status` `ok` или `no_data`, `reason`, `values`, `site`, `share`, `leads_reason`);
+  `periods[p]`: `{from, to, reason, google, metrika}` с блоками как у вклада статей (`status` `ok` или `no_data`, `reason` (еще `published_after_period`, `shared_address`, `other_site`), `values`, `site`, `share`, `leads_reason`);
   `history`: события журнала `audit_log` по статье и даты выхода (без имен людей и текстов);
   `recommendation`: вывод правил улучшения (PR 869) по тем же сохраненным числам, что недельный разбор статей (`article_review`): `inputs: numbers`, если правила видели хоть одно число статьи, иначе `age_only`;
   в режиме «поддержка» считается без Google;
@@ -3167,7 +3176,7 @@ WordPress в подкаталоге известен из прежнего до�
 домен подтвержден, а запись пропала или ведет не туда: просим исправить именно ее, TXT второй раз не спрашиваем;
 чинить нам или резолверы не ответили: «проверяем» (решение 1403).
 Состояние записи открытая страница тоже перечитывает;
-после «Запись добавлена, проверить» сервер проверяет ее сам еще 48 часов (решение 1405).
+после «Запись добавлена, проверить» сервер проверяет ее сам еще 48 часов чаще (решение 1405), потом раз в сутки (решение 1808).
 
 Сайт из репозитория GitHub (решение 1497, `access_github.py`, docs/GITHUB-APP.md, раздел 3а).
 Клиент ставит приложение Echo AI на GitHub и возвращается на `/access-link?github=<код>`, входа в кабинет нет.

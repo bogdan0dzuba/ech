@@ -231,7 +231,7 @@ export interface SiteSummary {
 /** GET /api/projects/{id}/connections: что именно подключено. name null: не подключено или имени нет. */
 export interface SiteConnection {
   /** notify: чаты уведомлений, приходит только владельцу. */
-  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk" | "notify";
+  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk" | "dzen" | "notify";
   state: SiteServiceState;
   name: string | null;
   kind: string | null;
@@ -3936,6 +3936,12 @@ export interface VkAccess {
   consent_version: string;
   problem: string | null;
 }
+/** Канал клиента в Дзене (GET /api/connections/dzen): адрес назвал владелец проекта, сам перенос Echo AI не видит. */
+export interface DzenAccess {
+  url: string | null;
+  /** Публичное имя подключенного Telegram-канала без @: из него Дзен берет посты. null: переносить нечего. */
+  telegram: string | null;
+}
 export interface VkConnect {
   key: string;
   consent: boolean;
@@ -4471,6 +4477,9 @@ export interface Api {
   setTelegramAutopost(enabled: boolean, expected: string | null): Promise<TelegramAccess>;
   disconnectTelegram(expected?: string | null): Promise<{ disconnected: boolean }>;
   getVkAccess(): Promise<VkAccess>;
+  getDzenAccess(): Promise<DzenAccess>;
+  saveDzenAccess(url: string): Promise<DzenAccess>;
+  removeDzenAccess(): Promise<DzenAccess>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
   checkVkAccess(): Promise<VkAccess>;

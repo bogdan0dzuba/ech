@@ -482,6 +482,7 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
     # контакт для связи (миграция 0093, решение 949): имя, почта, телефон это ПДн
     client.contact_name = client.contact_email = client.contact_phone = None
     client.contact_updated_at = client.contact_updated_by = client.referred_by = None
+    client.dzen_url = None
     client.strategy_month_articles = None
     client.strategy_month_override = client.strategy_month_override_reason = None  # причина свободный текст (З3, 0077)
     client.strategy_month_override_at = client.strategy_month_override_by = None

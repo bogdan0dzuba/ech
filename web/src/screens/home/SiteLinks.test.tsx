@@ -42,6 +42,13 @@ describe("куда выходят статьи на обзоре сайта", ()
     expect(await screen.findByText("экран уведомлений")).toBeTruthy();
   });
 
+  it("Дзен: ссылка на канал и «Адрес указан», а не «Подключено»", async () => {
+    show(vi.fn().mockResolvedValue([...ready, link("dzen", "on", { name: "dzen.ru/okna", url: "https://dzen.ru/okna" })]));
+    const row = (await screen.findByText("Дзен")).closest("li")!;
+    expect(row.querySelector(".badge")!.textContent).toBe("Адрес указан");
+    expect(row.querySelector("a")!.getAttribute("href")).toBe("https://dzen.ru/okna");
+  });
+
   it("клиент без сообщества видит, что его можно подключить", async () => {
     show(vi.fn().mockResolvedValue(ready.map((c) => (c.key === "vk" ? link("vk", "off") : c))));
     const row = (await screen.findByText("Сообщество ВКонтакте")).closest("li")!;

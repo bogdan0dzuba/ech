@@ -1,0 +1,120 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useApi } from "../api/context";
+import { activeProject } from "../api/project";
+import type { DzenAccess as Access } from "../api/types";
+import { useMe } from "../auth/session";
+import { isOwner } from "../roles";
+import { Banner } from "../ui/kit";
+import { type ChannelState, useChannelState } from "./channelState";
+import { useHashAnchor } from "../ui/useHashAnchor";
+
+const ERRORS: Record<string, string> = {
+  bad_url: "Нужен адрес канала, например https://dzen.ru/id/5e962f… или https://dzen.ru/name. Ссылка на статью не подойдет.",
+  service_hold: "Проект остановлен, изменить канал нельзя.",
+  owner_only: "Каналом управляет владелец проекта.",
+  support_forbidden: "В режиме поддержки изменения недоступны.",
+};
+const dzenError = (e: unknown) => {
+  const code = e && typeof e === "object" && "code" in e && typeof e.code === "string" ? e.code : "";
+  return Object.hasOwn(ERRORS, code) ? ERRORS[code] : "Не получилось. Повторите позже.";
+};
+const BOT = "https://t.me/zen_sync_bot";
+const out = { target: "_blank", rel: "noopener noreferrer" };
+
+/** Дзен забирает посты из Telegram-канала сам. Здесь адрес канала и шаги: идет ли перенос, Echo AI не видит. */
+export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelState) => void; channel?: string | null } = {}) {
+  const api = useApi();
+  const me = useMe();
+  const owner = isOwner(me) && !me.support;
+  const [data, setData] = useState<Access | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [url, setUrl] = useState("");
+  const alive = useRef(false);
+  const root = useRef<HTMLElement>(null);
+  useHashAnchor("#dzen", root, !loading);
+
+  const show = useCallback((r: Access) => {
+    if (!alive.current) return;
+    setData(r);
+    setUrl(r.url ?? "");
+  }, []);
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      show(await api.getDzenAccess());
+    } catch (e) {
+      if (alive.current) setError(dzenError(e));
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }, [api, show]);
+  useEffect(() => {
+    alive.current = true;
+    void load();
+    return () => { alive.current = false; };
+  }, [load]);
+
+  // Telegram подключили или отключили рядом: обновляем только имя канала, набранный адрес не трогаем
+  const seen = useRef(channel);
+  useEffect(() => {
+    const before = seen.current;
+    if (channel === null || before === channel) return;
+    seen.current = channel;
+    if (before === null) return;
+    api.getDzenAccess().then((r) => { if (alive.current) setData((d) => d && { ...d, telegram: r.telegram }); }, () => undefined);
+  }, [api, channel]);
+
+  async function act(run: () => Promise<Access>, done: string) {
+    if (!owner || busy) return;
+    if (activeProject() !== me.client.id) return setError("Проект изменился. Обновите страницу.");
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      show(await run());
+      if (alive.current) setNotice(done);
+    } catch (e) {
+      if (alive.current) setError(dzenError(e));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    if (!url.trim()) return setError(ERRORS.bad_url);
+    void act(() => api.saveDzenAccess(url.trim()), "Адрес сохранен. Проверьте, что шаги ниже пройдены.");
+  };
+
+  useChannelState(onState, data ? (data.url ? "active" : "none") : null, loading, false, data?.url ? data.url.replace("https://", "") : null, { url: data?.url });
+  return (
+    <section className="card stack tg-card" id="dzen" ref={root} aria-labelledby="dzen-h">
+      <div className="panel-title"><h2 id="dzen-h">Дзен</h2></div>
+      {error && <Banner kind="crit">{error}</Banner>}
+      {notice && <Banner kind="info">{notice}</Banner>}
+      {!loading && !data && <div className="row"><button className="btn" onClick={() => void load()}>Повторить</button></div>}
+      {data && <>
+        <p className="small muted">Дзен сам забирает посты из вашего Telegram-канала через своего бота. Echo AI этой связи не видит: проверьте в Дзене, что пост появился.</p>
+        {!data.telegram && <Banner kind="warn">Сначала подключите открытый Telegram-канал: Дзен берет посты оттуда.</Banner>}
+        {owner ? <form className="stack" onSubmit={save}>
+          <label htmlFor="dzen-url">Адрес канала в Дзене</label>
+          <input id="dzen-url" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} maxLength={500} placeholder="https://dzen.ru/…" value={url} onChange={(e) => setUrl(e.target.value)} />
+          <div className="row">
+            <button className="btn" type="submit" disabled={busy || url.trim() === (data.url ?? "")}>{busy ? "Сохраняем…" : "Сохранить адрес"}</button>
+            {data.url && <button className="btn ghost" type="button" disabled={busy} onClick={() => void act(() => api.removeDzenAccess(), "Адрес убран. Перенос постов отключают в самом Дзене.")}>Убрать адрес</button>}
+          </div>
+        </form> : <p className="small muted">Каналом управляет владелец проекта.</p>}
+        <ol className="tg-steps">
+          <li>В Студии Дзена откройте «Настройки», «Кросспостинг», «Telegram» и скопируйте код.</li>
+          <li>Отправьте код боту <a href={BOT} {...out}>@zen_sync_bot</a>.</li>
+          <li>Добавьте этого бота администратором канала{data.telegram ? <> <a href={`https://t.me/${data.telegram}`} {...out}>@{data.telegram}</a></> : ""}. Права ему не нужны.</li>
+          <li>Отправьте боту <code>/sync</code> и ссылку на Telegram-канал.</li>
+          <li>Выберите автоматический режим командой <code>/changemode</code>: тогда в Дзен попадут все новые посты канала.</li>
+        </ol>
+      </>}
+    </section>
+  );
+}

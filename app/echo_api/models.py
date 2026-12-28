@@ -136,6 +136,8 @@ class Client(Base):
     # сотрудник, который привел клиента (миграция 0147). Только отметка: прав не дает, передача проекта ее не меняет
     referred_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_client_referred_by"), nullable=True)
+    # канал в Дзене со слов владельца проекта (миграция 0149, dzen_routes.py): только адрес, в Дзен не обращаемся
+    dzen_url: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 class AppUser(Base):

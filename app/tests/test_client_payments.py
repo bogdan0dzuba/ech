@@ -115,7 +115,8 @@ def test_only_finance_section_and_no_bytes_to_client(boss, petr, db, gw):
 def test_status_unset_by_default_then_changed_with_audit(boss, petr, db):
     target = cid(petr)
     data = boss.get("/api/admin/finance/clients").json()
-    assert data["total"] == 2 and data["status_unset"] == 2 and data["active"] == 0
+    # пустой проект сотрудника не клиент
+    assert data["total"] == 1 and data["status_unset"] == 1 and data["active"] == 0
     assert {i["status"] for i in data["items"]} == {None}  # не задан: не «активен» и не «пробный»
     r = boss.post(f"/api/admin/finance/clients/{target}/status", json={"status": "active"}, headers=H)
     assert r.status_code == 200 and r.json()["status"] == "active"
@@ -129,11 +130,25 @@ def test_status_unset_by_default_then_changed_with_audit(boss, petr, db):
     assert r.status_code == 404
     boss.post(f"/api/admin/finance/clients/{target}/status", json={"status": "suspended"}, headers=H)
     data = boss.get("/api/admin/finance/clients").json()
-    assert data["active"] == 0 and data["status_unset"] == 1
+    assert data["active"] == 0 and data["status_unset"] == 0
     logs = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "client.status")
                       .order_by(PlatformAuditLog.id)).all()
     assert [(x.object_id, x.detail) for x in logs] == [
         (target, {"before": None, "after": "active"}), (target, {"before": "active", "after": "suspended"})]
+
+
+def test_empty_staff_project_is_hidden_until_money_is_recorded(boss, petr, db):
+    """Issue #1778, п. 7. Проект сотрудника с внесенной (даже аннулированной) оплатой остается: деньги не пропадают."""
+    mine = cid(boss)
+    shown = lambda: {i["id"] for i in boss.get("/api/admin/finance/clients").json()["items"]}  # noqa: E731
+    assert shown() == {cid(petr)}
+    pid = add(boss, mine).json()["id"]
+    assert shown() == {mine, cid(petr)}
+    db.get(ClientPayment, uuid.UUID(pid)).voided_at = db.scalar(select(func.now()))
+    db.get(ClientPayment, uuid.UUID(pid)).void_reason = "ошибка"
+    db.commit()
+    data = boss.get("/api/admin/finance/clients").json()
+    assert data["total"] == len(data["items"]) == 2
 
 
 # --- ввод оплаты ---
@@ -214,7 +229,7 @@ def test_no_payments_is_no_data_not_zero(boss, petr):
     assert s == {"state": "no_data", "period_from": None, "period_to": None, "days_left": None, "days_overdue": None,
                  "next_from": None, "next_to": None, "last": None}
     data = boss.get("/api/admin/finance/clients").json()
-    assert data["no_data"] == 2 and data["paid_now"] == 0 and data["expired"] == 0
+    assert data["no_data"] == 1 and data["paid_now"] == 0 and data["expired"] == 0
 
 
 def test_states_paid_expiring_expired_upcoming(boss, petr, db):
@@ -238,7 +253,7 @@ def test_expired_and_upcoming(boss, petr, gw):
     add(boss, b, period_from="2027-01-01", period_to="2027-01-31")
     assert state(boss, b)["state"] == "upcoming"
     data = boss.get("/api/admin/finance/clients").json()
-    assert (data["expired"], data["upcoming"], data["no_data"]) == (1, 1, 1)
+    assert (data["expired"], data["upcoming"], data["no_data"]) == (1, 1, 0)
 
 
 def test_voided_payment_is_not_a_period(boss, petr, db):

@@ -364,6 +364,7 @@ function setupView(site: Site | null, yandex: boolean, link = false): SiteSetup 
       counter_code: site.metrika_counter_id ? `<script>/* счетчик ${site.metrika_counter_id} */</script>` : null,
       verification_code: "a1b2c3d4e5f60718",
       verification_tag: '<meta name="yandex-verification" content="a1b2c3d4e5f60718" />',
+      google_tag: null,
     },
     checked_at: on ? "2026-12-08T12:00:00Z" : null,
     next_at: null,

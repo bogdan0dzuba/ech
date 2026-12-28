@@ -255,7 +255,8 @@ def client_overview_card(client_id: str, admin: Admin = Depends(require_clients)
     """Карточка клиента: кто, как связаться, что подключено, какие данные идут, где проблема, что делать дальше.
     Числа Google не отдаются (решение 110); оплаты в разделе «ДДС и финансы»."""
     client = _client(db, client_id)
-    data = client_overview.card(db, client)
+    tariffs = access.may(db, admin.user, "finance", "receipts", "service_packages")
+    data = client_overview.card(db, client, tariffs=tariffs)
     data["row"] = _items(db, client_overview.rows_for(db, [client.id]))[0]  # поля строки списка: паузы, срез, slug
     # следующий шаг, подключения и отчет: тот же расчет, что в строке списка; null: не прочитался
     roles = {c.id: role for c, role in projects.memberships(db, admin.user)}

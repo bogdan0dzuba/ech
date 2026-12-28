@@ -59,7 +59,7 @@ const signed = (v: number | null, currency: string) => (v === null ? "нет д�
 export function FinanceOverview() {
   const api = useApi();
   const q = useAsync(() => api.getFinanceOverview(), [api]);
-  const head = <PageHead title="Обзор финансов" sub="Остатки по счетам, движение денег за текущий месяц, очередь «Разметить». Считается только по выпискам: из банка или загруженным файлом." />;
+  const head = <PageHead title="Обзор финансов" />;
   if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем финансы" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить финансы" retry={q.retry} /></div>;
   const d = q.data;
@@ -71,12 +71,12 @@ export function FinanceOverview() {
       {problem && <Banner kind="warn">{problem}</Banner>}
       {d.bank && !problem && (
         <p className="small muted">
-          {d.bank.read_at ? `Операции приходят из Т-Банка раз в час, последнее чтение ${fmtDateTime(d.bank.read_at)}. Переводы между своими счетами отмечены сами, остальное ждет разметки.` : "Банк подключен. Операции с начала 2026 года появятся здесь в течение 10 минут."}
+          {d.bank.read_at ? `Т-Банк обновляется раз в час, последний раз ${fmtDateTime(d.bank.read_at)}.` : "Банк подключен. Операции с начала 2026 года появятся здесь в течение 10 минут."}
         </p>
       )}
       {d.accounts.length === 0 && d.bank ? null : d.accounts.length === 0 ? (
         <EmptyState title="Счетов нет" action={<Link className="btn primary" to="/admin/finance/settings">Добавить счет</Link>}>
-          Подключите Т-Банк на экране «Telegram-бот», «Приходы на счет» (это делает суперадмин): счета и операции появятся сами. Другой банк: добавьте счет и загрузите выписку файлом.
+          Т-Банк подключает суперадмин: «Настройки», «Банк». Для другого банка добавьте счет и загрузите выписку файлом.
         </EmptyState>
       ) : (
         <div className="table-wrap">
@@ -167,7 +167,7 @@ function DdsBlock({ b, report }: { b: DdsCurrency; report: DdsReport }) {
     <div className="card stack" aria-label={`ДДС, ${cur}`}>
       <h3>{cur === "RUB" ? "Рубли" : cur}</h3>
       {b.no_data && <Banner kind="crit">Нет данных: за период нет ни одной выписки по счетам в {cur}. Суммы неизвестны, это не ноль.</Banner>}
-      {!b.complete && !b.no_data && <Banner kind="warn">Данные неполные: не по всем счетам в {cur} есть выписки за все дни периода (подробности ниже, в «Счетах»).</Banner>}
+      {!b.complete && !b.no_data && <Banner kind="warn">Данные неполные: по счетам в {cur} есть дни без выписки.</Banner>}
       <div className="table-wrap">
         <table className="t">
           <thead>
@@ -258,7 +258,7 @@ export function Dds() {
   const [search, setSearch] = useSearchParams();
   const period = search.get("period") ?? "";
   const q = useAsync(() => api.getDds(period || undefined), [api, period]);
-  const head = <PageHead title="ДДС" sub="Движение денег по статьям и разделам. Переводы между своими счетами в итоги не входят; оплаты клиентов (ручные записи) не входят: деньги только по выпискам." />;
+  const head = <PageHead title="ДДС" sub="Только деньги по выпискам: отмеченные вручную оплаты сюда не входят." />;
   if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={6} label="Считаем ДДС" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось посчитать ДДС" retry={q.retry} /></div>;
   const r = q.data;
@@ -410,7 +410,7 @@ function LinkIncome({ year, onDone }: { year: number; onDone: () => void }) {
   return (
     <section className="card stack" aria-label="Привязать приходы к клиентам">
       <h3>Привязать приходы к клиентам</h3>
-      <span className="small muted">Выберите клиента напротив плательщика и нажмите «Привязать»: привяжутся все показанные платежи этого плательщика. Деньги не от клиента оставьте как есть. Исправить привязку можно во <Link to={ledgerLink({ direction: "in", date_from: range.date_from, date_to: range.date_to })}>всех приходах за год</Link>.</span>
+      <span className="small muted">Привяжутся все показанные платежи плательщика. Деньги не от клиента оставьте как есть. Исправить можно во <Link to={ledgerLink({ direction: "in", date_from: range.date_from, date_to: range.date_to })}>всех приходах за год</Link>.</span>
       {notice && <Banner kind="info">{notice}</Banner>}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       {d.clients.length === 0 && <Banner kind="warn">Клиентов пока нет: привязывать не к кому.</Banner>}
@@ -454,7 +454,7 @@ export function Income() {
   const q = useAsync(() => api.getIncome(year), [api, year]);
   const last = useRef<IncomeReport | null>(null);
   if (q.status === "ready") last.current = q.data;
-  const head = <PageHead title="Приходы по клиентам" sub="Поступления по выпискам с меткой клиента, по месяцам. Переводы между своими счетами не входят." />;
+  const head = <PageHead title="Приходы по клиентам" />;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить приходы" retry={q.retry} /></div>;
   // После привязки отчет перечитывается, а прежний остается на экране: иначе список привязки пропадает под рукой.
   const r = q.status === "ready" ? q.data : year === undefined || last.current?.year === year ? last.current : null;
@@ -828,7 +828,7 @@ export function Imports() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [preview, setPreview] = useState<FinImportPreview | null>(null);
-  const head = <PageHead title="Загрузка выписок" sub="Файл CSV по нашему шаблону: проверка, предпросмотр, подтверждение. Повторные строки пропускаются; до подтверждения ничего не записывается. Счета Т-Банка обновляются сами, файлы для них не нужны." />;
+  const head = <PageHead title="Загрузка выписок" sub="Для счетов, которые не подключены к банку. Сначала покажем, что в файле, запишем после подтверждения." />;
   if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить импорты" retry={q.retry} /></div>;
   const { accounts, imports } = q.data;
@@ -895,7 +895,7 @@ export function Imports() {
               <input id="imp-to" className={`input ${periodBad ? "invalid" : ""}`} type="date" value={to} onChange={(e) => setTo(e.target.value)} />
             </div>
           </div>
-          <span className="xs muted">Период лучше указать: без него дни выписки без операций в отчетах считаются днями без выписки («нет данных»).</span>
+          <span className="xs muted">Укажите период: без него дни без операций будут считаться днями без выписки.</span>
           <ActionError error={error} onReauthDone={() => setError(null)} />
           <span className="row">
             <button className="btn primary" disabled={busy || !file || !account || Boolean(periodBad)} onClick={() => void upload()}>{busy ? "Проверяем…" : "Проверить файл"}</button>
@@ -998,7 +998,7 @@ function AccountForm({ initial, onDone, onCancel }: { initial: FinAccount | null
           <input id="acc-bal" className={`input ${minor === null ? "invalid" : ""}`} inputMode="decimal" value={balance} onChange={(e) => setBalance(e.target.value)} />
         </div>
       </div>
-      <span className="xs muted">Без даты начального остатка остатки не считаются («нет данных»). Остаток берите из выписки банка на начало этого дня.</span>
+      <span className="xs muted">Остаток берите из выписки на начало этого дня. Без даты остатки не считаются.</span>
       <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
         <button className="btn primary" disabled={busy || !name.trim() || minor === null} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить счет"}</button>
@@ -1073,7 +1073,7 @@ export function FinanceSettings() {
   const [editAcc, setEditAcc] = useState<FinAccount | "new" | null>(null);
   const [editCat, setEditCat] = useState<FinCategory | "new" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const head = <PageHead title="Настройки финансов" sub="Счета с начальным остатком и статьи ДДС. Правила контрагентов и сверка остатка с выпиской: следующим этапом." />;
+  const head = <PageHead title="Настройки финансов" />;
   if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем настройки" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить настройки" retry={q.retry} /></div>;
   const { accounts, categories } = q.data;

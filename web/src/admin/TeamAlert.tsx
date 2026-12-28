@@ -156,7 +156,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
         <h2 id="ta-h">Оповещения команды</h2>
         {state && <Badge tone={linked ? "ok" : "warn"}>{linked ? "Подключены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Раз в день список клиентов, которым пора напомнить. Сразу: сбои публикаций и сбора данных, заявки на удаление, входы админов. Клиенты этого не видят.</p>
+      <p className="small muted">Раз в день: кому из клиентов напомнить. Сразу: сбои, заявки на удаление, входы админов.</p>
       {loadError && <Banner kind="warn">{loadError}</Banner>}
       {notice && <Banner kind="crit">{notice}</Banner>}
       {state && linked && (
@@ -172,8 +172,8 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
       {state && !linked && (
         <p className="small">
           {state.env_fallback
-            ? "Сейчас оповещения идут в чат, который вручную задан на сервере. Подключите чат здесь, и он заменит его."
-            : "Пока оповещения попадают только в журнал сервера, в Telegram они не приходят."}
+            ? "Сейчас оповещения идут в чат, заданный на сервере. Чат, подключенный здесь, его заменит."
+            : "Сейчас в Telegram ничего не приходит."}
         </p>
       )}
       {code && (

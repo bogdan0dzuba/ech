@@ -80,7 +80,7 @@ export default function LeadCredit() {
   if (!data.enabled) return <Banner kind="info">Привязка первых оплат к заявкам пока выключена.</Banner>;
   return <div className="stack">
     <div className="row"><h2>Первые оплаты по заявкам</h2><button className="btn sm" onClick={q.retry}>Обновить</button></div>
-    <p>Телефонные заявки за 28 дней, включая сегодня по Москве. Для каждого внешнего проекта учитываем только первую действующую оплату. Суммы от выбора источника не меняются.</p>
+    <p>Телефонные заявки за 28 дней и первая оплата каждого клиента. Суммы от выбора источника не меняются.</p>
     <p>Заявок — {data.total} · Связано с проектами — {data.linked} · Подтверждено первых оплат — {data.credited}</p>
     {data.items.length ? data.items.map((item) => <Row key={item.payment_id + "-" + item.version} item={item} reload={q.retry} />)
       : <EmptyState title="Нет подходящих первых оплат">Проверьте связь заявки с сайтом и дату поступления.</EmptyState>}

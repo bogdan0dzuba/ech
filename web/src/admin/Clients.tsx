@@ -64,9 +64,9 @@ function ClientsHome() {
       {adding && <AddClient {...(params.get("add") === "1" ? from : {})} onClose={closeForm} />}
       <Waiting attention={attention} deletions={deletions} />
       <section className="card stack my-sites cl-one" id="all-clients" aria-label="Список клиентов">
-        <ClientInvites />
         {boss && ownError && <Banner kind="warn">{ownError} <button type="button" className="btn sm" onClick={loadOwn}>Повторить</button></Banner>}
         <ClientsList rows={rows} version={version} />
+        <ClientInvites />
         {boss && own && <TeamSettings projects={own.projects} onChanged={() => { loadOwn(); setVersion((n) => n + 1); }} />}
       </section>
       <Attention onLoaded={setAttention} />

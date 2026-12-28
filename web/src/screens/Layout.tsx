@@ -407,7 +407,9 @@ export default function Layout() {
   useLastPlace(me, !admin ? null : manage ? "manage" : "site");
   const current = me.projects?.find((p) => p.id === me.client?.id);
   // свой пустой проект сотрудника кабинетом не считается: возвращаться некуда
-  const cabinet = manage && hasProject && !(current && emptyOwn(me, current));
+  // У кого есть «Клиенты», тот открывает сайт оттуда: кнопка с чужим сайтом в шапке управления лишняя (просьба владельца 28.12.2026).
+  // Проект без адреса сайта из «Клиентов» не открыть, для него кнопка остается.
+  const cabinet = manage && hasProject && (!hasSection(me, "clients") || (current && !current.site_url)) && !(current && emptyOwn(me, current));
   const promotion = !hasProject || inAdmin || manage || personal || loc.pathname.startsWith("/help") ? undefined : currentPromotion(me);
   const lead = current?.lead;
   const siteUrl = readableSite(selected.url) ?? "сайт не указан";

@@ -29,8 +29,8 @@ function mount(overrides: Partial<Api> = {}) {
 describe("Организации в финансах", () => {
   it("оставляет два сайта одного домена раздельными до подтверждения", async () => {
     const api = mount();
-    await screen.findByText(/Платящих организаций — 1/);
-    expect(screen.getByText(/сайтов без подтвержденной организации — 1/)).toBeTruthy();
+    await screen.findByText(/Платящих организаций: 1/);
+    expect(screen.getByText(/сайтов без организации: 1/)).toBeTruthy();
     expect(screen.getByText("История связей")).toBeTruthy();
     expect(screen.getByText("Цена не задана")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Организация для c-two"), { target: { value: "g1" } });

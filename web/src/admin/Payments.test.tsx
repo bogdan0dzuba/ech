@@ -254,7 +254,7 @@ describe("Оплаты клиентов (админка)", () => {
 
   it("«Еще»: число у сверки складывает расхождения и приходы без периода, ожидание выписки не считает", async () => {
     const q = (total: number) => ({ total, items: [] });
-    at("/admin/finance/more", { getReconciliation: vi.fn().mockResolvedValue({ waiting: q(7), no_period: q(2), mismatch: q(1) }) });
+    at("/admin/finance/more", { getReconciliation: vi.fn().mockResolvedValue({ waiting: q(7), no_period: q(2), mismatch: q(1) }), listLeadAttribution: vi.fn().mockResolvedValue({ enabled: false }) });
     expect(await screen.findByText("Проверить: 3")).toBeTruthy();
   });
 
@@ -301,7 +301,7 @@ describe("Оплаты клиентов (админка)", () => {
     const add = vi.fn().mockRejectedValue(new ApiRequestError("similar_project_payment", 409));
     at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card()), addClientPayment: add });
     fireEvent.click(await screen.findByText("Внести оплату"));
-    expect(screen.getByText(/проверьте соседние даты/).textContent).toContain("точном совпадении даты, валюты и суммы");
+    expect(screen.getByText(/проверьте соседние даты/).textContent).toContain("только если совпали дата, валюта и сумма");
     const amount = screen.getByLabelText("Сумма, рублей");
     fireEvent.change(amount, { target: { value: "100" } });
     const save = screen.getByRole("button", { name: "Сохранить оплату" }) as HTMLButtonElement;
@@ -446,7 +446,7 @@ describe("Обзор бизнеса", () => {
     figures({ listPaymentClients: vi.fn().mockResolvedValue(response) });
     expect(await screen.findByText(/неизвестных дат паузы пропущено договоров — 1/)).toBeTruthy();
     expect(screen.getByText("Долг на сегодня, оценка за весь срок").nextElementSibling?.textContent).toBe("нет данных");
-    expect(screen.getByText(/День остановки исключаем/)).toBeTruthy();
+    expect(screen.getByText(/день остановки не входят/)).toBeTruthy();
   });
 
   it("нет цены и нет данных о поступлениях не становятся нулем", () => {

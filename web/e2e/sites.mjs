@@ -221,7 +221,8 @@ export const siteScenarios = {
     await clients(page).getByRole("button", { name: /^Стоит|^Что стоит/ }).click();
     await page.waitForURL(url => url.searchParams.get("tab") === "stalls");
     await clients(page).getByRole("button", { name: /^Все/ }).first().waitFor();
-    await page.getByRole("link", { name: /В кабинет/ }).click();
+    check(await page.getByRole("link", { name: /В кабинет/ }).count() === 0, "в шапке управления нет кнопки с чужим сайтом");
+    await page.getByRole("button", { name: /^Кабинет / }).first().click();
     await page.waitForURL(url => url.pathname === "/overview");
     await choose().click();
     for (const name of ["Наш сайт", "Клиенты", "Тестовые сайты"]) await page.getByRole("menu", { name: "Сайты" }).getByRole("group", { name }).waitFor();
@@ -244,8 +245,7 @@ export const siteScenarios = {
     check(at() === "/admin/clientsstalls", "в управлении прежний отбор");
     await noOverflow("возврат в кабинет");
     await shot("02-back", false);
-    await page.getByRole("link", { name: /В кабинет/ }).click();
-    await page.waitForURL(url => url.pathname === "/analytics");
+    await go("/analytics");
     await page.getByRole("button", { name: /Иван Петров/ }).click();
     await page.getByRole("menuitem", { name: "Стартовая страница" }).click();
     const select = page.getByRole("combobox", { name: "При входе открывать" });

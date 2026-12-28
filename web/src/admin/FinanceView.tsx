@@ -121,8 +121,8 @@ export function FinanceViewProfit() {
         )}
       </section>
       <p className="small muted">
-        Оценка по {fmtDay(d.through)}. Начислено это стоимость дней работы по тарифу. Расходы это внесенные документы и замеры нейросетей; без них прибыль клиента не считаем.
-        {d.shared_minor !== null && ` Общая подписка ${rub(d.shared_minor)} по клиентам не распределена и в прибыль не вошла.`}
+        Оценка по {fmtDay(d.through)}. Начислено: дни работы по тарифу. Без внесенных расходов прибыль клиента не считаем.
+        {d.shared_minor !== null && ` Общая подписка ${rub(d.shared_minor)} в прибыль не вошла.`}
         {d.shared_incomplete && " Часть общих расходов ждет сверки с выпиской."}
       </p>
     </>
@@ -169,7 +169,7 @@ export function FinanceViewAccount() {
           </ul>
         )}
       </section>
-      <p className="small muted">{d.account.read_at && `Банк обновил ${fmtDateTime(d.account.read_at)}. `}Взносы и выводы владельца сложены в одну строку за месяц. «Не размечено» это операции, у которых еще не выбраны клиент или статья.</p>
+      <p className="small muted">{d.account.read_at && `Банк обновил ${fmtDateTime(d.account.read_at)}. `}Взносы и выводы владельца показаны одной строкой за месяц.</p>
     </>
   );
 }

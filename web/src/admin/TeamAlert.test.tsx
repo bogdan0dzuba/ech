@@ -45,7 +45,7 @@ afterEach(() => vi.useRealTimers());
 describe("админка: оповещения команды", () => {
   it("не подключены: простой текст и одна кнопка, id чата не просят", async () => {
     await show(makeApi());
-    expect(screen.getByText(/попадают только в журнал сервера/)).toBeTruthy();
+    expect(screen.getByText(/Сейчас в Telegram ничего не приходит/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Подключить оповещения" })).toBeTruthy();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByText(/TELEGRAM_ALERT_CHAT_ID/)).toBeNull();
@@ -168,7 +168,7 @@ describe("админка: оповещения команды", () => {
 
   it("старый ручной чат на сервере: сказано, что новый его заменит", async () => {
     await show(makeApi({ getTeamAlertChat: vi.fn().mockResolvedValue({ ...off, env_fallback: true }) }));
-    expect(screen.getByText(/вручную задан на сервере/)).toBeTruthy();
+    expect(screen.getByText(/чат, заданный на сервере/)).toBeTruthy();
   });
 
   it("тема группы: указать, ошибиться, вернуть общий чат", async () => {

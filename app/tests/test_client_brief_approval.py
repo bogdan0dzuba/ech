@@ -120,7 +120,7 @@ def test_pending_approval_points_to_project_owner(web, db, gw):
     cid = uuid.UUID(web.get("/api/me").json()["client"]["id"])
     step = strategy_steps._brief(db, cid)
     assert (step["code"], step["who"], step["action"]) == ("not_approved", "client", None)
-    assert "О компании" in step["text"] and "Команда также" in step["text"]
+    assert "О компании" in step["text"] and "одобрить и команда" in step["text"]
     progress = client_progress._company(step)
     assert progress["who"] == "client" and progress["text"] == step["text"]
     assert "О компании" in generation_input.MESSAGES["not_approved_brief"]

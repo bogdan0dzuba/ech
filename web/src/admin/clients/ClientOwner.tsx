@@ -96,7 +96,7 @@ export function ContactsEditor({ c, onChanged }: { c: AdminClientCard; onChanged
         }}
       >
         <b>Контакт для связи</b>
-        <p className="xs muted">Для связи по работе с клиентом. Это не вход в кабинет: почта здесь не подтверждается. Пустое поле стирает значение.</p>
+        <p className="xs muted">Только для связи, вход в кабинет не меняет.</p>
         <label className="stack cl-tight">
           <span className="small">Имя контактного лица</span>
           <input value={name} maxLength={200} autoComplete="off" onChange={(e) => setName(e.target.value)} />
@@ -129,15 +129,12 @@ export function ContactsEditor({ c, onChanged }: { c: AdminClientCard; onChanged
   }
   return (
     <div className="stack cl-tight" aria-label="Контакт для связи">
-      <dl className="kv">
-        <dt>Контактное лицо</dt>
-        <dd>{k?.name ?? <span className="muted">не указано</span>}</dd>
-        <dt>Контактная почта</dt>
-        <dd>{k?.email ? <span className="cl-email" title={k.email}>{k.email}</span> : <span className="muted">не указана</span>}</dd>
-        <dt>Телефон</dt>
-        <dd>{k?.phone ?? <span className="muted">не указан</span>}</dd>
+      {(k?.name || k?.email || k?.phone || c.referred_by) && <dl className="kv">
+        {k?.name && <><dt>Контактное лицо</dt><dd>{k.name}</dd></>}
+        {k?.email && <><dt>Контактная почта</dt><dd><span className="cl-email" title={k.email}>{k.email}</span></dd></>}
+        {k?.phone && <><dt>Телефон</dt><dd>{k.phone}</dd></>}
         {c.referred_by && <><dt>Кто привел</dt><dd>{c.referred_by.name}</dd></>}
-      </dl>
+      </dl>}
       <div className="row">
         <button className="btn sm" onClick={start}>{k ? "Изменить контакт" : "Добавить контакт"}</button>
         {k && <button className="btn ghost sm" onClick={() => void copyAll()}>{copied ? "Скопировано" : "Скопировать контакты"}</button>}
@@ -156,8 +153,8 @@ export function Duplicates({ c }: { c: AdminClientCard }) {
   return (
     <div className="stack" id="dups">
       <p className="small">
-        Сайт {domainOf(c.site?.url ?? null) ?? ""} есть еще у {rows.length - 1 === 1 ? "одного клиента" : `${rows.length - 1} клиентов`}. Если источники подключены у обоих, одни и те же
-        числа собираются дважды, а публикация на сайт может идти из двух мест. Ничего не объединяется и не удаляется само.
+        Сайт {domainOf(c.site?.url ?? null) ?? ""} есть еще у {rows.length - 1 === 1 ? "одного клиента" : `${rows.length - 1} клиентов`}. Статьи могут
+        выходить на сайт из двух мест, а числа считаться дважды. Само ничего не объединяется и не удаляется.
       </p>
       <div className="table-wrap">
         <table className="t cl-dups">

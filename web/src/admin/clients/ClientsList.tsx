@@ -23,19 +23,22 @@ const SORTS: Sort[] = [
   { id: "created:asc", label: "Сначала старые", sort: "created", dir: "asc" },
   { id: "activity:desc", label: "Недавно были в кабинете", sort: "activity", dir: "desc" },
   { id: "name:asc", label: "По названию", sort: "name", dir: "asc" },
-  { id: "domain:asc", label: "По домену", sort: "domain", dir: "asc" },
-  { id: "domain:desc", label: "По домену: с конца", sort: "domain", dir: "desc" },
+  { id: "domain:asc", label: "По адресу сайта", sort: "domain", dir: "asc" },
   WAITING,
-  { id: "waiting:desc", label: "Сначала те, кто ждет меньше", sort: "waiting", dir: "desc" },
-  { id: "visits:desc", label: "По визитам: больше сверху", sort: "visits", dir: "desc" },
-  { id: "visits:asc", label: "По визитам: меньше сверху", sort: "visits", dir: "asc" },
-  { id: "plan:desc", label: "По тарифу: больше статей сверху", sort: "plan", dir: "desc" },
-  { id: "plan:asc", label: "По тарифу: меньше статей сверху", sort: "plan", dir: "asc" },
+  { id: "visits:desc", label: "По визитам", sort: "visits", dir: "desc" },
+  { id: "plan:desc", label: "По тарифу", sort: "plan", dir: "desc" },
   { id: "lead:asc", label: "По сотруднику", sort: "lead", dir: "asc" },
-  { id: "lead:desc", label: "По сотруднику: с конца", sort: "lead", dir: "desc" },
   { id: "email:asc", label: "По почте", sort: "email", dir: "asc" },
-  { id: "stage:asc", label: "По этапу аналитики: с начала", sort: "stage", dir: "asc" },
-  { id: "stage:desc", label: "По этапу аналитики: подключенные сверху", sort: "stage", dir: "desc" },
+  { id: "stage:asc", label: "По этапу аналитики", sort: "stage", dir: "asc" },
+];
+/** Обратный порядок: повторное нажатие на столбец и старые ссылки. В списке такая строка видна, только пока выбрана. */
+const BACK: Sort[] = [
+  { id: "domain:desc", label: "По адресу сайта, с конца", sort: "domain", dir: "desc" },
+  { id: "waiting:desc", label: "Сначала те, кто ждет меньше", sort: "waiting", dir: "desc" },
+  { id: "visits:asc", label: "По визитам, с меньшего", sort: "visits", dir: "asc" },
+  { id: "plan:asc", label: "По тарифу, с меньшего", sort: "plan", dir: "asc" },
+  { id: "lead:desc", label: "По сотруднику, с конца", sort: "lead", dir: "desc" },
+  { id: "stage:desc", label: "По этапу аналитики, с конца", sort: "stage", dir: "desc" },
 ];
 /** Поиск и отборы в адресе страницы: их сбрасывает одна кнопка. */
 const FILTERS = ["q", "stage", "problem", "no_email", "dup", "sort", "page"];
@@ -75,7 +78,8 @@ export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; ver
   const noEmail = params.get("no_email") === "1";
   const dup = params.get("dup") === "1";
   const waits = view === "stalls" || view === "wait";
-  const sorts = waits ? [WAITING, ...SORTS.filter((s) => s !== WAITING)] : SORTS;
+  const reversed = BACK.filter((s) => s.id === params.get("sort"));
+  const sorts = [...(waits ? [WAITING, ...SORTS.filter((s) => s !== WAITING)] : SORTS), ...reversed];
   const sort = sorts.find((s) => s.id === params.get("sort")) ?? sorts[0];
   const page = Math.max(0, Number(params.get("page") ?? 0) || 0);
 
@@ -179,9 +183,8 @@ export default function ClientsList({ rows, version = 0 }: { rows: SiteRows; ver
           </div>
         </details>
         <Segmented<"short" | "full"> label="Вид списка" size="sm" value={full ? "full" : "short"} onChange={(v) => { rows.close(); setFull(v === "full"); }} options={[{ id: "short", label: "Простой" }, { id: "full", label: "Развернутый" }]} />
-        {(data?.new ?? 0) > 0 && <Badge tone="warn">Новых за неделю: {data!.new}</Badge>}
       </form>
-      {waits && me.platform_role === "super_admin" && <p className="small muted">Раз в день после 10:00 по Москве бот присылает этот список в Telegram, если чат команды подключен. <Link to="/admin/telegram-bot">Выбрать группу и тему</Link></p>}
+      {waits && me.platform_role === "super_admin" && <p className="small muted">Раз в день бот присылает этот список в Telegram, если чат команды подключен. <Link to="/admin/telegram-bot">Куда присылать</Link></p>}
       {filtered && <div className="row" role="status">
         {data && <span className="small muted">Найдено: {data.matched} из {data.total}</span>}
         <button type="button" className="btn ghost sm" onClick={reset}>Сбросить</button>

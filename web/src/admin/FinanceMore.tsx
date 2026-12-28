@@ -26,13 +26,16 @@ export default function FinanceMore() {
   const api = useApi();
   const sales = hasSection(me, "leads") && hasSection(me, "clients");
   // Сверка убрана с глаз, поэтому расхождение в ней видно здесь числом. Не загрузилось: строка без числа.
+  // Привязка первых оплат к заявкам выключена на сервере: строки нет, вести некуда. Не загрузилось: строка остается.
+  const first = useAsync(() => sales ? api.listLeadAttribution() : Promise.resolve(null), [api, sales]);
+  const firstOff = first.status === "loading" || (first.status === "ready" && !first.data?.enabled);
   const rec = useAsync(() => api.getReconciliation(), [api]);
   const trouble = rec.status === "ready" ? rec.data.mismatch.total + rec.data.no_period.total : 0;
   return (
     <div className="stack-lg">
       <PageHead title="Еще" />
       {["Отчеты", "Учет"].map((group) => (
-        <LinkCard key={group} title={group} items={FINANCE_MORE.filter((it) => it.group === group && (!it.sales || sales))
+        <LinkCard key={group} title={group} items={FINANCE_MORE.filter((it) => it.group === group && (!it.sales || (sales && !firstOff)))
           .map((it) => ({ ...it, badge: it.label === "Сверка оплат" && trouble > 0 && <Badge tone="warn">Проверить: {trouble}</Badge> }))} />
       ))}
     </div>

@@ -145,7 +145,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
   };
 
   const head = (
-    <PageHead title="Telegram-бот" sub="Публикует анонсы статей в каналы клиентов, присылает сводки и делает диагностику сайтов." />
+    <PageHead title="Telegram-бот" sub="Публикует анонсы клиентов, присылает сводки и проверяет сайты." />
   );
 
   if (load.status === "loading")
@@ -278,7 +278,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
                 aria-invalid={tokenError ? true : undefined}
               />
               <span id="nb-token-h" className="hint">
-                Получить токен: @BotFather, команда /newbot. Токен никому не пересылайте: вставьте только сюда. На сервере он хранится зашифрованным, после сохранения видны только последние 4 знака.
+                Получить токен: @BotFather, команда /newbot. Токен никому не пересылайте: вставьте только сюда. Хранится зашифрованным, видны последние 4 знака.
               </span>
               {tokenError && <span className="error-text">{tokenError}</span>}
             </div>

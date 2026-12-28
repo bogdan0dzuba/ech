@@ -382,7 +382,8 @@ describe("меню клиента: подписи и пункты", () => {
     await show("admin", ["clients"], undefined, "/admin/clients");
     const header = within(document.querySelector(".v10-header") as HTMLElement);
     expect(header.getByRole("link", { name: /на главную/ }).getAttribute("href")).toBe("/admin/clients");
-    expect(header.getByRole("link", { name: /В кабинет.*ВентПром/ }).getAttribute("href")).toBe("/overview");
+    // кнопки с названием чужого сайта в шапке управления нет: сайт открывают из «Клиентов» (просьба владельца 28.12.2026)
+    expect(header.queryByRole("link", { name: /В кабинет/ })).toBeNull();
     // сайты стоят на экране «Клиенты»: второго пункта для них нет
     expect(screen.queryByRole("link", { name: /Мои сайты/ })).toBeNull();
   });
@@ -410,7 +411,7 @@ describe("меню клиента: подписи и пункты", () => {
       );
       await screen.findByTestId("at");
     }
-    const staff = (id: string, over: Partial<Me> = {}): Me => ({ ...me("admin", ["clients"]), user: { ...me("admin").user, id }, site, ...over });
+    const staff = (id: string, over: Partial<Me> = {}): Me => ({ ...me("admin", ["leads"]), user: { ...me("admin").user, id }, site, ...over });
     const press = (name: string) => userEvent.click(screen.getByRole("button", { name }));
 
     it("вкладка кабинета, поиск и отборы управления сохраняются", async () => {
@@ -443,8 +444,17 @@ describe("меню клиента: подписи и пункты", () => {
       cleanup();
       await open(staff("b"), "/admin/leads", "/overview");
       cleanup();
-      await open(staff("c"), "/overview");
+      await open(staff("c", { admin_sections: ["clients"] }), "/overview");
       expect(screen.getByRole("link", { name: "В управление" }).getAttribute("href")).toBe("/admin/clients");
+    });
+
+    it("с разделом «Клиенты» кнопка есть только у проекта без адреса: из списка его не открыть", async () => {
+      const both = { admin_sections: ["clients"] } as Partial<Me>;
+      await open(staff("e", both), "/admin/clients");
+      expect(screen.queryByRole("link", { name: /В кабинет/ })).toBeNull();
+      cleanup();
+      await open(staff("e", { ...both, site: null, projects: [{ id: "c", name: "Клиент", slug: "v", role: "owner", team_shared: true, site_url: null, current: true }] }), "/admin/clients");
+      expect(screen.getByRole("link", { name: /В кабинет/ }).getAttribute("href")).toBe("/overview");
     });
 
     it("свой пустой проект сотрудника кабинетом не считается", async () => {
@@ -454,7 +464,7 @@ describe("меню клиента: подписи и пункты", () => {
     });
 
     it("логотип управления ведет на выбранную стартовую страницу; в меню аккаунта есть ее настройка", async () => {
-      await open(staff("e", { start_page: "clients" }), "/admin/leads");
+      await open(staff("e", { admin_sections: ["clients"], start_page: "clients" }), "/admin/leads");
       expect(screen.getAllByRole("link", { name: /на главную/ }).map((x) => x.getAttribute("href"))).toEqual(["/"]);
       await userEvent.click(screen.getAllByRole("button", { name: /Иван Петров/ })[0]);
       expect(screen.getByRole("menuitem", { name: "Стартовая страница" }).getAttribute("href")).toBe("/settings#start-page");

@@ -67,7 +67,7 @@ export default function ClientLogin({ id, site, first, onChanged }: { id: string
     <div className="stack" data-login={login.status} style={{ minWidth: 0, overflowWrap: "anywhere" }}>
       {login.status === "none" && (login.can_invite ? (
         <form className="stack" onSubmit={(e) => { e.preventDefault(); void run(() => api.openClientLogin(id, email.trim())); }}>
-          <p className="small">Клиент войдет в этот же кабинет по коду из письма. Сайт и дальше ведет сотрудник, а статьи согласует и разрешает менять сайт клиент.</p>
+          <p className="small">Клиент войдет в этот же кабинет по коду из письма. После этого статьи согласует и разрешает менять сайт он, а ведет сайт по-прежнему сотрудник.</p>
           {login.signup_closed && <Banner kind="warn">{CLOSED} Человеку, у которого уже есть аккаунт в Echo AI, вход откроется сразу.</Banner>}
           <div className="field">
             <label htmlFor="cl-login-email">Почта клиента</label>

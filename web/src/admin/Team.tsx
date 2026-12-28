@@ -423,7 +423,7 @@ export default function Team() {
       {adding && (
         <section className="card stack" aria-labelledby="t-add-h">
           <h2 id="t-add-h">Новый администратор</h2>
-          <LoginForm label="Логин Яндекса или e-mail" button="Добавить админа" busyLabel="Добавляем…" busy={granting} error={grantError} onSubmit={grant} onEdit={() => setGrantError(null)} draftKey="team-admin-login" hint="Если указан e-mail и пользователя еще нет, при добавлении будет отправлено одно письмо. По логину без адреса создается только приглашение. Права назначают после добавления." />
+          <LoginForm label="Логин Яндекса или e-mail" button="Добавить админа" busyLabel="Добавляем…" busy={granting} error={grantError} onSubmit={grant} onEdit={() => setGrantError(null)} draftKey="team-admin-login" hint="Если у человека еще нет аккаунта, на e-mail придет приглашение; по логину Яндекса письма не будет. Права назначите после добавления." />
         </section>
       )}
 
@@ -528,14 +528,14 @@ export default function Team() {
         <div className="panel-title" style={{ marginBottom: 0 }}>
           <h2 id="t-invites-h">Приглашения админов</h2>
         </div>
-        <p className="small muted">Адрес кабинета для ручной передачи: <a href={INVITE_CABINET_URL}>{INVITE_CABINET_URL}</a></p>
+        <p className="small muted">Вход в кабинет: <a href={INVITE_CABINET_URL}>{INVITE_CABINET_URL}</a></p>
           <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0 }} aria-label="Приглашения админов">
             {invites.map((inv) => (
               <li key={inv.id} className="row-between">
                 <div className="stack" style={{ gap: 2 }}>
                   <b className="mono">{inv.login}</b>
                   <span className="small muted">
-                    Создано {fmtDateTime(inv.created_at)}, действует до {fmtDateTime(inv.expires_at)}
+                    Действует до {fmtDateTime(inv.expires_at)}
                   </span>
                   <span className="small muted">{inviteMailText(inv.mail_status)}</span>
                 </div>

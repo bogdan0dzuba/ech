@@ -143,7 +143,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
         <h2 id="bi-h">Приходы на счет</h2>
         {feed && <Badge tone={problem ? "crit" : on ? "ok" : undefined}>{problem ? "Есть ошибка" : on ? "Включены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">Когда на счет компании в Т-Банке приходят деньги, бот пишет в личный чат, группу или тему группы: куда, выбираете вы. Переводы между своими счетами не считаются. Приходы и расходы по выбранным счетам сами попадают в <Link to="/admin/finance/transactions">«Финансы»</Link>: их видит и сотрудник, которому открыт этот раздел.</p>
+      <p className="small muted">Бот пишет в Telegram, когда на счет в Т-Банке приходят деньги, кроме переводов между своими счетами. Операции сами попадают в <Link to="/admin/finance/transactions">«Финансы»</Link>, их видят все, кому открыт этот раздел.</p>
       {loadError && (
         <Banner kind="warn">
           {loadError} <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button>
@@ -170,7 +170,7 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
           </fieldset>
           {pickChanged && (
             <div className="stack">
-              <p className="small muted">Счета без галочки не читаем: о приходах на них бот не пишет, их операции уйдут из «Финансов» за несколько минут. Поставите галочку снова, операции вернутся вместе с вашей разметкой. Останется один счет: его движение увидят те, кому открыт раздел «Прибыль и счет Echo AI».</p>
+              <p className="small muted">Операции счетов без галочки уйдут из «Финансов», бот о них не пишет. Вернете галочку, вернутся и операции с разметкой. Если останется один счет, его движение увидят те, кому открыт раздел «Прибыль и счет Echo AI».</p>
               <div className="row">
                 <button type="button" className="btn admin sm" disabled={busy || picked.length === 0} onClick={() => void act(async () => {
                   const f = await api.setBankAccounts(picked);
@@ -222,8 +222,8 @@ export default function BankIncome({ onReauth, botReady }: { onReauth: () => voi
               autoComplete="new-password" spellCheck={false} data-lpignore="true" data-1p-ignore="true" aria-describedby="bi-token-h" />
             <span id="bi-token-h" className="hint">
               <span>
-                Т-Бизнес, «Интеграции», T-API, «Выпустить токен». Отметьте только просмотр счетов и выписки, платежи не разрешайте.
-                {feed.server_ip && <> Банк спросит IP-адрес: впишите адрес сервера Echo AI <b>{feed.server_ip}</b>, а не свой.</>} Токен никому не пересылайте: вставьте только сюда.
+                Т-Бизнес, «Интеграции», T-API, «Выпустить токен». Разрешите только просмотр счетов и выписки, не платежи.
+                {feed.server_ip && <> Банк спросит IP-адрес: это адрес сервера Echo AI <b>{feed.server_ip}</b>, а не ваш.</>} Токен никому не пересылайте: вставьте только сюда.
               </span>
             </span>
           </div>

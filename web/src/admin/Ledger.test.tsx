@@ -109,7 +109,7 @@ describe("Финансы (админка)", () => {
     it("остаток разошелся с банком: видны обе суммы, время чтения по Москве", async () => {
       show();
       expect(await screen.findByText(/^в банке .*1.000,00.*разница \+100,00/)).toBeTruthy();
-      expect(screen.getByText(/последнее чтение 14\.12\.2026, 12:00 МСК/)).toBeTruthy();
+      expect(screen.getByText(/последний раз 14\.12\.2026, 12:00 МСК/)).toBeTruthy();
     });
     it.each([[{ balance_minor: 90000 }, "2026-12-14"], [{ balance_minor: null }, "2026-12-14"], [{}, "2026-12-13"], [{ error: "refused" }, "2026-12-14"]])(
       "сошлось или сравнить нельзя: разницы нет (%o, %s)", async (over, end) => {

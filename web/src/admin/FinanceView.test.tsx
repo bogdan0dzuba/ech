@@ -58,7 +58,7 @@ describe("Просмотр прибыли и счета (совладелец)",
     expect(rows[2]).toContain("Не задана цена");
     expect(rows[2]).toContain("не внесены");
     expect(rows[2]).not.toMatch(/\b0\s[₽%]/);
-    expect(screen.getByText(/Общая подписка 700\s₽ по клиентам не распределена/)).toBeTruthy();
+    expect(screen.getByText(/Общая подписка 700\s₽ в прибыль не вошла/)).toBeTruthy();
     // карточки клиентов закрыты: ссылок в чужой раздел нет; ни одной кнопки записи
     expect(screen.queryByRole("link", { name: "Клиент a" })).toBeNull();
     expect(screen.queryAllByRole("button")).toHaveLength(0);

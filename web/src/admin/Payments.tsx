@@ -134,7 +134,7 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
       </span>
       {periodBad && <span className="xs crit">Дата «по» не раньше даты «с».</span>}
       <p className="small muted">
-        Сверьте поступление с выпиской и проверьте соседние даты: повтор на другом сайте замечаем только при точном совпадении даты, валюты и суммы. Укажите только оплаченные дни: от них зависит доступ к работам.{card.commerce?.awaits_first_article && " Пока первая статья не вышла, даты предварительные: в день ее выхода период перенесется вместе со сроком тарифа."}
+        Сверьте платеж с выпиской и проверьте соседние даты: повтор заметим, только если совпали дата, валюта и сумма. Укажите только оплаченные дни: от них зависит доступ к работам.{card.commerce?.awaits_first_article && " Пока первая статья не вышла, даты предварительные: в день ее выхода период перенесется вместе со сроком тарифа."}
       </p>
       {amount !== null && expected !== null && amount !== expected && (
         <Banner kind="warn">
@@ -400,7 +400,7 @@ function Card() {
 export function Reconciliation() {
   const api = useApi();
   const q = useAsync(() => api.getReconciliation(), [api]);
-  const head = <PageHead title="Сверка оплат" sub="Записи оплат и поступления по выпискам: что ждет выписки, где нет периода, где суммы не совпали." />;
+  const head = <PageHead title="Сверка оплат" />;
   if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={3} label="Загружаем сверку" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить сверку" retry={q.retry} /></div>;
   const r = q.data;

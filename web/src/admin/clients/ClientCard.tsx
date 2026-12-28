@@ -130,7 +130,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
           {f.site ? <div className="cl-now">
             <ClientTodo c={c.row} f={f} rows={one} paused={null} quiet={trouble || c.progress?.steps.some((s) => s.state === "blocked")} />
             <div className="cl-go"><StepActions project={f.project} site={f.site} step={step} rows={stepRows} /></div>
-          </div> : <div className="stack cl-tight">{c.row.summary === null && <p className="small muted">Сводка сайта не прочиталась: недельный отчет и подключения появятся здесь, когда вы откроете карточку позже.</p>}{states}</div>}
+          </div> : <div className="stack cl-tight">{c.row.summary === null && <p className="small muted">Сводка сайта не прочиталась. Откройте карточку позже.</p>}{states}</div>}
           {paused && <p className="small"><b>Публикации на паузе</b>: {paused.by === "client" ? "поставил клиент" : paused.by === "admin" ? "поставила команда" : "кто поставил, неизвестно"}. {paused.reason ? `Причина: ${paused.reason}` : "Причина не указана."}</p>}
           {moving && domainMove}
           {c.row.domain_move && (
@@ -292,8 +292,8 @@ function Contacts({ c, onChanged }: { c: AdminClientCard; onChanged: () => void 
       {o && (ownerState === "no_email" || ownerState === "pending") && (
         <Banner kind="warn">
           {ownerState === "pending"
-            ? "Владелец ввел почту в «Настройках», но еще не ввел код из письма. Адрес появится здесь после подтверждения."
-            : `Почты владельца у нас нет${o.login_methods.includes("yandex") ? ": он вошел через Яндекс ID и не привязал почту" : ""}. Пусть привяжет ее в «Настройках» кабинета: она подтверждается кодом из письма и после этого появится здесь.`}
+            ? "Владелец ввел почту, но еще не подтвердил ее кодом из письма."
+            : `Почты владельца нет${o.login_methods.includes("yandex") ? ": он входит через Яндекс ID" : ""}. Попросите привязать ее в «Настройках» кабинета.`}
           {c.contacts?.email ? " Пока можно написать на контактную почту ниже." : ""}
         </Banner>
       )}
@@ -320,11 +320,13 @@ function Contacts({ c, onChanged }: { c: AdminClientCard; onChanged: () => void 
       </dl>
       <ContactsEditor c={c} onChanged={onChanged} />
       {o && !o.email && (
-        <div className="stack cl-tight">
-          <p className="small muted">Текст для клиента, если вы связываетесь с ним другим способом:</p>
-          <blockquote className="cl-quote">{ASK_EMAIL_TEXT}</blockquote>
-          <div><button className="btn sm" onClick={() => void copy("ask", ASK_EMAIL_TEXT)}>{copied === "ask" ? "Скопировано" : "Скопировать текст"}</button></div>
-        </div>
+        <details>
+          <summary className="small">Готовый текст для клиента</summary>
+          <div className="stack cl-tight">
+            <blockquote className="cl-quote">{ASK_EMAIL_TEXT}</blockquote>
+            <div><button className="btn sm" onClick={() => void copy("ask", ASK_EMAIL_TEXT)}>{copied === "ask" ? "Скопировано" : "Скопировать текст"}</button></div>
+          </div>
+        </details>
       )}
     </div>
   );

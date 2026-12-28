@@ -124,11 +124,11 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
             <h2 id="att-exhausted">Остаток выпущен</h2>
             <Badge tone="warn">{exhausted.length}</Badge>
           </div>
-          <p>Срок договора закончился, весь объем статей выпущен. Эти статьи остаются согласованными в очереди. Перед публикацией уточните условия продолжения работ.</p>
+          <p>Срок договора закончился, весь объем статей выпущен. Эти статьи согласованы и ждут: сначала договоритесь с клиентом о продолжении.</p>
           <ul>
             {exhausted.map((a) => (
               <li key={a.client_id + "/" + a.slug}>
-                <strong>{a.client_name}</strong> · {a.title} <span className="xs muted">({a.slug})</span>
+                <strong>{a.client_name}</strong> · {a.title}
               </li>
             ))}
           </ul>
@@ -141,7 +141,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
             <h2 id="att-pub-h">Публикации</h2>
             <Badge tone="warn">{publications.length}</Badge>
           </div>
-          <p className="small muted">Неясно, вышла ли статья, или площадка отказала. Откройте площадку и отметьте, что увидели.</p>
+          <p className="small muted">Откройте площадку и отметьте, вышла ли статья.</p>
           <div className="table-wrap cards">
             <table className="t t-cards">
               <thead>
@@ -169,7 +169,6 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
                       </td>
                       <td data-label="Статья">
                         {p.title}
-                        <div className="xs muted">{p.article_slug}</div>
                       </td>
                       <td data-label="Канал">{CHANNEL_LABEL[p.channel]}</td>
                       <td data-label="Статус">
@@ -256,7 +255,6 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
             <h2 id="att-art-h">Правки и отказы клиентов</h2>
             <Badge tone="warn">{articles.length}</Badge>
           </div>
-          <p className="small muted">Клиент вернул статью на правки или отказался от нее.</p>
           <div className="table-wrap cards">
             <table className="t t-cards">
               <thead>
@@ -276,7 +274,6 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
                       <td data-label="Клиент" className="card-title">{a.client_name}</td>
                       <td data-label="Статья">
                         {a.title}
-                        <div className="xs muted">{a.slug}</div>
                       </td>
                       <td data-label="Статус">
                         <Badge tone={st.tone}>{st.label}</Badge>

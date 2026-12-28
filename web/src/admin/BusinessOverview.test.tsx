@@ -141,15 +141,15 @@ describe("Финансы: «Бизнес»", () => {
     }));
     const metric = within(screen.getByLabelText("Основные показатели")).getByRole("link", { name: /Платящие клиенты/ });
     expect(metric.textContent).toContain("нет данных");
-    expect(metric.textContent).toContain("Оплачено сайтов · 1");
-    expect(metric.textContent).toContain("подтверждено организаций · 0");
+    expect(metric.textContent).toContain("Оплачено сайтов: 1");
+    expect(metric.textContent).toContain("Не у всех указана организация");
   });
 
   it("показывает нижнюю границу при неполной группировке", async () => {
     await show(["finance"]);
     const metric = within(screen.getByLabelText("Основные показатели")).getByRole("link", { name: /Платящие клиенты/ });
     expect(metric.textContent).toContain("не менее 3");
-    expect(metric.textContent).toContain("Оплачено сайтов · 5");
+    expect(metric.textContent).toContain("Оплачено сайтов: 5");
   });
 
   it("ведет ко всем заявкам при выключенной доске", async () => {

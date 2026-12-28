@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -22,7 +22,7 @@ function Where() {
   return <span data-testid="where">{pathname + hash}</span>;
 }
 
-async function open(path: string, role: Me["platform_role"], sections: string[], more: Partial<Me> = {}) {
+async function open(path: string, role: Me["platform_role"], sections: string[], more: Partial<Me> = {}, calls: Partial<Api> = {}) {
   const api = {
     me: vi.fn().mockResolvedValue({ ...me(role, sections), ...more }),
     listAuditLeads: vi.fn().mockResolvedValue({ counts: { new: 2, in_work: 3, done: 1 } }),
@@ -38,11 +38,13 @@ async function open(path: string, role: Me["platform_role"], sections: string[],
     getFinanceViewProfit: vi.fn(() => new Promise(() => {})),
     getReceiptsWaiting: vi.fn().mockResolvedValue({ total: 0, read_failed: false }),
     getReceipts: vi.fn().mockResolvedValue({ account: "ECHO AI", today: "2026-12-11", total: 0, read_at: null, read_failed: false, items: [], clients: [] }),
+    listLeadAttribution: vi.fn().mockResolvedValue({ enabled: true, total: 0, linked: 0, credited: 0, items: [] }),
     getReconciliation: vi.fn().mockResolvedValue({ waiting: { total: 0, items: [] }, no_period: { total: 0, items: [] }, mismatch: { total: 0, items: [] } }),
     listAiKeys: vi.fn().mockResolvedValue({ items: [], fresh_until: null }),
     getFinanceOverview: vi.fn().mockResolvedValue({ accounts: [], today: "2026-12-11", balances: [], month: { period: "2026-12", currencies: [] }, to_label: 0, imports_parsed: 0 }),
     listAdmins: vi.fn().mockResolvedValue({ items: [], invites: [], catalog: [], fresh_until: null }),
     getSignup: vi.fn().mockResolvedValue({ mode: "closed", mode_source: "interface", server_allowlist_count: 0, allowlist: [], fresh_until: null }),
+    ...calls,
   } as unknown as Api & Record<string, ReturnType<typeof vi.fn>>;
   render(
     <ApiProvider api={api}>
@@ -98,6 +100,17 @@ describe("закрытые разделы админки", () => {
     expect(screen.getByRole("link", { name: "Еще" }).getAttribute("aria-current")).toBe("page");
     cleanup();
     await open("/admin/finance/more", "admin", ["finance", "leads", "clients"]);
+    expect(await screen.findByRole("link", { name: "Первые оплаты" })).toBeTruthy();
+    cleanup();
+    // привязка выключена на сервере: строки, которая ведет в пустой экран, нет
+    const off = await open("/admin/finance/more", "admin", ["finance", "leads", "clients"], {}, { listLeadAttribution: vi.fn().mockResolvedValue({ enabled: false }) });
+    await waitFor(() => expect(off.listLeadAttribution).toHaveBeenCalled());
+    await screen.findByRole("link", { name: "Счета и остатки" });
+    await act(async () => {}); // ответ пришел, а строки все равно нет
+    expect(screen.queryByRole("link", { name: "Первые оплаты" })).toBeNull();
+    cleanup();
+    // не узнали, включена ли привязка: строка остается
+    await open("/admin/finance/more", "admin", ["finance", "leads", "clients"], {}, { listLeadAttribution: vi.fn().mockRejectedValue(new Error("сбой")) });
     expect(await screen.findByRole("link", { name: "Первые оплаты" })).toBeTruthy();
   });
 

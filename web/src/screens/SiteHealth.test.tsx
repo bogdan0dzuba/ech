@@ -142,15 +142,15 @@ describe("Здоровье сайта", () => {
     const conn = src({ key: "connection", title: "Подключение Яндекса", status: "no_data", reason: "not_checked_yet", items: [{ key: "access", label: "Доступ", value: null, text: "Подключено", unit: "" }], observed_at: null, period: null });
     show({ ...health([miss("probe", "Проверка сайта"), conn, miss("search", "Показы и клики в Яндексе"), miss("goals", "Цели и визиты"), miss("google_search", "Показы и клики в Google")]), site: null });
     const card = await screen.findByRole("region", { name: "Нет данных" });
-    expect(within(card).getByText("Причина: не указан адрес сайта.")).toBeTruthy();
-    expect(within(card).getByText(/Проверка сайта, Показы и клики в Яндексе, Цели и визиты, Показы и клики в Google/)).toBeTruthy();
-    expect(within(card).getByRole("link", { name: /Подключения/ }).getAttribute("href")).toBe("/connect");
+    expect(within(card).getByText("Сначала укажите сайт.")).toBeTruthy();
+    expect(within(card).queryByText(/Причина|Проверка сайта/)).toBeNull(); // без перечня источников (Issue #907)
+    expect(within(card).getByRole("link", { name: "Указать сайт" }).getAttribute("href")).toBe("/connect?step=site");
     expect(screen.queryByRole("article", { name: "Проверка сайта" })).toBeNull();
     expect(screen.queryByRole("article", { name: "Показы и клики в Google" })).toBeNull();
     expect(screen.queryByRole("heading", { name: /^Google/, level: 2 })).toBeNull();
     // у подключения есть строка «Подключено»: это данные, блок остается своим
     expect(screen.getByRole("article", { name: "Подключение Яндекса" })).toBeTruthy();
-    expect(screen.getAllByRole("link", { name: /Подключения/ })).toHaveLength(1);
+    expect(screen.queryAllByRole("link", { name: /Подключения/ })).toHaveLength(0);
   });
 
   it("Яндекс отключен и Google не подключен: причины одной строкой, источник с числами остается блоком", async () => {

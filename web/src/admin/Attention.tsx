@@ -173,7 +173,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
                       <td data-label="Канал">{CHANNEL_LABEL[p.channel]}</td>
                       <td data-label="Статус">
                         <Badge tone={st.tone}>{st.label}</Badge>
-                        {st.reason && <div className="xs muted">{st.reason}</div>}
+                        {st.reason && <div className="xs muted" title={p.reason}>{st.reason}</div>}
                         <div className="xs">
                           <ExtLink href={p.url}>Открыть публикацию</ExtLink>
                         </div>

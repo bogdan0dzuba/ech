@@ -1369,7 +1369,9 @@ export const scenarios = {
     await page.getByRole("button", { name: "Изменить тариф" }).waitFor();
     await go("/admin/clients/c1");
     await page.getByRole("heading", { name: "echo-ai.tech", level: 1 }).waitFor();
-    check(await page.getByText(/Почты владельца нет/).first().isVisible(), "нет почты: честное предупреждение");
+    // владелец этого клиента из команды: почту просить не у кого (Issue #1778)
+    check(await page.getByText(/\(из команды Echo AI\)/).first().isVisible(), "владелец из команды назван");
+    check((await page.getByText(/Почты владельца нет/).count()) === 0, "у своего клиента просьбы привязать почту нет");
     check(await page.getByText("Возможный дубль").count() === 0, "свой сайт дублем не назван");
     await go("/admin/clients/c3");
     await page.getByRole("heading", { name: "flowers.example", level: 1 }).waitFor();
@@ -1754,7 +1756,7 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Публикация статьи" }).waitFor();
     // Площадки нет (Issue #574): честное состояние и ссылка на шаг «Доступ», даты «Выйдет» нет
     await page.getByText(/Статья готова, но не выйдет, пока нет доступа к сайту/).waitFor();
-    check(await page.getByRole("link", { name: "Подключить доступ к сайту" }).isVisible(), "у статьи без площадки есть кнопка на шаг «Доступ»");
+    check(await page.getByRole("link", { name: "Подключить блог" }).isVisible(), "у статьи без площадки есть кнопка на шаг «Доступ»");
     check((await page.getByText(/Выйдет:/).count()) === 0, "без площадки дата «Выйдет» не показывается");
     await noOverflow("карточка согласованной статьи");
     await noYo("карточка согласованной статьи");
@@ -2160,10 +2162,10 @@ export const scenarios = {
     // Issue #569: без сайта одна карточка «Нет данных» вместо девяти одинаковых блоков
     const setup = page.getByRole("region", { name: "Нет данных" });
     await setup.waitFor();
-    check(await setup.getByText(/не указан адрес сайта/).isVisible(), "без сайта причина названа");
-    check(await setup.getByRole("link", { name: /Подключения/ }).isVisible(), "ссылка на подключения");
+    check(await setup.getByText("Сначала укажите сайт.").isVisible(), "без сайта названо одно действие");
+    check(await setup.getByRole("link", { name: "Указать сайт" }).isVisible(), "кнопка «Указать сайт»");
     check((await page.getByRole("article", { name: "Проверка сайта" }).count()) === 0, "блоки без сайта собраны в одну карточку");
-    check((await page.getByRole("link", { name: "Открыть «Подключения»" }).count()) === 1, "одна ссылка на подключения");
+    check((await page.getByRole("link", { name: "Указать сайт" }).count()) === 1, "одна кнопка «Указать сайт»");
     check((await page.getByRole("article", { name: "Подключение Яндекса" }).getByText("Нет данных").first().isVisible()), "подключение показано независимо от сайта");
     await noOverflow("здоровье без сайта");
     await noYo("здоровье без сайта");
@@ -2283,7 +2285,7 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     check((await page.locator("[data-ga4-consent]").count()) === 0, "галочки согласия на GA4 нет");
     await page.getByRole("button", { name: "Подключить Google", exact: true }).click();
-    await page.getByText("Google подключен.", { exact: true }).waitFor();
+    await page.getByText("Доступ к Google выдан. Осталось выбрать сайт Search Console ниже.").waitFor();
     await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
     await noOverflow("шаг Google после первого подключения");
   },

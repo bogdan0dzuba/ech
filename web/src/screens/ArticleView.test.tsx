@@ -248,13 +248,13 @@ describe("утвержденная статья без площадки (Issue #
     expect(screen.getAllByText("Ждет доступа к сайту").length).toBeGreaterThan(0);
     expect(screen.getByText("Не выйдет, пока нет доступа к сайту")).toBeTruthy();
     expect(screen.queryByText(/Выйдет:/)).toBeNull();
-    expect(screen.getByRole("link", { name: "Подключить доступ к сайту" }).getAttribute("href")).toBe("/connect?step=access");
+    expect(screen.getByRole("link", { name: "Подключить блог" }).getAttribute("href")).toBe("/connect?step=access");
   });
 
   it("не владелец видит причину, но кнопки подключения нет: подключить может владелец", async () => {
     open("/articles/a6", <ArticleView />, "/articles/:id", "member");
     await screen.findByText(/Статья готова, но не выйдет, пока нет доступа к сайту/);
-    expect(screen.queryByRole("link", { name: "Подключить доступ к сайту" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Подключить блог" })).toBeNull();
     expect(screen.getByText("Подключить доступ может владелец проекта.")).toBeTruthy();
   });
 
@@ -263,7 +263,7 @@ describe("утвержденная статья без площадки (Issue #
     await screen.findByRole("heading", { name: /Когда менять фильтры/ });
     expect(screen.getByText(/Выйдет:/)).toBeTruthy();
     expect(screen.queryByText(/не выйдет/)).toBeNull();
-    expect(screen.queryByRole("link", { name: "Подключить доступ к сайту" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Подключить блог" })).toBeNull();
   });
 
   it("список: у статьи без площадки «Не выйдет», у статьи с площадкой дата", async () => {
@@ -317,7 +317,7 @@ describe("статья в канале «репозиторий сайта» (р
     setup(withState({ status: "approved", publish_target: { ready: false, kind: "repo", reason: "format_pending" } }));
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
     expect((await screen.findByText(/после подтверждения формата \(папка/)).textContent).not.toMatch(/ничего не нужно/);
-    expect(screen.queryByText(/Подключить доступ к сайту/)).toBeNull();
+    expect(screen.queryByText(/Подключить блог/)).toBeNull();
   });
   it("Тильда подключена: блок ручной публикации не грузится, чтобы статья не вышла дважды", async () => {
     const calls = { tilda: 0, repo: 0 };
@@ -331,7 +331,7 @@ describe("статья в канале «репозиторий сайта» (р
     setup(withState({ status: "approved", publish_target: { ready: false, kind: "tilda", reason: "server_pending" } }));
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
     expect((await screen.findByText(/мы еще настраиваем/)).closest("[data-server-pending]")).not.toBeNull();
-    expect(screen.queryByText(/Подключить доступ к сайту/)).toBeNull();
+    expect(screen.queryByText(/Подключить блог/)).toBeNull();
     expect(screen.queryByText(/Не выйдет, пока нет доступа/)).toBeNull();
     expect(screen.getAllByText(/Ждет настройки Echo AI/).length).toBeGreaterThan(0);
   });
@@ -351,7 +351,7 @@ describe("статья в канале «репозиторий сайта» (р
   it("Тильда и доступ к репозиторию одновременно: кнопки доступа нет, просим написать нам", async () => {
     setup(withState({ status: "approved", publish_target: { ready: false, kind: "tilda", reason: "needs_attention" } }));
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
-    expect(screen.queryByRole("link", { name: /Подключить доступ к сайту/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Подключить блог/ })).toBeNull();
     expect(await screen.findByText(/напишите нам/)).toBeTruthy();
   });
 

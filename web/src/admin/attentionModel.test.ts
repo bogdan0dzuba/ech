@@ -22,8 +22,18 @@ describe("метка строки «Ждет решения» (решение 81
       expect(v.reason).toMatch(text);
     }
   });
-  it("у репозитория прежняя метка и причина как есть", () => {
-    expect(publicationStatusView({ status: "awaiting", reason: "pr_open" })).toMatchObject({ label: "Ждет слияния PR", reason: "pr_open" });
+  it("у репозитория причина названа словами", () => {
+    expect(publicationStatusView({ status: "awaiting", reason: "pr_open_7d" })).toMatchObject({ label: "Ждет слияния изменения на сайте", reason: "запрос на изменение сайта клиента ждет слияния 7 дней" });
+    // незнакомый код строкой не показываем (он в подсказке), свободный текст ошибки остается (Issue #905)
+    expect(publicationStatusView({ status: "awaiting", reason: "pr_open" }).reason).toBe("причина не расшифрована");
+    expect(publicationStatusView({ status: "failed", reason: "telegram: пост не принят к отправке" }).reason).toBe("Telegram: пост не принят к отправке");
+    // имя класса ошибки и коды-приставки человеку не показываем (Issue #1778)
+    const reason = (r: string) => publicationStatusView({ status: "failed", reason: r }).reason;
+    expect(reason("Rejected: telegram: пост не принят к отправке")).toBe("Telegram: пост не принят к отправке");
+    expect(reason("follow_failing: Unknown: площадка не ответила")).toBe("проверить запрос на изменение сайта не удается: площадка не ответила");
+    expect(reason("restore_window: published_without_awaiting")).toBe("после восстановления из копии: неясно, создан ли запрос на изменение сайта");
+    expect(reason("TimeoutError")).toBe("причина не расшифрована");
+    expect(reason("Unknown")).toBe("причина не расшифрована");
     expect(publicationStatusView({ status: "failed", reason: "x" }).label).toBe("Не вышла");
   });
 });

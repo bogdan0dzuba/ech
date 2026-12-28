@@ -150,6 +150,22 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   useEffect(() => {
     if ((method === "github_app" && githubChoosePending()) || (method === "wordpress" && params.get("wordpress"))) setPanel("auto");
   }, [method, params]);
+  // Блог на поддомене начат, а записи домена еще нет: запись видна сразу, а не в свернутом разделе, и «Подключить блог на
+  // поддомене» не предлагаем заново (Issue #1778: «Продолжить» и «Показать запись» открывают запись).
+  const dnsWaits = method === "subdomain" && pc?.fix === "dns_pending";
+  // Ответ о месте статей сменили: открытое этим эффектом закрываем, иначе на виду остается способ, который не выбирали.
+  const openedForDns = useRef(false);
+  const place = site?.blog_place ?? null;
+  useEffect(() => {
+    if (!openedForDns.current || place === "subdomain") return;
+    openedForDns.current = false;
+    setPanel(null);
+  }, [place]);
+  useEffect(() => {
+    if (!dnsWaits) return;
+    openedForDns.current = true;
+    setPanel("auto");
+  }, [dnsWaits]);
 
   const wpWaits = wordpressWaits(site ?? null, pc);
   const shown = site && pc ? wpWaits && pc.state === "connected" ? wordpressWaitsView(pc) : statusView(pc, Date.now(), effectiveEngine(site, probe), platformOf(site.url)) : null;
@@ -449,6 +465,7 @@ function TildaPanel() {
         <li>Пригласите соавтора Echo AI в свой проект Тильды с доступом только к разделу «Потоки»: адрес для приглашения пришлет команда Echo AI.</li>
         <li>Когда мы подключим поток блога, статус здесь сменится сам.</li>
       </ol>
+      <p className="small muted" style={{ margin: 0 }}>Тильда может взять за это отдельную плату. Не хотите платить: выберите в «Других способах и настройках» блог на поддомене, его ведем мы и статьи выходят сами.</p>
     </div>
   );
 }

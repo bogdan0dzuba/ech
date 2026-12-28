@@ -281,7 +281,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     const repo = site && publishKind(site.engine, site.blog_place, site.repo_kept) === "repo";
     out.push({
       id: "access",
-      title: repo ? "Подключение блога" : "Доступ к сайту для публикации",
+      title: "Подключение блога",
       about: repo
         ? "Статьи попадают в файлы вашего сайта на GitHub. Выходят ли они сами или после вашего согласования, видно в разделе «Статьи», там же это можно изменить. Пароли не нужны."
         : "Ограниченный доступ к блогу сайта, чтобы публиковать статьи. Выходят ли они сами или после вашего согласования, видно в разделе «Статьи», там же это можно изменить.",
@@ -294,8 +294,8 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
 
   // Сайты, куда мы не публикуем по API (Тильда, Битрикс, другое, «не знаю»): сначала ответ «где выходят статьи» (решение 768),
   // затем блог на поддомене или раздел сайта, где публикует клиент. У WordPress этого сервиса нет, как и в «Настройках».
-  if (!site || publishKind(site.engine, site.blog_place, site.repo_kept) === "blog") {
-    const place = site?.blog_place ?? null;
+  if (site && publishKind(site.engine, site.blog_place, site.repo_kept) === "blog") {
+    const place = site.blog_place ?? null;
     const platform = site ? platformOf(site.url) : null; // своего домена нет: поддомен не обещаем (№1206)
     out.push({
       id: "blog",

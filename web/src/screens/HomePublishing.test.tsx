@@ -69,10 +69,10 @@ describe("«Обзор» и публикация (Issue #568)", () => {
 
   it("доступ WordPress не выдан, статья утверждена: шапка и «Нужно от вас» говорят, что статья не выйдет, а не «все в порядке»", async () => {
     show(api(), "home");
-    await screen.findByText("Готовые статьи не выходят: 1. Для публикации статей осталось: 1 (Доступ к сайту для публикации).");
+    await screen.findByText("Готовые статьи не выходят: 1. Для публикации статей осталось: 1 (Подключение блога).");
     const need = screen.getByRole("heading", { name: "Нужно от вас" }).closest("section")!;
     expect(within(need).getByText("1 готовая статья не выйдет")).toBeTruthy();
-    expect(within(need).getByRole("link", { name: "Подключить доступ к сайту" }).getAttribute("href")).toBe("/connect?step=access");
+    expect(within(need).getByRole("link", { name: "Подключить блог" }).getAttribute("href")).toBe("/connect?step=access");
     // Одно действие: в блоке ровно одна кнопка.
     expect(within(need).getAllByRole("link")).toHaveLength(1);
     const access = document.querySelector('[data-step="access"]') as HTMLElement;
@@ -106,11 +106,11 @@ describe("«Обзор» и публикация (Issue #568)", () => {
 
   it("ответ о доступе не получен: «нет данных» по имени шага, не «все пройдены» и не «не выдан»", async () => {
     show(api({ getWordPressAccess: vi.fn().mockRejectedValue(new Error("сбой")), getPublishConnection: vi.fn().mockRejectedValue(new Error("сбой")), listArticles: vi.fn().mockResolvedValue([]) }), "home");
-    await screen.findByText("Нет данных: Доступ к сайту для публикации.");
+    await screen.findByText("Нет данных: Подключение блога.");
     expect(launch().getByText("Состояние доступа получить не удалось")).toBeTruthy();
     // Обязательный шаг без данных: просим открыть и проверить.
     const need = screen.getByRole("heading", { name: "Нужно от вас" }).closest("section")!;
-    expect(within(need).getByText("Доступ к сайту для публикации")).toBeTruthy();
+    expect(within(need).getByText("Подключение блога")).toBeTruthy();
   });
 
   it("сбой списка статей: шапка говорит «нет данных о статьях», а не «все пройдены»", async () => {
@@ -130,10 +130,10 @@ describe("«Обзор» и публикация (Issue #568)", () => {
   it("доступ WordPress пропущен, статей нет: не «все пройдены», шапка и «Нужно от вас» говорят, что статьи не будут выходить", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c1", '["access"]');
     show(api({ listArticles: vi.fn().mockResolvedValue([]) }), "home");
-    await screen.findByText("Статьи не будут выходить: пропущен шаг «Доступ к сайту для публикации».");
+    await screen.findByText("Статьи не будут выходить: пропущен шаг «Подключение блога».");
     expect(screen.queryByText(/Все обязательные шаги запуска пройдены/)).toBeNull();
     const need = screen.getByRole("heading", { name: "Нужно от вас" }).closest("section")!;
-    expect(within(need).getByText("Доступ к сайту для публикации")).toBeTruthy();
+    expect(within(need).getByText("Подключение блога")).toBeTruthy();
     expect(within(need).getByText(/статьи на сайт не выйдут/)).toBeTruthy();
     // Пропущенный шаг публикации большую карточку не держит (B14.11): о нем говорят шапка и «Нужно от вас», карточка свернута в строку.
     expect(document.querySelector('[data-launch="line"]')).toBeTruthy();
@@ -143,7 +143,7 @@ describe("«Обзор» и публикация (Issue #568)", () => {
   it("сбой ответа о доступе при пропуске: одно утверждение «Пропущено», без «нет данных»", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c1", '["access"]');
     show(api({ getWordPressAccess: vi.fn().mockRejectedValue(new Error("сбой")), getPublishConnection: vi.fn().mockRejectedValue(new Error("сбой")), listArticles: vi.fn().mockResolvedValue([]) }), "home");
-    await screen.findByText("Статьи не будут выходить: пропущен шаг «Доступ к сайту для публикации».");
+    await screen.findByText("Статьи не будут выходить: пропущен шаг «Подключение блога».");
     expect(screen.queryByText(/Нет данных/)).toBeNull();
     expect(screen.queryByText("Состояние доступа получить не удалось")).toBeNull();
   });

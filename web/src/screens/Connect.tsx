@@ -579,7 +579,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const rightsStale = rights === "checking" && wv.kind === "verified" && leads.webmaster !== null && (leads.webmaster === "loading" || leads.webmaster.self);
   const rightsProblem = rights && rights !== "ok" && !rightsStale ? rights : null;
   // Один вывод на экране: плашка о правах главнее общего «сайт подтвержден»; если «не подтвержден» уже сказано плашкой списка, не повторяем.
-  const confirmed = wmStatus !== null && wmStatus.state !== "not_started" && wmStatus.state !== "failed";
+  const confirmed = wmStatus !== null && wmStatus.state !== "not_started" && wmStatus.state !== "failed" && wmStatus.state !== "checking";
+  // Права не подтверждены: про отказ в чтении не пишем, такого отказа не было (Issue #771).
+  const unconfirmedText = wmStatus?.state === "checking" ? "Яндекс еще проверяет права на сайт" : wmStatus?.state === "not_started" || wmStatus?.state === "failed" ? "Права на сайт в Вебмастере не подтверждены" : null;
   const rightsRead = rightsProblem === "needs_confirm" && wv.kind === "verified" && confirmed;
   const rightsSaid = rightsProblem === "needs_confirm" && (wv.kind === "unverified" || wv.kind === "absent");
   // setup: код и проверка в карточке «Настройка сайта», вторую просьбу и вторую кнопку не показываем
@@ -874,7 +876,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             {wmLead && savedHost !== null && rightsProblem !== "setup" && <LeadBanner lead={wmLead} />}
             {rightsProblem && !rightsRead && !rightsSaid && (rightsProblem === "setup" || !wmLead) && (rightsProblem === "setup"
               ? <Banner kind="info">{WEBMASTER_RIGHTS.setup.what}. Код в «Подключениях», в карточке <Link to={SITE_SETUP_PATH}>«Настройка сайта»</Link>.</Banner>
-              : <Banner kind="warn">{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>)}
+              : <Banner kind="warn">{(rightsProblem === "needs_confirm" && unconfirmedText) || WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>)}
             {(disc.status === "loading" || hostWait) && <LoadingBlock rows={2} label={hostWait ? LEAD_LOADING : "Ищем сайты в Вебмастере"} />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти сайты" hint={disc.message} onRetry={retry} />}
             {disc.status === "ready" && !hostWait && (

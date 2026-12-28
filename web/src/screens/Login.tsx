@@ -6,7 +6,7 @@ import { ApiRequestError, type AuthMethods } from "../api/types";
 import { EmailCodeForm } from "../auth/EmailCodeForm";
 import { PasswordLoginForm } from "../auth/PasswordLoginForm";
 import { PasswordOffer } from "../auth/PasswordOffer";
-import { useSession } from "../auth/session";
+import { SessionError, useSession } from "../auth/session";
 import { BRAND, SITE_URL } from "../brand";
 import { LEGAL } from "../config";
 import { beginLogin } from "../auth/login";
@@ -15,7 +15,7 @@ import type { BrowserAccount } from "../api/types";
 import { accountDetail, accountLabel } from "./AccountSwitcher";
 import { hasBriefDrafts } from "../briefDrafts";
 import { authErrorText, errorText } from "../errors";
-import { Banner, DemoTag, ErrorState, LoadingBlock, LogoMark } from "../ui/kit";
+import { Banner, DemoTag, LoadingBlock, LogoMark } from "../ui/kit";
 import { Segmented } from "../ui/Segmented";
 import { withContact } from "../ui/contact";
 
@@ -123,7 +123,7 @@ export default function Login() {
   if (accepted === "checked" && state.status === "error") {
     return (
       <main className="login">
-        <ErrorState title="Не удалось проверить вход" hint={state.message} onRetry={() => void signedIn()} />
+        <SessionError state={state} onRetry={() => void signedIn()} />
       </main>
     );
   }

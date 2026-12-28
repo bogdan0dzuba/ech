@@ -39,7 +39,8 @@
   `brief_sha_format`, `brief_mismatch`, файл не импортируется (статья по брифу клиента А в каталоге клиента Б).
   Если бриф есть в базе, новая статья, правка и возврат снятой требуют текущей одобренной и выгруженной версии брифа,
   иначе `refused brief_stale` (код 3; каналы после причины уже начаты и не менялись). Файл в main тот же, что в базе:
-  `skipped brief_stale_unchanged`, согласование и очередь сохраняются. Файл другой: новый текст не принимается, а
+  `skipped brief_stale_unchanged`, согласование и очередь сохраняются; посты для каналов к ней принимаются. Файл другой:
+  новый текст не принимается, а
   прежняя версия с не начатой публикацией снимается (как черновик), у начатой останавливается автослияние.
 - Потолок статей месяца (З4 docs/CLIENT-PIPELINE.md): новая статья (не черновик), которой нет в базе или которая снята,
   принимается, только если в ее месяце (`date`, по Москве) у клиента еще меньше статей, чем `service_package.month_cap`
@@ -82,7 +83,6 @@ from .content import (
     ImportResult,
     import_article,
     lock_client,
-    reset_stale_variants,
     withdraw_article,
 )
 from .marker import ARTICLE_URL_MARK
@@ -94,6 +94,7 @@ HOLD_REASON = "service_hold"  # код отчета при остановке к
 BAD_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]|\r(?!\n)")  # одиночный CR blog.mjs не принимает
 MOSCOW = timezone(timedelta(hours=3))
 MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+POST_FORMATS = ("oshibka", "chek", "vopros", "vybor", "primer")  # как check_articles.POST_FORMATS (тест сверяет)
 _FRONT = re.compile(r"^﻿?---\r?\n(.*?)\r?\n---\r?\n?(.*)$", re.S)
 _KEY = re.compile(r"^([a-z_]+):\s*(.*)$")
 _H1 = re.compile(r"^#\s", re.M)
@@ -193,7 +194,9 @@ def parse_variant(path: Path, client_root: Path, article_stem: str, channel: str
     body = body.strip()
     if body.count(ARTICLE_URL_MARK) != 1:
         raise ImportFileError("вариант %s: нужна ровно одна метка {{article_url}}" % channel)
-    return ImportedVariant(channel=channel, body=body, content_sha256=hashlib.sha256(raw).hexdigest())
+    kind = meta.get("format", "").strip()
+    return ImportedVariant(channel=channel, body=body, content_sha256=hashlib.sha256(raw).hexdigest(),
+                           format=kind if kind in POST_FORMATS else None)
 
 
 def parse_article(path: Path, client_root: Path) -> ParsedArticle:
@@ -230,9 +233,10 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
         assert_inside(extra, client_root)
         wanted = set(channels) - {"site"}
         found = {p.name[len(stem) + 1:-3] for p in extra.glob(stem + ".*.md")} if extra.is_dir() else set()
-        if found != wanted:
+        # лишний файл не ошибка: пост дописывают к принятой статье, а строка channels сменила бы ее хеш и сняла согласование
+        if wanted - found:
             raise ImportFileError("варианты каналов не совпадают с полем channels")
-        variants = [parse_variant(extra / ("%s.%s.md" % (stem, ch)), client_root, stem, ch) for ch in sorted(wanted)]
+        variants = [parse_variant(extra / ("%s.%s.md" % (stem, ch)), client_root, stem, ch) for ch in sorted(found)]
     return ParsedArticle(path=path, slug=slug, stem=stem, title=title, description=description, date=day,
                          status=status, channels=channels, brief_sha=meta.get("brief_sha", "").strip()[:64],
                          content_sha256=article_media.content_sha256(hashlib.sha256(raw).hexdigest(), files), html=html,
@@ -459,8 +463,9 @@ def _stale_brief(db, client_id, parsed: ParsedArticle, *, now: datetime) -> Impo
         ArticleVariant.origin == "import")).all())  # собранного сервером анонса в main нет (решение 1272)
     if have == wanted:
         return ImportResult("skipped", previous.id, "brief_stale_unchanged")
-    started = reset_stale_variants(db, client_id, previous.id, wanted, now=now)
-    return ImportResult("refused", previous.id, "brief_stale", started)
+    # Сменились только посты. Каждый взят из слов этой же принятой статьи, и без него сервер отправил бы анонс, собранный
+    # из нее же: новый бриф здесь ничего не меняет
+    return None
 
 
 def _month_of(moment: datetime | None) -> tuple[int, int] | None:

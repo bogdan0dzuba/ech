@@ -424,8 +424,8 @@ class Variants(Base):
         super().setUp()
         self.r.art(meta=card(channels="site, tg"))
 
-    def variant(self, body=VARIANT_TG, article="01-seo-price", channel="tg", name=None):
-        meta = f"---\narticle: {article}\nchannel: {channel}\n---\n"
+    def variant(self, body=VARIANT_TG, article="01-seo-price", channel="tg", name=None, kind="chek"):
+        meta = f"---\narticle: {article}\nchannel: {channel}\nformat: {kind}\n---\n"
         return self.r.write(f"2026-12/channels/{name or article + '.' + channel}.md", meta + body)
 
     def test_missing_variant_blocks(self):
@@ -436,10 +436,26 @@ class Variants(Base):
         f = self.r.run()
         self.assertEqual(codes(f), [], f)
 
-    def test_orphan_variant_blocks(self):
-        self.r.art(meta=card())  # channels по умолчанию: только site
+    def test_post_does_not_need_the_channels_line(self):
+        self.r.art(meta=card())  # channels по умолчанию: только site, карточка принятой статьи не меняется
         self.variant()
-        self.assertIn("variant-orphan", codes(self.r.run()))
+        self.assertEqual(codes(self.r.run()), [])
+
+    def test_post_for_a_channel_outside_the_brief_blocks(self):
+        self.variant()
+        self.variant(channel="vk")  # в брифе только site и tg
+        self.assertEqual(codes(self.r.run()), ["channels"])
+
+    def test_format_is_required_and_known(self):
+        for kind, bad in [("", True), ("anons", True), *((k, False) for k in ca.POST_FORMATS)]:
+            self.variant(kind=kind)
+            self.assertEqual("variant-format" in codes(self.r.run()), bad, kind)
+
+    def test_table_of_contents_instead_of_advice_blocks(self):
+        for line, bad in [("В статье:", True), ("**В этой статье**", True), ("Содержание", True), ("Из статьи вы узнаете:", True),
+                          ("В статье есть таблица этапов.", False), ("Содержание договора проверьте до оплаты.", False)]:
+            self.variant(VARIANT_TG.replace("Читать:", line + "\n\n- Этапы\n- Сроки\n\nЧитать:"))
+            self.assertEqual("variant-toc" in codes(self.r.run()), bad, line)
 
     def test_wrong_article_blocks(self):
         self.variant(article="99-nope", name="01-seo-price.tg")
@@ -954,7 +970,7 @@ class InputChange(Base):
 
     def test_variant_length_rechecked_after_brief_domain_change(self):
         self.art.write_text(article(card(channels="site, tg"), self.PRICE_BODY), encoding="utf-8")
-        tg = self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\n---\n" + VARIANT_TG)
+        tg = self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\n---\n" + VARIANT_TG)
         self.assertEqual(codes(self.r.run()), [])
         brief = self.r.write("brief-public.md", BRIEF.replace("domain: acme.example", "domain: " + "a" * 1500 + ".example"))
         self.assertIn("variant-length", codes(self.run_changed(brief)))
@@ -962,7 +978,7 @@ class InputChange(Base):
 
     def test_released_article_variant_goes_to_refresh_list(self):
         self.art.write_text(article(card(channels="site, tg", status="published", date="2026-12-01"), self.PRICE_BODY), encoding="utf-8")
-        self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\n---\n" + VARIANT_TG)
+        self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\n---\n" + VARIANT_TG)
         brief = self.r.write("brief-public.md", BRIEF.replace("domain: acme.example", "domain: " + "a" * 1500 + ".example"))
         f = self.run_changed(brief)
         self.assertEqual(codes(f), [])
@@ -981,7 +997,7 @@ class InputChange(Base):
 
     def test_deleted_variant_leaves_missing_variant(self):
         self.art.write_text(article(card(channels="site, tg"), self.PRICE_BODY), encoding="utf-8")
-        tg = self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\n---\n" + VARIANT_TG)
+        tg = self.r.write("2026-12/channels/01-seo-price.tg.md", "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\n---\n" + VARIANT_TG)
         self.assertEqual(codes(self.r.run()), [])
         tg.unlink()
         self.assertEqual(codes(self.run_changed(tg)), ["variant-missing"])
@@ -1269,7 +1285,7 @@ class MoneyForms(ContentBase):
                            ("р", "Запуск 4990 р. " + "слово " * 40)):
             with self.subTest(name):
                 self.r.write("2026-12/channels/01-seo-price.tg.md",
-                             "---\narticle: 01-seo-price\nchannel: tg\n---\n" + text + " {{article_url}}\n")
+                             "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\n---\n" + text + " {{article_url}}\n")
                 self.assertIn("variant-price", codes(self.r.run()))
 
 
@@ -1367,7 +1383,7 @@ class Promises(ContentBase):
         self.r.client("acme", BRIEF)
         self.r.art(meta=card(channels="site, tg"))
         self.r.write("2026-12/channels/01-seo-price.tg.md",
-                     "---\narticle: 01-seo-price\nchannel: tg\n---\nМы гарантируем первое место. " + "слово " * 40 + "{{article_url}}\n")
+                     "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\n---\nМы гарантируем первое место. " + "слово " * 40 + "{{article_url}}\n")
         self.assertIn("promise", codes(self.r.run()))
 
 
@@ -1445,7 +1461,7 @@ class BannedWords(ContentBase):
         self.r.client("acme", BAN_BRIEF)
         self.r.art(meta=card(channels="site, tg"))
         self.r.write("2026-12/channels/01-seo-price.tg.md",
-                     "---\narticle: 01-seo-price\nchannel: tg\n---\nСамый дешевый вариант. " + "слово " * 40 + "{{article_url}}\n")
+                     "---\narticle: 01-seo-price\nchannel: tg\nformat: chek\n---\nСамый дешевый вариант. " + "слово " * 40 + "{{article_url}}\n")
         self.assertIn("forbidden-phrase", codes(self.r.run()))
 
     def test_brief_change_rechecks_untouched_article(self):

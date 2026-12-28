@@ -202,10 +202,6 @@ def _candidates(now: datetime):
             q = q.where(AuditLog.detail["channel"].as_string() == ChannelAutopost.channel)
         return q.correlate(Article, ChannelAutopost).exists()
 
-    stale = select(AuditLog.id).where(  # анонс написан не по текущему брифу: ждет нового импорта (reset_stale_variants)
-        AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(ArticleVariant.id, String),
-        AuditLog.action == "variant_approval_reset", AuditLog.created_at >= ArticleVariant.updated_at,
-    ).correlate(Article, ArticleVariant).exists()
     # текст ручного канала уже выдан человеку: он мог его выложить, сам анонс не уходит
     shown = select(AuditLog.id).where(
         AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(own.id, String),
@@ -226,7 +222,7 @@ def _candidates(now: datetime):
                Article.approved_sha256 == Article.content_sha256,
                Client.publishing_paused_at.is_(None), service_hold.not_held(Client.id, service_hold.LIGHT, now),
                or_(and_(own.id.is_(None), ArticleVariant.id.is_(None)),
-                   and_(own.status == "pending", own.maybe_posted.is_(False), ~stale,
+                   and_(own.status == "pending", own.maybe_posted.is_(False),
                         or_(and_(own.mode == "auto", ArticleVariant.approved_sha256.is_(None)),
                             and_(own.mode == "manual", ~shown)))),
                ~logged("channel_declined", "announce_skipped", by_channel=True),
@@ -334,10 +330,6 @@ def _will_go(db: Session, art: Article, pub: Publication | None, var: ArticleVar
         return False
     if pub is not None:
         if pub.mode == "manual" and _shown(db, art.client_id, pub):  # текст уже выдан человеку, он мог его выложить
-            return False
-        if var.approved_sha256 is None and db.scalar(select(AuditLog.id).where(  # написан не по текущему брифу
-                AuditLog.client_id == art.client_id, AuditLog.object_id == str(var.id),
-                AuditLog.action == "variant_approval_reset", AuditLog.created_at >= var.updated_at).limit(1)) is not None:
             return False
     if db.scalar(select(Client.channel_daily_limit).where(Client.id == art.client_id)) == 0:
         return False  # предел 0 останавливает канал (publish_pace.channel_limit)

@@ -2060,6 +2060,8 @@ class ArticleVariant(Base):
     content_sha256: Mapped[str] = mapped_column(String(64))
     # import: анонс из репозитория статей; auto: сервер собрал его из вышедшей статьи (publishing/announce.py)
     origin: Mapped[str] = mapped_column(String(8), default="import", server_default="import")
+    # формат поста автора (docs/SOCIAL-POSTS.md, миграция 0151); у собранного сервером анонса пусто
+    format: Mapped[str | None] = mapped_column(String(16), nullable=True)
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)

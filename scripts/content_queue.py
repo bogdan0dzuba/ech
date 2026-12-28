@@ -24,7 +24,9 @@
 (PR набора тем ждет сверки и слияния), `merge_improve` (то же с PR заголовков), `topics` (вход есть, набора по sha256 текущего брифа нет, либо план написан, а
 сервер не соберет следующий из старого набора: `need_next_set`), `articles`
 (согласованный план не старше брифа, есть темы без статьи), `improve` (в `improve-tasks.json` есть страницы без ответа;
-раз в IMPROVE_EVERY_H часов у клиента, считая и неудачные попытки, идет раньше статей, а среди клиентов в общем круге с ними). Внутри одного вида первым идет клиент, у которого дольше
+раз в IMPROVE_EVERY_H часов у клиента, считая и неудачные попытки, идет раньше статей, а среди клиентов в общем круге с ними), `posts`
+(у статей ближайших дней нет постов для соцсетей, `social_posts.due`; тот же порядок и та же частота; ветка `gen/<slug>/posts-...`, поэтому
+проверяет и сливает ее `review`, но в отказы статей она не идет и зависший PR снимается сам). Внутри одного вида первым идет клиент, у которого дольше
 всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных. Набор тем, который за последние
 REJECT_DAYS дней уже не удался, важнее статей не считается: повтор ждет в общем круге со статьями.
 
@@ -70,6 +72,7 @@ from pathlib import Path
 import check_improve
 import check_topic_set as cts
 import generate_articles as ga
+import social_posts
 
 HOLD_MARK = "# new_articles=index_share_hold"  # как app/echo_api/generation_input.HOLD_MARK (тест сверяет)
 MARK_PREFIX = "# plan_sha="  # как app/echo_api/content_input.MARK_PREFIX (тест сверяет)
@@ -86,8 +89,10 @@ ABANDON_H = 6  # ветка автора без PR дольше: автор пр
 STUCK_H = 24  # PR без итога дольше: проверка не удается, нужен человек
 REJECT_DAYS, MAX_REJECTS = 7, 3  # столько отклоненных попыток вида за неделю: клиент ждет человека
 NEXT_SET_DAYS = 28  # новый набор по тому же брифу не чаще: сервер успевает собрать план из предыдущего
+# ветка gen с постами для соцсетей: ее неудачи статьям клиента не мешают
+POSTS_RE = re.compile(r"(?:partial-\d+-)?posts-")
 IMPROVE_EVERY_H = 20  # заголовки вышедших страниц: не чаще раза в день на клиента, остальное время идет статьям
-ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "merge_improve": 2, "topics": 3, "articles": 4, "improve": 4}
+ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "merge_improve": 2, "topics": 3, "articles": 4, "improve": 4, "posts": 4}
 
 
 def rank(item: dict) -> int:
@@ -308,12 +313,19 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
             continue
         kind, slug = m.group(1), m.group(2)
         rec = by.setdefault(slug, {"work": {}, "rejected": {}, "last": 0, "no_services": False,
-                                    "topic_rejects": Counter(), "breaks": 0, "improve_rejected": 0})
+                                    "topic_rejects": Counter(), "breaks": 0, "improve_rejected": 0, "posts_rejected": 0})
         if name.startswith("rejected/"):
             at = stamp_time(m.group(3)) or ts
             rec["last"] = max(rec["last"], at)
             if kind == "improve":
                 rec["improve_rejected"] = max(rec["improve_rejected"], at)
+            if kind == "gen" and POSTS_RE.match(m.group(4)):
+                rec["posts_rejected"] = max(rec["posts_rejected"], at)
+                if now - at > REJECT_DAYS * 86400:
+                    expired.append(name)
+                elif not m.group(4).startswith(PARTIAL):
+                    rec["rejected"]["posts"] = rec["rejected"].get("posts", 0) + 1
+                continue
             current = kind != "topics" or same_brief(repo, slug, sha)  # наборы по прежнему брифу попытками не считаются
             mark = kind == "topics" and current and m.group(4).startswith(NO_SERVICES)
             rec["no_services"] |= mark
@@ -360,7 +372,8 @@ def branch_action(kind: str, lst: list) -> tuple:
         if w["age_h"] > ABANDON_H:
             return "cleanup", w["branch"], "abandoned"
         return None, w["branch"], "in_progress"
-    if w["age_h"] > STUCK_H and kind == "improve":  # заголовки не держат статьи клиента: попросим заново
+    if w["age_h"] > STUCK_H and (kind == "improve" or POSTS_RE.match(w["branch"].split("/")[2])):
+        # заголовки и посты не держат статьи клиента: попросим заново
         return "cleanup", w["branch"], "abandoned"
     if w["age_h"] > STUCK_H:
         return None, w["branch"], "stuck"
@@ -412,8 +425,20 @@ def want_improve(repo: Path, cdir: Path, info: dict, now: int) -> bool:
     return now - last >= IMPROVE_EVERY_H * 3600
 
 
+def want_posts(repo: Path, cdir: Path, info: dict, now: int) -> bool:
+    """Статьям ближайших дней не хватает постов для соцсетей (docs/SOCIAL-POSTS.md). Не вышло: сервер соберет анонс сам,
+    поэтому человека не зовем, а повторяем не чаще, чем заголовки."""
+    if info.get("rejected", {}).get("posts", 0) >= MAX_REJECTS or now - info.get("posts_rejected", 0) < IMPROVE_EVERY_H * 3600:
+        return False
+    try:
+        return social_posts.due(cdir, dt.datetime.fromtimestamp(now + 3 * 3600, dt.UTC).date())
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = frozenset(), improve: bool = True) -> dict:
-    """improve=False: только статьи и темы (исполнитель scripts/author_cycle.py заголовков не пишет)."""
+    """improve=False: только статьи и темы (исполнитель scripts/author_cycle.py заголовков и постов не пишет)."""
+    posts = improve
     slug = cdir.name
     item = {"slug": slug, "action": None, "branch": None, "reason": None}
     work, rejected = info.get("work", {}), info.get("rejected", {})
@@ -437,6 +462,9 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
         return item
     if improve and want_improve(repo, cdir, info, now):  # план, бриф и запрет новых статей здесь ни при чем: страница уже вышла
         item["action"] = "improve"
+        return item
+    if posts and want_posts(repo, cdir, info, now):  # статья уже принята: запрет новых статей и ожидание плана ни при чем
+        item["action"] = "posts"
         return item
     brief, pages = _file(cdir, "brief-public.md"), _file(cdir, "site-pages.tsv")
     if brief is None or pages is None:

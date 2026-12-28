@@ -364,7 +364,8 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
     tokens = {}
     for source, subject in todo.items():
         service = google if source == "google_search" else yandex
-        # исходы еще и по источникам: в общем «ok» не видно, читался ли Google (Issue #875). Только коды: строку итога
+        # исходы еще и по источникам: в общем «ok» не видно, читался ли Google (Issue #875). «ok» значит «запрос прошел
+        # и снимок записан», а не «у статей есть числа»: значения Google в журнал не идут (решение 110). Строку итога
         # печатает echo-ctl token-health-run, ее белый список пропускает строчные латинские буквы и подчеркивания
         mine = ("google" if source == "google_search" else "metrika") + "_"
         if service is None:
@@ -410,6 +411,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 raise
             except (y.OAuthError, conns.TemporaryError, crypto.CryptoError) as e:
                 counts["skipped_" + type(e).__name__.lower()] += 1
+                counts[mine + "skipped_" + type(e).__name__.lower()] += 1
                 break
             except Exception as e:  # noqa: BLE001 - один период не отменяет остальные; значения не пишем
                 log.error("вклад статей: %s/%s упал (%s)", source, period, type(e).__name__)

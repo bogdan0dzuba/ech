@@ -547,6 +547,7 @@ def test_every_counter_name_passes_the_server_white_list(web, db, gw, genv, ggw,
     monkeypatch.setattr(ac, "client_token", refused)
     c = collect(cid, gw, fg, fm, ggw=ggw)
     assert c["skipped_temporaryerror"] == 2, c  # оба источника
+    assert c["google_skipped_temporaryerror"] == 1 and c["metrika_skipped_temporaryerror"] == 1, c
     assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in c), c
 
 

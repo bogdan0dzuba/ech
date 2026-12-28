@@ -12,8 +12,8 @@ queries_export.masked, здесь решается, когда его выдат
   (docs/DATA-DELETION.md, раздел 7).
 - Временный сбой сбора и остановленное обслуживание файл не трогают, но не дольше KEEP.
 """
+import inspect
 import json
-from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,8 +29,7 @@ HEAD = "# topic_phrases=1\n"
 WITHDRAWN = HEAD + "# withdrawn=1\n"
 EMPTY = qe.sha(WITHDRAWN)
 # strategy здесь нет: он меняется часто, а в маске от него только ключ темы
-CODE = qe.sha("".join(Path(m.__file__).read_text(encoding="utf-8")
-                      for m in (query_mask, query_norm, webmaster_queries, pii)))
+CODE = qe.sha("".join(inspect.getsource(m) for m in (query_mask, query_norm, webmaster_queries, pii)))
 
 
 def _rule(db: Session, client_id) -> str | None:

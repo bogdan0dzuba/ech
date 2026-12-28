@@ -700,13 +700,22 @@ def test_revoke_needs_the_request_number_of_this_client(db, world, monkeypatch, 
     assert "отказ wrong_request" in capsys.readouterr().err
 
 
+def test_revoke_is_off_without_flag(db, world, monkeypatch, capsys):
+    """Отзыв необратим: без флага исполнения он не начинается, как и удаление."""
+    monkeypatch.delenv(cd.FLAG_ENV)
+    monkeypatch.setattr(cd, "revoke_all", lost)  # до отзыва дойти не должно
+    db.commit()
+    assert cd.main(["revoke", world["ref"], "--request", str(world["req"])]) == 2
+    assert "отказ disabled" in capsys.readouterr().err
+
+
 def test_verify_says_what_is_missing(db, world, capsys):
     """По строке итога оператор решает, удалено ли: ни один признак не «yes» просто так, код 0 только при всех."""
     db.commit()
     assert cd.main(["verify", world["ref"]]) == 1
     assert "итог: verify ok=no stub=no act=no" in capsys.readouterr().out
     assert cd.main(["dry-run", world["ref"]]) == 0
-    assert " revoked=no " in capsys.readouterr().out
+    assert " revoked=no live_access=connection,telegram " in capsys.readouterr().out
     assert cd.main(ready(db, world)) == 0
     assert " act_files=2 residual=0" in capsys.readouterr().out
     assert cd.main(["verify", world["ref"]]) == 0

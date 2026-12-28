@@ -10,7 +10,7 @@
 - конкуренты: анкета и сайты, которые нейросети называют в ответах на вопросы клиента (замеры уже оплачены их
   бюджетом, новых расходов нет); поиск конкурентов по выдаче платный и без решения владельца не делается;
 - перспективные направления: стратегия (`strategy`), когда пришел набор тем;
-- информация о компании: анкета (облачный бриф), позже черновик «О компании» (решение 935).
+- информация о компании: анкета (облачный бриф), а пока она пуста, черновик «О компании» по сайту (решение 935).
 
 Каждый этап независим: сбой или ожидание одного не останавливает остальные. Состояние: {state, reason, at, detail}.
 state (STATES): done (готово), partial (готово частично), running (идет сейчас), queued (в очереди: сервер запустит
@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import ai_panel, client_stage, service_hold, site_plan_service, webmaster_queries, work_access
 from echo_api import brief as brief_mod
+from echo_api import company_profile_service as profile_svc
 from echo_api import generation_input as gen
 from echo_api import site_health as sh
 from echo_api import strategy_service as strat
@@ -41,6 +42,7 @@ REASONS = frozenset({
     "no_site", "service_held", "site_pending", "plan_queued", "plan_running", "plan_failed", "plan_interrupted",
     "crawl_partial", "index_reading", "index_none",
     "brief_empty", "brief_partial", "brief_review", "brief_pii", "deletion_pending", "company_draft_pending",
+    "company_draft_ready", "company_draft_gaps", "company_draft_unread",
     "wm_queries_off", "wm_not_connected", "wm_waiting", "wm_empty", "wm_error", "wm_not_loaded", "wm_not_indexed",
     "wordstat_manual",
     "sources_none", "sources_partial", "sources_no_numbers", "sources_waiting",
@@ -133,10 +135,15 @@ def _pages_stage(db: Session, cid, site: Site | None, site_state: dict, index: S
 
 
 def _company_stage(db: Session, cid, row: Brief | None) -> dict:
-    """Информация о компании: анкета (облачный бриф). Те же правила, что у шага brief стратегии (strategy_steps)."""
+    """Информация о компании: анкета (облачный бриф). Те же правила, что у шага brief стратегии (strategy_steps).
+    Анкета не заполнена: этап называет черновик по сайту, если он есть или собирается (company_profile_service)."""
     state = brief_mod.public_state(db, cid, row)
     if state["deletion_pending"]:
         return _s("off", "deletion_pending")
+    draft = profile_svc.draft_state(db, cid) if state["missing"] else None
+    if draft is not None and draft["state"] != "none":
+        return _s("running" if draft["state"] == "pending" else "action", "company_draft_%s" % draft["state"],
+                  missing=len(draft["missing"]))
     if len(state["missing"]) == len(brief_mod.REQUIRED):
         return _s("action", "brief_empty")
     if state["missing"]:

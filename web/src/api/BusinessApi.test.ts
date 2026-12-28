@@ -164,6 +164,7 @@ describe("HTTP-контракт управления", () => {
     await api.saveSaleNote("lead/1", "stamp", "Текст");
     await api.saveSaleNote("lead/1", "stamp", "Другой", "note/2");
     await api.saveSaleNote("lead/1", "stamp", null, "note/2");
+    await expect(api.saveSaleNote("lead/1", "stamp", null)).rejects.toMatchObject({ code: "note_not_found" }); // без номера запрос не уходит
     const base = "https://example.test/api/admin/sales";
     expect(request(0)).toMatchObject({ url: base, method: "POST", body: input });
     expect(request(1)).toMatchObject({ url: `${base}/lead%2F1/recheck`, method: "POST", body: { expected_lead_at: "stamp" } });
@@ -175,7 +176,7 @@ describe("HTTP-контракт управления", () => {
   it("предложения и атрибуция: отдельные адреса и контроль версии", async () => {
     const { api, request } = transport();
     const content = { package: "Тариф", prerequisites: "Бриф", validity: "10 дней", conclusion: "Вывод", terms: "Условия", duration: "Месяц", scope: "Работы", price: "По запросу", first_month_plan: "План" };
-    const attribution = { payment_id: "payment-1", report_id: "report-1", expected_link: "link-1", expected_version: "version-1", reason: "correction" };
+    const attribution = { payment_id: "payment-1", report_id: "report-1", expected_link: "link-1", expected_version: "version-1", reason: "correction" as const };
     await api.listAuditProposals("lead/1");
     await api.createAuditProposal("lead/1", content, "stamp");
     await api.approveAuditProposal("lead/1", "proposal/1");

@@ -420,18 +420,34 @@ def _age(recipient: str, data: bytes, out: Path) -> None:
                    timeout=60, capture_output=True)
 
 
+def _act_files(request_id, executed_at: str, acts_dir: Path) -> list:
+    """Имена двух файлов акта. Время исполнения в имени то же, что в заявке, поэтому акт несостоявшейся попытки
+    с актом исполненного удаления не спутать."""
+    base = "act-%s-%s" % (request_id, executed_at[:19].replace(":", "").replace("-", ""))
+    return [acts_dir / (base + suffix) for suffix in (".json.age", ".txt.age")]
+
+
+def finish_act(req: DeletionRequest, acts_dir: Path) -> bool:
+    """Связь пропала на самой фиксации: удаление прошло, а акт остался под временным именем. Дать ему итоговое.
+    True: оба файла акта этой заявки на месте."""
+    finals = _act_files(req.id, _iso(req.executed_at) or "", acts_dir)
+    for final in finals:
+        found = [] if final.exists() else list(acts_dir.glob(".tmp-%s.*" % final.name))
+        if len(found) == 1:
+            os.replace(found[0], final)
+    return all(final.exists() for final in finals)
+
+
 def seal_act(act: dict, recipient: str, acts_dir: Path) -> list:
     """Зашифровать акт (JSON и текст) ключом владельца во временные файлы рядом с итоговыми. Открытый текст
     на диск не пишется: идет в age через stdin. Возвращает [(временный путь, итоговый путь)]."""
     _private_dir(acts_dir)
-    stamp = act["executed_at"][:19].replace(":", "").replace("-", "")
-    base = "act-%s-%s" % (act["request_id"], stamp)
+    names = _act_files(act["request_id"], act["executed_at"], acts_dir)
     out = []
     try:
-        for suffix, payload in ((".json.age", json.dumps(act, ensure_ascii=False, sort_keys=True, indent=1)),
-                                (".txt.age", act_text(act))):
-            final = acts_dir / (base + suffix)
-            fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=acts_dir)
+        for final, payload in zip(names, (json.dumps(act, ensure_ascii=False, sort_keys=True, indent=1),
+                                          act_text(act)), strict=True):
+            fd, tmp = tempfile.mkstemp(prefix=".tmp-%s." % final.name, dir=acts_dir)
             os.close(fd)
             out.append((Path(tmp), final))
             _age(recipient, payload.encode("utf-8"), Path(tmp))
@@ -639,17 +655,19 @@ def residual(db: Session, client_id) -> dict:
 
 
 def verify(db: Session, client_ref: str) -> dict:
-    """После исполнения: заглушка на месте, заявка done, строк клиента в таблицах delete нет."""
+    """После исполнения: заглушка на месте, заявка done, строк клиента в таблицах delete нет, акт под своим именем."""
     try:
         cid = uuid.UUID(client_ref)
     except ValueError:
         raise DeleteError("bad_ref", "client_ref не id клиента") from None
     client = db.get(Client, cid)
-    done = db.scalar(select(func.count()).select_from(DeletionRequest).where(
-        DeletionRequest.client_ref == client_ref, DeletionRequest.status == "done"))
+    done = db.scalars(select(DeletionRequest).where(
+        DeletionRequest.client_ref == client_ref, DeletionRequest.status == "done")).all()
+    acts_dir = Path(os.getenv(ACTS_DIR_ENV, DEFAULT_ACTS_DIR))
+    act = bool(done) and all([finish_act(req, acts_dir) for req in done])
     out = {"stub": bool(client is not None and client.status == "deleted" and client.slug.startswith(STUB_PREFIX)),
-           "done_requests": done, "residual": residual(db, cid)}
-    out["ok"] = out["stub"] and done > 0 and not out["residual"]
+           "done_requests": len(done), "act": act, "residual": residual(db, cid)}
+    out["ok"] = out["stub"] and bool(done) and not out["residual"]
     return out
 
 
@@ -665,7 +683,7 @@ def brief(kind: str, data: dict) -> str:
     """Строка для публичного журнала Actions (echo-ctl client-delete): номер заявки, даты и коды, без чисел строк по
     таблицам. Полный ответ остается в журнале сервера."""
     if kind == "revoke":
-        out = {k: v if isinstance(v, str) else "chats" for k, v in data.items()}
+        out: dict = {k: v if isinstance(v, str) else "chats" for k, v in data.items()}
     elif kind == "dry-run":
         out = {"request": data["request_id"], "from": data["window"]["start"], "to": data["window"]["last_day"],
                "revoked": "yes" if data["revoked"] else "no", "live_access": ",".join(data["live_access"]) or "none",
@@ -675,7 +693,7 @@ def brief(kind: str, data: dict) -> str:
                "residual": len(data["residual"])}
     else:
         out = {"ok": "yes" if data["ok"] else "no", "stub": "yes" if data["stub"] else "no",
-               "residual": len(data["residual"])}
+               "act": "yes" if data["act"] else "no", "residual": len(data["residual"])}
     return "итог: %s %s" % (kind, " ".join("%s=%s" % kv for kv in out.items()))
 
 
@@ -684,8 +702,7 @@ AFTER_DB_ERROR = {
     "dry-run": "в базе ничего не изменено",
     "verify": "в базе ничего не изменено",
     "revoke": "часть доступов могла быть отозвана: повторите revoke",
-    "apply": "исход неизвестен: проверьте командой verify; если удаление было, акт лежит в каталоге актов, "
-             "возможно под временным именем .tmp-*",
+    "apply": "исход неизвестен: проверьте командой verify, она же поставит акту его имя",
 }
 
 

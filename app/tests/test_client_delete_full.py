@@ -147,7 +147,8 @@ def test_full_run_on_a_copy_leaves_only_what_is_named(copy):
     assert plan["live_access"] == [] and plan["revoked"] is True
     done = cli(copy, "apply", ref, "--request", plan["request_id"], "--backup-at", datetime.now(UTC).isoformat())
     assert done["residual"] == {}
-    assert cli(copy, "verify", ref)["ok"] is True
+    checked = cli(copy, "verify", ref)
+    assert checked["ok"] is True and checked["act"] is True
 
     with copy["engine"].connect() as c:
         after = dump(c)

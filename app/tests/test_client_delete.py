@@ -493,7 +493,7 @@ def ready(db, world):
     db.commit()
     cd.revoke(db, world["ref"], gw=gw())
     cd.dry_run(db, world["ref"])
-    return ["apply", world["ref"], "--backup-at", now.isoformat()]
+    return ["apply", world["ref"], "--request", str(world["req"]), "--backup-at", now.isoformat()]
 
 
 def test_connection_lost_after_commit_is_not_reported_as_no_change(db, world, monkeypatch, capsys):
@@ -530,6 +530,21 @@ def test_act_survives_connection_lost_on_commit(db, world, monkeypatch, capsys, 
     assert len(files) == 2 and all(f.name.startswith(".tmp-") for f in files)
     assert any(json.loads(decrypt(world, f))["client_ref"] == world["ref"] for f in files
                if decrypt(world, f).startswith(b"{"))
+    # verify дает имя акту только исполненного удаления; файл прошлой неудачной попытки не трогает
+    monkeypatch.undo()
+    monkeypatch.setenv(cd.ACTS_DIR_ENV, str(world["acts"]))
+    old = world["acts"] / (".tmp-act-%s-20200101T000000.json.age.x" % world["req"])
+    old.write_bytes(b"old")
+    result = cd.verify(db, world["ref"])
+    assert (result["ok"], result["act"]) == (saved, saved) and old.read_bytes() == b"old"
+    named = [f for f in world["acts"].iterdir() if f.name.startswith("act-")]
+    assert len(named) == (2 if saved else 0)
+    if saved:
+        [data] = [f for f in named if f.name.endswith(".json.age")]
+        assert json.loads(decrypt(world, data))["request_id"] == str(world["req"])
+        for f in named:
+            f.unlink()
+        assert cd.verify(db, world["ref"])["act"] is False  # актов нет: проверка это говорит
 
 
 def test_connection_lost_in_the_middle_of_revoke(db, world, monkeypatch, capsys):

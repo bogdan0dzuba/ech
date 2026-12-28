@@ -30,7 +30,7 @@ run_py_as_echo() {
   case "$MODE" in
     ok) echo 'dry-run: {"tables": {"site": 41}}'; echo "итог: dry-run request=$REQ from=2026-12-26T10:29:00+00:00 to=2027-01-13T10:29:00+00:00 revoked=no live_access=connection,telegram accounts=1 rows=812" ;;
     refused) echo 'client_delete: отказ plan_mismatch: числа строк изменились у kuhni' >&2; return 2 ;;
-    db) echo 'client_delete: ошибка базы OperationalError 55P03, изменения не сохранены' >&2; return 3 ;;
+    db) echo 'client_delete: ошибка базы OperationalError 55P03, исход неизвестен' >&2; return 3 ;;
     leak) echo 'Traceback postgresql+psycopg://echo_app:TOPSECRET@h/echo клиент kuhni ivan@kuhni.ru' >&2; return 1 ;;
     mixed) echo "итог: apply request=$REQ name=кухни ivan@kuhni.ru" ;;
   esac
@@ -71,8 +71,11 @@ for bad in "drop $CID - $W" "apply $CID - $W" "apply $CID kuhni $W" "dry-run $CI
 done
 # 6. отказ и сбой: наружу только код, ни имени, ни почты, ни строки подключения
 MODE=refused; try apply "$CID" "$REQ" "$W"; [[ $rc == 2 ]] && grep -q 'отказ plan_mismatch, код 2$' "$T/o" || fail "отказ: $rc $(cat "$T/o")"; ! grep -q kuhni "$T/o" || fail "утечка в отказе"
-MODE=db; try apply "$CID" "$REQ" "$W"; [[ $rc == 3 ]] && grep -q 'ошибка базы OperationalError, код 3$' "$T/o" || fail "ошибка базы: $(cat "$T/o")"
-MODE=leak; try verify "$CID" - "$W"; [[ $rc == 1 ]] && grep -q 'ответа нет' "$T/o" || fail "сбой: $rc $(cat "$T/o")"
+MODE=db; try apply "$CID" "$REQ" "$W"; [[ $rc == 3 ]] && grep -q 'ошибка базы OperationalError, исход неизвестен: запустите verify, код 3$' "$T/o" || fail "ошибка базы: $(cat "$T/o")"
+try revoke "$CID" - "$W"; grep -q 'ошибка базы OperationalError, доступы могли быть отозваны частично: повторите revoke, код 3$' "$T/o" || fail "ошибка базы в отзыве: $(cat "$T/o")"
+try dry-run "$CID" - "$W"; grep -q 'ошибка базы OperationalError, код 3$' "$T/o" || fail "ошибка базы в сухом прогоне: $(cat "$T/o")"
+MODE=leak; try apply "$CID" "$REQ" "$W"; grep -q ': исход неизвестен: запустите verify, код 1$' "$T/o" || fail "сбой apply: $(cat "$T/o")"
+try verify "$CID" - "$W"; [[ $rc == 1 ]] && grep -q 'ответа нет' "$T/o" || fail "сбой: $rc $(cat "$T/o")"
 for w in TOPSECRET kuhni ivan@ postgresql Traceback; do ! grep -q -- "$w" "$T/o" || fail "утечка в канал SSH: $w"; done
 ! grep -q TOPSECRET "$LOG" || fail "пароль базы в журнале сервера"
 MODE=mixed; try verify "$CID" - "$W"; ! grep -q 'кухни\|ivan@' "$T/o" || fail "лишний текст в строке итога вышел наружу"

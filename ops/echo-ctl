@@ -1404,6 +1404,8 @@ client_delete() {  # client_delete ШАГ КЛИЕНТ ЗАЯВКА КТО: уд
   out=$(for l in "${vars[@]}"; do export "${l?}"; done; run_py_as_echo "$vid" "$api" -m echo_api.client_delete "${args[@]}" </dev/null 2>&1) || rc=$?
   line=$(grep -E '^итог: [a-z-]+( [a-z_]+=[A-Za-z0-9_:.,+-]{1,120}){1,12}$' <<< "$out" | tail -n 1 || true)
   [[ -n "$line" ]] || line=$(sed -nE 's/^client_delete: (отказ [a-z_]{1,40})(:.*)?$/\1/p; s/^client_delete: (ошибка базы [A-Za-z]{1,40}).*$/\1/p' <<< "$out" | tail -n 1 || true)
+  # код 0 и отказ (2) точны; при остальном связь могла пропасть уже после записи в базу
+  case "$rc:$step" in 0:*|2:*) ;; *:apply*) line+="${line:+, }исход неизвестен: запустите verify" ;; *:revoke) line+="${line:+, }доступы могли быть отозваны частично: повторите revoke" ;; esac
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#; s/^/client-delete: /' <<< "$out" | head -c 16384 >> "$LOG" || true
   log "client-delete $step: клиент $cid, $who: ${line:-ответа нет (подробности в журнале сервера)}, код $rc"
   return "$rc"

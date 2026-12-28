@@ -6,7 +6,7 @@ from test_access_link import H, browser, cid, issue, seen, staff, status  # noqa
 from test_tg_channel import bot  # noqa: F401
 from test_vk_access import GROUP, KEY, FakeVk
 
-from echo_api import access_invites, service_hold, vk_access
+from echo_api import access_invites, access_social, service_hold, vk_access
 from echo_api.main import app
 from echo_api.models import AuditLog, ChannelAutopost, Client, Membership, VkChannelAccess
 
@@ -131,3 +131,34 @@ def test_link_dies_while_vk_answers(web, db, staff, link, fake, monkeypatch, lat
     monkeypatch.setattr(vk_access.Checker, "check", slow)
     assert refused(vk(link)) == ((409, "service_hold") if late == "held" else (410, "invalid_link"))
     assert group(db, staff).token_enc is None and db.get(ChannelAutopost, (cid(staff), "vk")) is None
+
+
+@pytest.mark.parametrize("path,body", STEPS[:2])
+def test_link_dies_before_the_answer_is_written(web, db, staff, link, monkeypatch, path, body):  # noqa: F811
+    real = access_social._open
+
+    def late(session, token):
+        opened = real(session, token)
+        assert web.post("/api/access-link/revoke", headers=staff, json={"domain": "example.org"}).status_code == 200
+        return opened
+
+    monkeypatch.setattr(access_social, "_open", late)
+    assert refused(call(link, path, **body)) == (410, "invalid_link")
+    client = db.get(Client, cid(staff), populate_existing=True)
+    assert (client.social_chosen, client.dzen_url) == (None, None)
+
+
+def test_group_connected_in_cabinet_while_vk_answers_stays(web, db, staff, link, fake, monkeypatch):  # noqa: F811
+    real = vk_access.Checker.check
+
+    def slow(self, token):
+        monkeypatch.setattr(vk_access.Checker, "check", real)
+        report = real(self, token)
+        fake.group = GROUP + 1
+        assert web.put("/api/connections/vk", headers=staff, json={
+            "key": KEY, "consent": True, "consent_version": vk_access.CONSENT_VERSION}).status_code == 200
+        return report
+
+    monkeypatch.setattr(vk_access.Checker, "check", slow)
+    assert refused(vk(link)) == (409, "already_connected")
+    assert group(db, staff).group_id == GROUP + 1

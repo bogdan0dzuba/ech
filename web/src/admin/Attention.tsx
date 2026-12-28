@@ -108,7 +108,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
   const partial = data.counts_incomplete && <Banner kind="warn">«Ждет решения» прочитано не полностью: могут быть строки, которых здесь не видно. <button className="btn sm" disabled={q.status !== "ready"} onClick={() => q.status === "ready" && q.retry()}>Повторить</button></Banner>;
   // по ссылке из оповещения пришли, а решать уже нечего: говорим об этом, а не молчим
   if (count === 0) return partial || (fold.asked ? <p className="card" id="decisions" role="status">Решать сейчас нечего.</p> : null);
-  // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта
+  // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки, ждущей слияния) не подставляется, это не страница сайта
   const urlOk = safeHttpsUrl(url.trim()) !== null;
 
   return (
@@ -214,7 +214,7 @@ export default function Attention({ onLoaded }: { onLoaded?: (data: AdminAttenti
                       <td data-label="Канал">{CHANNEL_LABEL[p.channel]}</td>
                       <td data-label="Статус">
                         <Badge tone={st.tone}>{st.label}</Badge>
-                        {st.reason && <div className="xs muted">{st.reason}</div>}
+                        {st.reason && <div className="xs muted" title={p.reason}>{st.reason}</div>}
                         <div className="xs">
                           <ExtLink href={p.url}>Открыть публикацию</ExtLink>
                         </div>

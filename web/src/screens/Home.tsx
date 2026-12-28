@@ -81,6 +81,12 @@ const READY_LABEL: Record<Readiness["state"], { label: string; tone?: "ok" | "wa
   manual: { label: "Ставите сами" },
 };
 
+/** Имя из почты (часть адреса до @) это не имя человека: здороваемся без него (Issue #579). */
+export function greeting(u: { display_name: string; email?: string | null }) {
+  const name = u.display_name.trim();
+  return !name || name.toLowerCase() === u.email?.split("@")[0].toLowerCase() ? "Здравствуйте" : `Здравствуйте, ${name.split(" ")[0]}`;
+}
+
 /** К чему относится шаг в «Нужно от вас»; шаги по желанию так и называются. */
 function needBadge(track: string | undefined, required: boolean | undefined): string {
   if (track === "analytics") return "Для аналитики";
@@ -294,7 +300,8 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
   }
   // Сервер сначала просит доступы: готовая статья, которая из-за площадки не выйдет, остается отдельной строкой.
-  const stuck = !seat && need !== "loading" && fromNext !== undefined && !["publish_action_required", "publish_error"].includes(need?.code ?? "") ? needFromYou([], articles, false, canDecide, me.site?.url) : null;
+  // То же, когда клиенту первым делом названы пропавшие числа (Issue #903): стоящая статья не теряется.
+  const stuck = !seat && me.site && need !== "loading" && (fromNext !== undefined ? !["publish_action_required", "publish_error"].includes(need?.code ?? "") : need?.kind === "step" && (need.stepId === "metrika" || need.stepId === "webmaster")) ? needFromYou([], articles, false, canDecide, me.site?.url) : null;
   if (stuck && stuck !== "loading" && stuck.kind === "blocked") extra.push({ key: "blocked", title: stuck.title, note: stuck.note, link: stuck.link, linkText: stuck.linkText });
   // Статьи на согласовании не прячутся в раскрытии: если первым действием стоит другое, они идут отдельной строкой.
   const inReview = articles.status === "ready" ? articles.data.filter(needsDecision).length : 0;
@@ -400,7 +407,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         </p></div>
         <V10Period value={metricRange} onChange={changeMetricRange} />
       </header> : <PageHead
-        title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
+        title={greeting(me.user)}
         sub={
           (off || mode === "line") && host ? (
             <>

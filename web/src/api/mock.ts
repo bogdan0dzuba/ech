@@ -240,9 +240,9 @@ let demoAdminDeletions: AdminDeletion[] = [
 ];
 // «Ждет решения» (Issue #621): вымышленные клиенты, действия только в памяти страницы.
 let demoAttentionPubs: AdminAttentionPublication[] = [
-  { id: "p1", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a1", article_slug: "kak-vybrat-stoleshnicu", title: "Как выбрать столешницу для кухни: материалы и цены", channel: "site", status: "unknown", reason: "pr_state_unknown", needs_human: true, maybe_posted: true, attempts: 2, attempt_started_at: "2026-12-14T09:00:00Z", updated_at: "2026-12-14T09:20:00Z", url: "https://github.com/kitchens-example/site/pull/7", actions: ["published", "not_published", "failed", "retry_confirmed"] },
-  { id: "p2", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a2", article_slug: "razmery-kuhonnogo-ugolka", title: "Размеры кухонного уголка: таблица по метражу", channel: "tg", status: "failed", reason: "tg_chat_not_found", needs_human: true, maybe_posted: false, attempts: 3, attempt_started_at: null, updated_at: "2026-12-15T11:00:00Z", url: null, actions: ["retry", "failed"] },
-  { id: "p3", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", site_url: null, article_id: "a3", article_slug: "svet-dlya-prihozhey", title: "Свет для прихожей: расчет количества светильников", channel: "site", status: "awaiting", reason: "pr_open_too_long", needs_human: true, maybe_posted: false, attempts: 1, attempt_started_at: "2026-12-10T08:00:00Z", updated_at: "2026-12-10T08:05:00Z", url: "https://github.com/light-example/site/pull/3", actions: ["published", "failed"] },
+  { id: "p1", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a1", article_slug: "kak-vybrat-stoleshnicu", title: "Как выбрать столешницу для кухни: материалы и цены", channel: "site", status: "unknown", reason: "stale_publishing", needs_human: true, maybe_posted: true, attempts: 2, attempt_started_at: "2026-12-14T09:00:00Z", updated_at: "2026-12-14T09:20:00Z", url: "https://github.com/kitchens-example/site/pull/7", actions: ["published", "not_published", "failed", "retry_confirmed"] },
+  { id: "p2", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a2", article_slug: "razmery-kuhonnogo-ugolka", title: "Размеры кухонного уголка: таблица по метражу", channel: "tg", status: "failed", reason: "telegram: пост не принят к отправке: чат не найден", needs_human: true, maybe_posted: false, attempts: 3, attempt_started_at: null, updated_at: "2026-12-15T11:00:00Z", url: null, actions: ["retry", "failed"] },
+  { id: "p3", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", site_url: null, article_id: "a3", article_slug: "svet-dlya-prihozhey", title: "Свет для прихожей: расчет количества светильников", channel: "site", status: "awaiting", reason: "pr_open_7d", needs_human: true, maybe_posted: false, attempts: 1, attempt_started_at: "2026-12-10T08:00:00Z", updated_at: "2026-12-10T08:05:00Z", url: "https://github.com/light-example/site/pull/3", actions: ["published", "failed"] },
 ];
 const demoAttentionArticles: AdminAttention["articles"] = [
   { id: "a4", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", slug: "ceny-na-fasady", title: "Цены на фасады для кухни", status: "revision_requested", comment: "Уберите абзац про рассрочку.\nИ поправьте цену на МДФ.", comment_pii: [], content_sha256: "a".repeat(64), updated_at: "2026-12-15T09:00:00Z" },
@@ -284,7 +284,7 @@ const REPO_DEMO_FORMAT = { dir: "src/content/blog", url: "https://echo-ai.tech/b
 
 /** Демо безопасной правки: в памяти, сайт не вызывается. Две «наши» записи, правка и откат работают как на сервере. */
 const DEMO_POSTS = [
-  { publication_id: "pub-1", post_id: 10, url: "https://echo-ai.tech/kak-vybrat-kuhnyu/", article_title: "Как выбрать кухню" },
+  { publication_id: "pub-1", post_id: 10, url: "https://ventprom.example/kak-vybrat-kuhnyu/", article_title: "Как выбрать кухню" },
 ];
 let editEnabled = false;
 let oldPosts = false;
@@ -295,7 +295,7 @@ const editView = (): SiteEditState => ({
   available: true,
   reason: null,
   enabled: editEnabled,
-  site_url: "https://echo-ai.tech",
+  site_url: "https://ventprom.example",
   note: editNote,
   limits: { per_day: 5, used_today: editItems.filter((e) => e.status === "verified" || e.status === "rolled_back").length, title_max: 200, excerpt_max: 500 },
   posts: DEMO_POSTS,

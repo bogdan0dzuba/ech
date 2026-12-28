@@ -126,7 +126,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
       ? { text: "Публикации на паузе", action: { label: "Снять паузу", to: "/settings#publishing" } }
       : { text: who === "team" ? "Публикации приостановила команда Echo AI" : "Публикации приостановил другой владелец сайта", action: inAdmin(me, "clients", "Карточка клиента", card) },
     // блог заведен: запись домена видит и клиент по своей ссылке
-    publish_action_required: () => reason === "dns_pending" ? { text: "Добавьте запись домена для блога", action: { label: "Показать запись", to: BLOG } } : ({ text: "Некуда публиковать статьи", action: { label: "Подключить сайт", to: BLOG } }),
+    publish_action_required: () => reason === "dns_pending" ? { text: "Добавьте запись домена для блога", action: { label: "Показать запись", to: BLOG } } : ({ text: "Некуда публиковать статьи", action: { label: "Подключить блог", to: BLOG } }),
     publish_error: () => ({ text: "Подключение блога нужно исправить", action: { label: "Исправить", to: BLOG } }),
     wait_helper: () => ({ text: "Ждем настройку блога на сайте", action: { label: "Что осталось", to: BLOG } }),
     wait_merge: () => ({ text: staff ? "Статья отправлена, ждем сборку на сайте клиента" : "Статья отправлена на ваш сайт и ждет сборки", action: { label: "Открыть статьи", to: "/articles" } }),

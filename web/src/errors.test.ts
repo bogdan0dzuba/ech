@@ -89,7 +89,7 @@ describe("коды привязки ресурса аналитики (Issue #49
       ["resource_mismatch", 422, /относится к другому сайту/],
       ["resource_in_other_project", 409, /уже подключен к другому вашему сайту/],
       ["resource_unverifiable", 409, /Не удалось проверить принадлежность, попробуйте через минуту/],
-      ["ga4_not_granted", 409, /^Доступ к Google Analytics не выдан\. Откройте «Подключения» и дайте доступ заново, отметив Analytics\.$/],
+      ["ga4_not_granted", 409, /^Доступ к Google Analytics не выдан, поэтому этот ресурс не подключить\. .*на шаге Google в «Подключениях»\.$/],
     ];
     for (const [code, status, re] of cases) {
       expect(errorText(new ApiRequestError(code, status))).toMatch(re);

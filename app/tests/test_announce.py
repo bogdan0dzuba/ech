@@ -4,7 +4,7 @@ import time
 import pytest
 
 from echo_api import telegram_publisher as tp
-from echo_api.publishing import announce
+from echo_api.publishing import announce, promo
 from echo_api.publishing.marker import article_link
 
 LINK = article_link("https://kuhni.ru/kak-vybrat/", "tg", "0" * 24)
@@ -237,6 +237,50 @@ def test_bad_sentence_stops_its_paragraph_and_never_gets_out(bad):
 def test_ordinary_sentence_with_numbers_stays(good):
     text = make(body="Первое предложение абзаца о замере помещения для новой мебели. %s Хвост тоже остается." % good)
     assert good.split()[0] in text and "Хвост тоже остается." in text and "&mdash;" not in text
+
+
+INTRO = "Начните с длины стены у пола и у потолка: в старых домах они расходятся. Меньшее число и берите за основу. "
+INTRO += "Высоту меряйте в трех местах, потому что пол редко бывает ровным по всей длине стены."
+
+
+@pytest.mark.parametrize("line", ["Echo AI сделает замер сам.", "У Echo-AI в услугах есть замер.",
+                                  "Наш сервис сделает замер сам.", "Мы поможем с замером.", "Закажите замер."])
+def test_company_and_its_services_are_not_advertised(line):
+    """Пост информационный (docs/SOCIAL-POSTS.md, 1а): предложение о компании и все после него в абзаце не берутся."""
+    body = INTRO + "\n\n## Замер Echo AI\n\nТекст.\n\n## Таблица\n\nТекст.\n\n## Вывод\n\nЗапишите размеры в план. "
+    text = announce.build(TITLE, DESC, body + line, "tg", link_len=announce.utf16(LINK),
+                          brand=promo.brand_of("https://www.echo-ai.tech/"))
+    assert "Запишите размеры в план." in text and "Начните с длины" in text
+    assert line not in text and "Echo" not in text
+
+
+@pytest.mark.parametrize("desc", ["Echo AI считает размеры кухни по замеру.", DESC])
+def test_company_name_stays_out_of_title_description_and_text(desc):
+    """Вводной части нет: в анонс идут описание и первые абзацы, имени компании нет нигде."""
+    body = "## Как мерить\n\n%s Echo AI хранит замеры. Хвост без начала.\n" % INTRO
+    text = announce.build("Echo AI: как снять размеры кухни", desc, body, "tg", link_len=announce.utf16(LINK),
+                          brand=promo.brand_of("https://echo-ai.tech"))
+    assert "Начните с длины" in text and "Echo" not in text and "Хвост" not in text
+    assert (DESC in text) is (desc == DESC)
+
+
+def test_brand_is_the_whole_name_from_the_address():
+    brand = promo.brand_of("https://blog.echo-ai.tech")
+    assert all(brand.search(s) for s in ("Echo AI", "echo-ai", "«EchoAI»")) and not brand.search("echo aim")
+    assert all(promo.brand_of(site) is None for site in ("", "https://seo.ru", "seo.com.ru", "http://localhost"))
+    assert promo.brand_of("https://shop.kuhni.com.ru").search("Kuhni") and promo.brand_of("kuhni.ru").search("KUHNI")
+
+
+@pytest.mark.parametrize("line, is_ad", [
+    ("Наша опытная команда приедет.", True), ("Мы подберем решение.", True),
+    ("Оставьте свою заявку.", True),
+    ("Напишите нам о задаче.", True), ("Отправьте нам план.", True), ("Подключитесь к сервису.", True),
+    ("Наши цены ниже.", True),
+    ("Вы нашли компанию по отзывам.", False), ("Если нашли цену ниже, сравните состав.", False),
+    ("Наш центр города.", False),
+    ("Мы видим сроки в договоре.", False), ("Напишите подрядчику.", False)])
+def test_ad_words_do_not_catch_useful_text(line, is_ad):
+    assert bool(promo.AD.search(line)) is is_ad
 
 
 def test_year_in_title_is_not_a_price():

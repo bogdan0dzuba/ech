@@ -753,3 +753,13 @@ def test_composed_telegram_post_is_checked_by_the_channel_rules(monkeypatch):
     monkeypatch.setattr(crosspost.announce, "build", lambda *_, **__: "**Обрыв " + "слово " * 40 + "{{article_url}}")
     with pytest.raises(crosspost.telegram_publisher.PostError):
         crosspost.compose(art, "https://kuhni.ru/a/", "https://kuhni.ru", "tg")
+
+
+@pytest.mark.parametrize("channel", crosspost.CHANNELS)
+def test_composed_post_does_not_name_the_company(channel):
+    lead = "Замеряйте стену у пола и у потолка, числа расходятся. Меньшее берите за основу плана. "
+    lead += "Высоту меряйте в трех местах, потому что пол редко бывает ровным. Розетки отметьте на том же плане."
+    art = crosspost.Article(title="Как выбрать", meta_description="",
+                            body_md=lead + " Kuhni привезет мебель. Хвост без начала.")
+    text = crosspost.compose(art, "https://kuhni.ru/a/", "https://kuhni.ru", channel)
+    assert "Меньшее берите" in text and "Kuhni" not in text and "Хвост" not in text

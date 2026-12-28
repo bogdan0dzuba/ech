@@ -21,7 +21,7 @@ const at = (path: string, api: Partial<Api>) =>
     </ApiProvider>,
   );
 
-const account = { id: "a1", name: "Расчетный", kind: "bank" as const, currency: "RUB", is_active: true, opening_date: null, opening_balance_minor: null, bank: null };
+const account = { id: "a1", name: "Расчетный", kind: "bank" as const, currency: "RUB", is_active: true, closed_on: null, opening_date: null, opening_balance_minor: null, bank: null };
 const overview = (over = {}) => ({ accounts: [account], today: "2026-12-14", balances: [], month: { period: "2026-12", currencies: [] }, to_label: 0, imports_parsed: 0, bank: null, ...over });
 const cov = { state: "none" as const, until: "2026-12-14", gaps: [["2026-12-01", "2026-12-14"]] as [string, string][], error_ranges: [] };
 const cat = (id: string, direction: FinCategory["direction"]): FinCategory => ({ id, name: `Статья ${id}`, direction, dds_section: "operating", sort: 0, is_active: true, used: 0 });
@@ -93,7 +93,7 @@ describe("Финансы (админка)", () => {
       latest: { amount_minor: 150000, reason: null, end_of: "2026-12-10" }, last_statement: "2026-12-10", coverage: cov }],
       month: { period: "2026-12", currencies: [{ currency: "RUB", in_minor: null, out_minor: null, net_minor: null, uncategorized: { in_minor: null, out_minor: null, count: 0 }, complete: false, no_data: true }] } })) });
     expect(await screen.findByText(/на конец 10.12.2026, дальше выписок нет/)).toBeTruthy();
-    expect(screen.getByText(/нет данных, выписок за месяц нет/)).toBeTruthy();
+    expect(screen.getByText(/нет данных, принятых выписок за месяц нет/)).toBeTruthy();
   });
 
   describe("счет ведет банк", () => {
@@ -290,5 +290,57 @@ describe("Финансы (админка)", () => {
     expect(await screen.findByText(/остальные на предыдущей/)).toBeTruthy();
     fireEvent.click(screen.getByText("Назад"));
     expect(await screen.findByText("Контрагент 1")).toBeTruthy();
+  });
+});
+
+describe("закрытый счет (Issue #1618)", () => {
+  const bank = (over = {}) => ({ last4: "2222", read_at: null, error: "missing", balance_minor: null, ...over });
+  const latest = (leftover_minor: number | null, end_of: string) => ({ id: "a1", leftover_minor, closing: { amount_minor: 0, reason: null }, latest: { amount_minor: 0, reason: null, end_of }, last_statement: end_of, coverage: { state: "closed" as const, until: end_of, gaps: [], error_ranges: [] } });
+
+  it("обзор называет день закрытия вместо ошибки банка и показывает оставшиеся деньги", async () => {
+    const closed = { ...account, closed_on: "2026-11-30", bank: bank() };
+    const show = (amount: number) => at("/admin/finance", { getFinanceOverview: vi.fn().mockResolvedValue(overview({ accounts: [closed], balances: [latest(amount, "2026-11-30")] })) });
+    const { unmount } = show(0);
+    expect(await screen.findByText("закрыт 30.11.2026")).toBeTruthy();
+    expect(screen.getByText("Счет закрыт 30.11.2026")).toBeTruthy();
+    expect(screen.queryByText(/в ответе банка/)).toBeNull();
+    expect(screen.queryByText(/дальше выписок нет/)).toBeNull();
+    expect(screen.queryByText(/должен быть ноль/)).toBeNull();
+    unmount();
+    show(1500);
+    expect(await screen.findByText(/у закрытого счета по операциям осталось 15,00.*должен быть ноль/)).toBeTruthy();
+  });
+
+  it("открытый счет, пропавший из банка, советует указать последний день", async () => {
+    at("/admin/finance", { getFinanceOverview: vi.fn().mockResolvedValue(overview({ accounts: [{ ...account, bank: bank() }] })) });
+    expect(await screen.findByText(/укажите его последний день/)).toBeTruthy();
+  });
+
+  it("последний день счета сохраняется и снимается", async () => {
+    const updateFinAccount = vi.fn().mockResolvedValue(account);
+    const page = (closed_on: string | null) => at("/admin/finance/settings", { getFinanceOverview: vi.fn().mockResolvedValue(overview({ accounts: [{ ...account, closed_on }] })), listFinCategories: vi.fn().mockResolvedValue([]), updateFinAccount });
+    const { unmount } = page(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Изменить" }));
+    fireEvent.change(screen.getByLabelText("Последний день счета, если он закрыт"), { target: { value: "2026-11-30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить счет" }));
+    await waitFor(() => expect(updateFinAccount).toHaveBeenCalledWith("a1", expect.objectContaining({ closed_on: "2026-11-30" })));
+    unmount();
+    page("2026-11-30");
+    expect(await screen.findByText("(закрыт 30.11.2026)", { exact: false })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Изменить" }));
+    fireEvent.change(screen.getByLabelText("Последний день счета, если он закрыт"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить счет" }));
+    await waitFor(() => expect(updateFinAccount).toHaveBeenLastCalledWith("a1", expect.objectContaining({ closed_on: null })));
+  });
+
+  it("убрать можно только счет без номера, которого в банке больше нет, и после второго вопроса", async () => {
+    const removeFinAccount = vi.fn().mockRejectedValue(new ApiRequestError("account_not_removable", 409));
+    const accounts = [{ ...account, name: "Без номера", bank: bank({ last4: "" }) }, { ...account, id: "a2", bank: bank() }, { ...account, id: "a3", bank: bank({ last4: "", error: null }) }];
+    at("/admin/finance/settings", { getFinanceOverview: vi.fn().mockResolvedValue(overview({ accounts })), listFinCategories: vi.fn().mockResolvedValue([]), removeFinAccount });
+    fireEvent.click(await screen.findByRole("button", { name: "Убрать" }));
+    expect(removeFinAccount).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Да, убрать" }));
+    expect(await screen.findByText(/Убрать можно только счет без номера/)).toBeTruthy();
+    expect(removeFinAccount).toHaveBeenCalledWith("a1");
   });
 });

@@ -168,6 +168,8 @@ export const ACTION_LABEL: Record<string, string> = {
   "audit_lead.pdf": "Скачан полный отчет по заявке",
   "finance.account_create": "Добавлен счет",
   "finance.account_update": "Изменен счет",
+  "finance.account_remove": "Убран счет без номера и операций",
+  "finance.account_reopen": "Счет снова открыт: банк прислал операцию позже дня закрытия",
   "finance.category_create": "Добавлена статья учета",
   "finance.category_update": "Изменена статья учета",
   "finance.category_seed": "Добавлены начальные статьи учета",

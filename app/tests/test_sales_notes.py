@@ -355,6 +355,55 @@ def test_note_of_another_lead_and_bad_text(boss, db):
     assert len(rows(db, SalesNote)) == 2
 
 
+def test_telegram_lead_with_the_new_consent_is_worked_like_a_phone_one(boss, db):
+    rid = make_lead(db, "new.ru", "telegram", version=audit_leads.TELEGRAM_SINCE)
+    take = {"status": "in_work", "expected_lead_at": stamp(db, rid)}
+    assert boss.post(f"/api/admin/audit-leads/{rid}/status", headers=H, json=take).status_code == 200
+    assert [e.kind for e in rows(db, SalesEvent)] == ["start"]
+    assert note(boss, db, rid).status_code == 200
+
+
+@pytest.mark.parametrize("version", [None, "", "off", audit_leads.MANUAL, "2026-12-27"])
+def test_no_consent_word_opens_telegram(version):
+    assert audit_leads.telegram_allowed(version) is False
+
+
+def test_site_funnel_counts_sites_not_checks(boss, db):
+    def check(host, days=1, **kw):
+        fields = {"status": "done", "site_status": "ok", **kw}
+        db.add(AuditReport(key_sha256=uuid.uuid4().hex, host=host, url="https://" + host,
+                           created_at=now() - timedelta(days=days), **fields))
+        db.commit()
+
+    client = Client(name="К", slug="k-1")
+    db.add(client)
+    db.commit()
+    left = make_lead(db, "left.ru", "phone", "+79990000001")
+    seen = {"expected_lead_at": stamp(db, left)}  # запись журнала о заявке с сайта из воронки ее не убирает
+    assert boss.post(f"/api/admin/audit-leads/{left}/contact", headers=H, json=seen).status_code == 200
+    make_lead(db, "manual.ru", version=audit_leads.MANUAL)
+    check("left.ru", 3)
+    check("quiet.ru", 5)
+    check("quiet.ru", 2, status="failed", site_status=None)
+    check("closed.ru", 4, site_status="unavailable")
+    check("xn--e1afmkfd.xn--p1ai", 3, site_status="bot_check")
+    check("mine.ru", client_id=client.id)
+    check("staff.ru", staff_at=now())
+    check("old.ru", 29)
+    check("queue.ru", 0, status="running", site_status="ok")
+    assert add(boss, site="gone.ru").status_code == 201
+    db.execute(update(AuditReport).where(AuditReport.host == "gone.ru").values(  # как при удалении клиента
+        contact_kind=None, contact_enc=None, consent_version=None, lead_at=None, lead_status=None))
+    db.commit()
+    site = boss.get(URL).json()["site"]
+    assert [site[k] for k in ("days", "runs", "checked", "shown", "leads")] == [28, 7, 5, 4, 1]
+    assert [(s["domain"], s["shown"]) for s in site["without"]] == [
+        ("quiet.ru", True), ("пример.рф", True), ("closed.ru", False)]
+    for i in range(sales.SITE_LIST):
+        check(f"more{i}.ru")
+    assert len(boss.get(URL).json()["site"]["without"]) == sales.SITE_LIST
+
+
 def test_old_telegram_leads_of_the_site_are_not_extended(boss, db):
     old, new = make_lead(db, "old.ru", "telegram"), make_lead(db, "new.ru", "phone", "+79990000001")
     take = {"status": "in_work", "expected_lead_at": stamp(db, old)}

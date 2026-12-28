@@ -1230,7 +1230,7 @@ work_access_preview() {
 numbers_summary() {  # numbers_summary: сводка чисел клиентов (Issue #553). Читает базу от пользователя echo в режиме READ ONLY, ничего не меняет.
   # Журнал Actions публичный (Issue #180): в канал SSH уходит только вывод, прошедший белый список знаков (ASCII без «://» и «@»), а ошибки python
   # с redaction адреса базы только в журнал сервера $LOG. Значений метрик, имен, адресов сайтов и логинов в выводе нет по построению (echo_api.numbers_summary).
-  local cur api vid heads rc=0 bad
+  local cur api vid heads rc=0 bad profile
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   # явный выход: функция вызывается в контексте `|| rc=$?`, где errexit подавлен, и отказ release_api внутри $(...) иначе не остановил бы ее
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1
@@ -1239,7 +1239,9 @@ numbers_summary() {  # numbers_summary: сводка чисел клиентов
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
   numbers_work=$(mktemp -d /var/tmp/echo-numbers.XXXXXX) || die "numbers: не удалось создать временный каталог"
   [[ -n "$numbers_work" && -d "$numbers_work" && ! -L "$numbers_work" ]] || die "numbers: временный каталог не создан"
-  run_py_as_echo "$vid" "$api" -m echo_api.numbers_summary >"$numbers_work/out" 2>"$numbers_work/err" || rc=$?
+  # «О компании» включена выключателем службы API: без него сводка считала бы раздел выключенным у всех (решение 1794, п. 5)
+  profile=$(sed -n 's/^ECHO_COMPANY_PROFILE=//p' "$ETC/api-public.env" 2>/dev/null | tail -n 1) || profile=""
+  ECHO_COMPANY_PROFILE=$profile run_py_as_echo "$vid" "$api" -m echo_api.numbers_summary >"$numbers_work/out" 2>"$numbers_work/err" || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$numbers_work/err" | head -c 4096 | sed 's/^/numbers: /' >> "$LOG" || true
   if [[ $rc -ne 0 ]]; then rm -rf -- "$numbers_work"; die "numbers: python завершился с кодом $rc (подробности в журнале сервера)"; fi
   # до печати: не больше 1 МБ, первая строка заголовок, каждая строка из белого списка знаков и короче 300 знаков; иначе ничего наружу не идет

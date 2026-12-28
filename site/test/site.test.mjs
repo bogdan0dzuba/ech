@@ -70,9 +70,13 @@ test('сайт открыт для поиска, карта сайта толь�
   for (const f of walk(closed).filter((x) => x.endsWith('index.html'))) assert.match(readFileSync(f, 'utf8'), /name="robots" content="noindex/, f);
 });
 
+test('личной почты на сайте нет ни на одной странице', () => {
+  for (const f of walk(out)) assert.ok(!/@(gmail|yandex|mail|ya)\.(com|ru)/i.test(readFileSync(f, 'utf8')), f);
+});
+
 test('контакты: почта и оператор те же, что в политике и оферте; CONTACT_EMAIL заменяет почту', () => {
   const k = read(out, 'kontakty/index.html').match(/<main id="main">.*<\/main>/s)[0];
-  for (const x of ['mailto:bogdan.info.dzuba@gmail.com', 'Дзюба Богдан Александрович', 'ИНН 780457701365', 'ОГРНИП 325784700177463']) assert.ok(k.includes(x), x);
+  for (const x of ['mailto:info@echo-ai.tech', 'Дзюба Богдан Александрович', 'ИНН 780457701365', 'ОГРНИП 325784700177463']) assert.ok(k.includes(x), x);
   assert.match(read(out, 'index.html'), /"legalName":"ИП Дзюба Богдан Александрович"/);
   assert.match(read(build({ CONTACT_EMAIL: 'a@example.com' }).out, 'kontakty/index.html'), /mailto:a@example\.com/);
 });
@@ -147,11 +151,13 @@ test('SITE_INDEX: опечатка останавливает сборку, а �
 test('тексты не обещают лишнего: выключенная проверка, площадки, чужие домены в примерах, индексация кейса', () => {
   const h = read(out, 'index.html');
   // проверка на странице выключена: ни кнопки «проверить», ни сроков автоматического отчета
-  assert.ok(!/Проверить сайт бесплатно|5-10 секунд|часть отчета увидите сразу/.test(h));
-  assert.equal((h.match(/Заказать бесплатный аудит/g) || []).length, 2);
-  assert.match(h, /отправьте письмо, которое откроется/);
-  const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
-  assert.ok(/Проверить сайт бесплатно/.test(on) && /5-10 секунд/.test(on) && !/Заказать бесплатный аудит/.test(on));
+  const off = read(build({ AUDIT_API: 'off' }).out, 'index.html');
+  assert.ok(!/Проверить сайт бесплатно|5-10 секунд|часть отчета увидите сразу/.test(off));
+  assert.equal((off.match(/Заказать бесплатный аудит/g) || []).length, 2);
+  assert.match(off, /отправьте письмо, которое откроется/);
+  assert.ok(/Проверить сайт бесплатно/.test(h) && /5-10 секунд/.test(h) && !/Заказать бесплатный аудит/.test(h));
+  // полный отчет за контакт и только с согласием
+  assert.ok(/оставить телефон или имя в Telegram и дать согласие/.test(h) && !/если написать нам на почту/.test(h));
   // площадки по оферте, п. 2.1: сайт, Telegram и ВКонтакте, остальное по договоренности
   assert.ok(!/VC\.ru|Одноклассники|\bMAX\b|Threads/.test(h));
   // блок об откликах: пример подписан, оговорка о малых данных на месте, без превосходных степеней
@@ -275,7 +281,6 @@ test('файл подтверждения Вебмастера попадает 
 test('главная: форма аудита по адресу сайта, FAQPage, скрипт; сервер только https, контакты только с согласием', () => {
   const h = read(out, 'index.html');
   assert.equal((h.match(/<form class="audit"/g) || []).length, 2);
-  assert.match(h, /data-api=""/); // по умолчанию форма никуда не ходит
   assert.match(h, /data-f="url"/);
   assert.ok(!h.includes('data-f="email"'));
   assert.match(h, /<script src="\/site\.js" defer><\/script>/);
@@ -285,15 +290,24 @@ test('главная: форма аудита по адресу сайта, FAQP
   assert.ok(faq && faq.mainEntity.length >= 5);
   // Вопросы в разметке совпадают с видимыми на странице (одинаковый текст для роботов и людей)
   for (const q of faq.mainEntity) assert.ok(h.includes(`<summary>${q.name}</summary>`), q.name);
-  // Без текста согласия нет ни окна контакта, ни страницы /soglasie/; политика честно пишет, что контакты не собираем
-  assert.ok(!h.includes('id="lead"'));
-  assert.ok(!existsSync(join(out, 'soglasie')));
-  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Номера телефонов форма пока не собирает/);
+  // Согласие, политика и форма говорят об одном: телефон или имя в Telegram, одна версия, отзыв на почту сайта
+  assert.ok(h.includes('id="lead"'));
+  const agree = read(out, 'soglasie/index.html'), policy = read(out, 'politika-konfidencialnosti/index.html');
+  const version = agree.match(/Версия от (\d{4}-\d{2}-\d{2})/)[1];
+  assert.equal((h.match(new RegExp(`data-consent="${version}"`, 'g')) || []).length, 2);
+  assert.match(agree, /Номер телефона или имя в Telegram, которые я указал в форме/);
+  // сообщение о заявке несет в Telegram адрес сайта и оценки: согласие говорит об этом так же, как политика
+  assert.match(agree, /Адрес сайта и оценки его проверки приходят сотрудникам Оператора в Telegram, это зарубежный сервис/);
+  assert.match(agree, /Написать на <a href="mailto:info@echo-ai\.tech">/);
+  assert.match(policy, /оставить номер телефона или имя в Telegram и дать отдельное <a href="\/soglasie\/">согласие<\/a>/);
+  assert.doesNotMatch(policy, /форма пока не собирает/);
+  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Адрес проверенного на главной сайта и его оценки приходят нашей команде в Telegram/);
   assert.match(readFileSync(join(root, '..', '.github', 'workflows', 'server-verify.yml'), 'utf8'), /data-api=/);
   // Поля формы без name: без скрипта ничего не уйдет
   assert.ok(!/<input[^>]*\sname=/.test(h));
-  const ok = build({ AUDIT_API: 'https://api.echo-ai.tech' });
-  assert.match(read(ok.out, 'index.html'), /data-api="https:\/\/api\.echo-ai\.tech"/);
+  assert.equal((h.match(/data-api="https:\/\/api\.echo-ai\.tech"/g) || []).length, 2);
+  assert.match(read(build({ AUDIT_API: ' OFF ' }).out, 'index.html'), /data-api=""/);
+  assert.match(read(build({ AUDIT_API: 'https://other.example.com' }).out, 'index.html'), /data-api="https:\/\/other\.example\.com"/);
   assert.throws(() => build({ AUDIT_API: 'http://api.echo-ai.tech' }), /AUDIT_API/);
   assert.throws(() => build({ AUDIT_API: 'https://api.echo-ai.tech/public' }), /AUDIT_API/);
   assert.throws(() => build({ AUDIT_API: 'https://api.echo-ai.tech/x?a="><script>' }), /AUDIT_API/);
@@ -308,8 +322,11 @@ test('с текстом согласия: страница /soglasie/ с title 5
   const { consentPage, homePage } = await import('../lib/pages.mjs');
   const keep = [SITE.auditConsent, SITE.auditConsentVersion, SITE.auditPrivacy];
   try {
+    Object.assign(SITE, { auditConsent: '', auditConsentVersion: '', auditPrivacy: '' }); // без согласия нет ни страницы, ни окна
+    requireForAudit();
     assert.equal(consentPage(), null);
-    Object.assign(SITE, { auditConsent: '<p>Текст согласия.</p>', auditConsentVersion: '2026-12-10', auditPrivacy: 'абзац' });
+    assert.ok(!String(homePage([]).body).includes('id="lead"'));
+    Object.assign(SITE, { auditConsent: '<p>Текст согласия.</p>', auditConsentVersion: '2026-12-28', auditPrivacy: 'абзац' });
     requireForAudit();
     const p = consentPage();
     assert.equal(p.path, '/soglasie/');
@@ -319,12 +336,15 @@ test('с текстом согласия: страница /soglasie/ с title 5
     const dialog = h.match(/<dialog class="lead-dlg" id="lead"[\s\S]+?<\/dialog>/)?.[0];
     assert.ok(dialog);
     assert.match(dialog, /<form[^>]+method="dialog"/);
-    assert.match(dialog, /id="lead-contact" data-f="contact" type="tel" inputmode="tel"/);
+    assert.match(dialog, /id="lead-contact" data-f="contact" type="text" autocomplete="off"/);
     assert.match(dialog, /<input type="checkbox" data-f="consent">/);
     assert.match(dialog, /href="\/soglasie\/"/);
-    assert.match(dialog, /Менеджер свяжется с вами и уточнит, куда отправить файл/);
-    assert.doesNotMatch(dialog, /Telegram|\sname=/);
-    assert.match(h, /data-consent="2026-12-10"/);
+    assert.match(dialog, /Менеджер позвонит или напишет в Telegram/);
+    assert.match(dialog, /<label for="lead-contact">Телефон или имя в Telegram<\/label>/);
+    assert.doesNotMatch(dialog, /\sname=/);
+    assert.match(h, /data-consent="2026-12-28"/);
+    SITE.auditConsentVersion = '2026-12-27';
+    assert.throws(() => requireForAudit(), /имя в Telegram/);
     SITE.auditPrivacy = '';
     assert.throws(() => requireForAudit(), /заполнено не полностью/);
   } finally {
@@ -333,9 +353,8 @@ test('с текстом согласия: страница /soglasie/ с title 5
 });
 
 test('кнопка «Уже есть кабинет?»: адрес кабинета только при включенной проверке, в адрес уходит одноразовый токен, не ключ', () => {
-  const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
-  assert.equal((on.match(/data-app="https:\/\/app\.echo-ai\.tech"/g) || []).length, 2); // обе формы
-  assert.match(read(out, 'index.html'), /data-app=""/); // проверка выключена: ссылки в кабинет нет
+  assert.equal((read(out, 'index.html').match(/data-app="https:\/\/app\.echo-ai\.tech"/g) || []).length, 2); // обе формы
+  assert.match(read(build({ AUDIT_API: 'off' }).out, 'index.html'), /data-app=""/); // проверка выключена: ссылки в кабинет нет
   const js = readFileSync(join(root, 'assets', 'site.js'), 'utf8');
   assert.match(js, /\/claim-token'/); // токен выдает сервер по ключу в момент нажатия (Issue #284, решение 81)
   assert.match(js, /app \+ '\/login#audit=' \+ t\b/); // фрагмент, не параметр запроса: на сервер не уходит
@@ -459,7 +478,7 @@ test('Политика: раздел о данных Google на двух язы
     .map((name) => oauth.match(new RegExp(`^${name} = ["']https://www\\.googleapis\\.com/auth/([\\w.]+)["']$`, 'm'))[1]).sort();
   for (const part of [ru, en]) {
     assert.deepEqual([...part.matchAll(/googleapis\.com\/auth\/([\w.]+)/g)].map((m) => m[1]).sort(), asked);
-    for (const x of ['Limited Use', 'myaccount.google.com/permissions', 'AES-256-GCM', '56 ', 'mailto:bogdan.info.dzuba@gmail.com']) assert.ok(part.includes(x), x);
+    for (const x of ['Limited Use', 'myaccount.google.com/permissions', 'AES-256-GCM', '56 ', 'mailto:info@echo-ai.tech']) assert.ok(part.includes(x), x);
   }
   // языки не расходятся по составу
   const shape = (x) => ['<h3>', '<li>', '<p>'].map((t) => x.split(t).length);
@@ -470,5 +489,5 @@ test('Политика: раздел о данных Google на двух язы
   assert.match(en, /Echo AI employee who manages your website sees/);
   assert.ok(!/\[|черновик|в разработке|юрист|undefined/i.test(p));
   const legal = readFileSync(join(root, 'pages', 'oferta.md'), 'utf8');
-  for (const x of ['Дзюба Богдан Александрович', '780457701365', '325784700177463', 'bogdan.info.dzuba@gmail.com']) assert.ok(p.includes(x) && legal.includes(x), x);
+  for (const x of ['Дзюба Богдан Александрович', '780457701365', '325784700177463', 'info@echo-ai.tech']) assert.ok(p.includes(x) && legal.includes(x), x);
 });

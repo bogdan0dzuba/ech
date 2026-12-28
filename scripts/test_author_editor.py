@@ -222,7 +222,8 @@ class Revision(unittest.TestCase):
 
     def test_rule_codes_exist(self):
         """Имена исправимых правил сверены с check_articles: переименованное правило не станет молча неисправимым."""
-        src = Path(ca.__file__).read_text(encoding="utf-8")
+        src = "".join((Path(ca.__file__).with_name(n)).read_text(encoding="utf-8")
+                      for n in ("check_articles.py", "check_other_clients.py"))
         for code in ae.FIXABLE_RULES - {"company-number", "link-unverified", "source-unverified"}:
             self.assertIn(f'"{code}"', src)
 

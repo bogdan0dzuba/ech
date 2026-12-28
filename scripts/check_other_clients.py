@@ -168,6 +168,18 @@ def check(repo: Path, cfg: dict, base: str | None, branch: str) -> list:
     return [(path, code, sorted(lines)) for (path, code), lines in sorted(found.items())]
 
 
+def like_others(repo: Path, cfg: dict, ref: str, client: str, text: str) -> list:
+    """[(код, номера строк text)]: похожа ли еще не записанная статья клиента на статьи других клиентов в дереве ref.
+    Для исполнителя на сервере (author_cycle.py): он пишет прямо в main, мимо content-ci.yml."""
+    conf = {**DEFAULTS, **cfg.get("other_clients", {})}
+    shas = sorted({sha for path, sha in listed(repo, ref).items() if ARTICLE.fullmatch(path).group(1) != client})
+    mine, found = prints(text, cfg), {}
+    for theirs in read_blobs(repo, shas).values():
+        for code, common in compare(mine, prints(theirs, cfg), conf).items():
+            found.setdefault(code, set()).update(lines_of(text, code, common, cfg))
+    return [(code, sorted(lines)) for code, lines in sorted(found.items())]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo", default=".", help="корень закрытого репозитория (полная история, все ветки)")

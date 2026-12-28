@@ -330,6 +330,8 @@ def test_plan_edit_does_not_rewrite_assigned_package(db):
     client, _ = make_client(db)
     plan = plan_of(db, 3, 3, "Старт")
     pkg, _ = sp.assign(db, client.id, None, plan.id, date(2026, 12, 1), at=date(2026, 12, 16))
+    with pytest.raises(sp.PackageError, match="bad_articles"):
+        sp.update_plan(db, plan.id, articles_per_month=32)  # предел и при правке
     sp.update_plan(db, plan.id, articles_per_month=30, term_months=12, title="Другое")
     db.commit()
     db.refresh(pkg)
@@ -364,7 +366,7 @@ def test_assign_validation(db):
 def test_plan_validation(db):
     for title, apm, term, code in [("", 3, 3, "bad_title"), ("x" * 81, 3, 3, "bad_title"),
                                    ("a\x00b", 3, 3, "bad_title"), (5, 3, 3, "bad_title"),
-                                   ("T", 0, 3, "bad_articles"), ("T", 61, 3, "bad_articles"),
+                                   ("T", 0, 3, "bad_articles"), ("T", 32, 3, "bad_articles"),
                                    ("T", True, 3, "bad_articles"), ("T", 3.5, 3, "bad_articles"),
                                    ("T", 3, 0, "bad_term"), ("T", 3, 37, "bad_term")]:
         with pytest.raises(sp.PackageError) as exc:

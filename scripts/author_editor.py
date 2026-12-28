@@ -52,7 +52,7 @@ EDITOR_MAX_TOKENS = 12288  # 12 замечаний около 2000 токено�
 FIXABLE_RULES = frozenset({
     "title", "title-key", "description", "yo", "h1", "body", "price", "promise", "forbidden-phrase", "invented-claim",
     "link-scheme", "pii", "source-link", "source-date", "text-duplicate",
-    "company-number", "link-unverified", "source-unverified",
+    "company-number", "link-unverified", "source-unverified", "other-client-text", "other-client-headings",
 })
 
 

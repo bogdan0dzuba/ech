@@ -507,7 +507,7 @@ export function Tariffs() {
   function numbers(d: { per: string; term: string; price: string }): { a: number; t: number; m: number | null } | null {
     const a = Number(d.per);
     const t = Number(d.term);
-    if (!Number.isInteger(a) || a < 1 || a > 60) return void setError(PACKAGE_ERROR_TEXT.bad_articles), null;
+    if (!Number.isInteger(a) || a < 1 || a > 31) return void setError(PACKAGE_ERROR_TEXT.bad_articles), null;
     if (!Number.isInteger(t) || t < 1 || t > 36) return void setError(PACKAGE_ERROR_TEXT.bad_term), null;
     const m = toMinor(d.price);
     if (m === undefined) return void setError(PACKAGE_ERROR_TEXT.bad_price), null;
@@ -615,7 +615,7 @@ export function Tariffs() {
         <div className="field">
           <label htmlFor="tariff-articles">Статей в месяц</label>
           <input id="tariff-articles" inputMode="numeric" value={perMonth} maxLength={2} className="input tf-num" onChange={(e) => setPerMonth(e.target.value)} />
-          <span className="xs muted">От 1 до 60</span>
+          <span className="xs muted">От 1 до 31: в день выходит не больше статьи</span>
         </div>
         <div className="field">
           <label htmlFor="tariff-term">На сколько месяцев</label>

@@ -700,7 +700,7 @@ GA4 дополнительный: доступ к нему просится вм
   0011), email_verified_at, display_name, platform_role (client по умолчанию), created_at, last_login_at, disabled_at, start_page (0144: выбранная стартовая страница сотрудника, пусто: обычная);
   есть yandex_uid или email
 - **service_plan (0054)**
-  id, title (уникально), articles_per_month 1-60, term_months 1-36, active, created_by, created_at, updated_at: справочник тарифов (Issue #601).
+  id, title (уникально), articles_per_month 1-31 (в базе до 60: строки, заведенные раньше), term_months 1-36, active, created_by, created_at, updated_at: справочник тарифов (Issue #601).
   С 0092 (решение 945) `price_minor`: цена в месяц в копейках или null, только для разделов с правом на тарифы (`service_packages`, `tariffs`, «finance»).
   Без `client_id`: данные компании, не клиента
 - **service_package (0054)**

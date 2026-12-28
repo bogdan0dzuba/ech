@@ -6,6 +6,7 @@
 deletion_rules.REMAINS, а строки соседа и исходная база не меняются."""
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -33,6 +34,7 @@ from echo_api.deletion_rules import (
 
 GONE, NEAR, SERVICE = "kanareyka", "sosed", "sluzhba"
 WITH_REPORT = {"staff_audit_send"}  # служебная таблица, но строка держится за отчет клиента и уходит вместе с ним
+BRIEF = re.compile(r"итог: [a-z-]+( [a-z_]+=[A-Za-z0-9_:.,+-]{1,120}){1,12}")  # как в ops/echo-ctl, client_delete
 APP = Path(__file__).resolve().parents[1]
 
 
@@ -122,7 +124,9 @@ def cli(copy, *args) -> dict:
                        env=os.environ | {"DATABASE_URL": copy["url"]})
     assert r.returncode == 0, "%s: %s" % (args[0], (r.stderr or r.stdout)[-1500:])
     assert GONE not in r.stdout + r.stderr, "в выводе данные клиента"
-    return json.loads(r.stdout.split(": ", 1)[1])
+    full, brief = r.stdout.splitlines()
+    assert BRIEF.fullmatch(brief), brief  # иначе echo-ctl не покажет итог: наружу идет только строка этого вида
+    return json.loads(full.split(": ", 1)[1])
 
 
 def test_full_run_on_a_copy_leaves_only_what_is_named(copy):
@@ -136,12 +140,15 @@ def test_full_run_on_a_copy_leaves_only_what_is_named(copy):
         assert rule.action == NOT_CLIENT_DATA or about(before, name, words), name
 
     with Session(copy["engine"]) as s:
-        cd.revoke(s, ref, gw=Gateways(google=Silent(), wordpress=Silent(), repo=Silent(), telegram=Telegram()))
+        state = cd.revoke(s, ref, gw=Gateways(google=Silent(), wordpress=Silent(), repo=Silent(), telegram=Telegram()))
+    assert BRIEF.fullmatch(cd.brief("revoke", state))
+    assert BRIEF.pattern[6:] in (APP.parent / "ops/echo-ctl").read_text(encoding="utf-8")
     plan = cli(copy, "dry-run", ref)
     assert plan["live_access"] == [] and plan["revoked"] is True
-    done = cli(copy, "apply", ref, "--backup-at", datetime.now(UTC).isoformat())
+    done = cli(copy, "apply", ref, "--request", plan["request_id"], "--backup-at", datetime.now(UTC).isoformat())
     assert done["residual"] == {}
-    assert cli(copy, "verify", ref)["ok"] is True
+    checked = cli(copy, "verify", ref)
+    assert checked["ok"] is True and checked["act"] is True
 
     with copy["engine"].connect() as c:
         after = dump(c)

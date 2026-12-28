@@ -320,7 +320,7 @@ describe("Клиенты: список", () => {
     expect(more.open).toBe(false);
     fireEvent.click(more.querySelector("summary")!);
     const stage = await screen.findByRole("combobox", { name: "Этап аналитики" });
-    expect(within(stage).getByRole("option", { name: "Любой · 4" })).toBeTruthy();
+    expect(await within(stage).findByRole("option", { name: "Любой · 4" })).toBeTruthy(); // числа приходят с ответом сервера
     expect(within(stage).getByRole("option", { name: "Добавил сайт · 3" })).toBeTruthy();
     fireEvent.change(stage, { target: { value: "site_added" } });
     await vi.waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ stage: "site_added" })));

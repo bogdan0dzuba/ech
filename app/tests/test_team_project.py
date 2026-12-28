@@ -865,10 +865,10 @@ def test_failed_colleague_row_keeps_own_summary(boss, db, gw, monkeypatch):
     own = project(boss, "Свой", "own.example")
     real = sites_overview._brief
 
-    def broken(db, cid, row):
+    def broken(db, cid, *rest):
         if str(cid) == pid:
             raise RuntimeError("сбой")
-        return real(db, cid, row)
+        return real(db, cid, *rest)
 
     monkeypatch.setattr(sites_overview, "_brief", broken)
     ids = {s["id"] for s in boss.get("/api/projects/overview").json()["sites"]}

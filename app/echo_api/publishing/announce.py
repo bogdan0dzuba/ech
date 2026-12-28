@@ -25,7 +25,8 @@ INSIDE, INSIDE_MAX, INSIDE_LEN = "**В статье**", 4, 90
 _SERVICE = re.compile(r"(?:вывод|итог|заключени|источник|введени|коротко|частые вопрос|вопросы и ответ|содержани)|.*\bпомо(?:га|ч|ж|щ)", re.I)
 # оговорка: совет, взятый без нее, меняет смысл
 _CAVEAT = re.compile(r"\b(?:не|нельзя|но|однако|кроме|если|исключени\w*|только|осторожно)\b", re.I)
-_TURN = re.compile(r"(?:но|однако|кроме|исключени\w*|(?:а\s+)?если)\b", re.I)  # оговорка к предложению перед ней
+_TURN = re.compile(r"(?:но|однако|хотя(?!\s+бы)|зато|впрочем|правда(?=,)|тем\s+не\s+менее|а\s+вот|за\s+исключением|это\s+не\s+(?:относится|касается)|кроме(?!\s+того)|исключени\w*|(?:а\s+)?если)\b", re.I)  # оговорка к предложению перед ней
+_IF = re.compile(r"(?:а\s+)?если\b", re.I)
 _ADVICE = re.compile(r"(?:вывод\w*|итог\w*|заключение|коротко)\s*(?::.*)?$", re.I)
 _ASSET = re.compile(r"таблиц|матриц|шаблон|чек-?лист|расчет|пример|сравнени", re.I)  # то, ради чего открывают статью
 
@@ -76,11 +77,12 @@ def _plain(text: str) -> str:
     return _PAREN.sub("", re.sub(r"\s+", " ", text)).strip()
 
 
-def clean(sentence: str, brand: re.Pattern | None = None) -> bool:
-    """Предложение годится для анонса: без адресов, остатков разметки, сумм, цен с числом, рекламы, имени компании и телефонов."""
+def clean(sentence: str, brand: re.Pattern | None = None, *, title: bool = False) -> bool:
+    """Предложение годится для анонса: без адресов, остатков разметки, сумм, цен с числом, рекламы, имени компании и телефонов.
+    В заголовке статьи сомнительное слово («Лучшие способы замера») это тема: его согласовал человек, без него пост безымянный."""
     return bool(sentence) and not (
         _RESIDUE.search(sentence) or _MONEY.search(sentence) or _BUY.search(sentence) or _PHONE.search(sentence)
-        or promo.AD.search(sentence) or promo.MAYBE.search(sentence) or (brand is not None and brand.search(sentence))
+        or promo.AD.search(sentence) or (not title and promo.MAYBE.search(sentence)) or (brand is not None and brand.search(sentence))
         or _BIG.search(sentence) or (_PRICE.search(sentence) and _NUMBER.search(_YEAR.sub("", sentence)))
         or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF or ch in "\u2028\u2029\u200e\u200f"
                or 0x202A <= ord(ch) <= 0x202E or 0x2066 <= ord(ch) <= 0x2069 for ch in sentence))
@@ -152,7 +154,7 @@ def advice(parts: list[tuple[str, str]], said: list[str], brand: re.Pattern | No
             for s in sentences(next(iter(paragraphs(start)), "")):
                 if len(kept) == ADVICE_SENTENCES or not _fits_feed(s, brand) or _repeats(s, said) \
                         or utf16(" ".join([*kept, s])) > ADVICE_MAX:
-                    if _CAVEAT.search(s):  # отброшена оговорка к взятому: совета нет
+                    if _CAVEAT.search(s) or _TURN.match(s):  # отброшена оговорка к взятому: совета нет
                         return ""
                     break
                 kept.append(s)
@@ -188,8 +190,11 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
                         break
                     continue
                 if not _fits_feed(s, brand) or taken >= BODY_TARGET or size(" ".join([*kept, s])) + 2 > limit:
-                    if kept and _TURN.match(s):  # отброшена оговорка: без нее предложение перед ней говорит другое
-                        taken -= utf16(kept.pop()) + 1
+                    lost = s
+                    # отброшена оговорка: без нее предложение перед ней говорит другое. Два «если» подряд это перечень
+                    while kept and _TURN.match(lost) and not (_IF.match(lost) and _IF.match(kept[-1])):
+                        lost = kept.pop()
+                        taken -= utf16(lost) + 1
                     break
                 kept.append(s)
                 taken += utf16(s) + 1
@@ -197,7 +202,7 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
                 blocks.append(" ".join(kept))
                 said.extend(kept)
 
-    if clean(title, brand) and utf16(title) <= limit:
+    if clean(title, brand, title=True) and utf16(title) <= limit:
         blocks.append("**%s**" % title)
         said.append(title)
     head, start = list(blocks), list(said)

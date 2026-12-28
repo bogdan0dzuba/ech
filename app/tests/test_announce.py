@@ -286,6 +286,52 @@ def test_advice_is_dropped_when_its_caveat_does_not_fit_by_length():
     assert "номер четыре" in text and "Плинтус" not in text and "Но снимите" not in text
 
 
+def test_two_caveats_in_a_row_go_together_and_an_addition_is_not_a_caveat():
+    start = INTRO + " Плинтус можно оставить на месте."
+    text = make(body=start + " Но снимите его, если стена неровная. Однако мы советуем снять.")
+    assert "Высоту меряйте" in text and "Плинтус" not in text and "Но снимите" not in text
+    assert "Плинтус можно оставить" in make(body=start + " Кроме того, мы советуем взять рулетку.")
+
+
+@pytest.mark.parametrize("turn", ["Но", "Однако", "Хотя", "Зато", "Впрочем,", "Правда,", "А вот",
+                                  "За исключением ванной", "Кроме ванной", "Исключение:", "Если стена неровная,",
+                                  "А если стена неровная,", "Это не относится к ванной:"])
+def test_every_caveat_takes_its_advice_away(turn):
+    text = make(body=INTRO + " Плинтус можно оставить на месте. %s мы советуем снять его." % turn)
+    assert "Высоту меряйте" in text and "Плинтус" not in text
+
+
+def test_row_of_ifs_is_a_list_and_not_a_chain_of_caveats():
+    rows = ["Если стены %s, меряйте их у пола и у потолка и запишите меньшее число в план." % w
+            for w in ("бетонные", "кирпичные", "деревянные", "каркасные", "из блоков", "из гипса", "из бруса")]
+    text = make(body=" ".join(rows))
+    assert text.count("Если стены") >= 4
+    spoiled = make(body=" ".join([*rows[:3], "Если стена на схеме справа, мы ее пропустим."]))
+    assert spoiled.count("Если стены") == 3
+
+
+@pytest.mark.parametrize("line", ["Хотя мы советуем снять его.", "Зато у нас есть монтажник."])
+def test_conclusion_does_not_give_advice_without_its_caveat(line):
+    text = make(body=INTRO + "\n\n## Вывод\n\nПлинтус можно оставить на месте. " + line)
+    assert "Плинтус" not in text
+
+
+def test_at_least_is_not_a_caveat():
+    assert "Плинтус" in make(body=INTRO + " Плинтус снимите до замера. Хотя бы раз мы проверим стену.")
+
+
+def test_dropped_advice_gives_its_place_back():
+    """Снятое предложение не занимает место: следующий абзац в анонс входит."""
+    advice = "Плинтус " + "и порог " * 45 + "можно оставить на месте."
+    text = make(body=INTRO + " " + advice + " Но мы советуем снять его.\n\nПотолок проверьте по уровню в двух углах.")
+    assert "Плинтус" not in text and "Потолок проверьте" in text
+
+
+def test_doubtful_word_in_the_title_is_the_topic():
+    assert make(title="Лучшие способы замера кухни").startswith("**Лучшие способы замера кухни**")
+    assert "Наш сервис" not in make(title="Наш сервис замера кухни")
+
+
 def test_brand_is_the_whole_name_from_the_address():
     brand = promo.brand_of("https://blog.echo-ai.tech")
     assert all(brand.search(s) for s in ("Echo AI", "echo-ai", "«EchoAI»")) and not brand.search("echo aim")

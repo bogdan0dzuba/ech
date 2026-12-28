@@ -521,6 +521,18 @@ class Variants(Base):
             self.variant(head + "а" * (room - 1 + extra) + "\n" + rows + "\n[Читать статью]({{article_url}})\n")
             self.assertEqual("variant-length" in codes(self.r.run()), bad, extra)
 
+    def test_list_marks_count_in_vk_length(self):
+        """Публикатор ВКонтакте отправляет «- » как есть: пост со списком у предела он бы отверг."""
+        base = VARIANT_TG.replace("**", "").replace("Читать: {{article_url}}", "%s\n\nЧитать: {{article_url}}")
+        found = {}
+        for mark in ("- ", ""):
+            for n in range(20, 60):
+                self.variant(base % "\n".join([mark + "Пункт списка для меры."] * n), channel="vk", name="01-seo-price.vk")
+                if "variant-length" in codes(self.r.run()):
+                    found[mark] = n
+                    break
+        self.assertLess(found["- "], found[""])
+
     def test_length_limits(self):
         self.variant("**Короткий анонс**\n\nЧитать: {{article_url}}\n")
         self.assertIn("variant-length", codes(self.r.run()))
@@ -612,15 +624,17 @@ class Variants(Base):
             self.assertTrue({"variant-ad", "variant-ad-maybe"} & set(found), kind)
         self.variant(VARIANT_TG + "\n«Наша компания выбирает подрядчика».\n", kind="primer")
         self.assertEqual(codes(self.r.run()), [])
+        self.variant(VARIANT_TG + "\n«Скидка входит в договор».\n", kind="primer")
+        self.assertIn("variant-ad-maybe", codes(self.r.run(), "review"))
 
     def test_markup_the_network_would_reject_blocks(self):
-        for line in ("Текст **на двух\nстроках** рядом.", "Тут ** одна пара.", "Пусто **** внутри.", "Пробел ** ** внутри.", "Знак \u202e поворота.", "Знак\tтабуляции."):
-            self.variant(VARIANT_TG + "\n" + line + "\n")
-            self.assertIn("variant-markup", codes(self.r.run()), line)
         self.variant(VARIANT_TG + "\nПишите @name в сети.\n")
         self.assertNotIn("variant-markup", codes(self.r.run()))
-        self.variant(VARIANT_TG + "\nПишите @name в сети.\n", channel="vk")
-        self.assertIn("variant-markup", codes(self.r.run()))
+        self.variant()  # пост для Telegram верный: его разметку проверяет сам публикатор, здесь ВКонтакте
+        for line in ("Текст **на двух\nстроках** рядом.", "Тут ** одна пара.", "Пусто **** внутри.", "Пробел ** ** внутри.",
+                     "Знак \u202e поворота.", "Знак\tтабуляции.", "Пишите @name в сети."):
+            self.variant(VARIANT_TG + "\n" + line + "\n", channel="vk")
+            self.assertEqual(codes(self.r.run()).count("variant-markup"), 1, line)
 
     def test_noun_zakaz_is_review_only(self):
         self.variant(VARIANT_TG + "\nПорядок заказа описан в статье.\n")

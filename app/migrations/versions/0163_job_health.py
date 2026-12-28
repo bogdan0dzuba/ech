@@ -2,8 +2,8 @@
 
 Только добавляющая: новая таблица, прежний код ее не читает. Откат теряет отметки, они соберутся за один проход.
 
-Revision ID: 0155
-Revises: 0154
+Revision ID: 0163
+Revises: 0162
 Create Date: 2026-12-28
 """
 from typing import Sequence, Union
@@ -11,8 +11,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0155'
-down_revision: Union[str, Sequence[str], None] = '0154'
+revision: str = '0163'
+down_revision: Union[str, Sequence[str], None] = '0162'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -554,7 +554,7 @@ def test_connection_lost_in_the_middle_of_revoke(db, world, monkeypatch, capsys)
     monkeypatch.setattr(cd, "revoke_all", lambda d, r, g, at=None: real(d, r, gw(), at=at))
     monkeypatch.setattr(dr, "_threads", lost)
     db.commit()
-    assert cd.main(["revoke", world["ref"]]) == 3
+    assert cd.main(["revoke", world["ref"], "--request", str(world["req"])]) == 3
     err = capsys.readouterr().err
     assert "часть доступов могла быть отозвана: повторите revoke" in err and "ivan" not in err
     db.expire_all()
@@ -688,8 +688,57 @@ def test_apply_needs_the_request_number_of_this_client(db, world, capsys):
     assert "отказ wrong_request" in capsys.readouterr().err
     db.expire_all()
     assert db.get(Client, world["a"]).status != "deleted" and n(db, Site, client_id=world["a"]) == 1
-    with pytest.raises(SystemExit):
-        cd.main(["apply", world["ref"], "--backup-at", at])
+    for args in (["apply", world["ref"], "--backup-at", at], ["revoke", world["ref"]]):
+        with pytest.raises(SystemExit):
+            cd.main(args)
+
+
+def test_revoke_needs_the_request_number_of_this_client(db, world, monkeypatch, capsys):
+    monkeypatch.setattr(cd, "revoke_all", lost)  # до отзыва дойти не должно
+    db.commit()
+    assert cd.main(["revoke", world["ref"], "--request", str(uuid.uuid4())]) == 2
+    assert "отказ wrong_request" in capsys.readouterr().err
+
+
+def test_verify_says_what_is_missing(db, world, capsys):
+    """По строке итога оператор решает, удалено ли: ни один признак не «yes» просто так, код 0 только при всех."""
+    db.commit()
+    assert cd.main(["verify", world["ref"]]) == 1
+    assert "итог: verify ok=no stub=no act=no" in capsys.readouterr().out
+    assert cd.main(["dry-run", world["ref"]]) == 0
+    assert " revoked=no " in capsys.readouterr().out
+    assert cd.main(ready(db, world)) == 0
+    assert " act_files=2 residual=0" in capsys.readouterr().out
+    assert cd.main(["verify", world["ref"]]) == 0
+    assert "итог: verify ok=yes stub=yes act=yes residual=0" in capsys.readouterr().out
+    next(world["acts"].glob("act-*.txt.age")).unlink()  # из двух файлов акта остался один
+    assert cd.main(["verify", world["ref"]]) == 1
+    assert "итог: verify ok=no stub=yes act=no residual=0" in capsys.readouterr().out
+
+
+def test_late_row_makes_the_run_red(db, world, monkeypatch, capsys):
+    """Процесс, который ждал блокировку, дописал строку клиента после удаления: запуск не зеленый."""
+    args = ready(db, world)
+    monkeypatch.setattr(cd, "residual", lambda *a: {"site": 1})
+    assert cd.main(args) == 1
+    assert " residual=1" in capsys.readouterr().out
+
+
+def test_unconfirmed_telegram_exit_is_shown():
+    line = cd.brief("revoke", {"google": "not_confirmed", "telegram": {"left": 1, "failed": 2, "private": 0}})
+    assert line == "итог: revoke google=not_confirmed telegram=left:1,failed:2,private:0"
+
+
+def test_finish_act_never_overwrites_or_guesses(db, world):
+    req = db.get(DeletionRequest, world["req"])
+    req.executed_at = AT
+    world["acts"].mkdir()
+    done, txt = cd._act_files(req.id, cd._iso(AT), world["acts"])
+    done.write_bytes(b"done")
+    for name in (done.name, txt.name, txt.name):
+        (world["acts"] / (".tmp-%s.%s" % (name, uuid.uuid4().hex))).write_bytes(b"other")
+    assert cd.finish_act(req, world["acts"]) is False  # два кандидата на один файл: решает человек
+    assert done.read_bytes() == b"done" and not txt.exists()
 
 
 # ------------------------------------------------------------------ отзыв доступов при одобрении

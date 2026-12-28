@@ -51,7 +51,7 @@ on:
         type: string
         required: false
       delete_request:
-        description: 'client-delete apply: номер заявки из строки «итог: dry-run request=...», защита от чужого клиента'
+        description: 'client-delete revoke и apply: номер заявки из строки «итог: dry-run request=...» того же клиента'
         type: string
         required: false
       probe_site:
@@ -244,8 +244,8 @@ jobs:
               uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
               [[ "$DELETE_CLIENT" =~ ^$uuid$ ]] || { echo "::error::delete_client: id клиента, UUID строчными"; exit 1; }
               case "$DELETE_STEP" in
-                dry-run|revoke|verify) DELETE_REQUEST=- ;;
-                apply|apply-overdue) [[ "$DELETE_REQUEST" =~ ^$uuid$ ]] || { echo "::error::delete_request: номер заявки из dry-run"; exit 1; } ;;
+                dry-run|verify) DELETE_REQUEST=- ;;
+                revoke|apply|apply-overdue) [[ "$DELETE_REQUEST" =~ ^$uuid$ ]] || { echo "::error::delete_request: номер заявки из dry-run"; exit 1; } ;;
                 *) echo "::error::delete_step: шаг из списка"; exit 1 ;;
               esac
               who="${GITHUB_ACTOR//\[bot\]/-bot}:$GITHUB_RUN_ID"

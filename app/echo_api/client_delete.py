@@ -1,9 +1,9 @@
 """Исполнение одобренной заявки на удаление данных клиента (Issue #627, PR 2 плана; docs/DATA-DELETION.md, разделы
 5.1-5.4; решение 139).
 
-    python -m echo_api.client_delete revoke CLIENT_REF      # только если одобрение было при выключенном флаге
+    python -m echo_api.client_delete revoke CLIENT_REF --request НОМЕР  # одобрение было при выключенном флаге
     python -m echo_api.client_delete dry-run CLIENT_REF
-    python -m echo_api.client_delete apply CLIENT_REF --backup-at ISO [--overdue]
+    python -m echo_api.client_delete apply CLIENT_REF --request НОМЕР --backup-at ISO [--overdue]
     python -m echo_api.client_delete verify CLIENT_REF
 
 CLIENT_REF это id клиента (deletion_request.client_ref). Вывод без значений: только таблицы, числа строк, даты и
@@ -17,7 +17,7 @@ CLIENT_REF это id клиента (deletion_request.client_ref). Вывод б
 1. заявка approved, клиент существует и еще не заглушка;
 2. окно исполнения (раздел 5.1): не раньше 7 дней после одобрения и не позже 25-го дня от подачи; если 7 дней после
    одобрения выходят за 25-й день, исполнение разрешено сразу; после 25-го дня только с --overdue (просрочка в акте);
-3. свежая копия базы: --backup-at не старше часа (копию делает и проверяет обертка echo-ctl, PR 3 плана; сам Python
+3. свежая копия базы: --backup-at не старше часа (копию делает и проверяет обертка echo-ctl; сам Python
    копию проверить не может);
 4. сухой прогон того же часа: числа строк совпадают с планом, записанным dry-run (иначе отказ: данные менялись).
 
@@ -27,8 +27,7 @@ CLIENT_REF это id клиента (deletion_request.client_ref). Вывод б
 удаления): выгрузка журнала для акта, удаление строк по DELETE_ORDER, удаление людей без других клиентов,
 обезличивание журналов, заглушка клиента, заявка done с датой исполнения, запись deletion.executed. Акт и выгрузка
 журнала шифруются ключом владельца (age, получатель ECHO_DELETION_AGE_RECIPIENT) до фиксации транзакции, открытый
-текст на диск не пишется. Файлы клиента на диске (каталог клиента, блог), доставка с purge, внешний реестр и сценарий
-Actions делают PR 3 и 4 плана.
+текст на диск не пишется. На сервере команду запускает `echo-ctl client-delete` («Запуск API»).
 """
 import argparse
 import hashlib
@@ -667,7 +666,7 @@ def verify(db: Session, client_ref: str) -> dict:
     act = bool(done) and all([finish_act(req, acts_dir) for req in done])
     out = {"stub": bool(client is not None and client.status == "deleted" and client.slug.startswith(STUB_PREFIX)),
            "done_requests": len(done), "act": act, "residual": residual(db, cid)}
-    out["ok"] = out["stub"] and bool(done) and not out["residual"]
+    out["ok"] = out["stub"] and act and not out["residual"]
     return out
 
 
@@ -683,7 +682,8 @@ def brief(kind: str, data: dict) -> str:
     """Строка для публичного журнала Actions (echo-ctl client-delete): номер заявки, даты и коды, без чисел строк по
     таблицам. Полный ответ остается в журнале сервера."""
     if kind == "revoke":
-        out: dict = {k: v if isinstance(v, str) else "chats" for k, v in data.items()}
+        out: dict = {k: v if isinstance(v, str) else ",".join("%s:%s" % kv for kv in v.items())
+                     for k, v in data.items()}
     elif kind == "dry-run":
         out = {"request": data["request_id"], "from": data["window"]["start"], "to": data["window"]["last_day"],
                "revoked": "yes" if data["revoked"] else "no", "live_access": ",".join(data["live_access"]) or "none",
@@ -712,15 +712,21 @@ def main(argv=None) -> int:
     for name in ("revoke", "dry-run", "apply", "verify"):
         p = sub.add_parser(name)
         p.add_argument("client_ref")
+        if name in ("revoke", "apply"):
+            p.add_argument("--request", required=True, help="номер заявки из dry-run: id и заявка одного клиента")
         if name == "apply":
             p.add_argument("--backup-at", required=True, help="время проверенной копии базы (ISO 8601 с поясом)")
-            p.add_argument("--request", required=True, help="номер заявки из dry-run: защита от чужого клиента")
             p.add_argument("--overdue", action="store_true", help="подтвердить исполнение после 25-го дня")
     args = parser.parse_args(argv)
     from echo_api.database import session_factory
 
     db = session_factory()()
     try:
+        if args.cmd in ("revoke", "apply"):
+            found = str(approved_request(db, args.client_ref).id)
+            db.rollback()
+            if args.request != found:
+                raise DeleteError("wrong_request", "номер заявки не тот, что у этого клиента")
         if args.cmd == "revoke":
             _print("revoke", revoke(db, args.client_ref))
         elif args.cmd == "dry-run":
@@ -733,11 +739,9 @@ def main(argv=None) -> int:
             backup_at = datetime.fromisoformat(args.backup_at)
             if backup_at.tzinfo is None:
                 raise DeleteError("bad_backup_at", "время копии с часовым поясом")
-            found = str(approved_request(db, args.client_ref).id)
-            db.rollback()
-            if args.request != found:
-                raise DeleteError("wrong_request", "номер заявки не тот, что у этого клиента")
-            _print("apply", apply(db, args.client_ref, backup_at=backup_at, overdue=args.overdue))
+            result = apply(db, args.client_ref, backup_at=backup_at, overdue=args.overdue)
+            _print("apply", result)
+            return 1 if result["residual"] else 0
         return 0
     except DeleteError as e:
         print("client_delete: отказ %s" % e, file=sys.stderr)

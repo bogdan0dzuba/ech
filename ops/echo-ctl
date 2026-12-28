@@ -1376,8 +1376,8 @@ client_delete() {  # client_delete ШАГ КЛИЕНТ ЗАЯВКА КТО: уд
   [[ "$cid" =~ ^$uuid$ ]] || die "client-delete: КЛИЕНТ: id клиента, UUID строчными"
   [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || die "client-delete: КТО: логин:номер_запуска"
   case "$step" in
-    dry-run|revoke|verify) [[ "$req" == - ]] || die "client-delete: ЗАЯВКА нужна только для apply, иначе «-»"; args=("$step" "$cid") ;;
-    apply|apply-overdue) [[ "$req" =~ ^$uuid$ ]] || die "client-delete: ЗАЯВКА: номер заявки из dry-run, UUID строчными" ;;
+    dry-run|verify) [[ "$req" == - ]] || die "client-delete: ЗАЯВКА нужна только для revoke и apply, иначе «-»"; args=("$step" "$cid") ;;
+    revoke|apply|apply-overdue) [[ "$req" =~ ^$uuid$ ]] || die "client-delete: ЗАЯВКА: номер заявки из dry-run, UUID строчными" ;;
     *) die "client-delete: ШАГ: revoke, dry-run, apply, apply-overdue или verify" ;;
   esac
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
@@ -1386,7 +1386,7 @@ client_delete() {  # client_delete ШАГ КЛИЕНТ ЗАЯВКА КТО: уд
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
   case "$step" in
-    revoke) load_token_env "$ETC/token.env"; vars=("${TENV[@]}" ECHO_CLIENT_DELETE_APPLY=1) ;;
+    revoke) args=(revoke "$cid" --request "$req"); load_token_env "$ETC/token.env"; vars=("${TENV[@]}" ECHO_CLIENT_DELETE_APPLY=1) ;;
     apply|apply-overdue)
       # без копии, которую можно восстановить, не удаляем; акт шифруется тем же открытым ключом владельца, что и копии
       [[ -x $BACKUP && -f $ETC/backup.env ]] || die "client-delete: резервное копирование не настроено"
@@ -1404,8 +1404,8 @@ client_delete() {  # client_delete ШАГ КЛИЕНТ ЗАЯВКА КТО: уд
   out=$(for l in "${vars[@]}"; do export "${l?}"; done; run_py_as_echo "$vid" "$api" -m echo_api.client_delete "${args[@]}" </dev/null 2>&1) || rc=$?
   line=$(grep -E '^итог: [a-z-]+( [a-z_]+=[A-Za-z0-9_:.,+-]{1,120}){1,12}$' <<< "$out" | tail -n 1 || true)
   [[ -n "$line" ]] || line=$(sed -nE 's/^client_delete: (отказ [a-z_]{1,40})(:.*)?$/\1/p; s/^client_delete: (ошибка базы [A-Za-z]{1,40}).*$/\1/p' <<< "$out" | tail -n 1 || true)
-  # код 0 и отказ (2) точны; при остальном связь могла пропасть уже после записи в базу
-  case "$rc:$step" in 0:*|2:*) ;; *:apply*) line+="${line:+, }исход неизвестен: запустите verify" ;; *:revoke) line+="${line:+, }доступы могли быть отозваны частично: повторите revoke" ;; esac
+  # итог и отказ точны; при остальном связь могла пропасть уже после записи в базу
+  case "$line:$step" in итог:*|отказ*) ;; *:apply*) line+="${line:+, }исход неизвестен: запустите verify" ;; *:revoke) line+="${line:+, }доступы могли быть отозваны частично: повторите revoke" ;; esac
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#; s/^/client-delete: /' <<< "$out" | head -c 16384 >> "$LOG" || true
   log "client-delete $step: клиент $cid, $who: ${line:-ответа нет (подробности в журнале сервера)}, код $rc"
   return "$rc"

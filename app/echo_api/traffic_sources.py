@@ -60,6 +60,7 @@ WINDOWS = (28, 90)  # окна вкладки; «с начала работы» 
 DIMENSIONS = ["ym:s:referer", "ym:s:date", "ym:s:lastTrafficSource"]
 ENGINE_DIMENSIONS = ["ym:s:lastSearchEngineRoot", "ym:s:date", "ym:s:lastTrafficSource"]  # система по Метрике
 UTM_DIMENSIONS = ["ym:s:lastUTMSource", "ym:s:date", "ym:s:lastTrafficSource"]  # метка ссылки
+UTM_PAGE_DIMENSIONS = [*DIMENSIONS, "ym:s:lastUTMSource"]  # визиты, у которых есть и страница, и метка (#1823)
 BASE_DIMENSIONS = ["ym:s:date", "ym:s:lastTrafficSource"]  # основа: обе группировки у визита определены всегда
 # Подробность сбоя сбора (Issue #759): закрытый список кодов без значений, адресов и текстов (решение 110). Пишется
 # в site_traffic_state.error после основного кода через двоеточие («bad_response:totals_less»), вкладка и API видят
@@ -99,7 +100,7 @@ NOT_AI = frozenset({"ad", "internal"})  # рекламный переход с �
 # кейса Лиды без kagi.com (это прежде всего поисковая система) плюс giga.chat, grok.com, chat.mistral.ai). Домен
 # совпадает сам или поддоменом. Меняя список или правило разбора источника, менять и AI_DOMAINS_VERSION: дни прежней
 # версии за BACKFILL_DAYS перечитываются из истории Метрики одним сбором (plan), версия видна в ответе и в сводке.
-AI_DOMAINS_VERSION = "2026-12-28"
+AI_DOMAINS_VERSION = "2026-12-29"
 AI_DOMAINS = {
     "chatgpt.com": "chatgpt", "chat.openai.com": "chatgpt",
     "perplexity.ai": "perplexity",
@@ -242,7 +243,7 @@ def _read(api, token: str, counter: int, dims: list, metrics: list, first: date,
           check) -> tuple[list, list | None]:
     """Все страницы одного отчета с группировками dims: date, source (BASE_DIMENSIONS) или первой еще признак визита:
     ссылающаяся страница, поисковая система, метка (DIMENSIONS, ENGINE_DIMENSIONS, UTM_DIMENSIONS). Возвращает (строки
-    (день, источник, признак или None, значения), итог отчета).
+    (день, источник, признак или None, значения), итог отчета). В UTM_PAGE_DIMENSIONS признак это (страница, метка).
     Выборка, непонятный день и число отклоняются как SourceError; сверка суммы строк с итогом на вызывающем."""
     rows, totals, seen = [], None, set()
     offset, page = 1, 0
@@ -258,9 +259,11 @@ def _read(api, token: str, counter: int, dims: list, metrics: list, first: date,
         if page == 1:
             totals = got["totals"]
         for r in got["rows"]:
-            if len(dims) == 3:
-                first_dim, when, source = r["dims"]  # порядок как в DIMENSIONS
+            if len(dims) >= 3:
+                first_dim, when, source, *more = r["dims"]  # порядок как в DIMENSIONS
                 ref = first_dim["name"] or first_dim["id"]
+                if more:
+                    ref = (ref, more[0]["name"] or more[0]["id"])
             else:
                 when, source = r["dims"]
                 ref = None
@@ -358,20 +361,25 @@ def _split_engines(engines: list, pages: list, base: dict, blank, width: int) ->
     return out, unnamed, whole
 
 
-def _utm_ai(marked: list, pages: list, blank: dict, width: int) -> dict:
-    """{(день, источник, система ИИ): числа}: визиты с меткой нейросети в ссылке, которых нет среди переходов с ее
-    страницы. Берутся только из визитов без ссылающейся страницы (blank): переход с другого сайта по ссылке, где метка
-    осталась, это не ответ нейросети. Переходы из поиска, реклама и внутренние остаются в своих группах."""
+def _label_system(name: str | None) -> str | None:
+    return ai_system((name or "").strip().lower())
+
+
+def _utm_ai(marked: list, paged: list, blank: dict, width: int) -> dict:
+    """{(день, источник, система ИИ): числа}: визиты с меткой нейросети в ссылке и без ссылающейся страницы. marked: все
+    визиты с меткой, paged: те из них, у которых страница есть (UTM_PAGE_DIMENSIONS). Визит со страницей уже разложен
+    по ней: с сайта нейросети он в «Нейросетях», с другого сайта, где скопировали ссылку с меткой, это ссылка, а не
+    ответ нейросети. Переходы из поиска, реклама и внутренние остаются в своих группах."""
     need: dict = defaultdict(lambda: [0] * width)
     for day, source, name, values in marked:
-        system = ai_system((name or "").strip().lower())
+        system = _label_system(name)
         if system is None or source in NOT_AI or source == "organic":
             continue
         for i, v in enumerate(values):
             need[(day, source, system)][i] += v
-    for day, source, ref, values in pages:
-        key = (day, source, ai_system(referer_host(ref)))
-        if key in need:
+    for day, source, (ref, name), values in paged:
+        key = (day, source, _label_system(name))
+        if key in need and referer_host(ref) is not None:
             need[key] = [n - v for n, v in zip(need[key], values, strict=True)]
     left = {key: list(v) for key, v in blank.items()}
     out = {}
@@ -407,7 +415,8 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
 
     Визиты без ссылающейся страницы уточняют еще два отчета (Issue #793; живой сбор 28.12.2026: у трех клиентов без
     страницы больше половины переходов из поиска, и они уходили в «другие системы»): система поиска по Метрике
-    (_split_engines) и метка ссылки (_utm_ai). Каждый отчет запрашивается, только если такие визиты есть, и принимается,
+    (_split_engines) и метка ссылки (_utm_ai; нашлась метка нейросети: еще отчет, у каких визитов с меткой страница
+    есть, Issue #1823). Каждый отчет запрашивается, только если такие визиты есть, и принимается,
     только если сходится с основой; иначе остается прежнее правило. Сигналы идут в тот же список "rest":
     rest_engines_rejected и rest_utm_rejected (отчет не принят), rest_engines_mismatch (система не сошлась хотя бы за
     день), rest_utm_found (метка нашла переходы из нейросетей, которых не видно по странице). rest_organic горит только
@@ -462,10 +471,13 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
                 signals.add("engines_mismatch")
     if any(v[0] for (_, source), v in blank.items() if source != "organic" and source not in NOT_AI):
         marked = _extra(api, token, counter, UTM_DIMENSIONS, metrics, first, last, days, check, whole)
-        if marked is None:
+        paged: list | None = []
+        if marked and any(_label_system(name) for _, _, name, _ in marked):
+            paged = _extra(api, token, counter, UTM_PAGE_DIMENSIONS, metrics, first, last, days, check, whole)
+        if marked is None or paged is None:
             signals.add("utm_rejected")
         else:
-            utm = _utm_ai(marked, pages, blank, len(metrics))
+            utm = _utm_ai(marked, paged, blank, len(metrics))
             if utm:
                 signals.add("utm_found")
     for (day, source), rest in lost.items():

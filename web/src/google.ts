@@ -233,12 +233,12 @@ export function googleConnectErrorText(code: string | null, offers: GoogleOffers
 }
 
 /** Код сбоя одного сервиса в ответе discover. app_unavailable это сбой нашего приложения Google: клиента переподключать не просим. */
-export function googleSourceErrorText(code: string): string {
+export function googleSourceErrorText(code: string, c?: Connection, offers: GoogleOffers = OFFERS_BOTH): string {
   switch (code) {
     case "token_rejected":
-      return "Google отклонил доступ. Подключите Google заново в настройках.";
+      return "Google отклонил доступ. Подключите Google заново в «Подключениях».";
     case "scope_missing":
-      return "Для этого сервиса не хватает права. Подключите Google заново и отметьте его.";
+      return `Для этого сервиса не хватает права. ${googleAddAdvice(c, offers)}`;
     case "app_unavailable":
       return "Приложение Echo AI в Google сейчас недоступно. Это сбой на нашей стороне, подключать заново не нужно: повторите позже или напишите нам.";
     case "forbidden":

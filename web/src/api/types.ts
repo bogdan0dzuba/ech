@@ -977,7 +977,7 @@ export interface ReadingShares {
   read_of_views: ReadingShare;
   seconds_per_view: { key: string; value: number | null; base: number | null; reason: ReadingShare["reason"]; label: string | null; basis: string };
 }
-export type ReadingWeekState = "ok" | "not_in_report" | "no_rows" | "not_collected" | "error" | "inconsistent" | "markup_changed";
+export type ReadingWeekState = "ok" | "not_in_report" | "no_rows" | "not_collected" | "error" | "inconsistent" | "markup_changed" | "shared_address";
 export type ReadingMarkup = "echo_v1" | "echo_v2" | "mixed" | "external";
 export interface ReadingWeek {
   week_start: string;

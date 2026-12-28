@@ -78,6 +78,6 @@ describe("«Обзор»: шаг публикации у сайта не на Wo
   it("WordPress: блог не запрашивается", async () => {
     const api = await show(meWith("wordpress"));
     expect(api.getBlog).not.toHaveBeenCalled();
-    expect(steps().getByText("Доступ к сайту для публикации")).toBeTruthy();
+    expect(steps().getByText("Подключение блога")).toBeTruthy();
   });
 });

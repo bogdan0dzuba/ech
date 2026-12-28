@@ -37,7 +37,7 @@ export function ScrollTabs<T extends string>({ items, value, onChange, label, id
   return (
     <div className="stabs" data-left={edge.left} data-right={edge.right}>
       {edge.left && (
-        <button type="button" className="stabs-arrow l" aria-label="Прокрутить вкладки влево" onClick={() => nudge(-1)}>
+        <button type="button" className="stabs-arrow l" aria-label="Прокрутить вкладки влево" tabIndex={-1} aria-hidden="true" onClick={() => nudge(-1)}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
         </button>
       )}
@@ -49,7 +49,7 @@ export function ScrollTabs<T extends string>({ items, value, onChange, label, id
         ))}
       </div>
       {edge.right && (
-        <button type="button" className="stabs-arrow r" aria-label="Прокрутить вкладки вправо" onClick={() => nudge(1)}>
+        <button type="button" className="stabs-arrow r" aria-label="Прокрутить вкладки вправо" tabIndex={-1} aria-hidden="true" onClick={() => nudge(1)}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
         </button>
       )}

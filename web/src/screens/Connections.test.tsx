@@ -99,8 +99,8 @@ describe("экран «Подключения»", () => {
     await show(baseMe);
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     const order = [...document.querySelectorAll("ol.cx-list > li")].map((li) => li.getAttribute("data-service"));
-    expect(order).toEqual(["site", "yandex", "metrika", "webmaster", "access", "blog"]);
-    for (const t of ["Сайт и движок", "Доступ к Яндексу", "Яндекс Метрика", "Яндекс Вебмастер", "Доступ к сайту для публикации"]) expect(screen.getByRole("heading", { name: t })).toBeTruthy();
+    expect(order).toEqual(["site", "yandex", "metrika", "webmaster", "access"]); // без сайта один шаг публикации, а не два (Issue #904)
+    for (const t of ["Сайт и движок", "Доступ к Яндексу", "Яндекс Метрика", "Яндекс Вебмастер", "Подключение блога"]) expect(screen.getByRole("heading", { name: t })).toBeTruthy();
     expect(screen.queryByText("Ваш сайт")).toBeNull();
     expect(screen.queryByText(/Google/)).toBeNull();
     expect(screen.queryByRole("link", { name: "Пройти по шагам" })).toBeNull();
@@ -110,7 +110,7 @@ describe("экран «Подключения»", () => {
   it("новый клиент без сайта: раскрыта строка сайта с формой, остальные ведут в шаг помощника, «Указать сайт здесь» нет", async () => {
     const api = await show(baseMe);
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
-    expect(screen.getByText("Подключено 1 из 6")).toBeTruthy();
+    expect(screen.getByText("Подключено 1 из 5")).toBeTruthy();
     expect(card("site").classList.contains("is-open")).toBe(true);
     expect(document.querySelectorAll(".cx-row.is-open")).toHaveLength(1);
     expect(screen.getAllByLabelText("Адрес сайта")).toHaveLength(1);
@@ -118,10 +118,10 @@ describe("экран «Подключения»", () => {
     expect(screen.queryByRole("button", { name: "Указать сайт здесь" })).toBeNull();
     expect(primaries()).toHaveLength(1); // одна синяя кнопка: «Сохранить сайт» в строке сайта
     // остальные строки: заметка про сайт, ссылка в шаг, «⋯» с пропуском
-    for (const id of ["metrika", "webmaster", "access", "blog"]) {
+    for (const id of ["metrika", "webmaster", "access"]) {
       expect(card(id).classList.contains("is-open")).toBe(false);
       expect(within(card(id)).getByText(/сайт/, { selector: "p.cx-note" })).toBeTruthy();
-      expect(within(card(id)).getByRole("link").getAttribute("href")).toBe(`/connect?step=${id === "blog" ? "access" : id}`);
+      expect(within(card(id)).getByRole("link").getAttribute("href")).toBe(`/connect?step=${id}`);
       expect(within(card(id)).getByRole("button", { name: /^Еще: / })).toBeTruthy();
     }
         await userEvent.type(within(card("site")).getByLabelText("Адрес сайта"), "ventprom.example");
@@ -1230,7 +1230,20 @@ describe("шаг «Вебмастер» при неподтвержденных 
     await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue(notStarted) });
     expect(await screen.findByText("Сайт еще не подтвержден в Вебмастере")).toBeTruthy();
     expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает нам читать его данные/)).toBeNull();
-    expect(screen.getByText(/Нет доступа к данным сайта в Вебмастере/)).toBeTruthy();
+    expect(screen.getByText(/Права на сайт в Вебмастере не подтверждены/)).toBeTruthy(); // отказа в чтении не было (Issue #771)
+    expect(screen.queryByText(/Яндекс не дал их прочитать/)).toBeNull();
+  });
+
+  it("Яндекс еще проверяет права (checking): «подтвержден, но не читается» не показываем (Issue #771)", async () => {
+    await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn().mockResolvedValue({ ...status, state: "checking", checked_at: "2026-12-16T10:00:00Z" }) });
+    expect(await screen.findByText(/Яндекс еще проверяет права на сайт\. Проверить права можно кнопкой ниже/)).toBeTruthy();
+    expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает/)).toBeNull();
+  });
+
+  it("состояние подтверждения еще не загружено: сайт подтвержденным не называем (Issue #771)", async () => {
+    await show(refused, "/connect?step=webmaster", { webmasterStatus: vi.fn(() => new Promise(() => {})) });
+    await screen.findByRole("heading", { name: "Яндекс Вебмастер" });
+    expect(screen.queryByText(/Сайт подтвержден в Вебмастере, но Яндекс не дает/)).toBeNull();
   });
 
   it("после нажатия «не подтвердил» (failed) плашка «подтвержден, но не читается» не появляется", async () => {

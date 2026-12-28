@@ -154,7 +154,7 @@ export default function Settings() {
       <Group title="Публикации">
         <TelegramRow />
         <VkRow />
-        {me.site && <Row id="blog-connect" title="Блог" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect key={me.site.url} onStatus={setBlog} /></Row>}
+        {me.site && <Row id="blog-connect" title="Подключение блога" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect key={me.site.url} onStatus={setBlog} /></Row>}
         <Row id="publishing" title="Пауза публикаций" value={paused === null ? null : paused === "error" ? "Нет данных" : paused ? <Badge tone="warn">На паузе</Badge> : "Выключена"}>
           <PublishingCard onPaused={setPaused} />
         </Row>
@@ -182,7 +182,7 @@ export default function Settings() {
               <Badge tone={st.tone}>{st.label}</Badge>
             </div>
             <p className="small muted">
-              Доступ: {scopesText(ya?.scopes ?? [])}. Проверен: {fmtDate(ya?.checked_at)}.
+              Доступ: {scopesText(ya?.scopes ?? [])}. {ya?.checked_at ? `Проверен: ${fmtDate(ya.checked_at)}.` : "Дата последней проверки неизвестна."}
             </p>
             {error && <Banner kind="crit">{error}</Banner>}
             {needsYandexHint(me) && <p className="small muted">{EMAIL_USER_YANDEX_HINT}</p>}

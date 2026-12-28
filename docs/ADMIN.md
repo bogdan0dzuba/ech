@@ -1541,7 +1541,8 @@ Sol недоступен).
 Отправляет прогон `echo-publisher` раз в 5 минут (`deletion_alerts.py`, отдельного таймера нет);
 метка отправки в `platform_audit_log` (`deletion.alert.<вид>`).
 
-**Исполнение удаления (Issue #627, PR 2 плана, docs/DATA-DELETION.md, раздел 5).** Выключено, пока на сервере не задан `ECHO_CLIENT_DELETE_APPLY=1` (юридический разбор сделан 28.12.2026, docs/DATA-DELETION.md, раздел 9; команда для сервера следующим PR).
+**Исполнение удаления (Issue #627, PR 2 плана, docs/DATA-DELETION.md, раздел 5).** Выключено, пока на сервере не задан `ECHO_CLIENT_DELETE_APPLY=1` (юридический разбор сделан 28.12.2026, docs/DATA-DELETION.md, раздел 9;
+команда для сервера следующим PR).
 С флагом одобрение заявки сразу отзывает внешние доступы клиента;
 экран заявки получает `revoked_at`, `revoke_state` (коды итога без значений) и `executed_at`.
 Исполняет оператор командой `python -m echo_api.client_delete revoke|dry-run|apply|verify CLIENT_REF` (обертка `echo-ctl` и ручная работа Actions: следующий PR) в окне: не раньше 7 дней после одобрения, не позже 25-го дня от подачи, позже только с `--overdue`.

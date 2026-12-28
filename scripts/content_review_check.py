@@ -25,7 +25,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 # session_X и cse_X это один и тот же идентификатор в разных местах платформы: сравнивается часть после приставки
 SESSION = re.compile(r"(?:https://claude\.ai/code/)?(?:session|cse)_([A-Za-z0-9]{8,64})")
 RUN = re.compile(r"run:[0-9]{1,20}")  # PR платного пути открывает Actions, а не сессия
-TRAILER = re.compile(r"^Claude-Session:[ \t]*(\S+)[ \t]*$", re.MULTILINE)
+TRAILER = re.compile(r"^Claude-Session:[ \t]*(\S+)[ \t]*$", re.MULTILINE | re.IGNORECASE)  # Git сравнивает имена таких строк без регистра
 BODY_SESSION = re.compile(r"https://claude\.ai/code/(?:session|cse)_[A-Za-z0-9]{8,64}(?![A-Za-z0-9])")
 
 

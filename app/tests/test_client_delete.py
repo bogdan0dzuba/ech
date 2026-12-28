@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 from helpers import ORIGIN, sign_in, stable_text
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 from test_tg_channel import blocked
 
@@ -892,6 +892,33 @@ def test_access_connected_after_revoke_blocks_apply_until_revoked_again(db, worl
     out = cd.apply(db, world["ref"], backup_at=AT - timedelta(minutes=10), at=AT)
     act = json.loads(decrypt(world, next(f for f in world["acts"].iterdir() if f.name.endswith(".json.age"))))
     assert out["residual"] == {} and act["revoke"]["google"] == "revoked"
+
+
+@pytest.mark.parametrize("other, state", [
+    ("person", "shared"), ("site", "shared"), ("stranger", "revoked"), ("person_revoked", "revoked"),
+    ("person_yandex", "revoked")])
+def test_google_grant_needed_by_another_client_stays(db, world, other, state):
+    """Отзыв у Google снимает разрешение всего аккаунта: дубль проекта не должен отключить Google рабочему."""
+    for cid, by in ((world["a"], world["owner"]), (world["b"], world["owner"] if "person" in other else None)):
+        db.add(Connection(client_id=cid, provider="google", provider_uid="", created_by=by,
+                          status="revoked" if cid == world["b"] and other == "person_revoked" else "active",
+                          refresh_token_enc=crypto.encrypt("g-%s" % cid, cid, "google", "refresh")))
+    if other == "site":
+        mine = db.scalars(select(Site.url).where(Site.client_id == world["a"])).one()
+        db.execute(update(Site).where(Site.client_id == world["b"])
+                   .values(url=mine.replace("://", "://www.") + "/blog"))
+    if other == "person_yandex":  # тот же человек подключал там только Яндекс: разрешение Google никому не нужно
+        db.execute(delete(Connection).where(Connection.client_id == world["b"]))
+        db.add(Connection(client_id=world["b"], provider="yandex", provider_uid="y", created_by=world["owner"],
+                          status="active", refresh_token_enc=b"x"))
+    db.commit()
+    google = FakeGoogle()
+    got = cd.revoke(db, world["ref"], gw=Gateways(google=google, telegram=FakeTelegram()), at=AT - timedelta(hours=1))
+    assert got["google"] == state and google.revoked == (["g-%s" % world["a"]] if state == "revoked" else [])
+    rows = {r.client_id: r for r in db.scalars(select(Connection).where(Connection.provider == "google")
+                                              .execution_options(populate_existing=True))}
+    assert rows[world["a"]].status == "revoked" and rows[world["a"]].refresh_token_enc is None  # у нас стерто всегда
+    assert other == "person_yandex" or rows[world["b"]].refresh_token_enc is not None  # сосед не задет
 
 
 def test_vk_key_is_erased_and_recorded(db, world):

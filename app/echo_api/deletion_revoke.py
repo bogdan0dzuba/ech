@@ -6,7 +6,7 @@
 
 | Доступ | Что делаем | Итог (код в deletion_request.revoke_state) |
 |---|---|---|
-| Google | отзыв токена у Google, стирание у нас | revoked, not_confirmed (стерто у нас, Google не подтвердил), none |
+| Google | отзыв токена у Google, стирание у нас | revoked, not_confirmed (у нас стерто), shared, none |
 | Google по ссылке | стирание у нас, разрешение в аккаунте Google убирает клиент | erased_client_must_revoke, none |
 | Яндекс | стирание у нас; метода отзыва у Яндекса в коде нет (#137) | erased_client_must_revoke, none |
 | WordPress | удаление пароля приложения на сайте по uuid, стирание у нас | revoked, not_confirmed, none |
@@ -16,7 +16,8 @@
 | Сообщество ВКонтакте | стирание у нас; ключ в сообществе удаляет клиент | erased_client_must_revoke, none |
 | Telegram | бот выходит из групп и каналов, чаты и сводки отменяются | {left, failed, private, shared}, none |
 
-shared: бот остался в канале или группе, потому что они нужны и другому клиенту.
+shared: у нас стерто, а у сервиса доступ оставлен, потому что он нужен и другому клиенту: бот в канале или группе,
+разрешение аккаунта Google (_google_shared).
 
 Итог хранится без значений: ни токенов, ни адресов сайтов, ни id чатов; пишется по виду сразу после его шага.
 Повторный вызов (команда revoke до сухого прогона) не затирает прежний итог словом none: стертый токен второй раз
@@ -37,6 +38,7 @@ from echo_api.models import (
     DeletionRequest,
     NotifyChat,
     RepoAccess,
+    Site,
     TgChannel,
     ThreadsChannelAccess,
     VkChannelAccess,
@@ -46,6 +48,7 @@ from echo_api.models import (
 from echo_api.notify import bot as notify_bot
 from echo_api.notify import link as notify_link
 from echo_api.telegram_publisher import OK, REJECTED
+from echo_api.yandex_api import host_of
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +86,21 @@ class Gateways:
         return notify_bot.api_for(row) if row is not None else None
 
 
+def _google_shared(db: Session, client_id) -> bool:
+    """Нужно ли разрешение Google другому клиенту. Отзыв любого токена снимает у аккаунта Google все разрешение нашему
+    приложению, и сайты других клиентов на том же аккаунте отключились бы. Чей аккаунт, мы не знаем (личность в Google
+    не запрашиваем), поэтому судим по признакам: Google там подключал тот же человек или сайт тот же (дубль проекта).
+    Лишнее совпадение не страшно: у нас доступ стирается в любом случае."""
+    mine = select(Connection.created_by).where(Connection.client_id == client_id,
+                                               Connection.provider == connections.GOOGLE).scalar_subquery()
+    host = host_of(db.scalar(select(Site.url).where(Site.client_id == client_id)))
+    others = db.execute(select(Connection.created_by == mine, Site.url)
+                        .outerjoin(Site, Site.client_id == Connection.client_id)
+                        .where(Connection.client_id != client_id, Connection.provider == connections.GOOGLE,
+                               Connection.status != "revoked")).all()
+    return any(same_person or (host and host_of(url) == host) for same_person, url in others)
+
+
 def _google(db: Session, client_id, gw: Gateways) -> str:
     conn = connections.get(db, client_id, provider=connections.GOOGLE)
     secret, by_link = None, conn is not None and conn.status != "revoked" and bool(conn.delegated_domain)
@@ -99,12 +117,15 @@ def _google(db: Session, client_id, gw: Gateways) -> str:
                 raise  # без ключа не стираем: иначе отозвать доступ у Google потом будет нечем
             except crypto.CryptoError:
                 secret = None
+    shared = _google_shared(db, client_id)
     db.rollback()
     erased = connections.revoke(db, client_id, provider=connections.GOOGLE)  # commit внутри
     if not erased:
         return NONE
     if by_link:
         return "erased_client_must_revoke"
+    if shared:
+        return "shared"
     try:
         return "revoked" if secret and gw.google().revoke(secret) else "not_confirmed"
     except Exception:  # noqa: BLE001 - у нас уже стерто; клиент проверит доступы в аккаунте Google

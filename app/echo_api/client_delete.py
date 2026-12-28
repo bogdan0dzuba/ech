@@ -518,7 +518,7 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
     # До стирания событий запоминаем, какие действующие заявки относятся к проекту.
     # Чужие заявки с исправленной старой привязкой сохраняют свой контакт и свой отчет.
     linked = list(db.scalars(sales.reports_for_deletion(cid).with_for_update()))
-    # исходный срез сайта база отдает только транзакции, которая назвала его клиента (миграция 0165)
+    # исходный срез сайта база отдает только транзакции, которая назвала его клиента (миграция 0164)
     db.execute(select(func.set_config("echo.client_delete", str(cid), True)))
     ai_probe_store.keep_spend(db, cid)
     done = finance_db.delete_client_links(db, cid)

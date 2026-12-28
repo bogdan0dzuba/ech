@@ -728,7 +728,7 @@ export function GoogleStep({
       </div>
       <p className="muted">{mayAdd(me) ? "Это доступ к данным, а не вход в кабинет." : "Доступ только на чтение, это не вход в кабинет."}</p>
       <p className="small" data-gsc-what>
-        <b>Search Console</b> показывает, как сайт виден в поиске Google, как Яндекс Вебмастер. Для продвижения в Google нужен он.{ga4Shown && " GA4 ниже, в блоке «Дополнительно»: по желанию."}
+        <b>Search Console</b> показывает, как сайт виден в поиске Google, как Яндекс Вебмастер. Для продвижения в Google нужен он. Раз в сутки проверяем, каких страниц сайта нет в поиске и почему.{ga4Shown && " GA4 ниже, в блоке «Дополнительно»: по желанию."}
       </p>
       {connected && (
         <p className="small" data-google-now>

@@ -57,7 +57,10 @@
   данными Google лежит у проекта без действующего подключения: `strategies` версии стратегии с числами Google, `rows`
   строки остальных таблиц, которые стирает `connections.erase_google_data` (выбранный сайт и ресурс Google не в счет,
   они в строке клиента: `selected`). При действующем подключении обе `-`: сколько данных отдал Google, не печатаем
-  (решение 110). `baseline` это записанные вручную до Issue #502 строки Google исходного среза, считаются у всех.
+  (решение 110). `baseline` это записанные вручную до Issue #502 строки Google исходного среза, считаются у всех;
+- строка `page watch`: проверка страниц в поиске. `state` on, off или `by_owner` (выключил человек), `run` и `status`
+  время и исход последнего прохода с кодом причины, `google` (yes или no) и `yandex` (коды) открытые причины, по
+  которым страниц нет в поиске (`search_problem`), только у своих проектов.
 """
 import os
 import re
@@ -70,7 +73,16 @@ from sqlalchemy import cast, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
-from echo_api import brief, client_analysis, page_watch_gate, repo_access, service_hold, work_access
+from echo_api import (
+    brief,
+    client_analysis,
+    page_watch,
+    page_watch_gate,
+    repo_access,
+    search_problems,
+    service_hold,
+    work_access,
+)
 from echo_api import client_progress as progress
 from echo_api import connections as conns
 from echo_api import google_oauth as go
@@ -101,6 +113,7 @@ from echo_api.models import (
     PageWatch,
     PageWatchDay,
     PageWatchPage,
+    SearchProblem,
     Site,
     SiteBaselineItem,
     SiteMetric,
@@ -401,6 +414,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["brief"] = _brief(db, client.id)
     out["baseline"] = _baseline(db, client.id)
     out["google_data"] = _google_data(db, client.id, google)
+    out["page_watch"] = _page_watch(db, client, site)
     return out
 
 
@@ -569,6 +583,7 @@ def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
                 count(WeeklySignal, WeeklySignal.google),
                 # проверка страниц (page_watch_gate.forget): сама строка page_watch остается, считаются ее итоги
                 count(PageWatchPage), count(PageWatchDay), count(PageTrial),
+                count(SearchProblem, SearchProblem.engine == "google"),
                 # улучшение страниц: строка остается, стираются числа и итог
                 count(PageImprove, or_(PageImprove.base.is_not(None), PageImprove.after.is_not(None),
                                        PageImprove.result.is_not(None))),
@@ -580,6 +595,25 @@ def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
     except Exception as exc:  # noqa: BLE001 - строка необязательна; текст ошибки наружу не идет, только имя класса
         db.rollback()
         return {"error": _code(type(exc).__name__.lower())}
+
+
+def _page_watch(db: Session, client: Client, site) -> dict:
+    """Проверка страниц и найденные причины кодами; свой сбой не роняет сводку клиента."""
+    try:
+        row = db.get(PageWatch, client.id)
+        by_hand = page_watch.off_by_hand(db, client.id)
+        found = search_problems.view(db, client.id, site)
+    except Exception as exc:  # noqa: BLE001 - строка необязательна; текст ошибки наружу не идет, только имя класса
+        db.rollback()
+        return {"error": _code(type(exc).__name__.lower())}
+    yandex = [_code(p["code"].lower().replace(":", "_")) for p in found if p["engine"] == "yandex"]
+    google = "yes" if len(yandex) < len(found) else "no"
+    return {"state": "on" if row and row.enabled else "by_owner" if by_hand else "off",
+            "run": _moment(row.run_at if row else None), "status": (row.run_status if row else None) or "-",
+            "why": _code(row.run_error) if row and row.run_error else "-",
+            # журнал открытый: что нашли у клиента, видно только в его кабинете
+            "google": google if client.internal else "-",
+            "yandex": (",".join(yandex) or "no") if client.internal else "-"}
 
 
 def _members(db: Session, client_id) -> dict:
@@ -870,6 +904,12 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         elif gd is not None:
             lines.append("  google data: via=%s since=%s strategies=%s rows=%s baseline=%d" % (
                 gd["via"], gd["since"], gd["strategies"], gd["rows"], gd["baseline"]))
+        pw = v.get("page_watch")
+        if pw is not None and "error" in pw:
+            lines.append("  page watch: failed (%s)" % pw["error"])
+        elif pw is not None:
+            lines.append(_fit("  page watch: state=%s run=%s status=%s why=%s google=%s yandex=%s" % (
+                pw["state"], pw["run"], pw["status"], pw["why"], pw["google"], pw["yandex"])))
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic, speed):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

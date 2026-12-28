@@ -317,7 +317,7 @@ def _pairs(db: Session, site_id) -> tuple[set[str], set[str]]:
     """Страницы, которые уже убраны или в списке, и страницы, на которые ведут их переадресации."""
     weak, targets = set(), set()
     for url, target in db.execute(select(PageMergeItem.url, PageMergeItem.target_url).where(
-            PageMergeItem.site_id == site_id, or_(PageMergeItem.status.in_((*OPEN_ITEMS, "verified")), _gone()))):
+            PageMergeItem.site_id == site_id, or_(PageMergeItem.status.in_((*OPEN_ITEMS, "verified")), gone()))):
         weak.add(page_id(url))
         if target is not None:
             targets.add(page_id(target))
@@ -330,7 +330,7 @@ def leaving(db: Session, site_id) -> set[str]:
     return weak | targets
 
 
-def _gone(item: Any = PageMergeItem):
+def gone(item: Any = PageMergeItem):
     """Страница физически убрана и не возвращена: ее пачка слита."""
     return and_(item.status.in_(("moving", "failed", "verified", "returning")), item.batch_id.in_(
         select(PageMergeBatch.id).where(PageMergeBatch.merged_at.is_not(None))))
@@ -691,7 +691,7 @@ def _replaced(db: Session, site_id) -> set[uuid.UUID]:
         PageMergeItem.site_id == site_id, or_(
             other.status.in_(("moving", "returning")),
             and_(other.repo == PageMergeItem.repo, other.created_at > PageMergeItem.created_at,
-                 _gone(other))))))
+                 gone(other))))))
 
 
 def _could_leave(batch: PageMergeBatch | None) -> bool:

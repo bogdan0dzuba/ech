@@ -91,10 +91,19 @@ describe("Страницы и статьи: клиент и команда", () 
   });
 
   it("проверка не включена: клиенту не предлагаем ее включать", async () => {
-    show(demoPageWatch(true, undefined), {}, { getPageEdit: vi.fn(async () => demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [] })) });
+    show({ ...demoPageWatch(true, undefined), problems: [] }, {}, { getPageEdit: vi.fn(async () => demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [] })) });
     await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
     expect(screen.queryByRole("region", { name: "Сайт в поиске" })).toBeNull();
     expect(document.body.textContent).not.toMatch(/Включить проверку/);
+  });
+
+  it("клиент видит причины, по которым страниц нет в поиске; у команды они только в инструментах", async () => {
+    const first = show(on());
+    expect((await outcome()).textContent).toContain("Google: Google еще не прочитал страницу, страниц: 41");
+    expect(first.getPageWatch).toHaveBeenCalledTimes(1);
+    cleanup();
+    show(on(), { platform_role: "admin" });
+    expect((await outcome()).textContent).not.toContain("Что мешает страницам попасть в поиск");
   });
 
   it.each(["admin", "super_admin"] as const)("команда (%s): тот же итог, а списки в свернутых инструментах", async (platform_role) => {

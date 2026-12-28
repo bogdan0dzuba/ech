@@ -705,7 +705,9 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     # проверка страниц (решение 1344) после всех: сотни вопросов к Google на сайт, не успевшие адреса спросит следующий
     # запуск (давно не проверенные первыми)
     pages_bad = _collect_pages(session_factory, started, counts)
-    return speed_bad() or pages_bad or posts_bad or reading_bad or contribution_bad or days_bad or bad or fresh_bad
+    problems_bad = _search_problems(session_factory, started)  # по только что собранному Google и Вебмастером
+    late_bad = problems_bad or pages_bad or posts_bad or reading_bad or contribution_bad
+    return speed_bad() or late_bad or days_bad or bad or fresh_bad
 
 
 def _line(text: str) -> None:
@@ -733,7 +735,7 @@ def _alongside(step):
 
 
 def _collect_pages(session_factory, started: float, counts: Counter) -> bool:
-    """Задание page_watch (решение 1344) у проектов с включенной проверкой страниц. True = сбой (ключ шифрования, наша
+    """Задание page_watch (решение 1344) у всех проектов с подключенным Google. True = сбой (ключ шифрования, наша
     ошибка). Отказ Google и нехватка времени не сбой: причина видна в кабинете, адреса дойдут в следующий запуск."""
     from echo_api import page_watch
     from echo_api.google_api import GoogleApi
@@ -752,6 +754,25 @@ def _collect_pages(session_factory, started: float, counts: Counter) -> bool:
     if page_watch.failed(pcounts):
         alerts.send("Echo AI, проверка страниц в поиске: %s, смотрите журнал echo-token-health."
                     % _numbers_problem(pcounts))
+        return True
+    return False
+
+
+def _search_problems(session_factory, started: float) -> bool:
+    """Новые причины, по которым страниц нет в поиске: сообщение команде (search_problems). True = сбой."""
+    from echo_api import search_problems
+
+    try:
+        pcounts = search_problems.run(session_factory(), stop_at=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - сообщение не должно ронять проверку и сборщики
+        log.error("Причины поиска упали: %s", type(e).__name__)
+        alerts.send("Echo AI, проверка новых причин в поиске упала (%s): смотрите журнал echo-token-health."
+                    % type(e).__name__)
+        return True
+    _line("итог причин поиска: " + (", ".join("%s=%d" % kv for kv in sorted(pcounts.items())) or "нет проектов"))
+    if search_problems.failed(pcounts):
+        alerts.send("Echo AI, проверка новых причин в поиске: сбой у части клиентов (%d), смотрите журнал "
+                    "echo-token-health." % pcounts["client_failed"])
         return True
     return False
 

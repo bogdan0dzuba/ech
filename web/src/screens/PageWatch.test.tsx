@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { normalizePageWatch } from "../api/client";
@@ -24,7 +24,7 @@ function show(first: PageWatch, role: "owner" | "member" = "owner", over: Record
 
 describe("Страницы в поиске", () => {
   it("выключено: владелец включает проверку вместе с запретом новых статей", async () => {
-    const api = show(demoPageWatch(true, undefined));
+    const api = show(demoPageWatch(true, { enabled: false, hold_new: false, decided: [] }));
     const button = await screen.findByRole("button", { name: "Включить проверку" });
     expect(screen.getByText(/Echo AI сам остановит новые статьи, если в индексе Google меньше 60% страниц/)).toBeTruthy();
     expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
@@ -35,6 +35,46 @@ describe("Страницы в поиске", () => {
     await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: true }));
     expect(await screen.findByText("45%")).toBeTruthy();
     expect(document.querySelector('[data-role="hold"]')?.textContent).toContain("Новые статьи не выходят");
+  });
+
+  it("выключена не человеком: включится сама, просить некого", async () => {
+    const api = show(demoPageWatch(true, undefined));
+    expect(await screen.findByText(/Включится сама в ближайшие сутки/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Включить проверку" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Не включать" }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: false, hold_new: false }));
+    await waitFor(() => expect(screen.queryByText(/Включится сама/)).toBeNull());
+  });
+
+  it("включится сама: участник отказаться не может", async () => {
+    show(demoPageWatch(true, undefined), "member");
+    await screen.findByText(/Включится сама в ближайшие сутки/);
+    expect(screen.queryByRole("button", { name: "Не включать" })).toBeNull();
+  });
+
+  it("причины Google и Яндекса названы словами, Яндекс виден и без Google", async () => {
+    show(demoPageWatch(true, on));
+    const box = () => document.querySelector('[data-role="search-problems"]')?.textContent ?? "";
+    await screen.findByText("Что мешает страницам попасть в поиск");
+    expect(box()).toContain("Google: Google еще не прочитал страницу, страниц: 41");
+    expect(box()).toContain("Яндекс: Сайт отвечает медленно");
+    cleanup();
+    show(demoPageWatch(false, undefined));
+    await screen.findByText("Что мешает страницам попасть в поиск");
+    expect(box()).not.toContain("Google:");
+  });
+
+  it("причин нет: заголовка тоже нет; ответ старого сервера без причин читается", async () => {
+    const old: Record<string, unknown> = { ...demoPageWatch(true, on) };
+    delete old.problems;
+    delete old.starts_itself;
+    const w = normalizePageWatch(old);
+    expect([w.problems, w.starts_itself]).toEqual([[], false]);
+    expect(normalizePageWatch({ ...old, problems: [{ engine: "bing", title: "x" }, { engine: "google" }, { engine: "yandex", title: "Т", pages: "много" }] }).problems)
+      .toEqual([{ engine: "yandex", code: "", title: "Т", text: "", pages: null, since: null, seen: null }]);
+    show(w);
+    await screen.findByText("45%");
+    expect(screen.queryByText("Что мешает страницам попасть в поиск")).toBeNull();
   });
 
   it("без Google и не владельцу кнопки нет", async () => {

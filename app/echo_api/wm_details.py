@@ -42,7 +42,7 @@ def enabled() -> bool:
 # ---- отбор строк ответов ---------------------------------------------------------------------------------------
 
 
-def _when(value) -> datetime:
+def when(value) -> datetime:
     """Момент для сравнения: разобранная дата ISO, без пояса считается UTC; нет даты это самый ранний."""
     try:
         at = datetime.fromisoformat(value) if isinstance(value, str) else None
@@ -84,11 +84,11 @@ def own_events(rows, site_host: str):
                  "target_url": target if target is not None and host_of(target) == site_host else None}
         if url in best:
             repeats += 1
-            if _when(clean["event_date"]) <= _when(best[url]["event_date"]):
+            if when(clean["event_date"]) <= when(best[url]["event_date"]):
                 continue
         best[url] = clean
     out = sorted(best.values(), key=lambda r: r["url"])
-    out.sort(key=lambda r: _when(r["event_date"]), reverse=True)
+    out.sort(key=lambda r: when(r["event_date"]), reverse=True)
     return out, foreign, repeats
 
 

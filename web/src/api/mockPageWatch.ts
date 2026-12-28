@@ -31,6 +31,14 @@ export function demoPageWatch(google: boolean, st: DemoPageWatch | undefined): P
   const taken = st?.decided ?? [];
   return {
     enabled,
+    starts_itself: st === undefined,
+    problems: [
+      ...(enabled ? [
+        { engine: "google" as const, code: "not_crawled", title: "Google еще не прочитал страницу", text: "Google не знает адреса или нашел его и отложил. Помогают ссылки на страницу с других страниц сайта. Новая страница может ждать несколько недель.", pages: 41, since: `${day(7)}T03:00:00Z`, seen: `${day(0)}T03:00:00Z` },
+        { engine: "google" as const, code: "redirect", title: "Адрес из карты сайта ведет на другую страницу", text: "В карте сайта должны стоять конечные адреса. Замените этот адрес на тот, куда он ведет.", pages: 6, since: `${day(2)}T03:00:00Z`, seen: `${day(0)}T03:00:00Z` },
+      ] : []),
+      { engine: "yandex", code: "SLOW_AVG_RESPONSE_TIME", title: "Сайт отвечает медленно", text: "Сервер долго отвечает роботу Яндекса. Попросите разработчика или хостинг проверить нагрузку на сервер и скорость ответа.", pages: null, since: `${day(3)}T03:00:00Z`, seen: `${day(0)}T03:00:00Z` },
+    ],
     not_ready: google ? null : "not_connected",
     run: { at: enabled ? `${day(0)}T03:00:00Z` : null, status: enabled ? "ok" : null, error: null },
     total: enabled ? 120 : null, checked: enabled ? 120 : null, indexed: enabled ? 54 : null, yandex_in_search: enabled ? 71 : null,

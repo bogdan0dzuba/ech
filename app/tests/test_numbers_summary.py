@@ -15,6 +15,7 @@ from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
 from echo_api.models import (
     AppUser,
+    AuditLog,
     Client,
     Connection,
     GoogleSite,
@@ -23,6 +24,7 @@ from echo_api.models import (
     PageWatch,
     PageWatchDay,
     PageWatchPage,
+    SearchProblem,
     Site,
     SiteBaseline,
     SiteBaselineItem,
@@ -689,6 +691,8 @@ def test_google_data_line_counts_page_watch_and_site_add_leftovers(db):
     leftovers = (
         PageWatchPage(client_id=client.id, url="https://lida-ai.ru/a", impressions=77, clicks=7),
         PageWatchDay(client_id=client.id, day=now().date(), total=1, checked=1, indexed=1, buckets={}),
+        SearchProblem(client_id=client.id, engine="google", code="noindex", subject="s", pages=1, first_seen=now(),
+                      last_seen=now()),
         PageTrial(client_id=client.id, kind="links", status="running", pages=[], apply_until=now()),
         GoogleSite(site_id=site.id, client_id=client.id, host="lida-ai.ru", conn_version="v", next_at=now(),
                    deadline_at=now()))
@@ -698,9 +702,37 @@ def test_google_data_line_counts_page_watch_and_site_add_leftovers(db):
         assert rows() == str(number), type(row).__name__
     db.get(PageWatch, client.id).indexed = 1
     db.commit()
-    assert rows() == "5"
+    assert rows() == "6"
     connections.revoke(db, client.id, provider=connections.GOOGLE)
     assert rows() == "0"
+
+
+def test_page_watch_line_shows_state_and_reasons_of_own_projects_only(db):
+    client = new_client(db)
+    add_site(db, client)
+    db.execute(update(Site).where(Site.client_id == client.id).values(
+        gsc_site_url="sc-domain:lida-ai.ru", webmaster_host_id="https:lida-ai.ru:443"))
+    db.execute(update(Client).where(Client.id == client.id).values(internal=True))
+    db.commit()
+
+    def line():
+        return lines_of(summary(db), "page watch:")[0].strip()
+
+    assert line() == "page watch: state=off run=- status=- why=- google=no yandex=no"
+    db.add(PageWatch(client_id=client.id, enabled=True, run_at=now(), run_status="partial", run_error="timeout"))
+    for engine, code, subject in (("google", "noindex", "sc-domain:lida-ai.ru"),
+                                  ("yandex", "removed:LOW_QUALITY", "https:lida-ai.ru:443")):
+        db.add(SearchProblem(client_id=client.id, engine=engine, code=code, subject=subject, pages=3, first_seen=now(),
+                             last_seen=now()))
+    db.commit()
+    assert line().startswith("page watch: state=on run=2")
+    assert line().endswith("status=partial why=timeout google=yes yandex=removed_low_quality")
+    db.execute(update(Client).where(Client.id == client.id).values(internal=False))
+    db.execute(update(PageWatch).values(enabled=False))
+    db.add(AuditLog(client_id=client.id, actor_role="client", action="page_watch.settings",
+                    detail={"enabled": False, "hold_new": False, "off": True}))
+    db.commit()
+    assert "state=by_owner" in line() and line().endswith("google=- yandex=-")
 
 
 def test_google_data_line_reads_every_table_that_disconnect_erases(db):

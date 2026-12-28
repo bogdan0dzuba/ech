@@ -361,6 +361,7 @@ def test_run_takes_only_enabled_projects(cid, db, ggw, monkeypatch):  # noqa: F8
     monkeypatch.setattr(pw, "collect_one", lambda *a, **k: Counter(ok=1))
     assert pw.run(session_factory(), ggw, Api())["ok"] == 1
     db.execute(update(PageWatch).values(enabled=False))
+    monkeypatch.setattr(pw, "off_by_hand", lambda *a: True)
     db.commit()
     assert pw.run(session_factory(), ggw, Api()) == Counter()
 

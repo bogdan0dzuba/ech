@@ -258,9 +258,9 @@ class Net:
         return {"lighthouseResult": {"categories": {"performance": {"score": .8}}, "audits": audits}}
 
 
-def seed(db, count, watch=0):
-    """count клиентов: сайт, счетчик, Вебмастер, Search Console, GA4, живые токены и ARTICLES вышедших статей.
-    watch: у стольких первых клиентов включена проверка страниц в Google. Возвращает (пользователь, клиент, метка)."""
+def seed(db, count):
+    """count клиентов: сайт, счетчик, Вебмастер, Search Console, GA4, живые токены и ARTICLES вышедших статей. Возвращает
+    (пользователь, клиент, метка)."""
     from echo_api import connections as conns
     from echo_api import google_oauth as go
     from echo_api.models import (
@@ -269,8 +269,7 @@ def seed(db, count, watch=0):
         Brief,
         Client,
         Membership,
-        PageWatch,
-        Publication,
+            Publication,
         Site,
         SiteIndex,
         now,
@@ -296,8 +295,6 @@ def seed(db, count, watch=0):
         db.add(SiteIndex(client_id=client.id, site_id=site.id, site_url=site.url, targets=targets,
                          sitemap_count=len(targets), sitemap_state="complete"))
         db.flush()
-        if i < watch:
-            db.add(PageWatch(client_id=client.id, enabled=True))
         conns.save_tokens(db, client.id, user.id, marker, Tokens("load-access", "load-refresh", year, SCOPES_YANDEX),
                           commit=False)
         conns.save_tokens(db, client.id, user.id, "", Tokens("load-access", "load-refresh", year, " ".join(go.SCOPES)),

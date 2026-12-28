@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type PageTaskDone, type PageTaskKind, type PageTaskStatus, type PageTrial, type PageWatch, type PageWatchRow } from "../api/types";
+import { ApiRequestError, type PageTaskDone, type PageTaskKind, type PageTaskStatus, type PageTrial, type PageWatch, type PageWatchRow, type SearchProblem } from "../api/types";
 import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
@@ -122,6 +122,25 @@ function Decided({ items, decide }: { items: PageTaskDone[]; decide: ((t: PageTa
   );
 }
 
+/** Причины, по которым страниц нет в поиске: то, о чем Google и Яндекс пишут письма, но найденное раньше письма. */
+export function Problems({ items }: { items: SearchProblem[] }) {
+  if (!items.length) return null;
+  return (
+    <div className="stack" data-role="search-problems">
+      <h3 className="an-h">Что мешает страницам попасть в поиск</h3>
+      <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
+        {items.map((p) => (
+          <li key={p.engine + p.code} data-problem={p.code}>
+            <b>{p.engine === "google" ? "Google" : "Яндекс"}: {p.title}</b>{p.pages !== null && `, страниц: ${fmtValue(p.pages)}`}
+            <div>{p.text}</div>
+            {p.since && <div className="muted">Нашли {fmtDate(p.since)}{p.seen && fmtDate(p.seen) !== fmtDate(p.since) && `, данные на ${fmtDate(p.seen)}`}</div>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** «Страницы в поиске» (решение 1344): доля карты сайта в индексе Google, запрет новых статей и очередь слабых страниц. */
 export function PageWatchPanel({ onEdit, onLinks }: { onEdit?: OnEdit; onLinks?: (urls: string[]) => void } = {}) {
   const api = useApi();
@@ -158,10 +177,13 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
   if (!w.enabled) {
     return (
       <>
+        <Problems items={w.problems} />
         <p className="small">Раз в сутки спрашиваем у Google про каждый адрес карты сайта, есть ли он в поиске, и собираем список страниц, которые стоит переделать, слить или исправить.</p>
         {w.gate.hold_new && <p className="small" data-role="hold">Новые статьи не выходят: проверка страниц выключена, доля в индексе неизвестна. {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(false, false)}>Снять запрет</button>}</p>}
         {w.not_ready ? (
           <p className="small">{NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>
+        ) : w.starts_itself ? (
+          <p className="small" data-role="starts-itself">Включится сама в ближайшие сутки. Будем хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем. {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(false, w.gate.hold_new)}>Не включать</button>}</p>
         ) : owner ? (
           <>
             <p className="small muted">Для этого Echo AI будет хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем вместе с проверкой ссылок.</p>
@@ -201,6 +223,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
             ? <>Запрет новых статей сняли вручную. Сам он вернется, только если доля дойдет до {w.gate.min_share}% и снова опустится.</>
             : <>Запрета новых статей нет. Поставим его сами, если в индексе Google меньше {w.gate.min_share}% страниц и хотя бы 50 Google не прочитал или не взял.</>}
       </p>
+      <Problems items={w.problems} />
       {w.cycle && <PageCycleBlock cycle={w.cycle} />}
       {groups.length > 0 ? groups.map((g) => <Group key={g.kind} kind={g.kind} count={g.count} rows={g.rows} decide={decide && ((r, s) => decide(r, g.kind, s))} onEdit={onEdit}
           trial={g.kind === "links" && w.trial ? trialBlock(w.trial) : undefined} />)

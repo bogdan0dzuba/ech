@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { indexingNotes } from "./analyticsModel";
+import { indexingNotes, pastDaysNote } from "./analyticsModel";
+import type { MetricSeries } from "../api/types";
 import { botsEmptyText, BOTS_STATE_TEXT } from "./aiVisibilityModel";
 import { briefEmpty, planEmptyText } from "./strategyModel";
 
@@ -21,6 +22,15 @@ describe("индексация: пояснения без сбоя", () => {
   it("одна точка на графике: с какого дня копится", () => {
     const n = indexingNotes(undefined, [line([["2026-12-17", null], ["2026-12-18", 385]]), line([["2026-12-18", null]])], d);
     expect(n.chart).toContain("первая запись 18.12.2026");
+  });
+  it("дни из истории Вебмастера: сказано, почему в них нет статей", () => {
+    const series = (origin: "observed" | "backfilled" | null, values: Record<string, number | null> | null) =>
+      ({ status: "ok", points: [{ day: "2026-12-17", origin, values, period: null, fetched_at: null }] }) as unknown as MetricSeries;
+    expect(pastDaysNote(series("backfilled", { pages_in_search: 0 }))).toContain("из истории Яндекс Вебмастера");
+    expect(pastDaysNote(series("observed", { pages_in_search: 5 }))).toBeNull();
+    expect(pastDaysNote(series("backfilled", null))).toBeNull();
+    expect(pastDaysNote({ ...series("backfilled", { pages_in_search: 5 }), status: "error" } as MetricSeries)).toBeNull();
+    expect(pastDaysNote(null)).toBeNull();
   });
   it("две точки и больше: пояснения нет", () => {
     expect(indexingNotes(undefined, [line([["2026-12-17", 380], ["2026-12-18", 385]])], d).chart).toBeNull();

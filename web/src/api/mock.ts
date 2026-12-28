@@ -30,6 +30,7 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi } from "./mockOldPosts";
+import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoPostResults } from "./mockPostResults";
@@ -5409,6 +5410,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.signup.allowlist = state.signup.allowlist.filter((x) => x.id !== id);
       save();
     },
+    ...demoAiProbeApi(needFresh, () => delay(200)),
     async getThreadsApp() {
       needAdmin();
       await delay(150);

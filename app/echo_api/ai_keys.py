@@ -34,7 +34,7 @@ KEY_RE = re.compile(r"[\x21-\x7e]{8,500}")  # печатный ASCII без пр
 MODEL_RE = re.compile(r"[A-Za-z0-9._:/@+\-]{0,200}")
 CHECK_ERRORS = (
     "unauthorized", "not_found", "unreachable", "tls", "timeout", "blocked_address", "bad_response", "key_unreadable",
-    "models_public",
+    "models_public", "no_list",
 )
 
 
@@ -220,6 +220,7 @@ class CheckResult:
     models_count: int | None
 
 
+NO_LIST_HOSTS = ("searchapi.api.cloud.yandex.net",)  # списка моделей у сервиса нет: ключ проверит только первый запрос
 ECHO_WINDOW = 12  # столько подряд идущих символов ключа в ответе шлюза считаются отражением ключа
 
 
@@ -250,6 +251,8 @@ _PROBE_ERRORS = {"timeout": "timeout", "tls": "tls", "blocked_address": "blocked
 
 def fetch_models(base_url: str, key: str, fetcher=None) -> CheckResult:
     """GET {base_url}/models с ключом. Тело ответа и заголовки не сохраняются и не печатаются."""
+    if base_url.split("/")[2] in NO_LIST_HOSTS:
+        return CheckResult("unverified", "no_list", [], None)
     # ключ шлюза никогда не уходит на наш сервер: исключение для своих сайтов (решение 102) здесь не действует
     fetcher = fetcher or sp.Fetcher(own_hosts=frozenset())
     try:

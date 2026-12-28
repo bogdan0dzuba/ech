@@ -9,6 +9,7 @@ import {
   normalizeLedgerPage,
   normalizeOverview,
 } from "./ledger";
+import { normalizeAiPanel, normalizeAiProbe } from "./aiProbe";
 import { itemIdList, normalizeAdminCompanyProfile, normalizeCompanyChanges, normalizeCompanyConfirm, normalizeCompanyProfile, normalizeCompanySource } from "./companyProfile";
 import {
   ANALYSIS_KEYS,
@@ -140,6 +141,7 @@ import {
   type DzenAccess,
   type ThreadsAccess,
   type ThreadsAppState,
+  type AiProbeLaunch,
   type VkAccess,
   type VkConnect,
   type WordPressAccess,
@@ -4662,6 +4664,19 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("DELETE", `/api/admin/ai-keys/${encodeURIComponent(id)}`);
     },
     checkAiKey: async (id: string) => normalizeAiKeyCheck(await must<unknown>("POST", `/api/admin/ai-keys/${encodeURIComponent(id)}/check`)),
+    getAiProbe: async () => normalizeAiProbe(await must<unknown>("GET", "/api/admin/ai-probe")),
+    launchAiProbe: async (input: AiProbeLaunch) => normalizeAiProbe(await must<unknown>("POST", "/api/admin/ai-probe/launch", input)),
+    stopAiProbe: async () => normalizeAiProbe(await must<unknown>("PUT", "/api/admin/ai-probe/live", { enabled: false as const })),
+    getAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel`)),
+    startAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft`)),
+    dropAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("DELETE", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft`)),
+    approveAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/approve`)),
+    setAiPanelQuestion: async (id: string, key: string, text: string) =>
+      normalizeAiPanel(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/questions/${encodeURIComponent(key)}`, { text })),
+    removeAiPanelQuestion: async (id: string, key: string) =>
+      normalizeAiPanel(await must<unknown>("DELETE", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/questions/${encodeURIComponent(key)}`)),
+    setAiPanelBrands: async (id: string, brands: string[], keep) =>
+      normalizeAiPanel(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/aliases`, { brands, domains: keep.domains, competitors: keep.competitors })),
     getThreadsApp: async () => normalizeThreadsApp(await must<unknown>("GET", "/api/admin/threads-app")),
     setThreadsApp: async (app_id: string, secret: string) => normalizeThreadsApp(await must<unknown>("PUT", "/api/admin/threads-app", { app_id, secret })),
     removeThreadsApp: async () => normalizeThreadsApp(await must<unknown>("DELETE", "/api/admin/threads-app")),

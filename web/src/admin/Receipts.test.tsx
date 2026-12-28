@@ -533,7 +533,6 @@ describe("Поступления без клиента", () => {
     await userEvent.click(submit());
     version(1);
     await screen.findByText(/из 7/);
-    await act(async () => {}); // цифра видна раньше, чем компонент запомнил новую очередь
     await act(async () => refuse(refused()));
     await screen.findByText("Не удалось обновить поступления");
     expect(submit().disabled).toBe(true);
@@ -548,7 +547,6 @@ describe("Поступления без клиента", () => {
     await userEvent.click(submit());
     version(1);
     await screen.findByText(/из 7/);
-    await act(async () => {}); // цифра видна раньше, чем компонент запомнил новую очередь
     await act(async () => refuse(refused()));
     await vi.waitFor(() => expect(submit().disabled).toBe(false));
     expect(get).toHaveBeenCalledTimes(3);

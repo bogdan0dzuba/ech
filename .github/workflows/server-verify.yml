@@ -135,6 +135,10 @@ jobs:
           want_mode /var/backups/echo root:root 700
           want_mode /var/log/echo-deploy echo-deploy:echo-deploy 750
           want_mode /etc/caddy/Caddyfile root:root 644
+          echo "== временные каталоги выгрузки блогов (Issue 1314: echo-ctl убирает их сам, в них тексты клиента)"
+          left=$(find /var/tmp -mindepth 1 -maxdepth 1 -name 'echo-blog.*' -mmin +10 2>/dev/null | wc -l)
+          echo "старше 10 минут: $left"
+          [[ "$left" == 0 ]] || bad "в /var/tmp остались каталоги выгрузки блогов"
           echo "== пароль базы: echo-deploy читать его не должен"
           if cat /etc/echo/database.env >/dev/null 2>&1; then bad "echo-deploy читает /etc/echo/database.env"; else echo "доступ закрыт (ожидаемо)"; fi
           echo "== sudo echo-deploy (только разрешенные команды)"

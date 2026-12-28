@@ -33,7 +33,7 @@ from test_weekly_report import (  # noqa: F401  (фикстуры и помощ�
 
 from echo_api import connections as conns
 from echo_api import google_oauth as go
-from echo_api import search_updates
+from echo_api import numbers_summary, search_updates
 from echo_api import site_health as sh
 from echo_api import weekly_report as wr
 from echo_api import weekly_signals as wsig
@@ -430,6 +430,26 @@ def test_rebuild_replaces_parts_keeps_late_and_writes_audit(db, full):
             wr.rebuild(session_factory(), kw.get("slug", slug), kw["week"], kw["reason"], TODAY)
 
 
+def test_rebuild_refuses_a_week_without_report(db, full):
+    """Несобранную неделю командой не строим: готовый отчет отменил бы плановую сборку, а с ней сообщение в Telegram."""
+    slug = db.scalar(select(Client.slug).where(Client.id == full))
+    with pytest.raises(wr.ReportError, match="not_built"):
+        wr.rebuild(session_factory(), slug, W0, "x", TODAY)
+    assert parts_of(db, full, W0) == {}
+
+
+def test_rebuild_without_platform_key_keeps_the_report(db, full, monkeypatch):
+    """Без TOKEN_ENC_KEY находок по запросам нет: пересборка отказывает до удаления прежних частей."""
+    build(full, W0)
+    before = parts_of(db, full, W0)["header"].built_at
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    slug = db.scalar(select(Client.slug).where(Client.id == full))
+    with pytest.raises(wr.ReportError, match="key_unavailable"):
+        wr.rebuild(session_factory(), slug, W0, "x", TODAY)
+    db.expire_all()
+    assert parts_of(db, full, W0)["header"].built_at == before
+
+
 def test_busy_client_is_skipped_and_released_afterwards(db, full):
     other = session_factory()()  # соседний запуск держит блокировку клиента (блокировки обоих видов общие)
     try:
@@ -501,6 +521,30 @@ def test_command_run_and_rebuild_return_codes(db, full, capsys, monkeypatch):
     assert wr.main(["rebuild", "--client", "nope", "--week", "2026-12-21", "--reason", "x"]) == 2
     assert wr.main(["rebuild", "--client", slug, "--week", "2026-12-28", "--reason", "x"]) == 2  # неделя не закончилась
     capsys.readouterr()
+
+
+def test_rebuild_by_client_number_matches_numbers_summary(db, full, capsys):
+    """Номер тот же, что `client N` в echo-ctl numbers: порядок по дате создания, а не по имени или id."""
+    mine = db.get(Client, full)
+    early = Client(slug="zz-early", name="Ранний", created_at=mine.created_at - timedelta(days=2))
+    late = Client(slug="aa-late", name="Поздний", created_at=mine.created_at + timedelta(days=2))
+    db.add_all([early, late])
+    db.commit()
+    order = [c.id for c in numbers_summary.in_order(db)]
+    number = order.index(full) + 1
+    assert order.index(early.id) < number - 1 < order.index(late.id)
+    assert [v["n"] for v in numbers_summary.collect(db)] == list(range(1, len(order) + 1))
+    build(full, W0)
+    args = ["rebuild", "--week", W0.isoformat(), "--reason", "Источник уточнил числа (octocat:1)"]
+    capsys.readouterr()
+    assert wr.main([*args, "--client-number", str(number)]) == 0
+    assert capsys.readouterr().out == "итог: built\n"
+    db.expire_all()
+    audit = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action == "weekly_report.rebuild")).one()
+    assert audit.object_id == mine.slug and audit.detail["reason"] == "Источник уточнил числа (octocat:1)"
+    for bad, code in ((0, "client_not_found"), (-1, "client_not_found"), (len(order) + 1, "client_not_found"), (number + 1, "not_built")):
+        assert wr.main([*args, "--client-number", str(bad)]) == 2
+        assert capsys.readouterr().err == "отказ: %s\n" % code
 
 
 def test_erase_client_data_removes_report_parts(db, full):

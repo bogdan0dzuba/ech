@@ -45,6 +45,7 @@ from echo_api import (
     ai_results,
     alerts,
     article_review,
+    crypto,
     lead_goals,
     search_updates,
     service_hold,
@@ -1154,7 +1155,8 @@ def week_view(db: Session, client_id, week: date, hide_google: bool = False, tea
 
 def rebuild(factory, slug: str, week: date, reason: str, today: date | None = None) -> str:
     """Пересборка недели командой: часть строк заменяется целиком, запись в журнале платформы (slug, неделя, причина),
-    повторного сообщения клиенту нет. Только полная неделя; причина обязательна."""
+    повторного сообщения клиенту нет. Только полная и уже собранная неделя; причина обязательна. Несобранную не строим:
+    плановая сборка увидела бы готовый отчет и не отправила бы его клиенту в Telegram."""
     today = today or _today()
     reason = " ".join((reason or "").split())
     if not reason or len(reason) > 200:
@@ -1163,13 +1165,19 @@ def rebuild(factory, slug: str, week: date, reason: str, today: date | None = No
         raise ReportError("bad_week")
     if week + timedelta(days=6) >= today:
         raise ReportError("week_not_complete")
+    try:
+        crypto.derive(wsig.QUERY_KEY_LABEL)  # без ключа сборка не видит запросы и стерла бы прежние находки по ним
+    except crypto.KeyUnavailable:
+        raise ReportError("key_unavailable") from None
     with factory() as db:
         client = db.scalar(select(Client).where(Client.slug == slug))
         if client is None:
             raise ReportError("client_not_found")
         client_id = client.id
         was = db.get(WeeklyReportPart, (client_id, week, "header"))
-        late = was.late if was is not None else (today - (week + timedelta(days=6))).days > WAIT_UNTIL
+        if was is None:
+            raise ReportError("not_built")
+        late = was.late
         db.rollback()
     result = build_week(factory, client_id, week, late, today, replace=True)
     if result == "built":
@@ -1180,13 +1188,27 @@ def rebuild(factory, slug: str, week: date, reason: str, today: date | None = No
     return result
 
 
+def slug_by_number(factory, number: int) -> str:
+    """Клиент по номеру из `echo-ctl numbers`: в публичном журнале Actions slug не называем (Issue #180)."""
+    from echo_api import numbers_summary
+
+    with factory() as db:
+        slugs = [c.slug for c in numbers_summary.in_order(db)]
+        db.rollback()
+    if not 1 <= number <= len(slugs):
+        raise ReportError("client_not_found")
+    return slugs[number - 1]
+
+
 def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(prog="python -m echo_api.weekly_report")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run")
     one = sub.add_parser("rebuild")
-    one.add_argument("--client", required=True)
+    who = one.add_mutually_exclusive_group(required=True)
+    who.add_argument("--client")
+    who.add_argument("--client-number", type=int)
     one.add_argument("--week", required=True)
     one.add_argument("--reason", required=True)
     args = parser.parse_args(argv)
@@ -1198,7 +1220,8 @@ def main(argv=None) -> int:
         print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "нечего собирать"))
         return 1 if counts["error"] else 0
     try:
-        result = rebuild(factory, args.client, date.fromisoformat(args.week), args.reason)
+        slug = args.client if args.client is not None else slug_by_number(factory, args.client_number)
+        result = rebuild(factory, slug, date.fromisoformat(args.week), args.reason)
     except (ReportError, ValueError) as e:
         print("отказ: %s" % (e if isinstance(e, ReportError) else "bad_week"), file=sys.stderr)
         return 2

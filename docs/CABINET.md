@@ -898,7 +898,7 @@ GA4 дополнительный: доступ к нему просится вм
   CHECK: истина ровно у частей с именем на `_google`), status (`ok`, `partial`, `no_data`, `skipped`), body JSON (числа недели и прошлой недели, окна, `days_missing`, `days_empty`, причины, у `header` код метода К5 и `failed_parts`), rules_version, built_at, data_as_of, late;
   ключ клиент, неделя, часть.
   Снимок недели не меняется после сборки, кроме стирания данных при отключении Google и Яндекса (прошлая неделя пересчитывается в следующем отчете);
-  пересборка только командой `python -m echo_api.weekly_report rebuild --client <slug> --week <понедельник> --reason <причина>` (запись в журнале платформы).
+  пересборка только «Запуск API» → `weekly-rebuild` (`echo-ctl weekly-rebuild`, docs/WEEKLY-REPORT.md, раздел 12; запись в журнале платформы).
   Пишет `echo_api.weekly_report` из `site_metric_history` (`metric_days.aggregate`) и `site_traffic_day`, внешних вызовов нет;
   число недели только если есть все 7 дней, иначе null с причиной;
   процент только если прошлая неделя не меньше `MIN_BASE` (20 кликов, 100 показов, 20 визитов, 5 заявок), позиция сравнивается при 50 показах в обеих неделях.

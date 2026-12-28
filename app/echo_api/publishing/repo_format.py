@@ -34,6 +34,14 @@ MAX_DIR_PARTS = 6
 MAX_STATIC = 10
 MAX_STATIC_STR = 200
 MAX_FILE_BYTES = 1024 * 1024  # больше: статья не уходит (Rejected), такой файл в блоге не нужен
+# Пределы тела markdown, проверяются ДО разбора (Issue 1706): разбор коротких ссылок и скобок в 0,9 МБ шел 6-35 с, а
+# одинаковые заголовки растят id квадратично. Запас к обычной статье (до 20 КБ, 150 строк, 500 знаков разметки,
+# 20 заголовков) не меньше семикратного. У этих пределов разбор укладывается примерно в секунду.
+MAX_MD_BYTES = 128 * 1024
+MAX_MD_LINES = 3000
+MAX_MD_MARKS = 5000  # знаки, из которых разборщик строит разметку: MD_MARKS
+MAX_MD_HASHES = 1000
+MD_MARKS = "[<*_`~!|&#{"
 SLUG_PROBE = "echo-probe-slug"
 
 
@@ -164,6 +172,8 @@ class RepoFormat:
         разборщиком, что статьи; не разобралось: пусто (проверка идет по адресу и заголовку)."""
         if self.body != "markdown":
             return body
+        if _too_heavy(body):
+            return ""
         try:
             return mdrender.render_markdown(body)
         except Exception:  # noqa: BLE001 - файл мог поправить владелец сайта, разбор не должен ронять слежение
@@ -239,9 +249,18 @@ def _normalized(markdown: str) -> str:
     return (markdown or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
 
 
+def _too_heavy(text: str) -> bool:
+    """Тело, разбор которого надолго занял бы публикатор. Только счет знаков, без разбора и регулярных выражений."""
+    return (len(text.encode("utf-8", "replace")) > MAX_MD_BYTES
+            or text.count("\n") >= MAX_MD_LINES or text.count("#") > MAX_MD_HASHES
+            or sum(text.count(mark) for mark in MD_MARKS) > MAX_MD_MARKS)
+
+
 def _validate_markdown(text: str) -> None:
     if not text.strip():
         raise FormatError("no_markdown")
+    if _too_heavy(text):
+        raise FormatError("too_big")
     if _bad_chars(text):
         raise FormatError("bad_text")
     if _has_raw_html(text):

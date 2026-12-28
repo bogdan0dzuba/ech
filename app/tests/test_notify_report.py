@@ -1,12 +1,15 @@
 """Недельный отчет в Telegram (Issue #722, B5.9, решение 722, docs/WEEKLY-REPORT.md, раздел 7.2): постановка текста в
 очередь при сборке недели, правила чтения в тексте, отправка в окне 10:00-20:00, срок годности, отмены. Поддельный
 Telegram, настоящих запросов нет."""
+import json
 from collections import Counter
 from datetime import date, timedelta
 
 import pytest
 from notify_support import fail, make_chat, make_user, reload
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
+from test_metrika_collect import make_client
 from test_weekly_report import (  # noqa: F401  (фикстуры и помощники)
     COUNTER,
     NOW,
@@ -27,7 +30,7 @@ from echo_api import numbers_summary
 from echo_api import telegram_publisher as tp
 from echo_api import weekly_report as wr
 from echo_api.database import session_factory
-from echo_api.models import Client, NotifyReportMessage
+from echo_api.models import Client, NotifyReportMessage, WeeklyReportPart
 from echo_api.notify import link
 from echo_api.notify import report as nr
 from echo_api.notify.digest import FOOTER
@@ -211,6 +214,26 @@ def test_concurrent_chat_change_retries_the_whole_week_instead_of_losing_the_mes
     assert built(full)[0] == "built" and len(rows(db)) == 1
 
 
+def test_busy_chat_row_delays_the_week_instead_of_losing_the_message(db, full, monkeypatch):
+    """Строку чата держит другой дольше тайм-аута запроса: готовый отчет без сообщения сам не исправился бы."""
+    tick(db, full)
+    real = wr._locked
+
+    def locked(s, client_id):
+        got = real(s, client_id)
+        s.execute(text("SET LOCAL statement_timeout = '300ms'"))
+        return got
+
+    with monkeypatch.context() as m:
+        m.setattr(wr, "_locked", locked)
+        with session_factory()() as other:
+            other.execute(text("SELECT 1 FROM notify_chat FOR UPDATE"))
+            with pytest.raises(DBAPIError):
+                built(full)
+    assert parts_of(db, full) == {}
+    assert built(full)[0] == "built" and len(rows(db)) == 1
+
+
 def test_no_numbers_at_all_gives_skipped_row_not_an_empty_message(db, cid):
     chat = tick(db, cid)  # у клиента нет ни одного дня чисел
     seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 29), lambda i: None)
@@ -227,6 +250,7 @@ def text_of(db, chat):
 
 
 def test_text_has_whole_site_labels_numbers_percent_and_footer(db, full):
+    build(full, W_1, late=True)  # прошлый отчет был: о пересчете его чисел говорим
     chat = tick(db, full)
     built(full)
     t = text_of(db, chat)
@@ -240,6 +264,17 @@ def test_text_has_whole_site_labels_numbers_percent_and_footer(db, full):
     assert "Числа прошлой недели пересчитаны и могут отличаться от прошлого отчета, данные на 27.12.2026" in t  # день данных, не день сборки (30.12)
     assert t.endswith(FOOTER)
     assert nr.tg_len(t) <= nr.TEXT_LIMIT and "ё" not in t
+
+
+def test_first_report_does_not_speak_about_a_previous_one(db, full):
+    chat = tick(db, full)
+    db.add(WeeklyReportPart(client_id=full, week_start=W_1, part="header", google=False, status="skipped", body={},
+                            rules_version=1, built_at=NOW, late=False))  # заглушку клиент отчетом не получал
+    db.commit()
+    built(full)
+    (row,) = rows(db, chat)
+    for said in (row.text, row.rich):
+        assert "Это первый недельный отчет, данные на 27.12.2026." in said and "пересчитаны" not in said
 
 
 def test_percent_only_with_enough_base_else_was_and_became(db, cid):
@@ -464,6 +499,81 @@ def test_429_retries_later_and_is_not_limited_by_attempts(db, tgw, queued):
     assert rows(db, chat)[0].attempts == 1
     run(tgw, H10 + timedelta(minutes=2))
     assert rows(db, chat)[0].status == "sent"
+
+
+def test_first_report_is_first_for_its_own_client_and_by_week(db, full):
+    other = make_client(db, 2)
+    for client, week in ((other, W_1), (full, W0 + timedelta(days=7))):  # чужой отчет и более поздняя неделя
+        db.add(WeeklyReportPart(client_id=client, week_start=week, part="header", google=False, status="ok", body={},
+                                rules_version=1, built_at=NOW, late=False))
+    db.commit()
+    built(full)
+    assert parts_of(db, full)["header"].body["first"] is True
+    assert "recalculated" not in [n["code"] for n in parts_of(db, full)["notes"].body["notes"]]
+
+
+def test_second_report_speaks_about_recalculated_numbers(db, full):
+    build(full, W_1, late=True)
+    chat = tick(db, full)
+    built(full)
+    (row,) = rows(db, chat)
+    assert "Числа прошлой недели пересчитаны, данные на 27.12.2026." in row.rich
+    assert parts_of(db, full)["header"].body["first"] is False
+    assert "recalculated" in [n["code"] for n in parts_of(db, full)["notes"].body["notes"]]
+
+
+def limited_chats(tgw, *chats):
+    """Telegram отвечает 429 только этим чатам, остальным принимает."""
+    real, asked = tgw.transport, []
+
+    def transport(path, body, content_type=None):
+        if path.endswith(("sendMessage", "sendRichMessage")):
+            asked.append(json.loads(body)["chat_id"])
+            if asked[-1] in chats:
+                tgw.on(path.rsplit("/", 1)[-1], fail(429, "Too Many Requests", retry_after=1))
+        return real(path, body, content_type)
+
+    tgw.transport = transport
+    return asked
+
+
+def test_429_of_one_chat_does_not_hold_the_others(db, full, tgw):
+    for i in range(3):
+        tick(db, full, 1001 + i)
+    built(full)
+    asked = limited_chats(tgw, 1001)
+    c = run(tgw)
+    assert sorted(asked) == [1001, 1002, 1003] and (c["rpt_sent"], c["rpt_retry_rate_limited"]) == (2, 1)
+    assert sorted(r.status for r in rows(db)) == ["pending", "sent", "sent"]
+
+
+def test_lost_connection_stops_the_run_at_once(db, full, tgw):
+    for i in range(3):
+        tick(db, full, 1001 + i)
+    built(full)
+    real, asked = tgw.transport, []
+
+    def transport(path, body, content_type=None):
+        if path.endswith(("sendMessage", "sendRichMessage")):
+            asked.append(path)
+            raise tp.NotSent("OSError")
+        return real(path, body, content_type)
+
+    tgw.transport = transport
+    assert run(tgw)["rpt_sent"] == 0 and len(asked) == 1  # пропуск одного чата только для 429
+
+
+def test_second_429_is_a_common_limit_and_these_chats_go_last_next_time(db, full, tgw):
+    for i in range(4):
+        tick(db, full, 1001 + i)
+    built(full)
+    db.execute(text("UPDATE notify_report_message m SET created_at = m.created_at + (c.tg_chat_id - 1001) * "
+                    "interval '1 second' FROM notify_chat c WHERE c.id = m.chat_id"))
+    db.commit()
+    asked = limited_chats(tgw, 1001, 1002)
+    assert run(tgw)["rpt_sent"] == 0 and asked == [1001, 1002]  # второй отказ останавливает прогон
+    asked.clear()
+    assert run(tgw, H10 + timedelta(minutes=5))["rpt_sent"] == 2 and asked == [1003, 1004, 1001, 1002]
 
 
 def test_short_connection_failure_does_not_lose_the_report(db, tgw, queued):

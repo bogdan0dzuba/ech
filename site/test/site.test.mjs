@@ -153,7 +153,10 @@ test('тексты не обещают лишнего: выключенная п
   const on = read(build({ AUDIT_API: 'https://api.echo-ai.tech' }).out, 'index.html');
   assert.ok(/Проверить сайт бесплатно/.test(on) && /5-10 секунд/.test(on) && !/Заказать бесплатный аудит/.test(on));
   // площадки по оферте, п. 2.1: сайт, Telegram и ВКонтакте, остальное по договоренности
-  assert.ok(!/VC\.ru|Одноклассники|\bMAX\b/.test(h));
+  assert.ok(!/VC\.ru|Одноклассники|\bMAX\b|Threads/.test(h));
+  // блок об откликах: пример подписан, оговорка о малых данных на месте, без превосходных степеней
+  const fb = h.slice(h.indexOf('id="otkliki"'), h.indexOf('id="kak-rabotaet"'));
+  assert.ok(/тексты и выводы условные/.test(fb) && /Пока данных мало/.test(fb) && !/сам(ый|ая|ое) |лучш|гарант/i.test(fb));
   assert.ok(!/(konkurent|spravochnik|otzyvy|forum|dzen|vc)[\w-]*\.ru/.test(h));
   assert.match(read(out, 'kejs/lida/index.html'), /большинство статей в поиск еще не попало/);
 });

@@ -50,7 +50,6 @@ const ICON = {
   flow: '<path d="M3 7h4c6 0 6 10 12 10h2M3 17h4c2.5 0 3.7-1.8 4.8-4M21 7h-2c-2.4 0-3.6 1.4-4.6 3.2"/><path d="M18 4l3 3-3 3"/>',
   robot: '<circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.5l2.3 2.3 4.7-5"/>',
   write: '<path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 6l3 3"/>',
-  channel: '<path d="M21 4L3 11l6 2 2 6 3-4 4 3z"/><path d="M9 13l12-9"/>',
   check: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12.5l2.3 2.3 4.7-5"/>',
 };
 const icon = (name) => raw(`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`);
@@ -163,14 +162,6 @@ const CONTENT = [
 <p class="mock-cap">Пример экрана, текст условный</p></div>`,
   },
   {
-    id: 'kanaly', icon: 'channel', title: 'Анонсы в каналы',
-    text: 'После выхода статьи анонс со ссылкой сам уходит в ваш Telegram-канал и сообщество ВКонтакте. Другие площадки по договоренности.',
-    screen: html`<div class="mock mock-doc"><span class="ready">Вышла на сайте</span>
-<div class="tg"><p class="tg-h">Telegram · канал компании</p><p>Сколько воздуха нужно складу на 1 200 м³? Собрали таблицу кратности и пример расчета, чтобы прикинуть мощность до звонка инженеру.</p><p class="tg-l">ваш-сайт.ru/blog/vozduhoobmen-sklad</p></div>
-<ul class="chans"><li><b>Telegram</b><em class="st st-ok">автоматически</em></li><li><b>ВКонтакте</b><em class="st st-ok">автоматически</em></li><li><b>Другие площадки</b><em class="st">по договоренности</em></li></ul>
-<p class="mock-cap">Пример экрана, текст условный</p></div>`,
-  },
-  {
     id: 'plan', icon: 'check', title: 'План и согласование',
     text: 'Число статей в месяц задает ваш тариф. Вышло меньше: остаток переносится на следующий месяц. По действующему тарифу статьи выходят сами, до выхода любую можно вернуть на правки или отклонить.',
     screen: html`<div class="mock"><div class="mock-h"><b>Декабрь</b><span>12 из 20 по тарифу</span></div><div class="pbar"><i style="--w:60%"></i></div>
@@ -182,6 +173,34 @@ const CONTENT = [
 </ul><p class="mock-cap">Пример экрана, данные условные</p></div>`,
   },
 ];
+
+// Посты под каждую соцсеть и недельный цикл на откликах (docs/SOCIAL-POSTS.md, разделы 1-3 и 8). Обещаем только то, что делает код:
+// форматы сравниваются по переходам, а при малом их числе по просмотрам (post_results.py); отклик статей меняет очередность тем
+// (article_review.topic_feedback). Названы только площадки, куда посты уходят сами. Слов «лучший движок» и обещаний роста нет.
+function feedbackBlock() {
+  return html`<div class="fb">
+<div class="fb-copy"><p class="eyebrow eyebrow-2">Соцсети и отклик</p><h2>Не просто публикуем: учимся на откликах</h2>
+<p class="lead">Движок Echo AI пишет под каждую соцсеть свой пост, раз в неделю смотрит, что сработало, и по этому выбирает, что писать дальше.</p>
+<ul class="cross-list">
+<li><b>Свой формат для каждой соцсети</b><span>В Telegram пишем как в канал новостей и полезных советов, без призывов купить. Во ВКонтакте другая мысль той же статьи и другой формат.</span></li>
+<li><b>Каждую неделю учитываем отклик</b><span>Сравниваем форматы по переходам на сайт и просмотрам: удачный берем чаще, слабый реже. Отклик на статьи учитываем в выборе следующих тем.</span></li>
+<li><b>Полный текст читают на вашем сайте</b><span>Подписчики узнают о новой статье там, где привыкли вас читать. Ссылка ведет на ваш сайт, все подробности там.</span></li>
+</ul>
+<p class="small faint">Вывод делаем, когда постов набралось достаточно. Пока данных мало, форматы чередуем поровну.</p></div>
+<div class="fb-art"><div class="glow" aria-hidden="true"></div><div class="mock"><div class="mock-h"><b>Одна статья, два разных поста</b></div>
+<div class="fb-posts">
+<div class="tg"><p class="tg-h">Telegram · вопрос и ответ</p><p><b>Сколько воздуха нужно складу?</b></p><p>Объем помещения умножьте на кратность воздухообмена. Склад 1 200 м³ при кратности 1: это 1 200 м³ воздуха в час.</p><p class="tg-l">Таблица кратности для складов</p></div>
+<div class="tg fb-vk"><p class="tg-h">ВКонтакте · разбор ошибки</p><p>Вентиляцию склада считают по площади, а нужно по объему. При потолке 8 метров воздуха вдвое больше, чем при 4.</p><p class="tg-l">Пример расчета: ваш-сайт.ru/blog</p></div>
+</div>
+<div class="fb-week"><p class="fb-week-h">Что решили по откликам на этой неделе</p>
+<ul class="ml">
+<li><span>Вопрос и ответ</span><em class="st st-ok">берем чаще</em></li>
+<li><span>Чек-лист</span><em class="st">как раньше</em></li>
+<li><span>Разбор ошибки</span><em class="st st-wait">берем реже</em></li>
+</ul></div>
+<p class="mock-cap">Пример, тексты и выводы условные</p></div></div>
+</div>`;
+}
 
 const ROLES = [
   {
@@ -288,6 +307,10 @@ ${crossBlock()}
 <div class="sec-intro"><p class="eyebrow eyebrow-2">Контент</p><h2>Знайте, что делать дальше</h2><p class="lead">Статьи по спросу и анонсы в каналы по плану месяца, лишние темы можно убрать. Каждая публикация привязана к плану и замеру.</p></div>
 ${featureSwitch('kontent', 'Возможности контента', CONTENT, { reverse: true })}
 <div class="chan-strip"><p>Куда уходят статьи и анонсы. Автоматически: сайт, блог на поддомене, Telegram и ВКонтакте. Другие площадки по договоренности</p><ul><li>Ваш сайт</li><li>Блог на поддомене</li><li>Telegram</li><li>ВКонтакте</li><li>Другие площадки</li></ul></div>
+</div></section>
+
+<section id="otkliki" class="sec"><div class="wrap">
+${feedbackBlock()}
 </div></section>
 
 <section id="kak-rabotaet" class="sec sec-how"><div class="wrap">

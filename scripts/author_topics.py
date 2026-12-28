@@ -74,7 +74,7 @@ def topic_messages(brief: str, pages_tsv: str, have_titles: list, have_queries: 
 - Одна тема на одно намерение. Не повторяй страницы сайта, написанные статьи и занятые запросы, в том числе другой словоформой, городом, «цена», «стоимость», «купить», «как выбрать в этом году».
 - Темы порции не похожи друг на друга: у каждой свои значимые слова в запросе.
 - Медицина, право, финансы, безопасность людей: только если в брифе есть строка «Специалист: <роль>».
-- Без обещаний позиций, трафика и результата, без личных имен, телефонов и адресов, без чисел спроса (они тебе неизвестны), без буквы е с двумя точками, без кавычек и угловых скобок внутри значений.
+- Без обещаний позиций, трафика и результата, без личных имен, телефонов и адресов, без чисел спроса (они тебе неизвестны), без буквы е с двумя точками, без угловых скобок и кавычек внутри значений, кроме «» у слов брифа в asset.
 - Мало фактов в брифе: дай меньше тем, а не общие темы сверх предела.
 
 Поля темы, все строки в одну строку:
@@ -194,16 +194,16 @@ def build_set(text: str, brief_bytes: bytes, generator: str, *, pages_tsv: str =
     return _envelope(valued(kept, brief), hashlib.sha256(brief_bytes).hexdigest(), generator)
 
 
-def valued(topics: list, brief: str | None = None) -> list:
-    """Темы с источником ценности (topic_value). Без брифа: источники уже сверены, остаются пределы на весь набор."""
+def valued(topics: list, brief: str) -> list:
+    """Темы с источником ценности (topic_value): пределы считаются на все темы сразу."""
     bad = {i for i, _ in tv.problems([t["asset"] for t in topics], brief)}
     return [t for i, t in enumerate(topics) if i not in bad]
 
 
 def merge_sets(sets: list, *, pages_tsv: str = "", have_titles: list = (), have_queries: list = (),
-               limit: int = st.MAX_TOPICS) -> dict:
+               limit: int = st.MAX_TOPICS, brief: str) -> dict:
     """Один набор из порций: порядок сохраняется, повторы и близкие темы между порциями отсеиваются, не больше limit тем.
-    Порции по разным брифам не объединяются."""
+    Порции по разным брифам не объединяются. brief: в разных порциях бывают куски одного его предложения."""
     if not sets:
         raise TopicsError("нет порций")
     if len({s["brief_sha"] for s in sets}) != 1:
@@ -211,4 +211,4 @@ def merge_sets(sets: list, *, pages_tsv: str = "", have_titles: list = (), have_
     if not 1 <= limit <= st.MAX_TOPICS:
         raise ValueError(f"limit от 1 до {st.MAX_TOPICS}")
     kept, _ = filter_topics([t for s in sets for t in s["topics"]], pages_tsv, have_titles, have_queries)
-    return _envelope(valued(kept)[:limit], sets[0]["brief_sha"], sets[0]["generator"])
+    return _envelope(valued(kept, brief)[:limit], sets[0]["brief_sha"], sets[0]["generator"])

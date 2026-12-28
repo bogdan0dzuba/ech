@@ -76,15 +76,15 @@ def facts(brief: str) -> list:
     return [norm(s) for s, number in parts if not LIMIT.match(s) and (not number or re.search(r"\b\d", s))]
 
 
-def problems(assets: list, brief: str | None) -> list:
-    """[(номер темы с нуля, текст)]: темы, которые в новый набор не берем. brief None: бриф уже сверен, считаем только пределы."""
-    known = facts(brief) if brief is not None else []
+def problems(assets: list, brief: str) -> list:
+    """[(номер темы с нуля, текст)]: темы, которые в новый набор не берем."""
+    known = facts(brief)
     bad, used, general = [], [], 0
     for i, asset in enumerate(assets):
         kind, quote, rest = split(asset)
         key = norm(quote)
         # целые слова: «1 500 руб» не подтверждается строкой «11 500 руб»
-        lines = {n for n, x in enumerate(known) if f" {key} " in f" {x} "} if brief is not None else set()
+        lines = {n for n, x in enumerate(known) if f" {key} " in f" {x} "}
         if kind is None:
             why = "источник ценности не назван: " + FORM
         elif len(rest) < REST_MIN:
@@ -94,18 +94,18 @@ def problems(assets: list, brief: str | None) -> list:
             why = general > GENERAL_MAX and "общих тем больше %d: нужны сведения компании, а не еще один шаблон" % GENERAL_MAX
         elif len(key.split()) < MIN_WORDS:
             why = "нет слов брифа в кавычках «» (не меньше %d слов подряд)" % MIN_WORDS
-        elif brief is not None and not lines:
+        elif not lines:
             why = ("слов в кавычках нет в разделах брифа %s; из разделов %s годятся только строки с числом"
                    % (", ".join("«%s»" % x for x in FACTS), ", ".join("«%s»" % x for x in NUMBERS_ONLY)))
         elif kind == "Свой расчет" and not re.search(r"\b\d", key):
             why = "расчету нужно число компании в словах брифа"
         elif kind == "Разбор случая" and not DONE.search(key):
             why = "в словах брифа не сказано, что сделали: это «Данные компании», а не случай"
-        elif sum(bool(lines & seen) or key in x or x in key for x, seen in used) >= QUOTE_TOPICS:
+        elif sum(bool(lines & seen) for seen in used) >= QUOTE_TOPICS:
             why = "на одно и то же предложение брифа больше %d тем" % QUOTE_TOPICS
         else:
             why = None
-            used.append((key, lines))
+            used.append(lines)
         if why:
             bad.append((i, why))
     return bad

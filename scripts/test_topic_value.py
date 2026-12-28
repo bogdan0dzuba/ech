@@ -90,6 +90,7 @@ class TopicValue(unittest.TestCase):
                 ("Расчёт замера занимает — два дня!", "расчет замера занимает - два дня", True),
                 ("Поставили «Бриз» с фильтром.", "поставили «Бриз» с фильтром", True),
                 ("Работаем в г. Казани с 2011 года.", "работаем в г. Казани с 2011 года", True),
+                ("Склад на ул. Лесной работает с 2011 года.", "склад на ул. Лесной работает", True),
                 ("| Услуга | Цена |", "| Услуга | Цена |", False)):
             asset = "Данные компании: «%s»; что из этого следует" % quote
             for brief in (self.facts(line), self.facts(line).replace("\n", "\r\n")):
@@ -110,6 +111,7 @@ class TopicValue(unittest.TestCase):
 
     def test_limits(self):
         general = ["Общая тема: чек-лист номер %d для кухни" % i for i in range(tv.GENERAL_MAX + 1)]
+        self.assertEqual((tv.GENERAL_MAX, tv.QUOTE_TOPICS), (5, 3))  # числа названы в CONTENT-QUALITY.md и решении
         self.assertEqual(self.why(*general[:-1]), [])
         self.assertEqual([i for i, _ in self.why(*general)], [tv.GENERAL_MAX])
         # кусок тех же слов это те же слова
@@ -119,9 +121,6 @@ class TopicValue(unittest.TestCase):
         # разные куски одного предложения это одно сведение
         parts = ("перенесли кухню в", "комнату без вытяжки", "без вытяжки поставили", "бриз с фильтром")
         self.assertEqual([i for i, _ in self.why(*("Данные компании: «%s»; что проверить на месте" % x for x in parts))], [3])
-        # после сверки с брифом пределы считаются и без него
-        self.assertEqual([i for i, _ in self.why(*general, *same, DATA, brief=None)],
-                         [tv.GENERAL_MAX, len(general) + tv.QUOTE_TOPICS])
 
     def test_empty_brief_leaves_only_general(self):
         self.assertEqual([i for i, _ in self.why(DATA, CALC, CASE, GENERAL, brief="## Компания\n\nКухни\n")], [0, 1, 2])
@@ -141,6 +140,9 @@ class TopicValue(unittest.TestCase):
                 (DATA, "На замер уходит два рабочих дня.", False),
                 (DATA, "Подготовьте стену и проверьте розетки.", True),
                 ("Данные компании: «в 2019 300 заказов на кухни»; чему научились", "За 2019 год 300 заказов на кухни.", False),
+                ("Данные компании: «мастер собрал кухню ночью соседям»; как договорились", "Мастер и кухня.", True),  # 2 из 5
+                ("Данные компании: «мастер собрал кухню ночью соседям»; как договорились", "Мастер собрал кухню.", False),
+                ("Данные компании: «1500 рейсов доставки кухонь, 2019, 300»; чему научились", "Числа 1500, 300 и 2019.", True),
                 (GENERAL, "Подготовьте стену.", False),
                 ("таблица размеров модулей", "Подготовьте стену.", False)):
             self.assertEqual(tv.missing(asset, text, words), gone, text)

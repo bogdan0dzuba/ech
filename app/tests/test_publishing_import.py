@@ -1688,3 +1688,35 @@ def test_post_cover_is_stored_replaced_and_a_wrong_one_does_not_stop_the_post(db
     write_variant(p, format="chek", cover="new-scene", cover_text="Что пропустили?")
     run_import(tmp_path)
     assert (_posts(db)["tg"].cover, _posts(db)["tg"].format) == (None, "chek")
+
+
+def test_cover_unknown_to_the_old_release_is_added_without_a_new_approval(db, cid, tmp_path):
+    """Файл поста прежний, а поля дописал новый релиз сервера: согласован тот же файл, вышедший пост не трогаем."""
+    p = write(tmp_path)
+    write_variant(p, format="chek", cover="truck", cover_text="Куда | дели?")
+    run_import(tmp_path)
+    post = _posts(db)["tg"]
+    post.format, post.cover, post.approved_sha256 = None, None, post.content_sha256
+    db.commit()
+    assert run_import(tmp_path)[0].status == "unchanged"
+    db.expire_all()
+    post = _posts(db)["tg"]
+    assert (post.format, post.cover, post.approved_sha256) == ("chek", "truck: Куда | дели?", post.content_sha256)
+    post.cover = None
+    db.scalar(select(Publication).where(Publication.channel == "tg")).status = "published"
+    db.commit()
+    assert run_import(tmp_path)[0].status == "unchanged"
+    db.expire_all()
+    assert _posts(db)["tg"].cover is None
+
+
+def test_cover_replaces_the_one_of_the_server_made_announcement(db, cid, tmp_path):
+    p = write(tmp_path)
+    write_variant(p)
+    run_import(tmp_path)
+    _posts(db)["tg"].origin = "auto"
+    db.commit()
+    write_variant(p, format="chek", cover="truck", cover_text="Куда | дели?")
+    run_import(tmp_path)
+    db.expire_all()
+    assert (_posts(db)["tg"].origin, _posts(db)["tg"].cover) == ("import", "truck: Куда | дели?")

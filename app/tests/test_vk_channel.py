@@ -133,6 +133,42 @@ def test_other_answers_are_not_repeated_without_the_card(code):
     assert len(calls) == 1
 
 
+def test_error_with_a_post_in_the_same_answer_is_not_repeated():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, json={"error": {"error_code": 100}, "response": {"post_id": 42}})
+
+    vk = channel(handler)
+    try:
+        with pytest.raises(Unknown):
+            vk.publish(outgoing())
+    finally:
+        vk.close()
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(("spent", "limits"), [(30, [90.0, 60.0]), (89.5, [90.0])])
+def test_repeat_without_the_card_has_only_the_rest_of_the_deadline(monkeypatch, spent, limits):
+    clock, seen = [100.0], []
+    vk = channel(lambda _: None)
+    monkeypatch.setattr("echo_api.publishing.vk_channel.time.monotonic", lambda: clock[0])
+
+    def send(data, deadline):
+        seen.append(deadline)
+        clock[0] += spent
+        return httpx.Response(200, json={"error": {"error_code": 100}})
+
+    monkeypatch.setattr(vk, "_send", send)
+    try:
+        with pytest.raises(Rejected):
+            vk.publish(outgoing())
+    finally:
+        vk.close()
+    assert seen == limits
+
+
 def test_timeout_is_unknown_and_never_retried():
     calls = []
 

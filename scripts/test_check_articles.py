@@ -588,12 +588,23 @@ class Variants(Base):
         cases = [("lens", "Кому верить?", None), ("cat", "Кому верить?", "cover-spec"), ("lens", "", "cover-spec"),
                  ("lens", "один два три четыре пять шесть", "cover-spec"), ("lens", "Шок | для директора", "cover-words"),
                  ("lens", "Первое место гарантируем", "cover-words"), ("lens", "Закажите сегодня", "cover-words"),
+                 ("lens", "Наша компания проверит", "cover-words"),
+                 ("lens", "Правда, которую скрывают", "cover-words"), ("lens", "Шоколад или секретер?", None),
                  ("lens", "Экономия 777 часов", "cover-number"), ("lens", " ".join(hook.split()[:3]).strip(":,."), "cover-title")]
         for scene, text, code in cases:
             f = self.cover(scene, text)
             self.assertEqual([x for x in codes(f) if x.startswith("cover")], [code] if code else [], text)
             if code is None:
                 self.assertIn("cover-promise", codes(f, "review"))
+
+    def test_cover_forbidden_by_the_brief_and_doubtful_words(self):
+        self.r.client("acme", BAN_BRIEF)
+        self.r.art(meta=card(channels="site, tg"))
+        self.assertIn("cover-words", codes(self.cover("lens", "Гарантия навсегда?")))
+        self.assertIn("cover-words", codes(self.cover("lens", "Аудит за 500 рублей")))
+        self.assertIn("cover-maybe", codes(self.cover("lens", "Бесплатно или дешевле?"), "review"))
+        self.assertIn("cover-maybe", codes(self.cover("lens", "Acme или сами?"), "review"))
+        self.assertNotIn("cover-maybe", codes(self.cover("lens", "Кому верить?"), "review"))
 
     def test_cover_only_for_telegram_and_missing_one_is_shown(self):
         self.variant()
@@ -606,7 +617,7 @@ class Variants(Base):
         self.cover("lens", "Кому верить?")
         for scene, seen in [("lens", True), ("truck", False)]:
             f = [x for x in self.cover(scene, "Что проверить?", article="02-seo-audit") if x.code == "cover-repeat"]
-            self.assertEqual(bool(f), seen, scene)
+            self.assertEqual([Path(x.file).name for x in f], ["02-seo-audit.tg.md"] if seen else [], scene)  # первый не повтор
 
     def test_price_buy_call_hashtags_numbers(self):
         self.variant(VARIANT_TG + "\nЦена 7 500 руб. Закажите сейчас. Купить можно. Выросло на 99%. #a #b #c #d\n")

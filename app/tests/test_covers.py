@@ -18,7 +18,7 @@ def picture(cover, key="kak-vybrat"):
 def test_every_scene_is_drawn_in_every_palette(scene, monkeypatch):
     """Размер один и тот же, предмет виден: на картинке его главный цвет, а не только фон и слова."""
     for i, palette in enumerate(sorted(BOOK["palettes"])):
-        monkeypatch.setattr(covers, "look", lambda key: (palette, i % 2 == 0, i % 3))
+        monkeypatch.setattr(covers, "look", lambda key, look=(palette, i % 2 == 0, i % 3): look)
         img = picture(scene + ": Кому верить?")
         assert (img.size, img.format, img.mode) == ((1280, 720), "PNG", "RGB")
         seen = {c for n, c in img.getcolors(1 << 20) if n > 1500}

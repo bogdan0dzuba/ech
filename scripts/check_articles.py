@@ -1706,6 +1706,10 @@ def check_cover(doc: Doc, c: Client, plain: str, out: list):
     bad += [phrase for phrase in c.forbidden if phrase_in(_stem_line(said), phrase)]
     if money_values(said) or any(bad):
         add("error", "cover-words", f"на обложке приманка, реклама, цена или обещание: «{next(filter(None, bad), said)}»")
+    promo = promo_module()
+    maybe, brand = promo.MAYBE.search(said), promo.brand_of(brief_domain(c.brief) or "")
+    if maybe or (brand is not None and brand.search(said)):
+        add("review", "cover-maybe", f"«{maybe.group(0) if maybe else said}» на обложке: проверить, что это не реклама и не имя компании")
     if extra := numbers_in(said) - numbers_in(plain):
         add("error", "cover-number", f"числа {', '.join(map(str, sorted(extra)))} с обложки нет в посте")
     mine = set(word_stems(covers.words(norm_text(said)))) - _SERVICE_STEMS

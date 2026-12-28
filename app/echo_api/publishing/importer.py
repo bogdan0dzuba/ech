@@ -64,6 +64,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
@@ -199,7 +200,8 @@ def parse_variant(path: Path, client_root: Path, article_stem: str, channel: str
     kind = meta.get("format", "").strip()
     try:
         cover = covers.read(meta)
-    except covers.CoverError:  # предмета еще нет на сервере: пост дороже картинки, об ошибке автору сказал check_articles
+    except covers.CoverError as e:  # предмета еще нет в этом релизе: пост дороже картинки, следующий релиз ее допишет
+        print("импорт: %s: пост без обложки: %s" % (path.name, e), file=sys.stderr)
         cover = None
     return ImportedVariant(channel=channel, body=body, content_sha256=hashlib.sha256(raw).hexdigest(),
                            format=kind if kind in POST_FORMATS else None, cover=cover)

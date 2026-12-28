@@ -188,7 +188,7 @@ class ChannelAdapter(Protocol):
         """Пустая строка: можно брать строки. Иначе причина (флаг остановки Тильды): строки клиента не берутся."""
 
     def publish(self, item: Outgoing) -> Published:
-        """Один вызов площадки не дольше 2 минут. NotSent -> pending, Rejected -> failed, Unknown -> unknown."""
+        """Попытка не дольше 3 минут, вместе с повтором без картинки. NotSent -> pending, Rejected -> failed, Unknown -> unknown."""
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         """Только из unknown и не раньше RECONCILE_MIN_DELAY после начала попытки. ReconcileError оставляет unknown."""

@@ -414,6 +414,9 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
         elif article_changed and var.approved_sha256 is not None and not started:
             # факты варианта взяты из статьи: новый текст статьи снимает согласование вариантов (14.6)
             var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
+        if not started and (var.format, var.cover) != (new.format, new.cover):
+            # файл прежний, а прежний релиз сервера этих полей или предмета не знал: согласовали этот же файл
+            var.format, var.cover, var.updated_at = new.format, new.cover, now
     for channel, new in wanted.items():
         if channel in current:
             continue

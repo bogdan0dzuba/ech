@@ -23,7 +23,9 @@ MAX_WORDS, MAX_TEXT = 5, 60
 TEXT_BOX, MAX_LINES = (580, 560), 5
 FONT_MAX, FONT_MIN = 112, 60  # мельче на телефоне в ленте не прочесть
 _BAD = re.compile(r"[^0-9A-Za-zА-Яа-я ,.:?!%«»()+-]")
-_BAIT = re.compile(r"(?i)\b(?:шок\w*|сенсаци\w*|срочно|невероятн\w*|скандал\w*|не поверите|вся правда|никто не (?:знает|скажет|говорит)|секрет\w*)")
+_BAIT = re.compile(r"(?i)\b(?:шок(?:а|е|у|ом|иру\w*|ирова\w*)?|сенсаци\w*|срочно|невероятн\w*|скандал\w*"
+                   r"|не повери(?:те|шь)|вся правда|правд\w+,? котор\w+|скрывают"
+                   r"|никто не (?:знает|скажет|расскажет|говорит)|секрет(?:а|е|у|ы|ов|ом|ам|ами|ах)?)\b")
 _TOKEN = re.compile(r"[MLCZ]|-?\d+(?:\.\d+)?")
 
 
@@ -68,6 +70,11 @@ def read(meta: dict) -> str | None:
     return scene + ": " + " | ".join(parts)
 
 
+def shown(cover: str | None) -> str | None:
+    """Слова обложки одной строкой, как их прочтет человек: для карточки статьи в кабинете."""
+    return cover.partition(": ")[2].replace("| ", "") if cover else None
+
+
 def bait(text: str) -> str:
     """Слово-приманка на обложке или пустая строка: такие обещания Дзен показывает только подписчикам."""
     found = _BAIT.search(text)
@@ -107,8 +114,9 @@ def _mul(m, n):
     return (a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f)
 
 
-def _transform(text: str):
-    m = (1, 0, 0, 1, 0, 0)
+def _transform(text: str) -> tuple[float, ...]:
+    step: tuple[float, ...]
+    m: tuple[float, ...] = (1, 0, 0, 1, 0, 0)
     for name, args in re.findall(r"(\w+)\(([^)]*)\)", text or ""):
         v = [float(x) for x in args.split()]
         if name == "translate":
@@ -145,7 +153,9 @@ def _outline(el) -> list[tuple[list, bool]]:
                  + _arc(x + r, y + h - r, r, 90, 180) + _arc(x + r, y + r, r, 180, 270), True)]
     if el.tag != "path":
         raise ValueError("фигура " + el.tag)
-    out, points, tokens, i, cmd = [], [], _TOKEN.findall(el.get("d", "")), 0, ""
+    out: list[tuple[list, bool]] = []
+    points: list[tuple[float, float]] = []
+    tokens, i, cmd = _TOKEN.findall(el.get("d", "")), 0, ""
     while i < len(tokens):
         if tokens[i].isalpha():
             cmd, i = tokens[i], i + 1

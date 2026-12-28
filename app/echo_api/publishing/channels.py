@@ -340,7 +340,7 @@ class TelegramChannel:
         return cover.data, cover.name, cover.mime
 
     def _send(self, item, plain, entities, preview):
-        """Один пост: с обложкой, а при отказе принять картинку (400, 413: поста точно нет) тем же текстом без нее.
+        """Один пост: с обложкой, а при отказе принять картинку (400, 404, 413: поста точно нет) тем же текстом без нее.
         Неясный исход второй отправки не дает: пост мог выйти."""
         tp = self._tp
         cover = self._cover(item)
@@ -349,7 +349,7 @@ class TelegramChannel:
                 reply = self._api.send_photo(self._chat, *cover, plain, entities)
             else:  # подпись к фото короче, поэтому картинка внутри оформленного сообщения (Bot API 10.2)
                 reply = self._api.send_rich(self._chat, tp.rich_post(plain, entities), photo=cover)
-            if reply.kind != tp.REJECTED or reply.code not in (400, 413):
+            if reply.kind != tp.REJECTED or reply.code not in (400, 404, 413):
                 return reply
             print("telegram: пост уходит без обложки: %s" % tp.redact(reply.reason or "")[:200], file=sys.stderr)
         return self._api.send_message(self._chat, plain, entities, preview)

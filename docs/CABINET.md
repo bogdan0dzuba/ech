@@ -2034,8 +2034,9 @@ GA4: текущий день;
   Что делает: раздел «Нейросети», блок «Что отвечают нейросети» (контрольные вопросы, Issue #610, решение 159 предв.;
   только чтение, любой участник клиента;
   режим «поддержка» 403, как `/api/ai-panel`).
-  `results`: `{panel_version (null: вопросы не утверждены), next_planned (около какой даты следующий замер по расписанию `ai_probe_runner.slot_dates`; только если последний замер `live` закрыт не раньше 45 дней назад, иначе null), systems[], questions[]}`;
-  у системы `system`, `kind` (search или model), `model`, `model_version`, `region_applied`, `history[]` (до 12 закрытых замеров `live`, новые сверху: `planned_for`, `measured_on` (день окончания замера по Москве: его показывает экран, замер мог быть создан задним числом), `status`, `panel_version`, `conclusion`, `mention_share` и `link_share` (null без вывода), `note` (`small_sample`, `limit`, `not_done`), `general_total`, `general_answered`, `branded` {total, answered, linked}, `series_break`);
+  `results`: `{panel_version (null: вопросы не утверждены), next_planned (не раньше какой даты следующий замер, `ai_probe_runner.next_day`; только пока замер включен на сервере и в админке, иначе null), systems[], questions[]}`;
+  у системы `system`, `kind` (search или model), `model`, `model_version`, `region_applied`, `history[]` (до 12 закрытых замеров `live`, новые сверху: `planned_for`, `measured_on` (день окончания замера по Москве: его показывает экран, замер мог ждать ключа или службы), `status`, `panel_version`, `conclusion`, `mention_share` и `link_share` (null без вывода), `note` (`small_sample`, `limit`, `not_done`), `general_total`, `general_answered`, `branded` {total, answered, linked}, `series_break`);
+  незавершенный замер (`failed`) прежний замер с ответами не заслоняет: вопросы и ответы остаются от прежнего;
   замер `failed` без единого ответа (не начинался: нет имени модели или списка моделей) в `history` не попадает;
   у вопроса `key`, `kind`, `text`, `answers[]` последнего замера каждой системы по той же версии панели, у которого есть хоть один полный ответ, а если такого нет, просто последнего (`status`, `mentioned` и `linked`: true, false или null = нет данных).
   `results/{key}`: `{key, text, answers[]}` с `text` (null: ответа нет или удален через 400 дней, `purged`), `sources[]`, `planned_for`, `measured_on`, `model`;

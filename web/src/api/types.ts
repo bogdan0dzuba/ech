@@ -1102,6 +1102,71 @@ export interface VkKeyState {
   key_hint: string;
   updated_at: string | null;
 }
+/** Нейросеть в выборе замера. client_kop: цена одного замера одного клиента сверху, копейки. */
+export interface AiProbeSystem {
+  system: string;
+  title: string;
+  /** search: ответ с поиском и ссылками; model: только знания модели. */
+  kind: "search" | "model";
+  key: "ok" | "failed" | "missing";
+  /** Что вписать в «Ключи ИИ»: адрес API и поле «Модель». */
+  key_url: string;
+  key_model: string;
+  chosen: boolean;
+  client_kop: number;
+}
+export interface AiProbeClient {
+  id: string;
+  name: string;
+  site: string;
+  approved: boolean;
+  draft: boolean;
+  last_done: string | null;
+}
+/** GET /api/admin/ai-probe: платный замер нейросетей (Issue #662). Деньги в копейках. */
+export interface AiProbeState {
+  /** Режим сервера: платный замер возможен только при live. */
+  server_on: boolean;
+  /** Суперадмин включил замер. */
+  launched: boolean;
+  per_month: 1 | 2;
+  budget_short: boolean;
+  /** Клиентов с утвержденными вопросами: на них считается сумма месяца. */
+  clients: number;
+  client_cap_kop: number;
+  limit_kop: number;
+  spent_kop: number;
+  systems: AiProbeSystem[];
+  client_list: AiProbeClient[];
+}
+export interface AiProbeLaunch {
+  systems: string[];
+  per_month: 1 | 2;
+  /** Сумма с экрана: сервер включит замер, только если она равна его расчету. */
+  month_kop: number;
+}
+export interface AiPanelIssue {
+  code: string;
+  key: string | null;
+  keys: string[];
+  value: string | null;
+}
+/** Список вопросов клиента к нейросетям в админке. */
+export interface AiPanelDraft {
+  version: number;
+  questions: { key: string; kind: "general" | "branded"; text: string }[];
+  brands: string[];
+  domains: string[];
+  competitors: { label: string; names: string[]; domains: string[] }[];
+  /** Мешает утвердить. */
+  problems: AiPanelIssue[];
+  /** Замечания, утвердить можно. */
+  warnings: AiPanelIssue[];
+}
+export interface AiPanelAdmin {
+  approved: AiPanelDraft | null;
+  draft: AiPanelDraft | null;
+}
 /** Приложение Echo AI в Meta для Threads: секрет сервер не отдает. */
 export interface ThreadsAppState {
   configured: boolean;
@@ -3413,7 +3478,7 @@ export interface PageWatch {
 export type AiRunNote = "small_sample" | "not_done" | "limit";
 export interface AiRunRow {
   planned_for: string;
-  /** Дата замера для показа: день фактического окончания по Москве (замер мог быть создан задним числом). */
+  /** Дата замера для показа: день фактического окончания по Москве (замер мог ждать ключа или службы). */
   measured_on: string;
   status: "done" | "limit" | "failed";
   panel_version: number;
@@ -5006,6 +5071,19 @@ export interface Api {
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;
   removeVkKey(): Promise<VkKeyState>;
+  /** /api/admin/ai-probe: выбор, цена и включение платного замера нейросетей, только super_admin. */
+  getAiProbe(): Promise<AiProbeState>;
+  launchAiProbe(input: AiProbeLaunch): Promise<AiProbeState>;
+  stopAiProbe(): Promise<AiProbeState>;
+  /** /api/admin/clients/{id}/ai-panel: вопросы клиента к нейросетям (раздел «Клиенты»). */
+  getAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  startAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  dropAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  approveAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  setAiPanelQuestion(clientId: string, key: string, text: string): Promise<AiPanelAdmin>;
+  removeAiPanelQuestion(clientId: string, key: string): Promise<AiPanelAdmin>;
+  /** Названия компании; домены и конкуренты уходят прежними: сервер заменяет весь набор. */
+  setAiPanelBrands(clientId: string, brands: string[], keep: Pick<AiPanelDraft, "domains" | "competitors">): Promise<AiPanelAdmin>;
   /** /api/admin/threads-app: смотреть может раздел «Ключи ИИ», менять только super_admin. */
   getThreadsApp(): Promise<ThreadsAppState>;
   setThreadsApp(appId: string, secret: string): Promise<ThreadsAppState>;

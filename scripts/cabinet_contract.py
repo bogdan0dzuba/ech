@@ -33,6 +33,17 @@ KNOWN = {
 }
 
 
+LISTED = re.compile(r"\^\((?:\?:)?([\w-]+(?:\|[\w-]+)*)\)\$")
+
+
+def allowed_values(option):
+    """Перечень сервера: const, enum или pattern вида ^(a|b)$."""
+    if "const" in option:
+        return [option["const"]]
+    listed = LISTED.fullmatch(option.get("pattern", ""))
+    return listed[1].split("|") if listed else option.get("enum")
+
+
 def segments(path):
     return path.strip("/").split("/")
 
@@ -50,7 +61,7 @@ def past_client():
     src = ROOT / "web/src"
     return [str(p.relative_to(ROOT)) for p in sorted(src.rglob("*.ts*"))
             if p != src / "api/client.ts" and ".test." not in p.name
-            and re.search(r"[\"'`]/(api|auth)/|\bfetch\(|XMLHttpRequest|sendBeacon|EventSource|WebSocket", p.read_text(encoding="utf-8"))]
+            and re.search(r"[\"'`}]/(api|auth)/|\bfetch\(|XMLHttpRequest|sendBeacon|EventSource|WebSocket", p.read_text(encoding="utf-8"))]
 
 
 class Contract:
@@ -82,7 +93,7 @@ class Contract:
 
     def fits(self, variant, option, where):
         kind = variant["is"]
-        allowed = [option["const"]] if "const" in option else option.get("enum")
+        allowed = allowed_values(option)
         need = JSON_KINDS.get(option.get("type"))
         if need and need != kind:
             return [f"{where}: кабинет отправляет {kind}, сервер ждет {need}"]
@@ -126,7 +137,7 @@ class Contract:
         for q in sent:
             for v in q["as"] if q["name"] in known else []:
                 tries = [self.in_address(v, o) for o in self.options(known[q["name"]]["schema"]) if o.get("type") != "null"]
-                if v["is"] not in ("null", "any") and tries and all(tries):
+                if tries and all(tries):
                     found.append(f"параметр адреса «{q['name']}»: {tries[0]}")
         return list(dict.fromkeys(found))
 
@@ -134,7 +145,11 @@ class Contract:
     def in_address(variant, option):
         """В адресе все текст: число и да/нет подходят строке, а строка числу только готовым значением."""
         need, only = JSON_KINDS.get(option.get("type")), variant.get("only")
-        allowed = [option["const"]] if "const" in option else option.get("enum")
+        allowed = allowed_values(option)
+        if variant["is"] == "any":
+            return "в кабинете тип any, сверить нечего"
+        if variant["is"] == "null":
+            return "в адресе окажется слово null"
         if allowed is not None:
             if only is None:
                 return f"кабинет отправляет любое значение, сервер принимает только {allowed}"
@@ -160,7 +175,10 @@ class Contract:
         for given, param in zip(segments(call["path"]), segments(template)):
             if param.startswith("{") and "{}" not in given:
                 schema = next(p["schema"] for p in operation["parameters"] if p["in"] == "path" and p["name"] == param[1:-1].split(":")[0])
-                found += self.value([{"is": "string", "only": [given]}], schema, f"адрес, {param}")
+                if any(allowed_values(o) for o in self.options(schema)):
+                    found += self.value([{"is": "string", "only": [given]}], schema, f"адрес, {param}")
+                elif exact == template:
+                    found.append(f"раздела «{given}» на сервере нет: запрос попадет в {template}")
         body = operation.get("requestBody")
         if call.get("file"):
             if not body or "application/json" in body["content"]:
@@ -205,6 +223,8 @@ def main():
     found += [f"{path}: запрос мимо web/src/api/client.ts, сверка его не видит" for path in past_client()]
     print("\n".join(found))
     places = len({c["line"] for c in read["calls"]})
+    if found:
+        print("Что делать: docs/CABINET-CONTRACT.md, раздел «Если сверка упала»")
     print(f"Запросов в кабинете: {places}, с замечаниями: {len({f.split(': ', 1)[0] for f in found})}")
     return 1 if found or not places else 0
 

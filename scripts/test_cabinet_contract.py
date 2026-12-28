@@ -18,6 +18,7 @@ export function query(base: Record<string, string>, period: "28" | "90", scope?:
   if (scope) q.set("scope", scope);
   return q.toString();
 }
+declare function fill(q: URLSearchParams): void;
 declare function ledgerQuery(filters: Record<string, string | undefined>): string;
 const seen = (path: string, expected?: string): string => (expected ? `${path}?expected=${encodeURIComponent(expected)}` : path);
 export function create(origin: string) {
@@ -82,6 +83,13 @@ class ReaderTests(unittest.TestCase):
              "w": [{"is": "string"}]},
             {"id": [{"is": "string"}]}])
 
+    def test_query_from_entries_and_empty(self):
+        got = read('a: (f: { on?: Kind; n?: number | null }) => { const q = new URLSearchParams(); for (const [k, v] of Object.entries(f)) if (v) q.set(k, String(v)); return must("GET", `/api/x?${q}`); },',
+                   'b: (n?: number) => must("GET", `/api/x?${new URLSearchParams({ n: String(n) })}`),')
+        self.assertEqual([c["query"] for c in got["calls"][:-1]], [
+            [{"name": "on", "sure": False, "as": [{"is": "string", "only": ["approve", "reject"]}]}, {"name": "n", "sure": False, "as": [{"is": "number"}]}],
+            [{"name": "n", "sure": True, "as": [{"is": "null"}, {"is": "number"}]}]])
+
     def test_chosen_value_decides_body(self):
         got = read('a: (kind: Kind) => must("POST", `/api/x/${kind}`, kind === "approve" ? { sha: "1" } : undefined),')["calls"][:-1]
         self.assertEqual([(c["path"], c["body"] and list(c["body"][0]["fields"])) for c in got], [("/api/x/approve", ["sha"]), ("/api/x/reject", None)])
@@ -121,6 +129,9 @@ class ReaderTests(unittest.TestCase):
     def test_not_understood_is_reported(self):
         for line in ('a: (id: string, more: string) => must("GET", `/api/x/${id}${more}`),', 'a: (id: string) => must("GET", `/api/x/${id}-old`),',
                      'a: () => origin + "/api/old.zip",', 'a: (s: string) => { const q = new URLSearchParams({ s }); q.delete("s"); return must("GET", `/api/x?${q}`); },',
+                     'a: () => fetch(`${origin}${"/api/x"}`, { method: "POST" }),', 'a: () => must.call(null, "GET", "/api/x"),', 'a: () => (must as (...a: string[]) => unknown)("GET", "/api/x"),',
+                     'a: (s: string) => { const q = new URLSearchParams({ s }); fill(q); return must("GET", `/api/x?${q}`); },',
+                     'a: (s: string) => { const q = new URLSearchParams({ s }); const p = q; p.set("b", "1"); return must("GET", `/api/x?${q}`); },',
                      'a: (row: Row) => { const { id: path } = row; return must("GET", path); },',
                      'a: (path: string) => must("GET", path),', 'a: (m: string) => must(m, "/api/x"),', 'a: () => [1].map(() => must),',
                      'a: (q: Record<string, string>) => must("GET", `/api/x?${new URLSearchParams(q)}`),',
@@ -185,6 +196,12 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(self.body(sent(kind={"is": "any"})), ["тело.kind: в кабинете тип any, сверить нечего"])
         self.assertEqual(self.body([{**sent(kind=kind)[0], "rest": [{"is": "any"}]}]), ["тело: кабинет отправляет поля с любыми именами, у сервера их перечень"])
 
+    def test_listed_by_pattern(self):
+        schema = {"type": "object", "properties": {"dir": {"type": "string", "pattern": "^(asc|desc)$"}, "code": {"type": "string", "pattern": "^[a-z]+$"}}}
+        api = spec(requestBody={"content": {"application/json": {"schema": schema}}})
+        up = {"is": "string", "only": ["up"]}
+        self.assertEqual(self.problems(api, body=sent(dir=up, code=up)), ["тело.dir: значения ['up'] сервер не принимает, только ['asc', 'desc']"])
+
     def test_body_presence(self):
         self.assertEqual(self.body(None), ["сервер ждет тело запроса, а кабинет его не отправляет"])
         self.assertEqual(self.problems(spec(requestBody={**BODY, "required": False})), [])
@@ -202,6 +219,8 @@ class CompareTests(unittest.TestCase):
         api["paths"]["/api/x/{id}"]["post"]["parameters"][0]["schema"] = {"enum": ["pause"], "type": "string"}
         self.assertEqual(self.problems(api, path="/api/x/pause"), [])
         self.assertEqual(self.problems(api, path="/api/x/stop"), ["адрес, {id}: значения ['stop'] сервер не принимает, только ['pause']"])
+        # маршрут /api/x/list убрали: запрос не должен молча лечь на соседний /api/x/{id}
+        self.assertEqual(self.problems(spec(), path="/api/x/list"), ["раздела «list» на сервере нет: запрос попадет в /api/x/{id}"])
 
     def test_query(self):
         def q(name, sure=True, value=None, kind="string"):
@@ -215,13 +234,16 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(self.problems(api, query=[q("kind", value="z")]), ["параметр адреса «kind»: значения ['z'] сервер не принимает, только ['a']"])
         self.assertEqual(self.problems(api, query=[q("kind")]), ["параметр адреса «kind»: кабинет отправляет любое значение, сервер принимает только ['a']"])
         for schema, good, bad in (({"type": "integer"}, "30", "1.5"), ({"type": "number"}, "1.5", "abc"), ({"type": "boolean"}, "true", "yes-please"),
-                                  ({"anyOf": [{"type": "integer"}, {"type": "null"}]}, "7", "x"), ({"const": "on", "type": "string"}, "on", "off")):
+                                  ({"anyOf": [{"type": "integer"}, {"type": "null"}]}, "7", "x"), ({"const": "on", "type": "string"}, "on", "off"),
+                                  ({"type": "string", "pattern": "^(asc|desc)$"}, "asc", "up")):
             api = spec(parameters=[{"name": "n", "in": "query", "required": False, "schema": schema}])
             self.assertEqual(self.problems(api, query=[q("n", value=good)]), [], schema)
             self.assertEqual(len(self.problems(api, query=[q("n", value=bad)])), 1, schema)
             self.assertEqual(len(self.problems(api, query=[q("n")])), 1, schema)
         api = spec(parameters=[{"name": "n", "in": "query", "required": False, "schema": {"type": "string"}}])
         self.assertEqual(self.problems(api, query=[q("n", kind="number")]), [])  # в адресе все текст
+        self.assertEqual(self.problems(api, query=[q("n", kind="any")]), ["параметр адреса «n»: в кабинете тип any, сверить нечего"])
+        self.assertEqual(self.problems(api, query=[q("n", kind="null")]), ["параметр адреса «n»: в адресе окажется слово null"])
 
     def test_known_exception(self):
         known = {("PUT", "/api/x/{}", "такого адреса"): "причина"}
@@ -244,6 +266,12 @@ class CompareTests(unittest.TestCase):
 
     def test_nothing_past_client(self):
         self.assertEqual(cc.past_client(), [])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cc, "ROOT", Path(d)):
+            (Path(d) / "web/src/api").mkdir(parents=True)
+            for name, text in (("a.ts", "`${origin}/api/nope`"), ("b.tsx", 'href="/auth/x"'), ("c.ts", "fetch(url)"), ("d.ts", "разбор /api/x в тексте"),
+                               ("e.test.ts", '"/api/x"'), ("api/client.ts", '"/api/x"')):
+                (Path(d) / "web/src" / name).write_text(text, encoding="utf-8")
+            self.assertEqual(cc.past_client(), ["web/src/a.ts", "web/src/b.tsx", "web/src/c.ts"])
 
 
 if __name__ == "__main__":

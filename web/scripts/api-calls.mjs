@@ -92,9 +92,18 @@ class Reader {
     for (const n of this.nodes) {
       if (n.kind === K.TemplateExpression) calls.push(...this.link(n));
       if (n.kind === K.BinaryExpression && n.operatorToken.kind === K.PlusToken && this.text(n.left) === "origin") unread.push({ line: this.line(n), why: "ссылка на API склеена через +, нужен шаблон" });
-      if (this.isSender(n) && n.parent.expression !== n && n.parent.name !== n) unread.push({ line: this.line(n), why: `${n.text} передан как значение` });
+      const called = n.parent?.kind === K.CallExpression && n.parent.expression === n;
+      if (this.isSender(n) && !called && n.parent.name !== n) unread.push({ line: this.line(n), why: `${n.text} использован не прямым вызовом` });
+      // в сеть ходят только call и raw; сама передача fetchFn новому клиенту запросом не является
+      if (n.kind === K.Identifier && /^fetch(Fn)?$/.test(n.text) && called && !this.senderAround(n) && !this.defaultFetch(n)) unread.push({ line: this.line(n), why: `${n.text} вызван мимо call и raw` });
     }
     return { calls, unread };
+  }
+
+  /** fetchFn = (...a) => fetch(...a): значение параметра по умолчанию, а не запрос. */
+  defaultFetch(node) {
+    for (let n = node.parent; n; n = n.parent) if (n.kind === K.Parameter) return true;
+    return false;
   }
 
   hole(shape) {
@@ -298,14 +307,21 @@ class Reader {
     for (const n of this.inside(scope)) {
       if (n.kind !== K.Identifier || n.text !== d.name.text || n.pos < d.end || this.declared(n) !== d) continue;
       const verb = n.parent.kind === K.PropertyAccessExpression && n.parent.expression === n ? n.parent.name.text : null;
-      if (!verb || verb === "toString" || verb === "size") continue;
+      if (verb === "toString" || verb === "size" || n.parent.kind === K.TemplateSpan || n.parent.kind === K.BinaryExpression) continue;
       const call = n.parent.parent;
-      if (verb !== "set" && verb !== "append") throw new Unread(`параметры адреса меняет ${verb}`);
+      // второе имя или передача в функцию: что она допишет, отсюда не видно
+      if (!verb) throw new Unread(`параметры адреса ${n.text} переданы дальше`);
+      if (verb !== "set" && verb !== "append" || call.kind !== K.CallExpression || call.expression !== n.parent) throw new Unread(`параметры адреса меняет ${verb}`);
       const always = call.parent.kind === K.ExpressionStatement && call.parent.parent === scope;
       const [key, value] = call.arguments;
       // значение это параметр функции, который в этом вызове не передали: такой параметр адреса не уйдет
       if (value?.kind === K.Identifier && env.get(this.declared(value)) && !env.get(this.declared(value)).node) continue;
-      const names = this.entryKeys(key) ?? this.values(key, env).map((v) => v.text);
+      const entries = this.entryKeys(key);
+      if (entries) {
+        pairs.push(...entries);
+        continue;
+      }
+      const names = this.values(key, env).map((v) => v.text);
       if (names.some((k) => HOLE.test(k))) throw new Unread(`имя параметра адреса «${this.text(key)}»`);
       pairs.push(...names.map((k) => this.pair(`${k}${always && names.length === 1 ? "" : MAYBE}`, value, env)));
     }
@@ -314,10 +330,14 @@ class Reader {
 
   /** Имя параметра и вид значения. Один вид на все варианты: перечень остается перечнем, остальное по типу. */
   pair(name, node, env) {
-    const inner = node.kind === K.CallExpression && this.text(node.expression) === "String" ? node.arguments[0] : node;
+    const asText = node.kind === K.CallExpression && this.text(node.expression) === "String";
+    const inner = asText ? node.arguments[0] : node;
+    const type = this.checker.getTypeAtLocation(inner);
+    // String(null) это слово null в адресе
+    if (asText && (type.isUnionType() ? [...type.getTypes()] : [type]).some((t) => t.flags & (T.Null | T.Undefined))) return `${name}=${this.hole([{ is: "null" }, ...this.shape([type], 0).filter((v) => v.is !== "null")])}`;
     const known = (this.attempt(() => this.values(inner, env)) ?? []).map((v) => v.text);
     const shape = known.length && !known.some((t) => HOLE.test(t)) ? [{ is: "string", only: known }]
-      : known.length === 1 ? this.valueShape(known[0]) : this.shape([this.checker.getTypeAtLocation(inner)], 0);
+      : known.length === 1 ? this.valueShape(known[0]) : this.shape([type], 0);
     return `${name}=${this.hole(shape)}`;
   }
 
@@ -355,7 +375,7 @@ class Reader {
     return props.map((p, i) => `${p.name}${p.flags & SymbolFlags.Optional ? MAYBE : ""}=${this.hole(this.shape([types[i]], 0))}`);
   }
 
-  /** for (const [key, value] of Object.entries(x ?? {})): имена это поля типа x. */
+  /** for (const [key, value] of Object.entries(x ?? {})) if (value): имена и виды это поля типа x, пустые не отправляются. */
   entryKeys(key) {
     if (key.kind !== K.Identifier) return null;
     for (let n = key.parent; n; n = n.parent) {
@@ -363,7 +383,10 @@ class Reader {
       if (!/^Object\.entries\(/.test(this.text(n.expression))) return null;
       let from = n.expression.arguments[0];
       if (from.kind === K.BinaryExpression) from = from.left;
-      return this.fieldNames(this.checker.getNonNullableType(this.checker.getTypeAtLocation(from)), from).map((k) => k.split("=")[0].replace(MAYBE, ""));
+      return this.fieldNames(this.checker.getNonNullableType(this.checker.getTypeAtLocation(from)), from).map((k) => {
+        const [name, value] = k.split("=");
+        return `${name.replace(MAYBE, "")}${MAYBE}=${this.hole(this.valueShape(value).filter((v) => v.is !== "null"))}`;
+      });
     }
     return null;
   }

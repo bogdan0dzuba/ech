@@ -175,8 +175,8 @@ def _no_draft(db: Session, cid) -> dict | None:
     return None
 
 
-POSTPONED = ("Готовых статей хватает больше чем на %d дней. Новый план система соберет и согласует сама, когда запас "
-             "сократится." % strategy_next.AHEAD_DAYS)
+POSTPONED = ("Готовых статей хватает больше чем на %d дней. Новый план понадобится, когда запас сократится: система "
+             "соберет и согласует его сама, если в наборе будут новые темы." % strategy_next.AHEAD_DAYS)
 
 
 def _review(db: Session, cid, view: dict, auto: bool, planned: bool, postponed: bool) -> dict:

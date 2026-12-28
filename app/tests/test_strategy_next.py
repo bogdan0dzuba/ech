@@ -417,6 +417,20 @@ def test_changed_brief_with_articles_in_stock_is_not_a_stop(auto, db):
     assert step(db, cid, "plan")["code"] == "postponed" and "сократится" in step(db, cid, "plan")["text"]
     out = work()
     assert not {"strategy", "plan", "handoff"} & set(out["blockers"]) and out["codes"]["plan"] == "postponed"
+    # планы согласует клиент, решает команда или готовая версия ждет ближайшего прохода: это не ожидание запаса
+    svc.set_approval_mode(db, cid, None, False)
+    db.commit()
+    assert (step(db, cid, "plan")["code"], step(db, cid, "plan")["who"]) == ("brief_changed", "client")
+    svc.set_approval_mode(db, cid, None, True)
+    db.commit()
+    with pytest.MonkeyPatch.context() as m:
+        view = svc.review_view
+        m.setattr(svc, "review_view", lambda *a: {**view(*a), "topics": [{"rule_decision": "check", "review": None}]})
+        assert step(db, cid)["code"] == "review_left" and not step(db, cid, "plan")["done"]
+    draft = svc.build(db, cid, None)
+    assert strategy_next.postponed(db, cid) is False
+    db.delete(draft)
+    db.commit()
     # набора по новому брифу нет: это настоящая остановка
     ts = svc.topic_set_of(db, cid, svc.site_of(db, cid))
     new_sha, ts.brief_sha = ts.brief_sha, old_sha
@@ -463,6 +477,20 @@ def test_topic_nobody_writes_does_not_hold_the_next_plan(auto, db, monkeypatch):
     age(15, 15)
     assert tick(db) == 1 and current(db, cid) == ("ok", 2)
     assert set(QUERIES) - set(old) <= set(planned(versions(db, cid)[-1]))
+
+
+def test_update_of_an_old_article_does_not_make_the_plan_a_leftover(auto, db):
+    """Во втором плане есть обновление прежней статьи, а новых статей ни одной: это не остаток плана."""
+    cid, row = auto
+    write(db, cid, planned(row))
+    assert tick(db) == 1
+    second, at = versions(db, cid)[-1], datetime.now(UTC) - timedelta(days=20)
+    assert len(planned(second)) > len(fresh(second)) == 2
+    second.approved_at = at
+    for art in db.scalars(select(Article).where(Article.client_id == cid)):
+        art.created_at = at
+    db.commit()
+    assert strategy_next.stock(db, cid).unwritten == 2
 
 
 def test_first_plan_from_manual_set_needs_no_button(auto, db):

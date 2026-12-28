@@ -516,6 +516,15 @@ def test_duplicate_in_the_set_never_reaches_the_author(web, db, gw, monkeypatch,
     assert {r["primary_query"] for r in gen.rows_of(db, cid, svc.approved_plan(db, cid)["topics"])[0]} == {pair[0], sofa}
     items = web.get("/api/strategy").json()["strategy"]["plan"]["items"]
     assert [i["stage"] for i in items if i["key"] == key] == ["queued"]
+    result = v["strategy"]["result"]  # согласуется тема, а не дубль: с ним и без него хеш плана один
+    alone = {**result, "topics": [c for c in result["topics"] if c["query"] != pair[1]]}
+    assert st.plan_sha(result) == st.plan_sha(alone) == v["strategy"]["plan_sha"]
+    art = make_article(db, db.get(Client, cid), slug=gen.translit(pair[0]))
+    db.commit()
+    items = web.get("/api/strategy").json()["strategy"]["plan"]["items"]
+    assert [i["article_id"] for i in items if i["key"] == key] == [str(art.id)]
+    db.delete(art)
+    db.commit()
     svc.reject(db, cid, None, key, "не нужно")
     db.commit()
     assert handed() == {(sofa, "new")}

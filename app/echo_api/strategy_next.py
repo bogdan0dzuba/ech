@@ -84,8 +84,9 @@ def _leftover(db: Session, client_id, plan: dict, skipped: list) -> bool:
         return False
     at = now()
     last = db.scalar(select(func.max(Article.created_at)).where(Article.client_id == client_id))
-    moved = max(datetime.fromisoformat(plan["approved_at"]), last)
-    return at - moved >= timedelta(days=AHEAD_DAYS) and not page_watch_gate.blocked(db, client_id, at)
+    since = at - timedelta(days=AHEAD_DAYS)
+    quiet = datetime.fromisoformat(plan["approved_at"]) <= since and (last is None or last <= since)
+    return quiet and not page_watch_gate.blocked(db, client_id, at)
 
 
 def stock(db: Session, client_id) -> Stock:

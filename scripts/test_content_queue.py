@@ -740,9 +740,10 @@ class Queue(Base):
         self.assertEqual(self.one(self.run_queue())["skip_topics"], ["kuhnya-razmery"])
 
     def only_hard(self, *sets):
-        """В плане осталась одна тема, и она трижды не прошла проверку; sets: (дней назад, запросы набора)."""
+        """Одна тема плана написана, вторая трижды не прошла проверку; sets: (дней назад, запросы набора)."""
         self.client()
-        self.plan("kuhni", [ROW])
+        self.plan("kuhni", [ROW, ROW2])
+        self.put("content/kuhni/2027-01/01-kuhnya-zamer.md", ARTICLE.replace("kuhnya-razmery", "kuhnya-zamer"))
         self.t += 100
         for days, queries in sets:
             self.topics("kuhni", hashlib.sha256(BRIEF.encode("utf-8")).hexdigest(), self.days_ago(days), queries)
@@ -750,6 +751,16 @@ class Queue(Base):
         self.commit()
         self.hard_topic(cq.MAX_REJECTS, name="2026-12-18-1")  # отказ всему PR, а не части статей
         return self.run_queue()
+
+    def test_plan_without_a_single_article_is_stuck(self):
+        """Не прошла ни одна тема плана: дело не в теме, новый набор не поможет."""
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.hard_topic(cq.MAX_REJECTS)
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], res["stuck"]), (None, ["kuhni"]))
+        self.assertEqual((self.one(res)["skip_topics"], res["hard_topics"]), (["kuhnya-razmery"], []))
 
     def test_only_hard_topics_left_asks_for_next_set(self):
         res = self.only_hard((8, ["кухня на заказ размеры"]))
@@ -762,7 +773,7 @@ class Queue(Base):
 
     def test_only_hard_topics_left_set_has_free_topics(self):
         """Следующий план сервер соберет из прежнего набора: новый не нужен, пока не вышел обычный срок."""
-        res = self.only_hard((8, ["кухня на заказ размеры", "фасады для кухни"]))
+        res = self.only_hard((8, ["кухня на заказ размеры", "фасады для кухни", "ручки для кухни"]))
         self.assertEqual((self.one(res)["reason"], res["stuck"], res["hard_topics"]), ("plan_done", [], ["kuhni"]))
 
     def test_only_hard_topics_left_new_set_is_not_repeated(self):
@@ -779,7 +790,7 @@ class Queue(Base):
         self.only_hard()
         self.t = int(self.now - 1800)  # новый план пришел после отказов
         now = self.t + 3600
-        self.plan("kuhni", [ROW, ROW2])
+        self.plan("kuhni", [ROW, "kuhnya-ruchki\tручки для кухни\t" + CARD])
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "plan")
         i = self.one(cq.build(self.repo, [], now=now))

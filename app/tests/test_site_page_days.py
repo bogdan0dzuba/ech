@@ -9,7 +9,7 @@ from sqlalchemy import delete, func, select, update
 from test_metrika_collect import World
 from test_site_pages import PAGE_ROWS, SITE, collect, days, last_day, publish, row, setup_client
 
-from echo_api import numbers_summary
+from echo_api import lead_goals, numbers_summary
 from echo_api import site_page_days as spd
 from echo_api import site_pages as sp
 from echo_api.collect_budget import Budget
@@ -129,7 +129,8 @@ def test_goal_choice_rereads_days_and_old_leads_are_not_shown(db, gw, world):
     assert body["leads"] == "no_data" and body["total"]["leads"] is None and row(body, "/")["leads"] is None
     assert body["total"]["visits"] == 119
     assert collect(gw, world, cid) == "ok" and week(db, cid)["leads"] == "ok"
-    assert count(db, SitePageDay.leads_set.is_(None)) == 0
+    # перечитаны все дни, а не только последняя неделя
+    assert count(db, SitePageDay.leads_set == lead_goals.fingerprint([2])) == count(db) == spd.BACKFILL_DAYS
 
 
 def test_page_absent_in_previous_days_with_other_goals_has_no_zero_leads(db, gw, world):
@@ -281,6 +282,54 @@ def test_rejected_old_chunk_does_not_stop_the_rest(db, gw, world, monkeypatch):
     assert collect(gw, world, cid) == "ok" and count(db) == spd.BACKFILL_DAYS
 
 
+class Reports:
+    """Метрика с заданными ответами: основа и страницы за два дня, по size строк на страницу отчета."""
+
+    def __init__(self, base, pages, totals=None, size=10):
+        self.base, self.pages_rows, self.totals, self.size, self.pages_read = base, pages, totals, size, 0
+
+    def metrika_table(self, token, counter, dims, metrics, first, last, *, offset, **kw):
+        paged = dims == spd.DAY_DIMENSIONS
+        self.pages_read += paged
+        rows = self.pages_rows if paged else self.base
+        out = [{"dims": [{"id": v, "name": v} for v in d], "values": [n]} for d, n in rows]
+        return {"sampled": False, "total_rows": len(rows), "rows": out[offset - 1:offset - 1 + self.size],
+                "totals": self.totals if self.totals and not paged else [sum(n for _, n in rows)]}
+
+
+D1, D2 = "2026-12-01", "2026-12-02"
+HOST = "site1.example.ru"
+BASE = [(("organic", D1), 5), (("organic", D2), 5)]
+
+
+def read(api):
+    return spd.fetch(api, "t", 111, date(2026, 12, 1), date(2026, 12, 2), frozenset({HOST}))
+
+
+@pytest.mark.parametrize("api, code", [
+    (Reports(BASE, [], totals=[11]), "totals_less"),
+    (Reports(BASE, [], totals=[9]), "totals_more"),
+    (Reports([BASE[0], BASE[0]], []), "duplicate_row"),
+    (Reports(BASE, [((HOST, "/a", D1, "organic"), 2)] * 2), "duplicate_row"),
+    (Reports(BASE, [((HOST, "/a", D1, "organic"), 6)]), "page_exceeds"),
+    (Reports(BASE, [((HOST, "/a", "2026-12-03", "organic"), 1)]), "day_out_of_range"),
+    (Reports(BASE, [((HOST, "/a", None, "organic"), 1)]), "bad_day"),
+])
+def test_reports_that_do_not_agree_are_rejected(api, code):
+    with pytest.raises(sp.SourceError) as e:
+        read(api)
+    assert str(e.value) == code
+
+
+def test_too_big_report_is_not_read_to_the_end(monkeypatch):
+    monkeypatch.setattr(sp, "MAX_PAGES", 3)
+    monkeypatch.setattr(spd, "METRIKA_TABLE_LIMIT", 1)
+    api = Reports(BASE, [((HOST, "/p%d" % n, D1, "organic"), 1) for n in range(5)], size=1)
+    with pytest.raises(spd.TooLarge):
+        read(api)
+    assert api.pages_read == 1
+
+
 def test_page_report_bigger_than_base_is_rejected(db, gw, world, monkeypatch):
     cid = setup_client(db, world)
     real = world.pages
@@ -315,6 +364,10 @@ def test_no_days_yet_says_why(db, gw, world):
 def test_counter_change_drops_days_of_the_old_one(db, gw, world):
     cid = setup_client(db, world)
     assert collect(gw, world, cid) == "ok"
+    # день прежнего счетчика старше срока перечитывания: новый сбор его не переписывает, а стирает
+    db.execute(update(SitePageDay).where(SitePageDay.day == last_day()).values(
+        day=last_day() - timedelta(days=spd.BACKFILL_DAYS + 20)))
+    db.commit()
     world.add(222, "TOKEN-A", goals=[1], pages=days(60, lambda i: [("direct", SITE + "/b", 1, {})]))
     db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=222))
     db.commit()
@@ -351,13 +404,15 @@ def test_other_client_with_the_same_counter_keeps_own_days(db, gw, world):
     site = Site(client_id=other.id, url="https://sosed.example.ru", engine="wordpress", metrika_counter_id=111)
     db.add(site)
     db.flush()
-    db.add(SitePageDay(client_id=other.id, site_id=site.id, subject="111", day=last_day(), basis="x", fetched_at=now(),
-                       data={
+    db.add(SitePageDay(client_id=other.id, site_id=site.id, subject="111", day=last_day(), fetched_at=now(),
+                       basis=spd.basis(frozenset({"site1.example.ru"})), data={
         "rows": [["site1.example.ru/sosed", 9, 9, None]], "other": [0, 0, None], "no_page": [0, 0, None], "cut": None,
         "total": [9, 9, None]}))
     db.commit()
     assert collect(gw, world, cid) == "ok"
-    assert count(db, SitePageDay.client_id == other.id) == 1 and "sosed" not in str(week(db, cid))
+    assert count(db, SitePageDay.client_id == other.id) == 1
+    body = week(db, cid)
+    assert body["total"]["visits"] == 119 and "sosed" not in str(body)
 
 
 def test_nothing_about_visitors_is_stored_or_logged(db, gw, world, caplog):

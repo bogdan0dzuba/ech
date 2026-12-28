@@ -128,8 +128,9 @@ class World:
         by_referer = params["dimensions"] == "ym:s:referer,ym:s:date,ym:s:lastTrafficSource"
         extra = {"ym:s:lastSearchEngineRoot,ym:s:date,ym:s:lastTrafficSource": "engine",
                  "ym:s:lastUTMSource,ym:s:date,ym:s:lastTrafficSource": "utm"}.get(params["dimensions"])  # Issue #793
+        paged = params["dimensions"] == "ym:s:referer,ym:s:date,ym:s:lastTrafficSource,ym:s:lastUTMSource"
         # отчет и основа (Issue #759)
-        assert by_referer or extra or params["dimensions"] == "ym:s:date,ym:s:lastTrafficSource"
+        assert by_referer or extra or paged or params["dimensions"] == "ym:s:date,ym:s:lastTrafficSource"
         d1, d2 = date.fromisoformat(params["date1"]), date.fromisoformat(params["date2"])
         names = params["metrics"].split(",")
         rows = []
@@ -139,7 +140,12 @@ class World:
             values = [float(visits)] + [float(reaches.get(int(m[len("ym:s:goal"):-len("reaches")]), 0))
                                         for m in names[1:]]
             src = {"id": source, "name": "Источник %s" % source}
-            if extra:
+            if paged:  # строки, где есть и страница, и метка
+                mark = c["utm"]((day, source, referer, visits, reaches))
+                if not referer or mark is None:
+                    continue
+                dims = [{"name": referer, "id": None}, {"name": day.isoformat()}, src, {"name": mark, "id": None}]
+            elif extra:
                 name = c[extra]((day, source, referer, visits, reaches))
                 dims = [{"name": name, "id": None}, {"name": day.isoformat()}, src]
             else:

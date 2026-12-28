@@ -146,7 +146,7 @@ class VkChannel:
         error = payload.get("error")
         left = self._deadline - (time.monotonic() - started)
         if isinstance(error, dict) and error.get("error_code") in (*REFUSED, 7, 15) and "response" not in payload \
-                and left > 1:
+                and left > 1:  # срок вышел: 7 и 15 отметят подключение, хотя виновата могла быть карточка; владелец проверит ключ
             payload = self._payload(self._send(data, left))
         if "error" in payload and "response" not in payload:
             error = payload["error"]

@@ -590,7 +590,8 @@ class Variants(Base):
                  ("lens", "Первое место гарантируем", "cover-words"), ("lens", "Закажите сегодня", "cover-words"),
                  ("lens", "Наша компания проверит", "cover-words"),
                  ("lens", "Правда, которую скрывают", "cover-words"), ("lens", "Шоколад или секретер?", None),
-                 ("lens", "Экономия 777 часов", "cover-number"), ("lens", " ".join(hook.split()[:3]).strip(":,."), "cover-title")]
+                 ("lens", "Экономия 777 часов", "cover-number"),
+                 ("lens", "7 ошибок аудита", "cover-number"), ("lens", "Аудит за 2 недели?", None), ("lens", " ".join(hook.split()[:3]).strip(":,."), "cover-title")]
         for scene, text, code in cases:
             f = self.cover(scene, text)
             self.assertEqual([x for x in codes(f) if x.startswith("cover")], [code] if code else [], text)

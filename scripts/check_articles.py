@@ -1681,6 +1681,9 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
             out.append(Finding("review", doc.rel, "no-source-phrase", f"фраза «{mm.group(0)}» без источника"))
 
 
+_DIGIT_WORDS = ("", "од[ин]", "дв[аеу]", "тр[ие]", "четыр", "пят", "шест", "сем[ьи]", "вос[ье]м", "девят")
+
+
 def check_cover(doc: Doc, c: Client, plain: str, out: list):
     """Обложка поста (docs/SOCIAL-POSTS.md, раздел 9): слова честные и свои. Выполнено ли обещание, решает читающий."""
     def add(level, code, msg):
@@ -1710,7 +1713,10 @@ def check_cover(doc: Doc, c: Client, plain: str, out: list):
     maybe, brand = promo.MAYBE.search(said), promo.brand_of(brief_domain(c.brief) or "")
     if maybe or (brand is not None and brand.search(said)):
         add("review", "cover-maybe", f"«{maybe.group(0) if maybe else said}» на обложке: проверить, что это не реклама и не имя компании")
-    if extra := numbers_in(said) - numbers_in(plain):
+    extra = numbers_in(said) - numbers_in(plain)  # меньше 10 общая проверка чисел не видит, а «7 ошибок» на обложке обещание
+    extra |= {n for n in re.findall(r"(?<!\d)[1-9](?!\d)", said)
+              if not re.search(rf"(?<!\d){n}(?!\d)|\b{_DIGIT_WORDS[int(n)]}", plain.lower())}
+    if extra:
         add("error", "cover-number", f"числа {', '.join(map(str, sorted(extra)))} с обложки нет в посте")
     mine = set(word_stems(covers.words(norm_text(said)))) - _SERVICE_STEMS
     if mine <= set(word_stems(covers.words(norm_text(first)))):

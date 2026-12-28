@@ -1690,13 +1690,14 @@ def test_post_cover_is_stored_replaced_and_a_wrong_one_does_not_stop_the_post(db
     assert (_posts(db)["tg"].cover, _posts(db)["tg"].format) == (None, "chek")
 
 
-def test_cover_unknown_to_the_old_release_is_added_without_a_new_approval(db, cid, tmp_path):
+@pytest.mark.parametrize("known_format", [None, "chek"])
+def test_cover_unknown_to_the_old_release_is_added_without_a_new_approval(db, cid, tmp_path, known_format):
     """Файл поста прежний, а поля дописал новый релиз сервера: согласован тот же файл, вышедший пост не трогаем."""
     p = write(tmp_path)
     write_variant(p, format="chek", cover="truck", cover_text="Куда | дели?")
     run_import(tmp_path)
     post = _posts(db)["tg"]
-    post.format, post.cover, post.approved_sha256 = None, None, post.content_sha256
+    post.format, post.cover, post.approved_sha256 = known_format, None, post.content_sha256
     db.commit()
     assert run_import(tmp_path)[0].status == "unchanged"
     db.expire_all()

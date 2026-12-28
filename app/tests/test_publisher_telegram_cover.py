@@ -135,7 +135,7 @@ def post_with_cover(db, answers, *, long=False, cover=COVER, article_cover=False
         calls.append((path.rsplit("/", 1)[-1], fields or json.loads(body)))
         status, ok = queue.pop(0)
         reply = {"ok": ok, "result": {"message_id": 100}, "description": "Bad Request: PHOTO_INVALID"}
-        return status, json.dumps(reply).encode()
+        return status, b"<html>" if ok is None else json.dumps(reply).encode()
 
     channel = TelegramChannel(TelegramApi(TelegramConfig(TOKEN), transport), "-1001234567890", SECRET)
     publisher(Source(tg=channel), FakeClock(), page_ok=lambda url: True).run_once()
@@ -179,6 +179,14 @@ def test_only_a_refused_picture_is_followed_by_a_second_message(db, long, status
     """Неясный исход: пост мог выйти. Лимит и отказ по доступу: вторая отправка получила бы то же."""
     row, calls = post_with_cover(db, [(status, False)], long=long)
     assert len(calls) == 1 and row.status == (state or row.status) != "published"
+
+
+@pytest.mark.parametrize("long", [False, True])
+@pytest.mark.parametrize("status", [404, 413])
+def test_strange_page_with_a_refusal_code_is_not_a_refusal(db, long, status):
+    """Код отказа, но ответил не Telegram (прокси): пост мог выйти, второго не шлем."""
+    row, calls = post_with_cover(db, [(status, None)], long=long)
+    assert row.status == "unknown" and len(calls) == 1
 
 
 def test_undrawn_cover_does_not_hold_the_post(db):

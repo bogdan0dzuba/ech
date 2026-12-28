@@ -343,17 +343,14 @@ def test_decline_needs_reason_and_client_sees_it(boss, petr, db):
     assert petr.get(URL).json()["request"]["status"] == "new"
 
 
-def test_approval_needs_fresh_login_and_valid_id(boss, petr, db):
+def test_approval_needs_valid_id_and_works_all_session(boss, petr, db):
     assert ask(petr).status_code == 201
     rid = str(rows(db)[0].id)
     for bad in ("nope", str(uuid.uuid4())):
         assert boss.post(f"/api/admin/deletion-requests/{bad}/approve", json={}, headers=H).status_code == 404
     stale(db)
     r = boss.post(f"/api/admin/deletion-requests/{rid}/approve", json={"note": "x"}, headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert rows(db)[0].status == "new"
-    r = boss.post(f"/api/admin/deletion-requests/{rid}/decline", json={"note": "x"}, headers=H)
-    assert r.status_code == 200  # отказ ничего не отзывает: повторный вход не нужен
+    assert r.status_code == 200 and rows(db)[0].status == "approved"  # повторный вход не нужен
 
 
 def test_withdrawn_request_cannot_be_decided(boss, petr, db):

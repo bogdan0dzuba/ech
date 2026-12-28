@@ -18,9 +18,6 @@ import {
   INVITED_TEXT,
   INVITE_CABINET_URL,
   inviteMailText,
-  isStrictEnable,
-  isStrictMode,
-  isStrictRights,
   isSuperOnly,
   isStale,
   needsReauth,
@@ -36,7 +33,6 @@ import {
   TEAM_REAUTH_HINT,
   TEAM_REAUTH_NEAR_TEXT,
   TEAM_REAUTH_TEXT,
-  TEAM_STRICT_NEAR_TEXT,
   teamErrorText,
 } from "./teamModel";
 import TeamRights from "./TeamRights";
@@ -180,7 +176,7 @@ export default function Team() {
   useEffect(reload, [reload]);
 
   /** Ошибка действия: нужен повторный вход покажет плашку с кнопкой, остальное текстом. Устаревший список перечитываем. */
-  const failure = (e: unknown, strict = false): string | null => {
+  const failure = (e: unknown): string | null => {
     if (isReauth(e)) {
       setReauth(true);
       setReauthTick((n) => n + 1);
@@ -188,7 +184,7 @@ export default function Team() {
       setGrantError(null);
       setAllowError(null);
       setSectionError(null);
-      return strict ? TEAM_STRICT_NEAR_TEXT : TEAM_REAUTH_NEAR_TEXT;
+      return TEAM_REAUTH_NEAR_TEXT;
     }
     if (isStale(e)) void fetchAll().catch(() => {});
     return teamErrorText(e);
@@ -247,7 +243,7 @@ export default function Team() {
       toast(next.disabled ? "Вход отключен, сессии закрыты" : "Вход включен");
     } catch (e) {
       if (!alive.current) return;
-      const text = failure(e, isStrictEnable(catalog, u.sections, u.disabled));
+      const text = failure(e);
       if (text) setAdminNotice({ kind: "crit", text });
     } finally {
       if (alive.current) setDisablingId(null);
@@ -267,7 +263,7 @@ export default function Team() {
       toast("Приложение сброшено: админ войдет заново и подключит новое");
     } catch (e) {
       if (!alive.current) return;
-      const text = failure(e, true);
+      const text = failure(e);
       if (text) setAdminNotice({ kind: "crit", text });
     } finally {
       if (alive.current) setDisablingId(null);
@@ -310,7 +306,7 @@ export default function Team() {
       toast("Права сохранены");
     } catch (e) {
       if (!alive.current) return;
-      const text = failure(e, isStrictRights(catalog, u.sections, sections));
+      const text = failure(e);
       if (text) setSectionError({ id: u.id, text });
     } finally {
       if (alive.current) setBusySections(null);
@@ -346,7 +342,7 @@ export default function Team() {
       setSignup(s);
     } catch (e) {
       if (!alive.current) return;
-      const text = failure(e, isStrictMode(mode));
+      const text = failure(e);
       if (text) setSignupNotice({ kind: "crit", text });
     } finally {
       if (alive.current) setSavingMode(false);

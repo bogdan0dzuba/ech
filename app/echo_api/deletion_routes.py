@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import access, mfa
-from echo_api.admin_routes import Admin, require_admin, require_section, require_strict, require_super_fresh
+from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.api_routes import Current, current
 from echo_api.client_delete import execution_enabled
 from echo_api.database import get_db
@@ -287,7 +287,7 @@ def get_revoke_gateways() -> Gateways:
 
 
 @admin_router.post("/deletion-requests/{request_id}/approve")
-def approve(request_id: str, body: DecisionIn, admin: Admin = Depends(require_strict),
+def approve(request_id: str, body: DecisionIn, admin: Admin = Depends(require_super_fresh),
             db: Session = Depends(get_db), gateways: Gateways = Depends(get_revoke_gateways)):
     """Одобрение: заявка признана обоснованной. Ничего не удаляет; исполнение отдельным шагом по разрешению.
     С включенным флагом исполнения сразу отзывает внешние доступы клиента (раздел 5.1, шаг 1): отзыв необратим и

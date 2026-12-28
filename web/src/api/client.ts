@@ -866,7 +866,6 @@ export function normalizeClientInviteList(raw: unknown): ClientInviteList {
     plans,
     ttl_days: typeof r.ttl_days === "number" && r.ttl_days > 0 ? Math.floor(r.ttl_days) : 14,
     fresh_until: strOrNull(r.fresh_until),
-    strict_fresh_until: strOrNull(r.strict_fresh_until),
     signup_closed: r.signup_closed === true,
     ...(r.paid_only === true ? { paid_only: true, prepared: Array.isArray(r.prepared) ? r.prepared.map(preparedClient) : [] } : {}),
   };

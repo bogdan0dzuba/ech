@@ -18,6 +18,7 @@
 Пункт резервируется до отправки. Неизвестный исход: письмо не повторяется. Отказ получателя или письма: повтор не раньше
 чем через `MIN_GAP`. Postbox недоступен или отклонил ключ либо отправителя: резерв снимается, проход останавливается,
 повтор следующим проходом. Клиент с остановленным обслуживанием (любая ступень `service_hold`) не получает писем.
+В письме ссылка отписки в один шаг, она выключает обе отметки этого проекта (`mail_unsubscribe`).
 Адреса и тексты в журнал не пишутся.
 """
 import logging
@@ -30,7 +31,15 @@ from sqlalchemy import func, or_, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
 
-from echo_api import mail, mail_templates, monthly_report, service_hold, strategy_service, weekly_report
+from echo_api import (
+    mail,
+    mail_templates,
+    mail_unsubscribe,
+    monthly_report,
+    service_hold,
+    strategy_service,
+    weekly_report,
+)
 from echo_api.config import get_settings
 from echo_api.db_locks import client_first
 from echo_api.models import (
@@ -183,11 +192,13 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str,
         # об отчете, о котором уже писали, второй строки нет; незакрытые действия повторяются в новом письме
         found = [(key, text) for key, text in found if not (key.startswith(REPORT) and key in known)]
         only_reports = all(key.startswith(REPORT) for key, _ in found)
-        subject, body = mail_templates.render("client_report" if only_reports else "client_action", app_origin,
-                                              project=db.get(Client, client_id).name, items=lines_of(found))
+        unsubscribe = mail_unsubscribe.link(user_id, client_id)
+        letter = mail_templates.render("client_report" if only_reports else "client_action", app_origin,
+                                       unsubscribe=unsubscribe, project=db.get(Client, client_id).name,
+                                       items=lines_of(found))
         member.mail_sent_keys, member.mail_sent_at = with_reports(keys, known), moment  # резерв до сети
     try:
-        send(address, subject, body)
+        send(address, letter.subject, letter.text, html=letter.html, unsubscribe=unsubscribe)
     except (mail.MailRejected, mail.MailDisabled, mail.MailUnreachable) as exc:
         log.error("Письмо клиенту не принято: %s", type(exc).__name__)
         down = isinstance(exc, (mail.MailBlocked, mail.MailDisabled, mail.MailUnreachable))  # не ушли бы и остальные

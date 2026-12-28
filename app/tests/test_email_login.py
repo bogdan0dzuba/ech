@@ -43,7 +43,7 @@ class Mailbox:
         self.sent = []
         self.fail = None
 
-    def __call__(self, to, subject, text):
+    def __call__(self, to, subject, text, html=None):
         if self.fail:
             raise self.fail
         self.sent.append((to, subject, text))

@@ -312,9 +312,9 @@ def send_notice(sender, template: str, email: str, app_origin: str):
     """Уведомление без кода (смена почты для входа). Адрес в журнал не пишется."""
     from echo_api import mail_templates
 
-    subject, body = mail_templates.render(template, app_origin)
+    letter = mail_templates.render(template, app_origin)
     try:
-        sender(email, subject, body)
+        sender(email, letter.subject, letter.text, html=letter.html)
     except mail.MailError as e:
         log.error("Уведомление не отправлено: %s", e)
 
@@ -324,8 +324,8 @@ def send_code(sender, template: str, email: str, code: str, app_origin: str):
     пишется."""
     from echo_api import mail_templates
 
-    subject, body = mail_templates.render(template, app_origin, code=code)
+    letter = mail_templates.render(template, app_origin, code=code)
     try:
-        sender(email, subject, body)
+        sender(email, letter.subject, letter.text, html=letter.html)
     except mail.MailError as e:
         log.error("Код входа не отправлен: %s", e)

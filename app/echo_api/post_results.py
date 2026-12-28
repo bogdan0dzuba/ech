@@ -270,7 +270,7 @@ def _collect_visits(factory, client_id, yandex, subject, posts: list, budget: Bu
     except crypto.KeyUnavailable:
         raise
     except (y.OAuthError, conns.TemporaryError, crypto.CryptoError) as e:
-        counts["skipped_" + type(e).__name__] += 1
+        counts["skipped_" + type(e).__name__.lower()] += 1  # echo-ctl печатает ключи только из a-z и _
         return counts
     counts["visits_" + code] += 1
     late = any((_day(at) - day).days >= GIVE_UP_DAYS - 1 for *_, day in posts)

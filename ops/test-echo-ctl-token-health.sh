@@ -110,6 +110,21 @@ for bad in 'итог PageSpeed (скорость): https://lida-ai.ru/=1' 'ит�
   grep -qF 'token-health-run: итог PageSpeed (скорость): ' "$T/log" && fail "мусорная строка скорости прошла в журнал: $bad"
   grep -qF 'итог PageSpeed (скорость)» в журнале службы' "$T/log" || fail "нет пометки о непрошедшей строке скорости: $bad"
 done
+# строка отклика постов в соцсетях (Issue #1131, решение 1759): счетчики и «клиентов нет»; канал, адрес поста, клиент и заголовок не проходят
+JOURNAL=$'итог: ok=1\nитог отклика постов: views_ok=4, views_no_key=1, visits_http_bad_request=1'; run >/dev/null
+grep -qxF 'token-health-run: итог отклика постов: views_ok=4, views_no_key=1, visits_http_bad_request=1' "$T/log" || fail "нет строки отклика постов: $(cat "$T/log")"
+JOURNAL=$'итог отклика постов: клиентов нет'; run >/dev/null
+grep -qxF 'token-health-run: итог отклика постов: клиентов нет' "$T/log" || fail "нет «клиентов нет» у отклика постов"
+JOURNAL=$'итог: ok=1'; run >/dev/null
+grep -qF 'строки «итог отклика постов» в журнале службы нет' "$T/log" || fail "нет пометки об отсутствии строки отклика постов"
+for bad in 'итог отклика постов: https://t.me/primer/11=1' 'итог отклика постов: @primer=1' 'итог отклика постов: primer-site: views_ok=1' \
+           'итог отклика постов: views_ok=1; Как выбрать кухню' 'итог отклика постов: post_11=1' 'итог отклика постов: skipped_TemporaryError=1' \
+           'ERROR итог отклика постов: views_ok=1'; do
+  JOURNAL=$bad; run >/dev/null
+  grep -qF 'token-health-run: итог отклика постов: ' "$T/log" && fail "мусорная строка отклика постов прошла в журнал: $bad"
+  grep -q 'primer\|кухню\|post_11' "$T/log" && fail "данные клиента попали в журнал: $bad"
+  grep -qF 'итог отклика постов» в журнале службы' "$T/log" || fail "нет пометки о непрошедшей строке отклика постов: $bad"
+done
 K40=$(printf 'x%.0s' {1..40})
 EDGE="итог webmaster (числа): $K40=123456789$(printf ', a=1%.0s' {1..198}), $K40=123456789"
 JOURNAL=$EDGE; run >/dev/null

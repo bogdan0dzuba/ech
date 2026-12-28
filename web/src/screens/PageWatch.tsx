@@ -240,7 +240,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
       {owner && !w.gate.hold_new && <p className="small muted">{HOLD_MEANS}</p>}
       {owner && (
         <div className="row" style={{ gap: 8 }}>
-          <button type="button" className="btn sm" disabled={busy} onClick={() => save(true, !w.gate.hold_new)}>{w.gate.hold_new ? "Снять запрет новых статей" : `Не выпускать статьи, пока в индексе меньше ${w.gate.min_share}%`}</button>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => save(undefined, !w.gate.hold_new)}>{w.gate.hold_new ? "Снять запрет новых статей" : `Не выпускать статьи, пока в индексе меньше ${w.gate.min_share}%`}</button>
           <button type="button" className="btn sm" disabled={busy} onClick={() => save(false, w.gate.hold_new)}>Выключить проверку</button>
         </div>
       )}

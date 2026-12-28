@@ -109,7 +109,7 @@ def test_lifting_the_ban_after_disconnect_is_not_switching_the_check_off(cid, we
     chosen = db.scalar(select(Site.gsc_site_url).where(Site.client_id == cid))
     scopes = db.scalar(select(Connection.scopes).where(Connection.client_id == cid, Connection.provider == "google"))
     conns.revoke(db, cid, provider=conns.GOOGLE)
-    web.put("/api/site/page-watch/settings", headers=H, json={"enabled": False, "hold_new": False})
+    web.put("/api/site/page-watch/settings", headers=H, json={"hold_new": False})
     assert pw.turn_on(session_factory()) == Counter()  # Google отключен
     db.execute(update(Connection).where(Connection.provider == "google").values(status="active", scopes=scopes))
     db.execute(update(Site).where(Site.client_id == cid).values(gsc_site_url=chosen))
@@ -175,7 +175,7 @@ def test_only_a_persons_switch_off_counts(cid, db):  # noqa: F811
 def test_person_may_refuse_before_the_first_pass(cid, web, db):  # noqa: F811
     db.execute(update(PageWatch).values(enabled=False, hold_new=True))
     db.commit()
-    web.put("/api/site/page-watch/settings", headers=H, json={"enabled": False, "hold_new": False})  # снял запрет
+    web.put("/api/site/page-watch/settings", headers=H, json={"hold_new": False})  # снял запрет
     assert web.get("/api/site/page-watch").json()["starts_itself"] is True
     web.put("/api/site/page-watch/settings", headers=H, json={"enabled": False, "hold_new": False})
     assert web.get("/api/site/page-watch").json()["starts_itself"] is False
@@ -603,6 +603,21 @@ def test_one_silent_page_does_not_mute_growth(own, db):
     db.commit()
     scan(box)
     assert len(box.sent) == 2
+
+
+def test_partly_answered_map_is_not_a_base_for_growth(own, db):
+    """Google в этот день не ответил по 2 из 21 адреса: число еще вырастет само."""
+    for i in range(21):
+        db.add(PageWatchPage(client_id=own, url=SITE + "/p%d/" % i, tried_at=now(),
+                             **({"bucket": "not_found", "inspected_at": now()} if i > 1 else {})))
+    google_reason(db, own, "not_found", 19)
+    scan()
+    assert known(db, own)["google", "not_found"].alerted_pages is None
+    db.execute(update(PageWatchPage).where(PageWatchPage.url == SITE + "/p1/").values(
+        bucket="indexed", inspected_at=now()))
+    db.commit()
+    scan()
+    assert known(db, own)["google", "not_found"].alerted_pages == 19
 
 
 def test_daily_service_passes_its_deadline(monkeypatch):

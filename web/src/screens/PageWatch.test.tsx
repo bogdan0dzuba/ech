@@ -14,7 +14,7 @@ function show(first: PageWatch, role: "owner" | "member" = "owner", over: Record
   const api = {
     me: vi.fn(async () => ({ user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true }, client: { id: "p", name: "Сайт", slug: "site" }, membership_role: role, platform_role: "client", admin_sections: [], connections: [], site: null }) as unknown as Me),
     getPageWatch: vi.fn(async () => first),
-    savePageWatch: vi.fn(async (i) => demoPageWatch(true, { ...i, decided: [] })),
+    savePageWatch: vi.fn(async (i) => demoPageWatch(true, { ...i, enabled: i.enabled ?? first.enabled, decided: [] })),
     decidePage: vi.fn(async (i) => demoPageWatch(true, { ...on, decided: i.status ? [i] : [] })),
     ...over,
   };
@@ -101,7 +101,7 @@ describe("Страницы в поиске", () => {
     const button = await screen.findByRole("button", { name: /^Не выпускать статьи, пока/ });
     expect(screen.getByText(/статьи стоят и тогда, когда доля неизвестна.*переносятся на следующий месяц/)).toBeTruthy();
     fireEvent.click(button);
-    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: true }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ hold_new: true }));
     await waitFor(() => expect(screen.queryByText(/статьи стоят и тогда, когда доля неизвестна/)).toBeNull());
   });
 
@@ -111,7 +111,7 @@ describe("Страницы в поиске", () => {
     const api = show({ ...w, gate: { ...w.gate, auto: "held" } }, "owner", { savePageWatch: vi.fn(async () => ({ ...released, gate: { ...released.gate, auto: "released" } })) });
     expect(await screen.findByText(/Echo AI остановил выпуск сам/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Снять запрет новых статей" }));
-    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: false }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ hold_new: false }));
     expect(await screen.findByText(/Запрет новых статей сняли вручную/)).toBeTruthy();
   });
 

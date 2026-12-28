@@ -157,6 +157,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "client.invite": "Выдано приглашение клиенту",
   "client.invite_resend": "Приглашение клиенту отправлено повторно",
   "client.invite_cancel": "Приглашение клиенту отменено",
+  "client.invite_expired": "Удалены приглашения, по которым не вошли",
   "admin.totp_disable": "Отключено приложение для кодов",
   "audit_lead.add": "Заявка внесена вручную",
   "audit_lead.note": "Изменены заметки по заявке",

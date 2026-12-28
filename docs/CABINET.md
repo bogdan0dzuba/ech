@@ -1697,7 +1697,7 @@ GA4: текущий день;
   Если адрес уже зарегистрирован, до создания карточки возвращается 409 `already_registered`.
   Фактически поступившая предоплата за первый день будущего пакета разрешает приглашение и первый вход для настройки.
   Само приглашение связывается с записью клиента через `prepared_client_id`.
-  Список содержит `paid_only`, `prepared`, у приглашения `needs_payment_link`.
+  Список содержит `paid_only`, `prepared`, у приглашения `needs_payment_link` и `stage`: этап вошедшего клиента (`registered`, `site_added`, `connecting`, `analytics_connected`, `ready`) или null.
   При смене режима подготовка дает 409 `mode_changed`;
   закрытая регистрация может дать 403 `signup_closed`.
   Подробности прав и полей в ADMIN.md.
@@ -2604,7 +2604,7 @@ GA4: текущий день;
 - **GET, PUT /api/admin/clients/{id}/service-activation**
   Что делает: автопубликация выбранного сайта (раздел `service_packages` или `finance`): GET возвращает `site_id, package_id, sites, enabled, by_default, earlier_client, client_decides, confirm_address, site_changed, eligible, reason`: `by_default` значит, что режим не меняли и он включен по умолчанию, `earlier_client` сайт переехал из проекта, где статьи согласовал клиент, и режим еще не включали, `client_decides` режим выключен, а клиент вошел в кабинет сотрудника (решение 1688), `confirm_address` режим включен, клиент вошел, а адрес сменили: PUT с `enabled: true` подтверждает новый адрес без выключения, `site_changed` требует сверки адреса, `reason` называет недостающее условие;
   PUT `{site_id, package_id, site_url, enabled}`.
-  409 `assignment_changed` при смене сайта или пакета, `site_changed` при смене адреса включенного сайта (сначала выключить; с вошедшим клиентом сразу подтверждается);
+  409 `assignment_changed` при смене сайта или пакета, `site_changed` при смене адреса включенного сайта (сначала выключить; с вошедшим клиентом сразу подтверждается, но только здесь: `auto_publish` в `service-package` отвечает `site_changed`);
   403 `client_decides`: выключенный режим включает только вошедший клиент; то же у `auto_publish` в `PUT /api/admin/clients/{id}/service-package`;
   выключение разрешено и при непройденном допуске;
   при отказе в допуске 409 с кодом причины (в том числе `paid_package_required`, `payment_required`, `service_hold`, `publishing_paused`, `package_exhausted`, `monthly_limit`, `package_ended`).

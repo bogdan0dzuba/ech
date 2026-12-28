@@ -10,7 +10,7 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from notify_support import make_article
+from notify_support import make_article, make_published
 from sqlalchemy import select, text
 from test_admin_ai_keys import staff_user
 from test_client_invites import URL, actions, boss, box, email_login, invite  # noqa: F401
@@ -33,8 +33,11 @@ from echo_api.models import (
     DeletionRequest,
     Membership,
     PageEditSetting,
+    PageMergeItem,
+    Publication,
     ServicePlan,
     Site,
+    SiteEdit,
     SiteEditSetting,
     now,
 )
@@ -175,6 +178,15 @@ def test_existing_account_gets_the_site_at_once(olga, box, listed, db):  # noqa:
     assert "client.login_opened" in [a for a, _ in actions(db)]
 
 
+def test_person_with_two_accounts_gets_the_site_in_the_one_with_this_address(olga, listed, db):
+    """Вошел через Яндекс с логином-адресом, потом по почте: сайт появляется в аккаунте с приглашенным адресом."""
+    db.add(AppUser(yandex_uid="77", yandex_login=MAIL, display_name="Яндекс", created_at=now() - timedelta(days=9)))
+    db.add(AppUser(email=MAIL, email_verified_at=now(), display_name="Почта"))
+    db.commit()
+    assert give(olga, olga.cid).json()["status"] == "joined"
+    assert client_seat.people(db, [olga.cid]) == {olga.cid: {person(db).id}}
+
+
 def test_account_registered_meanwhile_enters_by_invite_and_keeps_own_cabinet(olga, box, listed, db, monkeypatch):  # noqa: F811
     """Приглашение ждало, а человек уже завел свой кабинет: сайт добавится при следующем входе, свой останется."""
     assert give(olga, olga.cid, "petr.shop@yandex.ru").status_code == 201
@@ -193,6 +205,7 @@ def test_account_registered_meanwhile_enters_by_invite_and_keeps_own_cabinet(olg
 
 @pytest.mark.parametrize("breaks,code", [
     ("internal", "project_unavailable"), ("deleted", "project_unavailable"), ("deletion", "project_unavailable"),
+    ("approved", "project_unavailable"),
     ("empty", "project_unavailable"), ("client", "client_owns"),
 ])
 def test_unsuitable_project_is_refused(olga, listed, db, breaks, code):
@@ -201,8 +214,9 @@ def test_unsuitable_project_is_refused(olga, listed, db, breaks, code):
         c.internal = True
     elif breaks == "deleted":
         c.status = "deleted"
-    elif breaks == "deletion":
-        db.add(DeletionRequest(client_id=c.id, client_ref=str(c.id), status="new", requested_by=uid(db, "olga")))
+    elif breaks in ("deletion", "approved"):
+        db.add(DeletionRequest(client_id=c.id, client_ref=str(c.id), requested_by=uid(db, "olga"),
+                               status="new" if breaks == "deletion" else "approved"))
     elif breaks == "empty":
         db.execute(text("DELETE FROM membership WHERE client_id = :c"), {"c": c.id})
     else:
@@ -280,9 +294,19 @@ def test_closed_registration_belongs_to_the_owner_of_the_service(olga, boss, box
     db.commit()
     assert card(olga, olga.cid)["signup_closed"] is True
     owner.disabled_at = None
+    db.execute(text("UPDATE access_grant SET mail_sent_at = now() - interval '1 hour'"))
     db.commit()
+    [invited] = olga.get(URL).json()["items"]
+    r = olga.post(f"{URL}/{invited['id']}/resend", headers=H)
+    assert r.status_code == 200, r.text
     _, r = email_login(box, MAIL)
     assert r.status_code == 200 and seats(db) == {(olga.cid, "member")}
+
+
+def test_closed_registration_does_not_stop_a_person_who_has_an_account(olga, box, db):  # noqa: F811
+    db.add(AppUser(email=MAIL, email_verified_at=now(), display_name="Клиент"))
+    db.commit()
+    assert give(olga, olga.cid).json()["status"] == "joined" and seats(db) == {(olga.cid, "member")}
 
 
 def test_closed_after_the_invite_shows_that_the_letter_cannot_be_repeated(olga, boss, box, listed, db,  # noqa: F811
@@ -354,6 +378,64 @@ def test_deleted_project_takes_the_waiting_invite_with_it(olga, listed, db):
     rows = select(AccessGrant.label).where(
         client_delete._person_where("access_grant", client_delete.people(db, olga.cid), olga.cid))
     assert db.scalars(rows).all() == [MAIL]
+
+
+def test_deleted_project_takes_the_used_invite_too(pair, db):
+    """Клиент остается: у него есть и свой кабинет. Его адрес, имя и комментарий в приглашении уходят с проектом."""
+    olga, _ = pair
+    own = Client(name="Свой", slug="c-own00002")
+    db.add(own)
+    db.flush()
+    db.add(Membership(user_id=person(db).id, client_id=own.id, role="owner"))
+    db.commit()
+    ppl = client_delete.people(db, olga.cid)
+    assert (ppl.delete, ppl.membership_only) == ([], 2)  # клиент и ведущий сотрудник
+    rows = select(AccessGrant.label).where(client_delete._person_where("access_grant", ppl, olga.cid))
+    assert db.scalars(rows).all() == [MAIL]
+
+
+@pytest.mark.parametrize("waits,goes", [
+    (None, True), ("client_invite", False), ("admin_invite", False), ("signup", True), ("same", True),
+    ("expired", True), ("owns", False), ("team", False)])
+def test_person_whose_login_was_closed_leaves_with_the_project(pair, box, db, waits, goes):  # noqa: F811
+    """Проекта у него нет, и сам заявку на удаление он не подаст. Если его ждут в другом месте, аккаунт остается."""
+    olga, _ = pair
+    who = person(db).id
+    assert olga.delete(path(olga.cid, who), headers=H).status_code == 200
+    db.execute(text("DELETE FROM access_grant"))  # вход помнит и журнал: приглашения могло не быть
+    if waits == "owns":
+        own = Client(name="Свой", slug="c-own00003")
+        db.add(own)
+        db.flush()
+        db.add(Membership(user_id=who, client_id=own.id, role="owner"))
+    elif waits == "team":
+        db.get(AppUser, who).platform_role = "admin"
+    elif waits:
+        kind = "client_invite" if waits in ("same", "expired") else waits
+        db.add(AccessGrant(kind=kind, identity="email:" + MAIL, label=MAIL,
+                           expires_at=now() + timedelta(days=-1 if waits == "expired" else 1),
+                           invited_client_id=olga.cid if waits == "same" else None))
+    db.commit()
+    ppl = client_delete.people(db, olga.cid, lock=True)
+    assert ppl.delete == ([who] if goes else []) and ppl.emails == ([MAIL] if goes else [])
+    assert ppl.membership_only == 1  # только ведущий сотрудник
+
+
+def test_person_who_is_in_the_project_leaves_with_it_even_if_awaited(pair, db):
+    """Заявку подали при нем: приглашение в другое место удаление не останавливает, как и раньше."""
+    olga, _ = pair
+    db.add(AccessGrant(kind="admin_invite", identity="email:" + MAIL, label=MAIL, expires_at=now() + timedelta(days=1)))
+    db.commit()
+    assert client_delete.people(db, olga.cid).delete == [person(db).id]
+
+
+def test_former_client_is_found_by_the_used_invite(pair, db):
+    olga, _ = pair
+    who = person(db).id
+    assert olga.delete(path(olga.cid, who), headers=H).status_code == 200
+    db.execute(text("DELETE FROM audit_log"))
+    db.commit()
+    assert client_delete.people(db, olga.cid).delete == [who]
 
 
 def test_place_taken_away_during_login_rolls_everything_back(olga, box, listed, db, monkeypatch):  # noqa: F811
@@ -476,6 +558,7 @@ def test_staff_confirms_the_new_address_and_the_client_turns_on(paid, db):
     db.commit()
     view = switch.view()
     assert (view["site_changed"], view["client_decides"], auto(shop)["can_enable"]) == (True, True, False)
+    assert view["confirm_address"] is False  # режим выключен: подтверждать нечего
     assert switch(True).status_code == 403
     assert switch(False).status_code == 200
     assert switch.view()["site_changed"] is False and auto(shop, True)["enabled"] is True
@@ -591,6 +674,30 @@ def test_closed_login_takes_back_the_post_edit_permission(pair, db, by_client):
         db.expire_all()
         assert {site_edit.enabled(db, sid), site_edit.old_allowed(db, sid), page_edit.staff_allowed(db, sid),
                 page_merge.enabled(db, sid)} == {not by_client}
+
+
+@pytest.mark.parametrize("by_client", [True, False])
+def test_closed_login_drops_the_edits_that_waited_for_consent(pair, db, by_client):
+    """Разрешение клиента снято, и предложенные правки больше не ждут. При разрешении сотрудника они остаются."""
+    olga, _ = pair
+    site = db.scalar(select(Site).where(Site.client_id == olga.cid))
+    ids, who = dict(site_id=site.id, client_id=olga.cid), person(db).id
+    giver, later = who if by_client else uid(db, "olga"), now() + timedelta(days=1)
+    make_published(db, db.get(Client, olga.cid), "Кухни", now())
+    text_of = dict(post_id=1, post_url="https://client.example/1", field="title", before_value="а", after_value="б",
+                   before_modified="x", before_sha="0" * 64, expires_at=later)
+    page = dict(url="https://client.example/a", slug="a", repo="shop/site", path="a.md", blob="0" * 40, title="А",
+                info={}, preview_sha="0" * 64, expires_at=later)
+    db.add_all([SiteEditSetting(**ids, enabled=True, changed_at=now(), changed_by=giver),
+                PageEditSetting(**ids, enabled=False, changed_at=now(), changed_by=giver, merge_by=giver,
+                                merge_at=now(), merge_version=page_merge.PERMISSION_VERSION),
+                SiteEdit(**ids, **text_of, publication_id=db.scalar(select(Publication.id))),
+                PageMergeItem(**ids, **page)])
+    db.commit()
+    assert olga.delete(path(olga.cid, who), headers=H).status_code == 200
+    db.expire_all()
+    left = "rejected" if by_client else "proposed"
+    assert [db.scalar(select(m.status)) for m in (SiteEdit, PageMergeItem)] == [left, left]
 
 
 def test_closed_login_ends_every_permission_for_good(pair, db):

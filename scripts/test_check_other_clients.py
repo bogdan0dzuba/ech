@@ -87,6 +87,14 @@ class OtherClients(unittest.TestCase):
         self.assertNotIn("01-vzyal", out)
         self.assertNotIn("бетаб", out)          # и сам текст тоже
 
+    def test_like_others_skips_own_articles(self):
+        """Для исполнителя на сервере: статья еще не записана; свои статьи клиента чужими не считаются."""
+        text = article(*[(h, words("бета" + "абвгд"[i], 60)) for i, h in enumerate(PLAN)])
+        cfg = oc.ca.load_config(CONFIG)
+        self.assertEqual(oc.like_others(self.origin, cfg, "HEAD", "beta", text), [])
+        self.assertEqual([code for code, lines in oc.like_others(self.origin, cfg, "HEAD", "alfa", text) if lines],
+                         ["other-client-headings", "other-client-text"])
+
     def test_text_threshold(self):
         """Порог от меньшего текста: 56 кусков у нашей статьи из 100 слов общего абзаца и своих слов."""
         conf = {**oc.DEFAULTS, "text": 0.5}

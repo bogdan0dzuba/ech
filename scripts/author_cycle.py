@@ -708,7 +708,7 @@ class Cycle:
         # номерами: номера относятся к файлу с карточкой, а автор видит свой ответ.
         rows = text.splitlines()
         for code, lines in oc.like_others(self.repo, self.rules, "refs/remotes/origin/main", inp.client, text):
-            quoted = "; ".join(f"«{rows[n - 1].strip()[:80]}»" for n in lines[:4])
+            quoted = "; ".join(f"«{rows[n - 1].strip()[:80]}»" for n in lines[:3])
             findings.append({"level": "error", "code": code, "message":
                              "Похоже на чужую статью. Нужны другой пример, порядок и свои подзаголовки по брифу, а не "
                              "замена слов. Совпавшие места: " + quoted})

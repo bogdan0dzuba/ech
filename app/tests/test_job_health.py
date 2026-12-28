@@ -123,12 +123,13 @@ def outcome(db, monkeypatch, result, hour=12, **work):
     return ("failed" if after.errors > base[1] else "ok" if after.last_ok_at != base[0] else "idle"), after.error
 
 
-BAD = {"broken": ("down", "failed"), "fine": ("sent",), "idle": ("mail_off",), "hours": "HOURS"}
+BAD = {"broken": ("down", "failed"), "fine": ("sent",), "idle": ("mail_off",), "hours": "HOURS", "later": True}
 
 
 @pytest.mark.parametrize("result, hour, expected", [
-    ({"failed": 2}, 12, ("failed", "failed")),
-    ({"down:OSError": 1}, 12, ("failed", "down")),
+    ({"failed": 2}, 12, ("failed", "all:failed")),
+    ({"failed_rejected": 1}, 12, ("failed", "all:failed_rejected")),
+    ({"down:OSError": 1}, 12, ("failed", "all:down:OSError")),
     ({"failed": 1, "sent": 1}, 12, ("ok", None)),
     ({"sent": 1}, 12, ("ok", None)),
     ({"failed": 0}, 12, ("ok", None)),
@@ -142,6 +143,38 @@ BAD = {"broken": ("down", "failed"), "fine": ("sent",), "idle": ("mail_off",), "
 ])
 def test_counters_become_an_outcome(db, monkeypatch, result, hour, expected):
     assert outcome(db, monkeypatch, result, hour, **BAD) == expected
+
+
+def test_empty_run_keeps_the_error_of_a_work_that_retries_later(db, monkeypatch):
+    """Банк отказал, следующее чтение через час: одиннадцать пустых прогонов сбой не чинят, удачный чинит."""
+    assert outcome(db, monkeypatch, {"failed": 1}, **BAD)[0] == "failed"
+    assert outcome(db, monkeypatch, {}, **BAD) == ("idle", "all:failed")
+    assert outcome(db, monkeypatch, {"failed": 1}, **BAD)[0] == "failed"
+    assert row(db, "client_mail").errors == 2
+    assert outcome(db, monkeypatch, {"sent": 1}, **BAD) == ("ok", None)
+    outcome(db, monkeypatch, {"failed": 1}, **BAD)
+    assert outcome(db, monkeypatch, {}, **(BAD | {"later": False})) == ("ok", None)  # эта повторяет в каждом прогоне
+
+
+def test_bank_refusal_reaches_the_table(db, monkeypatch):
+    from echo_api.finance import bank_sync
+
+    monkeypatch.setattr(bank_sync, "run", lambda factory: sender.Counter({"failed_rejected": 1}))
+    sender.main()
+    assert row(db, "bank_ledger").error == "all:failed_rejected"
+    monkeypatch.setattr(bank_sync, "run", lambda factory: sender.Counter())
+    sender.main()
+    assert row(db, "bank_ledger").errors == 1
+
+
+def test_dead_bot_token_is_not_a_success(db, monkeypatch):
+    """Telegram отверг токен: сводка отложена на полчаса, прогоны между повторами пустые."""
+    monkeypatch.setattr(sender.Runner, "run_once",
+                        lambda self: sender.Counter({"slot_created": 1, "unauthorized": 1, "expired": 0}))
+    assert sender.main() == 1
+    monkeypatch.setattr(sender.Runner, "run_once", lambda self: sender.Counter({"expired": 0}))
+    assert sender.main() == 0
+    assert (row(db, "digest").errors, row(db, "digest").last_ok_at) == (1, None)
 
 
 def test_names_of_counters_and_hours_exist_in_the_modules():
@@ -205,12 +238,46 @@ def test_one_old_error_is_silent(db, team):
     job_health.failed("client_mail", "KeyError", START)
     assert report(START + 5 * HOUR) == 0 and team == []
     job_health.failed("queue", "KeyError", START + 5 * HOUR)
-    job_health.failed("client_mail", "KeyError", START + 5 * HOUR)
+    for _ in range(2):
+        job_health.failed("client_mail", "KeyError", START + 5 * HOUR)
     assert report(START + 5 * HOUR) == 1
     assert "Письма клиентам" in team[0] and "кому напомнить" not in team[0]  # одна ошибка в соседней работе не сбой
 
 
+def test_two_errors_apart_are_not_a_failure(db, team):
+    """Вечерняя ошибка и первая же утренняя: сбой это или нет, скажет третья."""
+    job_health.failed("client_mail", "KeyError", START)
+    job_health.failed("client_mail", "KeyError", START + 14 * HOUR)
+    assert report(START + 14 * HOUR) == 0 and team == []
+    job_health.failed("client_mail", "KeyError", START + 15 * HOUR)
+    assert report(START + 15 * HOUR) == 1
+
+
+def test_rare_errors_are_different_failures(db, team):
+    at = fail_until("blog", 3, error="all:OSError")
+    assert report(at) == 1 and len(team) == 1
+    at += timedelta(days=7)  # всю неделю проходы были пустые
+    job_health.failed("blog", "all:OSError", at)
+    again = row(db, "blog")
+    assert (again.errors, again.failing_since, again.alerted_at, again.alert_tried_at) == (1, at, None, None)
+    assert report(at) == 0
+    assert report(fail_until("blog", 3, at)) == 1 and len(team) == 2
+
+
+def test_two_runs_at_once_send_one_message(db, team, monkeypatch):
+    at = fail_until("stall", 3)
+    gate = threading.Barrier(2, timeout=20)
+    monkeypatch.setattr(alerts, "resolve_chat", lambda: gate.wait() is not None and "-1")
+    runs = [threading.Thread(target=report, args=(at,)) for _ in range(2)]
+    for run in runs:
+        run.start()
+    for run in runs:
+        run.join()
+    assert len(team) == 1
+
+
 def test_common_cause_comes_in_one_message(db, team):
+    job_health.failed("digest", "KeyError", START)
     at = fail_until("digest", 1)  # срок сводок час
     fail_until("stall", 1)
     assert report(at) == 1 and len(team) == 1 and "Поиск застрявших клиентов" in team[0]
@@ -276,6 +343,15 @@ def test_silent_sweep_is_a_failure(db, team):
     assert "Настройка сайтов: не удается с 28.12 12:00" in team[0] and "зависла или не запущена" in team[0]
 
 
+def test_all_sweeps_silent_means_the_api_is_down(db, team):
+    """Об остановке API говорит сторож сервера. Здесь то же сообщение пришло бы в первые секунды после запуска."""
+    for job in ("site_setup", "blog", "page_edit"):
+        job_health.ok(job, START)
+    assert report(START + 5 * HOUR) == 0 and team == []
+    job_health.ok("blog", START + 5 * HOUR)
+    assert report(START + 5 * HOUR) == 2 and len(team) == 1
+
+
 def test_switch_off_removes_the_row_and_start_begins_the_count(db, team):
     job_health.ok("page_edit", START)
     job_health.watch("page_edit", False)
@@ -314,9 +390,9 @@ def test_sweep_writes_both_outcomes(db):
         job_health.sweep("blog", all_failed)
     failed = row(db, "blog")
     assert (failed.errors, failed.error) == (1, "all:OSError")
-    assert "не получается ни у одного проекта, ошибок подряд: 1 (OSError)" == job_health._reason(failed, "late")
+    assert "проход идет, но удачных результатов нет, ошибок подряд: 1 (OSError)" == job_health._reason(failed, "late")
     failed.error = "all:"
-    assert "не получается ни у одного проекта, ошибок подряд: 1" == job_health._reason(failed, "late")
+    assert "проход идет, но удачных результатов нет, ошибок подряд: 1" == job_health._reason(failed, "late")
 
 
 class Stop(BaseException):
@@ -417,6 +493,59 @@ def test_merge_pass_fails_only_when_no_site_worked(db, monkeypatch):
     monkeypatch.setattr(page_merge, "work", lambda site_id, deps: False)
     with pytest.raises(job_health.AllFailed):
         page_merge.sweep_once(deps)
+
+
+@pytest.mark.parametrize("module, job", [(site_setup, "site_setup"), (google_site, "google_site")])
+def test_failures_in_the_pool_reach_the_table(db, monkeypatch, module, job):
+    """Обход только ставит проходы в пул и об их ошибках не знает: итоги забирает следующий обход."""
+    monkeypatch.setattr(module, "passes", job_health.Passes())
+    calls = []
+
+    def loop():
+        naps = iter([0])
+        monkeypatch.setattr(site_setup.time, "sleep", lambda s: next(naps))
+        monkeypatch.setattr(site_setup, "sweep_once", lambda: calls.append(1) or 5)
+        monkeypatch.setattr(google_site, "sweep_once", lambda: 5)
+        with pytest.raises(StopIteration):
+            site_setup._sweep_loop(1, 1)
+        return row(db, job)
+
+    with monkeypatch.context() as m:
+        m.setattr(module, "_begin", broken)
+        assert module.run(1) == module.run(2) == "error"
+    assert (loop().errors, row(db, job).error) == (1, "all:KeyError")
+    assert loop().errors == 1  # проходы поставлены, итогов еще нет: сбой не снят
+    with monkeypatch.context() as m:
+        m.setattr(module, "_begin", lambda *_a: None)
+        assert module.run(1) == "skipped"  # клиент остановлен: ни удача, ни сбой
+    assert loop().errors == 1
+
+    class Pass:
+        need = None
+
+        def __init__(self, error=None):
+            self.error, self.api = error, None
+
+        def work(self):
+            if self.error:
+                raise self.error
+
+        def finish(self):
+            pass
+
+        def wait(self, need):
+            pass
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(module, "_begin", lambda *_a: Pass(OSError()))
+    module.run(1)
+    assert (loop().errors, row(db, job).error) == (2, "all:OSError")
+    module.run(1)
+    monkeypatch.setattr(module, "_begin", lambda *_a: Pass())
+    module.run(2)
+    assert loop().errors == 0 and calls
 
 
 def test_google_part_goes_on_when_the_setup_part_fails(db, monkeypatch):

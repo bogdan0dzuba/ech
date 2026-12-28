@@ -31,6 +31,7 @@ from echo_api import (
     connections,
     crypto,
     first_collect,
+    job_health,
     service_hold,
     shown_version,
     site_check,
@@ -46,6 +47,7 @@ from echo_api.publishing.wordpress import EditError, WordPressAdapter
 from echo_api.yandex_api import host_of
 
 log = logging.getLogger("echo_api.google_site")
+passes = job_health.Passes()  # итоги проходов для `job_health`
 
 LEASE = timedelta(minutes=10)  # проход: проба до 33 с, до пяти вызовов Google по 20 с, WordPress до 100 с
 DEADLINE = timedelta(days=30)
@@ -272,15 +274,18 @@ def run(client_id, deps=None) -> str:
         current = _begin(client_id, deps)
     except Exception as e:  # noqa: BLE001
         log.error("добавление сайта клиента %s: проход не начат (%s)", client_id, type(e).__name__)
+        passes.failed(e)
         return "error"
     if current is None:
         return "skipped"
     need = None
     try:
         current.work()
+        passes.fine()
         return "done"
     except Need as e:
         need = e.code
+        passes.fine()  # проход дошел до шага человека
     except Later:
         need = current.need  # прежняя причина еще в силе: сбой ее не отменяет
     except Stopped:
@@ -289,6 +294,7 @@ def run(client_id, deps=None) -> str:
     except Exception as e:  # noqa: BLE001 - один клиент не роняет остальных
         log.error("добавление сайта клиента %s: ошибка %s", client_id, type(e).__name__)
         need = current.need
+        passes.failed(e)
     try:
         current.wait(need)
     except Exception as e:  # noqa: BLE001 - база недоступна: аренда кончится сама

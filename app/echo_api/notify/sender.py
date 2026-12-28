@@ -520,7 +520,8 @@ class Runner:
 class Work:
     """Одна работа прогона. call: «модуль:функция», получает фабрику сессий и отдает счетчики или код итога. broken:
     счетчики неудач; если они есть, а ни одного из fine нет, работа не получилась. idle: счетчики «делать было нечего»;
-    hours: имя перечня часов в модуле, вне их пустой итог ничего не доказывает (`job_health`)."""
+    hours: имя перечня часов в модуле, вне их пустой итог ничего не доказывает (`job_health`); later: после неудачи
+    повтор не сразу, поэтому пустой проход ее не снимает. Имя счетчика покрывает и свои виды: failed_x, failed:x."""
     job: str
     prefix: str
     label: str
@@ -529,12 +530,14 @@ class Work:
     fine: tuple = ()
     idle: tuple = ()
     hours: str = ""
+    later: bool = False
 
 
 HERE = "echo_api.notify.sender:"
 DIGEST = Work("digest", "", "", HERE + "_digests",
-              ("slot_error", "token_unreadable", "unauthorized", "rpt_unauthorized"), ("sent", "slot_created"),
-              ("no_bot",))
+              ("slot_error", "token_unreadable", "unauthorized", "retry", "unknown", "failed",
+               "rpt_unauthorized", "rpt_retry", "rpt_unknown", "rpt_failed"), ("sent", "rpt_sent"), ("no_bot",),
+              later=True)
 WORKS = (
     # срок тарифа начинается с первой статьи на сайте: до отчетов, чтобы они видели настоящий срок
     Work("tariff", "tariff_", "начало срока тарифов", HERE + "_tariffs", ("error",), ("started",)),
@@ -549,14 +552,18 @@ WORKS = (
          ("skipped_recent",)),
     Work("queue", "queue_", "сводка очереди", "echo_api.client_stall:daily", hours="DIGEST_HOURS"),
     # письма клиентам без Telegram (Issue #626): после сводок, свой сбой им не мешает и код выхода не меняет
-    Work("client_mail", "mail_", "письма клиентам", "echo_api.client_mail:run", ("down", "failed"), ("sent",),
-         ("mail_off",), "HOURS"),
-    # приходы на счет компании (Issue #1595): без токена и чата ничего не делает
-    Work("bank_income", "bank_", "приходы на счет", "echo_api.bank_income:run"),
+    Work("client_mail", "mail_", "письма клиентам", "echo_api.client_mail:run", ("down", "failed", "unknown"),
+         ("sent",), ("mail_off",), "HOURS", later=True),
+    # приходы на счет компании (Issue #1595): без токена и чата ничего не делает; об отказе и молчании банка сама пишет
+    # в свой чат, поэтому здесь это не сбой (idle), а недоставка в чат сбой
+    Work("bank_income", "bank_", "приходы на счет", "echo_api.bank_income:run", ("tg_rejected", "tg_retry"), ("sent",),
+         ("failed",)),
     # отчеты сотрудникам: что не ушло сразу после проверки (отказ связи, перезапуск службы)
-    Work("site_bot", "site_", "диагностика сайтов", "echo_api.notify.site_bot:deliver"),
+    Work("site_bot", "site_", "диагностика сайтов", "echo_api.notify.site_bot:deliver",
+         ("failed", "retry"), ("sent",), later=True),
     # операции счетов в «Финансы» (Issue #1613): тем же токеном, раз в час
-    Work("bank_ledger", "ledger_", "операции счетов", "echo_api.finance.bank_sync:run"),
+    Work("bank_ledger", "ledger_", "операции счетов", "echo_api.finance.bank_sync:run", ("failed",),
+         later=True),
     # описание и команды бота: отправляются, только когда сменился бот или текст
     Work("bot_profile", "profile_", "описание бота", "echo_api.notify.profile:sync", ("failed",), (), ("none",)),
 )
@@ -595,12 +602,16 @@ def perform(work: Work, counts: Counter) -> bool:
         job_health.failed(work.job, type(e).__name__)
         return False
     counts.update({work.prefix + k: v for k, v in found.items()})
-    kinds = {k.partition(":")[0] for k in +found}  # у части счетчиков после двоеточия класс ошибки
-    bad = [k for k in work.broken if k in kinds]
-    if bad and not kinds.intersection(work.fine):
-        job_health.failed(work.job, bad[0])
-    elif resting or kinds.intersection(work.idle + ALWAYS_IDLE):
+
+    def seen(names) -> list[str]:
+        return sorted(k for k in +found if any(k == n or k.startswith((n + "_", n + ":")) for n in names))
+
+    if (bad := seen(work.broken)) and not seen(work.fine):
+        job_health.failed(work.job, job_health.ALL + bad[0])
+    elif resting or seen(work.idle + ALWAYS_IDLE):
         job_health.idle(work.job)
+    elif work.later and not +found:
+        job_health.empty(work.job)
     else:
         job_health.ok(work.job)
     return True

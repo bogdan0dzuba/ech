@@ -38,6 +38,7 @@ import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
 from zoneinfo import ZoneInfo
@@ -193,6 +194,7 @@ _runner = Runner()
 _deps = Deps()
 _queue_lock = threading.Lock()
 _queued: set = set()  # клиенты, чей проход уже ждет потока в этом процессе
+passes = job_health.Passes()  # итоги проходов для `job_health`
 
 
 def get_runner():
@@ -1586,17 +1588,20 @@ def run(client_id, deps=None) -> str:
         current = _begin(client_id, deps)
     except Exception as e:  # noqa: BLE001
         log.error("настройка сайта клиента %s: проход не начат (%s)", client_id, type(e).__name__)
+        passes.failed(e)
         return "error"
     if current is None:
         return "skipped"
     try:
         current.work()
         current.finish()
+        passes.fine()
         return "ok"
     except Stopped:
         current.release()
         return "stopped"
     except Exception as e:  # noqa: BLE001 - один клиент не роняет остальных; незаконченная запись станет unknown
+        passes.failed(e)
         current.release()
         log.error("настройка сайта клиента %s: ошибка %s", client_id, type(e).__name__)
         return "error"
@@ -2054,12 +2059,18 @@ def sweep_once(runner=None, deps=None) -> int:
     return len(clients)
 
 
+def _swept(module) -> int:
+    """Поставить проходы и забрать итоги прежних: сколько получилось."""
+    module.sweep_once()
+    return module.passes.take()
+
+
 def _sweep_loop(interval: int, first: int) -> None:
     time.sleep(first)
     while True:
-        for job, sweep in (("site_setup", sweep_once), ("google_site", _google().sweep_once)):
+        for job, module in (("site_setup", sys.modules[__name__]), ("google_site", _google())):
             try:
-                job_health.sweep(job, sweep)
+                job_health.sweep(job, partial(_swept, module))
             except Exception:  # noqa: BLE001 - база недоступна: следующий обход
                 log.warning("настройка сайтов: обход %s не выполнен (%s)", job, type(sys.exc_info()[1]).__name__)
         time.sleep(interval)

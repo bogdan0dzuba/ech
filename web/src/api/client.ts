@@ -2103,6 +2103,7 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
     show_payer: r.show_payer === true,
     error: strOrNull(r.error),
     ok_at: strOrNull(r.ok_at),
+    missed_since: strOrNull(r.missed_since),
     accounts: (Array.isArray(r.accounts) ? r.accounts : []).map((x) => {
       const a = asObj(x);
       return { key: strOrNull(a.key) ?? "", name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error), picked: a.picked !== false };
@@ -4880,6 +4881,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     createFinAccount: async (input: FinAccountInput) => normalizeFinAccount(await must<unknown>("POST", "/api/admin/finance/accounts", input)),
     updateFinAccount: async (accountId: string, patch: FinAccountPatch) =>
       normalizeFinAccount(await must<unknown>("POST", `/api/admin/finance/accounts/${encodeURIComponent(accountId)}`, patch)),
+    removeFinAccount: async (accountId: string) => {
+      await must<unknown>("POST", `/api/admin/finance/accounts/${encodeURIComponent(accountId)}/remove`);
+    },
     listFinCategories: async () => {
       const r = await must<{ items?: unknown }>("GET", "/api/admin/finance/categories");
       if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);

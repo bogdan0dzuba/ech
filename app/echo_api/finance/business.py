@@ -59,10 +59,9 @@ def receipts(db: Session, on: date) -> dict:
         .execution_options(**hidden_projects.SEE)  # выписка считает и скрытые проекты: иначе разница была бы ложной
     ).one()
     statements = reports.statements(db)
-    accounts = list(db.scalars(select(FinAccount.id).where(FinAccount.currency == "RUB",
-                                                           FinAccount.hidden_at.is_(None))))
-    states = [reports.coverage(statements.get(a, []), start, on, on)["state"] for a in accounts]
-    complete = bool(states) and all(s == "full" for s in states)
+    accounts = db.scalars(select(FinAccount).where(FinAccount.currency == "RUB", FinAccount.hidden_at.is_(None)))
+    states = [reports.coverage(statements.get(a.id, []), start, on, on, a.closed_on)["state"] for a in accounts]
+    complete = reports.complete(states)
     bank = 0
     # Как в reports.income_by_client: незакрепленные приходы не относятся к клиентам, переводы исключены.
     tx = FinTransaction
@@ -88,7 +87,7 @@ def receipts(db: Session, on: date) -> dict:
         else:
             bank += int(total)
             daily[day] = daily.get(day, 0) + int(total)
-    present = bank or unassigned or any(s != "none" for s in states)
+    present = bank or unassigned or reports.has_data(states)
     return {
         "marked_minor": int(amount) if count else None, "marked_count": count,
         "statement_minor": bank if present else None, "statement_complete": complete,

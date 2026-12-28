@@ -2,7 +2,7 @@
 
 Главное: деньги считаются только по операциям выписок; нет выписки = «нет данных», а не ноль; остаток без полного
 покрытия выписками не считается; переводы между своими счетами в итоги не входят; валюты не смешиваются."""
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,7 +10,7 @@ from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import select, text
 
 from echo_api import yandex_oauth as y
-from echo_api.finance import importer, reports
+from echo_api.finance import business, importer, reports
 from echo_api.finance import payments as pay
 from echo_api.finance.models import FinTransaction
 from echo_api.main import app
@@ -572,3 +572,164 @@ def test_foreign_currency_rows_make_block_incomplete(boss):
 def test_non_ascii_digits_are_not_a_period(boss):
     assert boss.get(f"{F}/dds", params={"period": "٢٠٢٦-١٢"}).json() == {"error": "bad_period"}
     assert boss.get(f"{F}/transactions", params={"date_from": "٢٠٢٦-١٢-٠١"}).json() == {"error": "bad_filter"}
+
+
+# --- закрытый счет (Issue #1618) и выписка без принятых строк (Issue #328) -------------------------------------------
+
+def close(boss, acct, day):
+    return boss.post(f"{F}/accounts/{acct}", json={"closed_on": day}, headers=H)
+
+
+def dds_of(boss, period):
+    return boss.get(f"{F}/dds", params={"period": period}).json()
+
+
+def two_accounts(boss):
+    """«Старый» с выпиской по 20.10 и «Новый» с выписками по сегодня."""
+    old = account(boss, name="Старый", opening_date="2026-10-01", opening=0)
+    load(boss, old, [row("2026-10-02", "in", "10", "A1"), row("2026-10-20", "out", "10", "A2")],
+         ("2026-10-01", "2026-10-20"), name="old.csv")
+    new = account(boss, name="Новый", opening_date="2026-10-01", opening=0)
+    load(boss, new, [row("2026-11-05", "in", "7", "B1")], ("2026-10-01", "2026-12-14"), name="new.csv")
+    return old, new
+
+
+def test_closed_account_does_not_spoil_later_months(boss, db):
+    old, _ = two_accounts(boss)
+    before = {p: block(dds_of(boss, p))["complete"] for p in ("2026-10", "2026-11", "2026-12", "2026-Q4")}
+    assert set(before.values()) == {False}  # без даты закрытия отчет по-прежнему неполный
+    boss.post(f"{F}/accounts/{old}", json={"is_active": False}, headers=H)
+    assert block(dds_of(boss, "2026-11"))["complete"] is False
+    r = close(boss, old, "2026-10-20")
+    assert (r.status_code, r.json()["closed_on"]) == (200, "2026-10-20")
+    closing, after = dds_of(boss, "2026-10"), dds_of(boss, "2026-11")
+    assert block(closing)["complete"] is True and acc_view(closing, old)["coverage"] == {
+        "state": "full", "until": "2026-10-20", "gaps": [], "error_ranges": []}
+    a = acc_view(after, old)
+    assert a["coverage"]["state"] == "closed" and (a["in_minor"], a["out_minor"]) == (0, 0)
+    b = block(after)
+    assert (b["complete"], b["no_data"], b["in_minor"], b["opening_minor"], b["closing_minor"]) == (
+        True, False, 700, 0, 700)
+    assert block(dds_of(boss, "2026-Q4"))["complete"] is True
+    income = boss.get(f"{F}/income", params={"year": 2026}).json()["accounts"]
+    assert next(x for x in income if x["id"] == old)["coverage"]["until"] == "2026-10-20"
+    latest = next(x for x in boss.get(F).json()["balances"] if x["id"] == old)["latest"]
+    assert latest == {"amount_minor": 0, "reason": None, "end_of": "2026-10-20"}
+    assert business.receipts(db, TODAY)["statement_complete"] is True
+    assert close(boss, old, None).json()["closed_on"] is None
+    assert block(dds_of(boss, "2026-11"))["complete"] is False
+    assert business.receipts(db, TODAY)["statement_complete"] is False
+
+
+def test_month_of_closing_still_needs_statements_up_to_that_day(boss):
+    old, _ = two_accounts(boss)
+    assert close(boss, old, "2026-10-25").status_code == 200
+    r = dds_of(boss, "2026-10")
+    a = acc_view(r, old)
+    assert block(r)["complete"] is False and a["coverage"]["gaps"] == [["2026-10-21", "2026-10-25"]]
+    assert a["closing"]["amount_minor"] == 0  # счет закрыт: денег на нем нет, хотя выписки кончились раньше
+    nov = dds_of(boss, "2026-11")
+    assert (block(nov)["complete"], block(nov)["closing_minor"]) == (True, 700)
+    latest = next(x for x in boss.get(F).json()["balances"] if x["id"] == old)["latest"]
+    assert latest["end_of"] == "2026-10-20"
+
+
+def test_closed_account_does_not_vouch_for_another_one(boss, db):
+    old = account(boss, name="Старый", opening_date="2026-10-01", opening=0)
+    load(boss, old, [], ("2026-10-01", "2026-10-20"))
+    close(boss, old, "2026-10-20")
+    only = block(dds_of(boss, "2026-11"))  # других счетов нет: движения не было, и это известно
+    assert (only["in_minor"], only["complete"], only["no_data"]) == (0, True, False)
+    assert business.receipts(db, TODAY)["statement_minor"] == 0
+    account(boss, name="Новый", opening_date="2026-10-01", opening=0)
+    b = block(dds_of(boss, "2026-11"))
+    assert (b["in_minor"], b["complete"], b["no_data"]) == (None, False, True)
+    assert business.receipts(db, TODAY)["statement_minor"] is None
+    assert acc_view(dds_of(boss, "2027-02"), old)["coverage"]["state"] == "future"
+
+
+def test_first_day_of_the_month_as_the_last_day_of_the_account(boss):
+    acct = account(boss, opening_date="2026-11-01", opening=0)
+    close(boss, acct, "2026-12-01")
+    a = acc_view(dds_of(boss, "2026-12"), acct)
+    assert a["coverage"]["state"] == "none"  # сам день закрытия еще ждет выписку
+    assert (a["opening"]["amount_minor"], a["closing"]["amount_minor"]) == (None, 0)
+
+
+def test_statement_without_operations_is_still_a_statement(boss):
+    acct = account(boss, opening_date="2026-11-01", opening=0)
+    load(boss, acct, [], ("2026-11-01", "2026-11-30"))
+    assert acc_view(dds_of(boss, "2026-11"), acct)["last_statement"] == "2026-11-30"
+
+
+def test_leftover_on_a_closed_account_is_shown(boss):
+    acct = account(boss, opening_date="2026-12-01", opening=500)
+    load(boss, acct, [row("2026-12-02", "in", "10", "A1")], ("2026-12-01", "2026-12-10"))
+    close(boss, acct, "2026-12-10")
+    shown = boss.get(F).json()["balances"][0]
+    assert shown["latest"] == {"amount_minor": 1500, "reason": None, "end_of": "2026-12-10"}
+    assert shown["leftover_minor"] == 1500
+
+
+def test_closing_day_must_fit_the_operations(boss, db):
+    acct = account(boss, opening_date="2026-12-01", opening=0)
+    load(boss, acct, [row("2026-12-05", "in", "10", "A1")], ("2026-12-01", "2026-12-10"))
+    for day, status, code in (("2026-12-15", 400, "bad_closed_date"), ("2026-11-30", 400, "bad_closed_date"),
+                              ("вчера", 400, "bad_closed_date"), ("2026-12-04", 409, "operations_after_closing")):
+        r = close(boss, acct, day)
+        assert (r.status_code, r.json()) == (status, {"error": code}), day
+    other = account(boss, name="Другой", opening_date="2026-12-01", opening=0)
+    load(boss, other, [row("2026-12-08", "in", "10", "B1")], ("2026-12-01", "2026-12-10"), name="other.csv")
+    tx = next(t for t in db.scalars(select(FinTransaction)) if str(t.account_id) == acct)
+    db.add(FinTransaction(account_id=tx.account_id, direction="in", amount_minor=5, currency="RUB", dedup_key="x",
+                          occurred_on=date(2026, 12, 9), status="new", is_manual=True, deleted_at=datetime.now(UTC)))
+    db.commit()  # операция другого счета и отмененная не мешают
+    assert close(boss, acct, "2026-12-05").status_code == 200
+    r = boss.post(f"{F}/accounts/{acct}", json={"opening_date": "2026-12-06"}, headers=H)
+    assert r.json() == {"error": "bad_closed_date"}
+    r = boss.post(f"{F}/accounts/{acct}", json={"opening_date": "2026-12-06", "closed_on": "2026-12-06"}, headers=H)
+    assert r.status_code == 200
+
+
+def test_statement_with_operations_after_closing_is_not_confirmed(boss):
+    acct = account(boss, opening_date="2026-12-01", opening=0)
+    close(boss, acct, "2026-12-05")
+    live = account(boss, name="Открытый", opening_date="2026-12-01", opening=0)
+
+    def upload(day, ref, to=acct):
+        r = boss.post(f"{F}/imports?account_id={to}", content=(HEAD + row(day, "in", "1", ref)).encode(),
+                      headers={"Content-Type": "text/csv", **H})
+        return boss.post(f"{F}/imports/{r.json()['id']}/confirm", headers=H)
+
+    late = upload("2026-12-06", "A1")
+    assert (late.status_code, late.json()) == (409, {"error": "account_closed"}) and ops(boss)["total"] == 0
+    assert upload("2026-12-05", "A2").status_code == 200
+    assert upload("2026-12-06", "A3", live).status_code == 200  # закрыт другой счет
+
+
+def test_statement_without_accepted_rows_is_no_data(boss, db):
+    acct = account(boss, opening_date="2026-11-01", opening=5000)
+    load(boss, acct, [row("2026-11-02", "in", "-5", "B1"), row("2026-11-03", "in", "x", "B2")],
+         ("2026-11-01", "2026-11-30"))
+    r = dds_of(boss, "2026-11")
+    b, a = block(r), acc_view(r, acct)
+    assert b["no_data"] is True and (b["in_minor"], b["out_minor"], b["net_minor"]) == (None, None, None)
+    assert all(s["in_minor"] is None for s in b["sections"]) and b["closing_minor"] is None
+    assert (a["coverage"]["state"], a["in_minor"], a["last_statement"]) == ("none", None, None)
+    assert a["sources"][0]["rows_error"] == 2  # откуда отказ, видно
+    latest = boss.get(F).json()["balances"][0]["latest"]
+    assert latest == {"amount_minor": None, "reason": "no_statement", "end_of": None}
+    load(boss, acct, [row("2026-11-02", "in", "5", "C1"), row("2026-11-03", "in", "x", "C2")],
+         ("2026-11-01", "2026-11-10"), name="part.csv")
+    b = block(dds_of(boss, "2026-11"))
+    assert (b["no_data"], b["complete"], b["in_minor"]) == (False, False, 500)
+    assert acc_view(dds_of(boss, "2026-11"), acct)["coverage"]["gaps"] == [["2026-11-11", "2026-11-30"]]
+
+
+def test_repeated_rows_are_accepted_rows(boss):
+    acct = account(boss, opening_date="2026-11-01", opening=0)
+    load(boss, acct, [row("2026-11-02", "in", "5", "C1")], ("2026-11-01", "2026-11-10"))
+    load(boss, acct, [row("2026-11-02", "in", "5", "C1"), row("2026-11-12", "in", "x", "C2")],
+         ("2026-11-01", "2026-11-30"), name="again.csv")
+    c = acc_view(dds_of(boss, "2026-11"), acct)["coverage"]
+    assert c["gaps"] == [] and c["error_ranges"] == [["2026-11-11", "2026-11-30"]]

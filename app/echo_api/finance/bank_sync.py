@@ -21,6 +21,8 @@
   переводе на личную карту, а это расход, который размечает человек;
 - ведем только счета, которые выбрал владелец (bank_feed.only). Остальные скрыты, их операции помечены удаленными;
   вернут счет: читаем с начала учета, операции возвращаются с разметкой. Перевод на невыбранный счет остается переводом;
+- счет, который закрыл человек (closed_on), может исчезнуть из банка или не отдать выписку: это не ошибка чтения. Пришла
+  операция позже даты закрытия: дату снимаем, счет снова ждет выписок;
 - разметку человека не меняем. В журнал только числа строк.
 """
 import hashlib
@@ -89,6 +91,7 @@ def _run(db: Session, transport) -> Counter:
             return counts
         read = dict(db.execute(select(FinAccount.bank_key, FinAccount.bank_read_at)
                                .where(FinAccount.bank_key.is_not(None), FinAccount.hidden_at.is_(None))).all())
+        closed = set(db.scalars(select(FinAccount.bank_key).where(FinAccount.closed_on.is_not(None))))
         db.commit()
         own = frozenset(a.number for a in accounts if a.number)
         # давно не читанные первыми: не хватит времени, продолжим с них
@@ -100,12 +103,14 @@ def _run(db: Session, transport) -> Counter:
                 db.rollback()
                 if e.code not in bank_income.ACCOUNT_ERRORS:
                     raise
-                error = "account"
+                if bank_income.account_key(account) not in closed:
+                    error = "account"
                 counts["refused"] += 1
                 _refuse(db, [bank_income.account_key(account)], e.code)
         if gone := [k for k in read if k and k not in {bank_income.account_key(a) for a in accounts}]:
             _refuse(db, gone, "missing")
-            error = "account"
+            if not closed.issuperset(gone):
+                error = "account"
     except BankError as e:
         db.rollback()
         counts["failed_" + e.code] += 1
@@ -153,12 +158,15 @@ def detach(db: Session, keys: set[str]) -> None:
 def _choose(db: Session, sealed: bytes, only: Optional[list], listed: set[str], moment: datetime) -> bool:
     """Скрыть счета, с которых сняли галочку, и вернуть те, на которые поставили. Месяцы снятого счета больше не
     считаются прочитанными: вернут его, и до первого удачного чтения в отчетах «нет выписки», а не полный ноль.
-    listed: счета этого подключения. Скрытый счет не из них принадлежит другой компании и сам не возвращается.
+    listed: счета этого подключения. Скрытый счет не из них принадлежит другой компании и сам не возвращается. Закрытый
+    счет, которого на экране выбора уже нет, остается как был: галочку с него никто не снимал, а его история в отчетах.
     False: токен или выбор уже сменили. Порядок замков как у set_token: подключение, потом счета."""
     if not _same(db, sealed, only, lock=True):
         db.rollback()
         return False
     for fin in _bank_accounts(db):
+        if fin.closed_on is not None and fin.hidden_at is None and fin.bank_key not in listed:
+            continue
         picked = bank_income.is_picked(only, fin.bank_key or "") and (fin.hidden_at is None or fin.bank_key in listed)
         if not picked:  # каждый раз: прежний код после отката мог вернуть операции скрытого счета
             _hide(db, fin, moment)
@@ -249,7 +257,10 @@ def _account(db: Session, api: BankApi, sealed: bytes, only: Optional[list], acc
         return False
     transfer = categories.transfer(db)
     fin = db.scalars(select(FinAccount).where(FinAccount.bank_key == key).with_for_update()
-                     .execution_options(populate_existing=True)).one()
+                     .execution_options(populate_existing=True)).one_or_none()
+    if fin is None:  # счет без операций убрали посреди прохода (ledger_routes.remove_account): заведет следующий
+        db.rollback()
+        return False
     if fin.bank_read_at is None:
         fin.currency = currency
     elif fin.currency != currency:
@@ -277,6 +288,12 @@ def _account(db: Session, api: BankApi, sealed: bytes, only: Optional[list], acc
     if fin.opening_date is None and balance is not None and not unclear:
         inflow, outflow = reports._flows(db, fin, LEDGER_FROM, date.max)
         fin.opening_date, fin.opening_balance_minor = LEDGER_FROM, balance - inflow + outflow
+    closed = fin.closed_on  # операция позже закрытия, пусть и непонятная или без дня: счет еще живой
+    if closed is not None and (any(d is None or d > closed for d in unclear) or db.scalar(
+            select(FinTransaction.id).where(FinTransaction.account_id == fin.id, FinTransaction.deleted_at.is_(None),
+                                            FinTransaction.occurred_on > closed).limit(1))):
+        fin.closed_on = None
+        access.audit(db, None, "finance.account_reopen", fin.id)
     if added or removed:
         access.audit(db, None, "finance.bank_sync", fin.id, rows_new=added, rows_removed=removed)
     db.commit()

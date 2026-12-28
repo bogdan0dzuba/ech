@@ -1,6 +1,7 @@
 /** Тексты и расчеты вкладки «Страницы и статьи» (решение 872): без JSX, чтобы проверять тестами отдельно. */
 import type { MetricChange, PageGroup, SitePages } from "../api/types";
-import { blockedText, fmtValue } from "./analyticsModel";
+import { fmtDate } from "../ui/kit";
+import { blockedText, fmtValue, periodRange } from "./analyticsModel";
 import { updatesBetween, type SearchUpdate } from "./results";
 
 export type GroupFilter = "all" | PageGroup;
@@ -17,6 +18,9 @@ const OWN_REASONS: Record<string, string> = {
 /** Что показать вместо таблицы (статус не ok или чисел нет); null: таблица есть. stale и no_visits_in_window с числами. */
 export function pagesBlocked(p: SitePages): string | null {
   if ((p.status === "ok" || p.status === "stale") && p.total) return null;
+  if (p.status === "no_data" && p.reason === "incomplete_window" && p.days) {
+    return `За выбранные даты страницы собраны не за каждый день, а неполную сумму не показываем. Сейчас есть дни ${periodRange(p.days, fmtDate)}: выберите даты внутри них либо период 28 или 90 дней.`;
+  }
   if (p.status === "no_data" && p.reason && OWN_REASONS[p.reason]) return OWN_REASONS[p.reason];
   return blockedText(p.status, p.reason, "goals");
 }

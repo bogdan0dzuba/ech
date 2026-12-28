@@ -224,7 +224,7 @@ describe("закрытые разделы админки", () => {
     const api = await open("/admin", "admin", ["tariffs"]);
     await screen.findByRole("heading", { name: "Тарифы", level: 1 });
     expect(where()).toBe("/admin/finance/tariffs");
-    expect(api.listTariffs).toHaveBeenCalled();
+    await waitFor(() => expect(api.listTariffs).toHaveBeenCalled());
     expect(screen.queryByRole("navigation", { name: "Финансы" })).toBeNull();
     for (const path of ["/admin/finance", "/admin/finance/transactions", "/admin/finance/profitability"]) {
       cleanup();

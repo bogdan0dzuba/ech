@@ -373,6 +373,7 @@ ISOLATION = {
     "site_speed_run": WORKER + " (сбор скорости PageSpeed)",
     # страницы сайта по данным Метрики (решение 872): пишет сборщик Метрики, кабинет читает по client_id из current
     "site_page_window": ROUTE + " (site/pages); запись: " + WORKER,
+    "site_page_day": ROUTE + " (site/pages, свои даты); запись: " + WORKER,
     # недельный отчет клиенту (Issue #719): кабинет читает по client_id из current, запись только сборка отчета
     "weekly_report_part": ROUTE + " (reports/weekly); запись: " + WORKER,
     "monthly_report_part": ROUTE + " (reports/monthly); запись: " + WORKER,

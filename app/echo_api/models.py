@@ -3400,6 +3400,24 @@ class SitePageWindow(Base):
     tried_at: Mapped[datetime] = _ts()  # начало прогона последней попытки
 
 
+
+class SitePageDay(Base):
+    """Страницы сайта по данным Метрики за один день (Issue #760, миграция 0159): из дней складывается окно «7 дней» и
+    своих дат вкладки «Страницы и статьи». Строка есть = день собран; окно с днем без строки не показывается. data:
+    {"rows": [[ключ страницы, визиты, из поиска, заявки], ...] до site_pages.TOP_ROWS, "other", "no_page", "total":
+    [визиты, из поиска, заявки], "cut": то же или null}. Ключ страницы как в SitePageWindow: ни меток, ни данных
+    посетителей. Пишет только сборщик Метрики (echo_api.site_page_days под блокировкой клиента); смена счетчика стирает
+    дни прежнего, срок хранения site_health.HISTORY_DAYS."""
+
+    __tablename__ = "site_page_day"
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300), primary_key=True)  # номер счетчика Метрики
+    day: Mapped[date] = mapped_column(Date, primary_key=True)  # день визита по часовому поясу счетчика
+    data: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # отпечаток целей-заявок дня
+    basis: Mapped[str] = mapped_column(String(16))  # отпечаток имен сайта и правил ключа (site_page_days.basis)
+    fetched_at: Mapped[datetime] = _ts()
+
 class WeeklyReportPart(Base):
     """Часть недельного отчета клиенту (Issue #719, B5.9, docs/WEEKLY-REPORT.md, раздел 6, решение 744,
     миграция 0068): сохраненный снимок одной календарной недели (понедельник-воскресенье по Москве) одного проекта.

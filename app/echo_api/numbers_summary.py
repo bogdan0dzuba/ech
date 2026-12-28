@@ -91,6 +91,7 @@ from echo_api import service_activation as sa
 from echo_api import service_package as spk
 from echo_api import site_baseline as sb
 from echo_api import site_health as sh
+from echo_api import site_page_days as spd
 from echo_api import site_pages as sp
 from echo_api import strategy as st
 from echo_api import traffic_sources as ts
@@ -255,13 +256,18 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     pvseg= yes (есть просмотры страниц группы «Статьи блога» и раздела с обычным именем), no, cut (не найдено, но
     отчет просмотров больше одной страницы), error:<код> у pvblog при сбое отчета просмотров, -. pvblog=no значит
     «счетчик на страницах блога не ставит просмотры» только при pageblogby=site или блоге в разделе с обычным именем:
-    блог на поддомене (раздел статей в корне другого имени) эти признаки не различают."""
+    блог на поддомене (раздел статей в корне другого имени) эти признаки не различают. Страницы по дням (Issue #760):
+    pagedays= сколько дней подряд собрано, считая от последнего; pagedaysum= ok (визиты дней за окно 28 дней равны
+    снимку), differ, nocmp (дни окна собраны не все)."""
     out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-", "pagenp": "-", "pageoth": "-",
-           "pageseg": "-", "pageblogby": "-", "pagerows": "-", "pvrows": "-", "pvblog": "-", "pvseg": "-"}
+           "pageseg": "-", "pageblogby": "-", "pagerows": "-", "pvrows": "-", "pvblog": "-", "pvseg": "-",
+           "pagedays": "-", "pagedaysum": "-"}
     subject = sh.subject_of("goals", site) if site is not None else None
     win = db.get(SitePageWindow, (client_id, "28"))
     if win is None or subject is None or win.subject != subject:
         return out
+    stored = spd.collected(db, client_id, subject)
+    out["pagedays"] = str((stored[1] - stored[0]).days + 1) if stored else "0"
     if win.status == "error":
         code, _, detail = (win.error or "error").partition(":")
         word = detail or code
@@ -278,6 +284,10 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     same = (row is not None and row.period_from is not None and row.period_to is not None
             and row.period_from.astimezone(sh.MSK).date() == win.first_day
             and row.period_to.astimezone(sh.MSK).date() == win.last_day)
+    window = spd.snapshot(db, client_id, subject, win.first_day, win.last_day, None) if win.first_day and win.last_day \
+        else None
+    out["pagedaysum"] = "nocmp" if window is None or total is None else (
+        "ok" if window.data["cur"]["total"][0] == total else "differ")
     out["pagesum"] = "nocmp" if humans is None or total is None or not same else (
         "ok" if humans == total else "differ")
     # обрезанный отчет (cut): остаток до итога считается своим, его страницы неизвестны
@@ -818,7 +828,7 @@ def _pages_line(s: dict) -> str:
     """Признаки страниц сайта (решение 872) отдельной строкой: в строке metrika/goals они не помещались в предел
     echo-ctl (300 знаков) при длинных кодах сбоя."""
     keys = ("pages", "pagesum", "pageown", "pageblog", "pagenp", "pageoth", "pageseg", "pageblogby", "pagerows",
-            "pvrows", "pvblog", "pvseg")
+            "pvrows", "pvblog", "pvseg", "pagedays", "pagedaysum")
     return "  metrika/pages: " + " ".join("%s=%s" % (k, s.get(k, "-")) for k in keys)
 
 

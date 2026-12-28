@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { SITE_URL } from "../brand";
 import { useSiteOff, useTeam } from "../auth/session";
-import type { MetricPeriod, PageGroup, PageNumbers, SitePageRow, SitePages } from "../api/types";
+import type { AnalyticsPeriod, DateRange, PageGroup, PageNumbers, SitePageRow, SitePages } from "../api/types";
 import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync } from "../ui/kit";
 import { fmtChange, fmtValue, periodRange } from "./analyticsModel";
@@ -38,9 +38,10 @@ function PageCell({ r }: { r: SitePageRow }) {
 }
 
 /** Вкладка «Страницы и статьи»: существующие страницы и статьи сайта и статьи Echo AI по данным Метрики (решение 872). */
-export function SitePagesPanel({ period }: { period: MetricPeriod }) {
+export function SitePagesPanel({ period, range }: { period: AnalyticsPeriod; range?: DateRange | null }) {
   const api = useApi();
-  const q = useAsync(() => api.getSitePages(period), [api, period]);
+  const r = period === "custom" && range ? range : undefined;
+  const q = useAsync(() => (r ? api.getSitePages(period, r) : api.getSitePages(period)), [api, period, r?.from, r?.to]);
   if (q.status === "loading") return <LoadingBlock rows={6} label="Загружаем страницы сайта" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить страницы сайта" hint={errorText(q.error)} onRetry={q.retry} />;
   return <SitePagesBody p={q.data} />;

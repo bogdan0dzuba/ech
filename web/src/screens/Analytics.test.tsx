@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { demoContribution, demoFresh, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
+import { fmtDate } from "../ui/kit";
 import { demoPageEdit } from "../api/mockPageEdit";
 import { demoPageWatch } from "../api/mockPageWatch";
 import { ApiRequestError, type AnalyticsPeriod, type Api, type Connection, type DateRange, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
@@ -23,7 +24,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
     getTrafficSources: vi.fn(async (d, o) => demoTrafficSources(state, d, o)),
     getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
     getArticlesContribution: vi.fn(async (p, r) => demoContribution(state, p, r)),
-    getSitePages: vi.fn(async (p) => demoSitePages(state, p)),
+    getSitePages: vi.fn(async (p, r) => demoSitePages(state, p, r)),
     getPageWatch: vi.fn(async () => ({ ...demoPageWatch(true, undefined), problems: [] })),
     getPageEdit: vi.fn(async () => demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [] })),
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
@@ -759,7 +760,7 @@ describe("Аналитика", () => {
     expect(wc.textContent).toMatch(/Строка Яндекса/);
   });
 
-  it("страницы и статьи: только период, переключателя системы нет; свои даты сказаны словами, страницы за прежний период", async () => {
+  it("страницы и статьи: только период, переключателя системы нет; 7 дней и свои даты уходят на сервер (Issue #760)", async () => {
     const api = show({ path: "/analytics?tab=pages" });
     expect(screen.getByRole("group", { name: "Период" })).toBeTruthy();
     expect(screen.queryByRole("group", { name: "Система" })).toBeNull();
@@ -768,7 +769,10 @@ describe("Аналитика", () => {
     fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
     await waitFor(() => expect(api.getSitePages).toHaveBeenLastCalledWith("90"));
     fireEvent.click(screen.getByRole("button", { name: "7 дней" }));
-    await waitFor(() => expect(screen.getByText(/Страницы сайта за 7 дней пока не считаются: показан период «90 дней»/)).toBeTruthy());
+    await waitFor(() => expect(api.getSitePages).toHaveBeenLastCalledWith("custom", expect.objectContaining({ from: expect.any(String) })));
+    const week = api.getSitePages.mock.calls.at(-1)![1]!;
+    expect((Date.parse(week.to) - Date.parse(week.from)) / 86400_000).toBe(6);
+    await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
     const form = screen.getByRole("form", { name: "Свои даты" });
     const last = demoPeriods(st(), "search", "28").current!.to;
@@ -776,8 +780,16 @@ describe("Аналитика", () => {
     fireEvent.change(from, { target: { value: last } });
     fireEvent.change(to, { target: { value: last } });
     fireEvent.submit(form);
-    await waitFor(() => expect(screen.getByText(/Страницы сайта за свои даты пока не считаются: показан период «90 дней»/)).toBeTruthy());
-    expect(api.getSitePages.mock.calls.every((c) => c[0] !== "custom")).toBe(true);
+    await waitFor(() => expect(api.getSitePages).toHaveBeenLastCalledWith("custom", { from: last, to: last }));
+    await waitFor(() => expect(document.querySelector('[data-role="site-pages"] p')!.textContent).toContain(`Период: ${fmtDate(last)} - ${fmtDate(last)}`));
+    // даты раньше собранных: чисел нет, сказано, какие дни есть
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const again = within(screen.getByRole("form", { name: "Свои даты" })).getAllByDisplayValue(last) as HTMLInputElement[];
+    fireEvent.change(again[0], { target: { value: "2020-01-01" } });
+    fireEvent.change(again[1], { target: { value: "2020-01-05" } });
+    fireEvent.submit(screen.getByRole("form", { name: "Свои даты" }));
+    expect(await screen.findByText(/страницы собраны не за каждый день.*Сейчас есть дни/)).toBeTruthy();
+    expect(document.querySelector('[data-role="site-pages"]')).toBeNull();
   });
 
   it("вкладка из ?tab= открывается", async () => {

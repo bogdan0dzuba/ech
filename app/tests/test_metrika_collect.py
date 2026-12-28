@@ -72,7 +72,8 @@ class World:
             self.gate[1].wait(10)
         if parts.path.startswith("/stat/v1/data") and params.get("dimensions", "").startswith("ym:pv:"):
             kind, cid = "views", int(params["ids"])
-        elif parts.path.startswith("/stat/v1/data") and params.get("dimensions", "").startswith("ym:s:startURL"):
+        elif parts.path.startswith("/stat/v1/data") and params.get("dimensions", "").startswith(
+                ("ym:s:startURL", "ym:s:lastTrafficSource,ym:s:date")):
             kind, cid = "pages", int(params["ids"])
         elif parts.path.startswith("/stat/v1/data") and "dimensions" in params:
             kind, cid = "table", int(params["ids"])
@@ -152,8 +153,12 @@ class World:
         """Отчет по странице входа и источнику визита (решение 872): строки pages за период сложены по (адрес,
         источник), без роботов, сортировка по группировкам; адрес None это строка без значения первой группировки."""
         assert params["filters"] == METRIKA_NO_ROBOTS and params["accuracy"] == "full"
-        dims = "ym:s:startURLDomain,ym:s:startURLPath,ym:s:lastTrafficSource"
-        assert params["dimensions"] == dims and params["sort"] == "-ym:s:visits," + dims
+        dims = params["dimensions"]
+        by_day, base = "ym:s:date" in dims, dims == "ym:s:lastTrafficSource,ym:s:date"  # отчеты по дням (Issue #760)
+        assert dims in ("ym:s:startURLDomain,ym:s:startURLPath,ym:s:lastTrafficSource",
+                        "ym:s:startURLDomain,ym:s:startURLPath,ym:s:date,ym:s:lastTrafficSource",
+                        "ym:s:lastTrafficSource,ym:s:date")
+        assert params["sort"] == "-ym:s:visits," + dims
         d1, d2 = date.fromisoformat(params["date1"]), date.fromisoformat(params["date2"])
         names = params["metrics"].split(",")
         merged = {}
@@ -168,12 +173,17 @@ class World:
             else:
                 split = urlsplit(url if "//" in url else "//" + url)
                 host, path = split.netloc, split.path or "/"
-            key = (host, path, source)
+            key = (None, None, source, day) if base else (host, path, source, day if by_day else None)
             merged[key] = [a + b for a, b in zip(merged[key], values, strict=True)] if key in merged else values
-        ordered = sorted(merged.items(), key=lambda kv: (-kv[1][0], kv[0][0] or "", kv[0][1] or "", kv[0][2]))
-        rows = [{"dimensions": [{"name": host, "id": None}, {"name": path, "id": None},
-                                {"id": source, "name": "Источник %s" % source}],
-                 "metrics": v} for (host, path, source), v in ordered]
+        ordered = sorted(merged.items(), key=lambda kv: (-kv[1][0], kv[0][0] or "", kv[0][1] or "", kv[0][2],
+                                                                  str(kv[0][3])))
+        rows = []
+        for (host, path, source, day), v in ordered:
+            src, when = {"id": source, "name": "Источник %s" % source}, [{"name": str(day), "id": None}] * by_day
+            place = [{"name": host, "id": None}, {"name": path, "id": None}]
+            rows.append({"dimensions": [src, *when] if base else [*place, *when, src], "metrics": v})
+        if by_day and not base and c.get("days_lost"):
+            rows = [r for r in rows if r["dimensions"][0]["name"] is not None]  # Метрика не дала строк без адреса
         totals = [sum(r["metrics"][i] for r in rows) for i in range(len(names))]
         offset, limit = int(params["offset"]), int(params["limit"])
         page = c["pages_page"] or limit

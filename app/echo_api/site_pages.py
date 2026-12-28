@@ -1,5 +1,7 @@
 """Страницы и статьи сайта по данным Метрики: вкладка «Страницы и статьи» раздела «Аналитика» (решение 872).
 
+Период «7 дней» и свои даты складываются из дней (echo_api.site_page_days, Issue #760).
+
 Что показывается: страницы сайта клиента, с которых начинались визиты людей (страница входа Метрики: имя сайта
 `ym:s:startURLDomain` и путь без параметров запроса `ym:s:startURLPath`, визиты без роботов), за период 28 дней, 90 дней
 или «с начала работы», и прежний период той же длины для сравнения. По каждой странице: все визиты, начавшиеся на ней,
@@ -68,7 +70,8 @@ BLOG_SEGMENTS = frozenset({"blog", "stati", "statji", "articles", "article", "ne
                            "poleznoe", "posts", "post", "wiki", "baza-znaniy", "knowledge", "insights", "media"})
 GROUP_LABELS = {"echo": "Статьи Echo AI", "blog": "Статьи блога", "pages": "Страницы"}
 CODES = frozenset({"too_many_rows", "sampled", "no_totals", "totals_more", "duplicate_row", "negative", "fraction",
-                   "no_visits", "bad_url"})  # SourceError: отчет нельзя принять (подробность для сводки)
+                   "no_visits", "bad_url", "totals_less", "bad_day", "day_out_of_range",
+                   "page_exceeds"})  # SourceError: отчет нельзя принять (подробность для сводки)
 NOTES = (
     "Визит учтен один раз, на странице, с которой он начался (страница входа Метрики). Визиты без роботов.",
     "Визиты из поиска: переход из любой поисковой системы по последнему переходу. Яндекс и Google здесь вместе, "
@@ -201,6 +204,20 @@ def _int(value) -> int:
     return value
 
 
+def place(domain: dict, path: dict, hosts: frozenset) -> tuple[str, str | None, tuple | None]:
+    """Куда идет строка отчета по странице входа: (pages, other или no_page; ключ страницы сайта; метка адреса для
+    проверки повтора). Значение длиннее предела обрезано (yandex_api.METRIKA_DIM_MAX): два разных адреса могли стать
+    одним, такие строки идут в «другие адреса» без метки."""
+    host = domain["name"] or domain["id"]
+    where = path["name"] if path["name"] is not None else path["id"]
+    clipped = any(v is not None and len(v) >= METRIKA_DIM_MAX for v in (host, where))
+    mark = None if clipped else (host, where)
+    if not host or where is None:
+        return "no_page", None, mark  # Метрика не дала адрес страницы входа
+    key = None if clipped else page_key("//" + host + (where if where.startswith("/") else "/" + where))
+    return ("pages", key, mark) if key is not None and own_host(key, hosts) else ("other", None, mark)
+
+
 def fetch(api, token: str, counter: int, first: date, last: date, hosts: frozenset, lead_ids=(), check=None) -> dict:
     """Окно first..last: {"pages": {ключ: [визиты, из поиска, заявки]}, "other": [...] (другие имена сайтов и
     адреса, которые мы не храним), "no_page": [...] (Метрика не дала адрес входа) или None, "cut": [...] или None,
@@ -226,30 +243,21 @@ def fetch(api, token: str, counter: int, first: date, last: date, hosts: frozens
             totals = got["totals"]
         for r in got["rows"]:
             domain, path, source = r["dims"]
-            host = domain["name"] or domain["id"]
-            where = path["name"] if path["name"] is not None else path["id"]
             if r["values"][0] is None:
                 raise SourceError("no_visits")
             values = [_int(v) for v in r["values"]]
             if any(v < 0 for v in values):
                 raise SourceError("negative")
             cell = [values[0], values[0] if source["id"] == SEARCH else 0, sum(values[1:])]
-            # значение длиннее предела обрезано (yandex_api.METRIKA_DIM_MAX): два разных адреса могли стать одним,
-            # такие строки идут в «другие адреса» без проверки повтора
-            clipped = any(v is not None and len(v) >= METRIKA_DIM_MAX for v in (host, where))
-            if not clipped:
-                mark = (host, where, source["id"])
-                if mark in seen:
+            kind, key, mark = place(domain, path, hosts)
+            if mark is not None:
+                if (mark, source["id"]) in seen:
                     raise SourceError("duplicate_row")  # граница страниц: сумма была бы неверна
-                seen.add(mark)
+                seen.add((mark, source["id"]))
             for i, v in enumerate(values):
                 sums[i] += v
             search += cell[1]
-            if not host or where is None:
-                acc = no_page  # Метрика не дала адрес страницы входа
-            else:
-                key = None if clipped else page_key("//" + host + (where if where.startswith("/") else "/" + where))
-                acc = pages.setdefault(key, [0, 0, 0]) if key is not None and own_host(key, hosts) else other
+            acc = pages.setdefault(key, [0, 0, 0]) if kind == "pages" else no_page if kind == "no_page" else other
             for i in range(3):
                 acc[i] += cell[i]
         offset += len(got["rows"])
@@ -391,7 +399,17 @@ def refresh(db: Session, api, token: str, client_id, counter: int, last: date, l
                 log.error("страницы метрики клиента %s: сбой не записан (%s)", client_id, type(e2).__name__)
             outcome = code.split(":", 1)[0] if outcome == "ok" else outcome
             if isinstance(e, ClientTimeout | ApiError):
-                break  # время вышло или Яндекс отказал: остальные периоды в этот раз не читаем
+                return outcome  # время вышло или Яндекс отказал: остальное в этот раз не читаем
+    from echo_api import site_page_days  # site_page_days -> site_pages: импорт на месте, без цикла
+
+    try:
+        site_page_days.refresh(db, api, token, client_id, counter, last, ids, hosts, budget)
+    except Exception as e:  # noqa: BLE001 - сбой дней снимки окон не меняет, собранные дни остаются
+        db.rollback()
+        code = _exception_code(e)
+        log.log(logging.ERROR if code == "error" else logging.INFO, "страницы по дням клиента %s: %s (%s)", client_id,
+                code, type(e).__name__)
+        outcome = code.split(":", 1)[0] if outcome == "ok" else outcome
     return outcome
 
 
@@ -428,7 +446,7 @@ def _empty(period: str) -> dict:
     return {"status": "no_data", "reason": None, "period": period, "origin": ORIGIN, "range": None,
             "previous_range": None, "previous_reason": None, "fetched_at": None, "leads": None, "leads_text": None,
             "total": None, "groups": [], "rows": [], "rest": None, "other": None, "no_page": None,
-            "cut": None, "blog_url": None, "blog_by": None, "notes": list(NOTES)}
+            "cut": None, "blog_url": None, "blog_by": None, "days": None, "notes": list(NOTES)}
 
 
 def _values(v: list | None) -> dict:
@@ -522,9 +540,29 @@ def _display(key: str, main: str | None) -> tuple[str, str | None]:
     return shown, (None if MASK in path.split("?")[0].split("/") else "https://" + host + path)
 
 
-def report(db: Session, client_id, period: str = "28") -> dict:
-    """Ответ GET /api/site/pages: страницы сайта за период и прежнее окно. Только чтение."""
-    if period not in PERIODS:
+def _days_row(db: Session, client_id, site: Site, subject: str, window: tuple, last_try, body: dict):
+    """Окно своих дат из дней в виде строки снимка; None: показать нечего, причина записана в body. last_try: снимок 28
+    дней того же сбора, его сбой объясняет, почему дней еще нет."""
+    from echo_api import site_page_days  # site_page_days -> site_pages: импорт на месте, без цикла
+
+    known = site_page_days.collected(db, client_id, subject)
+    if known is None:
+        failed = last_try is not None and last_try.status == "error"
+        body.update(status="error" if failed else "no_data",
+                    reason=(last_try.error or "error").split(":", 1)[0] if failed else "not_collected_yet")
+        return None
+    body["days"] = {"from": known[0].isoformat(), "to": known[1].isoformat()}
+    fp = lead_goals.fingerprint(lead_goals.chosen(site))
+    row = site_page_days.snapshot(db, client_id, subject, window[0], window[1], fp)
+    if row is None:
+        body["reason"] = "incomplete_window"
+    return row
+
+
+def report(db: Session, client_id, period: str = "28", window: tuple | None = None) -> dict:
+    """Ответ GET /api/site/pages: страницы сайта за период и прежнее окно. Только чтение. window: (первый, последний
+    день) периода custom; окно складывается из дней (site_page_days) и показывается, только если собраны все его дни."""
+    if (period == "custom") != (window is not None) or period not in (*PERIODS, "custom"):
         raise ReportError("bad_period")
     body = _empty(period)
     site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -534,11 +572,19 @@ def report(db: Session, client_id, period: str = "28") -> dict:
         body.update(status=closed["status"], reason=closed["reason"])
         return body
     subject = sh.subject_of("goals", site)
+    assert site is not None and subject is not None  # без сайта и счетчика ответ дал gate
     body["blog_url"] = site.blog_url if _blog_prefix(site) else None
     body["blog_by"] = "site" if body["blog_url"] else "path_names"
-    row = db.get(SitePageWindow, (client_id, period))
-    if row is None or row.subject != subject:
-        body["reason"] = "subject_changed" if row is not None else "not_collected_yet"
+    row = db.get(SitePageWindow, (client_id, "28" if window else period))
+    if row is not None and row.subject != subject:
+        body["reason"] = "subject_changed"
+        return body
+    if window is not None:
+        row = _days_row(db, client_id, site, subject, window, row, body)
+        if row is None:
+            return body
+    if row is None:
+        body["reason"] = "not_collected_yet"
         return body
     if row.status == "skipped":
         body["reason"] = row.error
@@ -620,7 +666,7 @@ def report(db: Session, client_id, period: str = "28") -> dict:
         elif key in prev_rows:
             p = strip(prev_rows[key])
         elif prev is not None and prev_whole:
-            p = [0, 0, 0 if leads_ok else None]
+            p = [0, 0, 0 if leads_ok and prev["total"][2] is not None else None]
         else:
             p = None
         if p is not None and prev.get("cut"):
@@ -657,10 +703,10 @@ def report(db: Session, client_id, period: str = "28") -> dict:
     return body
 
 
-def safe_report(db: Session, client_id, period: str) -> dict:
+def safe_report(db: Session, client_id, period: str, window: tuple | None = None) -> dict:
     """report с изоляцией сбоя: внутренняя ошибка дает status error без значений."""
     try:
-        return report(db, client_id, period)
+        return report(db, client_id, period, window)
     except ReportError:
         raise
     except Exception:  # noqa: BLE001 - сбой чтения не должен отдавать 500 с текстом; значения не пишем

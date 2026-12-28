@@ -739,7 +739,8 @@ def test_numbers_lines_fit_echo_ctl_limit_with_longest_codes():
          "leads": "not_chosen", "sources": "error:" + longest, "unknown": "-", "ai_ads": "-",
          "pages": "error:" + "x" * 40, "pagesum": "nocmp", "pageown": "most", "pageblog": "yes",
          "pagenp": "some", "pageoth": "none", "pageseg": "yes", "pageblogby": "names", "pagerows": "10-99",
-         "pvrows": "100+", "pvblog": "error:bad_response:http_bad_request" + "x" * 30, "pvseg": "cut"}
+         "pvrows": "100+", "pvblog": "error:bad_response:http_bad_request" + "x" * 30, "pvseg": "cut",
+         "pagedays": "1100", "pagedaysum": "differ"}
     goals, pages = numbers_summary._line("metrika", s), numbers_summary._pages_line(s)
     assert "pages=" not in goals and pages.startswith("  metrika/pages: pages=error:")
     assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", ln) for ln in (goals, pages)), (len(goals), len(pages))

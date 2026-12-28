@@ -3,7 +3,7 @@
  * (одинаковы при каждой загрузке), чтобы экраны и тесты видели одно и то же. Правила те же, что у сервера: нет данных
  * = null, а не ноль; Google отдельно от Яндекса и только при подключенном Google.
  */
-import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, Connection, ContributionBlock, DateRange, FreshNumbers, FreshSource, InsightChange, Insights, MetricBaseline, MetricDay, MetricDaySource, MetricPeriod, MetricPeriods, MetricScope, MetricScopeInfo, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
+import type { AnalyticsPeriod, ArticlesContribution, ChartMarkers, Connection, ContributionBlock, DateRange, FreshNumbers, FreshSource, InsightChange, Insights, MetricBaseline, MetricDay, MetricDaySource, MetricPeriods, MetricScope, MetricScopeInfo, MetricSeries, MetricWindow, PageGroup, Site, SitePageRow, SitePages, TrafficLine, TrafficSources } from "./types";
 import type { MockScenario } from "./mock";
 import { ApiRequestError } from "./types";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -510,19 +510,25 @@ const PAGE_ROWS: [string, string | null, PageGroup, number, number, number][] = 
   ["/blog/otchety-v-crm", "Отчеты в CRM: что смотреть каждую неделю", "echo", 0, 0, 0],
 ];
 
-export function demoSitePages(st: MockAnalyticsState, period: MetricPeriod): SitePages {
+export function demoSitePages(st: MockAnalyticsState, period: AnalyticsPeriod, range?: DateRange): SitePages {
   const body: SitePages = {
     status: "no_data", reason: null, period, origin: "Яндекс Метрика", range: null, previous_range: null, previous_reason: null, fetched_at: null,
-    leads: null, leads_text: null, total: null, groups: [], rows: [], rest: null, other: null, no_page: null, cut: null, blog_url: null, blog_by: null,
+    leads: null, leads_text: null, total: null, groups: [], rows: [], rest: null, other: null, no_page: null, cut: null, blog_url: null, blog_by: null, days: null,
     notes: ["Визит учтен один раз, на странице, с которой он начался (страница входа Метрики). Визиты без роботов."],
   };
   const closed = gate(st, "goals");
   if (closed) return { ...body, ...closed };
   if (period === "start") return { ...body, reason: "start_unknown" };
-  const k = period === "90" ? 3.1 : 1;
+  const own = period === "custom" && range ? range : null;
+  if (own) {
+    const known = { from: iso(new Date(lastDay().getTime() - 181 * DAY_MS)), to: iso(lastDay()) };
+    if (own.from < known.from || own.to > known.to) return { ...body, reason: "incomplete_window", days: known };
+  }
+  const ownDays = own ? dayIndex(own.to) - dayIndex(own.from) + 1 : 28;
+  const k = period === "90" ? 3.1 : ownDays / 28;
   const host = (st.site?.url ?? "").replace(/^https?:\/\//, "").replace(/\/$/, "") || "example.ru";
-  const last = lastDay();
-  const days = period === "90" ? 90 : 28;
+  const last = own ? new Date(Date.parse(`${own.to}T00:00:00Z`)) : lastDay();
+  const days = period === "90" ? 90 : ownDays;
   const first = new Date(last.getTime() - (days - 1) * DAY_MS);
   const prevLast = new Date(first.getTime() - DAY_MS);
   const rows: SitePageRow[] = PAGE_ROWS.map(([path, title, group, v, s, l]) => {

@@ -39,13 +39,17 @@ class Parse(unittest.TestCase):
 
     def test_not_passed_words(self):
         for line in ("07: не пройдено", "07: доработка, а не пройдено", "07: пройдено, кроме fact_wrong; строки 5",
-                     "07: пройдено частично", "07: пройдено не полностью", "07: пройдено (пункт 2 спорный)", "07: calc_error\n7: пройдено",
+                     "07: пройдено частично", "07: пройдено не полностью", "07: пройдено (пункт 2 спорный)", "07: пройдено (кроме строки 40)",
+                     "07: пройдено. Но число в строке 5 неверно", "07: пройдено; строки 4, 5 исправить", "07: calc_error\n7: пройдено",
                      "07: пройдено\n07: пункт 1"):
             self.assertFalse(self.one(line)[0], line)
 
-    def test_passed_with_harmless_tail(self):
-        for line in ("07: **пройдено**", "07: пройдено.", "`2027-01/07`: пройдено", "07-razmery.md: пройдено (сверено поиском)"):
+    def test_passed_in_markup(self):
+        for line in ("07: **пройдено**", "07: пройдено.", "`2027-01/07`: пройдено", "07-razmery.md: пройдено", "**07:** пройдено", "**07: пройдено.**"):
             self.assertTrue(self.one(line)[0], line)
+
+    def test_time_is_not_an_article(self):
+        self.assertEqual(rf.parse_comment("18:30: calc_error"), {})
 
     def test_two_lines_about_one_article_are_joined(self):
         self.assertEqual(self.one("07: fact_wrong; строки 5\n07: calc_error, пункт 1; строки 5, 9"),
@@ -88,7 +92,8 @@ class FakeGitHub(rf.GitHub):
         if m := re.fullmatch(r"pulls\?state=all&per_page=100&head=bogdan0dzuba:(gen/.+)", path):
             return self.pulls.get(m.group(1), [])
         m = re.fullmatch(r"issues/(\d+)/comments\?per_page=100&page=(\d+)", path)
-        return self.comments.get(int(m.group(1)), []) if m.group(2) == "1" else []
+        page = int(m.group(2))
+        return self.comments.get(int(m.group(1)), [])[(page - 1) * 100:page * 100]
 
 
 class Collect(unittest.TestCase):
@@ -161,6 +166,11 @@ class Collect(unittest.TestCase):
         self.assertIn("calc_error", self.text())
         c["body"] = c["body"].replace("session=", "сессия ")  # без сессии это не итог проверки
         self.assertNotIn("calc_error", self.text())
+
+    def test_verdict_after_a_hundred_comments_is_found(self):
+        self.reject("20261224T100000Z", {A: art()}, "07: calc_error; строки 5")
+        self.gh.comments[self.pr][:0] = [{"author_association": "NONE", "body": "шум"}] * 100
+        self.assertIn("calc_error", self.text())
 
     def test_last_verdict_on_the_commit_wins(self):
         sha = self.reject("20261224T100000Z", {A: art()}, "07: calc_error")

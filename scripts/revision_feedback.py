@@ -73,9 +73,9 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 BRANCH = re.compile(r"\d{8}T\d{6}Z-(?:partial-(?P<pr>\d{1,9})-)?(?P<name>[A-Za-z0-9][A-Za-z0-9._-]{0,80})")
 ARTICLE = re.compile(r"content/([a-z0-9-]+)/(20\d\d-(?:0[1-9]|1[0-2]))/(\d+)-([a-z0-9-]+)\.md")
 SESSION = re.compile(r"^\W*session=\S", re.MULTILINE)
-LINE = re.compile(r"^[ \t*`-]*(?:(?P<month>20\d\d-\d\d)/)?(?P<n>\d{1,3})(?:-[a-z0-9-]+(?:\.md)?)?[*`]*[ \t]*:[ \t]*(?P<rest>.+)$",
+LINE = re.compile(r"^[ \t*`-]*(?:(?P<month>20\d\d-\d\d)/)?(?P<n>\d{1,3})(?:-[a-z0-9-]+(?:\.md)?)?[*`]*[ \t]*:(?!\d)[*`]*[ \t]*(?P<rest>.+)$",
                   re.MULTILINE)
-PASSED = re.compile(r"[*`]*пройдено[*`]*\s*(?:[.;(].*)?", re.IGNORECASE)  # «пройдено, кроме ...» и «пройдено частично» это отказ
+PASSED = re.compile(r"[*`]*пройдено[*`]*\s*\.?[*`]*", re.IGNORECASE)  # любое слово после «пройдено» может быть оговоркой: это отказ
 NUMBERS = r"((?:\d{1,4}(?:\s*[-–,и]\s*)?)+)"
 MAX_LINES = 40
 

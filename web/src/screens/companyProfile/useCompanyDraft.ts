@@ -9,7 +9,7 @@ import { emitLeftUnsaved } from "../../api/events";
 import { activeProject, onBeforeProjectSwitch } from "../../api/project";
 import { ApiRequestError, type CompanyConfirmResult, type CompanyDraftOp, type CompanyProfileState } from "../../api/types";
 import { briefErrorText } from "../../brief-fields";
-import { applyOps, fieldLabel, refreshWaitText, valueLimit } from "../../companyForm";
+import { applyOps, fieldLabel, fitSingle, refreshWaitText, valueLimit } from "../../companyForm";
 import { errorText } from "../../errors";
 
 export const SAVE_DELAY_MS = 800;
@@ -159,6 +159,9 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     st.server = s;
     st.version = s.version;
     st.seenVersion = s.version;
+    // Пока человек печатал свое описание, пришло описание с сайта: правка в очереди заменяет его, а не идет вторым.
+    st.inflight = fitSingle(st.inflight, s);
+    st.pending = fitSingle(st.pending, s);
     return true;
   }, []);
 
@@ -330,9 +333,11 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
 
   /** Правка клиента: сразу на экране, на сервер через 800 мс после последней правки. */
   const edit = useCallback(
-    (op: CompanyDraftOp) => {
+    (raw: CompanyDraftOp) => {
       const st = r.current;
       if (!canWrite) return;
+      const [op] = fitSingle([raw], st.server);
+      if (!op) return;
       // Набор текста в одном элементе: одна операция с последним значением, а не по операции на каждую букву. Ищем
       // по всей очереди: после отказа 422 исправленный текст заменяет непринятый, а не идет за ним следом.
       // Исправление отвергнутого длинного текста: операция возвращается в очередь с новым значением.
@@ -485,7 +490,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
       st.alive = false;
       if (st.poll) clearTimeout(st.poll);
       if (st.timer) clearTimeout(st.timer);
-      st.pending.push(...typedOps(st.typed)); // напечатанное без «Добавить» уходит вместе с правками
+      st.pending.push(...fitSingle(typedOps(st.typed), st.server)); // напечатанное без «Добавить» уходит вместе с правками
       putTyped({});
       // Уход со страницы с несохраненными правками: отправляем без ожидания (тем же циклом, с 409 и повтором), но только
       // в свой проект; если сохранение уже идет, его finally отправит и эти правки.

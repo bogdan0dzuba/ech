@@ -2,6 +2,7 @@
 типовые главные без страницы «Услуги» дают услуги, причина пустой анкеты читается в сводке сервера кодами."""
 import re
 from datetime import timedelta
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -81,7 +82,7 @@ MENU = {"/": "<h1>Ателье</h1><p>%s</p>" % ABOUT, "/shtory/": "<h1>Поши
 
 def test_menu_pages_are_only_suggested_and_only_without_other_signs():
     assert extract(MENU, nav=NAV)["services"] == [("Пошив штор", "suggested", "menu_page")]
-    both = {**MENU, "/": CARDS["/"]}
+    both = {**MENU, "/": CARDS["/"], "/shtory/": "<h1>Чистка ковров</h1>"}
     assert {r for _, _, r in extract(both, nav=NAV)["services"]} == {"service_cards"}
 
 
@@ -92,7 +93,14 @@ def test_cards_end_at_service_heading_of_the_same_level():
         assert [v for v, _, _ in extract({"/": body})["services"]] == ["Пошив штор"], stop
 
 
-@pytest.mark.parametrize("name", ["Франшиза", "Калькулятор", "Оптовикам", "Наши специалисты", "Обмен и возврат",
+def test_call_among_cards_is_skipped_and_section_goes_on():
+    body = "<h1>Ателье</h1><h2>Наши услуги</h2><h3>Пошив штор</h3><h3>Бесплатный замер</h3><h3>Чистка ковров</h3>"
+    assert [v for v, _, _ in extract({"/": body})["services"]] == ["Пошив штор", "Чистка ковров"]
+
+
+@pytest.mark.parametrize("name", ["Противодействие коррупции", "Раскрытие информации", "Обработка персональных данных",
+                                  "Cookies", "Режим работы", "Тендеры", "Мы в СМИ", "Рассрочка", "Казань", "Наши цены",
+                                  "Франшиза", "Калькулятор", "Оптовикам", "Наши специалисты", "Обмен и возврат",
                                   "Условия работы", "Бренды", "Договор", "Фотографии"])
 def test_menu_service_pages_are_not_suggested(name):
     nav = '<li><a href="/x/">%s</a></li>' % name
@@ -279,6 +287,36 @@ def test_states_without_draft(owner, db, monkeypatch):  # noqa: F811
     assert cps.draft_state(db, cid) is None
 
 
+def test_stopped_project_is_not_promised_reading(owner, db):  # noqa: F811
+    """Проект остановлен до первого изучения сайта: досылка его не возьмет, «собираем» было бы неправдой."""
+    cid = cid_uuid(db)
+    db.delete(db.scalar(select(CompanyProfileDraft)))
+    db.delete(db.scalar(select(CompanyProfileRun)))
+    db.commit()
+    assert cps.draft_state(db, cid)["state"] == "pending"
+    db.get(Client, cid).site_off_at = now()
+    db.commit()
+    assert cps.draft_state(db, cid)["state"] == "none"
+
+
+def test_cabinet_knows_single_value_fields():
+    web = (Path(__file__).resolve().parents[2] / "web/src/companyForm.ts").read_text(encoding="utf-8")
+    listed = re.search(r"SINGLE_FIELDS: readonly string\[\] = \[([^\]]*)\]", web).group(1)
+    assert set(re.findall(r'"(\w+)"', listed)) == cd.SINGLE_FIELDS
+
+
+def test_typed_description_replaces_the_one_from_site(owner, db):  # noqa: F811
+    """Описание с сайта уже в черновике: второе сервер не принимает, замену по id принимает (№1778)."""
+    state = get(owner)
+    item = next(f for f in state["fields"] if f["id"] == "company")["items"][0]["id"]
+    v = state["version"]
+    add = [{"op": "add", "field": "company", "item_id": "n1", "value": "Шьем шторы"}]
+    assert confirm(owner, v, v, seen=MAIN, ops=add).status_code == 422
+    swap = [{"op": "set_text", "field": "company", "item_id": item, "value": "Шьем шторы"}]
+    assert confirm(owner, v, v, seen=MAIN, ops=swap).status_code == 200
+    assert "Шьем шторы" in brief_data(db)["company"]
+
+
 def test_overview_next_step_and_gaps(owner, db, monkeypatch):  # noqa: F811
     cid = cid_uuid(db)
     user = db.scalar(select(AppUser))
@@ -292,7 +330,7 @@ def test_overview_next_step_and_gaps(owner, db, monkeypatch):  # noqa: F811
 
     assert (row()["group"], row()["next"]["code"], row()["next"]["who"]) == ("act", "confirm_company", "me")
     drop_field(db, "services")
-    assert row()["next"]["code"] == "confirm_company"
+    assert row()["next"]["code"] == "complete_company"  # одним нажатием не обойтись: поле надо дописать
     db.delete(db.scalar(select(CompanyProfileDraft)))
     run = db.scalar(select(CompanyProfileRun))
     run.status, run.started_at = "running", now()

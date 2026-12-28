@@ -722,7 +722,7 @@ def _service_cards(page: Page):
         if level is not None and ln.level > level:
             if data.NOT_SERVICE_PAGE.search(_low(ln.text)):
                 level = None  # «Этапы работы», «Отзывы»: дальше уже не услуги, хотя уровень заголовка тот же
-            elif _is_service_heading(ln.text):
+            elif _is_service_heading(ln.text) and not data.CARD_CALL.search(_low(ln.text)):
                 yield ln
             continue
         level = ln.level if ln.level > 1 and _service_section(ln.text) else None
@@ -735,7 +735,8 @@ def _menu_pages(pages: list[Page]):
     for page in pages:
         h1 = page.h1()
         if (page.home or page.kinds or page.kind or page.product or page.depth != 1 or page.path not in linked or not h1
-                or not _is_service_heading(h1) or data.NOT_SERVICE_PAGE.search(_low(h1))):
+                or not _is_service_heading(h1) or data.NOT_SERVICE_PAGE.search(_low(h1))
+                or [_low(n) for n in regions_in(h1)] == [_low(h1)]):  # страница города это не услуга
             continue
         yield h1, page
 

@@ -152,13 +152,13 @@ def _holds(db: Session, clients: dict) -> dict:
             for cid, c in clients.items()}
 
 
-_DRAFT_STEP = {"ready": "confirm_company", "gaps": "confirm_company", "pending": "wait_company"}
+_DRAFT_STEP = {"ready": "confirm_company", "gaps": "complete_company", "pending": "wait_company"}
 
 
 def _brief(db: Session, cid, row: Brief | None, draft: dict | None) -> str | None:
-    """confirm_company, если анкета пуста, а сведения собраны с сайта и ждут подтверждения; wait_company, пока они
-    собираются; fill_company, если собрать нечего; fix_company при личных данных в тексте; approve_brief, если версия не
-    одобрена."""
+    """confirm_company, если анкета пуста, а сведения собраны с сайта и ждут подтверждения; complete_company, если
+    собраны не все обязательные; wait_company, пока они собираются; fill_company, если собрать нечего; fix_company при
+    личных данных в тексте; approve_brief, если версия не одобрена."""
     if row is None or any(not (row.data.get(k) or "").strip() for k in brief_mod.REQUIRED):
         return _DRAFT_STEP.get(draft["state"], "fill_company") if draft is not None else "fill_company"
     state = brief_mod.public_state(db, cid, row)

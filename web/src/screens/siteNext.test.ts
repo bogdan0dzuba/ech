@@ -120,6 +120,7 @@ describe("следующее действие по сайту", () => {
     expect(siteStep(broken("fill_company", "act"), project, me("admin")).text).toBe("Не заполнены сведения о компании");
     // сведения собраны с сайта: сотрудник проверяет их, а не заполняет; пока собираются, кнопки нет
     expect(siteStep(row("confirm_company"), project, me("admin"))).toEqual({ text: "Сведения о компании собраны с сайта, подтвердите их", action: { label: "Проверить", to: "/brief" } });
+    expect(siteStep(row("complete_company"), project, me("admin"))).toEqual({ text: "Сведения о компании собраны с сайта не все: дополните и подтвердите", action: { label: "Проверить", to: "/brief" } });
     expect(siteStep(row("wait_company"), project, me("admin"))).toEqual({ text: "Собираем сведения о компании с сайта" });
   });
 

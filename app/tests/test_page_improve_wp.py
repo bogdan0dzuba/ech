@@ -94,6 +94,7 @@ def rows(e, url=URL):
 def step(e):
     e.db.rollback()
     e.db.execute(update(PageImprove).values(next_at=None))
+    e.db.execute(update(SiteEditEvent).where(SiteEditEvent.action == "write").values(at=SiteEditEvent.at - se.SETTLE))  # обходы редкие
     e.db.commit()
     pi.sweep_once(wp=e.wp)
     e.db.rollback()
@@ -1144,6 +1145,7 @@ def walk(e):
     """Обход одного проекта."""
     e.db.rollback()
     e.db.execute(update(PageImprove).where(PageImprove.client_id == e.cid).values(next_at=None))
+    e.db.execute(update(SiteEditEvent).where(SiteEditEvent.action == "write").values(at=SiteEditEvent.at - se.SETTLE))  # обходы редкие
     e.db.commit()
     pi.one_site(e.db, e.cid, wp=e.wp)
     e.db.rollback()

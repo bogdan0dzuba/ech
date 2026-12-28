@@ -43,6 +43,7 @@ import threading
 import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -91,7 +92,8 @@ STALE_SECONDS = 600        # действие без шагов дольше э�
 CALL_DEADLINE = 100.0      # секунд на один вызов сайта (на действие их до четырех: чтение, запись, чтение, откат)
 WORKERS = 2
 MAX_PENDING = 8            # действий в очереди и в работе в процессе, дальше 503 busy
-MAX_READERS = 4            # одновременных чтений сайта запросами кабинета (предложения), дальше 503 busy
+MAX_READERS = 4            # одновременных чтений сайта запросами кабинета (предложения), дальше 503 busy; у одного сайта одно
+SETTLE = timedelta(minutes=3)  # столько после отправки записи прежнее значение на сайте еще не значит «не применилась»
 LIST_LIMIT = 200  # вернуть прежнее можно только у правки из списка: это сорок дней при пяти в сутки
 EVENT_LIMIT = 50
 ELIGIBLE_LIMIT = 200
@@ -151,8 +153,24 @@ class InlineRunner:
 _runner = Runner()
 _job_slots = threading.BoundedSemaphore(MAX_PENDING)
 _read_slots = threading.BoundedSemaphore(MAX_READERS)
-_inflight: dict = {}  # site_id -> чтений предложений в работе (в этом процессе)
-_inflight_lock = threading.Lock()
+_reading: set = set()  # сайты, которые сейчас читает предложение (в этом процессе)
+_reading_lock = threading.Lock()
+
+
+@contextmanager
+def _reader(site_id):
+    """Место для чтения сайта предложением. У сайта оно одно: медленный сайт не занимает места остальных, а проверка
+    часового предела и отметка о чтении этого сайта идут подряд, второй запрос между ними не вклинится."""
+    with _reading_lock:
+        if site_id in _reading or not _read_slots.acquire(blocking=False):
+            raise Refused("busy", 503, retry_after=30)
+        _reading.add(site_id)
+    try:
+        yield
+    finally:
+        with _reading_lock:
+            _reading.discard(site_id)
+        _read_slots.release()
 
 
 def get_runner():
@@ -698,11 +716,13 @@ def _find_link(db: Session, client_id, site: Site, adapter, st: PostState, targe
         raise Refused("builder")
     if able["content_sha256"] != st.content_sha256:  # запись меняют прямо сейчас, или текст не доходит до нас как есть
         raise Refused("text_unclear")
-    found = {link: title for link, title in adapter.find_page(slug, deadline=until)
+    found = {link: (title, closed) for link, title, closed in adapter.find_page(slug, deadline=until)
              if _host(link) == _host(target) and _path(link) == _path(target) and not urlsplit(link).query}
     if len(found) != 1:
         raise Refused("ambiguous_target" if found else "target_not_found")
-    url, title = next(iter(found.items()))
+    url, (title, closed) = next(iter(found.items()))
+    if closed:
+        raise Refused("target_protected")
     title = page_links.clean(wp_links.shown(title))
     if wp_links.has(st.content, url, st.link) or wp_links.has(st.rendered, url, st.link):
         raise Refused("already_linked")
@@ -778,13 +798,9 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     _lock(db, client_id, site.id)
     _sweep(db, site.id)
     db.commit()
-    _proposal_limits(db, site.id, _inflight.get(site.id, 0))
-    if not _read_slots.acquire(blocking=False):
-        raise Refused("busy", 503, retry_after=30)
-    with _inflight_lock:  # чтения этого сайта, начатые, но еще не записанные: считаются в часовом пределе
-        _inflight[site.id] = _inflight.get(site.id, 0) + 1
     read_id, link, before = None, None, ""
-    try:
+    with _reader(site.id):
+        _proposal_limits(db, site.id)
         try:
             if linking:
                 def both(a):
@@ -798,12 +814,6 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
                 st = _read(db, client_id, editor, lambda a: a.read_post(post_id, deadline=a.deadline_in(CALL_DEADLINE)))
         finally:
             read_id = _note_read(db, client_id, site.id)  # каждое чтение сайта идет в часовой предел, даже без предложения
-    finally:
-        _read_slots.release()
-        with _inflight_lock:
-            _inflight[site.id] = _inflight.get(site.id, 1) - 1
-            if _inflight[site.id] <= 0:
-                _inflight.pop(site.id, None)
     if auto:
         pub = _own_pub(db, client_id, st)
         if _state_sha(st)[:40] != version:
@@ -823,7 +833,7 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
         db.rollback()
         raise Refused("permission_off")
     try:
-        _proposal_limits(db, site.id, 0, read_id)  # пределы еще раз под блокировкой: параллельные предложения не проходят сверх них
+        _proposal_limits(db, site.id, read_id)  # пределы еще раз под блокировкой: параллельные предложения не проходят сверх них
     except Refused:
         db.rollback()
         raise
@@ -857,16 +867,16 @@ def _note_read(db: Session, client_id, site_id) -> int:
     return ev.id
 
 
-def _proposal_limits(db: Session, site_id, inflight: int, before_id: int | None = None) -> None:
+def _proposal_limits(db: Session, site_id, before_id: int | None = None) -> None:
     """Предел чтений сайта предложениями в час (читает каждое предложение, в том числе без итога) и открытых предложений.
-    inflight: чтения этого процесса, еще не записанные; before_id: считать только чтения раньше этого (перепроверка
-    под блокировкой: k-е чтение за час проходит, если k не больше предела)."""
+    before_id: считать только чтения раньше этого (перепроверка под блокировкой: k-е чтение за час проходит, если k не
+    больше предела)."""
     q = select(func.count()).select_from(SiteEditEvent).where(
         SiteEditEvent.site_id == site_id, SiteEditEvent.action == "proposal_read", SiteEditEvent.at > now() - timedelta(hours=1))
     if before_id is not None:
         q = q.where(SiteEditEvent.id < before_id)
     hour = db.scalar(q)
-    if hour + inflight >= MAX_PROPOSALS_PER_HOUR:
+    if hour >= MAX_PROPOSALS_PER_HOUR:
         raise Refused("rate_limited", 429, retry_after=600)
     if db.scalar(select(func.count()).select_from(SiteEdit).where(SiteEdit.site_id == site_id,
                                                                   SiteEdit.status == "proposed")) >= MAX_OPEN:
@@ -1110,8 +1120,10 @@ def _apply(db: Session, edit_id, editor) -> None:
                            verified_at=now())
         if verdict == "unchanged":
             if write_error is not None:
-                # ответ на запись потерян: запрос мог дойти и лечь на сайт позже проверочного чтения, «не вышло» не утверждаем
-                return _finish(db, edit_id, "applying", "unknown", "reply_unconfirmed", "error", "verify")
+                # ответ на запись потерян или это ошибка сайта: запрос мог дойти и лечь на сайт позже проверочного чтения,
+                # «не вышло» не утверждаем
+                return _finish(db, edit_id, "applying", "unknown",
+                               "reply_unconfirmed" if write_error == "no_reply" else "reply_error", "error", "verify")
             if written is not None and _is(written, edit, "after"):
                 # сайт в ответе на запись показал новое значение, а чтение отдало прежнее (кеш): исход неясен, не «не вышло»
                 return _finish(db, edit_id, "applying", "unknown", "read_stale", "error", "verify")
@@ -1311,10 +1323,17 @@ def _check(db: Session, edit_id, editor, phase) -> None:
         if _is(st, edit, "before"):
             if phase == "rollback":
                 return _finish(db, edit_id, "rolling_back", "rolled_back", None, "ok", "check", rolled_back_at=now())
+            if _just_sent(db, edit_id):  # «не выполнено» закрыло бы и сверку, и возврат, а запись еще может лечь на сайт
+                return _finish(db, edit_id, "rolling_back", "unknown", "too_early", "ok", "check")
             return _finish(db, edit_id, "rolling_back", "failed", "not_applied", "ok", "check")
         _finish(db, edit_id, "rolling_back", "unknown", "diverged", "refused", "check")
     finally:
         adapter.close()
+
+
+def _just_sent(db: Session, edit_id) -> bool:
+    return db.scalar(select(SiteEditEvent.id).where(SiteEditEvent.edit_id == edit_id, SiteEditEvent.action == "write",
+                                                    SiteEditEvent.at > now() - SETTLE).limit(1)) is not None
 
 
 # ---------- что видит кабинет ----------

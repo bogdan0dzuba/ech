@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -35,10 +36,36 @@ from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 PROVIDER = "wordpress"
 CHECK_INTERVAL = 10  # секунд между обращениями к сайту клиента (сохранение, проверка, отключение)
 # запрос кабинета ждет сайт клиента в потоке API: один общий срок на все вызовы проверки (как у пробы сайта) и не больше
-# MAX_PARALLEL проверок на процесс, остальным 503 busy (медленный сайт не занимает пул потоков API)
+# MAX_PARALLEL проверок на процесс, а у одного клиента одна, остальным 503 busy (медленный сайт не занимает ни пул потоков
+# API, ни проверки других клиентов). Отзыв пароля проверок не ждет: у него свои места.
 CABINET_DEADLINE = 25.0
 MAX_PARALLEL = 4
-_SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
+
+
+class Busy(Exception):
+    """Мест нет или у этого клиента вызов уже идет: ответ 503 busy, к сайту не обращались."""
+
+
+class Places:
+    """Места для обращений к сайтам клиентов в этом процессе: не больше limit сразу и не больше одного на клиента."""
+
+    def __init__(self, limit: int):
+        self._limit, self._taken, self._lock = limit, set(), threading.Lock()
+
+    @contextmanager
+    def take(self, client_id):
+        with self._lock:
+            if client_id in self._taken or len(self._taken) >= self._limit:
+                raise Busy()
+            self._taken.add(client_id)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._taken.discard(client_id)
+
+
+CHECKS, REVOKES = Places(MAX_PARALLEL), Places(MAX_PARALLEL)
 APP_PASSWORD_RE = re.compile(r"[A-Za-z0-9]{24}")  # только fullmatch: «$» пропустил бы перевод строки в конце
 USERNAME_BAD = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})  # управляющие, невидимые, смена направления
 PATH_RE = re.compile(r"^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,39}){0,3}$")  # без «.» и «..» в начале части
@@ -108,14 +135,10 @@ def same_site(wp_site_url: str | None, site_url: str) -> bool:
     return bool(a.hostname) and a.scheme == b.scheme == "https" and a.hostname == b.hostname
 
 
-class Busy(Exception):
-    """Все слоты проверок WordPress заняты: ответ 503 busy, к сайту не обращались."""
-
-
 class Checker:
     """Проверка на сайте клиента. Тесты подменяют adapter_factory (поддельный WordPress).
 
-    Все вызовы одной проверки укладываются в CABINET_DEADLINE; одновременно не больше MAX_PARALLEL проверок."""
+    Все вызовы одной проверки укладываются в CABINET_DEADLINE. client_id: чей это сайт, по нему считаются места (Places)."""
 
     def __init__(self, adapter_factory=None):
         self._factory = adapter_factory or self._real
@@ -132,14 +155,10 @@ class Checker:
         except ValueError:
             return None
 
-    def check(self, creds: WordPressCredentials) -> CheckResult:
-        """Busy, если слотов нет."""
-        if not _SLOTS.acquire(blocking=False):
-            raise Busy()
-        try:
+    def check(self, client_id, creds: WordPressCredentials) -> CheckResult:
+        """Busy, если места нет."""
+        with CHECKS.take(client_id):
             return self._check(creds)
-        finally:
-            _SLOTS.release()
 
     def _check(self, creds):
         adapter = self._adapter(creds)
@@ -158,51 +177,45 @@ class Checker:
             sections = adapter.sections(deadline=deadline)
         return CheckResult(None, can_reconcile=report.can_reconcile, app_password_uuid=uuid, sections=sections)
 
-    def find_authorize(self, site_url: str, plugin: bool = False) -> tuple[str | None, str | None]:
-        """Адрес страницы «Разрешить» на сайте клиента без пароля: (адрес или None, problem). Busy, если слотов нет.
+    def find_authorize(self, client_id, site_url: str, plugin: bool = False) -> tuple[str | None, str | None]:
+        """Адрес страницы «Разрешить» на сайте клиента без пароля: (адрес или None, problem). Busy, если места нет.
         Адрес не проверен на хост и путь: проверяет wp_authorize.valid_endpoint."""
-        if not _SLOTS.acquire(blocking=False):
-            raise Busy()
-        try:
+        with CHECKS.take(client_id):
             adapter = self._adapter(WordPressCredentials(site_url, "echo", ""))
             if adapter is None:
                 return None, "url"
             with adapter:
                 return adapter.find_authorize(deadline=adapter.deadline_in(CABINET_DEADLINE), plugin=plugin)
-        finally:
-            _SLOTS.release()
 
-    def discard(self, creds: WordPressCredentials) -> bool:
+    def discard(self, client_id, creds: WordPressCredentials) -> bool:
         """Пароль приложения не годится (лишние или недостаточные права): удалить его на сайте, чтобы он не висел там
-        без нашего ведома. Только по подтверждению WordPress, что вход шел паролем приложения. Слотов нет или любой
+        без нашего ведома. Только по подтверждению WordPress, что вход шел паролем приложения. Места нет или любой
         сбой: False (клиент удаляет приложение «Echo AI» в профиле сам, кабинет об этом говорит)."""
-        if not _SLOTS.acquire(blocking=False):
-            return False
         try:
-            adapter = self._adapter(creds)
-            if adapter is None:
-                return False
-            with adapter:
-                deadline = adapter.deadline_in(CABINET_DEADLINE)
-                kind, uuid = adapter.introspect(deadline=deadline)
-                return kind == "app_password" and adapter.revoke_app_password(uuid, deadline=deadline)
+            with REVOKES.take(client_id):
+                adapter = self._adapter(creds)
+                if adapter is None:
+                    return False
+                with adapter:
+                    deadline = adapter.deadline_in(CABINET_DEADLINE)
+                    kind, uuid = adapter.introspect(deadline=deadline)
+                    return kind == "app_password" and adapter.revoke_app_password(uuid, deadline=deadline)
         except Exception:  # noqa: BLE001 - без цепочки: в ней запрос с паролем
             return False
-        finally:
-            _SLOTS.release()
 
-    def revoke(self, creds: WordPressCredentials, uuid: str | None) -> bool:
-        """Отзыв на сайте после стирания у нас. Слотов нет: не ждем, клиент отзывает пароль в профиле сам."""
-        if not uuid or not _SLOTS.acquire(blocking=False):
+    def revoke(self, client_id, creds: WordPressCredentials, uuid: str | None) -> bool:
+        """Отзыв на сайте после стирания у нас. Места нет: не ждем, клиент отзывает пароль в профиле сам."""
+        if not uuid:
             return False
         try:
-            adapter = self._adapter(creds)
-            if adapter is None:
-                return False
-            with adapter:
-                return adapter.revoke_app_password(uuid, deadline=adapter.deadline_in(CABINET_DEADLINE))
-        finally:
-            _SLOTS.release()
+            with REVOKES.take(client_id):
+                adapter = self._adapter(creds)
+                if adapter is None:
+                    return False
+                with adapter:
+                    return adapter.revoke_app_password(uuid, deadline=adapter.deadline_in(CABINET_DEADLINE))
+        except Busy:
+            return False
 
 
 def get_checker() -> Checker:
@@ -432,10 +445,10 @@ def connect(db: Session, checker: Checker, client_id, user_id, url: str, usernam
 
     def drop():
         if issued:
-            checker.discard(creds)
+            checker.discard(client_id, creds)
 
     try:
-        result = checker.check(creds)
+        result = checker.check(client_id, creds)
     except Busy:
         drop()
         raise ConnectError("busy", 503) from None
@@ -466,7 +479,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, url: str, usernam
         raise
     if old is not None and old[1] != row.app_password_uuid:
         try:
-            checker.revoke(old[0], old[1])
+            checker.revoke(client_id, old[0], old[1])
         except Exception:  # noqa: BLE001 - новый доступ уже сохранен; прежний клиент удалит в профиле сам
             pass
     return row
@@ -571,7 +584,7 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[WpCreden
     except crypto.CryptoError:
         raise ConnectError("reconnect_needed", 409) from None
     try:
-        result = checker.check(creds)
+        result = checker.check(client_id, creds)
     except Busy:
         raise ConnectError("busy", 503) from None
     transient = result.problem if result.problem not in PERMANENT else None

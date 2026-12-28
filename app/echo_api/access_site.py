@@ -508,7 +508,7 @@ def _finish(request: Request, db: Session, checker: wpc.Checker, used: list, res
     used.append(True)
     link = invites.lookup_id(db, invite_id)
     if link is None or link["created_by"] is None:
-        drop_issued(request, url, checker)
+        drop_issued(request, url, checker, invite_id)
         return "invalid_link"
     cid, author = link["client_id"], link["created_by"]
 

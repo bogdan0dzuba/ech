@@ -2,7 +2,9 @@
 
 Сайт клиента поддельный (FakeWordPress из тестов адаптера), настоящих запросов нет."""
 import base64
+import threading
 import uuid as uuidlib
+from contextlib import ExitStack, contextmanager
 
 import httpx
 import pytest
@@ -364,8 +366,8 @@ def test_engine_named_during_the_check_is_kept(web, db, gw, site, monkeypatch):
     unlimit(db)
     real = wpc.Checker.check
 
-    def named(self, creds):
-        result = real(self, creds)
+    def named(self, client_id, creds):
+        result = real(self, client_id, creds)
         assert web.put("/api/site", json={"url": "client.example", "engine": "tilda"}, headers=H).status_code == 200
         return result
     monkeypatch.setattr(wpc.Checker, "check", named)
@@ -569,7 +571,7 @@ def test_cabinet_check_has_one_total_deadline(env, step):
     def factory(c):
         return WordPressAdapter(c, marker_secret=b"S" * 32, transport=httpx.MockTransport(slow),
                                 resolver=resolve_public, clock=lambda: t[0])
-    res = wpc.Checker(factory).check(wpc.WordPressCredentials("https://client.example", "echo-ai", PLAIN))
+    res = wpc.Checker(factory).check("client", wpc.WordPressCredentials("https://client.example", "echo-ai", PLAIN))
     assert timeouts[0] <= wpc.CABINET_DEADLINE
     if step > wpc.CABINET_DEADLINE:
         assert res.problem == "network" and len(timeouts) == 1  # ответ после срока: проверка не прошла
@@ -577,18 +579,21 @@ def test_cabinet_check_has_one_total_deadline(env, step):
         assert len(timeouts) == 2 and timeouts[1] <= wpc.CABINET_DEADLINE - step  # только остаток срока
 
 
+@contextmanager
+def all_taken(places):
+    """Все места заняты другими клиентами."""
+    with ExitStack() as stack:
+        for n in range(wpc.MAX_PARALLEL):
+            stack.enter_context(places.take("другой %d" % n))
+        yield
+
+
 def test_parallel_checks_are_limited_busy_without_request(web, db, gw, site):
     owner_with_site(web)
-    taken = 0
-    try:
-        while wpc._SLOTS.acquire(blocking=False):
-            taken += 1
+    with all_taken(wpc.CHECKS):
         r = connect(web)
         assert r.status_code == 503 and r.json() == {"error": "busy"} and r.headers["Retry-After"]
         assert site.requests == []
-    finally:
-        for _ in range(taken):
-            wpc._SLOTS.release()
     unlimit(db)
     assert connect(web).json()["status"] == "connected"
 
@@ -596,15 +601,64 @@ def test_parallel_checks_are_limited_busy_without_request(web, db, gw, site):
 def test_disconnect_when_busy_still_erases(web, db, gw, site):
     owner_with_site(web)
     connect(web)
-    taken = 0
-    try:
-        while wpc._SLOTS.acquire(blocking=False):
-            taken += 1
+    with all_taken(wpc.REVOKES):
         assert web.delete("/api/connections/wordpress", headers=H).json() == {"remote_revoked": False}
-    finally:
-        for _ in range(taken):
-            wpc._SLOTS.release()
     assert row(db).app_password_enc is None and site.deleted == []
+
+
+def test_disconnect_does_not_wait_for_checks_of_others(web, db, gw, site):
+    """Все места проверок заняты чужими сайтами: пароль на сайте клиента все равно отозван (#340)."""
+    owner_with_site(web)
+    connect(web)
+    with all_taken(wpc.CHECKS):
+        assert web.delete("/api/connections/wordpress", headers=H).json() == {"remote_revoked": True}
+    assert site.deleted == [UUID]
+
+
+def test_slow_site_of_one_client_takes_one_check(env):
+    """Сайт клиента А висит, он жмет «Проверить» и «Разрешить» снова и снова: занято одно место, клиент Б проверяется."""
+    hang, inside = threading.Event(), threading.Event()
+    fake = FakeSite()
+
+    def slow(request):
+        inside.set()
+        assert hang.wait(20)
+        return fake(request)
+
+    def checker(answer):
+        return wpc.Checker(lambda c: WordPressAdapter(c, marker_secret=b"S" * 32, transport=httpx.MockTransport(answer),
+                                                      resolver=resolve_public))
+    creds, results = wpc.WordPressCredentials("https://client.example", "echo-ai", PLAIN), []
+    first = threading.Thread(target=lambda: results.append(checker(slow).check("А", creds)))
+    first.start()
+    try:
+        assert inside.wait(20)
+        for _ in range(wpc.MAX_PARALLEL + 1):
+            with pytest.raises(wpc.Busy):
+                checker(slow).check("А", creds)
+            with pytest.raises(wpc.Busy):
+                checker(slow).find_authorize("А", "https://client.example")
+        for other in "БВГД":
+            assert checker(fake).check(other, creds).problem is None
+        assert checker(fake).revoke("А", creds, UUID) is True  # отключить свой сайт можно и посреди проверки
+    finally:
+        hang.set()
+        first.join(20)
+    assert results[0].problem is None and checker(fake).check("А", creds).problem is None  # место возвращено
+
+
+@pytest.mark.parametrize("call", ["check", "find_authorize", "discard", "revoke"])
+def test_place_is_returned_after_a_failure(env, call):
+    def broken(creds):
+        raise RuntimeError("сбой")
+    creds = wpc.WordPressCredentials("https://client.example", "echo-ai", PLAIN)
+    args = {"find_authorize": ("https://client.example",), "revoke": (creds, UUID)}.get(call, (creds,))
+    for _ in range(2):
+        try:
+            getattr(wpc.Checker(broken), call)("А", *args)
+        except RuntimeError:
+            pass
+    assert not wpc.CHECKS._taken and not wpc.REVOKES._taken
 
 
 def test_site_changed_during_check_is_not_saved(web, db, gw, site, monkeypatch):
@@ -612,8 +666,8 @@ def test_site_changed_during_check_is_not_saved(web, db, gw, site, monkeypatch):
     owner_with_site(web)
     real = wpc.Checker.check
 
-    def racy(self, creds):
-        result = real(self, creds)
+    def racy(self, client_id, creds):
+        result = real(self, client_id, creds)
         with session_factory()() as s:  # параллельный PUT /api/site зафиксировался во время проверки
             s.execute(text("UPDATE site SET url = 'https://other.example'"))
             s.commit()

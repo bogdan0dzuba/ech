@@ -536,6 +536,8 @@ def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F
                     "before_sha256": wl.sha(text), "after_sha256": wl.sha(new)}
             with pytest.raises(EditError, match="refused"):
                 a.put_link(post, {**link, "url": "https://evil.example/x/"})
+            with pytest.raises(EditError, match="refused"):  # получился бы не тот текст, о котором договорились
+                a.put_link(post, {**link, "after_sha256": "0" * 64})
             with pytest.raises(EditError, match="conflict"):
                 a.put_link(post, {**link, "before_sha256": "0" * 64})
             assert text_of(post) == text
@@ -552,9 +554,32 @@ def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F
         closed = [made_by_admin(post_status="draft"), made_by_admin(post_status="publish", post_type="page"),
                   made_by_admin(post_status="publish", post_password="x"), 999999]
         assert [a.link_state(p) for p in closed] == [None] * 4
-        built = made_by_admin(post_status="publish")
-        php("update_post_meta(%d,'_elementor_edit_mode','builder');" % built)
-        assert a.link_state(built)["builder"] is True
+        for page_or_locked in closed[1:3]:
+            put(page_or_locked, text)
+            with pytest.raises(EditError, match="forbidden"):
+                a.put_link(page_or_locked, link)
+            assert text_of(page_or_locked) == text
+        # текст показывает конструктор или его пишут в другом виде (Markdown): ссылку в записи не ставим
+        for built_by in ("update_post_meta(%d,'_elementor_edit_mode','builder');",
+                         "global $wpdb;$wpdb->update($wpdb->posts,array('post_content_filtered'=>'# x'),array('ID'=>%d));"):
+            built = made_by_admin(post_status="publish")
+            put(built, text)
+            php(built_by % built)
+            assert a.link_state(built)["builder"] is True
+            with pytest.raises(EditError, match="refused"):
+                a.put_link(built, link)
+            assert text_of(built) == text
+        # уведомления о ссылках на сайте включены: обычная правка их ставит в очередь, наша нет
+        put(post, text)
+        php("update_option('default_pingback_flag',1);")
+        try:
+            php("delete_post_meta(%d,'_pingme');" % post)
+            assert a.put_link(post, link) and php("echo get_post_meta(%d,'_pingme',true);" % post) == ""
+            a.put_link(post, link, undo=True)
+            php("wp_update_post(array('ID'=>%d,'post_excerpt'=>'x'));" % post)
+            assert php("echo get_post_meta(%d,'_pingme',true);" % post) == "1"  # проверка видит уведомление, когда оно есть
+        finally:
+            php("update_option('default_pingback_flag',0);")
     save_form("author_test")
     with adapter(pw, "author_test") as other_user, adapter(pw, "editor_test") as editor:
         assert other_user.link_state(post) is None and editor.link_state(post) is None
@@ -658,6 +683,9 @@ def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin, monke
     whole = php(row)
     goal = "d" + uuid.uuid4().hex[:8]
     page = made_by_admin(post_status="publish", post_type="page", post_name=goal, post_title="Доставка и сборка кухни")
+    php("wp_update_post(array('ID'=>%d,'post_password'=>'x'));" % page)  # читатель попал бы на форму пароля
+    assert code(propose, field="link", value=STAND + "/%s/" % goal) == "target_protected"
+    php("wp_update_post(array('ID'=>%d,'post_password'=>''));" % page)
     edit = propose(field="link", value=STAND + "/%s/" % goal)
     assert (edit.link["words"], edit.link["url"]) == ("доставка и сборка кухни", php("echo get_permalink(%d);" % page))
     edit = act(se.approve, edit, sha=edit.before_sha)

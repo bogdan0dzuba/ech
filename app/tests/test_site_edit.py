@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from test_publisher import SECRET, make_client, make_user, new_article, pub
@@ -201,6 +201,12 @@ def refused(fn, *a, **kw):
     with pytest.raises(se.Refused) as e:
         fn(*a, **kw)
     return e.value.code
+
+
+def later(db):
+    """Прошло SETTLE с последней записи на сайт: запоздавший запрос уже не ляжет."""
+    db.execute(update(SiteEditEvent).where(SiteEditEvent.action == "write").values(at=SiteEditEvent.at - se.SETTLE))
+    db.commit()
 
 
 def ready(db, fake, **post):
@@ -563,6 +569,7 @@ def test_reply_lost_and_not_applied_is_unknown_then_check_says_not_applied(db, f
     e = reload(db, edit)
     assert e.status == "unknown" and e.error == "reply_unconfirmed" and p["title"]["raw"] == "Кухни"
     fake.fail_update = None
+    later(db)
     se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
                    runner=se.InlineRunner())
     e = reload(db, edit)
@@ -591,10 +598,28 @@ def test_late_write_after_lost_reply_is_unknown_and_check_finds_it(db):
     approve(db, fake, cid, edit)
     e = reload(db, edit)
     assert e.status == "unknown" and e.error == "reply_unconfirmed"
+    se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
+                   runner=se.InlineRunner())
+    e = reload(db, edit)
+    assert e.status == "unknown" and e.error == "too_early"  # нажали раньше срока: «не выполнено» не говорим (#488)
     fake.land()  # запись легла на сайт позже
     se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
                    runner=se.InlineRunner())
     assert reload(db, edit).status == "verified"  # теперь есть и откат кнопкой
+
+
+@pytest.mark.parametrize("status", [400, 408, 500, 502])
+def test_error_answer_to_the_write_is_not_called_silence(db, fake, status):
+    """Сайт ответил ошибкой, а не промолчал: исход тоже неизвестен, но слова другие (#488)."""
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    fake.fail_update = status
+    approve(db, fake, cid, edit)
+    e = reload(db, edit)
+    assert (e.status, e.error) == ("unknown", "reply_error")
+    later(db)
+    se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
+                   runner=se.InlineRunner())
+    assert reload(db, edit).error == "not_applied"
 
 
 def test_site_says_ok_but_value_not_changed_is_failed(db, fake):
@@ -662,6 +687,7 @@ def test_check_not_applied_and_diverged(db, fake):
     approve(db, fake, cid, edit)
     assert reload(db, edit).status == "unknown"
     fake.fail_one_after = None
+    later(db)
     se.start_check(db, client_id=cid, site=site_of(db, cid), user_id=None, edit_id=edit.id, editor=editor_for(fake),
                    runner=se.InlineRunner())
     e = reload(db, edit)
@@ -1170,7 +1196,8 @@ def test_hourly_proposal_limit_holds_under_parallel_proposals(db, monkeypatch):
     [t.join() for t in ts]
     created = db.scalar(select(func.count()).select_from(SiteEdit).where(SiteEdit.client_id == cid))
     assert created <= 1 and out.count("ok") <= 1, out
-    assert not se._inflight  # счетчик чтений в работе возвращается в ноль
+    assert fake.reads == 1, out  # сайт прочитан один раз: предел и отметка о чтении идут подряд (#488)
+    assert not se._reading and se._read_slots._value == se.MAX_READERS  # места возвращены
 
 
 class StaleReadSite(EditSite):
@@ -1236,20 +1263,21 @@ def test_on_site_changed_when_engine_is_no_longer_wordpress(db, fake):
     assert not se.enabled(db, site.id) and reload(db, edit).status == "rejected"
 
 
-def test_reads_in_flight_count_toward_the_hourly_limit(db, fake, monkeypatch):
+def test_one_site_is_read_once_at_a_time_and_does_not_hold_the_others(db, fake, monkeypatch):
     cid, pid, p = setup_client(db, fake)
     enable(db, cid)
-    monkeypatch.setattr(se, "MAX_PROPOSALS_PER_HOUR", 1)
-    monkeypatch.setitem(se._inflight, site_of(db, cid).id, 1)  # одно чтение этого сайта уже идет
-    reads = fake.reads
-    with pytest.raises(se.Refused) as ei:
-        se.propose(db, client_id=cid, site=site_of(db, cid), user_id=None, publication_id=pid, field="title",
-                   value="Новый заголовок", basis="manual", editor=editor_for(fake))
-    assert ei.value.code == "rate_limited" and fake.reads == reads
+    other_site = EditSite()
+    cid2, pid2, _ = setup_client(db, other_site, slug="shkafy")
+    enable(db, cid2)
+    with se._reader(site_of(db, cid).id):  # чтение этого сайта уже идет
+        reads = fake.reads
+        assert refused(propose, db, fake, cid, pid) == "busy" and fake.reads == reads
+        assert propose(db, other_site, cid2, pid2).status == "proposed"
+    assert propose(db, fake, cid, pid).status == "proposed"
 
 
 class OtherProcessSite(EditSite):
-    """Пока идет чтение, другой процесс успевает создать предложение по другой записи (его чтения в _inflight нет)."""
+    """Пока идет чтение, другой процесс успевает создать предложение по другой записи (его чтения в _reading нет)."""
     hook = None
 
     def _get_one(self, post):
@@ -1271,7 +1299,7 @@ def test_hourly_limit_is_rechecked_under_the_lock_before_inserting(db, monkeypat
     monkeypatch.setattr(se, "MAX_PROPOSALS_PER_HOUR", 1)
 
     def other():
-        se._inflight.clear()
+        se._reading.clear()
         from echo_api.database import session_factory
         with session_factory()() as s:
             se.propose(s, client_id=cid, site=site_of(s, cid), user_id=None, publication_id=row.id, field="title",

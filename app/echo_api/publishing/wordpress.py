@@ -21,6 +21,8 @@
 - Пароль приложения не попадает в repr, исключения, журналы и в тексты ответов. Тела ответов площадки в ошибки не копируются,
   только короткий код WordPress из белого списка символов.
 - Размер читаемого ответа ограничен, общий срок вызова не больше двух минут (правило 3 раздела «Публикация без дублей»).
+  Срок держит каждое обращение к сети (`_Wire`, #341): поиск имени, соединение, рукопожатие, отправка, заголовки и тело
+  ждут не дольше остатка. Таймауты httpx считаются заново с каждым байтом, и сайт, отдающий ответ по капле, их обходит.
   Предел действует до того, как ответ занимает память (A2-01, Issue #615): сайт получает `Accept-Encoding: identity`, ответ
   читается сырыми байтами (`iter_raw`), заявленный Content-Length сверх предела отвергается без чтения, а сжатый ответ
   (сайт сжал вопреки просьбе) распаковывается кусками с пределом на выход: распаковка в httpx идет без предела, 200 КБ gzip
@@ -41,6 +43,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+import httpcore
 import httpx
 
 from . import media, wp_sections
@@ -110,6 +113,7 @@ class AccessReport:
 
 
 EDIT_FIELDS = ("title", "excerpt")
+PAGE_FIELDS = "link,title,content.protected"  # что читаем о странице, на которую ставим ссылку
 # плагин Echo AI на сайте клиента (Issue #1207, assets/wp-plugin/echo-ai-connect): только эти три значения
 CONNECT_API, CONNECT_ROUTE = "/wp-json/echo-ai-connect/v1", "/settings"
 CONNECT_KEYS = ("metrika_id", "yandex_verification", "google_verification")
@@ -124,7 +128,7 @@ class PostState:
     type: str
     link: str
     slug: str
-    modified: str          # modified_gmt записи: меняется при любой правке
+    modified: str          # modified_gmt записи, точна до секунды: вторую правку в ту же секунду видит только хеш (site_edit._state_sha)
     title: str             # сырое значение (context=edit)
     excerpt: str
     content_sha256: str
@@ -228,15 +232,59 @@ def _read_limited(r, limit, deadline, clock):
 
 
 def _system_resolver(host, port):
-    """getaddrinfo без срока может висеть минутами: ограничиваем 10 секундами (поток-одиночка, зависший остается фоном)."""
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    try:
-        fut = ex.submit(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
-        return [ai[4][0] for ai in fut.result(timeout=DNS_TIMEOUT)]
-    except concurrent.futures.TimeoutError as e:
-        raise OSError("DNS: срок вышел") from e
-    finally:
-        ex.shutdown(wait=False)
+    return [ai[4][0] for ai in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)]
+
+
+class _Wire(httpcore.NetworkBackend):
+    """Сеть с общим сроком вызова: каждое ожидание сокета не длиннее остатка до until (часы clock). Соединение переживает
+    вызов (keep-alive), поэтому срок общий на адаптер, а не записан в соединение."""
+
+    def __init__(self, clock):
+        self._clock, self._net, self.until = clock, httpcore.SyncBackend(), None
+
+    def left(self, timeout, late):
+        if self.until is None:
+            return timeout
+        left = self.until - self._clock()
+        if left <= 0:
+            raise late("срок вызова вышел")
+        return left if timeout is None else min(timeout, left)
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        return _WireStream(self, self._net.connect_tcp(host, port, self.left(timeout, httpcore.ConnectTimeout), local_address,
+                                                       socket_options))
+
+
+class _WireStream(httpcore.NetworkStream):
+    PIECE = 16 * 1024  # отправка частями: иначе срок большой картинки считался бы заново с каждой принятой сайтом порцией
+
+    def __init__(self, wire, stream):
+        self._wire, self._stream = wire, stream
+
+    def read(self, max_bytes, timeout=None):
+        return self._stream.read(max_bytes, self._wire.left(timeout, httpcore.ReadTimeout))
+
+    def write(self, buffer, timeout=None):
+        for at in range(0, len(buffer), self.PIECE):
+            self._stream.write(buffer[at:at + self.PIECE], self._wire.left(timeout, httpcore.WriteTimeout))
+
+    def close(self):
+        self._stream.close()
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        return _WireStream(self._wire, self._stream.start_tls(ssl_context, server_hostname,
+                                                              self._wire.left(timeout, httpcore.ConnectTimeout)))
+
+    def get_extra_info(self, info):
+        return self._stream.get_extra_info(info)
+
+
+def _transport(wire):
+    """Обычный транспорт httpx поверх _Wire. Открытой настройки сети у httpx нет: держит ли она срок, проверяет
+    test_wp_deadline.py на настоящем сокете."""
+    transport = httpx.HTTPTransport(trust_env=False)
+    transport._pool._network_backend = wire
+    return transport
 
 
 _GLOBAL_V6 = ipaddress.ip_network("2000::/3")
@@ -279,7 +327,8 @@ class WordPressAdapter:
         self._auth = httpx.BasicAuth(creds.username, creds.app_password.strip())
         self._plain = None  # простые постоянные ссылки: REST API живет по /?rest_route=, а не по /wp-json/. None: не знаем
         # trust_env=False: переменные HTTP(S)_PROXY сервера не должны менять путь, по которому уходит пароль
-        self._client = httpx.Client(transport=transport, timeout=TIMEOUT, follow_redirects=False, trust_env=False,
+        self._wire = _Wire(clock)
+        self._client = httpx.Client(transport=transport or _transport(self._wire), timeout=TIMEOUT, follow_redirects=False, trust_env=False,
                                     headers={"User-Agent": USER_AGENT, "Accept": "application/json",
                                              "Accept-Encoding": "identity"})
 
@@ -317,8 +366,23 @@ class WordPressAdapter:
             host = host.encode("idna").decode("ascii")
         return parts.scheme, host, port, parts.path.rstrip("/")
 
-    def _target(self, with_path=True):
-        """(url, headers, extensions) для запроса на проверенный IP исходного имени. with_path=False: без подкаталога
+    def _resolve(self, host, port, left):
+        """Адреса имени не дольше DNS_TIMEOUT и остатка срока left. У getaddrinfo своего срока нет, он может висеть минутами:
+        ждет поток-одиночка, зависший остается фоном."""
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
+            return ex.submit(self._resolver, host, port).result(timeout=min(DNS_TIMEOUT, left))
+        except concurrent.futures.TimeoutError:
+            if left < DNS_TIMEOUT:
+                raise httpx.ConnectTimeout("срок вызова вышел при поиске имени") from None
+            raise _NoResolve() from None
+        except OSError as e:
+            raise _NoResolve() from e
+        finally:
+            ex.shutdown(wait=False)
+
+    def _target(self, left, with_path=True):
+        """(url, headers, extensions) для запроса на проверенный IP исходного имени. left: секунд до конца срока. with_path=False: без подкаталога
         установки (переход по перенаправлению на тот же хост уже несет полный путь)."""
         scheme, host, port, path = self._base
         if not with_path:
@@ -326,10 +390,7 @@ class WordPressAdapter:
         if self._allow_local:
             netloc = host if port == (443 if scheme == "https" else 80) else "%s:%d" % (host, port)
             return ["%s://%s%s" % (scheme, netloc, path)], {}, {}
-        try:
-            addrs = self._resolver(host, port)
-        except OSError as e:
-            raise _NoResolve() from e
+        addrs = self._resolve(host, port, left)
         if not addrs:
             raise _NoResolve()
         if not all(_is_public(a) for a in addrs):  # хотя бы один внутренний адрес: отказ целиком
@@ -398,7 +459,11 @@ class WordPressAdapter:
         ответа в байтах (до и после распаковки), превышение это _TooLarge без накопления лишнего. content и extra_headers:
         тело файла и его заголовки (загрузка картинки в медиатеку, Content-Type и Content-Disposition), вместе с payload нет."""
         deadline = deadline if deadline is not None else self._clock() + TOTAL_DEADLINE
-        urls, headers, ext = self._target(with_path=abs_path is None)
+        self._wire.until = deadline
+        left = deadline - self._clock()
+        if left <= 0:  # до поиска имени: он тоже ждет
+            raise httpx.ConnectTimeout("срок вызова исчерпан до запроса")
+        urls, headers, ext = self._target(left, with_path=abs_path is None)
         last = None
         for base in urls:
             left = deadline - self._clock()
@@ -742,13 +807,13 @@ class WordPressAdapter:
         return _post_state(_edit_json(status, raw, write=False), text=text)
 
     def find_page(self, slug, deadline=None):
-        """Опубликованные записи и страницы с этим slug: [(адрес, заголовок)]. Два GET. Бросает EditError."""
+        """Опубликованные записи и страницы с этим slug: [(адрес, заголовок, под паролем)]. Два GET. Бросает EditError."""
         out = []
         for route in ("/posts", "/pages"):
             err = None
             try:
                 status, _, raw = self._request("GET", route, params={"slug": slug, "status": "publish", "per_page": 10,
-                                                                     "_fields": "link,title"}, deadline=deadline)
+                                                                     "_fields": PAGE_FIELDS}, deadline=deadline)
             except Exception as e:  # без цепочки: в исключении запрос с паролем
                 err = _edit_net_error(e)
             if err is not None:
@@ -758,7 +823,9 @@ class WordPressAdapter:
                     isinstance(i, dict) and isinstance(i.get("link"), str) and isinstance(i.get("title"), dict)
                     and isinstance(i["title"].get("rendered"), str) for i in items):
                 raise EditError("unexpected")
-            out += [(i["link"], i["title"]["rendered"]) for i in items]
+            # WordPress старше 5.3 вложенное поле не отдает: тогда о пароле не знаем
+            out += [(i["link"], i["title"]["rendered"],
+                     isinstance(i.get("content"), dict) and i["content"].get("protected") is True) for i in items]
         return out
 
     def link_state(self, post_id, deadline=None):

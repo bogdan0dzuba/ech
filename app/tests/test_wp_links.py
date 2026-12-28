@@ -6,6 +6,7 @@ import json
 import random
 import shutil
 import subprocess
+import time
 
 import pytest
 from test_wp_plugin_form import PLUGIN
@@ -93,6 +94,28 @@ def test_new_line_follows_the_markup_of_the_post(raw, want):
 )
 def test_no_place_outside_a_plain_top_level_paragraph(raw):
     assert found(raw) == []
+
+
+@pytest.mark.parametrize("before", ["<button/>", "<summary/>", "<button>да", "<script/>", "[ ", "<p>см. [1</p>"])
+def test_no_place_below_what_the_browser_or_the_plugin_reads_as_open(before):
+    """Кнопку с косой чертой браузер считает открытой, а после одиночной «[» плагин ссылку не ставит (#1590)."""
+    if before == "<script/>":
+        with pytest.raises(PageFileError):
+            wl.places(before + P, TOPIC)
+        return
+    assert found(before + P) == [] and found(P + before)
+    closed = {"[ ": "]", "<p>см. [1</p>": "<p>и 2]</p>", "<summary/>": "</summary>"}.get(before, "</button>")
+    assert found(before + closed + P)
+
+
+def test_long_and_broken_markup_does_not_take_seconds():
+    """Тысячи незакрытых тегов: отказ; длинная обычная статья разбирается до конца."""
+    for bit in ("<b>слово\n\n", "<div>слово ", "<b>x</i>\n\n"):
+        with pytest.raises(PageFileError) as e:
+            wl.places(bit * 9000, TOPIC)
+        assert e.value.code == "unclear_body"
+    text, began = "доставка <b>x</b> да <i>y</i>\n\n" * 6000, time.monotonic()
+    assert len(wl.places(text, TOPIC)) >= 6000 and time.monotonic() - began < 10
 
 
 @pytest.mark.parametrize("before", [
@@ -231,6 +254,13 @@ BITS = [
     '<img alt="a > b">',
     '[su_box title="<b>x</b>"]Доставка кухни[/su_box]',
     "[video title='a > b']",
+    "[ ",
+    " ]",
+    "<p>см. [1</p>",
+    "<p>и 2] дальше</p>",
+    "<button/>",
+    "<summary/>",
+    "</button>",
 ]
 RUN = r"""
 define('ABSPATH', '/');
@@ -270,7 +300,7 @@ def ask(raw, place, **over):
 @pytest.mark.skipif(shutil.which("php") is None, reason="нет php")
 def test_plugin_builds_the_same_text_and_returns_the_old_one():
     rnd, cases, want = random.Random(1590), [], []
-    for _ in range(800):
+    for _ in range(1300):
         raw = "".join(rnd.choice(BITS) for _ in range(rnd.randint(1, 7)))
         for place in wl.places(raw, rnd.choice([TOPIC, "Кухни & шкафы?", "Замер…"])):
             cases.append({"text": raw, "ask": ask(raw, place)})

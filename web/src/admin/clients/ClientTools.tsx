@@ -6,6 +6,7 @@ import { ALL_CONNECTED, brokenService, COMPANY_STEPS, reportNote, SERVICE_STATE,
 import type { SiteRows } from "../../screens/useSiteRows";
 import { withContact } from "../../ui/contact";
 import { Badge } from "../../ui/kit";
+import { ClientAsks } from "./ClientAsks";
 import { ClientMarks } from "./ClientMarks";
 import { ClientPause } from "./ClientPause";
 import ProjectHandoff from "./ProjectHandoff";
@@ -37,12 +38,13 @@ export function useClientFacts(c: AdminClient) {
   const site = c.summary ?? undefined;
   const step = stepOf(site, project), gaps = gapsOf(site, project);
   // Сервис сломан или молчит, а шаг говорит о другом: иначе сбой остался бы под «Еще»
+  const asks = c.asks ?? [];
   const services = site ? SERVICES.filter((s) => shownService(s.key, site) && !named(s.key, s.name, site.next.code, step?.text ?? "")) : [];
   return {
-    me, mine, name, company, ours, lead, project, view, site, step, gaps, staffOwner,
+    me, mine, name, company, ours, lead, project, view, site, step, gaps, asks, staffOwner,
     /** Кабинет сайта открыт этому сотруднику. */
     opens: mine !== undefined && c.site_url !== null,
-    fine: site?.next.code === "ok" && !site.next.reason && !brokenService(site) && gaps.length === 0,
+    fine: site?.next.code === "ok" && !site.next.reason && !brokenService(site) && gaps.length === 0 && c.asks !== null && asks.length === 0,
     broken: services.filter((s) => site?.services[s.key] === "act"), silent: services.filter((s) => site?.services[s.key] === "unknown"),
     note: site?.report ? reportNote(site.report) : null,
     canReport: site !== undefined && !view && (site.services.yandex !== "off" || (site.report !== null && project.role === "owner")),
@@ -61,16 +63,17 @@ const SITE_STEPS = ["publish_action_required", "publish_error", "publish_unknown
 /** Следующий шаг и все, что ждет человека помимо него. children: самая давняя остановка строки списка. quiet: рядом названо, что мешает, «Все работает» спорило бы с ним. paused null: о паузе рядом сказано полнее. */
 export function ClientTodo({ c, f, rows, quiet = false, paused = c.publishing_paused, children }: { c: AdminClient; f: ClientFacts; rows: SiteRows; quiet?: boolean; paused?: AdminClient["publishing_paused"]; children?: ReactNode }) {
   const run = useStepRun(rows);
-  const { site, step, project, note } = f;
+  const { site, step, project, note, asks } = f;
   // Сведения о компании открываются по самим словам, и когда кнопки шага нет (чужой кабинет на просмотр)
   const company = (text: string) => f.opens && COMPANY_STEPS.includes(text) ? () => void rows.choose(project, "/brief") : undefined;
   return (
     <div className="cl-todo">
-      {quiet && site?.next.code === "ok" && !step?.action ? null : f.fine && step ? <Badge tone="ok">{step.text}</Badge> : step ? company(step.text) ? <button type="button" className={`site-next site-${site?.group} cl-gap`} disabled={rows.busy} onClick={company(step.text)}>{step.text}</button> : <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span>
+      {(quiet || c.asks === null || asks.length > 0) && site?.next.code === "ok" && !step?.action ? null : f.fine && step ? <Badge tone="ok">{step.text}</Badge> : step ? company(step.text) ? <button type="button" className={`site-next site-${site?.group} cl-gap`} disabled={rows.busy} onClick={company(step.text)}>{step.text}</button> : <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span>
         : <span className="small muted">{c.site_url ? "нет данных" : "сайт не указан"}</span>}
       {/* шаг строки может назвать другое дело, тогда о паузе говорит метка */}
       {paused && (site?.next.code === "paused" ? paused.reason && <small>{paused.reason}</small> : <Badge tone="warn">Публикации на паузе</Badge>)}
       {children}
+      {asks.length > 0 && <Todo text={`Отправить клиенту: «${asks[0].title}»${asks.length > 1 ? ` и еще ${asks.length - 1}` : ""}`} busy={false} go={() => rows.toggle(c.id, "asks")} />}
       {f.gaps.map((g) => <Todo key={g.text} text={g.text} busy={rows.busy} go={company(g.text) ?? (g.action && (() => run(project, g.action!)))} />)}
       {f.broken.map((s) => <Todo key={s.key} text={`${s.name}: ${SERVICE_STATE.act.text}`} busy={rows.busy} go={f.view ? undefined : () => void rows.choose(project, s.to)} />)}
       {f.silent.length > 0 && <small>{f.silent.map((s) => s.name).join(", ")}: {SERVICE_STATE.unknown.text}</small>}
@@ -88,11 +91,12 @@ function Todo({ text, busy, go }: { text: string; busy: boolean; go?: () => void
 export function ClientTools({ c, f, rows, owner = true, children }: { c: AdminClient; f: ClientFacts; rows: SiteRows; owner?: boolean; children?: ReactNode }) {
   const { working } = useSiteFacts();
   const { name, project, site, note, step } = f;
-  const panel = (what: "report" | "links" | "marks" | "pause" | "handoff", label: string) =>
+  const panel = (what: "asks" | "report" | "links" | "marks" | "pause" | "handoff", label: string) =>
     <button type="button" className="cl-act" aria-label={`${label} ${name}`} aria-expanded={rows.opened(c.id, what)} onClick={() => rows.toggle(c.id, what)}>{label}</button>;
   return (
     <div className="cl-details" role="group" aria-label={`Действия ${name}`}>
       {children}
+      {c.site_url && panel("asks", "Что отправить клиенту")}
       {f.canReport && panel("report", f.offersGroup ? "Группа Telegram для отчета" : "Недельный отчет")}
       {site && !f.view && panel("links", "Подключения")}
       {project.role === "owner" && c.site_url && step?.action?.to !== ACCESS_INVITE_PATH && <button type="button" className="cl-act" aria-label={`Запросить доступы ${name}`} disabled={rows.busy} onClick={() => void rows.choose(project, ACCESS_INVITE_PATH)}>Запросить доступы</button>}
@@ -119,6 +123,7 @@ export function ClientPanels({ c, f, rows, box, onChanged, onArchived, onInvite 
     onChanged();
   };
   return <>
+    {rows.opened(c.id, "asks") && <ClientAsks id={c.id} name={name} onSent={onChanged} onGroup={() => rows.toggle(c.id, "report")} onClose={rows.close} />}
     {rows.opened(c.id, "marks") && <ClientMarks c={c} name={name} canHide={f.canHide} onChanged={(archived) => (archived === undefined || !onArchived ? onChanged() : onArchived(archived ? { id: c.id, name } : null))} />}
     {rows.opened(c.id, "pause") && <Panel label={`Пауза ${name}`}><ClientPause c={c} start onChanged={pauseDone} /></Panel>}
     {rows.opened(c.id, "handoff") && c.site_url && <Panel label={`Передача ${name}`}><ProjectHandoff id={c.id} url={c.site_url} onChanged={onChanged} start /></Panel>}

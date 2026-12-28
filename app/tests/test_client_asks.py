@@ -213,6 +213,7 @@ def test_colleague_reads_and_downloads_but_does_not_send(web, db, gw, tg, kuhni)
     sign_in(olga, "code-2")
     assert olga.get(url(kuhni)).json() == {"error": "admin_only"}
     web.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     seen = olga.get(url(kuhni)).json()
     assert (seen["can_send"], seen["groups"], len(seen["items"])) == (False, [], 1)
     pdf = olga.get(url(kuhni, ".pdf"), params={"version": seen["version"], "codes": ["sitemap"]})
@@ -367,6 +368,7 @@ def test_hidden_neighbour_still_makes_the_group_busy(web, db, gw, tg, kuhni):
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     web.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     user = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     db.execute(update(Membership).where(Membership.client_id == kuhni).values(user_id=user))
     group(db, make(db, "Двери", url="https://dveri.example"))

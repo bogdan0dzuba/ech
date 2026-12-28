@@ -61,6 +61,20 @@ def test_claimed_report_never_links_to_other_project(boss, db):
     assert db.get(AuditReport, rid).client_id == cid
 
 
+def test_empty_staff_projects_are_not_offered(boss, petr, db):
+    """Issue #1778, п. 7: собственный пустой проект сотрудника не клиент. Клиент с пустым проектом остается."""
+    client = company(db)
+    rid = phone(db)
+    mine, his = (c.get("/api/me").json()["client"]["id"] for c in (boss, petr))
+    url = f"{URL}/{rid}"
+    assert {p["id"] for p in boss.get(url).json()["projects"]} == {str(client), his}
+    # связь, сделанную раньше, экран не теряет
+    db.add(SalesEvent(report_id=rid, kind="link", client_id=uuid.UUID(mine)))
+    db.commit()
+    detail = boss.get(url).json()
+    assert detail["project_id"] == mine and mine in {p["id"] for p in detail["projects"]}
+
+
 def test_sales_excludes_unissued_targets_until_activation(boss, db, source):
     rid = phone(db)
     uri = f"{URL}/{rid}"

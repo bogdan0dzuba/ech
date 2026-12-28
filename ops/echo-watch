@@ -27,8 +27,8 @@ BACKUP_MAX_AGE=129600   # 36 часов, как в scripts/check_backup_status.p
 CONFIRM=540    # база, Caddy, API, таймер: сообщать, если беда держится до следующего планового прохода
 CALM=1800      # «прошло» после получаса порядка: мигающая беда не пишет «прошло» и снова о себе по кругу
 REPEAT=86400
-UNITS="echo-api echo-backup echo-notify echo-token-health echo-audit-retention echo-publisher echo-ai-bots echo-upkeep"
-TIMERS="echo-backup echo-notify echo-token-health echo-audit-retention echo-publisher echo-upkeep"
+UNITS="echo-api echo-backup echo-notify echo-token-health echo-audit-retention echo-ai-probe echo-publisher echo-ai-bots echo-upkeep"
+TIMERS="echo-backup echo-notify echo-token-health echo-audit-retention echo-ai-probe echo-publisher echo-upkeep"
 
 log() { printf '%s\n' "$*" >&2; }
 

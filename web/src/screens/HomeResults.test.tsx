@@ -484,10 +484,12 @@ describe("Главная: запуск", () => {
     expect(screen.getByTestId("conn-summary").textContent).toMatch(/^Подключения: /);
   });
 
-  it("обязательный шаг не сделан: карточка «Запуск» с числом выполненных", async () => {
+  it("обязательный шаг не сделан: карточка «Запуск», счетчик на ней один (Issue #1778, п. 13)", async () => {
     await show(base, { getBrief: vi.fn().mockResolvedValue({ data: {}, updated_at: null }) });
     await screen.findByRole("heading", { name: "Запуск" });
-    expect(screen.getByTestId("launch-progress").textContent).toBe("выполнено 5 из 6");
+    const card = document.querySelector('[data-launch="card"]')!;
+    expect(card.textContent).not.toMatch(/выполнено/);
+    expect(card.querySelectorAll('[data-testid="conn-summary"]')).toHaveLength(1);
   });
 });
 

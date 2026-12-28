@@ -877,3 +877,15 @@ def test_link_with_a_ready_site_writes_nothing(web, staff, goo, db):
     back(phone, press(phone, token)["state"][0], "google")
     assert seen(phone, token)["google"] == OK and goo.writes == []
     assert chosen(db, cid(staff)) == "https://client.example/"
+
+
+def test_setup_task_carries_the_google_code(web, staff, goo, db, monkeypatch):
+    """Issue #1778, п. 6: в задании сотруднику тот же код Google, что у клиента на странице ссылки. На WordPress код
+    ставит плагин, поддержке код не показываем."""
+    seen = {"tag": "<meta google>", "need": "install_code", "channel": "tilda"}
+    monkeypatch.setattr(google_site, "view", lambda *a: seen)
+    values = lambda c=web, h=staff: c.get("/api/site/setup", headers=h).json()["values"]  # noqa: E731
+    assert values()["google_tag"] == "<meta google>"
+    for change in ({"channel": "wordpress"}, {"need": "plugin"}, {"tag": None, "need": None}):
+        seen.update({"tag": "<meta google>", "need": "install_code", "channel": "tilda", **change})
+        assert values()["google_tag"] is None

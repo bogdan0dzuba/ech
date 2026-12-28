@@ -160,6 +160,35 @@ def new_indexnow_key() -> str:
     return secrets.token_hex(16)
 
 
+def guard_pages(db: Session, blog: ClientBlog | None, *, host: str | None = None, site_url: str | None = None) -> None:
+    """Новый адрес блога (host) или сайта (site_url) снял бы работающий блог со всеми вышедшими страницами, и человек об
+    этом не узнал бы (Issue #638, A12-07): blog_has_pages, сначала блог выключают явно, там это сказано. Строку блога
+    вызывающий держит под блокировкой."""
+    from echo_api.publishing.publisher import blog_export_rows
+
+    if blog is None or not blog.enabled or blog.verified_at is None:
+        return
+    if site_url is not None:
+        try:
+            normalize_host(blog.host, site_url)
+        except BlogError:
+            pass  # имя блога не подходит новому сайту: выгрузка снимет блог
+        else:
+            return
+    elif host == blog.host:
+        return
+    if blog_export_rows(db, blog.client_id, blog.host):
+        raise BlogError("blog_has_pages")
+
+
+def _hold(db: Session, client_id, user_id) -> None:
+    """До строки блога: человек, клиент, сайт, как у PUT /api/site. Иначе журнал ждал бы клиента, уже держа блог,
+    навстречу смене сайта, которая держит клиента и ждет блог (взаимная блокировка, ответ 500)."""
+    from echo_api import repo_access  # не на уровне модуля: круг импортов
+
+    repo_access.hold_place(db, client_id, user_id)
+
+
 def _log(db: Session, client_id, user_id, action: str, host: str):
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client" if user_id else "system",
                     action=action, detail={"host": host}))
@@ -178,7 +207,8 @@ def version(blog: ClientBlog | None) -> str:
 def save(db: Session, client: Client, site: Site | None, user_id, *, host, description, metrika_id,
          indexable, expected: str | None = None) -> ClientBlog:
     """Создает или меняет настройки. Смена имени сбрасывает подтверждение владения и выдает новый токен.
-    expected: версия с экрана; настройки с тех пор изменили: blog_changed, ничего не записано."""
+    expected: версия с экрана; настройки с тех пор изменили: blog_changed, ничего не записано.
+    Имя работающего блога с вышедшими статьями не меняется: blog_has_pages (guard_pages)."""
     if site is None:
         raise BlogError("no_site")
     host = normalize_host(host, site.url)
@@ -188,12 +218,14 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
         raise BlogError("bad_indexable")
     if verified_elsewhere(db, host, client.id):
         raise BlogError("host_taken")
+    _hold(db, client.id, user_id)
     blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
                      .execution_options(populate_existing=True))
     if expected is not None and expected != version(blog):
         stored = blog and (blog.enabled, blog.host, blog.description, blog.metrika_id, blog.indexable)
         if stored != (True, host, description, counter, indexable):  # равны: повтор после потерянного ответа, это успех
             raise BlogError("blog_changed")
+    guard_pages(db, blog, host=host)
     stamp = now()
     if blog is None:
         blog = ClientBlog(client_id=client.id, host=host, verify_token=secrets.token_hex(16),
@@ -224,6 +256,7 @@ def disable(db: Session, client: Client, user_id, *, expected: str | None = None
     expected, verified: версия настроек и подтверждение, которые показывал экран; действующий блог уже другой:
     blog_changed, он не тронут.
     populate_existing: строка могла быть прочитана сессией раньше, а подтверждение зафиксировано другим запросом."""
+    _hold(db, client.id, user_id)
     blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
                      .execution_options(populate_existing=True))
     if blog is None or not blog.enabled:
@@ -278,6 +311,7 @@ def run_check(db: Session, blog: ClientBlog, resolver, user_id, started: datetim
     res = blog_dns.check_dns(host, server_ip(), token, resolver)
     # Пока шли запросы DNS (секунды), клиент мог сменить имя или выключить блог: тогда токен и имя уже другие, а
     # результат относится к прежним. Строка блокируется заново, результат пишется только для тех же имени и токена.
+    _hold(db, blog.client_id, user_id)
     blog = db.scalar(select(ClientBlog).where(ClientBlog.id == blog.id).with_for_update()
                      .execution_options(populate_existing=True))
     if blog is None or blog.host != host or blog.verify_token != token or not blog.enabled:

@@ -322,10 +322,12 @@ describe("«О компании»: экран и шаг мастера (реше
     expect(await screen.findByText(/На сайте нашли изменения: 1/)).toBeTruthy();
   });
 
-  it("сайт недоступен: причина словами, вопросы работают, «Не нашли на сайте» с «Дополнить»", async () => {
+  it("сайт недоступен: причина словами, вопросы работают, «Сайт не прочитан» с «Дополнить»", async () => {
     setup("unavailable", { wizard: true });
     expect(await screen.findByText("Сайт не открылся: сайт не отвечает. Ответьте на вопросы: заполнить анкету можно и без сайта.")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Дополнить" }).length).toBeGreaterThanOrEqual(3);
+    expect(screen.getAllByText("Сайт не прочитан").length).toBeGreaterThanOrEqual(3);
+    expect(screen.queryByText("Не нашли на сайте")).toBeNull();
     expect(screen.getByRole("button", { name: "Больше звонков" })).toBeTruthy();
   });
 

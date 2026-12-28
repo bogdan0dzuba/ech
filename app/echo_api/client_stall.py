@@ -344,7 +344,7 @@ def _whole_days(hours: int) -> str:
 
 
 def _tasks(group: list[dict]) -> str:
-    """Дела одного клиента одной фразой: «Подключить Яндекс, дать доступ к сайту для публикации»."""
+    """Дела одного клиента одной фразой: «Подключить Яндекс, пройти «Подключение блога»»."""
     titles = list(dict.fromkeys(x["title"] for x in group))
     return ", ".join([titles[0], *(t[0].lower() + t[1:] for t in titles[1:])])
 

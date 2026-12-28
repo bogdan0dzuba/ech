@@ -20,7 +20,7 @@ const setup = (needs: SiteSetupNeed[] = [], over: Partial<SiteSetup> = {}): Site
   site: "https://kuhni.example", host: "kuhni.example", status: "active", busy: false, held: false, yandex: true, channel: "tilda",
   consent: { at: null, version: "1", actions: ["counter_create", "webmaster_add"], source: "owner" }, offer: { version: "1", actions: [] },
   steps: { counter: false, webmaster: false, code: false, data: false }, needs,
-  values: { counter_id: null, counter_code: null, verification_code: null, verification_tag: null },
+  values: { counter_id: null, counter_code: null, verification_code: null, verification_tag: null, google_tag: null },
   checked_at: null, next_at: null, deadline_at: null, journal: [], ...over,
 });
 const added = (over: Partial<Site> = {}) => me({ site: site({ webmaster_host_id: "https:kuhni.example:443", webmaster_rights: "needs_confirm", ...over }) });

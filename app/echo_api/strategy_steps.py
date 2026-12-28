@@ -205,6 +205,10 @@ POSTPONED = ("Готовых статей хватает больше чем н�
              "соберет и согласует его сама, если в наборе будут новые темы." % strategy_next.AHEAD_DAYS)
 
 
+NEXT_SET = (" Статьи по действующему плану еще пишутся. Свободных тем в наборе больше нет: для следующего плана "
+            "понадобится новый набор.")
+
+
 def _review(db: Session, cid, view: dict, auto: bool, planned: bool, postponed: bool) -> dict:
     """`auto`: планы собирает и согласует система (решение 1267); `planned`: согласованный план действует, и устаревшая
     после него версия работы не держит; `postponed`: плана нет, но он пока и не нужен (`strategy_next.postponed`)."""
@@ -321,7 +325,10 @@ def build(db: Session, cid, view: dict) -> dict:
     if auto and steps[review]["done"] and (steps[-1]["done"] or plan["status"] != "ok"):
         # план написан (или последняя версия пустая), а новый собрать не из чего; шаги действующего плана важнее
         gap = _no_draft(db, cid)
-        if gap is not None and not (gap["code"] == "limit" and plan["status"] == "ok"):
+        code = gap["code"] if gap is not None and plan["status"] == "ok" else ""
+        if code == "no_new_topics" and strategy_next.writing(db, cid):
+            steps[review]["text"] += NEXT_SET  # по действующему плану еще пишут: новый набор пока никого не держит
+        elif gap is not None and code != "limit":
             steps[review] = gap  # отработанный объем при действующем плане это обычный конец пакета, а не простой
     current = next((s["key"] for s in steps if not s["done"]), None)
     for s in steps:

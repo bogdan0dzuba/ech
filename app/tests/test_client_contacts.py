@@ -252,6 +252,7 @@ def test_contacts_need_clients_section_and_refuse_deleted(web, db, gw, monkeypat
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     b.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     db.execute(text("DELETE FROM admin_access WHERE user_id = (SELECT id FROM app_user WHERE yandex_login = 'olga') "
                     "AND section = 'clients'"))
     db.commit()

@@ -231,7 +231,7 @@ export interface SiteSummary {
 /** GET /api/projects/{id}/connections: что именно подключено. name null: не подключено или имени нет. */
 export interface SiteConnection {
   /** notify: чаты уведомлений, приходит только владельцу. */
-  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk" | "notify";
+  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk" | "dzen" | "notify";
   state: SiteServiceState;
   name: string | null;
   kind: string | null;

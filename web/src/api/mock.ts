@@ -2465,6 +2465,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return [
         row("metrika", s.yandex, "10000001", null, "data"), row("webmaster", s.yandex, host, null, "data"), row("gsc", s.google, host), row("ga4", "off", null),
         row("site", s.site, null, "wordpress", null, project.site_url ?? null), row("telegram", s.telegram, "Новости компании", null, "access", "https://t.me/example_news"), row("vk", s.vk, "Сообщество", null, "access", "https://vk.com/club1"),
+        { ...row("dzen", dzenUrls.get(telegramKey()) ? "on" : "off", dzenUrls.get(telegramKey())?.replace("https://", "") ?? null, null, null, dzenUrls.get(telegramKey()) ?? null), checked_at: null, optional: !dzenUrls.get(telegramKey()) },
         ...(project.role === "owner" ? [row("notify", s.telegram === "on" ? "on" : "off", "личный чат", null, null)] : []),
       ];
     },

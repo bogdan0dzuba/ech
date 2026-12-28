@@ -15,6 +15,7 @@ const ITEMS: Record<SiteConnection["key"], { service: SiteService | null; name: 
   site: { service: "site", name: "Публикация статей" },
   telegram: { service: "telegram", name: "Telegram-канал" },
   vk: { service: "vk", name: "Сообщество ВКонтакте" },
+  dzen: { service: null, name: "Дзен", to: "/connect#dzen" },
   notify: { service: null, name: "Уведомления в Telegram", to: "/notifications" },
 };
 const KINDS: Record<string, string> = {
@@ -57,6 +58,8 @@ function extra(c: SiteConnection): string {
 function mark(c: SiteConnection): { icon: string; tone: string; label: string; hide?: string } {
   if (byHand(c)) return { icon: "", tone: "", label: "Настроено" };
   if (c.state === "on" && c.autopost === false) return { icon: "!", tone: "warn", label: "Анонсы выключены" };
+  // перенос постов в Дзен идет без нас, поэтому «Подключено» не говорим
+  if (c.key === "dzen" && c.state === "on") return { icon: "✓", tone: "ok", label: "Адрес указан" };
   switch (c.state) {
     case "on": return { icon: "✓", tone: "ok", label: "Подключено", hide: " st-connected" };
     case "act": return { icon: "!", tone: "warn", label: "Нужно действие" };

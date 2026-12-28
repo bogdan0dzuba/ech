@@ -48,6 +48,7 @@ async function show(initial: Me, path = "/connect", over: Record<string, unknown
     getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
     me: vi.fn(async () => current),
     getDzenAccess: vi.fn().mockResolvedValue({ url: null, telegram: null }),
+    getPublishing: vi.fn().mockResolvedValue({ site: null, paused: null, limits: { site_per_day: 1, channel_per_day: 1 }, channels: [] }),
     getVkAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: "", problem: null }),
     getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getAccessLink: vi.fn(async () => ({ active: false, domain: current.site ? new URL(current.site.url).hostname : "", yandex: "missing", google: "missing", expires_at: null })),
@@ -804,6 +805,19 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(link("vk")).toBeNull();
     });
 
+    it("Пауза публикаций ставится прямо здесь, строка называет ее", async () => {
+      const state = { site: null, paused: null, limits: { site_per_day: 1, channel_per_day: 1 }, channels: [] };
+      const pausePublishing = vi.fn().mockResolvedValue({ ...state, paused: { at: "2026-12-28T10:00:00Z", reason: "ремонт", by: "client" } });
+      await show(mine, "/connect#pause", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getPublishing: vi.fn().mockResolvedValue(state), pausePublishing });
+      const line = card("pause"), badge = () => line.querySelector(".badge")!.textContent;
+      await userEvent.click(await within(line).findByRole("button", { name: "Поставить на паузу" }));
+      expect(line.querySelector(":scope > .badge")!.textContent).toBe("Выключена");
+      await userEvent.type(within(line).getByLabelText("Причина (обязательно)"), "ремонт");
+      await userEvent.click(within(line).getByRole("button", { name: "Поставить на паузу" }));
+      await waitFor(() => expect(badge()).toBe("На паузе"));
+      expect(pausePublishing).toHaveBeenCalledWith("ремонт");
+    });
+
     it("Дзен: адрес канала сохраняется, строка ведет на канал и не говорит «Подключено»", async () => {
       const url = "https://dzen.ru/kuhni";
       const saveDzenAccess = vi.fn().mockRejectedValueOnce(new ApiRequestError("bad_url", 422)).mockResolvedValue({ url, telegram: "kuhni" });
@@ -864,7 +878,7 @@ describe("«Подключения» глазами сотрудника (Issue 
     it("группа для отчета стоит рядом с каналом: подключается здесь же, числа недели не повторяются", async () => {
       const siteReport = groups(), connectReportGroup = vi.fn(async () => ({ id: "k1", link: "https://t.me/echo_ai_bot?startgroup=k", expires_at: "2026-12-24T13:00:00Z" }));
       await show(mine, "/connect#report-group", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport, connectReportGroup, reportGroupState: vi.fn(async () => ({ state: "waiting", chat: null })) });
-      expect([...document.querySelectorAll("[data-service]")].map((e) => e.getAttribute("data-service")).slice(-4)).toEqual(["telegram", "report-group", "vk", "dzen"]);
+      expect([...document.querySelectorAll("[data-service]")].map((e) => e.getAttribute("data-service")).slice(-5)).toEqual(["telegram", "report-group", "vk", "dzen", "pause"]);
       const line = card("report-group");
       await waitFor(() => expect(within(line).getByText("Не подключено")).toBeTruthy());
       expect(within(line).getByText("Отчеты клиенту за неделю и месяц, по желанию")).toBeTruthy();
@@ -918,7 +932,7 @@ describe("«Подключения» глазами сотрудника (Issue 
 
     it("клиент-владелец подключает группу строкой рядом с каналом, ссылка на канал раскрывает строку", async () => {
       await show({ ...mine, platform_role: "client" }, "/connect#report-group", { ...days, siteReport: groups(chat({})) });
-      expect([...card("telegram").parentElement!.children].map((e) => e.getAttribute("data-service"))).toEqual(["telegram", "report-group", "vk", "dzen"]);
+      expect([...card("telegram").parentElement!.children].map((e) => e.getAttribute("data-service"))).toEqual(["telegram", "report-group", "vk", "dzen", "pause"]);
       expect(card("telegram").querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(true);
       const box = card("report-group").querySelector<HTMLElement>("#b-report-group:not([hidden])")!;
       expect(await within(box).findByText("Группа «Кухни»")).toBeTruthy();

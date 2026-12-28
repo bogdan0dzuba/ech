@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import client_stage, publish_connection, service_hold
 from echo_api import webmaster as wm
-from echo_api.models import ClientBlog, NotifyChat, NotifyReportMessage, Site, TgChannel, VkChannelAccess
+from echo_api.models import Client, ClientBlog, NotifyChat, NotifyReportMessage, Site, TgChannel, VkChannelAccess
 from echo_api.notify import link
 from echo_api.notify import report as notify_report
 from echo_api.publishing import crosspost
@@ -85,8 +85,9 @@ def view(db: Session, client_id, owner: bool = False) -> list[dict]:
     """[{key, state, name, kind, url, autopost, checked_at, checked, note, optional}] в порядке показа, состояния как в
     сводке `sites_overview`. name None: имени нет или не подключено. note: no_visits или stale только у Яндекса
     (свежесть чисел Google не отдаем), silent у чатов: сообщения не уходят. optional: можно не подключать (второй
-    источник Google уже есть, чаты уведомлений). url: публичный адрес, где читают статьи или анонсы; у сайта только при
-    готовом подключении: сломанный поддомен и блог прежнего сайта не показываем. autopost: разрешены ли анонсы в канале.
+    источник Google уже есть, Дзен, чаты уведомлений). url: публичный адрес, где читают статьи или анонсы; у сайта
+    только при готовом подключении: сломанный поддомен и блог прежнего сайта не показываем. autopost: разрешены ли
+    анонсы в канале.
     Строка notify только владельцу, как чаты в `site_report.view`."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     sources = client_stage.source_states(db, [client_id])[client_id]
@@ -128,6 +129,8 @@ def view(db: Session, client_id, owner: bool = False) -> list[dict]:
         at = row.checked_at.isoformat() if row is not None and row.checked_at else None
         add(key, CHANNEL.get(row.status, "off") if row is not None else "off", name, at=at, checked="access",
             url=url or None, autopost=crosspost.enabled(db, client_id, channel) if row is not None else None)
+    dzen = db.scalar(select(Client.dzen_url).where(Client.id == client_id))  # адрес со слов владельца, перенос не видим
+    add("dzen", "on" if dzen else "off", dzen and dzen.removeprefix("https://"), url=dzen, optional=not dzen)
     if owner:
         state, name, note = _notify(db, client_id)
         add("notify", state, name, note=note, optional=state == "off")

@@ -242,12 +242,14 @@ def test_connections_name_what_is_connected(web, db):
     db.add_all([TgChannel(client_id=cid, chat_id="-1001", status="active", chat_title="Новости", checked_at=now()),
                 TgChannel(client_id=foreign, chat_id="-1002", status="active", chat_title="Чужой канал"),
                 VkChannelAccess(client_id=cid, status="needs_action", group_id=77, group_name="Окна", token_enc=b"x")])
+    db.get(Client, cid).dzen_url = "https://dzen.ru/okna"
+    db.get(Client, foreign).dzen_url = "https://dzen.ru/foreign"
     db.commit()
     r = web.get("/api/projects/%s/connections" % cid)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     items = r.json()["items"]
     # участнику чаты не показаны
-    assert [x["key"] for x in items] == ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk"]
+    assert [x["key"] for x in items] == ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk", "dzen"]
     fields = {"key", "state", "name", "kind", "checked_at", "checked", "note", "optional", "url", "autopost"}
     assert all(set(x) == fields for x in items)
     got = {x["key"]: x for x in items}
@@ -256,6 +258,8 @@ def test_connections_name_what_is_connected(web, db):
     assert got["gsc"]["checked"] != "data"  # свежесть чисел Google не отдаем (решение 110)
     named = lambda key: (got[key]["state"], got[key]["name"], got[key]["checked"])  # noqa: E731
     assert named("telegram") == ("on", "Новости", "access") and named("vk") == ("act", "Окна", None)
+    assert named("dzen") == ("on", "dzen.ru/okna", None)
+    assert got["dzen"]["url"] == "https://dzen.ru/okna"
     assert (got["site"]["state"], got["site"]["kind"]) == ("off", None)  # ожидаемый канал не выдаем за подключенный
     # пустой проект без сайта: ничего не подключено и имен нет
     empty = web.get("/api/projects/%s/connections" % own).json()["items"]

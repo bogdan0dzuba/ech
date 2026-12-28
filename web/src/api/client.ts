@@ -443,7 +443,7 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
   });
 }
 
-const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk", "notify"];
+const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk", "dzen", "notify"];
 
 export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
   const rows = asObj(raw).items;

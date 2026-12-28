@@ -9,7 +9,7 @@ import { byHand, ConnectionRows, shownRows } from "../SiteConnections";
 import { BlockError, useBlock } from "./block";
 
 /** Аналитика здесь не повторяется: ее показывают числа обзора и сводка подключений (Issue #568). */
-const PLACES = ["site", "telegram", "vk", "notify"];
+const PLACES = ["site", "telegram", "vk", "dzen", "notify"];
 
 /** «Куда выходят статьи» на обзоре: ссылки на сайт и каналы, их состояние. Строки те же, что в «Мои сайты». */
 export function SiteLinks() {

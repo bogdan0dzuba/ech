@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, existsSync, readdirSync, statSync, lstatSync, readlinkSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -73,6 +74,25 @@ test('Метрика: счетчик клиента из настроек, Ве�
   assert.doesNotMatch(h, /webvisor:true/);
   const other = run(cfgB);
   assert.doesNotMatch(read(other.site, 'index.html'), /mc\.yandex\.ru/);
+});
+
+test('политика страниц: разрешен только код счетчика этого клиента, метатег стоит раньше любого кода', () => {
+  for (const cfg of [cfgA, { ...cfgA, metrika_id: '' }]) {
+    const { site } = run(cfg);
+    const pages = readdirSync(site, { recursive: true }).filter((f) => f.endsWith('.html'));
+    assert.ok(pages.length > 1);
+    for (const f of pages) {
+      const page = readFileSync(join(site, f), 'utf8');
+      const all = [...page.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]*)">/g)];
+      assert.equal(all.length, 1, f);
+      assert.ok(all[0].index < page.indexOf('<script') && all[0].index < page.indexOf('<link'), f);
+      const script = all[0][1].match(/script-src ([^;]*)/)[1].split(' ');
+      const code = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`);
+      assert.equal(code.length, cfg.metrika_id ? 1 : 0);
+      assert.deepEqual(script, ["'self'", ...code, ...(code.length ? ['https://mc.yandex.ru', 'https://mc.yandex.com', 'https://yastatic.net'] : [])], f);
+      assert.match(all[0][1], /img-src [^;]* https:;/);
+    }
+  }
 });
 
 test('коды подтверждения Вебмастера и Search Console только на главной; мусор отклоняется', () => {

@@ -3228,7 +3228,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async savePageWatch(input) {
       need();
       await delay(120);
-      state.pageWatch = { ...input, decided: state.pageWatch?.decided ?? [], trial: input.enabled && state.pageWatch?.trial };
+      const enabled = input.enabled ?? state.pageWatch?.enabled ?? false;
+      state.pageWatch = { hold_new: input.hold_new, enabled, decided: state.pageWatch?.decided ?? [], trial: enabled && state.pageWatch?.trial };
       return demoPageWatch(state.google?.status === "connected", state.pageWatch);
     },
     async decidePage(input) {

@@ -93,7 +93,7 @@ describe("Страницы в поиске", () => {
   it("запрет остается виден и снимается, когда проверка выключена", async () => {
     const api = show(demoPageWatch(false, { ...on, enabled: false }));
     fireEvent.click(await screen.findByRole("button", { name: "Снять запрет" }));
-    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: false, hold_new: false }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ hold_new: false }));
   });
 
   it("запрет при уже включенной проверке: рядом сказано, что он значит", async () => {

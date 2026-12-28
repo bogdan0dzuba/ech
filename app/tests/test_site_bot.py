@@ -31,7 +31,7 @@ from echo_api.notify import profile, sender, site_bot, webhook
 from echo_api.telegram_publisher import PostError, TelegramApi, TelegramConfig
 
 URL = "/api/admin/site-audits/bot"
-CHAT = 555
+CHAT = 5_550_001_234  # длиннее долей секунды: иначе номер изредка находился внутри времени в ответе
 HOW, LINKED = (site_bot.how(words, BOT) for words in (site_bot.TEXT_HOW, site_bot.TEXT_OK))
 
 
@@ -689,7 +689,7 @@ def test_chat_linked_before_the_command_gets_it_with_the_next_message(linked, tg
 
 def test_new_chat_and_lost_right_take_the_command_away(linked, db, tg):
     linked.text("/start " + code_for(linked), chat_id=556)
-    assert sorted(menus(tg)[1:]) == [(CHAT, False), (556, True)]
+    assert sorted(menus(tg)[1:]) == [(556, True), (CHAT, False)]
     db.get(AppUser, linked.person.id).disabled_at = now()
     db.commit()
     linked.say("спасибо", chat_id=556)
@@ -791,7 +791,7 @@ def test_group_without_topics_and_words_for_the_employee(linked, tg):
 
 def test_group_hears_only_the_employee_and_only_when_called(linked, db, tg):
     name = "@" + BOT
-    for stranger in (777, None, True, "555"):
+    for stranger in (777, None, True, str(CHAT)):
         for message in (name + " lead-site.ru", "/diagnostika@%s lead-site.ru" % BOT, name):
             assert ask(linked, message, sender=stranger) is None
     for message in ("lead-site.ru", name + "2 lead-site.ru", "x" + name + " lead-site.ru", "@other_bot lead-site.ru",

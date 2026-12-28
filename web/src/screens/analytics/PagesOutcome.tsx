@@ -150,7 +150,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
       {paused && !off && (
         <p className="small" data-role="paused">
           {pauseText(w)} Оплаченные статьи не сгорают.{" "}
-          {ownerClient && <button type="button" className="btn sm" disabled={busy} onClick={() => void run(async () => setW(await api.savePageWatch({ enabled: w.enabled, hold_new: false })))}>Возобновить выпуск</button>}
+          {ownerClient && <button type="button" className="btn sm" disabled={busy} onClick={() => void run(async () => setW(await api.savePageWatch({ hold_new: false })))}>Возобновить выпуск</button>}
         </p>
       )}
       {problem && <p className="small" role="alert">{problem}</p>}

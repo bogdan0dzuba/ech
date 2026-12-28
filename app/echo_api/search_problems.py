@@ -257,9 +257,10 @@ def _lock(db: Session, client_id) -> None:
 
 
 def _whole_map(db: Session, client_id) -> bool:
-    """Google ответил уже по всем адресам карты."""
+    """Обо всех адресах карты Google уже спрашивали. Не ответил: все равно спрашивали, иначе один вечно молчащий адрес
+    отменил бы сообщения о росте."""
     return db.scalar(select(PageWatchPage.url).where(
-        PageWatchPage.client_id == client_id, PageWatchPage.bucket.is_(None)).limit(1)) is None
+        PageWatchPage.client_id == client_id, PageWatchPage.tried_at.is_(None)).limit(1)) is None
 
 
 def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem]]:

@@ -171,7 +171,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
     setProblem(null);
     try { setW(await act()); } catch (e) { setProblem(watchError(e)); } finally { setBusy(false); }
   };
-  const save = (enabled: boolean, hold_new: boolean) => run(() => api.savePageWatch({ enabled, hold_new }));
+  const save = (enabled: boolean | undefined, hold_new: boolean) => run(() => api.savePageWatch({ enabled, hold_new }));
   const failure = problem && <p className="small" role="alert">{problem}</p>;
 
   if (!w.enabled) {
@@ -179,7 +179,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
       <>
         <Problems items={w.problems} />
         <p className="small">Раз в сутки спрашиваем у Google про каждый адрес карты сайта, есть ли он в поиске, и собираем список страниц, которые стоит переделать, слить или исправить.</p>
-        {w.gate.hold_new && <p className="small" data-role="hold">Новые статьи не выходят: проверка страниц выключена, доля в индексе неизвестна. {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(false, false)}>Снять запрет</button>}</p>}
+        {w.gate.hold_new && <p className="small" data-role="hold">Новые статьи не выходят: проверка страниц выключена, доля в индексе неизвестна. {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(undefined, false)}>Снять запрет</button>}</p>}
         {w.not_ready ? (
           <p className="small">{NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>
         ) : w.starts_itself ? (

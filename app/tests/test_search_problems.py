@@ -544,3 +544,69 @@ def test_busy_lock_and_broken_client(own, db, monkeypatch):
     counts = scan()
     assert counts["client_failed"] == 1 and sp.failed(counts)
     assert db.scalar(select(func.count()).select_from(SearchProblem)) == 1
+
+
+def test_old_tab_lifts_the_ban_without_switching_the_check_off(cid, web, db):  # noqa: F811
+    """Вкладка открыта с вечера, ночью проверка включилась сама: «Снять запрет» ее не выключает и числа не стирает."""
+    db.execute(update(PageWatch).values(enabled=True, hold_new=True))
+    db.add(PageWatchPage(client_id=cid, url=SITE + "/x/", bucket="indexed", inspected_at=now()))
+    db.commit()
+    got = web.put("/api/site/page-watch/settings", headers=H, json={"hold_new": False}).json()
+    assert got["enabled"] is True and got["gate"]["hold_new"] is False
+    assert db.scalar(select(func.count()).select_from(PageWatchPage)) == 1
+    db.execute(update(PageWatch).values(enabled=False, hold_new=False))
+    db.commit()
+    for _ in range(2):  # и при выключенной проверке это не отказ от нее, даже если запрета уже нет
+        web.put("/api/site/page-watch/settings", headers=H, json={"hold_new": False})
+        db.rollback()
+        assert pw.off_by_hand(db, cid) is False
+
+
+def test_refusal_of_one_client_does_not_stop_another(own, db):
+    other = clone(db, "sosed-2")
+    db.add(AuditLog(client_id=other, actor_role="client", action="page_watch.settings",
+                    detail={"enabled": False, "off": True}))
+    db.commit()
+    assert (pw.off_by_hand(db, other), pw.off_by_hand(db, own)) == (True, False)
+
+
+def test_new_site_starts_the_reasons_anew(own, db):
+    db.add(SearchProblem(client_id=own, engine="google", code="noindex", subject="sc-domain:old.ru", pages=1,
+                         first_seen=now(), last_seen=now()))
+    db.commit()
+    sp.google_step(db, own, "sc-domain:example.ru", now(), pw.FRESH)
+    db.commit()
+    assert known(db, own) == {}
+
+
+@pytest.mark.parametrize("pages", [[], [("/x/", 30)]])
+def test_no_fresh_answers_close_nothing_and_open_nothing(own, db, pages):
+    """Карта пуста или ответы старые: ни новых причин, ни закрытых."""
+    google_reason(db, own, "redirect", 4)
+    for path, days in pages:
+        old = now() - timedelta(days=days)
+        db.add(PageWatchPage(client_id=own, url=SITE + path, bucket="noindex", inspected_at=old))
+    db.commit()
+    subject = db.scalar(select(Site.gsc_site_url).where(Site.client_id == own))
+    sp.google_step(db, own, subject, now(), pw.FRESH)
+    db.commit()
+    assert opened(db, own) == {("google", "redirect"): 4}
+
+
+def test_one_silent_page_does_not_mute_growth(own, db):
+    db.add(PageWatchPage(client_id=own, url=SITE + "/silent/", tried_at=now()))
+    google_reason(db, own, "not_found", 3)
+    box = Box()
+    scan(box)
+    assert known(db, own)["google", "not_found"].alerted_pages == 3
+    db.execute(update(SearchProblem).values(pages=49))
+    db.commit()
+    scan(box)
+    assert len(box.sent) == 2
+
+
+def test_daily_service_passes_its_deadline(monkeypatch):
+    got = {}
+    monkeypatch.setattr(sp, "run", lambda *a, **k: got.update(k) or Counter())
+    th._search_problems(session_factory, 100.0)
+    assert got["stop_at"] == 100.0 + th.HARD_STOP

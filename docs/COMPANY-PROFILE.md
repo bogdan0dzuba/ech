@@ -271,7 +271,7 @@ POST /api/company-profile/confirm -> одна транзакция: чернов
 
 ```python
 # app/echo_api/company_extract.py
-EXTRACTOR_VERSION = 8
+EXTRACTOR_VERSION = 9
 def profile_order(urls: list[str], probe: dict, index_hints: list[str] = ()) -> list[str]: ...
 # PageCapture (захват audit_crawl при capture="profile"):
 #   {"url": str, "path": str, "status": int, "lang": str|None, "title": str|None,

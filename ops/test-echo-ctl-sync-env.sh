@@ -209,6 +209,7 @@ for run in sync_env key_env; do
     [[ "$(cat "$ETC/api.env")" == "$OLD" ]] && only_api_env || fail "$run: сбой $step изменил api.env или оставил временный файл"
   done
   : > "$T/chown"; exec 5< "$ETC/api.env"; inode=$(command stat -c %i "$ETC/api.env")
+  : > "$ETC/.api.env.killed"   # остаток оборванного прошлого запуска убирается
   $run >/dev/null || fail "$run после освобождения места завершился ошибкой"
   [[ "$(cat <&5)" == "$OLD" && "$(command stat -c %i "$ETC/api.env")" != "$inode" ]] || fail "$run пишет поверх файла, а не переименованием"
   exec 5<&-

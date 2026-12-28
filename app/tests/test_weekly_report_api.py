@@ -435,6 +435,18 @@ def test_rebuild_refuses_a_week_without_report(db, full):
     assert parts_of(db, full, W0) == {}
 
 
+def test_rebuild_without_platform_key_keeps_the_report(db, full, monkeypatch):
+    """Без TOKEN_ENC_KEY находок по запросам нет: пересборка отказывает до удаления прежних частей."""
+    build(full, W0)
+    before = parts_of(db, full, W0)["header"].built_at
+    monkeypatch.delenv("TOKEN_ENC_KEY")
+    slug = db.scalar(select(Client.slug).where(Client.id == full))
+    with pytest.raises(wr.ReportError, match="key_unavailable"):
+        wr.rebuild(session_factory(), slug, W0, "x", TODAY)
+    db.expire_all()
+    assert parts_of(db, full, W0)["header"].built_at == before
+
+
 def test_busy_client_is_skipped_and_released_afterwards(db, full):
     other = session_factory()()  # соседний запуск держит блокировку клиента (блокировки обоих видов общие)
     try:

@@ -17,7 +17,7 @@
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики; тем же вызовом грузятся наборы тем content/<клиент>/topics/*.json (--topic-sets, З5)
 #   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
 #   publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО   решение по строке очереди без админки (Issue #621, решение 150): ИСХОД failed (не выйдет) | retry (повтор failed без возможного поста); КТО логин:номер_запуска для журнала сервера; «вышла» и «не вышла» только в админке
-#   weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО   собрать заново уже собранную неделю недельного отчета (Issue #747): НОМЕР клиента из numbers, НЕДЕЛЯ ее понедельник, ПРИЧИНА source_corrected | late_data | bug_fixed, КТО логин:номер_запуска; клиенту повторно ничего не уходит; коды 0 (built), 1 (не собрана), 2 (отказ)
+#   weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО   собрать заново уже собранную неделю недельного отчета (Issue #747): НОМЕР клиента из numbers, НЕДЕЛЯ ее понедельник, ПРИЧИНА source_corrected | late_data | bug_fixed, КТО логин:номер_запуска; в Telegram повторно ничего не уходит; коды 0 (built), 1 (не собрана), 2 (отказ)
 #   publisher-run            один проход службы публикатора вручную (Result, ExecMainStatus и счетчики прохода «имя число»); таймер не включает; коды 0, 1, 3, «еще идет» выход 0
 #   publisher-enable         включить echo-publisher.timer (решения 74, 98): нужен успешный publisher-run, restore_hold no, нет просроченных оповещений и публикаций «неясно, вышла ли»; коды 0, 1, 3
 #   publisher-disable        выключить echo-publisher.timer (идущий проход дорабатывает); коды 0, 1, 3
@@ -887,6 +887,7 @@ load_token_env() {  # load_token_env ФАЙЛ: заполняет массив T
 }
 
 api_env_new() {  # временный файл рядом с api.env: переименование атомарно только в одной файловой системе; пишет только root, 0600
+  rm -f -- "$ETC"/.api.env.??????   # остаток с секретами после SIGKILL или перезагрузки; блокировка echo-ctl взята, чужого здесь нет
   mktemp "$ETC/.api.env.XXXXXX" || die "не удалось создать временный файл в $ETC (api.env не изменен)"
 }
 api_env_put() {  # api_env_put ФАЙЛ: готовый файл встает на место api.env переименованием (Issue 1029); до него любой сбой оставляет прежний
@@ -1341,7 +1342,7 @@ publication_decide() {  # publication_decide КЛИЕНТ ПУБЛИКАЦИЯ �
 weekly_rebuild() {  # weekly_rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО: собрать заново неделю недельного отчета (Issue #747) кодом текущего релиза
   # Журнал Actions публичный (Issue #180): клиент это его номер из `numbers`, а не slug; причина это код из списка, а не свободный текст.
   # Вывод python только в журнал сервера, наружу одна строка «итог: код» или «отказ: код».
-  local num=$1 week=$2 why=$3 who=$4 text cur api vid heads rc=0 out line
+  local num=$1 week=$2 why=$3 who=$4 text cur api vid heads rc=0 out line l
   [[ "$num" =~ ^[1-9][0-9]{0,4}$ ]] || die "weekly-rebuild: НОМЕР: номер клиента из numbers"
   [[ "$week" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || die "weekly-rebuild: НЕДЕЛЯ: понедельник, ГГГГ-ММ-ДД"
   case "$why" in
@@ -1356,7 +1357,9 @@ weekly_rebuild() {  # weekly_rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТ
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
-  out=$(run_py_as_echo "$vid" "$api" -m echo_api.weekly_report rebuild --client-number "$num" --week "$week" --reason "$text ($who)" </dev/null 2>&1) || rc=$?
+  # Ключ нужен находкам по запросам: без него пересборка стерла бы прежние. Только в окружении подоболочки, не в аргументах
+  load_token_env "$ETC/token.env"
+  out=$(for l in "${TENV[@]}"; do export "${l?}"; done; run_py_as_echo "$vid" "$api" -m echo_api.weekly_report rebuild --client-number "$num" --week "$week" --reason "$text ($who)" </dev/null 2>&1) || rc=$?
   line=$(grep -E '^(итог|отказ): [a-z_]{1,40}$' <<< "$out" | tail -n 1 || true)
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#; s/^/weekly-rebuild: /' <<< "$out" | head -c 4096 >> "$LOG" || true
   log "weekly-rebuild: клиент $num, неделя $week, $why, $who: ${line:-ответа нет (подробности в журнале сервера)}, код $rc"

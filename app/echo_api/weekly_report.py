@@ -44,6 +44,7 @@ from echo_api import (
     ai_results,
     alerts,
     article_review,
+    crypto,
     lead_goals,
     search_updates,
     service_hold,
@@ -1098,6 +1099,10 @@ def rebuild(factory, slug: str, week: date, reason: str, today: date | None = No
         raise ReportError("bad_week")
     if week + timedelta(days=6) >= today:
         raise ReportError("week_not_complete")
+    try:
+        crypto.derive(wsig.QUERY_KEY_LABEL)  # без ключа сборка не видит запросы и стерла бы прежние находки по ним
+    except crypto.KeyUnavailable:
+        raise ReportError("key_unavailable") from None
     with factory() as db:
         client = db.scalar(select(Client).where(Client.slug == slug))
         if client is None:

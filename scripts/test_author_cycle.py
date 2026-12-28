@@ -855,7 +855,7 @@ class Delivery(Base):
 
 
 def topics(*queries):
-    return json.dumps({"topics": [{"cluster": "Кухни", "query": q, "intent": "обучение", "asset": "таблица размеров по шагам",
+    return json.dumps({"topics": [{"cluster": "Кухни", "query": q, "intent": "обучение", "asset": "Общая тема: таблица размеров по шагам",
                                    "reason": "нет такой страницы"} for q in queries]}, ensure_ascii=False)
 
 

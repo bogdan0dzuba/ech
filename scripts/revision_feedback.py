@@ -37,6 +37,8 @@ GUIDANCE = {
     "brief_mismatch": "О компании сказано шире брифа. Оставьте только услуги и свойства, названные в брифе, его словами.",
     "example_contradicts_rule": "Пример или таблица противоречит правилу, которое поясняет. Проверьте каждую строку по "
                                 "правилу из текста.",
+    "no_own_value": "Названного в asset источника ценности в статье нет или он только упомянут: остальное уже есть в первых "
+                    "результатах поиска. Постройте статью вокруг слов брифа из asset. Своего не придумывайте.",
     "calc_error": "Ошибка в расчете. Пересчитайте все числа и итоги.",
     "step_unworkable": "Совет не сработает или его результат ничего не доказывает. Пройдите шаги по порядку и проверьте, что "
                        "вывод следует из них.",
@@ -65,7 +67,7 @@ POINTS = {
     7: "Пункт 7: тема чувствительная, проверьте отметку ymyl и роль специалиста.",
 }
 # какой пункт чек-листа уже объяснен кодом
-CODE_POINT = {"intent_incomplete": 1, "fact_unconfirmed": 2, "fact_wrong": 2, "fact_incomplete": 2, "brief_mismatch": 2, "calc_error": 2,
+CODE_POINT = {"intent_incomplete": 1, "no_own_value": 1, "fact_unconfirmed": 2, "fact_wrong": 2, "fact_incomplete": 2, "brief_mismatch": 2, "calc_error": 2,
               "invented": 3, "keyword_insert": 4, "filler": 4, "description_mismatch": 5, "promise": 6, "sensitive_topic": 7}
 UNKNOWN = "Причина в комментарии не названа кодом. Пройдите весь чек-лист заново."
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}

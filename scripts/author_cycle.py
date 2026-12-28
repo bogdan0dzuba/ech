@@ -435,7 +435,8 @@ def next_topics_move(work: dict, inp: Input, total: int) -> Call | Done:
         messages = at.topic_messages(inp.brief, inp.pages, inp.titles, asked, plan[len(sets)])
         return within_steps(work, Call("topics", messages, at.MAX_TOKENS, 0.4, LOW_REASONING))
     try:
-        body = at.merge_sets(sets, pages_tsv=inp.pages, have_titles=inp.titles, have_queries=inp.queries)
+        body = at.merge_sets(sets, pages_tsv=inp.pages, have_titles=inp.titles, have_queries=inp.queries,
+                             brief=brief.decode("utf-8", "replace"))
     except at.TopicsError:
         return Done(reason="topics_empty")
     data = json.dumps(body, ensure_ascii=False, indent=1).encode() + b"\n"

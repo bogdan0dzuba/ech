@@ -81,6 +81,7 @@ class Parse(unittest.TestCase):
     def test_every_code_has_point_or_is_mechanical(self):
         self.assertLessEqual(set(rf.CODE_POINT), set(rf.GUIDANCE))
         self.assertLessEqual(set(rf.CODE_POINT.values()), set(rf.POINTS))
+        self.assertEqual(rf.parse_comment("01: no_own_value; строки 3")[(None, 1)][1], ["no_own_value"])
 
 
 class FakeGitHub(rf.GitHub):

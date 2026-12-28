@@ -135,6 +135,11 @@ class Topics(unittest.TestCase):
                                   topic("плинтус для столешницы", asset="Данные компании: «собрали 90 кухонь»; какой плинтус")), raw, "м")
         self.assertEqual([t["query"] for t in data["topics"]], [own["query"]])
 
+    def test_dropped_topic_does_not_take_its_query(self):
+        bad = topic("ручки для фасадов", asset="таблица размеров ручек")
+        data = at.build_set(reply(bad, topic("ручка для фасада")), RAW, "м")
+        self.assertEqual([t["query"] for t in data["topics"]], ["ручка для фасада"])
+
     def test_general_topics_are_limited_over_portions(self):
         names = ("ручки", "петли", "столешница", "вытяжка", "мойка", "фартук", "плинтус", "цоколь")
         a, b = (at.build_set(reply(*(topic(x + " для кухни") for x in part)), RAW, "м") for part in (names[:4], names[4:]))
@@ -150,6 +155,7 @@ class Topics(unittest.TestCase):
         for text in ("Шкафы купе на заказ | Шкафы купе", TITLES[0], "занятый запрос", "до 20 новых тем", "1 | https://kuhni-primer.ru/shkafy"):
             self.assertIn(text, user)
         self.assertNotIn("ё", system)
+        self.assertIn("«Данные компании: «слова брифа»; что будет в статье»", system)
         for count in (0, 26):
             with self.assertRaises(ValueError):
                 at.topic_messages(BRIEF, PAGES, [], [], count)

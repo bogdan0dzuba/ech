@@ -76,6 +76,38 @@ class TopicValue(unittest.TestCase):
             self.assertEqual([i for i, _ in found], [0], asset)
             self.assertIn(word, found[0][1], asset)
 
+    def facts(self, line, title="Опыт компании"):
+        return "## %s\n\n%s\n" % (title, line)
+
+    def test_only_whole_words_and_numbers_of_brief(self):
+        for line, quote, good in (
+                ("Доставка: 11 500 руб за рейс.", "1 500 руб за рейс", False),
+                ("Доставка: 1 500 руб за рейс.", "доставка 1500 руб", True),
+                ("Доставка: 1500 руб за рейс.", "доставка 1 500 руб", True),
+                ("Гарантия 15 лет на петли.", "5 лет на петли", False),
+                ("Наценка 2,5 процента на срочный заказ.", "5 процента на срочный", False),
+                ("Замер занимает два дня.", "мер занимает два", False),
+                ("Расчёт замера занимает — два дня!", "расчет замера занимает - два дня", True),
+                ("Поставили «Бриз» с фильтром.", "поставили «Бриз» с фильтром", True),
+                ("Работаем в г. Казани с 2011 года.", "работаем в г. Казани с 2011 года", True),
+                ("| Услуга | Цена |", "| Услуга | Цена |", False)):
+            asset = "Данные компании: «%s»; что из этого следует" % quote
+            for brief in (self.facts(line), self.facts(line).replace("\n", "\r\n")):
+                self.assertEqual(self.why(asset, brief=brief) == [], good, (line, quote))
+        for number in ("2.", "2)"):  # номер пункта это не число компании
+            self.assertEqual(tv.facts(self.facts(number + " Изготовление кухонь по замеру", "Услуги и товары")), [])
+
+    def test_instructions_to_author_are_not_facts(self):
+        for line in ("1) Не обещать скидку 20 процентов.", "Мы не обещаем скидку 20 процентов.", "Без обещаний сроков монтажа.",
+                     "Важно: не обещать скидку 20 процентов.", "Нельзя называть 20 процентов.", "Указывать только цены с сайта."):
+            self.assertEqual(tv.facts(self.facts(line)), [], line)
+        for line in ("Не берем предоплату с 2019 года.", "Только свой цех площадью 300 метров.", "Не используем пленку."):
+            self.assertEqual(len(tv.facts(self.facts(line))), 1, line)
+
+    def test_case_needs_something_done(self):
+        found = self.why("Разбор случая: «доставка по городу: 1 500 руб за рейс»; что было и что решили")
+        self.assertIn("не сказано, что сделали", found[0][1])
+
     def test_limits(self):
         general = ["Общая тема: чек-лист номер %d для кухни" % i for i in range(tv.GENERAL_MAX + 1)]
         self.assertEqual(self.why(*general[:-1]), [])
@@ -84,6 +116,9 @@ class TopicValue(unittest.TestCase):
         same = [DATA] * (tv.QUOTE_TOPICS - 1) + ["Данные компании: «занимает два рабочих дня»; кто открывает дверь"]
         self.assertEqual(self.why(*same, CASE), [])
         self.assertEqual([i for i, _ in self.why(*same, CASE, DATA)], [tv.QUOTE_TOPICS + 1])
+        # разные куски одного предложения это одно сведение
+        parts = ("перенесли кухню в", "комнату без вытяжки", "без вытяжки поставили", "бриз с фильтром")
+        self.assertEqual([i for i, _ in self.why(*("Данные компании: «%s»; что проверить на месте" % x for x in parts))], [3])
         # после сверки с брифом пределы считаются и без него
         self.assertEqual([i for i, _ in self.why(*general, *same, DATA, brief=None)],
                          [tv.GENERAL_MAX, len(general) + tv.QUOTE_TOPICS])
@@ -105,6 +140,7 @@ class TopicValue(unittest.TestCase):
                 (CALC, "Рейс доставки по городу стоит 2 500 руб.", True),
                 (DATA, "На замер уходит два рабочих дня.", False),
                 (DATA, "Подготовьте стену и проверьте розетки.", True),
+                ("Данные компании: «в 2019 300 заказов на кухни»; чему научились", "За 2019 год 300 заказов на кухни.", False),
                 (GENERAL, "Подготовьте стену.", False),
                 ("таблица размеров модулей", "Подготовьте стену.", False)):
             self.assertEqual(tv.missing(asset, text, words), gone, text)

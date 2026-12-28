@@ -70,12 +70,12 @@ def topic_messages(brief: str, pages_tsv: str, have_titles: list, have_queries: 
 Правила:
 - Темы только по услугам, товарам и регионам брифа. Каждая тема отвечает на реальный вопрос будущего клиента, а не существует ради ключевого слова.
 - У каждой темы свой актив: таблица, расчет, шаблон или чек-лист из фактов и цен брифа. Нельзя собрать: такую тему не предлагай.
-- asset начинается с источника ценности, слова в «» взяты из брифа дословно ({", ".join(tv.FACTS)}; из других разделов только строка с числом), одни и те же слова не больше чем у {tv.QUOTE_TOPICS} тем: «Данные компании: «слова брифа»; что будет в статье», «Свой расчет: «слова брифа с числом»; что считаем» или «Разбор случая: «слова брифа о случае»; что из него видно». Своего источника нет: «Общая тема: что будет в статье», таких не больше {tv.GENERAL_MAX}.
+- asset начинается с источника ценности, слова в «» взяты из брифа дословно ({", ".join(tv.FACTS)}; из других разделов только строка с числом), одно предложение брифа не больше чем у {tv.QUOTE_TOPICS} тем: «Данные компании: «слова брифа»; что будет в статье», «Свой расчет: «слова брифа с числом»; что считаем» или «Разбор случая: «слова брифа о том, что сделали»; что из него видно». Своего источника нет: «Общая тема: что будет в статье», таких не больше {tv.GENERAL_MAX}.
 - Одна тема на одно намерение. Не повторяй страницы сайта, написанные статьи и занятые запросы, в том числе другой словоформой, городом, «цена», «стоимость», «купить», «как выбрать в этом году».
 - Темы порции не похожи друг на друга: у каждой свои значимые слова в запросе.
 - Медицина, право, финансы, безопасность людей: только если в брифе есть строка «Специалист: <роль>».
 - Без обещаний позиций, трафика и результата, без личных имен, телефонов и адресов, без чисел спроса (они тебе неизвестны), без буквы е с двумя точками, без кавычек и угловых скобок внутри значений.
-- Мало фактов в брифе: дай меньше тем, а не общие темы.
+- Мало фактов в брифе: дай меньше тем, а не общие темы сверх предела.
 
 Поля темы, все строки в одну строку:
 - cluster: услуга или товар брифа, до 40 знаков, одинаково для тем одной услуги;
@@ -96,7 +96,8 @@ def _tidy(raw: dict) -> dict:
     return {k: _line(re.sub(r"[<>\"]", "", raw.get(k) or ""), 10_000).replace("ё", "е").replace("Ё", "Е") for k in TOPIC_FIELDS}
 
 
-def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), have_queries: list = ()) -> tuple[list, list]:
+def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), have_queries: list = (),
+                  brief: str | None = None) -> tuple[list, list]:
     """(пригодные темы, отброшенные [(запрос, причина)]). Правила сервера (strategy) и check_topic_set, но вместо «нужна
     проверка» тема отбрасывается: человека, который решил бы, в этом пути нет."""
     pages = [(st.stemset(text), st.home_head(u, text)) for u, t, h in pages_of(pages_tsv) for text in (t, h)]
@@ -124,6 +125,8 @@ def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), hav
             reason = "неизвестное намерение"
         elif len(t["asset"]) < cts.ASSET_MIN:
             reason = "нет актива"
+        elif brief is not None and tv.problems([t["asset"]], brief):  # до сверки запросов: негодная тема запрос не занимает
+            reason = "нет источника ценности"
         elif any(pii.kinds(t[k], names=False) for k in ("query", "asset", "reason", "cluster")):
             reason = "похоже на персональные данные"
         elif any(kind for kind, _ in ca.promises(text)):
@@ -186,8 +189,9 @@ def build_set(text: str, brief_bytes: bytes, generator: str, *, pages_tsv: str =
     """Набор из ответа модели на одну порцию. linked: список страниц тот же, что видела модель (иначе ее номера страниц
     не читаются). brief_bytes: байты файла brief-public.md. Негодные темы отброшены (причины дает
     filter_topics); ни одной годной: TopicsError."""
-    kept, _ = filter_topics(_link(parse_topics(text), pages_tsv if linked else ""), pages_tsv, have_titles, have_queries)
-    return _envelope(valued(kept, brief_bytes.decode("utf-8", "replace")), hashlib.sha256(brief_bytes).hexdigest(), generator)
+    brief = brief_bytes.decode("utf-8", "replace")
+    kept, _ = filter_topics(_link(parse_topics(text), pages_tsv if linked else ""), pages_tsv, have_titles, have_queries, brief)
+    return _envelope(valued(kept, brief), hashlib.sha256(brief_bytes).hexdigest(), generator)
 
 
 def valued(topics: list, brief: str | None = None) -> list:

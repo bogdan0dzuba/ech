@@ -1589,7 +1589,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     plain = re.sub(r"\*\*(.+?)\*\*", r"\1", HIDDEN_LINK.sub(r"\1", body.strip()) if code == "tg" else body.strip())
     if code == "tg":  # публикатор ставит точку списка вместо «- »: длина та же, что у отправленного текста
         plain = re.sub(r"(?m)^- (?=\S)", "• ", plain)
-    else:
+    elif code != "vk":  # во ВКонтакте «- » в начале строки уходит как есть и входит в длину
         plain = re.sub(r"(?m)^\s*[-*]\s+", "", plain)
     domain = brief_domain(c.brief)
     slug = re.sub(r"^\d+-", "", m.group("stem"))

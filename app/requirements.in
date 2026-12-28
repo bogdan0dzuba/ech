@@ -14,3 +14,4 @@ linkify-it-py>=2.0,<3
 snowballstemmer==2.2.0  # нормализация запросов стратегии, та же версия, что у scripts/check_articles.py (Issue #452)
 idna>=3.10,<4  # IDNA 2008 для имен доменов (echo_api/domain_names.py, Issue #659); раньше шел только как зависимость httpx
 pillow>=13,<14  # проверка картинок статей (echo_api/publishing/media.py, Issue #806); раньше шел только как зависимость reportlab
+pymorphy3==2.0.6  # словарь русских слов с пометками «имя, фамилия, город» для маски запросов (query_mask, #1773)

@@ -199,11 +199,11 @@ describe("страница отчета", () => {
     const r = demo();
     page({ ...r, materials: { ...r.materials, research: { materials: 2, topics: ["А", "Б", "В", "Г", "Д", "Е"] } } });
     const text = (await screen.findByRole("region", { name: "Что вышло" })).textContent;
-    expect(text).toContain("посмотрели 2 свежих материала о ваших услугах");
+    expect(text).toContain("нашли в поиске 2 свежих материала о ваших услугах. В список");
     expect(text).toContain("В список тем добавили: «А», «Б», «В», «Г», «Д» и еще 1.");
     cleanup();
     page({ ...r, materials: { ...r.materials, research: null } });
-    expect((await screen.findByRole("region", { name: "Что вышло" })).textContent).not.toContain("посмотрели");
+    expect((await screen.findByRole("region", { name: "Что вышло" })).textContent).not.toContain("Перед выбором тем");
     expect(normalizeMonthlyReport({ month: "2027-01", parts: { materials: { body: { research: { materials: 12, topics: ["Т", 5] } } } } }).materials.research).toEqual({ materials: 12, topics: ["Т"] });
     expect(normalizeMonthlyReport({ month: "2027-01", parts: { materials: { body: {} } } }).materials.research).toBeNull();
   });

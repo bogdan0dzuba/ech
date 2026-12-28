@@ -84,10 +84,10 @@ def complete(db: Session, grant_id, email: str, sender, app_origin: str, company
                 # 180: закрывающая кавычка не срезается пределом подстановки 200 (mail_templates._clean)
                 about = "сайт компании «%s»" % company[:180] if company else "ваш сайт"
                 until = local_day(grant.expires_at).strftime("%d.%m.%Y")  # дата по Москве
-                subject, body = (mail_templates.render("client_invite", app_origin, about=about, until=until)
-                                 if site is None else
-                                 mail_templates.render("client_seat", app_origin, site=site, until=until))
-                sender(email, subject, body)
+                letter = (mail_templates.render("client_invite", app_origin, about=about, until=until)
+                          if site is None else
+                          mail_templates.render("client_seat", app_origin, site=site, until=until))
+                sender(email, letter.subject, letter.text, html=letter.html)
             except mail.MailDisabled:
                 status = "disabled"  # ключей нет, сеть не использовалась
             except mail.MailRejected:

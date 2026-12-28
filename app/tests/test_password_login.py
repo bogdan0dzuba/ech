@@ -28,7 +28,7 @@ class Mailbox:
     def __init__(self):
         self.sent = []
 
-    def __call__(self, to, subject, body):
+    def __call__(self, to, subject, body, html=None):
         self.sent.append((to, subject, body))
 
     def code(self, to):

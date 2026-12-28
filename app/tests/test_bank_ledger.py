@@ -508,7 +508,8 @@ def test_second_read_starts_ten_days_back(db, bank):
 def test_one_refused_account_does_not_stop_the_other(db, bank):
     go(db, bank)
     bank.status[RS], bank.ops[BOX] = 403, [came("in")]
-    go(db, bank)
+    counts = go(db, bank)
+    assert (counts["refused"], counts["read"]) == (1, 1)  # по ним job_health отличает сбой одного счета от общего
     assert [t.bank_ref for t in live(db)] == ["in"]
     assert (account(db).bank_error, account(db, BOX).bank_error, feed(db).ledger_error) == ("refused", None, "account")
     bank.accounts = bank.accounts[1:]

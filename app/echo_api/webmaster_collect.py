@@ -16,7 +16,8 @@
   источник diagnostics из того же ответа без лишнего вызова. Счетчики details_* без значений и адресов;
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
   отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только с правом webmaster:verify и если клиент,
-  давший доступ по ссылке, не выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту не отправляет;
+  давший доступ по ссылке, не выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту и
+  при запрете после восстановления базы (`restore_guard`) не отправляет;
 - probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
   (webmaster_probe): статус и код Яндекса по каждому методу в строку итога (p_*), без текстов, адресов и токена;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
@@ -64,6 +65,7 @@ from echo_api import wm_details as wd
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
 from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync, YandexQaDay
+from echo_api.publishing import restore_guard
 from echo_api.yandex_api import ApiError, host_of
 
 log = logging.getLogger("echo_api.webmaster_collect")
@@ -747,6 +749,9 @@ class ClientRun:
                     return
                 if service_hold.is_held(db, self.client_id):  # чтение разрешено и на легкой ступени, запись нет
                     self.counts["sitemap_hold"] += 1
+                    return
+                if restore_guard.outbound_block(db) is not None:  # база из копии: доступ могли отозвать после нее
+                    self.counts["sitemap_restore_hold"] += 1
                     return
                 self.token()
                 conn = conns.get(db, self.client_id)

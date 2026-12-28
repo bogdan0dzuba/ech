@@ -88,3 +88,13 @@ jobs:
         run: |
           if [ -n "$BASE" ]; then python -I ech/scripts/check_articles.py --repo . --config ech/content/quality.toml --base "$BASE"
           else python -I ech/scripts/check_articles.py --repo . --config ech/content/quality.toml; fi
+      - name: "Не похожа ли статья на статью другого клиента (Issue #1569)"
+        # отдельно от check_articles.py: доставка на сервер запускает его заново, и пара похожих статей двух клиентов
+        # остановила бы доставку всем. Имя ветки только через env: оно задается автором PR.
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        env:
+          BASE: ${{ steps.base.outputs.ref }}
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          [ -f ech/scripts/check_other_clients.py ] || { echo "::error::ech.sha указывает на версию ech без сравнения клиентов (Issue 1569): обновите ech.sha"; exit 1; }
+          python -I ech/scripts/check_other_clients.py --repo . --config ech/content/quality.toml --base "$BASE" --branch "$HEAD_BRANCH"

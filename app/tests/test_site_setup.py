@@ -16,6 +16,7 @@ import httpx
 import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
 from helpers import FakeGateway
+from notify_support import restore_hold
 from sqlalchemy import func, select, text, update
 from test_publisher import make_client
 
@@ -734,7 +735,7 @@ def test_expired_lease_does_not_create_a_second_counter(db, world, write_on):
     assert seen == ["ok"] and world.created == 1 and ss.site_of(db, cid).metrika_counter_id == 70001
 
 
-@pytest.mark.parametrize("change", ["stop", "site", "hold", "consent"])
+@pytest.mark.parametrize("change", ["stop", "site", "hold", "restore", "consent"])
 def test_guard_stops_the_write_when_things_changed_midway(db, world, write_on, change):
     """Пока шло обнаружение, владелец остановил настройку, сменил сайт или список, клиента остановили: записи нет."""
     cid, uid = make(db, world)
@@ -748,6 +749,8 @@ def test_guard_stops_the_write_when_things_changed_midway(db, world, write_on, c
                 s.execute(update(Site).where(Site.client_id == cid).values(url="https://new.example"))
             elif change == "hold":
                 s.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
+            elif change == "restore":
+                restore_hold(s, "manual")
             else:
                 begin(s, cid, uid, ["install_wordpress"])
             s.commit()

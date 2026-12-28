@@ -25,6 +25,7 @@ INSIDE, INSIDE_MAX, INSIDE_LEN = "**В статье**", 4, 90
 _SERVICE = re.compile(r"(?:вывод|итог|заключени|источник|введени|коротко|частые вопрос|вопросы и ответ|содержани)|.*\bпомо(?:га|ч|ж|щ)", re.I)
 # оговорка: совет, взятый без нее, меняет смысл
 _CAVEAT = re.compile(r"\b(?:не|нельзя|но|однако|кроме|если|исключени\w*|только|осторожно)\b", re.I)
+_TURN = re.compile(r"(?:но|однако|кроме|исключени\w*|(?:а\s+)?если)\b", re.I)  # оговорка к предложению перед ней
 _ADVICE = re.compile(r"(?:вывод\w*|итог\w*|заключение|коротко)\s*(?::.*)?$", re.I)
 _ASSET = re.compile(r"таблиц|матриц|шаблон|чек-?лист|расчет|пример|сравнени", re.I)  # то, ради чего открывают статью
 
@@ -79,7 +80,7 @@ def clean(sentence: str, brand: re.Pattern | None = None) -> bool:
     """Предложение годится для анонса: без адресов, остатков разметки, сумм, цен с числом, рекламы, имени компании и телефонов."""
     return bool(sentence) and not (
         _RESIDUE.search(sentence) or _MONEY.search(sentence) or _BUY.search(sentence) or _PHONE.search(sentence)
-        or promo.AD.search(sentence) or (brand is not None and brand.search(sentence))
+        or promo.AD.search(sentence) or promo.MAYBE.search(sentence) or (brand is not None and brand.search(sentence))
         or _BIG.search(sentence) or (_PRICE.search(sentence) and _NUMBER.search(_YEAR.sub("", sentence)))
         or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF or ch in "\u2028\u2029\u200e\u200f"
                or 0x202A <= ord(ch) <= 0x202E or 0x2066 <= ord(ch) <= 0x2069 for ch in sentence))
@@ -182,13 +183,13 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
                 break
             kept: list[str] = []
             for s in sentences(paragraph):
-                if not _fits_feed(s, brand):
-                    break
-                if _repeats(s, said):
+                if _repeats(s, said) and _fits_feed(s, brand):
                     if kept:
                         break
                     continue
-                if taken >= BODY_TARGET or size(" ".join([*kept, s])) + 2 > limit:
+                if not _fits_feed(s, brand) or taken >= BODY_TARGET or size(" ".join([*kept, s])) + 2 > limit:
+                    if kept and _TURN.match(s):  # отброшена оговорка: без нее предложение перед ней говорит другое
+                        taken -= utf16(kept.pop()) + 1
                     break
                 kept.append(s)
                 taken += utf16(s) + 1

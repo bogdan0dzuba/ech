@@ -114,9 +114,6 @@ LINK_PHRASES = [
 BUY_VERBS = (r"\b(?:купи\w*|покупа(?:й\w*|ем|ет|ют|ть)\b|закаж\w*|заказа(?:ть|л\w*|ем|ет|ют|йте|й)\b"
              r"|заказыва\w*|оформ\w*\s+заказ\w*)")
 
-# слова, которые бывают и рекламой, и пользой («обращайтесь к врачу», «дешевле исправить сразу»): решает читающий
-AD_MAYBE = re.compile(r"\b(?:дешевле|бесплатн|рассрочк|акци\w+\s+(?:действ|до\b|на\b)|(?:по)?звоните|запишитесь|записаться"
-                      r"|обращайтесь|приобре|у\s+нас\b|лучш(?:ий|ая|ие|их)\b)\w*", re.I)
 # упоминание страницы ВКонтакте: публикатор такой пост не отправит (publishing/vk_channel.py, _MENTION)
 VK_MENTION = re.compile(r"\[[^\[\]|\n]+\|[^\]\n]*\]|[*@](?:id|club|public|event)\d|(?<![\w.])@[A-Za-z]")
 
@@ -1650,14 +1647,16 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         out.append(Finding("review", doc.rel, "variant-order-noun", "слово «заказ» без глагола: проверить, что это не призыв"))
     said, promo = body.replace("**", ""), promo_module()
     brand = promo.brand_of(domain or "")
-    if ad := promo.AD.search(said):
+    ad = promo.AD.search(said)
+    if ad and meta.get("format") != "primer":  # в образце письма «наша компания» это слова читателя
         err("variant-ad", f"похоже на рекламу: «{ad.group(0)}». Пост только информационный (docs/SOCIAL-POSTS.md, раздел 1а)")
-    elif ad := AD_MAYBE.search(said):
-        out.append(Finding("review", doc.rel, "variant-ad-maybe", f"«{ad.group(0)}»: проверить, что это не реклама"))
-    if brand is not None and brand.search(said):
-        err("variant-ad", "в посте названа компания клиента: пост о пользе, а не о ней (docs/SOCIAL-POSTS.md, раздел 1а)")
-    if any(line.count("**") % 2 for line in body.splitlines()) or "****" in body or "\t" in body \
-            or (code == "vk" and VK_MENTION.search(body)):
+    elif found := list(dict.fromkeys(m.group(0).lower() for rule in (promo.AD, promo.MAYBE) for m in rule.finditer(said))):
+        out.append(Finding("review", doc.rel, "variant-ad-maybe", f"«{'», «'.join(found)}»: проверить, что это не реклама"))
+    if brand is not None and brand.search(said):  # не блок: адрес бывает обычным словом темы и меняется у вышедших постов
+        out.append(Finding("review", doc.rel, "variant-brand", "названа компания клиента: оставить, только если это слово темы, а не она"))
+    if any(line.count("**") % 2 or not all(p.strip() for p in line.split("**")[1::2]) for line in body.splitlines()) \
+            or re.search("[\t\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", body) \
+            or (code == "vk" and VK_MENTION.search(said)):
         err("variant-markup", "площадка отвергнет пост: выделение ** парное и в одну строку, без табуляции, у ВКонтакте без @имя")
     extra = numbers_in(body) - numbers_in(art.body) - numbers_in(art.meta.get("title", ""))
     for n in sorted(extra):

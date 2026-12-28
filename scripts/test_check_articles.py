@@ -574,7 +574,8 @@ class Variants(Base):
 
     def test_post_that_looks_like_an_ad_blocks(self):
         for line, bad in [("Наш сервис делает это сам.", True), ("Мы поможем разобраться.", True), ("Оставьте заявку на сайте.", True),
-                          ("Скидка до конца недели.", True), ("Acme проверит договор.", True),
+                          ("Скидка до конца недели.", True), ("Посетитель не смог оставить заявку.", False),
+                          ("Отправьте тестовую заявку со своего телефона.", False),
                           ("Если у нас нет своего программиста, работа встанет.", False), ("Нашли ошибку: исправьте договор.", False),
                           ("Обратитесь к тому, кто вел договор.", False), ("Мы видим сроки в договоре.", False),
                           ("Вы нашли компанию по отзывам.", False), ("Наш **сервис** сделает это.", True)]:
@@ -582,14 +583,38 @@ class Variants(Base):
             self.assertEqual("variant-ad" in codes(self.r.run()), bad, line)
 
     def test_words_that_may_be_an_ad_go_to_the_reader(self):
-        for line in ("Обращайтесь к юристу, если срок прошел.", "Дешевле исправить договор до подписи.", "Первый аудит бесплатный."):
+        for line in ("Обращайтесь к юристу, если срок прошел.", "Дешевле исправить договор до подписи.", "Первый аудит бесплатный.",
+                     "Попробуйте сверить два отчета.", "Самый лучший срок назвать нельзя."):
             self.variant(VARIANT_TG + "\n" + line + "\n")
             found = self.r.run()
             self.assertEqual(codes(found), [], line)
             self.assertIn("variant-ad-maybe", codes(found, "review"), line)
 
+    def test_reader_gets_every_doubtful_word(self):
+        self.variant(VARIANT_TG + "\nОставьте номер. У нас это бесплатно.\n")
+        note = next(f for f in self.r.run() if f.code == "variant-ad-maybe")
+        for word in ("оставьте номер", "у нас", "бесплатно"):
+            self.assertIn(word, note.message)
+
+    def test_company_name_goes_to_the_reader(self):
+        """Не блок: имя бывает словом темы, а после смены домена блок остановил бы доставку из-за старого поста."""
+        for line, named in (("Acme проверит договор.", True), ("Договор проверит юрист.", False)):
+            self.variant(VARIANT_TG + "\n" + line + "\n")
+            found = self.r.run()
+            self.assertEqual(codes(found), [], line)
+            self.assertEqual("variant-brand" in codes(found, "review"), named, line)
+
+    def test_letter_sample_may_speak_for_the_reader(self):
+        """Формат primer это образец письма: «наша компания» в нем говорит читатель, решает проверяющий."""
+        for kind, level in (("primer", "review"), ("chek", "error")):
+            self.variant(VARIANT_TG + "\n«Наша компания выбирает подрядчика. Отправьте нам план работ».\n", kind=kind)
+            found = codes(self.r.run(), level)
+            self.assertTrue({"variant-ad", "variant-ad-maybe"} & set(found), kind)
+        self.variant(VARIANT_TG + "\n«Наша компания выбирает подрядчика».\n", kind="primer")
+        self.assertEqual(codes(self.r.run()), [])
+
     def test_markup_the_network_would_reject_blocks(self):
-        for line in ("Текст **на двух\nстроках** рядом.", "Тут ** одна пара.", "Пусто **** внутри.", "Знак\tтабуляции."):
+        for line in ("Текст **на двух\nстроках** рядом.", "Тут ** одна пара.", "Пусто **** внутри.", "Пробел ** ** внутри.", "Знак \u202e поворота.", "Знак\tтабуляции."):
             self.variant(VARIANT_TG + "\n" + line + "\n")
             self.assertIn("variant-markup", codes(self.r.run()), line)
         self.variant(VARIANT_TG + "\nПишите @name в сети.\n")

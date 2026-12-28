@@ -244,9 +244,18 @@ INTRO += "Высоту меряйте в трех местах, потому ч�
 
 
 @pytest.mark.parametrize("line", ["Echo AI сделает замер сам.", "У Echo-AI в услугах есть замер.",
-                                  "Наш сервис сделает замер сам.", "Мы поможем с замером.", "Закажите замер."])
+                                  "Наш сервис сделает замер сам.", "Мы поможем с замером.",
+                                  "Закажите замер.", "У нас замер входит в договор.", "Подключите сервис за день.",
+                                  "Попробуйте прямо сейчас.",
+                                  "Поможем снять размеры.", "Специальное предложение до пятницы.",
+                                  "Лучший замер в городе.",
+                                  "Наши юристы разберут договор.", "Мы проверим план.", "Записывайтесь на замер.",
+                                  "Приезжайте к нам в шоурум.", "Подберем кухню под размер.",
+                                  "Самые низкие цены в городе.",
+                                  "Подписывайтесь на канал.", "Нам доверяют сотни семей.", "Оставьте номер."])
 def test_company_and_its_services_are_not_advertised(line):
-    """Пост информационный (docs/SOCIAL-POSTS.md, 1а): предложение о компании и все после него в абзаце не берутся."""
+    """Пост информационный (docs/SOCIAL-POSTS.md, 1а): предложение о компании и все после него в абзаце не берутся.
+    Собранный анонс никто не читает, поэтому и сомнительные слова (promo.MAYBE) в него не идут."""
     body = INTRO + "\n\n## Замер Echo AI\n\nТекст.\n\n## Таблица\n\nТекст.\n\n## Вывод\n\nЗапишите размеры в план. "
     text = announce.build(TITLE, DESC, body + line, "tg", link_len=announce.utf16(LINK),
                           brand=promo.brand_of("https://www.echo-ai.tech/"))
@@ -264,6 +273,19 @@ def test_company_name_stays_out_of_title_description_and_text(desc):
     assert (DESC in text) is (desc == DESC)
 
 
+def test_advice_is_dropped_together_with_its_caveat():
+    """Оговорка не подошла анонсу (в ней «мы»): совет перед ней без оговорки говорит другое."""
+    text = make(body=INTRO + " Плинтус можно оставить на месте. Но мы советуем снять его, если стена неровная.")
+    assert "Высоту меряйте" in text and "Плинтус" not in text and "советуем" not in text
+
+
+def test_advice_is_dropped_when_its_caveat_does_not_fit_by_length():
+    filler = "".join(" Стену номер %s меряйте у пола и у потолка, числа запишите в план рядом." % w
+                     for w in ("один", "два", "три", "четыре"))
+    text = make(body=INTRO + filler + " Плинтус можно оставить на месте. Но снимите его, если стена неровная. Конец.")
+    assert "номер четыре" in text and "Плинтус" not in text and "Но снимите" not in text
+
+
 def test_brand_is_the_whole_name_from_the_address():
     brand = promo.brand_of("https://blog.echo-ai.tech")
     assert all(brand.search(s) for s in ("Echo AI", "echo-ai", "«EchoAI»")) and not brand.search("echo aim")
@@ -274,11 +296,14 @@ def test_brand_is_the_whole_name_from_the_address():
 @pytest.mark.parametrize("line, is_ad", [
     ("Наша опытная команда приедет.", True), ("Мы подберем решение.", True),
     ("Оставьте свою заявку.", True),
-    ("Напишите нам о задаче.", True), ("Отправьте нам план.", True), ("Подключитесь к сервису.", True),
+    ("Напишите нам о задаче.", True), ("Отправьте нам план.", True), ("Свяжитесь с нами.", True), ("Пишите нам.", True),
     ("Наши цены ниже.", True),
     ("Вы нашли компанию по отзывам.", False), ("Если нашли цену ниже, сравните состав.", False),
     ("Наш центр города.", False),
-    ("Мы видим сроки в договоре.", False), ("Напишите подрядчику.", False)])
+    ("Мы делаем вывод по трем месяцам.", False), ("Наш магазин не находят по названию.", False),
+    ("Посетитель не может оставить заявку.", False), ("Проверьте, что видно после отправки заявки.", False),
+    ("Оставшиеся номера страниц закройте от поиска.", False), ("Подключитесь к Wi-Fi и повторите замер.", False),
+    ("Напишите подрядчику.", False)])
 def test_ad_words_do_not_catch_useful_text(line, is_ad):
     assert bool(promo.AD.search(line)) is is_ad
 

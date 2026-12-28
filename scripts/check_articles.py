@@ -1177,6 +1177,15 @@ def research_module():
     return mod
 
 
+@functools.cache
+def value_module():
+    """Источник ценности темы в начале asset (scripts/topic_value.py): одно правило у набора тем, автора и проверки."""
+    spec = importlib.util.spec_from_file_location("echo_topic_value", ROOT / "scripts" / "topic_value.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def media_module():
     """Модуль картинок статьи сервера (app/echo_api/publishing/media.py), загруженный по пути файла: одни и те же правила в CI
     и при импорте (Issue #806). Нужны Pillow и markdown-it-py (scripts/requirements-articles.txt)."""
@@ -1361,6 +1370,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
             review("asset-missing", "актив назван таблицей, а таблицы в тексте нет")
         if re.search(r"чек-?лист|шаблон", norm_text(asset)) and not (has_list or has_table):
             review("asset-missing", "актив назван чек-листом или шаблоном, а списка или таблицы в тексте нет")
+        if value_module().missing(asset, body, lambda s: word_stems([t for t in tokens(s) if t not in STOP_WORDS])):
+            review("own-value", "asset обещает сведения компании, а в тексте нет числа или большей части этих слов брифа")
 
     # title, description, «ё», h1
     title = meta.get("title", "")

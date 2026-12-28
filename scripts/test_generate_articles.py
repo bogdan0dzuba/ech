@@ -658,6 +658,16 @@ class Thread(Base):
         found = ga.search_rules(TODAY, base)
         self.assertEqual((found.lines(), found.checked), ([], {"Google": dt.date(2026, 12, 10)}))
 
+    def test_writer_is_told_the_source_of_value_and_no_minimum_length(self):
+        topic, cfg = ga.load_plan(self.cdir)[0][0], self.cfg()
+        system, plain = (m["content"] for m in ga.messages_for("б", topic, cfg, TODAY))
+        self.assertNotIn("700", system)
+        self.assertIn("короткий полный ответ лучше длинного", system)
+        self.assertNotIn("Чем статья ценнее", plain)  # тема прежнего плана: источника нет
+        topic.asset = "Данные компании: «замер занимает два дня»; таблица сроков"
+        self.assertIn("Чем статья ценнее остальных в поиске: данные компании «замер занимает два дня».",
+                      ga.messages_for("б", topic, cfg, TODAY)[1]["content"])
+
     def test_messages_use_the_given_day(self):
         base, topic, cfg = self.updates({}), ga.load_plan(self.cdir)[0][0], self.cfg()
         self.assertNotIn("Правило 0.", ga.messages_for("б", topic, cfg, dt.date(2026, 12, 1), base)[0]["content"])

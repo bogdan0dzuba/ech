@@ -122,7 +122,7 @@ def load_script(name):
 
 def model_set(brief_sha, *queries):
     return {"source": "model", "generator": "тред Claude, Sonnet 5.5 high", "brief_sha": brief_sha,
-            "topics": [{"cluster": "Мебель", "query": q, "intent": "покупка", "asset": "таблица размеров и цен по брифу",
+            "topics": [{"cluster": "Мебель", "query": q, "intent": "покупка", "asset": "Общая тема: таблица размеров и цен",
                         "reason": "услуга из брифа"} for q in queries]}
 
 

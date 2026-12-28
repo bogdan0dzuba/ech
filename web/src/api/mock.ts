@@ -499,7 +499,7 @@ function mockTopic(link: string): number | null {
   return found ? Number(found[1]) : null;
 }
 const bankOff = (): BankIncome => ({
-  server_ip: "159.194.252.11", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [],
+  server_ip: "159.194.252.11", configured: false, key_hint: "", linked: false, group: false, topic: null, code_pending: false, show_payer: false, error: null, ok_at: null, missed_since: null, accounts: [],
 });
 function canon(raw: string): string {
   const v = raw.trim().toLowerCase();

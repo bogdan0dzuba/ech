@@ -65,6 +65,8 @@ export function coverageText(c: FinCoverage): { label: string; tone?: "ok" | "wa
       return { label: `Выписки есть по ${fmtDay(c.until)}`, tone: "ok" };
     case "future":
       return { label: "Период еще не начался" };
+    case "closed":
+      return { label: `Счет закрыт ${fmtDay(c.until)}` };
     case "none":
       return { label: "Нет выписки за период", tone: "crit" };
     default: {
@@ -197,6 +199,14 @@ export function ledgerErrorText(e: unknown): string {
         return "Статьи уже есть: стартовый набор добавляется только в пустой список.";
       case "bad_balance":
         return "Начальный остаток указан неверно.";
+      case "bad_closed_date":
+        return "Последний день счета: не позже сегодняшнего и не раньше даты начального остатка.";
+      case "operations_after_closing":
+        return "По счету есть операции позже этого дня, возможно, и те, что мы не разобрали. Укажите день последней операции или более поздний.";
+      case "account_closed":
+        return "В файле есть операции позже дня закрытия счета. Исправьте этот день в «Счетах и статьях» и подтвердите выписку снова.";
+      case "account_not_removable":
+        return "Убрать можно только счет без номера и операций, которого больше нет в банке. Для остальных укажите последний день счета.";
       case "bad_date":
         return "Дата указана неверно (не раньше 2020 года).";
       case "bad_currency":
@@ -266,7 +276,7 @@ export function bankReadProblem(bank: FinOverview["bank"]): string | null {
 /** Пометка у счета, который ведет банк. */
 export function bankAccountProblem(bank: FinAccountBank): string | null {
   if (!bank.error) return null;
-  if (bank.error === "missing") return "счета больше нет в ответе банка, операции не обновляются";
+  if (bank.error === "missing") return "счета больше нет в ответе банка, операции не обновляются. Если счет закрыт, укажите его последний день в «Счетах и статьях»";
   if (bank.error === "bad_answer") return "ответ банка или часть операций не разобрали, данные неполные";
   return "банк не дает выписку по этому счету";
 }
@@ -276,6 +286,9 @@ export function bankDiff(bank: FinAccountBank, latest: FinOverview["balances"][n
   if (bank.error || bank.balance_minor === null || !latest || latest.amount_minor === null || latest.end_of !== today) return null;
   return bank.balance_minor === latest.amount_minor ? null : bank.balance_minor - latest.amount_minor;
 }
+
+/** Банк назвал счет без номера, а потом перестал: вместо него появился обычный. */
+export const isReplaced = (bank: FinAccountBank | null) => bank !== null && !bank.last4 && bank.error === "missing";
 
 export { saveBlob } from "../saveBlob";
 

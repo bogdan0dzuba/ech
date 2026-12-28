@@ -207,6 +207,9 @@ def confirm(import_id: str, admin: Admin = Depends(require_finance_fresh), db: S
         raise HTTPException(409, "file_changed")
     _lock_account(db, imp.account_id)
     parsed = importer.parse_csv(data)
+    closed_on = db.scalar(select(FinAccount.closed_on).where(FinAccount.id == imp.account_id))
+    if closed_on is not None and parsed.period_to is not None and parsed.period_to > closed_on:
+        raise HTTPException(409, "account_closed")  # операции после закрытия: сначала поправить дату
     existing = _existing_keys(db, imp.account_id, [r.dedup_key for r in parsed.rows])
     fresh = {r.dedup_key for r in parsed.rows} - existing
     db.add_all(importer.transactions(imp.account_id, imp.id, parsed, fresh))

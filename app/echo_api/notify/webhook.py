@@ -342,11 +342,7 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
             return TEXT_TEAM_OK + TEXT_HELP
         return TEXT_TEAM_OK + (TEXT_TEAM_TOPIC if thread is not None else "")
     if bank_income.is_code(code):  # приходы на счет компании: личный чат или группа (Issue #1595)
-        if not bank_income.redeem(db, code, chat_id, chat_type, thread):
-            return bank_income.TEXT_BAD
-        if chat_type == "private":
-            return bank_income.TEXT_OK
-        return bank_income.TEXT_OK_GROUP if thread is None else bank_income.TEXT_OK_TOPIC
+        return bank_income.redeem(db, code, chat_id, chat_type, thread) or bank_income.TEXT_BAD
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "group_busy":
         return TEXT_GROUP_BUSY

@@ -1231,6 +1231,8 @@ export interface BankIncome {
   show_payer: boolean;
   error: string | null;
   ok_at: string | null;
+  /** Чат отключен: с какого времени приходы никуда не ушли. null: чат подключен или его еще не было. */
+  missed_since: string | null;
   /** picked: счет ведем (сообщения и «Финансы»). */
   accounts: { key: string; name: string; last4: string; error: string | null; picked: boolean }[];
   /** Только в ответе на сохранение токена: что бот прочитал за неделю. shape: вид непонятого, без значений. */
@@ -2397,6 +2399,8 @@ export interface FinAccount {
   kind: FinAccountKind;
   currency: string;
   is_active: boolean;
+  /** Последний день закрытого счета: после него выписок не ждем. null: счет открыт. */
+  closed_on: string | null;
   /** Дата начального остатка. null: остатки не считаются («нет данных»). */
   opening_date: string | null;
   opening_balance_minor: number | null;
@@ -2418,9 +2422,9 @@ export interface FinAccountInput {
   opening_balance_minor: number;
   opening_date: string | null;
 }
-export type FinAccountPatch = Partial<Omit<FinAccountInput, "currency"> & { is_active: boolean }>;
-/** Покрытие выписками: full (каждый прошедший день в выписке без ошибок), partial, none, future (период еще не начался). */
-export type CoverageState = "full" | "partial" | "none" | "future";
+export type FinAccountPatch = Partial<Omit<FinAccountInput, "currency"> & { is_active: boolean; closed_on: string | null }>;
+/** Покрытие выписками: full (каждый прошедший день в выписке без ошибок), partial, none, future (период еще не начался), closed (счет закрыт раньше периода). */
+export type CoverageState = "full" | "partial" | "none" | "future" | "closed";
 export interface FinCoverage {
   state: CoverageState;
   until: string | null;
@@ -2439,8 +2443,8 @@ export interface FinBalance {
 export interface FinOverview {
   accounts: FinAccount[];
   today: string;
-  /** closing: остаток на сегодня (часто «нет данных»); latest: на конец последнего полностью покрытого дня (end_of). */
-  balances: { id: string; closing: FinBalance; latest: FinBalance & { end_of: string | null }; last_statement: string | null; coverage: FinCoverage }[];
+  /** closing: остаток на сегодня (часто «нет данных»); latest: на конец последнего полностью покрытого дня (end_of); leftover_minor: остаток закрытого счета по операциям, null у открытого. */
+  balances: { id: string; closing: FinBalance; latest: FinBalance & { end_of: string | null }; last_statement: string | null; coverage: FinCoverage; leftover_minor: number | null }[];
   /** no_data: за месяц нет ни выписок, ни операций по валюте, суммы null. */
   month: { period: string; currencies: { currency: string; in_minor: number | null; out_minor: number | null; net_minor: number | null; uncategorized: DdsFlow; complete: boolean; no_data: boolean }[] };
   to_label: number;
@@ -2478,7 +2482,7 @@ export interface DdsCurrency {
   in_minor: number | null;
   out_minor: number | null;
   net_minor: number | null;
-  /** За период нет ни одной выписки ни по одному счету валюты и нет операций: суммы null. */
+  /** За период нет ни одной принятой выписки ни по одному счету валюты и нет операций: суммы null. */
   no_data: boolean;
   opening_minor: number | null;
   closing_minor: number | null;
@@ -5284,6 +5288,8 @@ export interface Api {
   createFinAccount(input: FinAccountInput): Promise<FinAccount>;
   /** POST /api/admin/finance/accounts/{id}: имя, вид, активность, начальный остаток и его дата. */
   updateFinAccount(accountId: string, patch: FinAccountPatch): Promise<FinAccount>;
+  /** POST /api/admin/finance/accounts/{id}/remove: убрать счет без номера и операций, которого в банке больше нет. */
+  removeFinAccount(accountId: string): Promise<void>;
   /** GET /api/admin/finance/categories: статьи ДДС (и неактивные). */
   listFinCategories(): Promise<FinCategory[]>;
   createFinCategory(input: FinCategoryInput): Promise<FinCategory>;

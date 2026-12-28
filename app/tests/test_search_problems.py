@@ -8,11 +8,12 @@ from sqlalchemy import event, func, select, text, update
 from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
 from test_page_watch import SITE, UNKNOWN, Api, H, cid, go, neighbour, paths, row, site_of  # noqa: F401
 
-from echo_api import alerts, page_watch_gate
+from echo_api import alerts, page_watch_gate, wm_texts
 from echo_api import connections as conns
 from echo_api import page_watch as pw
 from echo_api import search_problems as sp
 from echo_api import token_health as th
+from echo_api.config import get_settings
 from echo_api.database import session_factory
 from echo_api.models import (
     AuditLog,
@@ -307,7 +308,7 @@ def test_one_message_per_reason_and_again_when_it_grows_or_returns(own, db):
     box = Box()
     snap(db, own, "events", {"rows": [out("/a%d/" % i, "LOW_QUALITY") for i in range(3)]})
     assert scan(box)["sent"] == 1 and scan(box)["sent"] == 0
-    assert len(box.sent) == 1 and "svoi: Яндекс, страниц 3: Страница исключена алгоритмом." in box.sent[0]
+    assert len(box.sent) == 1 and "- Яндекс: Страница исключена алгоритмом, страниц 3. Переделать" in box.sent[0]
     snap(db, own, "events", {"rows": [out("/a%d/" % i, "LOW_QUALITY") for i in range(12)]})
     assert scan(box)["sent"] == 0  # выросло меньше чем на 10
     snap(db, own, "events", {"rows": [out("/a%d/" % i, "LOW_QUALITY") for i in range(13)]})
@@ -348,7 +349,7 @@ def test_google_of_a_client_is_not_named_in_telegram(own, db):
     db.execute(update(Client).where(Client.id == own).values(internal=False))
     db.commit()
     assert scan(box)["sent"] == 1
-    assert "новая находка по страницам сайта" in box.sent[0] and "Яндекс: Несуществующие" in box.sent[0]
+    assert "Новая находка по страницам сайта" in box.sent[0] and "Яндекс: Несуществующие" in box.sent[0]
     for said in (str(box.sent[0]), box.sent[0].rich):
         assert "Google" not in said and "404)" not in said and "страниц 4" not in said
 
@@ -357,7 +358,45 @@ def test_own_site_names_the_google_reason(own, db):
     google_reason(db, own)
     box = Box()
     scan(box)
-    assert "svoi: Google, страниц 4: Страница из карты сайта не найдена (404)." in box.sent[0]
+    assert "- Google: Страница из карты сайта не найдена (404), страниц 4. Вернуть страницу" in box.sent[0]
+
+
+def test_message_is_a_table_for_each_site_with_its_own_link(own, db):
+    other = clone(db, "c-1234abcd")
+    db.execute(update(Site).where(Site.client_id == other).values(url="https://www.xn--e1afmkfd.xn--p1ai/"))
+    db.commit()
+    google_reason(db, own)
+    snap(db, other, "diagnostics", {"problems": [problem("NO_SITEMAPS"), problem("SOFT_404")]})
+    box = Box()
+    scan(box)
+    plain, rich = str(box.sent[0]), box.sent[0].rich
+    assert rich.count("<table") == 2 and "<h4>example.ru</h4>" in rich and "<h4>пример.рф</h4>" in rich
+    assert "<td>4</td><td>Вернуть страницу" in rich and "Добавить карту сайта" in rich
+    assert "настроить ответ 404" in rich  # короткого совета нет: полный текст причины
+    for client_id in (own, other):
+        link = "%s/admin/clients/%s/search" % (get_settings().app_origin, client_id)
+        assert link in plain and '<a href="%s">' % link in rich
+    assert "svoi" not in plain and "c-1234abcd" not in plain
+
+
+def test_table_has_a_row_limit_and_own_site_has_no_finding_row():
+    codes = ["not_found", "noindex", "redirect", "blocked", "canonical", "not_crawled", "crawled_not_indexed"]
+    rows = sp._rows(True, [SearchProblem(engine="google", code=c, pages=1) for c in codes])
+    assert len(rows) == sp.PROBLEMS_IN_TABLE + 1 and rows[-1] == ("И еще причин: 1", "-", "Весь список в кабинете")
+    assert not any("находка" in what for what, *_ in rows)
+
+
+def test_project_without_a_readable_address_is_named_by_its_mark():
+    assert [sp._site_name(url, "metka") for url in (None, "", "https://[", "https://localhost/")] == ["metka"] * 4
+    assert sp._site_name("https://www.Example.ru/x", "metka") == "example.ru"
+
+
+def test_every_short_advice_has_a_known_reason():
+    google = set(sp.GOOGLE_TEXTS)
+    assert google <= set(sp.NEXT)
+    for code in set(sp.NEXT) - google:
+        table = wm_texts.REASON_TEXTS if code.startswith(sp.REMOVED) else wm_texts.PROBLEM_TEXTS
+        assert code.removeprefix(sp.REMOVED) in table, code
 
 
 @pytest.mark.parametrize("pages, total, says", [(2, 5, False), (3, 30, True), (3, 31, False), (40, 400, True)])
@@ -388,10 +427,10 @@ def test_project_of_an_unfinished_domain_move_is_silent(own, db, monkeypatch):
 def test_long_list_is_split_and_nothing_is_marked_unsent(own, db, monkeypatch):
     monkeypatch.setattr(alerts, "MAX_TEXT", 420)
     monkeypatch.setattr(sp, "MESSAGES_MAX", 2)
-    items = [("site%d: %s." % (i, "x" * 100), uuid.uuid4(), []) for i in range(5)]
+    items = [sp.Found(uuid.uuid4(), "site%d.ru" % i, [("x" * 100, "1", "y")], []) for i in range(5)]
     batches = sp._batches(items)
     assert [x for b in batches for x in b] == items and len(batches) > 2
-    assert all(len(sp.message([line for line, *_ in b])) <= 420 for b in batches)
+    assert all(len(sp.message(b)) <= 420 for b in batches)
 
 
 def three(db, own, monkeypatch):

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AdminClientCard, AdminClientSource, ClientProgress, ClientProgressStep } from "../../api/types";
 import { siteOverviewPath, useMe } from "../../auth/session";
@@ -82,13 +82,23 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
   const { me } = f;
   const [plan, setPlan] = useState(false);
   const box = useRef<HTMLDivElement>(null), panels = useRef<HTMLDivElement>(null);
-  const { hash } = useLocation();
+  const { hash, pathname } = useLocation();
   // Карточка появляется после ответа сервера, поэтому к якорю переходим сами
   useEffect(() => {
     if (acted.current) box.current?.focus();
     else if (hash === "#dups") document.getElementById("dups")?.scrollIntoView?.();
     acted.current = false;
   }, [acted, hash]);
+  // Ссылка из оповещения о причинах поиска (/admin/clients/<id>/search): сразу в кабинет этого сайта. Путем, а не
+  // якорем: якорь теряется при входе (returnTo). «Назад» сюда не возвращает.
+  // Чужой кабинет на просмотр (view) «Страниц в поиске» не показывает: остается карточка
+  const navigate = useNavigate(), sent = useRef(false);
+  const toSearch = pathname.replace(/\/$/, "").endsWith("/search") && f.opens && !f.view;
+  useEffect(() => {
+    if (!toSearch || sent.current) return;
+    sent.current = true;
+    void rows.choose(f.project, "", () => navigate("/analytics?tab=pages#team-tools", { replace: true }));
+  });
   const shown = rows.open?.id === id ? rows.open.what : null;
   useEffect(() => { if (shown) panels.current?.scrollIntoView?.({ block: "nearest" }); }, [shown]); // раскрыть можно и сверху, из «Что мешает»
   const after = (then: () => void) => () => { acted.current = true; then(); };

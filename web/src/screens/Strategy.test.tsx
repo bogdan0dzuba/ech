@@ -119,6 +119,16 @@ describe("Стратегия продвижения", () => {
     expect(document.querySelector("[data-source]")).toBeNull();
   });
 
+  it("дубль с тем же ключом не подменяет тему плана и не теряется в полном списке", async () => {
+    const twin = topic({ query: "калькулятор котлов", decision: "refuse", decision_reason: "дубль темы" });
+    show({ getStrategy: vi.fn().mockResolvedValue(state({}, [topic(), twin])) }, "owner", "admin");
+    const plan = within(await screen.findByRole("table", { name: "План месяца" }));
+    expect(plan.getByText("калькулятор мощности котла")).toBeTruthy();
+    expect(plan.queryByText("калькулятор котлов")).toBeNull();
+    const all = document.querySelector('table[aria-label^="Кластер"]') as HTMLElement;
+    expect(all.querySelectorAll("tbody tr")).toHaveLength(2);
+  });
+
   it("спрос показан числом и запросом, чей он", async () => {
     const s = state();
     const topic = s.strategy!.result.topics.find((t) => t.key === "калькулятор котл")!;

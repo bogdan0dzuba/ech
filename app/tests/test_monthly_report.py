@@ -209,6 +209,22 @@ def test_quiet_tail_is_closed_by_a_number_of_the_next_month(db, cid):
     assert source(parts(db, cid), "summary_yandex", "search")["current"]["values"]["clicks"] == 310
 
 
+def test_empty_days_outside_the_month_do_not_hold_the_report(db, cid):
+    # пустые дни до января и после него перечитываются, но на сумму января не влияют
+    quiet = {date(2026, 12, 20), date(2027, 2, 2)}
+    seed(db, cid, "search", D0, date(2027, 2, 3),
+         lambda i: None if D0 + timedelta(days=i) in quiet else SEARCH, fetched=FIRST_SEEN)
+    seed(db, cid, "goals", D0, D1, lambda i: goals(50), fetched=FIRST_SEEN)
+    assert run(today=date(2027, 2, 6)) == Counter(built=1)
+
+
+def test_empty_first_day_after_a_number_of_the_previous_month_is_a_gap(db, cid):
+    quiet = {JAN, date(2027, 1, 2)}
+    seed(db, cid, "search", D0, D1, lambda i: None if D0 + timedelta(days=i) in quiet else SEARCH, fetched=FIRST_SEEN)
+    seed(db, cid, "goals", D0, D1, lambda i: goals(50), fetched=FIRST_SEEN)
+    assert run(today=date(2027, 2, 9)) == Counter(wait=1)
+
+
 def test_missing_day_inside_the_month_holds_the_report(db, cid):
     seed(db, cid, "search", D0, D1, lambda i: SEARCH, fetched=FIRST_SEEN, skip={date(2027, 1, 15)})
     seed(db, cid, "goals", D0, D1, lambda i: goals(50), fetched=FIRST_SEEN)

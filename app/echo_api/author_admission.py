@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import brief, content_admission, generation_input, github_oidc, topics_input
+from echo_api import brief, content_admission, generation_input, github_oidc, strategy, topics_input
 from echo_api import strategy_service as svc
 from echo_api.database import get_db
 from echo_api.models import Client, Strategy
@@ -93,7 +93,7 @@ def _topic_keys(db: Session, client: Client, slugs: list[str]) -> list[str]:
             Strategy.client_id == client.id, Strategy.site_id == svc.site_of(db, client.id).id,
             Strategy.version == prep["plan"]["version"])).scalar_one()
         result = svc._current(result)
-        cards = {t["key"]: t for t in result["topics"]}
+        cards = strategy.cards_by_key(result["topics"])
         full = [cards[k] for k in result["month_plan"]["topics"] if k in cards]
         issued = {r["slug"]: r["key"] for r in generation_input.rows_of(db, client.id, full)[0]}
         now = {s: k for s, k in now.items() if issued.get(s) == k}

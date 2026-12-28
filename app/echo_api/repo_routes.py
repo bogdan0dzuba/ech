@@ -53,7 +53,8 @@ def get_access(cur: Current = Depends(current), db: Session = Depends(get_db)):
 def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = Depends(get_db),
                checker: ra.Checker = Depends(ra.get_checker)):
     """Проверить доступ чтением и сохранить. Непроверенный доступ не сохраняется, прежний остается как был."""
-    if service_hold.is_held(db, cur.client.id, service_hold.FULL):  # заявка на удаление, закрытый клиент (#627)
+    # одобренная или просроченная заявка на удаление, закрытый клиент (#627)
+    if service_hold.is_held(db, cur.client.id, service_hold.FULL):
         db.rollback()
         return _error("service_hold", 409)
     place = db.scalar(select(Site.blog_place).where(Site.client_id == cur.client.id))
@@ -72,6 +73,9 @@ def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = De
 def check_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
                  checker: ra.Checker = Depends(ra.get_checker)):
     """Проверить сохраненный доступ заново. Временный сбой GitHub: статус не меняется, в ответе поле problem."""
+    if service_hold.is_held(db, cur.client.id, service_hold.FULL):  # репозиторий такого клиента уже не читаем (#764)
+        db.rollback()
+        return _error("service_hold", 409)
     try:
         _, transient = ra.recheck(db, checker, cur.client.id, cur.user.id)
     except ra.ConnectError as e:

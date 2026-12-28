@@ -4,7 +4,7 @@ import { Link, MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeAdminAttention } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { ApiRequestError, type AdminAttention, type AdminAttentionArticle, type AdminAttentionPublication, type AdminBlogFile, type Api } from "../api/types";
+import { ApiRequestError, type AdminAttention, type AdminAttentionArticle, type AdminAttentionFormat, type AdminAttentionPublication, type AdminBlogFile, type Api } from "../api/types";
 import * as ledger from "./ledgerModel";
 import Attention from "./Attention";
 import { REAUTH_TEXT } from "./totpModel";
@@ -27,8 +27,8 @@ const file = (over: Partial<AdminBlogFile> = {}): AdminBlogFile => ({
   id: "f1", client_id: "c1", client_name: "Echo AI", client_slug: "c-bbb", repo: "owner/blog", path: "blog/novaya.md", kind: "new", base_sha: "", blob_sha: "c".repeat(40),
   first_seen_at: "2026-12-15T10:00:00Z", last_seen_at: "2026-12-15T10:15:00Z", history_url: "https://github.com/owner/blog/commits/main/blog/novaya.md", ...over,
 });
-const data = (publications: AdminAttentionPublication[], articles: AdminAttentionArticle[] = [], files: AdminBlogFile[] = []): AdminAttention => ({
-  publications, articles, files, limit: 200, counts: { unknown: 0, unknown_needs_human: 0, failed: 0, awaiting_needs_human: 0, revision_requested: 0, rejected: 0, blog_files: files.length },
+const data = (publications: AdminAttentionPublication[], articles: AdminAttentionArticle[] = [], files: AdminBlogFile[] = [], formats: AdminAttentionFormat[] = []): AdminAttention => ({
+  publications, articles, files, formats, limit: 200, counts: { unknown: 0, unknown_needs_human: 0, failed: 0, awaiting_needs_human: 0, revision_requested: 0, rejected: 0, blog_files: files.length, formats: formats.length },
 });
 
 function show(over: Record<string, unknown> = {}, d = data([pub()], [art()]), path = "/admin/clients") {
@@ -45,6 +45,27 @@ function show(over: Record<string, unknown> = {}, d = data([pub()], [art()]), pa
 
 beforeEach(() => {
   role = "super_admin";
+});
+
+describe("формат статей ждет команду (Issue #1020)", () => {
+  const ask = (over: Partial<AdminAttentionFormat> = {}): AdminAttentionFormat => ({ client_id: "c7", client_name: "Мебель", site_url: "https://mebel.example", reasons: ["no_deploy_workflow"], has_format: true, since: "2026-12-28T09:00:00Z", ...over });
+  it("причина словами и кнопка ведет в карточку клиента, прямо к формату", async () => {
+    show({}, data([], [], [], [ask(), ask({ client_id: "c8", reasons: ["format_unfit"], has_format: false }), ask({ client_id: "c9", reasons: ["что-то новое", "unfilled_keys"] })]), "/admin/clients#decisions");
+    expect(await screen.findByText("Не нашли сборку сайта после слияния в основную ветку.")).toBeTruthy();
+    expect(screen.getByText(/не подходит к адресу сайта/)).toBeTruthy();
+    expect(screen.getByText("В статьях есть поля, которые мы не заполняем; нужна ручная проверка.")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Проверить формат" })[0].getAttribute("href")).toBe("/admin/clients/c7/format");
+    expect(screen.getByRole("link", { name: "Вписать формат" }).getAttribute("href")).toBe("/admin/clients/c8/format");
+  });
+  it("ответ сервера: строка без клиента не теряется молча, старый ответ без списка не «решений нет»", () => {
+    const counts = { unknown: 0, unknown_needs_human: 0, failed: 0, awaiting_needs_human: 0, revision_requested: 0, rejected: 0, blog_files: 0, formats: 2 };
+    const raw = { publications: [], articles: [], files: [], exhausted: [], limit: 200, counts };
+    const ok = normalizeAdminAttention({ ...raw, formats: [ask()] });
+    expect(ok.formats).toEqual([ask()]);
+    expect(ok.counts_incomplete).toBeUndefined();
+    expect(normalizeAdminAttention({ ...raw, formats: [ask(), { client_name: "без номера" }] }).counts_incomplete).toBe(true);
+    expect(normalizeAdminAttention({ ...raw, counts: { ...counts, formats: undefined } }).counts_incomplete).toBe(true);
+  });
 });
 
 describe("экран «Ждет решения»", () => {

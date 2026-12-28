@@ -412,7 +412,7 @@ export const siteScenarios = {
     // действия строк: у каждой свое место
     for (const [site, button, path] of [
       ["dental.example", "Запросить доступы", "/connect"], ["windows.example", "Передать клиенту", "/connect"], ["stroy.example", "Согласовать", "/articles"],
-      ["mebel.example", "Подключить сайт", "/connect"], ["yurist.example", "Снять паузу", "/settings"], ["avto.example", "Кабинет avto.example", "/overview"],
+      ["mebel.example", "Подключить блог", "/connect"], ["yurist.example", "Снять паузу", "/settings"], ["avto.example", "Кабинет avto.example", "/overview"],
     ]) {
       await home();
       await card(page, site).getByRole("button", { name: button }).click();

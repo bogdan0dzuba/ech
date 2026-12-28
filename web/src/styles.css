@@ -163,7 +163,7 @@ table.t tbody tr.clickable { cursor: pointer; }
 table.t tbody tr.clickable:hover { background: var(--surface-2); }
 /* Широкая таблица: пока строки не помещаются в ряд, каждая строка становится карточкой с подписями полей
    (data-label у ячеек). Ширина берется у рамки таблицы, а не у окна: соседние колонки и ширина экрана уже учтены.
-   .cards: Клиенты, 12 колонок, карточки до 1559 px; .cards-sm: таблицы до 6 колонок, карточки до 899 px. */
+   .cards: Клиенты, 12 колонок, карточки до 1799 px; .cards-sm: таблицы до 6 колонок, карточки до 899 px. */
 .table-wrap.cards, .table-wrap.cards-sm { container-type: inline-size; }
 @container (max-width: 1799px) {
   .cards table.t-cards, .cards .t-cards tbody { display: block; }

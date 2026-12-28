@@ -108,7 +108,7 @@ describe("возврат на шаг мастера (Issue #577)", () => {
     rememberReturn("google", "/connect?step=google&guided=1");
     const api = await show(meWith({}, { google_available: true, connections: [yandex, googleConn] }), "/?connected=google");
     await screen.findByRole("heading", { name: "Google: Search Console и GA4" });
-    expect(await screen.findByText("Google подключен.")).toBeTruthy();
+    expect(await screen.findByText("Доступ к Google выдан. Осталось выбрать сайт Search Console ниже.")).toBeTruthy();
     await waitFor(() => expect(api.discoverGoogle).toHaveBeenCalled());
   });
 

@@ -90,7 +90,7 @@ export function DeletionCard({ onStatus }: { onStatus?: (pending: DeletionStatus
       {req?.status === "withdrawn" && <Banner kind="info">Заявка отозвана. Данные не менялись.</Banner>}
       {req?.status === "done" && <Banner kind="info">Заявка исполнена.</Banner>}
       {!state && !error && <p className="small muted">Загружаем состояние заявки…</p>}
-      {state && !owner && <Banner kind="info">Заявку на удаление подает и отзывает только владелец клиента.</Banner>}
+      {state && !owner && <Banner kind="info">Заявку на удаление подает и отзывает только владелец клиента. Попросите его или напишите нам.</Banner>}
       {state && owner && req?.can_withdraw && (
         <div className="row">
           <button className="btn" disabled={busy} onClick={() => void act(() => api.withdrawDeletion(), "Заявка отозвана")}>

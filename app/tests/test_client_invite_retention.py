@@ -63,12 +63,14 @@ def test_contact_of_a_used_invite_is_erased(db, person):
     grant(db, "other", used_at=long, used_by=person, expires_at=long, **CONTACT)
     grant(db, "fresh", used_at=late, used_by=person, expires_at=long, **CONTACT)
     grant(db, "bare", used_at=long, used_by=person, expires_at=long)
+    grant(db, "phone", used_at=long, used_by=person, expires_at=long, contact_phone="+79990000000")
+    grant(db, "name", used_at=long, used_by=person, expires_at=long, contact_name="Анна")
     out = audit_retention.run(session_factory())
-    assert (out["invites_purged"], out["invite_contacts_cleared"]) == (0, 2)
+    assert (out["invites_purged"], out["invite_contacts_cleared"]) == (0, 4)
     seen = {k: (g.contact_name, g.contact_phone, g.note) for k, g in left(db).items()}
     everything = tuple(CONTACT.values())
     assert seen == {"own": (None, None, "с вебинара"), "other": (None, None, None), "fresh": everything,
-                    "bare": (None, None, None)}
+                    "bare": (None, None, None), "phone": (None, None, None), "name": (None, None, None)}
     assert audit_retention.run(session_factory())["invite_contacts_cleared"] == 0
 
 

@@ -157,7 +157,7 @@ function ClientNav() {
 }
 
 /** Экраны, которые открывают из «Настроек»: пункт меню подсвечен и на них. */
-const IN_SETTINGS = ["/admin/security", "/admin/audit", "/admin/ai-keys", "/admin/telegram-bot", "/admin/vk-key", "/admin/threads-app", "/admin/finance/tariffs"];
+const IN_SETTINGS = ["/admin/security", "/admin/audit", "/admin/ai-keys", "/admin/ai-probe", "/admin/telegram-bot", "/admin/vk-key", "/admin/threads-app", "/admin/finance/tariffs"];
 
 /** Меню управления (Issue #1671): «Клиенты», «Финансы», «Продажи», «Команда», «Настройки», из них только открытые человеку. */
 export function manageNav(me: Me): NavItem[] {

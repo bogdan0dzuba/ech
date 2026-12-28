@@ -130,16 +130,16 @@ function ConflictChoice({ field, item, edit, readOnly }: { field: string; item: 
 
 const addKey = (field: string, label: string) => `${field}|${label}`;
 
-/** Пустое поле: «Не нашли на сайте» и «Дополнить» (поле ввода появляется по нажатию). */
+/** Пустое поле: слова сервера («Ищем на сайте», «Не нашли на сайте», «Сайт не прочитан») и «Дополнить» (поле ввода появляется по нажатию). */
 function AddValue({ field, readOnly, empty, multiline, label }: { field: CompanyField; readOnly: boolean; empty: boolean; multiline?: boolean; label: string }) {
   const { typed, type, takeTyped } = useContext(Typing);
   const key = addKey(field.id, label), now = typed[key];
   const inputId = useId();
-  if (readOnly) return empty ? <p className="small muted">{field.empty_text ?? "Не нашли на сайте"}</p> : null;
+  if (readOnly) return empty ? <p className="small muted">{field.empty_text ?? "Пока не заполнено"}</p> : null;
   if (!now)
     return (
       <div className="row cp-empty">
-        {empty && <span className="small muted">{field.empty_text ?? "Не нашли на сайте"}</span>}
+        {empty && <span className="small muted">{field.empty_text ?? "Пока не заполнено"}</span>}
         <button type="button" className="btn sm" onClick={() => type(key, { op: "add", field: field.id, item_id: newItemId(), value: "" })}>
           {empty ? "Дополнить" : "Добавить свою"}
         </button>

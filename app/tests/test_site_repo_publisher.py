@@ -50,8 +50,9 @@ class Address:
         return self.result
 
 
-def setup_client(db, gh=None, *, limit=2, confirm=True, fmt=FORMAT):
-    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=limit)
+def setup_client(db, gh=None, *, limit=2, confirm=True, fmt=FORMAT, internal=False):
+    """internal: внутренний проект, только ему доступны две статьи в сутки (решение 1792)."""
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=limit, internal=internal)
     db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
     db.commit()
     gh = gh or FakeGitHub()
@@ -112,7 +113,7 @@ def test_pr_then_merge_then_live_is_published_with_our_version(db):
 def test_markdown_format_writes_article_markdown_and_follows_it(db):
     """Решение 895, часть 2: свой сборщик (generator custom) получает текст статьи как в файле контента, не HTML."""
     gh = FakeGitHub()
-    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2, internal=True)
     db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
     db.commit()
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
@@ -317,7 +318,7 @@ def test_merged_but_not_live_alerts_then_fails(db):
 
 
 def test_open_pr_limit_holds_fourth_article(db):
-    cid, gh = setup_client(db)
+    cid, gh = setup_client(db, internal=True)
     ids = [new_article(db, cid, slug="statya-%d" % i, body="t%d" % i) for i in range(4)]
     env = Env(db, gh)
     for _ in range(6):  # предел 2 в сутки: за трое суток ушли бы все 4, держит предел открытых PR
@@ -704,7 +705,7 @@ def test_restored_database_finds_pr_and_follows_during_hold(db):
 
 def test_awaiting_counts_toward_daily_limit(db):
     """M15: открытый PR занимает место в пределе статей за сутки."""
-    cid, gh = setup_client(db)
+    cid, gh = setup_client(db, internal=True)
     for i in range(3):
         new_article(db, cid, slug="s-%d" % i, body="b%d" % i)
     env = Env(db, gh)
@@ -791,7 +792,7 @@ def test_open_pr_limit_does_not_hold_channel_variants(db):
     from test_publisher import FakeChannel, Platform, consent, variant
 
     from echo_api.models import Article
-    cid, gh = setup_client(db)
+    cid, gh = setup_client(db, internal=True)
     first = new_article(db, cid, slug="pervaya", body="p", variants=(variant(),))
     env = Env(db, gh, page_ok=lambda url: True)
     env.run()

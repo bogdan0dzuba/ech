@@ -79,7 +79,7 @@ def topics_get(client_id: str, admin: Admin = Depends(require_clients), db: Sess
 @router.get("/{client_id}/webmaster-queries")
 def webmaster_queries_get(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     """Популярные запросы Яндекс Вебмастера клиента (Issue #679) на экране «Набор тем»: только просмотр сотрудником.
-    Выгрузки файлом нет: вывод запросов наружу (ech-content, тред на подписке) ждет решения владельца и юриста."""
+    Выгрузки файлом нет: наружу запросы выводит только queries_export, у внешних клиентов только через маску."""
     cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)

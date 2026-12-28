@@ -19,7 +19,7 @@ export const SIGNUP_MODES: { mode: SignupMode; label: string; hint: string }[] =
 export const OPEN_WARNING = "Открывайте, когда готовы тексты согласия и оферты.";
 export const SERVER_SOURCE_TEXT = "Сейчас режим задан на сервере, выбор здесь его заменит.";
 
-export const GRANTED_TEXT = "Права выданы, действуют сразу.";
+export const GRANTED_TEXT = "Права выданы. Человеку нужно войти заново: прежние входы закрыты.";
 export const INVITED_TEXT = "Пользователя еще нет. Приглашение на 7 дней: права появятся при первом входе.";
 export const INVITE_CABINET_URL = "https://app.echo-ai.tech/";
 export function inviteMailText(status?: AdminInviteMailStatus): string {

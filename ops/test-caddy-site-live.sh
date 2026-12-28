@@ -100,8 +100,9 @@ try:
         r = c.getresponse()
         body = r.read().decode()
         c.close()
-        # действующая политика рядом с отчетом включилась бы молча: складываем обе, сравнение увидит лишнюю
-        policy = "".join(v for k, v in r.getheaders() if k.lower().startswith("content-security-policy"))
+        # режим отчета ничего не запрещает: его значение помечаем, сравнение увидит подмену или лишний заголовок
+        policy = "".join(v if k.lower() == "content-security-policy" else "отчет: " + v
+                         for k, v in r.getheaders() if k.lower().startswith("content-security-policy"))
         return r.status, r.getheader("Cache-Control"), body, policy
 
     def case(name, path, want_status, want_body, want_cc="any", want_policy=None):

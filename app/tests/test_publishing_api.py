@@ -36,14 +36,14 @@ def test_state_has_no_invented_data(owner):
     web, _ = owner
     d = web.get(URL).json()
     assert d["paused"] is None and d["channels"] == []
-    assert d["limits"] == {"site_per_day": 2, "channel_per_day": 2}  # канал не реже сайта (решение 1286)
+    assert d["limits"] == {"site_per_day": 1, "channel_per_day": 1}  # оферта, п. 2.2: одна статья в день
 
 
 def test_zero_channel_limit_is_shown_as_is(owner, db):
     web, client = owner
     client.channel_daily_limit = 0
     db.commit()
-    assert web.get(URL).json()["limits"] == {"site_per_day": 2, "channel_per_day": 0}
+    assert web.get(URL).json()["limits"] == {"site_per_day": 1, "channel_per_day": 0}
 
 
 def test_pause_resume_and_audit(owner, db):

@@ -109,7 +109,7 @@ def test_digest_age_words(hours, words):
     ("yandex", "client", "pick_counter", "Выбрать счетчик Метрики"),
     ("yandex", "team", "site_setup.expired", "Закончить настройку сайта"),
     ("company", "client", "not_approved", "Подтвердить сведения о компании"),
-    ("publish_channel", "client", "publish_action_required.no_access", "Дать доступ к сайту для публикации"),
+    ("publish_channel", "client", "publish_action_required.no_access", "Пройти «Подключение блога»"),
     ("publish_channel", "client", "publish_action_required.dns_pending", "Добавить запись домена для блога"),
     ("publish_channel", "team", "publish_team_pending.format_pending", "Подтвердить формат статей"),
     ("publish_channel", "team", "publish_team_pending", "Подключить публикацию на сайт"),

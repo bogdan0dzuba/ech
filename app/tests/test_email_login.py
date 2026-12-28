@@ -24,13 +24,16 @@ from echo_api.main import app
 from echo_api.models import (
     AccessGrant,
     AppUser,
+    AuditLog,
     Brief,
     Client,
     Connection,
     Consent,
     EmailChallenge,
     Membership,
+    PlatformAuditLog,
     Site,
+    SupportSession,
     UserSession,
     now,
 )
@@ -43,7 +46,7 @@ class Mailbox:
         self.sent = []
         self.fail = None
 
-    def __call__(self, to, subject, text):
+    def __call__(self, to, subject, text, html=None):
         if self.fail:
             raise self.fail
         self.sent.append((to, subject, text))
@@ -846,6 +849,91 @@ def test_service_wide_daily_cap_counts_only_mailed_codes(web, box, db, monkeypat
     assert r.status_code == 429  # при достижении потолка ответ один для всех адресов
 
 
+def _spoil(db, prefix, count, fails=1):
+    """count кодов на разные адреса, у каждого fails неверных попыток."""
+    cv = settings().consent_version
+    for i in range(count):
+        s = ea.start(db, "login", "%s%d@mail.ru" % (prefix, i), "10.%d.%d.%d" % (len(prefix), i // 250, i % 250),
+                     consent_version=cv)
+        for _ in range(fails):
+            with pytest.raises(ea.CodeError):
+                ea.verify(db, "login", s.flow, wrong(s))
+
+
+def test_service_wide_cap_of_wrong_codes_leaves_one_attempt_per_code(web, box, db, monkeypatch, caplog):
+    """Подбор по многим адресам сразу (Issue #638): дальше у каждого кода одна попытка,
+    но вход не закрывается никому."""
+    monkeypatch.setattr(ea, "SERVICE_FAILS_PER_DAY", 6)
+    cv = settings().consent_version
+    mine = ea.start(db, "login", "anna@mail.ru", "10.9.0.1", consent_version=cv)
+    _spoil(db, "x", 2, fails=2)
+    with pytest.raises(ea.CodeError) as e:
+        ea.verify(db, "login", mine.flow, wrong(mine))  # пятая неверная на службу: предел еще не достигнут
+    assert e.value.code == "bad_code"
+    s = ea.start(db, "login", "boris@mail.ru", "10.9.0.2", consent_version=cv)
+    with pytest.raises(ea.CodeError) as e:
+        ea.verify(db, "login", s.flow, wrong(s))  # шестая: второй попытки уже не будет, и экран ее не обещает
+    assert (e.value.code, e.value.attempts_left) == ("code_expired", 0)
+    with pytest.raises(ea.CodeError) as e:
+        ea.verify(db, "login", mine.flow, mine.code)  # вторая попытка кода не проверяется, даже верная
+    assert e.value.code == "code_expired" and "Общий потолок" in caplog.text and "anna" not in caplog.text
+    fresh = ea.start(db, "login", "anna@mail.ru", "10.9.0.3", consent_version=cv)
+    assert ea.verify(db, "login", fresh.flow, fresh.code).email == "anna@mail.ru"  # свежий код с первого раза
+    db.execute(update(EmailChallenge).values(created_at=EmailChallenge.created_at - timedelta(days=1, seconds=1)))
+    db.commit()
+    s = ea.start(db, "login", "anna@mail.ru", "10.9.0.4", consent_version=cv)
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "login", s.flow, wrong(s))
+    assert ea.verify(db, "login", s.flow, s.code).email == "anna@mail.ru"  # старые попытки вышли из окна
+
+
+def test_second_attempts_of_different_addresses_are_counted_one_by_one(web, box, db):
+    """Параллельные попытки по разным адресам не проходят общий предел разом: счет идет под общей блокировкой."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sqlalchemy import text
+    from test_service_default import waiting_for_lock
+
+    s = ea.start(db, "login", "anna@mail.ru", "10.9.0.1", consent_version=settings().consent_version)
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "login", s.flow, wrong(s))
+
+    def second():
+        with session_factory()() as own:
+            return ea.verify(own, "login", s.flow, s.code).email
+
+    with session_factory()() as holder, ThreadPoolExecutor(1) as pool:
+        holder.execute(text("SELECT pg_advisory_xact_lock(hashtext('email_challenge_service'))"))
+        got = pool.submit(second)
+        waited = waiting_for_lock(db)
+        holder.commit()
+        assert waited and got.result(20) == "anna@mail.ru"
+
+
+def test_service_wide_cap_ignores_unmailed_codes_and_trusted_browser(web, box, db, monkeypatch):
+    monkeypatch.setattr(ea, "SERVICE_FAILS_PER_DAY", 3)
+    cv = settings().consent_version
+    _spoil(db, "x", 2, fails=2)
+    db.execute(update(EmailChallenge).values(mailed=False))
+    db.commit()
+    s = ea.start(db, "login", "anna@mail.ru", "10.9.0.1", consent_version=cv)
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "login", s.flow, wrong(s))
+    assert ea.verify(db, "login", s.flow, s.code).email == "anna@mail.ru"  # чужие адреса без письма предел не тратят
+    db.execute(update(EmailChallenge).values(mailed=True))
+    db.commit()
+    s = ea.start(db, "login", "anna@mail.ru", "10.9.0.2", consent_version=cv)
+    trust = ea.trust_token("anna@mail.ru")
+    with pytest.raises(ea.CodeError) as e:
+        ea.verify(db, "login", s.flow, wrong(s), trust=trust)
+    assert e.value.code == "bad_code"
+    assert ea.verify(db, "login", s.flow, s.code, trust=trust).email == "anna@mail.ru"  # свой браузер не упирается
+
+
+def test_guess_budget_of_service_is_documented(web, box, db):
+    assert ea.SERVICE_FAILS_PER_DAY + ea.SERVICE_DAY_LIMIT[1] == 400  # число из описания модуля и docs/CABINET.md
+
+
 def test_ip_bucket_handles_scope_id_and_junk(web, box, db):
     assert ea.ip_hash("fe80::1%eth0") == ea.ip_hash("fe80::2")
     assert ea.ip_hash("not-an-ip") != ea.ip_hash("10.0.0.1")
@@ -919,6 +1007,42 @@ def _merge_with_other_client(web, box, db, prepare):
     age(db, 61)
     link_email(web, "ivan@mail.ru")
     return link_verify(web, box.code("ivan@mail.ru"))
+
+
+def test_card_opened_by_staff_does_not_block_merge(web, box, db):
+    """Запись о просмотре карточки не данные клиента: пустой аккаунт сливается и после нее."""
+    r = _merge_with_other_client(web, box, db, lambda cid: db.add(
+        AuditLog(client_id=cid, actor_role="admin", action="support.view", object_id=str(cid), detail={"team": True})))
+    assert r.status_code == 200 and count(db, AppUser) == 1
+
+
+@pytest.mark.parametrize("trace", ["support", "actor", "granted", "client_log", None])
+def test_former_staff_account_is_not_dropped_on_merge(web, box, db, trace):
+    """Роль сняли, но журналы чужих клиентов ссылаются на человека (Issue #638, A6-08): удаление стерло бы след."""
+    def prepare(cid):
+        uid = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+        foreign = Client(name="Чужой клиент", slug="chuzhoj")
+        db.add(foreign)
+        db.flush()
+        if trace == "support":
+            db.add(SupportSession(admin_user_id=uid, client_id=foreign.id, token_hash=b"0" * 32, reason="проверка",
+                                  expires_at=svc.now()))
+        elif trace == "actor":
+            db.add(PlatformAuditLog(actor_user_id=uid, actor_role="admin", action="client.archive"))
+        elif trace == "granted":
+            db.add(PlatformAuditLog(actor_role="system", action="admin.invite_used", object_id=str(uid)))
+        elif trace == "client_log":
+            db.add(AuditLog(client_id=foreign.id, actor_user_id=uid, actor_role="admin", action="support.view"))
+        else:  # обычные записи о самом человеке слиянию не мешают
+            db.add(PlatformAuditLog(actor_user_id=uid, actor_role="client", action="client.signup"))
+            db.add(AuditLog(client_id=foreign.id, actor_user_id=uid, actor_role="client", action="x"))
+
+    r = _merge_with_other_client(web, box, db, prepare)
+    users = count(db, AppUser)
+    if trace is None:
+        assert r.status_code == 200 and users == 1
+    else:
+        assert (r.status_code, r.json()) == (409, {"error": "merge_needs_support"}) and users == 2
 
 
 def test_account_with_status_is_not_dropped_on_merge(web, box, db):

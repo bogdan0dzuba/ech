@@ -245,7 +245,7 @@ def apply_on_login(db: Session, user: AppUser, created: bool) -> bool:
     тариф из приглашения, существующего человека оно не меняет.
     Возвращает True, если по приглашению выдана роль admin (вызывающий после commit оповещает владельца, решение 112).
     """
-    from echo_api import client_invites  # не на уровне модуля: client_invites импортирует access
+    from echo_api import auth_service, client_invites  # не на уровне модуля: оба импортируют access
 
     keys = keys_for(user)
     if not keys:
@@ -262,7 +262,10 @@ def apply_on_login(db: Session, user: AppUser, created: bool) -> bool:
         if user.platform_role == "client":
             user.platform_role = "admin"
             set_sections(db, user, ADMIN_DEFAULT, None)
-            audit(db, None, "admin.invite_used", user.id, invite_id=str(invite.id), sections=sorted(ADMIN_DEFAULT))
+            # прежние сеансы админскими не становятся (Issue #629, A1-03); сеанс этого входа создается после commit
+            ended = auth_service.end_user_sessions(db, user.id)
+            audit(db, None, "admin.invite_used", user.id, invite_id=str(invite.id), sections=sorted(ADMIN_DEFAULT),
+                  sessions_ended=ended)
             granted = True
     return granted
 

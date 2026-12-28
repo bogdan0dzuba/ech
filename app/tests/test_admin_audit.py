@@ -27,6 +27,7 @@ def test_admin_needs_open_section(web, db, gw, monkeypatch):
     boss = boss_client(web, monkeypatch)
     olga, _ = login_as(gw, "3003", "olga")
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     assert olga.get("/api/admin/audit").json() == {"error": "section_closed"}
     olga_id = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     r = boss.put(f"/api/admin/admins/{olga_id}/sections", json={"sections": ["audit"]}, headers=H)

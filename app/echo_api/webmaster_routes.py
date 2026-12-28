@@ -7,16 +7,19 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import connections, crypto, first_collect, site_health
 from echo_api import webmaster as wm
+from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
 from echo_api.access_providers import check_write, unproven
 from echo_api.api_routes import Current, _site, current, owner
 from echo_api.database import get_db
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.models import Site
+from echo_api.webmaster_collect import MIN_WAIT
 from echo_api.yandex_api import VERIFY_METHODS, ApiError, YandexApi, get_api
 
 router = APIRouter(prefix="/api/site/webmaster")
@@ -61,12 +64,22 @@ def _fail(e: ApiError, db: Session, conn, used: bytes, gateway: YandexGateway):
         raise HTTPException(503, "yandex_unavailable", headers={"Retry-After": "15"}) from None
     if e.code in _ERRORS:
         status, code = _ERRORS[e.code]
+        if status == 429:
+            _hold(db, conn.client_id, e)
         headers = {"Retry-After": str(e.retry_after or 60)} if status == 429 else None
         raise HTTPException(status, code, headers=headers) from None
     if e.code == "bad_response":  # формат ответа Яндекса не тот, что в документации: видно в журнале, без значений
         logging.getLogger("echo_api").warning("Вебмастер: ответ Яндекса не разобран")
         raise HTTPException(503, "yandex_bad_reply") from None
     raise HTTPException(503, "yandex_unavailable") from None
+
+
+def _hold(db: Session, client_id, e: ApiError) -> None:
+    """429 на кнопке: тот же срок ожидания, что ставит сборщик (`webmaster_collect`), чтобы и он клиента не трогал."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if site is not None and site.webmaster_host_id:
+        sm.ensure(db, client_id, site_health.norm_subject(site.webmaster_host_id))
+    sm.hold(db, client_id, max(MIN_WAIT, e.retry_after or 0), datetime.now(UTC))
 
 
 def _alive(db: Session, conn):
@@ -207,6 +220,8 @@ def _read_site(db: Session, site: Site, api: YandexApi, token: str, host_id: str
     except ApiError as e:
         if e.code in _READ_PENDING:
             return "pending"
+        if e.code == "rate_limited":
+            _hold(db, site.client_id, e)
         code = _READ_REFUSED.get(e.code)
         if code is None:
             return "unknown"

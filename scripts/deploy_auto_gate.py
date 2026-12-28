@@ -66,7 +66,8 @@ RELEASE_PATHS = [
 # ставит или не должен ставить без человека: по-прежнему ручной выкат. echo-api.service он только кладет: первым с новым
 # файлом запустит API сам выкат, а откат релиза файл не вернет, поэтому и здесь нужен человек.
 OPS_UNITS = ("echo-notify.service", "echo-notify.timer", "echo-token-health.service", "echo-token-health.timer",
-             "echo-audit-retention.service", "echo-audit-retention.timer", "echo-publisher.service", "echo-publisher.timer",
+             "echo-audit-retention.service", "echo-audit-retention.timer", "echo-ai-probe.service", "echo-ai-probe.timer",
+             "echo-publisher.service", "echo-publisher.timer",
              "echo-ai-bots.service", "echo-ai-bots.socket", "echo-watch.service", "echo-watch.timer",
              "echo-upkeep.service", "echo-upkeep.timer")
 OPS_APPLIED = {"ops/" + f for f in ("root-apply.sh", "deploy-switch", "echo-ctl", "echo-backup", "echo-watch", "echo-upkeep",

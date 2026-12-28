@@ -298,6 +298,7 @@ def test_card_access_and_not_found(web, db, gw, monkeypatch):
     sign_in(olga, "code-2")
     assert olga.get("/api/admin/clients/%s/overview" % cid).json() == {"error": "admin_only"}
     b.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     assert olga.get("/api/admin/clients/%s/overview" % cid).status_code == 200  # «Клиенты» открыт по умолчанию
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     b.put("/api/admin/admins/%s/sections" % uid, json={"sections": []}, headers=H)

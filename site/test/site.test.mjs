@@ -241,6 +241,26 @@ test('небезопасные ссылки, невозможные даты, Te
   assert.match(read(ok.out, 'kontakty/index.html'), /https:\/\/t\.me\/echoai_tech/);
 });
 
+test('«Читайте также»: на каждую статью ведет поровну ссылок, на саму себя ни одной', () => {
+  const posts = (n) => {
+    const dir = mkdtempSync(join(tmpdir(), 'echo-also-'));
+    for (let i = 0; i < n; i += 1) writeFileSync(join(dir, `0${i}-p${i}.md`), `---\ntitle: "Заголовок статьи номер ${i} нужной длины для проверки правила"\ndescription: "Описание."\ndate: 2026-12-0${i + 1}\nstatus: published\n---\nТекст.\n`);
+    const { out: o } = build({}, dir);
+    return Array.from({ length: n }, (_, i) => {
+      const nav = read(o, `blog/p${i}/index.html`).match(/<nav aria-labelledby="echo_read_also">[\s\S]*?<\/nav>/)?.[0] ?? '';
+      return [...nav.matchAll(/href="\/blog\/(p\d)\/"/g)].map((m) => m[1]);
+    });
+  };
+  const seven = posts(7);
+  seven.forEach((links, i) => {
+    assert.equal(new Set(links).size, 4);
+    assert.ok(!links.includes(`p${i}`));
+    assert.equal(seven.flat().filter((x) => x === `p${i}`).length, 4);
+  });
+  assert.deepEqual(posts(2), [['p1'], ['p0']]);
+  assert.deepEqual(posts(1), [[]]); // одна статья: пустого раздела нет
+});
+
 test('robots.txt: Sitemap только при открытой индексации', () => {
   assert.ok(!read(build({ SITE_INDEX: '0' }).out, 'robots.txt').includes('Sitemap: https'));
   assert.match(read(out, 'robots.txt'), /Sitemap: https:\/\/echo-ai\.tech\/sitemap\.xml/);

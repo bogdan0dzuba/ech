@@ -2059,7 +2059,7 @@ GA4: текущий день;
   `starts_itself`: проверка выключена не человеком и включится сама в суточный проход (решение 1767).
   Поле `cycle`: итог последних двух недель `{from, to, before, after, topics, links, pace}` или null при выключенной проверке (docs/LEARNING-CYCLE.md, решение 1387).
   GET читают участники проекта;
-  поддержке 403 (числа Google, решение 110). settings: только владелец, тело `enabled`, `hold_new`;
+  поддержке 403 (числа Google, решение 110). settings: только владелец, тело `enabled` (без него проверка остается как есть), `hold_new`;
   409 `not_connected`, `action_required`, `no_permission`, `no_site`. tasks: владелец и участник, тело `url`, `kind` (`fix`, `title`, `merge`, `rework`, `links`), `status` (`in_work`, `done`, `dismissed`, null вернуть в очередь);
   409 `not_in_queue`, `trial_control`, 422 `bad_request`.
   `not_ready` заполнен и при включенной проверке, если доступ Google пропал;

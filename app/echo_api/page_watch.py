@@ -770,13 +770,16 @@ def _journal(db: Session, client_id, user_id, role: str, action: str, detail: di
                     detail=detail))
 
 
-def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) -> None:
-    """Настройка владельца проекта. Выключение проверки стирает состояния и показы Google по страницам."""
+def configure(db: Session, client_id, enabled: bool | None, hold_new: bool, user_id) -> None:
+    """Настройка владельца проекта. Выключение проверки стирает состояния и показы Google по страницам. enabled None:
+    меняется только запрет статей, что бы ни показывала давно открытая вкладка."""
     _key_share(db, client_id)  # запись журнала возьмет ту же блокировку позже, когда page_watch уже наш (см. _write)
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     db.execute(insert(PageWatch).values(client_id=client_id, updated_at=now()).on_conflict_do_nothing())
     row = db.get(PageWatch, client_id, populate_existing=True, with_for_update=True)
     assert row is not None  # создана строкой выше
+    off = enabled is False  # отказ человека: сама проверка больше не включится
+    enabled = row.enabled if enabled is None else enabled
     if enabled and not row.enabled:
         why = sh.gsc_closed(site, conns.get(db, client_id, provider=conns.GOOGLE))
         if why is not None:
@@ -785,7 +788,6 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
     # Запрет проверки (held) снимает только отдельное действие «снять запрет»: включение и выключение проверки
     # присылают hold_new заодно, а открытая с вечера страница о ночном запрете не знает.
     auto = row.auto_state == "held" and enabled != row.enabled
-    shown = row.hold_new or row.auto_state == "held"  # что о запрете видел кабинет
     own = hold_new
     if row.auto_state == "held" and hold_new and not (enabled and not row.enabled):
         own = row.hold_new  # кабинет вернул запрет проверки как включенный: запретом владельца он не становится
@@ -797,8 +799,6 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
     if row.enabled and not enabled:
         forget(db, client_id)
         db.refresh(row)
-    # при выключенной проверке «выключить» и «снять запрет» приходят одним запросом: снятие запрета не отказ от проверки
-    off = not enabled and (row.enabled or not (shown and not hold_new))
     row.enabled, row.hold_new, row.updated_by, row.updated_at = enabled, own, user_id, now()
     _journal(db, client_id, user_id, "client", SETTINGS,
              {"enabled": enabled, "hold_new": own, "off": off})

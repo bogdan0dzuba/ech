@@ -4762,7 +4762,7 @@ export interface Api {
   /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1344). */
   getPageWatch(): Promise<PageWatch>;
   /** PUT /api/site/page-watch/settings: только владелец проекта. 409 not_connected, action_required, no_permission, no_site. */
-  savePageWatch(input: { enabled: boolean; hold_new: boolean }): Promise<PageWatch>;
+  savePageWatch(input: { enabled?: boolean; hold_new: boolean }): Promise<PageWatch>;
   /** POST /api/site/page-watch/tasks: решение по странице; status null возвращает ее в очередь. 409 not_in_queue. */
   decidePage(input: { url: string; kind: PageTaskKind; status: PageTaskStatus | null }): Promise<PageWatch>;
   /** PUT /api/site/page-watch/trial: начать или остановить проверку ссылок, только владелец. 409 watch_off, edit_off, few_pages, trial_running, no_trial. */

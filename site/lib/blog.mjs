@@ -185,7 +185,12 @@ export const ARTICLE_BODY_ID = 'echo_article';
 // начинает новую серию чтения Метрики (дочтения, прокрутка): данные разных версий не смешивать.
 export const ARTICLE_MARKUP_VERSION = 2;
 
-export function postPage(p) {
+// «Читайте также»: следующие по списку статьи, после последней снова первые. Так на каждую статью ведет поровну ссылок,
+// старые не остаются с одной ссылкой из списка блога: такие страницы Google долго не читает (Issue #355).
+export const READ_ALSO = 4;
+export const readAlso = (posts, i) => Array.from({ length: Math.min(READ_ALSO, posts.length - 1) }, (_, n) => posts[(i + n + 1) % posts.length]);
+
+export function postPage(p, also = []) {
   const url = abs(`/blog/${p.slug}/`);
   const bodyUrl = `${url}#${ARTICLE_BODY_ID}`;
   const body = html`<article class="wrap prose">
@@ -193,6 +198,8 @@ export function postPage(p) {
 <h1>${p.title}</h1>
 <p class="small muted"><time datetime="${p.date}">${p.dateRu}</time>${p.updated !== p.date ? html` · обновлено <time datetime="${p.updated}">${p.updatedRu}</time>` : ''} · Echo AI</p>
 <div id="${ARTICLE_BODY_ID}">${raw(p.content)}</div>
+${also.length ? html`<nav aria-labelledby="echo_read_also"><h2 id="echo_read_also">Читайте также</h2>
+<ul>${also.map((x) => html`<li><a href="/blog/${x.slug}/">${x.title}</a></li>`)}</ul></nav>` : ''}
 <hr>
 <p class="small muted">Echo AI не обещает позиции, трафик и упоминания в нейросетях. Нашли ошибку: <a href="/kontakty/">напишите нам</a>.</p>
 </article>`;

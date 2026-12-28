@@ -24,7 +24,7 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from echo_api import (
@@ -257,9 +257,11 @@ def _lock(db: Session, client_id) -> None:
 
 
 def _whole_map(db: Session, client_id) -> bool:
-    """Google ответил уже по всем адресам карты."""
-    return db.scalar(select(PageWatchPage.url).where(
-        PageWatchPage.client_id == client_id, PageWatchPage.bucket.is_(None)).limit(1)) is None
+    """Google ответил по всей карте. Один адрес или двадцатая часть могут молчать всегда: сообщений о росте это не
+    отменяет."""
+    total, known = db.execute(select(func.count(), func.count(PageWatchPage.bucket)).where(
+        PageWatchPage.client_id == client_id)).one()
+    return total - known <= max(1, total // 20)
 
 
 def _look(db: Session, client_id, at: datetime) -> tuple[int, list[SearchProblem]]:

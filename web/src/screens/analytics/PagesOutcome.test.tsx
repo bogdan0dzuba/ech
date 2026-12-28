@@ -133,7 +133,7 @@ describe("Страницы и статьи: клиент и команда", () 
     const box = await outcome();
     expect(box.textContent).toContain("Новые статьи на паузе. Выпускаем, когда в Google есть не меньше 60% страниц сайта, по последней проверке меньше.");
     fireEvent.click(within(box).getByRole("button", { name: "Возобновить выпуск" }));
-    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: false }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ hold_new: false }));
     await waitFor(() => expect(screen.queryByText(/на паузе/)).toBeNull());
   });
 
@@ -144,7 +144,7 @@ describe("Страницы и статьи: клиент и команда", () 
     document.body.innerHTML = "";
     const api = show(w);
     fireEvent.click(await screen.findByRole("button", { name: "Возобновить выпуск" }));
-    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: false, hold_new: false }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ hold_new: false }));
   });
 
   it("причина паузы словами: проверка выключена или еще не закончена", async () => {

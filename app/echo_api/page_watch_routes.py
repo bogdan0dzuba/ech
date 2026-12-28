@@ -20,7 +20,7 @@ EDITOR_ROLES = ("owner", "member")
 
 class SettingsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    enabled: StrictBool
+    enabled: StrictBool | None = None  # None: проверку не трогать, только запрет статей
     hold_new: StrictBool
 
 

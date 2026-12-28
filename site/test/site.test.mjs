@@ -156,8 +156,8 @@ test('тексты не обещают лишнего: выключенная п
   assert.equal((off.match(/Заказать бесплатный аудит/g) || []).length, 2);
   assert.match(off, /отправьте письмо, которое откроется/);
   assert.ok(/Проверить сайт бесплатно/.test(h) && /5-10 секунд/.test(h) && !/Заказать бесплатный аудит/.test(h));
-  // контакты сайт не собирает: о телефоне не говорим, полный отчет обещаем письмом
-  assert.ok(/если написать нам на почту/.test(h) && !/оставить номер телефона/.test(h));
+  // полный отчет за контакт и только с согласием
+  assert.ok(/оставить телефон или имя в Telegram и дать согласие/.test(h) && !/если написать нам на почту/.test(h));
   // площадки по оферте, п. 2.1: сайт, Telegram и ВКонтакте, остальное по договоренности
   assert.ok(!/VC\.ru|Одноклассники|\bMAX\b|Threads/.test(h));
   // блок об откликах: пример подписан, оговорка о малых данных на месте, без превосходных степеней
@@ -290,10 +290,15 @@ test('главная: форма аудита по адресу сайта, FAQP
   assert.ok(faq && faq.mainEntity.length >= 5);
   // Вопросы в разметке совпадают с видимыми на странице (одинаковый текст для роботов и людей)
   for (const q of faq.mainEntity) assert.ok(h.includes(`<summary>${q.name}</summary>`), q.name);
-  // Без текста согласия нет ни окна контакта, ни страницы /soglasie/; политика честно пишет, что контакты не собираем
-  assert.ok(!h.includes('id="lead"'));
-  assert.ok(!existsSync(join(out, 'soglasie')));
-  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Номера телефонов форма пока не собирает/);
+  // Согласие, политика и форма говорят об одном: телефон или имя в Telegram, одна версия, отзыв на почту сайта
+  assert.ok(h.includes('id="lead"'));
+  const agree = read(out, 'soglasie/index.html'), policy = read(out, 'politika-konfidencialnosti/index.html');
+  const version = agree.match(/Версия от (\d{4}-\d{2}-\d{2})/)[1];
+  assert.equal((h.match(new RegExp(`data-consent="${version}"`, 'g')) || []).length, 2);
+  assert.match(agree, /Номер телефона или имя в Telegram, которые я указал в форме/);
+  assert.match(agree, /Написать на <a href="mailto:info@echo-ai\.tech">/);
+  assert.match(policy, /оставить номер телефона или имя в Telegram и дать отдельное <a href="\/soglasie\/">согласие<\/a>/);
+  assert.doesNotMatch(policy, /форма пока не собирает/);
   assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Адрес проверенного на главной сайта и его оценки приходят нашей команде в Telegram/);
   assert.match(readFileSync(join(root, '..', '.github', 'workflows', 'server-verify.yml'), 'utf8'), /data-api=/);
   // Поля формы без name: без скрипта ничего не уйдет
@@ -315,7 +320,10 @@ test('с текстом согласия: страница /soglasie/ с title 5
   const { consentPage, homePage } = await import('../lib/pages.mjs');
   const keep = [SITE.auditConsent, SITE.auditConsentVersion, SITE.auditPrivacy];
   try {
+    Object.assign(SITE, { auditConsent: '', auditConsentVersion: '', auditPrivacy: '' }); // без согласия нет ни страницы, ни окна
+    requireForAudit();
     assert.equal(consentPage(), null);
+    assert.ok(!String(homePage([]).body).includes('id="lead"'));
     Object.assign(SITE, { auditConsent: '<p>Текст согласия.</p>', auditConsentVersion: '2026-12-28', auditPrivacy: 'абзац' });
     requireForAudit();
     const p = consentPage();

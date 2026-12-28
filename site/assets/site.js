@@ -319,9 +319,9 @@
         get.setAttribute('data-act', 'get-full');
         get.addEventListener('click', function () { openLead(state); });
         cardL.appendChild(get);
-      } else if (form.getAttribute('data-consent')) {
+      } else if (form.getAttribute('data-consent') && d.lead && d.lead.open) {
         cardL.appendChild(el('span', '', consentNotice(state, d)));
-      } else { // контакты сайт не собирает: письмо отправляет сам посетитель
+      } else { // сервер контакты не принимает: письмо отправляет сам посетитель
         cardL.appendChild(el('span', '', 'Напишите нам на ' + state.mail + ': пришлем полный отчет бесплатно.'));
         var write = el('a', 'btn btn-accent ym-disable-tracklink', 'Запросить полный отчет');
         write.setAttribute('data-act', 'write');

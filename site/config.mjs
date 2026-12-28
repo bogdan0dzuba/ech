@@ -1,4 +1,6 @@
 // Единственное место настроек сайта. Секретов здесь нет.
+import { CONSENT } from './consent.mjs';
+
 const env = process.env;
 
 function normTelegram(v) {
@@ -56,11 +58,11 @@ export const SITE = {
   auditApi: normApi(env.AUDIT_API),
   // Согласие на обработку телефона или имени в Telegram для полного отчета: отдельный документ /soglasie/
   // (152-ФЗ с 01.09.2025). auditConsent = HTML текста согласия, auditConsentVersion = его версия (дата),
-  // та же, что lead.consent_version на сервере. Пока пусто: окно контакта не показывается, контакты не собираем.
+  // та же, что lead.consent_version на сервере. Пусто: окна контакта нет, контакты не собираем. Текст: consent.mjs.
   // auditPrivacy = абзац политики о форме (HTML).
-  auditConsent: '',
-  auditConsentVersion: '',
-  auditPrivacy: '',
+  auditConsent: CONSENT.text,
+  auditConsentVersion: CONSENT.version,
+  auditPrivacy: CONSENT.privacy,
   // Те же сведения, что в опубликованной оферте (site/pages/oferta.md): политика и контакты называют оператора всегда (152-ФЗ, ст. 18.1),
   // тест сверяет их с офертой.
   legal: {

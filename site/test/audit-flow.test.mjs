@@ -331,8 +331,8 @@ test('имя в Telegram уходит как Telegram, опечатка до с�
   assert.deepEqual(JSON.parse(sent()[0].body).contact, { kind: 'telegram', value: '@Ivan_Seo' });
 });
 
-test('контакты сайт не собирает: полный отчет предлагаем запросить письмом, телефон не спрашиваем', async () => {
-  const page = visit(report(false, { open: false, consent_version: null }), { consent: '' });
+for (const consent of ['', consentVersion]) test(`контакты сервер не принимает${consent && ', хотя согласие на сайте есть'}: полный отчет предлагаем запросить письмом, телефон не спрашиваем`, async () => {
+  const page = visit(report(false, { open: false, consent_version: null }), { consent });
   page.start();
   await flush();
   const text = page.out.textContent;

@@ -408,6 +408,7 @@ ISOLATION = {
     # бот и канал Telegram клиента (Issue #109): кабинет по client_id из current, токен читает публикатор
     "channel_autopost": ROUTE + " (переключатель анонсов канала); чтение: " + WORKER,
     "vk_channel": ROUTE + " (подключение ВКонтакте); чтение ключа: " + WORKER,
+    "threads_channel": ROUTE + " (подключение Threads); чтение токена: " + WORKER,
     "tg_channel": ROUTE + " (подключение Telegram); чтение токена: " + WORKER,
 }
 

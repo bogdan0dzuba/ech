@@ -16,7 +16,17 @@ import sys
 
 from sqlalchemy import select, text
 
-from echo_api import ai_keys, bank_income, crypto, repo_access, vk_access, vk_reader, wp_credentials
+from echo_api import (
+    ai_keys,
+    bank_income,
+    crypto,
+    repo_access,
+    threads_access,
+    threads_app,
+    vk_access,
+    vk_reader,
+    wp_credentials,
+)
 from echo_api.connections import PROVIDER, PROVIDERS
 from echo_api.database import session_factory
 from echo_api.models import (
@@ -25,6 +35,8 @@ from echo_api.models import (
     Connection,
     PlatformSecret,
     RepoAccess,
+    ThreadsApp,
+    ThreadsChannelAccess,
     UserPassword,
     UserTotp,
     VkChannelAccess,
@@ -41,7 +53,7 @@ def check(db) -> dict:
     out = {"yandex": [0, 0], "google": [0, 0], "ai_gateway": [0, 0], "telegram_notify": [0, 0], "vk_service": [0, 0],
            "audit_contact": [0, 0], "sales_note": [0, 0], "sales_step": [0, 0],
            "wordpress": [0, 0], "repo_token": [0, 0], "password": [0, 0], "vk_group": [0, 0],
-           "totp": [0, 0], "bank": [0, 0]}
+           "totp": [0, 0], "bank": [0, 0], "threads": [0, 0], "threads_app": [0, 0]}
 
     def probe(kind, blob, client, provider, field):
         out[kind][0] += 1
@@ -74,6 +86,10 @@ def check(db) -> dict:
         probe("repo_token", row.token_enc, row.client_id, repo_access.PROVIDER, repo_access._aad_field(row.repo))
     for row in db.scalars(select(VkChannelAccess).where(VkChannelAccess.token_enc.is_not(None))):  # Issue #1131
         probe("vk_group", row.token_enc, row.client_id, vk_access.PROVIDER, vk_access._field(row.group_id))
+    for row in db.scalars(select(ThreadsChannelAccess).where(ThreadsChannelAccess.token_enc.is_not(None))):
+        probe("threads", row.token_enc, row.client_id, threads_access.PROVIDER, threads_access._field(row.user_id))
+    for row in db.scalars(select(ThreadsApp)):  # секрет приложения Meta
+        probe("threads_app", row.secret_enc, threads_app.AAD_CLIENT, threads_app.KIND, threads_app.FIELD)
     for row in db.scalars(select(UserPassword)):  # пароли входа (решение 900): строка argon2id под ключом
         probe("password", row.hash_enc, row.user_id, "password", "hash")
     for row in db.scalars(select(UserTotp)):  # второй фактор админов (Issue #64, аудит A3-06)

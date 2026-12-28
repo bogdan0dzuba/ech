@@ -6,7 +6,7 @@ import { isOwner } from "../roles";
 import { useMe } from "../auth/session";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 
-export const CHANNEL: Record<string, string> = { site: "Сайт", tg: "Telegram", max: "Max", vk: "ВКонтакте", ok: "Одноклассники", dzen: "Дзен" };
+export const CHANNEL: Record<string, string> = { site: "Сайт", tg: "Telegram", max: "Max", vk: "ВКонтакте", ok: "Одноклассники", dzen: "Дзен", threads: "Threads" };
 const STATUS: Record<string, string> = { pending: "ждут", publishing: "публикуются", published: "вышли", failed: "с ошибкой", unknown: "нужна сверка" };
 
 /** Куда уходят статьи, пауза и пределы в сутки (Issue #193). Паузу ставит и снимает только владелец. */

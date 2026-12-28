@@ -12,7 +12,9 @@ import re
 
 from .marker import ARTICLE_URL_MARK
 
-LIMITS = {"tg": 1000, "vk": 1500}  # раздел 14.1: UTF-16 вместе со ссылкой
+LIMITS = {"tg": 1000, "vk": 1500, "threads": 500}  # раздел 14.1: UTF-16 вместе со ссылкой
+CARD_LINK = frozenset({"threads"})  # ссылка уходит карточкой под постом (threads_channel): в длину не входит
+NO_INSIDE = frozenset({"threads"})  # 500 знаков нужны самому ответу, а не перечню разделов
 MIN_LEN = 200
 BODY_TARGET = 500  # набрали столько знаков текста статьи: анонс готов
 TAIL = "Читать статью: " + ARTICLE_URL_MARK
@@ -161,7 +163,9 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
     """Текст анонса с одной меткой {{article_url}}. link_len: длина готовой ссылки с метками (UTF-16)."""
     tail = TAILS.get(channel, TAIL)
     # адрес, спрятанный в словах, в длину поста не входит
-    tail_len = utf16(TAIL.replace(ARTICLE_URL_MARK, "")) + link_len if tail == TAIL else utf16(_plain(tail))
+    tail_len = utf16(TAIL.replace(ARTICLE_URL_MARK, "")) if tail == TAIL else utf16(_plain(tail))
+    if tail == TAIL and channel not in CARD_LINK:
+        tail_len += link_len
     limit = LIMITS[channel] - tail_len
     title, description = _plain(title or ""), _plain(description or "")
     lead, parts = sections(body_md)
@@ -212,7 +216,7 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
     if todo and size(todo) + 2 <= limit:
         blocks.append(todo)
     items: list[str] = []
-    for h in inside([h for h, _ in parts]):
+    for h in inside([h for h, _ in parts]) if channel not in NO_INSIDE else ():
         if size("\n".join([INSIDE.replace("**", ""), *items, "- " + h])) + 2 <= limit:
             items.append("- " + h)
     if len(items) >= 2:  # одна строка списком не выглядит

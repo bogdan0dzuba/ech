@@ -8,6 +8,7 @@ export const CHANNEL_LABEL: Record<AttentionChannel, string> = {
   tg: "Telegram",
   max: "MAX",
   vk: "ВКонтакте",
+  threads: "Threads",
   ok: "Одноклассники",
   dzen: "Дзен",
 };

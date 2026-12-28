@@ -39,7 +39,16 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import client_rows, crypto, github_app, repo_access, tg_channel, vk_access, wp_credentials
+from echo_api import (
+    client_rows,
+    crypto,
+    github_app,
+    repo_access,
+    tg_channel,
+    threads_access,
+    vk_access,
+    wp_credentials,
+)
 from echo_api.blog import blog_channel_for
 from echo_api.config import get_settings
 from echo_api.models import Site
@@ -50,12 +59,14 @@ from echo_api.telegram_publisher import TelegramApi, TelegramConfig, TelegramErr
 from . import live_page
 from .channels import TelegramChannel, WordPressChannel, wordpress_target
 from .github_repo import GitHubClient, RepoChannel
+from .threads_channel import ThreadsChannel
 from .vk_channel import VkChannel
 from .wordpress import WordPressAdapter
 
 CHANNEL_SITE = "site"
 CHANNEL_TG = "tg"
 CHANNEL_VK = "vk"
+CHANNEL_THREADS = "threads"
 
 
 def place_conflict(place: str | None, kind: str) -> bool:
@@ -101,7 +112,8 @@ class LiveSource:
     """`get(db, client_id, channel)` для Publisher: адаптер канала или None."""
 
     def __init__(self, marker_secret: bytes, *, adapter_factory=None, github_transport=None, live_check=None,
-                 tilda_factory=None, tilda_notify=None, telegram_transport=None, vk_transport=None):
+                 tilda_factory=None, tilda_notify=None, telegram_transport=None, vk_transport=None,
+                 threads_transport=None):
         """marker_secret: ECHO_MARKER_SECRET (marker_secret_from_env). adapter_factory(creds) нужен тестам (поддельный сайт),
         github_transport (httpx) и live_check(url) тоже: поддельный GitHub и поддельная страница.
         tilda_factory: вызов без аргументов, дающий TildaChannelFactory или None (нет учетки); по умолчанию настройка из
@@ -113,6 +125,7 @@ class LiveSource:
         self._gh_transport = github_transport
         self._tg_transport = telegram_transport
         self._vk_transport = vk_transport
+        self._threads_transport = threads_transport
         self._tg_bot_ok: bool | None = None  # отвечает ли общий бот: проверяется один раз на запуск
         self._live_check = live_check or (lambda url: live_page.check(url))
         self._tilda_factory_fn = tilda_factory
@@ -125,6 +138,8 @@ class LiveSource:
             return self._telegram(db, client_id)
         if channel == CHANNEL_VK:
             return self._vk(db, client_id)
+        if channel == CHANNEL_THREADS:
+            return self._threads(db, client_id)
         if channel != CHANNEL_SITE:
             return None
         engine = db.scalar(select(Site.engine).where(Site.client_id == client_id))
@@ -233,6 +248,30 @@ class LiveSource:
             return VkChannel(loaded.group_id, loaded.token, self._secret, transport=self._vk_transport,
                              on_access_problem=on_access_problem)
         except ValueError:  # ключ или секрет не того вида: запросов не будет
+            return None
+
+    def _threads(self, db, client_id):
+        """Канал `threads`: профиль клиента (threads_access, Issue #1133). Нет действующего токена: None, строки ждут."""
+        row, bind = threads_access.get(db, client_id), db.get_bind()
+        blob = row.token_enc if row is not None else None
+
+        def on_access_problem(reason: str) -> None:
+            with Session(bind=bind) as own:
+                threads_access.mark_problem(own, client_id, blob, reason)
+
+        try:
+            loaded = threads_access.load(row)
+        except crypto.KeyUnavailable:
+            raise
+        except crypto.CryptoError:  # строка не читается: остальные каналы клиента работают
+            on_access_problem("token_invalid")
+            return None
+        if loaded is None:
+            return None
+        try:
+            return ThreadsChannel(loaded.user_id, loaded.username, loaded.token, self._secret,
+                                  transport=self._threads_transport, on_access_problem=on_access_problem)
+        except ValueError:  # токен или секрет не того вида: запросов не будет
             return None
 
     def _repo(self, db, client_id):

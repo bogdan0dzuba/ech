@@ -29,6 +29,7 @@ from echo_api.models import (
     PublisherGuard,
     Site,
     TgChannel,
+    ThreadsChannelAccess,
     VkChannelAccess,
 )
 
@@ -45,7 +46,7 @@ from .content import (
 )
 from .marker import TOKEN_LEN, VariantError, article_link, channel_key, host_belongs, sha256_text
 
-CHANNELS = ("tg", "vk")  # каналы, где анонс уходит сам
+CHANNELS = ("tg", "vk", "threads")  # каналы, где анонс уходит сам
 WINDOW = timedelta(days=7)  # старше: новость устарела, анонс не готовим
 BATCH = 200
 
@@ -355,7 +356,7 @@ def _draft(db: Session, art: Article, channel: str) -> str | None:
 
 def _broken(db: Session, client_id, channel: str) -> bool:
     """Подключение канала требует починки: разрешение есть, анонс ждет."""
-    model = {"tg": TgChannel, "vk": VkChannelAccess}[channel]
+    model = {"tg": TgChannel, "vk": VkChannelAccess, "threads": ThreadsChannelAccess}[channel]
     return db.scalar(select(model.client_id).where(model.client_id == client_id,
                                                    model.status == "needs_action")) is not None
 

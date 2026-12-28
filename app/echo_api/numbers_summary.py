@@ -110,6 +110,7 @@ from echo_api.models import (
     SiteTrafficState,
     Strategy,
     TgChannel,
+    ThreadsChannelAccess,
     VkChannelAccess,
     WeeklyReportPart,
     WeeklySignal,
@@ -616,7 +617,7 @@ def _publish(db: Session, client_id, site) -> dict:
 def _channels(db: Session, client_id) -> str:
     """Уходят ли анонсы и PR статей сами: `площадка=подключение/анонсы` для каждого канала и слияние PR."""
     got = []
-    for channel, model in (("tg", TgChannel), ("vk", VkChannelAccess)):
+    for channel, model in (("tg", TgChannel), ("vk", VkChannelAccess), ("threads", ThreadsChannelAccess)):
         status = db.scalar(select(model.status).where(model.client_id == client_id))
         if status is None or status == "revoked":
             got.append("%s=-" % channel)

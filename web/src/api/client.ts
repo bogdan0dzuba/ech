@@ -138,6 +138,8 @@ import {
   type TelegramConfirm,
   type TelegramPending,
   type DzenAccess,
+  type ThreadsAccess,
+  type ThreadsAppState,
   type VkAccess,
   type VkConnect,
   type WordPressAccess,
@@ -444,7 +446,7 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
   });
 }
 
-const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk", "dzen", "notify"];
+const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk", "threads", "dzen", "notify"];
 
 export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
   const rows = asObj(raw).items;
@@ -1692,6 +1694,28 @@ export function normalizeVk(raw: unknown): VkAccess {
   };
 }
 
+/** Профиль Threads: только известные поля, адрес профиля уходит в href. */
+export function normalizeThreads(raw: unknown): ThreadsAccess {
+  const r = asObj(raw);
+  if (r.status !== "none" && r.status !== "active" && r.status !== "needs_action") {
+    throw new ApiRequestError("unexpected", 502);
+  }
+  return {
+    ...versionOf(r), status: r.status, reason: strOrNull(r.reason), profile: strOrNull(r.profile),
+    profile_url: typeof r.profile_url === "string" && r.profile_url.startsWith("https://www.threads.com/@") ? r.profile_url : null,
+    checked_at: strOrNull(r.checked_at), autopost: r.autopost === true, available: r.available === true, ready: r.ready === true,
+    consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
+    problem: strOrNull(r.problem),
+  };
+}
+
+/** Адрес входа: туда уходит человек, поэтому только сам Threads. */
+function threadsUrl(raw: unknown): { url: string } {
+  const url = asObj(raw).url;
+  if (typeof url !== "string" || !url.startsWith("https://threads.com/")) throw new ApiRequestError("unexpected", 502);
+  return { url };
+}
+
 /** Принимаем только известные поля. Неизвестный статус не считаем отсутствием подключения. */
 export function normalizeTelegram(raw: unknown): TelegramAccess {
   const r = asObj(raw);
@@ -1919,7 +1943,7 @@ export function normalizeAdminDeletionList(raw: unknown): AdminDeletionList {
   };
 }
 
-const ATTENTION_CHANNELS: readonly AttentionChannel[] = ["site", "tg", "max", "vk", "ok", "dzen"];
+const ATTENTION_CHANNELS: readonly AttentionChannel[] = ["site", "tg", "max", "vk", "ok", "dzen", "threads"];
 const ATTENTION_STATUSES: readonly AttentionPublicationStatus[] = ["unknown", "failed", "awaiting"];
 const ATTENTION_ACTIONS: readonly AttentionAction[] = ["published", "not_published", "failed", "retry", "retry_confirmed"];
 
@@ -2122,6 +2146,11 @@ export function normalizeTeamAlertCode(raw: unknown): TeamAlertCode {
 export function normalizeDzen(raw: unknown): DzenAccess {
   const r = asObj(raw);
   return { url: typeof r.url === "string" && r.url.startsWith("https://dzen.ru/") ? r.url : null, telegram: strOrNull(r.telegram) };
+}
+
+export function normalizeThreadsApp(raw: unknown): ThreadsAppState {
+  const r = asObj(raw);
+  return { configured: r.configured === true, app_id: strOrNull(r.app_id), updated_at: strOrNull(r.updated_at), redirect_uri: str(r.redirect_uri) };
 }
 
 export function normalizeVkKey(raw: unknown): VkKeyState {
@@ -4510,6 +4539,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getDzenAccess: async () => normalizeDzen(await must<unknown>("GET", "/api/connections/dzen")),
     saveDzenAccess: async (url: string) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen", { url })),
     removeDzenAccess: async () => normalizeDzen(await must<unknown>("DELETE", "/api/connections/dzen")),
+    getThreadsAccess: async () => normalizeThreads(await must<unknown>("GET", "/api/connections/threads")),
+    startThreads: async (consent_version: string) => threadsUrl(await must<unknown>("POST", "/api/connections/threads/start", { consent: true, consent_version })),
+    checkThreadsAccess: async () => normalizeThreads(await must<unknown>("POST", "/api/connections/threads/check")),
+    setThreadsAutopost: async (enabled: boolean) => normalizeThreads(await must<unknown>("PUT", "/api/connections/threads/autopost", { enabled })),
+    disconnectThreads: async (expected) => ({ disconnected: asObj(await must<unknown>("DELETE", ifShown("/api/connections/threads", expected))).disconnected === true }),
     connectVk: async (input: VkConnect) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk", input)),
     checkVkAccess: async () => normalizeVk(await must<unknown>("POST", "/api/connections/vk/check")),
     setVkAutopost: async (enabled: boolean) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk/autopost", { enabled })),
@@ -4581,6 +4615,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("DELETE", `/api/admin/ai-keys/${encodeURIComponent(id)}`);
     },
     checkAiKey: async (id: string) => normalizeAiKeyCheck(await must<unknown>("POST", `/api/admin/ai-keys/${encodeURIComponent(id)}/check`)),
+    getThreadsApp: async () => normalizeThreadsApp(await must<unknown>("GET", "/api/admin/threads-app")),
+    setThreadsApp: async (app_id: string, secret: string) => normalizeThreadsApp(await must<unknown>("PUT", "/api/admin/threads-app", { app_id, secret })),
+    removeThreadsApp: async () => normalizeThreadsApp(await must<unknown>("DELETE", "/api/admin/threads-app")),
     getVkKey: async () => normalizeVkKey(await must<unknown>("GET", "/api/admin/vk-key")),
     setVkKey: async (key: string) => normalizeVkKey(await must<unknown>("PUT", "/api/admin/vk-key", { key })),
     removeVkKey: async () => normalizeVkKey(await must<unknown>("DELETE", "/api/admin/vk-key")),

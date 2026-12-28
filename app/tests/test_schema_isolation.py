@@ -10,6 +10,7 @@ FINANCE_SCHEMA = "finance"  # финансы компании: схема иск
 PLATFORM_TABLES = {
     "client", "app_user", "user_session", "user_totp", "oauth_nonce", "consent",
     "vk_reader_key",  # сервисный ключ ВКонтакте для отчета продаж (решение 1661)
+    "threads_app",  # приложение Echo AI в Meta для Threads (Issue #1133)
     "platform_secret", "platform_audit_log",  # ключи и журнал компании, не клиента (решение 48)
     "team_alert_chat",  # чат оповещений команды, не клиента (решение 1228)
     "bank_feed", "bank_income_seen",  # счет самой компании: токен, чат, sha256 показанных операций (Issue #1595)

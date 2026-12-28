@@ -2771,6 +2771,16 @@ GA4: текущий день;
   PUT `{url}` принимает только адрес канала (`/id/<24 знака>` или короткое имя), иначе `bad_url` (422); `service_hold` (409, только PUT).
   Пишет только владелец (`owner_only`, 403), в Дзен сервер не обращается
   PR: 1740
+- **GET, DELETE /api/connections/threads, POST /api/connections/threads/start, POST /api/connections/threads/check, PUT /api/connections/threads/autopost, GET /auth/threads/callback**
+  Что делает: Профиль Threads клиента (решение __PR__, docs/THREADS.md).
+  GET: `{status: none|active|needs_action, reason, version, profile, profile_url, checked_at, autopost, consent_version, available, ready}`, токена нет;
+  `available: false`: подключать могут только сотрудники и внутренние проекты (`threads_access.OPEN`); `ready: false`: нет приложения Meta. В обоих случаях строки в «Подключениях» нет, пока профиль не подключен.
+  /start `{consent, consent_version}` отвечает `{url}`: адрес входа в Threads. Возврат оттуда ведет на `/connect?threads=ok#threads` или `?threads=<код отказа>`.
+  /autopost `{enabled}`; /check отвечает тем же видом и полем `problem`, если Threads не ответил и статус не менялся.
+  DELETE отвечает `{disconnected: true}`, версия уже другая: 409 `connection_changed`.
+  Менять может владелец (403 `owner_only`).
+  Ошибки `{error}`: `not_open` 403, `not_configured` 503, `consent_required`, `consent_outdated` 409, `service_hold` 409, `rate_limited` 429, `not_connected` 409, `no_site` 409; коды возврата: `denied`, `refused`, `network`, `profile_taken`, `no_site`, `owner_only`, `oauth_failed`, `session_expired`, `storage`, `not_open`, `not_configured`, `service_hold`
+  PR: __PR__
 - **GET, PUT, DELETE /api/connections/vk, POST /api/connections/vk/check, PUT /api/connections/vk/autopost**
   Что делает: Сообщество ВКонтакте клиента (решение 1286, docs/VK.md).
   GET: `{status: none|active|needs_action, reason, group, group_url, checked_at, autopost, consent_version, available}`, ключа нет;

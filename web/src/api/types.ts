@@ -233,7 +233,7 @@ export interface SiteSummary {
 /** GET /api/projects/{id}/connections: что именно подключено. name null: не подключено или имени нет. */
 export interface SiteConnection {
   /** notify: чаты уведомлений, приходит только владельцу. */
-  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk" | "dzen" | "notify";
+  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk" | "threads" | "dzen" | "notify";
   state: SiteServiceState;
   name: string | null;
   kind: string | null;
@@ -1099,6 +1099,14 @@ export interface VkKeyState {
   configured: boolean;
   key_hint: string;
   updated_at: string | null;
+}
+/** Приложение Echo AI в Meta для Threads: секрет сервер не отдает. */
+export interface ThreadsAppState {
+  configured: boolean;
+  app_id: string | null;
+  updated_at: string | null;
+  /** Адрес возврата, который вписывают в приложение Meta. */
+  redirect_uri: string;
 }
 export interface NotifyBot {
   configured: boolean;
@@ -1980,7 +1988,7 @@ export interface AdminDeletionList {
 }
 
 /** Канал публикации в списке «Ждет решения» (закрытый список сервера). */
-export type AttentionChannel = "site" | "tg" | "max" | "vk" | "ok" | "dzen";
+export type AttentionChannel = "site" | "tg" | "max" | "vk" | "ok" | "dzen" | "threads";
 export type AttentionPublicationStatus = "unknown" | "failed" | "awaiting";
 export type AttentionAction = "published" | "not_published" | "failed" | "retry" | "retry_confirmed";
 export type AttentionOutcome = "published" | "not_published" | "failed";
@@ -3938,6 +3946,23 @@ export interface VkAccess {
   consent_version: string;
   problem: string | null;
 }
+/** Профиль Threads клиента (GET /api/connections/threads). Токен профиля обратно не возвращается никогда. */
+export interface ThreadsAccess {
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. */
+  version?: string | null;
+  status: "none" | "active" | "needs_action";
+  reason: string | null;
+  profile: string | null;
+  profile_url: string | null;
+  checked_at: string | null;
+  autopost: boolean;
+  /** Можно ли подключить профиль этому человеку (docs/THREADS.md). */
+  available: boolean;
+  /** Приложение Echo AI в Meta настроено (админка, «Ключи и боты»). */
+  ready: boolean;
+  consent_version: string;
+  problem: string | null;
+}
 /** Канал клиента в Дзене (GET /api/connections/dzen): адрес назвал владелец проекта, сам перенос Echo AI не видит. */
 export interface DzenAccess {
   url: string | null;
@@ -4481,6 +4506,12 @@ export interface Api {
   setTelegramAutopost(enabled: boolean, expected: string | null): Promise<TelegramAccess>;
   disconnectTelegram(expected?: string | null): Promise<{ disconnected: boolean }>;
   getVkAccess(): Promise<VkAccess>;
+  getThreadsAccess(): Promise<ThreadsAccess>;
+  /** POST /api/connections/threads/start (только владелец): адрес входа в Threads. */
+  startThreads(consentVersion: string): Promise<{ url: string }>;
+  checkThreadsAccess(): Promise<ThreadsAccess>;
+  setThreadsAutopost(enabled: boolean): Promise<ThreadsAccess>;
+  disconnectThreads(expected?: string | null): Promise<{ disconnected: boolean }>;
   getDzenAccess(): Promise<DzenAccess>;
   saveDzenAccess(url: string): Promise<DzenAccess>;
   removeDzenAccess(): Promise<DzenAccess>;
@@ -4874,6 +4905,10 @@ export interface Api {
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;
   removeVkKey(): Promise<VkKeyState>;
+  /** /api/admin/threads-app: смотреть может раздел «Ключи ИИ», менять только super_admin. */
+  getThreadsApp(): Promise<ThreadsAppState>;
+  setThreadsApp(appId: string, secret: string): Promise<ThreadsAppState>;
+  removeThreadsApp(): Promise<ThreadsAppState>;
   /** GET /api/admin/telegram-bot/team-chat (раздел «Ключи ИИ»): привязан ли чат оповещений команды. */
   getTeamAlertChat(): Promise<TeamAlertChat>;
   /** POST /api/admin/telegram-bot/team-chat/code: только super_admin; код на 30 минут. */

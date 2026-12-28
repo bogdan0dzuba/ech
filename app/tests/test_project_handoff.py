@@ -7,13 +7,16 @@ from uuid import UUID, uuid4
 import pytest
 from helpers import ORIGIN, state_of
 from notify_support import make_user
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
+from sqlalchemy.orm import Session
 from test_admin_ai_keys import staff_user
 from test_client_payments import boss, cid, petr, stale  # noqa: F401
 from test_google import genv, ggw  # noqa: F401
+from test_person_locks import paused_at, until_waits
 
 from echo_api import (
     access_invites,
+    api_routes,
     connections,
     domain_moves,
     github_app,
@@ -712,3 +715,41 @@ def test_found_channel_is_forgotten_and_connected_one_stays(boss, db, world, cha
     db.rollback()
     with pytest.raises(tg_channel.ConnectError, match="code_expired"):
         confirm_channel(db, client, uid(db, "anna"), found_at)
+
+
+def test_waiting_activity_mark_leaves_membership_free(world, db):
+    """Issue #1750: соседний запрос уже записал отметку; дождавшийся UPDATE не меняет строку и не держит ее."""
+    cid, olga, bind = world["client"], uid(db, "olga"), db.get_bind()
+    db.rollback()
+    with Session(bind=bind) as first, Session(bind=bind) as second, Session(bind=bind) as see, \
+            ThreadPoolExecutor(1) as pool:
+        first.execute(update(Membership).where(Membership.client_id == cid).values(last_active_at=now()))
+        job = pool.submit(api_routes.mark_active, second, olga, cid)
+        until_waits(db, job)
+        first.commit()
+        job.result(10)
+        free = see.scalar(select(Membership.user_id).where(Membership.client_id == cid)
+                          .with_for_update(skip_locked=True))
+        assert free == olga, "строка членства осталась заблокированной"
+
+
+def test_owner_request_after_pause_meets_handoff_without_deadlock(boss, world, db):  # noqa: F811
+    """Issue #1750: два запроса владельца сразу после паузы и передача проекта в тот же миг."""
+    client, bind, olga = world["client"], db.get_bind(), world["olga"]
+    body = {"expected_url": URL, "from_user_id": str(uid(db, "olga")), "to_user_id": str(uid(db, "anna"))}
+    db.rollback()
+    headers = {**H, projects.HEADER: str(client)}
+    # первый запрос владельца изображает сессия first: отметку записал и еще не зафиксировал
+    with Session(bind=bind) as first, ThreadPoolExecutor(2) as pool, \
+            paused_at(r"FROM app_user WHERE app_user.id = \S+ FOR NO KEY UPDATE$") as (reached, go):
+        first.execute(update(Membership).where(Membership.client_id == client).values(last_active_at=now()))
+        second = pool.submit(lambda: olga.delete("/api/connections/vk", headers=headers))
+        until_waits(db, second)
+        first.commit()
+        assert reached.wait(10), "запрос владельца не дошел до замка человека"
+        give = pool.submit(lambda: boss.post(path(client), headers=H, json=body))
+        until_waits(db, give)
+        go.set()
+        # передача ничего не ждет и проходит первой; запрос прежнего владельца не падает (409: сообщества у клиента нет)
+        assert give.result(20).status_code == 200
+        assert second.result(20).status_code < 500, second.result().text

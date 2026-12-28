@@ -5,7 +5,7 @@ import type { StrategyPlanItem, StrategyState, StrategyTopic } from "../api/type
 import { Badge, fmtDate } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
 import { dateCaption, NOTE_MAX, scheduleText, stageText } from "./planMonthModel";
-import { DECISION } from "./strategyModel";
+import { DECISION, topicsByKey } from "./strategyModel";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 type Panel = { key: string; kind: "swap" | "note" } | null;
@@ -154,7 +154,7 @@ export default function PlanMonth({ data, owner, act, busy, held = false }: {
   const s = data.strategy;
   if (!s) return null;
   const r = s.result;
-  const byKey = new Map(r.topics.map((t) => [t.key, t]));
+  const byKey = topicsByKey(r.topics);
   const topics = r.month_plan.topics.map((k) => byKey.get(k)).filter((t): t is StrategyTopic => !!t);
   const plan = s.plan ?? null;
   const items = new Map((plan?.items ?? []).map((i) => [i.key, i]));

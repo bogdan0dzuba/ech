@@ -1604,6 +1604,10 @@ export interface BlogView {
   ownership: { verified: boolean; verified_at: string | null; method: "txt" | "cname" | null };
   dns: { status: "ok" | "problem" | null; problems: string[]; checked_at: string | null };
   issues: string[];
+  /** Запись домена не появилась за 48 часов с выдачи. false и тогда, когда проверки еще не было. */
+  record_overdue?: boolean;
+  /** Страница статьи блога уже открывалась по https (живая проверка). false: проверки не было. */
+  opens_https?: boolean;
 }
 export interface BlogInput {
   /** BlogView.version с экрана. Нет: сервер не сверяет. */
@@ -5018,7 +5022,8 @@ export interface Api {
   /** PUT /api/blog (владелец): имя поддомена и настройки. Смена имени сбрасывает подтверждение. */
   saveBlog(input: BlogInput): Promise<BlogView>;
   /** POST /api/blog/check (владелец): прочитать DNS и подтвердить владение доменом (не чаще раза в 10 секунд). */
-  checkBlog(): Promise<BlogView>;
+  /** pressed: проверить попросил человек кнопкой; служба тогда и сама начинает проверять заново. */
+  checkBlog(pressed?: boolean): Promise<BlogView>;
   /** DELETE /api/blog (владелец): выключить блог и освободить имя. seen: блог, о котором спросили человека; действует уже другой: 409 blog_changed. */
   disableBlog(seen: BlogView): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */

@@ -176,6 +176,7 @@ DELETION_RULES: dict[str, Rule] = {
     "restore_unaccepted": Rule(NOT_CLIENT_DATA, "К", "статьи, не принятые импортом при запрете: sha256 имени, "
                                "удаляются с данными клиента"),
     "content_import_mark": Rule(NOT_CLIENT_DATA, "К", "отметка последнего импорта статей: коммит, время, счетчик"),
+    "job_health": Rule(NOT_CLIENT_DATA, "К", "итоги фоновых работ: время, счетчик, класс ошибки"),
     "audit_hit": Rule(NOT_CLIENT_DATA, "К", "HMAC адресов посетителей лендинга, сутки"),
     "password_attempt": Rule(NOT_CLIENT_DATA, "К", "неверные попытки пароля: HMAC адреса и IP, сутки"),
     "oauth_nonce": Rule(NOT_CLIENT_DATA, "К", "одноразовые значения входа"),

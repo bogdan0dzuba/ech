@@ -37,7 +37,7 @@ from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
-from echo_api import improve_text, improve_wp, page_merge, page_trials, page_watch, pii
+from echo_api import improve_text, improve_wp, job_health, page_merge, page_trials, page_watch, pii
 from echo_api import page_edit as pe
 from echo_api import site_edit as se
 from echo_api.article_opportunities import wilson
@@ -827,12 +827,16 @@ def sweep_once(deps=None, runner=None, wp: improve_wp.Deps | None = None) -> int
             return 0
         with factory() as db:
             ids = _clients(db)
+        failed, last = 0, ""
         for client_id in ids:
             try:
                 with factory() as db:
                     one_site(db, client_id, deps, runner, wp)
             except Exception:  # noqa: BLE001 - сбой одного проекта не останавливает остальных
-                log.warning("улучшение страниц: обход проекта не выполнен (%s)", type(sys.exc_info()[1]).__name__)
+                failed, last = failed + 1, type(sys.exc_info()[1]).__name__
+                log.warning("улучшение страниц: обход проекта не выполнен (%s)", last)
+    if failed and failed == len(ids):
+        raise job_health.AllFailed(last)
     return len(ids)
 
 
@@ -840,7 +844,7 @@ def _sweep_loop(interval: int, first: int) -> None:
     time.sleep(first)
     while True:
         try:
-            sweep_once()
+            job_health.sweep("page_improve", sweep_once)
         except Exception:  # noqa: BLE001 - база недоступна: следующий обход
             log.warning("улучшение страниц: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
         time.sleep(interval)
@@ -854,7 +858,9 @@ def start_sweeper(interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> b
     """Поток обхода в процессе API. Выключатели: ECHO_PAGE_IMPROVE=off только здесь, ECHO_PAGE_EDIT_SWEEP=off вместе с
     «Правкой страниц»: без нее правка не дойдет до сайта."""
     global _sweeper
-    if os.getenv("ECHO_PAGE_IMPROVE", "on").strip().lower() == "off" or not pe.sweep_enabled():
+    on = os.getenv("ECHO_PAGE_IMPROVE", "on").strip().lower() != "off" and pe.sweep_enabled()
+    job_health.watch("page_improve", on)
+    if not on:
         return False
     with _sweeper_lock:
         if _sweeper is not None and _sweeper.is_alive():

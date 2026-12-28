@@ -33,7 +33,7 @@ from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import access, client_seat, page_trials, repo_reach, site_blog
+from echo_api import access, client_seat, job_health, page_trials, repo_reach, site_blog
 from echo_api import page_edit as pe
 from echo_api.models import (
     AppUser,
@@ -937,8 +937,10 @@ class _Plan:
 
 # ---------- проход ----------
 
-def work(site_id, deps) -> None:
-    """Довести начатые пачки сайта, затем собрать следующую и провести ее, сколько получится."""
+def work(site_id, deps) -> bool:
+    """Довести начатые пачки сайта, затем собрать следующую и провести ее, сколько получится. False: не получилось
+    ничего."""
+    results = []
     try:
         for _ in range(3):  # проверенная сразу пачка освобождает место следующей
             with deps.factory()() as db:
@@ -949,11 +951,12 @@ def work(site_id, deps) -> None:
                     made = _form(db, site_id)
                     ids = [made] if made is not None else []
             if not ids:
-                return
-            for batch_id in ids:
-                advance(batch_id, deps)
+                break
+            results += [advance(batch_id, deps) for batch_id in ids]
     except Exception:  # noqa: BLE001 - база недоступна: повторит обход
         log.warning("объединение страниц: сбой прохода (%s)", type(sys.exc_info()[1]).__name__)
+        return False
+    return not results or set(results) != {"error"}
 
 
 def _due():
@@ -1427,8 +1430,8 @@ def sweep_once(deps=None) -> int:
             and_(PageMergeItem.status == "returning", PageMergeItem.rollback_id.is_(None))))
         sites = list(db.scalars(waiting.union(select(PageMergeBatch.site_id).where(_due()))))
         db.rollback()
-    for site_id in sites:
-        work(site_id, deps)
+    if sites and not any([work(site_id, deps) for site_id in sites]):
+        raise job_health.AllFailed()
     return len(sites)
 
 
@@ -1436,7 +1439,7 @@ def _sweep_loop(interval: int, first: int) -> None:
     time.sleep(first)
     while True:
         try:
-            sweep_once()
+            job_health.sweep("page_merge", sweep_once)
         except Exception:  # noqa: BLE001 - база недоступна: следующий обход
             log.warning("объединение страниц: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
         time.sleep(interval)
@@ -1449,7 +1452,9 @@ _sweeper: threading.Thread | None = None
 def start_sweeper(interval: int = pe.SWEEP_INTERVAL, first: int = pe.SWEEP_FIRST + 20) -> bool:
     """Поток обхода в процессе API (служба одна). Выключатель общий с «Правкой страниц»: ECHO_PAGE_EDIT_SWEEP=off."""
     global _sweeper
-    if not pe.sweep_enabled():
+    on = pe.sweep_enabled()
+    job_health.watch("page_merge", on)
+    if not on:
         return False
     with _sweeper_lock:
         if _sweeper is not None and _sweeper.is_alive():

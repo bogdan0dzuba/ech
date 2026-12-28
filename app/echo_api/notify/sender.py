@@ -21,6 +21,9 @@
    10:00-20:00 по Москве, срок годности строки (expires_at, 48 часов от сборки), условие в UPDATE: у чата выбран вид
    отчета этого периода (примеру вид не нужен).
    Сводки и отчет не делят таблицу, слоты и окно сводки; в один Telegram-чат за прогон уходит одно сообщение.
+8. база восстановлена из копии (`restore_guard`, Issue #1635): до решения человека не уходит ничего. Что было в очереди
+   и что пришло бы за это время, отменяется (`restore_hold`): сообщение могло уйти после копии, второй раз его не шлем,
+   окно сводки не сдвигается и войдет в следующую. Запрет только из-за простоя (`run_gap`): очередь ждет, не отменяется.
 В вывод, журнал и ошибки не попадают ни токен, ни тексты сводок, ни ответы Telegram: только счетчики и коды.
 """
 import hashlib
@@ -30,16 +33,18 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from typing import Callable, Optional
 
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from echo_api import alert_channel, crypto, service_hold, site_health
+from echo_api import crypto, job_health, service_hold, site_health
 from echo_api.models import NotifyChat, NotifyMessage, NotifyReportMessage, NotifyTgUpdate
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import digest, link, report
 from echo_api.notify.webhook import block, block_binding, migrate
+from echo_api.publishing import restore_guard
 from echo_api.telegram_publisher import OK, REJECTED, RETRY, UNKNOWN_REPLY, TelegramApi, TelegramConfig
 
 RUN_LOCK = (97, 0)  # класс 97: 95 у клиентов публикатора, 96 у его запуска
@@ -159,6 +164,12 @@ class Runner:
     def _run(self) -> Counter:
         self.recover_stale()
         self.cleanup()
+        if held := self._restore_block():
+            if held != "run_gap":
+                self.create_slots()  # строка слота нужна и отмененная: после снятия запрета он не создастся снова
+                self.cancel_restored()
+            self.counts["restore_hold"] += 1
+            return self.counts
         with self._sessions() as db:
             row = bot_mod.get_row(db)
             try:
@@ -183,6 +194,17 @@ class Runner:
         finally:
             self._queue = DIGESTS
         return self.counts
+
+    # ---------- 0. запрет после восстановления базы ----------
+    def _restore_block(self) -> Optional[str]:
+        with self._sessions() as db:
+            return restore_guard.outbound_block(db)
+
+    def cancel_restored(self) -> None:
+        with self._sessions() as db, db.begin():
+            for model in (NotifyMessage, NotifyReportMessage):
+                self.counts["restore_cancelled"] += db.execute(update(model).where(model.status == "pending").values(
+                    status="cancelled", error="restore_hold")).rowcount
 
     # ---------- 1. зависшие и старые ----------
     def recover_stale(self) -> None:
@@ -332,9 +354,13 @@ class Runner:
         return True
 
     def _take(self, message_id):
-        """Все условия отправки прямо перед запросом: окно отчета, остановка клиента, согласие чата (_claim)."""
+        """Все условия отправки прямо перед запросом: окно отчета, запрет после восстановления базы, остановка клиента,
+        согласие чата (_claim)."""
         if self._queue is REPORTS and not report.in_window(self._clock()):
             self._count("outside_window")  # прогон перешел за 20:00: строка ждет следующего окна
+            return None
+        if self._restore_block():  # запрет включили посреди прогона: строку разберет следующий прогон
+            self.counts["restore_hold"] += 1
             return None
         if self._cancel_if_held(message_id):
             return None
@@ -499,102 +525,124 @@ class Runner:
                                .values(status=status, error=error[:64], not_before=not_before)).rowcount)
 
 
-def main() -> int:
-    from echo_api import monthly_report, weekly_report
-    from echo_api.database import session_factory
+@dataclass(frozen=True)
+class Work:
+    """Одна работа прогона. call: «модуль:функция», получает фабрику сессий и отдает счетчики или код итога. broken:
+    счетчики неудач; если они есть, а ни одного из fine нет, работа не получилась. idle: счетчики «делать было нечего»;
+    hours: имя перечня часов в модуле, вне их пустой итог ничего не доказывает (`job_health`); later: после неудачи
+    повтор не сразу, поэтому пустой проход ее не снимает. Имя счетчика покрывает и свои виды: failed_x, failed:x."""
+    job: str
+    prefix: str
+    label: str
+    call: str
+    broken: tuple = ()
+    fine: tuple = ()
+    idle: tuple = ()
+    hours: str = ""
+    later: bool = False
 
+
+HERE = "echo_api.notify.sender:"
+DIGEST = Work("digest", "", "", HERE + "_digests",
+              ("slot_error", "token_unreadable", "unauthorized", "retry", "unknown", "failed",
+               "rpt_unauthorized", "rpt_retry", "rpt_unknown", "rpt_failed"), ("sent", "rpt_sent"), ("no_bot",),
+              later=True)
+WORKS = (
     # срок тарифа начинается с первой статьи на сайте: до отчетов, чтобы они видели настоящий срок
-    started: Counter[str] = Counter()
-    try:
-        from echo_api import work_access
-
-        with session_factory()() as db:
-            started.update({"tariff_" + k: v for k, v in work_access.start_waiting(db).items()})
-    except Exception as e:  # noqa: BLE001 - только тип, без текста; следующий проход повторит
-        print("начало срока тарифов: ошибка %s" % type(e).__name__, file=sys.stderr)
-        started["tariff_error"] += 1
+    Work("tariff", "tariff_", "начало срока тарифов", HERE + "_tariffs", ("error",), ("started",)),
     # Недельный отчет (Issue #719, docs/WEEKLY-REPORT.md, раздел 8): сборка первым шагом, до проверки бота и вне замка
     # сводок. Ненастроенный бот останавливает только отправку, сбой сборки (safe_run) сводки не останавливает.
-    try:
-        factory = session_factory()
-        report = weekly_report.safe_run(factory)
-        month = monthly_report.safe_run(factory)  # месячный отчет (Issue #1315)
-    except Exception:  # noqa: BLE001 - база недоступна: сводки скажут об этом сами
-        factory, report, month = None, Counter({"error": 1}), Counter()
-    rc = 0
-    try:
-        counts = Runner(factory or session_factory()).run_once()
-    except crypto.KeyUnavailable:
-        print("ошибка: ключ шифрования недоступен", file=sys.stderr)
-        counts, rc = Counter(), 1
-    except Exception as e:  # база недоступна и т. п.: только тип, без текста ошибки
-        print("ошибка: %s" % type(e).__name__, file=sys.stderr)
-        counts, rc = Counter(), 1
-    counts.update({"report_" + k: v for k, v in report.items()})
-    counts.update({"month_" + k: v for k, v in month.items()})
-    counts.update(started)
+    Work("weekly_report", "report_", "недельный отчет", "echo_api.weekly_report:safe_run", ("error",), ("built",)),
+    Work("monthly_report", "month_", "месячный отчет", "echo_api.monthly_report:safe_run", ("error",), ("built",)),
+    DIGEST,
     # застой в ходе работы клиентов (поручение 18.12, направление 6, решение 1257): раз в час, оповещение команде;
     # считается и при сбое сводок (их сбой не должен глушить застой, приемка PR 964, Н3), свой сбой не меняет код выхода
-    try:
-        from echo_api import client_stall
-
-        counts.update({"stall_" + k: v for k, v in client_stall.run(factory or session_factory()).items()})
-        counts.update({"queue_" + k: v for k, v in client_stall.daily(factory or session_factory()).items()})
-    except Exception as e:  # noqa: BLE001 - только тип, без текста
-        print("застой клиентов: ошибка %s" % type(e).__name__, file=sys.stderr)
-        counts["stall_error"] += 1
-    try:  # формат статей клиента ждет команду (Issue #1020): одно сообщение на предложение
-        from echo_api import format_requests
-
-        counts.update({"format_" + k: v for k, v in format_requests.run(factory or session_factory()).items()})
-    except Exception as e:  # noqa: BLE001 - только тип, без текста
-        print("формат статей: ошибка %s" % type(e).__name__, file=sys.stderr)
-        counts["format_error"] += 1
+    Work("stall", "stall_", "застой клиентов", "echo_api.client_stall:run", ("failed",), ("clients",),
+         ("skipped_recent",)),
+    Work("queue", "queue_", "сводка очереди", "echo_api.client_stall:daily", hours="DIGEST_HOURS"),
+    # формат статей клиента ждет команду (Issue #1020): одно сообщение на предложение
+    Work("format_requests", "format_", "формат статей", "echo_api.format_requests:run",
+         ("send_failed", "client_failed"), ("sent",), ("no_chat",)),
     # письма клиентам без Telegram (Issue #626): после сводок, свой сбой им не мешает и код выхода не меняет
+    Work("client_mail", "mail_", "письма клиентам", "echo_api.client_mail:run", ("down", "failed", "unknown"),
+         ("sent",), ("mail_off",), "HOURS", later=True),
+    # приходы на счет компании (Issue #1595): без токена и чата ничего не делает; об отказе и молчании банка сама пишет
+    # в свой чат, поэтому здесь это не сбой (idle), а недоставка в чат сбой
+    Work("bank_income", "bank_", "приходы на счет", "echo_api.bank_income:run", ("tg_rejected", "tg_retry"), ("sent",),
+         ("failed",)),
+    # отчеты сотрудникам: что не ушло сразу после проверки (отказ связи, перезапуск службы)
+    Work("site_bot", "site_", "диагностика сайтов", "echo_api.notify.site_bot:deliver",
+         ("failed", "retry"), ("sent",), later=True),
+    # операции счетов в «Финансы» (Issue #1613): тем же токеном, раз в час
+    Work("bank_ledger", "ledger_", "операции счетов", "echo_api.finance.bank_sync:run",
+         ("failed", "refused"), ("read",), later=True),
+    # описание и команды бота: отправляются, только когда сменился бот или текст
+    Work("bot_profile", "profile_", "описание бота", "echo_api.notify.profile:sync", ("failed",), (), ("none",)),
+)
+# запасной канал оповещений команде на случай потери базы или ключа (Issue #628); свой сбой сводки не останавливает
+CHANNEL = Work("alert_channel", "alert_channel_", "запасной канал оповещений", "echo_api.alert_channel:refresh",
+               ("invalid",), (), ("no_bot", "no_chat"))
+ALWAYS_IDLE = ("restore_hold", "busy", "skipped_busy")
+
+
+def _tariffs(factory) -> Counter:
+    from echo_api import work_access
+
+    with factory() as db:
+        return work_access.start_waiting(db)
+
+
+def _digests(factory) -> Counter:
+    return Runner(factory).run_once()
+
+
+def perform(work: Work, counts: Counter) -> bool:
+    """Выполнить работу, записать итог в счетчики и `job_health`. False: исключение; наружу только его тип."""
+    from echo_api.database import session_factory
+
     try:
-        from echo_api import client_mail
+        module, _, name = work.call.partition(":")
+        home = import_module(module)
+        result = getattr(home, name)(session_factory())
+        found = Counter({result: 1} if isinstance(result, str) else result)
+        resting = bool(work.hours) and not +found and datetime.now(digest.MSK).hour not in getattr(home, work.hours)
+    except Exception as e:  # noqa: BLE001 - сбой одной работы не останавливает остальные
+        what = "ключ шифрования недоступен" if isinstance(e, crypto.KeyUnavailable) else type(e).__name__
+        print("%s: ошибка %s" % (work.label, what) if work.label else "ошибка: " + what, file=sys.stderr)
+        if work.prefix:
+            counts[work.prefix + "error"] += 1
+        job_health.failed(work.job, type(e).__name__)
+        return False
+    counts.update({work.prefix + k: v for k, v in found.items()})
 
-        counts.update({"mail_" + k: v for k, v in client_mail.run(factory or session_factory()).items()})
+    def seen(names) -> list[str]:
+        return sorted(k for k in +found if any(k == n or k.startswith((n + "_", n + ":")) for n in names))
+
+    if (bad := seen(work.broken)) and not seen(work.fine):
+        job_health.failed(work.job, job_health.ALL + bad[0])
+    elif resting or seen(work.idle + ALWAYS_IDLE):
+        job_health.idle(work.job)
+    elif work.later and not +found:
+        job_health.empty(work.job)
+    else:
+        job_health.ok(work.job)
+    return True
+
+
+def main() -> int:
+    from echo_api.database import session_factory
+
+    counts = Counter[str]()
+    done = {work.job: perform(work, counts) for work in WORKS}
+    rc = 0 if done["digest"] else 1  # свой сбой меняет код выхода только у сводок: тогда срабатывает OnFailure службы
+    if not rc:
+        perform(CHANNEL, counts)
+    try:  # одно сообщение команде о работах, которые не удаются дольше своего срока (Issue #1635)
+        counts["jobs_failing"] += job_health.report(session_factory())
     except Exception as e:  # noqa: BLE001 - только тип, без текста
-        print("письма клиентам: ошибка %s" % type(e).__name__, file=sys.stderr)
-        counts["mail_error"] += 1
-    try:  # приходы на счет компании (Issue #1595): без токена и чата ничего не делает
-        from echo_api import bank_income
-
-        counts.update({"bank_" + k: v for k, v in bank_income.run(factory or session_factory()).items()})
-    except Exception as e:  # noqa: BLE001 - только тип, без текста
-        print("приходы на счет: ошибка %s" % type(e).__name__, file=sys.stderr)
-        counts["bank_error"] += 1
-    try:  # отчеты сотрудникам: что не ушло сразу после проверки (отказ связи, перезапуск службы)
-        from echo_api.notify import site_bot
-
-        counts.update({"site_" + k: v for k, v in site_bot.deliver(factory or session_factory()).items()})
-    except Exception as e:  # noqa: BLE001 - только тип, без текста
-        print("диагностика сайтов: ошибка %s" % type(e).__name__, file=sys.stderr)
-        counts["site_error"] += 1
-    try:  # операции счетов в «Финансы» (Issue #1613): тем же токеном, раз в час
-        from echo_api.finance import bank_sync
-
-        counts.update({"ledger_" + k: v for k, v in bank_sync.run(factory or session_factory()).items()})
-    except Exception as e:  # noqa: BLE001 - только тип, без текста
-        print("операции счетов: ошибка %s" % type(e).__name__, file=sys.stderr)
-        counts["ledger_error"] += 1
-    try:  # описание и команды бота: отправляются, только когда сменился бот или текст
-        from echo_api.notify import profile
-
-        counts["profile_" + profile.sync(factory or session_factory())] += 1
-    except Exception as e:  # noqa: BLE001 - только тип, без текста; сводкам не мешает
-        print("описание бота: ошибка %s" % type(e).__name__, file=sys.stderr)
+        print("сбой фоновых работ: сообщение не собрано (%s)" % type(e).__name__, file=sys.stderr)
     if rc:
         return rc
-    # запасной канал оповещений команде на случай потери базы или ключа (Issue #628); свой сбой сводки не останавливает
-    try:
-        state = alert_channel.refresh()
-        if state in ("saved", "invalid"):
-            counts["alert_channel_" + state] += 1
-    except Exception as e:  # noqa: BLE001 - только тип, без текста
-        print("запасной канал оповещений: ошибка %s" % type(e).__name__, file=sys.stderr)
-        counts["alert_channel_error"] += 1
     print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "ничего не сделано"))
     # мертвый бот: запуск должен считаться сбоем (раньше код 0, аудит A8-03), тогда срабатывает OnFailure службы
     if any(counts[k] for k in ("unauthorized", "rpt_unauthorized", "token_unreadable")):

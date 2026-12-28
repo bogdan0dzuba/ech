@@ -31,6 +31,7 @@ from echo_api import (
     company_extract,
     company_profile_service,
     config,
+    job_health,
     service_hold,
     site_edit,
     site_health,
@@ -540,6 +541,7 @@ def sweep_once(tools=None, runner=None, factory=None, limit: int = SWEEP_BATCH) 
     runner = runner or get_runner()
     factory = factory or session_factory()
     seen = {"run": 0, "running": 0, "limited": 0, "busy": 0, "error": 0}
+    last = ""
     with factory() as db:
         ids = waiting_ids(db, limit)
     for cid in ids:
@@ -557,7 +559,10 @@ def sweep_once(tools=None, runner=None, factory=None, limit: int = SWEEP_BATCH) 
                 seen[c.kind if c.kind in seen else "error"] += 1
         except Exception:  # noqa: BLE001 - один клиент не останавливает проход; в журнал только тип ошибки
             seen["error"] += 1
-            log.warning("досылка диагностики: клиент пропущен (%s)", type(sys.exc_info()[1]).__name__)
+            last = type(sys.exc_info()[1]).__name__
+            log.warning("досылка диагностики: клиент пропущен (%s)", last)
+    if last and not any(seen[k] for k in ("run", "running", "limited", "busy")):
+        raise job_health.AllFailed(last)
     return seen
 
 
@@ -565,7 +570,7 @@ def _sweep_loop(interval: int, first: int) -> None:
     time.sleep(first)
     while True:
         try:
-            seen = sweep_once()
+            seen = job_health.sweep("site_plan", sweep_once)
             if any(seen.values()):
                 log.info("досылка диагностики: %s", " ".join("%s=%d" % kv for kv in sorted(seen.items())))
         except Exception:  # noqa: BLE001 - база недоступна и т. п.: следующий проход
@@ -585,7 +590,9 @@ def sweep_enabled(settings) -> bool:
 def start_sweeper(settings, interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
     """Поток досылки в процессе API (служба одна, uvicorn без workers). Повторный вызов поток не множит."""
     global _sweeper
-    if not sweep_enabled(settings):
+    on = sweep_enabled(settings)
+    job_health.watch("site_plan", on)
+    if not on:
         return False
     with _sweeper_lock:
         if _sweeper is not None and _sweeper.is_alive():

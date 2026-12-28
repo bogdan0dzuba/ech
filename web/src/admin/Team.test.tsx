@@ -253,7 +253,7 @@ describe("экран «Команда»: админы", () => {
     await show(api);
     const list = within(screen.getByRole("list", { name: "Приглашения админов" }));
     expect(list.getByText("olga.novikova")).toBeTruthy();
-    expect(list.getByText(/действует до 15\.12\.2026/)).toBeTruthy();
+    expect(list.getByText(/Действует до 15\.12\.2026/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Отменить приглашение «olga.novikova»" }));
     await waitFor(() => expect(api.cancelAdminInvite).toHaveBeenCalledWith("i1"));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Приглашения админов" })).toBeNull());

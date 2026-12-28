@@ -1205,7 +1205,7 @@ export const scenarios = {
     await page.getByText("Расчетный счет (демо)").first().waitFor();
     await noOverflow("счета и остатки");
     await more("Организации");
-    await page.getByText(/сайтов без подтвержденной организации — 1/).waitFor();
+    await page.getByText(/Оплаченных сайтов без организации: 1/).waitFor();
     await noOverflow("сайты без подтвержденной организации");
     await shot("1047-organizations");
     await more("Сводка бизнеса");
@@ -1228,7 +1228,11 @@ export const scenarios = {
     await page.getByText(/Распределение недоступно/).waitFor();
     await noOverflow("прибыль и неполные затраты");
     await shot("1047-profitability");
-    await more("Первые оплаты");
+    // привязка выключена: строки на «Еще» нет, прямой адрес говорит об этом
+    await tabs.getByRole("link", { name: "Еще" }).click();
+    await page.getByRole("link", { name: "Счета и остатки" }).waitFor();
+    check(await page.getByRole("link", { name: "Первые оплаты" }).count() === 0, "выключенной привязки на «Еще» нет");
+    await go("/admin/finance/lead-credit");
     await page.getByText(/Привязка первых оплат к заявкам пока выключена/).waitFor();
     await noOverflow("первые оплаты");
     await more("Движение денег");
@@ -1359,7 +1363,7 @@ export const scenarios = {
     await page.getByRole("button", { name: "Изменить тариф" }).waitFor();
     await go("/admin/clients/c1");
     await page.getByRole("heading", { name: "echo-ai.tech", level: 1 }).waitFor();
-    check(await page.getByText(/Почты владельца у нас нет/).first().isVisible(), "нет почты: честное предупреждение");
+    check(await page.getByText(/Почты владельца нет/).first().isVisible(), "нет почты: честное предупреждение");
     check(await page.getByText("Возможный дубль").count() === 0, "свой сайт дублем не назван");
     await go("/admin/clients/c3");
     await page.getByRole("heading", { name: "flowers.example", level: 1 }).waitFor();

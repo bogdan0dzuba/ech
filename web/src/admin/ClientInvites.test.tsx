@@ -63,10 +63,9 @@ describe("Пригласить клиента (админка)", () => {
     const card = { id: "c1", name: "Компания", slug: "c-test" };
     const api = mount({ listClientInvites: vi.fn().mockResolvedValue(list([], { paid_only: true, prepared: [card] })) });
     await userEvent.click(await screen.findByText("Создать карточку для оплаты"));
-    expect(screen.getByText(/Карточка предназначена для нового клиента/)).toBeTruthy();
+    expect(screen.getByText(/Только для нового клиента/)).toBeTruthy();
     expect(screen.getByText(/Дата начала тарифа — первый оплаченный день/)).toBeTruthy();
-    const hint = screen.getByText(/Адрес в карточке не сохраняется/);
-    expect(hint.textContent).toContain("Перед отправкой проверим ее еще раз");
+    const hint = screen.getByText(/В карточке он не сохранится/);
     expect(screen.getByLabelText("Почта нового клиента").getAttribute("aria-describedby")).toBe(hint.id);
     expect(screen.getByRole("heading", { name: "Подготовлено, клиент еще не вошел" })).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Почта нового клиента"), "new@mail.ru");

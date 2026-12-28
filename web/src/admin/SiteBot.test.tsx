@@ -45,7 +45,7 @@ describe("диагностика в Telegram", () => {
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     const { unmount } = open({ getSiteBot: vi.fn().mockResolvedValue(OFF) });
     expect((await screen.findByRole("link", { name: "@echo_bot" })).getAttribute("href")).toBe("https://t.me/echo_bot");
-    screen.getByText(/Каждый админ подключает свой Telegram сам/);
+    screen.getByText(/Подключите бота к своему Telegram/);
     expect(screen.queryByText(/diagnostika/)).toBeNull(); // до подключения бот в группе промолчит
     unmount();
     open({ getSiteBot: vi.fn().mockResolvedValue(ON) });

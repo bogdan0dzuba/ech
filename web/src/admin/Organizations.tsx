@@ -126,11 +126,11 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
 
   return (
     <div className="stack-lg">
-      <PageHead title="Организации" sub="Объединяйте сайты одной организации для финансовых отчетов. Каждый сайт сохраняет свой договор, оплату и права доступа." />
+      <PageHead title="Организации" sub="Сайты одного плательщика, сложенные вместе для отчетов. Договоры и доступы не меняются." />
       <section className="card stack">
         <h2>Организации на {fmtDay(data.today)}</h2>
-        <p>Платящих организаций — {paid}. Оплаченных сайтов без подтвержденной организации — {unassigned.covered_today}.</p>
-        {unassigned.covered_today > 0 && <Banner kind="warn">Число организаций неполное. Сайты без организации учитываются в общей сумме договоров.</Banner>}
+        <p>Платящих организаций: {paid}. Оплаченных сайтов без организации: {unassigned.covered_today}.</p>
+        {unassigned.covered_today > 0 && <Banner kind="warn">Число организаций неполное: укажите организацию у сайтов ниже.</Banner>}
         {(data.organizations.length > 0 || data.projects.length > 0) && (
           <div className="table-wrap cards-sm">
             <table className="t t-cards">
@@ -167,7 +167,7 @@ function Panel({ initial, reload }: { initial: OrganizationData; reload: () => v
             </table>
           </div>
         )}
-        <p className="small muted">В сумму входят месячные цены действующих платных договоров, включая ожидающие оплаты. Сайты без цены в сумму не входят. Каждый оплаченный сайт учитывается один раз.</p>
+        <p className="small muted">В сумме действующие договоры, включая ожидающие оплаты. Сайты без цены в нее не входят.</p>
         <form className="row" style={{ flexWrap: "wrap" }} onSubmit={(e) => { e.preventDefault(); void save(null); }}>
           <div className="field" style={{ minWidth: 0 }}>
             <label htmlFor="org-name">Метка организации</label>

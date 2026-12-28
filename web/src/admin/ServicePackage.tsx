@@ -600,7 +600,7 @@ export function Tariffs() {
     <section className="card stack" aria-labelledby="tariffs-h">
       <h2 id="tariffs-h">Список тарифов</h2>
       <p className="small muted">
-        Здесь меняют цену и условия. Клиенту тариф назначают в «Клиентах»: нажмите на тариф в строке сайта. У кого тариф уже назначен, у того условия не изменятся.
+        Изменения в тарифе действуют только для новых назначений. Клиенту тариф назначают в «Клиентах».
       </p>
       {error && <Banner kind="crit">{error}</Banner>}
       {note && <Banner kind="info">{note}</Banner>}

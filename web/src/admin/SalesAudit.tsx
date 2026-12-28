@@ -116,7 +116,7 @@ export default function SalesAudit({ leads = false }: { leads?: boolean }) {
   if (isSectionClosed(loadError)) return <SectionClosedNotice />;
   return (
     <div className="stack-lg">
-      <PageHead title="Аудит для продаж" sub="Проверим сайт потенциального клиента и соберем PDF, который можно ему отправить." />
+      <PageHead title="Аудит для продаж" sub="Проверим сайт потенциального клиента и соберем PDF для отправки." />
       <section className="card stack" aria-label="Новая проверка">
         <form className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }} onSubmit={(e: FormEvent) => { e.preventDefault(); void start(url.trim(), false); }}>
           <div className="field" style={{ flex: "1 1 240px" }}>
@@ -125,12 +125,11 @@ export default function SalesAudit({ leads = false }: { leads?: boolean }) {
           </div>
           <button className="btn admin" type="submit" disabled={busy !== null || !url.trim()}>{busy === "start" ? "Запускаем" : "Проверить сайт"}</button>
         </form>
-        <p className="small faint" style={{ margin: 0 }}>
-          Проверка идет до нескольких минут, страницу можно закрыть. В отчете: сколько статей на сайте и записей в Telegram и ВКонтакте сейчас, какие еще площадки есть и сколько публикаций будет с нами.
-          Спроса, мест в поиске, ответов нейросетей и конкурентов в нем нет. «Правки сайта» это отдельный файл: его отдаем, когда клиент оплатил.
-          Перед отправкой посмотрите, те ли Telegram-канал и сообщество ВКонтакте названы в отчете: мы берем их из ссылок на главной.
-          Готовый отчет действует месяц: за это время тот же сайт второй раз не проверяем.
-        </p>
+        <p className="small muted" style={{ margin: 0 }}>Займет несколько минут, страницу можно закрыть. Перед отправкой проверьте, те ли в отчете Telegram-канал и сообщество ВКонтакте.</p>
+        <details>
+          <summary className="small">Что в отчете</summary>
+          <p className="small muted">Сколько статей на сайте и записей в соцсетях сейчас и сколько публикаций будет с нами. Мест в поиске, ответов нейросетей и конкурентов в нем нет. «Правки сайта» это отдельный файл: его отдаем после оплаты. Готовый отчет действует месяц.</p>
+        </details>
         {saved && (
           <Banner kind="info">
             {saved.again ? `${saved.domain} проверяли меньше 15 минут назад, отчет свежий.` : `${saved.domain} уже проверяли ${fmtDateTime(saved.at)}. Отчет готов.`}

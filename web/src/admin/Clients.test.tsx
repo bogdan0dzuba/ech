@@ -861,8 +861,13 @@ describe("Клиенты: карточка", () => {
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     const row = item("8", { owner: { email: null, login_methods: ["yandex"], is_staff: false, members: 1 } });
     openCard(row, {}, { owner: { ...row.owner, yandex_login: "someone", disabled: false, last_login_at: null, last_activity_at: null } });
-    expect(await screen.findByText(/Почты владельца у нас нет: он вошел через Яндекс ID и не привязал почту/)).toBeTruthy();
+    expect(await screen.findByText(/Почты владельца нет: он входит через Яндекс ID/)).toBeTruthy();
     expect(screen.getByText("Почта не указана")).toBeTruthy();
+    // пустых строк контакта нет, готовый текст под раскрытием
+    for (const name of ["Контактное лицо", "Контактная почта", "Телефон"]) expect(screen.queryByText(name)).toBeNull();
+    expect(screen.getByRole("button", { name: "Добавить контакт" })).toBeTruthy();
+    expect(screen.getByText("Готовый текст для клиента").closest("details")!.open).toBe(false);
+    fireEvent.click(screen.getByText("Готовый текст для клиента"));
     fireEvent.click(screen.getByRole("button", { name: "Скопировать текст" }));
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Привязать почту")));
     expect(await screen.findByRole("button", { name: "Скопировано" })).toBeTruthy();
@@ -1294,7 +1299,7 @@ describe("Клиенты: владелец, почта, контакт и дуб
     expect(within(table).getByText("Дней истории чисел: 90")).toBeTruthy();
     expect(within(table).getByText("Дней истории чисел: 3")).toBeTruthy();
     expect(within(table).getByRole("link", { name: "Клиент 42" })).toBeTruthy();
-    expect(screen.getByText(/Ничего не объединяется и не удаляется само/)).toBeTruthy();
+    expect(screen.getByText(/Само ничего не объединяется и не удаляется/)).toBeTruthy();
     expect(screen.getByText(/только по заявке владельца штатной процедурой удаления данных/)).toBeTruthy();
   });
 
@@ -1385,7 +1390,7 @@ describe("Клиенты: отборы одного списка", () => {
     const listClients = vi.fn().mockResolvedValue(list([]));
     const { unmount } = open("/admin/clients?tab=stalls", { listClients });
     expect(await screen.findByText("По клиентам ничего не стоит.")).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Выбрать группу и тему" })).toBeNull(); // чат выбирает только владелец
+    expect(screen.queryByRole("link", { name: "Куда присылать" })).toBeNull(); // чат выбирает только владелец
     unmount();
     open("/admin/clients?tab=sites", { listClients });
     expect(await screen.findByText("Сайтов, которые ведете вы, пока нет.")).toBeTruthy();
@@ -1403,13 +1408,39 @@ describe("Клиенты: отборы одного списка", () => {
     expect(await line("a.ru")).toBeTruthy();
   });
 
-  it("новые за неделю меткой у поиска; без новых метки нет", async () => {
-    const { unmount } = open("/admin/clients", { listClients: vi.fn().mockResolvedValue(normalizeAdminClients({ ...list([item("1")]), new: 1 })) });
-    expect(await screen.findByText("Новых за неделю: 1")).toBeTruthy();
-    unmount();
-    open("/admin/clients", { listClients: vi.fn().mockResolvedValue(normalizeAdminClients({ ...list([item("1")]), new: 0 })) });
+  it("«Пригласить без сайта» под списком, а при возврате из оплаты над ним", async () => {
+    for (const [path, before] of [["/admin/clients", false], ["/admin/clients?invite=c9", true]] as const) {
+      open(path);
+      const invite = await screen.findByText("Пригласить без сайта");
+      const filters = screen.getByRole("group", { name: "Каких клиентов показать" });
+      expect(Boolean(invite.compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(before);
+      cleanup();
+    }
+  });
+
+  it("каждый обратный порядок из старой ссылки уходит на сервер", async () => {
+    for (const sort of ["domain:desc", "waiting:desc", "visits:asc", "plan:asc", "lead:desc", "stage:desc"]) {
+      const listClients = vi.fn().mockResolvedValue(list([item("1")]));
+      open(`/admin/clients?sort=${sort}`, { listClients });
+      const [name, dir] = sort.split(":");
+      await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ sort: name, dir })));
+      cleanup();
+    }
+  });
+
+  it("в сортировке нет обратных пар: обратный порядок дает столбец, старая ссылка работает", async () => {
+    const listClients = vi.fn().mockResolvedValue(list([item("1")]));
+    const { unmount } = open("/admin/clients", { listClients });
     await line("a.ru");
-    expect(screen.queryByText(/Новых за неделю/)).toBeNull();
+    const names = () => within(screen.getByRole("combobox", { name: "Сортировка" })).getAllByRole("option").map((o) => o.textContent);
+    expect(names()).toHaveLength(11);
+    fireEvent.click(screen.getByRole("button", { name: "Ведет" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Ведет/, pressed: true }));
+    await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "lead", dir: "desc" })));
+    expect(names()).toContain("По сотруднику, с конца");
+    unmount();
+    open("/admin/clients?sort=visits:asc", { listClients });
+    await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "visits", dir: "asc" })));
   });
 
   it("«Назад» из карточки возвращает на тот же отбор", async () => {
@@ -1645,7 +1676,7 @@ describe("Клиенты: отборы одного списка", () => {
     unmount();
     open("/admin/clients", { listClients, me: vi.fn().mockResolvedValue({ ...helper, platform_role: "super_admin" }) });
     fireEvent.click(await screen.findByRole("button", { name: "Ждем клиента 2" }));
-    expect((await screen.findByRole("link", { name: "Выбрать группу и тему" })).getAttribute("href")).toBe("/admin/telegram-bot");
+    expect((await screen.findByRole("link", { name: "Куда присылать" })).getAttribute("href")).toBe("/admin/telegram-bot");
     fireEvent.click(await screen.findByRole("button", { name: "Тесты 1" }));
     await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ view: "tests", sort: "created" })));
   });

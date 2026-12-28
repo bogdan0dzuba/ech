@@ -1005,7 +1005,7 @@ function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
     v.month_articles_source === "none"
       ? { key: "tariff", title: "Тариф и объем", done: false, who: "admin", text: "Нет тарифа: план не строится. Назначьте его в «Действиях» карточки клиента.", action: "month_override", at: null }
       : { key: "tariff", title: "Тариф и объем", done: true, who: null, text: `${v.month_articles} статей в месяц.`, action: "month_override", at: null },
-    { key: "brief", title: "Облачный бриф", done: true, who: null, text: "Облачный бриф одобрен.", action: null, at: null },
+    { key: "brief", title: "Сведения о компании", done: true, who: null, text: "Сведения о компании подтверждены.", action: null, at: null },
     { key: "site", title: "Анализ сайта", done: true, who: null, text: "Список страниц сайта собран.", action: null, at: null },
     v.topic_set
       ? { key: "topics", title: "Набор тем", done: true, who: null, text: "Набор тем загружен.", action: null, at: v.topic_set.imported_at }
@@ -5580,7 +5580,7 @@ function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
     step("service", "Работа по клиенту не остановлена", "done", null, ""),
     hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
     analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Яндекс не подключен.", hasSite ? [] : ["Сайт добавлен"]),
-    step("company", "Информация о компании подтверждена", "blocked", "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» (блок «Бриф для ИИ-автора»). При прежней анкете это «Бриф о компании». Команда также может одобрить бриф в карточке клиента."),
+    step("company", "Информация о компании подтверждена", "blocked", "client", "Клиенту нужно подтвердить сведения в «О компании». Их может одобрить и команда в карточке клиента."),
     step("package", "Тариф назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
     step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),
     step("published", "Статьи выходят на сайте", "wait", null, "", ["Статьи подготовлены"]),

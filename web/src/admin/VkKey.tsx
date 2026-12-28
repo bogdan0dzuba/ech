@@ -69,7 +69,7 @@ export default function VkKey({ canEdit }: { canEdit: boolean }) {
         <Badge tone={state.configured ? "ok" : undefined}>{state.configured ? "Подключен" : "Не подключен"}</Badge>
       </div>
       <p className="small muted" style={{ margin: 0 }}>
-        С ним отчет для клиента показывает, сколько записей вышло в его сообществе за месяц и когда была последняя. Только чтение открытых сообществ. В готовых отчетах этого нет: для них нажмите «Проверить заново».
+        Нужен аудиту для продаж: с ним в отчете видно, сколько записей вышло в сообществе клиента за месяц. Только чтение. В готовых отчетах нажмите «Проверить заново».
       </p>
       {state.configured && <p className="small" style={{ margin: 0 }}><span className="mono">{state.key_hint}</span>, сохранен {fmtDateTime(state.updated_at)}</p>}
       {canEdit && reauth && <TotpReauth text={REAUTH_TEXT} onDone={() => { setReauth(false); setError(null); }} />}
@@ -85,7 +85,7 @@ export default function VkKey({ canEdit }: { canEdit: boolean }) {
             <label htmlFor="vk-key">Сервисный ключ доступа</label>
             <input id="vk-key" type="password" className="input" value={key} maxLength={512} autoComplete="new-password" spellCheck={false}
               data-lpignore="true" data-1p-ignore="true" aria-describedby="vk-key-h" onChange={(e) => setKey(e.target.value)} />
-            <span id="vk-key-h" className="hint">Он в настройках приложения Echo AI в кабинете VK ID, рядом с защищенным ключом. Никому его не пересылайте: вставьте только сюда.</span>
+            <span id="vk-key-h" className="hint">Кабинет VK ID, приложение Echo AI, рядом с защищенным ключом. Никому его не пересылайте: вставьте только сюда.</span>
           </div>
           <div className="row">
             <button type="submit" className="btn admin" disabled={busy}>{busy ? "Проверяем…" : "Проверить и сохранить"}</button>

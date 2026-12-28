@@ -118,6 +118,14 @@ def archive_args(name, sha, number):
     return ["git", "push", "-q", "--atomic", f"--force-with-lease=refs/heads/{name}:{sha}", URL, *tag, f":refs/heads/{name}"]
 
 
+def push(args, timeout):
+    """Ошибку и зависание не считаем здесь: итог main() берет по тому, что осталось на GitHub."""
+    try:
+        subprocess.run(args, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"::warning::git push дольше {timeout} с, иду дальше")
+
+
 def push_args(batch):
     return ["git", "push", "-q", *(f"--force-with-lease=refs/heads/{n}:{sha}" for n, sha, _ in batch), URL,
             *(f":refs/heads/{n}" for n, _, _ in batch)]
@@ -140,11 +148,10 @@ def main(argv=None):
         print(f"{name} {sha} {day:%Y-%m-%d} копия: {f'PR {number}' if number else 'тег archive/'}")
     if not args.delete:
         return 0
-    # Код git здесь не проверяем: итог ниже, по тому, что осталось на GitHub.
     for i in range(0, len(chosen), BATCH):
-        subprocess.run(push_args(chosen[i:i + BATCH]), timeout=120)
+        push(push_args(chosen[i:i + BATCH]), 120)
     for name, sha, number, _ in old:
-        subprocess.run(archive_args(name, sha, number), timeout=60)
+        push(archive_args(name, sha, number), 60)
     after = read_heads()
     everything = [(n, sha) for n, sha, *_ in [*chosen, *old]]
     left = [name for name, sha in everything if after.get(name) == sha]

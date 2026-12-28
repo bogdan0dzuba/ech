@@ -203,6 +203,24 @@ class DeleteTest(unittest.TestCase):
         code, _ = self.run_main(late, "--delete")
         self.assertEqual((code, "claude/x" in mb.read_heads(), self.tags()), (0, True, {}))
 
+    def test_hung_push_does_not_stop_others(self):
+        self.old_commit("claude/x", 9)
+        self.old_commit("claude/y", 8)
+        real = subprocess.run
+
+        def run(args, **kw):
+            if "push" in args and ":refs/heads/claude/x" in args:
+                raise subprocess.TimeoutExpired(args, 60)
+            return real(args, **kw)
+        with mock.patch.object(mb.subprocess, "run", run):
+            code, out = self.run_main(lambda: [], "--delete")
+        self.assertEqual((code, sorted(mb.read_heads()), len(self.reports)), (1, ["claude/x", "main"], 1))
+        self.assertIn("::error::не удалены: claude/x", out)
+
+    def test_unknown_commit_has_no_date(self):
+        x = mb.read_heads()["claude/x"]
+        self.assertEqual(list(mb.read_dates({"claude/x": x, "claude/new": B})), [x])
+
     def test_more_than_one_batch(self):
         sha = mb.read_heads()["claude/x"]
         names = [f"codex/{i}" for i in range(mb.BATCH + 1)]

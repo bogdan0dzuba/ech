@@ -444,7 +444,7 @@ def _scrub_path(path: str, slugs: list, stub: str) -> str:
 def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = False, at: datetime | None = None,
           recipient: str | None = None, acts_dir: Path | None = None) -> dict:
     if not execution_enabled():
-        raise DeleteError("disabled", "исполнение выключено (%s не 1): решение владельца 16.12.2026" % FLAG_ENV)
+        raise DeleteError("disabled", "исполнение выключено (%s не 1): нужно слово владельца на эту заявку" % FLAG_ENV)
     at = at or datetime.now(UTC)
     recipient = recipient if recipient is not None else os.getenv(RECIPIENT_ENV, "")
     if not _RECIPIENT.fullmatch(recipient or ""):
@@ -589,7 +589,7 @@ def revoke(db: Session, client_ref: str, gw: Gateways | None = None, at: datetim
     """Шаг 1 раздела 5.2: отзыв внешних доступов, если одобрение было при выключенном флаге. До сухого прогона:
     отзыв пишет журнал клиента и отвязывает чаты, после него план другой."""
     if not execution_enabled():
-        raise DeleteError("disabled", "исполнение выключено (%s не 1): решение владельца 16.12.2026" % FLAG_ENV)
+        raise DeleteError("disabled", "исполнение выключено (%s не 1): нужно слово владельца на эту заявку" % FLAG_ENV)
     req = approved_request(db, client_ref)
     request_id = req.id
     db.rollback()

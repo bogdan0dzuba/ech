@@ -57,7 +57,7 @@ DELETION_RULES_FINANCE = {
 _TAX = "налоговый учет, 5 лет (НК РФ, ст. 23, п. 1, пп. 8)"
 REMAINS_FINANCE = {
     "finance.client_payment": (("client_id", "product_label"),
-                               "оплаты: сумма, даты, период, тариф; примечания стерты", _TAX),
+                               "оплаты: сумма, даты, период, название услуги; примечания стерты", _TAX),
     "finance.fin_transaction": (
         ("bank_ref", "client_id", "counterparty_inn", "counterparty_name", "dedup_key", "party_key", "purpose"),
         "операции из выписки банка с плательщиком, ИНН и назначением платежа; заметки сотрудника стерты", _TAX),

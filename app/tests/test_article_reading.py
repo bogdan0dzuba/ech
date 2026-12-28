@@ -596,6 +596,38 @@ def test_card_contract_and_goals_block_are_separate(db, gw, fr):
     assert "leads" not in last and "visits" not in last
 
 
+def test_article_whose_address_moved_to_a_new_publication(db, gw, fr):
+    """Issue #928: у двух публикаций один адрес. С выхода новой числа недели у нее, у прежней причина, а не «нет строки»
+    и не ноль; недели до выхода новой остаются у прежней."""
+    cid = make_client(db, counter=COUNTER)
+    old = published(db, cid, "old", date(2026, 12, 1), url="https://example.ru/blog/a/")
+    new = published(db, cid, "new", date(2026, 12, 23), url="https://www.example.ru/blog/a")
+    row = {"views": 100, "scroll": 40, "read": 20, "seconds": 3000, "users": 80, "moved": 20}
+    fr.data = {w: {"https://example.ru/blog/a/": row} for w in ar.closed_weeks(TODAY, 12)}
+    collect(cid, gw, fr)
+    before, last = card(db, cid, old), ar.closed_weeks(TODAY, 1)[0]
+    states = {w["week_start"]: w["state"] for w in before["weeks"]}
+    assert states.pop(last.isoformat()) == "shared_address" and "shared_address" not in states.values()
+    assert before["window"]["complete"] is False
+    fresh = card(db, cid, new)
+    assert [w["state"] for w in fresh["weeks"]] == ["ok"] and fresh["weeks"][0]["views"] == 100
+    alone = card(db, cid, old, weeks=1)
+    assert (alone["status"], alone["reason"]) == ("no_data", "shared_address")
+    items = {i["publication_id"]: i for i in ar.listing(db, cid, 1, today=TODAY)["items"]}
+    assert (items[str(old)]["status"], items[str(old)]["reason"]) == ("no_data", "shared_address")
+    assert items[str(new)]["status"] == "ok"
+    db.add(ArticleWindow(client_id=cid, source="metrika", period="28", subject=str(COUNTER), status="ok",
+                         attempted_at=datetime(2026, 12, 29, tzinfo=timezone.utc),
+                         fetched_at=datetime(2026, 12, 29, tzinfo=timezone.utc), day_from=date(2026, 12, 3),
+                         day_to=date(2026, 12, 27), pages_fp="x", articles=2, site_visits=500))
+    db.flush()
+    db.add(ArticleWindowPage(client_id=cid, source="metrika", period="28", publication_id=new, visits=12))
+    db.commit()
+    goals = {p: card(db, cid, p)["goals"]["periods"]["28"] for p in (old, new)}
+    assert (goals[old]["status"], goals[old]["reason"], goals[old]["visits"]) == ("no_data", "shared_address", None)
+    assert goals[new]["visits"] == 12
+
+
 def test_card_reasons_without_data(db, gw, fr):
     cid, a, b = setup(db)
     assert card(db, cid, a)["reason"] == "not_collected_yet"  # еще не собирали: нет данных, а не ноль

@@ -1,5 +1,6 @@
 """Результаты по вышедшей статье (Issue #453, решение 126): сборщик Search Console по страницам, состояние в поиске
 Яндекса и ответ GET /api/published/results. Google и Яндекс не вызываются: gateway и API подменены."""
+import re
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
@@ -58,6 +59,12 @@ def world(web, db, ggw, google=True, gsc=SITE):  # noqa: F811
     return cid
 
 
+@pytest.fixture(autouse=True)
+def address_fix_is_in_the_past(monkeypatch):
+    """Срок однократного перечитывания (Issue #875) не зависит от даты прогона тестов."""
+    monkeypatch.setattr(ar, "GOOGLE_MATCH_SINCE", datetime(2020, 1, 1, tzinfo=UTC))
+
+
 def published(db, cid, slug, day, url=None, withdrawn=False):
     """Статья, вышедшая на сайт `day` (дата UTC): строка публикации в статусе published с адресом."""
     aid = new_article(db, cid, slug=slug)
@@ -93,8 +100,16 @@ def test_spans_and_ready_days():
 
 
 def test_page_pattern_is_anchored_and_escaped():
-    assert ga.page_pattern("https://example.ru/a-b/") == r"^https://example\.ru/a\-b/?$"
-    assert ga.page_pattern("https://example.ru/?p=123") == r"^https://example\.ru/\?p=123$"  # запрос как есть
+    def found(page, url):
+        return re.search(ga.page_pattern(page), url) is not None
+
+    assert found("https://example.ru/a-b/", "https://example.ru/a-b") and found("https://example.ru/a-b/",
+                                                                                "https://www.example.ru/a-b/?gclid=1")
+    assert not found("https://example.ru/a-b/", "https://exampleXru/a-b/")
+    assert not found("https://example.ru/a-b/", "https://example.ru/a-b/c")
+    assert not found("https://example.ru/a-b/", "x https://example.ru/a-b/")
+    assert found("https://example.ru/?p=123", "https://example.ru/?p=123")
+    assert not found("https://example.ru/?p=123", "https://example.ru/?p=1234")
     assert ga.page_pattern("https://example.ru/a#x") is None  # якорь в адрес страницы не входит
     assert ga.page_pattern("ftp://example.ru/a") is None and ga.page_pattern("https://e.ru/a b") is None
     assert "%D1%81" in ga.page_pattern("https://example.ru/с/")  # кириллица в виде %-кодов
@@ -102,10 +117,12 @@ def test_page_pattern_is_anchored_and_escaped():
 
 def test_page_pattern_matches_how_google_stores_the_address():
     # имя сайта в punycode и строчными, путь с %-кодами заглавными (приемка «сломай» PR 541, блокеры 2 и 3)
-    assert ga.page_pattern("https://окна.рф/blog/ст/") == r"^https://xn\-\-80atjc\.xn\-\-p1ai/blog/%D1%81%D1%82/?$"
-    assert ga.page_pattern("https://Example.RU/A/") == r"^https://example\.ru/A/?$"  # регистр пути остается
-    assert ga.page_pattern("HTTPS://example.ru/a?y=%d1%81") == r"^https://example\.ru/a\?y=%D1%81$"
-    assert ga.page_pattern("http://example.ru:8080/a/") == r"^http://example\.ru:8080/a/?$"
+    for page, url, other in (
+            ("https://окна.рф/blog/ст/", "https://xn--80atjc.xn--p1ai/blog/%D1%81%D1%82/", "https://xn--80atjc.xn--p1ai/"),
+            ("https://Example.RU/A/", "https://example.ru/A/", "https://example.ru/a/"),  # регистр пути остается
+            ("HTTPS://example.ru/a?y=%d1%81", "https://example.ru/a?y=%D1%81", "https://example.ru/a"),
+            ("http://example.ru:8080/a/", "http://example.ru:8080/a/", "http://example.ru/a/")):
+        assert re.search(ga.page_pattern(page), url) and not re.search(ga.page_pattern(page), other)
     assert ga.page_pattern("https://user:pw@example.ru/a/") is None
 
 
@@ -153,6 +170,24 @@ def test_no_rows_is_not_zero(web, db, genv, ggw, papi):  # noqa: F811
     assert c["no_rows"] == 1
     r = rows(db, cid)[(pid, "before7")]
     assert r.status == "no_rows" and r.impressions is None and r.clicks is None and r.position is None
+
+
+def test_no_rows_read_before_the_address_fix_is_reread_once(web, db, genv, ggw, papi, monkeypatch):  # noqa: F811
+    """«Строк нет» прежнего фильтра (терял www и метки, Issue #875) перечитывается один раз, числа не трогаются."""
+    cid = world(web, db, ggw)
+    pid = published(db, cid, "a", TODAY - timedelta(days=20))
+    key = ("https://example.ru/a/", *(d.isoformat() for d in ar.spans(TODAY - timedelta(days=20))["before7"]))
+    papi.answers = {key: None}
+    collect(cid, ggw, papi)
+    n = len(papi.page_calls)
+    db.execute(text("UPDATE article_result SET attempted_at = now() - interval '7 hours'"))
+    db.commit()
+    monkeypatch.setattr(ar, "GOOGLE_MATCH_SINCE", now() - timedelta(hours=1))
+    del papi.answers[key]
+    collect(cid, ggw, papi)
+    assert len(papi.page_calls) == n + 1 and rows(db, cid)[(pid, "before7")].status == "ok"
+    collect(cid, ggw, papi)
+    assert len(papi.page_calls) == n + 1
 
 
 def test_error_keeps_other_spans_and_retries_after_gap(web, db, genv, ggw, papi):  # noqa: F811

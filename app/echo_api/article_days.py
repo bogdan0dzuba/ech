@@ -79,7 +79,7 @@ def due(row, subject: str, pages: list, leads_set, at: datetime, source: str) ->
         return False
     if row is None or row.fetched_at is None or row.subject != subject[:300]:
         return True
-    if row.pages_fp != ac.fingerprint(pages):
+    if row.pages_fp != ac.fingerprint(pages, source):
         return True
     if source == "google_search":
         # день без строк, прочитанный раньше REFRESH_DAYS после самого дня: Google мог еще не отдать его, читаем снова
@@ -101,7 +101,7 @@ def save(db: Session, client_id, source: str, day: date, subject: str, pages: li
         db.add(row)
     site = got["site"] or {}
     row.subject, row.status, row.error, row.attempted_at, row.fetched_at = subject[:300], "ok", None, started, now()
-    row.pages_fp, row.articles = ac.fingerprint(pages), len(pages)
+    row.pages_fp, row.articles = ac.fingerprint(pages, source), len(pages)
     row.site_impressions, row.site_clicks = site.get("impressions"), site.get("clicks")
     row.site_visits, row.site_leads = site.get("visits"), site.get("leads")
     # набор целей, с которым читали (asked_set), даже если заявок нет (цель удалена в счетчике): иначе день не совпадал
@@ -257,7 +257,7 @@ def _block(source: str, subject: str | None, reason: str | None, pages: list, fi
         if r is not None and r.status == "error":
             failed = True
         if (r is not None and r.fetched_at is not None and r.subject == (subject or "")[:300]
-                and r.pages_fp == ac.fingerprint(ac.pages_in(pages, d))):
+                and r.pages_fp == ac.fingerprint(ac.pages_in(pages, d), source)):
             good[d] = r
     missing = len(days) - len(good)
     zero_days = 0
@@ -336,7 +336,7 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
     if hide_google:
         google = dict(ac.hidden_google(), days_missing=None)
     else:
-        g_reason = sh.gsc_closed(site, conns.get(db, client_id, provider=conns.GOOGLE))
+        g_reason = ac.google_closed(site, conns.get(db, client_id, provider=conns.GOOGLE), win)
         if g_reason is None and (now().date() - start).days + 1 > ac.GSC_MAX_DAYS:
             g_reason = "start_before_history"
         google = _block("google_search", site.gsc_site_url if site else None, g_reason, pages, start, last,

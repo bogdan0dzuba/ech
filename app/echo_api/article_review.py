@@ -282,7 +282,7 @@ def collected(db: Session, client_id, end: date) -> bool:
         have = dict(db.execute(select(ArticleDay.day, ArticleDay.pages_fp).where(
             *mine, ArticleDay.day.between(first, end))).all())
         days = [first + timedelta(days=i) for i in range((end - first).days + 1)]
-        if any(have.get(d) != ac.fingerprint(ac.pages_in(pages, d)) for d in days):
+        if any(have.get(d) != ac.fingerprint(ac.pages_in(pages, d), source) for d in days):
             return False
     return True
 

@@ -64,6 +64,8 @@ RUN_DEADLINE = 10 * 60  # секунд по умолчанию; остальны
 LAG_DAYS = 5  # Search Console досчитывает последние дни не сразу, отрезок пишется один раз: запас (у чисел сайта 3)
 MIN_AGE_DAYS = 14  # раньше судить рано: экран не показывает числа
 MIN_GAP = timedelta(hours=6)  # между повторами отрезка, который закончился сбоем
+# «Строк нет» от Google, прочитанное раньше, перечитывается один раз: до Issue #875 фильтр терял адреса с www и метками
+GOOGLE_MATCH_SINCE = datetime(2026, 12, 30, tzinfo=UTC)
 MAX_PAGES = 200  # статей клиента, которые собирает Search Console (вызов на статью) и показывает экран, новые первыми;
 # чтения Яндекса (record_index, record_search) берут все статьи: список адресов сайта приходит одним ответом
 ZERO_DAY = {"impressions": 0, "clicks": 0, "position": None}  # день статьи, участвовавшей в чтении, без показов
@@ -397,7 +399,7 @@ def _todo(pages, done, subject: str, today: date, at: datetime) -> list:
                 continue
             prev = done.get((pid, span))
             if prev is not None and prev[0] == subject:
-                if prev[1] in ("ok", "no_rows"):
+                if prev[1] == "ok" or prev[1] == "no_rows" and prev[2] >= GOOGLE_MATCH_SINCE:
                     continue  # отрезок собран и не меняется
                 if at - prev[2] < MIN_GAP:
                     continue  # недавний сбой: не бьем в тот же отказ

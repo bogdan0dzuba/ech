@@ -1,6 +1,9 @@
 """Сборщик скорости PageSpeed Insights (Issue #38): разбор ответа, пороги важности аудитов Lighthouse, ошибки, пауза,
 изоляция клиентов, блокировка. Сеть не используется: ответ PSI подменен имитацией."""
+import http.client
 import json
+import re
+import socket
 import threading
 import time
 from collections import Counter
@@ -217,6 +220,7 @@ def test_http_status_to_closed_code(status, raw, code):
 
 class FakeConn:
     """Подмена соединения: ответ с кодом и телом или исключение; ключ видно только в заголовках запроса."""
+    sock = None
 
     def __init__(self, status=200, raw=b"{}", exc=None):
         self.status, self.raw, self.exc, self.headers, self.path = status, raw, exc, None, None
@@ -232,8 +236,9 @@ class FakeConn:
     def getresponse(self):
         return self
 
-    def read(self, n=None):
-        return self.raw if n is None else self.raw[:n]
+    def read1(self, n):
+        part, self.raw = self.raw[:n], self.raw[n:]
+        return part
 
     def close(self):
         pass
@@ -256,6 +261,85 @@ def test_api_errors_are_codes_without_key(conn, code):
     with pytest.raises(pc.PsiError) as e:
         pc.PsiApi(SECRET, connection=conn).run("https://shop.ru/", "mobile")
     assert e.value.code == code and SECRET not in repr(e.value)
+
+
+@pytest.mark.parametrize("conn,detail", [
+    (FakeConn(raw=b"<html>"), "not_json"), (FakeConn(raw=b"[]"), "no_result"),
+    (FakeConn(status=404, raw=b"no"), "http"), (FakeConn(status=429, raw=b"NO_FCP"), None),
+    (FakeConn(status=400, raw=b'{"error": {"message": "Lighthouse returned error: ERRORED_DOCUMENT_REQUEST. x"}}'),
+     "lh_errored_document_request"),
+    (FakeConn(status=400, raw=b'{"error": {"message": "Secret.Example SOME_NEW_CODE"}}'), "http"),
+])
+def test_refusal_reason_is_a_closed_detail(conn, detail):
+    with pytest.raises(pc.PsiError) as e:
+        pc.PsiApi(SECRET, connection=conn).run("https://shop.ru/", "mobile")
+    assert e.value.detail == detail
+
+
+def test_too_big_body_is_refused(monkeypatch):
+    monkeypatch.setattr(pc, "MAX_BODY", 100_000)
+    with pytest.raises(pc.PsiError) as e:
+        pc.PsiApi(SECRET, connection=FakeConn(raw=b" " * 100_001)).run("https://shop.ru/", "mobile")
+    assert (e.value.code, e.value.detail) == ("bad_response", "too_big")
+    assert pc.PsiApi(SECRET, connection=FakeConn(raw=b"{}" + b" " * 99_998)).run("https://shop.ru/", "mobile") == {}
+
+
+@pytest.mark.parametrize("error,detail", [({"code": "NO_FCP", "message": "x"}, "lh_no_fcp"),
+                                          ({"code": "Client.example"}, "lh_other"), ("text", "lh_other")])
+def test_lighthouse_failure_is_counted_by_closed_code(db, error, detail):
+    answer = body()
+    answer["lighthouseResult"]["runtimeError"] = error
+    counts = collect(make_client(db), FakeApi(by={("https://shop.ru/", s): answer for s in ("mobile", "desktop")}))
+    assert counts["error_bad_response"] == 2 and counts["why_" + detail] == 2
+    assert all(re.fullmatch(r"[a-z_]{1,40}", k) for k in counts)  # иной ключ уронил бы итог в ops/echo-ctl
+
+
+def test_detail_keys_fit_the_server_log():
+    assert all(re.fullmatch(r"[a-z_]{1,40}", "why_lh_" + c.lower()) for c in pc.LH_CODES)
+
+
+def serve(answer):
+    """Местный сервер на один запрос: answer(соединение) пишет ответ сам. Возвращает класс соединения для PsiApi."""
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def work():
+        with srv, srv.accept()[0] as peer:
+            peer.recv(65536)
+            try:
+                answer(peer)
+            except OSError:
+                pass  # клиент ушел по сроку
+
+    threading.Thread(target=work, daemon=True).start()
+    return lambda host, port, timeout: http.client.HTTPConnection("127.0.0.1", srv.getsockname()[1], timeout=timeout)
+
+
+@pytest.mark.parametrize("head", [b"Content-Length: 1000\r\n", b"Connection: close\r\n"])
+def test_slow_body_does_not_outlive_the_call_limit(monkeypatch, head):
+    """Тело по байту: каждая операция укладывается в предел сокета, весь вызов нет (Issue #38, С1)."""
+    monkeypatch.setattr(pc, "CALL_TIMEOUT", 0.6)
+
+    def drip(peer):
+        peer.sendall(b"HTTP/1.1 200 OK\r\n" + head + b"\r\n")
+        for _ in range(40):
+            peer.sendall(b" ")
+            time.sleep(0.1)
+
+    began = time.monotonic()
+    with pytest.raises(pc.PsiError) as e:
+        pc.PsiApi(SECRET, connection=serve(drip)).run("https://shop.ru/", "mobile")
+    assert e.value.code == "timeout" and time.monotonic() - began < 2
+
+
+def test_silent_server_is_a_timeout_and_cut_body_is_unavailable(monkeypatch):
+    monkeypatch.setattr(pc, "CALL_TIMEOUT", 0.4)
+    with pytest.raises(pc.PsiError) as e:
+        pc.PsiApi(SECRET, connection=serve(lambda peer: time.sleep(2))).run("https://shop.ru/", "mobile")
+    assert e.value.code == "timeout"
+    with pytest.raises(pc.PsiError) as e:
+        pc.PsiApi(SECRET, connection=serve(lambda peer: peer.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{}"))).run("https://shop.ru/", "mobile")
+    assert e.value.code == "unavailable"
 
 
 # ---------------- ключ
@@ -916,6 +1000,6 @@ def test_call_timeout_keeps_worst_service_end_of_other_collectors():
     """Вызов, начатый в последний разрешенный момент (hard_stop - CALL_OVERRUN), кончается не позже hard_stop + 25 с,
     как у других сборщиков, и раньше TimeoutStartSec службы (30 минут): поднятый CALL_TIMEOUT (Issue #38) срок службы
     не сдвигает."""
-    assert pc.CALL_TIMEOUT >= 120
+    assert 120 <= pc.CALL_TIMEOUT <= 150
     assert token_health.HARD_STOP - pc.CALL_OVERRUN + pc.CALL_TIMEOUT == token_health.HARD_STOP + 25
     assert token_health.HARD_STOP + 25 < 30 * 60

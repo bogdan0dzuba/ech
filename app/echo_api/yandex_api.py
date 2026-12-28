@@ -40,7 +40,8 @@ METRIKA_MAX_METRICS = 20  # показателей в одном запросе 
 # запроса (`ym:s:startURLDomain`, `ym:s:startURLPath`, решение 872): имена по справочнику Метрики, на живом счетчике
 # не проверены; отказ Метрики придет сбоем, а не числами
 METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer", "ym:s:startURLDomain",
-                      "ym:s:startURLPath", "ym:s:startURL", "ym:s:UTMSource")
+                      "ym:s:startURLPath", "ym:s:startURL", "ym:s:UTMSource",
+                      "ym:s:lastSearchEngineRoot", "ym:s:lastUTMSource")
 # отчет по просмотрам (хитам, решение 1042): имя сайта и путь просмотренной страницы, показатель просмотры.
 # Имена по справочнику Метрики (группировки ym:pv:URLDomain, ym:pv:URLPath, показатель ym:pv:pageviews), на живом
 # счетчике не проверены: отказ придет кодом. Группировки и показатели визитов (ym:s:) и просмотров не смешиваются,
@@ -809,7 +810,8 @@ class YandexApi:
             raise ApiError("bad_page")
         params = {"ids": cid, "dimensions": METRIKA_LANDING_DIMENSION, "metrics": ",".join(metrics),
                   "filters": METRIKA_ORGANIC, "date1": date_from.isoformat(), "date2": date_to.isoformat(),
-                  "accuracy": "full", "offset": offset, "limit": METRIKA_LANDING_LIMIT}
+                  "accuracy": "full", "offset": offset, "limit": METRIKA_LANDING_LIMIT,
+                  "sort": METRIKA_LANDING_DIMENSION}  # порядок строк между страницами не плавает (Issue #773)
         data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
 
         def numbers(values):

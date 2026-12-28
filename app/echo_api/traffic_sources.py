@@ -7,10 +7,13 @@
 - источник это источник самого визита (модель «последний переход», `ym:s:lastTrafficSource`): у визита ровно один
   источник, поэтому заявка попадает ровно в одну группу, и сумма групп равна итогу (проверяется на каждом сборе);
 - нейросети: визит, у которого адрес ссылающейся страницы (`ym:s:referer`) на домене из версионированного списка
-  AI_DOMAINS; переход без ссылающегося домена (ответ без ссылки, копирование адреса) в нейросети не засчитывается и
-  остается прямым заходом; Алиса внутри поиска Яндекса приходит как поиск Яндекса;
-- поисковая система определяется по домену ссылающейся страницы перехода из поиска; переход из поиска без узнаваемого
-  домена идет в «другие поисковые системы» и считается в служебный счетчик для живой сверки.
+  AI_DOMAINS; переход без ссылающегося домена и без метки (ответ без ссылки, копирование адреса) в нейросети не
+  засчитывается и остается прямым заходом; Алиса внутри поиска Яндекса приходит как поиск Яндекса;
+- поисковая система определяется по домену ссылающейся страницы перехода из поиска; у перехода без ссылающейся страницы
+  ее называет сама Метрика (`ym:s:lastSearchEngineRoot`), и только если ее отчет сходится с остальными; иначе переход
+  идет в «другие поисковые системы» и считается в служебный счетчик для живой сверки;
+- визит без ссылающейся страницы, но с меткой ссылки (`ym:s:lastUTMSource`) на домене нейросети (ChatGPT ставит
+  utm_source=chatgpt.com) это тоже переход из ответа нейросети (Issue #793).
 
 Хранение (site_traffic_day): только агрегаты по дням (день, группа, система ИИ, визиты, заявки), без адресов страниц и
 данных посетителей. Каждый сбор переписывает последние REFRESH_DAYS дней (поздние данные Метрики), первый сбор, смена
@@ -55,6 +58,8 @@ WINDOWS = (28, 90)  # окна вкладки; «с начала работы» 
 # ссылающаяся страница ПЕРВАЯ: include_undefined действует только на первую группировку, а пустой бывает именно она
 # (прямой заход без ссылающейся страницы); дата и источник визита у визита определены всегда (Issue #759)
 DIMENSIONS = ["ym:s:referer", "ym:s:date", "ym:s:lastTrafficSource"]
+ENGINE_DIMENSIONS = ["ym:s:lastSearchEngineRoot", "ym:s:date", "ym:s:lastTrafficSource"]  # система по Метрике
+UTM_DIMENSIONS = ["ym:s:lastUTMSource", "ym:s:date", "ym:s:lastTrafficSource"]  # метка ссылки
 BASE_DIMENSIONS = ["ym:s:date", "ym:s:lastTrafficSource"]  # основа: обе группировки у визита определены всегда
 # Подробность сбоя сбора (Issue #759): закрытый список кодов без значений, адресов и текстов (решение 110). Пишется
 # в site_traffic_state.error после основного кода через двоеточие («bad_response:totals_less»), вкладка и API видят
@@ -92,9 +97,9 @@ NOT_AI = frozenset({"ad", "internal"})  # рекламный переход с �
 
 # Версионированный список доменов нейросетей (docs/AI-VISIBILITY.md, раздел 4; основа: список ai_referrers движка
 # кейса Лиды без kagi.com (это прежде всего поисковая система) плюс giga.chat, grok.com, chat.mistral.ai). Домен
-# совпадает сам или поддоменом. Меняя список, менять и AI_DOMAINS_VERSION: дни, собранные по прежнему списку, не
-# пересчитываются, версия видна в ответе и в сводке.
-AI_DOMAINS_VERSION = "2026-12-16"
+# совпадает сам или поддоменом. Меняя список или правило разбора источника, менять и AI_DOMAINS_VERSION: дни прежней
+# версии перечитываются из истории Метрики одним полным сбором (plan), версия видна в ответе и в сводке.
+AI_DOMAINS_VERSION = "2026-12-28"
 AI_DOMAINS = {
     "chatgpt.com": "chatgpt", "chat.openai.com": "chatgpt",
     "perplexity.ai": "perplexity",
@@ -117,8 +122,9 @@ AI_LABELS = {
 NOTES = (
     "Источник визита определяет Метрика по последнему переходу: у каждого визита один источник, заявка учтена один "
     "раз. Визиты и заявки без роботов.",
-    "Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек. Переход без "
-    "ссылающегося сайта Метрика считает прямым заходом. Алиса в поиске Яндекса входит в поиск Яндекса.",
+    "Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек, или есть метка "
+    "нейросети в ссылке. Остальные переходы без ссылающегося сайта сюда не входят, обычно это прямые заходы. Алиса "
+    "в поиске Яндекса входит в поиск Яндекса.",
     "Заявки здесь посчитаны без роботов, поэтому их сумма может быть меньше числа заявок в «Здоровье сайта».",
     "Заявка это достижение отмеченной цели: если одно обращение засчитали две отмеченные цели, это две заявки. «Один "
     "раз» значит, что заявка относится к одному источнику визита.",
@@ -187,6 +193,16 @@ def search_engine(host: str | None) -> str:
     return "search_other"
 
 
+def engine_bucket(name: str | None) -> str | None:
+    """Группа по поисковой системе Метрики (id или имя, регистр не важен). None: Метрика систему не назвала."""
+    if not name:
+        return None
+    name = name.lower()
+    if "yandex" in name or "яндекс" in name:
+        return "search_yandex"
+    return "search_google" if "google" in name else "search_other"
+
+
 def classify(source_id: str | None, referer: str | None) -> tuple[str, str, str | None]:
     """(группа, система ИИ или пустая строка, признак для служебных счетчиков: unknown_source, unknown_engine, ai_ad,
     None). unknown_engine только у перехода из поиска без ссылающегося домена (Bing, Mail.ru и другие узнаваемые
@@ -224,8 +240,9 @@ def _int(value) -> int:
 
 def _read(api, token: str, counter: int, dims: list, metrics: list, first: date, last: date, days: dict,
           check) -> tuple[list, list | None]:
-    """Все страницы одного отчета с группировками dims (referer, date, source по DIMENSIONS или date, source по
-    BASE_DIMENSIONS). Возвращает (строки (день, источник, ссылающаяся страница или None, значения), итог отчета).
+    """Все страницы одного отчета с группировками dims: date, source (BASE_DIMENSIONS) или первой еще признак визита:
+    ссылающаяся страница, поисковая система, метка (DIMENSIONS, ENGINE_DIMENSIONS, UTM_DIMENSIONS). Возвращает (строки
+    (день, источник, признак или None, значения), итог отчета).
     Выборка, непонятный день и число отклоняются как SourceError; сверка суммы строк с итогом на вызывающем."""
     rows, totals, seen = [], None, set()
     offset, page = 1, 0
@@ -241,9 +258,9 @@ def _read(api, token: str, counter: int, dims: list, metrics: list, first: date,
         if page == 1:
             totals = got["totals"]
         for r in got["rows"]:
-            if dims == DIMENSIONS:
-                referer, when, source = r["dims"]  # порядок как в DIMENSIONS
-                ref = referer["name"] or referer["id"]
+            if len(dims) == 3:
+                first_dim, when, source = r["dims"]  # порядок как в DIMENSIONS
+                ref = first_dim["name"] or first_dim["id"]
             else:
                 when, source = r["dims"]
                 ref = None
@@ -269,6 +286,96 @@ def _read(api, token: str, counter: int, dims: list, metrics: list, first: date,
     return rows, totals
 
 
+def _extra(api, token: str, counter: int, dims: list, metrics: list, first: date, last: date, days: dict, check,
+           base: dict) -> list | None:
+    """Строки уточняющего отчета или None, если принять его нельзя: Метрика отказала в самом запросе (bad_response),
+    ответ непонятен или по какому-то дню и источнику визитов либо заявок больше, чем в основе base. Без него разбор
+    идет прежним правилом, числа не теряются. Временный и общий отказ (лимит, вход, связь) поднимается: прежние дни
+    остаются до следующего сбора."""
+    try:
+        rows, _ = _read(api, token, counter, dims, metrics, first, last, days, check)
+    except SourceError:
+        return None
+    except ApiError as e:
+        if e.code != "bad_response":
+            raise
+        return None
+    sums: dict = defaultdict(lambda: [0] * len(metrics))
+    for day, source, _, values in rows:
+        for i, v in enumerate(values):
+            sums[(day, source)][i] += v
+    if any(v > base.get(key, [0] * len(metrics))[i] for key, got in sums.items() for i, v in enumerate(got)):
+        return None
+    return rows
+
+
+def _split_engines(engines: list, pages: list, base: dict, blank, width: int) -> tuple[dict, dict, bool]:
+    """Разложить переходы из поиска без ссылающейся страницы (blank по дням) по системам, названным Метрикой: система
+    дня по Метрике минус строки с узнаваемой страницей. Чего в отчете нет против основы (строк без системы Метрика может
+    не отдать, как и без страницы), то без системы. Возвращает ({день: {группа: числа}}, {день: визиты, у которых
+    систему не назвала и Метрика}, все ли дни сошлись). День не сошелся (система по странице и по Метрике разная): его
+    нет в ответе, переходы остаются в «других»."""
+    by_day: dict = defaultdict(lambda: defaultdict(lambda: [0] * width))
+    nameless: dict = defaultdict(int)
+    for day, source, name, values in engines:
+        if source != "organic":
+            continue
+        bucket = engine_bucket(name)
+        if bucket is None:
+            nameless[day] += values[0]
+        cell = by_day[day][bucket or "search_other"]
+        for i, v in enumerate(values):
+            cell[i] += v
+    for day in blank:
+        other, total = by_day[day]["search_other"], base[(day, "organic")]
+        short = [t - sum(cell[i] for cell in by_day[day].values()) for i, t in enumerate(total)]
+        nameless[day] += short[0]
+        other[:] = [v + s for v, s in zip(other, short, strict=True)]
+    for day, source, ref, values in pages:
+        if source != "organic" or referer_host(ref) is None:
+            continue
+        bucket = classify(source, ref)[0]  # нейросеть в поиске (alice.yandex.ru): вычитается из «других»
+        cell = by_day[day][bucket if bucket != "ai" else "search_other"]
+        for i, v in enumerate(values):
+            cell[i] -= v
+    out, unnamed, whole = {}, {}, True
+    for day in blank:
+        got = by_day[day]
+        if any(v < 0 for cell in got.values() for v in cell):
+            whole = False
+            continue
+        out[day] = got
+        unnamed[day] = min(nameless[day], got["search_other"][0])
+    return out, unnamed, whole
+
+
+def _utm_ai(marked: list, pages: list, blank: dict, width: int) -> dict:
+    """{(день, источник, система ИИ): числа}: визиты с меткой нейросети в ссылке, которых нет среди переходов с ее
+    страницы. Берутся только из визитов без ссылающейся страницы (blank): переход с другого сайта по ссылке, где метка
+    осталась, это не ответ нейросети. Переходы из поиска, реклама и внутренние остаются в своих группах."""
+    need: dict = defaultdict(lambda: [0] * width)
+    for day, source, name, values in marked:
+        system = ai_system((name or "").strip().lower())
+        if system is None or source in NOT_AI or source == "organic":
+            continue
+        for i, v in enumerate(values):
+            need[(day, source, system)][i] += v
+    for day, source, ref, values in pages:
+        key = (day, source, ai_system(referer_host(ref)))
+        if key in need:
+            need[key] = [n - v for n, v in zip(need[key], values, strict=True)]
+    left = {key: list(v) for key, v in blank.items()}
+    out = {}
+    for (day, source, system), want in sorted(need.items(), key=str):
+        have = left.get((day, source), [0] * width)
+        take = [max(0, min(w, h)) for w, h in zip(want, have, strict=True)]
+        if take[0] == 0:
+            continue
+        left[(day, source)] = [h - t for h, t in zip(have, take, strict=True)]
+        out[(day, source, system)] = take
+    return out
+
+
 def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), budget=None) -> dict:
     """Дни first..last по группам. Возвращает {"days": {день: {(группа, система): [визиты, заявки]}}, "leads": есть ли
     заявки, "unknown_sources", "unknown_engines"}. lead_ids: цели-заявки, по которым сборщик уже посчитал итог (все
@@ -287,8 +394,15 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
     "rest" и "rest_big" (печатаются счетчиками rest_<источник> и rest_big_<источник> в `token-health-run`):
     rest_<источник> горит у клиента, у которого остаток вообще есть (у `referral` по живым данным всегда), поэтому
     потерю строки нейросети в `referral` он не показывает; rest_big_<источник> горит, когда остаток не меньше половины
-    визитов источника за окно. Занижение нейросетей в `referral` меньше этого порога не обнаруживается совсем. Дубль
-    строки отчета (граница страниц) это сбой duplicate_row."""
+    визитов источника за окно. Дубль строки отчета (граница страниц) это сбой duplicate_row.
+
+    Визиты без ссылающейся страницы уточняют еще два отчета (Issue #793; живой сбор 28.12.2026: у трех клиентов без
+    страницы больше половины переходов из поиска, и они уходили в «другие системы»): система поиска по Метрике
+    (_split_engines) и метка ссылки (_utm_ai). Каждый отчет запрашивается, только если такие визиты есть, и принимается,
+    только если сходится с основой; иначе остается прежнее правило. Сигналы идут в тот же список "rest":
+    rest_engines_rejected и rest_utm_rejected (отчет не принят), rest_engines_mismatch (система не сошлась хотя бы за
+    день), rest_utm_found (метка нашла переходы из нейросетей, которых не видно по странице). rest_organic горит только
+    по переходам, у которых систему не назвала и Метрика."""
     check = budget.check if budget is not None else (lambda: None)
     ids = lead_goals.normalize(list(lead_ids)) or []
     metrics = ["ym:s:visits"] + ["ym:s:goal%dreaches" % i for i in ids]
@@ -313,38 +427,80 @@ def fetch(api, token: str, counter: int, first: date, last: date, lead_ids=(), b
         rows.append((day, source, ref, values))
     if any(v < 0 for rest in left.values() for v in rest):
         raise SourceError("referer_exceeds")  # со страницей визитов больше, чем всего: отчеты не согласуются
-    rest_sources, rest_visits, base_visits = set(), defaultdict(int), defaultdict(int)
+    rest_visits, base_visits = defaultdict(int), defaultdict(int)
     for day, source, _, values in base:
         base_visits[source if source in TRAFFIC_SOURCES else "unknown"] += values[0]
-    for (day, source), rest in left.items():
-        if any(rest):
-            rows.append((day, source, None, rest))
-            name = source if source in TRAFFIC_SOURCES else "unknown"
-            rest_sources.add(name)
-            rest_visits[name] += rest[0]
+    lost = {key: rest for key, rest in left.items() if any(rest)}
+    rows += [(day, source, None, rest) for (day, source), rest in lost.items()]
+    blank: dict = defaultdict(lambda: [0] * len(metrics))  # визиты без страницы: остаток и строки без адреса
+    for day, source, ref, values in rows:
+        if referer_host(ref) is None:
+            for i, v in enumerate(values):
+                blank[(day, source)][i] += v
+    whole = {(day, source): values for day, source, _, values in base}
+    signals: set[str] = set()
+    engines: dict = {}
+    unnamed: dict = {}
+    utm: dict = {}
+    search = {day: v for (day, source), v in blank.items() if source == "organic" and any(v)}
+    if search:
+        named = _extra(api, token, counter, ENGINE_DIMENSIONS, metrics, first, last, days, check, whole)
+        if named is None:
+            signals.add("engines_rejected")
+        else:
+            engines, unnamed, matched = _split_engines(named, pages, whole, search, len(metrics))
+            if not matched:
+                signals.add("engines_mismatch")
+    if any(v[0] for (_, source), v in blank.items() if source != "organic" and source not in NOT_AI):
+        marked = _extra(api, token, counter, UTM_DIMENSIONS, metrics, first, last, days, check, whole)
+        if marked is None:
+            signals.add("utm_rejected")
+        else:
+            utm = _utm_ai(marked, pages, blank, len(metrics))
+            if utm:
+                signals.add("utm_found")
+    for (day, source), rest in lost.items():
+        n = min(rest[0], unnamed[day]) if source == "organic" and day in unnamed else rest[0]
+        if n or not (source == "organic" and day in unnamed):
+            rest_visits[source if source in TRAFFIC_SOURCES else "unknown"] += n
     # остаток не меньше половины визитов источника за окно: «без страницы» стало правилом, а не исключением
     rest_big = sorted(s for s, n in rest_visits.items() if n * 2 >= base_visits[s] > 0)
-    for day, source, ref, values in rows:
-        bucket, system, flag = classify(source, ref)
-        if flag:
-            unknown[flag] += 1
+
+    def put(day, bucket, system, values):
         cell = days[day][(bucket, system)]
         cell[0] += values[0]
         cell[1] += sum(values[1:])
+
+    for day, source, ref, values in rows:
+        if source == "organic" and day in engines and referer_host(ref) is None:
+            continue  # систему назвала Метрика: ниже
+        bucket, system, flag = classify(source, ref)
+        if flag:
+            unknown[flag] += 1
+        put(day, bucket, system, values)
+    for day, cells in engines.items():
+        unknown["unknown_engine"] += 1 if unnamed[day] else 0
+        for bucket, values in cells.items():
+            put(day, bucket, "", values)
+    for (day, source, system), values in utm.items():
+        put(day, "ai", system, values)
+        put(day, classify(source, None)[0], "", [-v for v in values])  # из прежней группы того же источника
     return {"days": days, "leads": bool(ids), "unknown_sources": unknown["unknown_source"],
-            "unknown_engines": unknown["unknown_engine"], "ai_ads": unknown["ai_ad"], "rest": sorted(rest_sources),
-            "rest_big": rest_big}
+            "unknown_engines": unknown["unknown_engine"], "ai_ads": unknown["ai_ad"],
+            "rest": sorted(set(rest_visits) | signals), "rest_big": rest_big}
 
 
 def plan(db: Session, client_id, subject: str, last: date, fp: int | None) -> date:
     """Первый день сбора: обычно REFRESH_DAYS до last, но BACKFILL_DAYS, если в этом диапазоне есть несобранные дни
-    нынешнего счетчика или дни, посчитанные по другому набору целей (заявки другого набора не показываются)."""
+    нынешнего счетчика, дни, посчитанные по другому набору целей (заявки другого набора не показываются), или сбор шел
+    по прежней версии правил разбора (AI_DOMAINS_VERSION)."""
     first = last - timedelta(days=BACKFILL_DAYS - 1)
     stored = db.execute(select(SiteTrafficDay.day, SiteTrafficDay.leads_set).where(
         SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == subject, SiteTrafficDay.bucket == "total",
         SiteTrafficDay.day >= first, SiteTrafficDay.day <= last)).all()
     complete = len(stored) == BACKFILL_DAYS and all(s == fp for _, s in stored)
-    return last - timedelta(days=REFRESH_DAYS - 1) if complete else first
+    version = db.scalar(select(SiteTrafficState.domains_version).where(SiteTrafficState.client_id == client_id))
+    return last - timedelta(days=REFRESH_DAYS - 1) if complete and version == AI_DOMAINS_VERSION else first
 
 
 def save(db: Session, client_id, subject: str, first: date, last: date, got: dict, fp: int | None,

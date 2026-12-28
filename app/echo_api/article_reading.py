@@ -94,7 +94,7 @@ GLOBAL = frozenset({"rate_limited", "quota_exceeded", "token_rejected"})  # об
 CORE = ("ym:s:publisherviews", "ym:s:publisherViewsFullScroll", "ym:s:publisherViewsFullRead")
 TIME = ("ym:s:publisherviews", "ym:s:sumPublisherArticleInvolvedTimeSeconds")
 RECIRC = ("ym:s:publisherviews", "ym:s:publisherusers", "ym:s:publisherArticleUsersRecircled")
-PROBLEM = frozenset({"not_collected", "error", "no_rows", "inconsistent", "markup_changed"})
+PROBLEM = frozenset({"not_collected", "error", "no_rows", "inconsistent", "markup_changed", "shared_address"})
 
 
 class NotFound(LookupError):
@@ -285,11 +285,7 @@ def fetch_week(api, token: str, counter: int, pages: list, first: date, last: da
     по всем материалам сайтов, "pages": {публикация: {...}}, "time_state", "recirc_state", "foreign"}. Сбой основного
     отчета это ошибка недели; сбой группы дает только ее состояние (числа группы нет). Общий отказ (токен, лимит)
     поднимается."""
-    keys = {}
-    for pid, url, _ in pages:
-        key = ac.url_key(url)
-        if key is not None:
-            keys.setdefault(key, pid)
+    keys = ac.by_key(pages)
     found = {h for h in (ya.host_of(u) for _, u, _ in pages) if h and ya.METRIKA_READING_HOST_RE.fullmatch(h)}
     # фильтр «адрес содержит имя» у example.ru уже отдает и blog.example.ru: имя, покрытое другим, отдельно не читаем
     hosts = sorted(h for h in found if not any(h.endswith("." + o) for o in found))
@@ -600,20 +596,23 @@ def failed(counts: Counter) -> bool:
 
 # ---------- ответ кабинета ----------
 
-def _state(row, page, counter: str) -> str:
-    """Состояние недели для статьи: ok, not_in_report (в отчете недели статьи нет), no_rows (отчет недели без единой
-    строки), not_collected, error, inconsistent (R > S или S > V), markup_changed (неделя выката разметки)."""
+def _state(row, page, counter: str, shared: bool = False) -> str:
+    """Состояние недели для статьи: ok, not_in_report (в отчете недели статьи нет), shared_address (адрес у другой
+    публикации, числа недели у нее), no_rows (отчет недели без единой строки), not_collected, error, inconsistent (R > S
+    или S > V), markup_changed (неделя выката разметки)."""
     if row is None or row.fetched_at is None or row.subject != counter:
         return "error" if row is not None and row.status == "error" and row.subject == counter else "not_collected"
     if page is not None:
         if page.markup == "mixed":
             return "markup_changed"
         return "ok" if 0 <= page.full_read <= page.full_scroll <= page.views else "inconsistent"
-    return "no_rows" if row.rows_total == 0 else "not_in_report"
+    if row.rows_total == 0:
+        return "no_rows"
+    return "shared_address" if shared else "not_in_report"
 
 
-def _week_item(week: date, published: date, row, page, counter: str, hosted: bool) -> dict:
-    state = _state(row, page, counter)
+def _week_item(week: date, published: date, row, page, counter: str, hosted: bool, shared: bool = False) -> dict:
+    state = _state(row, page, counter, shared)
     live = row is not None and row.fetched_at is not None and row.subject == counter
     item = {"week_start": week.isoformat(), "week_end": (week + timedelta(days=6)).isoformat(), "state": state,
             "first_week": published > week, "markup": page.markup if page is not None else markup_of(hosted, week),
@@ -705,17 +704,18 @@ def _body(items: list, rows: dict, weeks: list, gate: str | None) -> dict:
         body["reason"] = "error"
     elif any(i["state"] == "no_rows" for i in items):
         body["reason"] = "no_rows"
-    elif any(i["state"] in ("inconsistent", "markup_changed") for i in items):
+    elif any(i["state"] in ("inconsistent", "markup_changed", "shared_address") for i in items):
         body["reason"] = items[-1]["state"]
     else:
         body["reason"] = "not_collected_yet"
     return body
 
 
-def goals(db: Session, client_id, pid, published: date, site: Site | None) -> dict:
+def goals(db: Session, client_id, pid, published: date, site: Site | None, pages_all: list) -> dict:
     """Входы из поиска и заявки через статью (#604): визиты людей из поиска, начавшиеся на странице этой статьи, и
     достижения выбранных клиентом целей в них, по периодам снимков article_window. Это не чтение статьи и не заявки,
-    принятые бизнесом. Нет снимка = «нет данных»; статья в полном снимке без строки = ноль визитов."""
+    принятые бизнесом. Нет снимка = «нет данных»; статья в полном снимке без строки = ноль визитов, но не статья, чей
+    адрес занят другой публикацией (shared_address): ее визиты посчитаны у той. pages_all: все вышедшие статьи."""
     lead_ids = lead_goals.chosen(site) if site is not None else []
     leads_set = lead_goals.fingerprint(lead_ids) if lead_ids else None
     wins = {r.period: r for r in db.scalars(select(ArticleWindow).where(
@@ -734,6 +734,8 @@ def goals(db: Session, client_id, pid, published: date, site: Site | None) -> di
                          "fetched_at": row.fetched_at.isoformat()})
             if published > row.day_to:
                 item["reason"] = "not_yet_published"
+            elif ac.shares_address(pages_all, pid, row.day_to):
+                item["reason"] = "shared_address"
             else:
                 page = pages.get(period)
                 item.update(status="ok", reason=None, visits=page.visits if page is not None else 0)
@@ -769,13 +771,16 @@ def card(db: Session, client_id, publication_id, weeks: int = HISTORY_WEEKS, tod
     if published is None or not pub.url:
         body["reason"] = "not_published"
         return body
-    body["goals"] = goals(db, client_id, pub.id, published, site)
+    everything = article_results.site_pages(db, client_id, limit=None)
+    # снимки вклада считают только MAX_PAGES новых статей (article_contribution)
+    body["goals"] = goals(db, client_id, pub.id, published, site, everything[:article_results.MAX_PAGES])
     gate = _gate(site, conns.get(db, client_id))
     counter = str(site.metrika_counter_id or "") if site is not None else ""
     wks = _weeks_for(published, today, weeks)
     rows, pages = _load(db, client_id, wks, [pub.id])
     hosted = ya.host_of(pub.url) in hosted_hosts(db, client_id)
-    items = [_week_item(w, published, rows.get(w), pages.get((w, pub.id)), counter, hosted) for w in wks]
+    items = [_week_item(w, published, rows.get(w), pages.get((w, pub.id)), counter, hosted,
+                        ac.shares_address(everything, pub.id, w + timedelta(days=6))) for w in wks]
     body.update(_body(items, rows, wks, gate))
     body["weeks"] = items
     return body
@@ -817,11 +822,14 @@ def listing(db: Session, client_id, weeks: int = 4, today: date | None = None) -
     titles = dict(db.execute(select(Publication.id, Article.title).join(Article, Article.id == Publication.article_id)
                              .where(Publication.client_id == client_id,
                                     Publication.id.in_([pid for pid, _, _ in pages_list]))).all()) if pages_list else {}
+    everything = article_results.site_pages(db, client_id, limit=None)
+    twins = {pid for pid, _, _ in everything} - set(ac.by_key(everything).values())
     out = []
     for pid, url, published in pages_list:
         mine = [w for w in wks if w >= week_monday(published)]
         hosted = ya.host_of(url) in hosted_set
-        items = [_week_item(w, published, rows.get(w), pages.get((w, pid)), counter, hosted) for w in mine]
+        items = [_week_item(w, published, rows.get(w), pages.get((w, pid)), counter, hosted,
+                            pid in twins and ac.shares_address(everything, pid, w + timedelta(days=6))) for w in mine]
         part = _body(items, rows, mine, gate)
         win = part["window"]
         out.append({"publication_id": str(pid), "title": titles.get(pid), "url": url,

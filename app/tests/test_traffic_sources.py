@@ -1,6 +1,7 @@
 """Визиты и заявки по источнику визита (Issue #613, B14.17): классификация, отчет Метрики с группировками, сбор по
 дням, вкладка «Источники и заявки». Яндекс не вызывается: поддельная Метрика World из test_metrika_collect."""
 import logging
+import random
 from collections import Counter
 from datetime import date, timedelta
 from urllib.parse import parse_qs, urlsplit
@@ -200,9 +201,11 @@ def test_first_collect_backfills_days_and_report_splits_sources_once(db, gw, wor
     assert collect(gw, world, cid) == "ok"
     calls = table_calls(world)
     last = last_day()
-    # два отчета за один сбор: основа по дню и источнику, затем со ссылающейся страницей (Issue #759)
-    assert [c[2]["dimensions"] for c in calls] == ["ym:s:date,ym:s:lastTrafficSource",
-                                                   "ym:s:referer,ym:s:date,ym:s:lastTrafficSource"]
+    # основа по дню и источнику, затем со ссылающейся страницей (Issue #759), затем уточнение визитов без страницы:
+    # поисковая система и метка ссылки (Issue #793)
+    assert [c[2]["dimensions"] for c in calls] == ["ym:s:date,ym:s:lastTrafficSource"] + [
+        "%s,ym:s:date,ym:s:lastTrafficSource" % d for d in ("ym:s:referer", "ym:s:lastSearchEngineRoot",
+                                                            "ym:s:lastUTMSource")]
     for c in calls:
         assert c[2]["date2"] == last.isoformat()
         assert c[2]["date1"] == (last - timedelta(days=ts.BACKFILL_DAYS - 1)).isoformat()
@@ -471,8 +474,161 @@ def test_both_reports_are_sorted_by_their_dimensions(db, gw, world):
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: DAY_ROWS))
     assert collect(gw, world, cid) == "ok"
-    assert [c[2]["sort"] for c in table_calls(world)] == ["ym:s:date,ym:s:lastTrafficSource",
-                                                          "ym:s:referer,ym:s:date,ym:s:lastTrafficSource"]
+    assert [c[2]["sort"] for c in table_calls(world)] == [
+        "ym:s:date,ym:s:lastTrafficSource", "ym:s:referer,ym:s:date,ym:s:lastTrafficSource",
+        "ym:s:lastSearchEngineRoot,ym:s:date,ym:s:lastTrafficSource",
+        "ym:s:lastUTMSource,ym:s:date,ym:s:lastTrafficSource"]
+
+
+# ---- визиты без ссылающейся страницы: система поиска по Метрике и метка ссылки (Issue #793) -----------------------
+
+
+SILENT = [  # как у клиентов 28.12.2026: у большей части визитов страницы, с которой пришли, нет
+    ("organic", "https://yandex.ru/", 2, {1: 1}),
+    ("organic", None, 6, {1: 2}),
+    ("organic", "https://go.mail.ru/", 1, {}),
+    ("referral", "https://chatgpt.com/", 1, {}),
+    ("referral", None, 4, {1: 1}),
+    ("direct", None, 5, {}),
+    ("ad", None, 3, {}),
+]
+
+
+def silent(db, gw, world, engine=None, utm=None, rows=SILENT, drop="always"):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(ts.BACKFILL_DAYS, lambda d: rows), drop_undefined=drop,
+              engine=engine, utm=utm)
+    notes = Counter()
+    assert metrika_collect.collect_client(session_factory(), gw, world.api(), cid, notes=notes) == "ok"
+    return cid, notes
+
+
+def by_group(body):
+    return {r["key"]: (r["visits"] / 28, r["leads"] / 28) for r in body["rows"] if r["visits"]}
+
+
+@pytest.mark.parametrize("names", [("yandex", "google"), ("Яндекс", "Google")])
+@pytest.mark.parametrize("drop", ["always", False])
+def test_search_visits_without_page_go_to_the_engine_named_by_metrika(db, gw, world, names, drop):
+    def engine(row):
+        return {"https://yandex.ru/": names[0], "https://go.mail.ru/": "mail"}.get(row[2]) or (
+            names[1] if row[1] == "organic" else None)
+
+    cid, notes = silent(db, gw, world, engine=engine, drop=drop)
+    got = by_group(report(db, cid))
+    assert got["search_yandex"] == (2, 1) and got["search_google"] == (6, 2) and got["search_other"] == (1, 0)
+    assert not [k for k in notes if "organic" in k or "engines" in k]
+    assert db.get(SiteTrafficState, cid).unknown_engines == 0
+    assert got["links"] == (4, 1) and got["ai"] == (1, 0) and got["direct"] == (5, 0) and got["ads"] == (3, 0)
+
+
+def test_part_of_search_visits_nobody_named_stays_other_and_is_counted(db, gw, world):
+    rows = [*SILENT, ("organic", "", 3, {1: 1})]
+    cid, notes = silent(db, gw, world, rows=rows, engine=lambda r: "yandex" if r[1] == "organic" and r[2] != ""
+                        and r[2] != "https://go.mail.ru/" else None)
+    got = by_group(report(db, cid))
+    assert got["search_yandex"] == (8, 3) and got["search_other"] == (4, 1)  # mail.ru и три без системы
+    assert db.get(SiteTrafficState, cid).unknown_engines > 0
+    assert notes["rest_organic"] == 1 and notes["rest_big_organic"] == 0 and notes["rest_engines_mismatch"] == 0
+
+
+def test_engine_report_that_contradicts_pages_keeps_the_old_rule(db, gw, world):
+    """По страницам Яндекса больше, чем по отчету систем: отчетам вместе не верим, переходы остаются в «других»."""
+    cid, notes = silent(db, gw, world, engine=lambda r: "google" if r[1] == "organic" else None)
+    got = by_group(report(db, cid))
+    assert got["search_yandex"] == (2, 1) and got["search_other"] == (7, 2) and "search_google" not in got
+    assert notes["rest_engines_mismatch"] == 1 and notes["rest_organic"] == 1 and notes["rest_big_organic"] == 1
+
+
+def test_label_of_an_ai_service_moves_only_visits_without_page(db, gw, world):
+    marks = {("referral", None): "chatgpt.com", ("referral", "https://chatgpt.com/"): "chatgpt.com",
+             ("direct", None): "newsletter", ("ad", None): "chatgpt.com"}
+    cid, notes = silent(db, gw, world, utm=lambda r: marks.get((r[1], r[2])))
+    body = report(db, cid)
+    got = by_group(body)
+    assert got["ai"] == (5, 1) and "links" not in got  # один со страницы ChatGPT, четыре по метке, без задвоения
+    assert {x["key"]: x["visits"] for x in body["ai"]}["chatgpt"] == 5 * 28
+    assert got["direct"] == (5, 0) and got["ads"] == (3, 0)  # чужая метка и реклама остаются на месте
+    assert notes["rest_utm_found"] == 1
+    assert sum(v for v, _ in got.values()) == 22 and body["total"]["visits"] == 22 * 28
+
+
+def test_label_left_in_a_link_on_another_site_is_not_ai(db, gw, world):
+    rows = [("referral", "https://forum.example/", 4, {1: 1}), ("direct", None, 1, {})]
+    cid, notes = silent(db, gw, world, rows=rows, utm=lambda r: "chatgpt.com" if r[1] == "referral" else None)
+    got = by_group(report(db, cid))
+    assert got == {"links": (4, 1), "direct": (1, 0)} and notes["rest_utm_found"] == 0
+
+
+def test_two_ai_labels_share_visits_without_page_once(db, gw, world):
+    rows = [("direct", None, 3, {}), ("direct", "", 2, {}), ("direct", " ", 1, {})]
+    marks = {None: "chatgpt.com", "": "PERPLEXITY.ai", " ": None}
+    cid, _ = silent(db, gw, world, rows=rows, utm=lambda r: marks[r[2]])
+    body = report(db, cid)
+    assert {x["key"]: x["visits"] for x in body["ai"] if x["visits"]} == {"chatgpt": 84, "perplexity": 56}
+    assert by_group(body) == {"ai": (5, 0), "direct": (1, 0)}
+
+
+@pytest.mark.parametrize("kind,signal", [("lastSearchEngineRoot", "rest_engines_rejected"),
+                                         ("lastUTMSource", "rest_utm_rejected")])
+@pytest.mark.parametrize("fault", ["refused", "more", "sampled"])
+def test_refused_extra_report_does_not_lose_the_numbers(db, gw, world, kind, signal, fault):
+    real = world.request
+
+    def request(method, url, headers, body=None):
+        status, got = real(method, url, headers, body)
+        if kind in url:
+            if fault == "refused":
+                return 400, {}
+            if fault == "sampled":
+                got["sampled"] = True
+            else:
+                got["data"][0]["metrics"][0] += 100
+        return status, got
+
+    world.request = request
+    cid, notes = silent(db, gw, world, drop=False)
+    assert notes[signal] == 1
+    got = by_group(report(db, cid))
+    assert got["search_other"] == (7, 2) and got["links"] == (4, 1) and got["ai"] == (1, 0)
+
+
+@pytest.mark.parametrize("kind", ["lastSearchEngineRoot", "lastUTMSource"])
+def test_temporary_failure_of_extra_report_keeps_previous_days(db, gw, world, kind):
+    cid, _ = silent(db, gw, world)
+    before = report(db, cid)["rows"]
+    real = world.request
+
+    def request(method, url, headers, body=None):
+        if kind in url:
+            raise ApiError("unavailable")
+        return real(method, url, headers, body)
+
+    world.request = request
+    assert collect(gw, world, cid) == "sources_yandex_unavailable"
+    db.expire_all()
+    assert db.get(SiteTrafficState, cid).status == "error" and report(db, cid)["rows"] == before
+
+
+def test_extra_reports_are_not_asked_without_silent_visits(db, gw, world):
+    cid = make_client(db, picked=[1])
+    world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: [
+        ("organic", "https://yandex.ru/", 2, {}), ("internal", None, 1, {}), ("ad", None, 1, {})]))
+    assert collect(gw, world, cid) == "ok"
+    assert len(table_calls(world)) == 2
+
+
+def test_new_rules_version_rereads_history_once(db, gw, world):
+    cid, _ = silent(db, gw, world)
+    db.get(SiteTrafficState, cid).domains_version = "2026-12-16"
+    db.commit()
+    world.calls.clear()
+    assert collect(gw, world, cid) == "ok"
+    first = last_day() - timedelta(days=ts.BACKFILL_DAYS - 1)
+    assert {c[2]["date1"] for c in table_calls(world)} == {first.isoformat()}
+    world.calls.clear()
+    assert collect(gw, world, cid) == "ok"
+    assert {c[2]["date1"] for c in table_calls(world)} == {(last_day() - timedelta(days=6)).isoformat()}
 
 
 def test_sources_with_rest_are_counted_without_values(db, gw, world):
@@ -984,3 +1140,40 @@ def test_zero_visit_window_still_refreshes_sources_with_their_own_reason(old_vis
         body = report(db, cid, days)
         assert (body["status"], body["reason"]) == (status, reason)
         assert body["fetched_at"] is not None
+
+
+def test_random_reports_never_lose_or_invent_visits():
+    """Случайные отчеты: сумма групп за день равна основе, отрицательных чисел нет, группы вне поиска, ссылок, прямых и
+    нейросетей уточняющие отчеты не трогают."""
+    rnd = random.Random(793)
+    first, last = date(2026, 12, 1), date(2026, 12, 3)
+    refs = [None, "https://yandex.ru/", "https://google.com/", "https://go.mail.ru/", "https://chatgpt.com/",
+            "https://alice.yandex.ru/", "https://site.example/"]
+    for _ in range(300):
+        rows = [(first + timedelta(days=rnd.randrange(3)), rnd.choice(["organic", "referral", "direct", "ad", "email"]),
+                 rnd.choice(refs), rnd.randrange(1, 9), rnd.randrange(3),
+                 rnd.choice(["yandex", "google", "mail", None]),
+                 rnd.choice(["chatgpt.com", "perplexity.ai", "vk", None]))
+                for _ in range(rnd.randrange(1, 25))]
+        lost = rnd.random() < 0.5
+
+        class Api:
+            def metrika_table(self, token, counter, dims, metrics, d1, d2, **kw):
+                place = {"ym:s:referer": 2, "ym:s:lastSearchEngineRoot": 5, "ym:s:lastUTMSource": 6}.get(dims[0])
+                sums = Counter()
+                for r in rows:  # noqa: B023
+                    key = (r[0].isoformat(), r[1]) if place is None else (r[place], r[0].isoformat(), r[1])
+                    if place is None or key[0] is not None or not lost:  # noqa: B023
+                        sums[(key, 0)] += r[3]
+                        sums[(key, 1)] += r[4]
+                keys = {k for k, _ in sums}
+                return {"rows": [{"dims": [{"id": v, "name": v} for v in k], "values": [sums[(k, 0)], sums[(k, 1)]]}
+                                 for k in keys], "total_rows": len(keys), "sampled": False,
+                        "totals": [sum(r[3] for r in rows), sum(r[4] for r in rows)]}  # noqa: B023
+
+        got = ts.fetch(Api(), "T", 1, first, last, [7])
+        for day, cells in got["days"].items():
+            assert all(v >= 0 and lv >= 0 for v, lv in cells.values()), (day, dict(cells))
+            for i in (0, 1):
+                assert sum(c[i] for c in cells.values()) == sum(r[3 + i] for r in rows if r[0] == day)
+            assert cells[("ads", "")][0] == sum(r[3] for r in rows if r[0] == day and r[1] == "ad")

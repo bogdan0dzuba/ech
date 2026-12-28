@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
-from test_article_results import published
+from test_article_results import published as published_at
 from test_metrika_collect import make_client
 from test_notify_report import text_of, tick
 from test_strategy import build as build_strategy
@@ -57,6 +57,11 @@ BEFORE, AFTER = rv.windows(END)
 DAY = timedelta(days=1)
 
 
+def published(db, cid, slug, day):  # noqa: F811
+    """Статья на сайте клиента: адрес входит в выбранный сайт Search Console (GSC), иначе чисел Google о ней нет."""
+    return published_at(db, cid, slug, day, url="https://site1.example.ru/%s/" % slug)
+
+
 def pick_goals(db, cid):  # noqa: F811
     site = db.scalar(select(Site).where(Site.client_id == cid))
     lead_goals.save(site, [7])
@@ -76,8 +81,8 @@ def put_days(db, cid, source, first, last, site, pages=None, leads_set=None, ski
             continue
         seen = article_contribution.pages_in(known, day)
         db.add(ArticleDay(client_id=cid, source=source, day=day, subject=subject, status="ok", attempted_at=NOW,
-                          fetched_at=NOW,
-                          pages_fp=article_contribution.fingerprint(seen), articles=len(seen), leads_set=leads_set,
+                          fetched_at=NOW, pages_fp=article_contribution.fingerprint(seen, source),
+                          articles=len(seen), leads_set=leads_set,
                           **{"site_" + n: v for n, v in zip(names, site, strict=True)}))
         db.flush()
         for pid, values in (pages or {}).items():

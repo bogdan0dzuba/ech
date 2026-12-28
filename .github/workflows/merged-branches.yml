@@ -1,0 +1,36 @@
+name: Уборка влитых веток
+
+# Раз в сутки удаляет ветки PR, слитых в main больше двух суток назад (правила: scripts/merged_branches.py,
+# docs/COORDINATION.md, раздел 2а). Поручение владельца 28.12.2026. Облачным сессиям GitHub удалять ветки не дает (403).
+# Секретов и сервера не трогает; main защищен от удаления правилом репозитория и в отбор не попадает.
+on:
+  schedule:
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: merged-branches
+  cancel-in-progress: false
+
+jobs:
+  clean:
+    name: Удаление влитых веток
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Удалить ветки
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config credential.helper '!gh auth git-credential'
+          python3 -I scripts/merged_branches.py --delete

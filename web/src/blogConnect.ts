@@ -190,7 +190,7 @@ export const viaWordpress = (pc: PublishConnection | null): boolean => pc?.kind 
 export function wordpressWaitsView(pc: PublishConnection): StatusView {
   const limits = autoLimits(pc);
   const host = pc.blog_host ? decodeHost(pc.blog_host) : "на поддомене";
-  return { tone: "warn", title: "Доступ к сайту не подключен", text: [limits.length ? `Место для статей сейчас: блог ${host}.` : `Сейчас статьи выходят в блоге ${host}.`, ...limits, "Чтобы новые статьи выходили на самом сайте, подключите WordPress."].join(" ") };
+  return { tone: "warn", title: "WordPress не подключен", text: [limits.length ? `Место для статей сейчас: блог ${host}.` : `Сейчас статьи выходят в блоге ${host}.`, ...limits, "Чтобы новые статьи выходили на самом сайте, подключите WordPress."].join(" ") };
 }
 
 /** Статьи выходят сами: канал рабочий и ничто из autoLimits не мешает. */

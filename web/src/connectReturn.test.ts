@@ -102,7 +102,7 @@ describe("плашка после подключения: выбор проси�
   });
 
   it("Google в мастере: короткая строка; отказ остается отказом", () => {
-    expect(googleReturnText(me({}, [g]), "wizard")).toEqual({ ok: true, text: "Google подключен." });
+    expect(googleReturnText(me({}, [g]), "wizard")).toEqual({ ok: true, text: "Доступ к Google выдан. Осталось выбрать сайт Search Console ниже." });
     const bad = googleReturnText(me({}, [{ ...g, status: "revoked" }]), "wizard");
     expect(bad.ok).toBe(false);
   });

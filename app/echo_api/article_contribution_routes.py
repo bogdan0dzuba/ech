@@ -44,6 +44,7 @@ def get_article_visits(period: str = "28", cur: Current = Depends(current), db: 
         if complete
         else {}
     )
+    shared = article_contribution.shared_addresses(pages, last)  # type: ignore[arg-type]  # у 28 и 90 дней всегда дата
     return {
         "period": period,
         "from": first.isoformat(),
@@ -55,7 +56,8 @@ def get_article_visits(period: str = "28", cur: Current = Depends(current), db: 
                 "article_id": str(identities[pid]),
                 "url": url,
                 "published_on": day.isoformat(),
-                "visits": sums.get(pid, 0) if complete and day <= first else None,
+                # адрес занят другой статьей: ее визиты не ноль и не часть окна у прежней (Issue #928)
+                "visits": sums.get(pid, 0) if complete and day <= first and pid not in shared else None,
             }
             for pid, url, day in pages if pid in identities
         ],

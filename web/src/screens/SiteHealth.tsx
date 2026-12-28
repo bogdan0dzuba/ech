@@ -85,6 +85,18 @@ const troubleFirst = (list: HealthSource[]) => [...list.filter(needsLook), ...li
 
 /** Источники, которые ждут подключения, одной карточкой вместо одинакового блока на каждый (Issue #569). */
 function SetupCard({ sources, id, title }: { sources: HealthSource[]; id: string; title: string }) {
+  // Без адреса сайта перечень источников и причин ничего не добавляет: одно действие (Issue #907).
+  if (sources.some((s) => s.reason === "site_missing")) {
+    return (
+      <section className="card stack" aria-labelledby={id} data-group="setup">
+        <h2 id={id}>{title}</h2>
+        <p className="small">Сначала укажите сайт.</p>
+        <div>
+          <Link className="btn sm" to="/connect?step=site">Указать сайт</Link>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="card stack" aria-labelledby={id} data-group="setup">
       <div className="panel-title" style={{ marginBottom: 0 }}>

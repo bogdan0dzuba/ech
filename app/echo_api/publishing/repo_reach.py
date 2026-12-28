@@ -22,7 +22,7 @@ from .github_repo import GitHubClient, _slug_ok
 from .page_file import PageFileError
 from .page_file import read as read_header
 from .repo_detect import MAX_TREE, DetectError, _get, _text
-from .repo_format import NEIGHBORS, RepoFormat
+from .repo_format import NEIGHBORS, RepoFormat, too_heavy
 
 SETTLED = timedelta(days=3)  # свежее изменение сайт мог еще не собрать
 SAMPLES = 5
@@ -229,6 +229,8 @@ def _html(body: str) -> str:
     """Старые статьи владелец писал сам: в них может быть Markdown, даже если свои статьи мы кладем в HTML."""
     if re.search(r"<p[\s>]", body):
         return body
+    if too_heavy(body):  # чужой файл: разбор занял бы минуты и сотни мегабайт, сравниваем заголовок и описание
+        return ""
     try:
         return mdrender.render_markdown(body)
     except Exception:  # noqa: BLE001 - чужой файл: не разобрался, сравниваем заголовок и описание

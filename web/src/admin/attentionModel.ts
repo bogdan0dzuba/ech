@@ -17,7 +17,7 @@ export const CHANNEL_LABEL: Record<AttentionChannel, string> = {
 export const PUBLICATION_STATUS: Record<AdminAttentionPublication["status"], { label: string; tone: "warn" | "crit" }> = {
   unknown: { label: "Неясно, вышла ли", tone: "warn" },
   failed: { label: "Не вышла", tone: "crit" },
-  awaiting: { label: "Ждет слияния PR", tone: "warn" },
+  awaiting: { label: "Ждет слияния изменения на сайте", tone: "warn" },
 };
 
 /** Тильда ведет `awaiting` без PR: строка ждет открытия публичной страницы (решение 813), причина кодом `tilda_page_*`. */
@@ -40,7 +40,74 @@ export const BLOG_PAGE_REASON: Record<string, string> = {
   blog_target_gone: "блог выключен, не подтвержден или сменил имя: страница не выйдет, решите судьбу статьи",
 };
 
-/** Метка и причина строки: у строк Тильды и блога на поддомене не «Ждет слияния PR», а ожидание страницы. */
+/** Коды причин публикатора (app/echo_api/publishing/publisher.py) словами (Issue #905). Свободный текст ошибки показываем как есть. */
+export const REASON_TEXT: Record<string, string> = {
+  stale_publishing: "запуск публикации оборвался: неизвестно, вышла ли статья",
+  published_without_url: "площадка ответила успехом, но не дала адрес записи",
+  published_without_awaiting: "неясно, создан ли запрос на изменение сайта",
+  article_page_not_ok: "страница статьи на сайте пока не открывается",
+  article_page_not_ok_24_checks: "страница статьи на сайте не открылась за 24 проверки",
+  media_unresolved: "не подобрались картинки статьи",
+  awaiting_merge: "запрос на изменение сайта клиента ждет слияния",
+  awaiting_no_access_7d: "7 дней нет доступа к репозиторию сайта, проверить слияние нечем",
+  auto_merge_failed: "автоматическое слияние не удалось",
+  pr_closed_unmerged: "запрос на изменение сайта закрыт без слияния",
+  pr_open_7d: "запрос на изменение сайта клиента ждет слияния 7 дней",
+  pr_open_14d: "запрос на изменение сайта клиента не слит за 14 дней",
+  pr_files_foreign: "изменение на сайте слито, и в нем кроме статьи есть другие файлы: проверьте, что слито",
+  pr_files_foreign_7d: "изменение на сайте слито, и в нем кроме статьи есть другие файлы: за 7 дней никто не решил, слежение остановлено, проверьте, что слито",
+  merged_held_48h: "изменение слито с правкой владельца сайта, блог 48 часов не выпускает файл: решите в «Ждет решения» (файлы блога)",
+  merged_held_rejected: "изменение слито с правкой владельца сайта, ее не выпустили: статьи на сайте нет, решите судьбу публикации",
+  merged_not_live_48h: "изменение слито, но страница не открылась за 48 часов",
+  merged_not_live_7d: "изменение слито, но страница не открылась за 7 дней",
+  restore_awaiting: "после восстановления из копии: запрос на изменение ждет слияния",
+  restore_found: "после восстановления из копии: статья найдена на площадке",
+  awaiting_no_access: "нет доступа к репозиторию сайта, проверить слияние пока нечем",
+  merged_held: "изменение слито, статья придержана",
+  merged_waiting_live: "изменение слито, ждем, пока страница откроется",
+  target_changed_since_attempt: "после прошлой попытки сменилось место публикации: где статья, надо проверить самим",
+  not_found_again_after_auto_retry: "статьи нет на площадке и после автоматического повтора",
+  reconcile_bad_outcome: "сверка с площадкой вернула непонятный ответ",
+  // отметка человека (publishing/content.py)
+  "human:published": "отмечено человеком: вышла",
+  "human:not_published": "отмечено человеком: не вышла",
+  "human:failed": "отмечено человеком: не выйдет",
+  "human:retry": "человек запустил повтор",
+  "human:manual": "клиент ставит статью сам",
+  "human:manual_released": "ручная публикация отменена",
+  "human:manual_taken": "статью забрали на ручную публикацию",
+};
+
+/** Приставки причин публикатора «что_не_вышло: подробности». */
+const REASON_PREFIX: Record<string, string> = {
+  reconcile_failing: "сверить с площадкой не удается",
+  reconcile_first: "сверка перед повтором",
+  reconcile_first_failing: "сверка перед повтором не удалась",
+  restore_reconcile: "сверка после восстановления из копии",
+  restore_window: "после восстановления из копии",
+  follow_failing: "проверить запрос на изменение сайта не удается",
+  ambiguous: "на площадке нашлось несколько похожих записей",
+};
+/** Имена классов ошибок площадки (publishing/base.py): человеку они ничего не говорят. */
+const ERROR_CLASS = /\b(?:PublishError|NotSent|NotSentFree|Rejected|Unknown|UnknownNeedsHuman|AccessProblem|ReconcileError|ReconcileTooEarly)(?::\s*|$)/g;
+
+/** Незнакомый код и голое имя ошибки строкой не показываем: они остаются в подсказке. */
+export function reasonText(reason: string): string {
+  const text = reason.replace(ERROR_CLASS, "").trim();
+  const known = REASON_TEXT[text];
+  if (known) return known;
+  const [, head, rest] = /^([a-z]+(?:_[a-z]+)*):\s*(.*)$/.exec(text) ?? [];
+  const prefix = head ? REASON_PREFIX[head] : undefined;
+  if (prefix) return rest ? `${prefix}: ${reasonText(rest)}` : prefix;
+  // коды со строчными буквами и имена ошибок вида ReadTimeout, KeyError
+  if (!text || /^(?:[a-z0-9_]+|(?:[A-Z][a-z0-9]*){2,}|[A-Z][A-Za-z]*(?:Error|Exception))$/.test(text)) return "причина не расшифрована";
+  return text.replace(/^telegram: /, "Telegram: ");
+}
+
+/** Причины, при которых изменение на сайте уже слито (publisher.py): «ждет слияния» про них было бы неправдой. */
+const MERGED_WAIT = new Set(["pr_files_foreign", "merged_not_live_48h", "merged_held", "merged_held_48h", "merged_waiting_live"]);
+
+/** Метка и причина строки: у строк Тильды и блога на поддомене не ожидание слияния, а ожидание страницы. */
 export function publicationStatusView(p: Pick<AdminAttentionPublication, "status" | "reason">): { label: string; tone: "warn" | "crit"; reason: string } {
   if (isTildaWait(p)) {
     const reason = TILDA_PAGE_REASON[p.reason] ?? p.reason;
@@ -48,7 +115,8 @@ export function publicationStatusView(p: Pick<AdminAttentionPublication, "status
   }
   const blog = p.status === "awaiting" ? BLOG_PAGE_REASON[p.reason] : undefined;
   if (blog) return { label: "Ждет страницы блога", tone: "warn", reason: blog };
-  return { ...PUBLICATION_STATUS[p.status], reason: p.reason };
+  if (p.status === "awaiting" && MERGED_WAIT.has(p.reason)) return { label: "Изменение слито, ждет проверки", tone: "warn", reason: reasonText(p.reason) };
+  return { ...PUBLICATION_STATUS[p.status], reason: p.reason && reasonText(p.reason) };
 }
 
 export const ARTICLE_STATUS: Record<AdminAttentionArticle["status"], { label: string; tone: "warn" | "crit" }> = {

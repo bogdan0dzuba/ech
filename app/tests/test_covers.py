@@ -1,6 +1,7 @@
 """Обложка поста, которую рисует сервер (publishing/covers.py, Issue #1771)."""
 import io
 import json
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -78,3 +79,11 @@ def test_longest_allowed_value_fits_the_column():
                                              ("Кому верить?", False), ("Куда ушли деньги?", False)])
 def test_bait(text, found):
     assert bool(covers.bait(text)) is found
+
+
+def test_site_draws_with_the_same_objects_and_font():
+    """Картинки статей echo-ai.tech рисует сборка сайта по копии (site/lib/cover.mjs): копия обязана совпадать."""
+    copy = Path(__file__).resolve().parents[2] / "site" / "covers"
+    assert sorted(p.name for p in copy.iterdir()) == sorted(p.name for p in covers.ASSETS.iterdir())
+    for path in covers.ASSETS.iterdir():
+        assert (copy / path.name).read_bytes() == path.read_bytes(), path.name

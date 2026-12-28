@@ -45,6 +45,7 @@ export const READING_REASON: Record<string, string> = {
   error: "Сбор чтения не удался, мы повторим. Это не ноль.",
   inconsistent: "Числа Метрики по этой статье не сходятся между собой (дочитавших больше, чем долиставших, или долиставших больше, чем просмотров), поэтому долей не показываем.",
   markup_changed: "На этой неделе мы меняли разметку статей, числа до и после изменения не сравниваем. Данные появятся с ближайшей полной недели.",
+  shared_address: "Этот адрес занимает другая наша статья: чтение страницы показано у нее. Это не ноль.",
 };
 
 const MARKUP: Record<ReadingMarkup, string> = {
@@ -84,7 +85,11 @@ const WEEK_NOTE: Record<string, string> = {
   error: "Сбор недели не удался",
   inconsistent: "Числа недели не сходятся между собой, долей нет",
   markup_changed: "Неделя смены разметки: числа не сравниваем",
+  shared_address: "Адрес занимает другая наша статья: числа недели показаны у нее",
 };
+
+/** Недели без сбоя: про «Метрика не показала статью» есть своя строка, про другую разметку тоже (other-series). */
+const WHOLE = new Set<ReadingWeek["state"]>(["ok", "not_in_report"]);
 
 const rangeText = (from: string, to: string) => `${fmtDate(from)} \u2013 ${fmtDate(to)}`;
 
@@ -137,9 +142,9 @@ function Body({ r }: { r: ArticleReading }) {
           Еще {plural(win.other_series.reduce((n, o) => n + o.weeks, 0), "неделя", "недели", "недель")} с данными относятся к другой разметке или часовому поясу. Мы их не складываем с этими числами, они только в таблице по неделям.
         </p>
       )}
-      {!win.complete && win.series && (
+      {win.series && r.weeks.some((w) => !WHOLE.has(w.state)) && (
         <p className="small muted" data-note="incomplete">
-          Часть недель не собрана, с ошибкой или с другой разметкой: итоги выше только по неделям с данными, подробности в таблице.
+          За часть недель чисел нет: итоги выше только по неделям с данными, причина у каждой недели в таблице.
         </p>
       )}
       {!win.series && r.weeks.some((w) => w.state === "not_in_report") && (
@@ -256,7 +261,7 @@ function Goals({ r }: { r: ArticleReading }) {
                     </td>
                   </>
                 ) : (
-                  <td colSpan={2} className="muted small">нет данных</td>
+                  <td colSpan={2} className="muted small">{p?.reason === "shared_address" ? "адрес занимает другая статья, числа у нее" : "нет данных"}</td>
                 )}
               </tr>
             ))}

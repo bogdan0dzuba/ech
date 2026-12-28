@@ -193,18 +193,21 @@ def _next_plan(db: Session, client_id) -> strategy_next.Step:
 
 def _searches(db: Session, client_id, have: dict, counts: Counter, step: str) -> dict:
     """{файл: текст} по запросам Вебмастера; step: pending или withdrawal. Сбой не останавливает ни бриф, страницы и
-    план, ни других клиентов: в журнале только тип ошибки."""
+    план, ни других клиентов: в журнале только тип ошибки. Не собрали новый файл: прежний все равно проверяется на
+    отзыв."""
     files = {}
     for module, code in SEARCHES:
-        try:
-            with db.begin_nested():
-                text = getattr(module, step)(db, client_id, have.get(module.NAME))
-        except Exception as exc:  # noqa: BLE001 - см. выше
-            log.warning("запросы Вебмастера не подготовлены (%s, %s)", module.NAME, type(exc).__name__)
-            counts[code] += 1
-            continue
-        if text is not None:
-            files[module.NAME] = text
+        for name in dict.fromkeys((step, "withdrawal")):
+            try:
+                with db.begin_nested():
+                    text = getattr(module, name)(db, client_id, have.get(module.NAME))
+            except Exception as exc:  # noqa: BLE001 - см. выше
+                log.warning("запросы Вебмастера не подготовлены (%s, %s)", module.NAME, type(exc).__name__)
+                counts[code] += 1
+                continue
+            if text is not None:
+                files[module.NAME] = text
+            break
     return files
 
 
@@ -352,6 +355,13 @@ def build(db: Session, manifest: dict) -> dict:
             counts["items"] += 1
             for name in files:
                 counts["file_" + name.split(".")[0].replace("-", "_")] += 1
+    # Клиента в базе уже нет, а отзыв до папки не доехал.
+    gone = set(manifest) - set(db.scalars(select(Client.slug).where(Client.slug.in_(manifest))))
+    for slug in sorted(gone):
+        if manifest[slug].get(phrases_export.NAME, phrases_export.EMPTY) != phrases_export.EMPTY:
+            items.append({"slug": slug, "files": {phrases_export.NAME: phrases_export.WITHDRAWN}})
+            counts["items"] += 1
+            counts["file_topic_phrases"] += 1
     return {"schema": SCHEMA, "items": items, "counts": dict(sorted(counts.items()))}
 
 

@@ -52,9 +52,9 @@ function Candidates({ c, period }: { c: WebmasterCandidates; period: string }) {
 }
 
 function sentText(sent: AdminWebmasterQueries["sent"]): string {
-  if (!sent) return "Автору тем пока ничего не передано.";
-  if (sent.count > 0) return `Передано автору тем ${sent.masked ? "общих фраз" : "запросов"}: ${sent.count}, ${fmtDate(sent.at)}.`;
-  return `Автору тем сейчас ничего не передано (решено ${fmtDate(sent.at)}): нет доступа к запросам или подходящих фраз меньше трех. Темы пишутся по анкете и страницам сайта.`;
+  if (!sent) return "Автору тем пока ничего не подготовлено.";
+  if (sent.count > 0) return `Подготовлено автору тем ${sent.masked ? "общих фраз" : "запросов"}: ${sent.count}, ${fmtDate(sent.at)}.`;
+  return `Автору тем сейчас ничего не передается (решено ${fmtDate(sent.at)}): нет доступа к запросам или подходящих фраз меньше трех. Темы пишутся по анкете и страницам сайта.`;
 }
 
 /** Популярные запросы Яндекс Вебмастера клиента (Issue #679): только просмотр сотрудником на экране «Набор тем».

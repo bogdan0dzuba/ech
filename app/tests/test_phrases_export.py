@@ -198,6 +198,57 @@ def test_file_without_our_record_or_brief_is_taken_back(outside, db):
     assert given(db, line) == pe.WITHDRAWN
 
 
+def rename(db, cid, name):
+    db.get(Client, cid).name = name
+    db.flush()
+    brief = db.get(Brief, cid)
+    brief.approved_sha = brief_mod.public_state(db, cid, brief)["full_sha"]
+    db.commit()
+
+
+@pytest.mark.parametrize("then", ["hold", "brief", "pages", "stale"])
+def test_lost_replacement_is_not_forgotten(outside, db, then):
+    """Клиента переименовали, новый список не доехал, а потом собрать его стало нельзя: прежний все равно забирается."""
+    put(db, outside, host=SHOP, rows=rows(*COMMON, "замер"))
+    have = manifest_of(item_of(run(db)))
+    rename(db, outside, "Откосы")
+    assert "откосы" not in given(db, have)
+    if then == "stale":
+        put(db, outside, host=SHOP, fetched=now() - timedelta(days=8))
+    else:
+        block(db, outside, then)
+    assert [given(db, have) for _ in range(2)] == [pe.WITHDRAWN] * 2
+
+
+def test_broken_mask_still_takes_back(outside, db, monkeypatch):
+    have = manifest_of(item_of(run(db)))
+    monkeypatch.setattr(qe, "masked", lambda *_: 1 / 0)
+    monkeypatch.setattr(qe, "REFRESH", timedelta(0))
+    out = run(db, have)
+    assert out["counts"]["phrases_error"] == 1 and item_of(out) is None  # имя и правила прежние
+    rename(db, outside, "Откосы")
+    assert given(db, have) == pe.WITHDRAWN
+
+
+def test_folder_without_a_client_is_emptied(outside, db):
+    line = "ushel\t%s\t%s\n"
+    out = run(db, line % (pe.NAME, "a" * 64))
+    assert item_of(out, "ushel")["files"] == {pe.NAME: pe.WITHDRAWN} and out["counts"]["file_topic_phrases"] == 2
+    assert item_of(run(db, line % (pe.NAME, pe.EMPTY)), "ushel") is None
+    assert item_of(run(db, line % ("site-pages.tsv", "a" * 64)), "ushel") is None
+
+
+def test_erased_journal_is_not_an_error(outside, full, db):
+    boss, cid = full
+    have = manifest_of(item_of(run(db)))
+    db.execute(update(PlatformAuditLog).where(PlatformAuditLog.object_id == str(cid)).values(detail={}))
+    db.commit()
+    r = boss.get("/api/admin/clients/%s/webmaster-queries" % cid)
+    assert r.status_code == 200 and r.json()["sent"] is None
+    block(db, outside, "hold")
+    assert given(db, have) == pe.WITHDRAWN
+
+
 def test_record_of_other_client_is_not_ours(outside, db):
     run(db)
     other = second(db, "https://chuzhoi.example")
@@ -293,10 +344,10 @@ def test_team_sees_how_many_phrases_left(outside, full, db):  # noqa: F811
     boss, cid = full
     url = "/api/admin/clients/%s/webmaster-queries" % cid
     assert boss.get(url).json()["sent"] is None
-    run(db)
+    have = manifest_of(item_of(run(db)))
     sent = boss.get(url).json()["sent"]
     assert (sent["count"], sent["masked"]) == (3, True) and sent["at"]
     put(db, outside, host=OWN)
-    run(db)
+    assert set(item_of(run(db, have))["files"]) == {pe.NAME, qe.NAME}
     sent = boss.get(url).json()["sent"]
     assert (sent["count"], sent["masked"]) == (2, False)

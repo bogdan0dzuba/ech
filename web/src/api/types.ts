@@ -5623,7 +5623,7 @@ export interface AdminWebmasterQueries {
   enabled: boolean;
   rows: WebmasterQueryRow[];
   candidates: WebmasterCandidates;
-  /** Сколько фраз ушло автору тем в последний раз. masked: общие фразы без данных клиента, иначе запросы нашего сайта с числами. */
+  /** Сколько фраз подготовлено автору тем в последний раз. masked: общие фразы без данных клиента, иначе запросы нашего сайта с числами. */
   sent: { count: number; at: string; masked: boolean } | null;
 }
 

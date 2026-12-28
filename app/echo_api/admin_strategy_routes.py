@@ -80,7 +80,7 @@ def topics_get(client_id: str, admin: Admin = Depends(require_clients), db: Sess
 def webmaster_queries_get(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     """Популярные запросы Яндекс Вебмастера клиента (Issue #679) на экране «Набор тем»: только просмотр сотрудником.
     Выгрузки файлом нет: наружу запросы выводит только queries_export, у внешних клиентов через маску
-    phrases_export. sent: сколько фраз ушло автору тем в последний раз."""
+    phrases_export. sent: сколько фраз подготовлено автору тем в последний раз."""
     cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)

@@ -349,15 +349,15 @@ def test_a5_admin_cannot_reset_self_via_team(owner, gw, db):
     assert r.status_code == 403
 
 
-def test_a5_reset_needs_fresh_code_of_super(owner, gw, db, monkeypatch):
-    secret, _ = enroll(owner)
+def test_a5_reset_needs_code_of_super_once_per_session(owner, gw, db):
+    enroll(owner)
     staff = staff_user(gw, db)
     enroll(staff)
     staff_id = db.scalar(text("SELECT id FROM app_user WHERE yandex_login = 'olga'"))
     second = new_session(gw)  # сессия суперадмина без кода
     assert second.post("/api/admin/admins/%s/totp/reset" % staff_id, headers=H).json() == {"error": "totp_required"}
     age(db, 11, "mfa_at", user_id=db.scalar(text("SELECT id FROM app_user WHERE yandex_login = 'ivan'")))
-    assert owner.post("/api/admin/admins/%s/totp/reset" % staff_id, headers=H).json() == {"error": "reauth_required"}
+    assert owner.post("/api/admin/admins/%s/totp/reset" % staff_id, headers=H).status_code == 200  # код в сессии введен
 
 
 def test_a5_session_check_reads_db_each_request(owner, gw, db):

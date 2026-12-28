@@ -4,11 +4,9 @@ import { ApiRequestError, type AdminInviteMailStatus, type SignupMode } from "..
 export const TEAM_REAUTH_TEXT = "Подтвердите вход кодом из приложения.";
 /** Короткая подсказка рядом с кнопкой действия: плашка повторного входа стоит вверху страницы и может быть вне экрана. */
 export const TEAM_REAUTH_NEAR_TEXT = "Ничего не изменено: сервер просит подтвердить вход. Подтвердите вход в плашке вверху страницы и повторите.";
-/** То же для опасных действий: им нужен вход или код не старше 10 минут. */
-export const TEAM_STRICT_NEAR_TEXT = "Ничего не изменено: для этого действия вход или ввод кода должен быть не старше 10 минут. Подтвердите вход в плашке вверху страницы и повторите.";
-export const TEAM_REAUTH_HINT = "Сброс приложения админа, разделы с деньгами и ключами (в том числе включение входа такому админу) и режим «Открыта всем» требуют входа или кода не старше 10 минут.";
+export const TEAM_REAUTH_HINT = "После этого повторите действие.";
 /** Админ без приложения для кодов: подтвердить можно только новым входом, страница и введенное сохраняются. */
-export const TEAM_OFF_REAUTH = "Для сброса приложения, разделов с деньгами, включения входа такому админу и режима «Открыта всем» нужен вход не старше 10 минут. Войдите заново: вы вернетесь на эту страницу, введенный логин сохранится.";
+export const TEAM_OFF_REAUTH = "Сервер просит подтвердить вход. Войдите заново: вы вернетесь на эту страницу, введенный логин сохранится.";
 
 export const EMPTY_LOGIN_TEXT = "Введите логин Яндекса или e-mail.";
 
@@ -77,14 +75,6 @@ export const setLevel = (current: string[], level: Level | undefined, catalog: C
   level ? ordered([...level.sections, ...current.filter((k) => k === SILENT)], catalog) : current;
 export const setFinance = (current: string[], key: string, catalog: Catalog) =>
   ordered([...current.filter((k) => !FINANCE_KEYS.includes(k)), ...(key ? [key] : [])], catalog);
-
-/** Действия «Команды», которым нужен вход не старше 10 минут: новый раздел сверх умолчаний и режим «open». */
-export const isStrictRights = (catalog: Catalog, before: string[], after: string[]) =>
-  after.some((k) => !before.includes(k) && catalog.some((c) => c.key === k && !c.default_for_admin));
-/** Включить вход админу с уже выданным разделом сверх умолчаний: вход не старше 10 минут (отключение хранит разделы). */
-export const isStrictEnable = (catalog: { key: string; default_for_admin: boolean }[], sections: string[], disabled: boolean) =>
-  disabled && sections.some((k) => catalog.some((c) => c.key === k && !c.default_for_admin));
-export const isStrictMode = (mode: string) => mode === "open";
 
 /** Нормализует сервер, интерфейс только обрезает пробелы. */
 export const cleanLogin = (v: string) => v.trim();

@@ -6,7 +6,6 @@
 """
 import os
 import uuid
-from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictStr
@@ -20,15 +19,11 @@ from echo_api import support as support_mod
 from echo_api.auth_routes import SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.models import AppUser, PlatformSecret, now
+from echo_api.models import AppUser, PlatformSecret
 from echo_api.notify import bot as notify_bot
 from echo_api.notify import team as notify_team
 
 ADMIN_ROLES = ("admin", "super_admin")
-# Повторного входа ради обычных изменений в админке нет (решение 1312): они доступны, пока действует
-# сессия. Десять минут после входа или кода остались у действий, которые снимают чужую защиту или открывают доступ
-# к деньгам, ключам и регистрации: сброс приложения админа и другие строгие действия «Команды» (require_strict).
-STRICT_LOGIN = timedelta(minutes=10)
 
 
 class Admin:
@@ -67,15 +62,10 @@ def admin_any_mode(request: Request, response: Response, db: Session, settings: 
     return Admin(user, sess)
 
 
-def fresh_until(sess, window: timedelta | None = None):
-    """До какого времени доступны изменения: без window до конца сессии, со STRICT_LOGIN десять минут. У админа с
-    подключенным приложением строгий отсчет идет от последнего ввода кода TOTP в этой сессии (Issue #64), без
-    приложения (решение 93) от входа. Для людей с подключенным приложением вне админки: mfa.fresh_until."""
-    if window is None:
-        return svc._aware(sess.expires_at)
-    base = sess.mfa_at if sess.mfa_at is not None else sess.created_at
-    until = svc._aware(base) + window
-    return until if until > now() else None
+def fresh_until(sess):
+    """До какого времени доступны изменения в админке: до конца сессии. Повторного входа или кода через 10 минут нет
+    ни у одного действия (docs/ADMIN.md, раздел 2б). Свои способы входа и приложение для кодов: mfa.fresh_until."""
+    return svc._aware(sess.expires_at)
 
 
 def require_super(admin: Admin = Depends(require_admin)) -> Admin:
@@ -109,13 +99,6 @@ require_ai_keys = require_section("ai_keys")
 def require_super_fresh(admin: Admin = Depends(require_super)) -> Admin:
     """Изменения суперадмина: в течение всей сессии, повторный вход не нужен. Окно задает только fresh_until."""
     if fresh_until(admin.session) is None:
-        raise HTTPException(403, "reauth_required")
-    return admin
-
-
-def require_strict(admin: Admin = Depends(require_super)) -> Admin:
-    """Снятие чужой защиты и открытие доступа: вход или код не старше 10 минут (STRICT_LOGIN)."""
-    if fresh_until(admin.session, STRICT_LOGIN) is None:
         raise HTTPException(403, "reauth_required")
     return admin
 

@@ -4228,7 +4228,6 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         invites: state.invites.map((i) => ({ ...i })),
         catalog: SECTION_CATALOG.map((x) => ({ ...x })),
         fresh_until: teamFreshUntil(),
-        strict_fresh_until: freshUntil(),
       };
     },
     async grantAdmin(raw: string): Promise<AdminGrantResult> {
@@ -4345,7 +4344,6 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         plans: state.scenario === "admin" ? [{ id: "plan-start", title: "Старт", articles_per_month: 4, term_months: 3, price_minor: 1_230_000 }] : [],
         ttl_days: 14,
         fresh_until: teamFreshUntil(),
-        strict_fresh_until: freshUntil(),
         signup_closed: false,
       };
     },
@@ -5259,7 +5257,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSignup(): Promise<SignupSettings> {
       needSuper();
       await delay(150);
-      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: teamFreshUntil(), strict_fresh_until: freshUntil() };
+      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: teamFreshUntil() };
     },
     async setSignupMode(mode: SignupMode): Promise<SignupSettings> {
       needFresh();
@@ -5267,7 +5265,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (mode !== "closed" && mode !== "allowlist" && mode !== "open") throw new ApiRequestError("invalid_mode", 400);
       state.signup = { ...state.signup, mode, mode_source: "interface" };
       save();
-      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: teamFreshUntil(), strict_fresh_until: freshUntil() };
+      return { ...state.signup, allowlist: state.signup.allowlist.map((x) => ({ ...x })), fresh_until: teamFreshUntil() };
     },
     async addSignupLogin(raw: string): Promise<SignupAllowItem> {
       needFresh();

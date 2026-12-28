@@ -160,7 +160,6 @@ def list_invites(limit: int = Query(200, ge=1, le=500), admin: Admin = Depends(r
     return {"items": _views(db, ci.listing(db, limit), can_plan), "can_set_plan": can_plan, "plans": plans,
             "paid_only": enforcing(), "prepared": ci.prepared_clients(db) if can_plan and enforcing() else [],
             "ttl_days": ci.TTL.days, "fresh_until": _iso(fresh_until(admin.session)),
-            "strict_fresh_until": _iso(fresh_until(admin.session)),
             "signup_closed": ci.closed_for(db, admin.user, settings)}
 
 

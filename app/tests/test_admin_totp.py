@@ -350,22 +350,13 @@ def test_regenerate_recovery_needs_fresh_code(owner, db):
     assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
 
 
-# ---- повторный ввод для опасных действий ----------------------------------------------------------------------------
+# ---- код раз в сессию, правила 10 минут в админке нет -------------------------------------------------------------
 
-def test_dangerous_actions_need_code_within_ten_minutes(owner, db, monkeypatch):
-    """Свежесть считается от ввода кода, а не от входа: свежий вход без кода не дает окна, а повторный ввод
-    кода через час его открывает."""
-    secret, _ = enroll(owner)
-    assert owner.put("/api/admin/signup", json={"mode": "allowlist"}, headers=H).status_code == 200
+def test_admin_actions_do_not_ask_code_again(owner, db):
+    enroll(owner)
     age(db, 11, "mfa_at")
-    r = owner.put("/api/admin/signup", json={"mode": "open"}, headers=H)  # «открыта всем»: строгое действие
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert owner.get("/api/admin/signup").json()["strict_fresh_until"] is None
-    assert owner.get("/api/admin/signup").json()["fresh_until"] is not None  # обычные изменения: вся сессия
-    assert owner.put("/api/admin/signup", json={"mode": "closed"}, headers=H).status_code == 200
-    later(monkeypatch, 30)
-    assert owner.post("/api/account/totp/verify", json={"code": code_now(secret)}, headers=H).status_code == 200
     assert owner.put("/api/admin/signup", json={"mode": "open"}, headers=H).status_code == 200
+    assert owner.get("/api/admin/signup").json()["mode"] == "open"
 
 
 def test_fresh_login_without_code_opens_nothing(owner, gw):
@@ -448,9 +439,9 @@ def test_super_admin_resets_admin_totp(owner, gw, db):
     me = db.scalar(text("SELECT id FROM app_user WHERE yandex_login = 'ivan'"))
     r = owner.post("/api/admin/admins/%s/totp/reset" % me, headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "cannot_change_self"})
-    age(db, 11, "mfa_at")
-    r = owner.post("/api/admin/admins/%s/totp/reset" % staff_id, headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    enroll(new_session(gw, "3003", "olga"))
+    age(db, 11, "mfa_at")  # давний код сбросу не мешает
+    assert owner.post("/api/admin/admins/%s/totp/reset" % staff_id, headers=H).status_code == 200
 
 
 def test_admin_cannot_reset_anyone(owner, gw, db):
@@ -518,7 +509,7 @@ def test_reset_super_command_matches_service_unit():
 
 def test_admin_without_app_enters_without_code(owner, gw, db):
     """Админ и суперадмин без подключенного приложения входят обычным способом: без экрана подключения и без кода,
-    админка, свой кабинет и режим поддержки открыты. Свежесть опасных действий считается от входа (решение 48)."""
+    админка, свой кабинет и режим поддержки открыты. Давность входа изменениям не мешает."""
     petr = client_user(gw, "4004", "petr")
     cid = petr.get("/api/me").json()["client"]["id"]
     staff = staff_user(gw, db)  # до смены режима регистрации ниже
@@ -535,10 +526,8 @@ def test_admin_without_app_enters_without_code(owner, gw, db):
     assert staff.get("/api/admin/ai-keys").status_code == 200
     state = owner.get("/api/account/totp").json()
     assert state["enrolled"] is False and state["setup_allowed"] is True and state["fresh_until"] is not None
-    # подтверждение критических действий сохраняется: через 10 минут после входа нужен новый вход
     age(db, 11)
-    r = owner.put("/api/admin/signup", json={"mode": "open"}, headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
+    assert owner.put("/api/admin/signup", json={"mode": "open"}, headers=H).status_code == 200
     assert owner.get("/api/account/totp").json()["setup_allowed"] is False  # подключить можно только после входа
     assert not db.scalar(select(UserTotp.user_id))  # чужие настройки и секреты не создаются
 

@@ -589,7 +589,7 @@ describe("свежий вход", () => {
     const totpVerify = vi.fn().mockResolvedValue({ method: "totp", fresh_until: FUTURE(), recovery_left: 10 });
     await show(makeApi({ totpVerify }, null));
     expect(screen.getByText("Подтвердите вход кодом из приложения.")).toBeTruthy();
-    expect(screen.getByText(/требуют входа или кода не старше 10 минут/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/10 минут/);
     await userEvent.type(screen.getByLabelText("Код из приложения"), "123456");
     await userEvent.click(screen.getByRole("button", { name: "Подтвердить" }));
     await waitFor(() => expect(screen.queryByText("Подтвердите вход кодом из приложения.")).toBeNull());
@@ -719,7 +719,7 @@ describe("отключение входа админа", () => {
 });
 
 
-// Приемка PR 482 и решение 112: строгие действия 10 минут, текст у кнопки слышит программа чтения,
+// Приемка PR 482 и решение 112: текст у кнопки слышит программа чтения,
 // к плашке прокручивает на каждый отказ, повторный вход возвращает на страницу с введенным логином.
 describe("отказ по повторному входу (решение 112)", () => {
   const scroll = vi.fn();
@@ -768,42 +768,22 @@ describe("отказ по повторному входу (решение 112)",
     await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/Ничего не изменено/));
   });
 
-  it("опасное действие: текст про 10 минут, обычное: просьба подтвердить вход", async () => {
-    const api = makeApi();
+  it("права с деньгами, «Открыта всем», сброс приложения: про 10 минут ни слова", async () => {
     const denied = new ApiRequestError("reauth_required", 403);
+    const api = makeApi({ resetAdminTotp: vi.fn().mockRejectedValue(denied) });
     api.setSignupMode.mockRejectedValue(denied);
     api.setAdminSections.mockRejectedValue(denied);
     await show(api);
     await userEvent.click(screen.getByRole("radio", { name: "Открыта всем" }));
-    await screen.findByText(/для этого действия вход или ввод кода должен быть не старше 10 минут/);
-    await userEvent.click(screen.getByRole("radio", { name: "Закрыта" }));
     await screen.findByText(/сервер просит подтвердить вход/);
     const row = within(screen.getByRole("group", { name: "Доступы: anna.sidorova" }));
     await userEvent.selectOptions(row.getByRole("combobox", { name: "Финансы компании" }), "ДДС и финансы");
     await save("anna.sidorova");
-    await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/не старше 10 минут/));
-    await userEvent.selectOptions(row.getByRole("combobox", { name: "Финансы компании" }), "Нет доступа");
-    await userEvent.click(row.getByRole("checkbox", { name: "Клиенты" }));
-    await save("anna.sidorova");
     await waitFor(() => expect(row.getByRole("alert").textContent).toMatch(/сервер просит подтвердить вход/));
-  });
-
-  it("деньги уже открыты, меняют другое: про 10 минут не пугаем", async () => {
-    const api = makeApi({ listAdmins: vi.fn().mockResolvedValue({ items: [boss, { ...anna, sections: ["finance"] }], invites: [], catalog, fresh_until: FUTURE() }) });
-    api.setAdminSections.mockRejectedValue(new ApiRequestError("reauth_required", 403));
-    await show(api);
-    const row = within(screen.getByRole("group", { name: "Доступы: anna.sidorova" }));
-    await userEvent.click(row.getByRole("checkbox", { name: "Клиенты" }));
-    await save("anna.sidorova");
-    expect((await row.findByRole("alert")).textContent).toMatch(/сервер просит подтвердить вход/);
-  });
-
-  it("сброс приложения админа при отказе: текст про 10 минут", async () => {
-    const api = makeApi({ resetAdminTotp: vi.fn().mockRejectedValue(new ApiRequestError("reauth_required", 403)) });
-    await show(api);
     await userEvent.click(screen.getByRole("button", { name: "Сбросить приложение для кодов у «anna.sidorova»" }));
     await userEvent.click(screen.getByRole("button", { name: "Да, сбросить" }));
-    await screen.findByText(/для этого действия вход или ввод кода должен быть не старше 10 минут/);
+    await waitFor(() => expect(api.resetAdminTotp).toHaveBeenCalled());
+    expect(document.body.textContent).not.toMatch(/10 минут/);
   });
 
   it("админ без приложения: «Войти заново» запоминает страницу и введенный логин, после входа возврат", async () => {
@@ -825,7 +805,7 @@ describe("отказ по повторному входу (решение 112)",
     await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "new.person@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Настроить регистрацию" }));
     await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail для списка"), "client.login");
-    expect((await screen.findByText(/вы вернетесь на эту страницу/)).textContent).toMatch(/не старше 10 минут/);
+    expect((await screen.findByText(/вы вернетесь на эту страницу/)).textContent).not.toMatch(/10 минут/);
     await userEvent.click(screen.getByRole("button", { name: "Войти заново" }));
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(takeReturn()).toBe("/admin/team");
@@ -852,18 +832,6 @@ describe("отказ по повторному входу (решение 112)",
     expect(screen.queryByLabelText("Логин Яндекса или e-mail")).toBeNull();
     await userEvent.click(add);
     expect((screen.getByLabelText("Логин Яндекса или e-mail") as HTMLInputElement).value).toBe(""); // второй раз не подставляется
-  });
-
-  it("включить вход админу с разделом сверх умолчаний: текст про 10 минут; без таких разделов просьба подтвердить вход", async () => {
-    const denied = new ApiRequestError("reauth_required", 403);
-    const off1 = { ...anna, disabled: true, sections: ["clients", "finance"] };
-    const off2 = { ...maksim, disabled: true, sections: ["clients"] };
-    const api = makeApi({ setAdminDisabled: vi.fn().mockRejectedValue(denied), listAdmins: vi.fn().mockResolvedValue({ items: [boss, off1, off2], invites: [], catalog, fresh_until: FUTURE() }) });
-    await show(api);
-    await userEvent.click(screen.getByRole("button", { name: /Включить вход.*anna.sidorova/ }));
-    await screen.findByText(/для этого действия вход или ввод кода должен быть не старше 10 минут/);
-    await userEvent.click(screen.getByRole("button", { name: /Включить вход.*maksim.kuznetsov/ }));
-    await screen.findByText(/сервер просит подтвердить вход/);
   });
 });
 

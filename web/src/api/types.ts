@@ -1333,7 +1333,6 @@ export interface ClientInviteList {
   plans: ClientInvitePlan[];
   ttl_days: number;
   fresh_until: string | null;
-  strict_fresh_until: string | null;
   /** Регистрация «закрыта», а смотрящий не суперадмин: его приглашение не откроет регистрацию до смены режима. */
   signup_closed: boolean;
 }
@@ -1366,14 +1365,13 @@ export interface AdminInvite {
   mail_status?: AdminInviteMailStatus;
 }
 /** GET /api/admin/admins. fresh_until: до какого времени (ISO) можно менять без повторного входа (конец сессии);
- * null = нужен повторный вход. strict_fresh_until: то же для опасных действий (10 минут). */
+ * null = нужен повторный вход. */
 export interface AdminTeam {
   items: AdminUser[];
   invites: AdminInvite[];
   /** Каталог разделов в порядке показа. */
   catalog: AdminSection[];
   fresh_until: string | null;
-  strict_fresh_until?: string | null;
 }
 /** POST /api/admin/admins: 200 granted (пользователь уже есть) или 201 invited (пользователя еще нет). */
 export type AdminGrantResult = { result: "granted"; item: AdminUser } | { result: "invited"; invite: AdminInvite };
@@ -1396,7 +1394,6 @@ export interface SignupSettings {
   server_allowlist_count: number;
   allowlist: SignupAllowItem[];
   fresh_until: string | null;
-  strict_fresh_until?: string | null;
 }
 
 /** Журнал действий админки (GET /api/admin/audit, раздел audit). detail: только короткие значения, секретов и логинов нет. */
@@ -1973,7 +1970,7 @@ export interface AdminDeletion {
 export interface AdminDeletionList {
   counts: Record<DeletionStatus, number>;
   response_working_days: number;
-  /** Решение по заявке принимает только суперадмин (сервер повторно проверяет роль; одобрение со входом не старше 10 минут). */
+  /** Решение по заявке принимает только суперадмин (сервер повторно проверяет роль). */
   can_decide: boolean;
   items: AdminDeletion[];
 }

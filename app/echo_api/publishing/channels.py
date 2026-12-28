@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from echo_api.models import now
 
-from . import media
+from . import covers, media
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -286,8 +286,8 @@ class TelegramChannel:
     platform = "telegram"
     channel = "tg"
     auto_reconcile = False  # у Bot API нет поиска по каналу: unknown решает человек (ARCHITECTURE.md)
-    # из картинок статьи канал берет только обложку (role cover, Issue #806): sendPhoto с вариантом подписью; картинки
-    # текста игнорируются (в анонсе их нет)
+    # обложка поста (Outgoing.cover, рисуется здесь) или обложка статьи (role cover, Issue #806): до 1024 знаков sendPhoto с
+    # текстом подписью, длиннее оформленное сообщение с картинкой сверху. Картинки текста игнорируются (в анонсе их нет)
     supports_media = True
     MAX_PHOTO_BYTES = 10_000_000  # предел Bot API на фото при загрузке
     MAX_PHOTO_RATIO = 20  # sendPhoto: отношение сторон не больше 20, иначе 400
@@ -315,8 +315,13 @@ class TelegramChannel:
         return "tg_access" if self._blocked else ""
 
     def _cover(self, item):
-        """Обложка из `item.images` (Image: name, role, mime, width, height, data по контракту #806) или None, когда
-        ее нет или Telegram такую картинку не примет (тогда уходит текст с карточкой ссылки, а не `failed`)."""
+        """(байты, имя, тип) обложки: своя у поста, иначе из `item.images` (контракт #806). None, когда ее нет или
+        Telegram такую картинку не примет (тогда уходит текст с карточкой ссылки, а не `failed`)."""
+        if item.cover:
+            try:
+                return covers.render(item.cover, item.slug), "cover.png", "image/png"
+            except Exception as e:  # noqa: BLE001 - картинка не должна задержать пост
+                print("telegram: обложка поста не нарисована: %s" % type(e).__name__, file=sys.stderr)
         cover = next((i for i in (getattr(item, "images", None) or ()) if getattr(i, "role", None) == "cover"), None)
         if cover is None:
             return None
@@ -332,7 +337,22 @@ class TelegramChannel:
         if width <= 0 or height <= 0 or width + height > 10000 or not data or not signature_ok \
                 or len(data) > self.MAX_PHOTO_BYTES or max(width, height) > self.MAX_PHOTO_RATIO * min(width, height):
             return None
-        return cover
+        return cover.data, cover.name, cover.mime
+
+    def _send(self, item, plain, entities, preview):
+        """Один пост: с обложкой, а при отказе принять картинку (400, 413: поста точно нет) тем же текстом без нее.
+        Неясный исход второй отправки не дает: пост мог выйти."""
+        tp = self._tp
+        cover = self._cover(item)
+        if cover is not None:
+            if tp.tg_len(plain) <= tp.CAPTION_LIMIT:
+                reply = self._api.send_photo(self._chat, *cover, plain, entities)
+            else:  # подпись к фото короче, поэтому картинка внутри оформленного сообщения (Bot API 10.2)
+                reply = self._api.send_rich(self._chat, tp.rich_post(plain, entities), photo=cover)
+            if reply.kind != tp.REJECTED or reply.code not in (400, 413):
+                return reply
+            print("telegram: пост уходит без обложки: %s" % tp.redact(reply.reason or "")[:200], file=sys.stderr)
+        return self._api.send_message(self._chat, plain, entities, preview)
 
     def publish(self, item: Outgoing) -> Published:
         tp = self._tp
@@ -343,14 +363,9 @@ class TelegramChannel:
                 item.body, tp.article_link(item.article_url, tp.idempotency_token(item.key, self._secret)))
         except tp.PostError as e:
             raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
-        # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью
-        cover = self._cover(item) if tp.tg_len(plain) <= tp.CAPTION_LIMIT else None  # длинный текст в подпись не войдет
         sent_at = now()
         try:
-            if cover is not None:
-                reply = self._api.send_photo(self._chat, cover.data, cover.name, cover.mime, plain, entities)
-            else:
-                reply = self._api.send_message(self._chat, plain, entities, preview)
+            reply = self._send(item, plain, entities, preview)
         except tp.PostError as e:  # подпись или файл не прошли проверку до запроса: ничего не ушло
             raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
         except Exception as e:  # после возможной отправки: пост мог выйти

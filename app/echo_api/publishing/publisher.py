@@ -1316,7 +1316,8 @@ class Publisher:
             rendered = render_variant(var.body, article_url=site_pub.url, site_url=site_url,
                                       key=pub.idempotency_key, channel=pub.channel, secret=self._secret)
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title,
-                            body=rendered, published_on=published_on, article_url=site_pub.url, images=images)
+                            body=rendered, published_on=published_on, article_url=site_pub.url, images=images,
+                            cover=var.cover or "")
         except (VariantError, ValueError) as e:
             return "variant: " + str(e)[:200]
         return item, sha256_text(rendered)

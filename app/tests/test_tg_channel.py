@@ -2124,9 +2124,9 @@ def test_webp_cover_goes_as_jpeg(bot):
     out = io.BytesIO()
     Image.new("RGBA", (1200, 630), (0, 0, 0, 0)).save(out, "WEBP")
     ch = channel(bot)
-    cover = ch._cover(with_images(item(), cover_image(name="cover.webp", mime="image/webp", data=out.getvalue())))
-    img = Image.open(io.BytesIO(cover.data))
-    assert (cover.name, cover.mime, img.format, img.size) == ("cover.jpg", "image/jpeg", "JPEG", (1200, 630))
+    data, name, mime = ch._cover(with_images(item(), cover_image(name="cover.webp", mime="image/webp", data=out.getvalue())))
+    img = Image.open(io.BytesIO(data))
+    assert (name, mime, img.format, img.size) == ("cover.jpg", "image/jpeg", "JPEG", (1200, 630))
     assert img.getpixel((5, 5)) == (255, 255, 255)
     ch.publish(with_images(item(), cover_image(name="cover.webp", mime="image/webp", data=out.getvalue())))
     assert [m for m, _ in bot.calls] == ["sendPhoto"]

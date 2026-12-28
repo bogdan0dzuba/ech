@@ -1,6 +1,7 @@
-"""Обложка из базы до multipart-запроса Telegram (Issue #1130)."""
+"""Обложка статьи и поста до multipart-запроса Telegram (Issue #1130, #1771)."""
 import hashlib
 import json
+from dataclasses import replace
 from email import policy
 from email.parser import BytesParser
 
@@ -40,7 +41,7 @@ def media_row(cid, aid, role, data=PHOTO, width=1200, height=630, corrupt=False)
 @pytest.mark.parametrize("case", ["cover", "inline", "wide", "corrupt", "long"])
 def test_publisher_sends_only_verified_telegram_cover(db, case):
     cid = make_client(db)
-    # развернутый пост для Дзена в подпись к фото не входит: уходит целиком текстом, без обложки
+    # развернутый пост для Дзена в подпись к фото не входит: уходит целиком, картинка внутри оформленного сообщения
     text = TEMPLATE.replace("{{article_url}}", "полезный совет " * (130 if case == "long" else 0) + "{{article_url}}")
     aid = new_article(db, cid, variants=[variant("tg", text)])
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
@@ -81,9 +82,10 @@ def test_publisher_sends_only_verified_telegram_cover(db, case):
         assert parts["photo"].get_payload(decode=True) == PHOTO
         assert parts["photo"].get_filename() == "cover.png"
         assert "https://kuhni.ru/" in parts["caption"].get_payload(decode=True).decode()
+    elif case == "long":
+        assert method == "sendRichMessage" and PHOTO in body and body.decode("utf-8", "replace").count("полезный совет") == 130
     else:
-        assert method == "sendMessage" and "text" in json.loads(body)
-        assert json.loads(body)["text"].count("полезный совет") == (130 if case == "long" else 0)
+        assert method == "sendMessage" and "полезный совет" not in json.loads(body)["text"]
 
 
 def test_cover_is_not_passed_to_a_channel_without_pictures(db):
@@ -100,3 +102,71 @@ def test_cover_is_not_passed_to_a_channel_without_pictures(db):
     vk = FakeChannel(Platform(), channel="vk", target="vk:1", auto=False)
     publisher(Source(vk=vk), FakeClock(), page_ok=lambda url: True).run_once()
     assert pub(db, aid, "vk").status == "published" and vk.items[0].images == ()
+
+
+def post_with_cover(db, answers, *, long=False, cover="truck: Сайт переехал. | А страницы?"):
+    """Пост с обложкой через настоящий публикатор. answers: (HTTP-статус, ok) по порядку вызовов; -> (строка, вызовы)."""
+    cid = make_client(db)
+    text = TEMPLATE.replace("{{article_url}}", "полезный <совет> & " * (100 if long else 0) + "\n\n[Таблица]({{article_url}})")
+    aid = new_article(db, cid, variants=[replace(variant("tg", text), cover=cover)])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    assert c.approve_variant(db, cid, aid, "tg", var.content_sha256, role="client", now=T0,
+                             user_id=consent(db, cid, "-1001234567890"))
+    site = pub(db, aid)
+    site.status, site.url = "published", "https://kuhni.ru/kak-vybrat/"
+    db.commit()
+    calls, queue = [], list(answers)
+
+    def transport(path, body, content_type=None):
+        fields = {}
+        if content_type:
+            msg = BytesParser(policy=policy.default).parsebytes(
+                ("Content-Type: " + content_type + "\r\nMIME-Version: 1.0\r\n\r\n").encode() + body)
+            fields = {p.get_param("name", header="content-disposition"): p.get_payload(decode=True) for p in msg.iter_parts()}
+        calls.append((path.rsplit("/", 1)[-1], fields or json.loads(body)))
+        status, ok = queue.pop(0)
+        return status, json.dumps({"ok": ok, "result": {"message_id": 100}, "description": "Bad Request: PHOTO_INVALID"}).encode()
+
+    channel = TelegramChannel(TelegramApi(TelegramConfig(TOKEN), transport), "-1001234567890", SECRET)
+    publisher(Source(tg=channel), FakeClock(), page_ok=lambda url: True).run_once()
+    return pub(db, aid, "tg"), calls
+
+
+def test_short_post_goes_as_photo_with_its_own_cover(db):
+    row, calls = post_with_cover(db, [(200, True)])
+    assert row.status == "published" and [m for m, _ in calls] == ["sendPhoto"]
+    assert calls[0][1]["photo"].startswith(b"\x89PNG") and "Таблица" in calls[0][1]["caption"].decode()
+
+
+def test_long_post_goes_with_cover_in_one_rich_message(db):
+    row, calls = post_with_cover(db, [(200, True)], long=True)
+    assert row.status == "published" and [m for m, _ in calls] == ["sendRichMessage"]
+    fields = calls[0][1]
+    message = json.loads(fields["rich_message"])
+    assert fields["cover"].startswith(b"\x89PNG") and fields["chat_id"] == b"-1001234567890"
+    assert message["media"] == [{"id": "cover", "media": {"type": "photo", "media": "attach://cover"}}]
+    assert message["html"].startswith('<img src="tg://photo?id=cover"/><p><b>Как выбрать кухню: таблица размеров</b></p><p>Размеры')
+    assert "полезный &lt;совет&gt; &amp; " in message["html"] and "• таблица размеров модулей<br>• расчет" in message["html"]
+    assert message["html"].count("<a href=") == 1 and "utm_source=tg&amp;" in message["html"]
+    assert message["html"].endswith(">Таблица</a></p>")
+
+
+@pytest.mark.parametrize("long", [False, True])
+@pytest.mark.parametrize("status", [400, 413])
+def test_refused_cover_does_not_lose_the_post(db, long, status):
+    row, calls = post_with_cover(db, [(status, False), (200, True)], long=long)
+    assert row.status == "published" and [m for m, _ in calls] == ["sendRichMessage" if long else "sendPhoto", "sendMessage"]
+    assert "Таблица" in calls[1][1]["text"]
+
+
+@pytest.mark.parametrize("long", [False, True])
+@pytest.mark.parametrize(("status", "state"), [(502, "unknown"), (429, "pending"), (403, "failed")])
+def test_only_a_refused_picture_is_followed_by_a_second_message(db, long, status, state):
+    """Неясный исход: пост мог выйти. Лимит и отказ по доступу: вторая отправка получила бы то же."""
+    row, calls = post_with_cover(db, [(status, False)], long=long)
+    assert row.status == state and len(calls) == 1
+
+
+def test_undrawn_cover_does_not_hold_the_post(db):
+    row, calls = post_with_cover(db, [(200, True)], cover="unknown-scene: Слова")
+    assert row.status == "published" and [m for m, _ in calls] == ["sendMessage"]

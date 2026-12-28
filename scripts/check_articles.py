@@ -1144,6 +1144,15 @@ def promo_module():
     return mod
 
 
+@functools.cache
+def covers_module():
+    """Обложка поста кодом сервера (app/echo_api/publishing/covers.py): те же слова и предметы, что он нарисует."""
+    spec = importlib.util.spec_from_file_location("echo_covers", ROOT / "app" / "echo_api" / "publishing" / "covers.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def media_module():
     """Модуль картинок статьи сервера (app/echo_api/publishing/media.py), загруженный по пути файла: одни и те же правила в CI
     и при импорте (Issue #806). Нужны Pillow и markdown-it-py (scripts/requirements-articles.txt)."""
@@ -1661,6 +1670,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     extra = numbers_in(body) - numbers_in(art.body) - numbers_in(art.meta.get("title", ""))
     for n in sorted(extra):
         err("variant-number", f"число {n} есть в варианте, но нет в статье: новый факт сначала в статью")
+    check_cover(doc, c, plain, out)
     check_link_schemes(doc, out)
     if re.search(r"ё", doc.text, re.I):
         err("yo", "буква «ё» не используется")
@@ -1669,6 +1679,52 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     for phrase in LINK_PHRASES:
         for mm in re.finditer(phrase, norm_text(body)):
             out.append(Finding("review", doc.rel, "no-source-phrase", f"фраза «{mm.group(0)}» без источника"))
+
+
+def check_cover(doc: Doc, c: Client, plain: str, out: list):
+    """Обложка поста (docs/SOCIAL-POSTS.md, раздел 9): слова честные и свои. Выполнено ли обещание, решает читающий."""
+    def add(level, code, msg):
+        out.append(Finding(level, doc.rel, code, msg))
+
+    covers, tg = covers_module(), doc.meta.get("channel") == "tg"
+    try:
+        cover = covers.read(doc.meta)
+    except covers.CoverError as e:
+        add("error", "cover-spec", str(e))
+        return
+    if cover is None:
+        if tg:
+            add("review", "cover-missing", "у поста нет обложки: поля cover и cover_text")
+        return
+    if not tg:
+        add("error", "cover-spec", "обложка есть только у поста tg: ВКонтакте показывает картинку страницы статьи")
+        return
+    scene, _, text = cover.partition(": ")
+    said, first = text.replace("| ", ""), plain.splitlines()[0] if plain else ""
+    bad = [covers.bait(said)] + [frag for kind, frag in promises(said) if kind]
+    bad += [m.group(0) for rule in (promo_module().AD, re.compile(BUY_VERBS)) if (m := rule.search(norm_text(said)))]
+    bad += [phrase for phrase in c.forbidden if phrase_in(_stem_line(said), phrase)]
+    if money_values(said) or any(bad):
+        add("error", "cover-words", f"на обложке приманка, реклама, цена или обещание: «{next(filter(None, bad), said)}»")
+    if extra := numbers_in(said) - numbers_in(plain):
+        add("error", "cover-number", f"числа {', '.join(map(str, sorted(extra)))} с обложки нет в посте")
+    mine = set(word_stems(covers.words(norm_text(said)))) - _SERVICE_STEMS
+    if mine <= set(word_stems(covers.words(norm_text(first)))):
+        add("error", "cover-title", "слова обложки повторяют первую строку поста: нужны другие")
+    if scene in cover_scenes(c, doc)[-2:]:
+        add("review", "cover-repeat", f"предмет «{scene}» был на одной из двух прошлых обложек: возьмите другой")
+    add("review", "cover-promise", f"обложка «{said}»: обещание с нее выполнено в первых абзацах поста?")
+
+
+def cover_scenes(c: Client, before: Doc | None = None) -> list:
+    """Предметы на обложках постов tg клиента по порядку выхода статей; before: только до этого поста."""
+    days = {(a.path.parent.name, a.path.stem): a.meta.get("date", "") for a in c.articles}
+
+    def order(v):
+        return days.get((v.path.parent.parent.name, v.path.name.split(".")[0]), ""), v.rel
+
+    return [v.meta.get("cover") for v in sorted(c.variants, key=order) if v.meta.get("channel") == "tg"
+            and v.meta.get("cover") and (before is None or order(v) < order(before))]
 
 
 def _utf16_len(s: str) -> int:

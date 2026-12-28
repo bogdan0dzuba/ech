@@ -578,6 +578,36 @@ class Variants(Base):
             self.variant("**Пять проверок до договора**\n\n" + text + "\n\n[Шаблон таблицы]({{article_url}})\n")
             self.assertEqual("long-copy" in codes(self.r.run()), bad, text[:20])
 
+    def cover(self, scene, text, channel="tg", body=VARIANT_TG, article="01-seo-price"):
+        self.r.write(f"2026-12/channels/{article}.{channel}.md", f"---\narticle: {article}\nchannel: {channel}\nformat: chek\n"
+                     f"cover: {scene}\ncover_text: {text}\n---\n" + body)
+        return self.r.run()
+
+    def test_cover_words(self):
+        hook = VARIANT_TG.strip().splitlines()[0].replace("*", "")
+        cases = [("lens", "Кому верить?", None), ("cat", "Кому верить?", "cover-spec"), ("lens", "", "cover-spec"),
+                 ("lens", "один два три четыре пять шесть", "cover-spec"), ("lens", "Шок | для директора", "cover-words"),
+                 ("lens", "Первое место гарантируем", "cover-words"), ("lens", "Закажите сегодня", "cover-words"),
+                 ("lens", "Экономия 777 часов", "cover-number"), ("lens", " ".join(hook.split()[:3]).strip(":,."), "cover-title")]
+        for scene, text, code in cases:
+            f = self.cover(scene, text)
+            self.assertEqual([x for x in codes(f) if x.startswith("cover")], [code] if code else [], text)
+            if code is None:
+                self.assertIn("cover-promise", codes(f, "review"))
+
+    def test_cover_only_for_telegram_and_missing_one_is_shown(self):
+        self.variant()
+        self.assertIn("cover-missing", codes(self.r.run(), "review"))
+        self.r.art(meta=card(channels="site, vk"))
+        self.assertIn("cover-spec", codes(self.cover("lens", "Кому верить?", channel="vk")))
+
+    def test_repeated_cover_scene_is_shown(self):
+        self.r.art(name="02-seo-audit.md", meta=card(channels="site, tg", title="Аудит сайта перед продвижением: что проверить самому", date="2026-12-20"))
+        self.cover("lens", "Кому верить?")
+        for scene, seen in [("lens", True), ("truck", False)]:
+            f = [x for x in self.cover(scene, "Что проверить?", article="02-seo-audit") if x.code == "cover-repeat"]
+            self.assertEqual(bool(f), seen, scene)
+
     def test_price_buy_call_hashtags_numbers(self):
         self.variant(VARIANT_TG + "\nЦена 7 500 руб. Закажите сейчас. Купить можно. Выросло на 99%. #a #b #c #d\n")
         c = codes(self.r.run())

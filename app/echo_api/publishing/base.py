@@ -160,6 +160,7 @@ class Outgoing:
     description: str = ""  # описание статьи (meta_description): «репозиторий сайта» пишет его во frontmatter, WordPress в краткое описание
     repo_round: int = 0  # раунд PR канала «репозиторий сайта» (решение 131): растет только по решению человека
     images: tuple = ()   # Image: картинки версии (site или обложка для tg); адаптер без `supports_media` их не получает, публикатор не вызывает
+    cover: str = ""      # канал: обложка поста «предмет: слова», картинку рисует адаптер (covers.py); важнее обложки статьи
     markdown: str = ""   # текст статьи после front matter, как в файле (только канал site)
     # markdown в базе не дает согласованный html (изменен мимо импорта): канал, которому нужен markdown, отказывает
     # (markdown_hash_mismatch), остальные идут по html, он сверен отдельно (html_hash_mismatch)

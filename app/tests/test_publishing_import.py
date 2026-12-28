@@ -1675,3 +1675,16 @@ def test_import_and_the_acceptance_button_do_not_deadlock(db, cid, tmp_path, rem
 
     reports, seen = meet(db, lambda: run_import(tmp_path), r"pg_advisory_xact_lock", act(db, button))
     assert ([r.status for r in reports], seen) == (["withdrawn" if removed else "created"], cid)
+
+
+def test_post_cover_is_stored_replaced_and_a_wrong_one_does_not_stop_the_post(db, cid, tmp_path):
+    p = write(tmp_path)
+    write_variant(p, format="chek", cover="truck", cover_text="Сайт переехал. | А страницы?")
+    assert run_import(tmp_path)[0].status == "created"
+    assert _posts(db)["tg"].cover == "truck: Сайт переехал. | А страницы?"
+    write_variant(p, format="chek", cover="lens", cover_text="Что пропустили?")
+    run_import(tmp_path)
+    assert _posts(db)["tg"].cover == "lens: Что пропустили?"
+    write_variant(p, format="chek", cover="new-scene", cover_text="Что пропустили?")
+    run_import(tmp_path)
+    assert (_posts(db)["tg"].cover, _posts(db)["tg"].format) == (None, "chek")

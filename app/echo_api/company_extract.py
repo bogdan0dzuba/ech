@@ -718,7 +718,8 @@ def _not_service(text: str) -> bool:
     low = _low(text).strip(" .:!")
     words = set(re.findall(r"[а-яa-z]+", low))
     return low not in data.OFFICE_EXCEPT and bool(
-        data.OFFICE_START.match(low) or (words & data.OFFICE_WORDS and words <= data.OFFICE_WORDS | data.OFFICE_FILLER))
+        data.OFFICE_START.match(low) or data.OFFICE_HEAD.match(low)
+        or (words & data.OFFICE_WORDS and words <= data.OFFICE_WORDS | data.OFFICE_FILLER))
 
 
 def _service_cards(page: Page):

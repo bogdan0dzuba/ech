@@ -48,6 +48,7 @@ from echo_api.collect_budget import CLIENT_LIMIT, Budget
 from echo_api.collect_run import each_client, run_lock
 from echo_api.models import (
     Article,
+    ArticleDayPage,
     ArticleResult,
     ArticleSearchDay,
     Connection,
@@ -64,8 +65,6 @@ RUN_DEADLINE = 10 * 60  # секунд по умолчанию; остальны
 LAG_DAYS = 5  # Search Console досчитывает последние дни не сразу, отрезок пишется один раз: запас (у чисел сайта 3)
 MIN_AGE_DAYS = 14  # раньше судить рано: экран не показывает числа
 MIN_GAP = timedelta(hours=6)  # между повторами отрезка, который закончился сбоем
-# «Строк нет» от Google, прочитанное раньше, перечитывается один раз: до Issue #875 фильтр терял адреса с www и метками
-GOOGLE_MATCH_SINCE = datetime(2026, 12, 30, tzinfo=UTC)
 MAX_PAGES = 200  # статей клиента, которые собирает Search Console (вызов на статью) и показывает экран, новые первыми;
 # чтения Яндекса (record_index, record_search) берут все статьи: список адресов сайта приходит одним ответом
 ZERO_DAY = {"impressions": 0, "clicks": 0, "position": None}  # день статьи, участвовавшей в чтении, без показов
@@ -385,11 +384,26 @@ def _plan(db: Session, client_id):
     done = {(r.publication_id, r.span): (r.subject, r.status, r.attempted_at)
             for r in db.scalars(select(ArticleResult).where(ArticleResult.client_id == client_id,
                                                             ArticleResult.source == SOURCE_GOOGLE))}
-    return conn.id, site.gsc_site_url, pages, done
+    return conn.id, site.gsc_site_url, pages, done, _shown(db, client_id, pages, done)
 
 
-def _todo(pages, done, subject: str, today: date, at: datetime) -> list:
-    """Отрезки, которые пора читать: закончились, окончательны и еще не собраны для этого сайта Search Console."""
+def _shown(db: Session, client_id, pages: list, done: dict) -> set:
+    """Отрезки со «строк нет», за которые числа по дням (article_day_page) показы у статьи нашли: ответы расходятся, так
+    было с адресами, где www или метки (Issue #875). Такой отрезок читается снова."""
+    out = set()
+    for pid, _, day in pages:
+        for span, (start, end) in spans(day).items():
+            if done.get((pid, span), ("", ""))[1] == "no_rows" and db.scalar(select(ArticleDayPage.day).where(
+                    ArticleDayPage.client_id == client_id, ArticleDayPage.source == SOURCE_GOOGLE,
+                    ArticleDayPage.publication_id == pid, ArticleDayPage.day.between(start, end),
+                    ArticleDayPage.impressions > 0).limit(1)) is not None:
+                out.add((pid, span))
+    return out
+
+
+def _todo(pages, done, subject: str, today: date, at: datetime, shown: set | frozenset = frozenset()) -> list:
+    """Отрезки, которые пора читать: закончились, окончательны и еще не собраны для этого сайта Search Console. shown:
+    отрезки, чье «строк нет» расходится с числами по дням (_shown)."""
     out = []
     for pid, url, day in pages:
         win = spans(day)
@@ -399,7 +413,7 @@ def _todo(pages, done, subject: str, today: date, at: datetime) -> list:
                 continue
             prev = done.get((pid, span))
             if prev is not None and prev[0] == subject:
-                if prev[1] == "ok" or prev[1] == "no_rows" and prev[2] >= GOOGLE_MATCH_SINCE:
+                if prev[1] == "ok" or prev[1] == "no_rows" and (pid, span) not in shown:
                     continue  # отрезок собран и не меняется
                 if at - prev[2] < MIN_GAP:
                     continue  # недавний сбой: не бьем в тот же отказ
@@ -437,8 +451,8 @@ def collect_one(factory, client_id, gateway, api, today: date | None = None, bud
     if plan is None:
         counts["skipped"] += 1
         return counts
-    conn_id, subject, pages, done = plan
-    todo = _todo(pages, done, subject, today, now())[:MAX_CALLS]
+    conn_id, subject, pages, done, shown = plan
+    todo = _todo(pages, done, subject, today, now(), shown)[:MAX_CALLS]
     if not todo:
         counts["nothing_to_do"] += 1
         return counts

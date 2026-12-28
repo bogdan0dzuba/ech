@@ -95,6 +95,8 @@ class Inputs:
         self.site = db.scalar(select(Site).where(Site.client_id == client_id))
         self.pages = {pid: (url, day) for pid, url, day in article_results.site_pages(db, client_id)}
         self.before, self.after = windows(last)
+        listed = [(pid, url, day) for pid, (url, day) in self.pages.items()]
+        self.shared = ac.shared_addresses(listed, last)  # числа по адресу у другой статьи: у этой их нет, а не ноль
         # справочник обновлений читается с диска: один раз на систему, а не на каждую статью
         since = self.before[0] - timedelta(days=YANDEX_SHIFT_MAX)
         self.updates = {s: search_updates.ranking_updates(s, since, last, today) for s in ao.SYSTEMS if s in sources}
@@ -185,6 +187,8 @@ class Inputs:
             reason = {"days_missing": "window_incomplete", "range_not_final": "window_incomplete",
                       "error": "window_incomplete", "no_articles": "window_missing"}.get(bad["reason"], "not_collected")
             return ao.Search("google", None, None, reason=reason)
+        if pid in self.shared or not ac.in_property(self.site.gsc_site_url if self.site else None, self.pages[pid][0]):
+            return ao.Search("google", None, None, reason="not_in_collection")
         if self.pages[pid][1] > self.before[0]:
             return ao.Search("google", None, None, reason="window_missing")
 
@@ -198,7 +202,7 @@ class Inputs:
 
     def _goals(self, pid) -> ao.Goals | None:
         block = self.day_blocks["after"]["metrika"]
-        if block["status"] != "ok":
+        if block["status"] != "ok" or pid in self.shared:
             return None
         row = self.day_rows["after"].get(("metrika", pid))
         leads = None if block["site"]["leads"] is None else (row.leads if row else 0)
@@ -212,7 +216,8 @@ class Inputs:
         counter = str(self.site.metrika_counter_id or "")
         hosted = ya.host_of(url) in self.hosted
         items = [article_reading._week_item(w, published, self.week_rows.get(w), self.week_pages.get((w, pid)), counter,
-                                            hosted) for w in self.weeks if w >= article_reading.week_monday(published)]
+                                            hosted, pid in self.shared)
+                 for w in self.weeks if w >= article_reading.week_monday(published)]
         win = article_reading.window(items)
         if win["views"] is None:
             return None
@@ -356,10 +361,14 @@ def part(ctx, change, google: bool = False) -> dict:
         weeks.append((span, block, {r.publication_id: r for r in ad._page_sums(ctx.db, ctx.client_id, *span)
                                     if r.source == source}))
 
+    def counted(pid) -> bool:
+        return pid not in got.shared and (not google or ac.in_property(
+            got.site.gsc_site_url if got.site else None, got.pages[pid][0]))
+
     def numbers(pid, week) -> dict | None:
         _span, block, rows = week
-        if block["status"] != "ok":
-            return None  # дни не собраны: не ноль
+        if block["status"] != "ok" or not counted(pid):
+            return None  # дни не собраны или числа по адресу не у этой статьи: не ноль
         row = rows.get(pid)
         return {k: None if block["site"][k] is None else getattr(row, k) if row else 0 for k in keys}
 
@@ -437,13 +446,14 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     topics = topics_by_publication(db, client_id, site)
     rows = {r.publication_id: r for r in ad._page_sums(db, client_id, first, last) if r.source == "metrika"}
     pages = article_results.site_pages(db, client_id)
+    shared = ac.shared_addresses(pages, last)
     seen_hosts = {ya.host_of(url) for pid, url, _day in pages if pid in rows and rows[pid].visits}
     groups = {}
     for pid, url, published in pages:
         age = (last - published).days
         key = st.topic_key((topics.get(pid) or {}).get("cluster") or "")
-        if not key or age < ao.MIN_AGE_DAYS:
-            continue
+        if not key or age < ao.MIN_AGE_DAYS or pid in shared:
+            continue  # адрес занят другой статьей: «без визитов» о ней сказать нельзя
         g = groups.setdefault(key, {"days": 0, "visits": 0, "leads": 0, "old": 0})
         seen = ya.host_of(url) in seen_hosts
         g["days"] += min(age, FEEDBACK_DAYS) if seen else 0  # новая статья собрала меньше только из-за возраста

@@ -616,6 +616,8 @@ def test_article_whose_address_moved_to_a_new_publication(db, gw, fr):
     items = {i["publication_id"]: i for i in ar.listing(db, cid, 1, today=TODAY)["items"]}
     assert (items[str(old)]["status"], items[str(old)]["reason"]) == ("no_data", "shared_address")
     assert items[str(new)]["status"] == "ok"
+    wide = {i["publication_id"]: i for i in ar.listing(db, cid, 4, today=TODAY)["items"]}[str(old)]
+    assert wide["status"] == "ok" and wide["window"]["views"] >= 100  # недели до выхода новой остаются у прежней
     db.add(ArticleWindow(client_id=cid, source="metrika", period="28", subject=str(COUNTER), status="ok",
                          attempted_at=datetime(2026, 12, 29, tzinfo=timezone.utc),
                          fetched_at=datetime(2026, 12, 29, tzinfo=timezone.utc), day_from=date(2026, 12, 3),
@@ -626,6 +628,19 @@ def test_article_whose_address_moved_to_a_new_publication(db, gw, fr):
     goals = {p: card(db, cid, p)["goals"]["periods"]["28"] for p in (old, new)}
     assert (goals[old]["status"], goals[old]["reason"], goals[old]["visits"]) == ("no_data", "shared_address", None)
     assert goals[new]["visits"] == 12
+
+
+def test_article_beyond_the_snapshot_limit_is_not_zero(db, gw, fr, monkeypatch):
+    """Снимок считает MAX_PAGES новых статей: у статьи дальше потолка «нет данных», у вошедшей без визитов ноль."""
+    cid, a, b = setup(db)  # b новее
+    monkeypatch.setattr(ar.article_results, "MAX_PAGES", 1)
+    db.add(ArticleWindow(client_id=cid, source="metrika", period="28", subject=str(COUNTER), status="ok",
+                         attempted_at=datetime(2026, 12, 29, tzinfo=timezone.utc),
+                         fetched_at=datetime(2026, 12, 29, tzinfo=timezone.utc), day_from=date(2026, 12, 3),
+                         day_to=date(2026, 12, 27), pages_fp="x", articles=1, site_visits=500))
+    db.commit()
+    got = {p: card(db, cid, p)["goals"]["periods"]["28"] for p in (a, b)}
+    assert (got[a]["reason"], got[a]["visits"]) == ("not_in_collection", None) and got[b]["visits"] == 0
 
 
 def test_card_reasons_without_data(db, gw, fr):

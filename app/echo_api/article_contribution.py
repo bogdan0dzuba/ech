@@ -26,6 +26,7 @@ import hashlib
 import logging
 import sys
 import time
+import urllib.parse
 from collections import Counter
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -107,17 +108,27 @@ def by_key(pages: list) -> dict:
     return keys
 
 
-def shares_address(pages: list, pid, last: date | None) -> bool:
-    """Числа по адресу статьи за дни по last отнесены к другой публикации клиента с тем же адресом (by_key)."""
+def shared_addresses(pages: list, last: date | None) -> set:
+    """Публикации, числа по адресу которых за дни по last отнесены к другой публикации клиента (by_key)."""
     win = pages_in(pages, last) if last is not None else []
-    key = next((url_key(url) for p, url, _ in win if p == pid), None)
-    return key is not None and by_key(win)[key] != pid
+    keys = by_key(win)
+    return {pid for pid, url, _ in win if url_key(url) in keys and keys[url_key(url)] != pid}
+
+
+def shares_address(pages: list, pid, last: date | None) -> bool:
+    return pid in shared_addresses(pages, last)
 
 
 def in_property(subject: str | None, url: str | None) -> bool:
     """Можно ли спросить Search Console об этой статье: адрес входит в выбранный сайт и годится для фильтра."""
     pattern = google_regex(url, exact=False) if url else None
-    return pattern is not None and len(pattern) < ga.PAGES_REGEX_MAX and ga.gsc_matches(subject, url)
+    if pattern is None or len(pattern) >= ga.PAGES_REGEX_MAX or not ga.gsc_matches(subject, url):
+        return False
+    if not subject or not ga.gsc_part(subject):
+        return True
+    # выбран раздел сайта (https://имя/blog/): Google отдает по нему только адреса этого раздела
+    section = urllib.parse.unquote(urllib.parse.urlsplit(subject).path)
+    return urllib.parse.unquote(urllib.parse.urlsplit(url or "").path).startswith(section)
 
 
 def google_closed(site: Site | None, conn, pages: list) -> str | None:

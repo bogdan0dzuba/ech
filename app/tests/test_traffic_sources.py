@@ -610,6 +610,43 @@ def test_temporary_failure_of_extra_report_keeps_previous_days(db, gw, world, ki
     assert db.get(SiteTrafficState, cid).status == "error" and report(db, cid)["rows"] == before
 
 
+@pytest.mark.parametrize("alice", ["yandex", "other"])
+def test_ai_page_inside_search_does_not_break_the_engine_split(db, gw, world, alice):
+    """Алиса среди переходов из поиска своя группа, как бы Метрика ни назвала ее систему."""
+    rows = [("organic", "https://alice.yandex.ru/", 2, {1: 1}), ("organic", None, 6, {1: 2})]
+    cid, notes = silent(db, gw, world, rows=rows, engine=lambda r: alice if r[2] else "google")
+    assert by_group(report(db, cid)) == {"ai": (2, 1), "search_google": (6, 2)}
+    assert notes["rest_engines_mismatch"] == 0 and notes["rest_organic"] == 0
+
+
+def test_named_but_unknown_engine_is_other_without_the_unnamed_flag(db, gw, world):
+    rows = [("organic", None, 6, {}), ("direct", "https://yandex.ru/", 9, {})]
+    cid, notes = silent(db, gw, world, rows=rows, engine=lambda r: "bing" if r[1] == "organic" else "yandex")
+    assert by_group(report(db, cid)) == {"search_other": (6, 0), "direct": (9, 0)}
+    assert db.get(SiteTrafficState, cid).unknown_engines == 0 and notes["rest_organic"] == 0
+
+
+def test_label_seen_on_an_ai_page_is_not_taken_again_from_visits_without_page(db, gw, world):
+    rows = [("referral", "https://chatgpt.com/", 5, {}), ("referral", None, 4, {})]
+    cid, notes = silent(db, gw, world, rows=rows, utm=lambda r: "chatgpt.com" if r[2] else None)
+    assert by_group(report(db, cid)) == {"ai": (5, 0), "links": (4, 0)} and notes["rest_utm_found"] == 0
+
+
+def test_rules_version_of_another_client_does_not_matter(db, gw, world):
+    cid, _ = silent(db, gw, world)
+    other = make_client(db, 2, token="TOKEN-B", counter=222)
+    world.add(222, "TOKEN-B", table=every_day(ts.BACKFILL_DAYS, lambda d: SILENT))
+    assert collect(gw, world, other) == "ok"
+    for old, fresh in ((other, cid), (cid, other)):
+        db.expire_all()
+        db.get(SiteTrafficState, old).domains_version = "2026-12-16"
+        db.get(SiteTrafficState, fresh).domains_version = ts.AI_DOMAINS_VERSION
+        db.commit()
+        subject = db.get(SiteTrafficState, fresh).subject
+        days = {db.scalar(select(SiteTrafficDay.leads_set).where(SiteTrafficDay.client_id == fresh).limit(1))}
+        assert ts.plan(db, fresh, subject, last_day(), days.pop()) == last_day() - timedelta(days=6)
+
+
 def test_extra_reports_are_not_asked_without_silent_visits(db, gw, world):
     cid = make_client(db, picked=[1])
     world.add(111, "TOKEN-A", goals=[1], table=every_day(3, lambda d: [

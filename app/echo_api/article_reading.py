@@ -715,7 +715,8 @@ def goals(db: Session, client_id, pid, published: date, site: Site | None, pages
     """Входы из поиска и заявки через статью (#604): визиты людей из поиска, начавшиеся на странице этой статьи, и
     достижения выбранных клиентом целей в них, по периодам снимков article_window. Это не чтение статьи и не заявки,
     принятые бизнесом. Нет снимка = «нет данных»; статья в полном снимке без строки = ноль визитов, но не статья, чей
-    адрес занят другой публикацией (shared_address): ее визиты посчитаны у той. pages_all: все вышедшие статьи."""
+    адрес занят другой публикацией (shared_address): ее визиты посчитаны у той. pages_all: статьи, которые собирает
+    снимок."""
     lead_ids = lead_goals.chosen(site) if site is not None else []
     leads_set = lead_goals.fingerprint(lead_ids) if lead_ids else None
     wins = {r.period: r for r in db.scalars(select(ArticleWindow).where(
@@ -736,6 +737,8 @@ def goals(db: Session, client_id, pid, published: date, site: Site | None, pages
                 item["reason"] = "not_yet_published"
             elif ac.shares_address(pages_all, pid, row.day_to):
                 item["reason"] = "shared_address"
+            elif period not in pages and all(p[0] != pid for p in pages_all):
+                item["reason"] = "not_in_collection"  # дальше потолка статей снимка: ноль ей не приписываем
             else:
                 page = pages.get(period)
                 item.update(status="ok", reason=None, visits=page.visits if page is not None else 0)
@@ -823,13 +826,13 @@ def listing(db: Session, client_id, weeks: int = 4, today: date | None = None) -
                              .where(Publication.client_id == client_id,
                                     Publication.id.in_([pid for pid, _, _ in pages_list]))).all()) if pages_list else {}
     everything = article_results.site_pages(db, client_id, limit=None)
-    twins = {pid for pid, _, _ in everything} - set(ac.by_key(everything).values())
+    shared = {w: ac.shared_addresses(everything, w + timedelta(days=6)) for w in wks}
     out = []
     for pid, url, published in pages_list:
         mine = [w for w in wks if w >= week_monday(published)]
         hosted = ya.host_of(url) in hosted_set
         items = [_week_item(w, published, rows.get(w), pages.get((w, pid)), counter, hosted,
-                            pid in twins and ac.shares_address(everything, pid, w + timedelta(days=6))) for w in mine]
+                            pid in shared[w]) for w in mine]
         part = _body(items, rows, mine, gate)
         win = part["window"]
         out.append({"publication_id": str(pid), "title": titles.get(pid), "url": url,

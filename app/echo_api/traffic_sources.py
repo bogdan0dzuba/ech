@@ -98,7 +98,7 @@ NOT_AI = frozenset({"ad", "internal"})  # рекламный переход с �
 # Версионированный список доменов нейросетей (docs/AI-VISIBILITY.md, раздел 4; основа: список ai_referrers движка
 # кейса Лиды без kagi.com (это прежде всего поисковая система) плюс giga.chat, grok.com, chat.mistral.ai). Домен
 # совпадает сам или поддоменом. Меняя список или правило разбора источника, менять и AI_DOMAINS_VERSION: дни прежней
-# версии перечитываются из истории Метрики одним полным сбором (plan), версия видна в ответе и в сводке.
+# версии за BACKFILL_DAYS перечитываются из истории Метрики одним сбором (plan), версия видна в ответе и в сводке.
 AI_DOMAINS_VERSION = "2026-12-28"
 AI_DOMAINS = {
     "chatgpt.com": "chatgpt", "chat.openai.com": "chatgpt",
@@ -317,6 +317,7 @@ def _split_engines(engines: list, pages: list, base: dict, blank, width: int) ->
     нет в ответе, переходы остаются в «других»."""
     by_day: dict = defaultdict(lambda: defaultdict(lambda: [0] * width))
     nameless: dict = defaultdict(int)
+    inner: list = []
     for day, source, name, values in engines:
         if source != "organic":
             continue
@@ -334,8 +335,16 @@ def _split_engines(engines: list, pages: list, base: dict, blank, width: int) ->
     for day, source, ref, values in pages:
         if source != "organic" or referer_host(ref) is None:
             continue
-        bucket = classify(source, ref)[0]  # нейросеть в поиске (alice.yandex.ru): вычитается из «других»
-        cell = by_day[day][bucket if bucket != "ai" else "search_other"]
+        bucket = classify(source, ref)[0]
+        if bucket == "ai":  # нейросеть в поиске (alice.yandex.ru): она в своей группе, вычитаем после остальных
+            inner.append((day, engine_bucket(referer_host(ref)), values))
+            continue
+        cell = by_day[day][bucket]
+        for i, v in enumerate(values):
+            cell[i] -= v
+    for day, bucket, values in inner:  # как назвала эту систему Метрика, неизвестно: по имени сайта, иначе «другие»
+        cell = by_day[day][bucket]
+        cell = cell if all(c >= v for c, v in zip(cell, values, strict=True)) else by_day[day]["search_other"]
         for i, v in enumerate(values):
             cell[i] -= v
     out, unnamed, whole = {}, {}, True

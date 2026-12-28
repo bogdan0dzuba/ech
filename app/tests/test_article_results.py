@@ -18,7 +18,7 @@ from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api.database import session_factory
 from echo_api.google_api import ApiError
-from echo_api.models import ArticleResult, Connection, Publication, Site, now
+from echo_api.models import ArticleDay, ArticleDayPage, ArticleResult, Connection, Publication, Site, now
 
 TODAY = date(2026, 12, 15)
 H = {"Origin": ORIGIN}
@@ -57,12 +57,6 @@ def world(web, db, ggw, google=True, gsc=SITE):  # noqa: F811
     db.add(Site(client_id=cid, url="https://example.ru", engine="wordpress", gsc_site_url=gsc))
     db.commit()
     return cid
-
-
-@pytest.fixture(autouse=True)
-def address_fix_is_in_the_past(monkeypatch):
-    """Срок однократного перечитывания (Issue #875) не зависит от даты прогона тестов."""
-    monkeypatch.setattr(ar, "GOOGLE_MATCH_SINCE", datetime(2020, 1, 1, tzinfo=UTC))
 
 
 def published(db, cid, slug, day, url=None, withdrawn=False):
@@ -172,20 +166,31 @@ def test_no_rows_is_not_zero(web, db, genv, ggw, papi):  # noqa: F811
     assert r.status == "no_rows" and r.impressions is None and r.clicks is None and r.position is None
 
 
-def test_no_rows_read_before_the_address_fix_is_reread_once(web, db, genv, ggw, papi, monkeypatch):  # noqa: F811
-    """«Строк нет» прежнего фильтра (терял www и метки, Issue #875) перечитывается один раз, числа не трогаются."""
+def test_no_rows_that_contradicts_daily_numbers_is_reread(web, db, genv, ggw, papi):  # noqa: F811
+    """«Строк нет», а по дням показы есть (адрес с www или меткой, Issue #875): отрезок читается снова. Без показов по
+    дням ответ «строк нет» остается."""
     cid = world(web, db, ggw)
-    pid = published(db, cid, "a", TODAY - timedelta(days=20))
-    key = ("https://example.ru/a/", *(d.isoformat() for d in ar.spans(TODAY - timedelta(days=20))["before7"]))
-    papi.answers = {key: None}
+    day = TODAY - timedelta(days=20)
+    pid, quiet = published(db, cid, "a", day), published(db, cid, "b", day)
+    span = tuple(d.isoformat() for d in ar.spans(day)["after7"])
+    papi.answers = {("https://example.ru/%s/" % x, *span): None for x in "ab"}
     collect(cid, ggw, papi)
-    n = len(papi.page_calls)
     db.execute(text("UPDATE article_result SET attempted_at = now() - interval '7 hours'"))
+    before = day - timedelta(days=1)
+    for source, when, shows, who in (("google_search", day, 0, quiet), ("google_search", before, 5, quiet),
+                                     ("metrika", day, None, quiet), ("google_search", day, 4, pid)):
+        if db.get(ArticleDay, (cid, source, when)) is None:
+            db.add(ArticleDay(client_id=cid, source=source, day=when, subject=SITE, status="ok", attempted_at=now(),
+                              fetched_at=now(), pages_fp="x", articles=2))
+            db.flush()
+        db.add(ArticleDayPage(client_id=cid, source=source, day=when, publication_id=who, impressions=shows, clicks=0
+                              if shows is not None else None, visits=None if shows is not None else 3))
     db.commit()
-    monkeypatch.setattr(ar, "GOOGLE_MATCH_SINCE", now() - timedelta(hours=1))
-    del papi.answers[key]
+    papi.answers = {}
+    n = len(papi.page_calls)
     collect(cid, ggw, papi)
-    assert len(papi.page_calls) == n + 1 and rows(db, cid)[(pid, "before7")].status == "ok"
+    assert [c[2] for c in papi.page_calls[n:]] == ["https://example.ru/a/"]
+    assert rows(db, cid)[(pid, "after7")].status == "ok" and rows(db, cid)[(quiet, "after7")].status == "no_rows"
     collect(cid, ggw, papi)
     assert len(papi.page_calls) == n + 1
 

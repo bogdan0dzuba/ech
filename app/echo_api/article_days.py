@@ -55,10 +55,11 @@ _DUE_FIELDS = ("status", "subject", "attempted_at", "fetched_at", "pages_fp", "l
 
 
 def calls_per_day(source: str, pages: list) -> int:
-    """Вызовов на один день: Google итог сайта и по запросу на PAGES_PER_CALL статей, Метрика не меньше двух
+    """Вызовов на один день: Google итог сайта и по запросу на часть статей (page_chunks), Метрика не меньше двух
     (цели счетчика и отчет; страниц отчета может быть больше)."""
     if source == "google_search":
-        return 1 + max(1, -(-len(pages) // ga.PAGES_PER_CALL))
+        patterns = [(pid, ac.google_regex(url, exact=False)) for pid, url, _ in pages]
+        return 1 + max(1, len(ga.page_chunks([p for p in patterns if p[1] is not None])))
     return 2
 
 

@@ -57,9 +57,9 @@ BEFORE, AFTER = rv.windows(END)
 DAY = timedelta(days=1)
 
 
-def published(db, cid, slug, day):  # noqa: F811
+def published(db, cid, slug, day, url=None, **kw):  # noqa: F811
     """Статья на сайте клиента: адрес входит в выбранный сайт Search Console (GSC), иначе чисел Google о ней нет."""
-    return published_at(db, cid, slug, day, url="https://site1.example.ru/%s/" % slug)
+    return published_at(db, cid, slug, day, url=url or "https://site1.example.ru/%s/" % slug, **kw)
 
 
 def pick_goals(db, cid):  # noqa: F811
@@ -607,7 +607,8 @@ def test_one_visit_with_a_goal_is_not_a_reason_to_raise(db, full):  # noqa: F811
 
 
 @pytest.mark.parametrize("seen_host, tiho_visits, silent", [
-    ("example.ru", 0, True), ("blog.example.ru", 0, False), (None, 0, False), ("example.ru", 1, False)])
+    ("site1.example.ru", 0, True), ("blog.example.ru", 0, False), (None, 0, False),
+    ("site1.example.ru", 1, False)])
 def test_silent_needs_a_counter_that_sees_articles_there(db, full, seen_host, tiho_visits, silent):  # noqa: F811
     topic_set(db, full, *[topic("tiho %s" % x, cluster="Тихо") for x in "abcd"])
     quiet = [published(db, full, "tiho-%s" % x, FIRST90 - 10 * DAY) for x in "abcd"]
@@ -639,6 +640,32 @@ def test_feedback_ignores_young_articles_and_leads_without_goals(db, full):  # n
     db.commit()
     got = rv.topic_feedback(db, full, TODAY)["clusters"]
     assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Выбор"): "visits"}
+
+
+def test_articles_whose_addresses_are_taken_are_not_silent(db, full):  # noqa: F811
+    """Адреса прежних статей заняли новые (Issue #928): визиты посчитаны у новых, прежние «молчащими» не считаются."""
+    topic_set(db, full, *[topic("tiho %s" % x, cluster="Тихо") for x in "abc"])
+    for x in "abc":
+        published(db, full, "tiho-%s" % x, FIRST90 - 10 * DAY)
+    new = [published(db, full, "novaya-%s" % x, FIRST90 - 5 * DAY, url="https://www.site1.example.ru/tiho-%s" % x)
+           for x in "abc"]
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, None))
+    put_days(db, full, "metrika", END, END, (10, None), {p: (3, None) for p in new})
+    assert rv.topic_feedback(db, full, TODAY)["clusters"] == {}
+
+
+def test_rules_and_week_do_not_give_zero_to_a_taken_or_foreign_address(db, full, old):  # noqa: F811
+    connect_google(db, full)
+    taken = published(db, full, "prezhnyaya", BEFORE[0] - 9 * DAY)
+    new = published(db, full, "novaya", BEFORE[0] - 5 * DAY, url="https://site1.example.ru/prezhnyaya")
+    away = published(db, full, "chuzhaya", BEFORE[0] - 9 * DAY, url="https://other.example/x/")
+    for source, both in (("google_search", {new: (30, 2)}), ("metrika", {new: (7, None)})):
+        put_days(db, full, source, BEFORE[0], AFTER[1], (5000, 100 if source == "google_search" else None), both)
+    google, general = inputs(db, full, rv.GOOGLE), inputs(db, full, ("metrika",))
+    assert [google.article(p).search[0].reason for p in (taken, away)] == ["not_in_collection"] * 2
+    assert google.article(old).search[0].after is not None  # своя статья без показов: ноль по полному отчету
+    assert general.article(taken).goals is None and general.article(new).goals.entries > 0
+    assert general.article(away).goals.entries == 0  # Метрике сайт Search Console не важен
 
 
 def test_silent_group_keeps_a_named_priority():

@@ -186,6 +186,38 @@ def test_google_filter_has_no_syntax_unknown_to_re2():
             assert not re.search(r"\(\?(?!:|i:)|\\[1-9]|[*+?}]\+", text)  # просмотров, ссылок и сверхжадности нет
 
 
+def test_wide_filter_finds_own_parameters_in_any_order():
+    wide = page_address.google_regex("https://example.ru/?p=12&b=1", exact=False)
+    assert re.search(wide, "https://example.ru/?b=1&p=12") and re.search(wide, "https://example.ru/?x=2&p=12&b=1#y")
+    assert re.search(page_address.google_regex(ADDRESS, exact=False), "https://example.ru/blog/a/?page=2")
+
+
+@pytest.mark.parametrize("subject,url,ok", [
+    (SITE, ADDRESS, True), (SITE, "https://blog.example.ru/a/", True), (SITE, "https://other.ru/a/", False),
+    (SITE, None, False), (None, ADDRESS, False), (SITE, "https://example.ru/a b", False),
+    (SITE, "https://example.ru/?p=" + "%D1%81" * 60, True),
+    ("https://example.ru/", ADDRESS, True), ("https://example.ru/blog/", ADDRESS, True),
+    ("https://example.ru/archive/", ADDRESS, False),  # выбран другой раздел сайта: ноль был бы ложным
+])
+def test_which_addresses_the_chosen_google_site_can_show(subject, url, ok):
+    assert ac.in_property(subject, url) is ok
+
+
+def test_one_too_long_address_does_not_drop_the_others(monkeypatch):
+    long = "https://example.ru/" + "\u0444" * 380 + "/"
+    assert not ac.in_property(SITE, long) or len(page_address.google_regex(long, False)) < ga.PAGES_REGEX_MAX
+    monkeypatch.setattr(ga, "PAGES_REGEX_MAX", 80)
+    assert ac.in_property(SITE, ADDRESS) and not ac.in_property(SITE, ADDRESS + "b" * 60)
+
+
+def test_unreadable_address_takes_nobodys_numbers():
+    day = date(2026, 12, 1)
+    pages = [(1, "https://[bad", day), (2, None, day), (3, ADDRESS, day), (4, "https://www.example.ru/blog/a", day)]
+    assert ac.by_key(pages) == {"example.ru/blog/a": 3} and ac.shared_addresses(pages, day) == {4}
+    assert ac.shared_addresses(pages, day - timedelta(days=1)) == set() == ac.shared_addresses(pages, None)
+    assert ac.shares_address(pages, 4, day) and not ac.shares_address(pages, 1, day)
+
+
 def test_long_patterns_are_split_by_length_and_count():
     long = [(n, "^" + "a" * 900 + "$") for n in range(9)]
     chunks = ga.page_chunks(long)

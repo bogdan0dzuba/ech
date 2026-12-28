@@ -153,8 +153,7 @@ describe("Клиенты: список", () => {
     expect(listClients).toHaveBeenCalledWith(expect.objectContaining({ view: "all", sort: "created", dir: "desc" }));
     expect(box.getByRole("link", { name: "vent.ru" }).getAttribute("href")).toBe("/admin/clients/1");
     expect(box.getByRole("link", { name: "Карточка клиента: Вентпром" }).getAttribute("href")).toBe("/admin/clients/1");
-    expect(box.getByText("Сам клиент")).toBeTruthy();
-    expect(box.queryByText(/owner@example\.test/)).toBeNull();
+    expect(box.getByText("owner@example.test")).toBeTruthy(); // ведет сам клиент: его почта
     expect(box.getByText("Нет доступа к Яндексу")).toBeTruthy();
     expect(box.getByText("Старт")).toBeTruthy();
     expect(box.getByText(/^1\s240$/)).toBeTruthy();
@@ -793,7 +792,7 @@ describe("Клиенты: карточка", () => {
       publish: { state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, blog_place: null },
     });
     expect(await screen.findByRole("heading", { name: "a.ru" })).toBeTruthy();
-    expect(screen.getByText("Ромашка · Ведет: Сам клиент")).toBeTruthy();
+    expect(screen.getByText("Ромашка · Ведет: owner@example.test")).toBeTruthy();
     expect(screen.getByText("Подключение Метрики требует действия клиента")).toBeTruthy();
     // решение 926: аналитика и публикация своими строками, неподключенный блог не заслоняет Метрику
     const an = document.querySelector('[data-next="analytics"]') as HTMLElement;
@@ -1750,7 +1749,7 @@ describe("Клиенты: отборы одного списка", () => {
     const listClients = vi.fn().mockResolvedValue(list([item("1", { owner: null })]));
     const { unmount } = open("/admin/clients", { listClients });
     expect((await line("a.ru")).getByText("Владельца нет")).toBeTruthy();
-    expect((await line("a.ru")).queryByText("Сам клиент")).toBeNull();
+    expect((await line("a.ru")).queryByText("Почты нет")).toBeNull();
     unmount();
     for (const tail of ["?sort=email:asc", "?no_email=1"]) {
       const next = open("/admin/clients" + tail);

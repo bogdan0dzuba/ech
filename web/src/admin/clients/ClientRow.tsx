@@ -52,7 +52,7 @@ export function ClientRow({ c, rows, stalls, about, full, onChanged, onArchived,
             {(c.duplicates?.length ?? 0) > 0 && <Link to={`${to}#dups`} title="Тот же сайт есть у другого клиента. Сравнение и как решить: в карточке."><Badge tone="warn">Возможный дубль</Badge></Link>}
           </span>
           {(company !== null || f.opens) && <Link className="small cl-sub" to={to} aria-label={company !== null ? `Карточка клиента: ${company}` : `Карточка клиента ${name}`}>{company ?? "Карточка клиента"}</Link>}
-          {about === "owner" && <span className="small muted">{ownerLine(c)}</span>}
+          {about === "owner" && ownerLine(c) !== f.lead && <span className="small muted">{ownerLine(c)}</span>}
           {about === "activity" && <span className="small muted">в кабинете: {activityText(c.last_activity_at, c.owner?.last_login_at ?? c.last_login_at)}</span>}
         </div>
       </div>

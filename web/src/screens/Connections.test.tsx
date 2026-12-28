@@ -352,10 +352,11 @@ describe("экран «Подключения»", () => {
 
   it("сотрудник в кабинете, который он не ведет, видит настоящие состояния подключений, без кнопок", async () => {
     const siteConnections = vi.fn().mockResolvedValue([{ key: "metrika", state: "on", name: "100", kind: null, url: null, autopost: null, checked_at: null, checked: null, note: null, optional: false }]);
-    await show({ ...baseMe, platform_role: "admin", membership_role: "member", view_only: true }, "/connect", { siteConnections });
+    await show({ ...baseMe, platform_role: "admin", membership_role: "member", view_only: true, projects: [{ id: baseMe.client.id, name: "Сайт", slug: "s", role: "team_viewer", lead: "ai.elevetex", site_url: "https://shop.example", current: true }] }, "/connect", { siteConnections });
     expect(await screen.findByText("Яндекс Метрика")).toBeTruthy();
     expect(screen.getByText("Подключено")).toBeTruthy();
     expect(siteConnections).toHaveBeenCalledWith(baseMe.client.id);
+    expect(screen.getByText(/только из аккаунта владельца сайта/).textContent).toContain("ai.elevetex");
     expect(screen.queryByRole("button", { name: /Подключить|Исправить|Открыть|Закрыть/ })).toBeNull();
   });
 

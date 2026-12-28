@@ -1,4 +1,5 @@
 import { SiteConnections } from "./SiteConnections";
+import { siteLead } from "./siteSearch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
@@ -269,11 +270,12 @@ export default function Connect() {
   const me = useMe();
   // Сотруднику в кабинете, который он не ведет: те же строки, что в «Клиентах», а не выжимка для участника
   if (!isOwner(me) && me.platform_role !== "client" && !me.support) {
+    const site = me.projects?.find((p) => p.id === me.client.id), lead = site && siteLead(me, site);
     return (
       <>
         <PageHead title="Подключения" />
         <section className="card stack">
-          <p className="small muted">Подключает и меняет сервисы владелец сайта.</p>
+          <p className="small muted">Здесь только просмотр. {lead ? <>Подключать и менять сервисы можно только из аккаунта владельца сайта: <b>{lead}</b>.</> : "Подключает и меняет сервисы владелец сайта."}</p>
           <SiteConnections projectId={me.client.id} host={me.client.name} canAct={false} busy={false} onOpen={() => {}}
             shown={(key) => key !== "google" || googleVisible(me)} />
         </section>

@@ -1193,6 +1193,20 @@ class Posts(Base):
         self.commit()
         self.assertEqual(self.action(), ("articles", None))
 
+    def test_batch_without_one_network_does_not_hold_articles(self):
+        """Пост ВКонтакте пропущен как бесполезный: следующая попытка через сутки, а не каждый запуск."""
+        self.client(brief=BRIEF + "channels: site, tg, vk\n")
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.put("content/kuhni/2023-11/01-kuhnya.md", f"---\ntitle: К\ndate: {self.days_ago(-3)}\nstatus: published\n---\nТ\n")
+        self.t += 10 * 86400
+        self.put("content/kuhni/2023-11/channels/01-kuhnya.tg.md", "---\narticle: 01-kuhnya\nchannel: tg\nformat: chek\n---\nП\n")
+        self.commit()
+        self.t -= 10 * 86400  # now = этот коммит
+        self.assertEqual(self.action(), ("articles", None))
+        self.t += (cq.IMPROVE_EVERY_H + 1) * 3600
+        self.assertEqual(self.action(), ("posts", None))
+
     def test_far_article_waits(self):
         self.writing(days=8)
         self.assertEqual(self.action(), ("articles", None))

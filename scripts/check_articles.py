@@ -1501,7 +1501,8 @@ def check_sources(doc, src, cfg, today, c, out, err):
 
 # ---------- варианты (раздел 14.4) ----------
 
-TOC_LINE = re.compile(r"(?im)^\W*(?:в (?:этой )?статье|из статьи вы узнаете|содержание)\W*$")
+# «В статье:», «В этой статье разберем: ...» и строка из одного такого заголовка; «Таблица в статье: <адрес>» проходит
+TOC_LINE = re.compile(r"(?im)(?:^|[.!?])\W*(?:(?:в (?:этой )?статье(?: \w+(?:ем|им|ете))?|из статьи вы узнаете)\s*(?::|\W*$)|содержание\W*$)")
 
 
 def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
@@ -1526,8 +1527,10 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         err("variant-article", f"article «{meta.get('article')}» не указывает на статью этого клиента в {month_dir.name}")
         return
     # строка channels в карточке не нужна: файл рядом со статьей и есть решение, а правка карточки сняла бы согласование
+    # не блок: клиент убрал сеть из брифа, и готовый пост остановил бы доставку нового брифа. Лишнее не уйдет и так:
+    # сервер отправляет только в подключенный канал с разрешением
     if code not in brief_channels(c.brief):
-        err("channels", f"канала «{code}» нет среди каналов клиента в брифе (строка «channels: ...»)")
+        out.append(Finding("review", doc.rel, "variant-channel", f"канала «{code}» нет в строке «channels» брифа: новый пост туда не нужен"))
     if meta.get("format", "") not in POST_FORMATS:
         err("variant-format", f"format «{meta.get('format', '')}»: нужно одно из {', '.join(POST_FORMATS)}")
     if TOC_LINE.search(body):

@@ -441,10 +441,12 @@ class Variants(Base):
         self.variant()
         self.assertEqual(codes(self.r.run()), [])
 
-    def test_post_for_a_channel_outside_the_brief_blocks(self):
+    def test_post_for_a_channel_the_client_removed_does_not_stop_the_new_brief(self):
         self.variant()
         self.variant(channel="vk")  # в брифе только site и tg
-        self.assertEqual(codes(self.r.run()), ["channels"])
+        f = self.r.run()
+        self.assertEqual(codes(f), [], f)
+        self.assertIn("variant-channel", codes(f, "review"))
 
     def test_format_is_required_and_known(self):
         for kind, bad in [("", True), ("anons", True), *((k, False) for k in ca.POST_FORMATS)]:
@@ -453,6 +455,8 @@ class Variants(Base):
 
     def test_table_of_contents_instead_of_advice_blocks(self):
         for line, bad in [("В статье:", True), ("**В этой статье**", True), ("Содержание", True), ("Из статьи вы узнаете:", True),
+                          ("В статье: критерии, таблица, выводы.", True), ("Выбор важен. В этой статье разберем: сроки.", True),
+                          ("Таблица этапов в статье: дальше ссылка.", False), ("Сроки в статье:", False),
                           ("В статье есть таблица этапов.", False), ("Содержание договора проверьте до оплаты.", False)]:
             self.variant(VARIANT_TG.replace("Читать:", line + "\n\n- Этапы\n- Сроки\n\nЧитать:"))
             self.assertEqual("variant-toc" in codes(self.r.run()), bad, line)

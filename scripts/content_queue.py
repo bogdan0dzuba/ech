@@ -428,7 +428,9 @@ def want_improve(repo: Path, cdir: Path, info: dict, now: int) -> bool:
 def want_posts(repo: Path, cdir: Path, info: dict, now: int) -> bool:
     """Статьям ближайших дней не хватает постов для соцсетей (docs/SOCIAL-POSTS.md). Не вышло: сервер соберет анонс сам,
     поэтому человека не зовем, а повторяем не чаще, чем заголовки."""
-    if info.get("rejected", {}).get("posts", 0) >= MAX_REJECTS or now - info.get("posts_rejected", 0) < IMPROVE_EVERY_H * 3600:
+    # пачка могла выйти неполной (статья без материала для поста): без отсчета от нее очередь не дошла бы до статей
+    last = max(last_commit_time(repo, f":(glob)content/{cdir.name}/*/channels/**") or 0, info.get("posts_rejected", 0))
+    if info.get("rejected", {}).get("posts", 0) >= MAX_REJECTS or now - last < IMPROVE_EVERY_H * 3600:
         return False
     try:
         return social_posts.due(cdir, dt.datetime.fromtimestamp(now + 3 * 3600, dt.UTC).date())

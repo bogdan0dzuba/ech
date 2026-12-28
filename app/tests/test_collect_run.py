@@ -2,7 +2,10 @@
 import logging
 import re
 import time
+import uuid
 from collections import Counter
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,11 +13,21 @@ import pytest
 from sqlalchemy import text
 
 import echo_api
-from echo_api import article_results, crypto
+from echo_api import (
+    article_contribution,
+    article_results,
+    crypto,
+    fresh_numbers,
+    metric_days,
+    metrika_collect,
+    pagespeed_collect,
+    post_results,
+    webmaster_collect,
+)
 from echo_api import connections as conns
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import Budget, ClientTimeout
-from echo_api.collect_run import client_token, each_client, run_lock
+from echo_api.collect_run import client_token, day_turn, each_client, run_lock
 from echo_api.database import session_factory
 
 log = logging.getLogger("echo_api.test_collect_run")
@@ -53,6 +66,67 @@ def test_lost_key_stops_the_run(caplog):
     each_client([1, 2], LATER, counts, collect, log, "упал (%(error)s)", "ключ недоступен", (None, api))
     assert seen == [1] and counts == Counter(key_unavailable=1) and api.forgotten == 1
     assert caplog.messages == ["ключ недоступен"]
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 6, 32, 40, 50, 56, 500, 997])
+@pytest.mark.parametrize("share", [.1, .3, .7])
+def test_day_turn_reaches_everyone_soon(size, share):
+    """Срока хватает только на долю клиентов: до каждого доходит за несколько таких долей, а не за месяцы."""
+    ids, today, reach = list(range(size)), 740_000, max(1, int(size * share))
+    waits = dict.fromkeys(ids, 0)
+    worst = 0
+    for day in range(today, today + 400):
+        turn = day_turn(ids, day)
+        assert sorted(turn) == ids
+        for place, client in enumerate(turn):
+            waits[client] = 0 if place < reach else waits[client] + 1
+        worst = max(worst, *waits.values())
+    assert worst <= 2 * size / reach + 1
+    assert day_turn([], today) == []
+
+
+@pytest.mark.parametrize("module", [article_contribution, metric_days])
+def test_collectors_without_attempt_time_take_the_queue_of_the_day(module, monkeypatch):
+    @contextmanager
+    def factory():
+        yield SimpleNamespace(scalars=lambda query: [1, 1, 2, 3, 4, 5])
+
+    first = set()
+    for n in range(12):
+        moment = datetime(2026, 12, 28, 12, tzinfo=UTC) + timedelta(days=n)
+        monkeypatch.setattr(article_contribution, "now", lambda moment=moment: moment)
+        monkeypatch.setattr(metric_days, "_today", lambda moment=moment: moment.date())
+        turn = module.due_clients(factory)
+        assert sorted(turn) == [1, 2, 3, 4, 5]
+        first.add(turn[0])
+    assert first == {1, 2, 3, 4, 5}
+
+
+@pytest.mark.parametrize("module", [fresh_numbers, metrika_collect, pagespeed_collect, post_results, webmaster_collect])
+def test_given_deadline_replaces_the_own_one(module, monkeypatch):
+    """Суточный запуск дает сборщику его долю срока: свой короткий предел действует только без нее (Issue #633)."""
+    seen = []
+
+    def one(*args, **kwargs):
+        seen.append(1)
+        return "ok" if module is metrika_collect else Counter()
+
+    monkeypatch.setattr(module, "RUN_DEADLINE", -1)  # свой срок уже вышел
+    if module is webmaster_collect:
+        monkeypatch.setattr(module, "eligible", lambda db, slug: [(uuid.uuid4(), "h", "https://a.example/")])
+        monkeypatch.setattr(module, "ClientRun", lambda *a: SimpleNamespace(run=one))
+    elif module is pagespeed_collect:
+        monkeypatch.setattr(module, "eligible", lambda db, slug: [1])
+        monkeypatch.setattr(module, "collect_one", one)
+    else:
+        monkeypatch.setattr(metric_days if module is fresh_numbers else module, "due_clients", lambda factory: [1])
+        monkeypatch.setattr(module, "collect_client", one)
+    arguments = () if module in (fresh_numbers, post_results) else (
+        (object(),) if module is pagespeed_collect else (object(), object()))
+    module.run(session_factory(), *arguments, deadline=time.monotonic() + 60)
+    assert seen == [1]
+    module.run(session_factory(), *arguments)
+    assert seen == [1]
 
 
 def test_no_new_clients_after_deadline():

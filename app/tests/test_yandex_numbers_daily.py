@@ -1,9 +1,16 @@
 """Суточный запуск сборщиков Яндекса из token_health (Issue #35, #36, решение 118): Метрика и Вебмастер после
-проверки токенов и сбора Google, каждый под своим try, в общем сроке METRICS_DEADLINE (срок делится между сборщиками
-поровну, порядок сдвигается по дням: решение 124). Яндекс не вызывается."""
+проверки токенов, каждый под своим try, в общем сроке METRICS_DEADLINE (полосы идут рядом, внутри полосы срок делится
+поровну, порядок сдвигается по дням: решение 124, Issue #633). Яндекс не вызывается."""
 import contextlib
-import types
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
 from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
 
 from echo_api import article_results, google_metrics, index_gate, metrika_collect, token_health, webmaster_collect
 
@@ -31,59 +38,121 @@ def _patch_entry(monkeypatch, token_counts=None):
     return sent
 
 
-def test_daily_entry_runs_metrika_then_webmaster_with_fair_shares_of_one_deadline(monkeypatch):
+LANES = (("google", "articles", "pages"), ("metrika", "webmaster", "days", "fresh"),
+         ("contribution", "reading", "posts"))
+MODULES = {"google": "google_metrics", "articles": "article_results", "pages": "page_watch", "days": "metric_days",
+           "metrika": "metrika_collect", "webmaster": "webmaster_collect", "fresh": "fresh_numbers",
+           "contribution": "article_contribution", "reading": "article_reading", "posts": "post_results"}
+
+
+def _watch(monkeypatch, step):
+    """Все сборщики подменены: step(имя, deadline, hard_stop)."""
+    monkeypatch.setenv("ECHO_FRESH_NUMBERS", "on")
+    for name, module in MODULES.items():
+        monkeypatch.setattr("echo_api.%s.run" % module, lambda *a, deadline=None, hard_stop=None, name=name, **k: step(
+            name, deadline, hard_stop) or Counter())
+
+
+def test_every_collector_gets_a_fair_share_of_its_own_lane(monkeypatch):
+    """Часы стоят: первый в полосе получает равную долю, каждый следующий равную долю остатка, последний все."""
     sent = _patch_entry(monkeypatch)
-    calls = []
-    monkeypatch.setattr(google_metrics, "run", lambda f, g, a, deadline=None, hard_stop=None: calls.append(
-        ("g", deadline, hard_stop)) or Counter(ok=1))
-    monkeypatch.setattr(metrika_collect, "run", lambda f, g, a, deadline=None, hard_stop=None: calls.append(
-        ("m", deadline, hard_stop)) or Counter(ok=1))
-    monkeypatch.setattr(webmaster_collect, "run", lambda f, g, a, deadline=None, hard_stop=None: calls.append(
-        ("w", deadline, hard_stop)) or Counter(clients=1))
+    got = {}
+    _watch(monkeypatch, lambda name, deadline, hard: got.update({name: (deadline, hard)}))
     monkeypatch.setattr(token_health.time, "monotonic", lambda: 1000.0)
     assert token_health.main() == 0 and sent == []
-    left, hard = token_health.METRICS_DEADLINE, 1000.0 + token_health.HARD_STOP
-    # часы стоят: Google получает треть остатка, Метрика половину оставшегося, Вебмастер все до общего срока
-    assert calls == [("g", 1000.0 + left / 3, hard), ("m", 1000.0 + left / 2, hard), ("w", 1000.0 + left, hard)]
-    assert token_health.HARD_STOP < 30 * 60 and token_health.HARD_STOP > token_health.METRICS_DEADLINE
+    for lane in LANES:
+        assert [got[name] for name in lane] == [
+            (1000.0 + token_health.METRICS_DEADLINE / (len(lane) - n), 1000.0 + token_health.HARD_STOP)
+            for n in range(len(lane))]
 
 
 def test_collector_order_shifts_every_day_so_nobody_is_always_last(monkeypatch):
     _patch_entry(monkeypatch)
     order = []
-    monkeypatch.setattr(google_metrics, "run", lambda *a, **k: order.append("g") or Counter())
-    monkeypatch.setattr(metrika_collect, "run", lambda *a, **k: order.append("m") or Counter())
-    monkeypatch.setattr(webmaster_collect, "run", lambda *a, **k: order.append("w") or Counter())
-    seen = []
-    for day in range(3):
+    _watch(monkeypatch, lambda name, *_: order.append(name))
+    first, last = {lane: set() for lane in LANES}, {lane: set() for lane in LANES}
+    for day in range(12):
         monkeypatch.setattr(token_health, "_day", lambda d=day: d)
         order.clear()
-        assert token_health.main() == 0
-        seen.append("".join(order))
-    assert seen == ["gmw", "mwg", "wgm"] and {s[-1] for s in seen} == {"w", "g", "m"}  # последним бывает каждый
+        assert token_health.main() == 0 and sorted(order) == sorted(MODULES)
+        for lane in LANES:
+            mine = [name for name in order if name in lane]
+            first[lane].add(mine[0])
+            last[lane].add(mine[-1])
+            # по числам дня собирается недельный отчет, а он читает и собранное Вебмастером
+            assert lane is not LANES[1] or mine[2:] == ["days", "fresh"]
+    assert first[LANES[1]] == {"metrika", "webmaster"}
+    assert all(last[lane] == set(lane) for lane in (LANES[0], LANES[2]))
+
+
+def test_lanes_do_not_wait_for_each_other(monkeypatch):
+    """Долгий вклад статей не держит ни числа сайта, ни проверку страниц: они кончаются, пока он идет."""
+    _patch_entry(monkeypatch)
+    done, rest = set(), threading.Event()
+
+    def step(name, *_):
+        if name == "contribution":
+            assert rest.wait(10), "числа ждут вклад статей"
+        done.add(name)
+        if done >= {*LANES[0], *LANES[1]}:
+            rest.set()
+
+    _watch(monkeypatch, step)
+    assert token_health.main() == 0 and done == set(MODULES)
+
+
+def test_failed_lane_neither_cuts_the_others_nor_hides_new_search_problems(monkeypatch):
+    """Приемка PR 1782: полоса со сбоем кончается первой, остальные доделывают свое, новые причины поиска смотрим."""
+    _patch_entry(monkeypatch)
+    done, looked, crashed = set(), [], threading.Event()
+
+    def step(name, *_):
+        assert threading.current_thread().daemon  # остановленная служба не ждет чужого ответа
+        done.add(name)
+        if name == "contribution":
+            crashed.set()
+            raise RuntimeError(SECRET)
+        assert crashed.wait(10)
+        time.sleep(.05)
+
+    _watch(monkeypatch, step)
+    monkeypatch.setattr(token_health, "_collect_speed", lambda *a: True)
+    monkeypatch.setattr(token_health, "_search_problems", lambda *a: looked.append(set(done)) and False)
+    assert token_health.main() == 1
+    assert looked == [set(MODULES)]
 
 
 def test_late_token_check_leaves_each_collector_a_share_not_the_whole_remainder(monkeypatch):
-    """Проверка токенов задержалась: остаток 6 минут делится на три, Вебмастер не получает «не дошел» у всех."""
+    """Проверка токенов задержалась: остаток 6 минут делится внутри полосы, Вебмастер не получает «не дошел» у всех."""
     _patch_entry(monkeypatch)
-    ticks = iter([0.0, 0.0, token_health.METRICS_DEADLINE - 360.0])  # вход службы, начало запуска; потом часы стоят
-    last = [0.0]
-
-    def clock():
-        last[0] = next(ticks, last[0])
-        return last[0]
-
     got = {}
-    monkeypatch.setattr(token_health, "time", types.SimpleNamespace(monotonic=clock))  # считает только token_health
-    monkeypatch.setattr(google_metrics, "run", lambda f, g, a, deadline=None, hard_stop=None: got.setdefault(
-        "g", deadline) and Counter())
-    monkeypatch.setattr(metrika_collect, "run", lambda f, g, a, deadline=None, hard_stop=None: got.setdefault(
-        "m", deadline) and Counter())
-    monkeypatch.setattr(webmaster_collect, "run", lambda f, g, a, deadline=None, hard_stop=None: got.setdefault(
-        "w", deadline) and Counter())
-    token_health.main()
-    now = token_health.METRICS_DEADLINE - 360.0
-    assert got["g"] == now + 120.0 and got["m"] == now + 180.0 and got["w"] == now + 360.0
+    _watch(monkeypatch, lambda name, deadline, _: got.update({name: deadline}))
+    monkeypatch.setattr(token_health.time, "monotonic", lambda: 1000.0)
+    token_health._collect_numbers(lambda: None, 1000.0 - token_health.METRICS_DEADLINE + 360.0, Counter())
+    assert [got[name] - 1000.0 for name in LANES[1]] == [90.0, 120.0, 180.0, 360.0]
+
+
+def test_whole_release_is_loaded_before_the_long_collection(tmp_path):
+    """Выкат может убрать каталог релиза, пока идет сбор: после начала запуска новых модулей echo_api не читаем."""
+    code = ("import sys, echo_api.token_health as th; th._preload(); "
+            "import pkgutil, echo_api; "
+            "print([m.name for m in pkgutil.walk_packages(echo_api.__path__, 'echo_api.') "
+            "if m.name not in sys.modules and not m.name.endswith(('.main', '.__main__'))])")
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[1], capture_output=True, text=True,
+                          check=False)
+    assert done.returncode == 0 and done.stdout.strip() == "[]", done.stderr[-500:]
+
+
+def test_broken_module_does_not_stop_the_token_check(monkeypatch, caplog):
+    _patch_entry(monkeypatch)
+    _watch(monkeypatch, lambda *_: None)
+
+    def broken(name):
+        raise ImportError(SECRET)
+
+    monkeypatch.setattr(token_health, "importlib", SimpleNamespace(import_module=broken))
+    assert token_health.main() == 0
+    assert "не загружен заранее: ImportError" in caplog.text and SECRET not in caplog.text
 
 
 def test_crash_of_one_yandex_collector_does_not_stop_the_other(monkeypatch):
@@ -184,25 +253,30 @@ def test_metrika_unreached_clients_message_says_so(monkeypatch):
     assert "Метрики" in sent[0] and "до клиентов из-за общего срока: 3" in sent[0] and "сбой у клиентов: 1" in sent[0]
 
 
-def _signalling_entry(monkeypatch):
-    import os
-    import signal
+def _terminate(*args, **kwargs):
+    """systemd останавливает службу посреди шага; шаг кончается, когда служба приняла сигнал."""
+    os.kill(os.getpid(), signal.SIGTERM)
+    assert token_health._stopping.wait(10)
+    return Counter()
 
+
+def _signalling_entry(monkeypatch):
     sent = _patch_entry(monkeypatch)
     ran = []
-    monkeypatch.setattr(metrika_collect, "run", lambda *a, **k: ran.append("m") or os.kill(os.getpid(), signal.SIGTERM))
+    monkeypatch.setattr(metrika_collect, "run", lambda *a, **k: ran.append("m") or _terminate())
     monkeypatch.setattr(webmaster_collect, "run", lambda *a, **k: ran.append("w") or Counter())
     return sent, ran
 
 
 def test_sigterm_from_systemd_timeout_alerts_stops_and_restores_the_handler(monkeypatch):
-    import signal
-
     sent, ran = _signalling_entry(monkeypatch)
     before = signal.getsignal(signal.SIGTERM)
     assert token_health.main() == 143
-    assert ran == ["m"]  # Вебмастер после обрыва не запускается
-    assert len(sent) == 1 and "прервана сигналом" in sent[0] and "30 мин" in sent[0]
+    for thread in threading.enumerate():
+        if thread.name == "alongside":
+            thread.join(15)
+    assert ran == ["m"]  # Вебмастер после обрыва не запускается, хотя полоса еще жива
+    assert len(sent) == 1 and "прервана сигналом" in sent[0] and "вышел срок службы" in sent[0]
     assert signal.getsignal(signal.SIGTERM) == before
 
 
@@ -213,11 +287,8 @@ def test_sigterm_is_not_swallowed_by_collector_exception_handlers(monkeypatch):
 
 
 def test_second_sigterm_does_not_interrupt_the_alert(monkeypatch):
-    import os
-    import signal
-
     _patch_entry(monkeypatch)
-    monkeypatch.setattr(metrika_collect, "run", lambda *a, **k: os.kill(os.getpid(), signal.SIGTERM))
+    monkeypatch.setattr(metrika_collect, "run", _terminate)
     monkeypatch.setattr(webmaster_collect, "run", lambda *a, **k: Counter())
     seen = []
 
@@ -231,8 +302,6 @@ def test_second_sigterm_does_not_interrupt_the_alert(monkeypatch):
 
 
 def test_main_outside_main_thread_does_not_install_a_signal_handler(monkeypatch):
-    import threading
-
     _patch_entry(monkeypatch)
     monkeypatch.setattr(metrika_collect, "run", lambda *a, **k: Counter())
     monkeypatch.setattr(webmaster_collect, "run", lambda *a, **k: Counter())

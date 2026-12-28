@@ -31,6 +31,15 @@ gone=$(code "$APP/assets/index-live-check-none.js")
 if [[ -n "$js" && "$now" == "200 "*javascript* && "$gone" == 404 ]]; then row "0.2 файлы кабинета" "прошло" "код страницы 200, несуществующий адрес 404"
 else row "0.2 файлы кабинета" "не прошло" "код страницы: ${now:-нет}, несуществующий адрес: ${gone:-нет}"; fi
 
+# политика содержимого страниц (Issue #637, docs/PAGE-POLICY.md): заголовок разрешает встроенный код отданной страницы
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+for page in "$SITE/" "$SITE/demo/" "$APP/"; do
+  : > "$tmp/head"; : > "$tmp/page"
+  curl -sS -m 20 -D "$tmp/head" -o "$tmp/page" "$page" 2>/dev/null || true
+  got=$(node "$(dirname "$0")/live_page_policy.mjs" "$tmp/head" "$tmp/page" 2>/dev/null) || got="не прошло|проверка не запустилась"
+  row "политика страниц ${page#https://}" "${got%%|*}" "${got#*|}"
+done
+
 # API не отвечает: дальше каждый запрос ждал бы до предела (Caddy держит его 30 секунд), и задание обрывалось бы без итога
 if [[ -z "$h" ]]; then row "остальные проверки" "нет данных" "API не ответил, проверки пропущены"; exit 1; fi
 

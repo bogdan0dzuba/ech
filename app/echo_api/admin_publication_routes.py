@@ -1,5 +1,6 @@
 """«Ждет решения» в админке (Issue #621; находки A7-01, A9-07 аудита 16.12.2026; решение 150). Раздел «clients».
 Файлы блога echo-ai.tech, которые держит выкладка (решение 895, часть 5в): список `files` и решение по файлу.
+Форматы статей, которые клиент ждет от команды (Issue #1020): список `formats`, решение в карточке клиента.
 
 Список публикаций `unknown`, `failed`, `awaiting` с `needs_human` и статей на правках и с отказом по всем клиентам;
 решения человека по публикациям поверх publishing/content (через publishing/attention); выгрузка правок клиента для
@@ -17,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_stall, site_blog
+from echo_api import access, client_stall, format_requests, site_blog
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import Client, now
@@ -43,9 +44,11 @@ def _uuid(raw: str):
 
 @router.get("/attention")
 def attention_list(admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
-    counts = {**attention.counts(db), "blog_files": site_blog.pending_count(db)}
+    formats = format_requests.queue(db, attention.MAX_ROWS)
+    counts = {**attention.counts(db), "blog_files": site_blog.pending_count(db), "formats": len(formats)}
     return reply({"publications": attention.publications(db), "articles": attention.articles(db),
                   "exhausted": attention.exhausted(db),
+                  "formats": formats,  # формат статей ждет команду (Issue #1020)
                   "queue": client_stall.queue(db, now()),  # очередь оператора с возрастом (Issue #626)
                   "files": site_blog.pending_files(db), "counts": counts, "limit": attention.MAX_ROWS})
 

@@ -188,6 +188,16 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByRole("link", { name: /Открыть доступы в аккаунте Google/ }).getAttribute("href")).toBe("https://myaccount.google.com/permissions");
   });
 
+  it("google_shared: разрешение оставлено ради другого сайта, убрать его не советуем", async () => {
+    const api = await show(<GoogleCard />, withConn(), { revokeGoogle: vi.fn().mockResolvedValue({ google_revoked: false, google_shared: true }) });
+    api.me.mockResolvedValue({ ...base, connections: [conn({ status: "revoked", scopes: [] })] });
+    await userEvent.click(screen.getByRole("button", { name: "Отключить Google" }));
+    expect(screen.getByText(/разрешение в аккаунте Google оставим, чтобы тот сайт не отключился/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
+    await screen.findByText(/без него другой ваш сайт мог бы отключиться/);
+    expect(screen.queryByText(/Google не подтвердил|уберите его вручную/)).toBeNull();
+  });
+
   it("503 storage_unavailable при отключении: подключение не менялось, подтверждение остается", async () => {
     await show(<GoogleCard />, withConn(), { revokeGoogle: vi.fn().mockRejectedValue(new ApiRequestError("storage_unavailable", 503)) });
     await userEvent.click(screen.getByRole("button", { name: "Отключить Google" }));

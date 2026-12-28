@@ -415,6 +415,8 @@ export interface GoogleSiteInput {
 /** DELETE /api/connections/google. google_revoked false: Google не подтвердил отзыв (проверьте доступы в аккаунте Google). */
 export interface GoogleRevokeResult {
   google_revoked: boolean;
+  /** Отзыв не просили: разрешение аккаунта Google может быть нужно другому сайту. */
+  google_shared?: boolean;
 }
 
 export interface SiteInput {
@@ -4852,7 +4854,7 @@ export interface Api {
   discoverGoogle(): Promise<GoogleDiscoverResponse>;
   /** PUT /api/site/google (только владелец): выбрать или снять сайт Search Console и ресурс GA4. */
   saveGoogleSite(input: GoogleSiteInput): Promise<Site>;
-  /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google. */
+  /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google, если он не нужен другому сайту. */
   revokeGoogle(expected?: string | null): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
   /** PUT /api/site/blog-place (только владелец): где выходят статьи. url обязателен у path. 422 bad_blog_url, blog_url_other_site, blog_url_needed; 409 no_site. */

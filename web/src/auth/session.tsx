@@ -441,6 +441,8 @@ export function RequireAuth() {
     const to = code ? `/login?${new URLSearchParams({ auth_error: code.slice(0, 64) }).toString()}` : "/login";
     return <Navigate to={to} replace />;
   }
+  // «Добавить аккаунт» через Яндекс новым человеком без отметки об оферте: прежний сеанс жив, причину показываем на экране входа.
+  if (new URLSearchParams(location.search).get("auth_error") === "offer_required") return <Navigate to="/login?add=1&auth_error=offer_required" replace />;
   if (startPath && location.pathname === "/") return <LoadingBlock rows={2} />;
   return <Outlet />;
 }

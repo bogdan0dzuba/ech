@@ -2236,9 +2236,15 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       return { yandex: true, email: emailMethods, password: emailMethods };
     },
     startEmailLogin: (email: string) => startCode(email, false),
-    async verifyEmailLogin(code: string) {
+    async verifyEmailLogin(code: string, offer: boolean) {
+      const pending = state.pendingEmail;
       const email = await checkCode(code, false);
       const known = state.account.email === email;
+      if (!known && !offer) {
+        state.pendingEmail = pending; // верный код не гасим, как сервер
+        save();
+        throw new ApiRequestError("offer_required", 400);
+      }
       state.signedIn = true;
       state.account = known ? { ...state.account, email } : { email, yandexLinked: false };
       // Вошли по почте: Метрика и Вебмастер еще не подключены.

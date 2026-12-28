@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { IS_MOCK } from "../api";
 import { useApi } from "../api/context";
-import type { AuthMethods } from "../api/types";
+import { ApiRequestError, type AuthMethods } from "../api/types";
 import { EmailCodeForm } from "../auth/EmailCodeForm";
 import { PasswordLoginForm } from "../auth/PasswordLoginForm";
 import { PasswordOffer } from "../auth/PasswordOffer";
@@ -44,6 +44,9 @@ export default function Login() {
   const [consent, setConsent] = useState(false);
   // Правки анкеты, введенные до истекшего сеанса, помнятся во вкладке (Issue #694): об этом и говорим, а не «пропало».
   const [briefDrafts] = useState(() => hasBriefDrafts());
+  // Оферту принимает только новый клиент: кто уже входил, отметку не ставит, сервер ее у него не спросит.
+  const [offerTaken, setOfferTaken] = useState(false);
+  const [offerMissing, setOfferMissing] = useState(params.get("auth_error") === "offer_required");
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
@@ -140,7 +143,7 @@ export default function Login() {
       // Сервер проверяет согласие, ставит cookie состояния и отдает адрес Яндекса. Добавление аккаунта: вкладка
       // заранее забывает прежний аккаунт (возврат с Яндекса и так загружает страницу заново).
       if (adding) leaveAccount();
-      await beginLogin(api);
+      await beginLogin(api, offerTaken);
     } catch (e) {
       setStartError(errorText(e));
       setBusy(false);
@@ -241,15 +244,6 @@ export default function Login() {
               <a href={LEGAL.policyUrl} target="_blank" rel="noopener noreferrer">
                 политике конфиденциальности
               </a>
-              {LEGAL.offerUrl ? (
-                <>
-                  {" "}
-                  и принимаю{" "}
-                  <a href={LEGAL.offerUrl} target="_blank" rel="noopener noreferrer">
-                    оферту
-                  </a>
-                </>
-              ) : null}
               .
             </span>
           </label>
@@ -258,6 +252,25 @@ export default function Login() {
               Без согласия войти нельзя.
             </p>
           )}
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={offerTaken}
+              onChange={(e) => {
+                setOfferTaken(e.target.checked);
+                setOfferMissing(false);
+              }}
+              aria-invalid={offerMissing}
+            />
+            {/* Меняете слова: меняйте и OFFER_CONSENT_VERSION (app/echo_api/config.py) */}
+            <span>
+              Вхожу впервые и принимаю условия{" "}
+              <a href={LEGAL.offerUrl} target="_blank" rel="noopener noreferrer">
+                оферты
+              </a>
+              . Если вы уже входили, отметка не нужна.
+            </span>
+          </label>
           <button className="btn yandex lg" onClick={() => void go()} disabled={busy}>
             <span className="ya" aria-hidden="true">Я</span>
             {busy ? "Переходим в Яндекс…" : "Войти через Яндекс ID"}
@@ -308,7 +321,10 @@ export default function Login() {
                   initialEmail={resetEmail ?? undefined}
                   onStart={(email) => api.startEmailLogin(email)}
                   onVerify={async (code) => {
-                    const r = await api.verifyEmailLogin(code);
+                    const r = await api.verifyEmailLogin(code, offerTaken).catch((e: unknown) => {
+                      if (e instanceof ApiRequestError && e.code === "offer_required") setOfferMissing(true);
+                      throw e;
+                    });
                     // Сервер поставил cookie сессии. Новому аккаунту и пришедшему за новым паролем предлагаем пароль,
                     // остальных сразу ведем в кабинет (перечитываем сессию, экран сам уходит на главную).
                     if (resetEmail !== null && passwordOn) setOffer("reset");

@@ -50,7 +50,7 @@ async function setup(over: Record<string, unknown> = {}, withPassword = true) {
 
 async function toPassword() {
   await userEvent.click(screen.getByRole("button", { name: "Пароль" }));
-  await userEvent.click(screen.getByRole("checkbox"));
+  await userEvent.click(screen.getByRole("checkbox", { name: /Согласен/ }));
   await userEvent.type(screen.getByLabelText("Почта"), "ivan@example.ru");
 }
 
@@ -143,7 +143,7 @@ describe("пароль после входа по коду", () => {
 
   it("новый аккаунт: предложение пароля, «Пропустить» ведет в кабинет без пароля", async () => {
     await setup({ verifyEmailLogin: vi.fn().mockResolvedValue({ created: true, password_offer: true }) });
-    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Согласен/ }));
     await codeStep();
     expect(await screen.findByRole("heading", { name: "Почта подтверждена" })).toBeTruthy();
     api.me.mockResolvedValue(me);
@@ -154,7 +154,7 @@ describe("пароль после входа по коду", () => {
 
   it("новый аккаунт: пароль сохраняется и ведет в кабинет", async () => {
     await setup({ verifyEmailLogin: vi.fn().mockResolvedValue({ created: true, password_offer: true }) });
-    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Согласен/ }));
     await codeStep();
     await userEvent.type(await screen.findByLabelText("Новый пароль"), "пароль из слов 2026");
     api.me.mockResolvedValue(me);
@@ -168,7 +168,7 @@ describe("пароль после входа по коду", () => {
       verifyEmailLogin: vi.fn().mockResolvedValue({ created: true, password_offer: true }),
       setPassword: vi.fn().mockRejectedValue(new ApiRequestError("password_weak", 422)),
     });
-    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Согласен/ }));
     await codeStep();
     await userEvent.type(await screen.findByLabelText("Новый пароль"), "1234567890");
     await userEvent.click(screen.getByRole("button", { name: "Сохранить пароль" }));
@@ -178,7 +178,7 @@ describe("пароль после входа по коду", () => {
 
   it("существующий аккаунт без пароля: сразу в кабинет, без предложения", async () => {
     await setup({ verifyEmailLogin: vi.fn().mockResolvedValue({ created: false, password_offer: true }) });
-    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Согласен/ }));
     api.me.mockResolvedValue(me);
     await codeStep("ivan@example.ru");
     expect(await screen.findByText("главная")).toBeTruthy();

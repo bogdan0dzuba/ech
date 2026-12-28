@@ -63,7 +63,7 @@ def code_login(c, box, email="anna@mail.ru"):
         s.commit()
     r = c.post("/auth/email/start", json={"email": email, "consent": True}, headers=H)
     assert r.status_code == 200, r.text
-    r = c.post("/auth/email/verify", json={"code": box.code(email)}, headers=H)
+    r = c.post("/auth/email/verify", json={"code": box.code(email), "offer": True}, headers=H)
     assert r.status_code == 200, r.text
     return r
 

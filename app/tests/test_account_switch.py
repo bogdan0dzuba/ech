@@ -48,7 +48,7 @@ def box(web, monkeypatch):
 
 def email_login(client, box, email):
     assert client.post("/auth/email/start", json={"email": email, "consent": True}, headers=H).status_code == 200
-    r = client.post("/auth/email/verify", json={"code": box.code(email)}, headers=H)
+    r = client.post("/auth/email/verify", json={"code": box.code(email), "offer": True}, headers=H)
     assert r.status_code == 200, r.text
     return r
 

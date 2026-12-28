@@ -1,10 +1,9 @@
 import { SITE_URL } from "./brand";
 
 // Ссылки на юридические тексты. Тексты пишет владелец с юристом (docs/CABINET.md, раздел 2).
-// offerUrl пока null: страница оферты есть (/oferta/), но адрес здесь добавляет в окно входа согласие с офертой.
-// Это меняет текст согласия клиента, поэтому ставится отдельным PR.
+// Меняете слова отметки об оферте в окне входа: меняйте и OFFER_CONSENT_VERSION (app/echo_api/config.py).
 export const LEGAL = {
   policyUrl: `${SITE_URL}/politika-konfidencialnosti/`,
-  offerUrl: null as string | null,
+  offerUrl: `${SITE_URL}/oferta/`,
 };
 export const CONTACT_URL = `${SITE_URL}/kontakty/`;

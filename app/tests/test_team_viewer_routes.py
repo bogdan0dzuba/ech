@@ -62,6 +62,13 @@ def test_viewer_closed_reads_are_named(boss, db, gw, path):  # noqa: F811
     assert boss.get(path, headers={projects.HEADER: pid}).json() == {"error": "support_forbidden"}
 
 
+def test_viewer_reads_social_posts_like_the_client(boss, db, gw):  # noqa: F811
+    lead = staff(boss, gw)
+    head = {projects.HEADER: project(lead, "Клиент", "client.example")}
+    seen = [who.get("/api/site/post-results", headers=head) for who in (boss, lead)]
+    assert [r.status_code for r in seen] == [200, 200] and seen[0].json() == seen[1].json()
+
+
 def test_internal_project_led_by_staff_is_view_only(boss, db, gw):  # noqa: F811
     pid = project(staff(boss, gw), "Наш", "our.example")
     db.get(Client, uuid.UUID(pid)).internal = True

@@ -616,6 +616,29 @@ def _index_gate(session_factory) -> bool:
     return index_gate.failed(gcounts)
 
 
+def _collect_posts(session_factory, started: float, counts: Counter) -> bool:
+    """Задание post_results (Issue #1131). True = сбой. Площадка или Метрика не ответила: не сбой, спросим завтра."""
+    from echo_api import post_results
+    from echo_api.gateway import YandexGateway
+    from echo_api.yandex_api import YandexApi
+
+    yandex = None if counts["key_unavailable"] else (YandexGateway(), YandexApi())
+    try:
+        pcounts = post_results.run(session_factory(), yandex, deadline=started + METRICS_DEADLINE,
+                                   hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
+        log.error("Отклик постов упал: %s", type(e).__name__)
+        alerts.send("Echo AI, отклик на посты в соцсетях упал (%s): смотрите журнал echo-token-health."
+                    % type(e).__name__)
+        return True
+    _line("итог отклика постов: " + (", ".join("%s=%d" % kv for kv in sorted(pcounts.items())) or "клиентов нет"))
+    if post_results.failed(pcounts):
+        alerts.send("Echo AI, отклик на посты в соцсетях: %s, смотрите журнал echo-token-health."
+                    % _numbers_problem(pcounts))
+        return True
+    return False
+
+
 def _day() -> int:
     """Номер дня для порядка сборщиков (подменяется в тестах)."""
     return datetime.now(UTC).date().toordinal()
@@ -658,10 +681,12 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     # чтение статей читателями (Issue #858): недельные отчеты контентной аналитики Метрики, новые недели
     # по квоте на клиента, остальное в следующий запуск
     reading_bad = _collect_reading(session_factory, started, counts)
+    # отклик на посты в соцсетях (Issue #1131): по одному разу на пост, поэтому коротко
+    posts_bad = _collect_posts(session_factory, started, counts)
     # проверка страниц (решение 1344) после всех: сотни вопросов к Google на сайт, не успевшие адреса спросит следующий
     # запуск (давно не проверенные первыми)
     pages_bad = _collect_pages(session_factory, started, counts)
-    return speed_bad() or pages_bad or reading_bad or contribution_bad or days_bad or bad or fresh_bad
+    return speed_bad() or pages_bad or posts_bad or reading_bad or contribution_bad or days_bad or bad or fresh_bad
 
 
 def _line(text: str) -> None:

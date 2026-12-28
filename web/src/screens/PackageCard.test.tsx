@@ -104,7 +104,7 @@ describe("Тариф и статьи в «Настройках»", () => {
     expect(await screen.findByText(/приостановлен командой Echo AI/)).toBeTruthy();
     expect(screen.getByText(/приостановлен с вашей стороны/)).toBeTruthy();
     expect(screen.getByText(/вернулась на доработку по вашей просьбе/)).toBeTruthy();
-    expect(screen.getByText(/доступ к сайту не подключен или с ним есть проблема/)).toBeTruthy();
+    expect(screen.getByText(/блог не подключен или с ним есть проблема/)).toBeTruthy();
   });
 
   it("сбой загрузки не рисует нули", async () => {

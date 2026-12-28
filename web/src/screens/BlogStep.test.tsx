@@ -131,7 +131,7 @@ describe("шаг «Блог»: экран «Подключение блога»"
       await screen.findByText(/Сейчас статьи выходят в блоге blog\.ventprom\.example/);
       await screen.findByRole("heading", { name: /WordPress/ });
       expect(visibleText()).toMatch(/WordPress/);
-      expect(visibleText()).toContain("Доступ к сайту не подключен");
+      expect(visibleText()).toContain("WordPress не подключен");
       expect(visibleText()).not.toContain("Автопубликация доступна");
       expect(screen.getAllByRole("heading", { name: /WordPress/ })).toHaveLength(1);
       expect(document.querySelector("[data-blog-more]")!.textContent).toContain("Статьи выходят: в блоге на поддомене");
@@ -777,5 +777,16 @@ describe("шаг «Блог»: экран «Подключение блога»"
     const more = document.querySelector("[data-blog-more]") as HTMLDetailsElement;
     expect(more.open).toBe(false);
     expect(within(more).getByRole("group", { name: "Где будут выходить статьи?" })).toBeTruthy();
+  });
+});
+
+describe("начатый блог на поддомене: запись домена не прячется (Issue #1778)", () => {
+  it("вернулись на шаг: запись открыта сразу, «Подключить блог на поддомене» заново не предлагаем", async () => {
+    const waits = pc({ fix: "dns_pending", reason: "no_access", blog_place: "subdomain" });
+    const records = { cname: { type: "CNAME", name: "blog.ventprom.example", value: "x.b.echo-ai.tech." }, a: { type: "A", name: "blog.ventprom.example", value: "192.0.2.1" }, txt: { type: "TXT", name: "_echo.blog.ventprom.example", value: "y" } };
+    await show(meWith("tilda"), "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(waits), getBlog: vi.fn().mockResolvedValue(blogView({ configured: true, enabled: true, state: "unverified", host: "blog.ventprom.example", records })) });
+    // запись переезжает из свернутого блока наверх эффектом после ответа сервера
+    await waitFor(() => expect(screen.getByText("x.b.echo-ai.tech.").closest("[data-blog-more]")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Подключить блог на поддомене" })).toBeNull();
   });
 });

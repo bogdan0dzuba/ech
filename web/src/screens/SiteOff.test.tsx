@@ -79,7 +79,7 @@ describe("отключение сайта владельцем", () => {
 
   it("не владелец видит состояние без кнопок", async () => {
     show(member);
-    expect(await screen.findByText("Отключить и включить сайт может владелец проекта.")).toBeTruthy();
+    expect(await screen.findByText(/Отключить и включить сайт может только владелец проекта/)).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 

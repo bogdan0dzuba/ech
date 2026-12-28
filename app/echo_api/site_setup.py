@@ -14,6 +14,7 @@
   перечитываются (`Pass.guard`); время берется в этот момент, а не в начале прохода.
 - Строка журнала (`site_setup_op`) фиксируется до внешней записи (sent). Исход неизвестен: unknown, решает чтение,
   запись вслепую не повторяется. Сбой до записи операцией не считается: следующий проход попробует снова.
+- База восстановлена из копии (`restore_guard.outbound_block`): до решения человека ни прохода, ни записи, ни отмены.
 - Блокировок базы на время сети нет. Один проход на сайт: аренда с меткой, условный UPDATE.
 - Отмена (`undo`) возвращает только то, что поставили на сайт мы и что с тех пор не изменилось. От срока и отзыва
   согласия не зависит. Созданное в аккаунте клиента (счетчик, сайт в Вебмастере) не удаляется.
@@ -53,6 +54,7 @@ from echo_api import (
     connections,
     crypto,
     first_collect,
+    job_health,
     lead_goals,
     repo_access,
     resource_match,
@@ -64,7 +66,7 @@ from echo_api import github_app as app_gh
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
 from echo_api.models import AppUser, AuditLog, Client, Membership, Site, SiteSetup, SiteSetupOp, now
-from echo_api.publishing import site_template
+from echo_api.publishing import restore_guard, site_template
 from echo_api.publishing.wordpress import EditError, WordPressAdapter
 from echo_api.yandex_api import MAX_ITEMS, UIN_RE, ApiError, clean_text, host_of
 
@@ -95,6 +97,7 @@ DELAYS = (120, 600, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 24 * 3600)  # с�
 SOON = 60  # секунд: исход записи неизвестен или занят лимит частоты
 SOON_CHECKS = 5  # столько проходов подряд, дальше обычный промежуток
 HELD_DELAY = timedelta(hours=6)  # клиент остановлен (service_hold)
+RESTORE_DELAY = timedelta(minutes=10)  # база восстановлена из копии: ждем решения человека, потом продолжаем сразу
 RECONCILE_AFTER = timedelta(minutes=15)  # счетчика нет в списке дольше этого после обрыва: он не создан
 CREATE_PER_DAY = 3  # начатых созданий счетчика на сайт за сутки
 CHECK_INTERVAL = 30  # секунд между нажатиями «Проверить сейчас»
@@ -353,7 +356,7 @@ class Pass:
                 .values(lease_until=func.now() + _seconds(LEASE))
                 .returning(SiteSetup.consent_actions, SiteSetup.host)).first()
             url = db.scalar(select(Site.url).where(Site.id == self.site_id, Site.client_id == self.client_id))
-            held = service_hold.is_held(db, self.client_id)
+            held = service_hold.is_held(db, self.client_id) or restore_guard.outbound_block(db) is not None
             db.commit()
         if (row is None or row.host != self.host or url != self.url or held
                 or (action is not None and action not in row.consent_actions)):
@@ -1622,6 +1625,10 @@ def _begin(client_id, deps) -> Pass | None:
             forget_login(setup)
             db.commit()
             return None
+        if restore_guard.outbound_block(db) is not None:  # сделанное после копии в базе не видно: второй раз не делаем
+            setup.next_at = now() + RESTORE_DELAY
+            db.commit()
+            return None
         if setup.deadline_at is not None and setup.deadline_at <= now():
             setup.status, setup.next_at = "expired", None
             forget_login(setup)
@@ -1774,6 +1781,9 @@ def check_now(db: Session, client_id, closed: int | None = None) -> bool:
     if setup is None or setup.status != "active":
         db.rollback()
         raise Refused("not_active")
+    if restore_guard.outbound_block(db) is not None:  # прохода не будет, ждать итога нечего
+        db.rollback()
+        raise Refused("restore_hold")
     moment = now()
     told = closed is not None and _closed_by_person(db, setup, closed)
     if not told and setup.checked_at is not None and moment - setup.checked_at < timedelta(seconds=CHECK_INTERVAL):
@@ -1885,6 +1895,8 @@ def undo(db: Session, client_id, op_id, *, user_id, runner=None, deps=None) -> N
         raise Refused("not_found", 404)
     if service_hold.is_held(db, client_id, service_hold.FULL):
         raise Refused("service_hold")
+    if restore_guard.outbound_block(db) is not None:
+        raise Refused("restore_hold")
     site = site_of(db, client_id)
     problem = _undo_problem(db, op, None if site is None else host_of(site.url))
     if problem:
@@ -2045,11 +2057,11 @@ def sweep_once(runner=None, deps=None) -> int:
 def _sweep_loop(interval: int, first: int) -> None:
     time.sleep(first)
     while True:
-        try:
-            sweep_once()
-            _google().sweep_once()
-        except Exception:  # noqa: BLE001 - база недоступна: следующий обход
-            log.warning("настройка сайтов: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
+        for job, sweep in (("site_setup", sweep_once), ("google_site", _google().sweep_once)):
+            try:
+                job_health.sweep(job, sweep)
+            except Exception:  # noqa: BLE001 - база недоступна: следующий обход
+                log.warning("настройка сайтов: обход %s не выполнен (%s)", job, type(sys.exc_info()[1]).__name__)
         time.sleep(interval)
 
 
@@ -2060,7 +2072,10 @@ _sweeper: threading.Thread | None = None
 def start_sweeper(interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
     """Поток обхода в процессе API (служба одна). Выключатель ECHO_SITE_SETUP_SWEEP=off."""
     global _sweeper
-    if os.getenv("ECHO_SITE_SETUP_SWEEP", "on").strip().lower() == "off":
+    on = os.getenv("ECHO_SITE_SETUP_SWEEP", "on").strip().lower() != "off"
+    for job in ("site_setup", "google_site"):
+        job_health.watch(job, on)
+    if not on:
         return False
     with _sweeper_lock:
         if _sweeper is not None and _sweeper.is_alive():

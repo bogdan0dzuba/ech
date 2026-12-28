@@ -2224,6 +2224,24 @@ class PublisherGuard(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class JobHealth(Base):
+    """Получаются ли фоновые работы (echo_api.job_health, Issue #1635, миграция 0155): строка на работу прогона
+    echo-notify или обхода внутри API. errors и failing_since считают ошибки подряд, удачный проход их обнуляет; error
+    это класс ошибки без текста. alert_tried_at и alerted_at: когда пробовали сказать команде и когда сказали. Данных
+    клиентов нет."""
+
+    __tablename__ = "job_health"
+    job: Mapped[str] = mapped_column(String(32), primary_key=True)
+    last_run_at: Mapped[datetime] = _ts()
+    last_ok_at: Mapped[datetime | None] = _ts(nullable=True)
+    errors: Mapped[int] = mapped_column(Integer, default=0)
+    failing_since: Mapped[datetime | None] = _ts(nullable=True)
+    last_error_at: Mapped[datetime | None] = _ts(nullable=True)
+    error: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    alert_tried_at: Mapped[datetime | None] = _ts(nullable=True)
+    alerted_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 class ContentImportMark(Base):
     """Последний полный импорт статей по источнику (Issue #622, A5-02, A12-03, решение 1259). Одна строка на
     источник: `release` (content/ релиза, публичные клиенты) и `ext` (закрытый ech-content, внешние клиенты).

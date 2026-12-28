@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from notify_support import HEADERS, client_of, make_article, make_chat, make_client, web_user
+from notify_support import HEADERS, client_of, make_article, make_chat, make_client, restore_hold, web_user
 from sqlalchemy import select
 
 from echo_api import client_mail, client_stall, mail
@@ -675,3 +675,28 @@ def test_api_says_whether_reports_are_mailed(db, gw, monkeypatch, value, expecte
     if value:
         monkeypatch.setenv("ECHO_REPORT_MAIL", value)
     assert web_user(gw, "u1", "ivan").get("/api/notify/mail").json()["reports"] is expected
+
+
+@pytest.mark.parametrize("reason", ["db_identity_changed", "run_gap"])
+def test_letters_wait_after_restore(db, reason):
+    """Issue #1635: письмо могло уйти после копии базы. До решения человека стоим, пункт в отправленные не пишем."""
+    client, _ = world(db)
+    make_article(db, client)
+    restore_hold(db, reason)
+    box = Box()
+    assert go(box) == {"restore_hold": 1} and box.sent == []
+    restore_hold(db, None)
+    assert go(box)["sent"] == 1
+
+
+def test_hold_in_the_middle_of_a_pass_stops_the_next_letter(db):
+    for name in ("a", "b"):
+        client, _ = world(db, name=name, owner=name, email=name + "@example.ru")
+        make_article(db, client)
+    box = Box()
+
+    def send(*letter):
+        box(*letter)
+        restore_hold(db, "manual")
+
+    assert go(send)["sent"] == 1 and len(box.sent) == 1

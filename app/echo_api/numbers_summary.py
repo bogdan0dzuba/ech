@@ -60,7 +60,10 @@
   (решение 110). `baseline` это записанные вручную до Issue #502 строки Google исходного среза, считаются у всех;
 - строка `page watch`: проверка страниц в поиске. `state` on, off или `by_owner` (выключил человек), `run` и `status`
   время и исход последнего прохода с кодом причины, `google` (yes или no) и `yandex` (коды) открытые причины, по
-  которым страниц нет в поиске (`search_problem`), только у своих проектов.
+  которым страниц нет в поиске (`search_problem`), только у своих проектов;
+- последняя строка `jobs` (Issue #1635): фоновые работы. `known` сколько работ отметились из скольких, `succeeded`
+  сколько хоть раз получились, `failing` какие падают сейчас (`работа/ошибок подряд/класс ошибки`), `silent` какие
+  обходы перестали отмечаться.
 """
 import os
 import re
@@ -76,6 +79,7 @@ from sqlalchemy.orm import Session
 from echo_api import (
     brief,
     client_analysis,
+    job_health,
     page_watch,
     page_watch_gate,
     repo_access,
@@ -947,7 +951,8 @@ def run(engine=None) -> list[str]:
             conn.commit()
             try:
                 with Session(bind=conn, expire_on_commit=False) as db:
-                    return render(collect(db), now())
+                    lines = render(collect(db), now())
+                    return [*lines, job_health.summary(db, now())]
             finally:
                 conn.rollback()
                 conn.execute(text("RESET default_transaction_read_only"))

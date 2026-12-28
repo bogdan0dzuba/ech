@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import blog, publish_connection, service_hold
+from echo_api import blog, job_health, publish_connection, service_hold
 from echo_api.database import session_factory
 from echo_api.models import AuditLog, ClientBlog, Site
 
@@ -73,7 +73,7 @@ def sweep_once(resolver=None, factory=None, now: datetime | None = None) -> int:
     with factory() as db:
         clients = due(db, now)
         db.rollback()
-    ran = 0
+    ran, failed, last = 0, 0, ""
     for client_id in clients:
         try:
             with factory() as db:
@@ -84,7 +84,10 @@ def sweep_once(resolver=None, factory=None, now: datetime | None = None) -> int:
                 result = publish_connection.check_blog(db, client_id, None, resolver or blog.get_resolver(), row, site)
                 ran += bool(result["ran"])
         except Exception:  # noqa: BLE001 - сбой одного клиента не останавливает остальных
-            log.warning("блоги: проверка записи не выполнена (%s)", type(sys.exc_info()[1]).__name__)
+            failed, last = failed + 1, type(sys.exc_info()[1]).__name__
+            log.warning("блоги: проверка записи не выполнена (%s)", last)
+    if failed and failed == len(clients):
+        raise job_health.AllFailed(last)
     return ran
 
 
@@ -92,7 +95,7 @@ def _loop(interval: int, first: int) -> None:
     time.sleep(first)
     while True:
         try:
-            sweep_once()
+            job_health.sweep("blog", sweep_once)
         except Exception:  # noqa: BLE001 - база недоступна: следующий обход
             log.warning("блоги: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
         time.sleep(interval)
@@ -104,6 +107,7 @@ _thread: threading.Thread | None = None
 
 def start_sweeper(interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
     global _thread
+    job_health.watch("blog", True)
     with _lock:
         if _thread is not None and _thread.is_alive():
             return False

@@ -52,6 +52,7 @@ const ERRORS: Record<string, string> = {
   not_available: "Сейчас добавить сайт нельзя: проверьте, что Google подключен. Обновите страницу.",
   connection_changed: "Пока экран был открыт, доступ к Google изменился. Проверьте карточку еще раз.",
   service_hold: "Обслуживание сайта остановлено, поэтому сейчас мы ничего не меняем.",
+  restore_hold: "Мы восстанавливаем базу и пока ничего не пишем на сайты. Повторите позже.",
 };
 export function addErrorText(e: unknown): string {
   return e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(ERRORS, e.code) ? ERRORS[e.code] : googleErrorText(e);

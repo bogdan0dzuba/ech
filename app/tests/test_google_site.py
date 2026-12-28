@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from helpers import ORIGIN, sign_in, state_of
+from notify_support import restore_hold
 from sqlalchemy import func, select, update
 from test_access_link import OK, back, browser, cid, create, issue, seen
 from test_access_link import H as PHONE
@@ -872,3 +873,22 @@ def test_link_with_a_ready_site_writes_nothing(web, staff, goo, db):
     back(phone, press(phone, token)["state"][0], "google")
     assert seen(phone, token)["google"] == OK and goo.writes == []
     assert chosen(db, cid(staff)) == "https://client.example/"
+
+
+def test_nothing_is_written_after_restore(db, world):
+    """Issue #1635: база из копии. Проход ждет решения человека, кнопка говорит об этом, посреди прохода стоим."""
+    client, user = make(db, world)
+    plugin(db, world, client, user, google_verification=TAG)
+    google_site.arm(db, client, user)
+    restore_hold(db)
+    assert google_site.run(client, world) == "skipped" and world.log == []
+    wait = row(db, client).next_at - now()
+    assert timedelta(minutes=9) < wait <= timedelta(minutes=10)
+    with pytest.raises(google_site.Refused) as e:
+        google_site.check_now(db, client, user)
+    assert e.value.code == "restore_hold"
+    restore_hold(db, None)
+    world.hook["verify"] = lambda: restore_hold(db, "manual")
+    _run_sql(db, update(GoogleSite).values(next_at=now()))()
+    assert google_site.run(client, world) == "stopped"
+    assert "add" not in world.log and chosen(db, client) is None

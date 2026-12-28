@@ -91,6 +91,9 @@ RIGHTS_REFUSAL = {"forbidden": "forbidden", "host_not_found": "not_found", "unav
 CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", "forbidden": "forbidden",
             "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable",
             "not_loaded": "wm_not_loaded", "not_indexed": "wm_not_indexed"}
+# статус отказа отправки Sitemap -> слово для счетчика итога (белый список итога не пропускает цифры)
+HTTP_WORDS = {400: "bad_request", 403: "forbidden", 404: "not_found", 405: "bad_method", 409: "conflict",
+              415: "media_type", 422: "unprocessable"}
 
 
 class Stop(Exception):
@@ -834,7 +837,11 @@ class ClientRun:
         except ApiError as e:
             status = CODE_MAP.get(e.code, "error")
             wait = e.retry_after if e.code == "rate_limited" else None
+            # Яндекс ответил отказом: это не «не отвечает», и ждать его восстановления незачем
+            if e.code == "unavailable" and e.status is not None and e.status < 500:
+                status = "error"
             self._detail("sitemap_submit_" + status, e)
+            self._reply("sitemap_submit", e)
         with self.factory() as db:
             sm.finish(db, self.client_id, status, found.digest, self.clock())
             db.commit()
@@ -848,6 +855,17 @@ class ClientRun:
         if status == "token_rejected":
             self._stop = "token_rejected"
             raise Stop(self._stop)
+
+    def _reply(self, prefix: str, e: ApiError) -> None:
+        """Чем ответил Яндекс на отправку: счетчики «<префикс>_http_<слово>» и «<префикс>_code_<код ошибки>», без
+        значений и тел ответов. Нет статуса у unavailable: ответа не было (сеть, тайм-аут)."""
+        if e.status is not None:
+            word = HTTP_WORDS.get(e.status) or {3: "redirect", 5: "server"}.get(e.status // 100, "other")
+            self.counts[prefix + "_http_" + word] += 1
+        elif e.code == "unavailable":
+            self.counts[prefix + "_no_answer"] += 1
+        if e.error_code:
+            self.counts[(prefix + "_code_" + e.error_code.lower())[:40]] += 1
 
     def waiting(self) -> bool:
         """Яндекс просил не обращаться (429) и срок не вышел: к нему по клиенту не ходим, даже с --force."""

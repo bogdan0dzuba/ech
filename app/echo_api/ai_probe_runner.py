@@ -30,6 +30,7 @@ docs/AI-PROBE-PROVIDERS.md). Платные адаптеры: `ai_probe_live`, �
 136). Оповещения нам (alerts.send, решение 93) без текстов: система, имя лимита, суммы.
 """
 import logging
+import math
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -116,11 +117,27 @@ def questions_of(db: Session, run: AiProbeRun) -> list[Question]:
             for q in svc.questions_of(db, run.panel_id)]
 
 
+def _can_repeat(db: Session, run: AiProbeRun, need: int, cap: int) -> bool:
+    """Хватает ли запаса на платный повтор так, чтобы остальным вопросам осталось хотя бы по одной попытке. need: этот
+    повтор и все они. Запас свой у клиента и системы (`cap` на замер): сбой одной не забирает деньги других замеров."""
+    first, last = lim.month_bounds(st.moscow_day())
+    month = st.spent_kop(db, client_id=run.client_id, system=run.system, since=first, until=last, mode=run.mode)
+    ok = st.spent_kop(db, run_id=run.id, mode=run.mode) + need <= cap and month + need <= cap * lim.chosen(db)[1]
+    try:
+        if ok:
+            lim.precheck(db, run, need)
+    except lim.LimitExceeded:
+        ok = False
+    db.rollback()  # только чтение, снять замок
+    return ok
+
+
 def _ask(db: Session, run: AiProbeRun, provider: Provider, question: Question, quote: int, notify,
-         heard: bool = True) -> str:
+         heard: bool, rest: int, cap: int) -> str:
     """Один вопрос с повторами. Проверяет право на новую попытку до резерва. heard: система в этом замере уже отвечала;
     пока нет, платный отказ не повторяем: три первых вопроса укладываются в запас лимита (`RESERVE`), и замер можно
-    повторить через неделю в том же месяце."""
+    повторить через неделю в том же месяце. rest: оценка остальных вопросов, cap: оценка замера с запасом; платный
+    повтор только из запаса (`_can_repeat`)."""
     last, tried = "error", 0
     for attempt in range(1, MAX_ATTEMPTS + 1):
         if not work_access.allows(db, run.client_id, "probe") \
@@ -164,7 +181,7 @@ def _ask(db: Session, run: AiProbeRun, provider: Provider, question: Question, q
             db.commit()
             last = error_code(exc)
             log.info("ai_probe: %s попытка %d: отправлено, ответа нет (%s)", run.system, attempt, last)
-            if isinstance(exc, Retryable) and heard:
+            if isinstance(exc, Retryable) and heard and _can_repeat(db, run, quote + rest, cap):
                 continue  # отказ поставщика, помеченный адаптером повторяемым
             break  # таймаут, обрыв и прочее: запрос мог быть оплачен, второй платный вызов не делаем
         got = normalize(raw)
@@ -237,14 +254,16 @@ def execute_run(db: Session, run: AiProbeRun, provider: Provider, *, notify=aler
         return "limit"
     db.rollback()  # precheck ничего не писал, снять замок
     outcome, heard, silent = "done", False, 0  # silent: вопросов без ответа подряд
+    left, cap = sum(quotes), math.ceil(sum(quotes) * lim.RESERVE)
     for question, quote in zip(questions, quotes):
+        left -= quote
         try:
             if budget is not None:
                 budget.check()
         except ClientTimeout:
             outcome = "client_timeout"
             break
-        result = _ask(db, run, provider, question, quote, notify, heard)
+        result = _ask(db, run, provider, question, quote, notify, heard, left, cap)
         if result in ("limit", "work_unavailable", "access_refused", "stopped"):
             outcome = result
             break
@@ -369,7 +388,7 @@ def run_due(factory, *, mode_value=None, day: date | None = None, notify=alerts.
             AiProbeRun.status == "planned", AiProbeRun.mode == run_mode, AiProbeRun.planned_for <= today)
             .order_by(AiProbeRun.planned_for, AiProbeRun.id)).all()
         lim.forget_waits(db, run_mode, {(system, kind) for _, system, kind in due})
-        silent = st.silent_systems(db, run_mode, moment - SILENT_PAUSE)
+        silent = st.silent_systems(db, run_mode, moment - SILENT_PAUSE, SILENT_LATE)
         db.commit()
     adapters = {(p.system, p.kind): p for p in providers if (p.system, p.kind) not in silent}
     budgets: dict = {}
@@ -414,7 +433,7 @@ def run_due(factory, *, mode_value=None, day: date | None = None, notify=alerts.
                 if outcome == "system_silent":
                     adapters.pop((system, kind))  # остальные клиенты месяц на сбое не теряют
                     _send(notify, "Echo AI: нейросеть %s не отвечает на вопросы подряд (код %s), замеры "
-                                  "приостановлены. Проверьте ее баланс и ключ. Учтено до %s руб."
+                                  "приостановлены до завтра. Проверьте ее баланс и ключ. Учтено до %s руб."
                           % (system, st.last_error(db, run), rub(run.cost_kop)))
                 if outcome == "model_timeout" and (system, kind, "timeout") not in told:
                     told.add((system, kind, "timeout"))

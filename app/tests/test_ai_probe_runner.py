@@ -508,7 +508,7 @@ def test_the_service_counts_a_planned_run_that_waits_for_the_model_list(db, two)
 
 def test_small_sample_has_no_conclusion(db, ready):
     boss, cid = ready
-    script = [None] + [Retryable()] * 12 + [None] * 100  # 4 general-вопроса подряд без ответа (по три отказа)
+    script = [None] + [ProviderError("x")] * 4 + [None] * 100  # 4 general-вопроса подряд без ответа
     provider = FakeProvider(price_kop=100, script=script)
     run = new_run(db, cid)
     rn.execute_run(db, run, provider, notify=Notes())
@@ -517,14 +517,15 @@ def test_small_sample_has_no_conclusion(db, ready):
     assert summary["note"] == "small_sample" and summary["mention_share"] is None
 
 
-def test_retry_stops_when_the_limit_ends_before_the_second_attempt(db, ready):
+def test_retry_takes_only_the_money_left_over_from_other_questions(db, ready):
     boss, cid = ready
     set_limits(db, boss, total=2100, client=2100, day=2100, system=2100)
     provider = FakeProvider(price_kop=100, script=[None, Retryable(), Retryable()])
     run = new_run(db, cid)
-    assert rn.execute_run(db, run, provider, notify=Notes()) == "limit"
-    # одна неудачная попытка (100) и остаток 2000 хватает на 20 вопросов, но не на повтор плюс все остальные
-    assert st.spent_kop(db, run_id=run.id, mode="fake") <= 2100
+    assert rn.execute_run(db, run, provider, notify=Notes()) == "done"
+    # лишних денег на один повтор: второй отказ закрывает вопрос, а не весь замер
+    assert provider.calls[:4] == ["g01", "g02", "g02", "g03"]
+    assert st.spent_kop(db, run_id=run.id, mode="fake") == 2100
 
 
 def test_killed_service_leaves_the_reserve_spent_by_estimate(db, ready):

@@ -372,15 +372,22 @@ def test_message_is_a_table_for_each_site_with_its_own_link(own, db):
     plain, rich = str(box.sent[0]), box.sent[0].rich
     assert rich.count("<table") == 2 and "<h4>example.ru</h4>" in rich and "<h4>пример.рф</h4>" in rich
     assert "<td>4</td><td>Вернуть страницу" in rich and "Добавить карту сайта" in rich
-    assert sp.NEXT_UNKNOWN in rich  # у этой причины короткого совета нет
+    assert "настроить ответ 404" in rich  # короткого совета нет: полный текст причины
     for client_id in (own, other):
         link = "%s/admin/clients/%s/search" % (get_settings().app_origin, client_id)
         assert link in plain and '<a href="%s">' % link in rich
     assert "svoi" not in plain and "c-1234abcd" not in plain
 
 
+def test_table_has_a_row_limit_and_own_site_has_no_finding_row():
+    codes = ["not_found", "noindex", "redirect", "blocked", "canonical", "not_crawled", "crawled_not_indexed"]
+    rows = sp._rows(True, [SearchProblem(engine="google", code=c, pages=1) for c in codes])
+    assert len(rows) == sp.PROBLEMS_IN_TABLE + 1 and rows[-1] == ("И еще причин: 1", "-", "Весь список в кабинете")
+    assert not any("находка" in what for what, *_ in rows)
+
+
 def test_project_without_a_readable_address_is_named_by_its_mark():
-    assert [sp._site_name(url, "metka") for url in (None, "", "https://[", "https://xn--0/")] == ["metka"] * 4
+    assert [sp._site_name(url, "metka") for url in (None, "", "https://[", "https://localhost/")] == ["metka"] * 4
     assert sp._site_name("https://www.Example.ru/x", "metka") == "example.ru"
 
 

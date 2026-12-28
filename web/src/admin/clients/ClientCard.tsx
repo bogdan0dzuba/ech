@@ -90,9 +90,10 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
     acted.current = false;
   }, [acted, hash]);
   // Ссылка из оповещения о причинах поиска (/admin/clients/<id>/search): сразу в кабинет этого сайта. Путем, а не
-  // якорем: якорь теряется при входе (returnTo). «Назад» сюда не возвращает
+  // якорем: якорь теряется при входе (returnTo). «Назад» сюда не возвращает.
+  // Чужой кабинет на просмотр (view) «Страниц в поиске» не показывает: остается карточка
   const navigate = useNavigate(), sent = useRef(false);
-  const toSearch = pathname.replace(/\/$/, "").endsWith("/search") && f.opens;
+  const toSearch = pathname.replace(/\/$/, "").endsWith("/search") && f.opens && !f.view;
   useEffect(() => {
     if (!toSearch || sent.current) return;
     sent.current = true;

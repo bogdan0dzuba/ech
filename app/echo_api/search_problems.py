@@ -17,7 +17,7 @@ run раз в сутки последним шагом token_health шлет к�
 само). Сообщение не ушло: повтор в следующий проход. Причину Google называем только у
 своих проектов: Telegram посторонний, а данные Google клиентов политика третьим лицам не отдает
 (site/lib/google-policy.mjs). По клиенту пишем, что в кабинете новая находка, без слов Google. Вид: таблица на каждый
-сайт, под ней ссылка на карточку этого клиента, которая сама открывает его страницы в поиске (слова Кати 28.12.2026).
+сайт, под ней ссылка на этого клиента (слова Кати 28.12.2026).
 """
 import logging
 import time
@@ -43,6 +43,7 @@ from echo_api import (
 )
 from echo_api.collect_run import run_lock
 from echo_api.config import get_settings
+from echo_api.domain_names import display_domain
 from echo_api.models import Client, PageMergeItem, PageWatch, PageWatchPage, SearchProblem, Site, WmSnapshot, now
 from echo_api.publishing.page_links import page_id
 from echo_api.wm_details import when
@@ -69,8 +70,7 @@ REMOVED = "removed:"  # код причины исключения страни�
 BY_DESIGN = ("NOT_CANONICAL", "REDIRECT_NOTSEARCHABLE", "CLEAN_PARAMS")
 PROBLEMS_IN_TABLE = 6
 NO_COUNT = "-"
-# что делать, одной строкой таблицы для команды; полный текст причины стоит в кабинете (words)
-NEXT_UNKNOWN = "Что делать, сказано в кабинете"
+# что делать, коротко для таблицы; у остальных причин стоит полный текст (words)
 _WAIT_VISIT = "Если сайт открывается, ждем повторного обхода. Если нет, к хостингу"
 _OPEN_ROBOTS = "Открыть нужные страницы в robots.txt"
 NEXT = {
@@ -90,7 +90,7 @@ NEXT = {
     "ERRORS_IN_SITEMAPS": "Исправить карту сайта", "SLOW_AVG_RESPONSE_TIME": "Проверить скорость ответа сервера",
     "SSL_CERTIFICATE_ERROR": "Обновить сертификат сайта", "DUPLICATE_PAGES": "Объединить одинаковые страницы",
     # Яндекс, страницы
-    REMOVED + "HOST_ERROR": _WAIT_VISIT, REMOVED + "HTTP_ERROR": "Вернуть страницу или поставить переадресацию",
+    REMOVED + "HOST_ERROR": _WAIT_VISIT, REMOVED + "HTTP_ERROR": "Нужную страницу вернуть, ненужную можно оставить",
     REMOVED + "LOW_QUALITY": "Переделать страницу или объединить с похожей",
     REMOVED + "DUPLICATE": "Объединить с похожей или сделать страницу другой",
     REMOVED + "NO_INDEX": "Если запрет уже снят, ждем повторного обхода. Если стоит на нужной странице, снять",
@@ -250,12 +250,13 @@ def _rows(internal: bool, rows: list) -> list[tuple[str, str, str]]:
     said = []
     for r in rows:
         if internal or r.engine == YANDEX:
-            engine, what = "Google" if r.engine == GOOGLE else "Яндекс", words(r.engine, r.code)[0]
+            engine = "Google" if r.engine == GOOGLE else "Яндекс"
+            what, text = words(r.engine, r.code)
             said.append((what if what.startswith(engine) else "%s: %s" % (engine, what),
-                         str(r.pages) if r.pages else NO_COUNT, NEXT.get(r.code, NEXT_UNKNOWN)))
+                         str(r.pages) if r.pages else NO_COUNT, NEXT.get(r.code, text.rstrip("."))))
     more = len(said) - PROBLEMS_IN_TABLE
     if more > 0:
-        said = said[:PROBLEMS_IN_TABLE] + [("И еще причин: %d" % more, NO_COUNT, NEXT_UNKNOWN)]
+        said = said[:PROBLEMS_IN_TABLE] + [("И еще причин: %d" % more, NO_COUNT, "Весь список в кабинете")]
     if not internal and any(r.engine == GOOGLE for r in rows):
         said.append(("Новая находка по страницам сайта", NO_COUNT, "Причину видит в кабинете тот, кто ведет сайт"))
     return said
@@ -264,8 +265,7 @@ def _rows(internal: bool, rows: list) -> list[tuple[str, str, str]]:
 def _site_name(url: str | None, slug: str) -> str:
     """Адрес сайта, как его пишут люди. Названия клиента в Telegram не отдаем (alerts), адреса нет: метка проекта."""
     try:
-        host = (urllib.parse.urlsplit(url or "").hostname or "").removeprefix("www.")
-        return (host.encode("ascii").decode("idna") if host.isascii() else host) or slug
+        return display_domain((urllib.parse.urlsplit(url or "").hostname or "").removeprefix("www."))
     except ValueError:
         return slug
 
@@ -284,7 +284,7 @@ class Found:
 
 
 HEAD = "Почему страницы сайтов не попадают в поиск"
-FOOT = "Здесь только новые причины, о каждой пишем один раз."
+FOOT = "Здесь только новые причины и те, что заметно выросли."
 
 
 def message(items: list[Found]) -> tg_format.Alert:

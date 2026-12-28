@@ -1196,17 +1196,20 @@ describe("Клиенты: действия в карточке", () => {
     expect(screen.queryByRole("button", { name: "Открыть кабинет" })).toBeNull();
   });
 
-  it("ссылка из оповещения о поиске открывает страницы этого сайта в кабинете один раз; кабинет закрыт: остается карточка", async () => {
+  it("ссылка из оповещения о поиске открывает страницы этого сайта в кабинете один раз; чужой или закрытый кабинет: остается карточка", async () => {
     const selectProject = vi.fn().mockResolvedValue(project("7"));
-    const me = vi.fn().mockResolvedValue({ ...helper, projects: [project("7", { role: "team_viewer", lead: "Дарина" })] });
+    const me = vi.fn().mockResolvedValue({ ...helper, projects: [project("7")] });
     const at = (over: Record<string, unknown>) => mount({ getClientOverview: vi.fn().mockResolvedValue(card(row())), selectProject, ...over }, "/admin/clients/7/search");
     const { unmount } = at({ me });
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/analytics?tab=pages#team-tools"));
     expect(selectProject.mock.calls).toEqual([["7"]]);
     unmount();
-    at({ me: vi.fn().mockResolvedValue({ ...helper, projects: [] }) });
-    expect(await screen.findByRole("region", { name: "Что мешает" })).toBeTruthy();
-    expect(screen.getByTestId("where").textContent).toBe("/admin/clients/7/search");
+    for (const projects of [[], [project("7", { role: "team_viewer", lead: "Дарина" })]]) {
+      const page = at({ me: vi.fn().mockResolvedValue({ ...helper, projects }) });
+      expect(await screen.findByRole("region", { name: "Что мешает" })).toBeTruthy();
+      expect(screen.getByTestId("where").textContent).toBe("/admin/clients/7/search");
+      page.unmount();
+    }
     expect(selectProject).toHaveBeenCalledTimes(1);
   });
 

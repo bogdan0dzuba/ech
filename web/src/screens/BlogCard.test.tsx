@@ -564,3 +564,34 @@ describe("Блог изменился, пока экран был открыт (
     }
   });
 });
+
+describe("Блог живет сам (Issue #499)", () => {
+  const missing: BlogView = { ...saved, dns: { status: "problem", problems: ["a_missing"], checked_at: "2026-12-14T10:00:00+00:00" } };
+
+  it("запись не появилась за два дня: подсказка, что проверить; кнопка говорит серверу, что нажал человек", async () => {
+    const check = vi.fn().mockResolvedValue({ ...missing, record_overdue: true });
+    await open({ getBlog: vi.fn().mockResolvedValue({ ...missing, record_overdue: true }), checkBlog: check });
+    expect(await screen.findByText(/Прошло больше двух дней, а домен все еще не подтвержден/)).toBeTruthy();
+    const help = document.querySelector("[data-trouble]")?.textContent ?? "";
+    expect(help).toContain("напишите нам");
+    expect(help).not.toContain("до суток");
+    expect(document.body.textContent).not.toContain("доходят до суток");
+    expect(screen.queryByText(/проверяем и сами двое суток/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Проверить запись" }));
+    await waitFor(() => expect(check).toHaveBeenCalledWith(true));
+  });
+
+  it("до двух дней подсказки нет", async () => {
+    await open({ getBlog: vi.fn().mockResolvedValue({ ...missing, record_overdue: false }) });
+    expect(await screen.findByText("Проверить запись")).toBeTruthy();
+    expect(screen.queryByText(/Прошло больше двух дней/)).toBeNull();
+    expect(document.querySelector("[data-trouble]")).toBeTruthy();
+  });
+
+  it("блог уже открывался: так и пишем", async () => {
+    const live: BlogView = { ...saved, state: "ready", ownership: { verified: true, verified_at: "2026-12-14T10:00:00+00:00", method: "cname" }, dns: { status: "ok", problems: [], checked_at: "2026-12-14T10:00:00+00:00" }, opens_https: true };
+    await open({ getBlog: vi.fn().mockResolvedValue(live) });
+    expect(await screen.findByText(/Блог открывается по адресу/)).toBeTruthy();
+    expect(screen.queryByText(/открывается с выхода первой статьи/)).toBeNull();
+  });
+});

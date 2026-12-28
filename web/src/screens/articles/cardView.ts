@@ -126,6 +126,8 @@ export const BLOCK_REASON: Record<string, string> = {
   no_site: "сайт не выбран",
   error: "не получилось собрать, повторим",
   counter_not_selected: "счетчик Метрики не выбран",
+  other_site: "адрес статьи не входит в выбранный сайт Search Console",
+  shared_address: "тот же адрес у другой статьи: числа показаны у нее",
 };
 
 export const PERIOD_TEXT: Record<"28" | "90" | "start", string> = { "28": "28 дней", "90": "90 дней", start: "с начала работы" };

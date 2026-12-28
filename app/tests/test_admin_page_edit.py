@@ -271,7 +271,7 @@ def test_staff_edits_the_page_after_one_consent_of_the_client(team, db):
     mine = db.execute(select(AuditLog.action, AuditLog.actor_role).where(
         AuditLog.client_id == cid, AuditLog.actor_user_id == ivan).order_by(AuditLog.id)).all()
     want = ["page_edit.proposed", "page_edit.approved", "page_edit.rollback"]
-    assert [tuple(x) for x in mine] == [(a, "admin") for a in want]
+    assert [tuple(x) for x in mine] == [(a, "admin") for a in ["support.view", *want]]  # первым след просмотра
     plat = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.like("page_edit.%"))
                       .order_by(PlatformAuditLog.id)).all()
     assert [p.action for p in plat] == want and all(p.detail["client"] == str(cid) for p in plat)

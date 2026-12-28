@@ -191,6 +191,7 @@ chk 'grep -q "старый deploy-switch" /var/backups/echo-root-apply/*/deploy-
 chk 'cmp -s "$repo/ops/echo-watch" /opt/echo/bin/echo-watch && [[ "$(stat -c %U:%G:%a /opt/echo/bin/echo-watch)" == root:root:755 ]]' "сторож echo-watch установлен root:root 755 (Issue 628)"
 chk '[[ -f $ST/enabled_echo-watch.timer && -f $ST/active_echo-watch.timer ]]' "таймер сторожа включен и запущен"
 chk 'cmp -s "$repo/ops/echo-upkeep" /opt/echo/bin/echo-upkeep && [[ -f $ST/enabled_echo-upkeep.timer && -f $ST/active_echo-upkeep.timer ]]' "еженедельное обслуживание установлено, таймер включен"
+chk 'cmp -s "$repo/ops/systemd/echo-ai-probe.service" /etc/systemd/system/echo-ai-probe.service && [[ -f $ST/enabled_echo-ai-probe.timer && -f $ST/active_echo-ai-probe.timer ]]' "контрольные вопросы нейросетям: служба установлена, таймер включен (Issue 662)"
 chk 'cmp -s "$repo/ops/echo-api.service" /etc/systemd/system/echo-api.service && cmp -s "$repo/ops/echo-backup.service" /etc/systemd/system/echo-backup.service' "unit-файлы echo-api и echo-backup установлены (Issue 314)"
 chk '! grep -Eq "systemctl (restart|start|stop|try-restart).*echo-(api|backup)\.service" "$ST/calls"' "echo-api и echo-backup не перезапускались"
 # песочница: ключи GitHub заменяем своими (сеть не нужна), политику меняет только root вручную
@@ -274,6 +275,13 @@ chk '[[ "$(sha256sum < /opt/echo/bin/echo-ctl)" == "$before_ctl" ]]' "echo-ctl �
 chk '[[ ! -e /etc/systemd/system/echo-evil.service ]]' "новый unit-файл удален"
 chk '[[ ! -e /etc/systemd/system/echo-evil.socket ]] && a=$(grep -n -m1 -F "systemctl reload caddy.service" "$ST/calls" | cut -d: -f1); b=$(grep -n -F "echo-evil.socket" "$ST/calls" | head -1 | cut -d: -f1); c=$(grep -n -E "systemctl (stop|disable --now) echo-evil.socket" "$ST/calls" | tail -1 | cut -d: -f1); [[ -n $a && -n $b && -n $c ]] && (( a < b && a < c ))' "новый сокет не тронут до возврата Caddyfile, затем выключен и удален (Issue 611)"
 chk 'grep -q "^commit=bbbb" /var/lib/echo-sysupdate/applied' "отметка не продвинута"
+
+echo "-- еще к 8 (Issue 738). откат, когда адрес журнала роботов свободен при активном сокете: возврат снимка его занимает"
+bundle sockfree 0 $((NOW-35)) 'before_units "kill $(cat "$ST/holder_echo-ai-bots.socket"); sleep 0.3; exit 9"'
+: > "$ST/calls"
+ctl sysupdate-apply
+chk '[[ $rc != 0 ]] && grep -q "адрес журнала роботов 127.0.0.1:9124 снова занят сокетом" "$ST/out" && grep -q "ОТКАТ выполнен, сервер в прежнем состоянии" "$ST/out"' "откат увидел свободный адрес, перезапустил сокет и сообщил об этом"
+chk 'held 127.0.0.1:9124 && [[ -n "$(first_line "systemctl restart echo-ai-bots.socket")" ]]' "после отката адрес 127.0.0.1:9124 снова занят"
 
 echo "== 9. сайт не отвечает после применения: откат"
 bundle down e $((NOW-30)) 'echo "#SITE_DOWN" >> ops/Caddyfile'
@@ -501,9 +509,10 @@ chk '[[ $rc == 0 ]] && th_on && [[ -e $ST/active_echo-token-health.timer && "$(c
 bundle th2 b $((NOW+301)) 'echo "# th2" >> ops/echo-ctl'
 ctl sysupdate-apply
 chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && th_on && grep -q "запуск подтвержден" "$ST/out"' "следующее применение: pending -> done, таймер не трогается"
-th_off
+th_off; rm -f "$ST/enabled_echo-ai-probe.timer" "$ST/active_echo-ai-probe.timer"
 bundle th3 c $((NOW+302)) 'echo "# th3" >> ops/echo-ctl'
 ctl sysupdate-apply
+chk '[[ $rc == 0 && ! -e $ST/enabled_echo-ai-probe.timer && ! -e $ST/active_echo-ai-probe.timer ]] && grep -q "echo-ai-probe.timer выключен владельцем: не включаю" "$ST/out"' "выключенный таймер контрольных вопросов автоматика не включает (Issue 662)"
 chk '[[ $rc == 0 && "$(cat $mark)" == done ]] && ! th_on && grep -q "уже включался автоматикой: не трогаю" "$ST/out"' "выключен владельцем после отметки: автоматика не включает"
 # check (--dry-run) отметку не меняет и не подтверждает; план говорит, что будет
 printf 'pending=%s\n' "$(last_applied)" > "$mark"; a=$(cat "$mark")
@@ -596,7 +605,7 @@ chk 'a=$(first_line "systemctl restart echo-ai-bots.socket"); b=$(first_line "sy
 cp /etc/caddy/Caddyfile "$S/caddy-before"; cp /etc/systemd/system/echo-ai-bots.socket "$S/sock-before"
 sed -i 's#udp/127.0.0.1:9124#udp/127.0.0.1:9125#' "$sk/ops/Caddyfile"; sed -i 's#^ListenDatagram=.*#ListenDatagram=127.0.0.1:9125#' "$sk/ops/systemd/echo-ai-bots.socket"
 rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
-chk '[[ $rc != 0 ]] && grep -q "автоматика адрес не меняет" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile && cmp -s "$S/sock-before" /etc/systemd/system/echo-ai-bots.socket && held 127.0.0.1:9124' "смена адреса сокета автоматикой: отказ, Caddyfile и сокет прежние, адрес занят"
+chk '[[ $rc != 0 ]] && grep -q "автоматика адрес не меняет" "$ST/out" && grep -q "Unit-файлы и Caddyfile не изменены" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile && cmp -s "$S/sock-before" /etc/systemd/system/echo-ai-bots.socket && held 127.0.0.1:9124' "смена адреса сокета автоматикой: отказ, Caddyfile и сокет прежние, адрес занят"
 # адрес только в Caddyfile: архив несогласован, отказ
 sed -i 's#^ListenDatagram=.*#ListenDatagram=127.0.0.1:9124#' "$sk/ops/systemd/echo-ai-bots.socket"
 rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?

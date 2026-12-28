@@ -79,7 +79,7 @@ export function SiteOffCard() {
         </p>
       )}
       {error && <Banner kind="crit">{error}</Banner>}
-      {!owner && <p className="small muted">Отключить и включить сайт может владелец проекта.</p>}
+      {!owner && <p className="small muted">{withContact("Отключить и включить сайт может только владелец проекта. Попросите его или напишите нам.")}</p>}
       {owner && off && (
         <div className="row">
           <button className="btn primary" disabled={busy} onClick={() => void run(false)}>

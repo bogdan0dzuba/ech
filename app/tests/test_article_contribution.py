@@ -1,6 +1,7 @@
 """Вклад статей (Issue #604, B14.8): снимки периодов 28, 90 дней и «с начала работы» по адресам наших статей из
 Search Console (по странице) и Метрики (визиты из поиска по странице входа), доля от сайта на той же основе и ответ
 GET /api/site/articles-contribution. Google и Яндекс не вызываются: API подменены."""
+import re
 from collections import Counter
 from datetime import date, timedelta
 from urllib.parse import parse_qs, urlsplit
@@ -13,9 +14,9 @@ from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
 from test_google_metrics import world as gworld
 
 from echo_api import article_contribution as ac
+from echo_api import article_results, lead_goals, metric_days, page_address
 from echo_api import connections as conns
 from echo_api import google_api as ga
-from echo_api import lead_goals, metric_days
 from echo_api import yandex_api as ya
 from echo_api.collect_budget import Budget
 from echo_api.database import session_factory
@@ -29,7 +30,7 @@ COUNTER = 114964106
 
 
 class FakeGoogle:
-    """gsc_site_by_page и gsc_pages по словарю «адрес -> (показы, клики)»; ошибки из очереди."""
+    """gsc_site_by_page и gsc_pages по словарю «адрес -> (показы, клики)» с фильтром запроса; ошибки из очереди."""
 
     def __init__(self):
         self.site = {"impressions": 1000, "clicks": 50}
@@ -48,7 +49,8 @@ class FakeGoogle:
     def gsc_pages(self, token, site_url, patterns, start, end):
         self.calls.append(("pages", start, end, len(patterns)))
         self._fail()
-        return [(url, s, c) for url, (s, c) in self.pages.items()]
+        asked = re.compile("|".join(patterns))  # как Search Console: только строки, подходящие под фильтр
+        return [(url, s, c) for url, (s, c) in self.pages.items() if asked.search(url)]
 
 
 class FakeMetrika:
@@ -137,6 +139,108 @@ def test_url_key(url, key):
     assert ac.url_key(url) == key
 
 
+@pytest.mark.parametrize("name", sorted(page_address.TRACKING_PARAMS) + ["utm_source", "_ym_uid", "GCLID"])
+def test_every_label_is_ignored_by_key_and_found_by_google_filter(name):
+    url = "https://www.example.ru/blog/a/?%s=x1" % name
+    assert ac.url_key(url) == "example.ru/blog/a"
+    for exact in (True, False):
+        assert re.search(page_address.google_regex("https://example.ru/blog/a/", exact), url)
+
+
+ADDRESS = "https://example.ru/blog/a/"
+
+
+@pytest.mark.parametrize("page,url,found", [
+    (ADDRESS, "https://www.example.ru/blog/a/", True),
+    (ADDRESS, "http://example.ru/blog/a", True),
+    (ADDRESS, "https://example.ru/blog/a/?srsltid=AfmBOo&utm_source=x", True),
+    (ADDRESS, "https://example.ru/blog/a/#prices", True),
+    (ADDRESS, "https://example.ru/blog/a/?srsltid=1#prices", True),
+    ("https://www.example.ru/blog/a", "https://example.ru/blog/a/", True),
+    (ADDRESS, "https://example.ru/blog/a/?page=2", False),  # иной параметр это другая страница
+    (ADDRESS, "https://example.ru/blog/a/?gclid=1&page=2", False),
+    (ADDRESS, "https://example.ru/blog/ab/", False), (ADDRESS, "https://example.ru/blog/a/b/", False),
+    (ADDRESS, "https://m.example.ru/blog/a/", False), (ADDRESS, "https://example.ru/BLOG/A/", False),
+    (ADDRESS, "https://example.ru.evil.example/blog/a/", False), (ADDRESS, "https://exampleXru/blog/a/", False),
+    ("https://example.ru/?p=12", "https://www.example.ru/?p=12&srsltid=1", True),
+    ("https://example.ru/?p=12", "https://example.ru/?utm_source=x&p=12", True),
+    ("https://example.ru/?p=12", "https://example.ru/?p=123", False),
+    ("https://example.ru/?p=12", "https://example.ru/", False),
+    ("https://example.ru/?p=12&utm_source=mine", "https://example.ru/?p=12", True),
+    ("https://example.ru/", "https://www.example.ru/?srsltid=1", True),
+    ("https://example.ru/", "https://example.ru/blog/a/", False),
+    ("https://окна.рф/ст/", "https://www.xn--80atjc.xn--p1ai/%D1%81%D1%82/", True),
+])
+def test_google_filter_agrees_with_the_key(page, url, found):
+    """Точный фильтр находит ровно те адреса, которые ключ считает этой страницей, широкий их не теряет."""
+    assert (ac.url_key(page) == ac.url_key(url)) is found
+    assert bool(re.search(page_address.google_regex(page), url)) is found
+    if found:
+        assert re.search(page_address.google_regex(page, exact=False), url)
+
+
+def test_google_filter_has_no_syntax_unknown_to_re2():
+    for page in (ADDRESS, "https://example.ru/?p=12&b=1"):
+        for exact in (True, False):
+            text = page_address.google_regex(page, exact)
+            assert not re.search(r"\(\?(?!:|i:)|\\[1-9]|[*+?}]\+", text)  # просмотров, ссылок и сверхжадности нет
+
+
+def test_wide_filter_finds_own_parameters_in_any_order():
+    wide = page_address.google_regex("https://example.ru/?p=12&b=1", exact=False)
+    assert re.search(wide, "https://example.ru/?b=1&p=12") and re.search(wide, "https://example.ru/?x=2&p=12&b=1#y")
+    assert re.search(page_address.google_regex(ADDRESS, exact=False), "https://example.ru/blog/a/?page=2")
+
+
+@pytest.mark.parametrize("subject,url,ok", [
+    (SITE, ADDRESS, True), (SITE, "https://blog.example.ru/a/", True), (SITE, "https://other.ru/a/", False),
+    (SITE, None, False), (None, ADDRESS, False), (SITE, "https://example.ru/a b", False),
+    (SITE, "https://example.ru/?p=" + "%D1%81" * 60, True),
+    ("https://example.ru/", ADDRESS, True), ("https://example.ru/blog/", ADDRESS, True),
+    ("https://example.ru/archive/", ADDRESS, False),  # выбран другой раздел сайта: ноль был бы ложным
+])
+def test_which_addresses_the_chosen_google_site_can_show(subject, url, ok):
+    assert ac.in_property(subject, url) is ok
+
+
+def test_one_too_long_address_does_not_drop_the_others(monkeypatch):
+    long = "https://example.ru/" + "\u0444" * 380 + "/"
+    assert not ac.in_property(SITE, long) or len(page_address.google_regex(long, False)) < ga.PAGES_REGEX_MAX
+    monkeypatch.setattr(ga, "PAGES_REGEX_MAX", 80)
+    assert ac.in_property(SITE, ADDRESS) and not ac.in_property(SITE, ADDRESS + "b" * 60)
+
+
+def test_unreadable_address_takes_nobodys_numbers():
+    day = date(2026, 12, 1)
+    pages = [(1, "https://[bad", day), (2, None, day), (3, ADDRESS, day), (4, "https://www.example.ru/blog/a", day)]
+    assert ac.by_key(pages) == {"example.ru/blog/a": 3} and ac.shared_addresses(pages, day) == {4}
+    assert ac.shared_addresses(pages, day - timedelta(days=1)) == set() == ac.shared_addresses(pages, None)
+    assert ac.shares_address(pages, 4, day) and not ac.shares_address(pages, 1, day)
+
+
+def test_long_patterns_are_split_by_length_and_count():
+    long = [(n, "^" + "a" * 900 + "$") for n in range(9)]
+    chunks = ga.page_chunks(long)
+    assert [len(c) for c in chunks] == [4, 4, 1] and [i for c in chunks for i in c] == long
+    assert all(len("|".join(p for _, p in c)) <= ga.PAGES_REGEX_MAX for c in chunks)
+    assert [len(c) for c in ga.page_chunks([(n, "^a$") for n in range(51)])] == [25, 25, 1]
+    assert ga.page_chunks([]) == []
+
+
+def test_full_google_answer_may_be_cut_and_is_refused(monkeypatch):
+    monkeypatch.setattr(ga, "PAGES_MAX_ROWS", 2)
+    row = {"keys": ["https://e.ru/a"], "impressions": 1, "clicks": 0}
+    api = ga.GoogleApi(request=lambda *a, **k: {"rows": [row] * 2})
+    with pytest.raises(ga.ApiError) as e:
+        api.gsc_pages("t", SITE, [ga.page_pattern("https://e.ru/a")], "2026-11-01", "2026-11-02")
+    assert e.value.code == "too_many_rows"
+
+
+def test_share_is_empty_when_articles_exceed_the_site():
+    assert ac._share(12, 10) is None and ac._share(10, 10) == 100.0 and ac._share(0, 10) == 0.0
+    assert ac._share(1, 0) is None and ac._share(None, 10) is None
+
+
 def test_bounds():
     assert ac.bounds("28", TODAY, None) == (LAST - timedelta(days=27), LAST)
     assert ac.bounds("90", TODAY, None) == (LAST - timedelta(days=89), LAST)
@@ -194,6 +298,7 @@ def test_metrika_landing_reads_only_start_url_with_organic_filter():
     q = parse_qs(urlsplit(url).query)
     assert q["dimensions"] == ["ym:s:startURL"] and q["filters"] == [ya.METRIKA_ORGANIC]
     assert q["accuracy"] == ["full"] and "searchPhrase" not in url
+    assert q["sort"] == ["ym:s:startURL"]  # страницы отчета не меняют порядок строк (Issue #773)
     answer["data"][0]["metrics"] = [-1.0]  # отрицательное число: непонятный ответ
     with pytest.raises(ya.ApiError) as e:
         api.metrika_landing("t", 1, ["ym:s:visits"], date(2026, 11, 1), date(2026, 11, 2))
@@ -238,6 +343,58 @@ def test_collects_three_periods_with_site_totals_and_only_our_pages(web, db, gw,
     n, k = len(fg.calls), len(fm.calls)
     again = collect(cid, gw, fg, fm, ggw=ggw)
     assert again["fresh"] == 6 and (len(fg.calls), len(fm.calls)) == (n, k)
+
+
+def test_google_addresses_with_www_and_labels_belong_to_the_article(web, db, gw, genv, ggw, fg, fm,  # noqa: F811
+                                                                   started_on):
+    """Issue #875: ресурс sc-domain отдает адрес с www и с ?srsltid=, а раньше в снимке стоял ноль."""
+    cid, a, b = setup(web, db, ggw)
+    fg.pages = {"https://www.example.ru/blog/a/": (300, 12), "https://www.example.ru/blog/a/?srsltid=Af": (7, 2),
+                "https://example.ru/blog/a/#price": (3, 0), "https://example.ru/blog/a/?page=2": (90, 9),
+                "https://example.ru/blog/": (500, 20)}
+    collect(cid, gw, fg, fm, ggw=ggw)
+    body = view(db, cid)
+    assert body["google_search"]["values"] == {"impressions": 310, "clicks": 14}
+    assert body["top"][0]["publication_id"] == str(a) and body["top"][0]["clicks"] == 14
+
+
+def test_google_row_repeated_in_two_parts_is_counted_once(web, db, gw, genv, ggw, fg, fm, started_on,  # noqa: F811
+                                                          monkeypatch):
+    cid = gworld(web, db, ggw)
+    for n in (12, 13):
+        published(db, cid, "p%d" % n, TODAY - timedelta(days=60), url="https://example.ru/?p=%d" % n)
+    monkeypatch.setattr(ga, "PAGES_PER_CALL", 1)
+    fg.gsc_pages = lambda *a: [("https://example.ru/?p=12", 10, 1), ("https://example.ru/?p=13", 20, 2)]
+    collect(cid, gw, fg, fm, ggw=ggw)
+    assert view(db, cid)["google_search"]["values"] == {"impressions": 30, "clicks": 3}
+
+
+def test_google_snapshot_of_the_old_matching_is_reread(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    """Снимок с нулями, собранный до исправления, перечитывается сразу; снимок Метрики остается."""
+    cid, a, b = setup(web, db, ggw)
+    collect(cid, gw, fg, fm, ggw=ggw)
+    for r in db.scalars(select(ArticleWindow).where(ArticleWindow.client_id == cid,
+                                                    ArticleWindow.source == "google_search")):
+        r.pages_fp = ac.fingerprint(article_results.site_pages(db, cid))  # отпечаток прежнего вида, без правила
+    db.commit()
+    assert view(db, cid)["google_search"]["stale"] is True
+    fg.pages = {"https://www.example.ru/blog/a/": (300, 12)}
+    asked = len(fm.calls)
+    collect(cid, gw, fg, fm, ggw=ggw)
+    assert view(db, cid)["google_search"]["values"]["impressions"] == 300 and len(fm.calls) == asked
+
+
+def test_articles_outside_the_chosen_google_site_are_no_data_not_zero(web, db, gw, genv, ggw, fg, fm,  # noqa: F811
+                                                                      started_on):
+    cid = gworld(web, db, ggw)
+    published(db, cid, "a", TODAY - timedelta(days=60), url="https://blog.other.ru/a/")
+    collect(cid, gw, fg, fm, ggw=ggw)
+    g = view(db, cid)["google_search"]
+    assert g["status"] == "no_data" and g["reason"] == "other_site" and g["values"]["impressions"] is None
+    published(db, cid, "b", TODAY - timedelta(days=60), url="https://example.ru/b/")
+    fg.pages = {"https://example.ru/b/": (5, 1)}
+    collect(cid, gw, fg, fm, ggw=ggw)
+    assert view(db, cid)["google_search"]["values"] == {"impressions": 5, "clicks": 1}
 
 
 def test_article_published_after_period_end_is_not_counted(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811

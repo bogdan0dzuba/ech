@@ -11,6 +11,7 @@
 import hashlib
 import html
 import re
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from urllib.parse import urljoin
@@ -27,6 +28,10 @@ _BLOCKS = frozenset("""address article aside blockquote body center dd details d
  h1 h2 h3 h4 h5 h6 header hr li main math menu nav ol p section summary table tbody td tfoot th thead tr ul""".split())
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 _RAW = frozenset("script style textarea title iframe noscript noembed xmp pre code svg object video audio select".split())
+# «<button/>» для браузера открыт: косую черту в конце он не читает, и ссылка ниже оказалась бы внутри кнопки. «<a/>» здесь
+# нет: незакрытую ссылку браузер закрывает сам, как только встретит следующую
+_PRESSED = frozenset(("button", "summary"))
+_DEPTH = 500  # незакрытых тегов сразу: в статье столько не бывает, а поиск пары среди тысяч идет секундами
 _TAG = re.compile(r"</?([a-zA-Z][\w:-]*)((?:[^<>\"']|\"[^\"]*\"|'[^']*')*+)>")
 _CODE = re.compile(r"\[(/?)([a-zA-Z][\w-]*)((?:[^\[\]<>\"']|\"[^\"]*\"|'[^']*')*+)\]")
 _WP = re.compile(r"<!--\s+(/?)wp:([a-z][\w/-]*)")
@@ -102,7 +107,7 @@ def _tokens(raw: str):
             pos, name = m.end(), m.group(1).lower()
             if raw[at + 1] == "/":
                 yield "close", name, at, pos
-            elif name in _VOID or m.group(2).endswith("/"):
+            elif name in _VOID or m.group(2).endswith("/") and name not in _RAW | _PRESSED:
                 yield "void", name, at, pos
             else:
                 if name in _RAW:  # содержимое не разбираем: оно не текст статьи
@@ -127,6 +132,7 @@ def paragraphs(raw: str) -> list[Para]:
     sources, clean = 0, True  # sources: уровень заголовка раздела источников; clean: слева от куска граница абзаца
     p_ok = False
     hanging: list[str] = []  # открытые <a>, <strong> и подобные: они бывают и вокруг нескольких абзацев
+    lone, loose = None, []  # куски от одиночной «[» до ближайшей «]»: плагин там ссылку не ставит (echo_ai_connect_link_place)
 
     def flush(right: bool, stop: int):
         """Кусок между структурными тегами закончился. right: справа граница абзаца."""
@@ -140,6 +146,8 @@ def paragraphs(raw: str) -> list[Para]:
             free[a] = not hanging
             if what == "open":
                 hanging.append(name)
+                if len(hanging) > _DEPTH:
+                    raise _unclear()
             elif what == "close" and name in hanging:
                 while hanging.pop() != name:
                     pass
@@ -159,12 +167,13 @@ def paragraphs(raw: str) -> list[Para]:
             text = raw[first:last]
             cuts = [first, *(first + pos for m in _BLANK.finditer(text) for pos in m.span()), last]
             pairs = list(zip(cuts[::2], cuts[1::2], strict=True))
+            starts, ends = [item[2] for item in items], [item[3] for item in items]
             for n, (start, end) in enumerate(pairs):
                 if (n or clean) and (n < len(pairs) - 1 or right):
                     piece = raw[start:end]
                     start += len(piece) - len(piece.lstrip())
                     end = max(start, end - (len(piece) - len(piece.rstrip())))
-                    inside = [item for item in items if item[2] < end and item[3] > start]
+                    inside = items[bisect_right(ends, start):bisect_left(starts, end)]
                     if inside and free[inside[0][2]]:
                         keep([(kind, name, max(a, start), min(b, end)) for kind, name, a, b in inside],
                              start, end, TEXT, end)
@@ -192,6 +201,11 @@ def paragraphs(raw: str) -> list[Para]:
             out.append(Para(start, end, kind, line_at))
 
     for kind, name, start, end in _tokens(raw):
+        if kind == "junk" and raw[start] == "[":
+            lone = start if lone is None else lone
+        elif kind == "text" and lone is not None and "]" in raw[start:end]:
+            loose.append((lone, raw.index("]", start, end)))
+            lone = None
         shut = {"close": name, "wp_close": "wp:" + name, "code_close": "[" + name}.get(kind)
         if kind in ("open", "close", "void") and name in _BLOCKS:
             edge = True
@@ -214,9 +228,14 @@ def paragraphs(raw: str) -> list[Para]:
                     pass
         elif kind != "void":
             stack.append({"open": "", "wp_open": "wp:", "code_open": "["}[kind] + name)
+            if len(stack) > _DEPTH:
+                raise _unclear()
             p_ok = name == "p" and not _HIDDEN.search(raw, start, end)
     flush(True, len(raw))
-    return out
+    if lone is not None:
+        loose.append((lone, len(raw)))
+    begins = [a for a, _ in loose]
+    return [p for p in out if not (n := bisect_left(begins, p.start)) or loose[n - 1][1] <= p.start]
 
 
 def shown(text: str) -> str:

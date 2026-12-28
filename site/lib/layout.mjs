@@ -118,9 +118,9 @@ export function layout(page, { footer = [] } = {}) {
 <meta property="og:title" content="${esc(page.ogTitle || page.title)}">
 <meta property="og:description" content="${esc(page.description)}">
 <meta property="og:url" content="${esc(canonical)}">
-<meta property="og:image" content="${abs('/og.png?v=3')}">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
+<meta property="og:image" content="${abs(page.image?.path || '/og.png?v=3')}">
+<meta property="og:image:width" content="${page.image?.width || 1200}">
+<meta property="og:image:height" content="${page.image?.height || 630}">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="/fonts/manrope-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">

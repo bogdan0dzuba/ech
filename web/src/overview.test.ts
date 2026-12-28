@@ -30,7 +30,7 @@ describe("блок «Нужно от вас»", () => {
   it("утвержденная статья без доступа важнее всего: и шагов по желанию, и статей на решении", () => {
     const steps = [st("site", "done"), st("metrika", "todo", true), st("access", "todo"), st("brief", "done")];
     const need = needFromYou(steps, ready(art("approved", noAccess), art("in_review")), false);
-    expect(need).toMatchObject({ kind: "blocked", title: "1 готовая статья не выйдет", link: "/connect?step=access", linkText: "Подключить доступ к сайту" });
+    expect(need).toMatchObject({ kind: "blocked", title: "1 готовая статья не выйдет", link: "/connect?step=access", linkText: "Подключить блог" });
   });
   it("блог: ведет на шаг доступа с текстом про блог; движок не определен: на шаг «Сайт»", () => {
     const blog = needFromYou(allDone, ready(art("scheduled", { ready: false, kind: "blog", reason: "no_access" })), false);
@@ -52,17 +52,24 @@ describe("блок «Нужно от вас»", () => {
   });
   it("доступ действует, но для другого адреса (needs_attention): «Обновить доступ», текст про проверку, не «подключить»", () => {
     const need = needFromYou(allDone, ready(art("approved", { ready: false, kind: "wordpress", reason: "needs_attention" })), false);
-    expect(need).toMatchObject({ linkText: "Обновить доступ к сайту", link: "/connect?step=access" });
-    expect((need as { note: string }).note).toMatch(/Доступ к сайту не работает/);
+    expect(need).toMatchObject({ linkText: "Открыть «Подключение блога»", link: "/connect?step=access" });
+    expect((need as { note: string }).note).toMatch(/Подключение блога не работает/);
   });
   it("нет данных о площадке (старый ответ) и рабочая площадка: статья не считается стоящей", () => {
     expect(blockedArticles(ready(art("approved"), art("approved", okTarget), art("approved", null)))).toHaveLength(0);
     expect(blockedArticles(ready(art("published", noAccess), art("in_review", noAccess)))).toHaveLength(0);
   });
-  it("порядок: нужно действие (обязательное раньше) > обязательный «не сделано» > статьи на решении > обязательный без данных > по желанию", () => {
+  it("пропавшие числа и не указанный сайт важнее статей, которые не выйдут (Issue #903)", () => {
+    const stuck = ready(art("approved", noAccess));
+    expect(needFromYou([st("metrika", "attention", true), st("access", "todo")], stuck, false)).toMatchObject({ kind: "step", stepId: "metrika" });
+    expect(needFromYou([st("site", "todo"), st("access", "todo")], stuck, false)).toMatchObject({ kind: "step", stepId: "site" });
+    expect(needFromYou([st("site", "done"), st("search_console", "attention", true)], stuck, false)).toMatchObject({ kind: "blocked" });
+  });
+  it("порядок: пропавшие числа Яндекса > нужно действие > обязательный «не сделано» > статьи на решении > обязательный без данных > по желанию", () => {
     const optBad = st("metrika", "attention", true);
     const reqBad = st("access", "attention");
-    expect(needFromYou([optBad, reqBad], ready(), false)).toMatchObject({ stepId: "access", required: true });
+    expect(needFromYou([optBad, reqBad], ready(), false)).toMatchObject({ stepId: "metrika" }); // Issue #903
+    expect(needFromYou([st("search_console", "attention", true), reqBad], ready(), false)).toMatchObject({ stepId: "access", required: true }); // Google по желанию вперед не лезет
     expect(needFromYou([st("metrika", "todo", true), optBad, st("brief", "todo")], ready(), false)).toMatchObject({ stepId: "metrika", required: false });
     expect(needFromYou([st("metrika", "done", true), st("webmaster", "todo", true), st("brief", "todo")], ready(art("in_review")), false)).toMatchObject({ stepId: "brief", required: true, track: "articles" });
     expect(needFromYou([st("metrika", "done", true), st("webmaster", "todo", true), st("access", "unknown")], ready(art("in_review"), art("in_review")), false)).toMatchObject({ kind: "review", title: "2 статьи ждут вашего решения" });
@@ -134,8 +141,8 @@ describe("шапка «Обзора»", () => {
     expect(headline([st("access", "unknown")], ready(), true)).toBe("Загружаем…");
   });
   it("пропущенный шаг публикации: шапка не «все пройдены», а «статьи не будут выходить»", () => {
-    const steps = [st("site", "done"), { ...st("access", "skipped"), title: "Доступ к сайту для публикации" }, st("brief", "done")];
-    expect(headline(steps, ready(), false)).toBe("Статьи не будут выходить: пропущен шаг «Доступ к сайту для публикации».");
+    const steps = [st("site", "done"), { ...st("access", "skipped"), title: "Подключение блога" }, st("brief", "done")];
+    expect(headline(steps, ready(), false)).toBe("Статьи не будут выходить: пропущен шаг «Подключение блога».");
     expect(headline([st("access", "done"), st("metrika", "skipped", true)], ready(), false)).toBe("Все обязательные шаги запуска пройдены.");
   });
 });

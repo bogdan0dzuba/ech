@@ -118,6 +118,20 @@ BUY_VERBS = (r"\b(?:купи\w*|покупа(?:й\w*|ем|ет|ют|ть)\b|за
 # упоминание страницы ВКонтакте: публикатор такой пост не отправит (publishing/vk_channel.py, _MENTION)
 VK_MENTION = re.compile(r"\[[^\[\]|\n]+\|[^\]\n]*\]|[*@](?:id|club|public|event)\d|(?<![\w.])@[A-Za-z]")
 
+# обороты, по которым читатель узнает текст, написанный моделью (Issue #974): к редактору, не блок. В 36 статьях до 28.12.2026
+# не встретился ни один, поэтому находка это редкость и повод переписать фразу
+CLICHES = re.compile(
+    r"в современном мире|в мире, где|в эпоху \w+|на сегодняшний день|ни для кого не секрет|не секрет, что"
+    r"|важно (?:понимать|помнить|отметить), что|(?:стоит|следует|необходимо) (?:отметить|подчеркнуть), что"
+    r"|игра\w+ (?:ключев|важн|решающ|огромн)\w+ роль|динамично развива\w+|неотъемлем\w+ част\w+|широк\w+ спектр\w*"
+    r"|раскры\w+ (?:весь |свой )?потенциал|на (?:совершенно |качественно )?новый уровень|как никогда|(?:ключ к успеху|залог успеха)\b"
+    r"|(?:мощн|эффективн)\w+ инструмент\w*|(?:подводя|подведем) итог\w*|давайте (?:разбер|рассмотр|погруз)\w+"
+    r"|(?:это )?не просто [^.!?\n]{1,60}, а ", re.IGNORECASE)
+# разметка, которую сборщик сайта клиента исполнит вместо показа: те же правила, что в app/echo_api/publishing/repo_format.py
+# (_TEMPLATE_TAGS, _EMPTY_GROUP, _attr_list), тест сверяет их с исходным текстом
+TEMPLATE_TAGS = ("{{", "{%", "{#", "<%", "${")
+EMPTY_GROUP = re.compile(r"\s*+:?\s*+\}")
+
 _stemmer = snowballstemmer.stemmer("russian")
 
 NUM = (r"(?<!\d)(?:\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,4}(?![ \u00a0\u202f]?\d)(?:[.,]\d+)?|\d+(?:[.,]\d+)?)")
@@ -1146,6 +1160,15 @@ def promo_module():
 
 
 @functools.cache
+def covers_module():
+    """Обложка поста кодом сервера (app/echo_api/publishing/covers.py): те же слова и предметы, что он нарисует."""
+    spec = importlib.util.spec_from_file_location("echo_covers", ROOT / "app" / "echo_api" / "publishing" / "covers.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@functools.cache
 def research_module():
     """Сверка с чужими заголовками месячного разбора (app/echo_api/topic_research.py): одна для тем, постов и статей."""
     spec = importlib.util.spec_from_file_location("echo_topic_research", ROOT / "app" / "echo_api" / "topic_research.py")
@@ -1240,6 +1263,35 @@ def check_spam(doc: Doc, cfg: dict, review):
         review("keyword-headings", f"запрос «{query}» целиком стоит в {hit} подзаголовках из {len(heads)}: проверьте, не переспам ли это")
     if query_count(query, doc.meta.get("title", ""))[0] > 1:
         review("keyword-title", f"запрос «{query}» повторен в title")
+
+
+def attr_list(text: str) -> bool:
+    """Непустая группа {...} где угодно, включая код и сущности HTML. Проход линейный."""
+    for form in (text, html.unescape(text)):
+        last, i = form.rfind("}"), form.find("{")
+        while 0 <= i < last:
+            if not EMPTY_GROUP.match(form, i + 1):
+                return True
+            i = form.find("{", i + 1)
+    return False
+
+
+def check_template(doc: Doc, review):
+    """Статья со скобками шаблона проходит доставку и согласование, а у клиента с выпуском в репозиторий сайта падает при
+    публикации (Issue #936). Канал клиента здесь не виден, поэтому это предупреждение, а не блок."""
+    head = doc.meta.get("title", "") + "\n" + doc.meta.get("description", "")
+    tag = next((t for form in (head, doc.body) for x in (form, html.unescape(form)) for t in TEMPLATE_TAGS if t in x), None)
+    if tag or attr_list(doc.body):
+        review("template-text", (f"в тексте есть «{tag}»" if tag else "в тексте есть фигурные скобки {...}") + ": сайт клиента, "
+               "куда статьи выходят через репозиторий, такую статью не примет, даже в блоке кода. Уберите скобки или "
+               "опишите образец словами")
+
+
+def check_cliches(doc: Doc, review):
+    text = "\n".join([doc.meta.get("title", ""), doc.meta.get("description", ""), body_without_sources(doc.body)])
+    found = sorted({re.sub(r"\s+", " ", m.group(0)).strip().lower() for m in CLICHES.finditer(text)})
+    if found:
+        review("cliche", f"штампы: «{'», «'.join(found)}»: перепишите конкретно или уберите")
 
 
 def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, out: list, added: bool = False):
@@ -1401,6 +1453,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
             review("text-similar", f"текст похож на {o.rel}: {sim:.0%} шинглов (порог внимания {cfg['shingles']['attention']:.0%})")
 
     check_spam(doc, cfg, review)
+    check_cliches(doc, review)
+    check_template(doc, review)
 
     # 5. источники
     check_sources(doc, src, cfg, today, c, out, err)
@@ -1671,6 +1725,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     extra = numbers_in(body) - numbers_in(art.body) - numbers_in(art.meta.get("title", ""))
     for n in sorted(extra):
         err("variant-number", f"число {n} есть в варианте, но нет в статье: новый факт сначала в статью")
+    check_cover(doc, c, plain, out)
     check_link_schemes(doc, out)
     if re.search(r"ё", doc.text, re.I):
         err("yo", "буква «ё» не используется")
@@ -1679,6 +1734,62 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     for phrase in LINK_PHRASES:
         for mm in re.finditer(phrase, norm_text(body)):
             out.append(Finding("review", doc.rel, "no-source-phrase", f"фраза «{mm.group(0)}» без источника"))
+
+
+_DIGIT_WORDS = ("", "од[ин]", "дв[аеу]", "тр[ие]", "четыр", "пят", "шест", "сем[ьи]", "вос[ье]м", "девят")
+
+
+def check_cover(doc: Doc, c: Client, plain: str, out: list):
+    """Обложка поста (docs/SOCIAL-POSTS.md, раздел 9): слова честные и свои. Выполнено ли обещание, решает читающий."""
+    def add(level, code, msg):
+        out.append(Finding(level, doc.rel, code, msg))
+
+    covers, tg = covers_module(), doc.meta.get("channel") == "tg"
+    try:
+        cover = covers.read(doc.meta)
+    except covers.CoverError as e:
+        add("error", "cover-spec", str(e))
+        return
+    if cover is None:
+        if tg:
+            add("review", "cover-missing", "у поста нет обложки: поля cover и cover_text")
+        return
+    if not tg:
+        add("error", "cover-spec", "обложка есть только у поста tg: ВКонтакте показывает картинку страницы статьи")
+        return
+    scene, _, text = cover.partition(": ")
+    said, first = text.replace("| ", ""), plain.splitlines()[0] if plain else ""
+    bad = [covers.bait(said)] + [frag for kind, frag in promises(said) if kind]
+    bad += [m.group(0) for rule in (promo_module().AD, re.compile(BUY_VERBS)) if (m := rule.search(norm_text(said)))]
+    bad += [phrase for phrase in c.forbidden if phrase_in(_stem_line(said), phrase)]
+    if money_values(said) or any(bad):
+        add("error", "cover-words", f"на обложке приманка, реклама, цена или обещание: «{next(filter(None, bad), said)}»")
+    promo = promo_module()
+    maybe, brand = promo.MAYBE.search(said), promo.brand_of(brief_domain(c.brief) or "")
+    if maybe or (brand is not None and brand.search(said)):
+        add("review", "cover-maybe", f"«{maybe.group(0) if maybe else said}» на обложке: проверить, что это не реклама и не имя компании")
+    extra = numbers_in(said) - numbers_in(plain)  # меньше 10 общая проверка чисел не видит, а «7 ошибок» на обложке обещание
+    extra |= {n for n in re.findall(r"(?<!\d)[1-9](?!\d)", said)
+              if not re.search(rf"(?<!\d){n}(?!\d)|\b{_DIGIT_WORDS[int(n)]}", plain.lower())}
+    if extra:
+        add("error", "cover-number", f"числа {', '.join(map(str, sorted(extra)))} с обложки нет в посте")
+    mine = set(word_stems(covers.words(norm_text(said)))) - _SERVICE_STEMS
+    if mine <= set(word_stems(covers.words(norm_text(first)))):
+        add("error", "cover-title", "слова обложки повторяют первую строку поста: нужны другие")
+    if scene in cover_scenes(c, doc)[-2:]:
+        add("review", "cover-repeat", f"предмет «{scene}» был на одной из двух прошлых обложек: возьмите другой")
+    add("review", "cover-promise", f"обложка «{said}»: обещание с нее выполнено в первых абзацах поста?")
+
+
+def cover_scenes(c: Client, before: Doc | None = None) -> list:
+    """Предметы на обложках постов tg клиента по порядку выхода статей; before: только до этого поста."""
+    days = {(a.path.parent.name, a.path.stem): a.meta.get("date", "") for a in c.articles}
+
+    def order(v):
+        return days.get((v.path.parent.parent.name, v.path.name.split(".")[0]), ""), v.rel
+
+    return [v.meta.get("cover") for v in sorted(c.variants, key=order) if v.meta.get("channel") == "tg"
+            and v.meta.get("cover") and (before is None or order(v) < order(before))]
 
 
 def _utf16_len(s: str) -> int:

@@ -14,14 +14,14 @@ import os
 import re
 import secrets
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from ipaddress import IPv4Address, ip_address
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import blog_dns, client_rows
-from echo_api.models import AuditLog, Client, ClientBlog, Site, now
+from echo_api.models import AuditLog, Client, ClientBlog, Publication, Site, now
 
 # адрес сервера Echo AI (docs/dns-beget.md); ECHO_BLOG_IP заменяет его только другим IPv4
 SERVER_IP = "159.194.252.11"
@@ -139,6 +139,11 @@ def clean_metrika(value) -> int | None:
 # ---------- настройки ----------
 
 
+# действия журнала, после которых у клиента новая запись домена
+RECORD_ISSUED = ("blog_created", "blog_host_changed", "blog_enabled")
+OVERDUE_AFTER = timedelta(hours=48)
+
+
 def get(db: Session, client_id) -> ClientBlog | None:
     return client_rows.one(db, ClientBlog, client_id)
 
@@ -153,6 +158,35 @@ def verified_elsewhere(db: Session, host: str, client_id) -> bool:
 def new_indexnow_key() -> str:
     """Ключ IndexNow имени блога (Issue #39): 32 hex-знака, по протоколу публичный (файл {ключ}.txt в корне блога)."""
     return secrets.token_hex(16)
+
+
+def guard_pages(db: Session, blog: ClientBlog | None, *, host: str | None = None, site_url: str | None = None) -> None:
+    """Новый адрес блога (host) или сайта (site_url) снял бы работающий блог со всеми вышедшими страницами, и человек об
+    этом не узнал бы (Issue #638, A12-07): blog_has_pages, сначала блог выключают явно, там это сказано. Строку блога
+    вызывающий держит под блокировкой."""
+    from echo_api.publishing.publisher import blog_export_rows
+
+    if blog is None or not blog.enabled or blog.verified_at is None:
+        return
+    if site_url is not None:
+        try:
+            normalize_host(blog.host, site_url)
+        except BlogError:
+            pass  # имя блога не подходит новому сайту: выгрузка снимет блог
+        else:
+            return
+    elif host == blog.host:
+        return
+    if blog_export_rows(db, blog.client_id, blog.host):
+        raise BlogError("blog_has_pages")
+
+
+def _hold(db: Session, client_id, user_id) -> None:
+    """До строки блога: человек, клиент, сайт, как у PUT /api/site. Иначе журнал ждал бы клиента, уже держа блог,
+    навстречу смене сайта, которая держит клиента и ждет блог (взаимная блокировка, ответ 500)."""
+    from echo_api import repo_access  # не на уровне модуля: круг импортов
+
+    repo_access.hold_place(db, client_id, user_id)
 
 
 def _log(db: Session, client_id, user_id, action: str, host: str):
@@ -173,7 +207,8 @@ def version(blog: ClientBlog | None) -> str:
 def save(db: Session, client: Client, site: Site | None, user_id, *, host, description, metrika_id,
          indexable, expected: str | None = None) -> ClientBlog:
     """Создает или меняет настройки. Смена имени сбрасывает подтверждение владения и выдает новый токен.
-    expected: версия с экрана; настройки с тех пор изменили: blog_changed, ничего не записано."""
+    expected: версия с экрана; настройки с тех пор изменили: blog_changed, ничего не записано.
+    Имя работающего блога с вышедшими статьями не меняется: blog_has_pages (guard_pages)."""
     if site is None:
         raise BlogError("no_site")
     host = normalize_host(host, site.url)
@@ -183,12 +218,14 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
         raise BlogError("bad_indexable")
     if verified_elsewhere(db, host, client.id):
         raise BlogError("host_taken")
+    _hold(db, client.id, user_id)
     blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
                      .execution_options(populate_existing=True))
     if expected is not None and expected != version(blog):
         stored = blog and (blog.enabled, blog.host, blog.description, blog.metrika_id, blog.indexable)
         if stored != (True, host, description, counter, indexable):  # равны: повтор после потерянного ответа, это успех
             raise BlogError("blog_changed")
+    guard_pages(db, blog, host=host)
     stamp = now()
     if blog is None:
         blog = ClientBlog(client_id=client.id, host=host, verify_token=secrets.token_hex(16),
@@ -219,6 +256,7 @@ def disable(db: Session, client: Client, user_id, *, expected: str | None = None
     expected, verified: версия настроек и подтверждение, которые показывал экран; действующий блог уже другой:
     blog_changed, он не тронут.
     populate_existing: строка могла быть прочитана сессией раньше, а подтверждение зафиксировано другим запросом."""
+    _hold(db, client.id, user_id)
     blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
                      .execution_options(populate_existing=True))
     if blog is None or not blog.enabled:
@@ -273,6 +311,7 @@ def run_check(db: Session, blog: ClientBlog, resolver, user_id, started: datetim
     res = blog_dns.check_dns(host, server_ip(), token, resolver)
     # Пока шли запросы DNS (секунды), клиент мог сменить имя или выключить блог: тогда токен и имя уже другие, а
     # результат относится к прежним. Строка блокируется заново, результат пишется только для тех же имени и токена.
+    _hold(db, blog.client_id, user_id)
     blog = db.scalar(select(ClientBlog).where(ClientBlog.id == blog.id).with_for_update()
                      .execution_options(populate_existing=True))
     if blog is None or blog.host != host or blog.verify_token != token or not blog.enabled:
@@ -366,6 +405,54 @@ def view(blog: ClientBlog | None, site: Site | None) -> dict:
 # ---------- выгрузка для доставки (Actions через echo-ctl blog-export) ----------
 
 
+def verification_codes(db: Session, client_id, site: Site | None) -> dict:
+    """Коды подтверждения прав для главной страницы блога (Issue #499): те же, что у сайта клиента, только пока они
+    относятся к нынешним адресу и подключению. Значения публичные: на сайте клиента они стоят открыто.
+    Нет кода: пусто."""
+    from echo_api import connections, google_site, webmaster
+    from echo_api.yandex_api import UIN_RE
+
+    if site is None:
+        return {"yandex_verification": "", "google_verification": ""}
+    conn = connections.get(db, client_id)
+    # отключенный Яндекс прежний код не стирает: права по нему блог подтверждать не должен
+    uin = (site.wm_uin or "") if conn is not None and conn.status != "revoked" else ""
+    return {
+        "yandex_verification": uin if UIN_RE.fullmatch(uin) and webmaster.host_matches(site) else "",
+        "google_verification": google_site.current_tag(db, client_id, site.url),
+    }
+
+
+def overdue(db: Session, blog: ClientBlog | None) -> bool:
+    """Запись домена не появилась за 48 часов с тех пор, как клиент получил ее (создал блог, сменил имя или включил
+    заново). Нажатия «Проверить» этот отсчет не сдвигают. Не проверяли или DNS не ответил: нет данных, не «не
+    появилась»."""
+    if blog is None or not blog.enabled or blog.verified_at is not None or blog.dns_status is None:
+        return False
+    since = db.scalar(select(func.max(AuditLog.created_at)).where(
+        AuditLog.client_id == blog.client_id, AuditLog.action.in_(RECORD_ISSUED)))
+    return since is not None and now() - since >= OVERDUE_AFTER
+
+
+def opens(db: Session, blog: ClientBlog | None) -> bool:
+    """Страница статьи этого блога открывалась по https после нынешнего подтверждения домена (живая проверка
+    публикатора). False: такой проверки еще не было (нет данных)."""
+    from echo_api.publishing.publisher import blog_target, fit_target
+
+    if blog is None or not blog.enabled or blog.verified_at is None:
+        return False
+    return db.scalar(select(Publication.id).where(
+        Publication.client_id == blog.client_id, Publication.channel == "site", Publication.mode == "auto",
+        Publication.status == "published", Publication.target == fit_target(blog_target(blog.host)),
+        Publication.published_at >= blog.verified_at).limit(1)) is not None
+
+
+def card(db: Session, blog: ClientBlog | None, site: Site | None) -> dict:
+    """Ответ кабинету: настройки (`view`) и то, что читается из базы по клиенту."""
+    out = view(blog, site)
+    return {**out, "record_overdue": overdue(db, blog), "opens_https": out["state"] == "ready" and opens(db, blog)}
+
+
 def blog_title(client: Client) -> str:
     """Название блога: имя клиента в пределах правил генератора (до 80 знаков, без угловых скобок и управляющих)."""
     title = _CONTROL.sub("", client.name or "").strip()[:80].strip()
@@ -397,6 +484,7 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
         "site_url": site.url,
         "description": blog.description,
         "metrika_id": "" if blog.metrika_id is None else str(blog.metrika_id),
+        **verification_codes(db, client.id, site),
         "indexable": blog.indexable,
         # файл ключа IndexNow кладется в корень только индексируемого блога и только с выданным ключом (Issue #39)
         "indexnow_key": (blog.indexnow_key or "") if blog.indexable else "",

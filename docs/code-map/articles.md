@@ -1,12 +1,12 @@
 # Статьи
 
 Назначение: Статьи в кабинете, согласование, вклад и чтение статей, улучшения, исполнитель авторских статей.
-Сервер: `articles_routes` `article_*` `author_admission` `content_admission` `content_input` `queries_export`
+Сервер: `articles_routes` `article_*` `page_address` `author_admission` `content_admission` `content_input` `queries_export`
 Кабинет: `screens/Article*` `screens/articles/`
 Документы: `CABINET.md` `CONTENT-QUALITY.md` `CONTENT-GENERATION.md` `AUTHOR-CYCLE.md` `AUTHOR-RUN.md` `CONTENT-REPO.md` `ARTICLE-MEDIA.md`
 Тесты: `test_articles_api` `test_article_*` `test_author_*` `test_content_*` `test_delivery_*`
 
-Входы: `/api/articles*`, `POST /api/author/admission`. Исполнитель и проверки в `scripts/`: `author_*.py`, `check_articles.py`, `editorial_gate.py`.
+Входы: `/api/articles*`, `POST /api/author/admission`. Исполнитель и проверки в `scripts/`: `author_*.py`, `check_articles.py`, `revision_feedback.py`, `article_facts.py`.
 
 Не ломать:
 - Отчет о вкладе статей показывает только то, что действительно наше (решение 134).

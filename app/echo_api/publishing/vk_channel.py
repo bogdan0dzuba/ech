@@ -8,6 +8,7 @@
 """
 import re
 import threading
+import time
 import unicodedata
 
 import httpx
@@ -21,7 +22,7 @@ API_ROOT = "https://api.vk.com/method/"
 API_URL = API_ROOT + "wall.post"
 API_VERSION = "5.199"
 MAX_TEXT = 1500  # предел Echo AI, docs/CONTENT-QUALITY.md, 14.1
-CALL_DEADLINE = 90.0  # весь вызов: контракт ChannelAdapter дает не больше 2 минут, timeout httpx считает каждое чтение
+CALL_DEADLINE = 90.0  # весь вызов: контракт ChannelAdapter дает не больше 3 минут, timeout httpx считает каждое чтение
 # отказ по доступу, а не по тексту: подключение ждет владельца, анонс остается в очереди. Те же причины у vk_access
 ACCESS = {5: "key_invalid", 7: "no_wall_right", 15: "no_wall_right", 27: "key_invalid", 28: "not_community_key",
           1051: "not_community_key"}
@@ -86,7 +87,7 @@ class VkChannel:
         except Exception:  # noqa: BLE001 - отметка доступа не должна подменять исход публикации
             pass
 
-    def _send(self, data: dict) -> httpx.Response:
+    def _send(self, data: dict, deadline: float) -> httpx.Response:
         """POST со сроком на весь вызов. Отдельный поток нужен потому, что сервер, отдающий ответ по байту, не нарушает
         срок чтения httpx; брошенный по сроку поток доживает фоном, а исход остается неизвестным."""
         result = []
@@ -99,7 +100,7 @@ class VkChannel:
 
         worker = threading.Thread(target=call, daemon=True)
         worker.start()
-        worker.join(self._deadline)
+        worker.join(deadline)
         if not result:
             raise Unknown("vk: вышел срок вызова")
         if isinstance(result[0], (httpx.ConnectError, httpx.ConnectTimeout)):  # соединения не было: запрос не ушел
@@ -107,6 +108,18 @@ class VkChannel:
         if isinstance(result[0], BaseException):  # после возможной отправки исход неизвестен
             raise Unknown("vk: сбой запроса")
         return result[0]
+
+    @staticmethod
+    def _payload(response: httpx.Response) -> dict:
+        if response.status_code != 200:
+            raise Unknown("vk: неожиданный HTTP-статус")
+        try:
+            payload = response.json()
+        except ValueError:
+            raise Unknown("vk: неверный ответ") from None
+        if not isinstance(payload, dict):
+            raise Unknown("vk: неверный ответ")
+        return payload
 
     def publish(self, item: Outgoing) -> Published:
         if item.channel != self.channel or not _KEY.fullmatch(item.key):
@@ -126,15 +139,15 @@ class VkChannel:
         # в пределах часа; после unknown автоматического повтора нет даже с тем же guid.
         data = {"access_token": self._token, "v": API_VERSION, "owner_id": str(-self._group),
                 "from_group": "1", "message": text, "guid": marker.token(self._secret, item.key)}
-        response = self._send(data)
-        if response.status_code != 200:
-            raise Unknown("vk: неожиданный HTTP-статус")
-        try:
-            payload = response.json()
-        except ValueError:
-            raise Unknown("vk: неверный ответ") from None
-        if not isinstance(payload, dict):
-            raise Unknown("vk: неверный ответ")
+        # карточка статьи с ее картинкой (og:image): загрузить фото ключом сообщества нельзя (docs/VK.md). ВКонтакте прямо
+        # отказал: записи нет, тот же текст уходит без карточки в остаток срока, и его ответ решает исход
+        started = time.monotonic()
+        payload = self._payload(self._send({**data, "attachments": link}, self._deadline))
+        error = payload.get("error")
+        left = self._deadline - (time.monotonic() - started)
+        if isinstance(error, dict) and error.get("error_code") in (*REFUSED, 7, 15) and "response" not in payload \
+                and left > 1:  # срок вышел: 7 и 15 отметят подключение, хотя виновата могла быть карточка; владелец проверит ключ
+            payload = self._payload(self._send(data, left))
         if "error" in payload and "response" not in payload:
             error = payload["error"]
             code = error.get("error_code") if isinstance(error, dict) else None

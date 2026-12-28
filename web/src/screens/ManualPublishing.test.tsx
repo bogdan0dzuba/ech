@@ -53,6 +53,16 @@ describe("ручная публикация статьи", () => {
     expect(screen.getByRole("button", { name: "Вернуть автоматике" })).toBeTruthy();
   });
 
+  it("раздел своего сайта: статью ставит клиент, слова «автоматически» нет (Issue #811)", async () => {
+    const site = { url: "https://ventprom.example", engine: "bitrix", blog_place: "path" } as Me["site"];
+    show("owner", { me: vi.fn().mockResolvedValue({ ...me("owner"), site }), getManualState: vi.fn().mockResolvedValue(st([row()])) });
+    expect(await screen.findByText("Ставите вы")).toBeTruthy();
+    expect(screen.getByText(/Эту статью ставите на сайт вы/)).toBeTruthy();
+    expect(screen.queryByText(/автоматически/i)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Опубликовать вручную" }));
+    expect(screen.queryByText(/автоматически/i)).toBeNull();
+  });
+
   it("анонс, который уходит сам, вручную взять нельзя", async () => {
     show("owner", { getManualState: vi.fn().mockResolvedValue(st([row({ channel: "vk", can_take: false })])) });
     expect(await screen.findByText("Анонс выйдет сам после статьи на сайте.")).toBeTruthy();

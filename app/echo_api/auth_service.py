@@ -4,8 +4,8 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import and_, delete, not_, or_, select
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from echo_api import access, alerts, client_seat, mfa
@@ -17,12 +17,14 @@ from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
     AccessGrant,
     AppUser,
+    AuditLog,
     Client,
     Connection,
     Consent,
     Membership,
     OAuthNonce,
     PlatformAuditLog,
+    SupportSession,
     UserSession,
     now,
 )
@@ -189,14 +191,53 @@ def _finish_login(db, user, created, target):
     return invited
 
 
+def _met(e) -> bool:
+    """Два первых входа встретились: совпал адрес, аккаунт Яндекса или slug (23505) либо база сняла взаимную
+    блокировку (40P01). Другое нарушение это наша ошибка, ее видно в журнале как есть."""
+    return getattr(e.orig, "sqlstate", None) in ("23505", "40P01")
+
+
+def _twice(db: Session, enter) -> AppUser:
+    """Вход с одной попыткой заново. Второй вход того же человека в ту же секунду ждет первый, а потом видит уже
+    использованное приглашение (`signup_closed`) или занятый адрес: повтор находит готовый аккаунт (Issue #916)."""
+    try:
+        return enter()
+    except AuthError as e:
+        if e.code != "signup_closed":
+            raise
+    except (IntegrityError, OperationalError) as e:
+        if not _met(e):
+            raise
+    db.rollback()
+    try:
+        return enter()
+    except (IntegrityError, OperationalError) as e:
+        db.rollback()
+        if not _met(e):
+            raise
+        raise AuthError("oauth_failed") from None
+
+
+def _enter(db: Session, user: AppUser, created: bool, target, settings: Settings, offer: bool) -> AppUser:
+    """Приглашения, оферта и согласия вошедшего, затем commit."""
+    invited = _finish_login(db, user, created, target)
+    _need_offer(db, user, created, offer)
+    _record_consents(db, user, settings.consent_version, offer)
+    db.commit()
+    if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
+        alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
+    return user
+
+
 def sign_in(db: Session, info, settings: Settings, offer: bool = False) -> AppUser:
     """Найти или создать человека по yandex_uid. info: YandexUser. Согласие уже получено на шаге /start."""
     if len(info.login or "") > 128:  # колонка yandex_login; у Яндекса логины до 30 символов, длиннее = сбой ответа
         raise AuthError("oauth_failed")
-    for attempt in (1, 2):
+
+    def enter() -> AppUser:
         user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
-        created = user is None
-        if created:
+        created, target = user is None, None
+        if user is None:
             allowed, target = access.registration_target(
                 db, settings, {access.identity_lenient(info.login)} - {None}, yandex=True)
             if not allowed:
@@ -213,19 +254,9 @@ def sign_in(db: Session, info, settings: Settings, offer: bool = False) -> AppUs
             user.yandex_email, user.yandex_email_at = info.email, now()
         if _is_owner(settings, info.login):
             _ensure_super_admin(db, user, settings.owner_login_source)
-        invited = _finish_login(db, user, created, target if created else None)
-        _need_offer(db, user, created, offer)
-        _record_consents(db, user, settings.consent_version, offer)
-        try:
-            db.commit()
-            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
-                alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
-            return user
-        except IntegrityError:  # два первых входа одновременно или совпал slug: одна повторная попытка с нуля
-            db.rollback()
-            if attempt == 2:
-                raise AuthError("oauth_failed") from None
-    raise AuthError("oauth_failed")
+        return _enter(db, user, created, target, settings, offer)
+
+    return _twice(db, enter)
 
 
 def _name_from_email(email: str) -> str:
@@ -241,8 +272,9 @@ def sign_in_email(db: Session, email: str, settings: Settings, offer: bool = Fal
     В аккаунт super_admin по почте не входят (use_yandex), даже если почта привязана: сессия открывает
     всю «Команду», а код из письма слабее входа в Яндекс ID.
     """
-    for attempt in (1, 2):
+    def enter() -> AppUser:
         user = db.scalar(select(AppUser).where(AppUser.email == email))
+        created, target = user is None, None
         if user is None:
             allowed, target = access.registration_target(db, settings, {access.identity_lenient(email)} - {None})
             if not allowed:
@@ -250,27 +282,14 @@ def sign_in_email(db: Session, email: str, settings: Settings, offer: bool = Fal
             name = _name_from_email(email)
             user = AppUser(email=email, email_verified_at=now(), display_name=name)
             _first_project(db, user, target, name)
-            created = True
         elif user.disabled_at is not None:
             raise AuthError("disabled")
         elif user.platform_role == "super_admin":
             raise AuthError("use_yandex")
-        else:
-            created = False
         user.last_login_at = now()
-        invited = _finish_login(db, user, created, target if created else None)
-        _need_offer(db, user, created, offer)
-        _record_consents(db, user, settings.consent_version, offer)
-        try:
-            db.commit()
-            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
-                alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
-            return user
-        except IntegrityError:  # два первых входа одним адресом одновременно: вторая попытка найдет аккаунт
-            db.rollback()
-            if attempt == 2:
-                raise AuthError("oauth_failed") from None
-    raise AuthError("oauth_failed")
+        return _enter(db, user, created, target, settings, offer)
+
+    return _twice(db, enter)
 
 
 class LinkError(RuntimeError):
@@ -416,13 +435,35 @@ MERGE_RULES = {
 }
 
 
+def _was_staff(db: Session, user_id) -> bool:
+    """Бывший сотрудник: роль уже снята, но журналы ссылаются на него. Удаление аккаунта стерло бы его входы в режиме
+    поддержки (каскад) и имя в записях о чужих клиентах (Issue #638, A6-08)."""
+    return bool(db.scalar(select(or_(
+        select(SupportSession.id).where(SupportSession.admin_user_id == user_id).exists(),
+        select(PlatformAuditLog.id).where(PlatformAuditLog.actor_user_id == user_id,
+                                          PlatformAuditLog.actor_role.in_(("admin", "super_admin"))).exists(),
+        select(PlatformAuditLog.id).where(PlatformAuditLog.object_id == str(user_id),
+                                          PlatformAuditLog.action.in_(("admin.grant", "admin.invite_used"))).exists(),
+        select(AuditLog.id).where(AuditLog.actor_user_id == user_id, AuditLog.actor_role == "admin").exists()))))
+
+
+def client_rows(name: str, client_id):
+    """Есть ли у клиента строки таблицы из MERGE_RULES. Запись о просмотре сотрудником (support.view с team) не в счет:
+    ее оставляет открытая карточка, своих данных у клиента от этого не появилось. Вход поддержки в счет идет."""
+    table = Base.metadata.tables[name]
+    rows = select(table.c.client_id).where(table.c.client_id == client_id)
+    if name == "audit_log":
+        rows = rows.where(not_(and_(table.c.action == "support.view", table.c.detail["team"].as_boolean().is_(True))))
+    return rows.exists()
+
+
 def _droppable(db: Session, user: AppUser) -> bool:
-    """Аккаунт можно удалить при слиянии: обычный клиент, не отключен, один клиент, где он единственный владелец, и
-    у клиента нет ничего, что MERGE_RULES помечает как BLOCK (сайт, бриф, статьи, чат Telegram, отчет аудита, заявка
-    на удаление, журнал выгрузки облачного брифа, блог, журнал действий, входы поддержки), статуса и записей finance
-    (оплаты, метки операций, подсказки плательщика).
+    """Аккаунт можно удалить при слиянии: обычный клиент, не бывший сотрудник, не отключен, один клиент,
+    где он единственный владелец, и у клиента нет ничего, что MERGE_RULES помечает как BLOCK (сайт, бриф, статьи,
+    чат Telegram, отчет аудита, заявка на удаление, журнал выгрузки облачного брифа, блог, журнал действий,
+    входы поддержки), статуса и записей finance (оплаты, метки операций, подсказки плательщика).
     Подключение Яндекса и проба сайта удаляются вместе с клиентом: их восстанавливает одна кнопка «Подключить»."""
-    if user.platform_role != "client" or user.disabled_at is not None:
+    if user.platform_role != "client" or user.disabled_at is not None or _was_staff(db, user.id):
         return False
     clients = db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()
     if len(clients) > 1:
@@ -445,8 +486,7 @@ def _droppable(db: Session, user: AppUser) -> bool:
     for name, rule in MERGE_RULES.items():
         if rule != BLOCK:
             continue
-        table = Base.metadata.tables[name]
-        if db.scalar(select(table.c.client_id).where(table.c.client_id == cid).limit(1)) is not None:
+        if db.scalar(select(client_rows(name, cid))):
             return False
     # доступ Google последним: у клиента с сайтом строку подключения держит сборщик чисел и ждет клиента, до нее не
     # доходим (Issue #1514). Каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие

@@ -770,6 +770,8 @@ export interface Announcement {
   channel: string;
   state: "planned" | "declined" | "no_text" | "publishing" | "published" | "failed" | "unknown";
   body: string | null;
+  /** Слова на картинке поста. null: своей картинки у поста нет. Нет поля: прежний сервер. */
+  cover?: string | null;
   url: string | null;
   /** Анонс ждет, пока владелец починит подключение канала. */
   waits_channel: boolean;
@@ -975,7 +977,7 @@ export interface ReadingShares {
   read_of_views: ReadingShare;
   seconds_per_view: { key: string; value: number | null; base: number | null; reason: ReadingShare["reason"]; label: string | null; basis: string };
 }
-export type ReadingWeekState = "ok" | "not_in_report" | "no_rows" | "not_collected" | "error" | "inconsistent" | "markup_changed";
+export type ReadingWeekState = "ok" | "not_in_report" | "no_rows" | "not_collected" | "error" | "inconsistent" | "markup_changed" | "shared_address";
 export type ReadingMarkup = "echo_v1" | "echo_v2" | "mixed" | "external";
 export interface ReadingWeek {
   week_start: string;
@@ -1099,6 +1101,71 @@ export interface VkKeyState {
   configured: boolean;
   key_hint: string;
   updated_at: string | null;
+}
+/** Нейросеть в выборе замера. client_kop: цена одного замера одного клиента сверху, копейки. */
+export interface AiProbeSystem {
+  system: string;
+  title: string;
+  /** search: ответ с поиском и ссылками; model: только знания модели. */
+  kind: "search" | "model";
+  key: "ok" | "failed" | "missing";
+  /** Что вписать в «Ключи ИИ»: адрес API и поле «Модель». */
+  key_url: string;
+  key_model: string;
+  chosen: boolean;
+  client_kop: number;
+}
+export interface AiProbeClient {
+  id: string;
+  name: string;
+  site: string;
+  approved: boolean;
+  draft: boolean;
+  last_done: string | null;
+}
+/** GET /api/admin/ai-probe: платный замер нейросетей (Issue #662). Деньги в копейках. */
+export interface AiProbeState {
+  /** Режим сервера: платный замер возможен только при live. */
+  server_on: boolean;
+  /** Суперадмин включил замер. */
+  launched: boolean;
+  per_month: 1 | 2;
+  budget_short: boolean;
+  /** Клиентов с утвержденными вопросами: на них считается сумма месяца. */
+  clients: number;
+  client_cap_kop: number;
+  limit_kop: number;
+  spent_kop: number;
+  systems: AiProbeSystem[];
+  client_list: AiProbeClient[];
+}
+export interface AiProbeLaunch {
+  systems: string[];
+  per_month: 1 | 2;
+  /** Сумма с экрана: сервер включит замер, только если она равна его расчету. */
+  month_kop: number;
+}
+export interface AiPanelIssue {
+  code: string;
+  key: string | null;
+  keys: string[];
+  value: string | null;
+}
+/** Список вопросов клиента к нейросетям в админке. */
+export interface AiPanelDraft {
+  version: number;
+  questions: { key: string; kind: "general" | "branded"; text: string }[];
+  brands: string[];
+  domains: string[];
+  competitors: { label: string; names: string[]; domains: string[] }[];
+  /** Мешает утвердить. */
+  problems: AiPanelIssue[];
+  /** Замечания, утвердить можно. */
+  warnings: AiPanelIssue[];
+}
+export interface AiPanelAdmin {
+  approved: AiPanelDraft | null;
+  draft: AiPanelDraft | null;
 }
 /** Приложение Echo AI в Meta для Threads: секрет сервер не отдает. */
 export interface ThreadsAppState {
@@ -1317,6 +1384,8 @@ export interface ClientInvite {
   registered_at: string | null;
   client_id: string | null;
   client_name: string | null;
+  /** Где клиент сейчас: этап подключения или ready. null: клиента нет или ответ незнакомый. */
+  stage: ClientStage | "ready" | null;
   mail_status: ClientInviteMailStatus | null;
   mail_sent_at: string | null;
   mail_count: number;
@@ -1604,6 +1673,10 @@ export interface BlogView {
   ownership: { verified: boolean; verified_at: string | null; method: "txt" | "cname" | null };
   dns: { status: "ok" | "problem" | null; problems: string[]; checked_at: string | null };
   issues: string[];
+  /** Запись домена не появилась за 48 часов с выдачи. false и тогда, когда проверки еще не было. */
+  record_overdue?: boolean;
+  /** Страница статьи блога уже открывалась по https (живая проверка). false: проверки не было. */
+  opens_https?: boolean;
 }
 export interface BlogInput {
   /** BlogView.version с экрана. Нет: сервер не сверяет. */
@@ -1677,6 +1750,8 @@ export interface AdminClient {
   summary?: SiteSummary | null;
   /** Открытые остановки, самая давняя первой. */
   stalls?: AdminClientStall[];
+  /** Что пора отправить клиенту: без него этого не сделать. null: не прочиталось. */
+  asks?: { code: string; title: string }[] | null;
   /** Причина, дата проверки и что делать по каждому значку (решение 946); старый ответ без них: пустые подробности. */
   source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
@@ -1689,6 +1764,34 @@ export interface AdminClient {
   owner_state?: OwnerState;
   /** id других клиентов с тем же сайтом: возможный дубль, только подсказка (решение 949). Нет поля: дублей нет. */
   duplicates?: string[];
+}
+/** Одна просьба к клиенту готовыми словами (GET /api/admin/clients/{id}/asks). */
+export interface ClientAsk {
+  code: string;
+  title: string;
+  why: string;
+  steps: string[];
+  /** Готовый текст, который клиент только пересылает тому, кто это сделает. */
+  forward: string | null;
+  sent_at: string | null;
+  /** false: Telegram отправку не подтвердил. */
+  confirmed: boolean;
+  /** Отправляли недавно: заранее не отмечаем. */
+  recent: boolean;
+}
+export interface ClientAsksGroup { id: string; title: string | null; state: "active" | "paused" | "blocked" | "stopped" }
+export interface ClientAsks {
+  head: string;
+  intro: string;
+  outro: string;
+  /** Отпечаток показанного: сервер отправит и отдаст файлом только это. */
+  version: string;
+  items: ClientAsk[];
+  /** Почему просьб нет. held: сайт остановлен, no_data: Яндекс его еще не проверял. */
+  nothing: "ok" | "held" | "no_data" | null;
+  can_send: boolean;
+  bot: boolean;
+  groups: ClientAsksGroup[];
 }
 /**
  * absent: в кабинете нет людей; no_email: владелец есть, почту не указал; pending: адрес введен, код из письма не введен;
@@ -3375,7 +3478,7 @@ export interface PageWatch {
 export type AiRunNote = "small_sample" | "not_done" | "limit";
 export interface AiRunRow {
   planned_for: string;
-  /** Дата замера для показа: день фактического окончания по Москве (замер мог быть создан задним числом). */
+  /** Дата замера для показа: день фактического окончания по Москве (замер мог ждать ключа или службы). */
   measured_on: string;
   status: "done" | "limit" | "failed";
   panel_version: number;
@@ -4500,7 +4603,7 @@ export interface Api {
   createAuditProposal(leadId: string, content: AuditProposalContent, expectedLeadAt: string): Promise<AuditProposal>;
   approveAuditProposal(leadId: string, proposalId: string): Promise<AuditProposal>;
   listLeadAttribution(): Promise<LeadAttribution>;
-  assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: string }): Promise<{ id: string }>;
+  assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: "confirmed" | "correction" | "same_day" | "withdrawn" }): Promise<{ id: string }>;
   /** GET /api/publish-connection: единый статус подключения публикации (читают все участники клиента). */
   getPublishConnection(): Promise<PublishConnection>;
   /** POST /api/publish-connection/check (только владелец): живая проверка сохраненного доступа и свежий статус. */
@@ -4968,6 +5071,19 @@ export interface Api {
   getVkKey(): Promise<VkKeyState>;
   setVkKey(key: string): Promise<VkKeyState>;
   removeVkKey(): Promise<VkKeyState>;
+  /** /api/admin/ai-probe: выбор, цена и включение платного замера нейросетей, только super_admin. */
+  getAiProbe(): Promise<AiProbeState>;
+  launchAiProbe(input: AiProbeLaunch): Promise<AiProbeState>;
+  stopAiProbe(): Promise<AiProbeState>;
+  /** /api/admin/clients/{id}/ai-panel: вопросы клиента к нейросетям (раздел «Клиенты»). */
+  getAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  startAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  dropAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  approveAiPanel(clientId: string): Promise<AiPanelAdmin>;
+  setAiPanelQuestion(clientId: string, key: string, text: string): Promise<AiPanelAdmin>;
+  removeAiPanelQuestion(clientId: string, key: string): Promise<AiPanelAdmin>;
+  /** Названия компании; домены и конкуренты уходят прежними: сервер заменяет весь набор. */
+  setAiPanelBrands(clientId: string, brands: string[], keep: Pick<AiPanelDraft, "domains" | "competitors">): Promise<AiPanelAdmin>;
   /** /api/admin/threads-app: смотреть может раздел «Ключи ИИ», менять только super_admin. */
   getThreadsApp(): Promise<ThreadsAppState>;
   setThreadsApp(appId: string, secret: string): Promise<ThreadsAppState>;
@@ -5018,7 +5134,8 @@ export interface Api {
   /** PUT /api/blog (владелец): имя поддомена и настройки. Смена имени сбрасывает подтверждение. */
   saveBlog(input: BlogInput): Promise<BlogView>;
   /** POST /api/blog/check (владелец): прочитать DNS и подтвердить владение доменом (не чаще раза в 10 секунд). */
-  checkBlog(): Promise<BlogView>;
+  /** pressed: проверить попросил человек кнопкой; служба тогда и сама начинает проверять заново. */
+  checkBlog(pressed?: boolean): Promise<BlogView>;
   /** DELETE /api/blog (владелец): выключить блог и освободить имя. seen: блог, о котором спросили человека; действует уже другой: 409 blog_changed. */
   disableBlog(seen: BlogView): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
@@ -5060,9 +5177,13 @@ export interface Api {
   handoffProject(id: string, input: ProjectHandoffRequest): Promise<{ id: string; owner_id: string }>;
   getDomainMove(id: string): Promise<{ available: boolean; pending: DomainMoveTarget | null; source_display_url?: string }>;
   prepareDomainMove(id: string, input: DomainMoveRequest): Promise<DomainMoveTarget>;
-  activateDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
+  activateDomainMove(id: string, input: Omit<DomainMoveAction, "cancel_reason">): Promise<DomainMoveTarget>;
   cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** Что отправить клиенту: текст целиком и группы, куда может писать бот. */
+  getClientAsks(clientId: string): Promise<ClientAsks>;
+  clientAsksPdf(clientId: string, codes: string[], version: string): Promise<Blob>;
+  sendClientAsks(clientId: string, chatId: string, codes: string[], version: string): Promise<{ result: "sent" | "unknown" }>;
   /** Пригласить клиента в его готовый кабинет; у кого аккаунт уже есть, получает сайт сразу. */
   openClientLogin(clientId: string, email: string): Promise<ClientLogin>;
   closeClientLogin(clientId: string, userId: string): Promise<ClientLogin>;

@@ -7,13 +7,13 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, update
 
 from echo_api import blog as b
 from echo_api import blog_dns as d
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, ClientBlog, Site, now
+from echo_api.models import AppUser, AuditLog, Client, ClientBlog, Connection, Site, now
 
 H = {"Origin": ORIGIN}
 IP = b.SERVER_IP
@@ -100,13 +100,15 @@ def test_requires_login(web):
 def test_no_blog_yet_and_no_site(web, db, gw, dns):
     sign_in(web)
     assert web.get("/api/blog").json() == {
-        "configured": False, "state": "not_configured", "version": "none", "site_url": None, "suggested_host": None}
+        "configured": False, "state": "not_configured", "version": "none", "site_url": None, "suggested_host": None,
+        "record_overdue": False, "opens_https": False}
     r = put(web)
     assert (r.status_code, r.json()) == (409, {"error": "no_site"})
     assert web.post("/api/blog/check", headers=H).json() == {"error": "no_blog"}
     ready(web)
     assert web.get("/api/blog").json() == {"configured": False, "state": "not_configured", "version": "none",
-                                           "site_url": "https://example.ru", "suggested_host": "blog.example.ru"}
+                                           "site_url": "https://example.ru", "suggested_host": "blog.example.ru",
+                                           "record_overdue": False, "opens_https": False}
 
 
 def test_save_label_builds_host_and_shows_records(web, db, gw, dns):
@@ -448,6 +450,7 @@ def test_export_ready_has_only_public_fields(db):
     assert data == {
         "schema": 1, "state": "ready", "client_id": "kuhni", "host": "blog.kuhni.ru", "name": "Кухни «Север»",
         "site_url": "https://kuhni.ru", "description": "О кухнях", "metrika_id": "12345678", "indexable": True,
+        "yandex_verification": "", "google_verification": "",
         "indexnow_key": "", "approved": {"kak-vybrat": db.get(Article, aid).content_sha256}, "ip": IP,
     }
     text_ = json.dumps(data, ensure_ascii=False)
@@ -776,7 +779,10 @@ def test_sweep_points():
     assert s.is_due(t0, m(80), m(440))  # дальше раз в 6 часов
     assert s.is_due(t0, m(2520), m(2880))  # последняя точка на 48 часах
     assert not s.is_due(t0, m(2880), m(2890))
-    assert not s.is_due(t0, None, m(2941))  # после 48 часов с запасом только кнопка
+    # после 48 часов с запасом раз в сутки: запись часто добавляют позже
+    assert s.is_due(t0, None, m(2941)) and s.is_due(None, None, t0)
+    assert not s.is_due(t0, m(2880), m(2880 + 1439)) and s.is_due(t0, m(2880), m(2880 + 1440))
+    assert not s.is_due(None, t0, m(1439)) and s.is_due(None, t0, m(1440))
 
 
 def test_sweep_verifies_without_button(web, db, dns):
@@ -851,7 +857,10 @@ def test_sweep_restarts_after_host_change_and_retries_address_problems(web, db, 
     assert put(web).status_code == 200
     db.execute(text("UPDATE audit_log SET created_at = created_at - interval '3 days'"))
     db.commit()
-    assert s.due(db, now() + timedelta(minutes=6)) == []  # записи выданы давно
+    db.execute(text("UPDATE client_blog SET dns_checked_at = now()"))
+    db.commit()
+    assert s.due(db, now() + timedelta(minutes=6)) == []  # записи выданы давно, сегодня уже проверяли
+    assert len(s.due(db, now() + timedelta(hours=25))) == 1  # но раз в сутки проверяем и дальше
     assert put(web, "news").status_code == 200  # новое имя: отсчет заново
     later = now() + timedelta(minutes=6)
     assert len(s.due(db, later)) == 1
@@ -1001,3 +1010,188 @@ def test_version_changes_with_every_setting(field, value):
     old = b.version(blog)
     setattr(blog, field, value)
     assert b.version(blog) != old
+
+
+# ---- смена имени или сайта при вышедших статьях (Issue #638, A12-07) ----
+
+
+@pytest.fixture
+def running(web, db, dns):
+    """Работающий блог blog.example.ru с одной вышедшей статьей."""
+    from test_publisher import new_article, pub
+
+    from echo_api.publishing.channels import blog_target
+
+    ready(web)
+    assert put(web).status_code == 200
+    blog = row(db)
+    blog.verified_at = now()
+    db.execute(text("UPDATE client SET slug = 'example' WHERE id = :c"), {"c": blog.client_id})
+    db.commit()
+    p = pub(db, new_article(db, blog.client_id))
+    p.status, p.mode, p.target = "published", "auto", blog_target(HOST)
+    db.commit()
+    assert set(b.export(db, "example")[0]["approved"]) == {"kak-vybrat"}
+    return web
+
+
+def site(web, url):
+    return web.put("/api/site", json={"url": url, "engine": "tilda"}, headers=H)
+
+
+def test_blog_with_pages_is_not_dropped_by_new_name_or_site(running, db):
+    web = running
+    for r in (put(web, "journal"), site(web, "drugoj.ru")):
+        assert (r.status_code, r.json()) == (409, {"error": "blog_has_pages"})
+    db.expire_all()
+    assert row(db).host == HOST and row(db).verified_at is not None
+    assert db.scalar(select(Site.url)) == "https://example.ru"
+    assert put(web, description="Новое описание").status_code == 200  # то же имя: остальные настройки меняются
+    assert site(web, "https://www.example.ru/").status_code == 200  # тот же домен: блог подходит
+    assert web.delete("/api/blog", headers=H).status_code == 200  # явное выключение: человек решил сам
+    r = site(web, "drugoj.ru")
+    assert r.status_code == 200, r.text
+    log = db.scalars(select(AuditLog).where(AuditLog.action == "site.moved")).all()
+    assert len(log) == 1 and log[0].detail == {} and log[0].object_id == str(db.scalar(select(Site.id)))
+
+
+def test_blog_without_pages_or_ownership_changes_freely(running, db):
+    web = running
+    db.execute(text("UPDATE publication SET status = 'pending'"))
+    db.commit()
+    assert put(web, "journal").status_code == 200  # ничего не вышло
+    db.execute(text("UPDATE publication SET status = 'published', target = 'blog:journal.example.ru'"))
+    db.commit()
+    assert row(db).verified_at is None  # новое имя владение теряет: блог не стоит
+    db.execute(text("UPDATE client_blog SET verified_at = now(), enabled = false"))
+    db.commit()  # выключенный блог выключить нельзя, отказ был бы тупиком
+    assert put(web, "blog").status_code == 200 and site(web, "drugoj.ru").status_code == 200
+
+
+@pytest.mark.parametrize("action", ["delete", "put", "check"])
+def test_blog_change_and_new_site_do_not_deadlock(web, db, dns, monkeypatch, action):
+    """Смена сайта держит клиента и ждет блог; запись блога не должна ждать клиента, уже держа блог."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from test_service_default import waiting_for_lock
+
+    ready(web)
+    assert put(web).status_code == 200
+    dns.txt = [txt_of(web)]
+    reset_limit(db)
+    if action == "put":  # выключенный блог включают снова: в журнал пишется blog_enabled
+        assert web.delete("/api/blog", headers=H).status_code == 200
+    reached, go = Event(), Event()
+    real = b._log
+
+    def paused(*args):
+        reached.set()
+        assert go.wait(20)
+        real(*args)
+
+    monkeypatch.setattr(b, "_log", paused)
+    call = {"delete": lambda: web.delete("/api/blog", headers=H), "put": lambda: put(web),
+            "check": lambda: web.post("/api/blog/check", headers=H)}[action]
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(call)
+        try:
+            assert reached.wait(20)
+            second = pool.submit(site, web, "drugoj.ru")
+            waiting_for_lock(db)
+        finally:
+            go.set()
+        assert (first.result(20).status_code, second.result(20).status_code) == (200, 200)
+
+
+# ---- блог живет сам (Issue #499) ----
+
+
+def add_yandex(db, cid):
+    user = AppUser(id=uuid.uuid4(), email=f"{uuid.uuid4().hex}@example.com", display_name="Сотрудник")
+    db.add(user)
+    db.flush()
+    db.add(Connection(client_id=cid, provider="yandex", created_by=user.id, provider_uid="1", scopes="",
+                      status="active"))
+    db.commit()
+
+
+@pytest.mark.parametrize("host_id,uin,code", [
+    ("https:kuhni.ru:443", "abc123def", "abc123def"),
+    ("https:drugoy.ru:443", "abc123def", ""),           # код получен для другого сайта Вебмастера
+    ("https:kuhni.ru:443", '"><script>', ""),
+    (None, None, ""),
+])
+def test_export_carries_webmaster_code_of_this_site_only(db, host_id, uin, code):
+    cid = make_ready_blog(db)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.webmaster_host_id, site.wm_uin = host_id, uin
+    add_yandex(db, cid)
+    assert b.export(db, "kuhni")[0]["yandex_verification"] == code
+
+
+def test_disconnected_yandex_code_is_not_placed_on_the_blog(db):
+    cid = make_ready_blog(db)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.webmaster_host_id, site.wm_uin = "https:kuhni.ru:443", "abc123def"
+    db.commit()
+    assert b.export(db, "kuhni")[0]["yandex_verification"] == ""  # подключения Яндекса нет
+    add_yandex(db, cid)
+    assert b.export(db, "kuhni")[0]["yandex_verification"] == "abc123def"
+    db.execute(update(Connection).where(Connection.client_id == cid).values(status="revoked"))
+    db.commit()
+    assert b.export(db, "kuhni")[0]["yandex_verification"] == ""
+
+
+def backdate_records(db, hours):
+    db.execute(update(AuditLog).where(AuditLog.action.in_(b.RECORD_ISSUED))
+               .values(created_at=now() - timedelta(hours=hours)))
+    db.commit()
+
+
+def asked_rows(db):
+    return db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "blog_record_added"))
+
+
+def test_record_missing_for_two_days_is_named_and_button_restarts_checks(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.a = []
+    assert web.get("/api/blog").json()["record_overdue"] is False  # еще не проверяли: нет данных
+    assert web.post("/api/blog/check?pressed=true", headers=H).json()["record_overdue"] is False  # только выдали
+    assert asked_rows(db) == 0  # отсчет начат выдачей записей меньше получаса назад
+    backdate_records(db, 47)
+    assert web.get("/api/blog").json()["record_overdue"] is False
+    backdate_records(db, 49)
+    assert web.get("/api/blog").json()["record_overdue"] is True
+    reset_limit(db)
+    web.post("/api/blog/check", headers=H)  # автопроверка экрана отсчет не начинает
+    assert asked_rows(db) == 0
+    reset_limit(db)
+    assert web.post("/api/blog/check?pressed=true", headers=H).json()["record_overdue"] is True
+    assert asked_rows(db) == 1  # служба снова проверяет сама, а подсказка остается
+    reset_limit(db)
+    dns.a, dns.txt = [IP], [txt_of(web)]
+    done = web.post("/api/blog/check?pressed=true", headers=H).json()
+    assert done["state"] == "ready" and done["record_overdue"] is False and done["opens_https"] is False
+
+
+def test_opens_https_only_after_live_page_of_current_confirmation(db):
+    from helpers import seal_baseline
+    from test_publisher import FakeClock, Source, new_article, publisher
+
+    from echo_api.models import Publication
+    from echo_api.publishing.channels import BlogChannel
+
+    cid = make_ready_blog(db)
+    seal_baseline(db, cid)
+    new_article(db, cid, publish_after=now() - timedelta(days=1))
+    publisher(Source(site=BlogChannel("blog.kuhni.ru")), FakeClock(now())).run_once()
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    assert b.card(db, row(db), site)["opens_https"] is False  # передана в блог, страницу еще не открывали
+    db.execute(update(Publication).values(status="published", published_at=now()))
+    db.commit()
+    assert b.card(db, row(db), site)["opens_https"] is True
+    row(db).verified_at = now() + timedelta(minutes=1)  # домен подтвержден заново: прежняя проверка не в счет
+    db.commit()
+    assert b.card(db, row(db), site)["opens_https"] is False

@@ -85,6 +85,7 @@ from .content import MERGE_STOPPED, MERGE_TRIES, audit, lock_client, sha256_byte
 from .github_repo import AWAITING, PR_CLOSED, PR_MERGED
 from .marker import VariantError, render_variant, sha256_text
 from .mdrender import render_markdown
+from .repo_format import too_heavy
 
 STALE_AFTER = timedelta(minutes=10)
 _MEDIA_STEM = re.compile(r"([A-Za-z0-9._-]+)\.media/")  # каталог картинок статьи в ссылках markdown (importer)
@@ -100,7 +101,7 @@ COUNTED = ("publishing", "unknown", "published", "awaiting")  # плюс pending
 ALERT_LOCK = (96, 1)  # pg_try_advisory_lock на рассылку оповещений: два запуска не шлют одно и то же (приемка PR 420, С1)
 RUN_LOCK = (96, 0)  # pg_try_advisory_lock на время запуска: один публикатор за раз (класс 96, не 95 у клиентов)
 HEARTBEAT_EVERY = 30.0  # секунд реального времени между отметками живости во время вызова площадки
-HEARTBEAT_MAX = 300.0  # дольше отметку не обновляем: зависший вызов станет unknown с оповещением (вызов до 2 минут)
+HEARTBEAT_MAX = 300.0  # дольше отметку не обновляем: зависший вызов станет unknown с оповещением (попытка до 3 минут)
 MAX_CLIENTS_PER_RUN = 100  # клиентов с работой за один запуск; остальных берет следующий запуск по курсору (A-SCALE-01)
 MAX_ALERTS_PER_RUN = 20  # отправок оповещений за один запуск (остальные в следующем запуске)
 MAX_ALERT_FAILS_IN_ROW = 3  # неудач подряд: дальше за этот запуск не пробуем (Telegram недоступен)
@@ -120,7 +121,7 @@ TILDA_PAGE_ALERT = timedelta(hours=6)
 TILDA_PAGE_MAX = timedelta(hours=48)
 TILDA_PREFIX = "tilda:"
 # автослияние по согласию клиента (Issue #755): не раньше AUTO_MERGE_AFTER от начала попытки (окно, чтобы владелец сайта
-# успел посмотреть или закрыть). PR открывается в той же попытке, а она идет не дольше 2 минут (контракт адаптера), поэтому
+# успел посмотреть или закрыть). PR открывается в той же попытке, а она идет не дольше 3 минут (контракт адаптера), поэтому
 # запас 5 минут: от открытия PR проходит не меньше часа, как обещано клиенту. Не больше MERGE_TRIES отказов на раунд
 # Окно отсчитывается и от включения согласия: PR, открытые до включения, тоже ждут час после него
 AUTO_MERGE_AFTER = timedelta(hours=1, minutes=5)
@@ -1316,7 +1317,8 @@ class Publisher:
             rendered = render_variant(var.body, article_url=site_pub.url, site_url=site_url,
                                       key=pub.idempotency_key, channel=pub.channel, secret=self._secret)
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title,
-                            body=rendered, published_on=published_on, article_url=site_pub.url, images=images)
+                            body=rendered, published_on=published_on, article_url=site_pub.url, images=images,
+                            cover=var.cover or "")
         except (VariantError, ValueError) as e:
             return "variant: " + str(e)[:200]
         return item, sha256_text(rendered)
@@ -1331,6 +1333,10 @@ class Publisher:
         md = art.body_md or ""
         if not md:
             return "", False
+        # Разбор занял бы публикатор (Issue 1706): не сверяем и адаптеру не отдаем. Отдать как сверенный нельзя: repo_format
+        # снимает пустые строки по краям, и тяжелый только из-за них подмененный текст ушел бы в репозиторий клиента.
+        if too_heavy(md):
+            return "", True
         dims = {i.name: (i.width, i.height) for i in images}
         stems = sorted(set(_MEDIA_STEM.findall(md)))[:5] if dims else []
         for stem in stems or [None]:

@@ -30,7 +30,7 @@
 
 Проекты человека, карточка клиента в админке, приглашения, тариф и пакет, ход работы, отключение сайта, удаление данных.
 
-- Сервер: `projects*` `project_handoff_routes` `client_contacts` `client_delete` `client_invite*` `client_overview` `client_progress` `client_rows` `client_slug` `client_stage` `client_stall` `stall_words` `clients_routes` `deletion_*` `domain_move*` `hidden_projects` `package_routes` `service_activation*` `service_package` `sales*` `proposal*` `site_off*` `sites_overview` `team_project`
+- Сервер: `projects*` `project_handoff_routes` `client_asks*` `client_contacts` `client_delete` `client_invite*` `client_overview` `client_progress` `client_rows` `client_slug` `client_stage` `client_stall` `stall_words` `clients_routes` `deletion_*` `domain_move*` `hidden_projects` `package_routes` `service_activation*` `service_package` `sales*` `proposal*` `site_off*` `sites_overview` `team_project`
 - Кабинет: `screens/Project*` `screens/Package*` `screens/packageText*` `screens/Deletion*` `screens/deletion*` `screens/MySites*` `screens/Team*` `screens/Settings*` `screens/SettingRows*` `screens/Layout*` `screens/Sections*` `screens/AdminNav*` `screens/SiteOff*` `screens/Help*` `help*` `admin/Client*` `admin/client*` `admin/clients/` `admin/Deletion*` `admin/deletion*` `admin/DomainMove*` `admin/Service*` `admin/SlugCell*` `admin/ManageSettings*`
 - Документы: `CABINET.md` `HELP.md` `PROJECTS.md` `SERVICE-CABINET.md` `SITE-SERVICE.md` `TEAM.md` `DATA-DELETION.md` `CLIENT-PIPELINE.md` `INTERNAL-CLIENTS.md`
 - Тесты сервера: `cd app && pytest -q tests/test_projects*.py tests/test_project_handoff.py tests/test_client_*.py tests/test_admin_client*.py tests/test_admin_pause.py tests/test_deletion_*.py tests/test_domain_move.py tests/test_hidden_projects.py tests/test_service_activation.py tests/test_service_default.py tests/test_service_earlier.py tests/test_service_journey.py tests/test_service_package.py tests/test_sales_workspace.py tests/test_proposals.py tests/test_site_off.py tests/test_sites_overview.py tests/test_team_project.py tests/test_merge_rules.py tests/test_turnkey_journey.py tests/test_cabinet_integration.py tests/test_rev427_break.py tests/test_month_override.py`
@@ -90,7 +90,7 @@
 
 Статьи в кабинете, согласование, вклад и чтение статей, улучшения, исполнитель авторских статей.
 
-- Сервер: `articles_routes` `article_*` `author_admission` `content_admission` `content_input` `queries_export`
+- Сервер: `articles_routes` `article_*` `page_address` `author_admission` `content_admission` `content_input` `queries_export`
 - Кабинет: `screens/Article*` `screens/articles/`
 - Документы: `CABINET.md` `CONTENT-QUALITY.md` `CONTENT-GENERATION.md` `AUTHOR-CYCLE.md` `AUTHOR-RUN.md` `CONTENT-REPO.md` `ARTICLE-MEDIA.md`
 - Тесты сервера: `cd app && pytest -q tests/test_articles_api.py tests/test_article_*.py tests/test_author_*.py tests/test_content_*.py tests/test_delivery_*.py`
@@ -111,10 +111,10 @@
 Панель контрольных вопросов, замеры ответов нейросетей, расходы и лимиты, выводы для команды.
 
 - Сервер: `ai_answer` `ai_insights` `ai_keys` `ai_panel*` `ai_probe_*` `ai_providers` `ai_results` `admin_ai_*`
-- Кабинет: `screens/AiVisibility*` `screens/aiVisibility*` `admin/AiKeys*` `admin/aiKeys*`
+- Кабинет: `screens/AiVisibility*` `screens/aiVisibility*` `admin/AiKeys*` `admin/aiKeys*` `admin/AiProbe*` `admin/aiProbe*` `admin/AiPanelEditor*` `api/aiProbe*`
 - Документы: `CABINET.md` `AI-VISIBILITY.md` `AI-PROBE-PROVIDERS.md` `AI-PROBE-STORAGE.md` `AI-INSIGHTS.md`
 - Тесты сервера: `cd app && pytest -q tests/test_ai_answer.py tests/test_ai_insights.py tests/test_ai_panel*.py tests/test_ai_probe_*.py tests/test_ai_results.py tests/test_admin_ai_*.py`
-- Тесты кабинета: `cd web && npx vitest run src/screens/AiVisibility src/screens/aiVisibility src/admin/AiKeys src/admin/aiKeys`
+- Тесты кабинета: `cd web && npx vitest run src/screens/AiVisibility src/screens/aiVisibility src/admin/AiKeys src/admin/aiKeys src/admin/AiProbe src/admin/aiProbe src/admin/AiPanelEditor src/api/aiProbe`
 
 ## [Бесплатный аудит](code-map/audit.md)
 

@@ -98,6 +98,7 @@ def test_only_finance_section_and_no_bytes_to_client(boss, petr, db, gw):
     assert "900000" not in stable_text(petr.get("/api/me").text)  # клиент свою оплату в кабинете не видит
     olga = person(gw, "3003", "olga", "code-2")
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)  # «Клиенты» открыт, «finance» нет
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     for path in ("/api/admin/finance/clients", "/api/admin/finance/reconciliation"):
         r = olga.get(path)
         assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), path
@@ -372,6 +373,7 @@ def test_leaving_closed_is_super_admin_only(boss, petr, db, gw):
     assert r.status_code == 200
     olga = person(gw, "3003", "olga", "code-2")
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     oid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     boss.put(f"/api/admin/admins/{oid}/sections", json={"sections": ["finance"]}, headers=H)
     r = olga.post(f"/api/admin/finance/clients/{target}/status", json={"status": "active"}, headers=H)

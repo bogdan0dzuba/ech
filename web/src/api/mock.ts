@@ -30,6 +30,7 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi } from "./mockOldPosts";
+import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoPostResults } from "./mockPostResults";
@@ -187,6 +188,8 @@ import {
   type TestTag,
   type AdminClientCard,
   type AdminClientStall,
+  type ClientAsk,
+  type ClientAsks,
   type ClientContacts,
   type ClientProgress,
   type ClientProgressStep,
@@ -238,9 +241,9 @@ let demoAdminDeletions: AdminDeletion[] = [
 ];
 // «Ждет решения» (Issue #621): вымышленные клиенты, действия только в памяти страницы.
 let demoAttentionPubs: AdminAttentionPublication[] = [
-  { id: "p1", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a1", article_slug: "kak-vybrat-stoleshnicu", title: "Как выбрать столешницу для кухни: материалы и цены", channel: "site", status: "unknown", reason: "pr_state_unknown", needs_human: true, maybe_posted: true, attempts: 2, attempt_started_at: "2026-12-14T09:00:00Z", updated_at: "2026-12-14T09:20:00Z", url: "https://github.com/kitchens-example/site/pull/7", actions: ["published", "not_published", "failed", "retry_confirmed"] },
-  { id: "p2", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a2", article_slug: "razmery-kuhonnogo-ugolka", title: "Размеры кухонного уголка: таблица по метражу", channel: "tg", status: "failed", reason: "tg_chat_not_found", needs_human: true, maybe_posted: false, attempts: 3, attempt_started_at: null, updated_at: "2026-12-15T11:00:00Z", url: null, actions: ["retry", "failed"] },
-  { id: "p3", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", site_url: null, article_id: "a3", article_slug: "svet-dlya-prihozhey", title: "Свет для прихожей: расчет количества светильников", channel: "site", status: "awaiting", reason: "pr_open_too_long", needs_human: true, maybe_posted: false, attempts: 1, attempt_started_at: "2026-12-10T08:00:00Z", updated_at: "2026-12-10T08:05:00Z", url: "https://github.com/light-example/site/pull/3", actions: ["published", "failed"] },
+  { id: "p1", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a1", article_slug: "kak-vybrat-stoleshnicu", title: "Как выбрать столешницу для кухни: материалы и цены", channel: "site", status: "unknown", reason: "stale_publishing", needs_human: true, maybe_posted: true, attempts: 2, attempt_started_at: "2026-12-14T09:00:00Z", updated_at: "2026-12-14T09:20:00Z", url: "https://github.com/kitchens-example/site/pull/7", actions: ["published", "not_published", "failed", "retry_confirmed"] },
+  { id: "p2", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", site_url: "https://kitchens.example", article_id: "a2", article_slug: "razmery-kuhonnogo-ugolka", title: "Размеры кухонного уголка: таблица по метражу", channel: "tg", status: "failed", reason: "telegram: пост не принят к отправке: чат не найден", needs_human: true, maybe_posted: false, attempts: 3, attempt_started_at: null, updated_at: "2026-12-15T11:00:00Z", url: null, actions: ["retry", "failed"] },
+  { id: "p3", client_id: "c1", client_name: "Мастерская света (демо)", client_slug: "c-77aa10de", site_url: null, article_id: "a3", article_slug: "svet-dlya-prihozhey", title: "Свет для прихожей: расчет количества светильников", channel: "site", status: "awaiting", reason: "pr_open_7d", needs_human: true, maybe_posted: false, attempts: 1, attempt_started_at: "2026-12-10T08:00:00Z", updated_at: "2026-12-10T08:05:00Z", url: "https://github.com/light-example/site/pull/3", actions: ["published", "failed"] },
 ];
 const demoAttentionArticles: AdminAttention["articles"] = [
   { id: "a4", client_id: "c2", client_name: "Кухни на заказ (демо)", client_slug: "c-3f9a1b2c", slug: "ceny-na-fasady", title: "Цены на фасады для кухни", status: "revision_requested", comment: "Уберите абзац про рассрочку.\nИ поправьте цену на МДФ.", comment_pii: [], content_sha256: "a".repeat(64), updated_at: "2026-12-15T09:00:00Z" },
@@ -282,7 +285,7 @@ const REPO_DEMO_FORMAT = { dir: "src/content/blog", url: "https://echo-ai.tech/b
 
 /** Демо безопасной правки: в памяти, сайт не вызывается. Две «наши» записи, правка и откат работают как на сервере. */
 const DEMO_POSTS = [
-  { publication_id: "pub-1", post_id: 10, url: "https://echo-ai.tech/kak-vybrat-kuhnyu/", article_title: "Как выбрать кухню" },
+  { publication_id: "pub-1", post_id: 10, url: "https://ventprom.example/kak-vybrat-kuhnyu/", article_title: "Как выбрать кухню" },
 ];
 let editEnabled = false;
 let oldPosts = false;
@@ -293,7 +296,7 @@ const editView = (): SiteEditState => ({
   available: true,
   reason: null,
   enabled: editEnabled,
-  site_url: "https://echo-ai.tech",
+  site_url: "https://ventprom.example",
   note: editNote,
   limits: { per_day: 5, used_today: editItems.filter((e) => e.status === "verified" || e.status === "rolled_back").length, title_max: 200, excerpt_max: 500 },
   posts: DEMO_POSTS,
@@ -1419,8 +1422,8 @@ function aiBotsDemo(scenario: MockScenario): AiBots {
     flushed_at: "2026-12-16T20:00:00+00:00",
     classes: [
       { class: "search", label: "Поисковые системы", hits: 120, confirmed: 96 },
-      { class: "ai_training", label: "Обучение нейросетей", hits: 41, confirmed: 30 },
-      { class: "ai_search", label: "Индекс ИИ-поиска", hits: 18, confirmed: 18 },
+      { class: "ai_training", label: "Собирают тексты для обучения нейросетей", hits: 41, confirmed: 30 },
+      { class: "ai_search", label: "Собирают страницы для ответов нейросетей", hits: 18, confirmed: 18 },
       { class: "ai_user", label: "Нейросеть открыла страницу по вопросу человека", hits: 3, confirmed: 3 },
     ],
     families: [
@@ -1456,7 +1459,7 @@ function trafficAiDemo(scenario: MockScenario): TrafficAi {
       { key: "chatgpt", label: "ChatGPT", visits: 25, leads: 2, previous: { visits: 15, leads: 1 } },
       { key: "perplexity", label: "Perplexity", visits: 12, leads: 1, previous: { visits: 7, leads: 0 } },
     ],
-    notes: ["Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек."],
+    notes: ["Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек, или есть метка нейросети в ссылке."],
   };
 }
 
@@ -1817,6 +1820,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     ],
     c2: [{ step: "strategy", title: "Собрать стратегию в кабинете", text: "Стратегия ждет ответа клиента.", who: "client", hours: 20 }],
   };
+  // Тексты сервера: app/echo_api/client_asks.py
+  const DEMO_ASKS: Record<string, ClientAsk[]> = {
+    c2: [
+      {
+        code: "sitemap", title: "На сайте нет карты сайта", why: "Это список страниц для поисковиков. Без него новые страницы дольше попадают в поиск.",
+        steps: ["Войдите в управление сайтом: это адрес сайта и /wp-admin.", "Откройте «Настройки», затем «Чтение».", "Если стоит галочка «Попросить поисковые системы не индексировать сайт», снимите ее и нажмите «Сохранить изменения».", "Если галочки не было, напишите нам: разберемся сами."],
+        forward: null, sent_at: null, confirmed: false, recent: false,
+      },
+      {
+        code: "slow", title: "Сайт медленно отвечает", why: "Яндекс долго ждет ответа и из-за этого обходит меньше страниц.",
+        steps: ["Перешлите текст ниже в поддержку, где размещен сайт.", "Когда ответят, напишите нам: дальше проверим сами."],
+        forward: "Здравствуйте! Сервер сайта ventprom.example долго отвечает роботу Яндекса. Проверьте, пожалуйста, нагрузку и скорость ответа и подскажите, что поможет.", sent_at: null, confirmed: false, recent: false,
+      },
+    ],
+  };
+  const demoAsksSent: Record<string, string> = {};
+  const demoAsks = (id: string): ClientAsk[] => (DEMO_ASKS[id] ?? []).map((a) => { const at = demoAsksSent[`${id}:${a.code}`]; return { ...a, sent_at: at ?? null, confirmed: !!at, recent: !!at }; });
+  const demoAsksRow = (id: string) => demoAsks(id).filter((a) => !a.sent_at).map(({ code, title }) => ({ code, title }));
   const demoStaff: StaffName[] = [{ id: "demo", name: "Вы (демо)" }, ...Object.entries(DEMO_STAFF).filter(([id]) => id !== "demo").map(([id, name]) => ({ id, name }))];
   const demoReferrers: Record<string, StaffName> = {};
   const demoContacts: Record<string, ClientContacts> = {
@@ -2148,6 +2169,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       ownership: { verified: blog.verified, verified_at: blog.verified ? NOW : null, method: blog.verified ? "cname" : null },
       dns: { status: blog.verified ? "ok" : seen ? "problem" : null, problems: !blog.verified && seen ? ["a_missing"] : [], checked_at: seen ? NOW : null },
       issues: [],
+      record_overdue: false,
+      opens_https: false,
     };
   };
   const wmView = (): WebmasterStatus => {
@@ -4450,7 +4473,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         term_months: input.months ?? null, trial_days: input.trial_days ?? null,
         start_mode: input.plan_id ? input.start_mode ?? "signup" : null, start_on: input.start_on ?? null, package_applied_at: null,
         status: "invited", created_at: new Date(at).toISOString(), created_by: "Иван",
-        expires_at: new Date(at + 14 * 86_400_000).toISOString(), registered_at: null, client_id: null, client_name: null,
+        expires_at: new Date(at + 14 * 86_400_000).toISOString(), registered_at: null, client_id: null, client_name: null, stage: null,
         mail_status: "accepted", mail_sent_at: new Date(at).toISOString(), mail_count: 1, can_resend: true,
         resend_after: new Date(at + 10 * 60_000).toISOString(),
       };
@@ -5032,7 +5055,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const all: AdminClient[] = [...demoClients, ...own.filter((p) => !demoClients.some((c) => c.id === p.id)).map((p): AdminClient => ({
         ...demoClients[2], id: p.id, name: p.name, slug: `c-demo-${p.id}`, site_url: p.site_url, duplicates: [], plan: null, test: p.test === true, created_at: "2026-12-05T09:00:00Z", problem: false,
         owner: { ...demoClients[1].owner!, name: p.lead ?? "Иван Петров", is_staff: true }, ...(demoSiteRow(p.id) ? { stage: demoClient(p.id)!.stage } : {}),
-      }))].map((c) => ({ ...c, ...demoMarks[c.id], summary: summary(c), stalls: DEMO_STALLS[c.id] ?? [] }));
+      }))].map((c) => ({ ...c, ...demoMarks[c.id], summary: summary(c), stalls: DEMO_STALLS[c.id] ?? [], asks: demoAsksRow(c.id) }));
       const q = (query.q ?? "").trim().toLowerCase();
       const matched = all.filter((c) => !q || [c.name, c.site_url ?? "", c.owner?.email ?? "", c.owner?.name ?? "", demoContacts[c.id]?.name ?? "", demoContacts[c.id]?.email ?? "", demoContacts[c.id]?.phone ?? ""].some((t) => t.toLowerCase().includes(q)));
       const found = matched.filter((c) => !c.archived), archive = matched.filter((c) => c.archived);
@@ -5102,6 +5125,30 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       moveTarget = null;
       return old;
     },
+    async getClientAsks(clientId: string): Promise<ClientAsks> {
+      await delay(120);
+      needAdmin();
+      const c = demoClient(clientId);
+      if (!c) throw new ApiRequestError("not_found", 404);
+      return {
+        head: `Нужна ваша помощь с сайтом ${new URL(c.site_url ?? "https://example").hostname}`, intro: "Почти все по продвижению мы делаем сами. Здесь без вас не обойтись:",
+        outro: "Непонятно или некому сделать? Напишите нам, поможем. Больше от вас ничего не нужно.",
+        version: "demo", items: demoAsks(clientId), nothing: "ok", can_send: true, bot: true,
+        groups: DEMO_ASKS[clientId] ? [{ id: `${clientId}-chat`, title: "Клиент и Echo AI", state: "active" }] : [],
+      };
+    },
+    async clientAsksPdf(): Promise<Blob> {
+      await delay(120);
+      needAdmin();
+      return new Blob(["%PDF-1.4 demo"], { type: "application/pdf" });
+    },
+    async sendClientAsks(clientId: string, _chatId: string, codes: string[]): Promise<{ result: "sent" | "unknown" }> {
+      await delay(200);
+      needAdmin();
+      if (codes.some((code) => demoAsksSent[`${clientId}:${code}`])) throw new ApiRequestError("already_sent", 409);
+      for (const code of codes) demoAsksSent[`${clientId}:${code}`] = new Date().toISOString();
+      return { result: "sent" };
+    },
     async getClientOverview(clientId: string): Promise<AdminClientCard> {
       await delay(120);
       needAdmin();
@@ -5129,7 +5176,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         problems: c.publish === "error" ? [{ where: "publish", reason: "no_access" }] : [],
         next_action: c.stage === "site_added" ? { code: "connect_yandex", who: "client" } : c.sources.metrika === "no_visits" ? { code: "visits_delayed", who: "none", reason: "metrika_no_visits" } : { code: "none", who: "none" },
         next_publish: !c.site_url ? { code: "add_site", who: "client" } : c.publish === "connected" || c.publish === "manual" ? { code: "none", who: "none" } : { code: "publish_action_required", who: "client", reason: "no_access" },
-        row: { ...c, ...demoMarks[c.id], summary: clientSummary(await this.sitesOverview().catch(() => null), c) },
+        row: { ...c, ...demoMarks[c.id], asks: demoAsksRow(c.id), summary: clientSummary(await this.sitesOverview().catch(() => null), c) },
         can_rename_slug: state.scenario === "admin",
         login: demoLogin(c.id, c.owner?.is_staff === true),
         owner_state: c.owner_state,
@@ -5363,6 +5410,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.signup.allowlist = state.signup.allowlist.filter((x) => x.id !== id);
       save();
     },
+    ...demoAiProbeApi(needFresh, () => delay(200)),
     async getThreadsApp() {
       needAdmin();
       await delay(150);

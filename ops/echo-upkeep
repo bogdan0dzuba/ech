@@ -29,7 +29,7 @@ START_TRIES=5    # сколько раз подряд запускать тай�
 LOCK_WAIT=10     # сторож проверяет эту же блокировку и занимает ее на мгновение
 IDLE_WAIT=900    # сколько ждать окончания уже идущих заданий
 # эти службы не должны попасть под перезапуск базы или перезагрузку посреди работы
-JOBS="echo-publisher echo-notify echo-token-health echo-audit-retention echo-backup"
+JOBS="echo-publisher echo-notify echo-token-health echo-audit-retention echo-ai-probe echo-backup"
 APT=(-o Acquire::Retries=3 -o DPkg::Lock::Timeout=900)
 UPGRADE=(--with-new-pkgs --no-remove -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 

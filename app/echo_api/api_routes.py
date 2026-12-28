@@ -579,7 +579,8 @@ def put_site(
     повторная правка сайта (Вебмастер, движок) не ломается и прежний выбор молча не снимается.
     Новый адрес сам ставит первую диагностику (Issue #439, site_plan_service.after_save), тот же адрес повторно нет.
     Новый или другой счетчик Метрики или сайт Вебмастера сам ставит первый сбор их чисел (first_collect).
-    expected: что показывал экран; сайт с тех пор изменили: 409 site_changed, ничего не записано."""
+    expected: что показывал экран; сайт с тех пор изменили: 409 site_changed, ничего не записано.
+    Другой домен при работающем блоге на поддомене с вышедшими статьями: 409 blog_has_pages (сначала выключить блог)."""
     if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown", "static"):
         raise HTTPException(422, "bad_engine")
     try:
@@ -627,6 +628,16 @@ def put_site(
         raise HTTPException(409, "site_changed")
     # Повторная проверка под блокировкой закрывает гонку двух первых подключений.
     _check_site_domain(db, cur.client, site, url)
+    moved = site is not None and host_of(site.url) != host_of(url)
+    if moved:
+        # порядок блокировок как у PUT /api/site/blog-place: сайт, затем блог
+        live = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cur.client.id).with_for_update()
+                         .execution_options(populate_existing=True))
+        try:
+            client_blog.guard_pages(db, live, site_url=url)
+        except client_blog.BlogError as e:
+            db.rollback()
+            raise HTTPException(409, e.code) from None
     # снимок сверен и без сверки: запрос, который оставляет счетчик как был, не должен молча вернуть старое значение,
     # если за время ожидания блокировки его изменили (адрес или счетчик); явная смена или снятие счетчика пишет как есть
     if snapshot is not None and kept is not None:
@@ -674,6 +685,9 @@ def put_site(
         # начатое подключение канала показывало прежний сайт: согласие на анонсы нового дают заново (решение 1418)
         tg_channel.drop_code(db, cur.client.id)
         service_activation.on_site_changed(db, cur.client.id, cur.user.id, "admin" if cur.support else "client")
+        if moved:  # без адресов: кто и когда увел проект на другой домен (Issue #629)
+            db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
+                            action="site.moved", object_id=str(site.id), detail={}))
         # выбор Google относился к прежнему сайту: сайт Search Console другого домена не подходит, ресурс GA4 тоже
         if site.gsc_site_url and not gsc_matches(site.gsc_site_url, url):
             site.gsc_site_url = None

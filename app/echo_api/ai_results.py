@@ -12,12 +12,13 @@ docs/AI-VISIBILITY.md, 3.7; решение 159 предв.).
 Что клиент не видит: суммы расходов, попытки, токены, варианты названия, конкурентов и найденные конкуренты в ответе
 (это настройки панели админа), черновик панели. Режим «поддержка» маршрут не читает (`support.ALLOWED_GET`).
 """
-from datetime import date, timedelta
+from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import ai_panel_service as svc
+from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_runner as runner
 from echo_api import ai_probe_store as st
 from echo_api.ai_panel import PanelError
@@ -25,7 +26,6 @@ from echo_api.models import AiPanel, AiProbeAnswer, AiProbeRun
 
 CLOSED = ("done", "limit", "failed")
 HISTORY = 12  # замеров одной системы в ответе: два в месяц, полгода
-ACTIVE_DAYS = 45  # расписание считается работающим, если последний live-замер закрыт не раньше (два слота в месяц)
 SUMMARY_KEYS = ("planned_for", "status", "panel_version", "conclusion", "mention_share", "link_share", "note",
                 "general_total", "general_answered", "branded", "series_break")
 
@@ -33,40 +33,49 @@ SUMMARY_KEYS = ("planned_for", "status", "panel_version", "conclusion", "mention
 def _runs(db: Session, client_id) -> list[AiProbeRun]:
     """Закрытые live-замеры от старых к новым. После переутверждения панели планировщик создает замеры новой версии
     на те же даты, что у прежней, поэтому на одной дате выше версия панели, затем время окончания, создания и id:
-    порядок не зависит от физического порядка строк (приемка PR 713, С1)."""
+    порядок не зависит от физического порядка строк (приемка PR 713, С1). Замер `failed` без единой строки ответа
+    не начинался (имя модели неизвестно, список моделей недоступен) или оборвался на первом вопросе: показать клиенту
+    нечего, строки о нем нет."""
+    asked = select(AiProbeAnswer.run_id).where(AiProbeAnswer.run_id == AiProbeRun.id).exists()
     return list(db.scalars(select(AiProbeRun).join(AiPanel, AiPanel.id == AiProbeRun.panel_id).where(
-        AiProbeRun.client_id == client_id, AiProbeRun.mode == "live", AiProbeRun.status.in_(CLOSED))
+        AiProbeRun.client_id == client_id, AiProbeRun.mode == "live", AiProbeRun.status.in_(CLOSED),
+        or_(AiProbeRun.status != "failed", asked))
         .order_by(AiProbeRun.system, AiProbeRun.kind, AiProbeRun.planned_for, AiPanel.version,
                   AiProbeRun.finished_at.asc().nulls_first(), AiProbeRun.created_at, AiProbeRun.id)))
 
 
 def measured_on(run: AiProbeRun) -> str:
-    """Дата замера для клиента: день фактического окончания по Москве. Планировщик создает замеры и задним числом
-    (все наступившие слоты месяца после переутверждения панели или простоя службы), поэтому плановая дата не равна
-    дню, когда получены ответы (приемка PR 713, Н1). Без окончания: плановая дата."""
+    """Дата замера для клиента: день фактического окончания по Москве. Назначенный замер может ждать ключа или
+    службы, поэтому плановая дата не равна дню, когда получены ответы (приемка PR 713, Н1). Без окончания: плановая
+    дата."""
     return (st.moscow_day(run.finished_at) if run.finished_at else run.planned_for).isoformat()
 
 
-def _next_slot(client_id, last: AiProbeRun | None, today: date) -> str | None:
-    """Около какой даты следующий замер: ближайшая плановая дата расписания (`ai_probe_runner.slot_dates`) после
-    сегодня, только если расписание видно работающим (последний live-замер закрыт за ACTIVE_DAYS). Иначе None: дату,
-    которую никто не выполнит (служба выключена, #662), не обещаем."""
-    if last is None or last.finished_at is None:
+def _next_slot(db: Session, runs: list[AiProbeRun], today: date) -> str | None:
+    """Не раньше какой даты следующий замер: ближайший срок (`ai_probe_runner.next_day`) среди выбранных систем. Замер
+    выключен или срок прошел, а замера нет: None, дату, которую никто не выполнит, не обещаем."""
+    if lim.mode() != "live" or not lim.live_flag(db):
         return None
-    if st.moscow_day(last.finished_at) < today - timedelta(days=ACTIVE_DAYS):
-        return None
-    month = today.replace(day=1)
-    following = (month + timedelta(days=32)).replace(day=1)
-    dates = [d for d in runner.slot_dates(month, client_id) + runner.slot_dates(following, client_id) if d > today]
-    return min(dates).isoformat() if dates else None
+    systems, per_month = lim.chosen(db)
+    last = {(r.system, r.kind): r for r in runs if r.system in systems}  # runs от старых к новым
+    dates = [runner.next_day(db, r, per_month) for r in last.values()]
+    return min(dates).isoformat() if dates and min(dates) >= today else None
 
 
-def _latest(db: Session, client_id) -> dict:
-    """Последний закрытый live-замер по (система, вид)."""
+def _latest(db: Session, client_id, panel: AiPanel) -> list[AiProbeRun]:
+    """Последний закрытый live-замер этой панели по каждой паре (система, вид). Замер без единого полного ответа
+    (лимит кончился до первого вопроса) и незавершенный (`failed`) прежний с ответами не заслоняют, как в
+    `ai_insights`; незавершенный показываем, только если другого с ответами нет."""
+    runs = [r for r in _runs(db, client_id) if r.panel_id == panel.id]
+    ended = [r.id for r in runs if r.status != "failed"]
+    full = set(db.scalars(select(AiProbeAnswer.run_id).where(
+        AiProbeAnswer.run_id.in_(ended), AiProbeAnswer.status == "ok").distinct()))
     out: dict = {}
-    for run in _runs(db, client_id):
-        out[(run.system, run.kind)] = run  # по возрастанию даты: остается последний
-    return out
+    for run in runs:  # по возрастанию даты: остается последний
+        prev = out.get((run.system, run.kind))
+        if prev is None or run.id in full or prev.id not in full:
+            out[(run.system, run.kind)] = run
+    return sorted(out.values(), key=lambda r: (r.system, r.kind))
 
 
 def _mentioned(a: AiProbeAnswer):
@@ -88,9 +97,8 @@ def results(db: Session, client_id) -> dict:
     """Ответ GET /api/ai-panel/results. Нет утвержденной панели: `panel_version` пусто, систем и вопросов нет."""
     panel = svc.approved(db, client_id)
     runs = _runs(db, client_id)
-    last_done = max((r for r in runs if r.finished_at), key=lambda r: r.finished_at, default=None)
     out = {"panel_version": panel.version if panel else None,
-           "next_planned": _next_slot(client_id, last_done, st.moscow_day()) if panel else None,
+           "next_planned": _next_slot(db, runs, st.moscow_day()) if panel else None,
            "systems": [], "questions": []}
     groups: dict = {}
     for run in runs:
@@ -109,7 +117,7 @@ def results(db: Session, client_id) -> dict:
                                "history": history[::-1]})  # новые сверху
     if panel is None:
         return out
-    latest = [r for r in _latest(db, client_id).values() if r.panel_id == panel.id]
+    latest = _latest(db, client_id, panel)
     answers: dict = {}
     if latest:
         for a in db.scalars(select(AiProbeAnswer).where(AiProbeAnswer.run_id.in_([r.id for r in latest]))):
@@ -135,10 +143,8 @@ def answers_of(db: Session, client_id, key: str) -> dict:
     question = next((q for q in svc.questions_of(db, panel.id) if q.question_key == key), None)
     if question is None:
         raise PanelError("question_not_found", 404)
-    latest = sorted((r for r in _latest(db, client_id).values() if r.panel_id == panel.id),
-                    key=lambda r: (r.system, r.kind))
     items = []
-    for run in latest:
+    for run in _latest(db, client_id, panel):
         a = db.get(AiProbeAnswer, (run.id, key))
         if a is None:
             continue

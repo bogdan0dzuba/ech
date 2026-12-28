@@ -24,7 +24,6 @@ Google; в режиме «поддержка» числа Google скрыты (�
 Запуск: из token_health и отдельно `python -m echo_api.article_contribution`."""
 import hashlib
 import logging
-import re
 import sys
 import time
 import urllib.parse
@@ -47,6 +46,7 @@ from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
 from echo_api.collect_run import client_token, day_turn, each_client
 from echo_api.models import Article, ArticleWindow, ArticleWindowPage, Publication, Site, now
+from echo_api.page_address import google_regex, url_key
 
 log = logging.getLogger("echo_api.article_contribution")
 
@@ -79,46 +79,65 @@ class PeriodError(ValueError):
 
 # ---------- адреса и периоды ----------
 
-# Параметры запроса, которые меняют источник визита, а не страницу: метки кампаний и отметки переходов из поиска и
-# рекламы. Остальные параметры (например, ?p=123 у WordPress без ЧПУ) значимы и входят в ключ.
-TRACKING_PARAMS = frozenset({"yclid", "ysclid", "gclid", "fbclid", "msclkid", "dclid", "_openstat", "from", "etext",
-                             "ybaip", "_ga", "_gl", "openstat", "srsltid", "gad_source", "gbraid", "wbraid"})
-
-
-def _tracking(name: str) -> bool:
-    name = name.lower()
-    return name.startswith("utm_") or name.startswith("_ym") or name in TRACKING_PARAMS
-
-
-def url_key(url: str | None) -> str | None:
-    """Ключ страницы для сравнения адреса статьи со страницей входа Метрики: имя сайта без www строчными (кириллица в
-    punycode), путь без %-кодов и косой черты на конце (регистр пути сохраняется: пути различают регистр), значимые
-    параметры запроса по алфавиту; схема, порт, метки (utm_*, yclid, gclid и другие из TRACKING_PARAMS) и якорь не
-    важны. Так /?p=123 у WordPress без ЧПУ не совпадает с главной и с /?p=456."""
-    if not isinstance(url, str) or not url.strip():
-        return None
-    try:
-        parts = urllib.parse.urlsplit(url.strip() if "//" in url else "//" + url.strip())
-        host = (parts.hostname or "").encode("idna").decode().lower()
-    except (ValueError, UnicodeError):
-        return None
-    if not host:
-        return None
-    host = host[4:] if host.startswith("www.") else host
-    path = urllib.parse.unquote(parts.path or "/").rstrip("/")
-    query = sorted((k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-                   if k and not _tracking(k))
-    return host + path + ("?" + urllib.parse.urlencode(query) if query else "")
-
-
 def pages_in(pages: list, last: date) -> list:
     """Статьи, вышедшие не позже последнего дня периода: [(публикация, адрес, день выхода)]."""
     return [p for p in pages if p[2] <= last]
 
 
-def fingerprint(pages: list) -> str:
+# версия сопоставления строк Google со статьей: снимки прежней версии перечитываются (до Issue #875 строки с www и
+# метками терялись, и в снимке стоял ноль)
+GOOGLE_MATCH = "url_key"
+
+
+def fingerprint(pages: list, source: str = "metrika") -> str:
+    """Отпечаток набора статей снимка: другой набор (у Google и другое правило сопоставления) значит «перечитать»."""
     raw = "\n".join(sorted("%s %s" % (pid, url) for pid, url, _ in pages))
+    if source == "google_search":
+        raw = GOOGLE_MATCH + "\n" + raw
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def by_key(pages: list) -> dict:
+    """{url_key: публикация}: строка отчета по адресу относится к одной статье. Адрес у двух публикаций один и тот же:
+    числа у первой в списке (новой), у второй это «адрес общий» (shares_address), а не ноль."""
+    keys: dict = {}
+    for pid, url, _ in pages:
+        key = url_key(url)
+        if key is not None:
+            keys.setdefault(key, pid)
+    return keys
+
+
+def shared_addresses(pages: list, last: date | None) -> set:
+    """Публикации, числа по адресу которых за дни по last отнесены к другой публикации клиента (by_key)."""
+    win = pages_in(pages, last) if last is not None else []
+    keys = by_key(win)
+    return {pid for pid, url, _ in win if url_key(url) in keys and keys[url_key(url)] != pid}
+
+
+def shares_address(pages: list, pid, last: date | None) -> bool:
+    return pid in shared_addresses(pages, last)
+
+
+def in_property(subject: str | None, url: str | None) -> bool:
+    """Можно ли спросить Search Console об этой статье: адрес входит в выбранный сайт и годится для фильтра."""
+    pattern = google_regex(url, exact=False) if url else None
+    if pattern is None or len(pattern) >= ga.PAGES_REGEX_MAX or not ga.gsc_matches(subject, url):
+        return False
+    if not subject or not ga.gsc_part(subject):
+        return True
+    # выбран раздел сайта (https://имя/blog/): Google отдает по нему только адреса этого раздела
+    section = urllib.parse.unquote(urllib.parse.urlsplit(subject).path)
+    return urllib.parse.unquote(urllib.parse.urlsplit(url or "").path).startswith(section)
+
+
+def google_closed(site: Site | None, conn, pages: list) -> str | None:
+    """Почему чисел Google по статьям нет: доступ закрыт или ни одна статья не входит в выбранный сайт Search Console
+    (блог на другом имени): об их показах Google здесь не скажет, это не ноль."""
+    reason = sh.gsc_closed(site, conn)
+    if reason is None and site is not None and pages and not any(in_property(site.gsc_site_url, p[1]) for p in pages):
+        return "other_site"
+    return reason
 
 
 def bounds(period: str, today: date, start: date | None) -> tuple[date, date] | str:
@@ -138,27 +157,25 @@ def bounds(period: str, today: date, start: date | None) -> tuple[date, date] | 
 
 def fetch_google(api, token: str, subject: str, pages: list, first: date, last: date, budget: Budget) -> dict:
     """Итог сайта по страницам и числа статей за first..last. {"site": {...} или None, "pages": {публикация:
-    (показы, клики)}}. Адрес, который не сводится к шаблону страницы, пропускается (нет данных по нему)."""
+    (показы, клики)}}. Строка Google относится к статье по тому же ключу url_key, что у Метрики. Адрес, который не
+    сводится к шаблону страницы, пропускается (нет данных по нему)."""
     a, b = first.isoformat(), last.isoformat()
     budget.check()
     site = api.gsc_site_by_page(token, subject, a, b)
-    patterns = []
+    keys, patterns = by_key(pages), []
     for pid, url, _ in pages:
-        pattern = ga.page_pattern(url)
-        if pattern is not None and ga.gsc_matches(subject, url):
-            patterns.append((pid, pattern))
-    out = {}
-    for n in range(0, len(patterns), ga.PAGES_PER_CALL):
-        chunk = patterns[n:n + ga.PAGES_PER_CALL]
+        if in_property(subject, url):
+            patterns.append((pid, google_regex(url, exact=False)))
+    asked, out, seen = {pid for pid, _ in patterns}, {}, set()
+    for chunk in ga.page_chunks(patterns):
         budget.check()
-        rows = api.gsc_pages(token, subject, [p for _, p in chunk], a, b)
-        compiled = [(pid, re.compile(p)) for pid, p in chunk]
-        for page, shows, clicks in rows:
-            pid = next((pid for pid, rx in compiled if rx.fullmatch(page)), None)
-            if pid is None:
-                continue  # строка не нашего адреса: не наша
+        for page, shows, clicks in api.gsc_pages(token, subject, [p for _, p in chunk], a, b):
+            pid = keys.get(url_key(page))
+            if pid not in asked or page in seen:
+                continue  # адрес не наш (фильтр шире ключа) или уже пришел в другой части списка
+            seen.add(page)
             got = out.get(pid, (0, 0))
-            out[pid] = (got[0] + shows, got[1] + clicks)  # с косой чертой на конце и без: одна статья
+            out[pid] = (got[0] + shows, got[1] + clicks)  # www, метки, косая черта на конце: одна статья
     if site is not None and any(c > site["clicks"] for _, c in out.values()):
         raise ReportError("bad_response")  # статья не может дать кликов больше всего сайта
     return {"site": site, "pages": out}
@@ -188,11 +205,7 @@ def fetch_metrika(api, token: str, counter: int, pages: list, first: date, last:
         present = {g["id"] for g in api.metrika_goals(token, counter)}
         count_goals = all(i in present for i in ids)
     metrics = ["ym:s:visits"] + (["ym:s:goal%dreaches" % i for i in ids] if count_goals else [])
-    keys = {}
-    for pid, url, _ in pages:
-        key = url_key(url)
-        if key is not None:
-            keys.setdefault(key, pid)
+    keys = by_key(pages)
     out, totals, seen, offset, page = {}, None, 0, 1, 0
     while True:
         page += 1
@@ -256,7 +269,7 @@ def save(db: Session, client_id, source: str, period: str, subject: str, pages: 
         db.add(row)
     site = got["site"] or {}
     row.subject, row.status, row.error, row.attempted_at, row.fetched_at = subject[:300], "ok", None, started, now()
-    row.day_from, row.day_to, row.pages_fp, row.articles = first, last, fingerprint(pages), len(pages)
+    row.day_from, row.day_to, row.pages_fp, row.articles = first, last, fingerprint(pages, source), len(pages)
     row.site_impressions, row.site_clicks = site.get("impressions"), site.get("clicks")
     row.site_visits, row.site_leads = site.get("visits"), site.get("leads")
     row.leads_set = got.get("leads_set") if row.site_leads is not None else None
@@ -321,7 +334,7 @@ def due(row, subject: str, pages: list, first: date, last: date, leads_set, at: 
         return False
     if row is None or row.fetched_at is None or row.subject != subject[:300]:
         return True
-    if (row.day_from, row.day_to) != (first, last) or row.pages_fp != fingerprint(pages):
+    if (row.day_from, row.day_to) != (first, last) or row.pages_fp != fingerprint(pages, source):
         return True
     return source == "metrika" and row.leads_set != leads_set
 
@@ -523,7 +536,7 @@ def _block(source: str, row: ArticleWindow | None, subject: str | None, reason: 
     body.update(status="ok", reason=None, **{"from": row.day_from.isoformat(), "to": row.day_to.isoformat()},
                 fetched_at=row.fetched_at.isoformat(), articles=row.articles, values=values, site=site,
                 share={k: _share(values[k], site[k]) for k in keys},
-                stale=(today - row.fetched_at.date()).days > FRESH_DAYS or row.pages_fp != fingerprint(pages))
+                stale=(today - row.fetched_at.date()).days > FRESH_DAYS or row.pages_fp != fingerprint(pages, source))
     return body
 
 
@@ -567,7 +580,7 @@ def view(db: Session, client_id, period: str, hide_google: bool = False, today: 
         google = hidden_google()
     else:
         gconn = conns.get(db, client_id, provider=conns.GOOGLE)
-        g_reason = sh.gsc_closed(site, gconn)
+        g_reason = google_closed(site, gconn, win)
         if g_reason is None and (span[1] - span[0]).days + 1 > GSC_MAX_DAYS:
             g_reason = "start_before_history"
         google = _block("google_search", rows.get("google_search"), site.gsc_site_url if site else None, g_reason, win,

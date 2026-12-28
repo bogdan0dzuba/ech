@@ -109,6 +109,7 @@ alembic upgrade head && pytest -q -n 4 --dist loadfile
   `requirements.lock` и `requirements-types.lock` и запускает `scripts/mypy_baseline.py HEAD^1`: mypy по базе PR и по PR,
   отказ только на новых ошибках (два прогона около 40 с локально). Идет параллельно частям; в PR итог `backend` требует
   его `success`, на main задания нет.
+- Запросы кабинета против описания API (#637): шаг `backend-check` после списка тестов, на main тоже (docs/CABINET-CONTRACT.md).
 - Откат и смена числа частей: число стоит в четырех местах (матрица `part`, `ECHO_TEST_SHARD`, аргумент
   `check_test_shards.py` в задании `backend` и `FULL` в `scripts/ci_same_tree.py`), менять вместе; scripts/test_ci_paths.py (MatrixTests) сверяет все три.
 

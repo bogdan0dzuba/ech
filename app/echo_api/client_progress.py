@@ -547,6 +547,8 @@ STAFF_DOES = {
     ("publish_channel", "publish_action_required.place_unknown"): "Не выбрано, как статьи будут выходить на "
                                                                  "сайт: «Подключения», «Подключение блога».",
 }
+# черновик «О компании» с сайта ждет человека: слова общие, а в проекте сотрудника проверяет и подтверждает он
+STAFF_DRAFT = ("draft_ready", "draft_gaps", "draft_unread")
 APPROVE = "Статья ждет согласования: клиент в кабинет не входит, согласуйте ее вы («Статьи»)."
 
 
@@ -613,6 +615,8 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
                 text = APPROVE
             if text:
                 s.update(who="team", text=text)
+            elif s["key"] == "company" and s["code"] in STAFF_DRAFT:
+                s["who"] = "team"
     _states(steps)
     blockers = [s["key"] for s in steps if s["state"] == "blocked"]
     return {"steps": steps, "blockers": blockers, "done": sum(1 for s in steps if s["done"]), "total": len(steps),

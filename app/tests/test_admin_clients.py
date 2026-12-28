@@ -31,6 +31,7 @@ def test_requires_admin_and_open_section(web, db, gw, monkeypatch):
     sign_in(olga, "code-2")
     assert olga.get("/api/admin/clients").json() == {"error": "admin_only"}
     b.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     r = olga.get("/api/admin/clients")  # «Клиенты» открыт админу по умолчанию
     assert r.status_code == 200
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
@@ -60,7 +61,7 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
                             "publishing_paused", "site_off", "index_gate_closed", "baseline", "owner",
                             "last_activity_at", "plan", "stage", "sources", "source_details", "publish", "ready",
                             "problem", "owner_state", "duplicates", "internal", "test", "commerce",
-                            "test_tag", "archived",
+                            "test_tag", "archived", "asks",
                             "summary", "stalls"}
         assert set(item["baseline"]) == {"state", "waiting"}  # исходный срез без чисел (Issue #625)
         # вход через Яндекс ID без почты: почты нет, это null, а не пустая строка и не выдуманный адрес

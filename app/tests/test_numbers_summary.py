@@ -12,6 +12,7 @@ from echo_api import brief, connections, crypto, numbers_summary
 from echo_api import google_oauth as go
 from echo_api import site_baseline as sb
 from echo_api import site_health as sh
+from echo_api import traffic_sources as ts
 from echo_api import yandex_oauth as y
 from echo_api.models import (
     AppUser,
@@ -768,3 +769,27 @@ def test_google_data_line_hides_counts_while_connection_needs_action(db):
     db.commit()
     assert lines_of(summary(db), "google data:") == [
         "  google data: via=cabinet since=2026-12-20T09:30Z strategies=- rows=- baseline=0"]
+
+
+def test_longest_codes_keep_goals_line_within_the_server_limit(db):
+    """Самые длинные коды сбоя сразу во всех полях строки metrika/goals: она остается целой (Issue #773, Ж2)."""
+    code = max(sh.ERROR_CODES, key=len)
+    detail = max((ts.pack(c, d) for c in sh.ERROR_CODES for d in ts.DETAILS), key=len)
+    assert len(detail) == 32  # предел колонки site_traffic_state.error
+    line = numbers_summary._line("metrika", {
+        "key": "goals", "status": "needs_action", "reason": code, "values": 99, "total": 99,
+        "data": "2026-12-28", "period": "2026-11-29..2026-12-28", "attempt": "2026-12-28T15:43Z",
+        "result": code, "robots": "differ", "leads": "not_chosen", "sources": "error:" + detail,
+        "unknown": "sources+engines", "ai_ads": "yes"})
+    assert numbers_summary._fit(line) == line
+
+
+def test_any_too_long_line_is_replaced_and_the_rest_stays(db, monkeypatch):
+    """Строка длиннее предела ops/echo-ctl в любом разделе не роняет сводку остальных клиентов."""
+    full_lida(db)
+    real = numbers_summary._line
+    monkeypatch.setattr(numbers_summary, "_line", lambda group, s: real(group, s) + (
+        " x=" + "a" * 300 if s["key"] == "goals" else ""))
+    out = summary(db).splitlines()
+    assert "  metrika/goals: too_long" in out and all(len(ln) <= numbers_summary.LINE_MAX for ln in out)
+    assert any(ln.startswith("  webmaster/indexing: status=") for ln in out)

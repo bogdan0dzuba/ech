@@ -148,8 +148,35 @@ def test_invalid_site_and_company(boss):
     assert invite(boss, company="a\x00b").json() == {"error": "invalid_company"}
     assert invite(boss, company="я" * 201).json() == {"error": "invalid_company"}
     # название уходит в письмо на чужой адрес: ссылок и адресов в нем нет (приемка С2)
-    for bad in ("Ромашка». Оплатите счет: https://evil.example/pay", "www.evil.example", "Пишите на x@evil.example"):
+    for bad in ("Ромашка». Оплатите счет: https://evil.example/pay", "www.evil.example", "Пишите на x@evil.example",
+                "Оплатите: evil.example/pay", "evil.example:8080/pay", "1.2.3.4/pay", "evil.example?x=1",
+                "evil.example#x", "оплата.рф/счет", "https：//evil", "x＠evil", "evil。example/pay",
+                "evil.example./pay", "Ром\u202eашка"):
         assert invite(boss, company=bad).json() == {"error": "invalid_company"}, bad
+
+
+@pytest.mark.parametrize("name", ["shop.ru", "ООО «Ромашка» (romashka.ru)", "А. Б. Иванов и сыновья", "Кто? Мы!",
+                                  "Опт/розница 24/7", "ООО Ромашка/Лютик", "Салон №1", "ИП И.И.Иванов/Салон",
+                                  "Автосервис ул.Ленина/2", "Склад №1.5/2"])
+def test_ordinary_company_names_are_accepted(boss, name):
+    r = invite(boss, company=name)
+    assert r.status_code == 201 and r.json()["item"]["company"] == name
+
+
+def test_list_shows_the_stage_of_a_registered_client(boss, box, db):
+    """Этап вошедшего клиента виден прямо в списке приглашений (Issue #915), у ждущего его нет."""
+    assert invite(boss, "wait@mail.ru").status_code == invite(boss).status_code == 201
+    client_web, _ = email_login(box, "shop@mail.ru")
+
+    def stages():
+        return {i["email"]: i["stage"] for i in boss.get(URL).json()["items"]}
+
+    assert stages() == {"shop@mail.ru": "registered", "wait@mail.ru": None}
+    r = client_web.put("/api/site", json={"url": "https://romashka.example", "engine": "tilda"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert stages()["shop@mail.ru"] == "site_added"
+    listed = boss.get("/api/admin/clients").json()["items"]
+    assert [c["stage"] for c in listed if c["name"] == "shop"] == ["site_added"]
 
 
 def test_existing_account_is_not_invited_and_invite_is_not_duplicated(boss, box, db):

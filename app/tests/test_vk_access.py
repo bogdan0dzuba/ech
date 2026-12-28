@@ -491,22 +491,23 @@ def test_switched_off_community_gets_nothing(web, db, fake, ready):
     assert fake.posts() == [] and pub(db, aid, "vk") is None
 
 
-@pytest.mark.parametrize("code,reason", [(5, "key_invalid"), (15, "no_wall_right"), (27, "key_invalid")])
-def test_access_refusal_waits_for_owner_and_no_announcement_is_lost(web, db, fake, ready, code, reason):
+# 15 бывает и отказом карточке статьи: тот же текст пробуем без нее, поэтому запросов два
+@pytest.mark.parametrize("code,reason,tries", [(5, "key_invalid", 1), (15, "no_wall_right", 2), (27, "key_invalid", 1)])
+def test_access_refusal_waits_for_owner_and_no_announcement_is_lost(web, db, fake, ready, code, reason, tries):
     cid, article, run = ready
     fake.errors = {"wall.post": code}
     first = article()
     run()
-    assert len(fake.posts()) == 1 and pub(db, first, "vk").status == "pending"
+    assert len(fake.posts()) == tries and pub(db, first, "vk").status == "pending"
     r = row(db)
     assert (r.status, r.reason) == ("needs_action", reason)
     second = article("vtoraya")
     run(hours=13)
-    assert len(fake.posts()) == 1 and pub(db, second, "vk").status == "pending"
+    assert len(fake.posts()) == tries and pub(db, second, "vk").status == "pending"
     fake.errors = {}
     assert put(web).json()["status"] == "active"
     run(hours=13)
-    assert len(fake.posts()) == 3 and {pub(db, a, "vk").status for a in (first, second)} == {"published"}
+    assert len(fake.posts()) == tries + 2 and {pub(db, a, "vk").status for a in (first, second)} == {"published"}
 
 
 def test_refusal_of_text_does_not_touch_connection(web, db, fake, ready):

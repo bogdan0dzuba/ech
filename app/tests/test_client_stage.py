@@ -1,5 +1,6 @@
 """Этап подключения и состояние четырех источников для админки «Клиенты» (client_stage): сценарии и согласие со
 страницей «Здоровье сайта» клиента (site_health.build)."""
+import threading
 import uuid
 from datetime import timedelta
 
@@ -390,7 +391,7 @@ def test_publish_states_of_a_list_are_the_same_as_one_by_one(db):
 
 def test_publish_states_do_not_ask_per_client(db):
     """500 клиентов: список открывался 5 секунд, на каждого уходило по 10 запросов."""
-    ids, seen = list(_variants(db).values()), []
+    ids, seen, me = list(_variants(db).values()), [], threading.get_ident()
 
     def asked(n):
         seen.clear()
@@ -399,10 +400,12 @@ def test_publish_states_do_not_ask_per_client(db):
         return len(seen)
 
     def note(*a):
-        seen.append(a[2])
+        # событие общее на движок: запрос фонового потока, оставшегося от соседнего теста, не считается
+        if threading.get_ident() == me:
+            seen.append(a[2])
     event.listen(db.bind, "before_cursor_execute", note)
     try:
-        assert asked(2) == asked(len(ids)) == 5
+        assert asked(2) == asked(len(ids)) == 5, seen  # при повторе видно сам лишний запрос
     finally:
         event.remove(db.bind, "before_cursor_execute", note)
 

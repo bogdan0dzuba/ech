@@ -101,7 +101,7 @@ describe("Страница «Помощь»", () => {
     show(base, "/help?from=%2Fconnect%3Fstep%3Daccess");
     await screen.findByRole("heading", { name: "Блог на адресе вашего сайта" });
     expect(screen.queryByText(/Дайте нам ограниченный доступ/)).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Доступ к сайту для публикации" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Подключение блога WordPress" })).toBeNull();
     const msg = screen.getByLabelText("Сообщение, которое вы отправите") as HTMLTextAreaElement;
     expect(msg.value).toContain("Где я: Блог на адресе вашего сайта");
     expect(screen.getByRole("link", { name: /Открыть «Подключение блога»/ }).getAttribute("href")).toBe("/connect?step=access&guided=1");
@@ -111,12 +111,12 @@ describe("Страница «Помощь»", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     show({ ...base, site: { ...base.site!, engine: "wordpress" as const } }, "/help?from=%2Fconnect%3Fstep%3Daccess");
-    await screen.findByRole("heading", { name: "Доступ к сайту для публикации" });
+    await screen.findByRole("heading", { name: "Подключение блога WordPress" });
     const msg = screen.getByLabelText("Сообщение, которое вы отправите") as HTMLTextAreaElement;
     expect(msg.readOnly).toBe(true);
     expect(msg.value).toContain("Сайт: https://ventprom.example");
     expect(msg.value).toContain("Движок: WordPress");
-    expect(msg.value).toContain("Где я: Доступ к сайту для публикации (/connect?step=access)");
+    expect(msg.value).toContain("Где я: Подключение блога WordPress (/connect?step=access)");
     await userEvent.type(screen.getByLabelText("Что не получается"), "Не открывается инструкция");
     expect(msg.value).toContain("Что не получается: Не открывается инструкция");
     await userEvent.click(screen.getByRole("button", { name: "Скопировать сообщение" }));
@@ -168,16 +168,16 @@ describe("Состояние доступа к сайту и блога в по�
   it("доступ WordPress «нужно действие» попадает в «Сейчас у вас» и в сообщение, «Загружаем» не остается", async () => {
     show(wp, "/help?topic=access", "help", { getWordPressAccess: vi.fn().mockResolvedValue({ status: "action_required" }) });
     const label = await screen.findByText(/Сейчас у вас:/);
-    expect(label.parentElement?.textContent).toMatch(/Доступ к сайту для публикации: нужно действие/);
+    expect(label.parentElement?.textContent).toMatch(/Подключение блога: нужно действие/);
     const msg = screen.getByLabelText("Сообщение, которое вы отправите") as HTMLTextAreaElement;
-    expect(msg.value).toContain("Доступ к сайту для публикации: Нужно действие");
+    expect(msg.value).toContain("Подключение блога: Нужно действие");
     expect(msg.value).not.toContain("Загружаем");
     expect(msg.value).toMatch(/Время: \d{4}-\d{2}-\d{2}T/);
   });
   it("не удалось получить состояние: «нет данных», а не «загружаем» и не «не подключено»", async () => {
     show(wp, "/help?topic=access", "help", { getWordPressAccess: vi.fn().mockRejectedValue(new Error("x")) });
     const msg = (await screen.findByLabelText("Сообщение, которое вы отправите")) as HTMLTextAreaElement;
-    await waitFor(() => expect(msg.value).toContain("Доступ к сайту для публикации: Нет данных"));
+    await waitFor(() => expect(msg.value).toContain("Подключение блога: Нет данных"));
     expect(msg.value).not.toContain("Загружаем");
   });
   it("блог у сайта не на WordPress: состояние берется у сервера", async () => {

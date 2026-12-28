@@ -9,11 +9,11 @@ from test_ai_panel_api import admin_url, setup
 from test_strategy_api import sign_boss
 
 from echo_api import ai_panel_service as svc
-from echo_api import ai_probe_runner as runner
+from echo_api import ai_probe_limits as lim
 from echo_api import ai_probe_store as st
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AiProbeAnswer, AiProbeRun, now
+from echo_api.models import AiProbeAnswer, AiProbeRun, PlatformSetting, now
 
 H = {"Origin": ORIGIN}
 DAY = date(2026, 12, 1)
@@ -194,21 +194,64 @@ def test_next_planned_ignores_plans_of_a_replaced_panel(web, db, gw, monkeypatch
 
 def test_date_shown_is_when_the_run_finished_and_next_date_only_while_the_schedule_runs(web, db, gw, monkeypatch):
     """Приемка PR 713, Н1 и Н2: замер, созданный задним числом на 01.12 и выполненный сегодня, показывается сегодняшней
-    датой; следующая дата берется из расписания, только пока последний замер закрыт недавно."""
+    датой; следующая дата только пока замер включен и срок не прошел."""
     cid, _ = approve(web, db, gw, monkeypatch)
     run = measured(db, cid, planned=DAY, ok=15, mentioned=3)
     today = st.moscow_day()
     body = web.get("/api/ai-panel/results").json()
     h = body["systems"][0]["history"][0]
     assert h["planned_for"] == "2026-12-01" and h["measured_on"] == st.moscow_day(run.finished_at).isoformat()
-    month = today.replace(day=1)
-    following = (month + timedelta(days=32)).replace(day=1)
-    expected = min(d for d in runner.slot_dates(month, cid) + runner.slot_dates(following, cid) if d > today)
-    assert body["next_planned"] == expected.isoformat()
+    assert body["next_planned"] is None  # замер выключен
+    run.planned_for = today
+    db.add(PlatformSetting(key=lim.LIVE_KEY, value="on"))
+    db.add(PlatformSetting(key=lim.SYSTEMS_KEY, value="alice"))
+    db.commit()
+    assert web.get("/api/ai-panel/results").json()["next_planned"] is None  # сервер еще в режиме off
+    monkeypatch.setenv(lim.MODE_ENV, "live")
+    assert web.get("/api/ai-panel/results").json()["next_planned"] == (today + timedelta(days=31)).isoformat()
     (ans,) = web.get("/api/ai-panel/results/" + keys(db, cid)[0]).json()["answers"]
     assert ans["measured_on"] == h["measured_on"]
-    # последний замер давно: служба стоит, дату не обещаем
-    db.execute(text("UPDATE ai_probe_run SET finished_at = finished_at - interval '60 days' WHERE id = :id"),
-               {"id": run.id})
+    # срок прошел, а замера нет: дату не обещаем
+    run.planned_for = today - timedelta(days=32)
     db.commit()
     assert web.get("/api/ai-panel/results").json()["next_planned"] is None
+
+
+def test_a_run_that_never_started_is_not_a_measurement_for_the_client(web, db, gw, monkeypatch):
+    """Имя модели неизвестно или список моделей недоступен: замер закрыт без вопросов и прежний не заслоняет."""
+    cid, _ = approve(web, db, gw, monkeypatch)
+    never = st.create_run(db, cid, system="alice", kind="search", route="direct", planned_for=DAY, mode="live")
+    st.fail_planned_run(db, never)
+    db.commit()
+    assert web.get("/api/ai-panel/results").json()["systems"] == []
+    measured(db, cid, planned=DAY + timedelta(days=1), mentioned=5)
+    again = st.create_run(db, cid, system="alice", kind="search", route="direct", planned_for=DAY + timedelta(days=15),
+                          mode="live")
+    st.fail_planned_run(db, again)
+    db.commit()
+    body = web.get("/api/ai-panel/results").json()
+    assert [h["status"] for h in body["systems"][0]["history"]] == ["done"]
+    assert all(q["answers"][0]["status"] == "ok" for q in body["questions"] if q["kind"] == "general")
+
+
+def test_without_full_answers_the_latest_run_is_shown(web, db, gw, monkeypatch):
+    cid, _ = approve(web, db, gw, monkeypatch)
+    for n in (0, 15):
+        run = measured(db, cid, planned=DAY + timedelta(days=n), ok=0, status="limit")
+        assert web.get("/api/ai-panel/results/g01").json()["answers"][0]["planned_for"] == run.planned_for.isoformat()
+
+
+def test_a_run_without_full_answers_does_not_hide_the_previous_answers(web, db, gw, monkeypatch):
+    cid, _ = approve(web, db, gw, monkeypatch)
+    measured(db, cid, mentioned=5)
+    measured(db, cid, planned=DAY + timedelta(days=15), ok=0, status="limit")
+    body = web.get("/api/ai-panel/results").json()
+    assert [h["status"] for h in body["systems"][0]["history"]] == ["limit", "done"]  # что замер прерван, видно
+    first = next(q for q in body["questions"] if q["key"] == "g01")
+    assert first["answers"][0]["mentioned"] is True
+    assert web.get("/api/ai-panel/results/g01").json()["answers"][0]["planned_for"] == DAY.isoformat()
+    measured(db, cid, planned=DAY + timedelta(days=17), ok=3, mentioned=0, status="failed")  # оборванный тоже
+    assert web.get("/api/ai-panel/results/g01").json()["answers"][0]["planned_for"] == DAY.isoformat()
+    measured(db, cid, planned=DAY + timedelta(days=20), ok=15, mentioned=0)  # новый полный замер прежний заменяет
+    body = web.get("/api/ai-panel/results").json()
+    assert next(q for q in body["questions"] if q["key"] == "g01")["answers"][0]["mentioned"] is False

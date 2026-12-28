@@ -18,7 +18,8 @@ type SessionState =
   | { status: "loading" }
   /** reason: expired, сервер ответил 401, пока человек работал (Issue #575); logout, человек вышел сам. Нет причины: пришел без входа. */
   | { status: "anon"; reason?: "expired" | "logout" }
-  | { status: "error"; message: string }
+  /** noCabinet: вход есть, а кабинета для него нет (доступ закрыт или еще не открыт). */
+  | { status: "error"; message: string; noCabinet?: boolean }
   | { status: "ready"; me: Me };
 
 interface Ctx {
@@ -106,7 +107,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         // Выбранный проект недоступен: следующее чтение без него, сервер назовет доступный
         const lost = e instanceof ApiRequestError && e.code === "project_not_found";
         wanted.current = target && !lost ? { id: target, reading: false } : null;
-        setState({ status: "error", message: errorText(e) });
+        setState({ status: "error", message: errorText(e), noCabinet: e instanceof ApiRequestError && e.code === "no_client" });
       }
     },
     [api],
@@ -362,6 +363,18 @@ export function siteOverviewPath(me: Me) {
 /** Сколько вход ждет переключения на выбранный сайт. */
 const START_WAIT_MS = 15_000;
 
+/** Вход не проверился. Без кабинета это не сбой: даем выйти, иначе человек застревает (Issue #1778). */
+export function SessionError({ state, onRetry }: { state: { message: string; noCabinet?: boolean }; onRetry: () => void }) {
+  const { logout } = useSession();
+  if (!state.noCabinet) return <ErrorState title="Не удалось проверить вход" hint={state.message} onRetry={onRetry} />;
+  return (
+    <div className="stack">
+      <ErrorState title="Кабинет для вас не открыт" hint={state.message} onRetry={onRetry} />
+      <div><button type="button" className="btn primary" onClick={() => void logout().catch((e) => toast(errorText(e)))}>Выйти</button></div>
+    </div>
+  );
+}
+
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */
 export function RequireAuth() {
   const { state, refresh, switchProject } = useSession();
@@ -431,7 +444,7 @@ export function RequireAuth() {
   if (state.status === "error") {
     return (
       <div className="login">
-        <ErrorState title="Не удалось проверить вход" hint={state.message} onRetry={() => { setAgain(true); void refresh().finally(() => setAgain(false)); }} />
+        <SessionError state={state} onRetry={() => { setAgain(true); void refresh().finally(() => setAgain(false)); }} />
       </div>
     );
   }

@@ -148,6 +148,18 @@ class Tasks(unittest.TestCase):
         self.put("2026-12/01-a.md", "---\ntitle: Т\ndate: завтра\nstatus: published\n---\nТекст\n")
         self.assertEqual(self.tasks(), [])
 
+    def test_cover_choice_starts_with_unseen_and_draws_the_server_picture(self):
+        for n, scene in enumerate(["truck", "lens"], 1):
+            month = self.art(f"0{n}-a{n}", n)
+            self.put(f"{month}/channels/0{n}-a{n}.tg.md", f"---\narticle: 0{n}-a{n}\nchannel: tg\nformat: chek\ncover: {scene}\n"
+                                                         "cover_text: Кому верить?\n---\nПост {{article_url}}\n")
+        self.assertEqual(list(sp.cover_choice(self.dir))[-2:], ["truck", "lens"])
+        post, out = self.dir / month / "channels" / "02-a2.tg.md", self.dir / "x.png"
+        self.assertEqual(sp.main(["cover", "--dir", str(self.dir), "--post", str(post), "--out", str(out)]), 0)
+        self.assertEqual(out.read_bytes(), ca.covers_module().render("lens: Кому верить?", "a2"))
+        for bad in (["--post", str(post)], ["--post", str(self.dir / "no.md"), "--out", str(out)]):
+            self.assertEqual(sp.main(["cover", "--dir", str(self.dir), *bad]), 2)
+
     def test_command_prints_json(self):
         self.art("01-a")
         out = io.StringIO()

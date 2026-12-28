@@ -1604,8 +1604,6 @@ export interface BlogView {
   ownership: { verified: boolean; verified_at: string | null; method: "txt" | "cname" | null };
   dns: { status: "ok" | "problem" | null; problems: string[]; checked_at: string | null };
   issues: string[];
-  /** Счетчик Метрики сайта из проекта: он стоит на блоге, пока свой в настройках блога не задан. */
-  site_metrika_id?: string | null;
   /** Запись домена не появилась за 48 часов с выдачи. false и тогда, когда проверки еще не было. */
   record_overdue?: boolean;
   /** Страница статьи блога уже открывалась по https (живая проверка). false: проверки не было. */

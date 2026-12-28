@@ -156,7 +156,7 @@ function DnsSteps({ view, access, owner, busy, past, onCheck }: { view: BlogView
           {past
             ? `Место для новых статей теперь сам сайт. Те, что уже вышли в блоге https://${view.host}/, остаются там, пока блог включен.`
             : view.opens_https
-              ? `Блог открывается по адресу https://${view.host}/. Статьи выходят в нем сами. Ссылку «Блог» на основной сайт можно добавить.`
+              ? `Блог открывается по адресу https://${view.host}/. Ссылку «Блог» на основной сайт можно добавить.`
               : `Домен подтвержден. Статьи выкладываем мы, блог по адресу https://${view.host}/ открывается с выхода первой статьи. Ссылку «Блог» на основной сайт добавляйте, когда эта страница открывается.`}
         </Banner>
         <details className="small">
@@ -586,7 +586,6 @@ export function BlogCard({ onlyIfEnabled = false, past = false, onChange }: { on
                 <div className="field">
                   <label htmlFor="blog-counter">Номер счетчика Яндекс Метрики (необязательно)</label>
                   <input id="blog-counter" className="input" inputMode="numeric" value={counter} maxLength={12} onChange={(e) => setCounter(e.target.value)} />
-                  {view.site_metrika_id && <span className="small muted">Пусто: ставим счетчик вашего сайта, {view.site_metrika_id}.</span>}
                 </div>
                 <label className="check-row">
                   <input type="checkbox" checked={indexable} onChange={(e) => setIndexable(e.target.checked)} />

@@ -371,29 +371,6 @@ def view(blog: ClientBlog | None, site: Site | None) -> dict:
 # ---------- выгрузка для доставки (Actions через echo-ctl blog-export) ----------
 
 
-def site_counter(db: Session, client_id, site: Site | None) -> int | None:
-    """Счетчик сайта из проекта, которому можно доверять на страницах блога. Доступ к Яндексу дан по ссылке, а связь
-    аккаунта с сайтом не доказана (правило `access_providers.unproven`, здесь и для отключенного доступа): счетчик не
-    берем, иначе посещения блога могли бы уйти в чужой аккаунт."""
-    from echo_api import connections, resource_match
-
-    if site is None or site.metrika_counter_id is None:
-        return None
-    number = site.metrika_counter_id
-    conn = connections.get(db, client_id)
-    if (conn is not None and conn.delegated_domain and not site.webmaster_host_id
-            and str(number) not in resource_match.probe_counter_ids(db, client_id, site.url, running=True)):
-        return None
-    return number
-
-
-def counter_of(db: Session, blog: ClientBlog, site: Site | None) -> str:
-    """Счетчик Метрики на страницах блога: введенный в настройках блога, иначе счетчик сайта из проекта (Issue #499).
-    Пусто: счетчика нет."""
-    number = blog.metrika_id if blog.metrika_id is not None else site_counter(db, blog.client_id, site)
-    return str(number) if number is not None and 1000 <= number < 10**12 else ""
-
-
 def verification_codes(db: Session, client_id, site: Site | None) -> dict:
     """Коды подтверждения прав для главной страницы блога (Issue #499): те же, что у сайта клиента, только пока они
     относятся к нынешним адресу и подключению. Значения публичные: на сайте клиента они стоят открыто.
@@ -439,9 +416,7 @@ def opens(db: Session, blog: ClientBlog | None) -> bool:
 def card(db: Session, blog: ClientBlog | None, site: Site | None) -> dict:
     """Ответ кабинету: настройки (`view`) и то, что читается из базы по клиенту."""
     out = view(blog, site)
-    counter = site_counter(db, site.client_id, site) if site is not None else None
-    return {**out, "site_metrika_id": None if counter is None else str(counter),
-            "record_overdue": overdue(db, blog), "opens_https": out["state"] == "ready" and opens(db, blog)}
+    return {**out, "record_overdue": overdue(db, blog), "opens_https": out["state"] == "ready" and opens(db, blog)}
 
 
 def blog_title(client: Client) -> str:
@@ -474,7 +449,7 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
         "name": blog_title(client),
         "site_url": site.url,
         "description": blog.description,
-        "metrika_id": counter_of(db, blog, site),
+        "metrika_id": "" if blog.metrika_id is None else str(blog.metrika_id),
         **verification_codes(db, client.id, site),
         "indexable": blog.indexable,
         # файл ключа IndexNow кладется в корень только индексируемого блога и только с выданным ключом (Issue #39)

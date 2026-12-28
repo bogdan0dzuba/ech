@@ -588,11 +588,10 @@ describe("Блог живет сам (Issue #499)", () => {
     expect(document.querySelector("[data-trouble]")).toBeTruthy();
   });
 
-  it("блог уже открывался: так и пишем; пустое поле счетчика значит счетчик сайта", async () => {
-    const live: BlogView = { ...saved, state: "ready", ownership: { verified: true, verified_at: "2026-12-14T10:00:00+00:00", method: "cname" }, dns: { status: "ok", problems: [], checked_at: "2026-12-14T10:00:00+00:00" }, opens_https: true, site_metrika_id: "555000" };
+  it("блог уже открывался: так и пишем", async () => {
+    const live: BlogView = { ...saved, state: "ready", ownership: { verified: true, verified_at: "2026-12-14T10:00:00+00:00", method: "cname" }, dns: { status: "ok", problems: [], checked_at: "2026-12-14T10:00:00+00:00" }, opens_https: true };
     await open({ getBlog: vi.fn().mockResolvedValue(live) });
     expect(await screen.findByText(/Блог открывается по адресу/)).toBeTruthy();
     expect(screen.queryByText(/открывается с выхода первой статьи/)).toBeNull();
-    expect(screen.getByText(/ставим счетчик вашего сайта, 555000/)).toBeTruthy();
   });
 });

@@ -970,7 +970,6 @@ export function normalizeBlog(raw: unknown): BlogView {
       checked_at: strOrNull(dns.checked_at),
     },
     issues: Array.isArray(r.issues) ? r.issues.filter((x): x is string => typeof x === "string") : [],
-    site_metrika_id: strOrNull(r.site_metrika_id),
     record_overdue: r.record_overdue === true,
     opens_https: r.opens_https === true,
   };

@@ -101,14 +101,14 @@ def test_no_blog_yet_and_no_site(web, db, gw, dns):
     sign_in(web)
     assert web.get("/api/blog").json() == {
         "configured": False, "state": "not_configured", "version": "none", "site_url": None, "suggested_host": None,
-        "site_metrika_id": None, "record_overdue": False, "opens_https": False}
+        "record_overdue": False, "opens_https": False}
     r = put(web)
     assert (r.status_code, r.json()) == (409, {"error": "no_site"})
     assert web.post("/api/blog/check", headers=H).json() == {"error": "no_blog"}
     ready(web)
     assert web.get("/api/blog").json() == {"configured": False, "state": "not_configured", "version": "none",
                                            "site_url": "https://example.ru", "suggested_host": "blog.example.ru",
-                                           "site_metrika_id": None, "record_overdue": False, "opens_https": False}
+                                           "record_overdue": False, "opens_https": False}
 
 
 def test_save_label_builds_host_and_shows_records(web, db, gw, dns):
@@ -1007,21 +1007,6 @@ def test_version_changes_with_every_setting(field, value):
 
 
 # ---- блог живет сам (Issue #499) ----
-
-
-def test_export_takes_site_counter_until_blog_has_its_own(db):
-    cid = make_ready_blog(db)
-    site, blog_row = db.scalar(select(Site).where(Site.client_id == cid)), row(db)
-    site.metrika_counter_id, blog_row.metrika_id = 555000, None
-    db.commit()
-    assert b.export(db, "kuhni")[0]["metrika_id"] == "555000"
-    assert b.card(db, row(db), site)["site_metrika_id"] == "555000"
-    row(db).metrika_id = 12345678
-    db.commit()
-    assert b.export(db, "kuhni")[0]["metrika_id"] == "12345678"
-    row(db).metrika_id = site.metrika_counter_id = None
-    db.commit()
-    assert b.export(db, "kuhni")[0]["metrika_id"] == ""
 
 
 def add_yandex(db, cid):

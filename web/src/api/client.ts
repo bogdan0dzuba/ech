@@ -4896,7 +4896,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     cancelDomainMove: (id, body) => must("POST", `/api/admin/clients/${encodeURIComponent(id)}/domain-move/cancel`, body),
     getClientOverview: async (clientId) => normalizeClientCard(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/overview`)),
     getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
-    clientAsksPdf: async (id, codes, version) => (await raw("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks.pdf?${new URLSearchParams([["version", version], ...codes.map((c) => ["codes", c])])}`, undefined, undefined, "application/pdf, application/json")).blob(),
+    clientAsksPdf: async (id, codes, version) => {
+      const q = new URLSearchParams({ version });
+      for (const code of codes) q.append("codes", code);
+      return (await raw("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks.pdf?${q}`, undefined, undefined, "application/pdf, application/json")).blob();
+    },
     sendClientAsks: async (id, chatId, codes, version) => ({
       result: asObj(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/asks/telegram`, { chat_id: chatId, codes, version })).result === "sent" ? "sent" : "unknown",
     }),

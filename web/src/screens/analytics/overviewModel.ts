@@ -210,6 +210,7 @@ const SOURCE_REASON: Record<"google_search" | "metrika", Record<string, string>>
     action_required: "Нужно заново войти в Google.",
     no_permission: "Нет права читать Search Console: выдайте его при входе в Google.",
     no_site: "Сайт в Search Console не выбран.",
+    other_site: "Адреса статей не входят в сайт, выбранный в Search Console: их показы и клики Google там не видны.",
     start_before_history: "Search Console хранит около 16 месяцев: «С начала» длиннее не читается.",
     support_hidden: "Числа Google видит только тот, кто ведет сайт.",
   },

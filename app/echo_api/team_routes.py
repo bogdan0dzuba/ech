@@ -14,7 +14,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, StrictStr
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -316,6 +316,8 @@ def reset_totp(user_id: str, response: Response, admin: Admin = Depends(require_
         return _error(response, "cannot_change_super_admin", 409)
     if user.platform_role != "admin":
         return _error(response, "not_admin", 409)
+    # черновик подключения без первого кода приложением не был: о его удалении не пишем
+    had_app = db.scalar(select(UserTotp.confirmed_at).where(UserTotp.user_id == uid)) is not None
     if not mfa.reset(db, uid):
         db.rollback()
         return _error(response, "totp_not_enrolled", 409)
@@ -323,6 +325,8 @@ def reset_totp(user_id: str, response: Response, admin: Admin = Depends(require_
     ended = db.execute(delete(UserSession).where(UserSession.user_id == uid)).rowcount
     access.audit(db, admin.user, "admin.totp_reset", uid, sessions_ended=ended)
     db.commit()
+    if had_app:
+        alerts.send_async(alerts.TOTP_RESET_TEXT)
     known_sessions.forget_user(uid)  # приоритет в ограничителях снимается сразу (Issue #715)
     return _admin_view(db, user, admin.user)
 
@@ -347,6 +351,9 @@ def set_sections(user_id: str, body: SectionsIn, response: Response, admin: Admi
     if added or removed:
         access.audit(db, admin.user, "admin.sections", uid, added=added, removed=removed)
     db.commit()
+    opened = [str(x["label"]) for x in access.SECTIONS if x["key"] in added and x["key"] in access.SENSITIVE_SECTIONS]
+    if opened:
+        alerts.send_async(alerts.ADMIN_SECTIONS_TEXT % ", ".join(opened))
     return _admin_view(db, user, admin.user)
 
 
@@ -385,6 +392,8 @@ def set_signup(body: ModeIn, response: Response, admin: Admin = Depends(require_
         return _error(response, "invalid_mode", 400)
     if enforcing() and body.mode == "open":
         return _error(response, "signup_closed", 403)
+    # замены режима по очереди: иначе «закрыта» и сразу «открыта всем» читают прежнее «open», и открытие пройдет молча
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(access.SIGNUP_MODE))))
     before, source = access.signup_mode(db, settings)
     stmt = insert(PlatformSetting).values(key=access.SIGNUP_MODE, value=body.mode, updated_by=admin.user.id,
                                           updated_at=now())
@@ -392,6 +401,8 @@ def set_signup(body: ModeIn, response: Response, admin: Admin = Depends(require_
         "value": stmt.excluded.value, "updated_by": stmt.excluded.updated_by, "updated_at": stmt.excluded.updated_at}))
     access.audit(db, admin.user, "signup.mode", access.SIGNUP_MODE, before=before, after=body.mode, source=source)
     db.commit()
+    if body.mode == "open" and before != "open":
+        alerts.send_async(alerts.SIGNUP_OPEN_TEXT)
     return _signup_view(db, settings, admin)
 
 

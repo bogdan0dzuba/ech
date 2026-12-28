@@ -175,7 +175,7 @@ def test_no_rows_that_contradicts_daily_numbers_is_reread(web, db, genv, ggw, pa
     span = tuple(d.isoformat() for d in ar.spans(day)["after7"])
     papi.answers = {("https://example.ru/%s/" % x, *span): None for x in "ab"}
     collect(cid, ggw, papi)
-    db.execute(text("UPDATE article_result SET attempted_at = now() - interval '7 hours'"))
+    db.execute(text("UPDATE article_result SET attempted_at = now() - interval '6 days'"))
     before = day - timedelta(days=1)
     for source, when, shows, who in (("google_search", day, 0, quiet), ("google_search", before, 5, quiet),
                                      ("metrika", day, None, quiet), ("google_search", day, 4, pid)):
@@ -186,7 +186,18 @@ def test_no_rows_that_contradicts_daily_numbers_is_reread(web, db, genv, ggw, pa
         db.add(ArticleDayPage(client_id=cid, source=source, day=when, publication_id=who, impressions=shows, clicks=0
                               if shows is not None else None, visits=None if shows is not None else 3))
     db.commit()
+    n = len(papi.page_calls)
+    for _ in range(2):  # второй раз: Google ответил тем же, до следующей недели вызова нет (Issue #1823)
+        collect(cid, ggw, papi)
+        assert len(papi.page_calls) == n
+        db.execute(text("UPDATE article_result SET attempted_at = now() - interval '8 days'"))
+        db.commit()
+        collect(cid, ggw, papi)
+        n += 1
+        assert [c[2] for c in papi.page_calls[n - 1:]] == ["https://example.ru/a/"]
     papi.answers = {}
+    db.execute(text("UPDATE article_result SET attempted_at = now() - interval '8 days'"))
+    db.commit()
     n = len(papi.page_calls)
     collect(cid, ggw, papi)
     assert [c[2] for c in papi.page_calls[n:]] == ["https://example.ru/a/"]
@@ -382,6 +393,21 @@ def test_view_unavailable_reasons(web, db, genv, ggw, papi):  # noqa: F811
     db.commit()
     w = view(web)["items"][0]["windows"]["after7"]
     assert w["status"] == "unavailable" and w["reason"] == "other_site"
+
+
+def test_article_outside_the_chosen_section_names_the_reason_and_costs_no_calls(
+        web, db, genv, ggw, papi):  # noqa: F811
+    """Issue #1823: в Search Console выбран раздел /a/, статья /b/ вне его: причина, а не «Google не вернул данных»."""
+    cid = world(web, db, ggw)
+    day = date.today() - timedelta(days=20)
+    inside, outside = published(db, cid, "a", day), published(db, cid, "b", day)
+    db.execute(text("UPDATE site SET gsc_site_url = 'https://example.ru/a/'"))
+    db.commit()
+    collect(cid, ggw, papi, date.today())
+    assert {c[2] for c in papi.page_calls} == {"https://example.ru/a/"}
+    items = {i["publication_id"]: i["windows"]["after7"] for i in view(web)["items"]}
+    assert (items[str(outside)]["status"], items[str(outside)]["reason"]) == ("unavailable", "other_site")
+    assert items[str(inside)]["status"] == "ok"
 
 
 def test_view_ignores_rows_from_other_search_console_site(web, db, genv, ggw, papi):  # noqa: F811

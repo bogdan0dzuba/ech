@@ -239,6 +239,25 @@ def test_reading_is_used_only_after_the_boundary_is_confirmed(db, full, old, mon
     assert (r.views, r.full_scroll, r.full_read, r.complete, r.markup_changed) == (200, 120, 80, True, False)
 
 
+def test_reading_weeks_know_that_the_address_moved_to_another_article(db, full, old, monkeypatch):  # noqa: F811
+    """Issue #1823: недели прежней статьи с общим адресом помечаются shared_address, у новой нет."""
+    url = db.get(Publication, old).url
+    new = published(db, full, "novaya", AFTER[0], url=url)
+    monkeypatch.setattr(article_reading, "BOUNDARY_CONFIRMED", True)
+    seen = {}
+    real = article_reading._week_item
+
+    def item(week, day, row, page, counter, hosted, shared=False):
+        seen.setdefault((day, shared), 0)
+        return real(week, day, row, page, counter, hosted, shared)
+
+    monkeypatch.setattr(article_reading, "_week_item", item)
+    got = inputs(db, full)
+    got.article(old), got.article(new)
+    assert {shared for day, shared in seen if day == AFTER[0]} == {False}
+    assert {shared for day, shared in seen if day != AFTER[0]} == {True}
+
+
 # ---- Google отдельно --------------------------------------------------------------------------------------------
 
 def test_google_article_published_inside_previous_window_is_not_compared(db, full, old):  # noqa: F811

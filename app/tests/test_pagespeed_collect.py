@@ -2,6 +2,7 @@
 изоляция клиентов, блокировка. Сеть не используется: ответ PSI подменен имитацией."""
 import functools
 import http.client
+import http.server
 import json
 import re
 import socket
@@ -240,6 +241,9 @@ class FakeConn:
     def read1(self, n):
         part, self.raw = self.raw[:n], self.raw[n:]
         return part
+
+    def isclosed(self):
+        return False
 
     def close(self):
         pass
@@ -991,6 +995,35 @@ def test_body_over_limit_is_bad_response(monkeypatch):
     with pytest.raises(pc.PsiError) as e:
         pc.PsiApi(SECRET, connection=conn).run("https://shop.ru/", "mobile")
     assert e.value.code == "bad_response"
+
+
+@pytest.mark.parametrize("cut,code", [(0, None), (5, "unavailable")])
+def test_answer_with_length_and_close_is_read_to_the_end(cut, code):
+    """Issue #1823: на последнем байте такого ответа соединение закрывает сокет. Полный ответ принимается, оборванный
+    нет. Сервер настоящий, без шифрования."""
+    raw = json.dumps(body()).encode()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw[:len(raw) - cut])
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        api = pc.PsiApi(SECRET, connection=lambda host, port, timeout=None: http.client.HTTPConnection(
+            "127.0.0.1", server.server_port, timeout=timeout))
+        if code is None:
+            assert api.run("https://shop.ru/", "mobile")["lighthouseResult"]
+        else:
+            with pytest.raises(pc.PsiError) as e:
+                api.run("https://shop.ru/", "mobile")
+            assert e.value.code == code
 
 
 def test_index_non_page_skipped_for_own_client(db):

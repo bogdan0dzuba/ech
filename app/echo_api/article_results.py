@@ -57,6 +57,7 @@ from echo_api.models import (
     YandexQaDay,
     now,
 )
+from echo_api.page_address import in_section
 
 log = logging.getLogger("echo_api.article_results")
 
@@ -65,6 +66,7 @@ RUN_DEADLINE = 10 * 60  # секунд по умолчанию; остальны
 LAG_DAYS = 5  # Search Console досчитывает последние дни не сразу, отрезок пишется один раз: запас (у чисел сайта 3)
 MIN_AGE_DAYS = 14  # раньше судить рано: экран не показывает числа
 MIN_GAP = timedelta(hours=6)  # между повторами отрезка, который закончился сбоем
+RECHECK_GAP = timedelta(days=7)  # между повторами «строк нет», которое расходится с числами по дням (_shown)
 MAX_PAGES = 200  # статей клиента, которые собирает Search Console (вызов на статью) и показывает экран, новые первыми;
 # чтения Яндекса (record_index, record_search) берут все статьи: список адресов сайта приходит одним ответом
 ZERO_DAY = {"impressions": 0, "clicks": 0, "position": None}  # день статьи, участвовавшей в чтении, без показов
@@ -378,7 +380,8 @@ def _plan(db: Session, client_id):
     if go.GSC_SCOPE not in go.granted_set(conn.scopes):
         return None
     pages = [p for p in site_pages(db, client_id)
-             if ga.gsc_matches(site.gsc_site_url, p[1]) and ga.page_pattern(p[1]) is not None]  # негодные: не в лимит
+             if ga.gsc_matches(site.gsc_site_url, p[1]) and in_section(site.gsc_site_url, p[1])
+             and ga.page_pattern(p[1]) is not None]  # негодные: не в лимит
     if not pages:
         return None
     done = {(r.publication_id, r.span): (r.subject, r.status, r.attempted_at)
@@ -389,11 +392,15 @@ def _plan(db: Session, client_id):
 
 def _shown(db: Session, client_id, pages: list, done: dict) -> set:
     """Отрезки со «строк нет», за которые числа по дням (article_day_page) показы у статьи нашли: ответы расходятся, так
-    было с адресами, где www или метки (Issue #875). Такой отрезок читается снова."""
+    было с адресами, где www или метки (Issue #875). Такой отрезок читается снова, но не чаще RECHECK_GAP: если Google
+    ответил тем же, расхождение у него самого, и каждую ночь тратить на него вызов незачем (Issue #1823)."""
     out = set()
     for pid, _, day in pages:
         for span, (start, end) in spans(day).items():
-            if done.get((pid, span), ("", ""))[1] == "no_rows" and db.scalar(select(ArticleDayPage.day).where(
+            prev = done.get((pid, span))
+            if prev is None or prev[1] != "no_rows" or now() - prev[2] < RECHECK_GAP:
+                continue
+            if db.scalar(select(ArticleDayPage.day).where(
                     ArticleDayPage.client_id == client_id, ArticleDayPage.source == SOURCE_GOOGLE,
                     ArticleDayPage.publication_id == pid, ArticleDayPage.day.between(start, end),
                     ArticleDayPage.impressions > 0).limit(1)) is not None:
@@ -674,8 +681,8 @@ def build_view(db: Session, client_id, today: date | None = None, hide_google: b
         age = (today - day).days
         early = age < MIN_AGE_DAYS
         reason = None if google == "ok" else google
-        if reason is None and not ga.gsc_matches(subject, url):
-            reason = "other_site"  # адрес статьи не принадлежит выбранному сайту Search Console
+        if reason is None and not (ga.gsc_matches(subject, url) and in_section(subject, url)):
+            reason = "other_site"  # адрес статьи не принадлежит выбранному сайту или разделу Search Console
         elif reason is None and ga.page_pattern(url) is None:
             reason = "unsupported_url"  # адрес с якорем или нестандартный: по нему страницу в Search Console не найти
         idx = rows.get((pid, SOURCE_INDEX, "index"))

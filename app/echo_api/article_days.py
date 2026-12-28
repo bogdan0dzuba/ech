@@ -349,7 +349,8 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
                      leads_set)
     body.update(google_search=google, metrika=metrika)
     body["top"] = ac._top(db, client_id, win, g_rows if google["status"] == "ok" else [],
-                          m_rows if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None)
+                          m_rows if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None,
+                          site.gsc_site_url if site else None, last)
     if google["status"] == "ok" or metrika["status"] == "ok":
         body["status"] = "ok"
     else:

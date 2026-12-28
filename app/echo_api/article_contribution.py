@@ -26,7 +26,6 @@ import hashlib
 import logging
 import sys
 import time
-import urllib.parse
 from collections import Counter
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -46,7 +45,7 @@ from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
 from echo_api.collect_run import client_token, day_turn, each_client
 from echo_api.models import Article, ArticleWindow, ArticleWindowPage, Publication, Site, now
-from echo_api.page_address import google_regex, url_key
+from echo_api.page_address import google_regex, in_section, url_key
 
 log = logging.getLogger("echo_api.article_contribution")
 
@@ -124,11 +123,7 @@ def in_property(subject: str | None, url: str | None) -> bool:
     pattern = google_regex(url, exact=False) if url else None
     if pattern is None or len(pattern) >= ga.PAGES_REGEX_MAX or not ga.gsc_matches(subject, url):
         return False
-    if not subject or not ga.gsc_part(subject):
-        return True
-    # выбран раздел сайта (https://имя/blog/): Google отдает по нему только адреса этого раздела
-    section = urllib.parse.unquote(urllib.parse.urlsplit(subject).path)
-    return urllib.parse.unquote(urllib.parse.urlsplit(url or "").path).startswith(section)
+    return in_section(subject, url)
 
 
 def google_closed(site: Site | None, conn, pages: list) -> str | None:
@@ -589,7 +584,8 @@ def view(db: Session, client_id, period: str, hide_google: bool = False, today: 
                      _metrika_gate(site, yconn), win, today, m_rows, leads_set)
     body.update(google_search=google, metrika=metrika)
     body["top"] = _top(db, client_id, win, g_rows if google["status"] == "ok" else [],
-                       m_rows if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None)
+                       m_rows if metrika["status"] == "ok" else [], metrika.get("leads_reason") is None,
+                       site.gsc_site_url if site else None, span[1])
     if google["status"] == "ok" or metrika["status"] == "ok":
         body["status"] = "ok"
     else:
@@ -597,8 +593,11 @@ def view(db: Session, client_id, period: str, hide_google: bool = False, today: 
     return body
 
 
-def _top(db: Session, client_id, pages: list, g_rows: list, m_rows: list, leads_ok: bool) -> list:
-    """Самые результативные статьи периода: заявки, затем визиты, затем клики. Только статьи с данными."""
+def _top(db: Session, client_id, pages: list, g_rows: list, m_rows: list, leads_ok: bool, subject: str | None,
+         last: date) -> list:
+    """Самые результативные статьи периода: заявки, затем визиты, затем клики. Только статьи с данными. Чисел, которых у
+    статьи быть не может, нет, а не ноль: Google у статьи вне выбранного в Search Console сайта subject (other_site),
+    обе системы у статьи, чей адрес к дню last перешел к другой (shared_address)."""
     stats = {}
     for p in g_rows:
         stats.setdefault(p.publication_id, {})["clicks"] = p.clicks
@@ -614,15 +613,17 @@ def _top(db: Session, client_id, pages: list, g_rows: list, m_rows: list, leads_
                              .where(Publication.client_id == client_id, Publication.id.in_(list(stats)))).all())
     order = sorted(stats, key=lambda pid: (-(stats[pid].get("leads") or 0), -(stats[pid].get("visits") or 0),
                                            -(stats[pid].get("clicks") or 0), str(pid)))
-    out = []
+    out, shared = [], shared_addresses(pages, last)
     for pid in order[:TOP]:
         s = stats[pid]
+        google = bool(g_rows) and (pid not in shared or "clicks" in s) and in_property(subject, known[pid][0])
+        metrika = bool(m_rows) and (pid not in shared or "visits" in s)
         out.append({"publication_id": str(pid), "title": titles.get(pid), "url": known[pid][0],
                     "published_on": known[pid][1].isoformat(),
-                    "impressions": s.get("impressions", 0) if g_rows else None,
-                    "clicks": s.get("clicks", 0) if g_rows else None,
-                    "visits": s.get("visits", 0) if m_rows else None,
-                    "leads": (s.get("leads") or 0) if m_rows and leads_ok else None})
+                    "impressions": s.get("impressions", 0) if google else None,
+                    "clicks": s.get("clicks", 0) if google else None,
+                    "visits": s.get("visits", 0) if metrika else None,
+                    "leads": (s.get("leads") or 0) if metrika and leads_ok else None})
     return out
 
 

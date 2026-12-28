@@ -25,7 +25,17 @@ from echo_api import brief as brief_mod
 from echo_api import content_input as ci
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
-from echo_api.models import Brief, BriefExport, Client, DeletionRequest, PageWatch, PlatformAuditLog, SitePlan, Strategy, now
+from echo_api.models import (
+    Brief,
+    BriefExport,
+    Client,
+    DeletionRequest,
+    PageWatch,
+    PlatformAuditLog,
+    SitePlan,
+    Strategy,
+    now,
+)
 from echo_api.publishing import crosspost
 
 H = {"Origin": ORIGIN}

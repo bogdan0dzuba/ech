@@ -253,7 +253,8 @@ LONG_MARK = "# post_long=tg"
 def site_pages_tsv(pages: list, hold: bool = False, long_posts: bool = False) -> str:
     if not pages:
         return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
-    return (HOLD_MARK + "\n" if hold else "") + (LONG_MARK + "\n" if long_posts else "") + "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
+    marks = (HOLD_MARK + "\n" if hold else "") + (LONG_MARK + "\n" if long_posts else "")
+    return marks + "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
 
 
 def stored_ymyl(prep: dict) -> dict:

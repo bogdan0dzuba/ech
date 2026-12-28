@@ -41,7 +41,7 @@ def media_row(cid, aid, role, data=PHOTO, width=1200, height=630, corrupt=False)
 def test_publisher_sends_only_verified_telegram_cover(db, case):
     cid = make_client(db)
     # развернутый пост для Дзена в подпись к фото не входит: уходит целиком текстом, без обложки
-    text = TEMPLATE.replace("{{article_url}}", "полезный совет " * 130 + "{{article_url}}") if case == "long" else TEMPLATE
+    text = TEMPLATE.replace("{{article_url}}", "полезный совет " * (130 if case == "long" else 0) + "{{article_url}}")
     aid = new_article(db, cid, variants=[variant("tg", text)])
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
     assert c.approve_variant(db, cid, aid, "tg", var.content_sha256, role="client", now=T0,

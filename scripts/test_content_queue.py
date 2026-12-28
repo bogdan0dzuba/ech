@@ -773,7 +773,7 @@ class Queue(Base):
 
     def test_only_hard_topics_left_set_has_free_topics(self):
         """Следующий план сервер соберет из прежнего набора: новый не нужен, пока не вышел обычный срок."""
-        res = self.only_hard((8, ["кухня на заказ размеры", "фасады для кухни", "ручки для кухни"]))
+        res = self.only_hard((8, ["кухня на заказ размеры", "фасады для кухни"]))
         self.assertEqual((self.one(res)["reason"], res["stuck"], res["hard_topics"]), ("plan_done", [], ["kuhni"]))
 
     def test_only_hard_topics_left_new_set_is_not_repeated(self):

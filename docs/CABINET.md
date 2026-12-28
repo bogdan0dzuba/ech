@@ -2025,7 +2025,8 @@ GA4: текущий день;
   режим «поддержка» 403, как `/api/ai-panel`).
   `results`: `{panel_version (null: вопросы не утверждены), next_planned (около какой даты следующий замер по расписанию `ai_probe_runner.slot_dates`; только если последний замер `live` закрыт не раньше 45 дней назад, иначе null), systems[], questions[]}`;
   у системы `system`, `kind` (search или model), `model`, `model_version`, `region_applied`, `history[]` (до 12 закрытых замеров `live`, новые сверху: `planned_for`, `measured_on` (день окончания замера по Москве: его показывает экран, замер мог быть создан задним числом), `status`, `panel_version`, `conclusion`, `mention_share` и `link_share` (null без вывода), `note` (`small_sample`, `limit`, `not_done`), `general_total`, `general_answered`, `branded` {total, answered, linked}, `series_break`);
-  у вопроса `key`, `kind`, `text`, `answers[]` последнего замера каждой системы по той же версии панели (`status`, `mentioned` и `linked`: true, false или null = нет данных).
+  замер `failed` без единого ответа (не начинался: нет имени модели или списка моделей) в `history` не попадает;
+  у вопроса `key`, `kind`, `text`, `answers[]` последнего замера каждой системы по той же версии панели, у которого есть хоть один полный ответ, а если такого нет, просто последнего (`status`, `mentioned` и `linked`: true, false или null = нет данных).
   `results/{key}`: `{key, text, answers[]}` с `text` (null: ответа нет или удален через 400 дней, `purged`), `sources[]`, `planned_for`, `measured_on`, `model`;
   нет панели или вопроса 404.
   Замеры `fake`, суммы, токены, маршрут доступа (`route`), варианты названия и конкуренты не отдаются.

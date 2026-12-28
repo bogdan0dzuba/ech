@@ -7,7 +7,7 @@ import { errorText } from "../errors";
 import { isTeam } from "../roles";
 import { Hint } from "../ui/Hint";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
-import { botsEmptyText, botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
+import { botsEmptyText, botsTotals, flagText, headlines, hitsText, missing, modelText, notNamed, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
 import { SourceCard } from "./SiteHealth";
 import { HEALTH_STATUS, needsConnectLink, setupReason } from "./siteHealthModel";
 import "../styles/ai.css";
@@ -95,6 +95,7 @@ function ProbeResults() {
         </div>
       ) : (
         <>
+          <Headline data={data} />
           <ProbeTable systems={data.systems} current={data.panel_version} next={data.next_planned} />
         </>
       )}
@@ -104,9 +105,35 @@ function ProbeResults() {
   );
 }
 
-/** Замеры одной таблицей: строка на систему, пояснение под ее названием, прошлые замеры раскрываются. */
+/** Итог и действие над таблицей (Issue #906): называют ли вас, как было и что с этим делать. */
+function Headline({ data }: { data: AiResults }) {
+  const lines = headlines(data.systems, data.panel_version);
+  const { missed, asked, systems, allNamed } = missing(data);
+  if (lines.length === 0) return <p data-role="ai-headline">Пока неясно, называют ли вас нейросети: полного замера еще не было.</p>;
+  return (
+    <div className="stack" data-role="ai-headline">
+      <ul className="ai-headline">
+        {lines.map((l) => (
+          <li key={l.key}>
+            <b>{l.title}</b> называет вас в {l.named} из {l.total} ответов
+            {l.was && `, было в ${l.was.named} из ${l.was.total}`}
+            {l.olderDate && ` (замер ${fmtDate(l.olderDate)})`}
+            {l.oldQuestions && ", по прежнему списку вопросов"}.
+          </li>
+        ))}
+      </ul>
+      {missed > 0 && (
+        <p className="small" data-role="ai-next">
+          Вопросы о нише, где вас {systems > 1 ? "назвали не все нейросети" : "не назвали"}: {missed} из {asked}. Проверьте, есть ли эти темы в <Link to="/strategy">плане статей</Link>.
+        </p>
+      )}
+      {allNamed && <p className="small" data-role="ai-next">Вас называют во всех ответах о нише. Делать ничего не нужно.</p>}
+    </div>
+  );
+}
+
+/** Замеры одной таблицей: строка на систему, пояснение под ее названием, модель и прошлые замеры раскрываются. */
 function ProbeTable({ systems, current, next }: { systems: AiSystemRow[]; current: number | null; next: string | null }) {
-  const past = systems.filter((s) => s.history.length > 1);
   return (
     <div className="stack">
       <div className="table-wrap">
@@ -123,16 +150,12 @@ function ProbeTable({ systems, current, next }: { systems: AiSystemRow[]; curren
             {systems.map((s) => {
               const [last] = s.history;
               const why = noteText(last);
-              const model = modelText(s.model, s.model_version);
-              const region = regionText(s.region_applied);
               return (
                 <tr key={`${s.system}-${s.kind}`} data-system={s.system}>
                   <td>
                     <b>{systemTitle(s)}</b>
                     <div className="small muted">
-                      Замер {fmtDate(last.measured_on)}
-                      {model ? `, ${model}` : ""}
-                      {region ? `, регион ${region}` : ""}.
+                      Замер {fmtDate(last.measured_on)}.
                       {current !== null && last.panel_version !== current && " Замер по прежнему списку вопросов."}
                       {why && ` ${why}`}
                     </div>
@@ -147,18 +170,22 @@ function ProbeTable({ systems, current, next }: { systems: AiSystemRow[]; curren
         </table>
       </div>
       {next && <p className="small muted">Следующий замер: около {fmtDate(next)}.</p>}
-      {past.map((s) => <PastProbes key={`${s.system}-${s.kind}`} s={s} />)}
+      {systems.map((s) => <ProbeDetails key={`${s.system}-${s.kind}`} s={s} />)}
     </div>
   );
 }
 
-function PastProbes({ s }: { s: AiSystemRow }) {
+function ProbeDetails({ s }: { s: AiSystemRow }) {
   const rest = s.history.slice(1);
+  const region = regionText(s.region_applied);
+  const about = [modelText(s.model, s.model_version), region && `регион ${region}`].filter(Boolean).join(", ");
+  if (!about && rest.length === 0) return null;
   const other = otherQuestions(s.history);
   return (
     <details className="small" data-past={s.system}>
-      <summary>Прошлые замеры: {systemTitle(s)}</summary>
-      <div className="table-wrap">
+      <summary>Подробнее о замерах: {systemTitle(s)}</summary>
+      {about && <p className="muted">{about.charAt(0).toUpperCase() + about.slice(1)}.</p>}
+      {rest.length > 0 && <div className="table-wrap">
         <table className="t">
           <thead>
             <tr>
@@ -181,18 +208,28 @@ function PastProbes({ s }: { s: AiSystemRow }) {
             ))}
           </tbody>
         </table>
-      </div>
+      </div>}
     </details>
   );
 }
 
 function QuestionList({ title, questions }: { title: string; questions: AiQuestionRow[] }) {
+  const [all, setAll] = useState(false);
   if (questions.length === 0) return null;
+  // сначала вопросы, где вас не назвали; нет таких (или ответов еще нет): сразу все
+  const gaps = questions.filter(notNamed);
+  const cut = !all && gaps.length > 0 && gaps.length < questions.length;
   return (
     <details className="v10-questions">
       <summary><h3>{title}</h3> <span className="muted small">{questions.length}</span></summary>
       <div className="stack">
-        {questions.map((q) => (
+        {cut && (
+          <div className="row">
+            <span className="small muted">Где вас не назвали: {gaps.length}</span>
+            <button type="button" className="btn sm" onClick={() => setAll(true)}>Все {questions.length}</button>
+          </div>
+        )}
+        {(cut ? gaps : questions).map((q) => (
           <Question key={q.key} q={q} />
         ))}
       </div>

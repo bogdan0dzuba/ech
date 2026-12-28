@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeAdminRepoAccess, normalizeRepoFormatSuggestion } from "../api/client";
 import { ApiProvider } from "../api/context";
@@ -55,6 +55,40 @@ describe("Формат статьи на сайте (этап 4а, Issue #754)",
     expect(await screen.findByText(/Формат подтвержден\. Статьи клиента/)).toBeTruthy();
     expect(api.setClientRepoFormat).toHaveBeenCalledWith("c1", { ...FORMAT, static: { draft: false, author: "Команда" } }, "acme-web/site");
     expect(screen.getByText(/Предложение по репозиторию acme-web\/site/)).toBeTruthy();
+  });
+
+  const SAVED = { repo: "acme-web/site", format: FORMAT, warnings: ["no_deploy_workflow"], evidence: { dir: "src/content/blog", files: { md: 3 }, url_confirmed: true, deploy_workflows: [] }, proposed_at: "2026-12-28T09:00:00Z", stale: false };
+
+  it("сохраненное предложение видно сразу, «Взять предложение» кладет его в форму, репозиторий заново не читаем (Issue #1020)", async () => {
+    const api = show(
+      { status: "no_format", repo: "acme-web/site", proposal: SAVED },
+      { setClientRepoFormat: vi.fn().mockResolvedValue(normalizeAdminRepoAccess({ status: "active", repo: "acme-web/site", format: FORMAT, proposal: null })) },
+    );
+    expect(await screen.findByText(/после слияния сайт может не обновиться сам/)).toBeTruthy();
+    const box = screen.getByLabelText(/Формат \(JSON\)/) as HTMLTextAreaElement;
+    expect(box.value).toBe("");
+    expect((screen.getByText("Подтвердить формат") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByText("Взять предложение"));
+    expect(JSON.parse(box.value)).toEqual(FORMAT);
+    fireEvent.click(screen.getByText("Подтвердить формат"));
+    expect(await screen.findByText(/Формат подтвержден\. Статьи клиента/)).toBeTruthy();
+    expect(api.setClientRepoFormat).toHaveBeenCalledWith("c1", FORMAT, "acme-web/site");
+    expect(api.suggestClientRepoFormat).not.toHaveBeenCalled();
+    expect(screen.queryByText("Взять предложение")).toBeNull();
+  });
+
+  it("старое предложение: просим прочитать заново; без формата брать нечего; доступ сломан: предложения нет", async () => {
+    show({ status: "no_format", repo: "acme-web/site", proposal: { ...SAVED, format: null, stale: true } });
+    expect(await screen.findByText(/больше недели/)).toBeTruthy();
+    expect(screen.getByText(/не смог предложить формат/)).toBeTruthy();
+    expect(screen.queryByText("Взять предложение")).toBeNull();
+    cleanup();
+    for (const [status, badge] of [["needs_action", "Доступ сломан"], ["active", "Подтвержден"]]) {
+      show({ status, repo: "acme-web/site", format: FORMAT, proposal: SAVED });
+      expect(await screen.findByText(badge)).toBeTruthy();
+      expect(screen.queryByTestId("repo-format-hint")).toBeNull();
+      cleanup();
+    }
   });
 
   it("признаки кода продукта видны по названиям (приемка PR 953, Н1)", async () => {

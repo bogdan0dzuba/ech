@@ -45,7 +45,7 @@ from echo_api import site_health as sh
 from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
-from echo_api.collect_run import client_token, each_client
+from echo_api.collect_run import client_token, day_turn, each_client
 from echo_api.models import Article, ArticleWindow, ArticleWindowPage, Publication, Site, now
 
 log = logging.getLogger("echo_api.article_contribution")
@@ -439,11 +439,12 @@ def _fetch(factory, client_id, source, subject, pages, first, last, service, tok
 
 
 def due_clients(factory) -> list:
-    """Клиенты с вышедшими на сайт статьями (остальным считать нечего)."""
+    """Клиенты с вышедшими на сайт статьями (остальным считать нечего), очередь дня (collect_run.day_turn)."""
     with factory() as db:
-        return list(dict.fromkeys(db.scalars(
+        ids = list(dict.fromkeys(db.scalars(
             select(Publication.client_id).where(Publication.channel == "site", Publication.status == "published")
             .order_by(Publication.client_id))))
+    return day_turn(ids, now().date().toordinal())
 
 
 def run(factory, yandex=None, google=None, deadline: float | None = None, hard_stop: float | None = None) -> Counter:

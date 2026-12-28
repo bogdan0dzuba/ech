@@ -20,8 +20,8 @@
 
 Когда обновляется (не усилитель запросов, AGENTS.md):
 - сразу при первом подключении источника (first_collect, первым шагом задания, решение 840);
-- раз в сутки по всем клиентам с активным подключением (token_health, после чисел дня, в остаток
-  общего срока запуска METRICS_DEADLINE и HARD_STOP, решение 124; так же `echo-ctl token-health-run`);
+- раз в сутки по всем клиентам с активным подключением (token_health, после чисел дня, в своей
+  доле срока запуска, решение 124; так же `echo-ctl token-health-run`);
 - при открытии кабинета (GET /api/site/health/fresh), если числа старше STALE: в фоне, один поток на процесс, очередь
   не длиннее MAX_PENDING клиентов, попытка клиента не чаще RETRY (и удачная, и неудачная);
 - режим «поддержка» обновления не ставит (только чтение), полная остановка обслуживания (service_hold) тоже.
@@ -334,14 +334,14 @@ def collect_safely(factory, client_id, yandex, google, budget: Budget) -> Counte
         return Counter(fresh_error=1)
 
 
-RUN_DEADLINE = 5 * 60  # секунд на суточный прогон по клиентам
+RUN_DEADLINE = 5 * 60  # секунд на прогон по клиентам, когда срок не задал суточный запуск
 
 
 def run(factory, yandex=None, google=None, deadline: float | None = None, hard_stop: float | None = None) -> Counter:
     """Суточный прогон (token_health, после чисел дня): оперативные числа всех клиентов с активным
     подключением, чтобы «вчера» и «7 дней» были утром и у тех, кто кабинет не открывал, и чтобы проверка на сервере
     (`echo-ctl token-health-run`) могла их обновить. Сбой клиента не останавливает остальных; недоступный ключ
-    останавливает. deadline: после этого момента (time.monotonic) новых клиентов не берем, но не позже RUN_DEADLINE от
+    останавливает. deadline: после этого момента (time.monotonic) новых клиентов не берем, без него RUN_DEADLINE от
     начала; hard_stop: общий жесткий срок запуска, позже которого предел клиента не кончается (решение 124)."""
     counts = Counter()
     if not enabled():
@@ -352,9 +352,7 @@ def run(factory, yandex=None, google=None, deadline: float | None = None, hard_s
     if google is not None and not go.configured():
         google = None
     ids = md.due_clients(factory)
-    stop_at = time.monotonic() + RUN_DEADLINE
-    if deadline is not None:
-        stop_at = min(stop_at, deadline)
+    stop_at = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
 
     def collect(client_id) -> None:
         with _lock:

@@ -40,6 +40,7 @@ export const HOLD_PROCESS: Record<HoldProcess, string> = {
   article_results: "результаты статей",
   token_health: "проверка токенов",
   notify: "сводки в Telegram",
+  reports: "отчеты за неделю и месяц",
 };
 
 /** Причина остановки словами для оператора; неизвестный код показывается как есть кодом, а не выдумывается. */

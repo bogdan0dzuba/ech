@@ -17,16 +17,15 @@
 import logging
 import time
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, search_updates, service_hold
+from echo_api import alerts, search_updates, service_hold, topic_research
 from echo_api import connections as conns
-from echo_api import metric_days as md
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
 from echo_api import weekly_report as wr
@@ -38,6 +37,7 @@ from echo_api.models import (
     ServicePackage,
     Site,
     SiteTrafficDay,
+    StrategyTopicSet,
 )
 
 log = logging.getLogger("echo_api.monthly_report")
@@ -49,8 +49,9 @@ SILENT_UNTIL = wr.WAIT_UNTIL  # столько ждем источник, кот
 # столько ждем источник, который в этом месяце работал и отстал. Дольше недели: без последнего дня у месяца нет чисел
 # источника вовсе, готовый отчет не пересобирается, а доступ после праздников клиент обновляет не сразу
 WAIT_UNTIL = 10
-RARE = "google_genai"  # показы в ответах ИИ Google: у малых сайтов редки, дольше SILENT_UNTIL отчет не держат
+RARE = wr.RARE  # показы в ответах ИИ Google дольше SILENT_UNTIL отчет не держат
 BACKFILL_MONTHS = 3
+RESEARCH_BACK = timedelta(days=93)  # столько до месяца ищем наборы с тем же разбором: авторам он отдается 62 дня
 RUN_BUILDS = 40
 RUN_DEADLINE = 20  # секунд на запуск из notify run (таймер раз в 5 минут)
 RATE_METRICS = frozenset(wr.MIN_BASE)  # показатели, которые складываются по дням: у них процент по среднему за день
@@ -112,15 +113,7 @@ def _lagging(db: Session, client_id, month: date, today: date) -> dict:
         expired = {key: sh.norm_subject(subject) for key, subject in subjects.items() if subject}
     out = {}
     for key, subject in (sources | expired).items():
-        # глубина та же, что у сборщика: перечитать ли пустой день января, решают и дни вокруг месяца
-        until = today - timedelta(days=md.DAY_SOURCES[key])
-        have = md.day_rows(db, client_id, key, subject, until - timedelta(days=md.DEPTH_DAYS - 1), until)
-        tail, gaps = md.reread_days(have, until)
-        rows = {d: r for d, r in have.items() if month <= d <= end}
-        if key == RARE:  # тихие последние дни здесь норма; последнего дня ждем, чтобы не обогнать идущий сбор
-            late = end not in rows or not gaps.isdisjoint(rows)
-        else:
-            late = len(rows) < (end - month).days + 1 or not (tail | gaps).isdisjoint(rows)
+        late, rows = wr.days_late(db, client_id, key, subject, month, end, today)
         if late or key in expired:
             out[key] = any(r.data for r in rows.values())
     if "goals" in sources:
@@ -212,6 +205,18 @@ def _package(ctx: wr.Ctx) -> ServicePackage | None:
     return None
 
 
+def _research(ctx: wr.Ctx) -> dict | None:
+    """Чужие свежие материалы, которые посмотрели перед набором тем этого месяца, и темы из них
+    (docs/TOPIC-RESEARCH.md)."""
+    start, stop = (datetime.combine(d, datetime.min.time(), tzinfo=sh.MSK)
+                   for d in (ctx.week, ctx.end + timedelta(days=1)))
+    rows = ctx.db.execute(select(StrategyTopicSet.imported_at, StrategyTopicSet.topics).where(
+        StrategyTopicSet.client_id == ctx.client_id, StrategyTopicSet.imported_at < stop,
+        StrategyTopicSet.imported_at >= start - RESEARCH_BACK).order_by(StrategyTopicSet.imported_at.desc())).all()
+    return topic_research.summary([r.topics for r in rows if r.imported_at >= start],
+                                  [r.topics for r in rows if r.imported_at < start])
+
+
 def part_materials(ctx: wr.Ctx) -> dict:
     """Вышедшие за месяц материалы на всех площадках (день выхода по Москве), кроме снятых статей, и счет статей на
     сайте с начала работы. Название и адрес на дату сборки."""
@@ -240,7 +245,7 @@ def part_materials(ctx: wr.Ctx) -> dict:
                    "published": sum(1 for d in site_days if d >= pkg.started_on)}
     return {"status": "ok", "body": {
         "items": items, "counts": dict(Counter(i["channel"] for i in items)), "site_total": len(site_days),
-        "date_unknown": sum(1 for r in rows if r.published_at is None), "package": package}}
+        "date_unknown": sum(1 for r in rows if r.published_at is None), "package": package, "research": _research(ctx)}}
 
 
 def _codes(ctx: wr.Ctx, summary: dict, traffic: dict | None = None) -> list[str]:
@@ -301,12 +306,12 @@ def build_parts(ctx: wr.Ctx) -> dict:
 def build_month(factory, client_id, month: date, today: date, late: bool = False) -> str:
     """Собрать и сохранить месяц одной транзакцией REPEATABLE READ под той же блокировкой клиента, что недельный отчет и
     стирание Google. Возвращает built, exists, busy или held. Ошибка любой части отменяет сборку целиком."""
-    if service_hold.held_in(factory, client_id, service_hold.FULL):
-        return "held"
     with factory() as db:
         db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         if not wr._locked(db, client_id):
             return "busy"
+        if service_hold.is_held(db, client_id, service_hold.FULL):
+            return "held"
         if db.get(MonthlyReportPart, (client_id, month, "header")) is not None:
             return "exists"
         # ядро при сбое чтения подключения Google считает его неподключенным; здесь это ошибка сборки

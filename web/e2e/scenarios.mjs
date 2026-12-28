@@ -335,7 +335,7 @@ export const scenarios = {
     check((await page.getByRole("button", { name: /^О компании/ }).count()) === 0, "шага «О компании» нет");
   },
 
-  // «Настройки -> О компании» с предложениями после повторного обхода; каналы в «Подключениях», контакт в «Аккаунте».
+  // «Настройки -> О компании» с предложениями после повторного обхода; контакт в «Аккаунте».
   async companySettings({ page, check, noOverflow, noYo, shot, start }) {
     await start("connected", "/brief?mock_company=changes");
     await page.getByText(/На сайте нашли изменения: 2/).waitFor();
@@ -356,8 +356,8 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Контактное лицо" }).waitFor();
     check(await page.getByText(/ИИ-автору не передается/).isVisible(), "сказано, что контакт не уходит ИИ-автору");
     await page.goto(page.url().replace(/\/settings.*/, "/connect"));
-    await page.getByRole("heading", { name: "Каналы публикации" }).waitFor();
-    check(true, "каналы публикации в «Подключениях»");
+    await page.getByText("Сообщество ВКонтакте").first().waitFor();
+    check((await page.getByRole("heading", { name: "Каналы публикации" }).count()) === 0, "прежних галочек каналов в «Подключениях» нет");
   },
 
   async connectFresh({ page, check, go, noOverflow, noYo, shot, start }) {

@@ -54,6 +54,14 @@ def test_parse(raw, expected):
     assert report_topic.parse(raw) == expected
 
 
+@pytest.mark.parametrize(("number", "kind", "expected"), [
+    (GROUP, "supergroup", "https://t.me/c/1234567890/1"), (-1234567890, "group", None), (555, "private", None),
+])
+def test_group_link_exists_only_for_supergroups(web, db, mine, number, kind, expected):  # noqa: F811
+    chat_of(db, mine[0], number, chat_type=kind, kinds=(link.REPORT_KIND,))
+    assert web.get(url(mine[0])).json()["chats"][0]["url"] == expected
+
+
 def test_topic_is_proved_by_a_message_and_reports_go_there(web, db, mine, tgw, group):  # noqa: F811
     client_id, _ = mine
     tgw.on("getChat", forum())
@@ -63,6 +71,7 @@ def test_topic_is_proved_by_a_message_and_reports_go_there(web, db, mine, tgw, g
     body, = tgw.sent()
     assert (body["chat_id"], body["message_thread_id"]) == (GROUP, 77) and body["text"].startswith("Отчеты по сайту ")
     assert web.get(url(client_id)).json()["chats"][0]["thread_id"] == 77
+    assert web.get(url(client_id)).json()["chats"][0]["url"] == LINK
     log = db.scalars(select(AuditLog).where(AuditLog.action == "notify.topic")).all()
     assert [a.detail for a in log] == [{"topic": True}]
     assert web.post(url(client_id, "/chats/%s/sample" % group.id), headers=H).status_code == 202

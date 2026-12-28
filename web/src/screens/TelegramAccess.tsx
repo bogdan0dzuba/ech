@@ -19,6 +19,9 @@ export const POLL_MS = 4000;
 const channelName = (c: { channel: string | null; channel_title: string | null }) =>
   c.channel_title ? `${c.channel_title}${c.channel ? ` (@${c.channel})` : ""}` : c.channel ? `@${c.channel}` : "без названия";
 
+/** Адрес открытого канала. У закрытого публичного имени нет, ссылки тоже. */
+const channelUrl = (name: string | null | undefined) => (name ? `https://t.me/${name}` : null);
+
 /** Адрес как есть, вместе с www: разрешение на анонсы привязано к точному адресу. */
 const siteHost = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 
@@ -194,7 +197,7 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
   const live = data?.status === "active" || data?.status === "needs_action";
   const pending = owner && !hidden ? data?.pending ?? null : null;
   useChannelState(onState, data?.status ?? null, loading, false, data && data.status !== "none" ? channelName(data) : null,
-    { reason: data?.reason, muted: data?.autopost === false, asks: pending?.state === "found" });
+    { reason: data?.reason, muted: data?.autopost === false, asks: pending?.state === "found", url: channelUrl(data?.channel) });
   // право вернули: хватит проверки; бота убирали: канал подключают заново (сервер вернет reconnect_needed)
   const checkable = data?.status === "active" || data?.reason === "no_post_right";
   const outdated = data !== null && data.consent_version !== TELEGRAM_CONSENT_VERSION;
@@ -211,7 +214,7 @@ export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => voi
       {notice && <Banner kind="info">{notice}</Banner>}
       {!loading && !data && <div className="row"><button className="btn" onClick={() => void load()}>Повторить</button></div>}
       {!loading && data && <>
-        {live && <p className="tg-now"><b>{channelName(data)}</b>{data.checked_at && <span className="muted small"> проверен {fmtDate(data.checked_at)}</span>}</p>}
+        {live && <p className="tg-now"><b>{channelUrl(data.channel) ? <a href={channelUrl(data.channel)!} target="_blank" rel="noopener noreferrer">{channelName(data)}</a> : channelName(data)}</b>{data.checked_at && <span className="muted small"> проверен {fmtDate(data.checked_at)}</span>}</p>}
         {data.reason && data.reason !== "client" && <Banner kind={data.status === "needs_action" ? "warn" : "info"}>
           {telegramReason(data.reason) ?? "Проверьте подключение канала."}
         </Banner>}

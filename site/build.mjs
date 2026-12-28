@@ -1,4 +1,4 @@
-// Сборка статического сайта: node build.mjs → site/dist. Зависимости: marked.
+// Сборка статического сайта: node build.mjs → site/dist. Зависимости: marked, resvg (картинки статей).
 import { mkdirSync, rmSync, writeFileSync, cpSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import { loadPosts, blogIndexPage, postPage, readAlso } from './lib/blog.mjs';
 import { connectGuidePages } from './lib/connect-guide.mjs';
 import { loadUpdates, updatesPages } from './lib/updates.mjs';
 import { METRIKA, policy, scriptHashes } from './lib/csp.mjs';
+import { postCovers } from './lib/post-covers.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.env.SITE_OUT || join(root, 'dist'));
@@ -21,6 +22,7 @@ const pagesDir = resolve(process.env.PAGES_DIR || join(root, 'pages'));
 
 requireForAudit();
 const posts = loadPosts(blogDir, { today: process.env.BUILD_DATE });
+const covers = await postCovers(posts); // до страниц: адрес картинки попадает в их код
 const updates = loadUpdates(updatesDir, { today: process.env.BUILD_DATE });
 const updPages = updatesPages(updates);
 
@@ -46,6 +48,8 @@ for (const p of pages) {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, layout(p, { footer }));
 }
+
+for (const [path, png] of covers) writeFileSync(join(out, path), png); // каталог статьи уже создан
 
 // sitemap.xml: только индексируемые страницы
 const lastmod = { '/': SITE.updated, '/kejs/lida/': '2026-12-24', '/blog/': posts.map((x) => x.updated).sort().pop() || SITE.updated };

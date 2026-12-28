@@ -88,8 +88,8 @@ def _history(db: Session, client_id, article: Article, pubs: list[Publication]) 
     return items[:HISTORY_LIMIT]
 
 
-def _period(db: Session, client_id, pid, published_on: date | None, published_at: datetime | None, period: str,
-            site: Site | None, gconn, yconn,
+def _period(db: Session, client_id, pid, url: str | None, published_on: date | None,
+            published_at: datetime | None, period: str, site: Site | None, gconn, yconn,
             pages: list, today: date, hide_google: bool, start: date | None) -> dict:
     """Числа одной статьи за период по двум источникам. Основа и подпись те же, что у вклада статей (решение 864)."""
     span = ac.bounds(period, today, start)
@@ -117,6 +117,8 @@ def _period(db: Session, client_id, pid, published_on: date | None, published_at
             gate = "published_after_period"  # к последнему дню периода статьи еще не было: ноль ей не приписываем
         row = rows.get(source)
         own = [p for p in mine if p.source == source]
+        if gate is None and source == "google_search" and not ac.in_property(subject, url):
+            gate = "other_site"  # адрес статьи не входит в выбранный сайт Search Console: Google о ней здесь не скажет
         if gate is None and row is not None and row.fetched_at is not None and not own and published_on is not None:
             # нулевых строк сборщик не пишет: «нет строки» это ноль только у статьи, которая была в снимке. Статья,
             # вышедшая после снимка или не входившая в его набор, получает «нет данных», а не ноль (приемка PR 883)
@@ -124,6 +126,8 @@ def _period(db: Session, client_id, pid, published_on: date | None, published_at
                 gate = "published_after_period"
             elif published_at is not None and published_at > row.fetched_at:
                 gate = "not_collected_yet"  # статья вышла уже после снимка: в его наборе ее не было
+            elif ac.shares_address(pages, pid, row.day_to):
+                gate = "shared_address"  # тот же адрес у другой публикации: числа посчитаны у нее (Issue #928)
         b = ac._block(source, rows.get(source), subject, gate, win, today,
                       [p for p in mine if p.source == source], leads_set)
         if source == "google_search" and hide_google:
@@ -195,7 +199,8 @@ def build(db: Session, client_id, article_id: UUID, hide_google: bool = False,
         start = metric_days.start_date(db, client_id)
         gconn = conns.get(db, client_id, provider=conns.GOOGLE)
         yconn = conns.get(db, client_id)
-        periods = {p: _period(db, client_id, site_pub.id, published_on, site_pub.published_at, p, site, gconn, yconn,
+        periods = {p: _period(db, client_id, site_pub.id, site_pub.url, published_on, site_pub.published_at, p, site,
+                              gconn, yconn,
                               pages, today,
                               hide_google, start if p == "start" else None) for p in PERIODS}
     card["periods"] = periods

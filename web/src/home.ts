@@ -234,6 +234,7 @@ const REASON_TEXT: Record<string, { text: string; link?: string; linkText?: stri
   support_hidden: { text: "Числа Google видит только тот, кто ведет сайт" },
   start_unknown: { text: "Дата начала работы еще не назначена" },
   too_early: { text: "Работа только началась, чисел пока нет" },
+  other_site: { text: "Адреса статей не входят в сайт, выбранный в Search Console" },
   start_before_history: { text: "Google хранит историю только за 16 месяцев" },
   not_enabled: { text: "Правка страниц не включена", link: "/edit", linkText: "Включить" },
   not_available: { text: "Для вашего сайта пока недоступно" },

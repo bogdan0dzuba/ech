@@ -349,10 +349,10 @@ fi
 aibots_want=$(sed -n 's/^[[:space:]]*output net udp\/\([0-9.:]*\).*/\1/p' "$src/Caddyfile" | head -n1)
 aibots_file_addr() { sed -n 's/^ListenDatagram=//p' "$1" 2>/dev/null | head -n1; }
 aibots_new=$(aibots_file_addr "$src/systemd/echo-ai-bots.socket")
-[[ -z $aibots_want || $aibots_want == "$aibots_new" ]] || fail "в архиве журнал роботов в Caddyfile идет на $aibots_want, а echo-ai-bots.socket держит ${aibots_new:-ничего}; ничего не изменено"
+[[ -z $aibots_want || $aibots_want == "$aibots_new" ]] || fail "в архиве журнал роботов в Caddyfile идет на $aibots_want, а echo-ai-bots.socket держит ${aibots_new:-ничего}; unit-файлы и Caddyfile не изменены"
 if [[ -f /etc/systemd/system/echo-ai-bots.socket ]]; then
   aibots_old=$(aibots_file_addr /etc/systemd/system/echo-ai-bots.socket)
-  [[ $aibots_old == "$aibots_new" ]] || fail "адрес echo-ai-bots.socket меняется ($aibots_old -> $aibots_new): автоматика адрес не меняет (systemd после daemon-reload перестает его держать); ручной порядок: docs/AI-BOTS.md, раздел 7. Ничего не изменено"
+  [[ $aibots_old == "$aibots_new" ]] || fail "адрес echo-ai-bots.socket меняется ($aibots_old -> $aibots_new): автоматика адрес не меняет (systemd после daemon-reload перестает его держать); ручной порядок: docs/AI-BOTS.md, раздел 7. Unit-файлы и Caddyfile не изменены"
 fi
 # Пробный bind: адрес занят (сокет держит его), иначе он свободен и Caddy писал бы журнал в journald
 aibots_held() { /usr/bin/python3 -I -c 'import errno, socket, sys

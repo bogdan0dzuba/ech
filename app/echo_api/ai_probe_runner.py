@@ -14,8 +14,10 @@ docs/AI-PROBE-PROVIDERS.md). Сети и платных адаптеров не�
 только `NotSent` (запрос не уходил, денег нет) и `Retryable` (отказ поставщика, который адаптер сам пометил повторяемым,
 решение 984); любая другая ошибка, в том числе таймаут и обрыв, закрывает вопрос без повтора: запрос мог быть
 оплачен, второй такой же платный вызов не делается. Имя модели сверяется с бесплатным списком поставщика до первого
-платного вызова (`ai_providers.model_state`): неизвестное имя закрывает замер как `failed` без расходов, список не
-получен: замер остается назначенным до следующего запуска службы.
+платного вызова (`ai_providers.model_state`), один раз на систему за запуск службы: неизвестное имя закрывает замер
+как `failed` без расходов; список не получен: замер остается назначенным до следующего запуска, но не дольше
+`MODEL_WAIT`, затем закрывается как `failed` без расходов. О начале ожидания, о закрытии и о неизвестном имени
+сообщаем нам, по одному оповещению на систему за запуск.
 Лимит кончился посреди замера: вопрос закрывается ответом `limit`, замер получает статус `limit` («не выполнен: лимит»),
 сделанные ответы и строки расходов остаются, в долю упоминаний замер не входит (`ai_probe_store.summary`).
 Перед замером проверяется, что остатков хватает на все вопросы по одной попытке: иначе замер не начинается.
@@ -26,7 +28,7 @@ docs/AI-PROBE-PROVIDERS.md). Сети и платных адаптеров не�
 import logging
 import time
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -51,12 +53,13 @@ from echo_api.ai_providers import (
     quote_kop,
 )
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
-from echo_api.models import AiPanel, AiProbeRun
+from echo_api.models import AiPanel, AiProbeRun, now
 
 log = logging.getLogger("echo_api.ai_probe")
 RETRIES = 2  # повторов вопроса при сбое: попыток не больше трех, каждая оплачивается отдельно
 MAX_ATTEMPTS = RETRIES + 1
 SLOTS = (1, 16)  # два замера в месяц на систему: около 1 и 16 числа
+MODEL_WAIT = timedelta(days=3)  # сколько назначенный замер ждет недоступный список моделей поставщика
 SPREAD_DAYS = 7  # сдвиг по клиентам, чтобы не упираться в пределы частоты систем
 
 
@@ -159,8 +162,11 @@ def _ask(db: Session, run: AiProbeRun, provider: Provider, question: Question, q
 
 
 def execute_run(db: Session, run: AiProbeRun, provider: Provider, *, notify=alerts.send,
-                budget: Budget | None = None) -> str:
-    """Выполнить замер. При отсутствии права на запуск замер остается назначенным.
+                budget: Budget | None = None, state: str | None = None, wait_since: datetime | None = None,
+                moment: datetime | None = None) -> str:
+    """Выполнить замер. При отсутствии права на запуск замер остается назначенным. state: итог сверки имени модели,
+    если вызывающий ее уже сделал (`run_due`, одна на систему); wait_since: с какого времени список моделей недоступен.
+    Замер ждет список `MODEL_WAIT` от wait_since или от своего создания, что позже, затем `model_timeout`.
     `live`-замер и `live`-адаптер отказывают (LiveDisabled) до записи и до запроса."""
     if run.mode != "fake" or getattr(provider, "live", True):
         raise LiveDisabled("платные запросы выключены: платных адаптеров и решения о запуске нет")
@@ -168,8 +174,13 @@ def execute_run(db: Session, run: AiProbeRun, provider: Provider, *, notify=aler
         raise ValueError("адаптер не той системы")
     if not work_access.allows(db, run.client_id, "probe"):
         return "work_unavailable"
-    state = model_state(provider)
+    state = state or model_state(provider)
     if state == "unavailable":
+        if wait_since is not None and (moment or now()) - max(wait_since, run.created_at) >= MODEL_WAIT:
+            st.fail_planned_run(db, run)
+            db.commit()
+            log.warning("ai_probe: %s: список моделей не получен за срок ожидания, замер закрыт", run.system)
+            return "model_timeout"
         log.warning("ai_probe: %s: список моделей не получен, замер ждет следующего запуска", run.system)
         return "model_unavailable"
     if state == "unknown":
@@ -260,8 +271,25 @@ def plan(db: Session, day: date, providers: list[Provider], run_mode: str = "fak
     return made
 
 
+def _silent(_message: str) -> bool:
+    return True
+
+
+def _models(factory, provider: Provider, run_mode: str, moment: datetime, notify) -> tuple[str, datetime | None]:
+    """Сверка имени модели вне транзакции и отметка ожидания недоступного списка. О начале ожидания сообщаем сразу:
+    до закрытия замеров есть `MODEL_WAIT`, чтобы починить доступ."""
+    state = model_state(provider)
+    with factory() as db:
+        since, started = lim.models_wait(db, run_mode, provider.system, provider.kind, state == "unavailable", moment)
+        db.commit()
+    if started:
+        _send(notify, "Echo AI: поставщик нейросети %s не отдает список моделей. Замеры ждут до %d дн., платных запросов нет."
+              % (provider.system, MODEL_WAIT.days))
+    return state, since
+
+
 def run_due(factory, *, mode_value=None, day: date | None = None, notify=alerts.send, registry=REGISTRY,
-            hard_stop: float | None = None, clock=time.monotonic) -> Counter:
+            hard_stop: float | None = None, clock=time.monotonic, moment: datetime | None = None) -> Counter:
     """Один запуск службы: запланировать наступившие замеры и выполнить назначенные, у каждого клиента с пределом
     времени (решение 124). `off`: ничего; `live`: отказ (LiveDisabled) до любой записи и запроса."""
     run_mode = lim.mode(mode_value)
@@ -271,22 +299,26 @@ def run_due(factory, *, mode_value=None, day: date | None = None, notify=alerts.
         return result
     if run_mode == "live":
         raise LiveDisabled("платные запросы выключены: платных адаптеров и решения о запуске нет")
-    today = day or st.moscow_day()
+    today, moment = day or st.moscow_day(), moment or now()
     with factory() as db:
         result["stale_failed"] += st.fail_stale_runs(db)
         result["planned"] += plan(db, today, registry.all(live=False), "fake")
         db.commit()
-        ids = list(db.scalars(select(AiProbeRun.id).where(
+        due = db.execute(select(AiProbeRun.id, AiProbeRun.system, AiProbeRun.kind).where(
             AiProbeRun.status == "planned", AiProbeRun.mode == "fake", AiProbeRun.planned_for <= today)
-            .order_by(AiProbeRun.planned_for, AiProbeRun.id)))
+            .order_by(AiProbeRun.planned_for, AiProbeRun.id)).all()
     budgets: dict = {}
-    for run_id in ids:
+    models: dict = {}  # (система, вид) -> (итог сверки имени модели, с какого времени ждем список)
+    told: set = set()  # (система, вид, повод): одно оповещение за запуск
+    for run_id, system, kind in due:
         if hard_stop is not None and clock() >= hard_stop:
             result["deadline"] += 1
             break
+        provider = registry.get(system, kind)
+        if provider is not None and (system, kind) not in models:
+            models[(system, kind)] = _models(factory, provider, "fake", moment, notify)
         with factory() as db:
             run = db.get(AiProbeRun, run_id)
-            provider = registry.get(run.system, run.kind) if run is not None else None
             if run is None or run.status != "planned" or provider is None:
                 result["skipped"] += 1
                 continue
@@ -298,8 +330,18 @@ def run_due(factory, *, mode_value=None, day: date | None = None, notify=alerts.
             if budget.expired():
                 result["client_timeout"] += 1  # замер остается назначенным: следующий запуск начнет с него
                 continue
+            state, since = models[(system, kind)]
             try:
-                result[execute_run(db, run, provider, notify=notify, budget=budget)] += 1
+                outcome = execute_run(db, run, provider, budget=budget, state=state, wait_since=since, moment=moment,
+                                      notify=notify if (system, kind, "unknown") not in told else _silent)
+                result[outcome] += 1
+                if state == "unknown" and outcome == "failed":
+                    told.add((system, kind, "unknown"))
+                if outcome == "model_timeout" and (system, kind, "timeout") not in told:
+                    told.add((system, kind, "timeout"))
+                    _send(notify, "Echo AI: замеры нейросети %s закрыты без запросов: список моделей поставщика недоступен "
+                                  "с %s. Платных запросов не было. Следующая попытка по расписанию."
+                          % (system, st.moscow_day(since).strftime("%d.%m.%Y")))
             except PanelError as exc:
                 db.rollback()
                 result["skipped" if exc.code == "already_started" else "error"] += 1

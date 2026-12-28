@@ -1,4 +1,4 @@
-import type { AiAnswerFlags, AiBots, AiBotsState, AiRunRow, AiSystemRow, TrafficAi } from "../api/types";
+import type { AiAnswerFlags, AiBots, AiBotsState, AiQuestionRow, AiResults, AiRunRow, AiSystemRow, TrafficAi } from "../api/types";
 import { reasonText } from "./siteHealthModel";
 
 /**
@@ -30,17 +30,53 @@ export function regionText(region: string | null): string {
   return region && /[А-Яа-яЁё]/.test(region) ? region : "";
 }
 
-/** Доля в процентах. null = «вывода нет», а не 0%. */
+/** Доля в процентах. null = «нет данных», а не 0%; причину говорит noteText. */
 export function pct(v: number | null): string {
-  return v === null ? "вывода нет" : `${Math.round(v * 100)}%`;
+  return v === null ? "нет данных" : `${Math.round(v * 100)}%`;
 }
 
 /** Почему у замера нет доли: одной фразой. */
 export function noteText(r: Pick<AiRunRow, "conclusion" | "note" | "general_answered" | "general_total">): string | null {
   if (r.conclusion) return null;
   if (r.note === "limit") return "Замер прерван, данных для вывода нет.";
-  if (r.note === "small_sample") return `Ответов ${r.general_answered} из ${r.general_total}: для вывода нужно не меньше трех четвертей.`;
+  if (r.note === "small_sample") return `Мало ответов для вывода: ${r.general_answered} из ${r.general_total}.`;
   return "Замер не завершен.";
+}
+
+/** Итог одной системы над таблицей: в скольких полных ответах о нише вас назвали и сколько было в прошлый раз. */
+export interface AiHeadline {
+  key: string;
+  title: string;
+  named: number;
+  total: number;
+  /** Прошлый замер с выводом по тем же вопросам; иначе сравнивать нельзя. */
+  was: { named: number; total: number } | null;
+  /** Дата, если это не последний замер системы: последний остался без вывода. */
+  olderDate: string | null;
+}
+
+const counted = (r: AiRunRow) => ({ named: Math.round((r.mention_share ?? 0) * r.general_answered), total: r.general_answered });
+
+/** Правила выборки прежние (решение 141): только замеры с выводом, каждая система отдельно, сравнение внутри одного списка вопросов. */
+export function headlines(systems: AiSystemRow[]): AiHeadline[] {
+  return systems.flatMap((s) => {
+    const good = s.history.filter((r) => r.conclusion && r.mention_share !== null && r.general_answered > 0);
+    const [run] = good;
+    if (!run) return [];
+    const before = good.slice(1).find((r) => r.panel_version === run.panel_version);
+    return [{ key: `${s.system}-${s.kind}`, title: systemTitle(s), ...counted(run), was: before ? counted(before) : null, olderDate: run === s.history[0] ? null : run.measured_on }];
+  });
+}
+
+/** Вопрос, на который ответ есть, но вас не назвала и на ваш сайт не сослалась ни одна система. Нет данных это не «не назвали». */
+export function notNamed(q: Pick<AiQuestionRow, "answers">): boolean {
+  return q.answers.some((a) => a.mentioned === false) && !q.answers.some((a) => a.mentioned === true || a.linked === true);
+}
+
+/** Вопросы о нише без упоминания: сколько из тех, на которые есть ответ. */
+export function missing(r: Pick<AiResults, "questions">): { missed: number; asked: number } {
+  const asked = r.questions.filter((q) => q.kind === "general" && q.answers.some((a) => a.mentioned !== null));
+  return { missed: asked.filter(notNamed).length, asked: asked.length };
 }
 
 /** Значок ответа на вопрос: упоминает, не упоминает, ответ оборван, нет ответа. «Нет ответа» и оборванный ответ без находки не равны «не упоминает». */

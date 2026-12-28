@@ -14,7 +14,7 @@ docs/AI-VISIBILITY.md, 3.7; решение 159 предв.).
 """
 from datetime import date, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import ai_panel_service as svc
@@ -33,9 +33,12 @@ SUMMARY_KEYS = ("planned_for", "status", "panel_version", "conclusion", "mention
 def _runs(db: Session, client_id) -> list[AiProbeRun]:
     """Закрытые live-замеры от старых к новым. После переутверждения панели планировщик создает замеры новой версии
     на те же даты, что у прежней, поэтому на одной дате выше версия панели, затем время окончания, создания и id:
-    порядок не зависит от физического порядка строк (приемка PR 713, С1)."""
+    порядок не зависит от физического порядка строк (приемка PR 713, С1). Замер `failed` без единой строки ответа
+    не начинался (имя модели неизвестно, список моделей недоступен): для клиента замера не было, строки о нем нет."""
+    asked = select(AiProbeAnswer.run_id).where(AiProbeAnswer.run_id == AiProbeRun.id).exists()
     return list(db.scalars(select(AiProbeRun).join(AiPanel, AiPanel.id == AiProbeRun.panel_id).where(
-        AiProbeRun.client_id == client_id, AiProbeRun.mode == "live", AiProbeRun.status.in_(CLOSED))
+        AiProbeRun.client_id == client_id, AiProbeRun.mode == "live", AiProbeRun.status.in_(CLOSED),
+        or_(AiProbeRun.status != "failed", asked))
         .order_by(AiProbeRun.system, AiProbeRun.kind, AiProbeRun.planned_for, AiPanel.version,
                   AiProbeRun.finished_at.asc().nulls_first(), AiProbeRun.created_at, AiProbeRun.id)))
 
@@ -61,12 +64,18 @@ def _next_slot(client_id, last: AiProbeRun | None, today: date) -> str | None:
     return min(dates).isoformat() if dates else None
 
 
-def _latest(db: Session, client_id) -> dict:
-    """Последний закрытый live-замер по (система, вид)."""
+def _latest(db: Session, client_id, panel: AiPanel) -> list[AiProbeRun]:
+    """Последний закрытый live-замер этой панели по каждой паре (система, вид). Замер без единого полного ответа
+    (лимит кончился до первого вопроса) прежний с ответами не заслоняет, как в `ai_insights`."""
+    runs = [r for r in _runs(db, client_id) if r.panel_id == panel.id]
+    full = set(db.scalars(select(AiProbeAnswer.run_id).where(
+        AiProbeAnswer.run_id.in_([r.id for r in runs]), AiProbeAnswer.status == "ok").distinct()))
     out: dict = {}
-    for run in _runs(db, client_id):
-        out[(run.system, run.kind)] = run  # по возрастанию даты: остается последний
-    return out
+    for run in runs:  # по возрастанию даты: остается последний
+        prev = out.get((run.system, run.kind))
+        if prev is None or run.id in full or prev.id not in full:
+            out[(run.system, run.kind)] = run
+    return sorted(out.values(), key=lambda r: (r.system, r.kind))
 
 
 def _mentioned(a: AiProbeAnswer):
@@ -109,7 +118,7 @@ def results(db: Session, client_id) -> dict:
                                "history": history[::-1]})  # новые сверху
     if panel is None:
         return out
-    latest = [r for r in _latest(db, client_id).values() if r.panel_id == panel.id]
+    latest = _latest(db, client_id, panel)
     answers: dict = {}
     if latest:
         for a in db.scalars(select(AiProbeAnswer).where(AiProbeAnswer.run_id.in_([r.id for r in latest]))):
@@ -135,10 +144,8 @@ def answers_of(db: Session, client_id, key: str) -> dict:
     question = next((q for q in svc.questions_of(db, panel.id) if q.question_key == key), None)
     if question is None:
         raise PanelError("question_not_found", 404)
-    latest = sorted((r for r in _latest(db, client_id).values() if r.panel_id == panel.id),
-                    key=lambda r: (r.system, r.kind))
     items = []
-    for run in latest:
+    for run in _latest(db, client_id, panel):
         a = db.get(AiProbeAnswer, (run.id, key))
         if a is None:
             continue

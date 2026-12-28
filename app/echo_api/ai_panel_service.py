@@ -143,13 +143,8 @@ def start_draft(db: Session, client_id, user_id) -> AiPanel:
         for i, q in enumerate(drafts, 1):
             db.add(AiPanelQuestion(panel_id=panel.id, client_id=client_id, question_key=q.key, kind=q.kind, text=q.text,
                                    topic=q.topic, position=i))
-        brands = []
-        if inputs.company:
-            try:
-                aa.alias_core(inputs.company)
-                brands = [inputs.company]
-            except ValueError:
-                pass  # название слишком короткое для поиска: админ задает варианты сам
+        # название слишком короткое для поиска или одна организационная форма: админ задает варианты сам
+        brands = [inputs.company] if ap.usable_brand(inputs.company) else []
         _add_aliases(db, panel, brands, [inputs.domain], competitors)
     db.flush()
     return panel
@@ -351,8 +346,8 @@ def _panel_view(db: Session, panel: AiPanel, admin: bool) -> dict:
                                     for c in a["competitors"]]})
         if panel.status == "draft":
             out["problems"] = problems_of(db, panel)
-        # возможные повторы вопросов: замечание для админа, утверждению не мешает (решение 984)
-        out["warnings"] = ap.near_duplicates([ap.QuestionDraft(q.question_key, q.kind, q.text, q.topic)
+        # возможные повторы вопросов и сомнительное название: замечания для админа, утверждению не мешают (решение 984)
+        out["warnings"] = [{"code": "brand_doubtful", "value": b} for b in a["brands"] if ap.brand_doubtful(b)] + ap.near_duplicates([ap.QuestionDraft(q.question_key, q.kind, q.text, q.topic)
                                               for q in questions_of(db, panel.id)])
     return out
 

@@ -2,7 +2,7 @@
 Сети и платных адаптеров нет: только поддельный адаптер `FakeProvider` и режимы off и fake."""
 import logging
 import threading
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -803,3 +803,83 @@ def test_full_hold_gets_no_new_runs_and_planned_runs_wait(db, ready):
     db.commit()
     counts = rn.run_due(session_factory(), mode_value="fake", day=date(2026, 12, 28), notify=Notes())
     assert counts["done"] >= 1 and counts["service_hold"] == 0
+
+
+# --- недоступный список моделей и неизвестное имя: предел ожидания, одно оповещение (Issue #662, решение 984) -------------
+
+START = datetime(2026, 12, 28, 9, 0, tzinfo=timezone.utc)
+
+
+def due(notes, moment, day=date(2026, 12, 28)):
+    return rn.run_due(session_factory(), mode_value="fake", day=day, notify=notes, moment=moment)
+
+
+def aged(db, moment):
+    db.execute(update(AiProbeRun).values(created_at=moment))
+    db.commit()
+
+
+def test_runs_wait_for_the_model_list_only_for_the_limit_and_then_close_without_spend(db, ready):
+    provider = FakeProvider(price_kop=100, model_ok=OSError("sk-secret список недоступен"))
+    REGISTRY.register(provider)
+    notes = Notes()
+    assert due(notes, START)["model_unavailable"] == 2 and provider.model_checks == 1  # одна сверка на систему за запуск
+    assert len(notes.items) == 1 and "ждут до 3 дн." in notes.items[0] and "sk-secret" not in notes.items[0]
+    aged(db, START)
+    almost = due(notes, START + rn.MODEL_WAIT - timedelta(seconds=1))
+    assert almost["model_unavailable"] == 2 and len(notes.items) == 1  # о том же ожидании второй раз не пишем
+    closed = due(notes, START + rn.MODEL_WAIT)
+    assert closed["model_timeout"] == 2 and closed["model_unavailable"] == 0
+    assert len(notes.items) == 2 and "закрыты без запросов" in notes.items[1] and "28.12.2026" in notes.items[1]
+    db.expire_all()
+    assert set(db.scalars(select(AiProbeRun.status))) == {"failed"}
+    assert provider.calls == [] and db.scalar(select(AiProbeSpend.run_id)) is None
+
+
+def test_a_run_created_during_the_outage_gets_its_own_waiting_time(db, ready):
+    provider = FakeProvider(price_kop=100, model_ok=OSError("x"))
+    REGISTRY.register(provider)
+    due(Notes(), START)
+    later = START + rn.MODEL_WAIT * 5
+    aged(db, later - timedelta(days=1))
+    assert due(Notes(), later)["model_unavailable"] == 2
+
+
+def test_the_model_list_is_back_the_mark_is_cleared_and_the_next_outage_counts_anew(db, ready):
+    provider = FakeProvider(price_kop=100, model_ok=OSError("x"))
+    REGISTRY.register(provider)
+    due(Notes(), START)
+    provider.model_ok = True
+    assert due(Notes(), START + timedelta(days=1))["done"] == 2
+    db.expire_all()
+    assert db.scalar(select(PlatformSetting.key).where(PlatformSetting.key.like(lim.WAIT_PREFIX + "%"))) is None
+    since, started = lim.models_wait(db, "fake", "fake", "search", True, START + timedelta(days=9))
+    assert started and since == START + timedelta(days=9)
+
+
+def test_wait_mark_is_per_mode_and_system_fits_the_key_and_survives_garbage(db, ready):
+    name = "s" * 32
+    assert lim.models_wait(db, "live", name, "search", True, START) == (START, True)
+    assert lim.models_wait(db, "live", name, "search", True, START + timedelta(days=1)) == (START, False)
+    assert lim.models_wait(db, "fake", name, "search", True, START + timedelta(days=1))[1] is True
+    db.get(PlatformSetting, "%slive.%s.search" % (lim.WAIT_PREFIX, name)).value = "мусор"
+    db.flush()
+    db.expire_all()
+    assert lim.models_wait(db, "live", name, "search", True, START + timedelta(days=2)) == (START + timedelta(days=2), True)
+
+
+def test_unknown_model_is_reported_once_per_start(db, ready):
+    provider = FakeProvider(price_kop=100, model_ok=False)
+    REGISTRY.register(provider)
+    notes = Notes()
+    assert due(notes, START)["failed"] == 2
+    assert len(notes.items) == 1 and "имя модели" in notes.items[0] and provider.model_checks == 1
+
+
+def test_waiting_run_without_the_right_to_work_is_not_closed_by_the_limit(db, ready, monkeypatch):
+    boss, cid = ready
+    run = new_run(db, cid)
+    monkeypatch.setattr(rn.work_access, "allows", lambda *a, **k: False)
+    out = rn.execute_run(db, run, FakeProvider(), notify=Notes(), state="unavailable", wait_since=START,
+                         moment=run.created_at + timedelta(days=90))
+    assert out == "work_unavailable" and run.status == "planned"

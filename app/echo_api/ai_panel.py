@@ -244,13 +244,38 @@ def validate(questions, brands, domains, transfer_ack: bool = False) -> list[dic
     return problems
 
 
+def usable_brand(value) -> bool:
+    """Название годится для поиска в ответах: не пустое, не одна организационная форма («ООО»), не короче трех букв
+    («Ли»). Иначе `forbidden_forms` и `ai_answer.brand_variants` поднимают ValueError (Issue #798)."""
+    try:
+        aa.alias_core(value)
+    except ValueError:
+        return False
+    return True
+
+
+_NAME_SIGN = re.compile(r"[«»\"“”„]|[A-Za-z]")
+
+
+def brand_doubtful(value: str) -> bool:
+    """Похоже на описание, а не на название («Монтаж вентиляции для складов»): от трех слов, все после первого со
+    строчной буквы, нет кавычек, латиницы и организационной формы. Точно отличить нельзя («Мир пряжи и вязания»),
+    поэтому это замечание администратору, а не отказ (Issue #800, п. 3)."""
+    if not usable_brand(value) or _NAME_SIGN.search(value) or len(aa.brand_variants(value)) > 1:
+        return False
+    words = aa._WORD.findall(value)
+    return len(words) >= 3 and all(w[:1].islower() for w in words[1:])
+
+
 # --- шаблоны ------------------------------------------------------------------------------------------------------
 
 def generate(inp: PanelInputs, brands=()) -> tuple[list[QuestionDraft], list[str]]:
     """Вопросы панели по шаблонам: 15 `general` (услуги и регионы по кругу) и до 5 `branded`. Услуга или регион, где
     есть название или домен клиента либо персональные данные, пропускаются (замечание в списке заметок). PanelError
-    brief_incomplete: нет ни одной подходящей услуги."""
-    forbidden = forbidden_forms([b for b in (inp.company, *brands) if b], [inp.domain])
+    brief_incomplete: нет ни одной подходящей услуги. Название, непригодное для поиска (`usable_brand`), не используется:
+    вопросы о компании строятся только по домену."""
+    company = inp.company.strip() if inp.company and usable_brand(inp.company) else ""
+    forbidden = forbidden_forms([b for b in (company, *brands) if usable_brand(b)], [inp.domain])
     notes, services, regions = [], [], []
     for item in inp.services:
         if leaks(item, forbidden) or pii_problem(item):
@@ -271,7 +296,6 @@ def generate(inp: PanelInputs, brands=()) -> tuple[list[QuestionDraft], list[str
         where = ' в регионе «%s»' % regions[(j // len(services)) % len(regions)] if regions else ""
         out.append(QuestionDraft("g%02d" % (j + 1), GENERAL, template.format(s=service, w=where), service[:MAX_TOPIC]))
     shown = dn.display_domain(inp.domain)
-    company = inp.company.strip() if inp.company else ""
     if company:
         for j, template in enumerate(BRANDED_TEMPLATES):
             out.append(QuestionDraft("b%02d" % (j + 1), BRANDED, template.format(c=company), None))

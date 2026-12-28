@@ -182,3 +182,31 @@ def test_company_is_brand_only_when_one_short_line(web, db, gw, monkeypatch, com
     r = b.post(admin_url(cid) + "/draft", headers=H)
     assert r.status_code == 201, r.text
     assert (r.json()["draft"]["brands"] == [company]) is brand
+
+
+@pytest.mark.parametrize("company", ["ООО", "Ли", "!!!", "ООО «Ли»"])
+def test_draft_with_an_unusable_one_line_name_is_not_500(web, db, gw, monkeypatch, company):
+    """Одна строка без пригодного для поиска названия: черновик строится, вопрос о компании только по домену (#798)."""
+    cid = setup(web, db)
+    assert web.put("/api/brief", json={"data": {"company": company}}, headers=H).status_code == 200
+    b = sign_boss(gw, monkeypatch)
+    r = b.post(admin_url(cid) + "/draft", headers=H)
+    assert r.status_code == 201, r.text
+    draft = r.json()["draft"]
+    usable = company == "ООО «Ли»"  # пять букв вместе с формой: название принимается, как и раньше
+    assert draft["brands"] == ([company] if usable else [])
+    assert len([q for q in draft["questions"] if q["kind"] == "branded"]) == (5 if usable else 1)
+    assert draft["problems"] == ([] if usable else [{"code": "no_brand"}])  # утвердить нельзя, пока админ не задаст название
+
+
+@pytest.mark.parametrize("company, doubtful", [
+    ("Монтаж вентиляции для складов", True), ("Ромашка", False), ("Детский мир", False), ("Дом быта на Ленина", False),
+    ("ООО Монтаж вентиляции складов", False), ("«Мир пряжи и вязания»", False), ("Студия Art и дизайн", False)])
+def test_a_name_that_looks_like_a_description_is_a_warning_not_a_refusal(web, db, gw, monkeypatch, company, doubtful):
+    cid = setup(web, db)
+    assert web.put("/api/brief", json={"data": {"company": company}}, headers=H).status_code == 200
+    b = sign_boss(gw, monkeypatch)
+    draft = b.post(admin_url(cid) + "/draft", headers=H).json()["draft"]
+    assert draft["brands"] == [company]
+    assert ({"code": "brand_doubtful", "value": company} in draft["warnings"]) is doubtful
+    assert b.post(admin_url(cid) + "/draft/approve", headers=H).status_code == 200

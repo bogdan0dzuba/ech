@@ -29,9 +29,9 @@ B14.16; сумм нет, журнал видит и admin без раздела 
 import os
 from calendar import monthrange
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -48,6 +48,7 @@ LOCK_KEY = (661, 1)  # pg_advisory_xact_lock(int, int): замок резерв�
 PREFIX = "ai_probe.limit."
 LIVE_KEY = "ai_probe.live"
 ALERT_PREFIX = "ai_probe.alert80."
+WAIT_PREFIX = "ai_probe.wait."  # с какого времени поставщик не отдает список моделей
 DECISION = "B14.16"  # ссылка в журнале платформы: решение владельца о бюджете
 PLAIN_LIMITS = ("total_month", "client_month", "day_total")
 LIMIT_WORDS = {"total_month": "общий в месяц", "client_month": "на клиента в месяц",
@@ -265,6 +266,26 @@ def release_alert(db: Session, run_mode: str, day: date) -> None:
         db.delete(row)
 
 
+def models_wait(db: Session, run_mode: str, system: str, kind: str, waiting: bool,
+                moment: datetime) -> tuple[datetime | None, bool]:
+    """Отметка «список моделей не получен» по системе и виду: (с какого времени ждем, отметка поставлена сейчас).
+    Список получен: отметка снимается. Испорченное значение отсчет начинает заново. Изменение до COMMIT вызывающего."""
+    key = "%s%s.%s.%s" % (WAIT_PREFIX, run_mode, system, kind)
+    if not waiting:
+        db.execute(delete(PlatformSetting).where(PlatformSetting.key == key))
+        return None, False
+    row = db.get(PlatformSetting, key)
+    try:
+        since = datetime.fromisoformat(row.value) if row is not None else None
+    except ValueError:
+        since = None
+    if since is not None and since.tzinfo is not None and since <= moment:
+        return since, False
+    stmt = insert(PlatformSetting).values(key=key, value=moment.isoformat(), updated_by=None, updated_at=moment)
+    db.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": stmt.excluded.value}))
+    return moment, True
+
+
 def status(db: Session, day: date | None = None) -> dict:
     """Состояние для админки: режим, флаг live, заданные и действующие лимиты, потрачено, предел владельца. Только
     числа и имена систем."""
@@ -283,4 +304,4 @@ def status(db: Session, day: date | None = None) -> dict:
 
 
 __all__ = ["CLIENT_MONTH_CAP_KOP", "LimitError", "LimitExceeded", "Limits", "check", "claim_alert", "effective",
-           "load", "mode", "precheck", "reserve_attempt", "set_limit", "set_live", "status"]
+           "load", "mode", "models_wait", "precheck", "reserve_attempt", "set_limit", "set_live", "status"]

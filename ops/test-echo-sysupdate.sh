@@ -275,6 +275,13 @@ chk '[[ ! -e /etc/systemd/system/echo-evil.service ]]' "новый unit-файл
 chk '[[ ! -e /etc/systemd/system/echo-evil.socket ]] && a=$(grep -n -m1 -F "systemctl reload caddy.service" "$ST/calls" | cut -d: -f1); b=$(grep -n -F "echo-evil.socket" "$ST/calls" | head -1 | cut -d: -f1); c=$(grep -n -E "systemctl (stop|disable --now) echo-evil.socket" "$ST/calls" | tail -1 | cut -d: -f1); [[ -n $a && -n $b && -n $c ]] && (( a < b && a < c ))' "новый сокет не тронут до возврата Caddyfile, затем выключен и удален (Issue 611)"
 chk 'grep -q "^commit=bbbb" /var/lib/echo-sysupdate/applied' "отметка не продвинута"
 
+echo "== 8а (Issue 738). откат, когда адрес журнала роботов свободен при активном сокете: возврат снимка его занимает"
+bundle sockfree 0 $((NOW-35)) 'before_units "kill $(cat "$ST/holder_echo-ai-bots.socket"); sleep 0.3; exit 9"'
+: > "$ST/calls"
+ctl sysupdate-apply
+chk '[[ $rc != 0 ]] && grep -q "адрес журнала роботов 127.0.0.1:9124 снова занят сокетом" "$ST/out" && grep -q "ОТКАТ выполнен, сервер в прежнем состоянии" "$ST/out"' "откат увидел свободный адрес, перезапустил сокет и сообщил об этом"
+chk 'held 127.0.0.1:9124 && [[ -n "$(first_line "systemctl restart echo-ai-bots.socket")" ]]' "после отката адрес 127.0.0.1:9124 снова занят"
+
 echo "== 9. сайт не отвечает после применения: откат"
 bundle down e $((NOW-30)) 'echo "#SITE_DOWN" >> ops/Caddyfile'
 cf_before=$(sha256sum < /etc/caddy/Caddyfile)
@@ -596,7 +603,7 @@ chk 'a=$(first_line "systemctl restart echo-ai-bots.socket"); b=$(first_line "sy
 cp /etc/caddy/Caddyfile "$S/caddy-before"; cp /etc/systemd/system/echo-ai-bots.socket "$S/sock-before"
 sed -i 's#udp/127.0.0.1:9124#udp/127.0.0.1:9125#' "$sk/ops/Caddyfile"; sed -i 's#^ListenDatagram=.*#ListenDatagram=127.0.0.1:9125#' "$sk/ops/systemd/echo-ai-bots.socket"
 rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
-chk '[[ $rc != 0 ]] && grep -q "автоматика адрес не меняет" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile && cmp -s "$S/sock-before" /etc/systemd/system/echo-ai-bots.socket && held 127.0.0.1:9124' "смена адреса сокета автоматикой: отказ, Caddyfile и сокет прежние, адрес занят"
+chk '[[ $rc != 0 ]] && grep -q "автоматика адрес не меняет" "$ST/out" && grep -q "Unit-файлы и Caddyfile не изменены" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile && cmp -s "$S/sock-before" /etc/systemd/system/echo-ai-bots.socket && held 127.0.0.1:9124' "смена адреса сокета автоматикой: отказ, Caddyfile и сокет прежние, адрес занят"
 # адрес только в Caddyfile: архив несогласован, отказ
 sed -i 's#^ListenDatagram=.*#ListenDatagram=127.0.0.1:9124#' "$sk/ops/systemd/echo-ai-bots.socket"
 rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?

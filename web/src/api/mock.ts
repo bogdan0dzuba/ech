@@ -1408,8 +1408,8 @@ function aiBotsDemo(scenario: MockScenario): AiBots {
     flushed_at: "2026-12-16T20:00:00+00:00",
     classes: [
       { class: "search", label: "Поисковые системы", hits: 120, confirmed: 96 },
-      { class: "ai_training", label: "Обучение нейросетей", hits: 41, confirmed: 30 },
-      { class: "ai_search", label: "Индекс ИИ-поиска", hits: 18, confirmed: 18 },
+      { class: "ai_training", label: "Собирают тексты для обучения нейросетей", hits: 41, confirmed: 30 },
+      { class: "ai_search", label: "Собирают страницы для ответов нейросетей", hits: 18, confirmed: 18 },
       { class: "ai_user", label: "Нейросеть открыла страницу по вопросу человека", hits: 3, confirmed: 3 },
     ],
     families: [

@@ -2,6 +2,8 @@
 """Какие посты для соцсетей написать: задания автору (docs/SOCIAL-POSTS.md, docs/CONTENT-QUEUE-RUN.md, действие posts).
 
     python3 -E -s <ech>/scripts/social_posts.py open --dir <content/slug> [--today ГГГГ-ММ-ДД]
+    python3 -E -s <ech>/scripts/social_posts.py covers --dir <content/slug>          предметы обложек, давно не бывшие первыми
+    python3 -E -s <ech>/scripts/social_posts.py cover --dir <content/slug> --post <файл поста> --out <файл.png>
 
 Печатает JSON: на каждую пару «статья и сеть» файл статьи, файл поста, назначенный формат, запасные и длину. Берутся вышедшие в
 main статьи клиента с датой от завтрашнего дня на AHEAD дней вперед, у которых поста этой сети еще нет, и только сети из
@@ -93,6 +95,25 @@ def open_tasks(cdir: Path, today: dt.date, ahead: int = AHEAD) -> list:
     return out
 
 
+def cover_choice(cdir: Path) -> dict:
+    """{предмет: что нарисовано и для каких тем}: сначала те, которых на обложках клиента не было дольше всего."""
+    seen = ca.cover_scenes(ca.load_client(cdir, []))
+    last = {scene: i for i, scene in enumerate(seen, 1)}
+    known = ca.covers_module().scenes()
+    return {scene: known[scene] for scene in sorted(known, key=lambda s: last.get(s, 0))}
+
+
+def draw_cover(cdir: Path, post: Path) -> bytes:
+    """Обложка поста точно такой, какой ее нарисует сервер: посмотреть глазами до слияния."""
+    client, covers = ca.load_client(cdir, []), ca.covers_module()
+    doc = next((v for v in client.variants if v.path.resolve() == post.resolve()), None)
+    art = next((a for a in client.articles if doc and a.path == doc.path.parent.parent / (doc.meta.get("article", "") + ".md")), None)
+    cover = covers.read(doc.meta) if doc and art else None
+    if cover is None:
+        raise ValueError("нет такого поста, его статьи или обложки")
+    return covers.render(cover, ca.article_slug(art))
+
+
 def due(cdir: Path, today: dt.date) -> bool:
     """Пора ли писать: статья без поста выходит в ближайшие SOON дней."""
     return bool(open_tasks(cdir, today, SOON))
@@ -100,14 +121,27 @@ def due(cdir: Path, today: dt.date) -> bool:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=["open"])
+    ap.add_argument("command", choices=["open", "covers", "cover"])
     ap.add_argument("--dir", required=True, type=Path, help="папка клиента content/<slug>")
     ap.add_argument("--today", type=dt.date.fromisoformat, default=None, help="день отсчета, по умолчанию сегодня по Москве")
+    ap.add_argument("--post", type=Path, help="cover: файл поста")
+    ap.add_argument("--out", type=Path, help="cover: куда записать PNG")
     args = ap.parse_args(argv)
     if args.dir.is_symlink() or not args.dir.is_dir():
         print("нет папки клиента", file=sys.stderr)
         return 2
-    print(json.dumps(open_tasks(args.dir, args.today or moscow_today()), ensure_ascii=False, indent=1))
+    if args.command == "cover":
+        if not args.post or not args.out:
+            print("cover: нужны --post и --out", file=sys.stderr)
+            return 2
+        try:
+            args.out.write_bytes(draw_cover(args.dir, args.post))
+        except (OSError, ValueError) as e:
+            print(e, file=sys.stderr)
+            return 2
+        return 0
+    result = cover_choice(args.dir) if args.command == "covers" else open_tasks(args.dir, args.today or moscow_today())
+    print(json.dumps(result, ensure_ascii=False, indent=1))
     return 0
 
 

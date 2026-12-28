@@ -770,6 +770,8 @@ export interface Announcement {
   channel: string;
   state: "planned" | "declined" | "no_text" | "publishing" | "published" | "failed" | "unknown";
   body: string | null;
+  /** Слова на картинке поста. null: своей картинки у поста нет. Нет поля: прежний сервер. */
+  cover?: string | null;
   url: string | null;
   /** Анонс ждет, пока владелец починит подключение канала. */
   waits_channel: boolean;

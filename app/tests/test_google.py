@@ -1714,6 +1714,7 @@ def test_google_reconnect_resets_health_marks(genv, web, db, gw, ggw, gcheck):
 def test_main_exit_code_counts_google_failures(monkeypatch):
     from collections import Counter
 
+    monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(google_error=1))
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
     monkeypatch.setattr("echo_api.google_metrics.run", lambda *a, **k: Counter())  # сбор чисел Google (#335) отдельно

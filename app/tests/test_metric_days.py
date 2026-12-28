@@ -475,6 +475,7 @@ def test_search_history_whole_is_one_rule():
 
 def test_token_health_runs_day_job_last_and_reports_only_our_failures(monkeypatch):
     from echo_api import article_results, google_metrics, metrika_collect, token_health, webmaster_collect
+    monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     order = []

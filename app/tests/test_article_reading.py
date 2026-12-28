@@ -702,6 +702,7 @@ def test_run_counts_clients_and_failed_rules(db, gw, fr):
 
 def test_token_health_runs_reading_last_and_alerts_only_on_our_failure(monkeypatch):
     from echo_api import article_results, google_metrics, metric_days, metrika_collect, token_health, webmaster_collect
+    monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
     monkeypatch.setattr(token_health, "run", lambda *a, **k: Counter(ok=1))
     order = []

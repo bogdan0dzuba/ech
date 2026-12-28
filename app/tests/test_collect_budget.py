@@ -2,9 +2,10 @@
 
 Время подменено: часы теста (Clock) двигают подмены сайта и Яндекса, настоящих пауз и вызовов нет. Метрика и Google
 проверяются в test_metrika_collect.py и test_google_metrics.py, запуск и оповещения в test_yandex_numbers_daily.py."""
-import types
+import re
 from collections import Counter
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -356,9 +357,12 @@ def test_budget_constants_fit_the_service_timeout():
     """Худший конец службы: HARD_STOP плюс один вызов (до 25 с) плюс оповещения укладывается в TimeoutStartSec."""
     from echo_api import token_health
 
-    unit = types.SimpleNamespace(timeout=30 * 60)
+    unit = (Path(__file__).parents[2] / "ops/systemd/echo-token-health.service").read_text()
+    hours, minutes = re.search(r"^TimeoutStartSec=(\d+)h (\d+)min$", unit, re.M).groups()
+    timeout = int(hours) * 3600 + int(minutes) * 60
     assert token_health.METRICS_DEADLINE < token_health.HARD_STOP
-    assert token_health.HARD_STOP + 25 + 120 <= unit.timeout  # запас на оповещения и выход: две минуты
+    assert token_health.HARD_STOP + 25 + 12 * 70 <= timeout  # последний вызов и по оповещению до 70 с на сборщик
+    assert timeout < 20 * 3600  # следующий суточный запуск начинается свободным
 
 
 def test_histories_are_skipped_when_client_time_is_out_and_source_is_finished(web, db, gw, clock):

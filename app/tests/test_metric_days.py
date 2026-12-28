@@ -473,7 +473,7 @@ def test_search_history_whole_is_one_rule():
     assert not md.search_history_whole({**full, "AVG_SHOW_POSITION": {}})
 
 
-def test_token_health_runs_day_job_last_and_reports_only_our_failures(monkeypatch):
+def test_token_health_runs_day_job_and_reports_only_our_failures(monkeypatch):
     from echo_api import article_results, google_metrics, metrika_collect, token_health, webmaster_collect
     monkeypatch.setattr("echo_api.threads_access.daily", lambda *a, **k: Counter())  # профили Threads (#1133)
     monkeypatch.setattr("echo_api.database.session_factory", lambda: None)
@@ -492,7 +492,8 @@ def test_token_health_runs_day_job_last_and_reports_only_our_failures(monkeypatc
     monkeypatch.setattr(md, "run", lambda *a, **k: order.append("d") or Counter(ok=3, error_rate_limited=1))
     sent = []
     monkeypatch.setattr(token_health.alerts, "send", lambda m: sent.append(m) or True)
-    assert token_health.main() == 0 and order[-1] == "d" and sent == []  # лимит сервиса не сбой: завтра заново
+    assert token_health.main() == 0 and sorted(order) == list("adgmw")
+    assert sent == []  # лимит сервиса не сбой: завтра заново
     monkeypatch.setattr(md, "run", lambda *a, **k: Counter(client_failed=1))
     assert token_health.main() == 1 and len(sent) == 1
 

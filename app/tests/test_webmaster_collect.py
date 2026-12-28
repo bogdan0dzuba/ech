@@ -668,6 +668,27 @@ def test_answer_without_the_flag_is_no_data(web, db, gw):
     counts = collect(gw, api)
     assert counts["rights_unknown"] == 1 and api.names() == ["host_verified"]
     assert site_row(db, cid).wm_state is None
+    assert metric(db, cid, "indexing").error == "bad_response"  # попытка записана: завтра клиент не первый
+
+
+@pytest.mark.parametrize("answer", [False, None, "unavailable", "forbidden", "rate_limited", "token_rejected", "token"])
+def test_client_without_rights_is_not_first_every_day(web, db, gw, monkeypatch, answer):
+    """Issue #633 (A8-05): чем бы ни кончилась проверка прав, попытка записана, и клиент встает в конец очереди."""
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    api = FakeWm()
+    if isinstance(answer, str):
+        api.fail["host_verified"] = ApiError(answer)
+    else:
+        api.verified = answer
+    if answer == "token":  # сервис токенов Яндекса не ответил
+        def refused(*args, **kwargs):
+            raise conn_svc.TemporaryError("сеть")
+
+        monkeypatch.setattr(wc.conns, "access", refused)
+    collect(gw, api)
+    row = metric(db, cid, "indexing")
+    assert row.status == "error" and row.data is None and site_row(db, cid).wm_state is None
+    assert now() - row.attempted_at < timedelta(minutes=5)
 
 
 def test_rights_read_failure_skips_client_without_failing_the_run(web, db, gw):

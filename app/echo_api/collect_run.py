@@ -2,6 +2,7 @@
 
 Новый сборщик берет их отсюда, а не заводит свою копию. Предел времени одного клиента: collect_budget.
 """
+import math
 import time
 from collections import Counter
 from contextlib import contextmanager
@@ -25,6 +26,21 @@ def run_lock(factory, key: int):
             if got:
                 lock.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
                 lock.commit()
+
+
+def day_turn(ids: list, day: int) -> list:
+    """Очередь дня для сборщика, который не хранит время своей попытки. day: порядковый номер дня.
+
+    Начало сдвигается на 0,618 длины списка: если срока хватает только на часть клиентов, за соседние дни эта часть
+    ложится на разные места списка, и до каждого доходит за считаные дни. Сдвиг на одного оставлял бы хвост без сбора
+    на месяцы. Шаг взаимно прост с длиной, поэтому первым по разу бывает каждый."""
+    if not ids:
+        return []
+    step = round(len(ids) * 0.618) or 1
+    while math.gcd(step, len(ids)) != 1:
+        step += 1
+    start = day * step % len(ids)
+    return ids[start:] + ids[:start]
 
 
 def each_client(ids: list, stop_at: float, counts: Counter, collect, log, failed: str, no_key: str | None = None,

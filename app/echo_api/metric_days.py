@@ -59,7 +59,7 @@ from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
-from echo_api.collect_run import client_token, each_client
+from echo_api.collect_run import client_token, day_turn, each_client
 from echo_api.models import Connection, ServicePackage, Site, SiteMetricHistory, WmSync, now
 
 log = logging.getLogger("echo_api.metric_days")
@@ -817,11 +817,12 @@ def _fetch(factory, client_id, source, subject, first, last, yandex, google, tok
 
 
 def due_clients(factory) -> list:
-    """Клиенты с активным подключением Яндекса или Google."""
+    """Клиенты с активным подключением Яндекса или Google, очередь дня (collect_run.day_turn)."""
     with factory() as db:
-        return list(dict.fromkeys(db.scalars(
+        ids = list(dict.fromkeys(db.scalars(
             select(Connection.client_id).where(Connection.status == "active")
             .order_by(Connection.created_at, Connection.client_id))))
+    return day_turn(ids, _today().toordinal())
 
 
 def run(factory, yandex=None, google=None, deadline: float | None = None, hard_stop: float | None = None) -> Counter:

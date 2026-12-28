@@ -1,5 +1,6 @@
 """Сборщик скорости PageSpeed Insights (Issue #38): разбор ответа, пороги важности аудитов Lighthouse, ошибки, пауза,
 изоляция клиентов, блокировка. Сеть не используется: ответ PSI подменен имитацией."""
+import functools
 import json
 import threading
 import time
@@ -549,10 +550,18 @@ def test_slow_speed_does_not_hold_the_numbers(monkeypatch):
         return True
 
     monkeypatch.setattr(token_health, "_collect_speed", speed)
-    for name in ("_collect_google_numbers", "_collect_yandex", "_collect_days", "_collect_contribution",
-                 "_collect_fresh", "_collect_reading", "_collect_posts"):
-        monkeypatch.setattr(token_health, name, lambda *args, name=name: order.append(name) or False)
-    monkeypatch.setattr(token_health, "_collect_pages", lambda *args: others.set())
+    names = ("_collect_google_site_numbers", "_collect_article_results", "_collect_yandex", "_collect_days",
+             "_collect_contribution", "_collect_fresh", "_collect_reading", "_collect_posts", "_collect_pages")
+
+    def step(*args, name):
+        order.append(name)
+        if set(order) == set(names):
+            others.set()
+        return False
+
+    for name in names:
+        monkeypatch.setattr(token_health, name, functools.partial(step, name=name))
+    monkeypatch.setattr(token_health, "_search_problems", lambda *args: False)
     assert token_health._collect_numbers(None, 0.0, Counter()) is True
     assert order[-1] == "speed" and "_collect_reading" in order
 
@@ -914,8 +923,6 @@ def test_index_non_page_skipped_for_own_client(db):
 
 def test_call_timeout_keeps_worst_service_end_of_other_collectors():
     """Вызов, начатый в последний разрешенный момент (hard_stop - CALL_OVERRUN), кончается не позже hard_stop + 25 с,
-    как у других сборщиков, и раньше TimeoutStartSec службы (30 минут): поднятый CALL_TIMEOUT (Issue #38) срок службы
-    не сдвигает."""
+    как у других сборщиков (срок службы против TimeoutStartSec: tests/test_collect_budget.py)."""
     assert pc.CALL_TIMEOUT >= 120
     assert token_health.HARD_STOP - pc.CALL_OVERRUN + pc.CALL_TIMEOUT == token_health.HARD_STOP + 25
-    assert token_health.HARD_STOP + 25 < 30 * 60

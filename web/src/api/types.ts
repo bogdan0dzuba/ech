@@ -5090,7 +5090,7 @@ export interface Api {
   createClientInvite(input: ClientInviteInput): Promise<ClientInvite>;
   resendClientInvite(inviteId: string): Promise<ClientInvite>;
   cancelClientInvite(inviteId: string): Promise<void>;
-  /** POST /api/admin/admins/{user_id}/totp/reset: сбросить приложение админа, его сессии закрываются (свежий код). */
+  /** POST /api/admin/admins/{user_id}/totp/reset: сбросить приложение админа, его сессии закрываются. */
   resetAdminTotp(userId: string): Promise<AdminUser>;
   /** GET /api/account/totp (только админ). */
   totpState(): Promise<TotpState>;

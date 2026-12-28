@@ -783,6 +783,8 @@ describe("отказ по повторному входу (решение 112)",
     await userEvent.click(screen.getByRole("button", { name: "Сбросить приложение для кодов у «anna.sidorova»" }));
     await userEvent.click(screen.getByRole("button", { name: "Да, сбросить" }));
     await waitFor(() => expect(api.resetAdminTotp).toHaveBeenCalled());
+    await waitFor(() => expect(row.queryByRole("alert")).toBeNull()); // отказ сброса показан: прежний текст у прав снят
+    await waitFor(() => expect(screen.getAllByText(/сервер просит подтвердить вход/)).toHaveLength(2)); // регистрация и сброс
     expect(document.body.textContent).not.toMatch(/10 минут/);
   });
 

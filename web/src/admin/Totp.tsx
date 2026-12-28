@@ -11,6 +11,7 @@ import {
   DISABLE_HINT,
   LOST_HINT,
   OFF_REAUTH,
+  OWN_REAUTH_HINT,
   OFF_TEXT,
   RECOVERY_HINT,
   RECOVERY_TITLE,
@@ -93,8 +94,8 @@ export function ActionError({ error, onReauthDone }: { error: string | null; onR
   return <Banner kind="crit">{error}</Banner>;
 }
 
-/** Плашка «подтвердите кодом» вместо «Войти заново»: ввод кода открывает окно изменений на 10 минут. У админа без
- * приложения (admin_mfa off) кода нет: окно изменений открывает новый вход. */
+/** Плашка «подтвердите кодом» вместо «Войти заново»: после верного кода действие повторяют. У админа без
+ * приложения (admin_mfa off) кода нет: вход подтверждает новый вход. */
 export function TotpReauth({ onDone, text = REAUTH_TEXT, hint = REAUTH_HINT, offText = OFF_REAUTH }: { onDone: () => void; text?: string; hint?: string; offText?: string }) {
   const api = useApi();
   const session = useSessionOptional();
@@ -115,7 +116,7 @@ export function TotpReauth({ onDone, text = REAUTH_TEXT, hint = REAUTH_HINT, off
   );
 }
 
-/** Новый вход (Яндекс ID): открывает окно изменений и первое подключение приложения на 10 минут. */
+/** Новый вход (Яндекс ID): подтверждает вход; первое подключение приложения доступно 10 минут после него. */
 function ReloginBanner({ text }: { text: string }) {
   const api = useApi();
   const [error, setError] = useState<string | null>(null);
@@ -374,7 +375,7 @@ export function Security() {
     <div className="stack-lg">
       {head}
       {state.blocked && <Banner kind="crit">{BLOCKED_TEXT}</Banner>}
-      {!fresh && !state.blocked && <TotpReauth onDone={() => void load()} text="Чтобы менять защиту входа, подтвердите вход кодом." />}
+      {!fresh && !state.blocked && <TotpReauth onDone={() => void load()} text="Чтобы менять защиту входа, подтвердите вход кодом." hint={OWN_REAUTH_HINT} />}
       <section className="card stack" aria-labelledby="sec-h">
         <h2 id="sec-h">Приложение с кодами</h2>
         <p>

@@ -1968,6 +1968,7 @@ def test_disconnect_of_a_duplicate_under_another_login(genv, web, db, gw, ggw, c
     """Тот же сайт под другим входом: разрешение оставляем, только если Google уже отдавал данные сайта этому проекту.
     Иначе по ответу можно было бы узнать, что чужой сайт у нас есть: адрес сайта и выбор человек пишет сам."""
     from echo_api.models import SiteMetric
+    from echo_api.site_health import norm_subject
 
     first, second, foreign = _two_projects_and_a_stranger(genv, web, db, gw, ggw)
     _set(db, Connection, second, status="revoked")
@@ -1981,7 +1982,7 @@ def test_disconnect_of_a_duplicate_under_another_login(genv, web, db, gw, ggw, c
     if case == "other_subject":
         db.execute(update(SiteMetric).where(*search).values(subject="sc-domain:mine.example"))
     if case == "part":  # свой раздел на общем хосте подтвердит любой
-        db.execute(update(SiteMetric).where(*search).values(subject="https://example.ru/me/"))
+        db.execute(update(SiteMetric).where(*search).values(subject=norm_subject("https://example.ru/me/")))
         _set(db, Site, first, gsc_site_url="https://example.ru/me/")
     db.commit()
     if case == "not_chosen":
@@ -1994,6 +1995,29 @@ def test_disconnect_of_a_duplicate_under_another_login(genv, web, db, gw, ggw, c
     assert r.json() == ({"google_revoked": False, "google_shared": True} if shared else {"google_revoked": True})
     assert ggw.revoked == ([] if shared else [G_REFRESH])
     assert _google_state(db, first)["tokens"] is False
+
+
+@pytest.mark.parametrize("case", ["their_member", "our_member", "yandex_by_other", "old_row_off"])
+def test_other_people_of_a_project_do_not_count(genv, web, db, gw, ggw, case):
+    """Участник не держит чужое подключение; Яндекс и отключенный Google другого человека о доступе не говорят."""
+    first, second, foreign = _two_projects_and_a_stranger(genv, web, db, gw, ggw)
+    _set(db, Connection, second, status="revoked")
+    _set(db, Site, foreign, url="https://foreign.example")
+    mine, petr = (db.scalar(select(Connection.created_by).where(
+        Connection.client_id == uuid.UUID(cid), Connection.provider == "google")) for cid in (first, foreign))
+    if case in ("their_member", "our_member"):
+        db.add(Membership(client_id=uuid.UUID(foreign if case == "their_member" else first), role="member",
+                          user_id=mine if case == "their_member" else petr))
+    if case == "yandex_by_other":
+        db.execute(update(Connection).where(Connection.client_id == uuid.UUID(first), Connection.provider == "yandex")
+                   .values(created_by=petr))
+    if case == "old_row_off":
+        db.execute(update(Connection).where(Connection.client_id == uuid.UUID(first), Connection.provider == "google")
+                   .values(created_by=petr, status="revoked"))
+    db.commit()
+    assert db.scalar(select(func.count()).where(Connection.created_by == petr)) >= 1
+    r = web.delete("/api/connections/google", headers=_at(first))
+    assert r.json() == {"google_revoked": case != "old_row_off"}
 
 
 def test_empty_consent_for_a_second_site_does_not_cut_the_first(genv, web, db, gw):

@@ -1001,3 +1001,57 @@ def test_version_changes_with_every_setting(field, value):
     old = b.version(blog)
     setattr(blog, field, value)
     assert b.version(blog) != old
+
+
+# ---- смена имени или сайта при вышедших статьях (Issue #638, A12-07) ----
+
+
+@pytest.fixture
+def running(web, db, dns):
+    """Работающий блог blog.example.ru с одной вышедшей статьей."""
+    from test_publisher import new_article, pub
+
+    from echo_api.publishing.channels import blog_target
+
+    ready(web)
+    assert put(web).status_code == 200
+    blog = row(db)
+    blog.verified_at = now()
+    db.execute(text("UPDATE client SET slug = 'example' WHERE id = :c"), {"c": blog.client_id})
+    db.commit()
+    p = pub(db, new_article(db, blog.client_id))
+    p.status, p.mode, p.target = "published", "auto", blog_target(HOST)
+    db.commit()
+    assert set(b.export(db, "example")[0]["approved"]) == {"kak-vybrat"}
+    return web
+
+
+def site(web, url):
+    return web.put("/api/site", json={"url": url, "engine": "tilda"}, headers=H)
+
+
+def test_blog_with_pages_is_not_dropped_by_new_name_or_site(running, db):
+    web = running
+    for r in (put(web, "journal"), site(web, "drugoj.ru")):
+        assert (r.status_code, r.json()) == (409, {"error": "blog_has_pages"})
+    db.expire_all()
+    assert row(db).host == HOST and row(db).verified_at is not None
+    assert db.scalar(select(Site.url)) == "https://example.ru"
+    assert put(web, description="Новое описание").status_code == 200  # то же имя: остальные настройки меняются
+    assert site(web, "https://www.example.ru/").status_code == 200  # тот же домен: блог подходит
+    assert web.delete("/api/blog", headers=H).status_code == 200  # явное выключение: человек решил сам
+    r = site(web, "drugoj.ru")
+    assert r.status_code == 200, r.text
+    log = db.scalars(select(AuditLog).where(AuditLog.action == "site.moved")).all()
+    assert len(log) == 1 and log[0].detail == {} and log[0].object_id == str(db.scalar(select(Site.id)))
+
+
+def test_blog_without_pages_or_ownership_changes_freely(running, db):
+    web = running
+    db.execute(text("UPDATE publication SET status = 'pending'"))
+    db.commit()
+    assert put(web, "journal").status_code == 200  # ничего не вышло
+    db.execute(text("UPDATE publication SET status = 'published', target = 'blog:journal.example.ru'"))
+    db.commit()
+    assert row(db).verified_at is None  # новое имя владение теряет: блог не стоит
+    assert put(web, "blog").status_code == 200 and site(web, "drugoj.ru").status_code == 200

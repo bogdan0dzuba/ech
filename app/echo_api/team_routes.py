@@ -183,7 +183,10 @@ def add_admin(body: LoginIn, response: Response, tasks: BackgroundTasks, admin: 
         user.platform_role = "admin"
         access.drop_invites(db, user, admin.user)
         access.set_sections(db, user, access.ADMIN_DEFAULT, admin.user)
-        access.audit(db, admin.user, "admin.grant", user.id, sections=sorted(access.ADMIN_DEFAULT))
+        # сеанс, открытый до выдачи роли (чужое устройство, старая вкладка), админским не становится (Issue #629, A1-03)
+        ended = svc.end_user_sessions(db, user.id)
+        access.audit(db, admin.user, "admin.grant", user.id, sections=sorted(access.ADMIN_DEFAULT),
+                     sessions_ended=ended)
         db.commit()
         stale = _old_login(admin)
         tasks.add_task(alerts.send, alerts.ADMIN_GRANTED_TEXT % _yes_no(stale))

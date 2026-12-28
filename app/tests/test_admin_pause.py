@@ -39,7 +39,7 @@ def test_admin_pause_blocks_client_resume_and_admin_resumes(web, db, gw, monkeyp
     assert petr.get("/api/publishing").json()["paused"] is None
     db.expire_all()
     assert db.scalars(select(AuditLog.action).where(AuditLog.client_id == cid).order_by(AuditLog.id)).all() == [
-        "publishing_paused", "publishing_resumed"]
+        "support.view", "publishing_paused", "publishing_resumed"]  # первым след сотрудника (Issue #629)
     plat = db.execute(select(PlatformAuditLog.action, PlatformAuditLog.detail)
                       .where(PlatformAuditLog.action.like("client.%")).order_by(PlatformAuditLog.id)).all()
     assert [a for a, _ in plat] == ["client.pause", "client.resume"] and "Проверка" not in str(plat)
@@ -73,6 +73,7 @@ def test_roles_and_closed_section(web, db, gw, monkeypatch):
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     ok = olga.post(url(cid, "pause"), json={"reason": "x"}, headers=H)
     assert ok.status_code == 200  # «Клиенты» открыт по умолчанию
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))

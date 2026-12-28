@@ -289,6 +289,7 @@ def test_admin_access_matrix(boss, petr, anna, gw, db):
             assert (r.status_code, r.json()) == (403, {"error": "admin_only"})
     olga = person(gw, "3003", "olga", "code-2")
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)  # раздел «Клиенты» открыт по умолчанию
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     assert listing(olga).status_code == 200  # видеть заявки может admin с разделом clients
     for act in ("approve", "decline"):
         r = olga.post(f"{base}/{act}", json={"note": "причина"}, headers=H)
@@ -543,6 +544,7 @@ def test_reopen_needs_super_admin(boss, petr, anna, gw, db):
     assert petr.post(url, headers=H).json() == {"error": "admin_only"}  # владелец клиента вернуть заявку не может
     olga = person(gw, "3003", "olga", "code-2")
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     assert olga.post(url, headers=H).json() == {"error": "super_admin_only"}
     assert hold_of(db, cid(petr)) == "deletion_approved"
 

@@ -143,7 +143,8 @@ VIEW_EVERY = timedelta(hours=24)
 
 
 def note_view(db: Session, user: AppUser, client: Client) -> None:
-    """Просмотр кабинета сотрудником виден в журнале клиента: одна запись на человека в сутки."""
+    """Просмотр данных клиента сотрудником (кабинет или карточка в админке) виден в журнале клиента: одна запись на
+    человека в сутки."""
     at = now()
     noted = select(AuditLog.id).where(
         AuditLog.client_id == client.id, AuditLog.actor_user_id == user.id, AuditLog.action == "support.view",
@@ -156,6 +157,25 @@ def note_view(db: Session, user: AppUser, client: Client) -> None:
         db.add(AuditLog(client_id=client.id, actor_user_id=user.id, actor_role="admin", action="support.view",
                         object_id=str(client.id), detail={"team": True}, created_at=at))
     db.commit()
+
+
+# Маршруты админки с данными одного клиента: его id стоит в пути. Финансы сюда не входят: это учет компании.
+CLIENT_DATA = ("/api/admin/clients/{client_id}/", "/api/admin/publications/{client_id}/")
+
+
+def note_admin(db: Session, user: AppUser, route: str, raw_id) -> None:
+    """Сотрудник открыл данные клиента в админке (Issue #629, A1-01): след тот же, что у кабинета. Вызывают проверки
+    прав админки, поэтому новый маршрут получает его сам. Свой проект и внутренний проект компании не просмотр."""
+    if not route.startswith(CLIENT_DATA):
+        return
+    cid = projects.parse_id(raw_id)
+    if cid is None:
+        return
+    client = db.scalar(select(Client).where(
+        Client.id == cid, Client.internal.is_(False), Client.status.is_distinct_from("deleted"),
+        ~select(Membership.user_id).where(Membership.client_id == cid, Membership.user_id == user.id).exists()))
+    if client is not None:
+        note_view(db, user, client)
 
 
 def view(client: Client, url: str):

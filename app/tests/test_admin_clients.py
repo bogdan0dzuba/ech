@@ -31,6 +31,7 @@ def test_requires_admin_and_open_section(web, db, gw, monkeypatch):
     sign_in(olga, "code-2")
     assert olga.get("/api/admin/clients").json() == {"error": "admin_only"}
     b.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     r = olga.get("/api/admin/clients")  # «Клиенты» открыт админу по умолчанию
     assert r.status_code == 200
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))

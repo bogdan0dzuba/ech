@@ -1461,7 +1461,7 @@ export const scenarios = {
     // права существующему пользователю
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("Existing.User@yandex.ru");
     await page.getByRole("button", { name: "Добавить админа" }).click();
-    await page.getByText("Права выданы, действуют сразу.").waitFor();
+    await page.getByText("Права выданы. Человеку нужно войти заново: прежние входы закрыты.").waitFor();
     check(await page.getByRole("group", { name: "Доступы: existing.user" }).isVisible(), "у нового человека сразу открыты права");
     await page.getByRole("button", { name: "＋ Добавить администратора" }).click();
     // приглашение

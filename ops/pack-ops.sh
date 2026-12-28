@@ -10,6 +10,7 @@ files=(ops/bootstrap.sh ops/deploy-switch ops/Caddyfile ops/sudoers-echo-deploy 
   ops/echo-sysupdate ops/sysupdate_verify.py ops/sysupdate-policy
   ops/systemd/echo-notify.service ops/systemd/echo-notify.timer ops/systemd/echo-token-health.service ops/systemd/echo-token-health.timer
   ops/systemd/echo-audit-retention.service ops/systemd/echo-audit-retention.timer
+  ops/systemd/echo-ai-probe.service ops/systemd/echo-ai-probe.timer
   ops/systemd/echo-publisher.service ops/systemd/echo-publisher.timer ops/systemd/echo-ai-bots.service ops/systemd/echo-ai-bots.socket
   ops/echo-watch ops/systemd/echo-watch.service ops/systemd/echo-watch.timer
   ops/echo-upkeep ops/systemd/echo-upkeep.service ops/systemd/echo-upkeep.timer)

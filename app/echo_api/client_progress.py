@@ -190,7 +190,7 @@ def _publish_channel(has_site: bool, publish: dict | None) -> dict:
         "publish_team_pending": "Доступ клиент дал, подключение публикации за командой Echo AI.",
         "format_pending": "Доступ к репозиторию клиент дал. Подтвердите формат статьи: карточка клиента, "
                           "«Техническое», «Формат статьи».",
-        "publish_error": "Доступ к сайту для публикации перестал работать: клиенту нужно обновить доступ.",
+        "publish_error": "«Подключение блога» перестало работать: клиенту нужно обновить доступ.",
     }.get("format_pending" if nxt.get("reason") == "format_pending" else nxt["code"],
           "Публикация статей не подключена.")
     text = {
@@ -521,6 +521,32 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
 
 # --- сборка -----------------------------------------------------------------------------------------------------------
 
+TARIFF_HOLD = ("Статья готова, согласовывать ее не нужно, но выход держит тариф клиента: проверьте тариф. После "
+               "этого она встанет в очередь по своей дате и объему тарифа.")
+
+
+def _tariff_hold(db: Session, client: Client, step: dict, counts: dict, state: str, now_: datetime) -> str | None:
+    """Готовые статьи держит только тариф: причина (`service_publication.tariff_hold`), а шаг получает общие слова.
+    Точную причину видит лишь сотрудник с правом на тарифы (`client_overview`), как и в решении 1682."""
+    review = counts["articles"]["in_review"] + counts["articles"]["automatic"]
+    if step["code"] not in ("waiting_client_approval", "auto_publish_blocked", "ok") or not (
+            review or state == "auto_blocked"):
+        return None
+    ready = len(service_publication.acceptable_ids(db, client.id)) if review else 0
+    reason = service_publication.tariff_hold(db, client, now_) if ready or state == "auto_blocked" else None
+    if reason is None:
+        return None
+    text = TARIFF_HOLD
+    if review > ready:
+        text += " Остальные статьи на рассмотрении ждут согласования («Статьи»)."
+    if step["done"]:  # статьи уже выходили: шаг остается сделанным, остановку называет словами (решение 950)
+        out = "Вышло статей на сайте: %d." % counts["pubs"]["published"]
+        step["text"] = "%s %s" % (out if state == "auto_blocked" else step["text"], text)  # другую остановку не прячем
+    else:
+        step.update(code="tariff_hold", who="team", text=text)
+    return reason
+
+
 def _states(steps: list[dict]) -> None:
     done = {s["key"] for s in steps if s["done"]}
     for s in steps:
@@ -547,6 +573,8 @@ STAFF_DOES = {
     ("publish_channel", "publish_action_required.place_unknown"): "Не выбрано, как статьи будут выходить на "
                                                                  "сайт: «Подключения», «Подключение блога».",
 }
+# черновик «О компании» с сайта ждет человека: слова общие, а в проекте сотрудника проверяет и подтверждает он
+STAFF_DRAFT = ("draft_ready", "draft_gaps", "draft_unread")
 APPROVE = "Статья ждет согласования: клиент в кабинет не входит, согласуйте ее вы («Статьи»)."
 
 
@@ -568,7 +596,8 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
           counts: dict | None = None) -> dict:
     """Ход работы одного клиента. `info`, `publish`, `counts`: уже посчитанное вызывающим (карточка, numbers), чтобы
     не считать дважды; нет: считается здесь. Ответ: steps (по порядку STEPS), blockers (ключи blocked шагов), codes
-    (короткие коды для numbers и оповещений), articles и pubs (счетчики по статусам)."""
+    (короткие коды для numbers и оповещений), articles и pubs (счетчики по статусам), tariff_hold (чем именно тариф
+    держит готовые статьи: наружу не отдается, слова выбирает `client_overview`)."""
     cid = client.id
     has_site = db.scalar(select(Site.id).where(Site.client_id == cid)) is not None
     if info is None:
@@ -585,7 +614,8 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
             publish = None
     if counts is None:
         counts = article_counts(db, [cid])[cid]
-    queue = queue_state(db, client, datetime.now(UTC))
+    moment = datetime.now(UTC)
+    queue = queue_state(db, client, moment)
     view = strategy_steps.screen(db, cid)
     st = {s["key"]: s for s in view["steps"]}
 
@@ -605,6 +635,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
         _publish_channel(has_site, publish),
         _published(counts, client.publishing_paused_role if client.publishing_paused_at is not None else None, queue),
     ]
+    hold = _tariff_hold(db, client, steps[-1], counts, queue[0], moment)
     if _staff_runs(db, cid):
         for s in steps:
             text = STAFF_DOES.get((s["key"], s["code"]))
@@ -613,11 +644,13 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
                 text = APPROVE
             if text:
                 s.update(who="team", text=text)
+            elif s["key"] == "company" and s["code"] in STAFF_DRAFT:
+                s["who"] = "team"
     _states(steps)
     blockers = [s["key"] for s in steps if s["state"] == "blocked"]
     return {"steps": steps, "blockers": blockers, "done": sum(1 for s in steps if s["done"]), "total": len(steps),
             "articles": dict(counts["articles"]), "pubs": dict(counts["pubs"]),
-            "codes": _codes(db, client, steps, view, counts)}
+            "codes": _codes(db, client, steps, view, counts), "tariff_hold": hold}
 
 
 def _handoff(db: Session, client: Client, ymyl: dict, plan_topics: list) -> dict:

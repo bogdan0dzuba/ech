@@ -32,7 +32,7 @@ class BlogBody(BaseModel):
 
 
 def _fail(e: blog_mod.BlogError):
-    status = 409 if e.code in ("host_taken", "no_site", "blog_changed") else 422
+    status = 409 if e.code in ("host_taken", "no_site", "blog_changed", "blog_has_pages") else 422
     raise HTTPException(status, e.code) from None
 
 

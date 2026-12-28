@@ -2,11 +2,10 @@
 Сети и платных адаптеров нет: только поддельный адаптер `FakeProvider` и режимы off и fake."""
 import logging
 import threading
-from datetime import date, timedelta
-from uuid import uuid4
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from test_ai_probe_store import DAY, approved_panel
 
 from echo_api import ai_probe_limits as lim
@@ -83,6 +82,13 @@ def ready(db):
     return boss, cid
 
 
+@pytest.fixture
+def two(db, ready):
+    """То же и второй клиент с панелью: два замера одной системы за запуск."""
+    approved_panel(db, "second", "https://second.ru")
+    return ready
+
+
 def spent_rows(db, run):
     return list(db.scalars(select(AiProbeSpend).where(AiProbeSpend.run_id == run.id)
                            .order_by(AiProbeSpend.question_key, AiProbeSpend.attempt)))
@@ -102,14 +108,13 @@ def test_mode_is_off_by_default_and_for_unknown_values(monkeypatch):
     assert lim.mode() == "off"
 
 
-def test_off_does_nothing_and_live_refuses_before_any_write(db, ready):
+def test_off_and_live_without_the_flag_do_nothing(db, ready):
     boss, cid = ready
     REGISTRY.register(FakeProvider())
     notes = Notes()
     assert rn.run_due(session_factory(), mode_value="off", notify=notes) == {"off": 1}
     assert rn.run_due(session_factory(), notify=notes) == {"off": 1}  # без переменной тоже off
-    with pytest.raises(LiveDisabled):
-        rn.run_due(session_factory(), mode_value="live", notify=notes)
+    assert rn.run_due(session_factory(), mode_value="live", notify=notes) == {"live_off": 1}  # флага суперадмина нет
     assert db.scalar(select(AiProbeRun.id)) is None and db.scalar(select(AiProbeSpend.run_id)) is None
     assert notes.items == []
 
@@ -490,8 +495,8 @@ def test_model_check_is_optional_and_none_means_not_checked():
     assert model_state(FakeProvider(model_ok=KeyError("x"))) == "unavailable"
 
 
-def test_the_service_counts_a_planned_run_that_waits_for_the_model_list(db, ready):
-    boss, cid = ready
+def test_the_service_counts_a_planned_run_that_waits_for_the_model_list(db, two):
+    boss, cid = two
     provider = FakeProvider(price_kop=100, model_ok=OSError("x"))
     REGISTRY.register(provider)
     result = rn.run_due(session_factory(), mode_value="fake", day=date(2026, 12, 28), notify=Notes())
@@ -503,7 +508,7 @@ def test_the_service_counts_a_planned_run_that_waits_for_the_model_list(db, read
 
 def test_small_sample_has_no_conclusion(db, ready):
     boss, cid = ready
-    script = [Retryable()] * 12 + [None] * 100  # 4 general-вопроса подряд без ответа (по три отказа)
+    script = [None] + [Retryable()] * 12 + [None] * 100  # 4 general-вопроса подряд без ответа (по три отказа)
     provider = FakeProvider(price_kop=100, script=script)
     run = new_run(db, cid)
     rn.execute_run(db, run, provider, notify=Notes())
@@ -711,34 +716,56 @@ def test_alert_marker_is_released_if_telegram_did_not_accept_it(db):
 
 # --- планировщик ---------------------------------------------------------------------------------------------------
 
-def test_slots_are_two_per_month_and_spread_over_clients():
-    days = {slot for _ in range(40) for slot in [tuple(rn.slot_dates(date(2026, 12, 20), uuid4()))]}
-    assert all(len(s) == 2 and s[1] - s[0] == timedelta(days=15) for s in days)
-    firsts = {s[0] for s in days}
-    assert len(firsts) > 3 and all(date(2026, 12, 1) <= f <= date(2026, 12, 7) for f in firsts)  # около 1 числа
-    cid = uuid4()
-    assert rn.slot_dates(date(2026, 12, 3), cid) == rn.slot_dates(date(2026, 12, 29), cid)
-
-
-def test_plan_creates_runs_for_clients_with_a_panel_and_is_repeatable(db):
+def test_plan_starts_at_once_then_waits_for_the_period_and_never_goes_back(db):
     a, _ = approved_panel(db, "alpha", "https://alpha.ru")
     from test_ai_panel import make_client
     make_client(db, "nopanel", "https://nopanel.ru")  # без утвержденной панели
     providers = [FakeProvider("alice"), FakeProvider("deepseek", "model")]
-    assert rn.plan(db, date(2026, 12, 1), providers) in (0, 2)  # слот клиента 1 числа: не раньше его даты
-    db.commit()
-    db.query(AiProbeRun).delete()
-    db.commit()
-    assert rn.plan(db, date(2026, 12, 28), providers) == 2 * 2 * 1  # два слота, две системы, один клиент
-    assert rn.plan(db, date(2026, 12, 28), providers) == 0
+    day = date(2026, 12, 28)
+    assert rn.plan(db, day, providers) == 2  # две системы, один клиент
+    assert rn.plan(db, day, providers) == 0 and rn.plan(db, day + timedelta(days=60), providers) == 0  # назначенные
     db.commit()
     runs = db.scalars(select(AiProbeRun)).all()
-    assert len(runs) == 4 and {r.client_id for r in runs} == {a} and {r.mode for r in runs} == {"fake"}
-    assert {(r.system, r.kind) for r in runs} == {("alice", "search"), ("deepseek", "model")}
+    assert {r.client_id for r in runs} == {a} and {r.mode for r in runs} == {"fake"}
+    assert {(r.system, r.kind, r.planned_for) for r in runs} == {("alice", "search", day), ("deepseek", "model", day)}
+    db.execute(update(AiProbeRun).values(status="done", cost_kop=100))
+    db.commit()
+    for per_month, gap in lim.GAP_DAYS.items():
+        assert rn.plan(db, day + timedelta(days=gap - 1), providers, per_month=per_month) == 0
+        with db.begin_nested() as probe:
+            assert rn.plan(db, day + timedelta(days=gap), providers, per_month=per_month) == 2
+            probe.rollback()
 
 
-def test_run_due_plans_runs_each_within_its_client_budget_and_reports_counts(db, ready, monkeypatch):
+@pytest.mark.parametrize("status, answer, days", [
+    ("failed", None, 7), ("limit", None, 7), ("failed", "no_answer", 7), ("failed", "ok", 31), ("limit", "ok", 31),
+    ("failed", "partial", 31), ("done", "no_answer", 31), ("done", "ok", 31)])
+def test_only_a_failure_without_answers_is_repeated_soon(db, ready, status, answer, days):
     boss, cid = ready
+    run = new_run(db, cid)
+    if answer == "no_answer":
+        st.record_failure(db, run, "g01", error="http_402")
+    elif answer:
+        st.record_answer(db, run, "g01", text="Ответ", complete=answer == "ok")
+    run.status = status
+    db.commit()
+    assert rn.next_day(db, run, 1) == run.planned_for + timedelta(days=days)
+
+
+def test_old_planned_runs_are_closed_and_not_done_late(db, ready):
+    boss, cid = ready
+    provider = FakeProvider(price_kop=100)
+    REGISTRY.register(provider)
+    today = date(2026, 12, 28)
+    old = new_run(db, cid, planned=today - rn.FREE_RETRY)
+    counts = rn.run_due(session_factory(), mode_value="fake", day=today, notify=Notes())
+    db.expire_all()
+    assert old.status == "failed" and counts["stale_failed"] == 1 and counts["done"] == 1  # вместо старого новый
+    assert len(provider.calls) == 20
+
+
+def test_run_due_plans_runs_each_within_its_client_budget_and_reports_counts(db, two, monkeypatch):
+    boss, cid = two
     set_limits(db, boss, total=45_000, client=45_000, day=45_000, system=45_000)
     provider = FakeProvider(price_kop=100)
     REGISTRY.register(provider)
@@ -756,8 +783,8 @@ def test_run_due_plans_runs_each_within_its_client_budget_and_reports_counts(db,
     assert paid.calls == [] and db.scalar(select(AiProbeRun.id).where(AiProbeRun.system == "paid")) is None
 
 
-def test_run_due_stops_at_the_hard_deadline_and_skips_after_client_timeout(db, ready):
-    boss, cid = ready
+def test_run_due_stops_at_the_hard_deadline_and_skips_after_client_timeout(db, two):
+    boss, cid = two
     REGISTRY.register(FakeProvider(price_kop=100))
     clock = {"t": 0.0}
     counts = rn.run_due(session_factory(), mode_value="fake", day=date(2026, 12, 28), notify=Notes(), hard_stop=-1.0,
@@ -781,7 +808,7 @@ def test_a_failing_adapter_does_not_stop_other_runs(db):
     REGISTRY.register(Broken("alice"))
     REGISTRY.register(FakeProvider("good", price_kop=100))
     counts = rn.run_due(session_factory(), mode_value="fake", day=date(2026, 12, 28), notify=Notes())
-    assert counts["failed"] == 2 and counts["done"] == 2
+    assert counts["failed"] == 1 and counts["done"] == 1
 
 
 def test_full_hold_gets_no_new_runs_and_planned_runs_wait(db, ready):
@@ -803,3 +830,192 @@ def test_full_hold_gets_no_new_runs_and_planned_runs_wait(db, ready):
     db.commit()
     counts = rn.run_due(session_factory(), mode_value="fake", day=date(2026, 12, 28), notify=Notes())
     assert counts["done"] >= 1 and counts["service_hold"] == 0
+
+
+# --- недоступный список моделей и неизвестное имя: предел ожидания, одно оповещение (Issue #662, решение 984) ---
+
+START = datetime(2026, 12, 28, 9, 0, tzinfo=timezone.utc)
+
+
+def due(notes, moment, day=date(2026, 12, 28)):
+    return rn.run_due(session_factory(), mode_value="fake", day=day, notify=notes, moment=moment)
+
+
+def aged(db, moment):
+    db.execute(update(AiProbeRun).values(created_at=moment))
+    db.commit()
+
+
+def test_runs_wait_for_the_model_list_only_for_the_limit_and_then_close_without_spend(db, two):
+    provider = FakeProvider(price_kop=100, model_ok=OSError("sk-secret список недоступен"))
+    REGISTRY.register(provider)
+    notes = Notes()
+    assert due(notes, START)["model_unavailable"] == 2 and provider.model_checks == 1  # одна на систему за запуск
+    assert len(notes.items) == 1 and "ждут до 3 дн." in notes.items[0] and "sk-secret" not in notes.items[0]
+    aged(db, START)
+    almost = due(notes, START + rn.MODEL_WAIT - timedelta(seconds=1))
+    assert almost["model_unavailable"] == 2 and len(notes.items) == 1  # о том же ожидании второй раз не пишем
+    closed = due(notes, START + rn.MODEL_WAIT)
+    assert closed["model_timeout"] == 2 and closed["model_unavailable"] == 0
+    assert len(notes.items) == 2 and "закрыты без запросов" in notes.items[1] and "28.12.2026" in notes.items[1]
+    assert "Следующая попытка с 04.01.2027" in notes.items[1]  # неделя от назначенного дня, а не от закрытия
+    db.expire_all()
+    assert set(db.scalars(select(AiProbeRun.status))) == {"failed"}
+    assert provider.calls == [] and db.scalar(select(AiProbeSpend.run_id)) is None
+
+
+def test_a_run_created_during_the_outage_gets_its_own_waiting_time(db, two):
+    provider = FakeProvider(price_kop=100, model_ok=OSError("x"))
+    REGISTRY.register(provider)
+    due(Notes(), START)
+    later = START + rn.MODEL_WAIT * 5
+    aged(db, later - timedelta(days=1))
+    assert due(Notes(), later)["model_unavailable"] == 2
+
+
+def test_the_model_list_is_back_the_mark_is_cleared_and_the_next_outage_counts_anew(db, two):
+    provider = FakeProvider(price_kop=100, model_ok=OSError("x"))
+    REGISTRY.register(provider)
+    due(Notes(), START)
+    provider.model_ok = True
+    assert due(Notes(), START + timedelta(days=1))["done"] == 2
+    db.expire_all()
+    assert db.scalar(select(PlatformSetting.key).where(PlatformSetting.key.like(lim.WAIT_PREFIX + "%"))) is None
+    assert lim.models_wait(db, "fake", "fake", "search", True, START + timedelta(days=9)) == START + timedelta(days=9)
+
+
+def test_a_new_outage_after_closed_runs_is_reported_with_its_own_date(db, two):
+    """Замеры закрыты по сроку, список починился, пока ждать было некому: новый сбой не выдаем за старый."""
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    notes = Notes()
+    due(notes, START)
+    aged(db, START)
+    assert due(notes, START + rn.MODEL_WAIT)["model_timeout"] == 2
+    due(notes, START + timedelta(days=5), day=date(2027, 1, 2))  # назначенных замеров нет
+    again = START + timedelta(days=28)
+    assert due(notes, again, day=date(2027, 1, 25))["model_unavailable"] == 2
+    assert len(notes.items) == 3 and "ждут до 3 дн." in notes.items[2]
+    db.expire_all()
+    assert lim.models_wait(db, "fake", "fake", "search", True, again + timedelta(days=1)) == again
+
+
+def test_wait_alert_not_accepted_is_repeated_and_the_start_of_waiting_stays(db, two):
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    due(Notes(ok=False), START)
+    notes = Notes()
+    due(notes, START + timedelta(days=1))
+    due(notes, START + timedelta(days=2))
+    assert len(notes.items) == 1
+    assert lim.models_wait(db, "fake", "fake", "search", True, START + timedelta(days=2)) == START
+
+
+def test_two_services_at_once_report_the_outage_once(db, two):
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    due(Notes(), START)  # замеры созданы
+    db.execute(delete(PlatformSetting))
+    db.commit()
+    notes, gate = Notes(), threading.Barrier(4)
+
+    def worker():
+        gate.wait()
+        rn._models(session_factory(), REGISTRY.get("fake", "search"), "fake", START, notes)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(notes.items) == 1
+
+
+def test_two_copies_with_different_answers_do_not_fall(db, ready):
+    """Одна копия службы видит список моделей, другая нет: отметку снимают под рукой (приемка PR 1803)."""
+    errors = []
+
+    def copy(waiting):
+        for n in range(60):
+            try:
+                with session_factory()() as other:
+                    lim.models_wait(other, "fake", "fake", "search", waiting, START + timedelta(seconds=n))
+                    other.commit()
+            except Exception as exc:  # noqa: BLE001 - любой сбой это провал теста
+                errors.append(type(exc).__name__)
+
+    threads = [threading.Thread(target=copy, args=(n % 2 == 0,)) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+
+
+def test_live_adapter_is_refused_before_the_model_list_request(db, two):
+    """Замер fake и платный адаптер той же системы: отказ до запроса с ключом поставщика и без оповещения."""
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    due(Notes(), START)
+    db.execute(delete(PlatformSetting))
+    db.commit()
+    REGISTRY.clear()
+    paid = FakeProvider(price_kop=100, model_ok=OSError("x"))
+    paid.live = True
+    REGISTRY.register(paid)
+    notes = Notes()
+    assert due(notes, START)["skipped"] == 2
+    assert paid.model_checks == 0 and notes.items == []
+    assert db.scalar(select(PlatformSetting.key).where(PlatformSetting.key.like(lim.WAIT_PREFIX + "%"))) is None
+
+
+def test_wait_mark_is_per_mode_and_system_fits_the_key_and_survives_garbage(db, ready):
+    name = "s" * 32
+    assert lim.models_wait(db, "live", name, "search", True, START) == START
+    assert lim.claim_wait_alert(db, "live", name, "search") and not lim.claim_wait_alert(db, "live", name, "search")
+    assert lim.models_wait(db, "live", name, "search", True, START + timedelta(days=1)) == START
+    lim.release_wait_alert(db, "live", name, "search")
+    assert lim.claim_wait_alert(db, "live", name, "search")
+    assert lim.models_wait(db, "fake", name, "search", True, START + timedelta(days=1)) == START + timedelta(days=1)
+    lim.forget_waits(db, "fake", set())  # отметки другого режима целы
+    assert db.scalars(select(PlatformSetting.key).where(PlatformSetting.key.like(lim.WAIT_PREFIX + "%"))).all() == [
+        "%slive.%s.search" % (lim.WAIT_PREFIX, name)]
+    later = START + timedelta(days=2)
+    for broken in ("мусор", "2026-12-28T09:00:00", (later + timedelta(days=1)).isoformat()):  # без зоны, из будущего
+        db.get(PlatformSetting, "%slive.%s.search" % (lim.WAIT_PREFIX, name)).value = broken + lim.WAIT_TOLD
+        db.flush()
+        assert lim.models_wait(db, "live", name, "search", True, later) == later
+        assert lim.claim_wait_alert(db, "live", name, "search")
+
+
+def test_unknown_model_is_reported_once_per_start(db, two):
+    provider = FakeProvider(price_kop=100, model_ok=False)
+    REGISTRY.register(provider)
+    notes = Notes()
+    assert due(notes, START)["failed"] == 2
+    assert len(notes.items) == 1 and "имя модели" in notes.items[0] and provider.model_checks == 1
+
+
+def test_unknown_model_is_reported_even_if_the_first_run_had_no_right_to_work(db, two, monkeypatch):
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=False))
+    rights = iter([True, True, False, True])  # два допуска при планировании, затем по одному на замер
+    monkeypatch.setattr(rn.work_access, "allows", lambda *a, **k: next(rights, True))
+    notes = Notes()
+    counts = due(notes, START)
+    assert counts["work_unavailable"] == 1 and counts["failed"] == 1 and len(notes.items) == 1
+
+
+def test_planned_run_without_an_adapter_is_skipped(db, two):
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    due(Notes(), START)
+    REGISTRY.clear()
+    assert due(Notes(), START)["skipped"] == 2
+
+
+def test_the_day_of_the_start_is_today_by_moscow_when_not_given(db, two, monkeypatch):
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    monkeypatch.setattr(rn.st, "moscow_day", lambda *a: date(2026, 12, 28))
+    assert rn.run_due(session_factory(), mode_value="fake", notify=Notes())["planned"] == 2
+
+
+def test_waiting_run_without_the_right_to_work_is_not_closed_by_the_limit(db, ready, monkeypatch):
+    boss, cid = ready
+    run = new_run(db, cid)
+    monkeypatch.setattr(rn.work_access, "allows", lambda *a, **k: False)
+    out = rn.execute_run(db, run, FakeProvider(), notify=Notes(), state="unavailable", wait_since=START,
+                         moment=run.created_at + timedelta(days=90))
+    assert out == "work_unavailable" and run.status == "planned"

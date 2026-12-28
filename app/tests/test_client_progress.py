@@ -402,8 +402,8 @@ def test_numbers_cycle_does_not_show_paid_access(web, db, gw, monkeypatch, hande
     boss, cid = ready(web, db, gw, monkeypatch)
     if handed:
         run(db, manifest_of(item_of(run(db))))
-    if topics_over:  # без допуска шаг ymyl не сделан, и «нужен новый набор» не считался бы
-        monkeypatch.setattr(strategy_next, "missing", lambda *a, **kw: "no_new_topics")
+    if topics_over:  # без допуска шаг ymyl не сделан, и темы, которые ждут решения, не считались бы
+        monkeypatch.setattr(strategy_next, "missing", lambda *a, **kw: "review")
     monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
     seen = []
     for reason in (None, "payment_required"):

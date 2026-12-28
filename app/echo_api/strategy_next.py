@@ -76,17 +76,28 @@ class Stock(NamedTuple):
     enough: bool  # работы хватает: следующий план пока не нужен
 
 
+def _quiet(db: Session, client_id, plan: dict) -> bool:
+    """План согласован давно, а новых статей у клиента нет AHEAD_DAYS, и держит их не доля страниц в индексе."""
+    at = now()
+    last = db.scalar(select(func.max(Article.created_at)).where(Article.client_id == client_id))
+    since = at - timedelta(days=AHEAD_DAYS)
+    quiet = datetime.fromisoformat(plan["approved_at"]) <= since and (last is None or last <= since)
+    return quiet and not page_watch_gate.blocked(db, client_id, at)
+
+
+def writing(db: Session, client_id) -> bool:
+    """По действующему плану еще пишут: есть ненаписанные темы, и план свежий или статьи появлялись недавно."""
+    plan = svc.approved_plan(db, client_id)
+    return plan["status"] == "ok" and bool(stock(db, client_id).unwritten) and not _quiet(db, client_id, plan)
+
+
 def _leftover(db: Session, client_id, plan: dict, skipped: list) -> bool:
     """Остаток плана, который уже не напишут: часть статей есть, а новых у клиента нет AHEAD_DAYS (автору трижды
     отказали, нет специалиста). Без этого при малом потолке одна такая тема держала бы следующий план всегда. Пока
     новые статьи стоят по индексу (page_watch_gate), их не пишут по другой причине: это не остаток."""
     if not any(s["kind"] == "written" for s in skipped):
         return False
-    at = now()
-    last = db.scalar(select(func.max(Article.created_at)).where(Article.client_id == client_id))
-    since = at - timedelta(days=AHEAD_DAYS)
-    quiet = datetime.fromisoformat(plan["approved_at"]) <= since and (last is None or last <= since)
-    return quiet and not page_watch_gate.blocked(db, client_id, at)
+    return _quiet(db, client_id, plan)
 
 
 def stock(db: Session, client_id) -> Stock:

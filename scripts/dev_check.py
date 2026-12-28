@@ -38,6 +38,7 @@ WEB_CONFIG = re.compile(r"^web/([^/]+\.(json|ts|mjs|html)|src/test-setup\.ts|scr
 # тесты python, а в scripts/ еще bash и node
 TEST = re.compile(r"^(app/tests/test_[^/]+\.py|scripts/(.+/)?(test_[^/]+\.py|test-[^/]+\.sh|[^/]+\.test\.mjs))$")
 LIMIT = 900
+CONTRACT = "кабинет и API"
 SHM_MIN = 2 << 30
 STOP = threading.Event()  # прервали: новые команды не запускать, идущие завершить
 # от них зависят все тесты сервера: отбор заведомо неполный
@@ -196,6 +197,9 @@ def plan(changed, files, graph=None):
     # задание CI «backend: типы»: без него PR возвращали за красную проверку
     if any(re.match(r"app/(echo_api/.+\.py|pyproject\.toml|requirements[^/]*\.lock)$|scripts/mypy_baseline\.py$", p) for p in changed):
         jobs.append(("типы", ".", ["python", "-I", "scripts/mypy_baseline.py"], 1))
+    # запросы кабинета против описания API (docs/CABINET-CONTRACT.md), в CI это шаг задания «backend: проверка workflow»
+    if under("app/echo_api/", "web/src/api/", "web/scripts/api-calls.mjs", "scripts/cabinet_contract.py"):
+        jobs.append((CONTRACT, ".", ["python", "scripts/cabinet_contract.py"], 1))
     if under("app/migrations/"):
         # своя база: общую копируют себе воркеры pytest
         both_ways = "alembic upgrade head && alembic check && alembic downgrade base && alembic upgrade head && alembic check"
@@ -360,7 +364,8 @@ def execute(jobs, env, cores, logs):
 
 def node_modules(jobs):
     # проверка доставки сайта собирает его, хотя запускается из scripts/
-    for d in {"site" if "site-live" in j[0] else j[1] for j in jobs} & {"web", "site"}:
+    # сверка кабинета с API берет TypeScript из web/
+    for d in {"site" if "site-live" in j[0] else "web" if j[0] == CONTRACT else j[1] for j in jobs} & {"web", "site"}:
         if not (ROOT / d / "node_modules").exists():
             print(f"Ставлю зависимости {d}/ (один раз)", flush=True)
             subprocess.run(["npm", "ci", "--no-audit", "--no-fund", "--silent"], cwd=ROOT / d, check=True)

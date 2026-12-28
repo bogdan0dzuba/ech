@@ -262,6 +262,7 @@ def test_rights_and_foreign_client(db, web, gw, monkeypatch):
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     a.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     assert olga.get("/api/admin/publications/attention", headers=H).status_code == 200
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     a.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H)

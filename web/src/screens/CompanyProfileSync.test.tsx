@@ -10,9 +10,9 @@ import { ApiProvider } from "../api/context";
 import { onLeftUnsaved } from "../api/events";
 import { createMockApi } from "../api/mock";
 import { activeProject, setActiveProject } from "../api/project";
-import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp, type CompanyProfileState } from "../api/types";
+import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp, type CompanyItem, type CompanyProfileState } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { applyOps } from "../companyForm";
+import { applyOps, fitSingle, SINGLE_FIELDS } from "../companyForm";
 import CompanyProfileScreen, { CompanyStep } from "./CompanyProfile";
 import { SAVE_DELAY_MS, split422, useCompanyDraft } from "./companyProfile/useCompanyDraft";
 import { resetCompanyOnCache, useCompanyOn } from "./companyProfile/useCompanyOn";
@@ -39,8 +39,18 @@ async function fakeServer(kind: string, over: (s: CompanyProfileState) => Compan
   let holdGet: null | ((snap: CompanyProfileState) => Promise<CompanyProfileState>) = null;
   let patchImpl: null | ((v: number, ops: CompanyDraftOp[]) => Promise<{ version: number; saved_at: string }>) = null;
   let confirmImpl: null | ((b: CompanyConfirmBody) => Promise<unknown>) = null;
+  /** Второе значение поля, где допустимо одно, сервер не принимает (company_draft.apply_ops). */
+  const single = (ops: CompanyDraftOp[]) => {
+    let s = state;
+    for (const o of ops) {
+      const items = s.fields.find((f) => f.id === o.field)?.items ?? [];
+      if (SINGLE_FIELDS.includes(o.field) && (o.op === "add" || o.op === "set_text") && items.length && !items.some((i) => i.id === o.item_id)) throw new ApiRequestError("bad_value", 422, { field: o.field });
+      s = applyOps(s, [o]);
+    }
+  };
   const doPatch = (v: number, ops: CompanyDraftOp[]) => {
     if (v !== state.version) throw new ApiRequestError("version_conflict", 409);
+    single(ops);
     state = { ...applyOps(state, ops), version: state.version + 1 };
     return { version: state.version, saved_at: new Date().toISOString() };
   };
@@ -68,6 +78,7 @@ async function fakeServer(kind: string, over: (s: CompanyProfileState) => Compan
       log.push({ op: "confirm", project: activeProject(), body: clone(b) });
       if (confirmImpl) return confirmImpl(b);
       if (b.version !== state.version) throw new ApiRequestError("version_conflict", 409);
+      single(b.ops);
       state = { ...applyOps(state, b.ops), version: state.version + 1, confirmed_at: new Date().toISOString(), needs_confirm: false };
       return { confirmed_at: state.confirmed_at, fields: b.seen, left: [], unseen: [] };
     },
@@ -77,6 +88,11 @@ async function fakeServer(kind: string, over: (s: CompanyProfileState) => Compan
     log,
     get state() {
       return state;
+    },
+    /** Сайт дочитан: в черновике появилось описание компании, версия выросла. */
+    siteText(text: string) {
+      const item = { id: "i-site", text, status: "found", origin: "site", sensitive: false, sources: [], conflict: null } as CompanyItem;
+      state = { ...state, version: state.version + 1, analysis: { ...state.analysis, status: "done" }, fields: state.fields.map((f) => (f.id === "company" ? { ...f, items: [item] } : f)) };
     },
     patches: () => log.filter((l) => l.op === "patch"),
     hold(fn: (snap: CompanyProfileState) => Promise<CompanyProfileState>) {
@@ -802,4 +818,144 @@ describe("split422: какая правка виновата в отказе 422
     const r = split422(new ApiRequestError("bad_value", 422), [choose], known);
     expect(r.fix.length + r.drop.length).toBe(0);
   });
+});
+
+describe("напечатанное без «Добавить» не теряется (№1778)", () => {
+  const noRegions = (s: CompanyProfileState): CompanyProfileState => ({
+    ...s, required_missing: ["regions"], fields: s.fields.map((f) => (f.id === "regions" ? { ...f, items: [] } : f)),
+  });
+  const regions = (s: CompanyProfileState) => s.fields.find((f) => f.id === "regions")!.items.map((i) => i.text);
+  const block = () => screen.getByRole("heading", { name: "Регионы работы" }).closest(".cp-field") as HTMLElement;
+  async function typeRegion(text: string) {
+    await screen.findByRole("heading", { name: "Регионы работы" }, SLOW);
+    await userEvent.click(within(block()).getByRole("button", { name: "Дополнить" }));
+    fireEvent.change(within(block()).getByRole("textbox"), { target: { value: text } });
+  }
+
+  it("подтверждение забирает напечатанное, обязательное поле больше не просят", async () => {
+    const srv = await fakeServer("ready", noRegions);
+    mount(srv.api);
+    await screen.findByText(/Не заполнено обязательное: Регионы работы/, undefined, SLOW);
+    await typeRegion("  Тверь ");
+    expect(screen.queryByText(/Не заполнено обязательное/)).toBeNull();
+    const own = screen.getAllByRole("button", { name: "Свой вариант" }).at(-1)!;
+    const question = own.closest("fieldset") as HTMLElement;
+    await userEvent.click(own);
+    fireEvent.change(within(question).getByRole("textbox"), { target: { value: "Свой ответ" } });
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить изменения" }));
+    await waitFor(() => expect(srv.log.filter((l) => l.op === "confirm")).toHaveLength(1), SLOW);
+    expect(regions(srv.state)).toEqual(["Тверь"]);
+    expect(srv.state.questions.some((q) => q.own === "Свой ответ")).toBe(true);
+    await waitFor(() => expect(within(block()).queryByRole("textbox")).toBeNull());
+    expect(within(block()).getByText("Тверь")).toBeTruthy();
+    expect(srv.patches()).toHaveLength(0); // одним запросом с подтверждением и без повтора
+  }, 20000);
+
+  it("уход с экрана сохраняет напечатанное, перезагрузка переспрашивает, «Отмена» и пробелы ничего не пишут", async () => {
+    const srv = await fakeServer("ready", noRegions);
+    const view = mount(srv.api);
+    const asks = () => {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    await typeRegion("   ");
+    expect(asks()).toBe(false);
+    expect(within(block()).getByRole("button", { name: "Добавить" })).toHaveProperty("disabled", true);
+    fireEvent.change(within(block()).getByRole("textbox"), { target: { value: "Псков" } });
+    expect(asks()).toBe(true);
+    await userEvent.click(within(block()).getByRole("button", { name: "Отмена" }));
+    expect(asks()).toBe(false);
+    await typeRegion("Тула");
+    view.unmount();
+    await waitFor(() => expect(regions(srv.state)).toEqual(["Тула"]), SLOW);
+  }, 20000);
+
+  it("отказ подтверждения: напечатанное остается на экране строкой", async () => {
+    const srv = await fakeServer("ready", noRegions);
+    srv.setConfirm(async () => { throw new ApiRequestError("service_hold", 409); });
+    mount(srv.api);
+    await typeRegion("Тверь");
+    await userEvent.click(screen.getByRole("button", { name: "Подтвердить изменения" }));
+    await screen.findByText(/Работа по проекту приостановлена/, undefined, SLOW);
+    expect(within(block()).getByText("Тверь")).toBeTruthy();
+  }, 20000);
+
+  const reading = (s: CompanyProfileState): CompanyProfileState => ({
+    ...s, analysis: { ...s.analysis, status: "running" }, fields: s.fields.map((f) => (f.id === "company" ? { ...f, items: [] } : f)),
+  });
+  const about = (s: CompanyProfileState) => s.fields.find((f) => f.id === "company")!.items.map((i) => i.text);
+  const field = () => screen.getByRole("heading", { name: "Чем занимается компания" }).closest(".cp-field") as HTMLElement;
+  async function typeAbout(srv: Awaited<ReturnType<typeof fakeServer>>) {
+    await screen.findByRole("heading", { name: "Чем занимается компания" }, SLOW);
+    await userEvent.click(within(field()).getByRole("button", { name: "Дополнить" }));
+    fireEvent.change(within(field()).getByRole("textbox"), { target: { value: "Шьем шторы" } });
+    srv.siteText("Описание с сайта");
+    await waitFor(() => expect(within(field()).getAllByRole("textbox")).toHaveLength(2), SLOW); // принес опрос
+  }
+
+  it.each(["Добавить", "Подтвердить изменения", "уход"])("описание пришло с сайта, пока печатали свое: %s сохраняет свое", async (how) => {
+    const srv = await fakeServer("ready", reading);
+    const view = mount(srv.api);
+    await typeAbout(srv);
+    if (how === "уход") view.unmount();
+    else await userEvent.click(screen.getByRole("button", { name: how }));
+    await waitFor(() => expect(about(srv.state)).toEqual(["Шьем шторы"]), SLOW);
+    if (how === "уход") return;
+    expect((within(field()).getByRole("textbox") as HTMLTextAreaElement).value).toBe("Шьем шторы");
+    expect(screen.queryByText(/не подходит/)).toBeNull();
+  }, 20000);
+
+  it.each([true, false])("«Добавить» нажали раньше, чем пришло описание, а сохранение ушло позже (опрос успел: %s)", async (polled) => {
+    const srv = await fakeServer("ready", reading);
+    const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={srv.api}>{children}</ApiProvider>;
+    const { result } = renderHook(() => useCompanyDraft({ canWrite: true }), { wrapper });
+    await waitFor(() => expect(result.current.load.status).toBe("ready"), SLOW);
+    act(() => result.current.edit({ op: "add", field: "company", item_id: "n1", value: "Шьем" }));
+    srv.siteText("Описание с сайта");
+    if (polled) await act(async () => { await result.current.reload("diff"); }); // правка еще в очереди
+    act(() => result.current.edit({ op: "set_text", field: "company", item_id: "n1", value: "Шьем шторы" }));
+    await act(async () => { await result.current.flushAll(); });
+    expect(about(srv.state)).toEqual(["Шьем шторы"]);
+    expect(result.current.saveError).toBeNull();
+  }, 20000);
+
+  it("описание с сайта поправили, убрали и вписали свое до сохранения: свое остается", async () => {
+    const srv = await fakeServer("ready");
+    srv.siteText("Описание с сайта");
+    const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={srv.api}>{children}</ApiProvider>;
+    const { result } = renderHook(() => useCompanyDraft({ canWrite: true }), { wrapper });
+    await waitFor(() => expect(result.current.load.status).toBe("ready"), SLOW);
+    act(() => {
+      result.current.edit({ op: "set_text", field: "company", item_id: "i-site", value: "Правка" });
+      result.current.edit({ op: "remove", field: "company", item_id: "i-site" });
+      result.current.edit({ op: "add", field: "company", item_id: "n1", value: "Свое" });
+    });
+    await act(async () => { await result.current.flushAll(); });
+    expect(srv.patches().at(-1)!.ops!.map((o) => [o.op, o.value ?? null])).toEqual([["set_text", "Правка"], ["remove", null], ["set_text", "Свое"]]);
+    expect(about(srv.state)).toEqual(["Свое"]);
+  }, 20000);
+
+  it("fitSingle: убранное свое не трогает пришедшее с сайта, чужие поля и свои сохраненные строки прежние", async () => {
+    const srv = await fakeServer("ready", reading);
+    srv.siteText("Описание с сайта");
+    const add = { op: "add", field: "company", item_id: "n1", value: "Свое" } as CompanyDraftOp;
+    expect(fitSingle([add, { op: "remove", field: "company", item_id: "n1" }], srv.state)).toEqual([]);
+    const other = [{ ...add, field: "regions" }, { op: "set_text", field: "company", item_id: "i-site", value: "Правка" }] as CompanyDraftOp[];
+    expect(fitSingle(other, srv.state)).toEqual(other);
+    expect(fitSingle([add], null)).toEqual([add]);
+  });
+
+  it("«Дополнить позже» и смена проекта дописывают напечатанное (flushAll)", async () => {
+    const empty = (s: CompanyProfileState): CompanyProfileState => ({ ...s, fields: s.fields.map((f) => (f.id === "company" ? { ...f, items: [] } : f)) });
+    const srv = await fakeServer("ready", empty);
+    const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={srv.api}>{children}</ApiProvider>;
+    const { result } = renderHook(() => useCompanyDraft({ canWrite: true }), { wrapper });
+    await waitFor(() => expect(result.current.load.status).toBe("ready"), SLOW);
+    act(() => result.current.type("company|x", { op: "add", field: "company", item_id: "n1", value: "Свое описание" }));
+    expect(result.current.dirty()).toBe(true);
+    await act(async () => { await result.current.flushAll(); });
+    expect(srv.state.fields.find((f) => f.id === "company")!.items.map((i) => i.text)).toEqual(["Свое описание"]);
+    expect(result.current.typed).toEqual({});
+  }, 20000);
 });

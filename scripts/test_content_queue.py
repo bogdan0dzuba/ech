@@ -25,7 +25,13 @@ GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.
 
 
 class Base(unittest.TestCase):
+    RESEARCH = False  # разбор чужих материалов проверяет класс Research, остальным он не мешает
+
     def setUp(self):
+        if not self.RESEARCH:
+            off = patch.object(cq, "want_research", return_value=False)
+            off.start()
+            self.addCleanup(off.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
         self.t = 1_700_000_000
@@ -731,6 +737,42 @@ class Queue(Base):
         self.assertEqual((i["action"], i["skip_topics"]), ("articles", ["kuhnya-razmery"]))
         self.assertEqual(self.run_queue()["hard_topics"], ["kuhni"])
 
+    def test_model_is_opus_after_two_rejections_of_topic(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["model"], "sonnet")
+        self.hard_topic(1)
+        self.assertEqual(self.one(self.run_queue())["model"], "sonnet")
+        self.hard_topic(cq.OPUS_AFTER)
+        res = self.run_queue()
+        self.assertEqual(self.one(res)["model"], "opus")
+        self.assertIn("model=opus", cq.text(res))
+        self.hard_topic(cq.MAX_REJECTS)  # тема пропускается: остальные снова пишет Sonnet
+        self.assertEqual(self.one(self.run_queue())["model"], "sonnet")
+
+    def test_model_looks_only_at_topics_of_this_run(self):
+        self.client()
+        rows = [ROW.replace("kuhnya-razmery", f"tema-{i}").replace("кухня на заказ", f"тема{i}") for i in range(cq.RUN_TOPICS)]
+        self.plan("kuhni", [*rows, ROW])
+        self.commit()
+        self.hard_topic(cq.OPUS_AFTER)
+        self.assertEqual(self.one(self.run_queue())["model"], "sonnet")
+        self.plan("kuhni", [*rows[1:], ROW])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["model"], "opus")
+
+    def test_model_is_opus_for_sensitive_update_and_calculation(self):
+        asset = ROW.split("\t")[3]
+        for row in (ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы"), ROW.replace("\tновая\t", "\tобновление kuhni\t"),
+                    ROW.replace(asset, "Расчет стоимости по шагам")):
+            with self.subTest(row=row):
+                self.assertNotEqual(row, ROW)
+                self.client(brief=BRIEF + "\nСпециалист: финансовый аналитик\n")
+                self.plan("kuhni", [row])
+                self.commit()
+                self.assertEqual(self.one(self.run_queue())["model"], "opus")
+
     def test_whole_rejections_also_count_for_topic(self):
         self.client()
         self.plan("kuhni", [ROW, ROW2])
@@ -1293,6 +1335,177 @@ class Posts(Base):
         self.writing()
         item = cq.client_item(self.repo, self.repo / "content" / "kuhni", {}, self.now, improve=False)
         self.assertEqual(item["action"], "articles")
+
+
+class Research(Base):
+    """Разбор свежих чужих материалов раз в 28 дней (docs/TOPIC-RESEARCH.md)."""
+    RESEARCH = True
+    CLAIM = "topics/kuhni/research-2023-11-16"
+
+    def article(self):
+        self.plan("kuhni", [ROW, ROW2])
+
+    def action(self, prs=(), **kw):
+        item = self.one(self.run_queue(prs, **kw))
+        return item["action"], item["reason"]
+
+    def research(self, day, angles=1, slug="kuhni"):
+        body = {"schema": 1, "date": day, "generator": "т", "materials": [{"title": "Т"}] * angles, "angles": [{"question": "В"}] * angles}
+        self.put(f"content/{slug}/research/{day[:7]}.json", json.dumps(body))
+
+    def test_goes_before_the_first_topic_set_and_once_in_28_days(self):
+        self.client()
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual((res["tasks"][0]["slug"], res["tasks"][0]["action"]), ("kuhni", "research"))
+        self.research(time.strftime("%Y-%m-%d", time.gmtime(self.t)), angles=0)  # ничего не нашли: набор идет дальше
+        self.commit()
+        self.assertEqual(self.action(), ("topics", None))
+        done = self.t
+        self.t = done + cq.RESEARCH_DAYS * 86400 - 10 * 86400 - 1  # now на секунду раньше срока
+        self.assertEqual(self.action(), ("topics", None))
+        self.t += 1
+        self.assertEqual(self.action(), ("research", None))
+
+    def test_file_of_this_month_is_not_asked_again(self):
+        self.client()
+        self.research(time.strftime("%Y-%m-%d", time.gmtime(self.t)))
+        self.commit()
+        with patch.object(cq, "RESEARCH_DAYS", 0):
+            self.assertEqual(self.action(), ("topics", None))
+            self.t += 30 * 86400
+            self.assertEqual(self.action(), ("research", None))
+
+    def test_other_client_is_not_affected(self):
+        self.client()
+        self.client("dveri")
+        self.research(self.days_ago(1), slug="dveri")
+        self.commit()
+        got = {i["slug"]: i["action"] for i in self.run_queue()["tasks"]}
+        self.assertEqual(got, {"kuhni": "research", "dveri": "topics"})
+
+    def test_running_failed_or_hanging_attempt_holds_nothing(self):
+        self.client()
+        self.article()
+        self.commit()
+        self.assertEqual(self.action(), ("research", None))
+        self.assertNotIn("model", self.one(self.run_queue()))  # это модель автора статей
+        self.branch(self.CLAIM)
+        self.assertEqual(self.action(), ("articles", None))
+        files = {"content/kuhni/research/2023-11.json": "{}"}
+        self.work_branch(self.CLAIM, files)
+        self.assertEqual(self.action([self.CLAIM]), ("articles", None))  # PR сливает тот, кто его открыл
+        self.work_branch(self.CLAIM, files, age_h=cq.STUCK_H + 1)
+        item = self.one(self.run_queue([self.CLAIM]))
+        self.assertEqual((item["action"], item["code"], item["branch"]), ("cleanup", "abandoned", self.CLAIM))
+        self.assertEqual(self.action([self.CLAIM], skip=(self.CLAIM,)), ("articles", None))
+        self.assertEqual(self.action([self.CLAIM], cleanup=False), ("articles", None))  # удаление не прошло: второй счет
+        self.git("update-ref", "-d", "refs/remotes/origin/" + self.CLAIM)
+        failed = f"rejected/topics/kuhni/{self.stamp(1)}-research-2023-11-16"
+        self.work_branch(failed, files)
+        self.assertEqual(self.action(), ("articles", None))
+        self.t += cq.REJECT_DAYS * 86400
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], res["expired"]), ("research", [failed]))
+
+    def test_failures_do_not_count_against_topic_sets(self):
+        self.client()
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/topics/kuhni/{self.stamp(n + 1)}-research-2023-11-1{n}")
+        item = self.one(self.run_queue())
+        self.assertEqual((item["action"], item["rejected"]), ("topics", {"research": cq.MAX_REJECTS}))
+        self.assertEqual(cq.rank(item), cq.ORDER["topics"])
+
+    def test_moved_and_merged_branches_are_only_removed(self):
+        self.client()
+        self.commit()
+        files = {"content/kuhni/research/2023-11.json": "{}"}
+        self.work_branch(self.CLAIM, files)
+        self.work_branch(f"rejected/topics/kuhni/{self.stamp(1)}-research-2023-11-16", files)
+        self.git("update-ref", f"refs/remotes/origin/rejected/topics/kuhni/{self.stamp(1)}-research-2023-11-16",
+                 "refs/remotes/origin/" + self.CLAIM)
+        self.assertEqual(self.one(self.run_queue())["code"], "moved")
+        for rel, body in files.items():
+            self.put(rel, body)
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["code"], "merged")
+
+    def test_not_asked_when_new_topics_are_not_wanted(self):
+        self.client()
+        self.put("content/kuhni/site-pages.tsv", cq.HOLD_MARK + "\n")
+        self.commit()
+        self.assertEqual(self.action(), (None, "index_hold"))
+        self.client()
+        self.commit()
+        self.branch(f"rejected/topics/kuhni/{self.stamp(1)}-no_services-2023-11-16")
+        self.assertEqual(self.action(), (None, "no_services"))
+
+    def test_hourly_author_does_not_see_it(self):
+        self.client()
+        self.commit()
+        item = cq.client_item(self.repo, self.repo / "content" / "kuhni", {}, self.now, improve=False)
+        self.assertEqual(item["action"], "topics")
+
+    def test_rank_is_that_of_topics_only_until_the_first_set(self):
+        sha = self.client()
+        self.commit()
+        self.assertEqual(cq.rank(self.one(self.run_queue())), cq.ORDER["topics"])
+        self.topics("kuhni", sha)
+        self.commit()
+        self.assertEqual(cq.rank(self.one(self.run_queue())), cq.ORDER["articles"])
+
+    def test_client_that_needs_a_human_keeps_its_mark(self):
+        self.client()
+        self.article()
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.work_branch(f"rejected/gen/kuhni/{self.stamp(n + 1)}-x", {"content/kuhni/2023-11/01-kuhnya-razmery.md": ARTICLE})
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], res["stuck"]), (None, ["kuhni"]))
+
+    def test_started_work_and_missing_input_come_first(self):
+        self.client()
+        self.client("dveri", pages=False)
+        self.article()
+        self.commit()
+        self.branch("gen/kuhni/2023-11-16-1")
+        res = self.run_queue()
+        self.assertEqual([(i["action"], i["reason"]) for i in res["clients"]], [(None, "no_input"), (None, "in_progress")])
+
+    def test_hard_topics_stay_listed(self):
+        self.client()
+        self.article()
+        self.commit()
+        with patch.object(cq, "hard_topics", return_value=["kuhnya-zamer"]):
+            res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], res["hard_topics"]), ("research", ["kuhni"]))
+
+    def test_new_research_brings_the_next_topic_set(self):
+        sha = self.client()
+        self.plan("kuhni", [ROW])
+        self.put("content/kuhni/2023-11/01-kuhnya-razmery.md", ARTICLE)
+        old, free = self.days_ago(29), [f"тема номер {n} кухни" for n in range(30)]
+        self.topics("kuhni", sha, name=old, queries=free)
+        self.commit()
+        self.assertEqual(cq.need_next_set(self.repo, self.repo / "content/kuhni", sha, self.now), False)
+        self.research(self.days_ago(12), angles=0)
+        self.commit()
+        self.assertEqual(self.action(), (None, "plan_done"))  # ничего не нашли: повода для набора нет
+        self.research(self.days_ago(12))
+        self.commit()
+        self.assertEqual(self.action(), ("topics", None))
+        (self.repo / f"content/kuhni/topics/{old}.json").unlink()
+        self.topics("kuhni", sha, name=self.days_ago(27), queries=free)
+        self.assertEqual(self.action(), (None, "plan_done"))  # набору меньше 28 дней
+        (self.repo / f"content/kuhni/topics/{self.days_ago(27)}.json").unlink()
+        self.topics("kuhni", sha, name=self.days_ago(28), queries=free)
+        self.commit()  # набор пришел после разбора: вопросы в нем уже есть
+        self.assertEqual(self.action(), (None, "plan_done"))
+        self.put("content/kuhni/topics/" + self.days_ago(28) + ".json", (self.repo / f"content/kuhni/topics/{self.days_ago(28)}.json").read_text() + "\n")
+        self.put(f"content/kuhni/research/{self.days_ago(12)[:7]}.json", (self.repo / f"content/kuhni/research/{self.days_ago(12)[:7]}.json").read_text() + "\n")
+        self.commit()  # пришли вместе
+        self.assertEqual(self.action(), (None, "plan_done"))
 
 
 class Contract(unittest.TestCase):

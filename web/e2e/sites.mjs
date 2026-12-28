@@ -412,7 +412,7 @@ export const siteScenarios = {
     // действия строк: у каждой свое место
     for (const [site, button, path] of [
       ["dental.example", "Запросить доступы", "/connect"], ["windows.example", "Передать клиенту", "/connect"], ["stroy.example", "Согласовать", "/articles"],
-      ["mebel.example", "Подключить сайт", "/connect"], ["yurist.example", "Снять паузу", "/settings"], ["avto.example", "Кабинет avto.example", "/overview"],
+      ["mebel.example", "Подключить блог", "/connect"], ["yurist.example", "Снять паузу", "/settings"], ["avto.example", "Кабинет avto.example", "/overview"],
     ]) {
       await home();
       await card(page, site).getByRole("button", { name: button }).click();
@@ -426,6 +426,18 @@ export const siteScenarios = {
     await count(14);
     // чего не хватает, видно в строке; метка и архив ставятся из нее же, из архива сайт возвращается
     await card(page, "dental.example").getByText("Сведения о компании ждут проверки").waitFor();
+    // просьба клиенту: подсвечена, текст виден, уходит одной кнопкой и больше не подсвечена
+    const vent = card(page, "ventprom.example"), hint = vent.getByRole("button", { name: /^Отправить клиенту: / });
+    await hint.click();
+    const asks = vent.getByRole("region", { name: /^Что отправить клиенту/ });
+    await asks.getByText("Откройте «Настройки», затем «Чтение».").waitFor();
+    await noOverflow("что отправить клиенту");
+    await noYo("что отправить клиенту");
+    await shot("09-asks");
+    await asks.getByRole("button", { name: "Отправить в группу «Клиент и Echo AI»" }).click();
+    await asks.getByText("Отправлено в группу «Клиент и Echo AI».").waitFor();
+    await hint.waitFor({ state: "detached" });
+    await asks.getByRole("button", { name: "Закрыть" }).click();
     const probe = card(page, "test.example");
     await probe.getByRole("button", { name: "Еще test.example" }).click();
     await probe.getByRole("button", { name: "Метка и архив test.example" }).click();

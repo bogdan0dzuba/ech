@@ -25,8 +25,8 @@ MSK = ZoneInfo("Europe/Moscow")
 CLASSES = ("search", "ai_training", "ai_search", "ai_user")
 CLASS_LABELS = {
     "search": "Поисковые системы",
-    "ai_training": "Обучение нейросетей",
-    "ai_search": "Индекс ИИ-поиска",
+    "ai_training": "Собирают тексты для обучения нейросетей",
+    "ai_search": "Собирают страницы для ответов нейросетей",
     "ai_user": "Нейросеть открыла страницу по вопросу человека",
 }
 # Статусы проверки адреса (Issue #611, пункт 1).

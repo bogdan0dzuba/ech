@@ -40,7 +40,8 @@ METRIKA_MAX_METRICS = 20  # показателей в одном запросе 
 # запроса (`ym:s:startURLDomain`, `ym:s:startURLPath`, решение 872): имена по справочнику Метрики, на живом счетчике
 # не проверены; отказ Метрики придет сбоем, а не числами
 METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer", "ym:s:startURLDomain",
-                      "ym:s:startURLPath", "ym:s:startURL", "ym:s:UTMSource")
+                      "ym:s:startURLPath", "ym:s:startURL", "ym:s:UTMSource",
+                      "ym:s:lastSearchEngineRoot", "ym:s:lastUTMSource")
 # отчет по просмотрам (хитам, решение 1042): имя сайта и путь просмотренной страницы, показатель просмотры.
 # Имена по справочнику Метрики (группировки ym:pv:URLDomain, ym:pv:URLPath, показатель ym:pv:pageviews), на живом
 # счетчике не проверены: отказ придет кодом. Группировки и показатели визитов (ym:s:) и просмотров не смешиваются,
@@ -809,7 +810,8 @@ class YandexApi:
             raise ApiError("bad_page")
         params = {"ids": cid, "dimensions": METRIKA_LANDING_DIMENSION, "metrics": ",".join(metrics),
                   "filters": METRIKA_ORGANIC, "date1": date_from.isoformat(), "date2": date_to.isoformat(),
-                  "accuracy": "full", "offset": offset, "limit": METRIKA_LANDING_LIMIT}
+                  "accuracy": "full", "offset": offset, "limit": METRIKA_LANDING_LIMIT,
+                  "sort": METRIKA_LANDING_DIMENSION}  # порядок строк между страницами не плавает (Issue #773)
         data = self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
 
         def numbers(values):
@@ -1004,12 +1006,11 @@ class YandexApi:
     def webmaster_host_verified(self, token, host_id):
         """Подтверждены ли права на сайт: GET .../user/{id}/hosts (список сайтов, право webmaster:hostinfo), поле
         verified у нашего сайта. True или False; None, если поля нет или оно не логическое («нет данных»), или сайта
-        нет в списке,
-        а список обрезан до MAX_ITEMS; нет сайта в полном списке это host_not_found. Список тем же доступом у Лиды
-        читается, а GET одного сайта (.../hosts/{id}/) получал 403 (Issue #758), поэтому читаем список: он же дает
-        кабинету
-        «подтвержден». Ничего не создает в аккаунте клиента (в отличие от GET .../verification). Формат по справочнику
-        Яндекса, живьем не проверен."""
+        нет в списке из MAX_ITEMS и более строк; нет сайта в списке короче это host_not_found. MAX_ITEMS наш порог, а не
+        предел Яндекса: листание и предел этого списка в справочнике не названы, поэтому длинный список полным не
+        считаем. Список тем же доступом у Лиды читается, а GET одного сайта (.../hosts/{id}/) получал 403 (Issue #758),
+        поэтому читаем список: он же дает кабинету «подтвержден». Ничего не создает в аккаунте клиента (в отличие от
+        GET .../verification). Формат по справочнику Яндекса, живьем не проверен."""
         if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):
             raise ApiError("bad_host_id")
         data = self._wm_data(*self._write_call("GET", WEBMASTER_HOSTS % self._wm_user_id(token), token))

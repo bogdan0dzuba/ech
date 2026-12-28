@@ -26,7 +26,7 @@ const setup = (over: Partial<SiteSetup> = {}): SiteSetup => ({
   offer: { version: "v1", actions: ACTIONS },
   steps: { counter: false, webmaster: false, code: false, data: false },
   needs: [],
-  values: { counter_id: null, counter_code: null, verification_code: null, verification_tag: null },
+  values: { counter_id: null, counter_code: null, verification_code: null, verification_tag: null, google_tag: null },
   checked_at: null,
   next_at: null,
   deadline_at: null,
@@ -37,7 +37,7 @@ const consent = { at: "2026-12-21T10:00:00Z", version: "v1", actions: ["counter_
 const active = (over: Partial<SiteSetup> = {}) => setup({ status: "active", consent, ...over });
 const pair222 = () => active({ needs: [need("choose_counter", { counters: [{ id: "111", name: "", site: "" }, { id: "222", name: "", site: "" }] })] });
 const need = (code: string, over: Record<string, unknown> = {}) => ({ code, reason: null, counters: [], url: null, connected: false, link: false, ...over });
-const values = { counter_id: "98765432", counter_code: "<script>счетчик 98765432</script>", verification_code: "abc", verification_tag: '<meta name="yandex-verification" content="abc" />' };
+const values = { counter_id: "98765432", counter_code: "<script>счетчик 98765432</script>", verification_code: "abc", verification_tag: '<meta name="yandex-verification" content="abc" />', google_tag: null };
 const op = { id: "o1", action: "install_wordpress", status: "done" as const, error: null, resource: null, url: null, undo_pull: null, at: "2026-12-21T10:00:00Z", undone_at: null, can_undo: true };
 
 const me = (role: "owner" | "member" = "owner"): Me => ({
@@ -951,6 +951,14 @@ describe("Настройка сайта: тексты и ответ сервер
     const done = active({ steps: { counter: true, webmaster: true, code: false, data: false }, values });
     expect(snippet(done)).toBe(values.counter_code);
     expect(developerTask(active())).toBeNull();
+    // Issue #1778, п. 6: Google ждет того же кода, на сайт заходят один раз. Без кода Яндекса задание дает карточка Google
+    const google = '<meta name="google-site-verification" content="g1" />';
+    const both = developerTask({ ...s, values: { ...values, google_tag: google } })!;
+    expect(both).toContain([google, values.verification_tag, values.counter_code].join("\n"));
+    expect(both).toContain(`есть строка ${google}`);
+    expect(both).toContain("пароли от Яндекса, Google и Echo AI");
+    expect(text).not.toContain("Google");
+    expect(snippet(active({ steps: { counter: true, webmaster: true, code: true, data: true }, values: { ...values, google_tag: google } }))).toBeNull();
     for (const c of ["wordpress", "repo", "tilda", "bitrix", "static", "other"] as const) expect(codeSteps(c).length).toBeGreaterThan(1);
   });
 

@@ -33,10 +33,11 @@ from math import log, sqrt
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 7
+EXTRACTOR_VERSION = 9
 
 MAX_FACTS = 300
 MAX_SERVICES = 30
+MAX_MENU_SERVICES = 10  # предложенных по меню, когда других признаков услуг нет
 MAX_VALUE = 500
 MAX_QUOTE = 300
 MAX_PAGE_TITLE = 200
@@ -707,6 +708,47 @@ def _service_parent(text) -> bool:
     return isinstance(text, str) and _low(text).strip(" .:") in data.SERVICE_PARENTS
 
 
+def _service_section(text: str) -> bool:
+    """Заголовок раздела услуг, а не самой услуги: «Наши услуги», «Услуги ателье», «Чем мы занимаемся»."""
+    return _service_parent(text) or bool(len(_words(text)) <= 5 and "?" not in text
+                                         and data.SERVICE_SECTION.match(_low(text).strip(" .:!")))
+
+
+def _not_service(text: str) -> bool:
+    low = _low(text).strip(" .:!")
+    words = set(re.findall(r"[а-яa-z]+", low))
+    return low not in data.OFFICE_EXCEPT and bool(
+        data.OFFICE_START.match(low) or data.OFFICE_HEAD.match(low)
+        or (words & data.OFFICE_WORDS and words <= data.OFFICE_WORDS | data.OFFICE_FILLER))
+
+
+def _service_cards(page: Page):
+    """Карточки услуг: подзаголовки раздела услуг до следующего заголовка того же или старшего уровня. Так устроена
+    главная у большинства сайтов на конструкторах и темах WordPress: списка <li> и страницы «Услуги» у них нет."""
+    level = None  # захват хранит h1-h3 (page_capture), поэтому карточки это h3 под разделом h2
+    for ln in page.headings():
+        if level is not None and ln.level > level:
+            if _not_service(ln.text):
+                level = None  # «Этапы работы», «Отзывы»: дальше уже не услуги, хотя уровень заголовка тот же
+            elif _is_service_heading(ln.text) and not data.CARD_CALL.search(_low(ln.text)):
+                yield ln
+            continue
+        level = ln.level if ln.level > 1 and _service_section(ln.text) else None
+
+
+def _menu_pages(pages: list[Page]):
+    """Страницы верхнего уровня, на которые ведет меню и чей вид не опознан: у сайта без раздела «Услуги» это обычно
+    сами услуги («Ремонт ванной», «Штукатурка стен»). Это догадка, поэтому такие значения только предлагаются."""
+    linked = {_url_path(n["href"]) for p in pages for n in p.nav}
+    for page in pages:
+        h1 = page.h1()
+        if (page.home or page.kinds or page.kind or page.product or page.depth != 1 or page.path not in linked or not h1
+                or not _is_service_heading(h1) or _not_service(h1)
+                or [_low(n) for n in regions_in(h1)] == [_low(h1)]):  # страница города это не услуга
+            continue
+        yield h1, page
+
+
 _PRICING_HEADING = re.compile(r"(?i)\b(?:цен[аыуе]|цены|стоимост\w*|тариф\w*|prices?|pricing|plans?)\b")
 _DEFERRED_PRICE = re.compile(
     r"(?i)^(?:после\s+\w+|по\s+(?:запросу|договоренности)|индивидуально|upon\s+request|after\s+\w+)[.!]?$")
@@ -767,6 +809,9 @@ def _rule_services(pages: list[Page], home: Page | None, out: Facts):
                     continue
             if len(_words(ln.text)) <= 8 and _is_service_heading(ln.text):
                 cands.append((ln.text, page, "services_list"))
+    for page in pages:  # карточки услуг на главной и странице услуг
+        if (page.home or "services" in page.kinds) and _usable(page):
+            cands.extend((ln.text, page, "service_cards") for ln in _service_cards(page))
     for page in pages:  # JSON-LD: услуги и позиции каталога (не товары на страницах товаров)
         if not _usable(page):
             continue
@@ -798,6 +843,15 @@ def _rule_services(pages: list[Page], home: Page | None, out: Facts):
         if article or out.similar("services", value):
             continue
         if out.add("services", "service", value, [value], page, rule):
+            count += 1
+    if count:
+        return
+    for value, page in _menu_pages(pages):  # других признаков услуг на сайте нет: предлагаем страницы меню
+        if count >= MAX_MENU_SERVICES:
+            break
+        if ARTICLE_TITLE_RE.match(_low(value).strip(" .:!")) or out.similar("services", value):
+            continue
+        if out.add("services", "service", value, [value], page, "menu_page", status="suggested"):
             count += 1
 
 
@@ -889,6 +943,12 @@ def regions_in(text: str) -> list[str]:
     return places().find(text)
 
 
+def city_marked(text: str) -> list[str]:
+    """Город с пометкой «г.» или «город»: неоднозначные имена («г. Киров», «г. Владимир») здесь уже не слово и не
+    фамилия. Без пометки они по-прежнему не берутся."""
+    return [data.AMBIGUOUS_CITY[_low(m.group(1)).replace("ё", "е")] for m in data.MARKED_CITY.finditer(text)]
+
+
 def _rule_regions(pages: list[Page], home: Page | None, out: Facts):
     pl = places()
     for page in pages:  # JSON-LD организации: зона обслуживания, город и регион адреса
@@ -914,6 +974,7 @@ def _rule_regions(pages: list[Page], home: Page | None, out: Facts):
                 out.add("regions", "region", data.WHOLE_COUNTRY_VALUE, [_sentence_with(text, m.start())], page,
                         "text_country", key=_low(data.WHOLE_COUNTRY_VALUE))
             found = pl.find(text)
+            found += [n for n in city_marked(text) if n not in found]
             if page.lang == "en" or not found:
                 found += pl.find_states(text)
             for name in found:

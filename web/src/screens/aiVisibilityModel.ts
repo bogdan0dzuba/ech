@@ -1,4 +1,4 @@
-import type { AiAnswerFlags, AiBots, AiBotsState, AiRunRow, AiSystemRow, TrafficAi } from "../api/types";
+import type { AiAnswerFlags, AiBots, AiBotsState, AiQuestionRow, AiResults, AiRunRow, AiSystemRow, TrafficAi } from "../api/types";
 import { reasonText } from "./siteHealthModel";
 
 /**
@@ -12,6 +12,7 @@ const SYSTEM_TITLE: Record<string, string> = {
   perplexity: "Perplexity",
   gemini: "Gemini",
   deepseek: "DeepSeek",
+  gigachat: "ГигаЧат",
 };
 
 export function systemTitle(s: Pick<AiSystemRow, "system" | "kind">): string {
@@ -30,17 +31,64 @@ export function regionText(region: string | null): string {
   return region && /[А-Яа-яЁё]/.test(region) ? region : "";
 }
 
-/** Доля в процентах. null = «вывода нет», а не 0%. */
+/** Доля в процентах. null = «нет данных», а не 0%; причину говорит noteText. */
 export function pct(v: number | null): string {
-  return v === null ? "вывода нет" : `${Math.round(v * 100)}%`;
+  return v === null ? "нет данных" : `${Math.round(v * 100)}%`;
 }
 
 /** Почему у замера нет доли: одной фразой. */
 export function noteText(r: Pick<AiRunRow, "conclusion" | "note" | "general_answered" | "general_total">): string | null {
   if (r.conclusion) return null;
   if (r.note === "limit") return "Замер прерван, данных для вывода нет.";
-  if (r.note === "small_sample") return `Ответов ${r.general_answered} из ${r.general_total}: для вывода нужно не меньше трех четвертей.`;
+  if (r.note === "small_sample") return `Мало ответов для вывода: ${r.general_answered} из ${r.general_total}.`;
   return "Замер не завершен.";
+}
+
+/** Итог одной системы над таблицей: в скольких полных ответах о нише вас назвали и сколько было в прошлый раз. */
+export interface AiHeadline {
+  key: string;
+  title: string;
+  named: number;
+  total: number;
+  /** Прошлый замер с выводом по тем же вопросам; иначе сравнивать нельзя. */
+  was: { named: number; total: number } | null;
+  /** Дата, если это не последний замер системы: последний остался без вывода. */
+  olderDate: string | null;
+  /** Замер по прежнему списку вопросов. */
+  oldQuestions: boolean;
+}
+
+const counted = (r: AiRunRow) => ({ named: Math.round((r.mention_share ?? 0) * r.general_answered), total: r.general_answered });
+
+/** Правила выборки прежние (решение 141): только замеры с выводом, каждая система отдельно, сравнение внутри одного списка вопросов. */
+export function headlines(systems: AiSystemRow[], current: number | null): AiHeadline[] {
+  return systems.flatMap((s) => {
+    const good = s.history.filter((r) => r.conclusion && r.mention_share !== null && r.general_answered > 0);
+    const [run] = good;
+    if (!run) return [];
+    const before = good.slice(1).find((r) => r.panel_version === run.panel_version);
+    return [{ key: `${s.system}-${s.kind}`, title: systemTitle(s), ...counted(run), was: before ? counted(before) : null, olderDate: run === s.history[0] ? null : run.measured_on, oldQuestions: run.panel_version !== current }];
+  });
+}
+
+/** Вопрос, в ответе на который вас не назвала хотя бы одна система. Нет данных это не «не назвали». */
+export function notNamed(q: Pick<AiQuestionRow, "answers">): boolean {
+  return q.answers.some((a) => a.mentioned === false);
+}
+
+/**
+ * Вопросы о нише без упоминания: сколько из тех, на которые есть ответ. Считаем только системы, у которых последний
+ * замер дал вывод по нынешнему списку вопросов: по одному ответу «все хорошо» или «все плохо» не говорим.
+ * allNamed: вас назвали везде, включая системы, где ответов для вывода мало или вывод есть только у старого замера.
+ */
+export function missing(r: Pick<AiResults, "questions" | "systems" | "panel_version">): { missed: number; asked: number; systems: number; allNamed: boolean } {
+  const good = new Set(r.systems.filter(({ history: [last] }) => last?.conclusion && last.panel_version === r.panel_version).map((s) => `${s.system}-${s.kind}`));
+  const general = r.questions.filter((q) => q.kind === "general");
+  const asked = general
+    .map((q) => ({ answers: q.answers.filter((a) => good.has(`${a.system}-${a.kind}`) && a.mentioned !== null) }))
+    .filter((q) => q.answers.length > 0);
+  const allNamed = asked.length > 0 && !general.some(notNamed) && headlines(r.systems, r.panel_version).every((l) => !l.olderDate && !l.oldQuestions);
+  return { missed: asked.filter(notNamed).length, asked: asked.length, systems: good.size, allNamed };
 }
 
 /** Значок ответа на вопрос: упоминает, не упоминает, ответ оборван, нет ответа. «Нет ответа» и оборванный ответ без находки не равны «не упоминает». */

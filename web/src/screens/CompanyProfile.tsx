@@ -2,7 +2,7 @@
 // для шага мастера и для «Настройки -> О компании». Черновик готовит система по сайту, клиент проверяет и подтверждает
 // одной кнопкой; вопросы закрываются нажатиями, ввод текста нигде не обязателен. Только при включенном выключателе для
 // клиента (GET /api/company-profile не 404 feature_off), иначе прежняя анкета (Brief.tsx).
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type CompanyChange, type CompanyField, type CompanyItem, type CompanyProfileState, type CompanyQuestion, type CompanySource, type Me, type MembershipRole } from "../api/types";
 import { useMe } from "../auth/session";
@@ -20,6 +20,8 @@ import { readOnly } from "../roles";
 
 type Draft = ReturnType<typeof useCompanyDraft>;
 type Edit = Draft["edit"];
+/** Поля ввода с кнопкой «Добавить»: текст хранит черновик (useCompanyDraft), поэтому без нажатия он не теряется. */
+const Typing = createContext<Pick<Draft, "typed" | "type" | "takeTyped">>({ typed: {}, type: () => {}, takeTyped: () => {} });
 
 /** Роли проекта с правом записи «О компании»: тот же список, что `EDITOR_ROLES` в app/echo_api/company_profile_routes.py
  * (тест CompanyProfile.test.tsx сверяет). По решению 890 `member` это наблюдатель, а писать будет `editor`; пока роли
@@ -126,27 +128,25 @@ function ConflictChoice({ field, item, edit, readOnly }: { field: string; item: 
   );
 }
 
-/** Пустое поле: «Не нашли на сайте» и «Дополнить» (поле ввода появляется по нажатию). */
-function AddValue({ field, edit, readOnly, empty, multiline, label }: { field: CompanyField; edit: Edit; readOnly: boolean; empty: boolean; multiline?: boolean; label: string }) {
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState("");
+const addKey = (field: string, label: string) => `${field}|${label}`;
+
+/** Пустое поле: слова сервера («Ищем на сайте», «Не нашли на сайте», «Сайт не прочитан») и «Дополнить» (поле ввода появляется по нажатию). */
+function AddValue({ field, readOnly, empty, multiline, label }: { field: CompanyField; readOnly: boolean; empty: boolean; multiline?: boolean; label: string }) {
+  const { typed, type, takeTyped } = useContext(Typing);
+  const key = addKey(field.id, label), now = typed[key];
   const inputId = useId();
-  if (readOnly) return empty ? <p className="small muted">{field.empty_text ?? "Не нашли на сайте"}</p> : null;
-  const add = () => {
-    if (!text.trim()) return;
-    edit({ op: "add", field: field.id, item_id: newItemId(), value: text.trim() });
-    setText("");
-    setOpen(false);
-  };
-  if (!open)
+  if (readOnly) return empty ? <p className="small muted">{field.empty_text ?? "Пока не заполнено"}</p> : null;
+  if (!now)
     return (
       <div className="row cp-empty">
-        {empty && <span className="small muted">{field.empty_text ?? "Не нашли на сайте"}</span>}
-        <button type="button" className="btn sm" onClick={() => setOpen(true)}>
+        {empty && <span className="small muted">{field.empty_text ?? "Пока не заполнено"}</span>}
+        <button type="button" className="btn sm" onClick={() => type(key, { op: "add", field: field.id, item_id: newItemId(), value: "" })}>
           {empty ? "Дополнить" : "Добавить свою"}
         </button>
       </div>
     );
+  const text = now.value ?? "", setText = (value: string) => type(key, { ...now, value });
+  const add = () => text.trim() && takeTyped(key);
   return (
     <div className="cp-add">
       <label className="sr-only" htmlFor={inputId}>{label}</label>
@@ -159,7 +159,7 @@ function AddValue({ field, edit, readOnly, empty, multiline, label }: { field: C
         <button type="button" className="btn sm" onClick={add} disabled={!text.trim()}>
           Добавить
         </button>
-        <button type="button" className="btn ghost sm" onClick={() => { setOpen(false); setText(""); }}>
+        <button type="button" className="btn ghost sm" onClick={() => type(key, null)}>
           Отмена
         </button>
       </div>
@@ -171,10 +171,13 @@ function AddValue({ field, edit, readOnly, empty, multiline, label }: { field: C
 function TextField({ field, edit, readOnly, fresh }: { field: CompanyField; edit: Edit; readOnly: boolean; fresh: ReadonlySet<string> }) {
   const id = useId();
   const item = field.items[0];
-  if (!item) return <AddValue field={field} edit={edit} readOnly={readOnly} empty multiline label={fieldLabel(field.id)} />;
+  const label = fieldLabel(field.id);
+  // Описание пришло с сайта, пока человек печатал свое: его поле остается на экране, а не пропадает.
+  const typing = addKey(field.id, label) in useContext(Typing).typed;
+  if (!item) return <AddValue field={field} readOnly={readOnly} empty multiline label={label} />;
   return (
     <div className={`cp-item${fresh.has(item.id) ? " fresh" : ""}`}>
-      <label className="sr-only" htmlFor={id}>{fieldLabel(field.id)}</label>
+      <label className="sr-only" htmlFor={id}>{label}</label>
       <textarea id={id} className="input" rows={3} maxLength={valueLimit(field.id)} value={item.text} readOnly={readOnly} onChange={(e) => edit({ op: "set_text", field: field.id, item_id: item.id, value: e.target.value })} />
       {!readOnly && item.text.length > valueLimit(field.id) * 0.9 && (
         <span className="small muted">
@@ -183,6 +186,7 @@ function TextField({ field, edit, readOnly, fresh }: { field: CompanyField; edit
       )}
       <MarkLine item={item} fresh={fresh.has(item.id)} />
       {item.status === "needs_input" && item.conflict && <ConflictChoice field={field.id} item={item} edit={edit} readOnly={readOnly} />}
+      {typing && <AddValue field={field} readOnly={readOnly} empty={false} multiline label={label} />}
     </div>
   );
 }
@@ -227,7 +231,7 @@ function ListField({ field, edit, readOnly, fresh, ordered }: { field: CompanyFi
           })}
         </ol>
       )}
-      <AddValue field={field} edit={edit} readOnly={readOnly} empty={field.items.length === 0} label={`${label}: своя строка`} />
+      <AddValue field={field} readOnly={readOnly} empty={field.items.length === 0} label={`${label}: своя строка`} />
     </div>
   );
 }
@@ -257,7 +261,9 @@ export function nextChoice(q: CompanyQuestion, optionId: string): string[] | nul
 }
 
 function Question({ q, edit, readOnly }: { q: CompanyQuestion; edit: Edit; readOnly: boolean }) {
-  const [own, setOwn] = useState<string | null>(null);
+  const { typed, type, takeTyped } = useContext(Typing);
+  const key = `own|${q.id}`, own = typed[key]?.value ?? null;
+  const setOwn = (value: string | null) => type(key, value === null ? null : { op: "set_text", field: q.id, value });
   const id = useId();
   const full = q.id === "q_services" && q.options.filter((o) => o.preselected).length >= PRIORITY_TOP;
   return (
@@ -304,10 +310,7 @@ function Question({ q, edit, readOnly }: { q: CompanyQuestion; edit: Edit; readO
               type="button"
               className="btn sm"
               disabled={!own.trim()}
-              onClick={() => {
-                edit({ op: "set_text", field: q.id, value: own.trim() });
-                setOwn(null);
-              }}
+              onClick={() => takeTyped(key)}
             >
               Добавить
             </button>
@@ -348,7 +351,7 @@ function SensitiveBlock({ groups, edit, readOnly, fresh }: { groups: ReturnType<
                 ))}
               </ul>
             )}
-            <AddValue field={field} edit={edit} readOnly={readOnly} empty={items.length === 0} label={`${fieldLabel(field.id)}: свое значение`} />
+            <AddValue field={field} readOnly={readOnly} empty={items.length === 0} label={`${fieldLabel(field.id)}: свое значение`} />
           </div>
         ))}
       </div>
@@ -496,6 +499,8 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   // с сайта или пустое обязательное поле сразу открывают форму, поэтому непросмотренное подтвердить нельзя.
   const [opened, setOpened] = useState(false);
   const folded = mode === "settings" && !opened && !view.needs_confirm && !dirtyNow && view.required_missing.length === 0;
+  const typedFields = new Set(Object.values(draft.typed).flatMap((op) => (op.value?.trim() ? [op.field] : [])));
+  const missing = view.required_missing.filter((f) => !typedFields.has(f)); // напечатанное подтверждение заберет само
   const canConfirm = mode === "wizard" || view.needs_confirm || dirtyNow;
   const outcomeRef = useRef<HTMLDivElement>(null);
 
@@ -577,6 +582,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
   );
 
   return (
+    <Typing.Provider value={draft}>
     <div className="cp stack-lg">
       <div className="stack">
         {mode === "wizard" ? <h2 className="cp-title">{WIZARD_TITLE}</h2> : <PageHead title="О компании" />}
@@ -655,7 +661,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
         {changed && <FieldChanged c={changed} busy={busy} onPick={(k) => void pick(k)} />}
         {outcome && <Banner kind={outcome.tone}>{outcome.text}</Banner>}
         {draft.saveError && <Banner kind="crit">{draft.saveError}</Banner>}
-        {view.required_missing.length > 0 && <p className="small muted">Не заполнено обязательное: {view.required_missing.map(fieldLabel).join(", ")}.</p>}
+        {missing.length > 0 && <p className="small muted">Не заполнено обязательное: {missing.map(fieldLabel).join(", ")}.</p>}
         {extraUnseen && !outcome && <p className="small muted">Не просмотрено: Дополнительно. Без просмотра эти поля не подтверждаются.</p>}
         <div className="row cp-actions-row">
           {!readOnly && (
@@ -683,6 +689,7 @@ export function CompanyProfileForm({ draft, view, mode, onConfirmed, onLater }: 
       </div>
       </>}
     </div>
+    </Typing.Provider>
   );
 }
 

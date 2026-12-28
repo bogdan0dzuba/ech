@@ -54,8 +54,8 @@ def test_approved_plan_to_fake_publication(web, db, gw, monkeypatch, tmp_path):
     assert queue.build(repo, [], now=QUEUE_NOW)["next"]["action"] == "research"
     # Разбор чужих материалов ничего не нашел: набор тем идет дальше
     (directory / "research").mkdir()
-    (directory / "research/2026-12.json").write_text(json.dumps({"schema": 1, "date": "2026-12-17", "generator": "fixture",
-                                                                 "materials": [], "angles": []}), encoding="utf-8")
+    empty = {"schema": 1, "date": "2026-12-17", "generator": "fixture", "materials": [], "angles": []}
+    (directory / "research/2026-12.json").write_text(json.dumps(empty), encoding="utf-8")
     commit()
     assert queue.build(repo, [], now=QUEUE_NOW)["next"]["action"] == "topics"
     # Имитируем поступление набора, уже согласованного в ready. Очередь читает из него версию брифа и запросы.

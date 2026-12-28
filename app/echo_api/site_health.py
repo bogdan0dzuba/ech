@@ -924,6 +924,12 @@ def hide_google_numbers(source: dict) -> dict:
     return out
 
 
+def timed_out(e: BaseException) -> bool:
+    """База прервала запрос по времени (statement_timeout). Для отчета это не «данных нет»: готовый отчет сам не
+    пересобирается, поэтому прерванная сборка отменяется целиком и повторяется следующим запуском."""
+    return getattr(getattr(e, "orig", None), "sqlstate", None) == "57014"
+
+
 def build(db: Session, client_id, nested: bool = False) -> dict:
     """Ответ GET /api/site/health. Каждый источник собирается отдельно: исключение одного не трогает остальные.
     nested=True (недельный отчет, Issue #719): сбой источника откатывает только свою точку сохранения, а не всю
@@ -933,7 +939,9 @@ def build(db: Session, client_id, nested: bool = False) -> dict:
     try:
         with db.begin_nested() if nested else contextlib.nullcontext():
             gconn, gerr = conns.get(db, client_id, provider=conns.GOOGLE), False
-    except Exception:  # noqa: BLE001 - чтение подключения Google не должно ронять Яндекс и пробу; значения не пишем
+    except Exception as e:  # noqa: BLE001 - чтение подключения Google не должно ронять Яндекс и пробу; значения не пишем
+        if nested and timed_out(e):
+            raise
         log.warning("здоровье сайта: подключение Google не прочитано (%s)", type(sys.exc_info()[1]).__name__)
         if not nested:
             db.rollback()
@@ -957,7 +965,9 @@ def build(db: Session, client_id, nested: bool = False) -> dict:
         try:
             with db.begin_nested() if nested else contextlib.nullcontext():
                 sources.append(make())
-        except Exception:  # noqa: BLE001 - один источник не должен ронять страницу; значения в журнал не пишем
+        except Exception as e:  # noqa: BLE001 - один источник не должен ронять страницу; значения в журнал не пишем
+            if nested and timed_out(e):
+                raise
             log.warning("здоровье сайта: источник %s не собран (%s)", key, type(sys.exc_info()[1]).__name__)
             if not nested:
                 db.rollback()

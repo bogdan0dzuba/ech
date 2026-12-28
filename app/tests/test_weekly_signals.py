@@ -690,6 +690,48 @@ def test_one_failing_rule_does_not_cancel_the_report_or_the_other_rules(db, full
     assert "secret-value" not in json.dumps([p.body for p in rows.values()])
 
 
+def test_not_a_number_in_a_finding_loses_the_rule_not_the_week(db, full, monkeypatch):
+    real = wsig._finding
+    monkeypatch.setattr(wsig, "rule_site_drop", None)  # правило ниже подменено в перечне
+
+    def broken(ctx, out):
+        out[("site_drop", "yandex")].found.append(
+            real("site_drop", "yandex", "client", "source", "search", {"position": float("nan")}, [], 1.0))
+
+    functions = tuple(broken if RULE == ("site_drop",) else f for f, RULE in wsig.RULES_OF_FUNCTION.items())
+    rules = {(broken if r == ("site_drop",) else f): r for f, r in wsig.RULES_OF_FUNCTION.items()}
+    monkeypatch.setattr(wsig, "RULE_FUNCTIONS", functions)
+    monkeypatch.setattr(wsig, "RULES_OF_FUNCTION", rules)
+    assert build(full) == "built"
+    assert record(db, full, "site_drop", "yandex")["reason"] == "internal"
+    assert record(db, full, "source_stale", "yandex")["reason"] != "internal"
+
+
+def test_client_is_not_told_that_a_rule_with_team_findings_is_clean(db, full):
+    db.add(SiteMetric(client_id=full, source="search", subject=subject_of(db, full, "search"), status="error",
+                      error="yandex_unavailable", data={}, fetched_at=None, attempted_at=NOW))
+    db.commit()
+    fresh(db, full, "goals", goals(50))
+    build(full)
+    assert {r.audience for r in rows_of(db, full, rule="source_stale", system="yandex")} == {"team"}
+
+    def seen(team):
+        got = wsig.view(db, full, W0, team=team)
+        rule = next(r for r in got["rules"] if (r["rule"], r["system"]) == ("source_stale", "yandex"))
+        return rule["status"], rule["reason"], [i for i in got["items"] if i["rule"] == "source_stale"]
+
+    assert seen(False) == ("counted", "team_review", [])
+    assert seen(True)[1] is None and seen(True)[2]
+    others = [r["reason"] for r in wsig.view(db, full, W0)["rules"] if r["rule"] != "source_stale"]
+    assert "team_review" not in others
+    db.add(WeeklySignal(client_id=full, week_start=W0, rule="source_stale", system="yandex", place=9, google=False,
+                        audience="client", subject_kind="source", subject="goals", numbers={}, refs=[], score=1.0,
+                        is_new=False, rules_version=1, built_at=NOW))
+    db.commit()
+    assert seen(False)[1] is None and seen(False)[2]  # находка для клиента есть: правило показываем как есть
+    assert wsig.reason_text("team_review") == "есть наблюдения для команды, она их уже видит"
+
+
 def test_whole_signal_module_failure_gives_not_counted_internal_and_keeps_the_report(db, full, monkeypatch):
     monkeypatch.setattr(wsig, "_previous", lambda ctx: (_ for _ in ()).throw(RuntimeError("boom")))
     assert build(full) == "built"

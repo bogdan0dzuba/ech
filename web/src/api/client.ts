@@ -3682,6 +3682,8 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
     .filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x) && typeof x.query === "string" && num(x.shows) !== null)
     .map((x) => ({ query: x.query as string, shows: num(x.shows) as number, clicks: num(x.clicks), position: num(x.position) }));
   const status = r.status === "ok" || r.status === "empty" || r.status === "error" ? r.status : "no_data";
+  const sent = r.sent && typeof r.sent === "object" && !Array.isArray(r.sent) ? asObj(r.sent) : {};
+  const count = num(sent.count);
   return {
     status,
     reason: strOrNull(r.reason),
@@ -3695,6 +3697,7 @@ export function normalizeAdminWebmasterQueries(raw: unknown): AdminWebmasterQuer
     enabled: r.enabled === true,
     rows,
     candidates: normalizeWebmasterCandidates(r.candidates),
+    sent: count === null || typeof sent.at !== "string" ? null : { count, at: sent.at, masked: sent.masked === true },
   };
 }
 

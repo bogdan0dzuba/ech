@@ -250,13 +250,6 @@ def test_masked_list_has_only_common_phrases(outside, db):
     assert qe.masked(db, outside) == COMMON
 
 
-def test_masked_list_is_not_sent_yet(outside, db):
-    out = run(db)
-    assert qe.NAME not in item_of(out)["files"] and "откос" not in str({
-        k: v for k, v in item_of(out)["files"].items() if k != "brief-public.md"})
-    assert journal(db) == []
-
-
 @pytest.mark.parametrize("how", ["revoked", "needs_action", "switch", "old_ctl", "site", "forbidden", "erased", "stale",
                                  "not_approved", "changed", "found_personal", "deletion"])
 def test_masked_list_is_empty_without_permission(outside, db, monkeypatch, how):
@@ -331,18 +324,18 @@ def test_other_client_does_not_change_the_list(outside, db):
     db.flush()
     put(db, outside, host=SHOP, rows=[{"query": q, "shows": 50, "clicks": 1, "position": 23.4} for q in COMMON])
     assert qe.masked(db, outside) == COMMON and qe.masked(db, other.id) == []
-    assert qe._identity(db, other.id, {}) == ["Чужой", "chuzhoi", "", "", "otkosy", "otkosy"]
+    assert qe.identity(db, other.id, {}) == ["Чужой", "chuzhoi", "", "", "otkosy", "otkosy"]
 
 
 def test_client_without_site_and_contacts(db):
     bare = Client(name="Пустой", slug="pustoi")
     db.add(bare)
     db.flush()
-    assert qe._identity(db, bare.id, {}) == ["Пустой", "pustoi", "", ""]
+    assert qe.identity(db, bare.id, {}) == ["Пустой", "pustoi", "", ""]
 
 
 def test_common_mail_service_is_not_a_name(outside, db):
     brief = db.get(Brief, outside)
     brief.data = {**brief.data, "contact_email": "info@inbox.ru"}
     db.commit()
-    assert not {"mail", "inbox"} & set(qe._identity(db, outside, brief.data))
+    assert not {"mail", "inbox"} & set(qe.identity(db, outside, brief.data))

@@ -103,15 +103,18 @@ jobs:
             sed -i $'/\tqueries-yandex.tsv\t/d' "$RUNNER_TEMP/manifest.tsv"
             echo "::notice::сервер еще не знает файла запросов Вебмастера: он не обновляется"
           fi
-          # То же для заданий на заголовки (docs/PAGE-IMPROVE.md).
-          known=0
-          ssh $SSH_OPTS echo "grep -qF 'improve-tasks' /opt/echo/bin/echo-ctl && grep -qF 'improve-tasks' /opt/echo/current/api/echo_api/content_input.py" >/dev/null 2>&1 || known=$?
-          if [ $known -eq 255 ]; then echo "::error::нет связи с сервером"; exit 1; fi
-          if [ $known -ne 0 ]; then
-            sed -i $'/\timprove-tasks.json\t/d' "$RUNNER_TEMP/manifest.tsv"
-            touch "$RUNNER_TEMP/no-improve"  # новый релиз при старом echo-ctl отдал бы задания, но отозвать их не смог бы
-            echo "::notice::сервер еще не знает заданий на заголовки: они не обновляются"
-          fi
+          # То же для заданий на заголовки (docs/PAGE-IMPROVE.md) и общих фраз (#1773). Новый релиз при старом echo-ctl отдал бы файл, но отозвать
+          # его не смог бы: такой файл не кладем вовсе.
+          for pair in improve-tasks.json:improve-tasks topic-phrases.txt:phrases_export; do
+            name=${pair%%:*}; known=0
+            ssh $SSH_OPTS echo "grep -qF '${name%.*}' /opt/echo/bin/echo-ctl && grep -qF '${pair#*:}' /opt/echo/current/api/echo_api/content_input.py" >/dev/null 2>&1 || known=$?
+            if [ $known -eq 255 ]; then echo "::error::нет связи с сервером"; exit 1; fi
+            if [ $known -ne 0 ]; then
+              sed -i $'/\t'"$name"$'\t/d' "$RUNNER_TEMP/manifest.tsv"
+              echo "$name" >> "$RUNNER_TEMP/without"
+              echo "::notice::сервер еще не знает файла $name: он не обновляется"
+            fi
+          done
           (umask 077; ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-input" < "$RUNNER_TEMP/manifest.tsv" > "$RUNNER_TEMP/input.json" 2>/dev/null) || rc=$?
           [ $rc -eq 0 ] || { echo "::error::echo-ctl content-input завершился с кодом $rc (на сервере нет новой версии echo-ctl: системные обновления, решение 62; либо отказ, подробности в журнале сервера)"; exit 1; }
           [ "$(wc -l < "$RUNNER_TEMP/input.json")" -eq 1 ] || { echo "::error::ответ сервера не одна строка"; exit 1; }
@@ -121,7 +124,7 @@ jobs:
         if: ${{ steps.key.outputs.configured == '1' }}
         run: |
           set +x
-          without=(); [ ! -f "$RUNNER_TEMP/no-improve" ] || without=(--without improve-tasks.json)
+          without=(); while read -r name; do without+=(--without "$name"); done < <(cat "$RUNNER_TEMP/without" 2>/dev/null || true)
           out=$(python3 -I scripts/content_input_apply.py apply --repo "$RUNNER_TEMP/repo" --json "$RUNNER_TEMP/input.json" "${without[@]}") || { echo "$out"; exit 1; }
           rm -f "$RUNNER_TEMP/input.json"
           echo "$out"

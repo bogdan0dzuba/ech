@@ -950,6 +950,7 @@ let strategyDemo: { auto: boolean; version: number; approvedVersion: number | nu
 
 // демо: выдуманные запросы, не данные клиента (Issue #679)
 const demoWebmasterQueries: AdminWebmasterQueries = {
+  sent: { count: 12, at: "2026-12-16T06:10:00Z", masked: true },
   status: "ok",
   reason: null,
   reason_text: null,

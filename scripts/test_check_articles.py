@@ -572,6 +572,31 @@ class Variants(Base):
         for want in ["variant-price", "variant-buy", "variant-number", "variant-hashtags"]:
             self.assertIn(want, c)
 
+    def test_post_that_looks_like_an_ad_blocks(self):
+        for line, bad in [("Наш сервис делает это сам.", True), ("Мы поможем разобраться.", True), ("Оставьте заявку на сайте.", True),
+                          ("Скидка до конца недели.", True), ("Acme проверит договор.", True),
+                          ("Если у нас нет своего программиста, работа встанет.", False), ("Нашли ошибку: исправьте договор.", False),
+                          ("Обратитесь к тому, кто вел договор.", False), ("Мы видим сроки в договоре.", False),
+                          ("Вы нашли компанию по отзывам.", False), ("Наш **сервис** сделает это.", True)]:
+            self.variant(VARIANT_TG + "\n" + line + "\n")
+            self.assertEqual("variant-ad" in codes(self.r.run()), bad, line)
+
+    def test_words_that_may_be_an_ad_go_to_the_reader(self):
+        for line in ("Обращайтесь к юристу, если срок прошел.", "Дешевле исправить договор до подписи.", "Первый аудит бесплатный."):
+            self.variant(VARIANT_TG + "\n" + line + "\n")
+            found = self.r.run()
+            self.assertEqual(codes(found), [], line)
+            self.assertIn("variant-ad-maybe", codes(found, "review"), line)
+
+    def test_markup_the_network_would_reject_blocks(self):
+        for line in ("Текст **на двух\nстроках** рядом.", "Тут ** одна пара.", "Пусто **** внутри.", "Знак\tтабуляции."):
+            self.variant(VARIANT_TG + "\n" + line + "\n")
+            self.assertIn("variant-markup", codes(self.r.run()), line)
+        self.variant(VARIANT_TG + "\nПишите @name в сети.\n")
+        self.assertNotIn("variant-markup", codes(self.r.run()))
+        self.variant(VARIANT_TG + "\nПишите @name в сети.\n", channel="vk")
+        self.assertIn("variant-markup", codes(self.r.run()))
+
     def test_noun_zakaz_is_review_only(self):
         self.variant(VARIANT_TG + "\nПорядок заказа описан в статье.\n")
         f = self.r.run()

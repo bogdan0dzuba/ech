@@ -114,6 +114,12 @@ LINK_PHRASES = [
 BUY_VERBS = (r"\b(?:купи\w*|покупа(?:й\w*|ем|ет|ют|ть)\b|закаж\w*|заказа(?:ть|л\w*|ем|ет|ют|йте|й)\b"
              r"|заказыва\w*|оформ\w*\s+заказ\w*)")
 
+# слова, которые бывают и рекламой, и пользой («обращайтесь к врачу», «дешевле исправить сразу»): решает читающий
+AD_MAYBE = re.compile(r"\b(?:дешевле|бесплатн|рассрочк|акци\w+\s+(?:действ|до\b|на\b)|(?:по)?звоните|запишитесь|записаться"
+                      r"|обращайтесь|приобре|у\s+нас\b|лучш(?:ий|ая|ие|их)\b)\w*", re.I)
+# упоминание страницы ВКонтакте: публикатор такой пост не отправит (publishing/vk_channel.py, _MENTION)
+VK_MENTION = re.compile(r"\[[^\[\]|\n]+\|[^\]\n]*\]|[*@](?:id|club|public|event)\d|(?<![\w.])@[A-Za-z]")
+
 _stemmer = snowballstemmer.stemmer("russian")
 
 NUM = (r"(?<!\d)(?:\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,4}(?![ \u00a0\u202f]?\d)(?:[.,]\d+)?|\d+(?:[.,]\d+)?)")
@@ -1116,24 +1122,29 @@ def check_link_schemes(doc: "Doc", out: list):
                                f"небезопасная схема ссылки «{scheme}:» ({target.strip()[:60]}): разрешены http(s), относительные адреса и #"))
 
 
-_TELEGRAM_MODULE = None
-
-
+@functools.cache
 def telegram_module():
     """Публикатор Telegram сервера, загруженный по пути файла: разметку и символы поста судит тот же код, что отправляет."""
-    global _TELEGRAM_MODULE
-    if _TELEGRAM_MODULE is None:
-        spec = importlib.util.spec_from_file_location("echo_telegram_publisher", ROOT / "app" / "echo_api" / "telegram_publisher.py")
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = mod  # без этого dataclass не находит свой модуль
-        spec.loader.exec_module(mod)
-        _TELEGRAM_MODULE = mod
-    return _TELEGRAM_MODULE
+    spec = importlib.util.spec_from_file_location("echo_telegram_publisher", ROOT / "app" / "echo_api" / "telegram_publisher.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # без этого dataclass не находит свой модуль
+    spec.loader.exec_module(mod)
+    return mod
 
 
 _MEDIA_MODULE = None
 _MEDIA_FILE = ROOT / "app" / "echo_api" / "publishing" / "media.py"
+_PROMO_FILE = ROOT / "app" / "echo_api" / "publishing" / "promo.py"
 _IMAGE_SYNTAX = re.compile(r"!\[|^\s*\[[^\]]+\]:", re.M)
+
+
+@functools.cache
+def promo_module():
+    """Правила «пост не реклама» сервера (app/echo_api/publishing/promo.py): одни и те же для анонса и поста автора."""
+    spec = importlib.util.spec_from_file_location("echo_promo", _PROMO_FILE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def media_module():
@@ -1558,7 +1569,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         out.append(Finding("review", doc.rel, "variant-channel", f"канала «{code}» нет в строке «channels» брифа: новый пост туда не нужен"))
     if meta.get("format", "") not in POST_FORMATS:
         err("variant-format", f"format «{meta.get('format', '')}»: нужно одно из {', '.join(POST_FORMATS)}")
-    if TOC_LINE.search(body):
+    if any(TOC_LINE.search(line[:300]) for line in body.splitlines()):
         err("variant-toc", "оглавление «В статье» вместо пользы: дать сами советы (docs/SOCIAL-POSTS.md)")
 
     n_url = body.count("{{article_url}}")
@@ -1637,6 +1648,17 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         err("variant-buy", "призыв «купить/заказать» в варианте запрещен (раздел 14.3, п. 7)")
     elif re.search(r"\bзаказ\w*", norm_text(body)):
         out.append(Finding("review", doc.rel, "variant-order-noun", "слово «заказ» без глагола: проверить, что это не призыв"))
+    said, promo = body.replace("**", ""), promo_module()
+    brand = promo.brand_of(domain or "")
+    if ad := promo.AD.search(said):
+        err("variant-ad", f"похоже на рекламу: «{ad.group(0)}». Пост только информационный (docs/SOCIAL-POSTS.md, раздел 1а)")
+    elif ad := AD_MAYBE.search(said):
+        out.append(Finding("review", doc.rel, "variant-ad-maybe", f"«{ad.group(0)}»: проверить, что это не реклама"))
+    if brand is not None and brand.search(said):
+        err("variant-ad", "в посте названа компания клиента: пост о пользе, а не о ней (docs/SOCIAL-POSTS.md, раздел 1а)")
+    if any(line.count("**") % 2 for line in body.splitlines()) or "****" in body or "\t" in body \
+            or (code == "vk" and VK_MENTION.search(body)):
+        err("variant-markup", "площадка отвергнет пост: выделение ** парное и в одну строку, без табуляции, у ВКонтакте без @имя")
     extra = numbers_in(body) - numbers_in(art.body) - numbers_in(art.meta.get("title", ""))
     for n in sorted(extra):
         err("variant-number", f"число {n} есть в варианте, но нет в статье: новый факт сначала в статью")

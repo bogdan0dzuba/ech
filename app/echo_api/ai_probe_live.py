@@ -40,7 +40,8 @@ from echo_api.models import PlatformSecret, now
 
 log = logging.getLogger("echo_api.ai_probe")
 CONNECT_TIMEOUT = 10
-READ_TIMEOUT = 90  # ответ с поиском обычно 15-30 с
+READ_TIMEOUT = 90  # ответ с поиском обычно 15-30 с; действует на каждое ожидание данных
+TOTAL_TIMEOUT = 120  # от отправки до конца тела: сервис может отдавать его по кускам сколько угодно долго
 MAX_BODY = 2 * 1024 * 1024
 MAX_TOKENS = 1500  # предел длины ответа
 RETRY_AFTER_MAX = 30  # дольше внутри замера не ждем
@@ -75,13 +76,30 @@ CATALOG = {s.system: s for s in (ALICE, PERPLEXITY, GIGACHAT)}
 
 def _retry_after(value) -> float:
     try:
-        return min(max(float(value), 0.0), RETRY_AFTER_MAX)
+        seconds = float(value)
     except (TypeError, ValueError):
         return 0.0
+    return min(max(seconds, 0.0), RETRY_AFTER_MAX) if not math.isnan(seconds) else 0.0
+
+
+def _read(resp, sock, deadline: float, clock) -> bytes:
+    """Тело ответа не длиннее MAX_BODY + 1 и не позже срока. Вышло время: TimeoutError, запрос уже отправлен."""
+    parts, size = [], 0
+    while size <= MAX_BODY and not resp.isclosed():  # тело прочитано целиком: сокет уже закрыт, срок ему не ставим
+        left = deadline - clock()
+        if left <= 0:
+            raise TimeoutError
+        sock.settimeout(min(READ_TIMEOUT, left))
+        part = resp.read1(min(65_536, MAX_BODY + 1 - size))
+        if not part:
+            break
+        parts.append(part)
+        size += len(part)
+    return b"".join(parts)
 
 
 def post_json(host: str, path: str, headers: dict, body: dict, *, connection=http.client.HTTPSConnection,
-              sleep=time.sleep):
+              sleep=time.sleep, clock=time.monotonic):
     """POST на постоянный адрес, без перенаправлений. Возвращает разобранный JSON или список объектов из потока."""
     payload = json.dumps(body, ensure_ascii=False).encode()
     conn = connection(host, 443, timeout=CONNECT_TIMEOUT, context=ssl.create_default_context())
@@ -91,11 +109,13 @@ def post_json(host: str, path: str, headers: dict, body: dict, *, connection=htt
         except (OSError, http.client.HTTPException):
             raise NotSent() from None
         try:
-            conn.sock.settimeout(READ_TIMEOUT)
+            sock = conn.sock  # после ответа с Connection: close соединение свой сокет забывает
+            sock.settimeout(READ_TIMEOUT)
+            deadline = clock() + TOTAL_TIMEOUT
             conn.request("POST", path, body=payload, headers={**headers, "Content-Type": "application/json",
                                                               "Accept": "application/json"})
             resp = conn.getresponse()
-            status, raw, wait = resp.status, resp.read(MAX_BODY + 1), resp.getheader("Retry-After")
+            status, raw, wait = resp.status, _read(resp, sock, deadline, clock), resp.getheader("Retry-After")
         except (OSError, http.client.HTTPException):
             raise SentNoAnswer() from None
     finally:

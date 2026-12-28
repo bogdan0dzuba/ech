@@ -15,12 +15,13 @@ docs/AI-VISIBILITY.md, 3.3-3.6). Сети и моделей нет: провай
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import ai_answer as aa
 from echo_api import ai_panel_service as svc
 from echo_api.ai_panel import BRANDED, GENERAL, PanelError
-from echo_api.models import AiPanel, AiPanelQuestion, AiProbeAnswer, AiProbeRun, AiProbeSpend, now
+from echo_api.models import AiPanel, AiPanelQuestion, AiProbeAnswer, AiProbeRun, AiProbeSpend, AiProbeSpendPast, now
 
 TEXT_DAYS = 400  # срок хранения текста ответа (docs/AI-VISIBILITY.md, 3.6)
 MIN_SHARE = 0.75  # доля general-вопросов с полученным ответом, с которой есть вывод
@@ -156,15 +157,16 @@ def last_error(db: Session, run: AiProbeRun) -> str:
                      .order_by(AiProbeAnswer.asked_at.desc()).limit(1)) or "error"
 
 
-def silent_systems(db: Session, mode: str, since: datetime) -> set:
-    """Пары (система, вид), у которых после `since` закрыт замер с вопросами, но без единого ответа."""
-    def answer(*where):
-        return select(AiProbeAnswer.run_id).where(AiProbeAnswer.run_id == AiProbeRun.id, *where).exists()
-
-    rows = db.execute(select(AiProbeRun.system, AiProbeRun.kind).where(
-        AiProbeRun.mode == mode, AiProbeRun.status == "failed", AiProbeRun.finished_at > since,
-        answer(AiProbeAnswer.status == "no_answer"), ~answer(AiProbeAnswer.status.in_(("ok", "partial")))).distinct())
-    return {(system, kind) for system, kind in rows}
+def silent_systems(db: Session, mode: str, since: datetime, late: int) -> set:
+    """Пары (система, вид), у которых после `since` закрыт замер, где нейросеть молчала: ни одного ответа или `late`
+    последних вопросов подряд без ответа."""
+    out = set()
+    for run in db.scalars(select(AiProbeRun).where(AiProbeRun.mode == mode, AiProbeRun.finished_at > since)):
+        last = db.scalars(select(AiProbeAnswer.status).where(AiProbeAnswer.run_id == run.id)
+                          .order_by(AiProbeAnswer.asked_at.desc()).limit(late)).all()
+        if last and set(last) == {"no_answer"} and (len(last) == late or not has_answers(db, run)):
+            out.add((run.system, run.kind))
+    return out
 
 
 def fail_planned_run(db: Session, run: AiProbeRun) -> None:
@@ -310,21 +312,41 @@ def spent_kop(db: Session, *, client_id=None, system=None, since: date | None = 
               run_id=None, mode: str = "live") -> int:
     """Потрачено копеек по выбранным признакам (день по Москве включительно) в замерах одного режима. По умолчанию
     live: расходы fake-замеров это проверки без денег и в учет настоящих лимитов не входят; лимиты fake-замеров
-    считаются отдельно от live (тесты лимитов с поддельным адаптером, #661)."""
+    считаются отдельно от live (тесты лимитов с поддельным адаптером, #661). Без клиента и замера в сумму входят и
+    расходы удаленных клиентов (keep_spend)."""
     q = (select(func.coalesce(func.sum(spent_expr()), 0)).select_from(AiProbeSpend)
          .join(AiProbeRun, AiProbeRun.id == AiProbeSpend.run_id))
-    conds = [AiProbeRun.mode == mode]
+    conds, past = [AiProbeRun.mode == mode], [AiProbeSpendPast.mode == mode]
     if client_id is not None:
         conds.append(AiProbeSpend.client_id == client_id)
-    if system is not None:
-        conds.append(AiProbeSpend.system == system)
-    if since is not None:
-        conds.append(AiProbeSpend.day >= since)
-    if until is not None:
-        conds.append(AiProbeSpend.day <= until)
     if run_id is not None:
         conds.append(AiProbeSpend.run_id == run_id)
-    return int(db.scalar(q.where(and_(*conds))))
+    for model, out in ((AiProbeSpend, conds), (AiProbeSpendPast, past)):
+        if system is not None:
+            out.append(model.system == system)
+        if since is not None:
+            out.append(model.day >= since)
+        if until is not None:
+            out.append(model.day <= until)
+    total = select(q.where(and_(*conds)).scalar_subquery())
+    if client_id is None and run_id is None:
+        # одним запросом: удаление клиента между двумя запросами пропало бы из суммы или вошло бы в нее дважды
+        kept = select(func.coalesce(func.sum(AiProbeSpendPast.kop), 0)).where(and_(*past)).scalar_subquery()
+        total = select(q.where(and_(*conds)).scalar_subquery() + kept)
+    return int(db.scalar(total) or 0)
+
+
+def keep_spend(db: Session, client_id) -> None:
+    """Перед удалением данных клиента (#627): его расходы переходят в суммы по дням и системам без клиента. Строки
+    расходов удаляет вызывающий в той же транзакции; блокировка строк не дает списанию пройти мимо суммы."""
+    db.execute(select(AiProbeSpend.run_id).where(AiProbeSpend.client_id == client_id).with_for_update())
+    kop = func.sum(spent_expr())
+    rows = (select(AiProbeSpend.day, AiProbeSpend.system, AiProbeRun.mode, kop)
+            .join(AiProbeRun, AiProbeRun.id == AiProbeSpend.run_id).where(AiProbeSpend.client_id == client_id)
+            .group_by(AiProbeSpend.day, AiProbeSpend.system, AiProbeRun.mode).having(kop > 0))
+    stmt = insert(AiProbeSpendPast).from_select(["day", "system", "mode", "kop"], rows)
+    db.execute(stmt.on_conflict_do_update(index_elements=["day", "system", "mode"],
+                                          set_={"kop": AiProbeSpendPast.kop + stmt.excluded.kop}))
 
 
 def recompute_cost(db: Session, run: AiProbeRun) -> int:

@@ -117,6 +117,20 @@ BUY_VERBS = (r"\b(?:купи\w*|покупа(?:й\w*|ем|ет|ют|ть)\b|за
 # упоминание страницы ВКонтакте: публикатор такой пост не отправит (publishing/vk_channel.py, _MENTION)
 VK_MENTION = re.compile(r"\[[^\[\]|\n]+\|[^\]\n]*\]|[*@](?:id|club|public|event)\d|(?<![\w.])@[A-Za-z]")
 
+# обороты, по которым читатель узнает текст, написанный моделью (Issue #974): к редактору, не блок. В 36 статьях до 28.12.2026
+# не встретился ни один, поэтому находка это редкость и повод переписать фразу
+CLICHES = re.compile(
+    r"в современном мире|в мире, где|в эпоху \w+|на сегодняшний день|ни для кого не секрет|не секрет, что"
+    r"|важно (?:понимать|помнить|отметить)|(?:стоит|следует|необходимо) (?:отметить|подчеркнуть)"
+    r"|игра\w+ (?:ключев|важн|решающ|огромн)\w+ роль|динамично развива\w+|неотъемлем\w+ част\w+|широк\w+ спектр\w*"
+    r"|раскры\w+ (?:весь |свой )?потенциал|на (?:совершенно |качественно )?новый уровень|как никогда|(?:ключ|залог) (?:к )?успеха?\b"
+    r"|(?:мощн|эффективн)\w+ инструмент\w*|(?:подводя|подведем) итог\w*|давайте (?:разбер|рассмотр|погруз)\w+"
+    r"|(?:это )?не просто [^.!?\n]{1,60}, а ", re.IGNORECASE)
+# разметка, которую сборщик сайта клиента исполнит вместо показа: те же правила, что в app/echo_api/publishing/repo_format.py
+# (_TEMPLATE_TAGS, _EMPTY_GROUP, _attr_list), тест сверяет их с исходным текстом
+TEMPLATE_TAGS = ("{{", "{%", "{#", "<%", "${")
+EMPTY_GROUP = re.compile(r"\s*+:?\s*+\}")
+
 _stemmer = snowballstemmer.stemmer("russian")
 
 NUM = (r"(?<!\d)(?:\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,4}(?![ \u00a0\u202f]?\d)(?:[.,]\d+)?|\d+(?:[.,]\d+)?)")
@@ -1232,6 +1246,35 @@ def check_spam(doc: Doc, cfg: dict, review):
         review("keyword-title", f"запрос «{query}» повторен в title")
 
 
+def attr_list(text: str) -> bool:
+    """Непустая группа {...} где угодно, включая код и сущности HTML. Проход линейный."""
+    for form in (text, html.unescape(text)):
+        last, i = form.rfind("}"), form.find("{")
+        while 0 <= i < last:
+            if not EMPTY_GROUP.match(form, i + 1):
+                return True
+            i = form.find("{", i + 1)
+    return False
+
+
+def check_template(doc: Doc, review):
+    """Статья со скобками шаблона проходит доставку и согласование, а у клиента с выпуском в репозиторий сайта падает при
+    публикации (Issue #936). Канал клиента здесь не виден, поэтому это предупреждение, а не блок."""
+    head = doc.meta.get("title", "") + "\n" + doc.meta.get("description", "")
+    tag = next((t for form in (head, doc.body) for x in (form, html.unescape(form)) for t in TEMPLATE_TAGS if t in x), None)
+    if tag or attr_list(doc.body):
+        review("template-text", (f"в тексте есть «{tag}»" if tag else "в тексте есть фигурные скобки {...}") + ": сайт клиента, "
+               "куда статьи выходят через репозиторий, такую статью не примет, даже в блоке кода. Уберите скобки или "
+               "опишите образец словами")
+
+
+def check_cliches(doc: Doc, review):
+    text = "\n".join([doc.meta.get("title", ""), doc.meta.get("description", ""), body_without_sources(doc.body)])
+    found = sorted({re.sub(r"\s+", " ", m.group(0)).strip().lower() for m in CLICHES.finditer(text)})
+    if found:
+        review("cliche", f"штампы: «{'», «'.join(found)}»: перепишите конкретно или уберите")
+
+
 def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, out: list, added: bool = False):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
@@ -1391,6 +1434,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
             review("text-similar", f"текст похож на {o.rel}: {sim:.0%} шинглов (порог внимания {cfg['shingles']['attention']:.0%})")
 
     check_spam(doc, cfg, review)
+    check_cliches(doc, review)
+    check_template(doc, review)
 
     # 5. источники
     check_sources(doc, src, cfg, today, c, out, err)

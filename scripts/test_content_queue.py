@@ -731,6 +731,42 @@ class Queue(Base):
         self.assertEqual((i["action"], i["skip_topics"]), ("articles", ["kuhnya-razmery"]))
         self.assertEqual(self.run_queue()["hard_topics"], ["kuhni"])
 
+    def test_model_is_opus_after_two_rejections_of_topic(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["model"], "sonnet")
+        self.hard_topic(1)
+        self.assertEqual(self.one(self.run_queue())["model"], "sonnet")
+        self.hard_topic(cq.OPUS_AFTER)
+        res = self.run_queue()
+        self.assertEqual(self.one(res)["model"], "opus")
+        self.assertIn("model=opus", cq.text(res))
+        self.hard_topic(cq.MAX_REJECTS)  # тема пропускается: остальные снова пишет Sonnet
+        self.assertEqual(self.one(self.run_queue())["model"], "sonnet")
+
+    def test_model_looks_only_at_topics_of_this_run(self):
+        self.client()
+        rows = [ROW.replace("kuhnya-razmery", f"tema-{i}").replace("кухня на заказ", f"тема{i}") for i in range(cq.RUN_TOPICS)]
+        self.plan("kuhni", [*rows, ROW])
+        self.commit()
+        self.hard_topic(cq.OPUS_AFTER)
+        self.assertEqual(self.one(self.run_queue())["model"], "sonnet")
+        self.plan("kuhni", [*rows[1:], ROW])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["model"], "opus")
+
+    def test_model_is_opus_for_sensitive_update_and_calculation(self):
+        asset = ROW.split("\t")[3]
+        for row in (ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы"), ROW.replace("\tновая\t", "\tобновление kuhni\t"),
+                    ROW.replace(asset, "Расчет стоимости по шагам")):
+            with self.subTest(row=row):
+                self.assertNotEqual(row, ROW)
+                self.client(brief=BRIEF + "\nСпециалист: финансовый аналитик\n")
+                self.plan("kuhni", [row])
+                self.commit()
+                self.assertEqual(self.one(self.run_queue())["model"], "opus")
+
     def test_whole_rejections_also_count_for_topic(self):
         self.client()
         self.plan("kuhni", [ROW, ROW2])

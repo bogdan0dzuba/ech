@@ -35,7 +35,8 @@ REJECT_DAYS дней уже не удался, важнее статей не с
 TASKS заданий, из них наборов тем не больше TOPIC_TASKS. Клиенты в `tasks` не повторяются. `skip_topics` у `articles`:
 slug тем, которые за REJECT_DAYS дней отклонены MAX_REJECTS раз. Автор их пропускает, остальные темы плана пишутся.
 Ветка `rejected/gen/<slug>/<время>-partial-<N>-<имя>`: из PR N приняты не все статьи, отказом клиента это не считается. Список `hard_topics`: клиенты с такими темами
-(кроме `stuck`). Захват статей, прерванный без единого файла, считается
+(кроме `stuck`). `model` у `articles`: кто пишет ближайшие RUN_TOPICS тем, `opus` или `sonnet`. Opus берет тему, отклоненную
+OPUS_AFTER раза за REJECT_DAYS дней, тему с `ymyl` не «нет», обновление страницы и актив с расчетом. Захват статей, прерванный без единого файла, считается
 отдельно, предел MAX_BREAKS: обрыв запуска задевает сразу всех клиентов и о статьях не говорит.
 
 Коды без работы (`reason`): `no_input` (нет брифа или site-pages.tsv, бриф пуст или не UTF-8), `in_progress` (ветка автора без
@@ -87,6 +88,9 @@ MAX_BREAKS = 6  # прерванных захватов статей без ед
 TASKS, TOPIC_TASKS = 8, 1  # заданий за запуск; набор тем один: он ждет платный замер Вордстата
 ABANDON_H = 6  # ветка автора без PR дольше: автор прервался, захват снимается (3 статьи на Opus укладываются)
 STUCK_H = 24  # PR без итога дольше: проверка не удается, нужен человек
+RUN_TOPICS = 3  # столько тем берет prepare за задание (docs/CONTENT-QUEUE-RUN.md, articles)
+OPUS_AFTER = 2  # отказов темы: третью, последнюю попытку пишет Opus, а не та же модель
+CALC = re.compile(r"расч[её]т|рассч|калькулятор|формул", re.IGNORECASE)  # актив с расчетом
 REJECT_DAYS, MAX_REJECTS = 7, 3  # столько отклоненных попыток вида за неделю: клиент ждет человека
 NEXT_SET_DAYS = 28  # новый набор по тому же брифу не чаще: сервер успевает собрать план из предыдущего
 # ветка gen с постами для соцсетей: ее неудачи статьям клиента не мешают
@@ -266,7 +270,8 @@ def plan_state(repo: Path, cdir: Path) -> dict:
     ready = [t.slug for t in unwritten if t.ymyl == "нет" or role is not None]
     lines = plan.read_text(encoding="utf-8").splitlines()
     marked = any(line.startswith(MARK_PREFIX) for line in lines[:2])  # отметка сервера второй строкой (plan_text)
-    return {"state": "ok", "topics": len(topics), "pending": len(ready), "ready": ready,
+    strong = {t.slug for t in unwritten if t.ymyl != "нет" or t.decision != "новая" or CALC.search(t.asset)}
+    return {"state": "ok", "topics": len(topics), "pending": len(ready), "ready": ready, "strong": strong,
             "needs_specialist": len(unwritten) - len(ready), "marked": marked}
 
 
@@ -399,6 +404,13 @@ def hard_topics(ready: list, info: dict) -> list:
     return [t for t in ready if info.get("topic_rejects", {}).get(t, 0) >= MAX_REJECTS]
 
 
+def author_model(plan: dict, hard: list, info: dict) -> str:
+    """Кто пишет темы этого задания: те же первые RUN_TOPICS тем плана без пропускаемых, что возьмет prepare."""
+    now = [t for t in plan["ready"] if t not in hard][:RUN_TOPICS]
+    rejects = info.get("topic_rejects", {})
+    return "opus" if any(t in plan["strong"] or rejects.get(t, 0) >= OPUS_AFTER for t in now) else "sonnet"
+
+
 def human_marks(repo: Path, cdir: Path, info: dict) -> dict:
     """Чего ждет от человека план клиента, у которого открыта ветка работы. На выбор работы не влияет: без этого отметка
     в Issue «Очередь: нужен человек» снималась бы на время каждой проверки PR."""
@@ -495,7 +507,7 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
         if rejected.get("gen", 0) >= MAX_REJECTS or info.get("breaks", 0) >= MAX_BREAKS or len(hard) == plan["pending"]:
             item.update(reason="stuck", skip_topics=hard)
         else:
-            item.update(action="articles", skip_topics=hard)
+            item.update(action="articles", skip_topics=hard, model=author_model(plan, hard, info))
         return item
     if plan["state"] == "ok" and plan["needs_specialist"]:
         item["reason"] = "needs_specialist"
@@ -568,7 +580,7 @@ def build(repo: Path, prs: list, now: int | None = None, skip: tuple = (), clean
 
 def text(res: dict) -> str:
     lines = []
-    fields = ("code", "branch", "topic_set", "plan", "plan_topics", "pending", "needs_specialist", "marked")
+    fields = ("code", "branch", "topic_set", "plan", "plan_topics", "pending", "needs_specialist", "marked", "model")
     for i in res["clients"]:
         extra = " ".join(f"{k}={i[k]}" for k in fields if i.get(k) is not None)
         head = f"{i['slug']}: {i['action'] or '-'}" + (f" reason={i['reason']}" if i["reason"] else "")

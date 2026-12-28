@@ -1179,6 +1179,47 @@ class KeywordSpam(Base):
         self.assertEqual(self._codes("", primary_query="SEO сайта", title="SEO сайта: как заказать работы и проверить счет 2026"), [])
 
 
+class TemplateAndCliches(Base):
+    def _codes(self, body="", **meta):
+        r = Repo(self)
+        r.art(meta=card(**meta), body=GOOD_BODY + "\n" + body)
+        found = ca.run(r.content, None, TODAY)
+        self.assertFalse([f for f in found if f.level == "error" and f.code in ("template-text", "cliche")])
+        return [f.code for f in found if f.code in ("template-text", "cliche")]
+
+    def test_template_markup_warns_everywhere(self):
+        for body in ("Поле {{ name }} в письме.", "```\n{\"@type\": \"Organization\"}\n```", "Заголовок {.c}", "&#123;имя&#125;",
+                     "<% if %>", "сумма ${x", "{% if"):
+            with self.subTest(body=body):
+                self.assertEqual(self._codes(body), ["template-text"])
+        self.assertEqual(self._codes(description="Шаблон {{ x"), ["template-text"])
+
+    def test_harmless_braces(self):
+        for body in ("Пустые скобки {} и {:}", "одна { скобка", "} и потом {"):
+            with self.subTest(body=body):
+                self.assertEqual(self._codes(body), [])
+
+    def test_rule_is_the_same_as_in_publisher(self):
+        """Правило скопировано из repo_format: у этого скрипта нет зависимостей сервера. Расхождение ловит тест."""
+        source = (ca.ROOT / "app" / "echo_api" / "publishing" / "repo_format.py").read_text(encoding="utf-8")
+        wanted = {"_TEMPLATE_TAGS", "_EMPTY_GROUP", "_attr_list"}
+        nodes = [n for n in ast.parse(source).body if getattr(n, "name", None) in wanted
+                 or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) in wanted)]
+        self.assertEqual(len(nodes), 3)
+        ns = {"re": ca.re, "html_lib": ca.html}
+        exec(compile(ast.Module(nodes, []), "repo_format", "exec"), ns)  # noqa: S102 - свой же исходный текст
+        self.assertEqual(ns["_TEMPLATE_TAGS"], ca.TEMPLATE_TAGS)
+        rnd = random.Random(936)
+        for _ in range(3000):
+            text = "".join(rnd.choice(["{", "}", ":", " ", "\n", "а", "&#123;", "&#125;"]) for _ in range(rnd.randint(0, 9)))
+            self.assertEqual(ns["_attr_list"](text), ca.attr_list(text), repr(text))
+
+    def test_cliches_warn_once_and_plain_text_does_not(self):
+        self.assertEqual(self._codes("В современном мире важно понимать спрос. Стоит отметить и сроки."), ["cliche"])
+        self.assertEqual(self._codes("Это не просто сайт, а витрина."), ["cliche"])
+        self.assertEqual(self._codes("Важно измерить спрос. Инструмент показывает сроки. Новый уровень цен. Итог запишите."), [])
+
+
 class ChangedFilesGit(unittest.TestCase):
     """changed_files видит удаление и переименование и не портит кириллицу в путях (-z)."""
 

@@ -2,7 +2,7 @@ import os
 from functools import lru_cache
 
 from fastapi import Depends
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
@@ -27,10 +27,37 @@ POOL_SIZE = 10
 POOL_OVERFLOW = 60
 
 
+# Классы ошибок PostgreSQL, в текст которых сервер кладет значения: 22 «неверные данные» и 23 «нарушено ограничение»
+# (DETAIL: «Failing row contains (...)», то есть строка таблицы целиком).
+_VALUE_ERRORS = ("22", "23")
+
+
+def _hide_values(context) -> None:
+    """В тексте ошибки базы остается первая строка: что нарушено и имя ограничения. Значения в журнал службы не
+    попадают (Issue #638, A3-08). Код ошибки, `orig` и `diag` прежние. У прочих ошибок (взаимная блокировка, нет
+    таблицы) подробности нужны для разбора, значений клиента в них нет."""
+    original = context.original_exception
+    state = getattr(original, "sqlstate", None) or ""
+    if state[:2] not in _VALUE_ERRORS or not original.args:
+        return
+    full = str(original.args[0])
+    short = full.split("\n", 1)[0]
+    if state.startswith("22"):  # invalid input syntax for type uuid: "значение"
+        head, quote, _ = short.partition('"')  # до конца строки: в самом значении бывают кавычки и перенос строки
+        short = head + '"..."' if quote else head
+    original.args = (short, *original.args[1:])
+    wrapped = context.sqlalchemy_exception
+    if wrapped is not None:
+        wrapped.args = tuple(a.replace(full, short) if isinstance(a, str) else a for a in wrapped.args)
+
+
 def get_engine():
-    return create_engine(
-        database_url(), pool_pre_ping=True, pool_size=POOL_SIZE, max_overflow=POOL_OVERFLOW
+    engine = create_engine(
+        database_url(), pool_pre_ping=True, pool_size=POOL_SIZE, max_overflow=POOL_OVERFLOW,
+        hide_parameters=True,  # значения запросов не пишутся в текст исключений и журнал
     )
+    event.listen(engine, "handle_error", _hide_values)
+    return engine
 
 
 @lru_cache(maxsize=1)

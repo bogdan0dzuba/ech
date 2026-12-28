@@ -154,6 +154,21 @@ class ForAuthors(Base):
         self.assertEqual(self.topics({}, today=TODAY + timedelta(days=62))[1], 1)
         self.assertEqual(self.topics({}, today=TODAY + timedelta(days=63))[1], 0)
 
+    def test_empty_or_broken_month_does_not_hide_the_previous_one(self):
+        self.put({**BODY, "date": "2026-12-05"}, "research/2026-12.json")
+        for newest in ({**BODY, "materials": [], "angles": []}, "{"):
+            self.put(newest)
+            self.assertEqual(cr.show(self.dir, TODAY)["month"], "2026-12")
+            self.assertEqual(self.topics({"reason": MARK.replace("2027-01", "2026-12")}), ([], 0))
+        self.assertIsNone(cr.latest(self.dir, TODAY + timedelta(days=30)))
+
+    def test_names_with_digits_are_not_foreign_facts(self):
+        for fine in ("Как связать 1С и Битрикс24", "Зачем магазину поддержка 24/7", "Что требует 152-ФЗ от сайта", "Кому нужна 3D печать",
+                     "Чем B2B продажи отличаются", "Когда нужен Node.js", "Что изменилось в 2026 году"):
+            self.assertEqual(self.angle(question=fine), [], fine)
+        for bad in ("Почему 1500 рублей", "Скидка 24 процента", "Почему 7 из 10 бросают", "Цена 15к", "Выросло в 3 раза", "Ждать 24/70"):
+            self.assertEqual(self.angle(question=bad), ["foreign_number"], bad)
+
     def test_foreign_files_in_the_folder_are_not_reports(self):
         self.put(BODY)
         self.put({**BODY, "materials": [{**MATERIAL, "title": 5}]}, "research/2026-12.json")

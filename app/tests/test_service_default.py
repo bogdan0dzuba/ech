@@ -15,7 +15,7 @@ from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, ma
 from test_service_package import make_pkg, plan_of, publish
 from test_work_access import pay
 
-from echo_api import client_progress
+from echo_api import client_overview, client_progress
 from echo_api import service_activation as sa
 from echo_api import service_package as sp
 from echo_api.database import session_factory
@@ -699,3 +699,109 @@ def test_progress_queue_follows_default_mode(db):
     assert queue() == "auto_blocked"
     platform, _ = run()
     assert platform.calls == 0
+
+
+def medical(db, aid):
+    """Чувствительная тема: статью смотрит специалист клиента, система ее не принимает."""
+    for log in db.scalars(select(AuditLog).where(AuditLog.object_id == str(aid))):
+        if (log.detail or {}).get("ymyl"):
+            log.detail = {**log.detail, "ymyl": "медицина"}
+
+
+@pytest.mark.parametrize("why", ["unpaid", "ended", "lapsed"])
+def test_progress_names_the_tariff_that_holds_a_ready_article(db, monkeypatch, why):
+    """Issue #1778, п. 3: выход держит только тариф, согласовывать статью никого не просим. После оплаты она выходит."""
+    monkeypatch.setattr(client_progress, "NEEDS", {**client_progress.NEEDS, "published": ()})
+    client, pkg, site = project(db, paid=False)
+    if why == "ended":
+        pay(db, client)
+        pkg.ends_on = DAY - timedelta(days=1)
+    elif why == "lapsed":  # режим уже действовал, а статью система приняла до того, как оплату аннулировали
+        sa.remember(db, client.id)
+        db.get(sa.ServiceActivation, client.id).enabled = True
+    aid = imp(db, client.id).article_id
+    db.commit()
+    monkeypatch.setattr(client_progress, "datetime", type("D", (), {"now": staticmethod(lambda tz: T0)}))
+
+    def published():
+        db.expire_all()
+        built = client_progress.build(db, db.get(Client, client.id))
+        return built["steps"][-1], built
+
+    step, built = published()
+    assert (step["key"], step["code"], step["who"], step["text"]) == (
+        "published", "tariff_hold", "team", client_progress.TARIFF_HOLD)
+    assert "оплат" not in step["text"]  # общие слова: решение 1257, Д3
+    assert built["tariff_hold"] == ("package_ended" if why == "ended" else "payment_required")
+    assert "tariff" not in str(built["codes"]) and "published" not in built["codes"]["blocked"]  # журнал публичный
+    exact = {t: client_overview.card(db, db.get(Client, client.id), tariffs=t)["progress"] for t in (True, False)}
+    assert exact[False]["steps"][-1]["text"] == client_progress.TARIFF_HOLD and "tariff_hold" not in exact[False]
+    assert exact[True]["steps"][-1]["text"] == client_overview.HOLDS[built["tariff_hold"]]
+    if why == "unpaid":
+        pay(db, client)
+        db.commit()
+        assert published()[0]["code"] == "queued"
+        assert run()[0].calls == 1 and pub(db, aid).status == "published"
+
+
+def test_tariff_words_do_not_hide_other_articles(db, monkeypatch):
+    """Рядом статья на ручной публикации и медицинская: каждая остановка названа, шаг остается сделанным."""
+    client, pkg, _ = project(db)
+    first = imp(db, client.id, slug="pervaya").article_id
+    assert run()[0].calls == 1 and pub(db, first).status == "published"
+    db.get(sa.ServiceActivation, client.id).enabled = True
+    db.execute(text("UPDATE finance.client_payment SET voided_at = now(), void_reason = 'ошибка'"))
+    imp(db, client.id, slug="vtoraya")
+    aid = imp(db, client.id, slug="medicina").article_id
+    medical(db, aid)
+    db.commit()
+    monkeypatch.setattr(client_progress, "datetime", type("D", (), {"now": staticmethod(lambda tz: T0)}))
+
+    def last():
+        db.expire_all()
+        return client_progress.build(db, db.get(Client, client.id))["steps"][-1]
+
+    got = last()
+    assert got["done"] and got["text"] == "Вышло статей на сайте: 1. %s %s" % (
+        client_progress.TARIFF_HOLD, "Остальные статьи на рассмотрении ждут согласования («Статьи»).")
+    monkeypatch.setattr(client_progress, "queue_state", lambda *a: ("manual", None))
+    got = last()["text"]
+    assert client_progress.QUEUE_STOP["manual"][1] in got and client_progress.TARIFF_HOLD in got
+
+
+@pytest.mark.parametrize("sections, exact", [(("clients",), False), (("clients", "service_packages"), True),
+                                             (("clients", "receipts"), True), (("clients", "finance"), True)])
+def test_exact_tariff_reason_needs_the_right_section(web, db, gw, monkeypatch, sections, exact):
+    monkeypatch.setattr(client_progress, "NEEDS", {**client_progress.NEEDS, "published": ()})
+    monkeypatch.setattr(client_progress, "datetime", type("D", (), {"now": staticmethod(lambda tz: T0)}))
+    client, _, _ = project(db, paid=False)
+    imp(db, client.id)
+    staff = staff_user(gw, db, sections=sections)
+    r = staff.get("/api/admin/clients/%s/overview" % client.id)
+    step = r.json()["progress"]["steps"][-1]
+    assert step["code"] == "tariff_hold" and ("не оплачен" in r.text) is exact
+    assert step["text"] == (client_overview.HOLDS["payment_required"] if exact else client_progress.TARIFF_HOLD)
+
+
+@pytest.mark.parametrize("why", ["client_approves", "address", "manual", "trial", "future", "ymyl"])
+def test_progress_does_not_blame_the_tariff_for_other_stops(db, monkeypatch, why):
+    monkeypatch.setattr(client_progress, "NEEDS", {**client_progress.NEEDS, "published": ()})
+    client, pkg, site = project(db, paid=False)
+    aid = imp(db, client.id).article_id
+    if why == "client_approves":
+        sa.remember(db, client.id)
+        db.get(sa.ServiceActivation, client.id).enabled = False
+    elif why == "address":
+        sa.on_site_changed(db, client.id, None, "client")
+    elif why == "manual":
+        site.engine, site.blog_place, site.blog_url = "other", "path", site.url + "/blog"
+    elif why == "trial":
+        pkg.kind, pkg.ends_on = "trial", END
+    elif why == "future":
+        pkg.started_on = DAY + timedelta(days=1)
+    elif why == "ymyl":  # медицину смотрит специалист клиента, оплата этого не меняет
+        medical(db, aid)
+    db.commit()
+    monkeypatch.setattr(client_progress, "datetime", type("D", (), {"now": staticmethod(lambda tz: T0)}))
+    built = client_progress.build(db, client)
+    assert built["tariff_hold"] is None and built["steps"][-1]["code"] == "waiting_client_approval"

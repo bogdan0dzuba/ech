@@ -15,6 +15,8 @@ const DATA = /^application\/(ld\+)?json$/i; // данные браузер не 
  */
 export function scriptHashes(page, name = 'страница') {
   const refuse = (what) => { throw new Error(`${name}: ${what}, политика страниц это не пропустит (docs/PAGE-POLICY.md)`); };
+  // Такой комментарий браузер закрывает сразу, а разбор ниже искал бы следующий --> и пропустил бы код между ними
+  if (/<!---?>/.test(page)) refuse('пустой комментарий <!--> или <!--->');
   const html = page.replace(/\r\n?/g, '\n'); // браузер считает отпечаток по тексту после разбора: CRLF к этому времени уже LF
   const hashes = [];
   const token = new RegExp(TOKEN);
@@ -54,8 +56,11 @@ export const METRIKA = {
   frame: ['blob:', ...metrikaHttps],
 };
 
-/** Строка политики. frame-ancestors повторяет X-Frame-Options SAMEORIGIN из ops/Caddyfile. */
-export function policy({ hashes = [], script = [], connect = [], img = [], frame = [] }) {
+/**
+ * Строка политики. frame-ancestors повторяет X-Frame-Options SAMEORIGIN из ops/Caddyfile; в метатеге (meta: true) браузер
+ * его не принимает и пишет об этом в консоль.
+ */
+export function policy({ hashes = [], script = [], connect = [], img = [], frame = [], meta = false }) {
   const list = (...parts) => [...new Set(parts.flat())].join(' ');
   return [
     "default-src 'self'",
@@ -69,6 +74,6 @@ export function policy({ hashes = [], script = [], connect = [], img = [], frame
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
-    "frame-ancestors 'self'",
+    ...(meta ? [] : ["frame-ancestors 'self'"]),
   ].join('; ');
 }

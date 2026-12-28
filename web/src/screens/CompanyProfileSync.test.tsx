@@ -920,6 +920,22 @@ describe("напечатанное без «Добавить» не теряет
     expect(result.current.saveError).toBeNull();
   }, 20000);
 
+  it("описание с сайта поправили, убрали и вписали свое до сохранения: свое остается", async () => {
+    const srv = await fakeServer("ready");
+    srv.siteText("Описание с сайта");
+    const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={srv.api}>{children}</ApiProvider>;
+    const { result } = renderHook(() => useCompanyDraft({ canWrite: true }), { wrapper });
+    await waitFor(() => expect(result.current.load.status).toBe("ready"), SLOW);
+    act(() => {
+      result.current.edit({ op: "set_text", field: "company", item_id: "i-site", value: "Правка" });
+      result.current.edit({ op: "remove", field: "company", item_id: "i-site" });
+      result.current.edit({ op: "add", field: "company", item_id: "n1", value: "Свое" });
+    });
+    await act(async () => { await result.current.flushAll(); });
+    expect(srv.patches().at(-1)!.ops!.map((o) => [o.op, o.value ?? null])).toEqual([["set_text", "Правка"], ["remove", null], ["set_text", "Свое"]]);
+    expect(about(srv.state)).toEqual(["Свое"]);
+  }, 20000);
+
   it("fitSingle: убранное свое не трогает пришедшее с сайта, чужие поля и свои сохраненные строки прежние", async () => {
     const srv = await fakeServer("ready", reading);
     srv.siteText("Описание с сайта");

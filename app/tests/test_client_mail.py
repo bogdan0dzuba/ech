@@ -696,8 +696,8 @@ def test_hold_in_the_middle_of_a_pass_stops_the_next_letter(db):
         make_article(db, client)
     box = Box()
 
-    def send(*letter):
-        box(*letter)
+    def send(*letter, **parts):
+        box(*letter, **parts)
         restore_hold(db, "manual")
 
     assert go(send)["sent"] == 1 and len(box.sent) == 1

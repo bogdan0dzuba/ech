@@ -235,7 +235,9 @@ def _person_where(name: str, ppl: People, client_id):
         return (t.c.user_id.in_(ppl.delete)) | (t.c.email.in_(ppl.emails))
     if name == "access_grant":
         # и приглашения в этот проект, даже использованные: в них почта, контакт и комментарий (Issue #997)
-        return t.c.identity.in_(ppl.identities) | (t.c.invited_client_id == client_id)
+        # почта на Яндексе и логин это один ключ: приглашение, по которому вошел другой аккаунт, остается ему
+        mine = t.c.used_by.is_(None) | t.c.used_by.in_(ppl.delete)
+        return (t.c.identity.in_(ppl.identities) & mine) | (t.c.invited_client_id == client_id)
     return t.c.user_id.in_(ppl.delete)
 
 

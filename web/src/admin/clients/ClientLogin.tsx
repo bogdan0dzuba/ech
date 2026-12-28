@@ -62,6 +62,7 @@ export default function ClientLogin({ id, site, first, onChanged }: { id: string
   if (login.status === "own") return null;
   const invited = login.status === "invited" || login.status === "expired" ? login : null;
   const mail = invited && mailShort(invited.mail_status);
+  const letter = invited && invited.mail_status !== "accepted" ? mailText(invited.mail_status, invited.status === "expired") : "";
   const wait = invited && resendWait(invited);
   return (
     <div className="stack" data-login={login.status} style={{ minWidth: 0, overflowWrap: "anywhere" }}>
@@ -82,7 +83,7 @@ export default function ClientLogin({ id, site, first, onChanged }: { id: string
           <span><b>{invited.login ?? "адрес не указан"}</b> <span className="small muted">{invited.status === "expired" ? `приглашение истекло ${dayText(invited.expires_at)}` : `приглашение до ${dayText(invited.expires_at)}`}</span></span>
           <Badge tone={mail.tone} plain={!mail.tone}>{mail.label}</Badge>
         </div>
-        <p className="small muted">{invited.mail_status !== "accepted" && `${mailText(invited.mail_status, invited.status === "expired")} `}Пока клиент не вошел, статьи согласует сотрудник, который ведет сайт.</p>
+        <p className="small muted">{letter && `${letter} `}Пока клиент не вошел, статьи согласует сотрудник, который ведет сайт.</p>
         <div className="row">
           <button type="button" className="btn sm" disabled={busy || !invited.can_resend || wait !== null || invited.signup_closed} onClick={() => void run(async () => resent(await api.resendClientInvite(invited.invite_id)))}>{busy ? "Подождите…" : "Отправить заново"}</button>
           {invited.status === "invited" && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void copy(invited)}>{copied ? "Скопировано" : "Скопировать текст"}</button>}
@@ -90,7 +91,7 @@ export default function ClientLogin({ id, site, first, onChanged }: { id: string
           {wait && !invited.signup_closed && <span className="xs muted">{wait}</span>}
         </div>
         {invited.signup_closed && <p className="xs muted">Регистрация закрыта: по этому приглашению клиент пока не войдет, письмо не повторить. Отмените его, новое отправит суперадмин.</p>}
-        {!invited.can_resend && <p className="xs muted">{invited.status === "expired" ? EXPIRED_NO_MAIL : "Писем больше не отправляем: передайте текст сами."}</p>}
+        {!invited.can_resend && !letter.includes(EXPIRED_NO_MAIL) && <p className="xs muted">{invited.status === "expired" ? EXPIRED_NO_MAIL : "Писем больше не отправляем: передайте текст сами."}</p>}
       </>}
 
       {login.status === "joined" && <>

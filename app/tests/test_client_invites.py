@@ -150,12 +150,14 @@ def test_invalid_site_and_company(boss):
     # название уходит в письмо на чужой адрес: ссылок и адресов в нем нет (приемка С2)
     for bad in ("Ромашка». Оплатите счет: https://evil.example/pay", "www.evil.example", "Пишите на x@evil.example",
                 "Оплатите: evil.example/pay", "evil.example:8080/pay", "1.2.3.4/pay", "evil.example?x=1",
-                "evil.example#x", "оплата.рф/счет", "https：//evil", "x＠evil", "evil。example/pay"):
+                "evil.example#x", "оплата.рф/счет", "https：//evil", "x＠evil", "evil。example/pay",
+                "evil.example./pay", "Ром\u202eашка"):
         assert invite(boss, company=bad).json() == {"error": "invalid_company"}, bad
 
 
 @pytest.mark.parametrize("name", ["shop.ru", "ООО «Ромашка» (romashka.ru)", "А. Б. Иванов и сыновья", "Кто? Мы!",
-                                  "Опт/розница 24/7", "ООО Ромашка/Лютик", "Салон №1"])
+                                  "Опт/розница 24/7", "ООО Ромашка/Лютик", "Салон №1", "ИП И.И.Иванов/Салон",
+                                  "Автосервис ул.Ленина/2", "Склад №1.5/2"])
 def test_ordinary_company_names_are_accepted(boss, name):
     r = invite(boss, company=name)
     assert r.status_code == 201 and r.json()["item"]["company"] == name

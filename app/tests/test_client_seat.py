@@ -429,6 +429,39 @@ def test_person_who_is_in_the_project_leaves_with_it_even_if_awaited(pair, db):
     assert client_delete.people(db, olga.cid).delete == [person(db).id]
 
 
+def test_only_those_who_entered_leave_with_the_project(pair, db):
+    """Чужая запись в журнале проекта и чужое приглашение ничего не решают."""
+    olga, _ = pair
+    who = person(db).id
+    assert olga.delete(path(olga.cid, who), headers=H).status_code == 200
+    guest = AppUser(email="guest@mail.ru", email_verified_at=now(), display_name="Гость")
+    db.add(guest)
+    db.flush()
+    db.add_all([AuditLog(client_id=olga.cid, actor_user_id=guest.id, actor_role="client", action="brief.save"),
+                AccessGrant(kind="client_invite", identity="email:third@mail.ru", label="third@mail.ru",
+                            expires_at=now() + timedelta(days=1))])
+    db.commit()
+    assert client_delete.people(db, olga.cid).delete == [who]
+
+
+def test_invite_used_by_the_other_account_of_the_same_mailbox_stays(olga, db):
+    """ivan@yandex.ru и логин ivan это один ключ: по приглашению вошел второй аккаунт, проект у него другой."""
+    mail_user, yandex = (AppUser(email="shop@yandex.ru", display_name="Почта"),
+                         AppUser(yandex_uid="77", yandex_login="shop", display_name="Яндекс"))
+    other = Client(name="Другой", slug="c-other001")
+    db.add_all([mail_user, yandex, other])
+    db.flush()
+    db.add_all([Membership(user_id=mail_user.id, client_id=olga.cid, role="member"),
+                AccessGrant(kind="client_invite", identity="ya:shop", label="shop@yandex.ru", used_by=yandex.id,
+                            used_at=now(), expires_at=now(), invited_client_id=other.id),
+                AccessGrant(kind="signup", identity="ya:shop", label="shop")])
+    db.commit()
+    ppl = client_delete.people(db, olga.cid)
+    assert ppl.delete == [mail_user.id]
+    rows = select(AccessGrant.kind).where(client_delete._person_where("access_grant", ppl, olga.cid))
+    assert db.scalars(rows).all() == ["signup"]
+
+
 def test_former_client_is_found_by_the_used_invite(pair, db):
     olga, _ = pair
     who = person(db).id

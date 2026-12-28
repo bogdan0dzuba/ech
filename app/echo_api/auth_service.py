@@ -190,8 +190,9 @@ def _finish_login(db, user, created, target):
 
 
 def _met(e) -> bool:
-    """Два первых входа встретились: совпал адрес, аккаунт Яндекса или slug либо база сняла взаимную блокировку."""
-    return isinstance(e, IntegrityError) or getattr(e.orig, "sqlstate", None) == "40P01"
+    """Два первых входа встретились: совпал адрес, аккаунт Яндекса или slug (23505) либо база сняла взаимную
+    блокировку (40P01). Другое нарушение это наша ошибка, ее видно в журнале как есть."""
+    return getattr(e.orig, "sqlstate", None) in ("23505", "40P01")
 
 
 def _twice(db: Session, enter) -> AppUser:

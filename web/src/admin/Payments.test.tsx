@@ -84,6 +84,18 @@ describe("Оплаты клиентов (админка)", () => {
     expect(await screen.findByText("версия 1")).toBeTruthy();
   });
 
+  it("оплату отметили, а список не перечитался: окно на месте, сказано, что список старый", async () => {
+    const answer = { total: 1, active: 0, status_unset: 1, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 1, today: "2026-12-11", items: [card()] };
+    at("/admin/finance", { listPaymentClients: vi.fn().mockResolvedValueOnce(answer).mockRejectedValueOnce(new Error("сеть")).mockResolvedValue(answer) });
+    fireEvent.click(await screen.findByRole("button", { name: /^Назначить тариф/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Оплачено" }));
+    expect(await screen.findByText("Не удалось обновить оплаты")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Закрыть" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(screen.queryByText("Не удалось обновить оплаты")).toBeNull());
+    expect(screen.getByRole("button", { name: "Закрыть" })).toBeTruthy();
+  });
+
   it("оплату отметили в окне под строкой: строка сразу новая и стоит на месте, после закрытия уходит к оплаченным", async () => {
     const row = (id: string, finance_status: FinanceStatus) => card({ id, name: id, commerce: { finance_status, price_minor: 100, paid_until: null, days_paid_left: null, next_payment_on: null, last_paid_on: null, paid_beyond_term_until: null } } as never);
     const answer = (first: FinanceStatus) => ({ total: 2, active: 0, status_unset: 2, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 2, today: "2026-12-11", items: [row("Первый", first), row("Второй", "expiring")] });

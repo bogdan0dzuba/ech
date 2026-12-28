@@ -147,22 +147,22 @@ function ClientList({ version, onTariff }: { version: number; onTariff: () => vo
     onSaved: onTariff,
     onPaid: (c) => { held.current.set(c.id, place(c)); reread(); },
   };
-  // пока строка перечитывается после смены тарифа, список остается на месте вместе с открытыми окнами тарифа
+  // пока строка перечитывается или не перечиталась, список остается на месте вместе с открытыми окнами тарифа
   const kept = useRef<{ page: number; data: FinClientList } | null>(null);
   if (q.status === "ready") kept.current = q.data;
-  const d = q.status !== "error" && kept.current?.page === page ? kept.current.data : null;
-  if (q.status !== "error" && !d) return <LoadingBlock rows={4} label="Загружаем клиентов" />;
+  const d = kept.current?.page === page ? kept.current.data : null;
   if (q.status === "error") {
     if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(q.error)) return <SectionClosedNotice />;
-    return <ErrorState title="Не удалось загрузить оплаты" hint={paymentErrorText(q.error)} onRetry={q.retry} />;
+    if (!d) return <ErrorState title="Не удалось загрузить оплаты" hint={paymentErrorText(q.error)} onRetry={q.retry} />;
   }
-  if (!d) return null;
+  if (!d) return <LoadingBlock rows={4} label="Загружаем клиентов" />;
   const sorted = [...d.items].sort((a, b) => place(a) - place(b));
   const clients = sorted.filter((c) => !c.test && !c.internal);
   const own = sorted.filter((c) => c.test || c.internal);
   return (
     <div className="stack-lg">
+      {q.status === "error" && <ErrorState title="Не удалось обновить оплаты" hint={`Список может быть старым. ${paymentErrorText(q.error)}`} onRetry={q.retry} />}
       <Totals d={d} />
       {clients.length > 0 ? <Table items={clients} label="Клиенты" {...refresh} />
         : <EmptyState title={page > 0 ? "На этой странице клиентов нет" : "Клиентов пока нет"} />}

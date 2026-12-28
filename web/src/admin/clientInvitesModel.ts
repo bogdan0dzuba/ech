@@ -124,6 +124,8 @@ export const EXPIRED_NO_MAIL = "Срок приглашения истек. От
 /** Что стало с письмом: что произошло и что делать. expired: письмо не ушло, и срок остался истекшим. */
 export function mailText(status: ClientInviteMailStatus | null, expired = false): string {
   if (expired && status === "disabled") return `Письмо не отправлено: отправка писем выключена. ${EXPIRED_NO_MAIL}`;
+  if (expired && status === "rejected") return `Почтовый сервис отклонил письмо: проверьте адрес. ${EXPIRED_NO_MAIL}`;
+  if (expired && status === "unknown") return `Не удалось подтвердить отправку последнего письма. ${EXPIRED_NO_MAIL}`;
   if (expired && status === "rate_limited") return `Письмо не отправлено: за последний час отправлено слишком много приглашений. Срок приглашения истек, клиент по нему не войдет. Отправьте позже: срок продлится вместе с письмом.`;
   switch (status) {
     case "accepted":

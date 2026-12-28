@@ -1,4 +1,5 @@
-"""Два первых входа одного человека в одну и ту же секунду (Issue #916): двойное нажатие, две вкладки, повтор письма.
+"""Два первых входа одного человека в одну и ту же секунду (Issue #916): телефон и компьютер, почта и второй код.
+Один и тот же код или одна вкладка дважды сюда не доходят: код и ответ Яндекса одноразовые.
 
 Настоящие две сессии PostgreSQL. Первый вход останавливается перед каждой своей командой, где он держит или вот-вот
 возьмет строку, второй идет навстречу. Оба входят в один аккаунт, приглашение срабатывает один раз."""
@@ -6,6 +7,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from test_client_invites import _pay, _prepare_paid, boss, box, invite  # noqa: F401
 from test_client_seat import H, give, hire, olga  # noqa: F401
@@ -106,6 +108,22 @@ def test_two_ways_in_with_two_invitations(web, db, monkeypatch):
     db.expire_all()
     assert mail != yandex and db.scalar(select(func.count()).select_from(AccessGrant).where(
         AccessGrant.used_at.is_(None))) == 0
+
+
+def test_our_own_mistake_is_not_hidden_as_a_failed_login(web, db, monkeypatch):
+    """Повторяем только встречу двух входов. Поломку базы видно в журнале, а не как «попробуйте позже»."""
+    monkeypatch.setenv("ECHO_SIGNUP", "open")
+    calls = []
+
+    def broken(s, user, *_):
+        calls.append(1)
+        s.flush()
+        s.execute(update(AppUser).where(AppUser.id == user.id).values(display_name=None))
+
+    monkeypatch.setattr(auth_service, "_record_consents", broken)
+    with pytest.raises(IntegrityError):
+        entry(db, by_mail)()
+    assert calls == [1]
 
 
 def test_closed_registration_stays_closed(web, db, monkeypatch):

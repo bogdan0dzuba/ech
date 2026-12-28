@@ -3050,7 +3050,7 @@ Google (Issue #342, шаг `google`): найти ресурс и поток GA4,
 В Google ничего не создаем.
 Встроенный браузер приложения (Telegram): подсказка открыть страницу в обычном браузере, Google во встроенных окнах входить не дает.
 
-Соцсети (решение __PR__, `access_social.py`): после Google страница спрашивает «Какие соцсети у вас есть?».
+Соцсети (решение 1749, `access_social.py`): после Google страница спрашивает «Какие соцсети у вас есть?».
 Отмеченное хранит `client.social_chosen`, ниже появляются шаги только для него, «Ничего из этого нет» тоже ответ.
 Предлагаются Telegram и Дзен (если настроен общий бот) и ВКонтакте (пока `vk_access.OPEN`); Дзен отмечает и Telegram.
 `POST /access-link/social/choose` `{token, channels}`, `/social/vk` `{token, key, consent, consent_version}`, `/social/dzen` `{token, url}`; ответ `{social}`.

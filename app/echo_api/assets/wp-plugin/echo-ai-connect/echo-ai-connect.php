@@ -3,7 +3,7 @@
  * Plugin Name: Echo AI Connect
  * Plugin URI: https://echo-ai.tech/
  * Description: Подключает сайт к Echo AI: по кнопке администратора создает отдельного пользователя с ролью «Автор», ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google, добавляет описание для поиска к записям Echo AI, если его на странице нет. Исправлять старые записи сайта разрешает только отдельная отметка администратора. Произвольный код не принимает.
- * Version: 1.4.0
+ * Version: 1.5.0
  * Requires at least: 5.6
  * Requires PHP: 7.2
  * Author: Echo AI
@@ -176,6 +176,8 @@ function echo_ai_connect_no_trash($empty, $sent) {
  * WordPress при любом сохранении заново чистит всю запись: правка одного заголовка вырезала бы из текста iframe, script,
  * form и часть оформления. Поэтому текстовое поле, которое наш пользователь не менял, остается таким, как в базе. То же с
  * прежней версией (revision), которую WordPress сохраняет следом за правкой: по ней клиент возвращается назад.
+ * Дата изменения записи тоже прежняя, если текст тот же или в нем только наша ссылка: по ней сайт показывает посетителю и
+ * поиску «обновлено», а статья не обновилась. Сама версия датирована временем правки.
  */
 function echo_ai_connect_unchanged($data, $raw) {
     $id = empty($raw['ID']) ? 0 : (int) $raw['ID'];
@@ -184,6 +186,7 @@ function echo_ai_connect_unchanged($data, $raw) {
     }
     $was = $id && echo_ai_connect_is_marked(get_current_user_id()) ? get_post($id, ARRAY_A) : null;
     if ($was && $was['post_type'] === 'post') {
+        $same = false;
         foreach (array('post_title', 'post_excerpt', 'post_content', 'post_content_filtered') as $key) {
             if (isset($raw[$key]) && wp_unslash($raw[$key]) === $was[$key]) {
                 $data[$key] = wp_slash($was[$key]);
@@ -192,6 +195,16 @@ function echo_ai_connect_unchanged($data, $raw) {
         // Текст, который собрал сам плагин: прежний и одна ссылка (echo_ai_connect_link_save)
         if (isset($raw['post_content']) && wp_unslash($raw['post_content']) === echo_ai_connect_link_text($id)) {
             $data['post_content'] = $raw['post_content'];
+            $same = true;
+        }
+        if ($data['post_type'] === 'revision') { // иначе WordPress возьмет дату записи, а она осталась прежней
+            $data['post_date'] = $data['post_modified'] = current_time('mysql');
+            $data['post_date_gmt'] = $data['post_modified_gmt'] = current_time('mysql', 1);
+        } elseif ($was['post_status'] === 'publish' && $data['post_status'] === 'publish'
+            && $data['post_name'] === $was['post_name'] && $data['post_date'] === $was['post_date']
+            && ($same || wp_unslash($data['post_content']) === $was['post_content'])) {
+            $data['post_modified'] = $was['post_modified'];
+            $data['post_modified_gmt'] = $was['post_modified_gmt'];
         }
     }
     return $data;
@@ -473,7 +486,7 @@ function echo_ai_connect_describe($page, $text, $whole) {
 function echo_ai_connect_reply($status = 200, $extra = array()) {
     $data = array(
         'plugin' => 'echo-ai-connect',
-        'version' => '1.4.0',
+        'version' => '1.5.0',
         'can_write' => echo_ai_connect_can_write(),
         'keeps_text' => echo_ai_connect_is_marked(get_current_user_id()), // правка заголовка не портит текст записи (echo_ai_connect_unchanged)
         'values' => echo_ai_connect_values(),
@@ -489,7 +502,7 @@ add_action('rest_api_init', function () {
         'methods' => 'GET',
         'permission_callback' => '__return_true',
         'callback' => function () {
-            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.4.0'));
+            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.5.0'));
         },
     ));
     register_rest_route('echo-ai-connect/v1', '/link/(?P<post>\d+)', array(

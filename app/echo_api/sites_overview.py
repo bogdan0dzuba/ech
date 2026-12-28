@@ -31,6 +31,7 @@ from echo_api import (
     client_progress,
     client_seat,
     client_slug,
+    company_profile_service,
     projects,
     service_hold,
     service_package,
@@ -151,10 +152,15 @@ def _holds(db: Session, clients: dict) -> dict:
             for cid, c in clients.items()}
 
 
-def _brief(db: Session, cid, row: Brief | None) -> str | None:
-    """fill_company, если обязательные поля пусты или в тексте личные данные; approve_brief, если версия не одобрена."""
+_DRAFT_STEP = {"ready": "confirm_company", "gaps": "complete_company", "pending": "wait_company"}
+
+
+def _brief(db: Session, cid, row: Brief | None, draft: dict | None) -> str | None:
+    """confirm_company, если анкета пуста, а сведения собраны с сайта и ждут подтверждения; complete_company, если
+    собраны не все обязательные; wait_company, пока они собираются; fill_company, если собрать нечего; fix_company при
+    личных данных в тексте; approve_brief, если версия не одобрена."""
     if row is None or any(not (row.data.get(k) or "").strip() for k in brief_mod.REQUIRED):
-        return "fill_company"
+        return _DRAFT_STEP.get(draft["state"], "fill_company") if draft is not None else "fill_company"
     state = brief_mod.public_state(db, cid, row)
     if state["findings"]:
         return "fix_company"
@@ -295,6 +301,8 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
     publish = facts["publish"]
     if publish in ("action_required", "error"):
         return step("act", "publish_" + publish, "me", reason="dns_pending" if facts.get("dns") else None)
+    if facts["brief"] == "wait_company":  # сервер изучает сайт: заполнять анкету руками рано
+        return step("run", "wait_company", "system")
     if facts["brief"]:
         return step("act", facts["brief"], "me")
     review = articles["in_review"] and facts["access"] == "ok"
@@ -360,7 +368,7 @@ def _gaps(facts: dict, code: str) -> list[dict]:
     if facts["hold"] or not facts["has_site"]:
         return []
     count = facts["counts"]["articles"]["in_review"]
-    out = [{"code": facts["brief"], "who": "me"}] if facts["brief"] else []
+    out = [{"code": facts["brief"], "who": "me"}] if facts["brief"] not in (None, "wait_company") else []
     if count and facts["access"] == "ok" and facts["reviewer"] != "seat":  # после входа клиента статьи согласует он
         out.append({"code": "review_articles", "who": facts["reviewer"], "count": count})
     return [g for g in out if g["code"] != code]
@@ -412,6 +420,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
     packages, visits = client_overview.plans(db, ids), _visits(db, sites, ids)
     reports = site_connections.reports(db, ids)
     briefs = {b.client_id: b for b in db.scalars(sa.select(Brief).where(Brief.client_id.in_(ids)))}
+    drafts = company_profile_service.draft_states(db, list(sites.values()))
     publisher = pc.publisher_state(db)
     channels = {m: dict(db.execute(sa.select(m.client_id, m.status).where(m.client_id.in_(ids))).all())
                 for m in (TgChannel, VkChannelAccess)}
@@ -432,7 +441,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
             "analytics": analytics, "publish": publish, "dns": cid in dns,
             "paused": _paused(client, user.id),
             "merge": count["pubs"]["awaiting"] > count["page_wait"] + count["index_wait"],
-            "brief": _brief(db, cid, briefs.get(cid)),
+            "brief": _brief(db, cid, briefs.get(cid), drafts.get(cid)),
             "package": _package(plan, own_limit, access, informed), "access": access,
             "starts": plan and plan["started_on"],
             # статьи согласует этот человек (me), вошедший клиент сотрудника (seat) или владелец своего кабинета

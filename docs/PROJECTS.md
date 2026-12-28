@@ -97,7 +97,8 @@
 В `/api/me` такого кабинета `membership_role: member`, а для чтения еще `view_only: true`. Запись отвечает 403 `view_only`, маршрут вне `support.VIEWER_GET` 403 `support_forbidden`, числа Google скрыты с причиной `support_hidden`. Недельный отчет (в нем числа Google) отвечает 404.
 
 Сотрудникам в строках `GET /api/projects` и `/api/me` приходят метки `test` и `internal` (`true`, иначе поля нет), вид метки `test_tag` (`training`, `not_client`) и `archived` (убран из списка «Клиенты», в переключателе сайтов он виден, только пока открыт); клиенту они не отдаются (решения [1607](decisions/1607.md) и [1665](decisions/1665.md)).
-`gaps` в сводке это дела сотрудника, которых `next` не называет (`fill_company`, `fix_company`, `approve_brief`, `review_articles`); клиенту поле не приходит.
+`gaps` в сводке это дела сотрудника, которых `next` не называет (`confirm_company`, `complete_company`, `fill_company`, `fix_company`, `approve_brief`, `review_articles`); клиенту поле не приходит.
+`confirm_company`: анкета пуста, но сведения собраны с сайта и ждут подтверждения; `complete_company`: собраны, но обязательное поле на сайте не нашлось, его надо дописать; `wait_company`: они собираются, делать ничего не нужно; `fill_company`: собрать нечего или сайт не открылся, заполняет человек.
 
 При `ECHO_PAID_ACCESS=enforce` открытый чужой проект несет `promotion`, как у владельца; у остальных строк поля нет.
 

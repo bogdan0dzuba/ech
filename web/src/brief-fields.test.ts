@@ -74,5 +74,9 @@ describe("предел длины поля", () => {
     expect(textLength("❤\uFE0F❤\uFE0F")).toBe(2);
     expect(textLength("а\r\nб")).toBe(3);
     expect(textLength("а\u200Bб")).toBe(2);
+    // редкие невидимые: управляющий, знак-тег, пустышки Брайля и хангыля, невидимый между \r и \n (Issue #800)
+    expect(textLength("а\u0007\u{E0041}\u2800\u3164б")).toBe(2);
+    expect(textLength("а\r\u200B\nб")).toBe(4);
+    expect(textLength("а\tб\nв")).toBe(5);
   });
 });

@@ -1000,6 +1000,29 @@ def test_alert_when_signup_opens_for_everyone(boss, db, owner_alerts):
     assert put("closed") == []
 
 
+def test_alert_thread_that_cannot_start_does_not_break_action(boss, db, monkeypatch):
+    def no_threads(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(alerts, "send_async", REAL_SEND_ASYNC)
+    monkeypatch.setattr(alerts.threading, "Thread", type("T", (threading.Thread,), {"start": no_threads}))
+    assert boss.put("/api/admin/signup", json={"mode": "open"}, headers=H).status_code == 200
+
+
+def test_reopening_signup_waits_for_the_concurrent_close(boss, db, owner_alerts):
+    assert boss.put("/api/admin/signup", json={"mode": "open"}, headers=H).status_code == 200
+    owner_alerts.clear()
+    with session_factory()() as other, ThreadPoolExecutor(1) as pool:
+        other.execute(text("SELECT pg_advisory_xact_lock(hashtext('signup_mode'))"))  # чужая замена в полете
+        other.execute(text("UPDATE platform_setting SET value = 'closed' WHERE key = 'signup_mode'"))
+        again = pool.submit(boss.put, "/api/admin/signup", json={"mode": "open"}, headers=H)
+        with pytest.raises(TimeoutError):
+            again.result(timeout=1)
+        other.commit()
+        assert again.result(timeout=10).status_code == 200
+    assert owner_alerts == [alerts.SIGNUP_OPEN_TEXT]
+
+
 def test_telegram_failure_does_not_break_dangerous_action(boss, db, monkeypatch):
     called = threading.Event()
 

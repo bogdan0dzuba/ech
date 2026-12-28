@@ -439,6 +439,10 @@ def test_super_admin_resets_admin_totp(owner, gw, db, monkeypatch):
     r = owner.post("/api/admin/admins/%s/totp/reset" % staff_id, headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "totp_not_enrolled"})
     assert told == [alerts.TOTP_RESET_TEXT]  # отказ без сброса не шумит
+    pending = new_session(gw, "3003", "olga")
+    assert pending.post("/api/account/totp/setup", headers=H).status_code == 200  # без первого кода
+    assert owner.post("/api/admin/admins/%s/totp/reset" % staff_id, headers=H).status_code == 200
+    assert told == [alerts.TOTP_RESET_TEXT]  # приложения не было: сообщать не о чем
     me = db.scalar(text("SELECT id FROM app_user WHERE yandex_login = 'ivan'"))
     r = owner.post("/api/admin/admins/%s/totp/reset" % me, headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "cannot_change_self"})

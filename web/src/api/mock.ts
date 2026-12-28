@@ -31,6 +31,7 @@ import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi } from "./mockOldPosts";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
+import { demoPostResults } from "./mockPostResults";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
 import { demoHomeResults } from "./mockHome";
@@ -4128,6 +4129,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       }
       items.sort((x, y) => (y.published_at ?? "").localeCompare(x.published_at ?? ""));
       return { site_host: "ventprom.example", items };
+    },
+    async getPostResults() {
+      need();
+      await delay(120);
+      return demoPostResults(state.scenario !== "fresh" && state.scenario !== "empty");
     },
     async listPublishedResults(): Promise<PublishedResults> {
       need();

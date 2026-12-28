@@ -9,6 +9,7 @@
   site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input); первой строкой
                    HOLD_MARK, пока новые статьи стоят по доле страниц в индексе (page_watch_gate): новое не пишется;
                    следом LONG_MARK, если назван канал в Дзене и включены анонсы в Telegram: пост туда развернутый
+                   следом FORMATS_MARK, какие форматы постов для соцсетей брать чаще и реже (post_results), без чисел
   queries-yandex.tsv  запросы Яндекс Вебмастера, только у двух наших сайтов (queries_export, #679)
   improve-tasks.json  вышедшие страницы, которым нужен новый заголовок (page_improve.tasks, docs/PAGE-IMPROVE.md):
                    только с разрешения владельца на правку страниц, без чисел поиска; ответы идут обратно доставкой
@@ -49,7 +50,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug, page_improve, page_watch_gate, queries_export, strategy_next
+from echo_api import access, client_slug, page_improve, page_watch_gate, post_results, queries_export, strategy_next
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
@@ -209,7 +210,9 @@ def _improve(db: Session, client_id, have: str | None, counts: Counter, served: 
 
 def _pages_text(db: Session, client: Client, pages: list) -> str:
     long_posts = client.dzen_url is not None and crosspost.enabled(db, client.id, "tg")
-    return gen.site_pages_tsv(pages, page_watch_gate.blocked(db, client.id, now()), long_posts)
+    at = now()
+    hold = page_watch_gate.blocked(db, client.id, at)
+    return gen.site_pages_tsv(pages, hold, long_posts, post_results.standings(db, client.id, at))
 
 
 def _size(text: str) -> int:

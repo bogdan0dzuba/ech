@@ -29,6 +29,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
     listPublished: vi.fn(async () => ({ items: [] })),
     listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
+    getPostResults: vi.fn(async () => ({ channels: [], age_days: 7, min_posts: 4, next: "2027-01-04" })),
     ...opts.api,
   };
   render(
@@ -901,7 +902,7 @@ describe("Аналитика в режиме поддержки", () => {
       support: { expires_at: new Date(Date.now() + 600_000).toISOString() },
     } as unknown as Me;
     const pages = vi.fn(async (p: MetricPeriod) => demoSitePages(st(), p));
-    const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(), listPublishedResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages, getPageEdit: vi.fn(async () => demoPageEdit()) };
+    const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(), listPublishedResults: vi.fn(), getPostResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages, getPageEdit: vi.fn(async () => demoPageEdit()) };
     for (const tab of ["sources", "pages"]) {
       const { unmount } = render(
         <MemoryRouter initialEntries={[`/analytics?tab=${tab}`]}>
@@ -917,6 +918,7 @@ describe("Аналитика в режиме поддержки", () => {
     }
     expect(api.getTrafficSources).not.toHaveBeenCalled();
     expect(api.listPublishedResults).not.toHaveBeenCalled();
+    expect(api.getPostResults).not.toHaveBeenCalled();
     expect(api.listPublished).not.toHaveBeenCalled();
     expect(pages).toHaveBeenCalled(); // страницы сайта это числа Метрики: поддержке видны (решение 872)
   });
@@ -1094,6 +1096,7 @@ describe("Аналитика отключенного сайта (№1206, за�
       getSiteHealth: vi.fn(async () => ({ generated_at: NOW, site: "https://v.example", sources: [{ key: "indexing", title: "Индексация", origin: "Яндекс Вебмастер", ...closed, observed_at: null, period: null, note: null, items: [] }] })),
       listPublished: vi.fn(async () => ({ site_host: "v.example", items: [{ article_id: "a1", title: "Расчет", channel: "site", manual: false, published_at: "2026-12-10T09:00:00Z", url: "https://v.example/a/", host: "v.example", withdrawn: false }] })),
       listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
+      getPostResults: vi.fn(async () => ({ channels: [], age_days: 7, min_posts: 4, next: "2027-01-04" })),
     };
   };
   function Ready() {

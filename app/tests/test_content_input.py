@@ -301,6 +301,14 @@ def test_index_hold_marks_pages_and_goes_away(full, db):
     assert item_of(run(db, manifest_of(after)))["files"] == {"site-pages.tsv": first["files"]["site-pages.tsv"]}
 
 
+def test_post_formats_verdict_reaches_the_author(full, db, monkeypatch):
+    first = item_of(run(db))
+    monkeypatch.setattr(ci.post_results, "standings",
+                        lambda _db, cid, _at: {"tg": {"chek": "more"}} if cid == full[1] else {})
+    changed = item_of(run(db, manifest_of(first)))["files"]
+    assert changed == {"site-pages.tsv": gen.FORMATS_MARK + "tg:chek:more\n" + first["files"]["site-pages.tsv"]}
+
+
 def test_dzen_client_gets_long_post_mark(full, db):
     """Дзен берет посты из Telegram клиента: автор узнает об этом из списка страниц. Анонсы выключены: отметки нет."""
     plain = item_of(run(db))["files"]["site-pages.tsv"]

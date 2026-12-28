@@ -379,7 +379,7 @@ def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = T
 
     Яндекс (Issue #679): стираются популярные запросы Вебмастера (wm_query) и их следы в версиях стратегии
     (webmaster_queries.erase) и недели чтения статей (article_reading_week, Issue #858); числа «Здоровья сайта»
-    остаются, как раньше (итоги по сайту без запросов).
+    остаются, как раньше (итоги по сайту без запросов), и переходы с наших постов тоже (social_post_stat, #1131).
 
     expected: версия подключения, которую видел человек (shown_version). Оно уже другое: Changed, ничего не стерто."""
     if expected is not None:

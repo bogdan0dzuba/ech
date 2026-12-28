@@ -27,8 +27,11 @@ METRIKA_COUNTER = "https://api-metrika.yandex.net/management/v1/counter/%d"
 METRIKA_GOALS = "https://api-metrika.yandex.net/management/v1/counter/%d/goals"
 METRIKA_STAT = "https://api-metrika.yandex.net/stat/v1/data"
 METRIKA_MAX_VALUE = 10**15  # больше этого число отчета не принимается (предел site_health 10**12 с запасом)
-METRIKA_NO_ROBOTS = "ym:s:isRobot=='No'"  # единственный фильтр отчета, который мы передаем (Issue #606, B5.26)
-METRIKA_FILTERS = frozenset({METRIKA_NO_ROBOTS})
+METRIKA_NO_ROBOTS = "ym:s:isRobot=='No'"  # визиты людей (Issue #606, B5.26)
+# переходы с наших постов в соцсетях (метку ставит publishing/marker.article_link); имя группировки по справочнику
+# Метрики, на живом счетчике не проверено: отказ придет кодом
+METRIKA_OUR_POSTS = METRIKA_NO_ROBOTS + " AND ym:s:UTMCampaign=='echo'"
+METRIKA_FILTERS = frozenset({METRIKA_NO_ROBOTS, METRIKA_OUR_POSTS})
 METRIKA_DAILY_LIMIT = 400  # строк (дней) в одном отчете по дням: догрузка просит не больше metric_days.DAYS_MAX
 METRIKA_MAX_METRICS = 20  # показателей в одном запросе отчета (по памяти о документации, не проверено)
 # группировки отчета, которые мы просим (Issue #613): дата визита, источник визита по последнему переходу, адрес
@@ -37,7 +40,7 @@ METRIKA_MAX_METRICS = 20  # показателей в одном запросе 
 # запроса (`ym:s:startURLDomain`, `ym:s:startURLPath`, решение 872): имена по справочнику Метрики, на живом счетчике
 # не проверены; отказ Метрики придет сбоем, а не числами
 METRIKA_DIMENSIONS = ("ym:s:date", "ym:s:lastTrafficSource", "ym:s:referer", "ym:s:startURLDomain",
-                      "ym:s:startURLPath")
+                      "ym:s:startURLPath", "ym:s:startURL", "ym:s:UTMSource")
 # отчет по просмотрам (хитам, решение 1042): имя сайта и путь просмотренной страницы, показатель просмотры.
 # Имена по справочнику Метрики (группировки ym:pv:URLDomain, ym:pv:URLPath, показатель ym:pv:pageviews), на живом
 # счетчике не проверены: отказ придет кодом. Группировки и показатели визитов (ym:s:) и просмотров не смешиваются,

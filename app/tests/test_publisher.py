@@ -1897,7 +1897,7 @@ def test_live_today_of_another_client_does_not_hold(db):
 @pytest.mark.send_hours
 def test_new_sends_start_only_in_daytime(db):
     """Ночью новая отправка не начинается, даже когда клиент выбран ради сверки другой статьи; в 10:00 уходит."""
-    cid = make_client(db, site_daily_limit=2)
+    cid = make_client(db, site_daily_limit=2, internal=True)  # обе статьи ждут в очереди, порядок не важен
     stuck, fresh = new_article(db, cid, slug="stuck"), new_article(db, cid, slug="fresh")
     plat, clock = Platform(), FakeClock(datetime(2026, 12, 10, 18, 0, tzinfo=UTC))  # 21:00 по Москве
     p = pub(db, stuck)

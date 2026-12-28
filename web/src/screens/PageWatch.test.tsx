@@ -108,11 +108,32 @@ describe("Страницы в поиске", () => {
   it("запрет поставила сама проверка: сказано почему, владелец снимает, снятый назван снятым", async () => {
     const w = demoPageWatch(true, on);
     const released = demoPageWatch(true, { ...on, hold_new: false });
-    const api = show({ ...w, gate: { ...w.gate, auto: "held" } }, "owner", { savePageWatch: vi.fn(async () => ({ ...released, gate: { ...released.gate, auto: "released" } })) });
+    const api = show({ ...w, gate: { ...w.gate, auto: "held", by: ["share"] } }, "owner", { savePageWatch: vi.fn(async () => ({ ...released, gate: { ...released.gate, auto: "released" } })) });
     expect(await screen.findByText(/Echo AI остановил выпуск сам/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Снять запрет новых статей" }));
     await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ hold_new: false }));
     expect(await screen.findByText(/Запрет новых статей сняли вручную/)).toBeTruthy();
+  });
+
+  it("выпуск остановлен по последним статьям: названо это правило, доля страниц рядом только если держит и она", async () => {
+    const w = demoPageWatch(true, on);
+    const gate = { ...w.gate, auto: "held" as const, by: ["recent" as const], stuck: 7 };
+    show({ ...w, gate });
+    const line = await screen.findByText(/Google не взял больше половины из 10 последних статей.*сейчас не взято: 7/);
+    expect(line.textContent).not.toContain("Нужно 60%");
+    document.body.innerHTML = "";
+    show({ ...w, gate: { ...gate, by: ["owner", "recent"], stuck: null } });
+    const both = await screen.findByText(/Google не взял больше половины из 10 последних статей/);
+    expect(both.textContent).toContain("Нужно 60%");
+    expect(both.textContent).not.toContain("сейчас не взято");
+    expect(both.textContent).not.toContain("чиним");
+  });
+
+  it("правило последних статей читается из ответа сервера, незнакомое не проходит", () => {
+    const w = demoPageWatch(true, on);
+    const read = (gate: object) => normalizePageWatch({ ...w, gate: { ...w.gate, ...gate } }).gate;
+    expect(read({ by: ["recent", "x"], stuck: 6 })).toMatchObject({ by: ["recent"], stuck: 6 });
+    expect(read({ by: undefined, stuck: undefined })).toMatchObject({ by: [], stuck: null });
   });
 
   it("Google ответил не обо всех адресах: проход не выглядит успешным", async () => {

@@ -137,6 +137,17 @@ describe("Страницы и статьи: клиент и команда", () 
     await waitFor(() => expect(screen.queryByText(/на паузе/)).toBeNull());
   });
 
+  it("выпуск стоит по последним статьям: клиент видит эту причину, а не долю страниц", async () => {
+    const w = on(true);
+    show({ ...w, gate: { ...w.gate, auto: "held", by: ["recent"], stuck: 7 } });
+    const box = await outcome();
+    expect(box.textContent).toContain("Google пока не берет больше половины последних статей, поэтому сначала улучшаем их. Продолжим, когда Google их возьмет.");
+    expect(box.textContent).not.toContain("не меньше 60%");
+    document.body.innerHTML = "";
+    show({ ...w, gate: { ...w.gate, auto: "held", by: ["share", "recent"], stuck: 7 } });
+    expect((await outcome()).textContent).toContain("не меньше 60% страниц сайта и последние статьи он берет.");
+  });
+
   it("запрет при выключенной проверке тоже снимается; участнику кнопки нет", async () => {
     const w = demoPageWatch(true, { enabled: false, hold_new: true, decided: [] });
     show(w, { membership_role: "member" });

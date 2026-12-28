@@ -42,7 +42,15 @@ from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
 from echo_api import google_api as ga
-from echo_api import google_metrics, learning_cycle, page_trials, search_problems, service_hold, site_pages
+from echo_api import (
+    google_metrics,
+    learning_cycle,
+    page_trials,
+    page_watch_recent,
+    search_problems,
+    service_hold,
+    site_pages,
+)
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster_sitemap as sm
@@ -64,7 +72,7 @@ from echo_api.models import (
     WmSnapshot,
     now,
 )
-from echo_api.page_watch_gate import decide_auto, forget, holds
+from echo_api.page_watch_gate import decide_auto, forget, held_by, holds, owner_holds
 from echo_api.webmaster import origin_of
 from echo_api.webmaster_collect import url_key
 from echo_api.yandex_api import host_of
@@ -383,12 +391,15 @@ def _evaluate(db: Session, row: PageWatch, at: datetime) -> None:
         state, reason = "closed", "unchecked"
     else:
         state, reason = "closed", "low"
-    if state == "open" and holds(row, at):  # запрет держал выпуск до этого итога: сроки ждавших PR идут отсюда
-        row.released_at = at
+    held = holds(row, at)
     row.gate_state, row.gate_reason, row.gate_at = state, reason, at
     buckets = Counter(p.bucket for p in fresh)
     if decide_auto(row, buckets):
         _journal(db, row.client_id, None, "system", "page_watch.auto_hold", {"min_share": need})
+    if page_watch_recent.decide(row, page_watch_recent.look(db, row.client_id, at)):
+        _journal(db, row.client_id, None, "system", "page_watch.auto_hold", {"rule": "recent"})
+    if held and not holds(row, at):  # запрет держал выпуск до этого итога: сроки ждавших PR идут отсюда
+        row.released_at = at
     if not fresh:  # Google ничего не ответил: дня в истории нет, а не «0 в индексе»
         return
     seen = [p for p in pages if p.yandex_in_search is not None and p.yandex_at >= at - FRESH]
@@ -742,13 +753,18 @@ def view(db: Session, client_id) -> dict:
     days = db.scalars(select(PageWatchDay).where(PageWatchDay.client_id == client_id,
                                                  PageWatchDay.day >= now().date() - timedelta(days=HISTORY_DAYS))
                       .order_by(PageWatchDay.day)).all()
+    by = held_by(row)
     return {
         "enabled": row.enabled, "not_ready": sh.gsc_closed(site, conns.get(db, client_id, provider=conns.GOOGLE)),
         "run": {"at": _iso(row.run_at), "status": row.run_status, "error": row.run_error},
         # ни один адрес не проверен: доля неизвестна, а не ноль
         "total": row.total, "checked": row.checked, "indexed": row.indexed if row.checked else None,
         "yandex_in_search": last.yandex_in_search if last else None, "buckets": last.buckets if last else {},
-        "gate": {"hold_new": row.hold_new or row.auto_state == "held", "auto": row.auto_state,
+        # by: кто держит выпуск (правила проверки, запрет владельца); stuck: скольких последних статей нет у Google
+        "gate": {"hold_new": row.hold_new or bool(by),
+                 "auto": "held" if by else "released" if "released" in (row.auto_state, row.recent_state) else None,
+                 "by": by + (["owner"] if owner_holds(row, now()) else []),
+                 "stuck": page_watch_recent.look(db, client_id, now()).stuck or None if "recent" in by else None,
                  "min_share": row.min_share, "blocked": holds(row, now()),
                  "reason": row.gate_reason if row.gate_state else "no_data", "at": _iso(row.gate_at)},
         "numbers": {"from": _iso(row.numbers_from), "to": _iso(row.numbers_to)},
@@ -787,14 +803,19 @@ def configure(db: Session, client_id, enabled: bool | None, hold_new: bool, user
             raise WatchError(why, 409)
     # Запрет проверки (held) снимает только отдельное действие «снять запрет»: включение и выключение проверки
     # присылают hold_new заодно, а открытая с вечера страница о ночном запрете не знает.
-    auto = row.auto_state == "held" and enabled != row.enabled
+    system = bool(held_by(row))
+    auto = system and enabled != row.enabled
     own = hold_new
-    if row.auto_state == "held" and hold_new and not (enabled and not row.enabled):
+    if system and hold_new and not (enabled and not row.enabled):
         own = row.hold_new  # кабинет вернул запрет проверки как включенный: запретом владельца он не становится
     if holds(row, now()) and not hold_new and not auto:
         row.released_at = now()
-        if row.auto_state == "held" or row.gate_reason == "low":
-            row.auto_state = "released"  # решение при известном заторе: не остановим, пока доля не дойдет до порога
+        # решение при известном заторе: ни одно правило не остановит, пока сначала не отпустит. Запрет системы сняли
+        # целиком: второе правило не должно вернуть его на следующий день
+        if system or row.gate_reason == "low":
+            row.auto_state = "released"
+        if system or page_watch_recent.look(db, client_id, now()).bad:
+            row.recent_state = "released"
         db.flush()
     if row.enabled and not enabled:
         forget(db, client_id)

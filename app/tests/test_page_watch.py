@@ -528,8 +528,8 @@ def test_cabinet_shows_queue_and_keeps_visits_before_decision(cid, web, db):
     body = web.get("/api/site/page-watch").json()
     assert groups(body) == {"fix": [], "title": ["/ctr/"], "merge": ["/twin/"], "rework": [], "links": []}
     assert body["visits"]["search"] == 11 and body["visits"]["previous"] == 16
-    assert body["gate"] == {"hold_new": True, "auto": None, "min_share": 60, "blocked": True, "reason": "no_data",
-                            "at": None}
+    assert body["gate"] == {"hold_new": True, "auto": None, "by": ["owner"], "stuck": None, "min_share": 60,
+                            "blocked": True, "reason": "no_data", "at": None}
     r = web.post("/api/site/page-watch/tasks", headers=H, json={"url": SITE + "/twin/", "kind": "merge",
                                                                 "status": "in_work"})
     assert r.status_code == 200 and groups(r.json())["merge"] == []
@@ -902,6 +902,8 @@ def test_neighbour_hold_does_not_stop_publisher(db):
 @pytest.mark.parametrize("values, held", [
     ({}, True), ({"gate_state": "open"}, False), ({"gate_state": None, "gate_at": None}, True),
     ({"gate_state": None}, True), ({"gate_state": "open", "gate_at": "old"}, True), ({"hold_new": False}, False),
+    ({"hold_new": False, "recent_state": "held"}, True), ({"gate_state": "open", "recent_state": "held"}, True),
+    ({"hold_new": False, "recent_state": "released"}, False),
 ])
 def test_sql_hold_equals_python_hold(db, values, held):
     from test_publisher import make_client

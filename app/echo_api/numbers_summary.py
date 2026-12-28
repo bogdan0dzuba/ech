@@ -531,7 +531,7 @@ def _auto(db: Session, client: Client) -> dict:
         watch = db.get(PageWatch, client.id)
         blocked = page_watch_gate.holds(watch, moment)
         new = ("-" if watch is None or not (watch.enabled or blocked) else "go" if not blocked
-               else "auto" if watch.auto_state == "held" else "owner")
+               else "auto" if page_watch_gate.held_by(watch) else "owner")
     except Exception as exc:  # noqa: BLE001 - текст ошибки наружу не идет, только имя класса
         db.rollback()
         return {"error": _code(type(exc).__name__.lower())}

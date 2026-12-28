@@ -177,11 +177,17 @@ def test_since_is_first_alert_not_last_study(web, db, remote, det, boss):  # noq
     team = boss()
     assert team.get(LIST).json()["formats"][0]["since"] == start.isoformat()
     go(Box(), at=start + timedelta(minutes=5))
+    assert team.get(LIST).json()["formats"][0]["since"] == start.isoformat()
     detect(web, db)  # кабинет изучил репозиторий снова: вопрос прежний
     assert team.get(LIST).json()["formats"][0]["since"] == (start + timedelta(minutes=5)).isoformat()
+    row(db).format_proposal = {**row(db).format_proposal, "format": None, "reasons": ["contract_invalid"]}
+    db.commit()  # вопрос другой: отсчет свой
+    fresh = row(db).format_proposed_at
+    assert team.get(LIST).json()["formats"][0]["since"] == fresh.isoformat() > start.isoformat()
 
 
-@pytest.mark.parametrize("bad", [{"evidence": ["не словарь"]}, {"reasons": [{"a": 1}]}])
+@pytest.mark.parametrize("bad", [{"evidence": ["не словарь"]}, {"reasons": [{"a": 1}]},
+                                 {"reasons": [{"a": 1}, "contract_invalid"]}])
 def test_one_broken_row_does_not_stop_others_and_is_not_closed(web, db, remote, det, boss, bad):  # noqa: F811
     asked(web, db, det)
     box = Box()
@@ -216,7 +222,12 @@ def test_client_confirmed_proposal_is_not_offered_again(web, db, remote, det, bo
     assert row(db).format_proposal is not None
     got = team.get("/api/admin/clients/%s/repo-access" % cid).json()
     assert got["status"] == "active" and got["proposal"] is None and go(box) == Counter(waiting=0)
+    asked_at = row(db).format_proposed_at
+    row(db).format_proposed_at = now()  # изучили снова, а формат подтвержден и подходит: брать нечего
+    db.commit()
+    assert team.get("/api/admin/clients/%s/repo-access" % cid).json()["proposal"] is None
     row(db).format = {**row(db).format, "url": "https://other.example/blog/{slug}/"}
+    row(db).format_proposed_at = asked_at
     db.commit()
     got = team.get("/api/admin/clients/%s/repo-access" % cid).json()
     assert got["status"] == "no_format" and got["proposal"] is None

@@ -34,6 +34,7 @@ from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
 from echo_api.collect_run import each_client
+from echo_api.db_locks import client_first
 from echo_api.models import Article, ArticleVariant, Publication, SocialPostStat, TgChannel, now
 from echo_api.publishing.crosspost import CHANNELS
 from echo_api.publishing.importer import POST_FORMATS
@@ -293,6 +294,7 @@ def _save(factory, client_id, publication_id, external_id: str, at: datetime, su
     with factory() as db:
         if subject is not None and not reading._still_same(db, client_id, subject):
             return  # Яндекс отключили или сменили счетчик, пока отчет шел
+        client_first(db, client_id)  # удаление клиента берет клиента, потом его публикации; вставка строки ждала бы его
         pub = db.scalar(select(Publication).where(Publication.id == publication_id, Publication.client_id == client_id)
                         .with_for_update())
         if pub is None or pub.status != "published" or pub.external_id != external_id:

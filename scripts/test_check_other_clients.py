@@ -212,6 +212,25 @@ class OtherClients(unittest.TestCase):
         code, out = self.run_check("main", base="")  # полная проверка называет обе
         self.assertEqual((code, out.count("::error::")), (1, 2))
 
+    def test_two_clients_in_one_change_are_compared(self):
+        text = article(("Раздел", words("общий", 80)))
+        self.git("checkout", "-q", "-b", "gen/alfa/2027-01-01-1")
+        self.put("alfa", "01-a.md", text)
+        self.put("gamma", "01-b.md", text)
+        self.commit("две сразу")
+        code, out = self.run_check("gen/alfa/2027-01-01-1")
+        self.assertEqual((code, out.count("::error::")), (1, 2))
+
+    def test_renamed_client_folder_is_not_another_client(self):
+        """docs/ADMIN.md, 4б: git mv content/<старое> content/<новое>. Чужая копия в том же PR все равно видна."""
+        self.git("checkout", "-q", "-b", "pereimenovanie")
+        self.git("mv", "content/beta", "content/beta-novaya")
+        self.commit("новое имя")
+        self.assertEqual(self.run_check("pereimenovanie")[0], 0)
+        self.put("alfa", "01-kopiya.md", article(("Второй", words("бетаб", 60))))
+        self.commit("копия")
+        self.assertEqual(self.run_check("pereimenovanie")[0], 1)
+
     def test_push_to_main_reports_pair(self):
         self.put("alfa", "01-novaya.md", article(("Второй", words("бетаб", 60))))
         self.commit("слияние")

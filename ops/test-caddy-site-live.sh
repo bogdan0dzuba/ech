@@ -5,6 +5,7 @@
 # Проверяет: (1) site-live на сборке: страницы и 404.html сборки, /version.txt релиза, /site-version.txt сборки без кэша;
 # (2) site-live на сайте релиза (current/site): страницы релиза; (3) релиза нет: «/» и /version.txt отвечают 503;
 # (4) сборка есть, а релиза нет: 503, а не страницы сборки.
+# Политика содержимого страниц (Issue #637) берется из csp.txt того же каталога, что и страницы, в том числе у 404.
 # Запуск: CADDY=/путь/к/caddy ops/test-caddy-site-live.sh (без CADDY берется caddy из PATH). Права root не нужны.
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -33,6 +34,8 @@ def write(path, body):
 write(f"{root}/releases/{rel}/site/index.html", "release index")
 write(f"{root}/releases/{rel}/site/404.html", "release 404")
 write(f"{root}/releases/{rel}/site/version.txt", rel + "\n")
+write(f"{root}/releases/{rel}/site/csp.txt", "release policy")
+write(f"{root}/site-builds/{build}/csp.txt", "build policy")
 write(f"{root}/site-builds/{build}/index.html", "build index")
 write(f"{root}/site-builds/{build}/404.html", "build 404")
 write(f"{root}/site-builds/{build}/blog/stat-ya/index.html", "build post")
@@ -97,26 +100,29 @@ try:
         r = c.getresponse()
         body = r.read().decode()
         c.close()
-        return r.status, r.getheader("Cache-Control"), body
+        # действующая политика рядом с отчетом включилась бы молча: складываем обе, сравнение увидит лишнюю
+        policy = "".join(v for k, v in r.getheaders() if k.lower().startswith("content-security-policy"))
+        return r.status, r.getheader("Cache-Control"), body, policy
 
-    def case(name, path, want_status, want_body, want_cc="any"):
+    def case(name, path, want_status, want_body, want_cc="any", want_policy=None):
         global bad
-        status, cc, body = get(path)
-        ok = status == want_status and (want_body is None or body.strip() == want_body) and (want_cc == "any" or cc == want_cc)
-        print(("ok  " if ok else "ПРОВАЛ ") + "%s: %s -> %s %r, Cache-Control=%r" % (name, path, status, body[:40], cc))
+        status, cc, body, policy = get(path)
+        ok = status == want_status and (want_body is None or body.strip() == want_body) and (want_cc == "any" or cc == want_cc) \
+            and (want_policy is None or policy == want_policy)
+        print(("ok  " if ok else "ПРОВАЛ ") + "%s: %s -> %s %r, Cache-Control=%r, политика %r" % (name, path, status, body[:40], cc, policy))
         bad += 0 if ok else 1
 
     # 1. site-live на сборке со статьями
     link(f"{root}/releases/{rel}", "current")
     link(f"{root}/site-builds/{build}", "site-live")
-    case("сборка: главная", "/", 200, "build index")
+    case("сборка: главная", "/", 200, "build index", want_policy="build policy")
     case("сборка: статья", "/blog/stat-ya/", 200, "build post")
     case("сборка: версия релиза", "/version.txt", 200, rel, "no-store")
     case("сборка: состав страниц", "/site-version.txt", 200, None, "no-store")
-    case("сборка: 404 из сборки", "/net-takoj/", 404, "build 404")
+    case("сборка: 404 из сборки", "/net-takoj/", 404, "build 404", want_policy="build policy")
     # 2. site-live на сайте релиза без статей
     link(f"{root}/current/site", "site-live")
-    case("релиз: главная", "/", 200, "release index")
+    case("релиз: главная", "/", 200, "release index", want_policy="release policy")
     case("релиз: статьи нет", "/blog/stat-ya/", 404, "release 404")
     case("релиз: версия", "/version.txt", 200, rel, "no-store")
     # 3. релиза нет

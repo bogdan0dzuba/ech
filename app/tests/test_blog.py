@@ -7,13 +7,13 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, update
 
 from echo_api import blog as b
 from echo_api import blog_dns as d
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, ClientBlog, Site, now
+from echo_api.models import AppUser, AuditLog, Client, ClientBlog, Connection, Site, now
 
 H = {"Origin": ORIGIN}
 IP = b.SERVER_IP
@@ -100,13 +100,15 @@ def test_requires_login(web):
 def test_no_blog_yet_and_no_site(web, db, gw, dns):
     sign_in(web)
     assert web.get("/api/blog").json() == {
-        "configured": False, "state": "not_configured", "version": "none", "site_url": None, "suggested_host": None}
+        "configured": False, "state": "not_configured", "version": "none", "site_url": None, "suggested_host": None,
+        "record_overdue": False, "opens_https": False}
     r = put(web)
     assert (r.status_code, r.json()) == (409, {"error": "no_site"})
     assert web.post("/api/blog/check", headers=H).json() == {"error": "no_blog"}
     ready(web)
     assert web.get("/api/blog").json() == {"configured": False, "state": "not_configured", "version": "none",
-                                           "site_url": "https://example.ru", "suggested_host": "blog.example.ru"}
+                                           "site_url": "https://example.ru", "suggested_host": "blog.example.ru",
+                                           "record_overdue": False, "opens_https": False}
 
 
 def test_save_label_builds_host_and_shows_records(web, db, gw, dns):
@@ -448,6 +450,7 @@ def test_export_ready_has_only_public_fields(db):
     assert data == {
         "schema": 1, "state": "ready", "client_id": "kuhni", "host": "blog.kuhni.ru", "name": "Кухни «Север»",
         "site_url": "https://kuhni.ru", "description": "О кухнях", "metrika_id": "12345678", "indexable": True,
+        "yandex_verification": "", "google_verification": "",
         "indexnow_key": "", "approved": {"kak-vybrat": db.get(Article, aid).content_sha256}, "ip": IP,
     }
     text_ = json.dumps(data, ensure_ascii=False)
@@ -1001,3 +1004,96 @@ def test_version_changes_with_every_setting(field, value):
     old = b.version(blog)
     setattr(blog, field, value)
     assert b.version(blog) != old
+
+
+# ---- блог живет сам (Issue #499) ----
+
+
+def add_yandex(db, cid):
+    user = AppUser(id=uuid.uuid4(), email=f"{uuid.uuid4().hex}@example.com", display_name="Сотрудник")
+    db.add(user)
+    db.flush()
+    db.add(Connection(client_id=cid, provider="yandex", created_by=user.id, provider_uid="1", scopes="",
+                      status="active"))
+    db.commit()
+
+
+@pytest.mark.parametrize("host_id,uin,code", [
+    ("https:kuhni.ru:443", "abc123def", "abc123def"),
+    ("https:drugoy.ru:443", "abc123def", ""),           # код получен для другого сайта Вебмастера
+    ("https:kuhni.ru:443", '"><script>', ""),
+    (None, None, ""),
+])
+def test_export_carries_webmaster_code_of_this_site_only(db, host_id, uin, code):
+    cid = make_ready_blog(db)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.webmaster_host_id, site.wm_uin = host_id, uin
+    add_yandex(db, cid)
+    assert b.export(db, "kuhni")[0]["yandex_verification"] == code
+
+
+def test_disconnected_yandex_code_is_not_placed_on_the_blog(db):
+    cid = make_ready_blog(db)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.webmaster_host_id, site.wm_uin = "https:kuhni.ru:443", "abc123def"
+    db.commit()
+    assert b.export(db, "kuhni")[0]["yandex_verification"] == ""  # подключения Яндекса нет
+    add_yandex(db, cid)
+    assert b.export(db, "kuhni")[0]["yandex_verification"] == "abc123def"
+    db.execute(update(Connection).where(Connection.client_id == cid).values(status="revoked"))
+    db.commit()
+    assert b.export(db, "kuhni")[0]["yandex_verification"] == ""
+
+
+def backdate_records(db, hours):
+    db.execute(update(AuditLog).where(AuditLog.action.in_(b.RECORD_ISSUED))
+               .values(created_at=now() - timedelta(hours=hours)))
+    db.commit()
+
+
+def asked_rows(db):
+    return db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "blog_record_added"))
+
+
+def test_record_missing_for_two_days_is_named_and_button_restarts_checks(web, db, gw, dns):
+    ready(web)
+    put(web)
+    dns.a = []
+    assert web.get("/api/blog").json()["record_overdue"] is False  # еще не проверяли: нет данных
+    assert web.post("/api/blog/check?pressed=true", headers=H).json()["record_overdue"] is False  # только выдали
+    assert asked_rows(db) == 0  # отсчет начат выдачей записей меньше получаса назад
+    backdate_records(db, 47)
+    assert web.get("/api/blog").json()["record_overdue"] is False
+    backdate_records(db, 49)
+    assert web.get("/api/blog").json()["record_overdue"] is True
+    reset_limit(db)
+    web.post("/api/blog/check", headers=H)  # автопроверка экрана отсчет не начинает
+    assert asked_rows(db) == 0
+    reset_limit(db)
+    assert web.post("/api/blog/check?pressed=true", headers=H).json()["record_overdue"] is True
+    assert asked_rows(db) == 1  # служба снова проверяет сама, а подсказка остается
+    reset_limit(db)
+    dns.a, dns.txt = [IP], [txt_of(web)]
+    done = web.post("/api/blog/check?pressed=true", headers=H).json()
+    assert done["state"] == "ready" and done["record_overdue"] is False and done["opens_https"] is False
+
+
+def test_opens_https_only_after_live_page_of_current_confirmation(db):
+    from helpers import seal_baseline
+    from test_publisher import FakeClock, Source, new_article, publisher
+
+    from echo_api.models import Publication
+    from echo_api.publishing.channels import BlogChannel
+
+    cid = make_ready_blog(db)
+    seal_baseline(db, cid)
+    new_article(db, cid, publish_after=now() - timedelta(days=1))
+    publisher(Source(site=BlogChannel("blog.kuhni.ru")), FakeClock(now())).run_once()
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    assert b.card(db, row(db), site)["opens_https"] is False  # передана в блог, страницу еще не открывали
+    db.execute(update(Publication).values(status="published", published_at=now()))
+    db.commit()
+    assert b.card(db, row(db), site)["opens_https"] is True
+    row(db).verified_at = now() + timedelta(minutes=1)  # домен подтвержден заново: прежняя проверка не в счет
+    db.commit()
+    assert b.card(db, row(db), site)["opens_https"] is False

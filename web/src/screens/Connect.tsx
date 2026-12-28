@@ -625,7 +625,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
 
   return (
     <>
-      <PageHead title="Подключения" sub="Основные пароли мы не просим. Данные аналитики только читаем: создать счетчик или подтвердить сайт можем лишь после вашего разрешения.">
+      <PageHead title="Подключения" sub="Основные пароли мы не просим. Данные аналитики читаем и отправляем в Вебмастер карту сайта. Создать счетчик или подтвердить сайт можем лишь после вашего разрешения.">
         <Link className="btn ghost" to="/connect">
           Все подключения
         </Link>
@@ -861,8 +861,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <div className="stack">
                 <p className="small" style={{ margin: 0 }}>
                   Для статистики поиска и индексации нужно дополнительное разрешение Яндекса.
-                  Оно также позволяет добавлять сайты. При подключении Echo AI только читает данные
-                  и не отправляет карту сайта. Выберите тот же аккаунт Яндекса, что и для Метрики.
+                  Оно также позволяет добавлять сайты. Echo AI читает данные и отправляет в Вебмастер карту
+                  вашего сайта. Выберите тот же аккаунт Яндекса, что и для Метрики.
                 </p>
                 <button className="btn sm" disabled={busy}
                   onClick={() => void beginConnect(api, back, "statistics").catch((e) => setSaveError(errorText(e)))}>
@@ -1125,7 +1125,7 @@ function RightsReadRefused({ onReconnect }: { onReconnect?: () => void }) {
         <span style={{ display: "block", marginTop: 8 }}>
           <span className="small" style={{ display: "block", marginBottom: 8 }}>
             Эта кнопка запросит дополнительное право для статистики Вебмастера.
-            Яндекс также разрешит добавлять сайты. При подключении Echo AI только читает данные и не отправляет карту сайта.
+            Яндекс также разрешит добавлять сайты. Echo AI читает данные и отправляет в Вебмастер карту вашего сайта.
           </span>
           <button className="btn sm" onClick={onReconnect}>
             Подключить Яндекс заново

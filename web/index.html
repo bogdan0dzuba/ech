@@ -42,13 +42,18 @@
           })
           .catch(function () {});
       }, true);
+      document.addEventListener("click", function (e) {
+        if (!e.target.closest(".boot a")) return;
+        e.preventDefault();
+        location.reload();
+      });
     </script>
   </head>
   <body>
     <div id="root">
       <div class="boot">
         <p role="status">Загружаем кабинет…</p>
-        <p class="boot-late">Загрузка идет дольше обычного. Проверьте интернет и <a href="" onclick="location.reload(); return false">обновите страницу</a>.</p>
+        <p class="boot-late">Загрузка идет дольше обычного. Проверьте интернет и <a href="">обновите страницу</a>.</p>
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>

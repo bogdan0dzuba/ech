@@ -1,6 +1,7 @@
 """Месячный отчет клиенту (Issue #1315, docs/MONTHLY-REPORT.md). Внешние сервисы не вызываются: числа кладутся в базу
 так же, как их кладут сборщики."""
 import json
+import uuid
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
@@ -19,7 +20,7 @@ from echo_api import monthly_report as mr
 from echo_api import numbers_summary, token_health
 from echo_api import weekly_report as wr
 from echo_api.database import session_factory
-from echo_api.models import Client, MonthlyReportPart, Site, SiteTrafficDay
+from echo_api.models import Client, MonthlyReportPart, Site, SiteTrafficDay, StrategyTopicSet
 from echo_api.notify import sender
 
 H = {"Origin": ORIGIN}
@@ -209,6 +210,22 @@ def test_quiet_tail_is_closed_by_a_number_of_the_next_month(db, cid):
     assert source(parts(db, cid), "summary_yandex", "search")["current"]["values"]["clicks"] == 310
 
 
+def test_empty_days_outside_the_month_do_not_hold_the_report(db, cid):
+    # пустые дни до января и после него перечитываются, но на сумму января не влияют
+    quiet = {date(2026, 12, 20), date(2027, 2, 2)}
+    seed(db, cid, "search", D0, date(2027, 2, 3),
+         lambda i: None if D0 + timedelta(days=i) in quiet else SEARCH, fetched=FIRST_SEEN)
+    seed(db, cid, "goals", D0, D1, lambda i: goals(50), fetched=FIRST_SEEN)
+    assert run(today=date(2027, 2, 6)) == Counter(built=1)
+
+
+def test_empty_first_day_after_a_number_of_the_previous_month_is_a_gap(db, cid):
+    quiet = {JAN, date(2027, 1, 2)}
+    seed(db, cid, "search", D0, D1, lambda i: None if D0 + timedelta(days=i) in quiet else SEARCH, fetched=FIRST_SEEN)
+    seed(db, cid, "goals", D0, D1, lambda i: goals(50), fetched=FIRST_SEEN)
+    assert run(today=date(2027, 2, 9)) == Counter(wait=1)
+
+
 def test_missing_day_inside_the_month_holds_the_report(db, cid):
     seed(db, cid, "search", D0, D1, lambda i: SEARCH, fetched=FIRST_SEEN, skip={date(2027, 1, 15)})
     seed(db, cid, "goals", D0, D1, lambda i: goals(50), fetched=FIRST_SEEN)
@@ -335,6 +352,42 @@ def test_package_of_the_month_survives_replacement_before_build(db):
     db.commit()
     mr.build_month(session_factory(), cid, JAN, READY)
     assert parts(db, cid)["materials"].body["package"] is None
+
+
+def test_research_line_names_the_months_materials_and_topics(db):
+    cid, other = make_client(db), make_client(db)
+
+    def put(client_id, at, *topics):
+        site = db.scalar(select(Site).where(Site.client_id == client_id))
+        db.add(StrategyTopicSet(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url,
+                                source="model", sha256=uuid.uuid4().hex * 2, brief_sha="a" * 64, imported_at=at,
+                                topics=[{"query": q, "reason": r} for q, r in topics]))
+        db.commit()
+
+    def line(month=JAN, today=READY):
+        db.execute(text("DELETE FROM monthly_report_part"))
+        db.commit()
+        assert mr.build_month(session_factory(), cid, month, today) == "built"
+        return parts(db, cid, month)["materials"].body["research"]
+
+    publish(db, db.get(Client, cid), date(2027, 1, 12))
+    # чужой клиент и набор до начала месяца по Москве в строку не попадают
+    put(other, datetime(2027, 1, 5, tzinfo=UTC), ("чужая", "Разбор 2027-01 (9 материалов, угол 1): нет цен"))
+    put(cid, datetime(2026, 12, 31, 20, 59, tzinfo=UTC), ("ранняя", "Разбор 2026-12 (8 материалов, угол 1): нет цен"))
+    assert line() is None
+    # набор января собран заново по декабрьскому разбору: о нем говорил прошлый отчет
+    put(cid, datetime(2027, 1, 4, tzinfo=UTC), ("повтор", "Разбор 2026-12 (8 материалов, угол 1): нет цен"))
+    assert line() is None
+    put(cid, datetime(2027, 1, 5, tzinfo=UTC), ("первая", "Разбор 2027-01 (11 материалов, угол 1): нет цен"))
+    put(cid, datetime(2027, 1, 31, 20, 59, tzinfo=UTC),
+        ("вторая", "Разбор 2027-01 (12 материалов, угол 2): нет примера"),
+        ("обычная", "Запрос есть в снимке"), ("третья", "Разбор 2027-01 (12 материалов, угол 1): нет цен"))
+    put(cid, datetime(2027, 1, 31, 21, 0, tzinfo=UTC), ("февраль", "Разбор 2027-02 (3 материала, угол 1): нет цен"))
+    assert line() == {"materials": 12, "topics": ["вторая", "третья"]}
+    # старый разбор, набор по нему пришел только в феврале: строка в отчете месяца, когда темы добавили
+    db.execute(text("DELETE FROM strategy_topic_set"))
+    put(cid, datetime(2027, 1, 31, 20, 0, tzinfo=UTC), ("поздняя", "Разбор 2026-12 (7 материалов, угол 1): нет цен"))
+    assert line() == {"materials": 7, "topics": ["поздняя"]}
 
 
 def test_withdrawn_and_undated_materials(db):

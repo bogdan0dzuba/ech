@@ -33,7 +33,7 @@ from echo_api import connections as conns
 from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
-from echo_api.collect_run import each_client
+from echo_api.collect_run import day_turn, each_client
 from echo_api.db_locks import client_first
 from echo_api.models import Article, ArticleVariant, Publication, SocialPostStat, TgChannel, now
 from echo_api.publishing.crosspost import CHANNELS
@@ -318,20 +318,19 @@ def _save(factory, client_id, publication_id, external_id: str, at: datetime, su
 
 
 def due_clients(factory, at: datetime | None = None) -> list:
-    """Клиенты со свежими постами. Начало сдвигается каждый день: срок общий, и последним не должен быть всегда один."""
+    """Клиенты со свежими постами, очередь дня (collect_run.day_turn): последним не должен быть всегда один."""
     at = at or now()
     since = at - timedelta(days=VISITS_DAYS + 1)
     with factory() as db:
         ids = list(db.scalars(select(Publication.client_id).where(
             Publication.channel.in_(CHANNELS), Publication.status == "published",
             Publication.published_at >= since).distinct().order_by(Publication.client_id)))
-    turn = _day(at).toordinal() % len(ids) if ids else 0
-    return ids[turn:] + ids[:turn]
+    return day_turn(ids, _day(at).toordinal())
 
 
 def run(factory, yandex=None, deadline: float | None = None, hard_stop: float | None = None) -> Counter:
     counts: Counter = Counter()
-    stop_at = min(deadline if deadline is not None else math.inf, time.monotonic() + RUN_DEADLINE)
+    stop_at = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
 
     def collect(client_id) -> None:
         counts.update(collect_client(factory, client_id, yandex, Budget(CLIENT_LIMIT, hard_stop)))

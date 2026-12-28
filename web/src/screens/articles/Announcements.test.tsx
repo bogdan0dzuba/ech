@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -111,6 +111,14 @@ describe("анонс статьи", () => {
     expect(b.textContent).not.toMatch(/Выйдет после статьи/);
     expect(b.querySelector("a")?.getAttribute("href")).toBe(href);
     expect(within(b).getByRole("button", { name: "Не публиковать анонс" })).toBeTruthy();
+  });
+
+  it("показывает слова с картинки поста, только если она есть", async () => {
+    setup([{ ...planned, cover: "Куда утекают заявки" }]);
+    expect((await block()).textContent).toMatch(/Слова на картинке поста: «Куда утекают заявки»/);
+    cleanup();
+    setup([{ ...planned, cover: null }]);
+    expect((await block()).textContent).not.toMatch(/картинке/);
   });
 
   it("называет причину, когда анонса не будет", async () => {

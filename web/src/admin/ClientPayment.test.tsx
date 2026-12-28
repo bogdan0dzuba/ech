@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import { normalizeFinClientCard, normalizePackageView } from "../api/client";
@@ -87,6 +87,80 @@ it("пришло ровно за три месяца: период предло�
   fireEvent.click(box.getByRole("button", { name: /ООО Два/ }));
   expect((box.getByLabelText("Оплачено месяцев") as HTMLInputElement).value).toBe("1");
   expect(box.getByText(/По тарифу за этот период/)).toBeTruthy();
+});
+
+it("больше трех лет сразу не предлагаем: сервер такой период не примет", async () => {
+  const waits = { ...client("c1", "Трендум"), awaits_first_article: true };
+  open(me(...FULL), { getReceipts: vi.fn().mockResolvedValue(queue([{ ...item("Год", "c1"), amount_minor: 36 * 1_500_000 }, { ...item("Век", "c1"), amount_minor: 37 * 1_500_000 }], { clients: [waits] })) });
+  const box = await pay();
+  for (const [who, months] of [["Год", "36"], ["Век", "1"]]) {
+    fireEvent.click(await box.findByRole("button", { name: new RegExp(`ООО ${who}`) }));
+    expect((box.getByLabelText("Оплачено месяцев") as HTMLInputElement).value).toBe(months);
+    fireEvent.click(box.getByRole("button", { name: "Отмена" }));
+  }
+});
+
+it("до первой статьи сменили цену: число месяцев пересчитано", async () => {
+  const waits = { ...client("c1", "Трендум"), awaits_first_article: true }, next = view();
+  next.package = { ...next.package!, id: "k2" };
+  const paid = [{ ...item("Мой", "c1"), amount_minor: 3_000_000 }];
+  open(me(...FULL), { getReceipts: vi.fn().mockResolvedValueOnce(queue(paid, { clients: [waits] })).mockResolvedValue(queue(paid, { clients: [{ ...waits, terms: "t2", price_minor: 500_000 }] })), assignClientPackage: vi.fn().mockResolvedValue(next) });
+  const box = await pay();
+  fireEvent.click(await box.findByRole("button", { name: /ООО Мой/ }));
+  const months = () => (box.getByLabelText("Оплачено месяцев") as HTMLInputElement).value;
+  expect(months()).toBe("2");
+  fireEvent.click(screen.getByRole("button", { name: "Заменить" }));
+  fireEvent.click(screen.getByRole("button", { name: "Да, заменить" }));
+  await box.findByText(/период предложен заново/);
+  expect(months()).toBe("6");
+});
+
+it("тариф сменили после отметки: прежняя отметка не о нем, платежи и метка снова свежие", async () => {
+  const next = view();
+  next.package = { ...next.package!, id: "k2" };
+  let later: (c: ReturnType<typeof fin>) => void = () => {};
+  const getPaymentClient = vi.fn().mockResolvedValueOnce(fin("no_data")).mockResolvedValueOnce(fin("paid")).mockImplementation(() => new Promise((ok) => { later = ok; }));
+  open(me("clients", "finance"), { getPaymentClient, getReceipts: vi.fn().mockResolvedValue(queue([item("А")])), assignClientPackage: vi.fn().mockResolvedValue(next) });
+  const box = await pay();
+  fireEvent.click(await box.findByRole("button", { name: /ООО А/ }));
+  fireEvent.click(box.getByRole("button", { name: "Отметить оплату" }));
+  await box.findByText(/Оплачен/, { selector: ".badge" });
+  expect(box.queryByRole("listitem")).toBeNull(); // оплачено: чужие платежи свернуты
+  fireEvent.click(screen.getByRole("button", { name: "Заменить" }));
+  fireEvent.click(screen.getByRole("button", { name: "Да, заменить" }));
+  await vi.waitFor(() => expect(getPaymentClient).toHaveBeenCalledTimes(3));
+  expect(box.queryByText(/Оплачен/, { selector: ".badge" })).toBeNull(); // метка прежнего тарифа не показана как новая
+  later(fin("no_data"));
+  expect(await box.findByText("Ожидается оплата")).toBeTruthy();
+  expect(await box.findAllByRole("listitem")).toHaveLength(1);
+});
+
+it("платежи клиента без периода: ведем на страницу оплат, а на ней самой не повторяем", async () => {
+  const loose = { getPaymentClient: vi.fn().mockResolvedValue({ ...fin("no_data"), candidates: [{ id: "x" }, { id: "y" }] }) };
+  open(me("clients", "finance"), loose);
+  const box = await pay();
+  expect((await box.findByRole("link", { name: "Указать период" })).getAttribute("href")).toBe("/admin/finance/payments/c1");
+  expect(box.getByText(/без оплаченного периода: 2/)).toBeTruthy();
+  cleanup();
+  open(me("clients", "finance"), loose, { onManualPay: vi.fn() });
+  await (await pay()).findByText("Ожидается оплата");
+  expect(screen.queryByText(/без оплаченного периода/)).toBeNull();
+});
+
+it("клиента не было в очереди, потом он вернулся: начатая форма снова рабочая", async () => {
+  const next = (id: string) => { const v = view(); v.package = { ...v.package!, id }; return v; };
+  const full = queue([item("Мой", "c1")]);
+  open(me(...FULL), { getReceipts: vi.fn().mockResolvedValueOnce(full).mockResolvedValueOnce({ ...full, items: [], clients: [] }).mockResolvedValueOnce({ ...full, clients: [] }).mockResolvedValue(full),
+    assignClientPackage: vi.fn().mockResolvedValueOnce(next("k2")).mockResolvedValueOnce(next("k3")).mockResolvedValue(next("k4")) });
+  const box = await pay();
+  fireEvent.click(await box.findByRole("button", { name: /ООО Мой/ }));
+  const swap = () => { fireEvent.click(screen.getByRole("button", { name: "Заменить" })); fireEvent.click(screen.getByRole("button", { name: "Да, заменить" })); };
+  swap();
+  await box.findByText(/Платежа, который вы открыли, в списке больше нет/);
+  swap();
+  expect(await box.findByText("Этому клиенту больше нельзя отметить оплату.")).toBeTruthy();
+  swap();
+  await vi.waitFor(() => expect((box.getByRole("button", { name: "Отметить оплату" }) as HTMLButtonElement).disabled).toBe(false));
 });
 
 it("клиент уже оплачен: чужие платежи свернуты, но достать их можно", async () => {

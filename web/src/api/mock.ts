@@ -231,9 +231,9 @@ const demoFormats = (): AdminAttention["formats"] =>
   demoRepoAccess.status === "no_format" ? [{ client_id: "c2", client_name: "Кухни на заказ (демо)", site_url: "https://kitchens.example", reasons: ["unfilled_keys", "no_deploy_workflow"], has_format: true, since: "2026-12-15T10:00:00Z" }] : [];
 let demoDeletion: DeletionState["request"] = null;
 const demoDeletionState = (): DeletionState => ({ request: demoDeletion, response_working_days: 10, backup_retention_days: 56 });
-const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify"] as const;
+const ALL_HOLD = ["publisher", "site_edit", "indexnow", "generation", "import", "metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] as const;
 let demoAdminDeletions: AdminDeletion[] = [
-  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] } },
+  { id: "d1", client_id: "c2", client_name: "ВентПром (демо)", status: "new", created_at: "2026-12-11T09:00:00Z", due_on: "2026-12-25", overdue: false, decided_at: null, note: null, client_ref: "c2", brief_copies: 0, overdue_from: "2026-12-26", decision_due_on: "2026-12-29", delete_by: null, delete_near: false, hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] } },
   { id: "d2", client_id: "c1", client_name: "Echo AI (демо)", status: "declined", created_at: "2026-12-01T09:00:00Z", due_on: "2026-12-15", overdue: false, decided_at: "2026-12-02T09:00:00Z", note: "Заявку подал не владелец", client_ref: "c1", brief_copies: 0, overdue_from: null, decision_due_on: null, delete_by: null, delete_near: false, hold: null },
 ];
 // «Ждет решения» (Issue #621): вымышленные клиенты, действия только в памяти страницы.
@@ -330,7 +330,7 @@ let setupDemo: SetupDemo = { status: "off", actions: [], checks: 0, journal: [] 
 const SETUP_VERSION = "demo.1";
 const SETUP_TEXT: Record<string, string> = {
   counter_create: "Создать счетчик Метрики в подключенном аккаунте Яндекса, если подходящего нет. Вебвизор будет выключен.",
-  webmaster_add: "Добавить сайт в Вебмастер подключенного аккаунта Яндекса и подтвердить права на него.",
+  webmaster_add: "Добавить сайт в Вебмастер подключенного аккаунта Яндекса, подтвердить права на него и отправлять туда карту сайта.",
   install_wordpress: "Передать номер счетчика и код подтверждения плагину Echo AI на вашем WordPress.",
 };
 const setupOp = (action: string, status: SiteSetupOp["status"], resource: string | null = null): SiteSetupOp => ({
@@ -2148,6 +2148,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       ownership: { verified: blog.verified, verified_at: blog.verified ? NOW : null, method: blog.verified ? "cname" : null },
       dns: { status: blog.verified ? "ok" : seen ? "problem" : null, problems: !blog.verified && seen ? ["a_missing"] : [], checked_at: seen ? NOW : null },
       issues: [],
+      record_overdue: false,
+      opens_https: false,
     };
   };
   const wmView = (): WebmasterStatus => {
@@ -2760,7 +2762,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         decided_at: null,
         note: null,
         overdue_from: "2026-12-26",
-        hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify"] },
+        hold: { reason: "deletion_request", level: "light", stopped: ["publisher", "site_edit", "indexnow", "generation", "import"], running: ["metrika", "webmaster", "google", "article_results", "token_health", "notify", "reports"] },
       };
       return demoAdminDeletions[i];
     },
@@ -4393,7 +4395,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async totpSetup(): Promise<TotpSetup> {
       await delay(80);
       // демо-секрет: в демо нет сервера, подключать его в настоящее приложение незачем
-      return { secret: "DEMODEMODEMODEMODEMODEMODEMODEMO", otpauth_uri: "otpauth://totp/Echo%20AI%3Ademo?secret=DEMODEMODEMODEMODEMODEMODEMODEMO&issuer=Echo%20AI", qr_svg: "", expires_in: 900 };
+      return { secret: "DEMODEMODEMODEMODEMODEMODEMODEMO", otpauth_uri: "otpauth://totp/Echo%20AI%3Ademo?secret=DEMODEMODEMODEMODEMODEMODEMODEMO&issuer=Echo%20AI", qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 3" width="200" height="200"><path d="M0 0h1v1h-1zM2 0h1v1h-1zM1 1h1v1h-1zM0 2h1v1h-1z"/></svg>', expires_in: 900 };
     },
     async totpConfirm(code: string): Promise<string[]> {
       await delay(80);
@@ -4450,7 +4452,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         term_months: input.months ?? null, trial_days: input.trial_days ?? null,
         start_mode: input.plan_id ? input.start_mode ?? "signup" : null, start_on: input.start_on ?? null, package_applied_at: null,
         status: "invited", created_at: new Date(at).toISOString(), created_by: "Иван",
-        expires_at: new Date(at + 14 * 86_400_000).toISOString(), registered_at: null, client_id: null, client_name: null,
+        expires_at: new Date(at + 14 * 86_400_000).toISOString(), registered_at: null, client_id: null, client_name: null, stage: null,
         mail_status: "accepted", mail_sent_at: new Date(at).toISOString(), mail_count: 1, can_resend: true,
         resend_after: new Date(at + 10 * 60_000).toISOString(),
       };

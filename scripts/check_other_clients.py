@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Похожа ли новая статья на статью другого клиента (Issue #1569, #98, п. 1; docs/CONTENT-QUALITY.md, раздел 8).
+"""Похожа ли новая статья на статью другого клиента (Issue #1569, #98, п. 1; docs/CONTENT-QUALITY.md, раздел 4, п. 15).
 
 Статьи всех клиентов пишет один движок. Если у двух сайтов одной ниши выйдут одинаковые тексты или один план с
 замененными словами, поисковик вправе счесть это массовым контентом. `check_articles.py` сравнивает статьи только внутри
@@ -150,7 +150,8 @@ def check(repo: Path, cfg: dict, base: str | None, branch: str) -> list:
     mine = {path: sha for path, sha in head.items() if path in changed}
     if not mine:
         return []
-    others = neighbours(repo, base, branch)
+    # статью, которую этот же PR убирает, не считаем: иначе перенос папки клиента под новым именем похож сам на себя
+    others = [(path, sha, at) for path, sha, at in neighbours(repo, base, branch) if path in head or path not in changed]
     texts = read_blobs(repo, sorted({*mine.values(), *(sha for _, sha, _ in others)}))
     ready = {path: prints(texts[sha], cfg) for path, sha in mine.items()}
     found = {}

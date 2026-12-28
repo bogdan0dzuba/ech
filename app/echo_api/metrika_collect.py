@@ -352,7 +352,7 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
     counts = Counter()
     ids = due_clients(factory)
     started = time.monotonic()
-    stop_at = min(started + RUN_DEADLINE, deadline) if deadline is not None else started + RUN_DEADLINE
+    stop_at = deadline if deadline is not None else started + RUN_DEADLINE
     for n, client_id in enumerate(ids):
         if time.monotonic() > stop_at:
             counts["not_collected"] = len(ids) - n

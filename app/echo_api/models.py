@@ -2091,6 +2091,8 @@ class ArticleVariant(Base):
     origin: Mapped[str] = mapped_column(String(8), default="import", server_default="import")
     # формат поста автора (docs/SOCIAL-POSTS.md, миграция 0151); у собранного сервером анонса пусто
     format: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # обложка поста «предмет: слова», картинку рисует сервер (publishing/covers.py, миграция 0162)
+    cover: Mapped[str | None] = mapped_column(String(100), nullable=True)
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
@@ -3410,12 +3412,12 @@ class WeeklyReportPart(Base):
     отдельной строкой с google = true; ее стирает одно условие в connections.erase_google_data, ее не видит
     поддержка. Согласованность имени и флага держит база (ck_weekly_report_part_google).
 
-    Строки после сборки не обновляются: клиент видит ту же неделю теми же числами, что получил. Пересборка только
-    командой с причиной в журнале платформы, прежние части заменяются целиком. status: ok, partial («неполно»: у
-    источника нет какого-то дня или показателя), no_data (нет данных, не ноль), skipped (неделя пропущена из-за сбоя
-    запусков: заглушка). late: собрано позже обычного. data_as_of: последний день, по которому у отчета есть числа.
-    body: числа, окна дат, причины и даты получения без токенов, адресов страниц сайта и данных посетителей. Срок
-    хранения site_health.HISTORY_DAYS."""
+    Строки после сборки не обновляются, кроме стирания данных при отключении Google и Яндекса: клиент видит ту же
+    неделю теми же числами, что получил. Пересборка только командой с причиной в журнале платформы, прежние части
+    заменяются целиком. status: ok, partial («неполно»: у источника нет какого-то дня или показателя), no_data (нет
+    данных, не ноль), skipped (неделя пропущена из-за сбоя запусков: заглушка). late: собрано позже
+    обычного. data_as_of: последний день, по которому у отчета есть числа. body: числа, окна дат, причины и даты
+    получения без токенов, адресов страниц сайта и данных посетителей. Срок хранения site_health.HISTORY_DAYS."""
 
     __tablename__ = "weekly_report_part"
     __table_args__ = (

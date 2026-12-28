@@ -7,7 +7,7 @@
 Кто пишет точки `day`:
 - сборщик Вебмастера из того же ответа истории запросов, из которого он считает окно 28 дней (лишних вызовов нет),
   происхождение observed;
-- задание `run` этого модуля (запуск из token_health после сборщиков чисел, свой замок и предел времени, решение 124):
+- задание `run` этого модуля (из token_health после Метрики и Вебмастера, свой замок и предел времени, решение 124):
   у каждого источника с числами по дням (DAY_SOURCES) смотрит, каких дней за DEPTH_DAYS не хватает (и не пусты ли
   последние REFRESH_DAYS дней), и если не хватает, одним запросом с разрезом по дням читает диапазон. Первое заполнение
   нового объекта (подключение, смена счетчика, сайта или ресурса) это догрузка: origin backfilled; дни новее последнего
@@ -59,7 +59,7 @@ from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
-from echo_api.collect_run import client_token, each_client
+from echo_api.collect_run import client_token, day_turn, each_client
 from echo_api.models import Connection, ServicePackage, Site, SiteMetricHistory, WmSync, now
 
 log = logging.getLogger("echo_api.metric_days")
@@ -817,11 +817,12 @@ def _fetch(factory, client_id, source, subject, first, last, yandex, google, tok
 
 
 def due_clients(factory) -> list:
-    """Клиенты с активным подключением Яндекса или Google."""
+    """Клиенты с активным подключением Яндекса или Google, очередь дня (collect_run.day_turn)."""
     with factory() as db:
-        return list(dict.fromkeys(db.scalars(
+        ids = list(dict.fromkeys(db.scalars(
             select(Connection.client_id).where(Connection.status == "active")
             .order_by(Connection.created_at, Connection.client_id))))
+    return day_turn(ids, _today().toordinal())
 
 
 def run(factory, yandex=None, google=None, deadline: float | None = None, hard_stop: float | None = None) -> Counter:

@@ -1,4 +1,4 @@
-import type { StrategyDecision, StrategyPageIndex, StrategyPriority } from "../api/types";
+import type { StrategyDecision, StrategyPageIndex, StrategyPriority, StrategyTopic } from "../api/types";
 import type { Tone } from "../ui/kit";
 import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
@@ -16,6 +16,13 @@ export const DECISION: Record<StrategyDecision, { label: string; tone?: Tone }> 
   check: { label: "Нужна проверка" },
   refuse: { label: "Отказ", tone: "crit" },
 };
+
+/** Тема по ключу. У дублей в наборе ключ один: сервер ставит допущенную тему раньше отказов, поэтому берем первую. */
+export function topicsByKey(topics: StrategyTopic[]): Map<string, StrategyTopic> {
+  const out = new Map<string, StrategyTopic>();
+  for (const t of topics) if (!out.has(t.key)) out.set(t.key, t);
+  return out;
+}
 
 /** Что изменилось после сборки версии (поле stale). */
 const STALE: Record<string, string> = {

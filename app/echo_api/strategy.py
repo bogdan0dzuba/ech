@@ -806,9 +806,25 @@ def apply_pins(keys: list, pins: dict, cap: int) -> list:
     return out[:cap]
 
 
+def cards_by_key(topics: list) -> dict:
+    """Карточка темы по ключу. У дублей внутри набора ключ один, а место в плане и решения относятся к самой теме, а не к
+    ее дублю с отказом: берем допущенную карточку, затем ту, которой отказало не правило, затем первую."""
+    def rank(card):
+        if card.get("decision") in ("new", "update"):
+            return 0
+        return 1 if card.get("rule_decision", card.get("decision")) != "refuse" else 2
+
+    out: dict = {}
+    for card in topics:
+        key = card.get("key")
+        if key and (key not in out or rank(card) < rank(out[key])):
+            out[key] = card
+    return out
+
+
 def plan_sha(result: dict) -> str:
     """Хеш плана месяца: что именно согласовано (карточки тем плана целиком, не только ключи)."""
-    by_key = {t["key"]: t for t in result.get("topics") or []}
+    by_key = cards_by_key(result.get("topics") or [])
     plan = result.get("month_plan") or {}
     cards = [{k: by_key[key].get(k) for k in ("key", "cluster", "query", "intent", "asset", "demand", "nearest",
                                                "decision")} | ({"segment": by_key[key]["segment"]} if by_key[key].get("segment")

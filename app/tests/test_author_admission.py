@@ -424,6 +424,17 @@ def test_rejected_topic_does_not_pass_under_slug_of_similar_one(web, db, gw, mon
     assert answer(machine, body) == ("no_topic", None)
 
 
+def test_topic_with_a_duplicate_in_the_set_passes(web, db, gw, monkeypatch, machine, github):
+    """Issue #1705: в наборе есть дубль темы, а соседнюю тему клиент отклонил. Допуск сверяет тему, а не дубль."""
+    _, cid = ready(web, db, gw, monkeypatch, t("двери для гардеробной"), t("купить двери для гардеробной"),
+                   t("ремонт техники"))
+    row = next(r for r in gen.prepare(db, db.get(Client, cid))["rows"] if "двери" in r["primary_query"])
+    body = request_of(db, cid, topics=[row["slug"]])
+    key = strategy_service.st.topic_key("ремонт техники")
+    monkeypatch.setattr(strategy_service, "_vetoes", lambda *a: {key: None})
+    assert answer(machine, body) == ("ok", 5)
+
+
 def test_month_is_exhausted_as_import_counts(web, db, gw, monkeypatch, machine, github):
     _, cid = ready(web, db, gw, monkeypatch)
     body = request_of(db, cid)

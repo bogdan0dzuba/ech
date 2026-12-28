@@ -586,16 +586,20 @@ class Collect(unittest.TestCase):
             '````\n```\nКарта: B1.1\n````',
             '~~~\nКарта: B1.1\n~~~',
             '`код\nКарта: B1.1\nкод`',
+            '![\nКарта: B1.1\n](x.png)',
+            '<!--\n```\nКарта: B1.1\n```',
         ]
         for body in hidden:
             self.assertEqual(R.MARK.findall(R.visible_text(body)), [], body)
 
     def test_visible_mark_survives_unclosed_comment_in_code_and_crlf(self):
-        for body in ("Пишем `<!--` в тексте\n\nКарта: B1.1", "```\n<!--\n```\nКарта: B1.1", "Текст\r\nКарта: B1.1\r\n"):
+        for body in ("Пишем `<!--` в тексте\n\nКарта: B1.1", "```\n<!--\n```\nКарта: B1.1", "Текст\r\nКарта: B1.1\r\n",
+                     "<!--\n```\n-->\nКарта: B1.1", "<!-- ` -->\nКарта: B1.1\n`", "``` a`b\nКарта: B1.1",
+                     "Пишем <!-- в тексте\n\nКарта: B1.1", "Знак \\` один\nКарта: B1.1\nи \\` второй"):
             self.assertEqual(R.MARK.findall(R.visible_text(body)), ["B1.1"], body)
 
     def test_long_hostile_body_is_fast(self):
-        for body in ("\n" * 65536, "](" * 32768, "<a " * 21000, "` " * 32768, "[x]:" * 16000, "<a x=\"" * 9000):
+        for body in ("\n" * 65536, "](" * 32768, "<a " * 21000, "` " * 32768, "[x]:" * 16000, "<a x=\"" * 9000, "a<!--" * 13000, "a<?" * 21000, "![" * 32768, "\n<!--" * 13000):
             start = time.monotonic()
             R.MARK.findall(R.visible_text(body))
             self.assertLess(time.monotonic() - start, 5, body[:10])

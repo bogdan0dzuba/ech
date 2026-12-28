@@ -177,6 +177,10 @@ class CollectTest(unittest.TestCase):
                 self.commits[1] = self.commit(self.head, message)
                 self.assertEqual(self.errors(), ["unknown_commit_session"])
 
+    def test_session_line_case_does_not_hide_second_author(self):
+        self.commits[-1]["commit"]["message"] += f"\nclaude-session: {URL}{REVIEWER}"
+        self.assertIn("not_independent", self.errors())
+
     def test_every_session_counts(self):
         self.commits[1] = self.commit(self.head, f"x\n\nClaude-Session: {URL}{AUTHOR}\nClaude-Session: {URL}{REVIEWER}")
         self.assertEqual(self.errors(), ["not_independent"])

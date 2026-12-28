@@ -183,6 +183,7 @@ def test_support_mode_reads_but_cannot_act(web, db, gw, world, monkeypatch):
     db.commit()
     v = admin.get("/api/site/setup").json()
     assert v["values"]["verification_code"] is None and v["values"]["verification_tag"] is None
+    assert v["values"].pop("google_tag") is None
     assert v["status"] == "active" and "google" not in str(v).lower().replace("google_verification", "")
     created = world.created
     for r in (admin.post("/api/site/setup", json=START, headers=H), admin.delete("/api/site/setup", headers=H),

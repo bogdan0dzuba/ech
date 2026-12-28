@@ -213,6 +213,17 @@ def alert_channel_file(monkeypatch, tmp_path):
     monkeypatch.setenv("ECHO_ALERT_CHANNEL", str(tmp_path / "alert-channel.env"))
 
 
+@pytest.fixture(autouse=True)
+def site_alerts_silent(monkeypatch):
+    """Проверка сайта с открытой формы сообщает команде из отдельного потока: он читал бы базу уже во время следующего
+    теста. Сами сообщения проверяет test_audit_alerts.py, он возвращает настоящий модуль."""
+    from types import SimpleNamespace
+
+    from echo_api import audit_alerts
+
+    monkeypatch.setattr(audit_alerts, "alerts", SimpleNamespace(send_async=lambda text: None))
+
+
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setenv("OAUTH_STATE_KEY", "k" * 40)
@@ -223,6 +234,7 @@ def env(monkeypatch):
     monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # 32 нулевых байта в base64url: только для тестов
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики (Issue #439) включают только его тесты
     monkeypatch.setenv("ECHO_SITE_SETUP_SWEEP", "off")  # обход настройки сайтов (Issue #1207): тесты зовут его сами
+    monkeypatch.setenv("ECHO_PAGE_EDIT_SWEEP", "off")  # обходы страниц (правка, улучшение, объединение)
     from echo_api import blog_sweep, repo_reach
 
     monkeypatch.setattr(repo_reach, "check_later", lambda client_id: None)  # Issue #1584: фон зовут только его тесты

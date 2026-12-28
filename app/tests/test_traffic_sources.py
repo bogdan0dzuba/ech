@@ -560,6 +560,39 @@ def test_label_left_in_a_link_on_another_site_is_not_ai(db, gw, world):
     assert got == {"links": (4, 1), "direct": (1, 0)} and notes["rest_utm_found"] == 0
 
 
+def test_label_on_another_site_does_not_borrow_a_visit_without_page(db, gw, world):
+    """Issue #1823: визит с чужого сайта с меткой и визит без страницы и без метки в один день: оба это ссылки."""
+    rows = [("referral", "https://forum.example/", 1, {}), ("referral", None, 1, {1: 1})]
+    cid, notes = silent(db, gw, world, rows=rows, utm=lambda r: "chatgpt.com" if r[2] else None)
+    assert by_group(report(db, cid)) == {"links": (2, 1)}
+    assert notes["rest_utm_found"] == 0 and notes["rest_utm_rejected"] == 0
+
+
+def test_ai_page_without_label_does_not_hide_a_labelled_visit_without_page(db, gw, world):
+    rows = [("referral", "https://chatgpt.com/", 2, {}), ("referral", None, 3, {1: 1})]
+    cid, _ = silent(db, gw, world, rows=rows, utm=lambda r: None if r[2] else "chatgpt.com")
+    assert by_group(report(db, cid)) == {"ai": (5, 1)}
+
+
+@pytest.mark.parametrize("label,asked", [("chatgpt.com", True), ("newsletter", False)])
+def test_pages_of_labelled_visits_are_asked_only_for_ai_labels(db, gw, world, label, asked):
+    silent(db, gw, world, utm=lambda r: label if r[1] == "referral" else None)
+    assert any(c[2]["dimensions"].endswith(",ym:s:lastUTMSource") for c in table_calls(world)) is asked
+
+
+def test_refused_report_of_labelled_pages_leaves_visits_in_links(db, gw, world):
+    real = world.request
+
+    def request(method, url, headers, body=None):
+        return (400, {}) if "lastTrafficSource%2Cym%3As%3AlastUTMSource" in url else real(method, url, headers, body)
+
+    world.request = request
+    cid, notes = silent(db, gw, world, utm=lambda r: "chatgpt.com" if r[1] == "referral" else None)
+    got = by_group(report(db, cid))
+    assert got["links"] == (4, 1) and got["ai"] == (1, 0)
+    assert notes["rest_utm_rejected"] == 1 and notes["rest_utm_found"] == 0
+
+
 def test_two_ai_labels_share_visits_without_page_once(db, gw, world):
     rows = [("direct", None, 3, {}), ("direct", "", 2, {}), ("direct", " ", 1, {})]
     marks = {None: "chatgpt.com", "": "PERPLEXITY.ai", " ": None}
@@ -1200,6 +1233,10 @@ def test_random_reports_never_lose_or_invent_visits():
                 sums = Counter()
                 for r in rows:  # noqa: B023
                     key = (r[0].isoformat(), r[1]) if place is None else (r[place], r[0].isoformat(), r[1])
+                    if len(dims) == 4:  # страница и метка вместе: Метрика отдает строки, где есть обе
+                        if r[2] is None or r[6] is None:
+                            continue
+                        key += (r[6],)
                     if place is None or key[0] is not None or not lost:  # noqa: B023
                         sums[(key, 0)] += r[3]
                         sums[(key, 1)] += r[4]
@@ -1214,3 +1251,7 @@ def test_random_reports_never_lose_or_invent_visits():
             for i in (0, 1):
                 assert sum(c[i] for c in cells.values()) == sum(r[3 + i] for r in rows if r[0] == day)
             assert cells[("ads", "")][0] == sum(r[3] for r in rows if r[0] == day and r[1] == "ad")
+            for system, domain in (("chatgpt", "chatgpt.com"), ("perplexity", "perplexity.ai")):  # Issue #1823
+                truth = sum(r[3] for r in rows if r[0] == day and r[1] != "ad" and (
+                    r[2] and domain in r[2] or r[2] is None and r[6] == domain and r[1] != "organic"))
+                assert cells[("ai", system)][0] == truth

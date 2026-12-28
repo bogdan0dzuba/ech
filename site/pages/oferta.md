@@ -117,7 +117,7 @@ footer: yes
 
 Исполнитель: индивидуальный предприниматель Дзюба Богдан Александрович\
 ИНН 780457701365, ОГРНИП 325784700177463\
-Электронная почта: [bogdan.info.dzuba@gmail.com](mailto:bogdan.info.dzuba@gmail.com)
+Электронная почта: [info@echo-ai.tech](mailto:info@echo-ai.tech)
 
 Банковские реквизиты указаны в счете.
 
@@ -136,4 +136,4 @@ This summary was added on 23 December 2026 for reference and does not change the
 - **Cancellation.** The customer can cancel at any time. We refund the payment less the cost of published articles and other expenses actually incurred, within 10 business days after written notice.
 - **Acceptance.** We send an acceptance certificate within 5 business days after the service term ends. If the customer sends no written objections within 5 business days, the services are considered accepted.
 - **Materials.** Published materials stay with the customer, who may use, change and delete them without time limit.
-- **Law and contact.** Russian law applies. Email: [bogdan.info.dzuba@gmail.com](mailto:bogdan.info.dzuba@gmail.com)
+- **Law and contact.** Russian law applies. Email: [info@echo-ai.tech](mailto:info@echo-ai.tech)

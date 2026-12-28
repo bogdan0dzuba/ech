@@ -133,7 +133,7 @@ def movement(month: str = Query("", max_length=7), admin: Admin = Depends(requir
     # бывают и завтрашние операции: в остаток на сегодня они не входят
     until = min(period.end, today)
     lines = _lines(db, account, period.start, until)
-    cover = reports.coverage(statements, period.start, period.end, today)
+    cover = reports.coverage(statements, period.start, period.end, today, account.closed_on)
     known = bool(lines) or cover["state"] != "none"  # ни выписки, ни операций: неизвестно, а не ноль
     foreign = db.scalar(select(func.count()).select_from(FinTransaction).where(
         FinTransaction.account_id == account.id, FinTransaction.deleted_at.is_(None),
@@ -158,6 +158,6 @@ def movement(month: str = Query("", max_length=7), admin: Admin = Depends(requir
     return {"month": period.key, "today": today.isoformat(),
             "account": {"name": account.name, "currency": account.currency,
                         "read_at": account.bank_read_at.isoformat() if account.bank_read_at else None},
-            "complete": cover["state"] == "full", "foreign_rows": foreign, "mismatch": mismatch,
+            "complete": reports.complete([cover["state"]]), "foreign_rows": foreign, "mismatch": mismatch,
             "opening": balance(period.start), "closing": closing,
             "in_minor": total("in"), "out_minor": total("out"), "lines": lines}

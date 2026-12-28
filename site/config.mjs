@@ -1,4 +1,6 @@
 // Единственное место настроек сайта. Секретов здесь нет.
+import { CONSENT } from './consent.mjs';
+
 const env = process.env;
 
 function normTelegram(v) {
@@ -8,8 +10,11 @@ function normTelegram(v) {
   throw new Error('CONTACT_TELEGRAM: нужен https://t.me/имя или @имя');
 }
 
-function normApi(v) {
-  if (!v) return '';
+const ECHO_AUDIT_API = 'https://api.echo-ai.tech';
+function normApi(env) {
+  const v = (env || '').trim();
+  if (!v) return ECHO_AUDIT_API;
+  if (v.toLowerCase() === 'off') return '';
   // Только адрес сервера (https://api.echo-ai.tech), без пути и параметров: пути задает site.js.
   if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) throw new Error('AUDIT_API: нужен https-адрес сервера без пути, например https://api.echo-ai.tech');
   return v;
@@ -23,6 +28,7 @@ function normIndex(v) {
   throw new Error('SITE_INDEX: нужно 0 (закрыть сайт от поиска), 1 или пусто');
 }
 
+const ECHO_MAIL = 'info@echo-ai.tech';
 const ECHO_METRIKA_ID = '114964106';
 function normMetrika(v) {
   const t = (v || '').trim();
@@ -42,27 +48,27 @@ export const SITE = {
   // (виден в коде любой страницы), секрета в нем нет. Переменная METRIKA_ID при сборке заменяет номер;
   // METRIKA_ID=off отключает счетчик. Пустая переменная репозитория (она приходит в сборку пустой строкой) номер не меняет.
   metrikaId: normMetrika(env.METRIKA_ID),
-  // Контакты. Почта по умолчанию та же, что в опубликованной оферте и политике.
+  // Контакты. Почта по умолчанию та же, что в опубликованной оферте и политике: ящик на своем домене, личную не ставить.
   contact: {
-    email: env.CONTACT_EMAIL || 'bogdan.info.dzuba@gmail.com',
+    email: env.CONTACT_EMAIL || ECHO_MAIL,
     telegram: normTelegram(env.CONTACT_TELEGRAM || ''), // https://t.me/имя или @имя
   },
-  // Бесплатный аудит по адресу сайта (форма на главной). AUDIT_API = адрес сервера проверки.
-  // Пусто = форма открывает письмо с адресом сайта, и аудит делаем мы; тексты вокруг формы это и говорят.
-  auditApi: normApi(env.AUDIT_API || ''),
-  // Согласие на обработку номера телефона для полного отчета: отдельный документ /soglasie/
+  // Бесплатный аудит по адресу сайта (форма на главной). AUDIT_API заменяет адрес сервера проверки, пустая ничего не меняет.
+  // AUDIT_API=off: форма открывает письмо с адресом сайта, и аудит делаем мы; тексты вокруг формы это и говорят.
+  auditApi: normApi(env.AUDIT_API),
+  // Согласие на обработку телефона или имени в Telegram для полного отчета: отдельный документ /soglasie/
   // (152-ФЗ с 01.09.2025). auditConsent = HTML текста согласия, auditConsentVersion = его версия (дата),
-  // та же, что lead.consent_version на сервере. Пока пусто: окно контакта не показывается, контакты не собираем.
+  // та же, что lead.consent_version на сервере. Пусто: окна контакта нет, контакты не собираем. Текст: consent.mjs.
   // auditPrivacy = абзац политики о форме (HTML).
-  auditConsent: '',
-  auditConsentVersion: '',
-  auditPrivacy: '',
+  auditConsent: CONSENT.text,
+  auditConsentVersion: CONSENT.version,
+  auditPrivacy: CONSENT.privacy,
   // Те же сведения, что в опубликованной оферте (site/pages/oferta.md): политика и контакты называют оператора всегда (152-ФЗ, ст. 18.1),
   // тест сверяет их с офертой.
   legal: {
     name: 'ИП Дзюба Богдан Александрович',
     operator: 'индивидуальный предприниматель Дзюба Богдан Александрович, ИНН 780457701365, ОГРНИП 325784700177463',
-    email: 'bogdan.info.dzuba@gmail.com',
+    email: ECHO_MAIL,
   },
   updated: '2026-12-24',
   caseDate: '04.12.2026',
@@ -75,5 +81,9 @@ export function requireForAudit() {
   }
   if (SITE.auditConsentVersion && !/^\d{4}-\d{2}-\d{2}$/.test(SITE.auditConsentVersion)) {
     throw new Error('SITE.auditConsentVersion: нужна дата ГГГГ-ММ-ДД');
+  }
+  // Форма спрашивает телефон или имя в Telegram, а сервер берет имя только с этой версии (audit_leads.TELEGRAM_SINCE).
+  if (SITE.auditConsentVersion && SITE.auditConsentVersion < '2026-12-28') {
+    throw new Error('SITE.auditConsentVersion: текст согласия должен называть имя в Telegram, версия от 2026-12-28 или новее');
   }
 }

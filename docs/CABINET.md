@@ -1894,7 +1894,7 @@ GA4: текущий день;
   PR: Issue #603
 - **DELETE /api/connections/google, `?expected=`**
   Что делает: сверить версию (409 `connection_changed`), стереть токены Google у нас и отозвать доступ у Google (доступ, который клиент дал по ссылке, решение 1241, только стирается у нас: `google_revoked: false`, разрешение убирает тот, кто его дал);
-  если разрешение аккаунта Google может быть нужно другому проекту (`connections.google_shared`, решение __PR__), у Google не отзываем: `google_revoked: false` и `google_shared: true`;
+  если разрешение аккаунта Google может быть нужно другому проекту (`connections.google_shared`, решение 1854), у Google не отзываем: `google_revoked: false` и `google_shared: true`;
   в той же транзакции стираются данные Google проекта: `site_metric` источников `google_search`, `google_genai` и `google_traffic` (с отметками `no_rows`) и их история по дням `site_metric_history` (Issue #602), снимки вклада статей `article_window` источника `google_search` со строками статей (Issue #604), `site.gsc_site_url`, `site.ga4_property_id` (Issue #502;
   Яндекс, другие проекты и исходный срез не затронуты;
   стирается и при повторном отключении, и без подключения);

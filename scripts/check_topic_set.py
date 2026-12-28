@@ -12,6 +12,8 @@ sha256 файла brief-public.md (сервер сверяет с текущим
 model`, и в запросе, активе и отрасли не должно быть похожего на ПДн (тема с ПДн не выгрузится в генерацию, модуль pii).
 Замечания (код выхода 0) предсказывают решение правил сервера: дубль внутри набора, близкие темы, нет актива или он
 короче 10 знаков, похожая своя страница или статья (заголовки статей из каталогов месяцев входа), нет списка страниц. Решает все равно сервер при сборке стратегии, а не скрипт.
+Разбор чужих материалов (`research/` входа, docs/TOPIC-RESEARCH.md): запрос и актив не повторяют чужой заголовок, отметка
+«Разбор ...» в reason сверяется с последним файлом. Сервер этого не проверяет: файл на него не доставляется.
 
 Сеть, база и модели не вызываются. Зависимость: snowballstemmer (scripts/requirements-articles.txt).
 """
@@ -28,6 +30,7 @@ from echo_api import pii, query_norm  # noqa: E402
 from echo_api import strategy as st  # noqa: E402
 
 import check_articles as ca  # noqa: E402
+import check_research as cr  # noqa: E402
 import wordstat_keys as wk  # noqa: E402
 
 SEGMENT_SHOWS = 10  # показов в месяц у запроса страницы отрасли: реже людей почти нет (порог предварительный)
@@ -203,6 +206,9 @@ def main(argv=None) -> int:
     brief = brief_path.read_bytes() if brief_path.is_file() else None
     errors, notes, clean = check(args.set.read_bytes(), brief, read_pages(args.input / "site-pages.tsv"), args.manual,
                                  read_articles(args.input), wk.client_rows(args.input)[1])
+    if clean is not None:
+        more = cr.check_topics(args.input, clean["topics"])
+        errors, notes = errors + more[0], notes + more[1]
     for e in errors:
         print(_line("ошибка", e))
     for n in notes:

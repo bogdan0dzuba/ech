@@ -1,6 +1,7 @@
 """Месячный отчет клиенту (Issue #1315, docs/MONTHLY-REPORT.md). Внешние сервисы не вызываются: числа кладутся в базу
 так же, как их кладут сборщики."""
 import json
+import uuid
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
@@ -19,7 +20,7 @@ from echo_api import monthly_report as mr
 from echo_api import numbers_summary, token_health
 from echo_api import weekly_report as wr
 from echo_api.database import session_factory
-from echo_api.models import Client, MonthlyReportPart, Site, SiteTrafficDay
+from echo_api.models import Client, MonthlyReportPart, Site, SiteTrafficDay, StrategyTopicSet
 from echo_api.notify import sender
 
 H = {"Origin": ORIGIN}
@@ -335,6 +336,37 @@ def test_package_of_the_month_survives_replacement_before_build(db):
     db.commit()
     mr.build_month(session_factory(), cid, JAN, READY)
     assert parts(db, cid)["materials"].body["package"] is None
+
+
+def test_research_line_names_the_months_materials_and_topics(db):
+    cid, other = make_client(db), make_client(db)
+
+    def put(client_id, at, *topics):
+        site = db.scalar(select(Site).where(Site.client_id == client_id))
+        db.add(StrategyTopicSet(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url,
+                                source="model", sha256=uuid.uuid4().hex * 2, brief_sha="a" * 64, imported_at=at,
+                                topics=[{"query": q, "reason": r} for q, r in topics]))
+        db.commit()
+
+    def line(month=JAN, today=READY):
+        db.execute(text("DELETE FROM monthly_report_part"))
+        db.commit()
+        assert mr.build_month(session_factory(), cid, month, today) == "built"
+        return parts(db, cid, month)["materials"].body["research"]
+
+    publish(db, db.get(Client, cid), date(2027, 1, 12))
+    # чужой клиент, набор до начала месяца по Москве и разбор другого месяца в строку не попадают
+    put(other, datetime(2027, 1, 5, tzinfo=UTC), ("чужая", "Разбор 2027-01 (9 материалов, угол 1): нет цен"))
+    put(cid, datetime(2026, 12, 31, 20, 59, tzinfo=UTC), ("ранняя", "Разбор 2027-01 (8 материалов, угол 1): нет цен"))
+    put(cid, datetime(2027, 1, 4, tzinfo=UTC), ("декабрьская", "Разбор 2026-12 (7 материалов, угол 1): нет цен"))
+    assert line() is None
+    put(cid, datetime(2026, 12, 31, 21, 0, tzinfo=UTC), ("первая", "Разбор 2027-01 (11 материалов, угол 1): нет цен"))
+    assert line() == {"materials": 11, "topics": ["первая"]}
+    # набор пересобран после смены брифа, уже в феврале: действует последний с разбором января
+    put(cid, datetime(2027, 2, 1, tzinfo=UTC), ("вторая", "Разбор 2027-01 (12 материалов, угол 2): нет примера"),
+        ("обычная", "Запрос есть в снимке"), ("третья", "Разбор 2027-01 (12 материалов, угол 1): нет цен"))
+    put(cid, datetime(2027, 2, 2, tzinfo=UTC), ("без разбора", ""))
+    assert line() == {"materials": 12, "topics": ["вторая", "третья"]}
 
 
 def test_withdrawn_and_undated_materials(db):

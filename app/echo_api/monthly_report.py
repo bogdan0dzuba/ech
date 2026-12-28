@@ -17,14 +17,14 @@
 import logging
 import time
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, search_updates, service_hold
+from echo_api import alerts, search_updates, service_hold, topic_research
 from echo_api import connections as conns
 from echo_api import metric_days as md
 from echo_api import service_package as pkgs
@@ -38,6 +38,7 @@ from echo_api.models import (
     ServicePackage,
     Site,
     SiteTrafficDay,
+    StrategyTopicSet,
 )
 
 log = logging.getLogger("echo_api.monthly_report")
@@ -212,6 +213,16 @@ def _package(ctx: wr.Ctx) -> ServicePackage | None:
     return None
 
 
+def _research(ctx: wr.Ctx) -> dict | None:
+    """Чужие свежие материалы, которые посмотрели в этом месяце, и темы из них (docs/TOPIC-RESEARCH.md): по отметкам
+    последнего набора тем с разбором этого месяца. Набор мог прийти уже после конца месяца."""
+    start = datetime.combine(ctx.week, datetime.min.time(), tzinfo=sh.MSK)
+    sets = ctx.db.scalars(select(StrategyTopicSet.topics).where(
+        StrategyTopicSet.client_id == ctx.client_id, StrategyTopicSet.imported_at >= start)
+        .order_by(StrategyTopicSet.imported_at.desc()))
+    return topic_research.summary(sets, ctx.week.strftime("%Y-%m"))
+
+
 def part_materials(ctx: wr.Ctx) -> dict:
     """Вышедшие за месяц материалы на всех площадках (день выхода по Москве), кроме снятых статей, и счет статей на
     сайте с начала работы. Название и адрес на дату сборки."""
@@ -240,7 +251,7 @@ def part_materials(ctx: wr.Ctx) -> dict:
                    "published": sum(1 for d in site_days if d >= pkg.started_on)}
     return {"status": "ok", "body": {
         "items": items, "counts": dict(Counter(i["channel"] for i in items)), "site_total": len(site_days),
-        "date_unknown": sum(1 for r in rows if r.published_at is None), "package": package}}
+        "date_unknown": sum(1 for r in rows if r.published_at is None), "package": package, "research": _research(ctx)}}
 
 
 def _codes(ctx: wr.Ctx, summary: dict, traffic: dict | None = None) -> list[str]:

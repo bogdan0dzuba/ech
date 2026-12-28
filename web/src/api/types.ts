@@ -2936,6 +2936,8 @@ export interface MonthlyReport {
     /** Материалы, у которых дата выхода неизвестна: в списке месяца их нет. */
     date_unknown: number;
     package: { started_on: string; ends_on: string; articles: number; published: number } | null;
+    /** Чужие свежие материалы, прочитанные перед набором тем, и темы из них; нет разбора = null. */
+    research: { materials: number; topics: string[] } | null;
   };
   yandex: MonthSource[];
   google: MonthSource[];

@@ -708,6 +708,12 @@ def test_list_shows_only_approved_requests(db, world, capsys):
     out = capsys.readouterr().out
     assert out.splitlines()[-1] == "итог: list approved=1 r=%s:%s:2026-12-19:2027-01-04" % (world["ref"], world["req"])
     assert "petrov" not in out and '"revoked": false' in out
+    other = db.scalars(select(DeletionRequest).where(DeletionRequest.client_id == world["b"])).one()
+    other.status, other.decided_at = "approved", AT
+    for days, order in ((3, [world["ref"], str(world["b"])]), (20, [str(world["b"]), world["ref"]])):
+        other.created_at = AT - timedelta(days=days)  # первой идет поданная раньше (у первой 10 дней), а не меньший id
+        db.commit()
+        assert [r["client_ref"] for r in cd.waiting(db)["requests"]] == order
     many = {"requests": [{"client_ref": world["ref"], "request_id": str(world["req"]), "from": cd._iso(AT),
                           "to": cd._iso(AT)}] * 12}
     line = cd.brief("list", many)

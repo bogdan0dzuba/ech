@@ -16,6 +16,7 @@ from notify_support import make_published, restore_hold
 from sqlalchemy import select, text, update
 
 from echo_api import connections as conn_svc
+from echo_api import site_health as sh
 from echo_api import site_probe
 from echo_api import webmaster_collect as wc
 from echo_api import webmaster_probe as wp
@@ -720,6 +721,16 @@ def test_passing_failure_keeps_the_known_rights_refusal(web, db, gw, monkeypatch
     rights_run(gw, monkeypatch, today)
     assert web.get("/api/me").json()["site"]["webmaster_rights"] == shown
     assert metric(db, cid, "indexing").attempted_at > before
+
+
+def test_each_source_keeps_its_own_refusal(web, db, gw, monkeypatch):
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    known = {"indexing": "not_found", "search": "forbidden", "diagnostics": "yandex_unavailable"}
+    for source, code in known.items():
+        assert sh.record_error(db, cid, source, HOST, code)
+    db.commit()
+    rights_run(gw, monkeypatch, "rate_limited")
+    assert {source: metric(db, cid, source).error for source in known} == known
 
 
 def test_direct_answer_replaces_the_old_refusal_and_a_later_check_cancels_it(web, db, gw, monkeypatch):

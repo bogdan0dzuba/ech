@@ -55,6 +55,27 @@ it("вход проверяется с видимой надписью, повт
   expect(screen.getByText("Не удалось проверить вход")).toBeTruthy();
 });
 
+it("кабинета для входа нет: не сбой, а объяснение и «Выйти» (Issue #1778)", async () => {
+  const logout = vi.fn().mockResolvedValue(undefined);
+  render(
+    <ApiProvider api={{ me: vi.fn().mockRejectedValue(new ApiRequestError("no_client", 403)), logout } as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter>
+          <Routes>
+            <Route element={<RequireAuth />}><Route path="/" element={<p>кабинет</p>} /></Route>
+            <Route path="/login" element={<p>экран входа</p>} />
+          </Routes>
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  expect(await screen.findByText("Кабинет для вас не открыт")).toBeTruthy();
+  expect(screen.queryByText("Не удалось проверить вход")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Выйти" }));
+  expect(logout).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText("экран входа")).toBeTruthy();
+});
+
 it("упал один экран: меню на месте, другой раздел открывается", async () => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   show(vi.fn().mockResolvedValue(me));

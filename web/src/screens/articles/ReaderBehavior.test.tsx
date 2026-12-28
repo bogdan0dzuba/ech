@@ -129,10 +129,27 @@ describe("как читают статью", () => {
       if (!document.querySelector('[data-note="not-in-report"]')) throw new Error("ждем");
     });
     unmount();
-    show(reading({ window: { ...reading().window, complete: false } }));
+    show(reading({ weeks: [...reading().weeks, week("2026-12-21", { state: "error", views: null, shares: null, recirculation: null })], window: { ...reading().window, complete: false } }));
     await vi.waitFor(() => {
       if (!document.querySelector('[data-note="incomplete"]')) throw new Error("ждем");
     });
+    expect(document.querySelector('[data-note="incomplete"]')!.textContent).not.toContain("разметк");
+  });
+
+  it("другая серия без сбоев: про нее одна строка, про недели без чисел не пишем", async () => {
+    show(reading({ window: { ...reading().window, complete: false, other_series: [{ markup: "echo_v1", tz: "Europe/Moscow", weeks: 1 }] } }));
+    await screen.findByRole("table", { name: "Чтение статьи по неделям" });
+    expect(document.querySelector('[data-note="other-series"]')).toBeTruthy();
+    expect(document.querySelector('[data-note="incomplete"]')).toBeNull();
+  });
+
+  it("адрес занят другой статьей: причина словами, а не ноль и не «Метрика не показала»", async () => {
+    const shared = week("2026-12-21", { state: "shared_address", views: null, shares: null, recirculation: null });
+    show(reading({ weeks: [...reading().weeks, shared], goals: { source: "Яндекс Метрика", kind: "search_visits_entering_article", definition: "Визиты людей из поиска", periods: { "28": { status: "no_data", reason: "shared_address", from: "2026-12-01", to: "2026-12-28", fetched_at: null, visits: null, leads: null, leads_reason: null } } } }));
+    const t = await screen.findByRole("table", { name: "Чтение статьи по неделям" });
+    expect(t.textContent).toContain("Адрес занимает другая наша статья: числа недели показаны у нее");
+    expect(document.querySelector('[data-note="incomplete"]')).toBeTruthy();
+    expect(document.querySelector('[data-block="reading-goals"]')!.textContent).toContain("адрес занимает другая статья, числа у нее");
   });
 
   it("режим поддержки: чтение закрыто, сказано словами и без кнопки повтора", async () => {

@@ -17,6 +17,7 @@ describe("следующее действие по сайту", () => {
   it("блог заведен, осталась запись домена: не «некуда публиковать»", () => {
     expect(siteStep(row("publish_action_required", { reason: "dns_pending" }), project, me("admin")).text).toBe("Добавьте запись домена для блога");
     expect(siteStep(row("publish_action_required"), project, me("admin")).text).toBe("Некуда публиковать статьи");
+    expect(siteStep(row("publish_action_required"), project, me("admin")).action?.label).toBe("Подключить блог"); // сайт уже указан (Issue #1778)
   });
 
   it("сотрудник просит доступ ссылкой, владелец сайта подключает сам", () => {

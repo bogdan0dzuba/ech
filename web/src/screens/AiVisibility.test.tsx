@@ -5,10 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 import { normalizeAiAnswers, normalizeAiBots, normalizeAiResults, normalizeTrafficAi } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { createMockApi } from "../api/mock";
-import type { AiBots, AiResults, Api, TrafficAi } from "../api/types";
+import type { AiBots, AiResults, AiRunRow, Api, TrafficAi } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import AiVisibility from "./AiVisibility";
-import { botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
+import { botsTotals, flagText, headlines, hitsText, missing, modelText, notNamed, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
 
 function memoryStorage(): Storage {
   const m = new Map<string, string>();
@@ -51,17 +51,45 @@ describe("Нейросети: экран", () => {
     const alice = await probe("Алиса AI");
     expect(within(alice).getByText("43%")).toBeTruthy();
     expect(within(alice).getByText("14%")).toBeTruthy();
-    expect(within(alice).getByText(/Замер 16\.12\.2026, модель demo-model, регион Москва/)).toBeTruthy();
-    expect(screen.getByText("Прошлые замеры: Алиса AI")).toBeTruthy();
-    expect(screen.queryByText("Прошлые замеры: Perplexity")).toBeNull();
+    expect(within(alice).getByText("Замер 16.12.2026.")).toBeTruthy();
+    // модель и регион только в подробностях
+    const more = screen.getByText("Подробнее о замерах: Алиса AI").closest("details") as HTMLElement;
+    expect(within(more).getByText("Модель demo-model, регион Москва.")).toBeTruthy();
+    expect(within(more).getByText("01.12.2026")).toBeTruthy();
+    const pmore = screen.getByText("Подробнее о замерах: Perplexity").closest("details") as HTMLElement;
+    expect(within(pmore).queryByRole("table")).toBeNull();
     const pp = await probe("Perplexity");
-    expect(within(pp).getAllByText("вывода нет")).toHaveLength(2);
-    expect(within(pp).getByText(/Ответов 9 из 15/)).toBeTruthy();
+    expect(within(pp).getAllByText("нет данных")).toHaveLength(2);
+    expect(within(pp).getByText(/Мало ответов для вывода: 9 из 15\./)).toBeTruthy();
     expect(screen.getByText(/Следующий замер: около 01\.01\.2027/)).toBeTruthy();
+  });
+
+  it("итог над таблицей: сколько ответов называют, как было, что делать; система без вывода не названа", async () => {
+    setup();
+    await probe("Алиса AI");
+    const head = document.querySelector('[data-role="ai-headline"]') as HTMLElement;
+    expect(within(head).getAllByRole("listitem").map((x) => x.textContent)).toEqual(["Алиса AI называет вас в 6 из 14 ответов, было в 5 из 14."]);
+    const next = head.querySelector('[data-role="ai-next"]') as HTMLElement;
+    expect(next.textContent).toMatch(/^Вопросы о нише, где вас не назвали: 8 из 14\./);
+    expect(within(next).getByRole("link", { name: "плане статей" }).getAttribute("href")).toBe("/strategy");
+  });
+
+  it("вопросы: сначала те, где вас не назвали, все по кнопке", async () => {
+    setup();
+    const list = (await screen.findByText("Вопросы о вашей нише")).closest("details") as HTMLElement;
+    const shown = () => list.querySelectorAll("[data-question]").length;
+    const gaps = Number((within(list).getByText(/Где вас не назвали: \d+/).textContent as string).match(/\d+/)![0]);
+    expect(gaps).toBeGreaterThan(0);
+    expect(shown()).toBe(gaps);
+    expect(gaps).toBeLessThan(15);
+    await userEvent.click(within(list).getByRole("button", { name: "Все 15" }));
+    expect(shown()).toBe(15);
+    expect(within(list).queryByRole("button", { name: "Все 15" })).toBeNull();
   });
 
   it("вопрос раскрывается и показывает ответ целиком и источники ссылками", async () => {
     setup();
+    await userEvent.click(await screen.findByRole("button", { name: "Все 15" }));
     const q = await screen.findByText(/Какие компании в Москве делают монтаж/);
     expect(within(q.closest("summary") as HTMLElement).getByText("Алиса AI: упоминает, ссылка на сайт")).toBeTruthy();
     await userEvent.click(q);
@@ -137,7 +165,7 @@ describe("Нейросети: экран", () => {
       ] }],
     }));
     const card = await probe("neuro_x без поиска");
-    expect(within(screen.getByText("Прошлые замеры: neuro_x без поиска").closest("details") as HTMLElement).getByText("(другие вопросы)")).toBeTruthy();
+    expect(within(screen.getByText("Подробнее о замерах: neuro_x без поиска").closest("details") as HTMLElement).getByText("(другие вопросы)")).toBeTruthy();
     expect(within(card).queryByText(/модель/)).toBeNull();
     expect(within(card).getByText("не спрашивали")).toBeTruthy(); // вопросов о компании не было: это не «нет данных»
     expect(within(card).queryByText(/Замер по прежнему списку вопросов\./)).toBeNull();
@@ -172,6 +200,19 @@ describe("Нейросети: экран", () => {
     expect(within(card).queryByText(/07\.12\.2026/)).toBeNull();
   });
 
+  it("итог без пробелов и без выводов: действия нет или итог неясен", async () => {
+    const row = { status: "done" as const, conclusion: true, note: null, general_total: 15, general_answered: 15, branded: { total: 0, answered: 0, linked: 0 }, planned_for: "2026-12-16", measured_on: "2026-12-16", panel_version: 1, mention_share: 1, link_share: 0, series_break: false };
+    const data = (history: AiRunRow[], mentioned: boolean | null): AiResults => ({ panel_version: 1, next_planned: null, systems: [{ system: "alice", kind: "search", model: null, model_version: null, region_applied: null, history }],
+      questions: [{ key: "g01", kind: "general", text: "Вопрос о нише", answers: [{ system: "alice", kind: "search", status: "ok", mentioned, linked: mentioned }] }] });
+    const all = setup("connected", withResults(data([row], true)));
+    expect(await screen.findByText(/Делать ничего не нужно\./)).toBeTruthy();
+    expect(screen.queryByText(/Подробнее о замерах/)).toBeNull(); // ни модели, ни прошлых замеров: раскрывать нечего
+    all.unmount();
+    setup("connected", withResults(data([{ ...row, conclusion: false, mention_share: null, link_share: null, note: "small_sample", general_answered: 5 }], null)));
+    expect(await screen.findByText("Пока неясно, называют ли вас нейросети: полного замера еще не было.")).toBeTruthy();
+    expect(screen.queryByText(/Делать ничего не нужно/)).toBeNull();
+  });
+
   it("режим поддержки: замеры не запрашиваются", async () => {
     const getAiResults = vi.fn();
     setup("connected", (api) => ({
@@ -188,8 +229,51 @@ describe("Нейросети: экран", () => {
 });
 
 describe("Нейросети: правила текста и разбора ответа", () => {
-  it("доля null это «вывода нет», а не 0%", () => {
-    expect(pct(null)).toBe("вывода нет");
+  const run = (over: Partial<AiRunRow>): AiRunRow => ({ planned_for: "2026-12-16", measured_on: "2026-12-16", status: "done", panel_version: 1, conclusion: true, mention_share: 0.4, link_share: 0, note: null, general_total: 15, general_answered: 15, branded: { total: 0, answered: 0, linked: 0 }, series_break: false, ...over });
+  const sys = (...history: AiRunRow[]) => ({ system: "alice", kind: "search" as const, model: null, model_version: null, region_applied: null, history });
+
+  it("итог: только замеры с выводом, сравнение внутри одного списка вопросов", () => {
+    const empty = run({ conclusion: false, mention_share: null, general_answered: 3, note: "small_sample" });
+    expect(headlines([sys(empty)], 1)).toEqual([]);
+    // последний замер без вывода: итог по прошлому, с его датой
+    expect(headlines([sys(empty, run({ measured_on: "2026-12-01", mention_share: 0.2 }))], 1)).toMatchObject([{ named: 3, total: 15, was: null, olderDate: "2026-12-01" }]);
+    // прошлый замер по другим вопросам не сравнивается, более ранний по тем же сравнивается
+    expect(headlines([sys(run({}), run({ panel_version: 2, mention_share: 1 }))], 1)[0]).toMatchObject({ named: 6, was: null, olderDate: null });
+    expect(headlines([sys(run({}), run({ conclusion: false, mention_share: null }), run({ mention_share: 0.07, general_answered: 14 }))], 1)[0].was).toEqual({ named: 1, total: 14 });
+    expect(headlines([sys(run({ panel_version: 2 }))], 1)[0]).toMatchObject({ oldQuestions: true });
+    expect(headlines([sys(run({ mention_share: 0 }))], 1)[0]).toMatchObject({ named: 0, total: 15 });
+    // округленная доля дает точное число ответов при любой выборке панели
+    for (let total = 1; total <= 30; total++) for (let named = 0; named <= total; named++) {
+      expect(headlines([sys(run({ mention_share: Math.round((100 * named) / total) / 100, general_answered: total }))], 1)[0].named).toBe(named);
+    }
+  });
+
+  it("вопрос без упоминания: не назвала хотя бы одна система; малая выборка, старые вопросы и нет данных не в счет", () => {
+    const a = (mentioned: boolean | null, linked: boolean | null = false) => ({ system: "x", kind: "search" as const, status: "ok" as const, mentioned, linked });
+    expect(notNamed({ answers: [a(false), a(null, null)] })).toBe(true);
+    expect(notNamed({ answers: [a(false), a(true)] })).toBe(true);
+    expect(notNamed({ answers: [a(false, true)] })).toBe(true); // ссылка в источниках это не название
+    expect(notNamed({ answers: [a(true)] })).toBe(false);
+    expect(notNamed({ answers: [a(null, null)] })).toBe(false);
+    const q = (kind: "general" | "branded", ...answers: ReturnType<typeof a>[]) => ({ key: "k", kind, text: "t", answers });
+    const x = (...history: AiRunRow[]) => ({ ...sys(...history), system: "x" });
+    const on = (questions: ReturnType<typeof q>[], ...systems: ReturnType<typeof x>[]) => missing({ questions, systems, panel_version: 1 });
+    expect(on([q("general", a(false)), q("general", a(true)), q("general"), q("general", a(null)), q("branded", a(false))], x(run({})))).toEqual({ missed: 1, asked: 2, systems: 1, allNamed: false });
+    expect(on([q("general", a(true)), q("branded", a(false))], x(run({})))).toMatchObject({ missed: 0, allNamed: true });
+    const few = run({ conclusion: false, mention_share: null, general_answered: 1, note: "small_sample" });
+    for (const bad of [x(few, run({ mention_share: 0.2 })), x(run({ panel_version: 2 }))]) {
+      expect(on([q("general", a(true))], bad)).toMatchObject({ missed: 0, asked: 0, allNamed: false });
+      expect(on([q("general", a(false))], bad)).toMatchObject({ missed: 0, asked: 0, allNamed: false });
+    }
+    // у одной системы вывод «называют везде», у другой ответов мало: «ничего не нужно» только если и там все хорошо
+    const y = (mentioned: boolean) => ({ ...a(mentioned), system: "alice" });
+    expect(on([q("general", a(true), y(false))], x(run({})), sys(few))).toMatchObject({ missed: 0, asked: 1, allNamed: false });
+    expect(on([q("general", a(true), y(true))], x(run({})), sys(few, run({ mention_share: 0.2 })))).toMatchObject({ missed: 0, allNamed: false });
+    expect(on([q("general", a(true), y(false))], x(run({})), sys(run({})))).toMatchObject({ missed: 1, asked: 1, systems: 2 });
+  });
+
+  it("доля null это «нет данных», а не 0%", () => {
+    expect(pct(null)).toBe("нет данных");
     expect(pct(0)).toBe("0%");
     expect(pct(0.425)).toBe("43%");
   });
@@ -431,7 +515,7 @@ describe("Нейросети: роботы на статьях", () => {
     expect(robots.querySelector('[data-role="robots-total"]')?.textContent).toBe("Роботы нейросетей: 62 захода, поисковые системы: 120 заходов. Числа показывают минимум. Визит робота не цитирование и не рекомендация.");
     await userEvent.click(within(robots).getByRole("button", { name: "Как считаем" }));
     expect(within(robots).getByRole("tooltip").textContent).toMatch(/только там/);
-    const training = within(robots).getByText("Обучение нейросетей").closest("tr") as HTMLElement;
+    const training = within(robots).getByText("Собирают тексты для обучения нейросетей").closest("tr") as HTMLElement;
     expect(within(training).getByText("41")).toBeTruthy();
     expect(within(training).getByText("30")).toBeTruthy();
     expect(within(robots).getByText("Поисковые системы")).toBeTruthy();
@@ -463,7 +547,7 @@ describe("Нейросети: роботы на статьях", () => {
   it("заходов еще нет: одна фраза, без таблицы и нулей", async () => {
     setup("connected", withBots({ classes: [
       { class: "search", label: "Поисковые системы", hits: 0, confirmed: 0 },
-      { class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 },
+      { class: "ai_training", label: "Собирают тексты для обучения нейросетей", hits: 0, confirmed: 0 },
     ], families: [], fake_hits: 0, top_paths: [] }));
     const robots = await section("Роботы на ваших статьях");
     expect(await within(robots).findByText("За период заходов роботов пока нет.")).toBeTruthy();
@@ -474,19 +558,19 @@ describe("Нейросети: роботы на статьях", () => {
   it("были только поисковые роботы: про нейросети отдельная фраза", async () => {
     setup("connected", withBots({ classes: [
       { class: "search", label: "Поисковые системы", hits: 7, confirmed: 5 },
-      { class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 },
+      { class: "ai_training", label: "Собирают тексты для обучения нейросетей", hits: 0, confirmed: 0 },
     ], families: [], fake_hits: 0, top_paths: [] }));
     const robots = await section("Роботы на ваших статьях");
     expect(await within(robots).findByText("За период заходов роботов нейросетей пока нет.")).toBeTruthy();
     expect(within(robots).getByText("Поисковые системы")).toBeTruthy();
     expect(robots.querySelector('[data-role="robots-total"]')?.textContent).toBe("Поисковые системы: 7 заходов. Числа показывают минимум. Визит робота не цитирование и не рекомендация.");
-    expect(within(robots).queryByText("Обучение нейросетей")).toBeNull();
+    expect(within(robots).queryByText("Собирают тексты для обучения нейросетей")).toBeNull();
   });
 
   it("робот только с подделками: строки «0 заходов» нет, подделки отдельной фразой", async () => {
     setup("connected", withBots({ classes: [
       { class: "search", label: "Поисковые системы", hits: 0, confirmed: 0 },
-      { class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 },
+      { class: "ai_training", label: "Собирают тексты для обучения нейросетей", hits: 0, confirmed: 0 },
     ], families: [{ family: "GPTBot", publisher: "OpenAI", class: "ai_training", hits: 0 }], fake_hits: 4, top_paths: [] }));
     const robots = await section("Роботы на ваших статьях");
     expect(await within(robots).findByText("За период заходов роботов пока нет.")).toBeTruthy();
@@ -510,7 +594,7 @@ describe("Нейросети: роботы на статьях", () => {
 
   it("подсчет стоит дольше окна, заходов 0: не утверждать «заходов нет», дата последней записи", async () => {
     const zeros = [
-      { class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 },
+      { class: "ai_training", label: "Собирают тексты для обучения нейросетей", hits: 0, confirmed: 0 },
       { class: "search", label: "Поисковые системы", hits: 0, confirmed: 0 },
     ];
     setup("connected", withBots({ fresh: false, flushed_at: "2026-11-06T10:00:00+00:00", classes: zeros, families: [], fake_hits: 0, top_paths: [] }));
@@ -528,11 +612,11 @@ describe("Нейросети: роботы на статьях", () => {
     await within(robots).findByText(/Подсчет давно не обновлялся/);
     expect(robots.textContent).toMatch(/01\.12\.2026/);
     expect(within(robots).getByText(/Заходы после последней записи не учтены/)).toBeTruthy();
-    expect(within(robots).getByText("Обучение нейросетей")).toBeTruthy();
+    expect(within(robots).getByText("Собирают тексты для обучения нейросетей")).toBeTruthy();
   });
 
   it("подсчет стоит, даты последней записи нет: без даты, без «заходов нет»", async () => {
-    setup("connected", withBots({ fresh: false, flushed_at: null, classes: [{ class: "ai_training", label: "Обучение нейросетей", hits: 0, confirmed: 0 }], families: [], fake_hits: 0, top_paths: [] }));
+    setup("connected", withBots({ fresh: false, flushed_at: null, classes: [{ class: "ai_training", label: "Собирают тексты для обучения нейросетей", hits: 0, confirmed: 0 }], families: [], fake_hits: 0, top_paths: [] }));
     const robots = await section("Роботы на ваших статьях");
     expect(await within(robots).findByText(/Подсчет давно не обновлялся\.$/)).toBeTruthy();
     expect(within(robots).queryByText(/За период заходов/)).toBeNull();
@@ -577,7 +661,7 @@ describe("Нейросети: разбор ответов роботов и пе
     until: "2026-12-16",
     host: "x.b.echo-ai.tech",
     collector: { flushed_at: "2026-12-16T20:00:00+00:00", fresh: true },
-    classes: [{ class: "ai_training", label: "Обучение нейросетей", hits: 4, confirmed: 9 }],
+    classes: [{ class: "ai_training", label: "Собирают тексты для обучения нейросетей", hits: 4, confirmed: 9 }],
     families: [{ family: "GPTBot", publisher: "OpenAI", class: "ai_training", hits: 4 }, { family: "Bad", hits: "x" }, { family: "", hits: 1 }],
     fake_hits: 1,
     top_paths: [{ path: "/a/", hits: 2 }, { path: "/b/", hits: -1 }],

@@ -363,6 +363,7 @@ function PickBlock<T extends ResourceFlags>({
   noFit,
   notGranted,
   notOffered,
+  errorNote,
   items,
   id,
   value,
@@ -382,6 +383,8 @@ function PickBlock<T extends ResourceFlags>({
   result: GoogleSource<T>;
   legend: string;
   name: string;
+  /** Текст ошибки чтения с учетом того, какие права можно добавить сейчас. */
+  errorNote: (code: string) => string;
   none: React.ReactNode;
   /** На аккаунте есть ресурсы, но ни один не подходит к сайту. */
   noFit: React.ReactNode;
@@ -450,7 +453,7 @@ function PickBlock<T extends ResourceFlags>({
     return (
       <div className="stack">
         <b>{legend}</b>
-        <Banner kind="crit">{googleSourceErrorText(result.error)}</Banner>
+        <Banner kind="crit">{errorNote(result.error)}</Banner>
         {savedRow}
       </div>
     );
@@ -783,6 +786,7 @@ export function GoogleStep({
             noFit={adding ? <>Этого сайта в списке нет: добавляем его сами, ход показан выше.</> : <>Подходящего сайта нет: добавьте его по шагам ниже или подключите позже.</>}
             notGranted={<>Доступ к Search Console вы не выдали. {googleAddAdvice(g, offers)}</>}
             notOffered={<>{googleNotOfferedText("gsc")}</>}
+            errorNote={(code) => googleSourceErrorText(code, g, offers)}
             items={gscItems}
             id={(x) => x.site_url}
             value={gscValue}
@@ -866,6 +870,7 @@ export function GoogleStep({
             noFit={gaUnchecked ? <>Автоматически подобрать ресурс для сайта не удалось. Новый пока не создавайте: выберите нужный из списка ниже или введите его номер.</> : <>Подходящего ресурса для вашего сайта на этом аккаунте Google нет. Ставить новый счетчик мы не предлагаем: подключаем только уже установленный.</>}
             notGranted={<>Доступ к GA4 вы не выдали. {googleAddAdvice(g, offers)}</>}
             notOffered={<>{googleNotOfferedText("ga4")}</>}
+            errorNote={(code) => googleSourceErrorText(code, g, offers)}
             items={gaItems}
             id={(x) => x.property_id}
             value={gaValue}

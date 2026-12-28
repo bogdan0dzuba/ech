@@ -909,6 +909,14 @@ describe("Клиенты: карточка", () => {
     vi.unstubAllGlobals();
   });
 
+  it("владелец из команды: почту просить не у кого (Issue #1778)", async () => {
+    const row = item("8", { owner: { email: null, login_methods: ["yandex"], is_staff: true, members: 1 } });
+    openCard(row, {}, { owner: { ...row.owner, yandex_login: "someone", disabled: false, last_login_at: null, last_activity_at: null } });
+    expect(await screen.findByText(/\(из команды Echo AI\)/)).toBeTruthy();
+    expect(screen.queryByText(/Почты владельца нет/)).toBeNull();
+    expect(screen.queryByText("Готовый текст для клиента")).toBeNull();
+  });
+
   it("числа и даты Google в карточке не показываются: только состояние и пояснение", async () => {
     const row = item("9", { sources: { metrika: "off", webmaster: "off", gsc: "ok", ga4: "off" } });
     openCard(row, {}, { sources: [{ key: "gsc", state: "ok", reason: null, parts: [{ key: "google_search", title: "Показы и клики в Google", status: "ok", reason: null, observed_at: null, have: 0, total: 0 }] }] });

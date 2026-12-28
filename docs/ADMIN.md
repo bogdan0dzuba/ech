@@ -552,7 +552,7 @@ docs/PROJECTS.md, раздел 2).
 *Таблица · Поля · Смысл*
 
 - **fin_account**
-  Поля: id, name, kind (bank, cash, payment_system), currency, opening_balance_minor, opening_date, is_active, bank_key, bank_last4, bank_read_at, bank_read_from, bank_error, bank_balance_minor (миграция 0132, раздел 5а), hidden_at (миграция 0136), closed_on (миграция 0156, раздел 5а)
+  Поля: id, name, kind (bank, cash, payment_system), currency, opening_balance_minor, opening_date, is_active, bank_key, bank_last4, bank_read_at, bank_read_from, bank_error, bank_balance_minor (миграция 0132, раздел 5а), hidden_at (миграция 0136), closed_on (миграция 0165, раздел 5а)
   Смысл: счета; начальный остаток нужен для сверки
 - **fin_category**
   Поля: id, name, direction (in, out, transfer), dds_section (operating, investing, financing), sort, is_active

@@ -2,8 +2,8 @@
 
 Только добавляющая: прежний код колонку не знает, после отката закрытый счет снова делает отчет неполным, как раньше.
 
-Revision ID: 0156
-Revises: 0154
+Revision ID: 0165
+Revises: 0164
 Create Date: 2026-12-28
 """
 from typing import Sequence, Union
@@ -11,8 +11,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0156'
-down_revision: Union[str, Sequence[str], None] = '0154'
+revision: str = '0165'
+down_revision: Union[str, Sequence[str], None] = '0164'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

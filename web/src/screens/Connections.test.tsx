@@ -48,7 +48,6 @@ async function show(initial: Me, path = "/connect", over: Record<string, unknown
     getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
     me: vi.fn(async () => current),
     getDzenAccess: vi.fn().mockResolvedValue({ url: null, telegram: null }),
-    getPublishing: vi.fn().mockResolvedValue({ site: null, paused: null, limits: { site_per_day: 1, channel_per_day: 1 }, channels: [] }),
     getVkAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: "", problem: null }),
     getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getAccessLink: vi.fn(async () => ({ active: false, domain: current.site ? new URL(current.site.url).hostname : "", yandex: "missing", google: "missing", expires_at: null })),
@@ -766,8 +765,8 @@ describe("«Подключения» глазами сотрудника (Issue 
     const tgState = (over: object) => vi.fn().mockResolvedValue({ status: "active", reason: null, bot: "echo_ai_bot", add_url: null, channel: "kuhni", channel_title: "Кухни", checked_at: null, pending: null, autopost: true, autopost_version: "1", site: null, consent_version: "", problem: null, ...over });
     const found = { state: "found", expires_at: "2099-01-01T00:00:00Z", found_at: "2026-12-24T10:00:00Z", channel: "kuhni", channel_title: "Кухни", site: null };
     it.each([
-      ["анонсы идут", {}, "Подключено", "Кухни (@kuhni)", false],
-      ["анонсы выключены", { autopost: false }, "Анонсы выключены", "Кухни (@kuhni)", false],
+      ["анонсы идут", {}, "Включено", "Кухни (@kuhni)", false],
+      ["анонсы выключены", { autopost: false }, "На паузе", "Кухни (@kuhni)", false],
       ["бот потерял право", { status: "needs_action", reason: "no_post_right" }, "Нужно действие", "Кухни (@kuhni)", true],
       ["канал нашли, ждем ответа", { status: "none", channel: null, channel_title: null, pending: found }, "Нужно действие", "Нашли канал, ответьте, ваш ли он", true],
       ["отключен с причиной", { status: "none", channel: null, channel_title: null, reason: "bot_removed" }, "Не подключено", "Анонсы статей, по желанию", true],
@@ -776,7 +775,7 @@ describe("«Подключения» глазами сотрудника (Issue 
       for (const who of ["client", mine.platform_role] as const) {
         await show({ ...mine, platform_role: who }, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getTelegramAccess: tgState(over) });
         const line = card("telegram");
-        await waitFor(() => expect(line.querySelector(".badge")!.textContent).toBe(badge));
+        await waitFor(() => expect(line.querySelector(":scope > .badge, :scope > .cx-switch")!.textContent).toBe(badge));
         expect(line.querySelector(".cx-note")!.textContent).toBe(note);
         expect(line.querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(!(opened && who === "client"));
         if (who !== "client") expect(within(line).getByRole("button", { name: "Telegram-канал: открыть" }).textContent).toBe(badge === "Не подключено" ? "Подключить" : "Открыть");
@@ -809,17 +808,30 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(link("vk")).toBeNull();
     });
 
-    it("Пауза публикаций ставится прямо здесь, строка называет ее", async () => {
-      const state = { site: null, paused: null, limits: { site_per_day: 1, channel_per_day: 1 }, channels: [] };
-      const pausePublishing = vi.fn().mockResolvedValue({ ...state, paused: { at: "2026-12-28T10:00:00Z", reason: "ремонт", by: "client" } });
-      await show(mine, "/connect#pause", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getPublishing: vi.fn().mockResolvedValue(state), pausePublishing });
-      const line = card("pause"), badge = () => line.querySelector(".badge")!.textContent;
-      await userEvent.click(await within(line).findByRole("button", { name: "Поставить на паузу" }));
-      expect(line.querySelector(":scope > .badge")!.textContent).toBe("Выключена");
-      await userEvent.type(within(line).getByLabelText("Причина (обязательно)"), "ремонт");
-      await userEvent.click(within(line).getByRole("button", { name: "Поставить на паузу" }));
-      await waitFor(() => expect(badge()).toBe("На паузе"));
-      expect(pausePublishing).toHaveBeenCalledWith("ремонт");
+    it.each([
+      ["telegram", "Telegram-канал: анонсы"],
+      ["vk", "Сообщество ВКонтакте: анонсы"],
+    ] as const)("%s: анонсы ставят на паузу и включают прямо в строке, не открывая ее", async (id, name) => {
+      const tg = { status: "active", reason: null, bot: "echo_ai_bot", add_url: "https://t.me/x", channel: "kuhni", channel_title: "Кухни", checked_at: null, autopost: true, autopost_version: "v1", consent_version: "", problem: null, pending: null };
+      const vk = { status: "active", reason: null, group: "Кухни", group_url: null, checked_at: null, autopost: true, available: true, consent_version: "", problem: null };
+      const setTelegramAutopost = vi.fn(async (autopost: boolean) => ({ ...tg, autopost })), setVkAutopost = vi.fn(async (autopost: boolean) => ({ ...vk, autopost }));
+      await show(mine, "/connect", {
+        ...days, siteSummary: vi.fn(async () => row("ok", "run")), getTelegramAccess: vi.fn().mockResolvedValue(tg), getVkAccess: vi.fn().mockResolvedValue(vk), setTelegramAutopost, setVkAutopost,
+        getDzenAccess: vi.fn().mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: "kuhni" }),
+      });
+      const line = card(id), save = id === "vk" ? setVkAutopost : setTelegramAutopost;
+      const toggle = await within(line).findByRole("switch", { name });
+      expect([toggle.getAttribute("aria-checked"), toggle.textContent]).toEqual(["true", "Включено"]);
+      await userEvent.click(toggle);
+      await waitFor(() => expect(within(line).getByRole("switch").textContent).toBe("На паузе"));
+      expect(save.mock.calls[0][0]).toBe(false);
+      expect(line.querySelector<HTMLElement>(`#b-${id}`)!.hidden).toBe(true);
+      // Дзен берет посты из Telegram: своего выключателя у него нет, пауза видна и там
+      expect(within(card("dzen")).queryByRole("switch")).toBeNull();
+      expect(card("dzen").querySelector(".badge")!.textContent).toBe(id === "telegram" ? "На паузе" : "Адрес указан");
+      await userEvent.click(within(line).getByRole("switch"));
+      await waitFor(() => expect(within(line).getByRole("switch").textContent).toBe("Включено"));
+      expect(save.mock.calls[1][0]).toBe(true);
     });
 
     it("Дзен: адрес канала сохраняется, строка ведет на канал и не говорит «Подключено»", async () => {
@@ -845,7 +857,7 @@ describe("«Подключения» глазами сотрудника (Issue 
       const vk = (over: object) => vi.fn().mockResolvedValue({ status: "active", reason: null, group: "Кухни", group_url: null, checked_at: null, autopost: true, available: true, consent_version: "", problem: null, ...over });
       const client = { ...mine, platform_role: "client" as const };
       await show(client, "/connect", { ...days, getVkAccess: vk({ autopost: false }) });
-      await waitFor(() => expect(card("vk").querySelector(".badge")!.textContent).toBe("Анонсы выключены"));
+      await waitFor(() => expect(within(card("vk")).getByRole("switch").textContent).toBe("На паузе"));
       expect(card("vk").querySelector<HTMLElement>("#b-vk")!.hidden).toBe(true);
       cleanup();
       await show(client, "/connect", { ...days, getVkAccess: vk({ status: "needs_action", reason: "token_invalid" }) });
@@ -882,7 +894,7 @@ describe("«Подключения» глазами сотрудника (Issue 
     it("группа для отчета стоит рядом с каналом: подключается здесь же, числа недели не повторяются", async () => {
       const siteReport = groups(), connectReportGroup = vi.fn(async () => ({ id: "k1", link: "https://t.me/echo_ai_bot?startgroup=k", expires_at: "2026-12-24T13:00:00Z" }));
       await show(mine, "/connect#report-group", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport, connectReportGroup, reportGroupState: vi.fn(async () => ({ state: "waiting", chat: null })) });
-      expect([...document.querySelectorAll("[data-service]")].map((e) => e.getAttribute("data-service")).slice(-5)).toEqual(["telegram", "report-group", "vk", "dzen", "pause"]);
+      expect([...document.querySelectorAll("[data-service]")].map((e) => e.getAttribute("data-service")).slice(-4)).toEqual(["telegram", "report-group", "vk", "dzen"]);
       const line = card("report-group");
       await waitFor(() => expect(within(line).getByText("Не подключено")).toBeTruthy());
       expect(within(line).getByText("Отчеты клиенту за неделю и месяц, по желанию")).toBeTruthy();
@@ -936,7 +948,7 @@ describe("«Подключения» глазами сотрудника (Issue 
 
     it("клиент-владелец подключает группу строкой рядом с каналом, ссылка на канал раскрывает строку", async () => {
       await show({ ...mine, platform_role: "client" }, "/connect#report-group", { ...days, siteReport: groups(chat({})) });
-      expect([...card("telegram").parentElement!.children].map((e) => e.getAttribute("data-service"))).toEqual(["telegram", "report-group", "vk", "dzen", "pause"]);
+      expect([...card("telegram").parentElement!.children].map((e) => e.getAttribute("data-service"))).toEqual(["telegram", "report-group", "vk", "dzen"]);
       expect(card("telegram").querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(true);
       const box = card("report-group").querySelector<HTMLElement>("#b-report-group:not([hidden])")!;
       expect(await within(box).findByText("Группа «Кухни»")).toBeTruthy();

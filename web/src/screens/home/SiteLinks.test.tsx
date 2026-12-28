@@ -59,7 +59,7 @@ describe("куда выходят статьи на обзоре сайта", ()
   it("видно, чего не хватает и что анонсы в канал выключены", async () => {
     show(vi.fn().mockResolvedValue([link("metrika", "off"), link("telegram", "on", { name: "Новости", autopost: false }), link("vk", "on", { name: "Окна", url: "https://vk.com/club7", autopost: true }), link("notify", "off", { optional: true })]));
     const row = (await screen.findByText("Telegram-канал")).closest("li")!;
-    expect(row.textContent).toBe("!Telegram-каналНовостиАнонсы выключеныОткрыть");
+    expect(row.textContent).toBe("!Telegram-каналНовостиНа паузеОткрыть");
     expect(row.querySelector("a")).toBeNull(); // у закрытого канала адреса для всех нет
     expect(screen.getByRole("link", { name: /Окна/ })).toBeTruthy(); // подключенное сообщество клиент видит
     expect(screen.queryByText("Все подключено")).toBeNull();

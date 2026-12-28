@@ -9,6 +9,8 @@ export interface ChannelState {
   url?: string | null;
   /** Подключен, но анонсы новых статей выключены. */
   muted?: boolean;
+  /** Выключатель анонсов этого канала для строки. Нет: подключать нечего или менять может только владелец. */
+  pause?: { busy: boolean; set: (enabled: boolean) => void };
   /** Нашли канал и ждем ответа «Это ваш?». */
   asks?: boolean;
   /** Внутри есть что прочесть: причина сбоя, ошибка загрузки или вопрос. Клиенту такая строка открывается сама. */
@@ -16,12 +18,16 @@ export interface ChannelState {
 }
 
 export function useChannelState(tell: ((s: ChannelState) => void) | undefined, status: string | null, loading: boolean, hidden: boolean, name: string | null,
-  more: { reason?: string | null; muted?: boolean; asks?: boolean; url?: string | null } = {}): void {
+  more: { reason?: string | null; muted?: boolean; asks?: boolean; url?: string | null; busy?: boolean; set?: (enabled: boolean) => void } = {}): void {
   const fn = useRef(tell);
   fn.current = tell;
   const st: ChannelState["status"] = status === "active" || status === "needs_action" ? status : status !== null ? "none" : loading ? "loading" : "failed";
   const muted = st === "active" && Boolean(more.muted), asks = Boolean(more.asks);
   const url = more.url ?? null;
   const alert = st === "needs_action" || st === "failed" || asks || Boolean(more.reason && more.reason !== "client");
-  useEffect(() => fn.current?.({ status: st, hidden, name, url, muted, asks, alert }), [st, hidden, name, url, muted, asks, alert]);
+  const set = useRef(more.set);
+  set.current = more.set;
+  const can = st === "active" && Boolean(more.set), busy = Boolean(more.busy);
+  useEffect(() => fn.current?.({ status: st, hidden, name, url, muted, asks, alert, ...(can ? { pause: { busy, set: (on: boolean) => set.current?.(on) } } : {}) }),
+    [st, hidden, name, url, muted, asks, alert, can, busy]);
 }

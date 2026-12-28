@@ -120,9 +120,10 @@ def test_assignment_requires_verified_mfa_and_ownership(boss, db, gw):
 
 def test_existing_and_new_admin_get_only_safe_view_and_revoke_live(boss, db, gw):
     pid = project(boss, "Рабочий", "work.example")
-    existing = login(gw, "3003", "olga")
     client = login(gw, "4004", "petr")
+    existing = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(existing)  # выдача роли закрыла прежний сеанс
     close_sections(boss, db, "olga")
     invited = boss.post("/api/admin/admins", json={"login": "anna", "sections": []}, headers=H)
     assert invited.status_code == 201
@@ -160,6 +161,7 @@ def test_independent_membership_survives_reassignment_and_cookie_fallback(boss, 
     admin = login(gw, "3003", "olga")
     own = admin.get("/api/me").json()["client"]["id"]
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(admin)  # выдача роли закрыла прежний сеанс
     close_sections(boss, db, "olga")
     db.add(Membership(user_id=user_id(db, "olga"), client_id=uuid.UUID(pid), role="member"))
     db.commit()
@@ -188,6 +190,7 @@ def test_unavailable_project_revokes_existing_view(boss, db, gw, state):
     pid = project(boss, "Рабочий", "work.example")
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(admin)  # выдача роли закрыла прежний сеанс
     close_sections(boss, db, "olga")
     enroll(boss)
     assert assign(boss, pid).status_code == 200
@@ -213,6 +216,7 @@ def test_admin_revocation_is_checked_on_each_request(boss, db, gw, change):
     pid = project(boss, "Рабочий", "work.example")
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(admin)  # выдача роли закрыла прежний сеанс
     enroll(boss)
     assert assign(boss, pid).status_code == 200
     assert viewer(admin, pid).status_code == 200
@@ -249,6 +253,7 @@ def test_view_counts_only_published_site_articles_of_shared_project(boss, db, gw
     other = project(boss, "Другой", "other.example")
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(admin)  # выдача роли закрыла прежний сеанс
     db.expire_all()
     shared = db.get(Client, uuid.UUID(pid))
     foreign = db.get(Client, uuid.UUID(other))
@@ -264,6 +269,7 @@ def test_admin_with_totp_needs_verified_session_for_team_view(boss, db, gw):
     pid = project(boss, "Рабочий", "work.example")
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(admin)  # выдача роли закрыла прежний сеанс
     enroll(boss)
     assert assign(boss, pid).status_code == 200
     enroll(admin)
@@ -279,6 +285,7 @@ def test_assignment_stops_when_assigning_owner_loses_authority(boss, db, gw, cha
     pid = project(boss, "Рабочий", "work.example")
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(admin)  # выдача роли закрыла прежний сеанс
     close_sections(boss, db, "olga")
     enroll(boss)
     assert assign(boss, pid).status_code == 200
@@ -317,6 +324,7 @@ def test_revoked_and_reinvited_admin_gets_only_current_assignment(boss, db, gw):
     replacement = project(boss, "Замена", "replacement.example")
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(admin)  # выдача роли закрыла прежний сеанс
     uid = user_id(db, "olga")
     assert boss.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H).status_code == 200
     enroll(boss)
@@ -330,6 +338,7 @@ def test_revoked_and_reinvited_admin_gets_only_current_assignment(boss, db, gw):
     assert viewer(client, pid).status_code == 404
     assert viewer(client, replacement).status_code == 404
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(client)  # выдача роли закрыла прежний сеанс
     close_sections(boss, db, "olga")
     assert viewer(client, pid).status_code == 404
     assert viewer(client, replacement).status_code == 200
@@ -340,9 +349,10 @@ def test_team_articles_are_scoped_read_only_and_revoked_live(boss, db, gw):
 
     pid = project(boss, "Рабочий", "work.example")
     other = project(boss, "Другой", "other.example")
-    admin = login(gw, "3003", "olga")
     client = login(gw, "4004", "petr")
+    admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(admin)  # выдача роли закрыла прежний сеанс
     close_sections(boss, db, "olga")
     shared = db.get(Client, uuid.UUID(pid))
     foreign = db.get(Client, uuid.UUID(other))
@@ -392,6 +402,7 @@ def test_team_metrics_use_only_current_counter_and_complete_days(boss, db, gw):
     other = project(boss, "Другой", "other.example")
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(admin)  # выдача роли закрыла прежний сеанс
     site = db.scalar(select(Site).where(Site.client_id == uuid.UUID(pid)))
     site.metrika_counter_id = 123
     today = now().astimezone(timezone(timedelta(hours=3))).date()
@@ -426,6 +437,7 @@ def test_team_metrics_use_only_current_counter_and_complete_days(boss, db, gw):
 def staff(boss, gw):
     admin = login(gw, "3003", "olga")
     assert boss.post("/api/admin/admins", json={"login": "olga"}, headers=H).status_code == 200
+    sign_in(admin)  # выдача роли закрыла прежний сеанс
     return admin
 
 

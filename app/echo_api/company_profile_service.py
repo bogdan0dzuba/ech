@@ -486,12 +486,11 @@ def view(db: Session, client_id, *, admin: bool = False) -> dict:
     row, data, answers, version = _virtual(db, client_id, site)
     brief_now = cd.base_of(_brief_data(db, client_id))
     rendered = cd.render(data, answers)
-    finished = status in ("done", "partial", "unavailable", "failed", "skipped")
     fields = []
     for field in cd.PROFILE_FIELDS:
         items = [cd.public_item(i) for i in data.get("fields", {}).get(field, []) if cd.visible(i)]
         fields.append({"id": field, "required": field in cd.REQUIRED, "collapsed": field in cd.COLLAPSED,
-                       "items": items, "empty_text": cd.NOT_FOUND if finished and not items else None})
+                       "items": items, "empty_text": None if items else cd.EMPTY.get(status, cd.NOT_FILLED)})
     pending = db.scalar(select(func.count()).select_from(CompanyProfileChange).where(
         CompanyProfileChange.client_id == client_id, CompanyProfileChange.status == "pending")) or 0
     unconfirmed = any(cd.visible(i) and i.get("status") != cd.CONFIRMED

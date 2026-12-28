@@ -12,6 +12,7 @@ const SYSTEM_TITLE: Record<string, string> = {
   perplexity: "Perplexity",
   gemini: "Gemini",
   deepseek: "DeepSeek",
+  gigachat: "ГигаЧат",
 };
 
 export function systemTitle(s: Pick<AiSystemRow, "system" | "kind">): string {

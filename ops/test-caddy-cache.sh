@@ -25,7 +25,7 @@ work = sys.argv[1]
 web = os.path.join(work, "web")
 os.makedirs(os.path.join(web, "assets"))
 POLICY = "default-src 'self'; script-src 'self' 'sha256-aaa='"
-HEADER = "Content-Security-Policy-Report-Only"
+HEADER = "Content-Security-Policy"
 files = {"csp.txt": POLICY, "index.html": "<!doctype html><title>cabinet</title>", "version.txt": "a" * 40 + "\n",
          "assets/index-abc123.js": "console.log(1)"}
 for name, body in files.items():
@@ -89,8 +89,8 @@ try:
         r = c.getresponse()
         body = r.read().decode()
         c.close()
-        # второго заголовка политики быть не должно: действующая рядом с отчетом включилась бы молча
-        policies[path] = r.getheader(HEADER) if r.getheader("Content-Security-Policy") is None else "лишняя действующая политика"
+        # политика одна и действует: режим отчета ничего не запрещает
+        policies[path] = r.getheader(HEADER) if r.getheader(HEADER + "-Report-Only") is None else "режим отчета"
         return r.status, r.getheader("Cache-Control"), body, r.getheader("Content-Type") or ""
 
     def case(name, path, want_cc, want_body, want_status=200, want_type=""):

@@ -28,12 +28,6 @@ export function launchMode(steps: SetupStep[], pending: boolean): "card" | "line
   return open.length > 0 ? "card" : "line";
 }
 
-/** «Запуск: выполнено N из M»: все шаги, которые сервер предлагает (недоступные не считаются). */
-export function launchProgress(steps: SetupStep[]): { done: number; total: number } {
-  const shown = steps.filter((s) => s.state !== "not_offered");
-  return { done: shown.filter((s) => s.state === "done").length, total: shown.length };
-}
-
 /** Адрес сайта без схемы для подзаголовка: «ventprom.example». */
 export function siteHost(url: string | null | undefined): string | null {
   if (!url) return null;

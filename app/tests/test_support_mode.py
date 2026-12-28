@@ -78,6 +78,7 @@ def test_closed_clients_section_cannot_start(web, db, gw, monkeypatch):
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     admin.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H)
     assert olga.post("/api/support/start", json=go(cid), headers=H).json() == {"error": "section_closed"}
@@ -149,6 +150,7 @@ def test_taking_clients_section_stops_support_at_once(web, db, gw, monkeypatch):
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     own = olga.get("/api/me").json()["client"]["id"]
     assert olga.post("/api/support/start", json=go(cid), headers=H).status_code == 200
@@ -231,6 +233,7 @@ def test_disabling_admin_closes_support_session(web, db, gw, monkeypatch):
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     admin.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     olga.post("/api/support/start", json={"client_id": cid, "reason": "r"}, headers=H)
     assert admin.post(f"/api/admin/admins/{uid}/disable", headers=H).status_code == 200

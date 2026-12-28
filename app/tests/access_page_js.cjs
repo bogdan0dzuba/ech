@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 
 function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStorage = false, noClipboard = false, search = ''} = {}) {
-  const calls = [], visits = [], replaced = [], copied = [], timers = [], heard = {}, limits = new Map();
+  const calls = [], visits = [], replaced = [], copied = [], timers = [], heard = {}, limits = new Map(), slow = {run: null};
   let limitId = 0; // ограничение ожидания ответа: отдельно от опроса
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.hidden = true; }
@@ -45,8 +45,8 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
   };
   const window = {addEventListener: (name, run) => { heard[name] = run; }};
   vm.runInNewContext(source, {document, sessionStorage, location, history, navigator, window, fetch, URL, URLSearchParams, AbortController,
-    setTimeout: (run, ms) => { if (ms < 15000) return timers.push(run); limits.set(++limitId, [run, ms]); return 'limit' + limitId; },
-    clearTimeout: id => { if (String(id).startsWith('limit')) limits.delete(Number(id.slice(5))); else timers[id - 1] = null; }});
+    setTimeout: (run, ms) => { if (ms < 15000) return timers.push(run); if (ms === 30000) { slow.run = run; return 'slow'; } limits.set(++limitId, [run, ms]); return 'limit' + limitId; },
+    clearTimeout: id => { if (id === 'slow') slow.run = null; else if (String(id).startsWith('limit')) limits.delete(Number(id.slice(5))); else timers[id - 1] = null; }});
   const card = index => elements.cards.children[index];
   return {
     storage, calls, visits, replaced, copied, elements, card, document,
@@ -56,6 +56,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     limits: () => [...limits.values()].map(([, ms]) => ms),
     expire: () => [...limits.values()].forEach(([run]) => run()),
     tick: async () => { const run = timers.filter(Boolean).at(-1); timers.length = 0; if (run) await run(); return Boolean(run); },
+    idle: async () => { const run = slow.run; slow.run = null; if (run) await run(); return Boolean(run); }, // редкий опрос после «Готово»
     text: index => card(index).children.map(c => c.textContent).join(' | '),
     press: (index, label) => card(index).children.find(c => c.tag === 'button' && c.textContent === label).onclick()
   };
@@ -69,6 +70,7 @@ const rights = page => {
   assert.equal(box.children[0].textContent, 'Какие права попросит Яндекс');
   return box.children[1].children.map(c => c.textContent).join(' ');
 };
+const DONE = 'Готово. Страницу можно закрыть, дальше все сделаем мы. Если понадобится еще шаг, вам напишет тот, кто прислал ссылку.';
 const CREATE = 'Подключить и добавить сайт в Вебмастер', READ = 'Только чтение, ничего не добавлять';
 
 (async () => {
@@ -440,6 +442,37 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await button(last(dns), 'Скопировать задание с записью').onclick();
   assert.match(dns.copied[1], /blog\.example\.org[^]*Тип: CNAME\nИмя: blog \(полное blog\.example\.org\)\nЗначение: x\.b\.echo-ai\.tech$/);
   assert.equal(await dns.tick(), true);  // запись увидели без кнопки: открытая страница обновится сама
+  // Issue #1778, п. 9: адрес для статей завели уже после «Готово». Открытая страница находит шаг сама и говорит о нем
+  const dnsLater = {wordpress:null, code:null, dns:{status:'pending', host:'blog.example.org', checked:false,
+    records:[{type:'CNAME', name:'blog.example.org', short:'blog', value:'x.b.echo-ai.tech'}]}};
+  const after = setup('#secret', {replies: [both, both, {...both, site:dnsLater}, {...both, site:{...dnsLater, dns:{...dnsLater.dns, checked:true}}}, both]});
+  await settle();
+  assert.equal(after.elements.done.textContent, DONE);
+  assert.equal(await after.tick(), false); // частого опроса нет
+  assert.equal(await after.idle(), true);
+  assert.equal(after.elements.done.textContent, DONE); // ничего не изменилось: экран прежний
+  assert.equal(await after.idle(), true);
+  assert.equal(last(after).children[0].textContent, 'Адрес для статей');
+  assert.match(after.elements.notice.textContent, /^Появился еще один шаг/);
+  assert.equal(await after.idle(), false); // дальше обычный опрос записи
+  assert.equal(await after.tick(), true);
+  assert.match(after.elements.notice.textContent, /^Появился еще один шаг/); // запись еще не нашли: шаг на месте
+  assert.equal(await after.tick(), true);
+  assert.equal(after.elements.done.textContent, DONE);
+  assert.equal(after.elements.notice.textContent, ''); // шаг сделан: прежние слова не висят
+  const quiet = setup('#secret', {replies: Array(40).fill(both)});
+  await settle();
+  let rounds = 0;
+  while (await quiet.idle()) rounds += 1;
+  assert.equal(rounds, 20); // забытая вкладка сервер вечно не опрашивает
+  const dropped = setup('#secret', {replies: [both, {error:'gone', code:410}, both]});
+  await settle();
+  assert.equal(await dropped.idle(), true);
+  assert.match(dropped.elements.notice.textContent, /больше не действует/);
+  assert.equal(await dropped.idle(), false); // погашенную ссылку больше не спрашиваем
+  const todo = setup('#secret', {replies: [{...both, yandex:step('pending')}]});
+  await settle();
+  assert.equal(await todo.idle(), false); // «Готово» еще не было
   // раунд 13, пункт 23: две записи называем двумя
   const two = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:{status:'pending', host:'blog.example.org', checked:false,
     records:[{type:'A', name:'blog.example.org', short:'blog', value:'192.0.2.1'},
@@ -1097,8 +1130,8 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     'откройте эту же ссылку, карточка «Сайт на GitHub».';
   assert.equal(passHub.elements.done.textContent, 'То, что вы подключили, получено. ' + NO_HUB);
   const said = async state => { const page = setup('#secret', {replies: [state]}); await settle(); return page.elements.done.textContent; };
-  assert.equal(await said(hub('skipped', {main:false})), 'Готово. Страницу можно закрыть, дальше все сделаем мы.');
-  assert.equal(await said(hub('connected')), 'Готово. Страницу можно закрыть, дальше все сделаем мы.');
+  assert.equal(await said(hub('skipped', {main:false})), DONE);
+  assert.equal(await said(hub('connected')), DONE);
   const bothOff = await said({...hub('skipped'), yandex:step('skipped')});
   assert.match(bothOff, /^То, что вы подключили, получено\. Без Яндекса.*Без доступа к GitHub/);
   const staffSite = why => ({...hub('skipped'), site:{wordpress:null, dns:null, google:null, code:{status:'staff', why}}});

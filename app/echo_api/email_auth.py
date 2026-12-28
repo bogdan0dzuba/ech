@@ -11,6 +11,9 @@
   rate_limited до выхода старых попыток из окна; первая попытка каждого кода идет без потолка (свежий код человека
   работает), так что бюджет подбора не больше 20 + 30 = 50 в сутки (шанс 5 из 100 000). Новый код не гасит
   прежние: чужой запрос не должен ломать код человека;
+- общий потолок подбора на службу: после 100 неверных попыток за сутки по кодам, ушедшим письмом, у каждого кода
+  остается одна попытка (та же первая), пока старые не выйдут из окна. Вход при этом не закрывается никому: свежий код
+  с первого раза работает. Подбор по многим адресам сразу: не больше 100 + 300 = 400 попыток в сутки вместо 1500;
 - браузер, где уже был вход по этому адресу (cookie доверия, HMAC адреса), не упирается в потолки адреса и службы:
   злоумышленник с нескольких IP не отключает человеку вход по почте; лимиты пары и IP для него те же;
 - ответ на запрос кода не зависит от того, есть ли аккаунт с этим адресом (решает вызывающий код, а письмо уходит
@@ -39,6 +42,7 @@ KEEP_ROWS = timedelta(days=1)
 PAIR_LIMITS = ((timedelta(minutes=15), 3), (timedelta(days=1), 10))
 EMAIL_DAY_LIMIT = (timedelta(days=1), 30)
 EMAIL_FAILS_PER_DAY = 20
+SERVICE_FAILS_PER_DAY = 100
 IP_LIMITS = ((timedelta(hours=1), 20), (timedelta(days=1), 60))
 SERVICE_DAY_LIMIT = (timedelta(days=1), 300)
 CODE_DIGITS = 6
@@ -148,21 +152,22 @@ def trust_issued(email: str, token: str | None) -> int | None:
     return int(issued)
 
 
-def _fails_wait(db: Session, email: str, current) -> int | None:
-    """Потолок неверных попыток на адрес за сутки по всем кодам входа и привязки (удачная попытка гасит код и в счет
-    не идет). None: потолок не достигнут; иначе секунды, когда старые неверные попытки выйдут из окна суток."""
+def _fails_wait(db: Session, where, limit: int, current) -> int | None:
+    """Потолок неверных попыток за сутки по кодам входа и привязки, подходящим под where (адрес или вся служба).
+    Удачная попытка гасит код и в счет не идет. None: потолок не достигнут; иначе секунды, когда старые неверные
+    попытки выйдут из окна суток."""
     rows = db.execute(
         select(EmailChallenge.created_at, EmailChallenge.attempts, EmailChallenge.used_at)
-        .where(EmailChallenge.email == email, EmailChallenge.created_at > current - timedelta(days=1))
+        .where(where, EmailChallenge.attempts > 0, EmailChallenge.created_at > current - timedelta(days=1))
         .order_by(EmailChallenge.created_at)
     ).all()
     fails = [(at, n - (1 if used is not None else 0)) for at, n, used in rows]
     total = sum(n for _, n in fails)
-    if total < EMAIL_FAILS_PER_DAY:
+    if total < limit:
         return None
     for at, n in fails:  # от старых к новым: когда выйдет из окна столько, что останется меньше потолка
         total -= n
-        if total < EMAIL_FAILS_PER_DAY:
+        if total < limit:
             return int((at + timedelta(days=1) - current).total_seconds()) + 1
     return 86400
 
@@ -239,6 +244,12 @@ def start(db: Session, purpose: str, email: str, ip: str | None, consent_version
     return Started(flow, code)
 
 
+def _service_spent(db: Session, current) -> bool:
+    """Общий предел неверных кодов за сутки выбран. Коды без письма (адрес без допуска) в счет не идут: войти по ним
+    нельзя, а чужими адресами предел выбрали бы за всех."""
+    return _fails_wait(db, EmailChallenge.mailed.is_(True), SERVICE_FAILS_PER_DAY, current) is not None
+
+
 def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trust: str | None = None,
            hold=None) -> EmailChallenge:
     """Проверить код. Возвращает погашенную строку (used_at задан и записан) или бросает CodeError либо RateLimited
@@ -262,11 +273,18 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
         # перечитывается под блокировкой адреса: параллельные «первые» попытки идут по очереди
         db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "email_challenge:" + row.email})
         spent = db.scalar(select(EmailChallenge.attempts).where(EmailChallenge.id == row.id))
-        wait = _fails_wait(db, row.email, current) if spent else None
-        if wait is not None:
-            db.commit()
-            log.warning("Потолок неверных кодов на адрес за сутки: адрес %s", ip_hash(row.email).hex()[:8])
-            raise RateLimited(wait)
+        if spent:
+            wait = _fails_wait(db, EmailChallenge.email == row.email, EMAIL_FAILS_PER_DAY, current)
+            if wait is not None:
+                db.commit()
+                log.warning("Потолок неверных кодов на адрес за сутки: адрес %s", ip_hash(row.email).hex()[:8])
+                raise RateLimited(wait)
+            # после блокировки адреса, как в start: порядок блокировок один
+            db.execute(text("SELECT pg_advisory_xact_lock(hashtext('email_challenge_service'))"))
+            if _service_spent(db, current):
+                db.commit()
+                log.error("Общий потолок неверных кодов службы за сутки (возможен подбор): у кода одна попытка")
+                raise CodeError("code_expired")
     attempts = db.scalar(
         update(EmailChallenge)
         .where(
@@ -290,6 +308,9 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
     )
     if not ok:
         left = MAX_ATTEMPTS - attempts
+        # общий предел выбран: вторая попытка не проверяется, поэтому и не обещаем ее
+        if left > 0 and not trusted(row.email, trust) and _service_spent(db, current):
+            left = 0
         raise CodeError("bad_code" if left > 0 else "code_expired", left)
     if hold is not None and hold(row.email):
         db.execute(update(EmailChallenge).where(EmailChallenge.id == row.id)

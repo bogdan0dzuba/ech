@@ -26,6 +26,7 @@ function normIndex(v) {
   throw new Error('SITE_INDEX: нужно 0 (закрыть сайт от поиска), 1 или пусто');
 }
 
+const ECHO_MAIL = 'info@echo-ai.tech';
 const ECHO_METRIKA_ID = '114964106';
 function normMetrika(v) {
   const t = (v || '').trim();
@@ -45,9 +46,9 @@ export const SITE = {
   // (виден в коде любой страницы), секрета в нем нет. Переменная METRIKA_ID при сборке заменяет номер;
   // METRIKA_ID=off отключает счетчик. Пустая переменная репозитория (она приходит в сборку пустой строкой) номер не меняет.
   metrikaId: normMetrika(env.METRIKA_ID),
-  // Контакты. Почта по умолчанию та же, что в опубликованной оферте и политике.
+  // Контакты. Почта по умолчанию та же, что в опубликованной оферте и политике: ящик на своем домене, личную не ставить.
   contact: {
-    email: env.CONTACT_EMAIL || 'bogdan.info.dzuba@gmail.com',
+    email: env.CONTACT_EMAIL || ECHO_MAIL,
     telegram: normTelegram(env.CONTACT_TELEGRAM || ''), // https://t.me/имя или @имя
   },
   // Бесплатный аудит по адресу сайта (форма на главной). AUDIT_API заменяет адрес сервера проверки, пустая ничего не меняет.
@@ -65,7 +66,7 @@ export const SITE = {
   legal: {
     name: 'ИП Дзюба Богдан Александрович',
     operator: 'индивидуальный предприниматель Дзюба Богдан Александрович, ИНН 780457701365, ОГРНИП 325784700177463',
-    email: 'bogdan.info.dzuba@gmail.com',
+    email: ECHO_MAIL,
   },
   updated: '2026-12-24',
   caseDate: '04.12.2026',

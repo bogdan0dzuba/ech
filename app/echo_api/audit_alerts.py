@@ -57,6 +57,9 @@ def _personal(label: str) -> bool:
             return True
         if any(word.startswith(n) and _SURNAME_AFTER_NAME.fullmatch(word[len(n):]) for n in _NAMES):
             return True  # ivanfomin
+        if any(word.endswith(n) and (_SURNAME.fullmatch(word[:-len(n)]) or _SURNAME_AFTER_NAME.fullmatch(word[:-len(n)]))
+               for n in _NAMES):
+            return True  # petrovivan
     return False
 
 

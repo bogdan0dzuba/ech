@@ -124,6 +124,7 @@ def test_finished_check_does_not_touch_a_neighbour(pub, db, told):  # noqa: F811
 
 @pytest.mark.parametrize("host,shown", [
     ("ivan-petrov.ru", "iv***.ru"), ("ivanpetrov.ru", "iv***.ru"), ("petrova.com", "pe***.com"), ("ivanfomin.ru", "iv***.ru"),
+    ("petrovivan.ru", "pe***.ru"), ("fominivan.ru", "fo***.ru"), ("divan.ru", "divan.ru"),
     ("dr-olga.ru", "dr***.ru"), ("a-kovalenko.ru", "a-***.ru"), ("79990000001.ru", "79***.ru"), ("8-999-000-01.ru", "8-***.ru"),
     ("ivan-petrov.tilda.ws", "iv***.tilda.ws"), ("blog.sidorov.com.ru", "blog.si***.com.ru"),
     ("иван-щукин.рф", "ив***.рф"), ("пример.рф", "пример.рф"), ("filtromir.ru", "filtromir.ru"), ("okna-24.ru", "okna-24.ru"),

@@ -368,6 +368,7 @@ function SiteChecks({ site, today }: { site: SiteFunnel; today: string }) {
       <h2 id="site-checks-h">Диагностика на сайте <span className="faint">за {site.days} дней</span></h2>
       {site.checked === 0 ? <p className="muted">Сайты пока не проверяли.</p> : (
         <dl className="site-funnel">
+          <div><dt>Запустили проверку</dt><dd>{site.runs}</dd></div>
           <div><dt>Проверили сайтов</dt><dd>{site.checked}</dd></div>
           <div><dt>Увидели отчет</dt><dd>{site.shown}</dd></div>
           <div><dt>Оставили контакт</dt><dd>{site.leads}</dd></div>

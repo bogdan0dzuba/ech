@@ -55,7 +55,7 @@
 .sale-acts { gap: 0; margin-left: -13px; }
 .sale-acts > span { margin-left: 13px; }
 
-.site-funnel { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 24px; max-width: 520px; margin: 0; }
+.site-funnel { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px 24px; max-width: 680px; margin: 0; }
 .site-funnel > div { display: grid; align-content: start; }
 .site-funnel dt { font-size: 13px; color: var(--muted); }
 .site-funnel dd { order: -1; margin: 0; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }

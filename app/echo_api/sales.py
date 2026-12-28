@@ -196,6 +196,7 @@ def _summary(event: SalesEvent) -> dict:
 
 def site_funnel(db: Session) -> dict:
     """Путь с открытой формы сайта за SITE_DAYS дней, по сайтам, а не по проверкам: один человек проверяет сайт не раз.
+    runs: сколько раз проверку запустили, каждое принятое нажатие кнопки это своя строка отчета.
     without: кто контакт не оставил и отчет в кабинет не забрал, новые сверху."""
     lead = func.bool_or(AuditReport.contact_kind.is_not(None))
     shown = func.bool_or((AuditReport.status == "done") & (AuditReport.site_status != "unavailable"))
@@ -204,14 +205,15 @@ def site_funnel(db: Session) -> dict:
     # внесенную вручную узнаем и по журналу: удаление клиента стирает с отчета все поля заявки
     added = select(PlatformAuditLog.object_id).where(PlatformAuditLog.action == "audit_lead.add",
                                                      PlatformAuditLog.created_at > since)
-    found = db.execute(select(AuditReport.host, shown, lead, claimed, at).where(
+    found = db.execute(select(AuditReport.host, shown, lead, claimed, at, func.count()).where(
         AuditReport.staff_at.is_(None), func.coalesce(AuditReport.consent_version, "") != audit_leads.MANUAL,
         AuditReport.created_at > since, AuditReport.status.in_(("done", "failed")),
         cast(AuditReport.id, String).not_in(added),
     ).group_by(AuditReport.host).order_by(at.desc())).all()
     quiet = [{"domain": display_domain(host), "at": when.isoformat(), "shown": bool(ok)}
-             for host, ok, left, taken, when in found if not left and not taken]
-    return {"days": SITE_DAYS, "checked": len(found), "shown": sum(bool(ok) for _, ok, *_ in found),
+             for host, ok, left, taken, when, _ in found if not left and not taken]
+    return {"days": SITE_DAYS, "runs": sum(n for *_, n in found), "checked": len(found),
+            "shown": sum(bool(ok) for _, ok, *_ in found),
             "leads": sum(left for _, _, left, *_ in found), "without": quiet[:SITE_LIST]}
 
 

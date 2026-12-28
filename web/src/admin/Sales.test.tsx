@@ -159,16 +159,16 @@ describe("«Продажи»: список и доска", () => {
   });
 
   it("воронка с сайта: числа и сайты без контакта; пустая говорит об этом", async () => {
-    const site = { days: 28, checked: 9, shown: 8, leads: 3, without: [
+    const site = { days: 28, runs: 14, checked: 9, shown: 8, leads: 3, without: [
       { domain: "tihij.ru", at: "2026-12-12T09:00:00+03:00", shown: true }, { domain: "zakryt.ru", at: "2026-12-11T09:00:00+03:00", shown: false }] };
     open({ getSales: vi.fn().mockResolvedValue(index([lead("a")], { site })) });
     const box = (await screen.findByText(/Диагностика на сайте/)).closest("section")!;
     expect([...box.querySelectorAll("dt, dd")].map((e) => e.textContent)).toEqual(
-      ["Проверили сайтов", "9", "Увидели отчет", "8", "Оставили контакт", "3"]);
+      ["Запустили проверку", "14", "Проверили сайтов", "9", "Увидели отчет", "8", "Оставили контакт", "3"]);
     expect([...box.querySelectorAll("li")].map((e) => e.textContent)).toEqual(["tihij.ruСегодня", "zakryt.ruВчера, отчета не увидели"]);
   });
   it("с сайта никто не проверял: вместо нулей слова", async () => {
-    open({ getSales: vi.fn().mockResolvedValue(index([], { site: { days: 28, checked: 0, shown: 0, leads: 0, without: [] } })) });
+    open({ getSales: vi.fn().mockResolvedValue(index([], { site: { days: 28, runs: 0, checked: 0, shown: 0, leads: 0, without: [] } })) });
     expect(await screen.findByText("Сайты пока не проверяли.")).toBeTruthy();
     expect(screen.queryByText("Увидели отчет")).toBeNull();
   });

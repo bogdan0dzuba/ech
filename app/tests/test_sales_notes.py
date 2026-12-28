@@ -396,7 +396,7 @@ def test_site_funnel_counts_sites_not_checks(boss, db):
         contact_kind=None, contact_enc=None, consent_version=None, lead_at=None, lead_status=None))
     db.commit()
     site = boss.get(URL).json()["site"]
-    assert [site[k] for k in ("days", "checked", "shown", "leads")] == [28, 5, 4, 1]
+    assert [site[k] for k in ("days", "runs", "checked", "shown", "leads")] == [28, 7, 5, 4, 1]
     assert [(s["domain"], s["shown"]) for s in site["without"]] == [
         ("quiet.ru", True), ("пример.рф", True), ("closed.ru", False)]
     for i in range(sales.SITE_LIST):

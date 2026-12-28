@@ -27,6 +27,8 @@ export type SaleSource = "call" | "telegram" | "referral" | "event" | "other";
 /** Путь с открытой формы сайта: сколько сайтов проверили, сколько увидели отчет, сколько оставили контакт. */
 export interface SiteFunnel {
   days: number;
+  /** Сколько раз нажали «Проверить сайт»; один сайт проверяют и несколько раз. */
+  runs: number;
   checked: number;
   shown: number;
   leads: number;

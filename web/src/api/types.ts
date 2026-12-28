@@ -257,6 +257,8 @@ export interface SiteReportChat {
   monthly: boolean;
   /** Номер темы группы, куда бот пишет; null: общий чат. Названий тем Telegram ботам не дает. */
   thread_id?: number | null;
+  /** Ссылка на группу для ее участников; null или нет поля: у группы нет адреса. */
+  url?: string | null;
   state: "active" | "paused" | "blocked" | "stopped";
   /** Отправка отчета этой недели: pending, sending, sent, unknown; cancelled, failed, skipped можно повторить. null: не отправляли. */
   sent: string | null;

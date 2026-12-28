@@ -60,6 +60,15 @@ def _lines(text: str) -> list[str]:
     return [line for line in text.split("\n") if line != FOOTER]
 
 
+def group_url(chat: NotifyChat) -> str | None:
+    """Ссылка на группу отчетов (или ее тему): открывается только у участников группы. Такой адрес есть у супергрупп,
+    у обычной группы Telegram его нет."""
+    number = str(chat.tg_chat_id)
+    if chat.chat_type != "supergroup" or not number.startswith("-100"):
+        return None
+    return "https://t.me/c/%s/%d" % (number[4:], chat.tg_thread_id or 1)
+
+
 def view(db: Session, client_id, owner: bool) -> dict:
     """Отчет строками и чаты сайта с состоянием отправки. Чаты видит только владелец проекта, как в «Уведомлениях»."""
     found = latest(db, client_id)
@@ -84,6 +93,7 @@ def view(db: Session, client_id, owner: bool) -> dict:
                            .order_by(NotifyChat.linked_at, NotifyChat.id)):
         out["chats"].append({
             "id": str(chat.id), "type": chat.chat_type, "title": chat.title, "thread_id": chat.tg_thread_id,
+            "url": group_url(chat),
             "weekly": link.REPORT_KIND in (chat.kinds or []), "monthly": link.MONTH_KIND in (chat.kinds or []),
             "state": "paused" if chat.status == "active" and chat.paused_at is not None else chat.status,
             "sent": sent.get(chat.id)})

@@ -17,7 +17,6 @@ import { Banner, PageHead, type Tone, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
 import AccessInvite from "./AccessInvite";
-import { BriefPartIfMoved } from "./BriefPart";
 import { GoogleSiteCard } from "./GoogleSiteCard";
 import { SiteSetupCard } from "./SiteSetupCard";
 import { setupMatters } from "../setupLead";
@@ -286,8 +285,6 @@ export function Connections() {
         <ul className="list cx-list">{channelRows}</ul>
       </section>
     ),
-    // каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5)
-    <BriefPartIfMoved key="channels" section="channels" />,
   ];
   const list = (
     <section key="list" className="card stack" aria-labelledby="c-summary">
@@ -391,7 +388,7 @@ function ChannelRow({ id, title, note = "Анонсы статей, по жел�
         {warn ? BANG : state.status === "active" ? CHECK : null}
       </span>
       <h3 className="cx-name">{title}</h3>
-      <p className="cx-note">{state.asks ? "Нашли канал, ответьте, ваш ли он" : state.name ?? note}</p>
+      <p className="cx-note">{state.asks ? "Нашли канал, ответьте, ваш ли он" : state.name && state.url ? <a href={state.url} target="_blank" rel="noopener noreferrer">{state.name}</a> : state.name ?? note}</p>
       <span className={`badge ${badge.tone ?? ""} st-${badge.state}`}>{badge.label}</span>
       <span className="cx-act">
         <button className="cx-link" aria-expanded={open} aria-controls={`b-${id}`} aria-label={`${title}: ${open ? "свернуть" : "открыть"}`} onClick={() => setOpen((x) => !x)}>

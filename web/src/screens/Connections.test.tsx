@@ -788,6 +788,21 @@ describe("«Подключения» глазами сотрудника (Issue 
       }
     });
 
+    it("название подключенного канала в свернутой строке ведет на канал, без открытого адреса это просто текст", async () => {
+      const vk = (group_url: string | null) => vi.fn().mockResolvedValue({ status: "active", reason: null, group: "Кухни", group_url, checked_at: null, autopost: true, available: true, consent_version: "", problem: null });
+      const link = (id: string) => card(id).querySelector<HTMLAnchorElement>(".cx-note a");
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getTelegramAccess: tgState({}), getVkAccess: vk("https://vk.ru/club1") });
+      await waitFor(() => expect(link("telegram")?.getAttribute("href")).toBe("https://t.me/kuhni"));
+      expect(link("vk")?.getAttribute("href")).toBe("https://vk.ru/club1");
+      expect(link("vk")?.getAttribute("rel")).toContain("noopener");
+      cleanup();
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getTelegramAccess: tgState({ channel: null }), getVkAccess: vk(null) });
+      await waitFor(() => expect(card("telegram").querySelector(".cx-note")!.textContent).toBe("Кухни"));
+      await waitFor(() => expect(card("vk").querySelector(".cx-note")!.textContent).toBe("Кухни"));
+      expect(link("telegram")).toBeNull();
+      expect(link("vk")).toBeNull();
+    });
+
     it("ВКонтакте: выключенные анонсы и потерянный доступ видны в строке", async () => {
       const vk = (over: object) => vi.fn().mockResolvedValue({ status: "active", reason: null, group: "Кухни", group_url: null, checked_at: null, autopost: true, available: true, consent_version: "", problem: null, ...over });
       const client = { ...mine, platform_role: "client" as const };
@@ -841,6 +856,12 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect((await within(line).findByRole("link", { name: "Добавить бота в группу" })).getAttribute("href")).toContain("startgroup=k");
       expect(connectReportGroup).toHaveBeenCalledWith(mine.client.id);
       expect(siteReport).toHaveBeenCalledWith(mine.client.id);
+    });
+
+    it("название группы ведет в группу, если у нее есть адрес", async () => {
+      const url = "https://t.me/c/1234567890/1";
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport: groups(chat({ type: "supergroup", url })) });
+      await waitFor(() => expect(card("report-group").querySelector(".cx-note a")?.getAttribute("href")).toBe(url));
     });
 
     it.each([

@@ -123,7 +123,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
   const expected = report?.waiting === "waiting" ? report.expected : null;
   const chats = report?.chats.filter((c) => !groupsOnly || c.type === "group" || c.type === "supergroup") ?? [];
   const group = chats.find(live) ?? chats.find(receives) ?? (groupsOnly ? chats[0] : undefined);
-  useChannelState(onState, report && (!group || !receives(group) ? "none" : group.state === "active" || group.state === "paused" ? "active" : "needs_action"), !error, !owner, group ? `${group.title ?? "Группа без названия"}${!receives(group) ? ", отчеты выключены" : group.state === "paused" ? ", на паузе" : ""}` : null);
+  useChannelState(onState, report && (!group || !receives(group) ? "none" : group.state === "active" || group.state === "paused" ? "active" : "needs_action"), !error, !owner, group ? `${group.title ?? "Группа без названия"}${!receives(group) ? ", отчеты выключены" : group.state === "paused" ? ", на паузе" : ""}` : null, { url: group?.url });
   // Адрес сайта могли сменить после этой недели: числа в отчете тогда о прежнем адресе
   const line = report?.lines.find((l) => l.startsWith("Сайт: "));
   const site = line ? readable(line.slice("Сайт: ".length)) : readable(host);

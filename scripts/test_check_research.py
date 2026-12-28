@@ -133,6 +133,12 @@ class ForAuthors(Base):
             self.assertEqual(self.topics({"reason": plain}), ([], 1), plain)
         self.assertEqual(self.topics({"query": TITLE}, {"asset": TITLE, "reason": MARK}), ([(1, "query"), (2, "asset")], 0))
 
+    def test_foreign_title_after_the_source_of_value_is_seen(self):
+        self.put(BODY)
+        for start in ("Общая тема: ", "Данные компании: «замер занимает два рабочих дня и одну поездку мастера на объект»; "):
+            self.assertEqual(self.topics({"asset": start + TITLE, "reason": MARK}), ([(1, "asset")], 0), start)
+            self.assertEqual(self.topics({"asset": start + "таблица сроков", "reason": MARK}), ([], 0), start)
+
     def test_popular_query_may_match_a_title(self):
         self.put(BODY)
         topic = {"query": TITLE, "asset": "", "reason": ""}
@@ -197,7 +203,7 @@ class ForAuthors(Base):
         self.put({**BODY, "date": now.isoformat(), "materials": [{**MATERIAL, "date": now.isoformat()}]}, f"research/{month}.json")
         import hashlib
         body = {"source": "model", "generator": "", "brief_sha": hashlib.sha256((self.dir / "brief-public.md").read_bytes()).hexdigest(),
-                "topics": [{"cluster": "Ремонт", "query": "Счет за ремонт котла", "intent": "покупка", "asset": "таблица строк счета",
+                "topics": [{"cluster": "Ремонт", "query": "Счет за ремонт котла", "intent": "покупка", "asset": "Общая тема: таблица строк счета",
                             "reason": MARK.replace("2027-01", month)}]}
 
         def run(b):

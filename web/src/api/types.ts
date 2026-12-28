@@ -4538,7 +4538,7 @@ export interface Api {
   createAuditProposal(leadId: string, content: AuditProposalContent, expectedLeadAt: string): Promise<AuditProposal>;
   approveAuditProposal(leadId: string, proposalId: string): Promise<AuditProposal>;
   listLeadAttribution(): Promise<LeadAttribution>;
-  assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: string }): Promise<{ id: string }>;
+  assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: "confirmed" | "correction" | "same_day" | "withdrawn" }): Promise<{ id: string }>;
   /** GET /api/publish-connection: единый статус подключения публикации (читают все участники клиента). */
   getPublishConnection(): Promise<PublishConnection>;
   /** POST /api/publish-connection/check (только владелец): живая проверка сохраненного доступа и свежий статус. */
@@ -5099,7 +5099,7 @@ export interface Api {
   handoffProject(id: string, input: ProjectHandoffRequest): Promise<{ id: string; owner_id: string }>;
   getDomainMove(id: string): Promise<{ available: boolean; pending: DomainMoveTarget | null; source_display_url?: string }>;
   prepareDomainMove(id: string, input: DomainMoveRequest): Promise<DomainMoveTarget>;
-  activateDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
+  activateDomainMove(id: string, input: Omit<DomainMoveAction, "cancel_reason">): Promise<DomainMoveTarget>;
   cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   getClientOverview(clientId: string): Promise<AdminClientCard>;
   /** Что отправить клиенту: текст целиком и группы, куда может писать бот. */

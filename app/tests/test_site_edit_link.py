@@ -46,11 +46,11 @@ class LinkSite(OldSite):
 
     def __call__(self, request):
         path, q = request.url.path, dict(request.url.params)
-        if q.get("_fields") == "link,title":
+        if q.get("_fields") == "link,title,content.protected":
             self.requests.append(request)
             rows = self.pages if path.endswith("/pages") else [
                 {"link": p["link"], "slug": p["slug"], "title": {"rendered": p["title"]["raw"]}} for p in self.posts if p["status"] == "publish"]
-            return httpx.Response(200, json=[{k: r[k] for k in ("link", "title")} for r in rows if r["slug"] == q["slug"]])
+            return httpx.Response(200, json=[{k: r[k] for k in ("link", "title", "content") if k in r} for r in rows if r["slug"] == q["slug"]])
         if "/echo-ai-connect/v1/link/" not in path:
             return super().__call__(request)
         self.requests.append(request)
@@ -158,6 +158,14 @@ def test_draft_and_doubled_target(w):
     assert refused(offer, w, SITE + "/chernovik/") == "target_not_found"
     w.fake.pages.append({**w.fake.pages[0], "link": "http://client.example/dostavka/"})
     assert refused(offer, w) == "ambiguous_target"
+
+
+def test_page_under_a_password_is_not_a_target(w):
+    """Читатель попал бы на форму пароля (#1590)."""
+    w.fake.pages[0]["content"] = {"protected": True}
+    assert refused(offer, w) == "target_protected"
+    w.fake.pages[0]["content"] = {"protected": False}
+    assert offer(w).status == "proposed"
 
 
 @pytest.mark.parametrize("change,code", [
@@ -341,7 +349,7 @@ def test_foreign_answer_is_not_taken_for_the_plugin(w, answer):
     assert refused(offer, w) == "site_error"
     w.fake.__class__ = type("Late", (LinkSite,), {"__call__": lambda self, r: reply(self, r) if r.method == "POST" else real(self, r)})
     edit = w.act(se.approve, ready)
-    assert (edit.status, edit.error) == (("failed", "write_network") if answer is None else ("unknown", "reply_unconfirmed"))
+    assert (edit.status, edit.error) == (("failed", "write_network") if answer is None else ("unknown", "reply_error"))
 
 
 @pytest.mark.parametrize("answer", [{}, [1], [{"link": 1, "title": {"rendered": "x"}}], [{"link": TARGET, "title": "x"}], None])
@@ -349,7 +357,7 @@ def test_foreign_list_of_pages_is_refused(w, answer):
     real = LinkSite.__call__
 
     def reply(self, r):
-        if r.url.params.get("_fields") != "link,title":
+        if r.url.params.get("_fields") != "link,title,content.protected":
             return real(self, r)
         if answer is None:
             raise httpx.ConnectError("boom")

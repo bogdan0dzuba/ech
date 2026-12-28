@@ -282,7 +282,7 @@ export const siteScenarios = {
     check(new URL(page.url()).pathname === "/admin/clients", "назначение не уводит со списка");
     await noOverflow("тариф назначен");
     await shot("02-assigned");
-    // оплата тут же: платеж со счета, период по цене тарифа, без перехода в «Финансы» (решение __PR__)
+    // оплата тут же: платеж со счета, период по цене тарифа, без перехода в «Финансы» (решение 1727)
     const paid = panel.getByRole("region", { name: "Оплата" });
     await paid.getByRole("button", { name: /^Отметить оплату: ООО «Демо Сад»/ }).click();
     await noOverflow("оплата в окне тарифа");

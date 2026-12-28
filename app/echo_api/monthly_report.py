@@ -17,14 +17,14 @@
 import logging
 import time
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, search_updates, service_hold
+from echo_api import alerts, search_updates, service_hold, topic_research
 from echo_api import connections as conns
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
@@ -37,6 +37,7 @@ from echo_api.models import (
     ServicePackage,
     Site,
     SiteTrafficDay,
+    StrategyTopicSet,
 )
 
 log = logging.getLogger("echo_api.monthly_report")
@@ -50,6 +51,7 @@ SILENT_UNTIL = wr.WAIT_UNTIL  # столько ждем источник, кот
 WAIT_UNTIL = 10
 RARE = wr.RARE  # показы в ответах ИИ Google дольше SILENT_UNTIL отчет не держат
 BACKFILL_MONTHS = 3
+RESEARCH_BACK = timedelta(days=93)  # столько до месяца ищем наборы с тем же разбором: авторам он отдается 62 дня
 RUN_BUILDS = 40
 RUN_DEADLINE = 20  # секунд на запуск из notify run (таймер раз в 5 минут)
 RATE_METRICS = frozenset(wr.MIN_BASE)  # показатели, которые складываются по дням: у них процент по среднему за день
@@ -203,6 +205,18 @@ def _package(ctx: wr.Ctx) -> ServicePackage | None:
     return None
 
 
+def _research(ctx: wr.Ctx) -> dict | None:
+    """Чужие свежие материалы, которые посмотрели перед набором тем этого месяца, и темы из них
+    (docs/TOPIC-RESEARCH.md)."""
+    start, stop = (datetime.combine(d, datetime.min.time(), tzinfo=sh.MSK)
+                   for d in (ctx.week, ctx.end + timedelta(days=1)))
+    rows = ctx.db.execute(select(StrategyTopicSet.imported_at, StrategyTopicSet.topics).where(
+        StrategyTopicSet.client_id == ctx.client_id, StrategyTopicSet.imported_at < stop,
+        StrategyTopicSet.imported_at >= start - RESEARCH_BACK).order_by(StrategyTopicSet.imported_at.desc())).all()
+    return topic_research.summary([r.topics for r in rows if r.imported_at >= start],
+                                  [r.topics for r in rows if r.imported_at < start])
+
+
 def part_materials(ctx: wr.Ctx) -> dict:
     """Вышедшие за месяц материалы на всех площадках (день выхода по Москве), кроме снятых статей, и счет статей на
     сайте с начала работы. Название и адрес на дату сборки."""
@@ -231,7 +245,7 @@ def part_materials(ctx: wr.Ctx) -> dict:
                    "published": sum(1 for d in site_days if d >= pkg.started_on)}
     return {"status": "ok", "body": {
         "items": items, "counts": dict(Counter(i["channel"] for i in items)), "site_total": len(site_days),
-        "date_unknown": sum(1 for r in rows if r.published_at is None), "package": package}}
+        "date_unknown": sum(1 for r in rows if r.published_at is None), "package": package, "research": _research(ctx)}}
 
 
 def _codes(ctx: wr.Ctx, summary: dict, traffic: dict | None = None) -> list[str]:

@@ -587,9 +587,9 @@ def test_wordpress_and_github_finished_after_the_handoff_are_not_saved(boss, db,
     class Slow:
         def check(self, *a):
             assert not dropped
-            return wpc.CheckResult(None) if len(a) == 1 else repo_access.gh.AccessReport(None, base_branch="main")
+            return wpc.CheckResult(None) if len(a) == 2 else repo_access.gh.AccessReport(None, base_branch="main")
 
-        def discard(self, creds):
+        def discard(self, client_id, creds):
             dropped.append(creds.username)
     assert give(boss, db, client).status_code == 200
     with pytest.raises(wpc.ConnectError) as wp:
@@ -620,8 +620,8 @@ def test_github_app_and_issued_password_after_the_handoff_are_not_saved(boss, db
             return lambda *a, **k: report
 
     class WordPress:
-        check = staticmethod(lambda creds: wp_credentials.CheckResult(None))
-        discard = staticmethod(lambda creds: dropped.append(creds.username))
+        check = staticmethod(lambda client_id, creds: wp_credentials.CheckResult(None))
+        discard = staticmethod(lambda client_id, creds: dropped.append(creds.username))
 
         def __getattr__(self, name):
             return lambda *a, **k: None

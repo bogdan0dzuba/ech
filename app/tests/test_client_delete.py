@@ -311,6 +311,34 @@ def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
     assert service_hold.service_hold(db, a) == service_hold.DELETED  # заглушку не обрабатывает ни один процесс
 
 
+def test_apply_deletes_a_person_whose_login_was_closed_before(db, world):
+    """Клиент входил в проект, ему закрыли вход: его аккаунт, почта и приглашение уходят вместе с проектом (#1689)."""
+    gone, busy = (AppUser(email="%s@example.com" % x, display_name=x) for x in ("gone", "busy"))
+    db.add_all([gone, busy])
+    db.flush()
+    db.add(Membership(user_id=busy.id, client_id=world["b"], role="member"))
+    for u in (gone, busy):
+        db.add_all([AuditLog(client_id=world["a"], actor_user_id=u.id, actor_role="client", action="client.joined"),
+                    AccessGrant(kind="client_invite", identity="email:" + u.email, label=u.email, used_by=u.id,
+                                used_at=AT, expires_at=AT, invited_client_id=world["a"])])
+    foreign = [AppUser(email="%s@example.com" % x, display_name=x) for x in ("left-b", "came-b")]
+    db.add_all(foreign)  # у соседа тоже закрыли вход: одного помнит журнал, другого приглашение
+    db.flush()
+    db.add_all([AuditLog(client_id=world["b"], actor_user_id=foreign[0].id, actor_role="client",
+                         action="client.joined"),
+                AccessGrant(kind="client_invite", identity="email:x@example.com", label="x", used_by=foreign[1].id,
+                            used_at=AT, expires_at=AT, invited_client_id=world["b"])])
+    db.commit()
+    ids, theirs = (gone.id, busy.id), [u.id for u in foreign]
+    out = run_apply(db, world)
+    db.expire_all()
+    assert (db.get(AppUser, ids[0]), db.get(AppUser, ids[1]) is not None) == (None, True)
+    assert out["residual"] == {} and out["tables"]["app_user"] == 2
+    assert all(db.get(AppUser, x) is not None for x in theirs)
+    assert db.scalars(select(AccessGrant.label).where(AccessGrant.kind == "client_invite")).all() == ["x"]
+    assert cd.verify(db, world["ref"])["ok"] is True
+
+
 def test_apply_deletes_company_profile_rows_and_keeps_neighbor(db, world):
     """«О компании» (решение 935): запуски, факты, черновик, предложения и журнал подтверждений уходят с клиентом."""
     from echo_api.models import (
@@ -846,8 +874,14 @@ def test_downgrade_refuses_after_partial_revoke(db, world):
         db.rollback()
 
 
-def test_apply_locks_people_before_the_client(db, world):
+@pytest.mark.parametrize("left", [False, True])
+def test_apply_locks_people_before_the_client(db, world, left):
     """#1433: кабинет берет человека, потом клиента. Удаление в обратном порядке ждало бы его, а он удаление."""
+    if left:  # вход ему уже закрыли, помнит только журнал
+        db.execute(text("DELETE FROM membership WHERE user_id = :u"), {"u": world["owner"]})
+        db.add(AuditLog(client_id=world["a"], actor_user_id=world["owner"], actor_role="client",
+                        action="client.joined"))
+        db.commit()
     cd.revoke(db, world["ref"], gw=gw(), at=AT - timedelta(minutes=6))
     cd.dry_run(db, world["ref"], at=AT - timedelta(minutes=5))
     bind = db.get_bind()

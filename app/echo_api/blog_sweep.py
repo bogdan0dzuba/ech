@@ -29,7 +29,7 @@ SWEEP_INTERVAL = 60
 SWEEP_FIRST = 120
 ASKED = "blog_record_added"
 ASK_PAUSE = timedelta(minutes=30)  # чаще отсчет не начинаем: частые нажатия не копят записей и проверок
-STARTS = ("blog_created", "blog_host_changed", "blog_enabled", ASKED)
+STARTS = (*blog.RECORD_ISSUED, ASKED)
 
 
 def asked(db: Session, client_id, user_id) -> None:

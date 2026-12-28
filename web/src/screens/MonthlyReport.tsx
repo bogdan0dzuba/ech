@@ -70,6 +70,14 @@ export default function MonthlyReportPage() {
   );
 }
 
+const SHOWN_TOPICS = 5;
+/** Что посмотрели перед выбором тем (docs/TOPIC-RESEARCH.md). */
+function researchText({ materials, topics }: { materials: number; topics: string[] }): string {
+  const rest = topics.length - SHOWN_TOPICS;
+  return `Перед выбором тем посмотрели ${plural(materials, "свежий материал", "свежих материала", "свежих материалов")} о ваших услугах в Дзене, Telegram и на VC.ru. ` +
+    `В список тем добавили: ${topics.slice(0, SHOWN_TOPICS).map((t) => `«${t}»`).join(", ")}${rest > 0 ? ` и еще ${rest}` : ""}.`;
+}
+
 function Materials({ r }: { r: MonthlyReport }) {
   const rows = materialRows(r.materials.items);
   const { package: pkg, site_total: total, date_unknown: unknown } = r.materials;
@@ -99,6 +107,7 @@ function Materials({ r }: { r: MonthlyReport }) {
         {pkg ? ` По пакету с ${fmtDate(pkg.started_on)} вышло ${pkg.published} из ${pkg.articles}, срок до ${fmtDate(pkg.ends_on)}.` : ""}
         {unknown ? ` Еще у ${plural(unknown, "материала", "материалов", "материалов")} дата выхода неизвестна, в список месяца они не попали.` : ""}
       </p>
+      {r.materials.research && <p className="small muted" data-role="research" style={{ overflowWrap: "anywhere" }}>{researchText(r.materials.research)}</p>}
     </Section>
   );
 }

@@ -112,7 +112,7 @@ def delete_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
     remote = False
     if creds is not None:
         try:
-            remote = checker.revoke(creds, uuid)
+            remote = checker.revoke(cur.client.id, creds, uuid)
         except Exception:  # noqa: BLE001 - у нас доступ уже стерт; сбой отзыва на сайте значит «отзовите сами»
             remote = False
     return {"remote_revoked": remote}
@@ -164,7 +164,7 @@ def begin(db: Session, settings: Settings, checker: wpc.Checker, client_id, url:
     if not attempt:
         raise BeginError("rate_limited", 429)
     try:
-        found, problem = checker.find_authorize(url, plugin=plugin_only)
+        found, problem = checker.find_authorize(client_id, url, plugin=plugin_only)
     except wpc.Busy:
         raise BeginError("busy", 503) from None
     if problem is not None:
@@ -251,17 +251,18 @@ def _finish(request: Request, db: Session, settings: Settings, checker: wpc.Chec
     return result
 
 
-def _discard(checker: wpc.Checker, url: str, login: str, password: str) -> None:
+def _discard(checker: wpc.Checker, client_id, url: str, login: str, password: str) -> None:
     """Пароль выдан сайтом, но не сохранен: отозвать его на сайте по проверенному адресу
     (best effort, исход не меняет)."""
     try:
-        checker.discard(WordPressCredentials(url, login, password))
+        checker.discard(client_id, WordPressCredentials(url, login, password))
     except Exception:  # noqa: BLE001 - без сообщения и цепочки: в них запрос с паролем
         pass
 
 
-def drop_issued(request: Request, url: str, checker: wpc.Checker) -> None:
-    """Возврат принят, а сохранять доступ уже некуда: отозвать выданный пароль, если он от того же WordPress."""
+def drop_issued(request: Request, url: str, checker: wpc.Checker, whose) -> None:
+    """Возврат принят, а сохранять доступ уже некуда: отозвать выданный пароль, если он от того же WordPress.
+    whose: чье место занять (Places), клиента у закрытой ссылки уже не узнать."""
     query = request.query_params
     try:
         login = wpc.normalize_username(query.get("user_login") or "")
@@ -269,7 +270,7 @@ def drop_issued(request: Request, url: str, checker: wpc.Checker) -> None:
     except wpc.InputError:
         return
     if wa.same_install(query.get("site_url"), url):
-        _discard(checker, url, login, password)
+        _discard(checker, whose, url, login, password)
 
 
 def _same_host_target(site_url: str, url: str) -> str | None:
@@ -300,7 +301,7 @@ def outcome(db, request, client_id, user_id, url, checker, attempt: int, link_va
         # (другой подкаталог); на чужом хосте не отзываем и пароль туда не отправляем
         target = _same_host_target(site_url, url)
         if target is not None:
-            _discard(checker, target, username, password)
+            _discard(checker, client_id, target, username, password)
         return "host_mismatch"
     try:
         site = wpc.site_of(db, client_id)
@@ -313,10 +314,10 @@ def outcome(db, request, client_id, user_id, url, checker, attempt: int, link_va
     except wpc.InputError:
         result = "site_changed"
     except Exception:
-        _discard(checker, url, username, password)
+        _discard(checker, client_id, url, username, password)
         raise
     if result is not None:
-        _discard(checker, url, username, password)
+        _discard(checker, client_id, url, username, password)
         return result
     try:
         wpc.connect(db, checker, client_id, user_id, url, username, password, limit=False, issued=True,

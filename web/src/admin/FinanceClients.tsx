@@ -49,14 +49,16 @@ const PAYS: FinanceStatus[] = ["overdue", "awaiting_payment", "expiring", "paid"
 /** Статусы, при которых долг в строке читается иначе: клиент остановлен. */
 const STOPPED: ClientStatus[] = ["suspended", "closed", "deleted"];
 
-function Row({ c, version, onChanged, onSaved }: { c: FinClient; version: number; onChanged: () => void; onSaved: () => void }) {
+interface Refresh { version: number; onChanged: (c: FinClient) => void; onSaved: () => void; onPaid: (c: FinClient) => void }
+
+function Row({ c, version, onChanged, onSaved, onPaid }: { c: FinClient } & Refresh) {
   const [open, setOpen] = useState(false);
   const host = hostOf(c);
   const to = `/admin/finance/payments/${encodeURIComponent(c.id)}`;
   const pay = payBadge(c);
   const status = c.commerce?.finance_status;
   // тариф мог смениться при любом способе закрыть окно, поэтому строка перечитывается всегда
-  const close = () => { setOpen(false); onChanged(); };
+  const close = () => { setOpen(false); onChanged(c); };
   return <>
     <tr>
       <td className="card-title" data-label="Клиент">
@@ -82,16 +84,16 @@ function Row({ c, version, onChanged, onSaved }: { c: FinClient; version: number
           : <Link className="btn sm ghost" to={to} aria-label={`История оплат ${host ?? c.name}`}>История</Link>}
       </td>
     </tr>
-    {open && <tr className="fin-panel"><td className="wide" colSpan={4} data-label="Тариф клиента"><ServicePackagePanel clientId={c.id} name={host ?? c.name} paymentsVersion={version} onChanged={onSaved} onClose={close} /></td></tr>}
+    {open && <tr className="fin-panel"><td className="wide" colSpan={4} data-label="Тариф клиента"><ServicePackagePanel clientId={c.id} name={host ?? c.name} paymentsVersion={version} onChanged={onSaved} onPaid={() => onPaid(c)} onClose={close} /></td></tr>}
   </>;
 }
 
-function Table({ items, label, version, onChanged, onSaved }: { items: FinClient[]; label: string; version: number; onChanged: () => void; onSaved: () => void }) {
+function Table({ items, label, ...refresh }: { items: FinClient[]; label: string } & Refresh) {
   return (
     <div className="table-wrap cards-sm">
       <table className="t t-cards" aria-label={label}>
         <thead><tr><th>Клиент</th><th>Тариф</th><th>Оплата</th><th><span className="sr-only">Действие</span></th></tr></thead>
-        <tbody>{items.map((c) => <Row key={c.id} c={c} version={version} onChanged={onChanged} onSaved={onSaved} />)}</tbody>
+        <tbody>{items.map((c) => <Row key={c.id} c={c} {...refresh} />)}</tbody>
       </table>
     </div>
   );
@@ -134,37 +136,47 @@ function ClientList({ version, onTariff }: { version: number; onTariff: () => vo
   const api = useApi();
   const [page, setPage] = useState(0);
   const q = useAsync(() => api.listPaymentClients(page * PAGE).then((data) => ({ page, data })), [api, page, version]);
-  const changed = () => { q.reload(); onTariff(); };
-  // пока строка перечитывается после смены тарифа, список остается на месте вместе с открытыми окнами тарифа
+  /** Оплату отметили в окне под строкой: строка перечитана, но место в списке прежнее, пока окно не закрыли. */
+  const held = useRef(new Map<string, number>());
+  const place = (c: FinClient) => held.current.get(c.id) ?? rank(c);
+  const reread = () => { q.reload(); onTariff(); };
+  const turn = (to: number) => { held.current.clear(); setPage(to); };
+  const refresh: Refresh = {
+    version,
+    onChanged: (c) => { held.current.delete(c.id); reread(); },
+    onSaved: onTariff,
+    onPaid: (c) => { held.current.set(c.id, place(c)); reread(); },
+  };
+  // пока строка перечитывается или не перечиталась, список остается на месте вместе с открытыми окнами тарифа
   const kept = useRef<{ page: number; data: FinClientList } | null>(null);
   if (q.status === "ready") kept.current = q.data;
-  const d = q.status !== "error" && kept.current?.page === page ? kept.current.data : null;
-  if (q.status !== "error" && !d) return <LoadingBlock rows={4} label="Загружаем клиентов" />;
+  const d = kept.current?.page === page ? kept.current.data : null;
   if (q.status === "error") {
     if (isAdminOnly(q.error)) return <AdminOnlyNotice />;
     if (isSectionClosed(q.error)) return <SectionClosedNotice />;
-    return <ErrorState title="Не удалось загрузить оплаты" hint={paymentErrorText(q.error)} onRetry={q.retry} />;
+    if (!d) return <ErrorState title="Не удалось загрузить оплаты" hint={paymentErrorText(q.error)} onRetry={q.retry} />;
   }
-  if (!d) return null;
-  const sorted = [...d.items].sort((a, b) => rank(a) - rank(b));
+  if (!d) return <LoadingBlock rows={4} label="Загружаем клиентов" />;
+  const sorted = [...d.items].sort((a, b) => place(a) - place(b));
   const clients = sorted.filter((c) => !c.test && !c.internal);
   const own = sorted.filter((c) => c.test || c.internal);
   return (
     <div className="stack-lg">
+      {q.status === "error" && <ErrorState title="Не удалось обновить оплаты" hint={`Список может быть старым. ${paymentErrorText(q.error)}`} onRetry={q.retry} />}
       <Totals d={d} />
-      {clients.length > 0 ? <Table items={clients} label="Клиенты" version={version} onChanged={changed} onSaved={onTariff} />
+      {clients.length > 0 ? <Table items={clients} label="Клиенты" {...refresh} />
         : <EmptyState title={page > 0 ? "На этой странице клиентов нет" : "Клиентов пока нет"} />}
       {own.length > 0 && (
         <details className="fin-own">
           <summary>Наши и тестовые сайты: {own.length}</summary>
-          <Table items={own} label="Наши и тестовые сайты" version={version} onChanged={changed} onSaved={onTariff} />
+          <Table items={own} label="Наши и тестовые сайты" {...refresh} />
         </details>
       )}
       {(d.total > PAGE || page > 0) && (
         <div className="row">
           <span className="small muted">Всего клиентов: {d.total}. Должники сверху на каждой странице.</span>
-          <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>Назад</button>
-          <button className="btn" disabled={(page + 1) * PAGE >= d.total} onClick={() => setPage(page + 1)}>Дальше</button>
+          <button className="btn" disabled={page === 0} onClick={() => turn(page - 1)}>Назад</button>
+          <button className="btn" disabled={(page + 1) * PAGE >= d.total} onClick={() => turn(page + 1)}>Дальше</button>
         </div>
       )}
     </div>

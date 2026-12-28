@@ -93,6 +93,7 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
       <summary style={{ flexWrap: "wrap", gap: 8, padding: "8px 0" }}>{head}<span className="small muted" style={{ marginLeft: "auto" }}>{open ? "Свернуть" : "Посмотреть"}</span></summary>
       <div className="stack">
         <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{postText({ body: a.body, channel: a.channel })}</p>
+        {a.cover && <p className="small muted">Слова на картинке поста: «{a.cover}»</p>}
         {a.waits_channel && <p>Канал не принимает посты. <Link to={`/connect#${a.channel === "tg" ? "telegram" : a.channel}`}>Проверить подключение</Link></p>}
         {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
         {error && <Banner kind="crit">{error}</Banner>}

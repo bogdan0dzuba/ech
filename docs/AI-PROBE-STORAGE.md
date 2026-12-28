@@ -25,7 +25,7 @@ Issue #658 (хранение) и #659 (разбор ответов), часть 
 | `ai_probe_run` | один замер на `(client, panel, system, planned_for)` | `kind` (`search` с поиском или `model` знания модели), маршрут, модель, регион запрошенный и примененный, `status` (`planned`, `running`, `done`, `limit`, `failed`), **`mode`: `fake` или `live`** |
 | `ai_probe_answer` | `(run_id, question_key)` | текст, источники, признаки `brand_mentioned`, `domain_mentioned`, `domain_linked`, `site_linked`, ссылки, конкуренты, порядок; `status` `ok`, `partial`, `no_answer`, `limit` |
 | `ai_probe_spend` | `(run_id, question_key, attempt)` | строка на каждую попытку, исход `reserved`, `answered`, `not_sent`, `sent_no_answer`, `day` по Москве для лимитов |
-| `ai_probe_spend_past` | `(day, system, mode)` | расходы удаленных клиентов в копейках, без клиента (миграция 0158); входит только в общую сумму `spent_kop` |
+| `ai_probe_spend_past` | `(day, system, mode)` | расходы удаленных клиентов в копейках, без клиента (миграция 0165); входит только в общую сумму `spent_kop` |
 
 Ограничения базы, которые нельзя обойти кодом: у `ok` признаки обязательны, у `no_answer` и `limit` их нет (пустой ответ не превращается в «не упомянут»); `text_purged_at` бывает только при пустом тексте; `answered` требует факт суммы, `not_sent` и `reserved` его не имеют.
 

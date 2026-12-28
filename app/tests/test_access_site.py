@@ -801,6 +801,22 @@ def test_blog_record_when_tilda_is_connected(web, owner, phone, db, dns, place, 
     assert record()["past"] is not waits
 
 
+def test_link_page_is_told_when_the_record_is_missing_for_two_days(web, owner, phone, db, dns):  # noqa: F811
+    """Issue #499: подсказку «что проверить» страница клиента показывает по флагу сервера."""
+    engine(db, owner, "tilda")
+    token = issue(web, owner, WP_HOST)
+    assert web.put("/api/blog", json={"host": "blog"}, headers=owner).status_code == 200
+    dns.a = []
+    phone.post("/access-link/site/check", headers=H, json={"token": token})
+
+    def record():
+        return seen(phone, token)["site"]["dns"]
+
+    assert record()["checked"] is True and record()["overdue"] is False
+    change(db, text("UPDATE audit_log SET created_at = created_at - interval '49 hours'"))
+    assert record()["overdue"] is True
+
+
 @pytest.mark.parametrize("days", [0, 3, 6])
 def test_added_record_is_checked_again_without_the_page(web, owner, phone, db, dns, days):  # noqa: F811
     """Раунд 8, п. 5: страница обещает проверить сама, значит проверки идут и тогда, когда первые двое суток прошли."""

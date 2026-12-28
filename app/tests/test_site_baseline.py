@@ -412,7 +412,7 @@ def test_database_refuses_changes_to_sealed_baseline_and_items(db):
 
 
 def test_database_gives_the_baseline_only_to_the_deletion_of_that_client(db):
-    """Миграция 0158 (Issue #627): прямое удаление проходит только у транзакции, которая назвала этого клиента."""
+    """Миграция 0165 (Issue #627): прямое удаление проходит только у транзакции, которая назвала этого клиента."""
     cid, u = sealed(db)
     ours = {"c": cid, "v": str(cid)}
     named = "SELECT set_config('echo.client_delete', :v, true)"

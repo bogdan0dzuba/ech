@@ -527,6 +527,10 @@ describe("Клиенты: добавить клиента", () => {
     expect((await screen.findByRole("link", { name: "Открыть карточку" })).getAttribute("href")).toBe("/admin/clients/b");
     await type("Компания (необязательно)", "Другое поле");
     expect(screen.getByText(/уже есть, второй раз добавлять не нужно/)).toBeTruthy();
+    await type("Адрес сайта", "old.exampl"); // исправили букву и вернули: спрашиваем заново
+    expect(screen.queryByText(/второй раз добавлять не нужно/)).toBeNull();
+    await leave("old.example");
+    expect(await screen.findByText(/второй раз добавлять не нужно/)).toBeTruthy();
     await leave("slow.example");
     expect(screen.queryByText(/второй раз добавлять не нужно/)).toBeNull();
     await leave("new.example");
@@ -542,6 +546,15 @@ describe("Клиенты: добавить клиента", () => {
     send();
     expect(await screen.findByText(/^Телефон: цифры/)).toBeTruthy();
     expect(await screen.findByText(/второй раз добавлять не нужно/)).toBeTruthy();
+  });
+
+  it.each<[string[], RegExp | null]>([[["service_packages"], /нужно\. Тариф назначьте в его карточке\./], [["service_packages", "receipts"], /нужно\. Тариф и оплату отметьте/], [["finance"], /нужно\. Тариф и оплату отметьте/], [[], null], [["receipts"], null]])("сайт уже есть, разделы %s: советуем только то, что человеку открыто", async (sections, advice) => {
+    mount({ listClients, getClientForm: form({}), findClientBySite: vi.fn().mockResolvedValue({ client_id: "b" }), me: vi.fn().mockResolvedValue({ ...seller, admin_sections: ["clients", ...sections] }) }, "/admin/clients?add=1");
+    await type("Адрес сайта", "old.example");
+    fireEvent.blur(box().getByLabelText("Адрес сайта"));
+    const text = (await screen.findByText(/второй раз добавлять не нужно/)).textContent!;
+    if (advice) expect(text).toMatch(advice);
+    else expect(text).not.toMatch(/карточке\./);
   });
 
   it("отказ сервера оставляет введенное: сайт уже есть, нужен вход заново, другой такой же платеж", async () => {

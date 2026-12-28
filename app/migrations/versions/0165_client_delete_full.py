@@ -9,8 +9,8 @@
 Только добавляющая: прежний код новую таблицу не читает, а защита среза для него не меняется. Откат теряет суммы
 расходов удаленных клиентов, поэтому при непустой таблице отказывает.
 
-Revision ID: 0158
-Revises: 0154
+Revision ID: 0165
+Revises: 0162
 Create Date: 2026-12-28
 """
 from typing import Sequence, Union
@@ -18,8 +18,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0158'
-down_revision: Union[str, Sequence[str], None] = '0154'
+revision: str = '0165'
+down_revision: Union[str, Sequence[str], None] = '0162'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -102,7 +102,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     if op.get_bind().execute(sa.text("SELECT EXISTS (SELECT 1 FROM ai_probe_spend_past)")).scalar():
-        raise RuntimeError("0158: в ai_probe_spend_past есть расходы удаленных клиентов, откат их потеряет")
+        raise RuntimeError("0165: в ai_probe_spend_past есть расходы удаленных клиентов, откат их потеряет")
     for guard in (ITEM_GUARD, BASELINE_GUARD):
         op.execute(guard.replace("__DELETE__", CASCADE_ONLY))
     op.drop_table('ai_probe_spend_past')

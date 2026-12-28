@@ -348,24 +348,33 @@ def test_channel_that_needs_action_is_not_asked(db, gw):
     assert stat(db, pid).views_state == "moved"
 
 
-def test_client_row_is_locked_before_the_post(db, gw):
-    """Удаление клиента держит его строку и берет публикации: сбор ждет клиента, а не держит публикацию."""
+@pytest.mark.parametrize("visits", [False, True])
+def test_client_row_is_locked_first(db, gw, visits):
+    """Удаление клиента держит его строку и берет подключение и публикации: сбор ждет клиента и ничего не держит."""
     cid = make_client(db)
     pid = post(db, cid, net="vk", number="5")
+    numbers = {"views": 1, "reactions": 0, "comments": 0, "reposts": 0}
+    if visits:  # строка уже есть, пишутся только переходы
+        collect(cid, gw, vk=lambda _g, _i: {5: numbers})
+        assert stat(db, pid).views_state == "ok"
     db.execute(select(Client.id).where(Client.id == cid).with_for_update())
     with ThreadPoolExecutor(1) as pool:
-        saving = pool.submit(collect, cid, gw, vk=lambda _g, _i: {5: {"views": 1, "reactions": 0, "comments": 0,
-                                                                       "reposts": 0}})
+        saving = pool.submit(collect, cid, gw, Metrika() if visits else None, at=OUT + (9 if visits else 7) * DAY,
+                             vk=lambda _g, _i: {5: numbers})
         for _ in range(100):
             with session_factory()() as s:
                 if s.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'")):
                     break
             time.sleep(0.05)
+        else:
+            raise AssertionError("сбор не ждет клиента")
         db.execute(text("SET LOCAL lock_timeout = '2s'"))
-        db.execute(select(Publication.id).where(Publication.id == pid).with_for_update())
+        for query in (select(Connection.id).where(Connection.client_id == cid),
+                      select(Publication.id).where(Publication.id == pid)):
+            db.execute(query.with_for_update())
         db.commit()
         saving.result(10)
-    assert stat(db, pid).views == 1
+    assert (stat(db, pid).views, stat(db, pid).visits) == (1, 0 if visits else None)
 
 
 def test_no_client_is_always_the_last(db, gw):

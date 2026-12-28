@@ -292,9 +292,9 @@ def _collect_visits(factory, client_id, yandex, subject, posts: list, budget: Bu
 def _save(factory, client_id, publication_id, external_id: str, at: datetime, subject: str | None = None,
           **values) -> None:
     with factory() as db:
+        client_first(db, client_id)  # порядок db_locks: клиент, подключение, публикация; так же идет удаление клиента
         if subject is not None and not reading._still_same(db, client_id, subject):
             return  # Яндекс отключили или сменили счетчик, пока отчет шел
-        client_first(db, client_id)  # удаление клиента берет клиента, потом его публикации; вставка строки ждала бы его
         pub = db.scalar(select(Publication).where(Publication.id == publication_id, Publication.client_id == client_id)
                         .with_for_update())
         if pub is None or pub.status != "published" or pub.external_id != external_id:

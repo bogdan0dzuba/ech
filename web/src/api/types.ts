@@ -2073,6 +2073,17 @@ export interface MailNotify {
   reports_on?: boolean;
 }
 
+export interface AdminAttentionFormat {
+  client_id: string;
+  client_name: string;
+  site_url: string | null;
+  /** Коды причин предложения (repoAccess.formatReasonTexts) или format_unfit: подтвержденный формат не к этому сайту. */
+  reasons: string[];
+  /** Сервер составил формат: его можно взять в форму. */
+  has_format: boolean;
+  since: string;
+}
+
 export interface AdminAttention {
   counts_incomplete?: true;
   exhausted?: { client_id: string; client_name: string; title: string; slug: string }[];
@@ -2080,7 +2091,9 @@ export interface AdminAttention {
   articles: AdminAttentionArticle[];
   /** Файлы блога echo-ai.tech, которые ждут решения (часть 5в). */
   files: AdminBlogFile[];
-  counts: { unknown: number; unknown_needs_human: number; failed: number; awaiting_needs_human: number; revision_requested: number; rejected: number; blog_files: number };
+  /** Формат статей ждет команду (Issue #1020): клиенту сказано «Формат проверяет команда Echo AI». */
+  formats: AdminAttentionFormat[];
+  counts: { unknown: number; unknown_needs_human: number; failed: number; awaiting_needs_human: number; revision_requested: number; rejected: number; blog_files: number; formats: number };
   limit: number;
 }
 
@@ -5097,7 +5110,7 @@ export interface Api {
   getClientWebmasterQueries(clientId: string): Promise<AdminWebmasterQueries>;
   /** GET /api/admin/clients/{id}/repo-access (раздел «Клиенты», решение 131): состояние доступа к репозиторию сайта и подтвержденный формат статьи, без токена. */
   getClientRepoAccess(clientId: string): Promise<AdminRepoAccess>;
-  /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; ничего не сохраняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */
+  /** POST .../repo-access/format/suggest (этап 4а, Issue #754): сервер читает репозиторий ключом клиента и предлагает формат; сохраняет само предложение, формат не меняет. 409 no_access, needs_action; 429 rate_limited; 422 и 503 с кодом. */
   suggestClientRepoFormat(clientId: string): Promise<AdminRepoFormatSuggestion>;
   /** PUT .../repo-access/format: подтвердить формат (с этого момента публикатор берет статьи клиента). repo: по какому репозиторию составлен формат; клиент сменил его: 409 repo_changed. 422 {error: "format", code}. */
   setClientRepoFormat(clientId: string, format: AdminRepoFormat, repo?: string | null): Promise<AdminRepoAccess>;
@@ -5402,6 +5415,8 @@ export interface AdminRepoAccess {
   repo: string | null;
   checked_at: string | null;
   format: AdminRepoFormat | null;
+  /** Сохраненное предложение, в том числе составленное из кабинета клиента (Issue #1020). stale: старше 7 дней. */
+  proposal: (AdminRepoFormatSuggestion & { proposed_at: string | null; stale: boolean }) | null;
 }
 
 export interface AdminRepoFormatSuggestion {

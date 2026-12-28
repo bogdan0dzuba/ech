@@ -243,11 +243,10 @@ export function RepoAccess({ hideWhenNone = false, onChange }: { hideWhenNone?: 
       setConsent(false);
     } catch (err) {
       if (!alive.current) return;
-      setError(repoErrorText(err));
       if (err instanceof ApiRequestError && err.code === "consent_outdated") {
         setConsent(false); // согласие относилось к старому тексту: повторять с этой страницы нельзя, только обновить ее
-        setOutdated(true);
-      }
+        setOutdated(true); // причину говорит плашка с кнопкой «Обновить страницу» на месте формы, вторая не нужна
+      } else setError(repoErrorText(err));
       if (isChanged(err)) fetchState();
     } finally {
       if (alive.current) setBusy(false);

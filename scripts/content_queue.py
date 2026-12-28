@@ -33,21 +33,22 @@ REJECT_DAYS дней уже не удался, важнее статей не с
 `tasks` это задания одного запуска: пока есть `cleanup`, только они (после них очередь считают заново с `--no-cleanup`),
 иначе первые
 TASKS заданий, из них наборов тем не больше TOPIC_TASKS. Клиенты в `tasks` не повторяются. `skip_topics` у `articles`:
-slug тем, которые за REJECT_DAYS дней отклонены MAX_REJECTS раз. Автор их пропускает, остальные темы плана пишутся.
+slug тем, которые за REJECT_DAYS дней отклонены MAX_REJECTS раз. Автор их пропускает, остальные темы плана пишутся. Остались
+только такие темы, а статьи по другим есть: план считается написанным (`plan_done` или `topics`, если свободных тем в наборе не хватает).
 Ветка `rejected/gen/<slug>/<время>-partial-<N>-<имя>`: из PR N приняты не все статьи, отказом клиента это не считается. Список `hard_topics`: клиенты с такими темами
 (кроме `stuck`). Захват статей, прерванный без единого файла, считается
 отдельно, предел MAX_BREAKS: обрыв запуска задевает сразу всех клиентов и о статьях не говорит.
 
 Коды без работы (`reason`): `no_input` (нет брифа или site-pages.tsv, бриф пуст или не UTF-8), `in_progress` (ветка автора без
 PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос входа человеком), `stuck` (PR без итога старше STUCK_H,
-попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS, у набора тем только по нынешнему брифу, или каждая оставшаяся тема
-плана уже в `skip_topics`: нужен человек, клиент пропускается), `plan_stale` (бриф
+попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS, у набора тем только по нынешнему брифу, у статей только по
+нынешнему плану, или из плана не прошла ни одна тема: нужен человек, клиент пропускается), `plan_stale` (бриф
 менялся позже плана и текст его другой), `plan_error` (план или его история не читается: нужен человек),
 `no_services` (запуск установил, что в этом брифе нет ни одной услуги или товара: ветка
 `rejected/topics/<slug>/<время>-no_services-<имя>`; клиент ждет, пока текст брифа не сменится, ветка-отметка хранится
 столько же), `index_hold` (Google не читает накопленные страницы сайта, сервер остановил новые статьи и темы:
 docs/PAGE-WATCH.md, раздел 3; начатая работа доводится), `delete_failed` (ветку не удалось удалить, `--skip`: клиент ждет, остальные работают), `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
-брифе), `plan_done` (все статьи уже есть, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist`, `plan_error` и `no_services`
+брифе), `plan_done` (писать по плану больше нечего, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist`, `plan_error` и `no_services`
 названы отдельными списками; три последних и `hard_topics` считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
 
 Вывод только служебный: slug клиентов и пропущенных тем, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
@@ -219,20 +220,23 @@ def free_topics(queries: list, taken: list) -> int:
     return sum(1 for q in queries if cts.st.topic_key(q) not in used)
 
 
-def need_next_set(repo: Path, cdir: Path, brief_sha: str, now: int) -> bool:
+def need_next_set(repo: Path, cdir: Path, brief_sha: str, now: int, only_hard: bool = False) -> bool:
     """План написан: нужен ли новый набор. Да, если свободных тем не хватит на план того же размера, и да, если план не
     менялся NEXT_SET_DAYS: сервер не собрал следующий, значит, свободные темы ему не годятся (отклонены клиентом, отказ
-    Echo AI, есть своя страница), а очередь этих решений не видит."""
+    Echo AI, есть своя страница), а очередь этих решений не видит.
+    only_hard: в плане остались одни трижды отклоненные темы. Если и в наборе свободных тем нет, срок короче: ждать, что
+    сервер соберет план из него, незачем."""
     today = dt.datetime.fromtimestamp(now, dt.timezone.utc).date()
     queries, day = last_set(cdir, brief_sha, today)
-    if day and today - day < dt.timedelta(days=NEXT_SET_DAYS):
+    plan = [t.query for t in ga.load_plan(cdir)[0]]
+    written = [a.meta["primary_query"] for a in ga.ca.load_client(cdir, []).articles if a.meta.get("primary_query")]
+    free = free_topics(queries, plan + written)
+    if day and today - day < dt.timedelta(days=REJECT_DAYS if only_hard and not free else NEXT_SET_DAYS):
         return False
     planned = last_commit_time(repo, f"content/{cdir.name}/plan.tsv")
     if day and planned and now - planned >= NEXT_SET_DAYS * 86400:
         return True
-    plan = [t.query for t in ga.load_plan(cdir)[0]]
-    written = [a.meta["primary_query"] for a in ga.ca.load_client(cdir, []).articles if a.meta.get("primary_query")]
-    return free_topics(queries, plan + written) < len(plan)
+    return free < len(plan)
 
 
 def plan_state(repo: Path, cdir: Path) -> dict:
@@ -313,7 +317,7 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
             continue
         kind, slug = m.group(1), m.group(2)
         rec = by.setdefault(slug, {"work": {}, "rejected": {}, "last": 0, "no_services": False,
-                                    "topic_rejects": Counter(), "breaks": 0, "improve_rejected": 0, "posts_rejected": 0})
+                                    "topic_rejects": Counter(), "gen_rejects": [], "breaks": 0, "improve_rejected": 0, "posts_rejected": 0})
         if name.startswith("rejected/"):
             at = stamp_time(m.group(3)) or ts
             rec["last"] = max(rec["last"], at)
@@ -336,6 +340,8 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
                     rec["breaks"] += 1
                 elif current and not (kind == "gen" and m.group(4).startswith(PARTIAL)):
                     rec["rejected"][kind] = rec["rejected"].get(kind, 0) + 1
+                    if kind == "gen":
+                        rec["gen_rejects"].append(at)
             elif not (mark and is_empty_claim(repo, sha)):
                 expired.append(name)
             continue
@@ -399,6 +405,12 @@ def hard_topics(ready: list, info: dict) -> list:
     return [t for t in ready if info.get("topic_rejects", {}).get(t, 0) >= MAX_REJECTS]
 
 
+def failed_articles(repo: Path, cdir: Path, info: dict) -> int:
+    """Отказов статей подряд по нынешнему плану. Прежние отказы не держат новый план: он дает другие темы."""
+    planned = last_commit_time(repo, f"content/{cdir.name}/plan.tsv") or 0
+    return sum(1 for at in info.get("gen_rejects", []) if at >= planned)
+
+
 def human_marks(repo: Path, cdir: Path, info: dict) -> dict:
     """Чего ждет от человека план клиента, у которого открыта ветка работы. На выбор работы не влияет: без этого отметка
     в Issue «Очередь: нужен человек» снималась бы на время каждой проверки PR."""
@@ -410,8 +422,7 @@ def human_marks(repo: Path, cdir: Path, info: dict) -> dict:
         return {"plan": "error"}
     if plan["state"] != "ok":
         return {}
-    hard = hard_topics(plan["ready"], info)
-    marks = {"needs_specialist": plan["needs_specialist"], "hard": hard if len(hard) < plan["pending"] else []}
+    marks = {"needs_specialist": plan["needs_specialist"], "hard": hard_topics(plan["ready"], info)}
     return {k: v for k, v in marks.items() if v}
 
 
@@ -490,17 +501,24 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
         item["reason"] = "index_hold"  # новое не пишем, начатое выше доводится до конца
         return item
     # 2. Новая работа: предел попыток держит вне очереди клиента, у которого вид работы не получается
+    hard = hard_topics(plan["ready"], info) if plan["state"] == "ok" else []
     if plan["state"] == "ok" and plan["pending"]:
-        hard = hard_topics(plan["ready"], info)
-        if rejected.get("gen", 0) >= MAX_REJECTS or info.get("breaks", 0) >= MAX_BREAKS or len(hard) == plan["pending"]:
-            item.update(reason="stuck", skip_topics=hard)
-        else:
-            item.update(action="articles", skip_topics=hard)
-        return item
+        item["skip_topics"] = hard
+        written = plan["topics"] - plan["pending"] - plan["needs_specialist"]
+        if len(hard) == plan["pending"] and not written:
+            item["reason"] = "stuck"  # не прошла ни одна тема: дело не в темах, и другой план сервер не соберет
+            return item
+        if len(hard) < plan["pending"]:
+            if failed_articles(repo, cdir, info) >= MAX_REJECTS or info.get("breaks", 0) >= MAX_BREAKS:
+                item["reason"] = "stuck"
+            else:
+                item["action"] = "articles"
+            return item
+        # остались только темы, которые три раза не прошли проверку: план считаем написанным, нужны другие темы
     if plan["state"] == "ok" and plan["needs_specialist"]:
         item["reason"] = "needs_specialist"
         return item
-    next_set = plan["state"] == "ok" and need_next_set(repo, cdir, full, now)
+    next_set = plan["state"] == "ok" and need_next_set(repo, cdir, full, now, only_hard=bool(hard))
     if plan["state"] == "ok" and not next_set:
         item["reason"] = "plan_done"
         return item

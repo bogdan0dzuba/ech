@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import marker
+from .announce import text_size
 from .base import NotSent, NotSentFree, Outgoing, Published, PublishError, ReconcileError, Rejected, Unknown
 from .vk_channel import plain_text
 
@@ -32,12 +33,6 @@ _POST_PATH = re.compile(r"/@[A-Za-z0-9._]{1,64}/post/[A-Za-z0-9_-]{1,64}/?")
 _POST_HOSTS = ("www.threads.net", "threads.net", "www.threads.com", "threads.com")
 
 
-def text_size(text: str) -> int:
-    """Длина по правилу Threads: эмодзи считаются байтами UTF-8, остальное знаками. Считаем не меньше, чем площадка."""
-    return sum(len(c.encode("utf-8")) if ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF or ord(c) in (0x200D, 0xFE0F, 0x20E3)
-               else 1 for c in text)
-
-
 def split_link(text: str, link: str) -> tuple[str, str]:
     """(текст, ссылка для карточки). Ссылка не последняя в тексте: остается на месте, карточку соберет сам Threads."""
     if not text.endswith(link):
@@ -46,7 +41,8 @@ def split_link(text: str, link: str) -> tuple[str, str]:
 
 
 class ThreadsChannel:
-    """Одна попытка на вызов. on_access_problem(причина): отказ по доступу, подключение ждет владельца."""
+    """Одна попытка на вызов. on_access_problem(причина): отказ по доступу, подключение ждет владельца.
+    allowed(): действует ли разрешение владельца. Заготовку ждем до минуты, за это время посты могли выключить."""
 
     platform = "threads"
     channel = "threads"
@@ -54,7 +50,7 @@ class ThreadsChannel:
     supports_media = False
 
     def __init__(self, user_id: str, username: str, token: str, marker_secret: bytes, *, transport=None,
-                 on_access_problem=None, sleep=time.sleep, clock=time.monotonic, deadline: float = CALL_DEADLINE):
+                 on_access_problem=None, allowed=None, sleep=time.sleep, clock=time.monotonic, deadline: float = CALL_DEADLINE):
         if not isinstance(user_id, str) or not UID.fullmatch(user_id):
             raise ValueError("threads: неверный id профиля")
         if not isinstance(token, str) or not token or any(c.isspace() for c in token):
@@ -62,6 +58,7 @@ class ThreadsChannel:
         marker.token(marker_secret, "echo-check-threads")
         self._user, self._name, self._token, self._secret = user_id, username, token, marker_secret
         self._on_problem, self._blocked = on_access_problem, False
+        self._allowed = allowed or (lambda: True)
         self._sleep, self._clock, self._deadline = sleep, clock, deadline
         self._until = 0.0
         # токен только в заголовке: адрес запроса httpx пишет в журнал
@@ -83,8 +80,9 @@ class ThreadsChannel:
 
     # ---------- обращения ----------
 
-    def _call(self, method: str, path: str, fields: dict) -> dict:
-        """Ответ площадки. NotSent, NotSentFree, Rejected: площадка запрос не выполнила. Unknown: исход неизвестен."""
+    def _call(self, method: str, path: str, fields: dict, *, judge: bool = True) -> dict:
+        """judge: отказ по доступу говорит о праве публиковать. У чтения адреса вышедшего поста это не так.
+        Ответ площадки. NotSent, NotSentFree, Rejected: площадка запрос не выполнила. Unknown: исход неизвестен."""
         result: list = []
 
         def run():
@@ -114,7 +112,8 @@ class ThreadsChannel:
         error = payload.get("error") if isinstance(payload, dict) else None
         code = error.get("code") if isinstance(error, dict) else None
         if type(code) is int and code in ACCESS:
-            self._report_problem(code)
+            if judge:
+                self._report_problem(code)
             raise NotSentFree("threads: отказ в доступе (%d)" % code)
         if reply.status_code == 429 or type(code) is int and code in LIMITED:
             raise NotSent("threads: предел запросов", retry_after=3600)
@@ -140,7 +139,10 @@ class ThreadsChannel:
             if not isinstance(draft, str) or not UID.fullmatch(draft):
                 raise NotSent("threads: нет номера заготовки")
             for pause in (*POLL, None):
-                status = self._call("GET", draft, {"fields": "status"}).get("status")
+                try:
+                    status = self._call("GET", draft, {"fields": "status"}).get("status")
+                except Rejected as e:  # отказ читать состояние, а не отказ посту: заготовка могла еще не появиться
+                    raise NotSent(str(e)) from None
                 if status == "FINISHED":
                     break
                 if status in ("ERROR", "EXPIRED"):
@@ -175,6 +177,8 @@ class ThreadsChannel:
             fields["link_attachment"] = card
         self._until = self._clock() + self._deadline
         draft = self._draft(fields)
+        if not self._allowed():
+            raise NotSentFree("threads: разрешение отозвано до выпуска")
         post = self._call("POST", self._user + "/threads_publish", {"creation_id": draft}).get("id")
         if not isinstance(post, str) or not UID.fullmatch(post):
             raise Unknown("threads: нет подтверждения поста")
@@ -183,7 +187,7 @@ class ThreadsChannel:
     def _address(self, post: str) -> str:
         """Адрес поста. Пост уже вышел: не ответили про адрес, даем адрес профиля."""
         try:
-            url = self._call("GET", post, {"fields": "permalink"}).get("permalink")
+            url = self._call("GET", post, {"fields": "permalink"}, judge=False).get("permalink")
             parts = urlsplit(url) if isinstance(url, str) else None
         except (PublishError, ValueError):
             parts = None

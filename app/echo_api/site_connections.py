@@ -140,9 +140,9 @@ def view(db: Session, client_id, owner: bool = False) -> list[dict]:
             url=url or None, autopost=crosspost.enabled(db, client_id, channel) if row is not None else None)
     threads = db.scalar(select(ThreadsChannelAccess).where(ThreadsChannelAccess.client_id == client_id))
     if threads is not None and threads.status != "revoked":  # не подключен: строки нет, канал открыт не всем
-        add("threads", CHANNEL[threads.status], "@" + threads.username, checked="access",
+        add("threads", CHANNEL[threads.status], "@%s" % threads.username, checked="access",
             at=threads.checked_at.isoformat() if threads.checked_at else None,
-            url="https://www.threads.com/@" + threads.username, autopost=crosspost.enabled(db, client_id, "threads"))
+            url="https://www.threads.com/@%s" % threads.username, autopost=crosspost.enabled(db, client_id, "threads"))
     dzen = db.scalar(select(Client.dzen_url).where(Client.id == client_id))  # адрес со слов владельца, перенос не видим
     add("dzen", "on" if dzen else "off", dzen and dzen.removeprefix("https://"), url=dzen, optional=not dzen)
     if owner:

@@ -9,9 +9,11 @@
 import logging
 from collections import Counter
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import cast
 
 from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -32,6 +34,7 @@ CONSENT_VERSION = "2026-12-28.1"
 OPEN = False
 CHECK_INTERVAL = 10
 REFRESH_EVERY = timedelta(days=7)  # площадка продлевает токен старше суток, срок 60 дней: запас на 7 сбоев подряд
+EXPIRY_ALERT = timedelta(days=14)  # токен не продлевается, а срок близко: зовем команду (token_health)
 PERMANENT = frozenset({"token_invalid", "no_publish_right"})  # без действия владельца публиковать нельзя
 
 
@@ -60,13 +63,17 @@ def _audit(db: Session, client_id, user_id, action: str, role: str = "client", *
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action=action, detail=detail))
 
 
-def _field(user_id: str) -> str:
-    return "user:" + user_id
+def _changed(db: Session, query) -> bool:
+    return bool(cast(CursorResult, db.execute(query)).rowcount)
 
 
-def target(user_id: str) -> str:
+def _field(user_id: str | None) -> str:
+    return "user:%s" % user_id
+
+
+def target(user_id: str | None) -> str:
     """Площадка разрешения: та же строка, что у адаптера (ThreadsChannel.target)."""
-    return "threads:" + user_id
+    return "threads:%s" % user_id
 
 
 _ERASED = {"token_enc": None, "user_id": None, "username": None, "expires_at": None, "refreshed_at": None}
@@ -112,8 +119,10 @@ def connect(db: Session, api: ThreadsApi, app: threads_app.App, client_id, user_
     holders = db.scalars(select(ThreadsChannelAccess.client_id).where(ThreadsChannelAccess.user_id == uid)).all()
     crosspost.lock_change(db, [client_id, *holders], user_id)
     _still_owner(db, client_id, user_id)
-    if get(db, client_id) is None:
-        db.add(ThreadsChannelAccess(client_id=client_id, status="revoked"))
+    row = get(db, client_id)
+    if row is None:
+        row = ThreadsChannelAccess(client_id=client_id, status="revoked")
+        db.add(row)
         db.flush()
     # свою строку и строку, которая держит профиль, берем в порядке id: встречные подключения не ждут друг друга
     db.execute(select(ThreadsChannelAccess.id).where((ThreadsChannelAccess.client_id == client_id)
@@ -124,7 +133,7 @@ def connect(db: Session, api: ThreadsApi, app: threads_app.App, client_id, user_
                                                        ThreadsChannelAccess.client_id != client_id)) is not None:
         db.rollback()
         raise ConnectError("profile_taken", 409)
-    row = get(db, client_id, lock=True)
+    db.refresh(row)
     replaced, same = row.status != "revoked", row.user_id == uid
     row.user_id, row.username = uid, profile.username
     _put_token(row, token)
@@ -148,11 +157,11 @@ def _put_token(row: ThreadsChannelAccess, token: Token) -> None:
 
 
 def _allow_call(db: Session, client_id) -> None:
-    done = db.execute(update(ThreadsChannelAccess).where(
+    done = _changed(db, update(ThreadsChannelAccess).where(
         ThreadsChannelAccess.client_id == client_id,
         (ThreadsChannelAccess.last_check_at.is_(None))
         | (ThreadsChannelAccess.last_check_at < func.now() - timedelta(seconds=CHECK_INTERVAL)))
-        .values(last_check_at=func.now())).rowcount
+        .values(last_check_at=func.now()))
     db.commit()
     if not done:
         raise ConnectError("rate_limited", 429)
@@ -161,15 +170,15 @@ def _allow_call(db: Session, client_id) -> None:
 def verify(db: Session, api: ThreadsApi, row: ThreadsChannelAccess) -> str | None:
     """Спросить Threads, действует ли сохраненный токен, и записать итог. Возвращает причину или None; "network":
     понятного ответа нет, статус прежний."""
-    used, blob, uid, client_id = row.id, row.token_enc, row.user_id, row.client_id
+    used, blob, uid, client_id = row.id, cast(bytes, row.token_enc), row.user_id, row.client_id
     db.commit()  # запрос идет без открытой транзакции
-    values, problem = {"checked_at": now()}, None
+    name, problem = row.username, None
     try:
         profile = api.profile(crypto.decrypt(blob, client_id, PROVIDER, _field(uid)))
         if profile.user_id != uid:
             problem = "token_invalid"
         else:
-            values["username"] = profile.username
+            name = profile.username
     except crypto.KeyUnavailable:
         raise
     except crypto.CryptoError:
@@ -177,10 +186,10 @@ def verify(db: Session, api: ThreadsApi, row: ThreadsChannelAccess) -> str | Non
     except ThreadsError as e:
         problem = "token_invalid" if e.code == "dead" else "network"
     if problem == "token_invalid":
-        values.update(status="needs_action", reason=problem)
+        mark_problem(db, client_id, blob, problem)
     # пока шла проверка, доступ могли заменить или отключить: тогда итог не о нем
     same = (ThreadsChannelAccess.id == used, ThreadsChannelAccess.token_enc == blob)
-    db.execute(update(ThreadsChannelAccess).where(*same).values(updated_at=now(), **values))
+    db.execute(update(ThreadsChannelAccess).where(*same).values(checked_at=now(), updated_at=now(), username=name))
     if problem is None:  # право публикации этим запросом не видно: отказ по нему снимает только новое подключение
         db.execute(update(ThreadsChannelAccess).where(*same, ThreadsChannelAccess.reason == "token_invalid")
                    .values(status="active", reason=None))
@@ -226,7 +235,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client", expected: st
     shown_version.check(db, row, expected)
     had = row is not None and row.status != "revoked"
     if had:
-        db.execute(update(ThreadsChannelAccess).where(ThreadsChannelAccess.id == row.id).values(
+        db.execute(update(ThreadsChannelAccess).where(ThreadsChannelAccess.client_id == client_id).values(
             status="revoked", reason=reason, revoked_at=now(), updated_at=now(), **_ERASED))
         _audit(db, client_id, user_id, "threads.disconnect", reason=reason)
         crosspost.revoke(db, client_id, CHANNEL, user_id=user_id, now=now())
@@ -248,27 +257,35 @@ def load(row: ThreadsChannelAccess | None) -> Loaded | None:
     """Действующий доступ для публикатора, иначе None (строки ждут). CryptoError и KeyUnavailable идут наружу."""
     if row is None or row.status != "active":
         return None
-    token = crypto.decrypt(row.token_enc, row.client_id, PROVIDER, _field(row.user_id))
-    return Loaded(token, row.user_id, row.username)
+    token = crypto.decrypt(cast(bytes, row.token_enc), row.client_id, PROVIDER, _field(row.user_id))
+    return Loaded(token, cast(str, row.user_id), cast(str, row.username))  # у действующей строки не пусты (CHECK)
+
+
+def may_post(db: Session, client_id, token_enc: bytes | None) -> bool:
+    """Прямо перед выпуском поста: тот же доступ действует, посты не выключены, проект не на паузе и не остановлен."""
+    row, client = get(db, client_id), db.get(Client, client_id)
+    return (row is not None and row.status == "active" and row.token_enc == token_enc
+            and client is not None and client.publishing_paused_at is None
+            and not service_hold.is_held(db, client_id) and crosspost.enabled(db, client_id, CHANNEL))
 
 
 def mark_problem(db: Session, client_id, token_enc: bytes | None, reason: str) -> bool:
     """Токен больше не дает публиковать: needs_action, если токен в строке тот же самый."""
     if reason not in PERMANENT:
         return False
-    done = db.execute(update(ThreadsChannelAccess).where(
+    done = _changed(db, update(ThreadsChannelAccess).where(
         ThreadsChannelAccess.client_id == client_id, ThreadsChannelAccess.status == "active",
         ThreadsChannelAccess.token_enc == token_enc)
-        .values(status="needs_action", reason=reason, updated_at=now())).rowcount
+        .values(status="needs_action", reason=reason, updated_at=now()))
     if done:
         _audit(db, client_id, None, "threads.needs_action", role="system", reason=reason)
     db.commit()
-    return bool(done)
+    return done
 
 
 def _refresh(db: Session, api: ThreadsApi, row: ThreadsChannelAccess) -> str:
     """Продлить токен. Прежний действует до своего срока, поэтому сбой ничего не портит: завтра попробуем снова."""
-    used, blob, uid = row.id, row.token_enc, row.user_id
+    used, blob, uid = row.id, cast(bytes, row.token_enc), row.user_id
     value = crypto.decrypt(blob, row.client_id, PROVIDER, _field(uid))
     client_id = row.client_id
     db.commit()
@@ -280,10 +297,10 @@ def _refresh(db: Session, api: ThreadsApi, row: ThreadsChannelAccess) -> str:
             return "needs_action"
         return "refresh_failed"
     fresh = now()
-    done = db.execute(update(ThreadsChannelAccess).where(ThreadsChannelAccess.id == used,
+    done = _changed(db, update(ThreadsChannelAccess).where(ThreadsChannelAccess.id == used,
                                                          ThreadsChannelAccess.token_enc == blob).values(
         token_enc=crypto.encrypt(token.value, client_id, PROVIDER, _field(uid)), refreshed_at=fresh,
-        expires_at=fresh + timedelta(seconds=token.expires_in), updated_at=fresh)).rowcount
+        expires_at=fresh + timedelta(seconds=token.expires_in), updated_at=fresh))
     db.commit()
     return "refreshed" if done else "changed"
 
@@ -304,8 +321,11 @@ def daily(factory, api: ThreadsApi) -> Counter:
                 problem = verify(db, api, row)
                 if problem is not None:
                     counts["needs_action" if problem in PERMANENT else "unavailable"] += 1
-                elif row.status == "active" and row.refreshed_at < now() - REFRESH_EVERY:
-                    counts[_refresh(db, api, row)] += 1
+                elif row.status == "active" and cast(datetime, row.refreshed_at) < now() - REFRESH_EVERY:
+                    late = cast(datetime, row.expires_at) < now() + EXPIRY_ALERT
+                    done = _refresh(db, api, row)
+                    counts[done] += 1
+                    counts["expiring"] += done == "refresh_failed" and late
                 else:
                     counts["ok"] += 1
             except crypto.KeyUnavailable:
@@ -316,7 +336,7 @@ def daily(factory, api: ThreadsApi) -> Counter:
                 db.rollback()
                 log.error("Проверка профиля Threads упала: %s", type(e).__name__)
                 counts["error"] += 1
-    return counts
+    return +counts  # без нулей
 
 
 def rewrap_all(db: Session) -> tuple[int, int]:
@@ -331,7 +351,7 @@ def view(db: Session, row: ThreadsChannelAccess | None, user, client: Client) ->
            "available": available(user, client), "ready": threads_app.configured(db)}
     if row is not None and row.status != "revoked":
         out.update(status=row.status, version=shown_version.of(row), profile=row.username,
-                   profile_url="https://www.threads.com/@" + row.username,
+                   profile_url="https://www.threads.com/@%s" % row.username,
                    checked_at=row.checked_at.isoformat() if row.checked_at else None,
                    autopost=crosspost.enabled(db, row.client_id, CHANNEL))
     return out

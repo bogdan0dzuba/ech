@@ -322,6 +322,14 @@ def test_length_stays_inside_limit_with_link(channel, limit):
     assert announce.MIN_LEN <= announce.utf16(text.replace("{{article_url}}", LINK)) <= limit
 
 
+def test_threads_length_counts_emoji_in_bytes():
+    """Один эмодзи для Threads это 4 знака и больше: по UTF-16 пост влезал бы, а площадка его отклонила бы."""
+    body = "\n\n".join("%s %s." % (word.capitalize(), "🚀" * 25) for word in "кухня стена пол окно дверь полка плита".split())
+    text = make(title="Как выбрать место", body=body, desc="", channel="threads").replace("**", "")
+    size = announce.text_size(text.replace("{{article_url}}", ""))
+    assert "🚀" in text and announce.MIN_LEN <= size <= 500
+
+
 @pytest.mark.parametrize("title,desc,body", [
     (TITLE, "", ""), (TITLE, "", "- только\n- список"), ("", "", "Коротко."), (TITLE, "", "Кухня стоит 100 000 руб."),
 ])

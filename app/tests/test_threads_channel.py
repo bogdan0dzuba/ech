@@ -6,8 +6,9 @@ import httpx
 import pytest
 
 from echo_api.publishing import marker
+from echo_api.publishing.announce import text_size
 from echo_api.publishing.base import NotSent, NotSentFree, Outgoing, ReconcileError, Rejected, Unknown
-from echo_api.publishing.threads_channel import MAX_TEXT, ThreadsChannel, text_size
+from echo_api.publishing.threads_channel import MAX_TEXT, ThreadsChannel
 
 SECRET = b"x" * 32
 KEY = "echo-1-2-threads"
@@ -220,3 +221,22 @@ def test_bad_access_is_refused_at_once(args):
 def test_reconcile_is_for_a_person():
     with pytest.raises(ReconcileError):
         ThreadsChannel("77", "n", "t", SECRET).reconcile(outgoing(), attempt_started_at=None, now=None)
+
+
+def test_permission_is_asked_again_right_before_the_post():
+    meta = Meta(status=[{"status": "IN_PROGRESS"}, {"status": "FINISHED"}])
+    with pytest.raises(NotSentFree):
+        publish(meta, allowed=lambda: meta.names().count("status") < 2)
+    assert "publish" not in meta.names()
+
+
+@pytest.mark.parametrize("code", [100, 24])
+def test_refusal_to_show_draft_status_is_not_a_refusal_of_the_post(code):
+    with pytest.raises(NotSent):
+        publish(Meta(status=error(code)))
+
+
+def test_refused_address_does_not_break_the_connection():
+    problems = []
+    done = publish(Meta(permalink=error(10)), on_access_problem=problems.append)
+    assert done.external_id == "900" and problems == []

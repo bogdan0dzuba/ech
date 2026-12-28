@@ -68,6 +68,12 @@ def utf16(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+def text_size(text: str) -> int:
+    """Длина по правилу Threads: эмодзи считаются байтами UTF-8, остальное знаками. Считаем не меньше, чем площадка."""
+    return sum(len(c.encode("utf-8")) if ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF or ord(c) in (0x200D, 0xFE0F, 0x20E3)
+               else 1 for c in text)
+
+
 def _plain(text: str) -> str:
     """Абзац без разметки: ссылка остается своим текстом, выделение снимается."""
     text = _LINK.sub(r"\1", html.unescape(text))
@@ -176,8 +182,10 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
     said: list[str] = []
     taken = 0
 
+    measure = text_size if channel == "threads" else utf16  # Threads считает эмодзи байтами
+
     def size(extra: str = "") -> int:
-        return sum(utf16(b.replace("**", "")) + 2 for b in blocks) + utf16(extra)
+        return sum(measure(b.replace("**", "")) + 2 for b in blocks) + measure(extra)
 
     def take(md: str) -> None:
         nonlocal taken
@@ -200,7 +208,7 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
                 blocks.append(" ".join(kept))
                 said.extend(kept)
 
-    if clean(title, brand) and utf16(title) <= limit:
+    if clean(title, brand) and measure(title) <= limit:
         blocks.append("**%s**" % title)
         said.append(title)
     head, start = list(blocks), list(said)

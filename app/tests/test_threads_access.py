@@ -45,7 +45,7 @@ class FakeMeta:
 
     def __init__(self):
         self.calls, self.token, self.uid, self.name = [], TOKEN, UID, "echo.ai"
-        self.answers, self.hook = {}, None
+        self.answers, self.hook, self.on_status = {}, None, None
 
     def send(self, method, path, body, headers):
         parts = urlsplit(path)
@@ -73,6 +73,9 @@ class FakeMeta:
         name = ("publish" if path.endswith("/threads_publish") else "draft" if path.endswith("/threads") else
                 "status" if request.url.params.get("fields") == "status" else "permalink")
         self.calls.append((name, fields, token))
+        if name == "status" and self.on_status is not None:
+            act, self.on_status = self.on_status, None
+            act()
         if name in self.answers:
             return httpx.Response(self.answers[name][0], json=self.answers[name][1])
         return httpx.Response(200, json={"publish": {"id": "900"}, "draft": {"id": "500"},
@@ -238,6 +241,9 @@ def test_consent_app_and_openness_are_required(web, db, meta, monkeypatch):
     db.commit()
     assert start(web).json() == {"error": "not_configured"} and web.get(URL).json()["ready"] is False
     assert back(web, state) == "not_configured" and meta.calls == []
+    db.add(ThreadsApp(id=1, app_id=APP_ID, updated_at=now(), secret_enc=b"broken"))
+    db.commit()
+    assert start(web).json() == {"error": "storage"}
 
 
 def test_no_site_hold_and_former_owner_get_nothing(web, db, meta):
@@ -370,6 +376,8 @@ def test_daily_check_separates_dead_token_from_outage(web, db, meta, answers, la
         db.commit()
     meta.answers = answers
     assert daily(db, meta) == counts and row(db).status == status
+    logged = db.scalars(select(AuditLog.action)).all()
+    assert logged.count("threads.needs_action") == (status == "needs_action")
 
 
 def test_refresh_does_not_revive_disconnected_or_overwrite_new_access(web, db, meta):
@@ -391,6 +399,21 @@ def test_refresh_does_not_revive_disconnected_or_overwrite_new_access(web, db, m
     meta.hook, meta.answers = lambda: threads_access.revoke(db, current.client_id, None), {"me": DEAD}
     threads_access.verify(db, api, row(db))
     assert (row(db).status, row(db).token_enc) == ("revoked", None)
+
+
+def test_team_is_called_when_refresh_keeps_failing_near_the_end(web, db, meta, monkeypatch):
+    enter(web, db)
+    connect(web)
+    said = []
+    monkeypatch.setattr(token_health.alerts, "send", said.append)
+    monkeypatch.setattr("echo_api.threads_api.ThreadsApi.__init__.__defaults__", (meta.send,))
+    meta.answers = {"refresh_access_token": (400, {})}
+    for left, bad in ((15, False), (13, True)):
+        db.execute(update(ThreadsChannelAccess).values(refreshed_at=now() - timedelta(days=9),
+                                                       expires_at=now() + timedelta(days=left)))
+        db.commit()
+        assert token_health._threads_health(lambda: Factory(db)) is bad
+    assert len(said) == 1 and "echo.ai" not in said[0]
 
 
 def test_held_client_is_skipped_and_job_reports_failure(web, db, meta, monkeypatch, capsys):
@@ -465,6 +488,29 @@ def test_switched_off_profile_gets_nothing(web, db, meta, ready):
     aid = article()
     run()
     assert drafts(meta) == [] and pub(db, aid, "threads") is None
+
+
+@pytest.mark.parametrize("path", ["off", "delete", "pause", "stop"])
+def test_switched_off_while_draft_is_processed(web, db, meta, ready, path):
+    """Заготовку ждем до минуты: выключенный за это время профиль пост не получает."""
+    cid, article, run = ready
+    aid = article()
+
+    def act():
+        if path == "off":
+            assert web.put(URL + "/autopost", json={"enabled": False}, headers=H).status_code == 200
+        elif path == "delete":
+            assert web.delete(URL, headers=H).status_code == 200
+        else:
+            db.execute(update(Client).values(**({"publishing_paused_at": now()} if path == "pause" else
+                                                {"status": "closed"})))
+            db.commit()
+
+    meta.on_status = act
+    run()
+    assert len(drafts(meta)) == 1 and "publish" not in meta.names()
+    left = pub(db, aid, "threads")
+    assert left is None or left.status == "pending"
 
 
 @pytest.mark.parametrize("code,reason", [(190, "token_invalid"), (10, "no_publish_right")])

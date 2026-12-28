@@ -73,7 +73,12 @@ def start(body: StartBody, cur: Current = Depends(owner), db: Session = Depends(
         return _error("consent_required")
     if body.consent_version != threads.CONSENT_VERSION:
         return _error("consent_outdated", 409)
-    app = threads_app.load(db)
+    try:
+        app = threads_app.load(db)
+    except crypto.KeyUnavailable:
+        raise
+    except crypto.CryptoError:  # секрет не читается: команда вводит его в админке заново
+        return _error("storage", 503)
     if app is None:
         return _error("not_configured", 503)
     try:

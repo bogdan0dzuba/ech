@@ -579,7 +579,10 @@ def _threads_health(session_factory) -> bool:
         log.error("Проверка профилей Threads упала: %s", type(e).__name__)
         return True
     _line("итог Threads: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "профилей нет"))
-    return bool(counts["error"] or counts["key_unavailable"])
+    if counts["expiring"]:
+        alerts.send("Echo AI: Threads не продлевает доступ, до конца срока меньше 14 дней. Профилей: %d. "
+                    "Смотрите журнал echo-token-health." % counts["expiring"])
+    return bool(counts["error"] or counts["key_unavailable"] or counts["expiring"])
 
 
 WEEKLY_REPORT_LIMIT = 60  # секунд на запасную сборку недельного отчета: только чтение базы

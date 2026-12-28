@@ -259,6 +259,10 @@ class LiveSource:
             with Session(bind=bind) as own:
                 threads_access.mark_problem(own, client_id, blob, reason)
 
+        def allowed() -> bool:
+            with Session(bind=bind) as own:
+                return threads_access.may_post(own, client_id, blob)
+
         try:
             loaded = threads_access.load(row)
         except crypto.KeyUnavailable:
@@ -270,7 +274,7 @@ class LiveSource:
             return None
         try:
             return ThreadsChannel(loaded.user_id, loaded.username, loaded.token, self._secret,
-                                  transport=self._threads_transport, on_access_problem=on_access_problem)
+                                  transport=self._threads_transport, on_access_problem=on_access_problem, allowed=allowed)
         except ValueError:  # токен или секрет не того вида: запросов не будет
             return None
 

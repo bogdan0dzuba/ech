@@ -4,7 +4,7 @@
 Сервер: `publishing/` `publishers/` `publishing_routes` `publish_*` `publisher_guard_routes` `admin_publication_routes` `manual_routes` `telegram_publisher`
 Кабинет: `screens/Publishing*` `screens/ManualPublishing*` `screens/Published*` `admin/Attention*` `admin/attention*`
 Документы: `CABINET.md` `PUBLISHING.md` `TILDA-PUBLISHER.md` `SITE-REPO.md` `TELEGRAM.md` `SOCIAL-POSTS.md` `WP-STAND.md`
-Тесты: `test_publisher*` `test_publishing_*` `test_publication_attention` `test_publish_connection` `test_manual_publication` `test_announce` `test_crosspost` `test_live_page_*` `test_tilda_*` `test_telegram_publisher` `test_import_removed_*` `test_topic_sets_delivery` `test_site_repo_*` `test_service_publication` `test_vk_channel`
+Тесты: `test_publisher*` `test_publishing_*` `test_publication_attention` `test_publish_connection` `test_manual_publication` `test_announce` `test_crosspost` `test_live_page_*` `test_tilda_*` `test_telegram_publisher` `test_import_removed_*` `test_topic_sets_delivery` `test_site_repo_*` `test_service_publication` `test_vk_channel` `test_threads_channel`
 
 Входы: `python -m echo_api.publishing status|run|import` (таймер `echo-publisher`). Описание приема: `ARCHITECTURE.md`, «Публикация без дублей».
 

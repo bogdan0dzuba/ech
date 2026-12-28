@@ -571,7 +571,7 @@ def test_check_names_temporary_failure_and_keeps_status(web, db, gw, wp, monkeyp
 # ---- выданный кнопкой пароль не остается на сайте --------------------------------------------------------------
 
 def _check_returns(monkeypatch, problem):
-    monkeypatch.setattr(wpc.Checker, "check", lambda self, creds: wpc.CheckResult(problem))
+    monkeypatch.setattr(wpc.Checker, "check", lambda self, client_id, creds: wpc.CheckResult(problem))
 
 
 @pytest.mark.parametrize("problem", ["network", "resolve", "unexpected", "tls", "redirect", "forbidden",
@@ -588,7 +588,7 @@ def test_issued_password_revoked_when_busy(web, db, gw, wp, monkeypatch):
     owner_with_site(web)
     state = begin(web)
 
-    def busy(self, creds):
+    def busy(self, client_id, creds):
         raise wpc.Busy()
     monkeypatch.setattr(wpc.Checker, "check", busy)
     assert result_of(grant(web, state)) == "busy"
@@ -628,8 +628,8 @@ def test_issued_password_revoked_when_site_changes_during_check(web, db, gw, wp,
     state = begin(web)
     real = wpc.Checker.check
 
-    def check_then_change_site(self, creds):
-        result = real(self, creds)
+    def check_then_change_site(self, client_id, creds):
+        result = real(self, client_id, creds)
         db.execute(text("UPDATE site SET url = 'https://other.example'"))
         db.commit()
         return result
@@ -642,7 +642,7 @@ def test_issued_password_revoked_when_check_raises(web, db, gw, wp, monkeypatch)
     owner_with_site(web)
     state = begin(web)
 
-    def boom(self, creds):
+    def boom(self, client_id, creds):
         raise RuntimeError("сбой проверки")
     monkeypatch.setattr(wpc.Checker, "check", boom)
     assert result_of(grant(web, state)) == "failed"
@@ -692,7 +692,7 @@ def test_revoke_failure_does_not_change_outcome_or_leak(web, db, gw, wp, monkeyp
     assert result_of(r) == "network" and wp.deleted == [] and PLAIN not in app_log(caplog)
     unlimit(db)
     state = begin(web)
-    monkeypatch.setattr(wpc.Checker, "discard", lambda self, creds: (_ for _ in ()).throw(RuntimeError(PLAIN)))
+    monkeypatch.setattr(wpc.Checker, "discard", lambda self, whose, creds: (_ for _ in ()).throw(RuntimeError(PLAIN)))
     assert result_of(grant(web, state, site_url="https://client.example/blog")) == "host_mismatch"
     assert PLAIN not in app_log(caplog)
 

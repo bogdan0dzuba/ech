@@ -33,7 +33,7 @@ from echo_api.models import (
     VkChannelAccess,
 )
 
-from . import announce, promo, restore_guard
+from . import announce, covers, promo, restore_guard
 from .base import fit_target
 from .content import (
     MANUAL_CHANNELS,
@@ -364,7 +364,8 @@ def _broken(db: Session, client_id, channel: str) -> bool:
 def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
     """Анонсы статьи для карточки: только каналы, где анонс уже есть, уйдет сам или снят клиентом.
     state: planned (уйдет после выхода статьи), declined, no_text (собрать не из чего), publishing, published, failed,
-    unknown (нужна сверка команды). body: текст с меткой {{article_url}}. waits_channel: анонс ждет починки подключения."""
+    unknown (нужна сверка команды). body: текст с меткой {{article_url}}. cover: слова на картинке поста.
+    waits_channel: анонс ждет починки подключения."""
     out = []
     for channel in CHANNELS:
         pub = _own_row(db, art, channel)
@@ -384,6 +385,7 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
             body = None if _logged(db, art, "announce_skipped", channel) else _draft(db, art, channel)
             state = "planned" if body else "no_text"
         out.append({"channel": channel, "state": state, "body": body, "url": url,
+                    "cover": covers.shown(var.cover) if var is not None and body else None,
                     "can_repost": pub is not None and state == "published" and _repostable(db, art, pub, channel, now),
                     "waits_channel": state == "planned" and _broken(db, art.client_id, channel)})
     return out

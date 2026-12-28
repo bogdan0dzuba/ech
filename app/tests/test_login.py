@@ -389,9 +389,11 @@ def test_concurrent_first_login_is_retried(web, db, gw, monkeypatch):
     def flaky_commit():
         calls["n"] += 1
         if calls["n"] == 1:
-            raise IntegrityError("x", {}, Exception("dup"))
+            raise IntegrityError("x", {}, dup)
         return real_commit()
 
+    dup = Exception("dup")
+    dup.sqlstate = "23505"  # как у psycopg: повторяем только совпадение ключа
     settings = auth_service.Settings("https://a", False, "open", frozenset(), "v1", 30)
     monkeypatch.setattr(db, "commit", flaky_commit)
     user = auth_service.sign_in(db, gw.info, settings, offer=True)

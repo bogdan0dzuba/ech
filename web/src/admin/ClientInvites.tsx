@@ -9,6 +9,7 @@ import { fmtDateTime, isReauth } from "./aiKeysModel";
 import {
   COMPANY_HINT,
   CONTACT_HINT,
+  EXPIRED_NO_MAIL,
   dayText,
   inviteInput,
   type InviteFormValues,
@@ -36,6 +37,7 @@ import { hasSection } from "../roles";
 import { rub } from "./ServicePackage";
 import { TotpReauth } from "./Totp";
 import { isSiteName, readableSite } from "../domain";
+import { StageBadge } from "./clients/parts";
 
 type Notice = { kind: "info" | "warn" | "crit"; text: string; copy?: ClientInvite; cardId?: string };
 
@@ -291,7 +293,8 @@ function InviteRow({ inv, busy, onResend, onCancel }: { inv: ClientInvite; busy:
       </td>
       <td data-label="Статус">
         <span className="stack">
-          <Badge tone={st.tone} plain={!st.tone}>{inv.needs_payment_link ? "Нет связи с оплатой" : st.label}</Badge>
+          {inv.stage ? <StageBadge stage={inv.stage === "ready" ? "analytics_connected" : inv.stage} ready={inv.stage === "ready"} />
+            : <Badge tone={st.tone} plain={!st.tone}>{inv.needs_payment_link ? "Нет связи с оплатой" : st.label}</Badge>}
           <span className="xs muted">
             {inv.status === "registered"
               ? `${dayText(inv.registered_at)}${inv.client_name ? `, клиент «${inv.client_name}»` : ", аккаунта уже нет"}`
@@ -324,11 +327,11 @@ function InviteRow({ inv, busy, onResend, onCancel }: { inv: ClientInvite; busy:
             <button className="btn sm" disabled={busy || !inv.can_resend || wait !== null} onClick={onResend} title={wait ?? undefined}>
               {busy ? "Отправляем…" : "Отправить заново"}
             </button>
-            <button className="btn ghost sm" disabled={busy} onClick={() => void copy(inviteCopyText(inv))}>Скопировать текст</button>
+            {inv.status !== "expired" && <button className="btn ghost sm" disabled={busy} onClick={() => void copy(inviteCopyText(inv))}>Скопировать текст</button>}
             </>}
             <button className="btn ghost sm" disabled={busy} onClick={() => setAsking(true)}>Отменить</button>
             {wait && <span className="xs muted">{wait}</span>}
-            {!inv.can_resend && <span className="xs muted">Писем больше не отправляем: передайте текст сами</span>}
+            {!inv.can_resend && <span className="xs muted">{inv.status === "expired" ? EXPIRED_NO_MAIL : "Писем больше не отправляем: передайте текст сами"}</span>}
           </span>
         )}
       </td>
@@ -447,7 +450,7 @@ export default function ClientInvites() {
       const next = await api.resendClientInvite(inv.id);
       if (!alive.current) return;
       setReauth(false);
-      setNotice({ kind: next.mail_status === "accepted" ? "info" : "warn", text: `${inv.email}: ${mailText(next.mail_status)}`, copy: next.mail_status === "accepted" ? undefined : next });
+      setNotice({ kind: next.mail_status === "accepted" ? "info" : "warn", text: `${inv.email}: ${mailText(next.mail_status, next.status === "expired")}`, copy: next.mail_status === "accepted" || next.status === "expired" ? undefined : next });
       void load();
     } catch (e) {
       if (alive.current) {

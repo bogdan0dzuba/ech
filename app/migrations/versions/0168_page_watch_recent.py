@@ -5,7 +5,7 @@
 этому правилу снимается, остальные запреты остаются.
 
 Revision ID: 0168
-Revises: 0165
+Revises: 0167
 Create Date: 2026-12-28
 """
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = '0168'
-down_revision: Union[str, Sequence[str], None] = '0165'
+down_revision: Union[str, Sequence[str], None] = '0167'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

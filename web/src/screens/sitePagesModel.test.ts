@@ -3,7 +3,7 @@ import { normalizeSitePages } from "../api/client";
 import { demoSitePages, type MockAnalyticsState } from "../api/mockAnalytics";
 import type { Site } from "../api/types";
 import type { SearchUpdate } from "./results";
-import { pageChange, pagesBlocked, pagesNotes, pagesUpdates } from "./sitePagesModel";
+import { collectedWeek, pageChange, pagesBlocked, pagesNotes, pagesUpdates } from "./sitePagesModel";
 
 const st: MockAnalyticsState = { scenario: "connected", site: { url: "https://lida.example" } as Site, connection: "connected", google: null };
 const fmt = (s: string) => s;
@@ -23,6 +23,21 @@ describe("страницы и статьи (решение 872)", () => {
     expect(pagesBlocked({ ...p, status: "no_data", reason: "start_unknown", total: null })).toMatch(/Дата начала работы неизвестна/);
     expect(pagesBlocked({ ...p, status: "no_data", reason: "no_visits_yet", total: null })).toMatch(/Это не ноль/);
     expect(pagesBlocked({ ...p, status: "error", reason: "yandex_unavailable", total: null })).toBeTruthy();
+    expect(pagesBlocked({ ...p, status: "no_data", reason: "before_counter", total: null })).toMatch(/еще не было ни одного визита/);
+    const gap = { ...p, status: "no_data" as const, reason: "incomplete_window", total: null };
+    expect(pagesBlocked({ ...gap, days: { from: "2026-12-01", to: "2026-12-20" } })).toMatch(/Сейчас есть дни 01\.12\.2026 - 20\.12\.2026/);
+    expect(pagesBlocked(gap)).toMatch(/неполная сумма/);
+  });
+
+  it("«7 дней» до конца сбора: семь дней по последний собранный", () => {
+    const asked = { from: "2026-12-20", to: "2026-12-26" };
+    const p = (days: { from: string; to: string } | null, reason = "incomplete_window") => ({ ...demoSitePages(st, "28"), reason, days });
+    expect(collectedWeek(p({ from: "2026-07-01", to: "2026-12-25" }), asked)).toEqual({ from: "2026-12-19", to: "2026-12-25" });
+    expect(collectedWeek(p({ from: "2026-12-19", to: "2026-12-25" }), asked)).toEqual({ from: "2026-12-19", to: "2026-12-25" });
+    expect(collectedWeek(p({ from: "2026-12-20", to: "2026-12-25" }), asked)).toBeNull(); // собрано меньше семи дней
+    expect(collectedWeek(p({ from: "2026-12-22", to: "2026-12-26" }), asked)).toBeNull(); // не хватает ранних дней
+    expect(collectedWeek(p({ from: "2026-07-01", to: "2026-12-25" }, "not_collected_yet"), asked)).toBeNull();
+    expect(collectedWeek(p(null), asked)).toBeNull();
   });
 
   it("подписи: раздел статей, страницы вне таблицы, чужие адреса, свежесть", () => {
@@ -34,6 +49,7 @@ describe("страницы и статьи (решение 872)", () => {
     expect(notes.join("\n")).toMatch(/зеркала, переводчики/);
     expect(notes.join("\n")).toMatch(/не указала страницу входа: 2/);
     expect(pagesNotes({ ...p, cut: { visits: 40, search: null, leads: null } }, fmt).join("\n")).toMatch(/еще 40 визитов по страницам не разложены/);
+    expect(pagesNotes({ ...p, data_from: "2026-12-05" }, fmt)[0]).toBe("Данные с 2026-12-05: раньше визитов на сайте не было.");
     expect(pagesNotes({ ...p, blog_by: "path_names", blog_url: null }, fmt).join("\n")).toMatch(/с обычным именем/);
   });
 

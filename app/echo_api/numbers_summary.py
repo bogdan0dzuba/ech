@@ -101,6 +101,7 @@ from echo_api import service_activation as sa
 from echo_api import service_package as spk
 from echo_api import site_baseline as sb
 from echo_api import site_health as sh
+from echo_api import site_page_days as spd
 from echo_api import site_pages as sp
 from echo_api import site_plan_service as plan_svc
 from echo_api import strategy as st
@@ -268,13 +269,19 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     pvseg= yes (есть просмотры страниц группы «Статьи блога» и раздела с обычным именем), no, cut (не найдено, но
     отчет просмотров больше одной страницы), error:<код> у pvblog при сбое отчета просмотров, -. pvblog=no значит
     «счетчик на страницах блога не ставит просмотры» только при pageblogby=site или блоге в разделе с обычным именем:
-    блог на поддомене (раздел статей в корне другого имени) эти признаки не различают."""
+    блог на поддомене (раздел статей в корне другого имени) эти признаки не различают. Страницы по дням (Issue #760):
+    pagedays= сколько дней подряд собрано, считая от последнего; pagedaysum= ok (визиты дней за окно 28 дней равны
+    снимку), near (разница до 2 процентов: поздние поправки Метрики старше недели входят только в снимок), differ,
+    nocmp (дни окна собраны не все)."""
     out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-", "pagenp": "-", "pageoth": "-",
-           "pageseg": "-", "pageblogby": "-", "pagerows": "-", "pvrows": "-", "pvblog": "-", "pvseg": "-"}
+           "pageseg": "-", "pageblogby": "-", "pagerows": "-", "pvrows": "-", "pvblog": "-", "pvseg": "-",
+           "pagedays": "-", "pagedaysum": "-"}
     subject = sh.subject_of("goals", site) if site is not None else None
     win = db.get(SitePageWindow, (client_id, "28"))
     if win is None or subject is None or win.subject != subject:
         return out
+    stored = spd.collected(db, client_id, subject)
+    out["pagedays"] = str((stored[1] - stored[0]).days + 1) if stored else "0"
     if win.status == "error":
         code, _, detail = (win.error or "error").partition(":")
         word = detail or code
@@ -291,6 +298,13 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     same = (row is not None and row.period_from is not None and row.period_to is not None
             and row.period_from.astimezone(sh.MSK).date() == win.first_day
             and row.period_to.astimezone(sh.MSK).date() == win.last_day)
+    window = spd.snapshot(db, client_id, subject, win.first_day, win.last_day, None) if win.first_day and win.last_day \
+        else None
+    if window is None or total is None:
+        out["pagedaysum"] = "nocmp"
+    else:
+        gap = abs(window.data["cur"]["total"][0] - total)
+        out["pagedaysum"] = "ok" if gap == 0 else "near" if gap * 50 <= total else "differ"
     out["pagesum"] = "nocmp" if humans is None or total is None or not same else (
         "ok" if humans == total else "differ")
     # обрезанный отчет (cut): остаток до итога считается своим, его страницы неизвестны
@@ -886,6 +900,11 @@ def _pages_line(s: dict) -> str:
     return "  metrika/pages: " + " ".join("%s=%s" % (k, s.get(k, "-")) for k in keys)
 
 
+def _page_days_line(s: dict) -> str:
+    """Страницы по дням (Issue #760) своей строкой: в metrika/pages они не помещаются в тот же предел."""
+    return "  metrika/page days: pagedays=%s pagedaysum=%s" % (s.get("pagedays", "-"), s.get("pagedaysum", "-"))
+
+
 def render(views: list[dict], moment: datetime) -> list[str]:
     lines = ["numbers: schema=%d generated=%s clients=%d" % (SCHEMA, moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ"),
                                                               len(views))]
@@ -922,6 +941,7 @@ def render(views: list[dict], moment: datetime) -> list[str]:
                 lines.append(_line(group, s))
                 if group == "metrika" and s["key"] == "goals":
                     lines.append(_pages_line(s))
+                    lines.append(_page_days_line(s))
             totals[group][sources[0]["status"]] += 1  # итог группы по ее основному источнику (первому в списке)
         for d in v.get("days", []):
             extra = "" if "empty" not in d else " empty90=%s since=%s chart90=%s" % (d["empty"], d["since"],

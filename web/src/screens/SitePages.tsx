@@ -3,13 +3,13 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { SITE_URL } from "../brand";
 import { useSiteOff, useTeam } from "../auth/session";
-import type { MetricPeriod, PageGroup, PageNumbers, SitePageRow, SitePages } from "../api/types";
+import type { AnalyticsPeriod, DateRange, PageGroup, PageNumbers, SitePageRow, SitePages } from "../api/types";
 import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync } from "../ui/kit";
 import { fmtChange, fmtValue, periodRange } from "./analyticsModel";
 import { useStopWhy } from "./setupWhy";
 import { needsConnectLink } from "./siteHealthModel";
-import { pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePagesModel";
+import { collectedWeek, pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePagesModel";
 
 const FIRST_ROWS = 50;
 const PLATFORM = { google: "Google", yandex: "Яндекс" } as const;
@@ -38,15 +38,22 @@ function PageCell({ r }: { r: SitePageRow }) {
 }
 
 /** Вкладка «Страницы и статьи»: существующие страницы и статьи сайта и статьи Echo AI по данным Метрики (решение 872). */
-export function SitePagesPanel({ period }: { period: MetricPeriod }) {
+export function SitePagesPanel({ period, range, week = false }: { period: AnalyticsPeriod; range?: DateRange | null; week?: boolean }) {
   const api = useApi();
-  const q = useAsync(() => api.getSitePages(period), [api, period]);
+  const r = period === "custom" && range ? range : undefined;
+  const q = useAsync(async () => {
+    if (!r) return api.getSitePages(period);
+    const p = await api.getSitePages(period, r);
+    // «7 дней» считаются до конца утреннего сбора: пока последний день не собран, берем семь дней по последний собранный
+    const last = week ? collectedWeek(p, r) : null;
+    return last ? api.getSitePages(period, last) : p;
+  }, [api, period, r?.from, r?.to, week]);
   if (q.status === "loading") return <LoadingBlock rows={6} label="Загружаем страницы сайта" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить страницы сайта" hint={errorText(q.error)} onRetry={q.retry} />;
-  return <SitePagesBody p={q.data} />;
+  return <SitePagesBody p={q.data} asked={r} />;
 }
 
-export function SitePagesBody({ p }: { p: SitePages }) {
+export function SitePagesBody({ p, asked }: { p: SitePages; asked?: DateRange }) {
   const team = useTeam();
   const [group, setGroup] = useState<GroupFilter>("all");
   const [all, setAll] = useState(false);
@@ -77,6 +84,7 @@ export function SitePagesBody({ p }: { p: SitePages }) {
         Источник: {p.origin}, страница, с которой начался визит; визиты без роботов. Период: {p.range ? periodRange(p.range, fmtDate) : "нет данных"}
         {p.previous_range ? `; прошлый период: ${periodRange(p.previous_range, fmtDate)}` : ""}.
       </p>
+      {asked && p.range && p.range.to < asked.to && <p className="small" role="note" data-role="week-late">Страницы за {fmtDate(asked.to)} еще не собраны: здесь показаны 7 дней по {fmtDate(p.range.to)}.</p>}
       <div className="an-tiles" aria-label="Итоги по группам">
         {p.groups.map((g) => (
           <div key={g.key} className="an-tile" data-group={g.key}>
@@ -86,7 +94,7 @@ export function SitePagesBody({ p }: { p: SitePages }) {
           </div>
         ))}
       </div>
-      {count("echo") === 0 && <p className="small" data-role="no-echo">Статей Echo AI на сайте пока нет: ниже существующие страницы и статьи сайта.</p>}
+      {count("echo") === 0 && <p className="small" data-role="no-echo">{p.period === "custom" ? "За эти даты статей Echo AI на сайте нет" : "Статей Echo AI на сайте пока нет"}: ниже существующие страницы и статьи сайта.</p>}
       <div className="row an-filters">
         <div className="seg" role="group" aria-label="Группа страниц">
           {options.map((o) => (

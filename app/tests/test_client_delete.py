@@ -700,13 +700,36 @@ def test_revoke_needs_the_request_number_of_this_client(db, world, monkeypatch, 
     assert "отказ wrong_request" in capsys.readouterr().err
 
 
+def test_list_shows_only_approved_requests(db, world, capsys):
+    """id клиента и номер заявки оператору больше взять негде; имен и адресов в строке нет."""
+    db.add(DeletionRequest(client_id=world["b"], client_ref=str(world["b"]), status="new", created_at=AT))
+    db.commit()
+    assert cd.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[-1] == "итог: list approved=1 r=%s:%s:2026-12-19:2027-01-04" % (world["ref"], world["req"])
+    assert "petrov" not in out and '"revoked": false' in out
+    many = {"requests": [{"client_ref": world["ref"], "request_id": str(world["req"]), "from": cd._iso(AT),
+                          "to": cd._iso(AT)}] * 12}
+    line = cd.brief("list", many)
+    assert line.startswith("итог: list approved=12 ") and line.count(" r=") == 10
+
+
+def test_revoke_is_off_without_flag(db, world, monkeypatch, capsys):
+    """Отзыв необратим: без флага исполнения он не начинается, как и удаление."""
+    monkeypatch.delenv(cd.FLAG_ENV)
+    monkeypatch.setattr(cd, "revoke_all", lost)  # до отзыва дойти не должно
+    db.commit()
+    assert cd.main(["revoke", world["ref"], "--request", str(world["req"])]) == 2
+    assert "отказ disabled" in capsys.readouterr().err
+
+
 def test_verify_says_what_is_missing(db, world, capsys):
     """По строке итога оператор решает, удалено ли: ни один признак не «yes» просто так, код 0 только при всех."""
     db.commit()
     assert cd.main(["verify", world["ref"]]) == 1
     assert "итог: verify ok=no stub=no act=no" in capsys.readouterr().out
     assert cd.main(["dry-run", world["ref"]]) == 0
-    assert " revoked=no " in capsys.readouterr().out
+    assert " revoked=no live_access=connection,telegram " in capsys.readouterr().out
     assert cd.main(ready(db, world)) == 0
     assert " act_files=2 residual=0" in capsys.readouterr().out
     assert cd.main(["verify", world["ref"]]) == 0

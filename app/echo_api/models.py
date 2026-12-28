@@ -1250,6 +1250,9 @@ class SiteEdit(Base):
 
     __tablename__ = "site_edit"
     __table_args__ = (
+        UniqueConstraint("id", "client_id", name="uq_site_edit_id_client"),
+        ForeignKeyConstraint(["publication_id", "client_id"], ["publication.id", "publication.client_id"],
+                             name="fk_site_edit_publication_id_client"),
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_site_edit_site"),
         CheckConstraint("status IN %s" % (EDIT_STATUSES,), name="ck_site_edit_status"),
@@ -1303,6 +1306,8 @@ class SiteEditEvent(Base):
 
     __tablename__ = "site_edit_event"
     __table_args__ = (
+        ForeignKeyConstraint(["edit_id", "client_id"], ["site_edit.id", "site_edit.client_id"], ondelete="CASCADE",
+                             name="fk_site_edit_event_edit_id_client"),
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_site_edit_event_site"),
         Index("ix_site_edit_event_site", "site_id", "id"),
@@ -1358,6 +1363,9 @@ class PageEdit(Base):
 
     __tablename__ = "page_edit"
     __table_args__ = (
+        UniqueConstraint("id", "client_id", name="uq_page_edit_id_client"),
+        ForeignKeyConstraint(["rollback_of", "client_id"], ["page_edit.id", "page_edit.client_id"], ondelete="CASCADE",
+                             name="fk_page_edit_rollback_of_client"),
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_page_edit_site"),
         CheckConstraint("status IN %s" % (PAGE_EDIT_STATUSES,), name="ck_page_edit_status"),
@@ -1424,6 +1432,12 @@ class PageImprove(Base):
 
     __tablename__ = "page_improve"
     __table_args__ = (
+        ForeignKeyConstraint(["site_edit_id", "client_id"], ["site_edit.id", "site_edit.client_id"],
+                             ondelete="SET NULL (site_edit_id)", name="fk_page_improve_site_edit_id_client"),
+        ForeignKeyConstraint(["edit_id", "client_id"], ["page_edit.id", "page_edit.client_id"],
+                             ondelete="SET NULL (edit_id)", name="fk_page_improve_edit_id_client"),
+        ForeignKeyConstraint(["back_id", "client_id"], ["page_edit.id", "page_edit.client_id"],
+                             ondelete="SET NULL (back_id)", name="fk_page_improve_back_id_client"),
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_page_improve_site"),
         CheckConstraint("status IN %s" % (PAGE_IMPROVE_STATUSES,), name="ck_page_improve_status"),
@@ -1476,6 +1490,7 @@ class PageMergeBatch(Base):
 
     __tablename__ = "page_merge_batch"
     __table_args__ = (
+        UniqueConstraint("id", "client_id", name="uq_page_merge_batch_id_client"),
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_page_merge_batch_site"),
         CheckConstraint("status IN %s" % (MERGE_BATCH_STATUSES,), name="ck_page_merge_batch_status"),
@@ -1513,6 +1528,10 @@ class PageMergeItem(Base):
 
     __tablename__ = "page_merge_item"
     __table_args__ = (
+        ForeignKeyConstraint(["batch_id", "client_id"], ["page_merge_batch.id", "page_merge_batch.client_id"],
+                             ondelete="SET NULL (batch_id)", name="fk_page_merge_item_batch_id_client"),
+        ForeignKeyConstraint(["rollback_id", "client_id"], ["page_merge_batch.id", "page_merge_batch.client_id"],
+                             ondelete="SET NULL (rollback_id)", name="fk_page_merge_item_rollback_id_client"),
         ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
                              name="fk_page_merge_item_site"),
         CheckConstraint("status IN %s" % (MERGE_ITEM_STATUSES,), name="ck_page_merge_item_status"),
@@ -2125,6 +2144,7 @@ class Publication(Base):
 
     __tablename__ = "publication"
     __table_args__ = (
+        UniqueConstraint("id", "client_id", name="uq_publication_id_client"),
         UniqueConstraint("article_id", "channel", name="uq_publication_article_channel"),
         UniqueConstraint("idempotency_key", name="uq_publication_key"),
         # согласованность клиента, статьи, варианта и канала держит база (миграция 0035, A-DB-02). У строки site
@@ -2636,6 +2656,7 @@ class NotifyChat(Base):
 
     __tablename__ = "notify_chat"
     __table_args__ = (
+        UniqueConstraint("id", "client_id", name="uq_notify_chat_id_client"),
         UniqueConstraint("client_id", "tg_chat_id", name="uq_notify_chat_client_tg"),
         CheckConstraint("chat_type IN %s" % NOTIFY_CHAT_TYPES, name="ck_notify_chat_type"),
         CheckConstraint("status IN %s" % NOTIFY_CHAT_STATUSES, name="ck_notify_chat_status"),
@@ -2669,6 +2690,8 @@ class NotifyLinkCode(Base):
 
     __tablename__ = "notify_link_code"
     __table_args__ = (
+        ForeignKeyConstraint(["used_chat", "client_id"], ["notify_chat.id", "notify_chat.client_id"],
+                             ondelete="SET NULL (used_chat)", name="fk_notify_link_code_used_chat_client"),
         CheckConstraint("purpose IN ('private', 'group', 'channel')", name="ck_notify_code_purpose"),
         Index("ix_notify_link_code_client_at", "client_id", "created_at"),
     )
@@ -2692,6 +2715,8 @@ class NotifyMessage(Base):
 
     __tablename__ = "notify_message"
     __table_args__ = (
+        ForeignKeyConstraint(["chat_id", "client_id"], ["notify_chat.id", "notify_chat.client_id"], ondelete="CASCADE",
+                             name="fk_notify_message_chat_id_client"),
         UniqueConstraint("chat_id", "slot_at", name="uq_notify_message_slot"),
         CheckConstraint("status IN %s" % NOTIFY_MESSAGE_STATUSES, name="ck_notify_message_status"),
         Index("ix_notify_message_status", "status"),
@@ -2729,6 +2754,8 @@ class NotifyReportMessage(Base):
 
     __tablename__ = "notify_report_message"
     __table_args__ = (
+        ForeignKeyConstraint(["chat_id", "client_id"], ["notify_chat.id", "notify_chat.client_id"], ondelete="CASCADE",
+                             name="fk_notify_report_message_chat_id_client"),
         UniqueConstraint("chat_id", "period", "week_start", name="uq_notify_report_week"),
         CheckConstraint("status IN %s" % NOTIFY_MESSAGE_STATUSES, name="ck_notify_report_status"),
         CheckConstraint("period <> 'week' OR EXTRACT(ISODOW FROM week_start) = 1", name="ck_notify_report_monday"),
@@ -2855,6 +2882,8 @@ class ArticleResult(Base):
 
     __tablename__ = "article_result"
     __table_args__ = (
+        ForeignKeyConstraint(["publication_id", "client_id"], ["publication.id", "publication.client_id"],
+                             ondelete="CASCADE", name="fk_article_result_publication_id_client"),
         CheckConstraint("source IN ('google_search', 'yandex_index', 'yandex_search')",
                         name="ck_article_result_source"),
         CheckConstraint("span IN ('after7', 'after28', 'before7', 'before28', 'index')", name="ck_article_result_span"),
@@ -2924,6 +2953,8 @@ class ArticleSearchDay(Base):
 
     __tablename__ = "article_search_day"
     __table_args__ = (
+        ForeignKeyConstraint(["publication_id", "client_id"], ["publication.id", "publication.client_id"],
+                             ondelete="CASCADE", name="fk_article_search_day_publication_id_client"),
         CheckConstraint("impressions >= 0 AND clicks >= 0", name="ck_article_search_day_counts"),
         CheckConstraint("position IS NULL OR position >= 1", name="ck_article_search_day_position"),
         Index("ix_article_search_day_client_day", "client_id", "day"),
@@ -3247,6 +3278,7 @@ class ServicePackage(Base):
 
     __tablename__ = "service_package"
     __table_args__ = (
+        UniqueConstraint("id", "client_id", name="uq_service_package_id_client"),
         CheckConstraint("articles_per_month BETWEEN 1 AND 60", name="ck_service_package_articles"),
         CheckConstraint("term_months BETWEEN 1 AND 36", name="ck_service_package_term"),
         CheckConstraint("opening_balance BETWEEN 0 AND 2160", name="ck_service_package_opening"),
@@ -3317,6 +3349,8 @@ class ServicePackageEvent(Base):
 
     __tablename__ = "service_package_event"
     __table_args__ = (
+        ForeignKeyConstraint(["package_id", "client_id"], ["service_package.id", "service_package.client_id"],
+                             ondelete="SET NULL (package_id)", name="fk_service_package_event_package_id_client"),
         CheckConstraint("action IN (%s)" % ", ".join(f"'{a}'" for a in PACKAGE_EVENT_ACTIONS),
                         name="ck_service_package_event_action"),
         Index("ix_service_package_event_client", "client_id", "created_at"),
@@ -3431,6 +3465,29 @@ class SitePageWindow(Base):
     leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # отпечаток целей-заявок снимка
     fetched_at: Mapped[datetime | None] = _ts(nullable=True)  # последний удачный сбор периода
     tried_at: Mapped[datetime] = _ts()  # начало прогона последней попытки
+
+
+class SitePageDay(Base):
+    """Страницы сайта по данным Метрики за один день (Issue #760, миграция 0167): из дней складывается окно «7 дней» и
+    своих дат вкладки «Страницы и статьи». Строка есть = день собран; окно с днем без строки не показывается. data:
+    {"rows": [[ключ страницы, визиты, из поиска, заявки], ...] до site_pages.TOP_ROWS, "other", "no_page", "total":
+    [визиты, из поиска, заявки], "cut": то же или null}. Ключ страницы как в SitePageWindow: ни меток, ни данных
+    посетителей. Пишет только сборщик Метрики (echo_api.site_page_days под блокировкой клиента); смена счетчика стирает
+    дни прежнего, срок хранения site_health.HISTORY_DAYS."""
+
+    __tablename__ = "site_page_day"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_page_day_site"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    subject: Mapped[str] = mapped_column(String(300), primary_key=True)  # номер счетчика Метрики
+    day: Mapped[date] = mapped_column(Date, primary_key=True)  # день визита по часовому поясу счетчика
+    data: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    leads_set: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # отпечаток целей-заявок дня
+    basis: Mapped[str] = mapped_column(String(16))  # отпечаток имен сайта и правил ключа (site_page_days.basis)
+    fetched_at: Mapped[datetime] = _ts()
 
 
 class WeeklyReportPart(Base):
@@ -3593,6 +3650,8 @@ class ArticleWindowPage(Base):
 
     __tablename__ = "article_window_page"
     __table_args__ = (
+        ForeignKeyConstraint(["publication_id", "client_id"], ["publication.id", "publication.client_id"],
+                             ondelete="CASCADE", name="fk_article_window_page_publication_id_client"),
         CheckConstraint("impressions >= 0 AND clicks >= 0 AND visits >= 0 AND (leads IS NULL OR leads >= 0)",
                         name="ck_article_window_page_counts"),
         ForeignKeyConstraint(["client_id", "source", "period"],
@@ -3659,6 +3718,8 @@ class ArticleReadingPage(Base):
 
     __tablename__ = "article_reading_page"
     __table_args__ = (
+        ForeignKeyConstraint(["publication_id", "client_id"], ["publication.id", "publication.client_id"],
+                             ondelete="CASCADE", name="fk_article_reading_page_publication_id_client"),
         CheckConstraint("views >= 0 AND full_scroll >= 0 AND full_read >= 0 AND (seconds IS NULL OR seconds >= 0)"
                         " AND (users IS NULL OR users >= 0) AND (recirculated IS NULL OR recirculated >= 0)"
                         " AND (users IS NULL) = (recirculated IS NULL) AND (users IS NULL OR recirculated <= users)",
@@ -3690,6 +3751,8 @@ class SocialPostStat(Base):
 
     __tablename__ = "social_post_stat"
     __table_args__ = (
+        ForeignKeyConstraint(["publication_id", "client_id"], ["publication.id", "publication.client_id"],
+                             ondelete="CASCADE", name="fk_social_post_stat_publication_id_client"),
         CheckConstraint("(views IS NULL OR views >= 0) AND (reactions IS NULL OR reactions >= 0)"
                         " AND (comments IS NULL OR comments >= 0) AND (reposts IS NULL OR reposts >= 0)"
                         " AND (visits IS NULL OR visits >= 0)", name="ck_social_post_stat_counts"),
@@ -3748,6 +3811,8 @@ class ArticleDayPage(Base):
 
     __tablename__ = "article_day_page"
     __table_args__ = (
+        ForeignKeyConstraint(["publication_id", "client_id"], ["publication.id", "publication.client_id"],
+                             ondelete="CASCADE", name="fk_article_day_page_publication_id_client"),
         CheckConstraint("impressions >= 0 AND clicks >= 0 AND visits >= 0 AND (leads IS NULL OR leads >= 0)",
                         name="ck_article_day_page_counts"),
         ForeignKeyConstraint(["client_id", "source", "day"],

@@ -23,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from echo_api import pii  # noqa: E402
 from echo_api import topic_research as tr  # noqa: E402
 
+import topic_value as tv  # noqa: E402
+
 FOLDER = "research"
 FILE_RE = re.compile(r"research/(20\d\d-(?:0[1-9]|1[0-2]))\.json")
 HOSTS = {"dzen.ru": "dzen", "t.me": "telegram", "vc.ru": "vc"}
@@ -208,7 +210,8 @@ def check_topics(cdir: Path, topics: list, today: date | None = None, asked=lamb
         for name in ("query", "asset"):
             if name == "query" and asked(t["query"]):
                 continue
-            if tr.copied(t[name], foreign, t["query"] if name == "asset" else ""):
+            # источник и слова брифа в начале asset разбавили бы чужой заголовок: сравниваем то, что после них
+            if tr.copied(tv.split(t[name])[2] if name == "asset" else t[name], foreign, t["query"] if name == "asset" else ""):
                 errors.append((i, name, "повторяет заголовок чужого материала из разбора: сказать своими словами"))
         if MARKED.match(t["reason"]):
             got = tr.mark(t["reason"])

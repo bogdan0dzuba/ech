@@ -2706,7 +2706,7 @@ function sitePageRow(v: unknown): SitePageRow | null {
 }
 
 /** Страницы и статьи сайта (решение 872). Битая строка пропускается; неизвестный статус = no_data без строк. */
-export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePages {
+export function normalizeSitePages(raw: unknown, period: AnalyticsPeriod): SitePages {
   const r = asObj(raw);
   if (!Array.isArray(r.rows)) throw new ApiRequestError("bad_response", 502);
   const known = HEALTH_STATUSES.includes(r.status as HealthStatus);
@@ -2718,7 +2718,7 @@ export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePage
   return {
     status: knownStatus(r.status),
     reason: strOrNull(r.reason),
-    period: r.period === "28" || r.period === "90" || r.period === "start" ? r.period : period,
+    period: r.period === "28" || r.period === "90" || r.period === "start" || r.period === "custom" ? r.period : period,
     origin: str(r.origin) || "Яндекс Метрика",
     range: dateRange(r.range),
     previous_range: dateRange(r.previous_range),
@@ -2735,6 +2735,8 @@ export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePage
     cut: known ? pageNumbers(r.cut) : null,
     blog_url: strOrNull(r.blog_url),
     blog_by: r.blog_by === "site" || r.blog_by === "path_names" ? r.blog_by : null,
+    days: dateRange(r.days),
+    data_from: strOrNull(r.data_from),
     notes: stringList(r.notes),
   };
 }
@@ -4434,7 +4436,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getArticlesContribution: async (period: AnalyticsPeriod, range?: DateRange) =>
       normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?${periodQuery({}, period, range)}`), period),
     getArticleVisits: (period) => must("GET", `/api/site/article-visits?period=${period}`),
-    getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
+    getSitePages: async (period: AnalyticsPeriod, range?: DateRange) =>
+      normalizeSitePages(await must<unknown>("GET", `/api/site/pages?${periodQuery({}, period, range)}`), period),
     getPageWatch: async () => normalizePageWatch(await must<unknown>("GET", "/api/site/page-watch")),
     savePageWatch: async (input) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/settings", input)),
     decidePage: async (input) => normalizePageWatch(await must<unknown>("POST", "/api/site/page-watch/tasks", input)),

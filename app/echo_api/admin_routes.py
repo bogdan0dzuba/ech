@@ -68,28 +68,39 @@ def fresh_until(sess):
     return svc._aware(sess.expires_at)
 
 
-def require_super(admin: Admin = Depends(require_admin)) -> Admin:
+def _trace(db: Session, request: Request, admin: Admin) -> None:
+    """След в журнале клиента, когда право на маршрут уже подтверждено (team_project.note_admin)."""
+    from echo_api import team_project  # не на уровне модуля: круг импортов
+
+    team_project.note_admin(db, admin.user, getattr(request.scope.get("route"), "path", ""),
+                            request.path_params.get("client_id"))
+
+
+def require_super(request: Request, admin: Admin = Depends(require_admin), db: Session = Depends(get_db)) -> Admin:
     """Только super_admin: роли, допуск регистрации, изменение ключей ИИ (решение 52). Проверка после require_admin,
     поэтому клиент получает admin_only, а admin получает super_admin_only."""
     if admin.user.platform_role != "super_admin":
         raise HTTPException(403, "super_admin_only")
+    _trace(db, request, admin)
     return admin
 
 
-def require_section(*keys: str):
+def require_section(*keys: str, trace: bool = True):
     """Раздел админки: super_admin проходит всегда, admin только с открытым ему разделом (решение 52). Разделов
-    несколько: достаточно любого из них."""
+    несколько: достаточно любого из них. trace=False: у маршрута дальше стоит еще одна проверка, след пишет она."""
     if not keys or not set(keys) <= set(access.SECTION_KEYS):
         raise ValueError(keys)
 
-    def dependency(admin: Admin = Depends(require_admin), db: Session = Depends(get_db)) -> Admin:
+    def dependency(request: Request, admin: Admin = Depends(require_admin), db: Session = Depends(get_db)) -> Admin:
         if not access.may(db, admin.user, *keys):
             raise HTTPException(403, "section_closed")
+        if trace:
+            _trace(db, request, admin)
         return admin
 
     dependency.__name__ = "require_section_" + "_or_".join(keys)
     # sections: матрица маршрутов в тестах сверяет, какие разделы открывают маршрут
-    vars(dependency).update(role_guard=True, sections=frozenset(keys))
+    vars(dependency).update(role_guard=True, sections=frozenset(keys), traced=trace)
     return dependency
 
 

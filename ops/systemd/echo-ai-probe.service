@@ -1,0 +1,43 @@
+# Контрольные вопросы нейросетям (Issue #662, app/echo_api/ai_probe_service.py, docs/AI-PROBE-PROVIDERS.md). Запускает таймер
+# echo-ai-probe.timer раз в час днем. Платные запросы идут, только если ECHO_AI_PROBE_MODE=live и суперадмин включил замер с
+# суммой месяца; иначе служба сразу выходит, ничего не записав. Второй одновременный запуск тоже выходит сразу.
+# Ставит root-шаг ops/root-apply.sh (unit-файлы принадлежат root).
+[Unit]
+Description=Echo AI: контрольные вопросы нейросетям
+# Сбой службы сразу запускает сторожа, он сообщает команде в Telegram (Issue #628, ops/echo-watch).
+OnFailure=echo-watch.service
+After=postgresql.service network-online.target
+Wants=network-online.target postgresql.service
+ConditionPathExists=/var/lib/echo/api-enabled
+# релиз до этой службы (или откат на него): запускать нечего, это не сбой
+ConditionPathExists=/opt/echo/current/api/echo_api/ai_probe_service.py
+
+[Service]
+Type=oneshot
+User=echo
+Group=echo
+WorkingDirectory=/opt/echo/current/api
+EnvironmentFile=/etc/echo/database.env
+# TOKEN_ENC_KEY: расшифровка ключей нейросетей (решение 48) и токена бота Telegram (решение 54)
+EnvironmentFile=/etc/echo/token.env
+EnvironmentFile=-/etc/echo/api.env
+# ECHO_AI_PROBE_MODE: выключатель, строка из этого файла сильнее строки из api.env
+EnvironmentFile=-/etc/echo/api-public.env
+Environment=PYTHONPATH=/opt/echo/current/api PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart=/bin/sh -c 'exec /opt/echo/venvs/$(sha256sum /opt/echo/current/api/requirements.lock | cut -c1-40)/bin/python -m echo_api.ai_probe_service'
+# сама служба заканчивает за 2,5 часа (HARD_STOP): оборванный снаружи замер уже оплачен
+TimeoutStartSec=3h
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+MemoryMax=512M
+TasksMax=50

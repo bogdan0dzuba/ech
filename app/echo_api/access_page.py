@@ -303,18 +303,21 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
    if (data) answered = mine;
    if (gone) return refuse('gone');
    if (!data || JSON.stringify(data) === JSON.stringify(before)) return;
-   const text = by('notice').textContent, own = text && text === siteNote;
+   const said = by('notice').textContent, own = said && said === siteNote;
    // остальные слова на экране относятся к тому, что было: переживают только перемены в коде и записи домена
    const parts = d => JSON.stringify([d.held, d.yandex, d.google, d.telegram, d.github, d.social,
      d.site && d.site.wordpress]);
    const same = parts(data) === parts(before);
    const field = document.activeElement || {}, label = field.tagName === 'INPUT' && field.ariaLabel;
-   const caret = label && field.selectionStart;
+   const caret = label && field.selectionStart, ready = finished;
    show(data);
    if (label) { // человек печатал, а карточки нарисованы заново: возвращаем его в то же поле
      const same = [...document.querySelectorAll('input')].find(item => item.ariaLabel === label);
      if (same) { same.focus(); same.setSelectionRange(caret, caret); }
    }
+   // шаг добавили уже после «Готово»: говорим об этом, иначе изменение на странице не заметят
+   if (ready && siteSteps) return notice(texts.more);
+   const text = said === texts.more && !siteSteps ? '' : said; // новый шаг уже сделан: о нем больше не говорим
    if (own) siteNote = siteWait();
    if (by('notice').hidden || !by('notice').textContent) notice(own ? siteNote : same ? text : '');
  }
@@ -663,7 +666,10 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
  }
  // код появляется после первого прохода настройки, его установку и запись домена сервер замечает сам: перечитываем,
  // пока ждем.
- // То же с подтверждением аккаунта сотрудником и с плагином WordPress
+ // То же с подтверждением аккаунта сотрудником и с плагином WordPress.
+ // После «Готово» шаг может добавить сотрудник (адрес для статей): страницу, которую не закрыли, перечитываем реже
+ // и не дольше 10 минут
+ let finished = false, siteSteps = 0, idle = 0;
  const sitePoll = () => {
    clearTimeout(siteTimer);
    const wait = site => Boolean(site && (site.review || site.checking || site.google ||
@@ -671,15 +677,19 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
      (site.dns && ['pending', 'wait'].includes(site.dns.status)) ||
      (site.wordpress && (pluginNeeds.includes(site.wordpress.status) ||
        Object.hasOwn(pluginTrouble, site.wordpress.status)))));
-   if (!wait(last && last.site)) return;
+   if (dead) return; // ссылку погасили: ответ известен, а сбой сети затер бы сообщение о ней
+   const waits = wait(last && last.site);
+   if (waits) idle = 0;
+   else if (!finished || idle >= 20) return;
    siteTimer = setTimeout(async () => {
+     if (!waits) idle += 1;
      if (!busy && !document.hidden) await reread();
      sitePoll();
-   }, 8000);
+   }, waits ? 8000 : 30000);
  };
  // работа по проекту остановлена: доступ не сохранился бы, а анонсы не выходят. Показываем, что уже подключено, и ждем
  function showHeld(cards, data) {
-   tgStatus = ''; tgCode = ''; clearTimeout(tgTimer); clearTimeout(siteTimer);
+   tgStatus = ''; tgCode = ''; clearTimeout(tgTimer); clearTimeout(siteTimer); finished = false;
    const names = [...Object.entries(services).map(([id, service]) => [service.name, data[id]]),
      ['Telegram-канал', data.telegram], ['Сообщество ВКонтакте', data.social && data.social.vk]];
    for (const [name, item] of names) {
@@ -707,6 +717,7 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
    by('intro').hidden = data.held === true;
    if (data.held === true) return showHeld(cards, data);
    let open = 0, connected = 0, later = [], checking = false, off = false, stuck = '';
+   siteSteps = 0;
    for (const [id, service] of Object.entries(services)) {
      if (id === 'google' && !data.google_available) continue;
      const before = open;
@@ -824,8 +835,8 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
    if (data.site) {
      const site = siteCards(cards, data.site);
      open += site.open; connected += site.connected; ({later, checking, stuck} = site);
+     siteSteps = site.open + later.length;
    }
-   sitePoll();
    const approval = data.github && data.github.status === 'requested';
    const rest = (later.length ? 'Осталось ' + later.join(' и ') + ': это делает тот, кто ведет сайт. ' : '')
      + (approval ? 'Когда владелец организации одобрит приложение на GitHub, откройте эту ссылку и нажмите ' +
@@ -843,7 +854,8 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
      'Пока от вас ничего не нужно. ' : 'От вас здесь больше ничего не нужно. ') + rest +
      'Страницу можно закрыть.' : data.site && data.site.dns &&
      data.site.dns.status === 'wait' ? 'Доступ получен, проверяем адрес для статей. Страницу можно закрыть.' :
-     'Готово. Страницу можно закрыть, дальше все сделаем мы.';
+     'Готово. Страницу можно закрыть, дальше все сделаем мы. Если понадобится еще шаг, вам напишет тот, кто ' +
+     'прислал ссылку.';
    // без Яндекса ни счетчика, ни сайта в Вебмастере не будет: «все сделаем мы» неправда
    const noYandex = data.yandex.status === 'skipped';
    const calm = !(data.site && (data.site.stopped || data.site.review)) && !checking && !stuck;
@@ -858,6 +870,8 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
      : 'То, что вы подключили, получено. ' + rest) + 'Без доступа к GitHub новые статьи на сайте выходить не будут. ' +
      'Подключить его можно и позже: откройте эту же ссылку, карточка «Сайт на GitHub».';
    by('done').hidden = open > 0 || off || !(connected || noYandex); // отключенный сервис это не «готово»
+   finished = !by('done').hidden && !siteSteps;
+   sitePoll();
    by('content').hidden = false; notice(codeNote ? texts.code_expired : '');
  }
  const texts = {
@@ -872,6 +886,7 @@ GITHUBSCRIPTSOCIALSCRIPT // состояние без действия чело�
    service_hold:'Работа с сайтом сейчас приостановлена. Напишите тому, кто прислал ссылку.',
    already_connected:'Канал уже подключен. Чтобы сменить его, напишите тому, кто прислал ссылку.',
    code_expired:'Код устарел. Получите новый.',
+   more:'Появился еще один шаг: он ниже, в карточке с кнопками.',
    channel_not_found:'Бот не видит канал. Добавьте его в администраторы.',
    not_channel:'Это группа, а нужен канал.',
    bot_not_admin:'Бот не администратор канала. Добавьте его.',

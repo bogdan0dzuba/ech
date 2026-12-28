@@ -95,7 +95,7 @@ describe("экран «Команда»: админы", () => {
     expect(screen.getByRole("button", { name: "Снять права у «maksim.kuznetsov»" })).toBeTruthy();
   });
 
-  it("логин существующего пользователя: «Права выданы, действуют сразу», админ появляется в списке", async () => {
+  it("логин существующего пользователя: «Права выданы», админ появляется в списке", async () => {
     const api = makeApi();
     const item: AdminUser = { id: "u9", login: "existing.user", display_name: "Существующий", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: [], projects: [] };
     api.grantAdmin.mockResolvedValue({ result: "granted", item });
@@ -104,7 +104,7 @@ describe("экран «Команда»: админы", () => {
     await userEvent.click(screen.getByRole("button", { name: "Добавить админа" }));
     // интерфейс только обрезает пробелы, остальное нормализует сервер
     await waitFor(() => expect(api.grantAdmin).toHaveBeenCalledWith("Existing.User@yandex.ru"));
-    await screen.findByText("Права выданы, действуют сразу.");
+    await screen.findByText("Права выданы. Человеку нужно войти заново: прежние входы закрыты.");
     expect(within(screen.getByRole("list", { name: "Сотрудники" })).getByText("existing.user")).toBeTruthy();
     // форма убрана, у нового человека сразу открыты права, клавиатура на них
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Права: existing.user" })));

@@ -497,6 +497,7 @@ def test_admin_api_needs_open_section(web, db, gw, monkeypatch):
     url = "/api/admin/clients/%s/baseline" % cid
     assert olga.get(url).json() == {"error": "admin_only"}
     b.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     assert olga.get(url).status_code == 200
     uid = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "olga"))
     b.put("/api/admin/admins/%s/sections" % uid, json={"sections": []}, headers=H)

@@ -25,7 +25,16 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from echo_api import access, audit_leads, audit_service, crypto, domain_moves, hidden_projects, sales_audit
+from echo_api import (
+    access,
+    audit_leads,
+    audit_service,
+    client_overview,
+    crypto,
+    domain_moves,
+    hidden_projects,
+    sales_audit,
+)
 from echo_api.audit_leads import LeadError
 from echo_api.audit_service import AuditError
 from echo_api.database import Base
@@ -292,6 +301,9 @@ def detail(db: Session, actor: AppUser, report_id: uuid.UUID) -> dict:
         query = _projects().add_columns(Site.url).outerjoin(Site, Site.client_id == Client.id)
         if row.client_id is not None:
             query = query.where(Client.id == row.client_id)
+        # пустые проекты, которые создались сотрудникам при входе, не клиенты: в списке выбора их нет
+        empty = client_overview.empty_staff_ids(db) - {row.client_id, linked_project_id(db, row.id)}
+        query = query.where(Client.id.not_in(empty))
         choices = []
         for cid, url in db.execute(query.order_by(Site.url, Client.id)):
             try:

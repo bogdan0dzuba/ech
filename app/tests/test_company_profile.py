@@ -3,6 +3,7 @@
 import copy
 import types
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -356,7 +357,14 @@ def test_unavailable_site_and_script_site(web, gw, db, tools, monkeypatch):
     state = get(web)
     assert state["analysis"]["status"] == "unavailable"
     assert state["analysis"]["reason_text"] == "Не смогли прочитать страницы сайта"
-    assert all(f["empty_text"] == "Не нашли на сайте" for f in state["fields"])
+    assert {f["empty_text"] for f in state["fields"]} == {"Сайт не прочитан"}
+    # «Не нашли на сайте» только после чтения сайта (Issue #1778, п. 5)
+    run = db.scalar(select(CompanyProfileRun))
+    for status, words in (("running", "Ищем на сайте"), ("skipped", "Пока не заполнено"),
+                          ("partial", "Не нашли на сайте"), ("done", "Не нашли на сайте")):
+        run.status, run.started_at = status, datetime.now(UTC)
+        db.commit()
+        assert {f["empty_text"] for f in get(web)["fields"] if not f["items"]} == {words}, status
 
 
 def test_existing_client_start_then_exists(web, gw, db, tools, monkeypatch):

@@ -998,6 +998,14 @@ def test_steps_name_what_the_next_plan_needs(auto, db, monkeypatch):
     write(db, cid, sorted(set(QUERIES) - set(planned(row))))
     got = step(db, cid)
     assert (got["code"], got["who"], got["action"]) == ("no_new_topics", "admin", "topics_input")
+    # по действующему плану еще есть что писать: о новом наборе предупреждаем, но работу он не держит (Issue #1778)
+    with monkeypatch.context() as m:
+        m.setattr(strategy_next, "writing", lambda *a: True)
+        m.setattr(strategy_next, "missing", lambda *a, **kw: "no_new_topics")
+        got = step(db, cid)
+        assert got["done"] is True and got["text"].endswith("понадобится новый набор.")
+        m.setattr(svc, "approved_plan", lambda *a: {"status": "none", "reason": "not_approved", "topics": []})
+        assert step(db, cid)["code"] == "no_new_topics"
     with monkeypatch.context() as m:
         m.setattr(strategy_next, "due", lambda *a: (None, "limit"))
         assert step(db, cid)["done"] is True  # отработанный пакет: обычное состояние, не задержка команды
@@ -1157,3 +1165,24 @@ def test_incomplete_pages_are_refused_after_the_calculation(cycle, db):
     with pytest.raises(svc.StrategyError) as exc:
         strategy_next.accept(db, cid, result, frozenset())
     assert exc.value.extra["why"] == "pages"
+
+
+def test_first_plan_on_the_whole_set_does_not_ask_for_a_new_one_at_once(web, db, gw, monkeypatch, tmp_path):
+    """Issue #1778, п. 10: в наборе три темы, все ушли в первый план, по нему еще ничего не написано."""
+    cid = prepare(web, db, gw, monkeypatch)
+    svc.set_month(db, cid, 20, "проверка")
+    db.commit()
+    deliver(db, tmp_path, cid, QUERIES[:3])
+    row = versions(db, cid)[-1]
+    assert row.approved_sha and len(planned(row)) == 3
+    assert strategy_next.missing(db, cid, svc.site_of(db, cid), svc.topic_set_of(db, cid, svc.site_of(db, cid))) == (
+        "no_new_topics")
+    got = step(db, cid)
+    assert got["done"] is True and strategy_steps.NEXT_SET.strip() in got["text"]
+    later = datetime.now(UTC) + timedelta(days=strategy_next.AHEAD_DAYS + 1)
+    with monkeypatch.context() as m:  # план встал, статей по нему нет: остановка снова видна
+        m.setattr(strategy_next, "now", lambda: later)
+        assert step(db, cid)["code"] == "no_new_topics"
+    write(db, cid, planned(row))
+    got = step(db, cid)
+    assert (got["done"], got["code"]) == (False, "no_new_topics")  # план написан: теперь набор действительно нужен

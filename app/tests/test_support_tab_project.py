@@ -121,6 +121,7 @@ def test_revoked_clients_section_ends_support_for_all_tabs(web, db, gw, monkeypa
     olga = TestClient(app, follow_redirects=False)
     sign_in(olga, "code-2")
     web.post("/api/admin/admins", json={"login": "olga"}, headers=H)
+    sign_in(olga)  # выдача роли закрыла прежний сеанс
     gw.info = y.YandexUser("4004", "petr", "Петр")
     petr = TestClient(app, follow_redirects=False)
     sign_in(petr, "code-3")

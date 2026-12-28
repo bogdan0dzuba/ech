@@ -22,6 +22,7 @@ from echo_api.models import (
     AccessGrant,
     AppUser,
     Article,
+    AuditLog,
     Client,
     DeletionRequest,
     Membership,
@@ -530,3 +531,20 @@ def test_prepared_card_keeps_www_address(boss, source, db):  # noqa: F811
     assert card["url"] == "https://www.second.example"
     assert boss.get(path(source)).json()["pending"] == card
     assert db.get(Client, UUID(card["id"])).name == "second.example"
+
+
+def test_opened_card_and_plan_set_by_route_do_not_block_activation(boss, petr, db, source):  # noqa: F811
+    """След просмотра (support.view) у невыданной карточки не делает ее чужой: переход завершается."""
+    card = prepare(boss, source)
+    target = UUID(card["id"])
+    for part in ("overview", "package", "domain-move"):
+        assert boss.get(f"/api/admin/clients/{target}/{part}").status_code == 200
+    contract(db, boss, target)
+    assert db.scalar(select(AuditLog.id).where(AuditLog.client_id == target, AuditLog.action == "support.view"))
+    assert boss.get(path(source)).json() == {"available": True, "pending": card}
+    db.add(AuditLog(client_id=target, actor_role="client", action="site.moved"))  # иной след мешает
+    db.commit()
+    assert decide(boss, source, card).json() == {"error": "project_unavailable"}
+    db.execute(text("DELETE FROM audit_log WHERE action = 'site.moved'"))
+    db.commit()
+    assert decide(boss, source, card).json() == card

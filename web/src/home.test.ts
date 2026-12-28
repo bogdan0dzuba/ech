@@ -3,7 +3,7 @@ import type { SetupStep } from "./setup";
 import type { AiResults, AiRunRow, HomeResults } from "./api/types";
 import { emptyHomeResults } from "./screens/homeStubs";
 
-import { aiSummary, compareSplit, doneText, monthText, neverCollected, planSummary, launchMode, launchProgress, periodReason, queueText, rangeText, reasonInline, resultTiles, siteHost, workTiles } from "./home";
+import { aiSummary, compareSplit, doneText, monthText, neverCollected, planSummary, launchMode, periodReason, queueText, rangeText, reasonInline, resultTiles, siteHost, workTiles } from "./home";
 
 const step = (id: SetupStep["id"], state: SetupStep["state"], optional = false): SetupStep => ({ id, title: id, state, optional, note: "" });
 
@@ -39,7 +39,6 @@ describe("home.ts", () => {
     expect(launchMode(done, true)).toBe("loading");
     expect(launchMode([...done.slice(0, 4), step("brief", "todo")], true)).toBe("card");
     expect(launchMode([...done.slice(0, 4), step("brief", "unknown")], false)).toBe("card");
-    expect(launchProgress([...done, step("ga4", "not_offered", true)])).toEqual({ done: 3, total: 5 });
   });
 
   it("мелочи: адрес сайта и даты окна", () => {

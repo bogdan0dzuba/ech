@@ -38,8 +38,9 @@ FILE_KEYS = {"schema", "date", "generator", "materials", "angles"}
 MATERIAL_KEYS = {"url", "platform", "date", "date_seen", "title", "approach", "views", "views_seen", "gap"}
 ANGLE_KEYS = {"question", "approach", "gap", "from"}
 MARKED = re.compile(r"Разбор\s*20\d\d")  # автор хотел поставить отметку: дальше она обязана быть верной
-_YEAR = re.compile(r"\b20\d\d(?= год)")
-_LINK = re.compile(r"@|://|\b[\w-]+\.(?:[a-z]{2,}|рф)\b", re.I)
+# числа, которые фактом не бывают: год, номер закона, часть названия («1С», «Битрикс24»), «24/7»
+_PLAIN = re.compile(r"\b(?:20\d\d(?= год)|\d{1,3}-ФЗ|24/7|1С|[23]D|B2[BC]|[A-Za-zА-Яа-яЁё]{3,}\d{1,3})\b", re.I)
+_LINK = re.compile(r"@|://|\b[\w-]+\.(?!js\b)(?:[a-z]{2,}|рф)\b", re.I)
 _NUMBER = r"(\d+(?:[ \u00a0\u202f]\d{3})+|\d+(?:[.,]\d+)?)\s*(тыс|к\b|k\b|млн|m\b)?\.?"
 _VIEWS = r"(?:просмотр|прочтени|показ|view|👁)"
 _SEEN = re.compile(rf"{_NUMBER}\s*{_VIEWS}|{_VIEWS}\w*\W{{0,3}}{_NUMBER}", re.I)
@@ -76,14 +77,14 @@ def titles(cdir: Path) -> list:
 
 
 def latest(cdir: Path, today: date) -> tuple | None:
-    """(месяц, тело) последнего разбора, если он еще свежий."""
-    for path in files(cdir)[:1]:
+    """(месяц, тело) последнего разбора с углами, если он еще свежий. Пустой («не нашли») и испорченный пропускаются."""
+    for path in files(cdir):
         try:
             body = _load(path)
-            if today - date.fromisoformat(body["date"]) <= timedelta(days=USE_DAYS):
+            if body["angles"] and today - date.fromisoformat(body["date"]) <= timedelta(days=USE_DAYS):
                 return path.stem, body
         except (ValueError, TypeError, OSError, RecursionError):
-            return None
+            continue
     return None
 
 
@@ -134,7 +135,7 @@ def _own(value, foreign: list) -> str | None:
     """Наш текст: к общим правилам еще без чисел (это чужие факты), адресов и чужого заголовка."""
     if code := _text(value):
         return code
-    if re.search(r"\d", _YEAR.sub("", value)):
+    if re.search(r"\d", _PLAIN.sub("", value)):
         return "foreign_number"
     if _LINK.search(value):
         return "foreign_link"

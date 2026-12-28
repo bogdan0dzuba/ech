@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,6 +67,28 @@ test('чего политика не пропустит, останавлива�
   }
   scriptHashes('<script>s = "<a onclick=\'x\'>"</script><!-- <a onclick="x"> --><p data-on="1">onclick="x"</p>');
   scriptHashes('<meta name="description" content="Вызов ym в атрибуте onclick= и ссылка href=javascript:"><img alt=\'<a onclick="x">\'>');
+});
+
+test('пустой комментарий останавливает сборку: браузер закрывает его раньше, чем разбор', () => {
+  for (const bad of ['<!--><script>a()</script><!-- -->', '<!---><script>a()</script>']) assert.throws(() => scriptHashes(bad, 'a.html'), /^Error: a\.html: пустой комментарий/);
+  scriptHashes('<!----><!-- - -->');
+});
+
+test('живая проверка: прошло только при действующей политике, которая разрешает код страницы', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'echo-live-')), page = '<script>a()</script>';
+  const ask = (head) => {
+    writeFileSync(join(dir, 'head'), `HTTP/2 200\r\n${head}\r\n\r\n`);
+    writeFileSync(join(dir, 'page'), page);
+    return execFileSync('node', [join(root, '../scripts/live_page_policy.mjs'), join(dir, 'head'), join(dir, 'page')], { encoding: 'utf8' }).split('|')[0];
+  };
+  const good = policy({ hashes: [sha('a()')] });
+  assert.equal(ask(`content-security-policy: ${good}`), 'прошло');
+  for (const head of ['x: 1', 'content-security-policy: ', `content-security-policy-report-only: ${good}`, `content-security-policy: ${policy({})}`,
+    `content-security-policy: ${good.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")}`, `content-security-policy: ${good}\r\ncontent-security-policy: ${good}`]) assert.equal(ask(head), 'не прошло', head);
+});
+
+test('в метатеге нет frame-ancestors: браузер его там не принимает', () => {
+  assert.ok(!policy({ meta: true }).includes('frame-ancestors'));
 });
 
 test('политика без счетчика', () => {

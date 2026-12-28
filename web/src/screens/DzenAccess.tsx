@@ -38,12 +38,15 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
 
   // имя Telegram-канала берем только из последнего запроса: ответы могут прийти в обратном порядке
   const last = useRef(0);
+  const loaded = useRef(false);
   const fetchDzen = useCallback(async (run: () => Promise<Access>, keepUrl = false) => {
     const mine = ++last.current;
     const r = await run();
     if (!alive.current) return;
     setData((d) => ({ url: keepUrl && d ? d.url : r.url, telegram: d && mine !== last.current ? d.telegram : r.telegram }));
-    if (!keepUrl) setUrl(r.url ?? "");
+    if (!keepUrl || !loaded.current) setUrl(r.url ?? "");
+    if (!loaded.current) setError(null); // первая загрузка не удалась, а этот ответ пришел
+    loaded.current = true;
   }, []);
   const load = useCallback(async () => {
     setLoading(true);

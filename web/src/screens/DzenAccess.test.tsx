@@ -62,3 +62,12 @@ it("Telegram подключили во время первой загрузки:
   expect(screen.getByRole("link", { name: "@kuhni" })).toBeTruthy();
   expect(screen.getByLabelText<HTMLInputElement>("Адрес канала в Дзене").value).toBe("https://dzen.ru/kuhni");
 });
+
+it("первая загрузка не удалась, ответ принесла смена Telegram: сохраненный адрес в поле, ошибки нет", async () => {
+  const getDzenAccess = vi.fn().mockRejectedValueOnce(new Error("сбой")).mockResolvedValue({ url: "https://dzen.ru/kuhni", telegram: "kuhni" });
+  const { rerender } = render(tree("none:", getDzenAccess));
+  await screen.findByText(/Не получилось/);
+  rerender(tree("active:kuhni", getDzenAccess));
+  expect((await screen.findByLabelText<HTMLInputElement>("Адрес канала в Дзене")).value).toBe("https://dzen.ru/kuhni");
+  expect(screen.queryByText(/Не получилось/)).toBeNull();
+});

@@ -3,13 +3,14 @@
 Нейросеть не вызывается (решение 3). Пост дает суть, за подробностями ведет на сайт (решение 1483): заголовок, ответ (вводная
 часть статьи до первого подзаголовка), совет из раздела «Вывод» и подзаголовки списком «В статье». Вводной части нет или
 она коротка: описание и первые обычные абзацы. Ни одного нового факта: все слова уже есть в согласованной статье.
-Правила раздела 14.3 CONTENT-QUALITY.md: без сумм и призывов купить, без посторонних адресов; предложение, которое им не
-подходит, не берется, и абзац дальше не читается (следующее предложение без него теряет смысл). Текст с меткой
+Правила раздела 14.3 CONTENT-QUALITY.md: без сумм, призывов купить и рассказа о компании (promo.py), без посторонних
+адресов; предложение, которое им не подходит, не берется, и абзац дальше не читается (следующее предложение без него теряет смысл). Текст с меткой
 {{article_url}}, ссылку подставляет публикатор.
 """
 import html
 import re
 
+from . import promo
 from .marker import ARTICLE_URL_MARK
 
 LIMITS = {"tg": 1000, "vk": 1500, "threads": 500}  # раздел 14.1: UTF-16 вместе со ссылкой
@@ -76,10 +77,11 @@ def _plain(text: str) -> str:
     return _PAREN.sub("", re.sub(r"\s+", " ", text)).strip()
 
 
-def clean(sentence: str) -> bool:
-    """Предложение годится для анонса: без адресов, остатков разметки, сумм, цен с числом, рекламы и телефонов."""
+def clean(sentence: str, brand: re.Pattern | None = None) -> bool:
+    """Предложение годится для анонса: без адресов, остатков разметки, сумм, цен с числом, рекламы, имени компании и телефонов."""
     return bool(sentence) and not (
         _RESIDUE.search(sentence) or _MONEY.search(sentence) or _BUY.search(sentence) or _PHONE.search(sentence)
+        or promo.AD.search(sentence) or (brand is not None and brand.search(sentence))
         or _BIG.search(sentence) or (_PRICE.search(sentence) and _NUMBER.search(_YEAR.sub("", sentence)))
         or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF or ch in "\u2028\u2029\u200e\u200f"
                or 0x202A <= ord(ch) <= 0x202E or 0x2066 <= ord(ch) <= 0x2069 for ch in sentence))
@@ -95,9 +97,9 @@ def sentences(paragraph: str) -> list[str]:
     return [s.strip() for s in out if s.strip()]
 
 
-def _fits_feed(sentence: str) -> bool:
+def _fits_feed(sentence: str, brand: re.Pattern | None = None) -> bool:
     """Целое предложение, понятное без соседних мест статьи."""
-    return clean(sentence) and not _CONTEXT.search(sentence) and sentence.endswith((".", "!", "?", "…", "»", ")"))
+    return clean(sentence, brand) and not _CONTEXT.search(sentence) and sentence.endswith((".", "!", "?", "…", "»", ")"))
 
 
 def _words(text: str) -> set[str]:
@@ -132,16 +134,16 @@ def sections(body_md: str) -> tuple[str, list[tuple[str, str]]]:
     return lead, [(_plain(h[:500]).rstrip("# ").strip(), t) for h, t in zip(parts[1::2], parts[2::2], strict=True)]
 
 
-def inside(heads: list[str]) -> list[str]:
+def inside(heads: list[str], brand: re.Pattern | None = None) -> list[str]:
     """Подзаголовки статьи для списка «В статье»: до четырех, в порядке статьи, таблицы и шаблоны не теряются."""
-    heads = [h.rstrip(".:") for h in heads if h and utf16(h) <= INSIDE_LEN and clean(h) and not _SERVICE.match(h)
+    heads = [h.rstrip(".:") for h in heads if h and utf16(h) <= INSIDE_LEN and clean(h, brand) and not _SERVICE.match(h)
              and not _CONTEXT.search(h)]
     heads = list(dict.fromkeys(heads))
     best = sorted(range(len(heads)), key=lambda i: (not _ASSET.search(heads[i]), i))[:INSIDE_MAX]
     return [heads[i] for i in sorted(best)]
 
 
-def advice(parts: list[tuple[str, str]], said: list[str]) -> str:
+def advice(parts: list[tuple[str, str]], said: list[str], brand: re.Pattern | None = None) -> str:
     """Что сделать читателю: первые предложения раздела «Вывод», если они не повторяют сказанное."""
     for head, text in reversed(parts):
         if _ADVICE.match(head):
@@ -149,7 +151,7 @@ def advice(parts: list[tuple[str, str]], said: list[str]) -> str:
             start = re.split(r"\n[ \t]*\n", text.strip(), maxsplit=1)[0]
             kept: list[str] = []
             for s in sentences(next(iter(paragraphs(start)), "")):
-                if len(kept) == ADVICE_SENTENCES or not _fits_feed(s) or _repeats(s, said) \
+                if len(kept) == ADVICE_SENTENCES or not _fits_feed(s, brand) or _repeats(s, said) \
                         or utf16(" ".join([*kept, s])) > ADVICE_MAX:
                     if _CAVEAT.search(s):  # отброшена оговорка к взятому: совета нет
                         return ""
@@ -159,8 +161,9 @@ def advice(parts: list[tuple[str, str]], said: list[str]) -> str:
     return ""
 
 
-def build(title: str, description: str, body_md: str, channel: str, *, link_len: int) -> str:
-    """Текст анонса с одной меткой {{article_url}}. link_len: длина готовой ссылки с метками (UTF-16)."""
+def build(title: str, description: str, body_md: str, channel: str, *, link_len: int, brand: re.Pattern | None = None) -> str:
+    """Текст анонса с одной меткой {{article_url}}. link_len: длина готовой ссылки с метками (UTF-16).
+    brand: имя компании (promo.brand_of), о ней анонс молчит."""
     tail = TAILS.get(channel, TAIL)
     # адрес, спрятанный в словах, в длину поста не входит
     tail_len = utf16(TAIL.replace(ARTICLE_URL_MARK, "")) if tail == TAIL else utf16(_plain(tail))
@@ -183,7 +186,7 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
                 break
             kept: list[str] = []
             for s in sentences(paragraph):
-                if not _fits_feed(s):
+                if not _fits_feed(s, brand):
                     break
                 if _repeats(s, said):
                     if kept:
@@ -197,14 +200,14 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
                 blocks.append(" ".join(kept))
                 said.extend(kept)
 
-    if clean(title) and utf16(title) <= limit:
+    if clean(title, brand) and utf16(title) <= limit:
         blocks.append("**%s**" % title)
         said.append(title)
     head, start = list(blocks), list(said)
     take(lead)
     if taken < LEAD_MIN:  # сути до первого подзаголовка нет: описание и первые абзацы всей статьи
         blocks[:], said[:], taken = head, start, 0
-        if description and not _repeats(description, said) and all(clean(s) for s in sentences(description)) \
+        if description and not _repeats(description, said) and all(clean(s, brand) for s in sentences(description)) \
                 and size(description) + 2 <= limit:
             blocks.append(description)
             said += sentences(description)
@@ -212,11 +215,11 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
         take(body_md)
     if not any(not b.startswith("**") for b in blocks):
         raise NoText("no_text")
-    todo = advice(parts, said)
+    todo = advice(parts, said, brand)
     if todo and size(todo) + 2 <= limit:
         blocks.append(todo)
     items: list[str] = []
-    for h in inside([h for h, _ in parts]) if channel not in NO_INSIDE else ():
+    for h in inside([h for h, _ in parts], brand) if channel not in NO_INSIDE else ():
         if size("\n".join([INSIDE.replace("**", ""), *items, "- " + h])) + 2 <= limit:
             items.append("- " + h)
     if len(items) >= 2:  # одна строка списком не выглядит

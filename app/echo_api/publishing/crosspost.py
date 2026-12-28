@@ -33,7 +33,7 @@ from echo_api.models import (
     VkChannelAccess,
 )
 
-from . import announce, restore_guard
+from . import announce, promo, restore_guard
 from .base import fit_target
 from .content import (
     MANUAL_CHANNELS,
@@ -290,7 +290,7 @@ def compose(art: Article, article_url: str, site_url: str, channel: str) -> str:
         raise VariantError("article_url_foreign_host")
     link = article_link(article_url, channel, "0" * TOKEN_LEN)
     body = announce.build(art.title, art.meta_description or "", art.body_md or "", channel,
-                          link_len=announce.utf16(link))
+                          link_len=announce.utf16(link), brand=promo.brand_of(site_url))
     if channel == "tg":
         telegram_publisher.prepare_text(body.replace(announce.ARTICLE_URL_MARK, link), link)
     return body

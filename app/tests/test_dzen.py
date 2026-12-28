@@ -16,7 +16,8 @@ BY_ID = "https://dzen.ru/id/5e962f5996412e33aac40b42"
 
 @pytest.mark.parametrize(("raw", "expected"), [
     (BY_ID, BY_ID), ("  dzen.ru/id/5e962f5996412e33aac40b42/?utm=1#x ", BY_ID), ("http://m.dzen.ru/kuhni", "https://dzen.ru/kuhni"),
-    ("https://dzen.ru/a/azIxYV4m3T8yAuua", None), ("https://dzen.ru/news", None), ("https://dzen.ru/away?to=x", None), ("https://dzen.ru/", None),
+    ("https://dzen.ru/a/azIxYV4m3T8yAuua", None), ("https://dzen.ru/news", None), ("https://dzen.ru/away?to=x", None),
+    ("https://dzen.ru/", None),
     ("https://dzen.ru/id/123", None), ("https://dzen.ru/kuhni/extra", None), ("https://evil.dzen.ru/kuhni", None),
     ("https://dzen.ru@evil.example/kuhni", None), ("https://dzen.ru:8443/kuhni", None), ("javascript:alert(1)", None),
     ("https://[dzen.ru/kuhni", None), ("https://dzen.ru/кухни", None), ("https://dzen.ru/ku\nhni", "https://dzen.ru/kuhni"),

@@ -24,8 +24,8 @@ HOSTS = ("dzen.ru", "www.dzen.ru", "m.dzen.ru")
 # Канал: /id/<24 знака> или короткое имя. Остальные короткие пути это разделы Дзена и сами публикации.
 _BY_ID = re.compile(r"/id/[0-9a-f]{24}/?", re.ASCII)
 _BY_NAME = re.compile(r"/[A-Za-z0-9][A-Za-z0-9_.-]{2,63}/?", re.ASCII)
-SECTIONS = frozenset({"about", "articles", "away", "editor", "help", "legal", "live", "media", "news", "profile", "search",
-                      "share", "shorts", "studio", "subscriptions", "suite", "topic", "user", "video"})
+SECTIONS = frozenset({"about", "articles", "away", "editor", "help", "legal", "live", "media", "news", "profile",
+                      "search", "share", "shorts", "studio", "subscriptions", "suite", "topic", "user", "video"})
 
 
 def channel_url(raw: str) -> str | None:

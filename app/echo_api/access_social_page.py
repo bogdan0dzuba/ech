@@ -25,6 +25,14 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
  };
  // введенное живет только на странице: карточки рисуются заново, а ключ в память браузера не пишем
  let picks = null, vkKey = '', dzenUrl = '', netsEdit = false;
+ // «Пропустить» ответ клиента не меняет: сотрудник должен знать, что соцсеть есть, но не подключена
+ let netSkipped = [];
+ try { netSkipped = (sessionStorage.getItem(netSkip) || '').split(',').filter(Boolean); } catch (_) {}
+ const netSetSkip = ids => {
+   netSkipped = ids;
+   try { if (ids.length) sessionStorage.setItem(netSkip, ids.join(',')); else sessionStorage.removeItem(netSkip); }
+   catch (_) {}
+ };
  const netAsk = async (path, body) => {
    try {
      show({...last, ...await request('social/' + path, {token, ...body}, netTexts)});
@@ -38,9 +46,11 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
  };
  const netChoose = channels => run(async () => {
    if (!await netAsk('choose', {channels})) return;
-   picks = null; netsEdit = false; show(last);
+   picks = null; netsEdit = false; netSetSkip([]); show(last);
  });
- const netDrop = id => netChoose((last.social.chosen || []).filter(c => c !== id));
+ const netSkipButton = (card, id) => {
+   add(card, 'button', 'Пропустить', 'secondary').onclick = () => { netSetSkip([...netSkipped, id]); show(last); };
+ };
  const netLink = (parent, text, href) => {
    const link = add(parent, 'a', text, 'button');
    link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
@@ -56,6 +66,14 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
    const card = document.createElement('section'); card.className = 'card';
    cards.append(card); add(card, 'h2', title);
    return card;
+ };
+ // вместо шагов пропущенной соцсети: вернуться к ней можно в любой момент
+ const netSkippedCard = (cards, id) => {
+   const card = netCard(cards, nets[id]);
+   add(card, 'p', labels.skipped, 'status');
+   add(card, 'button', 'Подключить сейчас', 'secondary').onclick = () => {
+     netSetSkip(netSkipped.filter(c => c !== id)); show(last);
+   };
  };
  function netQuestion(cards, social, joined) {
    const rest = social.offer.filter(id => !joined(id)), chosen = social.chosen;
@@ -111,7 +129,7 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
      if (!vkKey.trim()) return notice(netTexts.key_format);
      if (await netAsk('vk', {key:vkKey.trim(), consent:true, consent_version:'VKVERSION'})) vkKey = '';
    });
-   add(card, 'button', 'Пропустить', 'secondary').onclick = () => { vkKey = ''; return netDrop('vk'); };
+   netSkipButton(card, 'vk');
  }
  function dzenCard(cards, url, tg) {
    const card = netCard(cards, nets.dzen);
@@ -121,7 +139,7 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
        'что он появился и в Дзене.');
      return;
    }
-   const skip = () => { add(card, 'button', 'Пропустить', 'secondary').onclick = () => netDrop('dzen'); };
+   const skip = () => netSkipButton(card, 'dzen');
    if (tg.status !== 'connected') {
      add(card, 'p', 'Дзен берет посты из Telegram-канала. Сначала подключите его выше, тогда здесь появятся шаги.');
      return skip();
@@ -162,13 +180,12 @@ SCRIPT = r""" // Соцсети: вопрос, что у клиента есть
      open += state.open ? 1 : 0; connected += state.connected ? 1 : 0;
    } else tgStatus = '';
    if (!social) return {open, connected};
-   if (joined('vk') || wants('vk')) {
-     vkCard(cards, social.vk);
-     if (joined('vk')) connected += 1; else open += 1;
-   }
-   if (joined('dzen') || wants('dzen')) {
-     dzenCard(cards, social.dzen, tg);
-     if (joined('dzen')) connected += 1; else open += 1;
+   const steps = [['vk', () => vkCard(cards, social.vk)], ['dzen', () => dzenCard(cards, social.dzen, tg)]];
+   for (const [id, draw] of steps) {
+     if (!joined(id) && !wants(id)) continue;
+     if (!joined(id) && netSkipped.includes(id)) { netSkippedCard(cards, id); continue; }
+     draw();
+     if (joined(id)) connected += 1; else open += 1;
    }
    return {open, connected};
  }

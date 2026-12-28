@@ -1292,11 +1292,28 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(zen.elements.notice.textContent, /Ссылка на статью не подойдет/);
   await zen.press(4, 'Готово, сохранить адрес');
   assert.match(zen.text(4), /Адрес сохранен.*проверьте, что он появился и в Дзене/);
-  const closed = setup('#secret', {replies: [{...calm, telegram:{...joinedTg2, channel:null}, social:soc({chosen:['tg', 'dzen']})}, {social:soc({chosen:['tg']})}]});
+  const closed = setup('#secret', {replies: [{...calm, telegram:{...joinedTg2, channel:null}, social:soc({chosen:['tg', 'dzen']})}]});
   await settle();
   assert.match(closed.text(4), /только из открытого Telegram-канала/);
   await closed.press(4, 'Пропустить');
-  assert.deepEqual(closed.calls[1][1].channels, ['tg']);
+  // пропуск ответ не меняет: запроса нет, выбор на месте, страница закончена, вернуться можно
+  assert.equal(closed.calls.length, 1);
+  assert.match(closed.text(2), /Вы выбрали: Telegram-канал, Канал в Дзене/);
+  assert.match(closed.text(4), /Пропущено/);
+  assert.equal(closed.elements.done.hidden, false);
+  await closed.press(4, 'Подключить сейчас');
+  assert.match(closed.text(4), /только из открытого Telegram-канала/);
+  assert.equal(closed.elements.done.hidden, true);
+  // пропуск переживает уход в Яндекс и обратно, единственная пропущенная соцсеть не превращается в «соцсетей нет»
+  const onlyVk = {...calm, telegram:noTg, social:soc({chosen:['vk']})};
+  const later = setup('#secret', {replies: [onlyVk]});
+  await settle();
+  await later.press(3, 'Пропустить');
+  assert.equal(later.storage.echo_access_net_skip, 'vk');
+  const back = setup('', {storage: {echo_access_token:'secret', echo_access_net_skip:'vk'}, replies: [onlyVk]});
+  await settle();
+  assert.match(back.text(2), /Вы выбрали: Сообщество ВКонтакте/);
+  assert.match(back.text(3), /Пропущено/);
   // уже подключенное остается в ответе и не спрашивается
   const partly = setup('#secret', {replies: [{...calm, telegram:joinedTg2, social:soc()}, {social:soc({chosen:['tg']})}]});
   await settle();

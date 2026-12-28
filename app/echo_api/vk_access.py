@@ -14,6 +14,7 @@ import threading
 import unicodedata
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 
 import httpx
 from sqlalchemy import func, select, update
@@ -263,7 +264,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, key: str, *, cons
     holders = db.scalars(select(VkChannelAccess.client_id).where(VkChannelAccess.group_id == gid)).all()
     crosspost.lock_change(db, [client_id, *holders], user_id)
     _still_owner(db, client_id, user_id, link_valid)
-    by_link = {"by_link": True} if link_valid is not None else {}
+    by_link: dict[str, Any] = {"by_link": True} if link_valid is not None else {}
     if by_link:
         user_id = None  # разрешение дал клиент по ссылке, а не сотрудник, который ее выпустил
     # свою строку и строку, которая держит сообщество, берем в порядке id: встречные подключения не ждут друг друга

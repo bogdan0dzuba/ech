@@ -52,7 +52,7 @@ def _chosen(client: Client) -> list[str] | None:
 
 
 def _client(db: Session, client_id) -> Client:
-    return db.scalar(select(Client).where(Client.id == client_id).execution_options(populate_existing=True))
+    return db.scalars(select(Client).where(Client.id == client_id).execution_options(populate_existing=True)).one()
 
 
 def _vk(db: Session, client_id) -> dict:
@@ -89,13 +89,13 @@ def _error(code: str, status: int) -> JSONResponse:
     return JSONResponse({"error": code}, status_code=status)
 
 
-def _open(db: Session, token: str) -> tuple[dict | None, JSONResponse | None]:
+def _open(db: Session, token: str) -> dict | JSONResponse:
     link = invites.lookup(db, token)
     if link is None or link["created_by"] is None:
-        return None, _error("invalid_link", 410)
+        return _error("invalid_link", 410)
     if service_hold.is_held(db, link["client_id"]):
-        return None, _error("service_hold", 409)
-    return link, None
+        return _error("service_hold", 409)
+    return link
 
 
 def _state(db: Session, client_id) -> dict:
@@ -123,9 +123,9 @@ def _change(db: Session, link: dict, action: str, change) -> JSONResponse | dict
 
 @subrouter.post("/choose")
 def choose(body: Choice, db: Session = Depends(get_db)):
-    link, refusal = _open(db, body.token)
-    if refusal is not None:
-        return refusal
+    link = _open(db, body.token)
+    if isinstance(link, JSONResponse):
+        return link
     picked = set(body.channels)
     if not picked <= set(CHANNELS):
         return _error("bad_channel", 422)
@@ -142,9 +142,9 @@ def choose(body: Choice, db: Session = Depends(get_db)):
 
 @subrouter.post("/vk")
 def connect_vk(body: VkKey, db: Session = Depends(get_db), checker: vk.Checker = Depends(vk.get_checker)):
-    link, refusal = _open(db, body.token)
-    if refusal is not None:
-        return refusal
+    link = _open(db, body.token)
+    if isinstance(link, JSONResponse):
+        return link
     client_id = link["client_id"]
     if not (vk.OPEN or _client(db, client_id).internal):
         return _error("not_open", 403)
@@ -167,9 +167,9 @@ def connect_vk(body: VkKey, db: Session = Depends(get_db), checker: vk.Checker =
 
 @subrouter.post("/dzen")
 def save_dzen(body: DzenUrl, db: Session = Depends(get_db)):
-    link, refusal = _open(db, body.token)
-    if refusal is not None:
-        return refusal
+    link = _open(db, body.token)
+    if isinstance(link, JSONResponse):
+        return link
     url = dzen_routes.channel_url(body.url)
     if url is None:
         return _error("bad_url", 422)

@@ -87,8 +87,8 @@ a { color: #2358b8 }
  let token = fragment, busy = false, counter = false, addSite = false, ga4 = false, last = null;
  let dead = false; // ссылка больше не действует
  // секрет остается в адресе, пока человек не ушел в сервис: иначе «Открыть в браузере» откроет пустую страницу
- const tgSkip = 'echo_access_tg_skip', folderKey = 'echo_wp_folder';
- if (fragment) { try { [key, tgSkip].forEach(k => sessionStorage.removeItem(k)); } catch (_) {} }
+ const tgSkip = 'echo_access_tg_skip', netSkip = 'echo_access_net_skip', folderKey = 'echo_wp_folder';
+ if (fragment) { try { [key, tgSkip, netSkip].forEach(k => sessionStorage.removeItem(k)); } catch (_) {} }
  else { try { token = sessionStorage.getItem(key) || ''; } catch (_) {} }
  const inApp = Boolean(window.TelegramWebviewProxy || window.TelegramWebview ||
    /; wv|Telegram|Instagram|FBAN|FBAV/.test(navigator.userAgent));

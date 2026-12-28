@@ -161,8 +161,8 @@ function visit(initial = report(), { serverApi = api, consent = consentVersion }
     start: () => form.dispatchEvent(new Event('submit', { cancelable: true })),
     tick: () => interval(),
     button: (act) => out.querySelector('[data-act=' + act + ']'),
-    submit() {
-      input.value = phone;
+    submit(contact = phone) {
+      input.value = contact;
       agree.checked = true;
       leadForm.dispatchEvent(new Event('submit', { cancelable: true }));
     },
@@ -315,6 +315,20 @@ test('после принятия заявки старый ответ отбр�
   assert.doesNotMatch(browser.notice.textContent, /менеджер|Заявка принята/);
   assert.doesNotMatch(browser.out.textContent, /Закрытые сведения/);
   assert.match(browser.button('pdf').textContent, /предварительный/);
+});
+
+test('имя в Telegram уходит как Telegram, опечатка до сервера не доходит', async () => {
+  const browser = visit();
+  await openForm(browser);
+  const sent = () => browser.requests.filter((r) => r.path.endsWith('/lead'));
+  for (const bad of ['@iva', '@иван_петров', 'ivan petrov', '@1ivan', '', '12345']) {
+    browser.submit(bad);
+    await flush();
+    assert.equal(sent().length, 0, bad);
+  }
+  browser.submit(' https://t.me/Ivan_Seo/ ');
+  await flush();
+  assert.deepEqual(JSON.parse(sent()[0].body).contact, { kind: 'telegram', value: '@Ivan_Seo' });
 });
 
 test('контакты сайт не собирает: полный отчет предлагаем запросить письмом, телефон не спрашиваем', async () => {

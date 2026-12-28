@@ -28,12 +28,13 @@ ALL = list(audit_leads.CHECKLIST_KEYS)
 LEAD_ACTIONS = (("contact", {}), ("pdf", {}), ("status", {"status": "in_work"}), ("erase", {}))
 
 
-def make_lead(db, host="a-site.ru", kind="telegram", value="@ivan_seo", days=1, status="new", client=None):
+def make_lead(db, host="a-site.ru", kind="telegram", value="@ivan_seo", days=1, status="new", client=None,
+              version="2026-12-10"):
     rid = uuid.uuid4()
     db.add(AuditReport(
         id=rid, key_sha256=hashlib.sha256(str(rid).encode()).hexdigest(), host=host, url="https://" + host,
         status="done", contact_kind=kind, contact_enc=crypto.encrypt(value, rid, "audit", "contact"),
-        consent_version="2026-12-10", lead_at=datetime.now(UTC) - timedelta(days=days), lead_status=status,
+        consent_version=version, lead_at=datetime.now(UTC) - timedelta(days=days), lead_status=status,
         client_id=client))
     db.commit()
     return rid

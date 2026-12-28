@@ -164,7 +164,7 @@ export function consentPage() {
     path: '/soglasie/',
     noindex: true,
     title: 'Согласие на обработку персональных данных | Echo AI',
-    description: 'Согласие на обработку номера телефона для получения полного отчета бесплатного аудита сайта Echo AI.',
+    description: 'Согласие на обработку телефона или имени в Telegram для получения полного отчета бесплатного аудита сайта Echo AI.',
     body: html`<section class="sec"><div class="wrap narrow prose">
 <h1>Согласие на обработку персональных данных</h1>
 <p class="muted small">Версия от ${SITE.auditConsentVersion}</p>

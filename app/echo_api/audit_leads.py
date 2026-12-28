@@ -41,6 +41,7 @@ CHECKLIST = (
     ("revocation", "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву («Продажи», «Настройки и отзыв согласия»)"),
 )
 CHECKLIST_KEYS = tuple(k for k, _ in CHECKLIST)
+TELEGRAM_SINCE = "2026-12-28"  # с какой версии согласия форма сайта принимает имя в Telegram (решение __PR__)
 MANUAL = "manual"  # вместо версии согласия: человек обратился сам, заявку внес сотрудник (sales.add)
 
 
@@ -207,9 +208,14 @@ def active_lead(db: Session, report_id) -> AuditReport:
     return row
 
 
+def telegram_allowed(version: str | None) -> bool:
+    """Согласие с этой даты называет и имя в Telegram, и цель: связаться и передать отчет. Прежние версии цели не имели."""
+    return TELEGRAM_SINCE <= (version or "") < "3"  # версия это дата ГГГГ-ММ-ДД, служебные слова сюда не попадают
+
+
 def workable(row: AuditReport) -> bool:
     """По заявке ведут переговоры. Старые контакты Telegram с сайта собирали без этой цели, их не расширяем."""
-    return row.contact_kind == "phone" or row.consent_version == MANUAL
+    return row.contact_kind == "phone" or row.consent_version == MANUAL or telegram_allowed(row.consent_version)
 
 
 def lead_for_action(db: Session, report_id, expected_lead_at: str | None, *, active: bool = True) -> AuditReport:

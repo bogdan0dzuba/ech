@@ -24,7 +24,17 @@ export interface SaleSummary {
   source: SaleSource | null;
 }
 export type SaleSource = "call" | "telegram" | "referral" | "event" | "other";
+/** Путь с открытой формы сайта: сколько сайтов проверили, сколько увидели отчет, сколько оставили контакт. */
+export interface SiteFunnel {
+  days: number;
+  checked: number;
+  shown: number;
+  leads: number;
+  /** Последние, кто контакт не оставил. */
+  without: { domain: string; at: string; shown: boolean }[];
+}
 export interface ActiveSales {
+  site?: SiteFunnel;
   enabled: true;
   page: AuditLeadPage;
   staff: string[];

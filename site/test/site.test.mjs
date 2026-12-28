@@ -321,11 +321,12 @@ test('с текстом согласия: страница /soglasie/ с title 5
     const dialog = h.match(/<dialog class="lead-dlg" id="lead"[\s\S]+?<\/dialog>/)?.[0];
     assert.ok(dialog);
     assert.match(dialog, /<form[^>]+method="dialog"/);
-    assert.match(dialog, /id="lead-contact" data-f="contact" type="tel" inputmode="tel"/);
+    assert.match(dialog, /id="lead-contact" data-f="contact" type="text" autocomplete="off"/);
     assert.match(dialog, /<input type="checkbox" data-f="consent">/);
     assert.match(dialog, /href="\/soglasie\/"/);
-    assert.match(dialog, /Менеджер свяжется с вами и уточнит, куда отправить файл/);
-    assert.doesNotMatch(dialog, /Telegram|\sname=/);
+    assert.match(dialog, /Менеджер позвонит или напишет в Telegram/);
+    assert.match(dialog, /<label for="lead-contact">Телефон или имя в Telegram<\/label>/);
+    assert.doesNotMatch(dialog, /\sname=/);
     assert.match(h, /data-consent="2026-12-10"/);
     SITE.auditPrivacy = '';
     assert.throws(() => requireForAudit(), /заполнено не полностью/);

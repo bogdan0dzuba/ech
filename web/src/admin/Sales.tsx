@@ -13,7 +13,7 @@ import LeadsBoard from "./LeadsBoard";
 import { STATUS_LABEL } from "./leadsModel";
 import SaleCard, { ResultBadge } from "./SaleCard";
 import { dayText, filterQuery, FILTERS, hasTalks, isExpired, isWorkable, personName, salesErrorText, STAGE_TONE, whenText } from "./salesModel";
-import type { ActiveSales } from "./salesTypes";
+import type { ActiveSales, SiteFunnel } from "./salesTypes";
 import "./Sales.css";
 
 const BOARD_KEY = "echo.admin.leads.view";
@@ -355,8 +355,35 @@ export default function Sales({ siteAudit = false }: { siteAudit?: boolean }) {
           </button></div>
         )}
       </section>
+      {index?.site && <SiteChecks site={index.site} today={index.today} />}
       {index && <div><button type="button" className="lead-link" onClick={() => setSettings(true)}>Настройки и отзыв согласия</button></div>}
     </div>
+  );
+}
+
+/** Воронка с формы echo-ai.tech: где люди останавливаются и чьи сайты проверили, но контакт не оставили. */
+function SiteChecks({ site, today }: { site: SiteFunnel; today: string }) {
+  return (
+    <section className="card stack" aria-labelledby="site-checks-h">
+      <h2 id="site-checks-h">Диагностика на сайте <span className="faint">за {site.days} дней</span></h2>
+      {site.checked === 0 ? <p className="muted">Сайты пока не проверяли.</p> : (
+        <dl className="site-funnel">
+          <div><dt>Проверили сайтов</dt><dd>{site.checked}</dd></div>
+          <div><dt>Увидели отчет</dt><dd>{site.shown}</dd></div>
+          <div><dt>Оставили контакт</dt><dd>{site.leads}</dd></div>
+        </dl>
+      )}
+      {site.without.length > 0 && (
+        <details>
+          <summary>Без контакта: последние {site.without.length}</summary>
+          <ul className="site-checks">
+            {site.without.map((s) => (
+              <li key={s.domain}><b>{s.domain}</b><span className="small faint">{whenText(s.at, today)}{!s.shown && ", отчета не увидели"}</span></li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
   );
 }
 

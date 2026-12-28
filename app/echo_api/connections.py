@@ -391,8 +391,7 @@ def google_shared(db: Session, client_id, user_id=None, *, any_site: bool = Fals
     from echo_api.yandex_api import host_of
 
     site = db.execute(select(Site.url, Site.gsc_site_url).where(Site.client_id == client_id)).first()
-    mine = host_of(site.url) if site is not None else ""
-    if not mine:
+    if site is None or not (mine := host_of(site.url)):
         return False
     # числа этого сайта (их период) или отметка «Google ответил, строк нет»; сбой сбора прежний период не стирает
     if not any_site:

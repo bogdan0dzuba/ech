@@ -23,7 +23,7 @@ CID=0a1b2c3d-1111-4222-8333-444455556666; REQ=9f8e7d6c-1111-4222-8333-4444555566
 MODE=ok
 run_py_as_echo() {
   shift 2
-  if [[ "$*" == "-m alembic current" ]]; then echo "${HEADS:-0158 (head)}"; return 0; fi
+  if [[ "$*" == "-m alembic current" ]]; then echo "${HEADS:-0164 (head)}"; return 0; fi
   echo python >> "$T/calls"
   printf '%s\n' "$@" > "$T/args"
   printf 'flag=%s\nrcpt=%s\nkey=%s\n' "${ECHO_CLIENT_DELETE_APPLY:-}" "${ECHO_DELETION_AGE_RECIPIENT:-}" "${TOKEN_ENC_KEY:-}" > "$T/env"

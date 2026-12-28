@@ -277,7 +277,7 @@ def _silent(_message: str) -> bool:
 
 def _models(factory, provider: Provider, run_mode: str, moment: datetime, notify) -> tuple[str, datetime | None]:
     """Сверка имени модели вне транзакции и отметка ожидания недоступного списка. О начале ожидания сообщаем сразу:
-    до закрытия замеров есть `MODEL_WAIT`, чтобы починить доступ. Оповещение не принято: повтор при следующем запуске."""
+    до закрытия замеров есть `MODEL_WAIT`, чтобы починить доступ. Не принято: повтор при следующем запуске."""
     state = model_state(provider)
     with factory() as db:
         since = lim.models_wait(db, run_mode, provider.system, provider.kind, state == "unavailable", moment)
@@ -344,8 +344,8 @@ def run_due(factory, *, mode_value=None, day: date | None = None, notify=alerts.
                     told.add((system, kind, "unknown"))
                 if outcome == "model_timeout" and (system, kind, "timeout") not in told:
                     told.add((system, kind, "timeout"))
-                    _send(notify, "Echo AI: замеры нейросети %s закрыты без запросов: список моделей поставщика недоступен "
-                                  "с %s. Платных запросов не было. Следующая попытка по расписанию."
+                    _send(notify, "Echo AI: замеры нейросети %s закрыты без запросов: список моделей поставщика "
+                                  "недоступен с %s. Платных запросов не было. Следующая попытка по расписанию."
                           % (system, st.moscow_day(since).strftime("%d.%m.%Y")))
             except PanelError as exc:
                 db.rollback()

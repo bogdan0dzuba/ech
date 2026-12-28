@@ -275,7 +275,7 @@ chk '[[ ! -e /etc/systemd/system/echo-evil.service ]]' "новый unit-файл
 chk '[[ ! -e /etc/systemd/system/echo-evil.socket ]] && a=$(grep -n -m1 -F "systemctl reload caddy.service" "$ST/calls" | cut -d: -f1); b=$(grep -n -F "echo-evil.socket" "$ST/calls" | head -1 | cut -d: -f1); c=$(grep -n -E "systemctl (stop|disable --now) echo-evil.socket" "$ST/calls" | tail -1 | cut -d: -f1); [[ -n $a && -n $b && -n $c ]] && (( a < b && a < c ))' "новый сокет не тронут до возврата Caddyfile, затем выключен и удален (Issue 611)"
 chk 'grep -q "^commit=bbbb" /var/lib/echo-sysupdate/applied' "отметка не продвинута"
 
-echo "== 8а (Issue 738). откат, когда адрес журнала роботов свободен при активном сокете: возврат снимка его занимает"
+echo "-- еще к 8 (Issue 738). откат, когда адрес журнала роботов свободен при активном сокете: возврат снимка его занимает"
 bundle sockfree 0 $((NOW-35)) 'before_units "kill $(cat "$ST/holder_echo-ai-bots.socket"); sleep 0.3; exit 9"'
 : > "$ST/calls"
 ctl sysupdate-apply

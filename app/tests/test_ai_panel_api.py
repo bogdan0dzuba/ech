@@ -197,7 +197,7 @@ def test_draft_with_an_unusable_one_line_name_is_not_500(web, db, gw, monkeypatc
     usable = company == "ООО «Ли»"  # пять букв вместе с формой: название принимается, как и раньше
     assert draft["brands"] == ([company] if usable else [])
     assert len([q for q in draft["questions"] if q["kind"] == "branded"]) == (5 if usable else 1)
-    assert draft["problems"] == ([] if usable else [{"code": "no_brand"}])  # утвердить нельзя, пока админ не задаст название
+    assert draft["problems"] == ([] if usable else [{"code": "no_brand"}])  # нет названия: не утвердить
 
 
 @pytest.mark.parametrize("company, doubtful", [

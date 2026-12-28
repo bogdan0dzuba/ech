@@ -281,8 +281,8 @@ def models_wait(db: Session, run_mode: str, system: str, kind: str, waiting: boo
     # замок строки до COMMIT: две копии службы видят одно начало ожидания
     db.execute(insert(PlatformSetting).values(key=key, value=moment.isoformat(), updated_by=None, updated_at=moment)
                .on_conflict_do_nothing(index_elements=["key"]))
-    row = db.scalar(select(PlatformSetting).where(PlatformSetting.key == key).with_for_update()
-                    .execution_options(populate_existing=True))
+    row = db.scalars(select(PlatformSetting).where(PlatformSetting.key == key).with_for_update()
+                     .execution_options(populate_existing=True)).one()
     try:
         since = datetime.fromisoformat(row.value.removesuffix(WAIT_TOLD))
     except ValueError:
@@ -295,9 +295,11 @@ def models_wait(db: Session, run_mode: str, system: str, kind: str, waiting: boo
 
 def claim_wait_alert(db: Session, run_mode: str, system: str, kind: str) -> bool:
     """Отметка «о начале ожидания сообщили»: True один раз за ожидание, в том числе у двух копий службы."""
-    return db.execute(update(PlatformSetting).where(
+    key = db.scalar(update(PlatformSetting).where(
         PlatformSetting.key == _wait_key(run_mode, system, kind), ~PlatformSetting.value.endswith(WAIT_TOLD))
-        .values(value=PlatformSetting.value + WAIT_TOLD).execution_options(synchronize_session=False)).rowcount == 1
+        .values(value=PlatformSetting.value + WAIT_TOLD).returning(PlatformSetting.key)
+        .execution_options(synchronize_session=False))
+    return key is not None
 
 
 def release_wait_alert(db: Session, run_mode: str, system: str, kind: str) -> None:

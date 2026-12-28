@@ -272,7 +272,7 @@ def brand_doubtful(value: str) -> bool:
 def generate(inp: PanelInputs, brands=()) -> tuple[list[QuestionDraft], list[str]]:
     """Вопросы панели по шаблонам: 15 `general` (услуги и регионы по кругу) и до 5 `branded`. Услуга или регион, где
     есть название или домен клиента либо персональные данные, пропускаются (замечание в списке заметок). PanelError
-    brief_incomplete: нет ни одной подходящей услуги. Название, непригодное для поиска (`usable_brand`), не используется:
+    brief_incomplete: нет ни одной подходящей услуги. Название, негодное для поиска (`usable_brand`), не используется:
     вопросы о компании строятся только по домену."""
     company = inp.company.strip() if usable_brand(inp.company) else ""
     forbidden = forbidden_forms([b for b in (company, *brands) if usable_brand(b)], [inp.domain])

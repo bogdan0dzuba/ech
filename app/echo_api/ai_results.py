@@ -70,8 +70,9 @@ def _latest(db: Session, client_id, panel: AiPanel) -> list[AiProbeRun]:
     (лимит кончился до первого вопроса) и незавершенный (`failed`) прежний с ответами не заслоняют, как в
     `ai_insights`; незавершенный показываем, только если другого с ответами нет."""
     runs = [r for r in _runs(db, client_id) if r.panel_id == panel.id]
+    ended = [r.id for r in runs if r.status != "failed"]
     full = set(db.scalars(select(AiProbeAnswer.run_id).where(
-        AiProbeAnswer.run_id.in_([r.id for r in runs if r.status != "failed"]), AiProbeAnswer.status == "ok").distinct()))
+        AiProbeAnswer.run_id.in_(ended), AiProbeAnswer.status == "ok").distinct()))
     out: dict = {}
     for run in runs:  # по возрастанию даты: остается последний
         prev = out.get((run.system, run.kind))

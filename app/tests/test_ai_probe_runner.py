@@ -805,7 +805,7 @@ def test_full_hold_gets_no_new_runs_and_planned_runs_wait(db, ready):
     assert counts["done"] >= 1 and counts["service_hold"] == 0
 
 
-# --- недоступный список моделей и неизвестное имя: предел ожидания, одно оповещение (Issue #662, решение 984) -------------
+# --- недоступный список моделей и неизвестное имя: предел ожидания, одно оповещение (Issue #662, решение 984) ---
 
 START = datetime(2026, 12, 28, 9, 0, tzinfo=timezone.utc)
 
@@ -823,7 +823,7 @@ def test_runs_wait_for_the_model_list_only_for_the_limit_and_then_close_without_
     provider = FakeProvider(price_kop=100, model_ok=OSError("sk-secret список недоступен"))
     REGISTRY.register(provider)
     notes = Notes()
-    assert due(notes, START)["model_unavailable"] == 2 and provider.model_checks == 1  # одна сверка на систему за запуск
+    assert due(notes, START)["model_unavailable"] == 2 and provider.model_checks == 1  # одна на систему за запуск
     assert len(notes.items) == 1 and "ждут до 3 дн." in notes.items[0] and "sk-secret" not in notes.items[0]
     aged(db, START)
     almost = due(notes, START + rn.MODEL_WAIT - timedelta(seconds=1))
@@ -864,8 +864,8 @@ def test_a_new_outage_after_closed_runs_is_reported_with_its_own_date(db, ready)
     aged(db, START)
     assert due(notes, START + rn.MODEL_WAIT)["model_timeout"] == 2
     due(notes, START + timedelta(days=10))  # назначенных замеров нет
-    again = START + timedelta(days=24)
-    assert due(notes, again, day=date(2027, 1, 21))["model_unavailable"] >= 2
+    again = START + timedelta(days=28)
+    assert due(notes, again, day=date(2027, 1, 25))["model_unavailable"] >= 2
     assert len(notes.items) == 3 and "ждут до 3 дн." in notes.items[2]
     db.expire_all()
     assert lim.models_wait(db, "fake", "fake", "search", True, again + timedelta(days=1)) == again

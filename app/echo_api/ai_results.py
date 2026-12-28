@@ -34,7 +34,8 @@ def _runs(db: Session, client_id) -> list[AiProbeRun]:
     """Закрытые live-замеры от старых к новым. После переутверждения панели планировщик создает замеры новой версии
     на те же даты, что у прежней, поэтому на одной дате выше версия панели, затем время окончания, создания и id:
     порядок не зависит от физического порядка строк (приемка PR 713, С1). Замер `failed` без единой строки ответа
-    не начинался (имя модели неизвестно, список моделей недоступен): для клиента замера не было, строки о нем нет."""
+    не начинался (имя модели неизвестно, список моделей недоступен) или оборвался на первом вопросе: показать клиенту
+    нечего, строки о нем нет."""
     asked = select(AiProbeAnswer.run_id).where(AiProbeAnswer.run_id == AiProbeRun.id).exists()
     return list(db.scalars(select(AiProbeRun).join(AiPanel, AiPanel.id == AiProbeRun.panel_id).where(
         AiProbeRun.client_id == client_id, AiProbeRun.mode == "live", AiProbeRun.status.in_(CLOSED),
@@ -66,10 +67,11 @@ def _next_slot(client_id, last: AiProbeRun | None, today: date) -> str | None:
 
 def _latest(db: Session, client_id, panel: AiPanel) -> list[AiProbeRun]:
     """Последний закрытый live-замер этой панели по каждой паре (система, вид). Замер без единого полного ответа
-    (лимит кончился до первого вопроса) прежний с ответами не заслоняет, как в `ai_insights`."""
+    (лимит кончился до первого вопроса) и незавершенный (`failed`) прежний с ответами не заслоняют, как в
+    `ai_insights`; незавершенный показываем, только если другого с ответами нет."""
     runs = [r for r in _runs(db, client_id) if r.panel_id == panel.id]
     full = set(db.scalars(select(AiProbeAnswer.run_id).where(
-        AiProbeAnswer.run_id.in_([r.id for r in runs]), AiProbeAnswer.status == "ok").distinct()))
+        AiProbeAnswer.run_id.in_([r.id for r in runs if r.status != "failed"]), AiProbeAnswer.status == "ok").distinct()))
     out: dict = {}
     for run in runs:  # по возрастанию даты: остается последний
         prev = out.get((run.system, run.kind))

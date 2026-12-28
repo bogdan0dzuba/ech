@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from test_ai_probe_store import DAY, approved_panel
 
 from echo_api import ai_probe_limits as lim
@@ -853,19 +853,84 @@ def test_the_model_list_is_back_the_mark_is_cleared_and_the_next_outage_counts_a
     assert due(Notes(), START + timedelta(days=1))["done"] == 2
     db.expire_all()
     assert db.scalar(select(PlatformSetting.key).where(PlatformSetting.key.like(lim.WAIT_PREFIX + "%"))) is None
-    since, started = lim.models_wait(db, "fake", "fake", "search", True, START + timedelta(days=9))
-    assert started and since == START + timedelta(days=9)
+    assert lim.models_wait(db, "fake", "fake", "search", True, START + timedelta(days=9)) == START + timedelta(days=9)
+
+
+def test_a_new_outage_after_closed_runs_is_reported_with_its_own_date(db, ready):
+    """Замеры закрыты по сроку, список починился, пока ждать было некому: новый сбой не выдаем за старый."""
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    notes = Notes()
+    due(notes, START)
+    aged(db, START)
+    assert due(notes, START + rn.MODEL_WAIT)["model_timeout"] == 2
+    due(notes, START + timedelta(days=10))  # назначенных замеров нет
+    again = START + timedelta(days=24)
+    assert due(notes, again, day=date(2027, 1, 21))["model_unavailable"] >= 2
+    assert len(notes.items) == 3 and "ждут до 3 дн." in notes.items[2]
+    db.expire_all()
+    assert lim.models_wait(db, "fake", "fake", "search", True, again + timedelta(days=1)) == again
+
+
+def test_wait_alert_not_accepted_is_repeated_and_the_start_of_waiting_stays(db, ready):
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    due(Notes(ok=False), START)
+    notes = Notes()
+    due(notes, START + timedelta(days=1))
+    due(notes, START + timedelta(days=2))
+    assert len(notes.items) == 1
+    assert lim.models_wait(db, "fake", "fake", "search", True, START + timedelta(days=2)) == START
+
+
+def test_two_services_at_once_report_the_outage_once(db, ready):
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    due(Notes(), START)  # замеры созданы
+    db.execute(delete(PlatformSetting))
+    db.commit()
+    notes, gate = Notes(), threading.Barrier(4)
+
+    def worker():
+        gate.wait()
+        rn._models(session_factory(), REGISTRY.get("fake", "search"), "fake", START, notes)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(notes.items) == 1
+
+
+def test_live_adapter_is_refused_before_the_model_list_request(db, ready):
+    """Замер fake и платный адаптер той же системы: отказ до запроса с ключом поставщика и без оповещения."""
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    due(Notes(), START)
+    db.execute(delete(PlatformSetting))
+    db.commit()
+    REGISTRY.clear()
+    paid = FakeProvider(price_kop=100, model_ok=OSError("x"))
+    paid.live = True
+    REGISTRY.register(paid)
+    notes = Notes()
+    assert due(notes, START)["error"] == 2
+    assert paid.model_checks == 0 and notes.items == []
+    assert db.scalar(select(PlatformSetting.key).where(PlatformSetting.key.like(lim.WAIT_PREFIX + "%"))) is None
 
 
 def test_wait_mark_is_per_mode_and_system_fits_the_key_and_survives_garbage(db, ready):
     name = "s" * 32
-    assert lim.models_wait(db, "live", name, "search", True, START) == (START, True)
-    assert lim.models_wait(db, "live", name, "search", True, START + timedelta(days=1)) == (START, False)
-    assert lim.models_wait(db, "fake", name, "search", True, START + timedelta(days=1))[1] is True
-    db.get(PlatformSetting, "%slive.%s.search" % (lim.WAIT_PREFIX, name)).value = "мусор"
-    db.flush()
-    db.expire_all()
-    assert lim.models_wait(db, "live", name, "search", True, START + timedelta(days=2)) == (START + timedelta(days=2), True)
+    assert lim.models_wait(db, "live", name, "search", True, START) == START
+    assert lim.claim_wait_alert(db, "live", name, "search") and not lim.claim_wait_alert(db, "live", name, "search")
+    assert lim.models_wait(db, "live", name, "search", True, START + timedelta(days=1)) == START
+    lim.release_wait_alert(db, "live", name, "search")
+    assert lim.claim_wait_alert(db, "live", name, "search")
+    assert lim.models_wait(db, "fake", name, "search", True, START + timedelta(days=1)) == START + timedelta(days=1)
+    lim.forget_waits(db, "fake", set())  # отметки другого режима целы
+    assert db.scalars(select(PlatformSetting.key).where(PlatformSetting.key.like(lim.WAIT_PREFIX + "%"))).all() == [
+        "%slive.%s.search" % (lim.WAIT_PREFIX, name)]
+    later = START + timedelta(days=2)
+    for broken in ("мусор", "2026-12-28T09:00:00", (later + timedelta(days=1)).isoformat()):  # без зоны, из будущего
+        db.get(PlatformSetting, "%slive.%s.search" % (lim.WAIT_PREFIX, name)).value = broken + lim.WAIT_TOLD
+        db.flush()
+        assert lim.models_wait(db, "live", name, "search", True, later) == later
+        assert lim.claim_wait_alert(db, "live", name, "search")
 
 
 def test_unknown_model_is_reported_once_per_start(db, ready):
@@ -874,6 +939,28 @@ def test_unknown_model_is_reported_once_per_start(db, ready):
     notes = Notes()
     assert due(notes, START)["failed"] == 2
     assert len(notes.items) == 1 and "имя модели" in notes.items[0] and provider.model_checks == 1
+
+
+def test_unknown_model_is_reported_even_if_the_first_run_had_no_right_to_work(db, ready, monkeypatch):
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=False))
+    rights = iter([True, False, True])  # допуск при планировании, затем по одному на замер
+    monkeypatch.setattr(rn.work_access, "allows", lambda *a, **k: next(rights, True))
+    notes = Notes()
+    counts = due(notes, START)
+    assert counts["work_unavailable"] == 1 and counts["failed"] == 1 and len(notes.items) == 1
+
+
+def test_planned_run_without_an_adapter_is_skipped(db, ready):
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    due(Notes(), START)
+    REGISTRY.clear()
+    assert due(Notes(), START)["skipped"] == 2
+
+
+def test_the_day_of_the_start_is_today_by_moscow_when_not_given(db, ready, monkeypatch):
+    REGISTRY.register(FakeProvider(price_kop=100, model_ok=OSError("x")))
+    monkeypatch.setattr(rn.st, "moscow_day", lambda *a: date(2026, 12, 28))
+    assert rn.run_due(session_factory(), mode_value="fake", notify=Notes())["planned"] == 2
 
 
 def test_waiting_run_without_the_right_to_work_is_not_closed_by_the_limit(db, ready, monkeypatch):

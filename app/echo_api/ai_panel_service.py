@@ -347,8 +347,9 @@ def _panel_view(db: Session, panel: AiPanel, admin: bool) -> dict:
         if panel.status == "draft":
             out["problems"] = problems_of(db, panel)
         # возможные повторы вопросов и сомнительное название: замечания для админа, утверждению не мешают (решение 984)
-        out["warnings"] = [{"code": "brand_doubtful", "value": b} for b in a["brands"] if ap.brand_doubtful(b)] + ap.near_duplicates([ap.QuestionDraft(q.question_key, q.kind, q.text, q.topic)
-                                              for q in questions_of(db, panel.id)])
+        doubtful = [{"code": "brand_doubtful", "value": b} for b in a["brands"] if ap.brand_doubtful(b)]
+        out["warnings"] = doubtful + ap.near_duplicates(
+            [ap.QuestionDraft(q.question_key, q.kind, q.text, q.topic) for q in questions_of(db, panel.id)])
     return out
 
 

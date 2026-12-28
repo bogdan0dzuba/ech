@@ -277,14 +277,17 @@ def _silent(_message: str) -> bool:
 
 def _models(factory, provider: Provider, run_mode: str, moment: datetime, notify) -> tuple[str, datetime | None]:
     """Сверка имени модели вне транзакции и отметка ожидания недоступного списка. О начале ожидания сообщаем сразу:
-    до закрытия замеров есть `MODEL_WAIT`, чтобы починить доступ."""
+    до закрытия замеров есть `MODEL_WAIT`, чтобы починить доступ. Оповещение не принято: повтор при следующем запуске."""
     state = model_state(provider)
     with factory() as db:
-        since, started = lim.models_wait(db, run_mode, provider.system, provider.kind, state == "unavailable", moment)
+        since = lim.models_wait(db, run_mode, provider.system, provider.kind, state == "unavailable", moment)
+        tell = since is not None and lim.claim_wait_alert(db, run_mode, provider.system, provider.kind)
         db.commit()
-    if started:
-        _send(notify, "Echo AI: поставщик нейросети %s не отдает список моделей. Замеры ждут до %d дн., платных запросов нет."
-              % (provider.system, MODEL_WAIT.days))
+    if tell and not _send(notify, "Echo AI: поставщик нейросети %s не отдает список моделей. Замеры ждут до %d дн., "
+                                  "платных запросов нет." % (provider.system, MODEL_WAIT.days)):
+        with factory() as db:
+            lim.release_wait_alert(db, run_mode, provider.system, provider.kind)
+            db.commit()
     return state, since
 
 
@@ -307,6 +310,8 @@ def run_due(factory, *, mode_value=None, day: date | None = None, notify=alerts.
         due = db.execute(select(AiProbeRun.id, AiProbeRun.system, AiProbeRun.kind).where(
             AiProbeRun.status == "planned", AiProbeRun.mode == "fake", AiProbeRun.planned_for <= today)
             .order_by(AiProbeRun.planned_for, AiProbeRun.id)).all()
+        lim.forget_waits(db, "fake", {(system, kind) for _, system, kind in due})
+        db.commit()
     budgets: dict = {}
     models: dict = {}  # (система, вид) -> (итог сверки имени модели, с какого времени ждем список)
     told: set = set()  # (система, вид, повод): одно оповещение за запуск
@@ -315,7 +320,7 @@ def run_due(factory, *, mode_value=None, day: date | None = None, notify=alerts.
             result["deadline"] += 1
             break
         provider = registry.get(system, kind)
-        if provider is not None and (system, kind) not in models:
+        if provider is not None and not getattr(provider, "live", True) and (system, kind) not in models:
             models[(system, kind)] = _models(factory, provider, "fake", moment, notify)
         with factory() as db:
             run = db.get(AiProbeRun, run_id)
@@ -330,7 +335,7 @@ def run_due(factory, *, mode_value=None, day: date | None = None, notify=alerts.
             if budget.expired():
                 result["client_timeout"] += 1  # замер остается назначенным: следующий запуск начнет с него
                 continue
-            state, since = models[(system, kind)]
+            state, since = models.get((system, kind), (None, None))  # платный адаптер: без сверки, откажет execute_run
             try:
                 outcome = execute_run(db, run, provider, budget=budget, state=state, wait_since=since, moment=moment,
                                       notify=notify if (system, kind, "unknown") not in told else _silent)

@@ -31,7 +31,7 @@ from calendar import monthrange
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -49,6 +49,7 @@ PREFIX = "ai_probe.limit."
 LIVE_KEY = "ai_probe.live"
 ALERT_PREFIX = "ai_probe.alert80."
 WAIT_PREFIX = "ai_probe.wait."  # с какого времени поставщик не отдает список моделей
+WAIT_TOLD = "|sent"  # хвост значения отметки: о начале ожидания уже сообщили
 DECISION = "B14.16"  # ссылка в журнале платформы: решение владельца о бюджете
 PLAIN_LIMITS = ("total_month", "client_month", "day_total")
 LIMIT_WORDS = {"total_month": "общий в месяц", "client_month": "на клиента в месяц",
@@ -266,24 +267,51 @@ def release_alert(db: Session, run_mode: str, day: date) -> None:
         db.delete(row)
 
 
-def models_wait(db: Session, run_mode: str, system: str, kind: str, waiting: bool,
-                moment: datetime) -> tuple[datetime | None, bool]:
-    """Отметка «список моделей не получен» по системе и виду: (с какого времени ждем, отметка поставлена сейчас).
-    Список получен: отметка снимается. Испорченное значение отсчет начинает заново. Изменение до COMMIT вызывающего."""
-    key = "%s%s.%s.%s" % (WAIT_PREFIX, run_mode, system, kind)
+def _wait_key(run_mode: str, system: str, kind: str) -> str:
+    return "%s%s.%s.%s" % (WAIT_PREFIX, run_mode, system, kind)
+
+
+def models_wait(db: Session, run_mode: str, system: str, kind: str, waiting: bool, moment: datetime) -> datetime | None:
+    """Отметка «список моделей не получен» по системе и виду: с какого времени ждем. Список получен: отметка снимается.
+    Испорченное значение отсчет начинает заново. Изменение до COMMIT вызывающего."""
+    key = _wait_key(run_mode, system, kind)
     if not waiting:
         db.execute(delete(PlatformSetting).where(PlatformSetting.key == key))
-        return None, False
-    row = db.get(PlatformSetting, key)
+        return None
+    # замок строки до COMMIT: две копии службы видят одно начало ожидания
+    db.execute(insert(PlatformSetting).values(key=key, value=moment.isoformat(), updated_by=None, updated_at=moment)
+               .on_conflict_do_nothing(index_elements=["key"]))
+    row = db.scalar(select(PlatformSetting).where(PlatformSetting.key == key).with_for_update()
+                    .execution_options(populate_existing=True))
     try:
-        since = datetime.fromisoformat(row.value) if row is not None else None
+        since = datetime.fromisoformat(row.value.removesuffix(WAIT_TOLD))
     except ValueError:
         since = None
-    if since is not None and since.tzinfo is not None and since <= moment:
-        return since, False
-    stmt = insert(PlatformSetting).values(key=key, value=moment.isoformat(), updated_by=None, updated_at=moment)
-    db.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": stmt.excluded.value}))
-    return moment, True
+    if since is None or since.tzinfo is None or since > moment:
+        since, row.value, row.updated_at = moment, moment.isoformat(), moment
+        db.flush()
+    return since
+
+
+def claim_wait_alert(db: Session, run_mode: str, system: str, kind: str) -> bool:
+    """Отметка «о начале ожидания сообщили»: True один раз за ожидание, в том числе у двух копий службы."""
+    return db.execute(update(PlatformSetting).where(
+        PlatformSetting.key == _wait_key(run_mode, system, kind), ~PlatformSetting.value.endswith(WAIT_TOLD))
+        .values(value=PlatformSetting.value + WAIT_TOLD).execution_options(synchronize_session=False)).rowcount == 1
+
+
+def release_wait_alert(db: Session, run_mode: str, system: str, kind: str) -> None:
+    """Оповещение не принято: сообщим при следующем запуске, начало ожидания прежнее."""
+    db.execute(update(PlatformSetting).where(PlatformSetting.key == _wait_key(run_mode, system, kind)).values(
+        value=func.replace(PlatformSetting.value, WAIT_TOLD, "")).execution_options(synchronize_session=False))
+
+
+def forget_waits(db: Session, run_mode: str, waiting: set) -> None:
+    """Снять отметки систем, у которых ждать некому (`waiting`: пары (система, вид) с назначенными замерами): список
+    без замеров не проверяется, и отметка прошлого сбоя выдала бы новый за старый."""
+    db.execute(delete(PlatformSetting).where(
+        PlatformSetting.key.startswith("%s%s." % (WAIT_PREFIX, run_mode), autoescape=True),
+        PlatformSetting.key.not_in([_wait_key(run_mode, system, kind) for system, kind in waiting])))
 
 
 def status(db: Session, day: date | None = None) -> dict:
@@ -303,5 +331,6 @@ def status(db: Session, day: date | None = None) -> dict:
     return out
 
 
-__all__ = ["CLIENT_MONTH_CAP_KOP", "LimitError", "LimitExceeded", "Limits", "check", "claim_alert", "effective",
-           "load", "mode", "models_wait", "precheck", "reserve_attempt", "set_limit", "set_live", "status"]
+__all__ = ["CLIENT_MONTH_CAP_KOP", "LimitError", "LimitExceeded", "Limits", "check", "claim_alert",
+           "claim_wait_alert", "effective", "forget_waits", "load", "mode", "models_wait", "precheck",
+           "release_wait_alert", "reserve_attempt", "set_limit", "set_live", "status"]

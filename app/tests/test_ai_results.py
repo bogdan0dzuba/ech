@@ -231,6 +231,13 @@ def test_a_run_that_never_started_is_not_a_measurement_for_the_client(web, db, g
     assert all(q["answers"][0]["status"] == "ok" for q in body["questions"] if q["kind"] == "general")
 
 
+def test_without_full_answers_the_latest_run_is_shown(web, db, gw, monkeypatch):
+    cid, _ = approve(web, db, gw, monkeypatch)
+    for n in (0, 15):
+        run = measured(db, cid, planned=DAY + timedelta(days=n), ok=0, status="limit")
+        assert web.get("/api/ai-panel/results/g01").json()["answers"][0]["planned_for"] == run.planned_for.isoformat()
+
+
 def test_a_run_without_full_answers_does_not_hide_the_previous_answers(web, db, gw, monkeypatch):
     cid, _ = approve(web, db, gw, monkeypatch)
     measured(db, cid, mentioned=5)
@@ -239,6 +246,8 @@ def test_a_run_without_full_answers_does_not_hide_the_previous_answers(web, db, 
     assert [h["status"] for h in body["systems"][0]["history"]] == ["limit", "done"]  # что замер прерван, видно
     first = next(q for q in body["questions"] if q["key"] == "g01")
     assert first["answers"][0]["mentioned"] is True
+    assert web.get("/api/ai-panel/results/g01").json()["answers"][0]["planned_for"] == DAY.isoformat()
+    measured(db, cid, planned=DAY + timedelta(days=17), ok=3, mentioned=0, status="failed")  # оборванный тоже
     assert web.get("/api/ai-panel/results/g01").json()["answers"][0]["planned_for"] == DAY.isoformat()
     measured(db, cid, planned=DAY + timedelta(days=20), ok=15, mentioned=0)  # новый полный замер прежний заменяет
     body = web.get("/api/ai-panel/results").json()

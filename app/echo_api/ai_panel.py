@@ -274,7 +274,7 @@ def generate(inp: PanelInputs, brands=()) -> tuple[list[QuestionDraft], list[str
     есть название или домен клиента либо персональные данные, пропускаются (замечание в списке заметок). PanelError
     brief_incomplete: нет ни одной подходящей услуги. Название, непригодное для поиска (`usable_brand`), не используется:
     вопросы о компании строятся только по домену."""
-    company = inp.company.strip() if inp.company and usable_brand(inp.company) else ""
+    company = inp.company.strip() if usable_brand(inp.company) else ""
     forbidden = forbidden_forms([b for b in (company, *brands) if usable_brand(b)], [inp.domain])
     notes, services, regions = [], [], []
     for item in inp.services:

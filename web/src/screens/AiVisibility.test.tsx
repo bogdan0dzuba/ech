@@ -70,7 +70,7 @@ describe("Нейросети: экран", () => {
     const head = document.querySelector('[data-role="ai-headline"]') as HTMLElement;
     expect(within(head).getAllByRole("listitem").map((x) => x.textContent)).toEqual(["Алиса AI называет вас в 6 из 14 ответов, было в 5 из 14."]);
     const next = head.querySelector('[data-role="ai-next"]') as HTMLElement;
-    expect(next.textContent).toMatch(/^Без упоминания вас и вашего сайта: \d+ из \d+ вопросов о нише\./);
+    expect(next.textContent).toMatch(/^Вопросы о нише, где вас не назвали: 8 из 14\./);
     expect(within(next).getByRole("link", { name: "плане статей" }).getAttribute("href")).toBe("/strategy");
   });
 
@@ -209,7 +209,7 @@ describe("Нейросети: экран", () => {
     expect(screen.queryByText(/Подробнее о замерах/)).toBeNull(); // ни модели, ни прошлых замеров: раскрывать нечего
     all.unmount();
     setup("connected", withResults(data([{ ...row, conclusion: false, mention_share: null, link_share: null, note: "small_sample", general_answered: 5 }], null)));
-    expect(await screen.findByText("Пока неясно, называют ли вас нейросети: полных ответов мало.")).toBeTruthy();
+    expect(await screen.findByText("Пока неясно, называют ли вас нейросети: полного замера еще не было.")).toBeTruthy();
     expect(screen.queryByText(/Делать ничего не нужно/)).toBeNull();
   });
 
@@ -234,27 +234,42 @@ describe("Нейросети: правила текста и разбора от
 
   it("итог: только замеры с выводом, сравнение внутри одного списка вопросов", () => {
     const empty = run({ conclusion: false, mention_share: null, general_answered: 3, note: "small_sample" });
-    expect(headlines([sys(empty)])).toEqual([]);
+    expect(headlines([sys(empty)], 1)).toEqual([]);
     // последний замер без вывода: итог по прошлому, с его датой
-    expect(headlines([sys(empty, run({ measured_on: "2026-12-01", mention_share: 0.2 }))])).toMatchObject([{ named: 3, total: 15, was: null, olderDate: "2026-12-01" }]);
+    expect(headlines([sys(empty, run({ measured_on: "2026-12-01", mention_share: 0.2 }))], 1)).toMatchObject([{ named: 3, total: 15, was: null, olderDate: "2026-12-01" }]);
     // прошлый замер по другим вопросам не сравнивается, более ранний по тем же сравнивается
-    expect(headlines([sys(run({}), run({ panel_version: 2, mention_share: 1 }))])[0]).toMatchObject({ named: 6, was: null, olderDate: null });
-    expect(headlines([sys(run({}), run({ conclusion: false, mention_share: null }), run({ mention_share: 0.07, general_answered: 14 }))])[0].was).toEqual({ named: 1, total: 14 });
-    expect(headlines([sys(run({ mention_share: 0 }))])[0]).toMatchObject({ named: 0, total: 15 });
+    expect(headlines([sys(run({}), run({ panel_version: 2, mention_share: 1 }))], 1)[0]).toMatchObject({ named: 6, was: null, olderDate: null });
+    expect(headlines([sys(run({}), run({ conclusion: false, mention_share: null }), run({ mention_share: 0.07, general_answered: 14 }))], 1)[0].was).toEqual({ named: 1, total: 14 });
+    expect(headlines([sys(run({ panel_version: 2 }))], 1)[0]).toMatchObject({ oldQuestions: true });
+    expect(headlines([sys(run({ mention_share: 0 }))], 1)[0]).toMatchObject({ named: 0, total: 15 });
     // округленная доля дает точное число ответов при любой выборке панели
     for (let total = 1; total <= 30; total++) for (let named = 0; named <= total; named++) {
-      expect(headlines([sys(run({ mention_share: Math.round((100 * named) / total) / 100, general_answered: total }))])[0].named).toBe(named);
+      expect(headlines([sys(run({ mention_share: Math.round((100 * named) / total) / 100, general_answered: total }))], 1)[0].named).toBe(named);
     }
   });
 
-  it("вопрос без упоминания: ответ есть, никто не назвал и не сослался; нет данных не в счет", () => {
+  it("вопрос без упоминания: не назвала хотя бы одна система; малая выборка, старые вопросы и нет данных не в счет", () => {
     const a = (mentioned: boolean | null, linked: boolean | null = false) => ({ system: "x", kind: "search" as const, status: "ok" as const, mentioned, linked });
     expect(notNamed({ answers: [a(false), a(null, null)] })).toBe(true);
-    expect(notNamed({ answers: [a(false), a(true)] })).toBe(false);
-    expect(notNamed({ answers: [a(false, true)] })).toBe(false);
+    expect(notNamed({ answers: [a(false), a(true)] })).toBe(true);
+    expect(notNamed({ answers: [a(false, true)] })).toBe(true); // ссылка в источниках это не название
+    expect(notNamed({ answers: [a(true)] })).toBe(false);
     expect(notNamed({ answers: [a(null, null)] })).toBe(false);
     const q = (kind: "general" | "branded", ...answers: ReturnType<typeof a>[]) => ({ key: "k", kind, text: "t", answers });
-    expect(missing({ questions: [q("general", a(false)), q("general", a(true)), q("general"), q("general", a(null)), q("branded", a(false))] })).toEqual({ missed: 1, asked: 2 });
+    const x = (...history: AiRunRow[]) => ({ ...sys(...history), system: "x" });
+    const on = (questions: ReturnType<typeof q>[], ...systems: ReturnType<typeof x>[]) => missing({ questions, systems, panel_version: 1 });
+    expect(on([q("general", a(false)), q("general", a(true)), q("general"), q("general", a(null)), q("branded", a(false))], x(run({})))).toEqual({ missed: 1, asked: 2, systems: 1, allNamed: false });
+    expect(on([q("general", a(true)), q("branded", a(false))], x(run({})))).toMatchObject({ missed: 0, allNamed: true });
+    const few = run({ conclusion: false, mention_share: null, general_answered: 1, note: "small_sample" });
+    for (const bad of [x(few, run({ mention_share: 0.2 })), x(run({ panel_version: 2 }))]) {
+      expect(on([q("general", a(true))], bad)).toMatchObject({ missed: 0, asked: 0, allNamed: false });
+      expect(on([q("general", a(false))], bad)).toMatchObject({ missed: 0, asked: 0, allNamed: false });
+    }
+    // у одной системы вывод «называют везде», у другой ответов мало: «ничего не нужно» только если и там все хорошо
+    const y = (mentioned: boolean) => ({ ...a(mentioned), system: "alice" });
+    expect(on([q("general", a(true), y(false))], x(run({})), sys(few))).toMatchObject({ missed: 0, asked: 1, allNamed: false });
+    expect(on([q("general", a(true), y(true))], x(run({})), sys(few, run({ mention_share: 0.2 })))).toMatchObject({ missed: 0, allNamed: false });
+    expect(on([q("general", a(true), y(false))], x(run({})), sys(run({})))).toMatchObject({ missed: 1, asked: 1, systems: 2 });
   });
 
   it("доля null это «нет данных», а не 0%", () => {

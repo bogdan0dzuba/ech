@@ -107,9 +107,9 @@ function ProbeResults() {
 
 /** Итог и действие над таблицей (Issue #906): называют ли вас, как было и что с этим делать. */
 function Headline({ data }: { data: AiResults }) {
-  const lines = headlines(data.systems);
-  const { missed, asked } = missing(data);
-  if (lines.length === 0) return <p data-role="ai-headline">Пока неясно, называют ли вас нейросети: полных ответов мало.</p>;
+  const lines = headlines(data.systems, data.panel_version);
+  const { missed, asked, systems, allNamed } = missing(data);
+  if (lines.length === 0) return <p data-role="ai-headline">Пока неясно, называют ли вас нейросети: полного замера еще не было.</p>;
   return (
     <div className="stack" data-role="ai-headline">
       <ul className="ai-headline">
@@ -117,17 +117,17 @@ function Headline({ data }: { data: AiResults }) {
           <li key={l.key}>
             <b>{l.title}</b> называет вас в {l.named} из {l.total} ответов
             {l.was && `, было в ${l.was.named} из ${l.was.total}`}
-            {l.olderDate && ` (замер ${fmtDate(l.olderDate)})`}.
+            {l.olderDate && ` (замер ${fmtDate(l.olderDate)})`}
+            {l.oldQuestions && ", по прежнему списку вопросов"}.
           </li>
         ))}
       </ul>
-      {asked > 0 && (
+      {missed > 0 && (
         <p className="small" data-role="ai-next">
-          {missed === 0 ? "Вас называют или дают ссылку на ваш сайт по каждому вопросу о нише, на который есть ответ. Делать ничего не нужно." : (
-            <>Без упоминания вас и вашего сайта: {missed} из {asked} вопросов о нише. Проверьте, есть ли эти темы в <Link to="/strategy">плане статей</Link>.</>
-          )}
+          Вопросы о нише, где вас {systems > 1 ? "назвали не все нейросети" : "не назвали"}: {missed} из {asked}. Проверьте, есть ли эти темы в <Link to="/strategy">плане статей</Link>.
         </p>
       )}
+      {allNamed && <p className="small" data-role="ai-next">Вас называют во всех ответах о нише. Делать ничего не нужно.</p>}
     </div>
   );
 }

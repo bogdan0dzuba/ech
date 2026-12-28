@@ -53,30 +53,41 @@ export interface AiHeadline {
   was: { named: number; total: number } | null;
   /** Дата, если это не последний замер системы: последний остался без вывода. */
   olderDate: string | null;
+  /** Замер по прежнему списку вопросов. */
+  oldQuestions: boolean;
 }
 
 const counted = (r: AiRunRow) => ({ named: Math.round((r.mention_share ?? 0) * r.general_answered), total: r.general_answered });
 
 /** Правила выборки прежние (решение 141): только замеры с выводом, каждая система отдельно, сравнение внутри одного списка вопросов. */
-export function headlines(systems: AiSystemRow[]): AiHeadline[] {
+export function headlines(systems: AiSystemRow[], current: number | null): AiHeadline[] {
   return systems.flatMap((s) => {
     const good = s.history.filter((r) => r.conclusion && r.mention_share !== null && r.general_answered > 0);
     const [run] = good;
     if (!run) return [];
     const before = good.slice(1).find((r) => r.panel_version === run.panel_version);
-    return [{ key: `${s.system}-${s.kind}`, title: systemTitle(s), ...counted(run), was: before ? counted(before) : null, olderDate: run === s.history[0] ? null : run.measured_on }];
+    return [{ key: `${s.system}-${s.kind}`, title: systemTitle(s), ...counted(run), was: before ? counted(before) : null, olderDate: run === s.history[0] ? null : run.measured_on, oldQuestions: run.panel_version !== current }];
   });
 }
 
-/** Вопрос, на который ответ есть, но вас не назвала и на ваш сайт не сослалась ни одна система. Нет данных это не «не назвали». */
+/** Вопрос, в ответе на который вас не назвала хотя бы одна система. Нет данных это не «не назвали». */
 export function notNamed(q: Pick<AiQuestionRow, "answers">): boolean {
-  return q.answers.some((a) => a.mentioned === false) && !q.answers.some((a) => a.mentioned === true || a.linked === true);
+  return q.answers.some((a) => a.mentioned === false);
 }
 
-/** Вопросы о нише без упоминания: сколько из тех, на которые есть ответ. */
-export function missing(r: Pick<AiResults, "questions">): { missed: number; asked: number } {
-  const asked = r.questions.filter((q) => q.kind === "general" && q.answers.some((a) => a.mentioned !== null));
-  return { missed: asked.filter(notNamed).length, asked: asked.length };
+/**
+ * Вопросы о нише без упоминания: сколько из тех, на которые есть ответ. Считаем только системы, у которых последний
+ * замер дал вывод по нынешнему списку вопросов: по одному ответу «все хорошо» или «все плохо» не говорим.
+ * allNamed: вас назвали везде, включая системы, где ответов для вывода мало или вывод есть только у старого замера.
+ */
+export function missing(r: Pick<AiResults, "questions" | "systems" | "panel_version">): { missed: number; asked: number; systems: number; allNamed: boolean } {
+  const good = new Set(r.systems.filter(({ history: [last] }) => last?.conclusion && last.panel_version === r.panel_version).map((s) => `${s.system}-${s.kind}`));
+  const general = r.questions.filter((q) => q.kind === "general");
+  const asked = general
+    .map((q) => ({ answers: q.answers.filter((a) => good.has(`${a.system}-${a.kind}`) && a.mentioned !== null) }))
+    .filter((q) => q.answers.length > 0);
+  const allNamed = asked.length > 0 && !general.some(notNamed) && headlines(r.systems, r.panel_version).every((l) => !l.olderDate && !l.oldQuestions);
+  return { missed: asked.filter(notNamed).length, asked: asked.length, systems: good.size, allNamed };
 }
 
 /** Значок ответа на вопрос: упоминает, не упоминает, ответ оборван, нет ответа. «Нет ответа» и оборванный ответ без находки не равны «не упоминает». */

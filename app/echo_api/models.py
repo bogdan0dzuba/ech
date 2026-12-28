@@ -2226,6 +2226,24 @@ class PublisherGuard(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class JobHealth(Base):
+    """Получаются ли фоновые работы (echo_api.job_health, Issue #1635, миграция 0163): строка на работу прогона
+    echo-notify или обхода внутри API. errors и failing_since считают ошибки подряд, удачный проход их обнуляет; error
+    это класс ошибки без текста. alert_tried_at и alerted_at: когда пробовали сказать команде и когда сказали. Данных
+    клиентов нет."""
+
+    __tablename__ = "job_health"
+    job: Mapped[str] = mapped_column(String(32), primary_key=True)
+    last_run_at: Mapped[datetime] = _ts()
+    last_ok_at: Mapped[datetime | None] = _ts(nullable=True)
+    errors: Mapped[int] = mapped_column(Integer, default=0)
+    failing_since: Mapped[datetime | None] = _ts(nullable=True)
+    last_error_at: Mapped[datetime | None] = _ts(nullable=True)
+    error: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    alert_tried_at: Mapped[datetime | None] = _ts(nullable=True)
+    alerted_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 class ContentImportMark(Base):
     """Последний полный импорт статей по источнику (Issue #622, A5-02, A12-03, решение 1259). Одна строка на
     источник: `release` (content/ релиза, публичные клиенты) и `ext` (закрытый ech-content, внешние клиенты).
@@ -3906,11 +3924,12 @@ class IndexGate(Base):
     """Калитка выпуска по индексации (Issue #609, B7.16, решение 147, миграция 0055): строка на клиента.
 
     Сигнал команде, а не остановка: публикатор эту таблицу не читает, паузу ставит человек существующей паузой клиента
-    (решение 35). enabled выключено по умолчанию (нет строки = выключено). min_share (проценты) и min_pages: пороги
-    клиента, NULL = значения по умолчанию (echo_api.index_gate). state, sample, in_search, no_data: итог последнего
-    расчета (open, closed, insufficient). closed_since: с какого расчета калитка закрыта; переживает insufficient
-    (пропали данные не значит «открылась»). alert_pending: оповещение команде о закрытии или открытии еще не принято
-    Telegram (снимается только после подтвержденной отправки, как у публикатора, решение 95)."""
+    (решение 35). Строку с enabled = true заводит суточный проход всем с работающим Яндексом, enabled = false это выбор
+    человека. min_share (проценты) и min_pages: пороги клиента, NULL = значения по умолчанию (echo_api.index_gate).
+    state, sample, in_search, no_data: итог последнего расчета (open, closed, insufficient). closed_since: с какого
+    расчета калитка закрыта; переживает insufficient (пропали данные не значит «открылась»). alert_pending:
+    оповещение команде о закрытии или открытии еще не принято Telegram (снимается только после подтвержденной
+    отправки, как у публикатора, решение 95)."""
 
     __tablename__ = "index_gate"
     __table_args__ = (

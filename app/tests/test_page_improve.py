@@ -27,7 +27,7 @@ from test_page_edit import (
 )
 from test_page_edit import propose as human_propose
 
-from echo_api import connections, page_trials, page_watch, page_watch_gate, repo_access, support
+from echo_api import connections, job_health, page_trials, page_watch, page_watch_gate, repo_access, support
 from echo_api import page_edit as pe
 from echo_api import page_improve as pi
 from echo_api.models import (
@@ -473,7 +473,8 @@ def test_interrupted_pass_goes_on(st, monkeypatch):
         raise RuntimeError
     with monkeypatch.context() as m:
         m.setattr(pe, "approve", crash)
-        step(st)
+        with pytest.raises(job_health.AllFailed, match="RuntimeError"):  # не получилось ни у одного проекта
+            step(st)
     assert rows(st)[0].status == "applying" and st.db.scalar(select(PageEdit.status)) == "proposed"
     step(st)
     assert sorted(st.db.scalars(select(PageEdit.status))) == ["rejected", "verified"]

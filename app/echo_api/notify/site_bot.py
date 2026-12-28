@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from echo_api import access, audit_service
 from echo_api.audit_service import AuditError
 from echo_api.models import AppUser, AuditReport, StaffAuditSend, StaffChat, now
+from echo_api.publishing import restore_guard
 from echo_api.telegram_publisher import OK, REJECTED, Reply, TelegramApi
 
 log = logging.getLogger("echo_api.site_bot")
@@ -400,6 +401,8 @@ def deliver(factory=None, telegram: Optional[TelegramApi] = None) -> Counter:
         unfinished = select(StaffAuditSend.id).where(StaffAuditSend.status.in_(("pending", "sending")))
         if db.scalar(unfinished.limit(1)) is None:
             return counts
+        if restore_guard.outbound_block(db) is not None:  # база из копии: файл мог уйти раньше
+            return Counter(restore_hold=1)
         db.execute(update(StaffAuditSend)
                    .where(StaffAuditSend.status == "sending", StaffAuditSend.claimed_at < now() - STALE)
                    .values(status=case((StaffAuditSend.attempts >= MAX_ATTEMPTS, "failed"), else_="pending")))

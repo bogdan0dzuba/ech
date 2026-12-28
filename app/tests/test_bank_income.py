@@ -25,6 +25,7 @@ from notify_support import (
     member_update,
     post_update,
     private_msg,
+    restore_hold,
     web_user,
 )
 from sqlalchemy import select, text, update
@@ -1542,3 +1543,15 @@ def test_correction_that_did_not_reach_telegram_is_repeated(db, tg, bank, feed):
     go(db, tg, bank)
     go(db, tg, bank)
     assert texts(tg)[-1].startswith("Уточнение")
+
+
+def test_income_waits_after_restore(db, tg, bank, feed):
+    """Issue #1635: о приходе могли сообщить после копии базы. До решения человека в банк не ходим и ничего не шлем."""
+    go(db, tg, bank)
+    bank.ops[RS] = [op("new")]
+    restore_hold(db)
+    bank.calls.clear()
+    assert go(db, tg, bank) == {"restore_hold": 1} and texts(tg) == [] and bank.calls == []
+    restore_hold(db, None)
+    go(db, tg, bank)
+    assert len(texts(tg)) == 1

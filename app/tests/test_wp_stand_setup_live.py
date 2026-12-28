@@ -410,6 +410,52 @@ def test_title_edit_keeps_the_video_and_scripts_of_the_post(plugin, pw):  # noqa
     assert draft.status_code == 200 and "<script" not in draft.json()["content"]["raw"]
 
 
+def test_small_edit_keeps_the_date_of_the_post(plugin):
+    """Правка заголовка, описания и наша ссылка статью не обновляют: сайт не показывает новую дату."""
+    from echo_api.publishing import wp_links as wl
+    creds = creds_of(allow(old=True)[1])
+    goal = php("echo get_permalink(%d);" % made_by_admin(post_status="publish", post_type="page",
+                                                         post_name="d" + uuid.uuid4().hex[:8]))
+    age = ("global $wpdb;$wpdb->update($wpdb->posts,array('post_date'=>'%s','post_modified'=>'%s',"
+           "'post_modified_gmt'=>'%s'),array('ID'=>%d));clean_post_cache(%d);")
+    dates = "$p=get_post(%d);echo $p->post_date.' '.$p->post_modified.' '.$p->post_modified_gmt;"
+    old = "2025-03-01 10:00:00"
+    text = STYLES["html"]
+    place = wl.places(text, "Доставка и сборка кухни")[0]
+    new = wl.add(text, place, goal)
+    link = {"style": "html", "at": len(text[:place.at].encode()), "words": place.words, "url": goal,
+            "before_sha256": wl.sha(text), "after_sha256": wl.sha(new)}
+    theirs = made_by_admin(post_status="publish", post_name="m" + uuid.uuid4().hex[:8])
+    ours = rest(creds, "POST", "/posts", json={"title": "Своя", "content": "Текст", "status": "publish"}).json()["id"]
+    with factory(creds) as a:
+        for post in (theirs, ours):
+            put(post, text)
+            php(age % (old, old, old, post, post))
+            was = php(dates % post)
+            assert was == " ".join([old] * 3)
+            a.update_post(post, "title", "Новый заголовок")
+            a.update_post(post, "excerpt", "Описание")
+            a.put_link(post, link)
+            assert php(dates % post) == was and text_of(post) == new
+            assert old[:10] in httpx.get(STAND + "/wp-json/wp/v2/posts/%d" % post, verify=_ctx()).json()["modified"]
+            a.put_link(post, link, undo=True)
+            assert php(dates % post) == was
+            # версии для возврата датированы временем правки, а не старой датой записи
+            shown = php("$r=array_values(wp_get_post_revisions(%d))[0];echo min($r->post_date,$r->post_modified,"
+                        "$r->post_modified_gmt);" % post)
+            assert shown > "2026"
+            # текст изменился: дата новая
+            assert rest(creds, "POST", "/posts/%d" % post, json={"content": "Другой текст"}).status_code == 200
+            assert php(dates % post).split()[2] > "2026"
+            # правит сам клиент: его дату не трогаем
+            php((age + "wp_update_post(array('ID'=>%d,'post_title'=>'x'));") % (old, old, old, post, post, post))
+            assert php(dates % post).split()[2] > "2026"
+    draft = rest(creds, "POST", "/posts", json={"title": "Ч", "content": "Текст", "status": "draft"}).json()["id"]
+    php(age % (old, old, old, draft, draft))
+    assert rest(creds, "POST", "/posts/%d" % draft, json={"status": "publish"}).status_code == 200
+    assert php(dates % draft).split()[2] > "2026"  # выход черновика это новая запись
+
+
 def xmlrpc(creds, post, field, value):
     params = "".join("<param><value>%s</value></param>" % v for v in (
         "<int>1</int>", creds.username, creds.app_password, "<int>%d</int>" % post,

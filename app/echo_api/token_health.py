@@ -66,7 +66,7 @@ FAILS_TO_ALERT = 3  # прогонов подряд с недоступным с
 RUN_DEADLINE = 40 * 60  # секунд на проверку токенов: остальное в следующий прогон, сообщение уходит
 GOOGLE_MIN_BUDGET = 10 * 60  # секунд на Google, даже если Яндекс выбрал свой срок
 # секунд от начала запуска: позже сборщики чисел новых клиентов не берут (Issue #633). Срок с запасом: на стенде
-# (scripts/load) 500 клиентов в обычную ночь укладываются в него, а 10-20 клиентам хватает получаса
+# (scripts/load) обычная ночь 500 клиентов занимает около трети, 50 клиентов обходятся за 10 минут
 METRICS_DEADLINE = 8 * 3600
 # секунд от начала запуска: жесткий срок сборщиков чисел (решение 124, Issue #523). Клиент, начатый до METRICS_DEADLINE,
 # не делает новых вызовов после него (collect_budget): худший конец службы HARD_STOP плюс один вызов (до 25 с) и
@@ -534,8 +534,12 @@ def _preload() -> None:
     """Загрузить весь код релиза до начала сбора: сбор идет часами, а выкат за это время может убрать каталог релиза
     (хранятся пять последних), и отложенный импорт внутри сборщика упал бы посреди ночи."""
     for module in pkgutil.walk_packages(echo_api.__path__, "echo_api."):
-        if not module.name.endswith((".main", ".__main__")):
+        if module.name.endswith((".main", ".__main__")):
+            continue
+        try:
             importlib.import_module(module.name)
+        except Exception as e:  # noqa: BLE001 - чужой модуль не должен останавливать проверку токенов
+            log.error("Модуль %s не загружен заранее: %s", module.name, type(e).__name__)
 
 
 def _main() -> int:
@@ -683,9 +687,9 @@ def _day() -> int:
 def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     """Сборщики чисел после проверки подключений. True = сбой хотя бы одного.
 
-    Идут четырьмя полосами одновременно (Issue #633), внутри полосы по очереди. Полосы делятся по внешним сервисам: к
-    Метрике одного аккаунта идет не больше двух запросов сразу (ее предел три), а долгая первая догрузка вклада статей
-    и сотни вопросов проверки страниц не отнимают время у чисел сайта. Каждый сборщик под своим try. Без ключа
+    Идут четырьмя полосами одновременно (Issue #633), внутри полосы по очереди. Полосы делятся по внешним сервисам:
+    Метрику спрашивают только две из них (ее предел три запроса сразу на аккаунт), а долгая первая догрузка вклада
+    статей и сотни вопросов проверки страниц не отнимают время у чисел сайта. Каждый сборщик под своим try. Без ключа
     шифрования токены не читаются: Google не запускается при нехватке ключа проверки Google, Яндекс при нехватке ключа
     Яндекса."""
     yandex = not counts["key_unavailable"]
@@ -697,30 +701,31 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
         [*([lambda until: _collect_google_site_numbers(session_factory, started, until),
             lambda until: _collect_article_results(session_factory, started, until)] if google else []),
          lambda until: _collect_pages(session_factory, started, counts, until)],
-        # числа дня с догрузкой (Issue #643) и оперативные числа (решение 937) спрашивают те же Метрику и Вебмастер
-        [*([lambda until: _collect_yandex("metrika", "Метрики", session_factory, started, until),
-            lambda until: _collect_yandex("webmaster", "Вебмастера", session_factory, started, until)]
-           if yandex else []),
-         lambda until: _collect_days(session_factory, started, counts, until),
-         lambda until: _collect_fresh(session_factory, started, counts, until)],
+        [lambda until: _collect_yandex("metrika", "Метрики", session_factory, started, until),
+         lambda until: _collect_yandex("webmaster", "Вебмастера", session_factory, started, until)] if yandex else [],
         # вклад статей (Issue #604), чтение статей (Issue #858), отклик на посты в соцсетях (Issue #1131)
         [lambda until: _collect_contribution(session_factory, started, counts, until),
          lambda until: _collect_reading(session_factory, started, counts, until),
          lambda until: _collect_posts(session_factory, started, counts, until)],
     ]
-    waits = [_alongside(lambda steps=steps: _lane(steps, end)) for steps in lanes]
+    # числа дня с догрузкой (Issue #643) и оперативные числа (решение 937) спрашивают те же Метрику и Вебмастер и идут
+    # всегда после них: недельный отчет собирается, как только есть числа дня, и читает собранное Вебмастером
+    after = [[], [], [lambda until: _collect_days(session_factory, started, counts, until),
+                      lambda until: _collect_fresh(session_factory, started, counts, until)], []]
+    waits = [_alongside(lambda steps=steps, last=last: _lane(steps, last, end))
+             for steps, last in zip(lanes, after, strict=True)]
     bad = any([wait() for wait in waits])
     # новые причины поиска последними: по только что собранному Google, Вебмастером и проверкой страниц
     return _search_problems(session_factory, started) or bad
 
 
-def _lane(steps: list, end: float) -> bool:
+def _lane(steps: list, last: list, end: float) -> bool:
     """Полоса сборщиков: шаги по очереди до общего срока end. True = сбой хотя бы одного.
 
-    Остаток срока делится поровну на оставшиеся шаги, а порядок сдвигается каждый день (решение 124): долгий шаг не
-    оставляет следующий без времени, а сэкономленное достается следующим."""
-    shift, bad = _day() % len(steps), False
-    steps = steps[shift:] + steps[:shift]
+    Остаток срока делится поровну на оставшиеся шаги, а порядок steps сдвигается каждый день (решение 124): долгий шаг
+    не оставляет следующий без времени, а сэкономленное достается следующим. last: шаги после них, всегда в конце."""
+    shift, bad = _day() % max(1, len(steps)), False
+    steps = steps[shift:] + steps[:shift] + last
     for n, step in enumerate(steps):
         if _stopping.is_set():
             return True
@@ -803,9 +808,8 @@ def _search_problems(session_factory, started: float) -> bool:
 
 def _collect_fresh(session_factory, started: float, counts: Counter, deadline: float | None = None) -> bool:
     """Задание fresh_numbers (решение 937). True = сбой (ключ шифрования, наша ошибка). Отказы сервисов не сбой:
-    числа обновятся при открытии кабинета. Выключено ECHO_FRESH_NUMBERS=off: шага нет. Идет в остаток общего срока
-    запуска (решение 124): новых клиентов после started + METRICS_DEADLINE не берет, предел клиента не позже
-    started + HARD_STOP."""
+    числа обновятся при открытии кабинета. Выключено ECHO_FRESH_NUMBERS=off: шага нет. Новых клиентов после своей
+    доли срока (_until) не берет, предел клиента не позже started + HARD_STOP (решение 124)."""
     from echo_api import fresh_numbers
     from echo_api.gateway import YandexGateway
     from echo_api.google_api import GoogleApi

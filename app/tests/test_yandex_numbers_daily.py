@@ -9,6 +9,7 @@ import sys
 import threading
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 from echo_api import article_results, google_metrics, index_gate, metrika_collect, token_health, webmaster_collect
 
@@ -68,14 +69,19 @@ def test_collector_order_shifts_every_day_so_nobody_is_always_last(monkeypatch):
     _patch_entry(monkeypatch)
     order = []
     _watch(monkeypatch, lambda name, *_: order.append(name))
-    last = {lane: set() for lane in LANES}
+    first, last = {lane: set() for lane in LANES}, {lane: set() for lane in LANES}
     for day in range(12):
         monkeypatch.setattr(token_health, "_day", lambda d=day: d)
         order.clear()
         assert token_health.main() == 0 and sorted(order) == sorted(MODULES)
         for lane in LANES:
-            last[lane].add([name for name in order if name in lane][-1])
-    assert all(last[lane] == set(lane) for lane in LANES)
+            mine = [name for name in order if name in lane]
+            first[lane].add(mine[0])
+            last[lane].add(mine[-1])
+            # по числам дня собирается недельный отчет, а он читает и собранное Вебмастером
+            assert lane is not LANES[1] or mine[2:] == ["days", "fresh"]
+    assert first[LANES[1]] == {"metrika", "webmaster"}
+    assert all(last[lane] == set(lane) for lane in (LANES[0], LANES[2]))
 
 
 def test_lanes_do_not_wait_for_each_other(monkeypatch):
@@ -113,6 +119,18 @@ def test_whole_release_is_loaded_before_the_long_collection(tmp_path):
     done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[1], capture_output=True, text=True,
                           check=False)
     assert done.returncode == 0 and done.stdout.strip() == "[]", done.stderr[-500:]
+
+
+def test_broken_module_does_not_stop_the_token_check(monkeypatch, caplog):
+    _patch_entry(monkeypatch)
+    _watch(monkeypatch, lambda *_: None)
+
+    def broken(name):
+        raise ImportError(SECRET)
+
+    monkeypatch.setattr(token_health, "importlib", SimpleNamespace(import_module=broken))
+    assert token_health.main() == 0
+    assert "не загружен заранее: ImportError" in caplog.text and SECRET not in caplog.text
 
 
 def test_crash_of_one_yandex_collector_does_not_stop_the_other(monkeypatch):

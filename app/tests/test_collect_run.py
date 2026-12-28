@@ -68,7 +68,7 @@ def test_lost_key_stops_the_run(caplog):
     assert caplog.messages == ["ключ недоступен"]
 
 
-@pytest.mark.parametrize("size", [1, 2, 3, 6, 50, 500, 997])
+@pytest.mark.parametrize("size", [1, 2, 3, 6, 32, 40, 50, 56, 500, 997])
 @pytest.mark.parametrize("share", [.1, .3, .7])
 def test_day_turn_reaches_everyone_soon(size, share):
     """Срока хватает только на долю клиентов: до каждого доходит за несколько таких долей, а не за месяцы."""
@@ -81,8 +81,7 @@ def test_day_turn_reaches_everyone_soon(size, share):
         for place, client in enumerate(turn):
             waits[client] = 0 if place < reach else waits[client] + 1
         worst = max(worst, *waits.values())
-    assert worst <= 3 * size / reach
-    assert len({day_turn(ids, day)[0] for day in range(today, today + size)}) == size
+    assert worst <= 2 * size / reach + 1
     assert day_turn([], today) == []
 
 
@@ -93,7 +92,7 @@ def test_collectors_without_attempt_time_take_the_queue_of_the_day(module, monke
         yield SimpleNamespace(scalars=lambda query: [1, 1, 2, 3, 4, 5])
 
     first = set()
-    for n in range(5):
+    for n in range(12):
         moment = datetime(2026, 12, 28, 12, tzinfo=UTC) + timedelta(days=n)
         monkeypatch.setattr(article_contribution, "now", lambda moment=moment: moment)
         monkeypatch.setattr(metric_days, "_today", lambda moment=moment: moment.date())

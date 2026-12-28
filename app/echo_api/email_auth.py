@@ -247,7 +247,8 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
     Попытка списывается до сравнения одним условным UPDATE: параллельные запросы не получают лишних попыток.
     Гашение тоже условное: один код дает один вход, даже если два запроса с верным кодом пришли одновременно.
     Потолок неверных попыток считается под блокировкой адреса до списания попытки.
-    hold(адрес) истинно: код верный, но человеку надо сначала ответить (offer_required). Код не гасим, попытка списана.
+    hold(адрес) истинно: код верный, но человеку надо сначала ответить (offer_required). Код не гасим, а попытку
+    возвращаем: иначе тот же код после ответа упирался бы в потолок адреса или в предел попыток без ошибки человека.
     """
     if not flow:
         raise CodeError("code_expired")
@@ -291,7 +292,9 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
         left = MAX_ATTEMPTS - attempts
         raise CodeError("bad_code" if left > 0 else "code_expired", left)
     if hold is not None and hold(row.email):
-        db.rollback()
+        db.execute(update(EmailChallenge).where(EmailChallenge.id == row.id)
+                   .values(attempts=EmailChallenge.attempts - 1))
+        db.commit()
         raise CodeError("offer_required")
     used = db.execute(
         update(EmailChallenge)

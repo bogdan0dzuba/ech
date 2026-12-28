@@ -15,7 +15,7 @@ footer: yes
 
 1.3. Стороны могут письменно согласовать индивидуальные условия. Если они расходятся с офертой, применяются индивидуальные условия.
 
-1.4. При первом входе в личный кабинет Заказчик или его представитель отмечает, что принимает условия оферты. Платные услуги начинаются только после оплаты счета.
+1.4. При первом входе в личный кабинет новый Заказчик или его представитель отмечает, что ознакомился с офертой и согласен с ее условиями. Договор на платные услуги заключается оплатой счета (пункт 1.2).
 
 1.5. К договору применяется редакция оферты, опубликованная на день оплаты. Более поздние изменения на оплаченный срок не распространяются.
 
@@ -33,9 +33,9 @@ footer: yes
 
 2.6. Каналы и сообщества в соцсетях принадлежат Заказчику. Он создает их сам, Исполнитель помогает инструкцией. Если по просьбе Заказчика канал или сообщество создал Исполнитель, он передает Заказчику права владельца до завершения подключения.
 
-2.7. Анонсы сообщают о новых статьях. Рекламу в соцсетях Исполнитель не размещает и не заказывает.
+2.7. Анонсы сообщают о новых статьях. Платную рекламу в соцсетях Исполнитель не размещает и не заказывает.
 
-2.8. В услуги не входят публикации в Threads и подключение Google Analytics. Threads принадлежит компании Meta, которая признана в России экстремистской организацией.
+2.8. В услуги не входят публикации в Threads и подключение Google Analytics. Threads принадлежит компании Meta, которая признана экстремистской организацией и запрещена в России.
 
 ## 3. Подключение
 
@@ -128,7 +128,7 @@ This summary was added on 23 December 2026 for reference and does not change the
 - **Who we are.** Echo AI is a search promotion service for businesses. It is operated by individual entrepreneur Bogdan Dziuba (Дзюба Богдан Александрович), Russia, INN 780457701365, OGRNIP 325784700177463.
 - **Agreement.** The website, number of articles, term and price are stated in the invoice. Paying the invoice means accepting these terms. The service term starts on the day the first article is published on the customer's website, unless the invoice states another date. There is no automatic renewal.
 - **Service.** We plan topics, prepare articles with the help of AI, check them, publish them on the customer's website and show results in the dashboard. The customer can return or reject an article before it is published. Articles on medicine, law, finance and safety are published only after the customer approves them.
-- **Social media.** Channels and communities belong to the customer. We do not place or order advertising there. Publishing in Threads and connecting Google Analytics are not part of the service.
+- **Social media.** Channels and communities belong to the customer. We do not place or order paid advertising there. Publishing in Threads (owned by Meta, designated as extremist and banned in Russia) and connecting Google Analytics are not part of the service.
 - **Connected accounts.** The customer connects accounts such as Google Search Console and can revoke access at any time. We use the access only to provide the service. How we handle Google data is described in the [Privacy Policy](/politika-konfidencialnosti/#google-user-data).
 - **Employee access.** Echo AI employees may open the customer's dashboard to set it up and help.
 - **Customer's responsibility.** Information for articles is processed by AI services. The customer is responsible for the accuracy of the information provided and for the right to use it, and does not include personal data or trade secrets in the information for articles. If we pay a fine or damages because that information was inaccurate or the customer had no right to use it, the customer reimburses the documented amount. We are responsible for our own violations.

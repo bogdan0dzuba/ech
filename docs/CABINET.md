@@ -1626,7 +1626,7 @@ GA4: текущий день;
 - **POST /auth/email/verify, тело `{"code", "offer": bool}`**
   Что делает: вход или регистрация, cookie сессии, `{"ok": true, "created": bool, "password_offer": bool}` (`password_offer`: пароли включены, не super_admin, пароля нет;
   экран предлагает задать пароль только при `created`).
-  400 bad_code (`attempts_left`), 400 code_expired, 400 offer_required (новый клиент без отметки об оферте: код верный и еще действует, попытка списана), 403 signup_closed или disabled, 404 email_login_disabled
+  400 bad_code (`attempts_left`), 400 code_expired, 400 offer_required (новый клиент без отметки об оферте: код верный и еще действует, попытка не списана), 403 signup_closed или disabled, 404 email_login_disabled
   PR: 50, 900
 - **POST /auth/email/password, тело `{"email", "password", "consent": true}`**
   Что делает: вход по паролю без письма, cookie сессии и cookie доверия адреса, `{"ok": true}`;

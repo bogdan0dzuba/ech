@@ -54,6 +54,10 @@ VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\
 HIDDEN_LINK = re.compile(r"\[([^\[\]\n*]{0,200}[0-9A-Za-zА-Яа-я][^\[\]\n*]{0,200})\]\(\{\{article_url\}\}\)")
 CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
 CHANNEL_MIN = 200
+# развернутый пост Telegram, который забирает Дзен (docs/SOCIAL-POSTS.md, раздел 7): длина и доля пятисловий,
+# дословно стоящих в статье
+LONG_POST = (1800, 2900)
+LONG_COPY = 0.3
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
 # форматы постов (docs/SOCIAL-POSTS.md): по ним сервер сравнивает отклик, коды те же, что в importer.POST_FORMATS
 POST_FORMATS = {
@@ -1565,11 +1569,23 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         f"?utm_source={code}&utm_medium=social&utm_campaign=echo&utm_content={'0' * 24}") + v["slug_reserve"]
     length = _utf16_len(plain.replace("{{article_url}}", "")) + url_len * plain.count("{{article_url}}")
     limit = CHANNEL_LIMITS[code]
-    if not CHANNEL_MIN <= length <= limit:
+    long_post = code == "tg" and length > limit
+    if long_post and not LONG_POST[0] <= length <= LONG_POST[1]:
+        err("variant-length", f"длина {length} (UTF-16), нужно {CHANNEL_MIN}-{limit} или развернутый текст {LONG_POST[0]}-{LONG_POST[1]}")
+    elif not long_post and not CHANNEL_MIN <= length <= limit:
         err("variant-length", f"длина {length} (UTF-16, с адресом и метками), нужно {CHANNEL_MIN}-{limit} для «{code}»")
     first = plain.splitlines()[0] if plain else ""
     if _utf16_len(first) > v["hook_max"]:
         err("variant-hook", f"зацепка (первая строка) {_utf16_len(first)} знаков, не больше {v['hook_max']}")
+    if long_post:
+        # заголовок материала Дзен берет из первого предложения поста
+        if re.search(r"[.!?…]\s", first) or norm_text(first).strip(" .!?") == norm_text(art.meta.get("title", "")).strip(" .!?"):
+            err("long-title", "первая строка станет заголовком в Дзене: одно предложение, не повторяющее заголовок статьи")
+        size = cfg["shingles"]["size"]
+        mine = shingles(plain, size)
+        copied = len(mine & shingles(body_without_sources(art.body), size)) / max(len(mine), 1)
+        if copied >= LONG_COPY:
+            err("long-copy", f"{copied:.0%} текста дословно из статьи (порог {LONG_COPY:.0%}): нужен самостоятельный текст, а не копия")
     if len(re.findall(r"#\w+", body)) > v["hashtags_max"]:
         err("variant-hashtags", f"хештегов больше {v['hashtags_max']}")
 

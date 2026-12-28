@@ -37,10 +37,12 @@ def media_row(cid, aid, role, data=PHOTO, width=1200, height=630, corrupt=False)
                         alt="Кухня", data=data)
 
 
-@pytest.mark.parametrize("case", ["cover", "inline", "wide", "corrupt"])
+@pytest.mark.parametrize("case", ["cover", "inline", "wide", "corrupt", "long"])
 def test_publisher_sends_only_verified_telegram_cover(db, case):
     cid = make_client(db)
-    aid = new_article(db, cid, variants=[variant("tg", TEMPLATE)])
+    # развернутый пост для Дзена в подпись к фото не входит: уходит целиком текстом, без обложки
+    text = TEMPLATE.replace("{{article_url}}", "полезный совет " * 130 + "{{article_url}}") if case == "long" else TEMPLATE
+    aid = new_article(db, cid, variants=[variant("tg", text)])
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
     assert c.approve_variant(db, cid, aid, "tg", var.content_sha256, role="client", now=T0,
                              user_id=consent(db, cid, "-1001234567890"))
@@ -81,6 +83,7 @@ def test_publisher_sends_only_verified_telegram_cover(db, case):
         assert "https://kuhni.ru/" in parts["caption"].get_payload(decode=True).decode()
     else:
         assert method == "sendMessage" and "text" in json.loads(body)
+        assert json.loads(body)["text"].count("полезный совет") == (130 if case == "long" else 0)
 
 
 def test_cover_is_not_passed_to_a_channel_without_pictures(db):

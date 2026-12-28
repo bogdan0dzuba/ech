@@ -88,7 +88,7 @@ const Fold = ({ title, open, children }: { title: string; open?: boolean; childr
 /** Тариф одного клиента (Issue #601, решение 945), одно окно для «Моих сайтов», карточки клиента и «Финансов»: сверху что
  * назначено, ниже тарифы строками и одна кнопка. Пробный период, свои цена и срок, продление, пауза и история свернуты.
  * Открывает roles.canSetPlan; назначение оплату не подтверждает, ее отмечают в этом же окне
- * по поступлению (решение __PR__). onChanged: на сервере что-то изменилось, окно остается открытым. onManualPay: форма оплаты есть на самой странице.
+ * по поступлению (решение 1727). onChanged: на сервере что-то изменилось, окно остается открытым. onManualPay: форма оплаты есть на самой странице.
  * onPaid: отметили оплату, вместо onChanged. paymentsVersion: сменился, значит, оплату отметили рядом с окном. */
 export default function ServicePackagePanel({ clientId, name, onClose, onChanged, onManualPay, onPaid, paymentsVersion = 0 }: { clientId: string; name: string; onClose: () => void; onChanged?: () => void; onManualPay?: () => void; onPaid?: () => void; paymentsVersion?: number }) {
   const titleId = useId();

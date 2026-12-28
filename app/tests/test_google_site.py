@@ -177,6 +177,11 @@ def test_new_wordpress_site_is_verified_added_and_chosen(db, world):
     names = set(db.scalars(select(AuditLog.action).where(AuditLog.client_id == client)))
     assert {"google_site.tag", "google_site.verified", "google_site.added", "google_site.chosen"} <= names
     assert google_site.run(client, world) == "skipped" and len(world.writes) == 4
+    # тот же код несет главная страница блога клиента (Issue #499), пока подключение и адрес те же
+    assert google_site.current_tag(db, client, "https://client.example") == TAG
+    assert google_site.current_tag(db, client, "https://drugoy.example") == ""
+    connections.save_tokens(db, client, user, "", y.Tokens("другой", "r", 9999999999, WRITE), provider="google")
+    assert google_site.current_tag(db, client, "https://client.example") == ""
 
 
 @pytest.mark.parametrize("engine", ["tilda", "bitrix", "other", "unknown"])

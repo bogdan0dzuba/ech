@@ -40,7 +40,7 @@ from echo_api import (
 )
 from echo_api import google_oauth as go
 from echo_api import yandex_oauth as y
-from echo_api.google_api import MAX_ITEMS, ApiError, gsc_exact, gsc_order, gsc_part
+from echo_api.google_api import MAX_ITEMS, TAG_RE, ApiError, gsc_exact, gsc_order, gsc_part
 from echo_api.models import AuditLog, GoogleSite, Site, SiteSetup, now
 from echo_api.publishing import restore_guard
 from echo_api.publishing.wordpress import EditError, WordPressAdapter
@@ -139,6 +139,17 @@ def _allowed(conn, host: str) -> bool:
 def _doubted(db: Session, conn) -> bool:
     """Доступ дан по ссылке, а связи аккаунта с сайтом мы не увидели."""
     return bool(conn.delegated_domain) and access_invites.doubted(db, conn.client_id, connections.GOOGLE)
+
+
+def current_tag(db: Session, client_id, site_url: str) -> str:
+    """Значение метатега google-site-verification для нынешних сайта и подключения Google (его же берет блог клиента,
+    Issue #499). Пусто: кода нет, подключение другое или доступ не разрешает подтверждать сайт."""
+    host = host_of(site_url)
+    conn = connections.get(db, client_id, provider=connections.GOOGLE)
+    if not host or not _allowed(conn, host):
+        return ""
+    row = _current(db, client_id, conn, host)
+    return row.tag if row is not None and row.tag and TAG_RE.fullmatch(row.tag) else ""
 
 
 # ---------- запуск ----------

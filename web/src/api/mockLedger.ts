@@ -18,6 +18,7 @@ type LedgerApi = Pick<
   | "getFinanceOverview"
   | "createFinAccount"
   | "updateFinAccount"
+  | "removeFinAccount"
   | "listFinCategories"
   | "createFinCategory"
   | "updateFinCategory"
@@ -53,7 +54,7 @@ const STARTER: [string, FinCategory["direction"], FinCategory["dds_section"]?][]
 const TEMPLATE = "date,direction,amount,currency,counterparty_name,counterparty_inn,purpose,bank_ref\n";
 
 export function createLedgerMock(read: () => void, write: () => void, clients: () => { id: string; name: string }[]): LedgerApi {
-  const accounts: FinAccount[] = [{ id: "acc-1", name: "Расчетный счет (демо)", kind: "bank", currency: "RUB", is_active: true, opening_date: "2026-11-01", opening_balance_minor: 5000000, bank: null }];
+  const accounts: FinAccount[] = [{ id: "acc-1", name: "Расчетный счет (демо)", kind: "bank", currency: "RUB", is_active: true, closed_on: null, opening_date: "2026-11-01", opening_balance_minor: 5000000, bank: null }];
   const categories: FinCategory[] = STARTER.map(([name, direction, section], i) => ({ id: `cat-${i + 1}`, name, direction, dds_section: section ?? "operating", sort: (i + 1) * 10, is_active: true, used: 0 }));
   const imports: FinImport[] = [
     { id: "imp-1", account_id: "acc-1", filename: "ноябрь.csv", status: "confirmed", uploaded_at: "2026-12-02T09:00:00Z", period_from: "2026-11-01", period_to: "2026-11-30", rows_total: 2, rows_new: 2, rows_duplicate: 0, rows_error: 0, source: "file" },
@@ -78,8 +79,11 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
   });
   const live = () => txs.filter((t) => imports.find((i) => i.id === t.import_id)?.status === "confirmed");
   const coverage = (accountId: string, from: string, to: string): FinCoverage => {
-    const until = to < TODAY ? to : TODAY;
-    if (until < from) return { state: "future", until: null, gaps: [], error_ranges: [] };
+    const closed = accounts.find((a) => a.id === accountId)?.closed_on ?? TODAY;
+    const passed = to < TODAY ? to : TODAY;
+    if (passed < from) return { state: "future", until: null, gaps: [], error_ranges: [] };
+    const until = closed < passed ? closed : passed;
+    if (until < from) return { state: "closed", until, gaps: [], error_ranges: [] };
     const mine = imports.filter((i) => i.account_id === accountId && i.status === "confirmed" && i.period_from && i.period_to && i.period_from <= until && i.period_to >= from);
     if (!mine.length) return { state: "none", until, gaps: [[from, until]], error_ranges: [] };
     const last = mine.reduce((m, i) => ((i.period_to ?? "") > m ? (i.period_to ?? "") : m), "");
@@ -125,7 +129,7 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
     };
     const cov = coverage("acc-1", from, to);
     const closingDay = nextDay(to < TODAY ? to : TODAY);
-    const closing = cov.state === "full" ? before(closingDay) : null;
+    const closing = cov.state === "full" || cov.state === "closed" ? before(closingDay) : null;
     return {
       currency: {
         currency: "RUB",
@@ -142,7 +146,7 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
         opening_minor: before(from),
         closing_minor: closing,
         accounts: 1,
-        complete: cov.state === "full",
+        complete: cov.state === "full" || cov.state === "closed",
         no_data: false,
       },
       account: {
@@ -181,7 +185,7 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
       return {
         accounts: accounts.map((a) => ({ ...a })),
         today: TODAY,
-        balances: [{ id: "acc-1", closing: month.account.closing, latest: { amount_minor: dds("2026-12-01", "2026-12-10").currency.closing_minor, reason: null, end_of: "2026-12-10" }, last_statement: "2026-12-10", coverage: month.account.coverage }],
+        balances: [{ id: "acc-1", closing: month.account.closing, latest: { amount_minor: dds("2026-12-01", "2026-12-10").currency.closing_minor, reason: null, end_of: "2026-12-10" }, last_statement: "2026-12-10", coverage: month.account.coverage, leftover_minor: accounts[0].closed_on ? dds("2026-12-01", "2026-12-10").currency.closing_minor : null }],
         month: { period: "2026-12", currencies: [{ currency: "RUB", in_minor: month.currency.in_minor, out_minor: month.currency.out_minor, net_minor: month.currency.net_minor, uncategorized: month.currency.uncategorized, complete: month.currency.complete, no_data: false }] },
         to_label: live().filter((t) => !t.category_id).length,
         imports_parsed: imports.filter((i) => i.status === "parsed").length,
@@ -190,7 +194,7 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
     },
     async createFinAccount(input) {
       write();
-      const a: FinAccount = { id: `acc-${accounts.length + 1}`, name: input.name, kind: input.kind, currency: input.currency, is_active: true, opening_date: input.opening_date, opening_balance_minor: input.opening_date ? input.opening_balance_minor : null, bank: null };
+      const a: FinAccount = { id: `acc-${accounts.length + 1}`, name: input.name, kind: input.kind, currency: input.currency, is_active: true, closed_on: null, opening_date: input.opening_date, opening_balance_minor: input.opening_date ? input.opening_balance_minor : null, bank: null };
       accounts.push(a);
       return { ...a };
     },
@@ -201,6 +205,10 @@ export function createLedgerMock(read: () => void, write: () => void, clients: (
       Object.assign(a, patch);
       if (!a.opening_date) a.opening_balance_minor = null;
       return { ...a };
+    },
+    async removeFinAccount() {
+      write();
+      throw new ApiRequestError("account_not_removable", 409);
     },
     async listFinCategories() {
       read();

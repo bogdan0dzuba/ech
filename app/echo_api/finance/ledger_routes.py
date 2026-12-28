@@ -11,7 +11,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import access, hidden_projects
@@ -20,7 +20,14 @@ from echo_api.database import get_db
 from echo_api.db_locks import client_first
 from echo_api.finance import categories as starter
 from echo_api.finance import costs, reports
-from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinImport, FinTransaction
+from echo_api.finance.models import (
+    ClientPayment,
+    FinAccount,
+    FinBalanceCheck,
+    FinCategory,
+    FinImport,
+    FinTransaction,
+)
 from echo_api.finance.payment_routes import (
     _CONTROL,
     _date,
@@ -162,6 +169,7 @@ def update_category(category_id: str, body: CategoryPatch, admin: Admin = Depend
 def account_view(a: FinAccount) -> dict:
     """bank: счет ведет банк (bank_sync), файлы в него не загружают. balance_minor: остаток, который назвал банк."""
     return {"id": str(a.id), "name": a.name, "kind": a.kind, "currency": a.currency, "is_active": a.is_active,
+            "closed_on": a.closed_on.isoformat() if a.closed_on else None,
             "opening_date": a.opening_date.isoformat() if a.opening_date else None,
             "opening_balance_minor": a.opening_balance_minor if a.opening_date else None,
             "bank": None if a.bank_key is None else {
@@ -176,13 +184,30 @@ class AccountPatch(BaseModel):
     is_active: StrictBool | None = None
     opening_date: StrictStr | None = None
     opening_balance_minor: StrictInt | None = None
+    closed_on: StrictStr | None = None
+
+
+def _check_closed(db: Session, acc: FinAccount) -> None:
+    """Последний день счета: не в будущем, не раньше начального остатка и последней операции. Иначе операции после
+    закрытия стояли бы в отчете, который уже называет себя полным."""
+    if acc.closed_on is None:
+        return
+    if acc.closed_on > reports.today() or acc.opening_date is not None and acc.closed_on < acc.opening_date:
+        raise HTTPException(400, "bad_closed_date")
+    if db.scalar(select(FinTransaction.id).where(
+            FinTransaction.account_id == acc.id, FinTransaction.deleted_at.is_(None),
+            FinTransaction.occurred_on > acc.closed_on).limit(1)) or db.scalar(select(FinImport.id).where(
+                FinImport.account_id == acc.id, FinImport.source == "api", FinImport.status == "confirmed",
+                FinImport.rows_error > 0, FinImport.period_from > acc.closed_on).limit(1)):  # банк прислал непонятное
+        raise HTTPException(409, "operations_after_closing")
 
 
 @router.post("/accounts/{account_id}")
 def update_account(account_id: str, body: AccountPatch, admin: Admin = Depends(require_finance_fresh),
                    db: Session = Depends(get_db)):
     """Имя, вид, активность, начальный остаток и его дата. opening_date: null убирает дату (остатки снова «нет
-    данных»). Валюта счета не меняется: операции и остатки уже в ней."""
+    данных»). closed_on: последний день закрытого счета, после него выписок не ждем; null открывает счет снова. Валюта
+    счета не меняется: операции и остатки уже в ней."""
     acc = db.scalar(select(FinAccount).where(FinAccount.id == _uuid(account_id)).with_for_update()
                     .execution_options(populate_existing=True))
     if acc is None:
@@ -207,9 +232,36 @@ def update_account(account_id: str, body: AccountPatch, admin: Admin = Depends(r
         acc.opening_balance_minor = body.opening_balance_minor
     if "opening_date" in fields:
         acc.opening_date = None if body.opening_date is None else _date(body.opening_date, "bad_date")
+    if "closed_on" in fields:
+        acc.closed_on = None if body.closed_on is None else _date(body.closed_on, "bad_closed_date")
+    if fields & {"opening_date", "closed_on"}:
+        with db.no_autoflush:
+            _check_closed(db, acc)
     access.audit(db, admin.user, "finance.account_update", acc.id, fields=sorted(fields))
     db.commit()
     return account_view(acc)
+
+
+@router.post("/accounts/{account_id}/remove")
+def remove_account(account_id: str, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
+    """Убрать счет, который банк назвал без номера, а потом перестал называть: обычно номер появился, и вместо него
+    заведен другой счет. Только если операций по нему не было никогда, в том числе удаленных: стирать нечего, кроме
+    отметок о чтении."""
+    acc = db.scalar(select(FinAccount).where(FinAccount.id == _uuid(account_id), FinAccount.hidden_at.is_(None))
+                    .with_for_update().execution_options(populate_existing=True))
+    if acc is None:
+        raise HTTPException(404, "not_found")
+    if (acc.bank_key is None or acc.bank_last4 or acc.bank_error != "missing"
+            or db.scalar(select(FinTransaction.id).where(FinTransaction.account_id == acc.id).limit(1))
+            or db.scalar(select(FinBalanceCheck.id).where(FinBalanceCheck.account_id == acc.id).limit(1))
+            or db.scalar(select(FinImport.id).where(FinImport.account_id == acc.id, FinImport.source != "api")
+                         .limit(1))):
+        raise HTTPException(409, "account_not_removable")
+    db.execute(delete(FinImport).where(FinImport.account_id == acc.id))
+    access.audit(db, admin.user, "finance.account_remove", acc.id)
+    db.delete(acc)
+    db.commit()
+    return {"removed": True}
 
 
 # --- операции ----------------------------------------------------------------------------------------------------
@@ -507,12 +559,17 @@ def overview_extra(db: Session) -> dict:
     stmts = reports.statements(db)
     accounts = {a.id: a for a in db.scalars(select(FinAccount))}
     feed = db.scalar(select(BankFeed))
+    error = feed.ledger_error if feed is not None else None
+    if error == "account" and not any(a.bank_error and a.closed_on is None and a.hidden_at is None
+                                      for a in accounts.values()):
+        error = None  # счет, из-за которого была ошибка, только что закрыли: следующего чтения не ждем
     return {
         "today": on.isoformat(),
         "balances": [{"id": a["id"], "closing": a["closing"], "last_statement": a["last_statement"],
                       "coverage": a["coverage"],
                       "latest": reports.latest_balance(db, accounts[uuid.UUID(a["id"])],
-                                                       stmts.get(uuid.UUID(a["id"]), []), on)}
+                                                       stmts.get(uuid.UUID(a["id"]), []), on),
+                      "leftover_minor": reports.leftover(db, accounts[uuid.UUID(a["id"])])}
                      for a in month["accounts"]],
         "month": {"period": month["period"], "currencies": [
             {"currency": b["currency"], "in_minor": b["in_minor"], "out_minor": b["out_minor"],
@@ -522,5 +579,5 @@ def overview_extra(db: Session) -> dict:
         "to_label": to_label, "imports_parsed": parsed,
         # чтение выписки из банка (bank_sync): null, пока токена нет
         "bank": None if feed is None else {
-            "read_at": feed.ledger_at.isoformat() if feed.ledger_at else None, "error": feed.ledger_error},
+            "read_at": feed.ledger_at.isoformat() if feed.ledger_at else None, "error": error},
     }

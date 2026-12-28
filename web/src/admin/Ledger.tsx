@@ -19,6 +19,7 @@ import {
   DIRECTION_LABEL,
   filtersFrom,
   filtersTo,
+  isReplaced,
   KIND_LABEL,
   ledgerErrorText,
   ledgerLink,
@@ -92,17 +93,20 @@ export function FinanceOverview() {
             <tbody>
               {d.accounts.map((a) => {
                 const b = bal.get(a.id);
-                const trouble = a.bank && bankAccountProblem(a.bank);
+                const trouble = a.bank && !a.closed_on && bankAccountProblem(a.bank);
+                const left = b?.leftover_minor;
                 const diff = a.bank && bankDiff(a.bank, b?.latest, d.today);
                 return (
                   <tr key={a.id} className={a.is_active ? undefined : "muted"}>
                     <td>
                       {a.name}{!a.is_active && <span className="xs muted"> (выключен)</span>}
+                      {a.closed_on && <div className="xs muted">закрыт {fmtDay(a.closed_on)}</div>}
                       {trouble && <div className="xs warn">{trouble}</div>}
                     </td>
                     <td className="nowrap">
                       {b ? balanceText(b.latest, a.currency) : "нет данных"}
-                      {b?.latest.end_of && <div className="xs muted">на конец {fmtDay(b.latest.end_of)}{b.latest.end_of !== d.today ? ", дальше выписок нет" : ""}</div>}
+                      {b?.latest.end_of && <div className="xs muted">на конец {fmtDay(b.latest.end_of)}{b.latest.end_of !== d.today && b.latest.end_of !== a.closed_on ? ", дальше выписок нет" : ""}</div>}
+                      {!!left && <div className="xs warn">у закрытого счета по операциям осталось {moneyOrNoData(left, a.currency)}, а должен быть ноль: проверьте начальный остаток и последние операции</div>}
                       {a.bank && diff !== null && <div className="xs warn">в банке {moneyOrNoData(a.bank.balance_minor, a.currency)}, разница {signed(diff, a.currency)}</div>}
                     </td>
                     <td className="nowrap">{b?.last_statement ? `по ${fmtDay(b.last_statement)}` : "нет выписок"}</td>
@@ -117,7 +121,7 @@ export function FinanceOverview() {
       {d.month.currencies.map((c) => (
         <Banner key={c.currency} kind={c.complete ? "admin" : "warn"}>
           {c.no_data ? (
-            `${periodTitle(d.month.period)}, ${c.currency}: нет данных, выписок за месяц нет.`
+            `${periodTitle(d.month.period)}, ${c.currency}: нет данных, принятых выписок за месяц нет.`
           ) : (
             <>
               {periodTitle(d.month.period)}, {c.currency}: поступления {moneyOrNoData(c.in_minor, c.currency)}, выплаты {moneyOrNoData(c.out_minor, c.currency)}, чистый поток {signed(c.net_minor, c.currency)}.
@@ -166,7 +170,7 @@ function DdsBlock({ b, report }: { b: DdsCurrency; report: DdsReport }) {
   return (
     <div className="card stack" aria-label={`ДДС, ${cur}`}>
       <h3>{cur === "RUB" ? "Рубли" : cur}</h3>
-      {b.no_data && <Banner kind="crit">Нет данных: за период нет ни одной выписки по счетам в {cur}. Суммы неизвестны, это не ноль.</Banner>}
+      {b.no_data && <Banner kind="crit">Нет данных: за период нет ни одной принятой выписки по счетам в {cur}. Суммы неизвестны, это не ноль.</Banner>}
       {!b.complete && !b.no_data && <Banner kind="warn">Данные неполные: по счетам в {cur} есть дни без выписки.</Banner>}
       <div className="table-wrap">
         <table className="t">
@@ -459,7 +463,7 @@ export function Income() {
   // После привязки отчет перечитывается, а прежний остается на экране: иначе список привязки пропадает под рукой.
   const r = q.status === "ready" ? q.data : year === undefined || last.current?.year === year ? last.current : null;
   if (!r) return <div className="stack-lg">{head}<LoadingBlock rows={5} label="Загружаем приходы" /></div>;
-  const incomplete = r.accounts.filter((a) => a.coverage.state !== "full");
+  const incomplete = r.accounts.filter((a) => a.coverage.state !== "full" && a.coverage.state !== "closed");
   return (
     <div className="stack-lg">
       {head}
@@ -954,6 +958,7 @@ function AccountForm({ initial, onDone, onCancel }: { initial: FinAccount | null
   const [currency, setCurrency] = useState(initial?.currency ?? "RUB");
   const [date, setDate] = useState(initial?.opening_date ?? "");
   const [balance, setBalance] = useState(initial?.opening_balance_minor !== null && initial?.opening_balance_minor !== undefined ? (initial.opening_balance_minor / 100).toFixed(2).replace(".", ",") : "0");
+  const [closed, setClosed] = useState(initial?.closed_on ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const minor = parseSignedRubles(balance);
@@ -962,7 +967,7 @@ function AccountForm({ initial, onDone, onCancel }: { initial: FinAccount | null
     setBusy(true);
     setError(null);
     try {
-      if (initial) await api.updateFinAccount(initial.id, { name, kind, opening_date: date || null, opening_balance_minor: minor });
+      if (initial) await api.updateFinAccount(initial.id, { name, kind, opening_date: date || null, opening_balance_minor: minor, closed_on: closed || null });
       else await api.createFinAccount({ name, kind, currency: currency.trim().toUpperCase(), opening_date: date || null, opening_balance_minor: minor });
       onDone();
     } catch (e) {
@@ -999,6 +1004,13 @@ function AccountForm({ initial, onDone, onCancel }: { initial: FinAccount | null
         </div>
       </div>
       <span className="xs muted">Остаток берите из выписки на начало этого дня. Без даты остатки не считаются.</span>
+      {initial && (
+        <div className="field">
+          <label htmlFor="acc-closed">Последний день счета, если он закрыт</label>
+          <input id="acc-closed" className="input" type="date" value={closed} aria-describedby="acc-closed-h" onChange={(e) => setClosed(e.target.value)} />
+          <span id="acc-closed-h" className="xs muted">После этого дня отчеты не ждут выписок по счету. Очистите поле, чтобы открыть счет снова.</span>
+        </div>
+      )}
       <ActionError error={error} onReauthDone={() => setError(null)} />
       <span className="row">
         <button className="btn primary" disabled={busy || !name.trim() || minor === null} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить счет"}</button>
@@ -1072,6 +1084,7 @@ export function FinanceSettings() {
   }, [api]);
   const [editAcc, setEditAcc] = useState<FinAccount | "new" | null>(null);
   const [editCat, setEditCat] = useState<FinCategory | "new" | null>(null);
+  const [removing, setRemoving] = useState<FinAccount | null>(null);
   const [error, setError] = useState<string | null>(null);
   const head = <PageHead title="Настройки финансов" />;
   if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем настройки" /></div>;
@@ -1108,18 +1121,28 @@ export function FinanceSettings() {
             <tbody>
               {accounts.map((a) => (
                 <tr key={a.id} className={a.is_active ? undefined : "muted"}>
-                  <td>{a.name}, {a.currency}{!a.is_active && <span className="xs muted"> (выключен)</span>}</td>
+                  <td>{a.name}, {a.currency}{!a.is_active && <span className="xs muted"> (выключен)</span>}{a.closed_on && <span className="xs muted"> (закрыт {fmtDay(a.closed_on)})</span>}</td>
                   <td>{KIND_LABEL[a.kind]}</td>
                   <td className="nowrap">{a.opening_date && a.opening_balance_minor !== null ? `${fmtMoney(a.opening_balance_minor, a.currency)} на ${fmtDay(a.opening_date)}` : "нет данных"}</td>
                   <td className="row">
                     <button className="btn sm" onClick={() => setEditAcc(a)}>Изменить</button>
                     <button className="btn sm ghost" onClick={() => void run(() => api.updateFinAccount(a.id, { is_active: !a.is_active }))}>{a.is_active ? "Выключить" : "Включить"}</button>
+                    {isReplaced(a.bank) && <button className="btn sm ghost" onClick={() => setRemoving(a)}>Убрать</button>}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+      {removing && (
+        <Banner kind="warn">
+          <b>Убрать счет «{removing.name}»?</b> Банк больше его не называет. Уберется, только если операций по нему не было.
+          <span className="row" style={{ marginTop: 10 }}>
+            <button className="btn danger sm" onClick={() => { setRemoving(null); void run(() => api.removeFinAccount(removing.id)); }}>Да, убрать</button>
+            <button className="btn ghost sm" onClick={() => setRemoving(null)}>Оставить</button>
+          </span>
+        </Banner>
       )}
       {editAcc ? (
         <AccountForm key={editAcc === "new" ? "new" : editAcc.id} initial={editAcc === "new" ? null : editAcc} onDone={doneAcc} onCancel={() => setEditAcc(null)} />

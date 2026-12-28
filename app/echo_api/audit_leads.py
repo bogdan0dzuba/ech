@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access, crypto, hidden_projects
 from echo_api.config import Settings
-from echo_api.domain_names import display_domain
+from echo_api.domain_names import shown_host
 from echo_api.models import AppUser, AuditReport, PlatformSetting, now
 
 RETENTION_DAYS = 365  # контакт хранится не дольше (условие включения сбора, Issue #202)
@@ -35,12 +35,13 @@ SCAN_LIMIT = 200_000  # предохранитель поиска по конт�
 SCAN_BATCH = 500
 VERSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECKLIST = (
-    ("consent_text", "Текст согласия и политика утверждены юристом, версия равна consent.version сайта"),
+    ("consent_text", "Текст согласия и политика утверждены владельцем и называют телефон и имя в Telegram, версия равна consent.version сайта"),
     ("operator", "Уведомление РКН подано, реквизиты оператора опубликованы на сайте"),
     ("caddy_log", "Журнал ошибок Caddy не содержит ключ отчета (проверено на сервере)"),
     ("revocation", "Назначен тот, кто за 10 рабочих дней удаляет данные по отзыву («Продажи», «Настройки и отзыв согласия»)"),
 )
 CHECKLIST_KEYS = tuple(k for k, _ in CHECKLIST)
+TELEGRAM_SINCE = "2026-12-28"  # с какой версии согласия форма сайта принимает имя в Telegram (решение 1795)
 MANUAL = "manual"  # вместо версии согласия: человек обратился сам, заявку внес сотрудник (sales.add)
 
 
@@ -126,7 +127,7 @@ def lead_view(row: AuditReport) -> dict:
             readable = False  # ключ не подошел: показать нельзя, но удалить заявку можно
     return {
         "id": str(row.id),
-        "domain": display_domain(row.host),
+        "domain": shown_host(row.host),
         "lead_at": row.lead_at.isoformat() if row.lead_at else None,
         "expires_at": expires.isoformat() if expires else None,
         "status": row.lead_status,
@@ -207,9 +208,14 @@ def active_lead(db: Session, report_id) -> AuditReport:
     return row
 
 
+def telegram_allowed(version: str | None) -> bool:
+    """Согласие с этой даты называет и имя в Telegram, и цель: связаться и передать отчет. Прежние версии цели не имели."""
+    return TELEGRAM_SINCE <= (version or "") < "3"  # версия это дата ГГГГ-ММ-ДД, служебные слова сюда не попадают
+
+
 def workable(row: AuditReport) -> bool:
     """По заявке ведут переговоры. Старые контакты Telegram с сайта собирали без этой цели, их не расширяем."""
-    return row.contact_kind == "phone" or row.consent_version == MANUAL
+    return row.contact_kind == "phone" or row.consent_version == MANUAL or telegram_allowed(row.consent_version)
 
 
 def lead_for_action(db: Session, report_id, expected_lead_at: str | None, *, active: bool = True) -> AuditReport:

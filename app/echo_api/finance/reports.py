@@ -4,6 +4,9 @@
 (client_payment) описывают период и в суммы не входят (раздел 4а, правило 3). Суммы целыми копейками, валюты не
 смешиваются и не пересчитываются (курса нет). Нет выписки за период по счету: «нет выписки», не ноль; остаток, для
 которого не хватает выписок, не считается (null с причиной), а не показывается неверным числом.
+
+Счет закрыт датой (fin_account.closed_on, Issue #1618): после нее выписок не ждем. Выписка, в которой не принято ни
+одной строки, а ошибки есть, это «нет выписки» (Issue #328).
 """
 import re
 from dataclasses import dataclass
@@ -119,42 +122,74 @@ class Statement:
     period_from: date
     period_to: date
     rows_error: int
+    blank: bool = False  # строки были, но не принята ни одна: о своих днях выписка ничего не говорит
+
+
+def leftover(db: Session, account: FinAccount) -> int | None:
+    """Сколько осталось на закрытом счете по операциям, все ли выписки есть, неважно. Ноль: прочитан и последний вывод
+    перед закрытием. Не ноль: чего-то не хватает, и «Обзор» об этом скажет. None: счет открыт или начальный остаток не
+    задан."""
+    if account.closed_on is None or account.opening_date is None:
+        return None
+    inflow, outflow = _flows(db, account, account.opening_date, account.closed_on)
+    return account.opening_balance_minor + inflow - outflow
 
 
 def statements(db: Session) -> dict:
     """Подтвержденные импорты по счетам. Период импорта это период выписки (указан при загрузке) или, если не указан,
     от первой до последней даты операций в файле. Импорт из банка (source api) читали посреди его последнего дня: когда
-    день прошел, а выписку больше не читали, этот день не покрыт."""
+    день прошел, а выписку больше не читали, этот день не покрыт. Последний день закрытого счета второй раз прочитать
+    нельзя: он покрыт, если остаток по операциям дошел до нуля."""
     out: dict = {}
+    closed = {a.id: a for a in db.scalars(select(FinAccount).where(FinAccount.closed_on.is_not(None)))}
     for imp in db.scalars(select(FinImport).where(FinImport.status == "confirmed", FinImport.period_from.is_not(None),
                                                   FinImport.period_to.is_not(None))
                           .order_by(FinImport.period_from, FinImport.id)):
         since, until = imp.period_from, imp.period_to
         if since is None or until is None:  # отобрано запросом
             continue
-        if imp.source == "api" and until < today() and imp.uploaded_at.astimezone(MSK).date() <= until:
+        account = closed.get(imp.account_id)
+        if (imp.source == "api" and until < today() and imp.uploaded_at.astimezone(MSK).date() <= until
+                and not (account is not None and account.closed_on == until and leftover(db, account) == 0)):
             until -= ONE_DAY
             if until < since:
                 continue
         out.setdefault(imp.account_id, []).append(
-            Statement(str(imp.id), imp.filename, since, until, imp.rows_error))
+            Statement(str(imp.id), imp.filename, since, until, imp.rows_error,
+                      blank=0 < imp.rows_total <= imp.rows_error))
     return out
 
 
-def coverage(stmts: list[Statement], start: date, end: date, on: date) -> dict:
+def coverage(stmts: list[Statement], start: date, end: date, on: date, closed_on: date | None = None) -> dict:
     """Покрыт ли отрезок [start, end] выписками (будущие дни не считаются). full: каждый прошедший день в выписке без
     ошибочных строк; partial: есть дни без выписки (gaps) или только в выписке с непринятыми строками (error_ranges);
-    none: ни одного дня; future: отрезок целиком в будущем."""
+    none: ни одного дня; future: отрезок целиком в будущем; closed: счет закрыт раньше отрезка. Дни после closed_on не
+    считаются. Дни, о которых есть только выписка без единой принятой строки, это дни без выписки."""
     until = min(end, on)
     if until < start:
         return {"state": "future", "until": None, "gaps": [], "error_ranges": []}
+    if closed_on is not None and closed_on < until:
+        until = closed_on
+        if until < start:
+            return {"state": "closed", "until": until.isoformat(), "gaps": [], "error_ranges": []}
     good = merged([(s.period_from, s.period_to) for s in stmts if s.rows_error == 0])
-    bad = merged([(s.period_from, s.period_to) for s in stmts if s.rows_error > 0])
+    bad = merged([(s.period_from, s.period_to) for s in stmts if s.rows_error > 0 and not s.blank])
     covered = merged(_clip(good + bad, start, until))
     gaps = _minus([(start, until)], covered)
     errors = _minus(merged(_clip(bad, start, until)), merged(_clip(good, start, until)))
     state = "full" if not gaps and not errors else ("none" if not covered else "partial")
     return {"state": state, "until": until.isoformat(), "gaps": _iso(gaps), "error_ranges": _iso(errors)}
+
+
+def complete(states: list[str]) -> bool:
+    """По всем счетам есть все выписки. Закрытый раньше отрезка счет отчету не мешает."""
+    return bool(states) and all(s in ("full", "closed") for s in states)
+
+
+def has_data(states: list[str]) -> bool:
+    """Есть хоть одна выписка. Одни закрытые счета: движения не было, это ноль, а не «нет данных». Закрытый счет рядом с
+    непрочитанным ничего не доказывает."""
+    return any(s in ("full", "partial") for s in states) or bool(states) and all(s == "closed" for s in states)
 
 
 def sources(stmts: list[Statement], start: date, end: date) -> list[dict]:
@@ -165,7 +200,8 @@ def sources(stmts: list[Statement], start: date, end: date) -> list[dict]:
 
 
 def last_statement(stmts: list[Statement]) -> str | None:
-    return max((s.period_to for s in stmts), default=None).isoformat() if stmts else None
+    last = max((s.period_to for s in stmts if not s.blank), default=None)
+    return last.isoformat() if last else None
 
 
 # --- остатки -------------------------------------------------------------------------------------------------
@@ -183,7 +219,16 @@ def _flows(db: Session, account: FinAccount, start: date, end: date) -> tuple[in
 
 def balance_at_start(db: Session, account: FinAccount, day: date, stmts: list[Statement], on: date) -> dict:
     """Остаток на начало дня day. Начальный остаток счета задан на начало opening_date. Нет даты начального остатка,
-    день раньше нее или не хватает выписок между ними: остаток не считается (amount_minor null, reason)."""
+    день раньше нее или не хватает выписок между ними: остаток не считается (amount_minor null, reason). После закрытия
+    счета его и считать не нужно: с деньгами счет не закрывают, на нем ноль."""
+    found = _balance(db, account, day, stmts, on)
+    if found["reason"] in ("no_opening", "no_statement") and account.closed_on is not None and day > account.closed_on:
+        return {"amount_minor": 0, "reason": None}
+    return found
+
+
+def _balance(db: Session, account: FinAccount, day: date, stmts: list[Statement], on: date) -> dict:
+    """Остаток по операциям, без оглядки на закрытие."""
     if account.opening_date is None:
         return {"amount_minor": None, "reason": "no_opening"}
     if day < account.opening_date:
@@ -191,8 +236,8 @@ def balance_at_start(db: Session, account: FinAccount, day: date, stmts: list[St
     if day > on + ONE_DAY:
         return {"amount_minor": None, "reason": "future"}
     if day > account.opening_date:
-        cov = coverage(stmts, account.opening_date, day - ONE_DAY, on)
-        if cov["state"] != "full":
+        cov = coverage(stmts, account.opening_date, day - ONE_DAY, on, account.closed_on)
+        if not complete([cov["state"]]):
             return {"amount_minor": None, "reason": "no_statement", "gaps": cov["gaps"],
                     "error_ranges": cov["error_ranges"]}
         inflow, outflow = _flows(db, account, account.opening_date, day - ONE_DAY)
@@ -204,20 +249,21 @@ def balance_at_start(db: Session, account: FinAccount, day: date, stmts: list[St
 def latest_balance(db: Session, account: FinAccount, stmts: list[Statement], on: date) -> dict:
     """Остаток на конец последнего дня, до которого все дни от даты начального остатка покрыты выписками без ошибок
     (не позже сегодня). Для «Обзора»: выписка по сегодняшний день бывает редко, поэтому показываем последний
-    известный остаток с его датой (end_of), а не «нет данных» и не неверное число."""
+    известный остаток с его датой (end_of), а не «нет данных» и не неверное число. У закрытого счета не позже дня
+    закрытия."""
     if account.opening_date is None:
         return {"amount_minor": None, "reason": "no_opening", "end_of": None}
     if account.opening_date > on:
         return {"amount_minor": None, "reason": "future", "end_of": None}
-    cov = coverage(stmts, account.opening_date, on, on)
-    if cov["state"] == "full":
-        last = on
+    cov = coverage(stmts, account.opening_date, on, on, account.closed_on)
+    if complete([cov["state"]]):
+        last = on if account.closed_on is None else min(on, account.closed_on)
     else:
         holes = [date.fromisoformat(a) for a, _ in cov["gaps"] + cov["error_ranges"]]
         last = min(holes) - ONE_DAY
     if last < account.opening_date:
         return {"amount_minor": None, "reason": "no_statement", "end_of": None}
-    bal = balance_at_start(db, account, last + ONE_DAY, stmts, on)
+    bal = _balance(db, account, last + ONE_DAY, stmts, on)
     return {**bal, "end_of": last.isoformat() if bal["amount_minor"] is not None else None}
 
 
@@ -292,11 +338,12 @@ def dds(db: Session, period: Period, on: date | None = None) -> dict:
         closing = balance_at_start(db, a, closing_day, mine, on) if period.start <= on else {
             "amount_minor": None, "reason": "future"}
         flows = per_account.get(a.id, {"in_minor": 0, "out_minor": 0, "foreign_rows": 0})
-        cov = coverage(mine, period.start, period.end, on)
+        cov = coverage(mine, period.start, period.end, on, a.closed_on)
         unknown = cov["state"] in ("none", "future") and not flows["in_minor"] and not flows["out_minor"]
         acc_views.append({
             "id": str(a.id), "name": a.name, "currency": a.currency, "is_active": a.is_active,
-            "coverage": cov, "last_statement": last_statement(mine),
+            "closed_on": a.closed_on.isoformat() if a.closed_on else None, "coverage": cov,
+            "last_statement": last_statement(mine),
             # нет выписки за период: приходы и расходы неизвестны (null), а не ноль
             "in_minor": None if unknown else flows["in_minor"],
             "out_minor": None if unknown else flows["out_minor"],
@@ -321,7 +368,7 @@ def dds(db: Session, period: Period, on: date | None = None) -> dict:
         opening = _sum_known([v["opening"]["amount_minor"] for v in mine])
         closing = _sum_known([v["closing"]["amount_minor"] for v in mine])
         has_rows = currency in rows_seen
-        covered = any(v["coverage"]["state"] in ("full", "partial") for v in mine)
+        states = [v["coverage"]["state"] for v in mine]
         transfers = {**b["transfers"], "net_minor": b["transfers"]["in_minor"] - b["transfers"]["out_minor"]}
         block = {
             "currency": currency, "sections": sections, "uncategorized": b["uncategorized"], "transfers": transfers,
@@ -329,11 +376,10 @@ def dds(db: Session, period: Period, on: date | None = None) -> dict:
             "opening_minor": opening, "closing_minor": closing,
             "accounts": len(mine),
             # операции этой валюты на счетах в другой валюте не сходятся с остатками: данные не полные
-            "complete": (bool(mine) and all(v["coverage"]["state"] == "full" for v in mine)
-                         and not foreign.get(currency)),
+            "complete": complete(states) and not foreign.get(currency),
             "foreign_rows": foreign.get(currency, 0),
-            # ни одной выписки за период ни по одному счету валюты и ни одной операции: итоги неизвестны, а не ноль
-            "no_data": not has_rows and not covered,
+            # ни одной принятой выписки за период ни по одному счету валюты и ни одной операции: итоги неизвестны
+            "no_data": not has_rows and not has_data(states),
         }
         if block["no_data"]:
             _blank_out(block)
@@ -423,6 +469,6 @@ def income_by_client(db: Session, year: int, on: date | None = None) -> dict:
                                .order_by(FinAccount.name, FinAccount.id)))
     return {"year": year, "today": on.isoformat(), "currencies": out,
             "accounts": [{"id": str(a.id), "name": a.name, "currency": a.currency,
-                          "coverage": coverage(stmts.get(a.id, []), start, end, on),
+                          "coverage": coverage(stmts.get(a.id, []), start, end, on, a.closed_on),
                           "last_statement": last_statement(stmts.get(a.id, [])),
                           "sources": sources(stmts.get(a.id, []), start, end)} for a in accounts]}

@@ -16,12 +16,16 @@ run раз в сутки последним шагом token_health шлет к�
 вдвое больше и хотя бы на GROWTH_MIN (у Google от первого числа по всей карте: пока карта проверена не вся, число растет
 само). Сообщение не ушло: повтор в следующий проход. Причину Google называем только у
 своих проектов: Telegram посторонний, а данные Google клиентов политика третьим лицам не отдает
-(site/lib/google-policy.mjs). По клиенту пишем, что в кабинете новая находка, без слов Google.
+(site/lib/google-policy.mjs). По клиенту пишем, что в кабинете новая находка, без слов Google. Вид: таблица на каждый
+сайт, под ней ссылка на карточку этого клиента, которая сама открывает его страницы в поиске (слова Кати 28.12.2026).
 """
 import logging
 import time
+import urllib.parse
+import uuid
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, select, update
@@ -38,6 +42,7 @@ from echo_api import (
     wm_texts,
 )
 from echo_api.collect_run import run_lock
+from echo_api.config import get_settings
 from echo_api.models import Client, PageMergeItem, PageWatch, PageWatchPage, SearchProblem, Site, WmSnapshot, now
 from echo_api.publishing.page_links import page_id
 from echo_api.wm_details import when
@@ -62,7 +67,35 @@ NOT_ABOUT_SEARCH = frozenset({
 REMOVED = "removed:"  # код причины исключения страниц Яндексом, чтобы не спутать с кодом проблемы сайта
 # страница исключена, потому что ее место заняла другая: так и задумано
 BY_DESIGN = ("NOT_CANONICAL", "REDIRECT_NOTSEARCHABLE", "CLEAN_PARAMS")
-PROBLEMS_IN_LINE = 6
+PROBLEMS_IN_TABLE = 6
+NO_COUNT = "-"
+# что делать, одной строкой таблицы для команды; полный текст причины стоит в кабинете (words)
+NEXT_UNKNOWN = "Что делать, сказано в кабинете"
+_WAIT_VISIT = "Если сайт открывается, ждем повторного обхода. Если нет, к хостингу"
+_OPEN_ROBOTS = "Открыть нужные страницы в robots.txt"
+NEXT = {
+    # Google
+    "noindex": "Если запрет уже снят, ждем нового захода Google. Если стоит, снять его или убрать адрес из карты сайта",
+    "redirect": "Поставить в карту сайта конечный адрес",
+    "not_found": "Вернуть страницу, поставить переадресацию или убрать адрес из карты сайта",
+    "blocked": "Проверить robots.txt и ответ сервера",
+    "canonical": "Проверить канонический адрес, похожие страницы объединить",
+    "not_crawled": "Ждем Google. Быстрее, если на страницу ведут ссылки с других страниц сайта",
+    "crawled_not_indexed": "Переделать страницу или объединить с похожей",
+    # Яндекс, сайт целиком
+    "CONNECT_FAILED": _WAIT_VISIT, "MAIN_PAGE_ERROR": _WAIT_VISIT,
+    "DNS_ERROR": "Проверить домен: оплачен ли и куда ведет",
+    "DISALLOWED_IN_ROBOTS": _OPEN_ROBOTS, "DISALLOWED_URLS_ALERT": _OPEN_ROBOTS,
+    "NO_SITEMAPS": "Добавить карту сайта и указать ее в robots.txt или Вебмастере",
+    "ERRORS_IN_SITEMAPS": "Исправить карту сайта", "SLOW_AVG_RESPONSE_TIME": "Проверить скорость ответа сервера",
+    "SSL_CERTIFICATE_ERROR": "Обновить сертификат сайта", "DUPLICATE_PAGES": "Объединить одинаковые страницы",
+    # Яндекс, страницы
+    REMOVED + "HOST_ERROR": _WAIT_VISIT, REMOVED + "HTTP_ERROR": "Вернуть страницу или поставить переадресацию",
+    REMOVED + "LOW_QUALITY": "Переделать страницу или объединить с похожей",
+    REMOVED + "DUPLICATE": "Объединить с похожей или сделать страницу другой",
+    REMOVED + "NO_INDEX": "Если запрет уже снят, ждем повторного обхода. Если стоит на нужной странице, снять",
+    REMOVED + "ROBOTS_URL_ERROR": _OPEN_ROBOTS, REMOVED + "ROBOTS_HOST_ERROR": _OPEN_ROBOTS,
+}
 MESSAGES_MAX = 3
 
 GOOGLE_TEXTS = {
@@ -212,38 +245,67 @@ def due(row: SearchProblem, total: int | None) -> bool:
     return True
 
 
-def _said(row: SearchProblem) -> str:
-    engine = "Google" if row.engine == GOOGLE else "Яндекс"
-    count = ", страниц %d" % row.pages if row.pages else ""
-    return "%s%s: %s" % (engine, count, words(row.engine, row.code)[0])
-
-
-def _line(slug: str, internal: bool, rows: list) -> str:
-    said = [_said(r) for r in rows if internal or r.engine == YANDEX]
-    more = len(said) - PROBLEMS_IN_LINE
-    said = said[:PROBLEMS_IN_LINE] + (["и еще причин: %d" % more] if more > 0 else [])
+def _rows(internal: bool, rows: list) -> list[tuple[str, str, str]]:
+    """Строки таблицы: что случилось, сколько страниц, что делать."""
+    said = []
+    for r in rows:
+        if internal or r.engine == YANDEX:
+            engine, what = "Google" if r.engine == GOOGLE else "Яндекс", words(r.engine, r.code)[0]
+            said.append((what if what.startswith(engine) else "%s: %s" % (engine, what),
+                         str(r.pages) if r.pages else NO_COUNT, NEXT.get(r.code, NEXT_UNKNOWN)))
+    more = len(said) - PROBLEMS_IN_TABLE
+    if more > 0:
+        said = said[:PROBLEMS_IN_TABLE] + [("И еще причин: %d" % more, NO_COUNT, NEXT_UNKNOWN)]
     if not internal and any(r.engine == GOOGLE for r in rows):
-        said.append("новая находка по страницам сайта, причину видит в кабинете тот, кто ведет сайт")
-    return "%s: %s." % (slug, "; ".join(said))
+        said.append(("Новая находка по страницам сайта", NO_COUNT, "Причину видит в кабинете тот, кто ведет сайт"))
+    return said
 
 
-HEAD = "Поиск: новые причины, по которым страницы сайтов не попадают в поиск или выпадают из него."
-FOOT = "Подробности: кабинет сайта, «Аналитика», «Страницы и статьи». Одно сообщение на причину."
+def _site_name(url: str | None, slug: str) -> str:
+    """Адрес сайта, как его пишут люди. Названия клиента в Telegram не отдаем (alerts), адреса нет: метка проекта."""
+    try:
+        host = (urllib.parse.urlsplit(url or "").hostname or "").removeprefix("www.")
+        return (host.encode("ascii").decode("idna") if host.isascii() else host) or slug
+    except ValueError:
+        return slug
 
 
-def message(lines: list[str]) -> tg_format.Alert:
+@dataclass(frozen=True)
+class Found:
+    client_id: uuid.UUID
+    site: str
+    rows: list[tuple[str, str, str]]
+    keys: list[tuple]  # (поиск, код, страниц): что отметить после отправки
+
+    @property
+    def link(self) -> str | None:
+        origin = get_settings().app_origin.rstrip("/")
+        return "%s/admin/clients/%s/search" % (origin, self.client_id) if origin.startswith("https://") else None
+
+
+HEAD = "Почему страницы сайтов не попадают в поиск"
+FOOT = "Здесь только новые причины, о каждой пишем один раз."
+
+
+def message(items: list[Found]) -> tg_format.Alert:
+    """Таблица на каждый сайт и под ней ссылка в его кабинет."""
     esc = tg_format.esc
-    rich = "<h3>%s</h3><ul>%s</ul><footer>%s</footer>" % (
-        esc(HEAD), "".join("<li>%s</li>" % esc(x) for x in lines), esc(FOOT))
-    return tg_format.Alert("\n".join([HEAD, *("- " + x for x in lines), FOOT]), rich,
-                           ("Открыть клиентов", "/admin/clients"))
+    plain, rich = [HEAD], ["<h3>%s</h3>" % esc(HEAD)]
+    for x in items:
+        plain += ["", x.site, *("- %s%s. %s." % (what, "" if count == NO_COUNT else ", страниц %s" % count, todo)
+                                for what, count, todo in x.rows)]
+        rich += ["<h4>%s</h4>" % esc(x.site), tg_format.table(["Что случилось", "Страниц", "Что делать"], x.rows)]
+        if x.link is not None:
+            plain.append("Открыть: " + x.link)
+            rich.append('<p><a href="%s">Открыть %s в кабинете</a></p>' % (esc(x.link), esc(x.site)))
+    return tg_format.Alert("\n".join([*plain, "", FOOT]), "".join(rich) + "<footer>%s</footer>" % esc(FOOT))
 
 
-def _batches(items: list[tuple]) -> list[list[tuple]]:
+def _batches(items: list[Found]) -> list[list[Found]]:
     """Сколько проектов войдет в одно сообщение по пределу длины: обрезанная строка считалась бы доставленной."""
-    out: list[list[tuple]] = []
+    out: list[list[Found]] = []
     for item in items:
-        if not out or len(message([line for line, *_ in [*out[-1], item]])) > alerts.MAX_TEXT:
+        if not out or len(message([*out[-1], item])) > alerts.MAX_TEXT:
             out.append([])
         out[-1].append(item)
     return out
@@ -298,13 +360,13 @@ def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: b
         if not got:
             return Counter(busy=1)
         with factory() as db:
-            clients = db.execute(select(Client.id, Client.slug, Client.internal).order_by(
-                Client.created_at, Client.id)).all()
+            clients = db.execute(select(Client.id, Client.slug, Client.internal, Site.url).outerjoin(
+                Site, Site.client_id == Client.id).order_by(Client.created_at, Client.id)).all()
             # чат команды общий: скрытые, тестовые и убранные в архив проекты в него не идут
             silent = client_overview.not_client_ids(db) | hidden_projects.ids(db) | set(domain_moves.unissued_ids(db))
             db.rollback()
         found = []
-        for cid, slug, internal in clients:
+        for cid, slug, internal, url in clients:
             try:
                 with factory() as db:
                     if service_hold.is_held(db, cid, service_hold.LIGHT):
@@ -313,7 +375,8 @@ def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: b
                     opened, new = _look(db, cid, at)
                     counts["open"] += opened
                     if new and cid not in silent:
-                        found.append((_line(slug, internal, new), cid, [(r.engine, r.code, r.pages) for r in new]))
+                        found.append(Found(cid, _site_name(url, slug), _rows(internal, new),
+                                           [(r.engine, r.code, r.pages) for r in new]))
             except Exception as e:  # noqa: BLE001 - один клиент не должен остановить остальных
                 log.error("Причины поиска: клиент упал (%s)", type(e).__name__)
                 counts["client_failed"] += 1
@@ -327,13 +390,13 @@ def run(factory, notify=alerts.send, at: datetime | None = None, ready=lambda: b
             if n == MESSAGES_MAX or (stop_at is not None and time.monotonic() >= stop_at):
                 counts["deferred"] += sum(len(b) for b in batches[n:])
                 break
-            if not notify(message([line for line, _, _ in batch])):
+            if not notify(message(batch)):
                 counts["send_failed"] += len(batch)
                 break
             counts["sent"] += len(batch)
-            for _, cid, keys in batch:
+            for item in batch:
                 with factory() as db:
-                    _mark(db, cid, keys, at)
+                    _mark(db, item.client_id, item.keys, at)
     return counts
 
 

@@ -72,7 +72,7 @@ function Screen() {
 }
 function Where() {
   const l = useLocation();
-  return <span data-testid="where">{l.pathname + l.search}</span>;
+  return <span data-testid="where">{l.pathname + l.search + l.hash}</span>;
 }
 /** Помощник с одним разделом «Клиенты»: ни оплаты, ни назначения тарифа. */
 const helper = { user: { id: "u", display_name: "Помощник", yandex_login: "helper", email: null, yandex_linked: true }, client: { id: "a", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: ["clients"], connections: [], site: null };
@@ -1194,6 +1194,20 @@ describe("Клиенты: действия в карточке", () => {
     openCard(row({ site_url: null }), { me });
     expect(await screen.findByText("Войти как поддержка")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Открыть кабинет" })).toBeNull();
+  });
+
+  it("ссылка из оповещения о поиске открывает страницы этого сайта в кабинете один раз; кабинет закрыт: остается карточка", async () => {
+    const selectProject = vi.fn().mockResolvedValue(project("7"));
+    const me = vi.fn().mockResolvedValue({ ...helper, projects: [project("7", { role: "team_viewer", lead: "Дарина" })] });
+    const at = (over: Record<string, unknown>) => mount({ getClientOverview: vi.fn().mockResolvedValue(card(row())), selectProject, ...over }, "/admin/clients/7/search");
+    const { unmount } = at({ me });
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/analytics?tab=pages#team-tools"));
+    expect(selectProject.mock.calls).toEqual([["7"]]);
+    unmount();
+    at({ me: vi.fn().mockResolvedValue({ ...helper, projects: [] }) });
+    expect(await screen.findByRole("region", { name: "Что мешает" })).toBeTruthy();
+    expect(screen.getByTestId("where").textContent).toBe("/admin/clients/7/search");
+    expect(selectProject).toHaveBeenCalledTimes(1);
   });
 
   it("следующий шаг тот же, что в строке: «Назначить» открывает тариф в этой карточке, ссылки карточки на саму себя нет", async () => {

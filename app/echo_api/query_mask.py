@@ -7,14 +7,16 @@
 
 Слово анкеты годится, если словарь русского языка (pymorphy3, OpenCorpora) его знает и ни в одном разборе не считает
 именем, фамилией, отчеством, местом или маркой: незнакомое слово («хабибуллин», «рехау») не проходит. Сверх словаря:
-- название, домен и slug клиента, конкуренты: по словам, целиком, слитно и латиницей (skeleton);
+- название, домен и slug клиента, конкуренты: по словам, целиком, слитно и латиницей (skeleton); два слова названия
+  вместе, даже обычные («дом чая»);
 - слова анкеты, похожие на названия: в кавычках, с заглавной буквы посреди фразы, пункт списка из одного слова;
 - слово рядом с именем, после профессии и в адресе; родня и должности; два человека в одной фразе;
+- прилагательное без своего существительного: «двери на строительной» это улица;
 - города, цифры и знаки, латиница не из списка, фраза длиннее MAX_WORDS слов.
 Показов, кликов, позиций, дат и адресов на выходе нет, порядок по алфавиту: место в списке не выдает частоту.
 
 Пределы: чужое название, которое словарь знает как обычное слово и которое в анкете стоит строчными («ромашка»), и
-фамилия вида «Белых» от обычных слов не отличаются.
+фамилия вида «Белых» от обычных слов не отличаются; «мебель садовая» пройдет, если садовая мебель есть в услугах.
 Модуль ничего не отправляет и не читает базу: анкету и имена передает queries_export.masked.
 """
 import re
@@ -41,7 +43,7 @@ ALL_WORDS_FIELDS = ("regions", "competitors")  # здесь название к�
 # Слова запроса и общие слова об услугах: проходят у любого клиента, даже если входят в его название (само название
 # целиком не проходит). Слова, которых нет в словаре, действуют только в тех формах, что написаны.
 _ORDINARY = """
-и в во на по с со к из от до для как что это под при о об за или ли не без через между после перед над у какой какая
+и в во на по с со к из от до для как что это под при о об за или не без через между после перед над у какой какая
 какое какие каких какую какого где когда зачем почему чем нужно нужен нужна можно надо сколько кто купить куплю
 покупка заказать заказ заказы закажу цена цены цену ценам стоимость стоит прайс тариф тарифы расчет рассчитать
 расценки смета недорого дешево дешевый недорогой бюджетный выгодно скидка скидки акция рассрочка кредит оплата оптом
@@ -97,6 +99,13 @@ _PLACES = frozenset("улица ул проспект просп пр переу
                     "корпус корп".split())
 _LEGAL = frozenset("ип ооо оао зао пао ао нко ано гк тд группа компания компаний".split())
 
+# после «на детской», «у детской» такое слово уже не про нее: «стоматология у детской цены»
+_PRICE = frozenset(("цена", "стоимость", "отзыв", "рейтинг", "акция", "скидка", "рассрочка"))
+# какой падеж бывает после предлога: иначе «на детской цены» сошло бы за «детской цены»
+_CASES = {"на": ("acc", "loc"), "в": ("acc", "loc"), "во": ("acc", "loc"), "к": ("dat",), "по": ("dat",),
+          "под": ("acc", "abl"), "за": ("acc", "abl"), "с": ("gen", "abl"), "со": ("gen", "abl"), "у": ("gen",),
+          "от": ("gen",), "до": ("gen",), "из": ("gen",), "для": ("gen",), "без": ("gen",), "о": ("loc",),
+          "при": ("loc",)}
 _PROPER = frozenset(("Name", "Surn", "Patr", "Geox", "Orgn", "Trad"))
 _POSSESSIVE = re.compile(r"[а-я]+(?:ов|ев|ин|ын)(?:а|о|ы)?")  # краткое «соснова», «дубова» от прилагательного: фамилия
 _FROM_PLACE = re.compile(r"[а-я]+(?:ск|цк)(?:ий|ой)")  # «зеленодольский», «волжский»
@@ -177,6 +186,17 @@ def skeleton(text: str) -> str:
     return re.sub(r"(.)\1+", r"\1", out)
 
 
+def _sounds(word: str) -> set[str]:
+    return {skeleton(x) for x in (word, *_keys(word))} - {""}
+
+
+@lru_cache(maxsize=20000)
+def _forms(word: str, *kinds: str) -> frozenset:
+    """Падеж, число и род слова в каждом его разборе этой частью речи. Местоимения («какой», «свой») не в счет."""
+    return frozenset((str(t.case)[:3], t.number, None if t.number == "plur" else t.gender)
+                     for t in (p.tag for p in _morph().parse(word)) if t.POS in kinds and "Apro" not in t)
+
+
 class Mask:
     """Правила одного клиента. brief: поля одобренной анкеты; identity: название, slug, домены и контакт клиента."""
 
@@ -184,6 +204,8 @@ class Mask:
         self.lemmas: set[str] = set()  # слова услуг
         self.denied: set[str] = set()  # слова названий
         self.names: set[str] = set()  # названия целиком, слитной записью
+        self.titles: list[list[set[str]]] = []  # названия по словам: чем узнается каждое слово
+        self.streets: set[str] = set()  # слова адреса: не проходят, даже если это обычные слова
         self.sounds: set[str] = set()  # все, внутри чего ищется слово запроса
         for value in identity:
             self._name(value)
@@ -196,6 +218,8 @@ class Mask:
     def _name(self, value: str) -> None:
         words = [w for w in _words(value) if w not in _LEGAL]
         self.names.add(skeleton("".join(words)))
+        if words:
+            self.titles.append([_sounds(w) for w in words])
         for word in words:
             self._deny(word)
 
@@ -231,8 +255,10 @@ class Mask:
                 street = 0
             if _keys(low[i]) & _PLACES:
                 street = 5
-            place = street > 0 or any(_keys(w) & _PLACES for w in low[i + 1:i + 2])
+            place = street > 0 or (gaps[i + 1:i + 2] == [" "] and bool(_keys(low[i + 1]) & _PLACES))  # «садовая улица»
             street -= 1
+            if place and (seen.adjective or not lower):  # «ул. Строительная», но не «площадь кухни»
+                self.streets |= _keys(low[i])
             known = ordinary(low[i]) or (seen.known and not seen.from_place)
             if field in ALL_WORDS_FIELDS or person or role or place or not known \
                     or (not lower and (field == "company" or not (start or gap.rstrip()[-1:] in (",", ":")))):
@@ -253,10 +279,37 @@ class Mask:
         return word in self.lemmas or (look(word).known and bool(look(word).lemmas & self.lemmas))
 
     def _named(self, words: list[str]) -> bool:
-        """Название целиком: одно слово, равное ему, или два любых его слова, в том числе в записи домена."""
-        parts = {skeleton(query_norm.stems([w])[0]) for w in words if w not in query_norm.STOP_WORDS}
-        whole = {skeleton(w) for w in words} | {skeleton(x) for w in words for x in look(w).lemmas}
-        return any(name in whole or sum(part in name for part in parts if len(part) >= 3) > 1 for name in self.names)
+        """Название: все его слова или любые два, кроме служебных, в любой форме и порядке, хоть и короткие («Дом чая»).
+        То же для слитной записи: `domkuhnikazan`, `podkluch`."""
+        content = [w for w in words if w not in query_norm.STOP_WORDS]
+        said, said_content = set().union(*map(_sounds, words)), set().union(*map(_sounds, content))
+        if any(all(part & said for part in title) or sum(bool(part & said_content) for part in title) > 1
+               for title in self.titles):
+            return True
+        joined = {skeleton("".join(words[i:j])) for i in range(len(words)) for j in range(i + 1, len(words) + 1)}
+        pairs = {skeleton(a + b) for a in content for b in content if a != b}
+        parts = {part for part in (skeleton(query_norm.stems([w])[0]) for w in content) if len(part) >= 3}
+        return bool(joined & self.names) or any(
+            any(pair in name for pair in pairs) or sum(part in name for part in parts) > 1 for name in self.names)
+
+    def _street(self, words: list[str]) -> bool:
+        """«Двери на строительной»: у прилагательного нет своего существительного, это улица или район. Стоять после
+        существительного («стоматология детская») в единственном числе может только слово услуг."""
+        # «ванная» по первому разбору существительное
+        adjectives = [_forms(w, "ADJF", "PRTF") if look(w).adjective else frozenset() for w in words]
+        for i, (word, forms) in enumerate(zip(words, adjectives, strict=True)):
+            if not forms:
+                continue
+            case = _CASES.get(words[i - 1]) if i else None
+            after = next((words[k] for k in range(i + 1, len(words)) if not adjectives[k]), "")
+            fits = {f for f in forms if not case or f[0] in case} & _forms(after, "NOUN")
+            if (fits or re.search("[a-z]", after)) and not (case and look(after).lemmas & _PRICE):
+                continue
+            before = next((words[k] for k in range(i - 1, -1, -1) if not adjectives[k]), "")
+            agreed = forms & _forms(before, "NOUN")
+            if not agreed or not (self._service(word) or any(number == "plur" for _, number, _ in agreed)):
+                return True
+        return False
 
     def passes(self, phrase: str) -> bool:
         """Фразу можно отдать. Непонятное слово, цифра или знак: нет, их нет ни в одном списке."""
@@ -266,7 +319,7 @@ class Mask:
         words = re.split("[ -]", text)
         if len(words) > MAX_WORDS or not any(self._service(w) for w in words):
             return False  # ни одного слова из услуг: это не фраза об услуге
-        if any(look(w).lemmas & _lists()[2] for w in words):
+        if any(look(w).lemmas & _lists()[2] or _keys(w) & self.streets for w in words):
             return False
         if not all(ordinary(w) or (self._service(w) and not self._branded(w)) for w in words):
             return False
@@ -275,10 +328,10 @@ class Mask:
             return False
         if people:  # «стоматолог зубов», «врач белая», «мастер кедр»: после профессии может стоять фамилия
             following = words[people[0] + 1:people[0] + 2]
-            if any(not ordinary(w) or look(w).adjective for w in following) \
+            if any(not ordinary(w) for w in following) \
                     or any(not look(w).known and re.search("[а-я]{3}", w) for w in words):
                 return False
-        return not self._named(words)
+        return not self._named(words) and not self._street(words)
 
 
 def select(mask: Mask, rows: Iterable[dict]) -> list[str]:

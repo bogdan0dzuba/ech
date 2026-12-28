@@ -4,6 +4,7 @@ GET /api/site/articles-contribution. Google и Яндекс не вызываю�
 import re
 from collections import Counter
 from datetime import date, timedelta
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -406,6 +407,33 @@ def test_article_published_after_period_end_is_not_counted(web, db, gw, genv, gg
     body = view(db, cid)
     assert body["metrika"]["values"]["visits"] == 0 and body["metrika"]["articles"] == 2
     assert str(late) not in [t["publication_id"] for t in body["top"]]
+
+
+def test_top_has_no_google_zero_for_article_outside_the_chosen_section(
+        web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    """Issue #1823: выбран раздел /blog/, статья /news/ вне его: показов и кликов Google у нее нет, а не ноль."""
+    cid, a, _ = setup(web, db, ggw)
+    c = published(db, cid, "c", TODAY - timedelta(days=50), url="https://example.ru/news/c/")
+    db.scalar(select(Site).where(Site.client_id == cid)).gsc_site_url = "https://example.ru/blog/"
+    db.commit()
+    fm.rows = [("https://example.ru/news/c/", 9, {}), ("https://example.ru/blog/a/", 3, {})]
+    fg.pages = {"https://example.ru/blog/a/": (40, 4)}
+    collect(cid, gw, fg, fm, ggw=ggw)
+    top = {t["publication_id"]: (t["visits"], t["impressions"], t["clicks"]) for t in view(db, cid)["top"]}
+    assert top == {str(c): (9, None, None), str(a): (3, 40, 4)}
+
+
+def test_top_has_no_zero_for_article_whose_address_moved(web, db, genv, ggw):  # noqa: F811
+    """Issue #1823: адрес перешел к новой статье: числа, которых у прежней нет, посчитаны у новой, это не ноль."""
+    cid = gworld(web, db, ggw)
+    old = published(db, cid, "old", LAST - timedelta(days=30), url="https://example.ru/blog/a/")
+    new = published(db, cid, "new", LAST - timedelta(days=5), url="https://www.example.ru/blog/a")
+    pages = article_results.site_pages(db, cid)
+    google = [SimpleNamespace(publication_id=new, impressions=7, clicks=1)]
+    visits = [SimpleNamespace(publication_id=old, visits=4, leads=0)]
+    top = {t["publication_id"]: t for t in ac._top(db, cid, pages, google, visits, True, SITE, LAST)}
+    assert (top[str(old)]["visits"], top[str(old)]["clicks"], top[str(old)]["impressions"]) == (4, None, None)
+    assert (top[str(new)]["visits"], top[str(new)]["clicks"]) == (0, 1)
 
 
 def test_article_without_pretty_url_does_not_take_home_page_visits(web, db, gw, genv, ggw, fg, fm,  # noqa: F811

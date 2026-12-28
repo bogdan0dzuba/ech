@@ -1,9 +1,10 @@
 import contextlib
 import io
+import json
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -15,8 +16,8 @@ LONG_AGO = "2026-01-01T00:00:00Z"  # main() берет настоящие час
 A, B = "a" * 40, "b" * 40
 
 
-def pull(name="claude/x", sha=A, merged=OLD, state="closed", base="main", number=1, repo=mb.REPO):
-    return {"number": number, "state": state, "merged_at": merged, "base": {"ref": base},
+def pull(name="claude/x", sha=A, merged=OLD, state="closed", base="main", number=1, repo=mb.REPO, updated=OLD):
+    return {"number": number, "state": state, "merged_at": merged, "updated_at": updated, "base": {"ref": base},
             "head": {"ref": name, "sha": sha, "repo": repo and {"full_name": repo}}}
 
 
@@ -52,6 +53,54 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(self.names({"claude/x": B}, pull(), pull(sha=B, number=2, merged=FRESH)), [])
 
 
+class IdleTest(unittest.TestCase):
+    def idle(self, heads, *pulls, days=7, skip=()):
+        return mb.idle(heads, list(pulls), dict.fromkeys(heads.values(), NOW - timedelta(days=days)), NOW, skip)
+
+    def test_copy_is_pr_only_when_heads_match(self):
+        cases = {"нет PR": ([], None), "PR закрыт": ([pull(merged=None)], 1), "после PR есть коммиты": ([pull(sha=B)], None),
+                 "PR слит не в main": ([pull(base="codex/y")], 1), "PR из чужого репозитория": ([pull(merged=None, repo="other/ech")], None)}
+        for why, (pulls, number) in cases.items():
+            with self.subTest(why):
+                self.assertEqual([b[:3] for b in self.idle({"claude/x": A}, *pulls)], [("claude/x", A, number)])
+
+    def test_not_idle(self):
+        cases = {"main": ({"main": A}, []), "незнакомое имя": ({"release": A}, []), "лишние знаки": ({"claude/x:main": A}, []),
+                 "открыт PR": ({"claude/x": B}, [pull(merged=None, state="open")]),
+                 "на ветке стоит PR": ({"claude/x": A}, [pull("codex/z", B, None, "open", "claude/x")]),
+                 "слит недавно": ({"claude/x": A}, [pull(merged=FRESH)])}
+        for why, (heads, pulls) in cases.items():
+            with self.subTest(why):
+                self.assertEqual(self.idle(heads, *pulls), [])
+        self.assertEqual(self.idle({"claude/x": A}, skip={"claude/x"}), [])
+        self.assertEqual(self.idle({"claude/x": A}, days=1.99), [])
+        self.assertEqual(mb.idle({"claude/x": A}, [], {}, NOW), [], "дата неизвестна")
+
+    def test_goes_after_seven_days(self):
+        for days, count in ((7, 1), (6.99, 0)):
+            self.assertEqual(len(mb.gone(self.idle({"claude/x": A}, days=days), NOW)), count)
+
+    def test_report(self):
+        text = mb.report(self.idle({"claude/x": A, "codex/y": B}, pull("codex/y", B, None, number=5), days=3),
+                         [pull(state="open", number=8), pull(state="open", number=9, updated=FRESH), pull(number=7)], NOW)
+        self.assertIn("- `claude/x`, без PR, последний коммит 25.12, уйдет после 01.01", text)
+        self.assertIn("- `codex/y`, PR #5,", text)
+        self.assertIn("- #8, последнее движение 26.12", text)
+        self.assertNotIn("#9", text)
+        self.assertNotIn("#7", text)
+        self.assertEqual(mb.report([], [], NOW).count("Нет."), 2)
+
+
+class ReadPullsTest(unittest.TestCase):
+    def test_all_pages(self):
+        pages = {1: list(range(100)), 2: list(range(100, 200)), 3: [200]}
+
+        def gh(cmd, **_):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(pages[int(cmd[2].rsplit("=", 1)[1])]))
+        with mock.patch.object(mb.subprocess, "run", gh):
+            self.assertEqual(mb.read_pulls(), list(range(201)))
+
+
 class DeleteTest(unittest.TestCase):
     """Настоящий git на локальном репозитории вместо GitHub."""
 
@@ -67,6 +116,10 @@ class DeleteTest(unittest.TestCase):
         patch = mock.patch.object(mb, "URL", str(self.remote))
         patch.start()
         self.addCleanup(patch.stop)
+        self.reports = []
+        for target in (mock.patch.object(mb, "write_report", self.reports.append), contextlib.chdir(work)):
+            target.__enter__()
+            self.addCleanup(target.__exit__, None, None, None)
 
     def git(self, *args, cwd=None):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *map(str, args)], cwd=cwd, check=True,
@@ -110,6 +163,52 @@ class DeleteTest(unittest.TestCase):
         code, out = self.run_main(lambda: [pull(merged=LONG_AGO, sha=x)], "--delete")
         self.assertEqual(code, 1)
         self.assertIn("::error::не удалены: claude/x", out)
+
+    def tags(self):
+        return dict(reversed(line.split("\t")) for line in self.git("ls-remote", "--tags", self.remote).splitlines())
+
+    def old_commit(self, branch, days):
+        day = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        with mock.patch.dict("os.environ", {"GIT_COMMITTER_DATE": day}):
+            self.commit(branch)
+        return mb.read_heads()[branch]
+
+    def test_abandoned_goes_with_copy(self):
+        x, y = self.old_commit("claude/x", 8), self.old_commit("claude/y", 8)
+        self.old_commit("codex/soon", 3)
+        self.commit("codex/fresh")
+        code, out = self.run_main(lambda: [pull("claude/y", y, None)], "--delete")
+        self.assertEqual((code, sorted(mb.read_heads())), (0, ["codex/fresh", "codex/soon", "main"]))
+        self.assertEqual(self.tags(), {f"refs/tags/archive/claude/x-{x[:8]}": x}, "у ветки с PR копия в самом PR")
+        self.assertIn("брошенных 2", out)
+        self.assertIn("codex/soon", self.reports[0])
+        self.assertNotIn("claude/", self.reports[0])
+        self.assertNotIn("codex/fresh", self.reports[0])
+
+    def test_abandoned_stays_without_copy(self):
+        self.old_commit("claude/x", 8)
+        hook = self.remote / "hooks" / "update"
+        hook.write_text('#!/bin/sh\ncase "$1" in refs/tags/*) exit 1;; esac\n')
+        hook.chmod(0o755)
+        code, out = self.run_main(lambda: [], "--delete")
+        self.assertEqual((code, "claude/x" in mb.read_heads(), self.tags()), (1, True, {}))
+        self.assertIn("::error::не удалены: claude/x", out)
+
+    def test_abandoned_with_late_commit_stays(self):
+        self.old_commit("claude/x", 8)
+
+        def late():
+            self.commit("claude/x")
+            return []
+        code, _ = self.run_main(late, "--delete")
+        self.assertEqual((code, "claude/x" in mb.read_heads(), self.tags()), (0, True, {}))
+
+    def test_more_than_one_batch(self):
+        sha = mb.read_heads()["claude/x"]
+        names = [f"codex/{i}" for i in range(mb.BATCH + 1)]
+        self.git("push", "-q", self.remote, *(f"{sha}:refs/heads/{n}" for n in names), cwd=self.work)
+        code, _ = self.run_main(lambda: [pull(n, sha, LONG_AGO) for n in names], "--delete")
+        self.assertEqual((code, sorted(mb.read_heads())), (0, ["claude/x", "claude/y", "main"]))
 
 
 if __name__ == "__main__":

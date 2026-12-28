@@ -66,6 +66,8 @@ def test_lead_is_told_without_the_contact(pub, db, told, leads_on):  # noqa: F81
     assert len(told) == 1
     assert lead(pub, key, kind, "+7 999 000-00-02").status_code == 200  # исправил номер: заявка новая
     assert len(told) == 2
+    assert lead(pub, key, kind, "+7 999 000-00-03").status_code == 200  # перебор номеров чат не забивает
+    assert len(told) == 2
 
 
 def test_same_site_is_told_once_a_day_even_from_a_ready_copy(pub, db, told):  # noqa: F811
@@ -94,6 +96,17 @@ def test_broken_check_is_told_honestly(pub, prober, told):  # noqa: F811
     prober.error = None
     start(pub)
     assert len(told) == 2 and "не завершилась" not in told[1]
+
+
+def test_check_cut_off_by_the_time_limit_is_silent(pub, db, prober, told, monkeypatch):  # noqa: F811
+    def slow(_url):
+        db.execute(update(AuditReport).values(status="failed", error_code="timeout"))  # как reap() посреди проверки
+        db.commit()
+        return prober.result
+
+    app.dependency_overrides[audit_service.get_prober] = lambda: slow
+    start(pub)
+    assert db.scalar(select(AuditReport.status)) == "failed" and told == []
 
 
 def test_deleted_report_is_silent(db, told, caplog):

@@ -18,6 +18,7 @@ from echo_api.models import AuditReport
 
 LIMIT_SITE = ((86400, 1),)  # об одном сайте раз в сутки: человек проверяет его и до правок, и после
 LIMIT_CHECKS = ((3600, 20),)  # всего в час: перебор адресов не забьет чат
+LIMIT_REPORT = ((86400, 2),)  # одна заявка: сама и одно исправление номера, дальше видно в карточке
 LIMIT_LEADS = ((3600, 30),)
 LIMIT_OVER = ((3600, 1),)
 CONTACT = {"phone": "оставили телефон", "telegram": "оставили Telegram"}
@@ -59,7 +60,8 @@ def _tell(db: Session, row: AuditReport) -> None:
     asks = bool(audit_service.consent_version(db, get_settings()))
     text = message(row, asks)  # до учета лимитов: он закрывает транзакцию
     if row.contact_kind:
-        what, items = "заявок", [("all", "tell_lead", "all", LIMIT_LEADS)]
+        report = hashlib.sha256(str(row.id).encode()).hexdigest()
+        what, items = "заявок", [("report", "tell_report", report, LIMIT_REPORT), ("all", "tell_lead", "all", LIMIT_LEADS)]
     else:
         seen = "ok" if row.status == "done" and row.site_status not in NOT_SEEN else "bad"
         site = hashlib.sha256(("%s|%s" % (seen, row.host)).encode()).hexdigest()

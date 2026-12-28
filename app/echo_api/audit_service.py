@@ -388,10 +388,11 @@ def _run_job(report_id, url: str, explicit_scheme: bool, prober: Prober) -> None
                                   checked_at=checked, finished_at=func.now(), progress=None)
             except Exception:  # noqa: BLE001 - проба не бросает, но страховка нужна: отчет получает честный сбой
                 values = dict(status="failed", error_code="internal", finished_at=func.now(), progress=None)
-            db.execute(update(AuditReport).where(AuditReport.id == report_id, AuditReport.status == "running")
-                       .values(**values))
+            saved = db.execute(update(AuditReport).where(AuditReport.id == report_id, AuditReport.status == "running")
+                               .values(**values).returning(AuditReport.id)).first()
             db.commit()
-        audit_alerts.tell(report_id)
+        if saved is not None:  # иначе проверку уже оборвала reap()
+            audit_alerts.tell(report_id)
     except Exception:  # noqa: BLE001 - поток не должен падать молча с необработанным исключением
         return
 

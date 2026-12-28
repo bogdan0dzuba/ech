@@ -1,6 +1,6 @@
 # Посты для соцсетей: свой текст под каждую сеть
 
-Правила для автора и проверяющего постов (Issue #1131, решение __PR__). Проверки и пределы: [CONTENT-QUALITY.md](CONTENT-QUALITY.md), раздел 14. Откуда правила и насколько им верить: [research/social-formats-2026-12.md](research/social-formats-2026-12.md).
+Правила для автора и проверяющего постов (Issue #1131, решение 1753). Проверки и пределы: [CONTENT-QUALITY.md](CONTENT-QUALITY.md), раздел 14. Откуда правила и насколько им верить: [research/social-formats-2026-12.md](research/social-formats-2026-12.md).
 
 ## 1. Главное
 

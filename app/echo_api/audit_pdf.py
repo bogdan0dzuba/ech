@@ -13,7 +13,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer
 
 FONTS = pathlib.Path(__file__).parent / "assets" / "fonts"
 LABELS = {"ok": "В порядке", "problem": "Проблема", "no_data": "Нет данных"}
@@ -107,4 +107,22 @@ def render(host: str, checked_at: str | None, site_status: str | None, data: dic
               Paragraph("Отчет показывает только то, что проверка увидела на момент даты выше. Он не обещает позиций в "
                         "поиске, трафика или попадания в ответы нейросетей. Echo AI, echo-ai.tech.", meta)]
     doc.build(story)
+    return out.getvalue()
+
+
+def letter(title: str, intro: str, parts: list[tuple[str, list[str], str | None]], outro: str) -> bytes:
+    """Письмо клиенту: заголовок, части (название, строки, цитата) и концовка. Часть не рвется между страницами."""
+    _fonts()
+    h1 = ParagraphStyle("h1", fontName="Echo-Bold", fontSize=17, leading=23, spaceAfter=4)
+    h2 = ParagraphStyle("h2", fontName="Echo-Bold", fontSize=13, leading=18, spaceBefore=12, spaceAfter=3)
+    body = ParagraphStyle("body", fontName="Echo", fontSize=11, leading=16, spaceAfter=3, splitLongWords=1)
+    quote = ParagraphStyle("quote", parent=body, leftIndent=10, textColor=colors.HexColor("#555555"))
+    story = [Paragraph(_t(title), h1), Paragraph(_t(intro), body)]
+    for name, lines, cited in parts:
+        story.append(KeepTogether([Paragraph(_t(name), h2), *(Paragraph(_t(x), body) for x in lines),
+                                   *([Paragraph(_t(cited), quote)] if cited else [])]))
+    story += [Spacer(1, 6 * mm), Paragraph(_t(outro), body)]
+    out = io.BytesIO()
+    SimpleDocTemplate(out, pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm, topMargin=18 * mm,
+                      bottomMargin=18 * mm, title=title, author="Echo AI").build(story)
     return out.getvalue()

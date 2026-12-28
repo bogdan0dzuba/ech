@@ -136,6 +136,9 @@ CLIENTS = {("/api/admin/clients", "GET"),
            ("/api/admin/client-invites/{invite_id}/resend", "POST"),
            ("/api/admin/client-invites/{invite_id}", "DELETE"),
            ("/api/admin/clients/{client_id}/overview", "GET"),  # карточка клиента: раздел «clients» (18.12)
+           ("/api/admin/clients/{client_id}/asks", "GET"),  # что отправить клиенту: раздел «clients»
+           ("/api/admin/clients/{client_id}/asks.pdf", "GET"),
+           ("/api/admin/clients/{client_id}/asks/telegram", "POST"),
            ("/api/admin/clients/{client_id}/test", "POST"),  # метка «тестовый проект»: раздел «clients»
            ("/api/admin/clients/{client_id}/archive", "POST"),  # архив списка клиентов: раздел «clients»
            ("/api/admin/clients/{client_id}/contacts", "PUT"),  # контакт клиента: раздел «clients» (решение 949)

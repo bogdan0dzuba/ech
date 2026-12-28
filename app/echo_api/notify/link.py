@@ -16,6 +16,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from echo_api import hidden_projects
 from echo_api.models import (
     AppUser,
     Client,
@@ -83,7 +84,7 @@ def group_busy(db: Session, client_id, tg_chat_id: int, chat_type: str, report: 
     if chat_type == "private":
         return False
     query = select(NotifyChat.id).where(NotifyChat.tg_chat_id == tg_chat_id, NotifyChat.client_id != client_id,
-                                        NotifyChat.status == "active")
+                                        NotifyChat.status == "active").execution_options(**hidden_projects.SEE)
     if not report:
         query = query.where(NotifyChat.kinds.overlap(list(REPORT_KINDS)))
     return db.scalar(query.limit(1)) is not None

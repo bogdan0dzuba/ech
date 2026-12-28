@@ -808,13 +808,14 @@ def test_added_record_is_checked_again_without_the_page(web, owner, phone, db, d
     token = issue(web, owner, WP_HOST)
     assert web.put("/api/blog", json={"host": "blog"}, headers=owner).status_code == 200
     change(db, text("UPDATE audit_log SET created_at = created_at - interval '%d days'" % days))
+    change(db, text("UPDATE client_blog SET dns_checked_at = now() - interval '1 minute'"))  # сегодня уже проверяли
     later = lambda minutes: datetime.now(timezone.utc) + timedelta(minutes=minutes)  # noqa: E731
     assert len(blog_sweep.due(db, later(6))) == (days == 0)
     for _ in range(3):
         phone.post("/access-link/site/check", headers=H, json={"token": token})
     asked = text("SELECT count(*) FROM audit_log WHERE action = 'blog_record_added'")
     assert db.scalar(asked) == (days > 0)  # частые нажатия записей не копят
-    assert [len(blog_sweep.due(db, later(m))) for m in (1, 6, 2870, 3000)] == [0, 1, 1, 0]
+    assert [len(blog_sweep.due(db, later(m))) for m in (1, 6, 2870, 3000)] == [0, 1, 1, 1]
     db.rollback()
 
 

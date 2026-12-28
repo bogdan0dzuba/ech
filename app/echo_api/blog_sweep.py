@@ -1,10 +1,10 @@
 """Проверка записи домена блога без кнопки (Issue #499, этап 3 docs/CONNECT-AUTO.md, раздел 4.7).
 
 Поток в процессе API (служба одна). Пока имя не подтверждено или у адреса есть замечания, запись проверяется через
-5 минут, 15 минут и час, затем раз в 6 часов до 48 часов от момента, когда клиент получил записи (создал блог, сменил
-имя или включил заново: время берется из audit_log) или нажал на своей странице «Запись добавлена, проверить» (asked).
-Дальше только кнопка «Проверить запись». Проверка та же, что у кнопки: тот же предел частоты на клиента и те же слоты
-одновременных проверок. Клиенты с остановленным обслуживанием не проверяются.
+5 минут, 15 минут и час, раз в 6 часов до 48 часов, а потом раз в сутки (решение __PR__). Отсчет от момента, когда
+клиент получил записи (создал блог, сменил имя или включил заново: время берется из audit_log) или нажал на своей
+странице «Запись добавлена, проверить» (asked). Проверка та же, что у кнопки: тот же предел частоты на клиента и те же
+слоты одновременных проверок. Клиенты с остановленным обслуживанием не проверяются.
 """
 import logging
 import sys
@@ -23,6 +23,7 @@ log = logging.getLogger("echo_api.blog_sweep")
 
 # минуты от начала: 5 минут, еще 15, еще час, дальше каждые 6 часов в пределах 48 часов
 POINTS = tuple(timedelta(minutes=m) for m in (5, 20, 80, *range(440, 2880, 360), 2880))
+DAILY = timedelta(days=1)  # после 48 часов: клиент часто добавляет запись позже и нам об этом не пишет
 GRACE = timedelta(hours=1)  # последняя точка не теряется из-за простоя службы
 BATCH = 10  # за один проход: предел нагрузки на резолверы
 SWEEP_INTERVAL = 60
@@ -41,10 +42,9 @@ def asked(db: Session, client_id, user_id) -> None:
         db.commit()
 
 
-def is_due(started: datetime, checked: datetime | None, now: datetime) -> bool:
-    elapsed = now - started
-    if elapsed > POINTS[-1] + GRACE:
-        return False
+def is_due(started: datetime | None, checked: datetime | None, now: datetime) -> bool:
+    if started is None or (elapsed := now - started) > POINTS[-1] + GRACE:
+        return checked is None or checked <= now - DAILY
     passed = [p for p in POINTS if p <= elapsed]
     return bool(passed) and (checked is None or checked < started + passed[-1])
 
@@ -57,7 +57,7 @@ def due(db: Session, now: datetime | None = None, limit: int = BATCH) -> list:
                .group_by(AuditLog.client_id).subquery())
     rows = db.execute(
         select(ClientBlog.client_id, started.c.at, ClientBlog.dns_checked_at)
-        .join(started, started.c.client_id == ClientBlog.client_id)
+        .outerjoin(started, started.c.client_id == ClientBlog.client_id)
         .join(Site, Site.client_id == ClientBlog.client_id)
         .where(ClientBlog.enabled,
                or_(ClientBlog.verified_at.is_(None), ClientBlog.dns_status.is_distinct_from("ok")),

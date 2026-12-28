@@ -1,0 +1,302 @@
+"""Чего не хватает у клиента и без него не сделать: готовое объяснение, которое сотрудник отправляет в группу клиента
+ботом или скачивает (слова Кати 28.12.2026: «чтобы мы готовое объяснение отправляли»). Описание: docs/ADMIN.md, 4б-3.
+
+Просим только то, чего не можем сами: клиенты не технические, и каждая лишняя просьба хуже ее отсутствия. Повторы
+страниц, слабые тексты, отправку карты сайта в Вебмастер и все, что делает движок, сюда не добавлять.
+
+Данные только сохраненные: причины Яндекса (search_problem), чтение карты сайта (wm_sync), запись домена блога. Сайты и
+Яндекс здесь не опрашиваются. Причин и чисел Google нет ни на экране, ни в тексте: Telegram посторонний, а сотруднику
+без доступа к кабинету клиента их не показываем (решение 110).
+"""
+import hashlib
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from echo_api import access_site, audit_pdf, domain_names, search_problems, service_hold, tg_format
+from echo_api.access_invites import readable
+from echo_api.models import AuditLog, ClientBlog, SearchProblem, Site, SiteProbe, WmSnapshot, WmSync, now
+from echo_api.yandex_api import host_of
+
+FRESH = timedelta(days=7)  # старше: могли уже исправить, клиента зря не просим
+OPENED = timedelta(days=3)  # столько верим своей проверке «сайт открывается»
+AGAIN = timedelta(days=7)  # отправили и не исправлено: через столько снова подсвечиваем
+UNSURE = timedelta(days=1)  # Telegram отправку не подтвердил: сообщение могло и не дойти, напоминаем раньше
+SEND, RESULT = "notify.ask_send", "notify.ask_result"
+REMEMBER = timedelta(days=90)
+
+# код причины Яндекса -> код просьбы. Остальные причины либо чиним сами, либо клиент их не решает
+YANDEX = {
+    "DNS_ERROR": "domain", "CONNECT_FAILED": "unavailable", "MAIN_PAGE_ERROR": "unavailable",
+    "URL_ALERT_5XX": "pages", "SSL_CERTIFICATE_ERROR": "ssl", "THREATS": "threats",
+    "DISALLOWED_IN_ROBOTS": "robots", "ERRORS_IN_SITEMAPS": "sitemap_errors", "SLOW_AVG_RESPONSE_TIME": "slow",
+}
+ORDER = ("domain", "unavailable", "ssl", "threats", "robots", "sitemap", "sitemap_errors", "pages", "dns", "slow")
+DOWN = ("domain", "unavailable")  # сайт не открывается: сначала это, остальное потом
+
+
+@dataclass(frozen=True)
+class Ask:
+    code: str
+    title: str  # коротко, для сотрудника и заголовка в тексте
+    why: str
+    steps: tuple[str, ...]
+    forward: str | None = None  # готовый текст тому, кто это сделает: клиент только пересылает
+
+
+HOSTING = "в поддержку, где размещен сайт"
+MAKER = "тому, кто делал сайт, или в поддержку, где он размещен"
+_WP_OPEN = (
+    "Войдите в управление сайтом: это адрес сайта и /wp-admin.",
+    "Откройте «Настройки», затем «Чтение».",
+    "Если стоит галочка «Попросить поисковые системы не индексировать сайт», снимите ее и нажмите «Сохранить "
+    "изменения».",
+    "Если галочки не было, напишите об этом здесь: разберемся сами.",
+)
+_TILDA_OPEN = (
+    "Войдите в Тильду и откройте настройки сайта, раздел «SEO».",
+    "Проверьте, что сайт не закрыт от поисковых систем. Если закрыт, откройте и сохраните.",
+    "Опубликуйте все страницы сайта.",
+)
+
+
+def _forward(to: str) -> tuple[str, ...]:
+    return ("Перешлите текст ниже %s." % to, "Когда ответят, напишите здесь: дальше проверим сами.")
+
+
+def _build(code: str, engine: str, site: str) -> Ask | None:
+    """Просьба простыми шагами под движок сайта; None: клиент здесь ничего не решает."""
+    if code in ("domain", "ssl") and domain_names.on_platform(site):
+        return None  # адрес конструктора (client.tilda.ws): своего домена и сертификата у клиента нет
+    if code == "sitemap":
+        title = "На сайте нет карты сайта"
+        why = "Это список страниц для поисковиков. Без него новые страницы дольше попадают в поиск."
+        if engine in ("wordpress", "tilda"):
+            return Ask(code, title, why, _WP_OPEN if engine == "wordpress" else _TILDA_OPEN)
+        return Ask(code, title, why, _forward(MAKER),
+                   "Здравствуйте! На сайте %s нет карты сайта. Сделайте, пожалуйста, файл sitemap.xml со всеми "
+                   "страницами, чтобы он обновлялся сам, и укажите его адрес в robots.txt строкой Sitemap." % site)
+    if code == "sitemap_errors":
+        title, why = "В карте сайта ошибки", ("Карта сайта это список страниц для поисковиков. Яндекс нашел в ней "
+                                              "ошибки и может не увидеть часть страниц.")
+        if engine == "tilda":
+            return Ask(code, title, why, ("Войдите в Тильду.", "Опубликуйте все страницы сайта: карта соберется "
+                                                               "заново."))
+        return Ask(code, title, why, _forward(MAKER),
+                   "Здравствуйте! Яндекс Вебмастер сообщает об ошибках в карте сайта %s. Проверьте, пожалуйста, файл "
+                   "sitemap.xml: в нем должны быть только открывающиеся страницы этого сайта." % site)
+    if code == "robots":
+        title, why = "Сайт закрыт от Яндекса", "В настройках сайта стоит запрет для Яндекса, поэтому в поиске его нет."
+        if engine == "tilda":
+            return Ask(code, title, why, _TILDA_OPEN)
+        text = ("Здравствуйте! Файл robots.txt на сайте %s запрещает Яндексу обходить сайт. Уберите, пожалуйста, этот "
+                "запрет." % site)
+        return Ask(code, title, why, (*_WP_OPEN[:3], "Если галочки не было, перешлите текст ниже %s." % MAKER)
+                   if engine == "wordpress" else _forward(MAKER), text)
+    if code == "domain":
+        return Ask(code, "Яндекс не находит домен сайта", "Пока домен не работает, сайт не открывается ни у людей, ни "
+                   "у поисковиков.",
+                   ("Войдите в личный кабинет, где покупали домен.", "Проверьте, что домен оплачен. Если срок вышел, "
+                    "продлите.", "Если оплачен, перешлите текст ниже в поддержку этого кабинета."),
+                   "Здравствуйте! Яндекс не может найти сервер по имени %s. Проверьте, пожалуйста, записи DNS этого "
+                   "домена." % site)
+    if code == "unavailable":
+        return Ask(code, "Сайт не открывается у Яндекса", "Яндекс приходил и получил ошибку. Если так будет дальше, "
+                   "страницы пропадут из поиска.",
+                   ("Проверьте, что хостинг сайта оплачен.", "Если оплачен, перешлите текст ниже %s." % HOSTING),
+                   "Здравствуйте! Робот Яндекса не может открыть сайт %s: сервер не отвечает или отдает ошибку. "
+                   "Проверьте, пожалуйста, что сервер работает и не блокирует робота Яндекса." % site)
+    if code == "ssl":
+        return Ask(code, "Проблема с сертификатом сайта", "Сертификат отвечает за значок безопасного соединения. С "
+                   "неверным или просроченным браузер пугает посетителей предупреждением.", _forward(HOSTING),
+                   "Здравствуйте! У сайта %s неверный или просроченный сертификат HTTPS. Выпустите, пожалуйста, новый "
+                   "и включите автоматическое продление." % site)
+    if code == "threats":
+        return Ask(code, "Яндекс видит угрозу на сайте", "Яндекс сообщает о нарушении или вредоносном коде. Он может "
+                   "предупреждать посетителей и убрать сайт из поиска.", _forward(MAKER),
+                   "Здравствуйте! Яндекс сообщает о нарушении или угрозе безопасности на сайте %s. Проверьте, "
+                   "пожалуйста, сайт на вирусы и посторонний код, удалите найденное и напишите, что исправили." % site)
+    if engine == "tilda":  # серверами Тильды клиент не управляет
+        return None
+    if code == "pages":
+        return Ask(code, "Часть страниц сайта отвечает ошибкой", "Яндекс приходил на эти страницы и получил ошибку "
+                   "сервера. Если так будет дальше, они пропадут из поиска.", _forward(MAKER),
+                   "Здравствуйте! Часть страниц сайта %s отвечает роботу Яндекса ошибкой сервера (5xx). Посмотрите, "
+                   "пожалуйста, журнал ошибок сервера и устраните причину." % site)
+    if code == "slow":
+        return Ask(code, "Сайт медленно отвечает", "Яндекс долго ждет ответа и из-за этого обходит меньше страниц.",
+                   _forward(HOSTING),
+                   "Здравствуйте! Сервер сайта %s долго отвечает роботу Яндекса. Проверьте, пожалуйста, нагрузку и "
+                   "скорость ответа и подскажите, что поможет." % site)
+    return None
+
+
+def _dns(data: dict) -> Ask | None:
+    """Запись домена для блога: те же записи и помехи, что видит клиент на странице по ссылке (access_site)."""
+    if data["status"] != "pending":
+        return None
+    steps = ["Войдите в личный кабинет, где покупали домен, и откройте записи DNS.", *data.get("fix", ())]
+    for r in data["records"]:
+        steps.append("%s: тип %s, имя %s, значение %s" % (
+            "Нужная запись" if data.get("fix") else "Добавьте запись", r["type"], r["short"], r["value"]))
+    steps += ["Сохраните. Дальше проверим сами, это до суток."]
+    return Ask("dns", "Нужна запись домена для блога", "Статьи будут выходить на %s. Чтобы адрес заработал, в "
+               "настройках домена нужна запись, а доступ к ним только у вас." % data["name"], tuple(steps),
+               None)
+
+
+def _sent(db: Session, ids: list, moment: datetime) -> dict:
+    """{клиент: {код: (когда, подтвердил ли Telegram)}}. Без отказов: их можно сразу повторить."""
+    rows = db.execute(select(AuditLog.client_id, AuditLog.action, AuditLog.detail, AuditLog.created_at).where(
+        AuditLog.client_id.in_(ids), AuditLog.created_at >= moment - REMEMBER,
+        AuditLog.action.in_((SEND, RESULT))).order_by(AuditLog.created_at, AuditLog.id)).all()
+    results = {d.get("attempt"): d.get("result") for _, action, d, _ in rows if action == RESULT}
+    out: dict = defaultdict(dict)
+    for cid, action, detail, at in rows:
+        result = results.get(detail.get("attempt"))
+        if action == SEND and result != "refused":
+            out[cid].update(dict.fromkeys(detail.get("codes", ()), (at, result == "sent")))
+    return out
+
+
+def _recent(sent: tuple | None, at: datetime) -> bool:
+    """Отправили недавно: не подсвечиваем и в просмотре не отмечаем заранее."""
+    return sent is not None and sent[0] >= at - (AGAIN if sent[1] else UNSURE)
+
+
+def found(db: Session, ids: list, at: datetime | None = None) -> dict:
+    """{клиент: [просьбы по важности]}. Число запросов от числа клиентов не зависит, кроме блогов без записи домена."""
+    at = at or now()
+    sites = {s.client_id: s for s in db.scalars(select(Site).where(
+        Site.client_id.in_(ids), service_hold.not_held(Site.client_id, now=at)))}
+    codes: dict = defaultdict(set)
+    first: dict = {}
+    missing_map = set()
+    for r in db.scalars(select(SearchProblem).where(
+            SearchProblem.client_id.in_(list(sites)), SearchProblem.engine == search_problems.YANDEX,
+            SearchProblem.resolved_at.is_(None), SearchProblem.last_seen >= at - FRESH)):
+        if r.subject != sites[r.client_id].webmaster_host_id:
+            continue
+        if r.code == "NO_SITEMAPS":
+            missing_map.add(r.client_id)
+        elif r.code in YANDEX:
+            code = YANDEX[r.code]
+            codes[r.client_id].add(code)
+            first[r.client_id, code] = max(r.first_seen, first.get((r.client_id, code), r.first_seen))
+    # Яндекс молчит о карте, хотя снимок свежий: карта у него есть, пусть мы ее по обычным адресам и не нашли
+    checked = {(c, h) for c, h in db.execute(select(WmSnapshot.client_id, WmSnapshot.host_id).where(
+        WmSnapshot.client_id.in_(list(sites)), WmSnapshot.kind == "diagnostics", WmSnapshot.items.is_not(None),
+        WmSnapshot.fetched_at >= at - search_problems.FRESH))}
+    for cid, host, status in db.execute(select(WmSync.client_id, WmSync.host_id, WmSync.read_status).where(
+            WmSync.client_id.in_(list(sites)), WmSync.updated_at >= at - FRESH)):
+        # карту прочитали (ok): клиента не просим, в Вебмастер отправляем сами (webmaster_collect)
+        if (status in ("not_found", "empty") and host == sites[cid].webmaster_host_id
+                and (cid in missing_map or (cid, host) not in checked)):
+            codes[cid].add("sitemap")
+    # сайт недавно открылся у нас, уже после жалобы Яндекса: скорее всего починили, ждем нового обхода
+    for cid, host, result, seen in db.execute(select(
+            SiteProbe.client_id, SiteProbe.host, SiteProbe.result, SiteProbe.result_at).where(
+            SiteProbe.client_id.in_([c for c, x in codes.items() if x & set(DOWN)]),
+            SiteProbe.result_at >= at - OPENED)):
+        if (result or {}).get("status") == "ok" and host_of(host) == host_of(sites[cid].url):
+            codes[cid] -= {c for c in DOWN if (cid, c) in first and seen > first[cid, c]}
+    out: dict = {cid: [] for cid in ids}
+    blogs = set(db.scalars(select(ClientBlog.client_id).where(
+        ClientBlog.client_id.in_(list(sites)), ClientBlog.enabled,
+        or_(ClientBlog.verified_at.is_(None), ClientBlog.dns_status.is_distinct_from("ok")))))
+    for cid, site in sites.items():
+        name = site_name(site)
+        if "robots" in codes[cid]:  # сначала открыть сайт: у WordPress и Тильды это те же шаги, и карта появится сама
+            codes[cid].discard("sitemap")
+        asks = {c: _build(c, site.engine, name) for c in codes[cid]}
+        if cid in blogs and (data := access_site._dns(db, cid, {})) is not None:
+            asks["dns"] = _dns(data)
+        out[cid] = [asks[c] for c in ORDER if asks.get(c) is not None]
+    return out
+
+
+def briefly(db: Session, ids: list, at: datetime | None = None) -> dict:
+    """Для строк списка: что пора отправить, {клиент: [{code, title}]}. Отправленное меньше AGAIN назад не повторяем."""
+    at = at or now()
+    asks = found(db, ids, at)
+    sent = _sent(db, [c for c, x in asks.items() if x], at)
+    return {cid: [{"code": a.code, "title": a.title} for a in some
+                  if not _recent(sent.get(cid, {}).get(a.code), at)]
+            for cid, some in asks.items()}
+
+
+# ---------- текст ----------
+
+HEAD = "Нужна ваша помощь с сайтом %s"
+INTRO = "Почти все по продвижению мы делаем сами. Здесь без вас не обойтись:"
+OUTRO = "Непонятно или некому сделать? Ответьте здесь, поможем. Больше от вас ничего не нужно."
+
+
+def message(site: str, asks: list[Ask]) -> tg_format.Alert:
+    """Одно сообщение на все выбранное: простой текст (его же копируют) и оформленный."""
+    esc = tg_format.esc
+    plain, rich = [HEAD % site, INTRO], ["<h3>%s</h3><p>%s</p>" % (esc(HEAD % site), esc(INTRO))]
+    for a in asks:
+        steps = ["%d. %s" % (n, x) for n, x in enumerate(a.steps, 1)]
+        plain += ["", a.title, a.why, *steps]
+        rich.append("<h4>%s</h4><p>%s</p>%s" % (esc(a.title), esc(a.why), "".join("<p>%s</p>" % esc(x) for x in steps)))
+        if a.forward:
+            plain += ["Текст для пересылки:", a.forward]
+            rich.append("<p><b>Текст для пересылки:</b></p><p>%s</p>" % esc(a.forward))
+    return tg_format.Alert("\n".join([*plain, "", OUTRO]), "".join(rich) + "<footer>%s</footer>" % esc(OUTRO))
+
+
+def site_name(site: Site | None) -> str:
+    return readable(host_of(site.url)) if site is not None else ""
+
+
+def version(site: str, asks: list[Ask]) -> str:
+    """Отпечаток всего показанного: отправить и скачать можно только то, что человек видел."""
+    return hashlib.sha256(str(message(site, asks)).encode("utf-8")).hexdigest()[:16]
+
+
+class Changed(Exception):
+    """Состав или текст просьб уже другой: сначала показать новое."""
+
+
+def pick(db: Session, client_id, codes: list[str], seen: str, at: datetime) -> tuple[str, list[Ask]]:
+    asks = found(db, [client_id], at)[client_id]
+    site = site_name(db.scalar(select(Site).where(Site.client_id == client_id)))
+    chosen = [a for a in asks if a.code in codes]
+    if not chosen or len(chosen) != len(set(codes)) or version(site, asks) != seen:
+        raise Changed
+    return site, chosen
+
+
+def view(db: Session, client_id, at: datetime | None = None) -> dict:
+    at = at or now()
+    asks = found(db, [client_id], at)[client_id]
+    site = site_name(db.scalar(select(Site).where(Site.client_id == client_id)))
+    sent = _sent(db, [client_id], at).get(client_id, {})
+    return {"site": site, "head": HEAD % site, "intro": INTRO, "outro": OUTRO, "version": version(site, asks),
+            "nothing": None if asks else _nothing(db, client_id, at),
+            "items": [{"code": a.code, "title": a.title, "why": a.why, "steps": list(a.steps), "forward": a.forward,
+                       "sent_at": sent[a.code][0].isoformat() if a.code in sent else None,
+                       "confirmed": a.code in sent and sent[a.code][1],
+                       "recent": _recent(sent.get(a.code), at)} for a in asks]}
+
+
+def _nothing(db: Session, client_id, at: datetime) -> str:
+    """Почему просьб нет: held (сайт остановлен), no_data (Яндекс сайт еще не проверял), ok."""
+    if service_hold.is_held(db, client_id, now=at):
+        return "held"
+    host = db.scalar(select(Site.webmaster_host_id).where(Site.client_id == client_id))
+    fresh = host is not None and db.scalar(select(WmSnapshot.client_id).where(
+        WmSnapshot.client_id == client_id, WmSnapshot.host_id == host, WmSnapshot.kind == "diagnostics",
+        WmSnapshot.items.is_not(None), WmSnapshot.fetched_at >= at - search_problems.FRESH).limit(1)) is not None
+    return "ok" if fresh else "no_data"
+
+
+def pdf(site: str, asks: list[Ask]) -> bytes:
+    """Тот же текст, что в сообщении, страницей A4."""
+    parts = [(a.title, [a.why, *("%d. %s" % (n, x) for n, x in enumerate(a.steps, 1)),
+                        *(["Текст для пересылки:"] if a.forward else [])], a.forward) for a in asks]
+    return audit_pdf.letter(HEAD % site, INTRO, parts, OUTRO)

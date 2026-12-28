@@ -60,7 +60,7 @@ STATUSES = {LIGHT: ("suspended", "closed", "deleted"), FULL: ("closed", "deleted
 PROCESSES = (
     ("publisher", LIGHT), ("site_edit", LIGHT), ("indexnow", LIGHT), ("generation", LIGHT), ("import", LIGHT),
     ("metrika", FULL), ("webmaster", FULL), ("google", FULL), ("article_results", FULL), ("token_health", FULL),
-    ("notify", FULL),
+    ("notify", FULL), ("reports", FULL),
 )
 
 

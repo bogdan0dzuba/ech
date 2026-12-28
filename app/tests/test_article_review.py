@@ -356,7 +356,7 @@ def test_two_clients_with_the_same_site_do_not_see_each_other(db, full, old, mon
 def test_week_waits_for_article_days_of_open_sources_only(db, full, old):  # noqa: F811
     def waits():
         db.expire_all()
-        return "articles" in wr.sources_complete(db, full, END)[1]
+        return "articles" in wr.sources_complete(db, full, END, END + 3 * DAY)[1]
 
     assert not waits()  # дни статей еще не собирались: не ждем
     put_days(db, full, "metrika", *AFTER, (10, None), skip=(END,))

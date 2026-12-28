@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, TOKEN, sign_in
 from notify_support import make_published
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from echo_api import connections as conn_svc
 from echo_api import site_probe
@@ -668,12 +668,77 @@ def test_answer_without_the_flag_is_no_data(web, db, gw):
     counts = collect(gw, api)
     assert counts["rights_unknown"] == 1 and api.names() == ["host_verified"]
     assert site_row(db, cid).wm_state is None
+    assert metric(db, cid, "indexing").error == "bad_response"  # попытка записана: завтра клиент не первый
+
+
+@pytest.mark.parametrize("answer", [False, None, "unavailable", "forbidden", "rate_limited", "token_rejected", "token"])
+def test_client_without_rights_is_not_first_every_day(web, db, gw, monkeypatch, answer):
+    """Issue #633 (A8-05): чем бы ни кончилась проверка прав, попытка записана, и клиент встает в конец очереди."""
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    api = FakeWm()
+    if isinstance(answer, str):
+        api.fail["host_verified"] = ApiError(answer)
+    else:
+        api.verified = answer
+    if answer == "token":  # сервис токенов Яндекса не ответил
+        def refused(*args, **kwargs):
+            raise conn_svc.TemporaryError("сеть")
+
+        monkeypatch.setattr(wc.conns, "access", refused)
+    collect(gw, api)
+    row = metric(db, cid, "indexing")
+    assert row.status == "error" and row.data is None and site_row(db, cid).wm_state is None
+    assert now() - row.attempted_at < timedelta(minutes=5)
+
+
+def rights_run(gw, monkeypatch, answer):
+    """Один сбор с таким ответом на проверку прав. False: «не подтвержден», token: сервис токенов молчит."""
+    api = FakeWm()
+    if isinstance(answer, str):
+        api.fail["host_verified"] = ApiError(answer)
+    else:
+        api.verified = answer
+    with monkeypatch.context() as m:
+        if answer == "token":
+            def refused(*args, **kwargs):
+                raise conn_svc.TemporaryError("сеть")
+
+            m.setattr(wc.conns, "access", refused)
+        m.setattr(wc.ClientRun, "waiting", lambda self: False)  # пауза после прошлого 429 уже прошла
+        collect(gw, api)
+
+
+@pytest.mark.parametrize("today", [None, "rate_limited", "token_rejected", "bad_response", "unavailable", "token"])
+@pytest.mark.parametrize("yesterday,shown", [(False, "needs_confirm"), ("forbidden", "needs_confirm"),
+                                             ("host_not_found", "host_missing"), ("unavailable", "unavailable")])
+def test_passing_failure_keeps_the_known_rights_refusal(web, db, gw, monkeypatch, yesterday, shown, today):
+    """Приемка PR 1782: разовый сбой записывает попытку, а просьба подтвердить права в кабинете остается."""
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    rights_run(gw, monkeypatch, yesterday)
+    assert web.get("/api/me").json()["site"]["webmaster_rights"] == shown
+    before = metric(db, cid, "indexing").attempted_at
+    rights_run(gw, monkeypatch, today)
+    assert web.get("/api/me").json()["site"]["webmaster_rights"] == shown
+    assert metric(db, cid, "indexing").attempted_at > before
+
+
+def test_direct_answer_replaces_the_old_refusal_and_a_later_check_cancels_it(web, db, gw, monkeypatch):
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    for answer, shown in (("host_not_found", "host_missing"), (False, "needs_confirm"),
+                          ("host_not_found", "host_missing")):
+        rights_run(gw, monkeypatch, answer)
+        assert web.get("/api/me").json()["site"]["webmaster_rights"] == shown
+    # кнопка проверки нажата после отказа: разовый сбой следующего сбора прежний отказ не возвращает
+    db.execute(update(Site).where(Site.client_id == cid).values(wm_checked_at=now()))
+    db.commit()
+    rights_run(gw, monkeypatch, "rate_limited")
+    assert metric(db, cid, "indexing").error == "rate_limited"
 
 
 def test_rights_read_failure_skips_client_without_failing_the_run(web, db, gw):
     cid, _ = setup_client(web, db, gw, wm_state=None)
-    for code, saved in (("unavailable", "yandex_unavailable"), ("host_not_found", "not_found"),
-                        ("forbidden", "forbidden"), ("bad_response", "bad_response")):
+    for code, saved in (("bad_response", "bad_response"), ("unavailable", "yandex_unavailable"),
+                        ("host_not_found", "not_found"), ("forbidden", "forbidden")):
         api = FakeWm()
         api.fail["host_verified"] = ApiError(code)
         counts = collect(gw, api)

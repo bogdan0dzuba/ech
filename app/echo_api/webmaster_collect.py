@@ -85,7 +85,7 @@ SEVERITY_KEYS = {"FATAL": "problems_fatal", "CRITICAL": "problems_critical", "PO
 # код ApiError -> код сбоя сбора из site_health.ERROR_CODES (иное это error)
 # отказ чтения права на сайт (ApiError.code) -> код сбоя сбора; остальное просто «error»
 RIGHTS_REFUSAL = {"forbidden": "forbidden", "host_not_found": "not_found", "unavailable": "yandex_unavailable",
-                  "bad_response": "bad_response"}
+                  "bad_response": "bad_response", "rate_limited": "rate_limited", "token_rejected": "token_rejected"}
 CODE_MAP = {"token_rejected": "token_rejected", "rate_limited": "rate_limited", "forbidden": "forbidden",
             "host_not_found": "not_found", "bad_response": "bad_response", "unavailable": "yandex_unavailable",
             "not_loaded": "wm_not_loaded", "not_indexed": "wm_not_indexed"}
@@ -808,14 +808,19 @@ class ClientRun:
             if site.wm_state == "VERIFIED":
                 return True
         self.budget.check()
-        token = self.token()
         started = self.clock()
+        try:
+            token = self.token()
+        except ApiError as e:  # Яндекс не выдал токен: без записи попытки клиент завтра снова был бы первым
+            self._rights_refused(RIGHTS_REFUSAL.get(e.code, "error"), started)
+            raise
         try:
             verified = self.api.webmaster_host_verified(token, self.host_id)
         except ApiError as e:
             self.counts["rights_" + e.code] += 1
             self._detail("rights_" + e.code, e)
             self._forbidden = self._forbidden or e.code == "forbidden"
+            self._rights_refused(RIGHTS_REFUSAL.get(e.code, "error"), started)
             if e.code == "rate_limited":
                 self._hold(e.retry_after)
                 self._stop = "rate_limited"
@@ -823,10 +828,10 @@ class ClientRun:
             if e.code == "token_rejected":  # статус подключения решает ежедневная проверка (token_health)
                 self._stop = "token_rejected"
                 raise Stop(self._stop) from None
-            self._rights_refused(RIGHTS_REFUSAL.get(e.code, "error"), started)
             return False
         if verified is None:
             self.counts["rights_unknown"] += 1
+            self._rights_refused("bad_response", started)
             return False
         if not verified:
             self.counts["rights_not_verified"] += 1
@@ -847,9 +852,20 @@ class ClientRun:
         """Прав на сайт нет или Яндекс не дал их проверить: числа не собираем, а отказ запоминаем кодом сбоя в строках
         трех источников (прежние числа и их дата остаются). Кабинет по этим строкам показывает «нужно подтвердить права»
         вместо «подключено» (site_health.webmaster_rights); новая проверка в кабинете или удачный сбор это снимают.
-        Заодно клиент уходит в конец очереди (отбор идет по давности попытки)."""
-        for source in ("indexing", "search", "diagnostics"):
-            self._error(source, code, started)
+        Разовый сбой (лимит, токен, непонятный ответ, Яндекс молчит) ничего нового о правах не говорит: записываем
+        попытку, чтобы клиент ушел в конец очереди (отбор идет по давности), а прежнюю причину отказа оставляем."""
+        with self.factory() as db:
+            site = db.scalar(select(Site).where(Site.client_id == self.client_id,
+                                                Site.webmaster_host_id == self.host_id))
+            before = sh.rights_refusals(db, site) if site is not None else {}
+        for source in sh.WM_SOURCES:
+            kept = before.get(source)
+            # «прав нет» и «сайта нет» сменяет только такой же прямой ответ, «Яндекс не ответил» любой ответ о правах
+            if kept is not None and code not in sh.RIGHTS_ANSWERS and (
+                    kept in sh.RIGHTS_ANSWERS or code not in sh.RIGHTS_FAILURES):
+                self._error(source, kept, started)
+            else:
+                self._error(source, code, started)
 
     def run(self) -> None:
         try:
@@ -969,7 +985,7 @@ def run(factory, gateway, api, fetch=None, clock=None, only_slug=None, force=Fal
         todo = eligible(db, only_slug)
         counts.update(skipped(db, only_slug))
     started = time.monotonic()
-    stop_at = min(started + RUN_DEADLINE, deadline) if deadline is not None else started + RUN_DEADLINE
+    stop_at = deadline if deadline is not None else started + RUN_DEADLINE
     for n, (client_id, host_id, url) in enumerate(todo):
         if time.monotonic() > stop_at:
             counts["not_checked"] = len(todo) - n

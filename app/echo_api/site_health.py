@@ -579,9 +579,23 @@ def _webmaster_source(site: Site | None, conn, rights: str | None = None) -> dic
 WM_SOURCES = ("indexing", "search", "diagnostics")
 # код сбоя сбора -> состояние прав в кабинете; порядок = что важнее показать, если у источников разные сбои
 RIGHTS_FAILURES = {"forbidden": "needs_confirm", "not_found": "host_missing", "yandex_unavailable": "unavailable"}
+RIGHTS_ANSWERS = frozenset({"forbidden", "not_found"})  # прямой ответ Яндекса о правах, остальные коды это сбой связи
 # состояние, которое клиент или Яндекс выставил при проверке (wm.view) -> состояние прав в кабинете
 RIGHTS_BY_STATE = {"verified": "ok", "not_started": "needs_confirm", "failed": "needs_confirm", "checking": "checking",
                    "yandex_error": "unavailable"}
+
+
+def rights_refusals(db: Session, site: Site) -> dict[str, str]:
+    """{источник: код отказа} последнего сбора по выбранному сайту Вебмастера. Отказ до нажатой позже проверки в
+    кабинете (wm_checked_at) уже не действует."""
+    if not site.webmaster_host_id:
+        return {}
+    checked = _aware(site.wm_checked_at) if site.wm_checked_at else None
+    rows = db.scalars(select(SiteMetric).where(
+        SiteMetric.client_id == site.client_id, SiteMetric.source.in_(WM_SOURCES), SiteMetric.status == "error",
+        SiteMetric.subject == norm_subject(site.webmaster_host_id)))
+    return {r.source: r.error for r in rows
+            if r.error in RIGHTS_FAILURES and (checked is None or _aware(r.attempted_at) > checked)}
 
 
 def webmaster_rights(db: Session, site: Site | None) -> str | None:
@@ -595,17 +609,10 @@ def webmaster_rights(db: Session, site: Site | None) -> str | None:
     view = wm.view(site)
     if view["host_mismatch"]:
         return None
-    subject = norm_subject(site.webmaster_host_id)
-    rows = db.scalars(select(SiteMetric).where(
-        SiteMetric.client_id == site.client_id, SiteMetric.source.in_(WM_SOURCES), SiteMetric.status == "error",
-        SiteMetric.subject == subject)).all()
-    checked = _aware(site.wm_checked_at) if site.wm_checked_at else None
     # «Яндекс не ответил» значит отказ проверки прав. У сайта с подтвержденными правами проверки в сборе нет
     # (rights() возвращает True до вызова Яндекса), поэтому там это сбой обычного чтения чисел: на права не влияет.
     verified = site.wm_state == "VERIFIED"
-    seen = {r.error for r in rows
-            if r.error in RIGHTS_FAILURES and (checked is None or _aware(r.attempted_at) > checked)
-            and not (verified and r.error == "yandex_unavailable")}
+    seen = {code for code in rights_refusals(db, site).values() if not (verified and code == "yandex_unavailable")}
     for code, state in RIGHTS_FAILURES.items():
         if code in seen:
             return state
@@ -924,6 +931,12 @@ def hide_google_numbers(source: dict) -> dict:
     return out
 
 
+def timed_out(e: BaseException) -> bool:
+    """База прервала запрос по времени (statement_timeout). Для отчета это не «данных нет»: готовый отчет сам не
+    пересобирается, поэтому прерванная сборка отменяется целиком и повторяется следующим запуском."""
+    return getattr(getattr(e, "orig", None), "sqlstate", None) == "57014"
+
+
 def build(db: Session, client_id, nested: bool = False) -> dict:
     """Ответ GET /api/site/health. Каждый источник собирается отдельно: исключение одного не трогает остальные.
     nested=True (недельный отчет, Issue #719): сбой источника откатывает только свою точку сохранения, а не всю
@@ -933,7 +946,9 @@ def build(db: Session, client_id, nested: bool = False) -> dict:
     try:
         with db.begin_nested() if nested else contextlib.nullcontext():
             gconn, gerr = conns.get(db, client_id, provider=conns.GOOGLE), False
-    except Exception:  # noqa: BLE001 - чтение подключения Google не должно ронять Яндекс и пробу; значения не пишем
+    except Exception as e:  # noqa: BLE001 - чтение подключения Google не должно ронять Яндекс и пробу; значения не пишем
+        if nested and timed_out(e):
+            raise
         log.warning("здоровье сайта: подключение Google не прочитано (%s)", type(sys.exc_info()[1]).__name__)
         if not nested:
             db.rollback()
@@ -957,7 +972,9 @@ def build(db: Session, client_id, nested: bool = False) -> dict:
         try:
             with db.begin_nested() if nested else contextlib.nullcontext():
                 sources.append(make())
-        except Exception:  # noqa: BLE001 - один источник не должен ронять страницу; значения в журнал не пишем
+        except Exception as e:  # noqa: BLE001 - один источник не должен ронять страницу; значения в журнал не пишем
+            if nested and timed_out(e):
+                raise
             log.warning("здоровье сайта: источник %s не собран (%s)", key, type(sys.exc_info()[1]).__name__)
             if not nested:
                 db.rollback()

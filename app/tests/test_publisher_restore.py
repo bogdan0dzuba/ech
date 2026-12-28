@@ -129,7 +129,7 @@ def test_t4_restored_pending_is_reconciled_not_republished(db):
 
 def test_lock_lost_during_restore_reconcile_stops_further_requests(db, monkeypatch):
     """Стык PR 312 и решения 86: блокировка запуска пропала после первой сверки окна, вторая строка не сверяется."""
-    cid = make_client(db)
+    cid = make_client(db, internal=True)
     plat, alerts = Platform(), Alerts()
     clock = FakeClock(T0 - timedelta(hours=1))
     publisher(site(plat), clock, alerts).run_once()
@@ -251,7 +251,7 @@ def test_manual_hold_closes_in_place_restore(db, capsys):
 # ---------- запрет и пометки ----------
 
 def test_identity_change_holds_marks_queue_and_sends_nothing(db):
-    cid = make_client(db)
+    cid = make_client(db, internal=True)
     a1 = new_article(db, cid, slug="a1")
     a2 = new_article(db, cid, slug="a2")
     db.execute(text("UPDATE publisher_guard SET db_identity = 'x:1', last_run_at = :t"), {"t": T0 - timedelta(hours=3)})

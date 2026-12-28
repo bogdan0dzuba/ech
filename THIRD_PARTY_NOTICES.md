@@ -29,3 +29,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## OpenCorpora
+
+Источник: http://opencorpora.org, словарь русского языка в пакете `pymorphy3-dicts-ru` 2.4.417150.4580142 (PyPI). Используется: разбор слов в `app/echo_api/query_mask.py` через библиотеку `pymorphy3` (MIT). Код и словарь в репозиторий не перенесены, ставятся как зависимость. Данные словаря: лицензия Creative Commons Attribution-ShareAlike 3.0 Unported, https://creativecommons.org/licenses/by-sa/3.0/.

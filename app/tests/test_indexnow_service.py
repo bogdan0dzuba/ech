@@ -5,7 +5,7 @@ import threading
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from test_publisher import FakeClock, make_client, new_article, pub, publisher
 from test_publishing_blog import HOST, SITE, blog_client, confirm, live
 
@@ -313,6 +313,7 @@ def test_ensure_key_does_not_overwrite_changed_key(db):
 def test_one_batch_stops_after_first_non_received(db):
     published(db)
     cid = db.scalar(select(Client.id))
+    db.execute(update(Client).values(internal=True))  # вторая статья в тот же день
     new_article(db, cid, slug="vtoraya")
     publisher(live(), FakeClock(now())).run_once()
     confirm(db)

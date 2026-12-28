@@ -23,8 +23,10 @@ from echo_api.models import (
     NotifyChat,
     NotifyMessage,
     Publication,
+    PublisherGuard,
 )
 from echo_api.notify import bot as bot_mod
+from echo_api.publishing import restore_guard
 
 TOKEN = "123456789:" + "Ab_-" * 9  # не настоящий токен: формат Telegram, 36 знаков после двоеточия
 BOT = "echo_notify_test_bot"
@@ -237,3 +239,13 @@ def post_update(web, data, secret=None, raw=None):
     if raw is not None:
         return web.post("/tg/notify", content=raw, headers=dict(headers, **{"Content-Type": "application/json"}))
     return web.post("/tg/notify", json=data, headers=headers)
+
+
+def restore_hold(db, reason="db_identity_changed"):
+    """Запрет публикатора: база восстановлена из копии (reason="run_gap": простой). reason=None: запрета нет."""
+    guard = db.get(PublisherGuard, 1)
+    if guard is None:
+        guard = PublisherGuard(id=1, db_identity=restore_guard.db_identity(db))
+        db.add(guard)
+    guard.hold_since, guard.hold_reason = (None, "") if reason is None else (datetime.now(UTC), reason)
+    db.commit()

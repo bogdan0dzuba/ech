@@ -398,7 +398,7 @@ def posts_per_window(db, cid, channel="site"):
 
 
 def test_ten_overdue_after_pause_go_out_at_most_two_per_day_even_with_parallel_runs(db):
-    cid = make_client(db)
+    cid = make_client(db, internal=True)
     u = make_user(db)
     c.set_pause(db, cid, user_id=u, role="client", reason="отпуск", now=T0)
     db.commit()
@@ -416,7 +416,7 @@ def test_ten_overdue_after_pause_go_out_at_most_two_per_day_even_with_parallel_r
 
 
 def test_resume_does_not_release_a_batch(db):
-    cid = make_client(db)
+    cid = make_client(db, internal=True)
     u = make_user(db)
     for i in range(5):
         new_article(db, cid, slug="st-%d" % i, publish_after=T0 - timedelta(days=5))
@@ -591,7 +591,7 @@ def test_inv2_crash_between_call_and_write_is_not_repeated_without_reconcile(db)
 @pytest.mark.parametrize("single_run", [True, False])
 def test_inv3_two_publishers_one_post_per_article(db, single_run):
     """single_run=False: общей блокировки запуска нет, одну статью не дублирует только захват строки."""
-    cid = make_client(db)
+    cid = make_client(db, internal=True)
     ids = [new_article(db, cid, slug="st-%d" % i) for i in range(2)]
     plat, clock = Platform(delay=0.05), FakeClock()
     run_parallel([publisher(Source(site=FakeChannel(plat)), clock, single_run=single_run) for _ in range(4)])
@@ -882,7 +882,7 @@ def test_article_change_resets_variants_and_variant_change_resets_only_itself(db
 
 
 def test_channel_limit_is_separate_from_site_limit(db):
-    cid = make_client(db)
+    cid = make_client(db, internal=True)
     ids = [new_article(db, cid, slug="st-%d" % i, variants=[variant("tg")]) for i in range(3)]
     for aid in ids:
         v = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
@@ -1315,7 +1315,7 @@ def test_human_not_published_when_really_absent_posts_once(db):
 
 def test_limit_counts_unknown_resolved_as_failed(db):
     """Проверка 1, тест F: человек отметил «ошибка» по unknown, а пост вышел: предел его все равно считает."""
-    cid = make_client(db)
+    cid = make_client(db, internal=True)
     u = make_user(db)
     ids = [new_article(db, cid, slug="s-%d" % i, publish_after=T0 - timedelta(minutes=10 - i)) for i in range(4)]
     plat, clock = Platform(["timeout_after_accept", "timeout_after_accept"]), FakeClock()
@@ -1615,7 +1615,7 @@ def test_run_parallel_reports_systemexit_and_hung_thread(db):
 
 def test_unlocked_parallel_runs_respect_site_limit(db):
     """Без общей блокировки запуска предел 2 в сутки держит только захват под блокировкой клиента."""
-    cid = make_client(db)
+    cid = make_client(db, internal=True)
     for i in range(6):
         new_article(db, cid, slug="st-%d" % i)
     plat, clock = Platform(delay=0.03), FakeClock()
@@ -1897,7 +1897,7 @@ def test_live_today_of_another_client_does_not_hold(db):
 @pytest.mark.send_hours
 def test_new_sends_start_only_in_daytime(db):
     """Ночью новая отправка не начинается, даже когда клиент выбран ради сверки другой статьи; в 10:00 уходит."""
-    cid = make_client(db, site_daily_limit=2)
+    cid = make_client(db, site_daily_limit=2, internal=True)  # обе статьи ждут в очереди, порядок не важен
     stuck, fresh = new_article(db, cid, slug="stuck"), new_article(db, cid, slug="fresh")
     plat, clock = Platform(), FakeClock(datetime(2026, 12, 10, 18, 0, tzinfo=UTC))  # 21:00 по Москве
     p = pub(db, stuck)
@@ -1925,15 +1925,25 @@ def test_busy_since(now, limit, since):
     assert publish_pace.busy_since(now, limit) == since
 
 
-@pytest.mark.parametrize("apm,limit", [(30, 1), (31, 1), (32, 2), (60, 2)])
-def test_tariff_pace_boundary(db, apm, limit):
+@pytest.mark.parametrize("apm,limit", [(30, 1), (31, 1), (32, 1), (60, 1)])
+def test_tariff_pace_is_one_a_day_for_any_package(db, apm, limit):
+    """Оферта, п. 2.2: не больше одной статьи в день, в том числе из пакета больше 31 статьи (Issue #1569, п. 4)."""
     cid = make_client(db, site_daily_limit=2)
     _pkg(db, cid, apm)
     assert publish_pace.site_limit(db, db.get(Client, cid), T0) == limit
 
 
-def test_tariff_pace_ignores_closed_and_future_package_and_keeps_zero(db):
+def test_client_without_package_is_also_one_a_day(db):
+    """Оферта обещает одну статью в день и тому, у кого пакет закрыт; две бывает только у внутреннего проекта."""
     cid = make_client(db, site_daily_limit=2)
+    _pkg(db, cid, 30, closed=True)
+    own = make_client(db, slug="svoi", site="https://svoi.ru", site_daily_limit=2, internal=True)
+    assert publish_pace.site_limit(db, db.get(Client, cid), T0) == 1
+    assert publish_pace.site_limit(db, db.get(Client, own), T0) == 2
+
+
+def test_tariff_pace_ignores_closed_and_future_package_and_keeps_zero(db):
+    cid = make_client(db, internal=True, site_daily_limit=2)
     _pkg(db, cid, 30, closed=True)  # снятый тариф: прежний предел клиента
     client = db.get(Client, cid)
     assert publish_pace.site_limit(db, client, T0) == 2
@@ -1948,7 +1958,7 @@ def test_tariff_pace_ignores_closed_and_future_package_and_keeps_zero(db):
 
 def test_tariff_pace_day_is_moscow(db):
     """Пакет с 11.12: в 23:59 МСК 10.12 (20:59 UTC) он еще не начался, в 00:00 МСК 11.12 (21:00 UTC) уже действует."""
-    cid = make_client(db, site_daily_limit=2)
+    cid = make_client(db, internal=True, site_daily_limit=2)
     _pkg(db, cid, 30, started=datetime(2026, 12, 11).date())
     client = db.get(Client, cid)
     assert publish_pace.site_limit(db, client, datetime(2026, 12, 10, 20, 59, tzinfo=UTC)) == 2
@@ -1963,7 +1973,7 @@ def test_tariff_pace_follows_month_override(db):
         strategy_month_override=45, strategy_month_override_reason="согласовано", strategy_month_override_at=T0))
     db.commit()
     client = db.get(Client, cid)
-    assert publish_pace.site_limit(db, client, T0) == 2
+    assert publish_pace.site_limit(db, client, T0) == 1  # 45 в месяц: все равно одна в день
     other = make_client(db, slug="drugoi", site="https://drugoi.ru", site_daily_limit=2)
     db.execute(update(Client).where(Client.id == other).values(
         strategy_month_override=20, strategy_month_override_reason="пилот", strategy_month_override_at=T0))

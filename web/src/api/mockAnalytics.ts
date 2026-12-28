@@ -323,8 +323,11 @@ export function demoSeries(st: MockAnalyticsState, source: string, weeks: number
     // пропуски сбора: два дня без точки (линия графика рвется), последний день еще не собран
     if (i === days - 1 || i === Math.floor(days * 0.6) || i === Math.floor(days * 0.6) + 1) return p;
     if (source === "indexing") {
+      const pages_in_search = 280 + Math.floor(i / 3);
+      // до первого сбора: дни из истории Вебмастера (Issue #940), по статьям чисел нет
+      if (i < Math.floor(days * 0.3)) return { ...p, values: { pages_in_search }, fetched_at: `${iso(new Date())}T03:00:00Z`, origin: "backfilled" };
       const published = 10 + Math.floor(i / 9);
-      return { ...p, values: { articles_published: published, articles_in_search: published - 2, articles_not_in_search_14d: 1, pages_in_search: 280 + Math.floor(i / 3) }, fetched_at: `${p.day}T03:00:00Z`, origin: "observed" };
+      return { ...p, values: { articles_published: published, articles_in_search: published - 2, articles_not_in_search_14d: 1, pages_in_search }, fetched_at: `${p.day}T03:00:00Z`, origin: "observed" };
     }
     if (source === "google_traffic") {
       return { ...p, values: { sessions: windowSum("google_traffic", endIndex, 28).sessions ?? null }, fetched_at: `${p.day}T03:00:00Z`, origin: "observed" };

@@ -1,13 +1,14 @@
 """История чисел источника по дням (Issue #602, решение 136 предв.): ряд для графиков и сравнение двух окон.
 
-Откуда числа: site_metric_history, ее пишет только site_health.record (те же сборщики Метрики, Вебмастера, Search
-Console, GA4 и PageSpeed, сами они не менялись). Правила чтения (docs/LIDA-ANALYTICS-CASE.md, раздел 2.1; AGENTS.md,
-«Честность»):
+Откуда числа: site_metric_history, ее пишет site_health.record (те же сборщики Метрики, Вебмастера, Search
+Console, GA4 и PageSpeed, сами они не менялись), а прошлые дни индексации site_health.remember_past (Issue #940).
+Правила чтения (docs/LIDA-ANALYTICS-CASE.md, раздел 2.1; AGENTS.md, «Честность»):
 - точка ряда это числа одного сбора: у источников с периодом сумма за окно сборщика (28 дней), закончившееся в день
   точки (grain window), а не число одного дня; скользящие окна не складываются. Числа одного дня (grain day: догрузка
   прошлых данных и будущие разрезы по дням) этот ряд не читает: из них считаются периоды 90 дней и «с начала
   сотрудничества» отдельной задачей; у каждой точки origin: observed (сбор) или backfilled (догружено);
-- день без сбора (сбой, пропуск, сборщик не работал) это пропуск: values = null, а не ноль;
+- день без точки (сбой, пропуск, сборщик не работал) это пропуск: values = null, а не ноль; у индексации такой день
+  может закрыть точка из истории Вебмастера (backfilled, только страницы в поиске), в сравнение она не идет;
 - ряд строится только по нынешнему объекту измерения (счетчик, сайт Вебмастера, ресурс Google): числа прежнего
   объекта в ряд не попадают (смена объекта рвет ряд);
 - сравнение (период «28 дней»): последнее окно против последнего более раннего окна целиком, не пересекающегося с
@@ -97,7 +98,8 @@ def _compare(db: Session, client_id, key: str, subject: str, spec: dict, current
         prev = next((p for p in (_point(r, spec, site) for r in candidates)
                      if p is not None and _local(p["_row"].period_to) < start), None)
     else:
-        candidates = db.scalars(q.where(SiteMetricHistory.day <= row.day - timedelta(days=COMPARE_DAYS)).limit(30))
+        candidates = db.scalars(q.where(SiteMetricHistory.day <= row.day - timedelta(days=COMPARE_DAYS),
+                                        sh.COLLECTED).limit(30))
         prev = next((p for p in (_point(r, spec, site) for r in candidates) if p is not None), None)
     out = {"current": _public(current), "previous": None, "reason": None, "changes": None, "gap_days": None,
            "same_length": None}

@@ -20,10 +20,10 @@
 
 Вход (Яндекс ID, почта, пароль, TOTP), сеансы, роли, приглашения по ссылке, режим поддержки, команда админов.
 
-- Сервер: `access` `access_github*` `access_invites` `access_page` `access_providers` `access_routes` `access_site` `access_social*` `access_telegram` `account_*` `auth_*` `email_*` `mail` `mail_check` `mail_templates` `mfa*` `totp*` `passwords` `support*` `team_routes` `work_access` `admin_routes` `admin_invite_mail` `admin_audit_routes`
+- Сервер: `access` `access_github*` `access_invites` `access_page` `access_providers` `access_routes` `access_site` `access_social*` `access_telegram` `account_*` `auth_*` `email_*` `mail` `mail_check` `mail_templates` `mail_unsubscribe` `mfa*` `totp*` `passwords` `support*` `team_routes` `work_access` `admin_routes` `admin_invite_mail` `admin_audit_routes`
 - Кабинет: `auth/` `screens/Login*` `screens/AccessInvite*` `screens/Account*` `screens/Sessions*` `screens/Email*` `screens/Support*` `accessLink*` `accessGithub*` `connectGuide*` `roles*` `admin/Team.*` `admin/TeamRights*` `admin/Audit*` `admin/Totp*` `admin/totp*` `admin/team*` `admin/Admin*` `admin/reauthText*`
 - Документы: `CABINET.md` `ADMIN.md` `ACCOUNT-SWITCH.md` `EMAIL.md` `oauth-yandex.md`
-- Тесты сервера: `cd app && pytest -q tests/test_access_*.py tests/test_connect_guide.py tests/test_account_*.py tests/test_login.py tests/test_logout_all.py tests/test_email_login.py tests/test_mail.py tests/test_password_*.py tests/test_admin_totp*.py tests/test_admin_team.py tests/test_admin_audit.py tests/test_support_*.py tests/test_owner_from_code.py tests/test_work_*.py`
+- Тесты сервера: `cd app && pytest -q tests/test_access_*.py tests/test_connect_guide.py tests/test_account_*.py tests/test_login.py tests/test_logout_all.py tests/test_email_login.py tests/test_mail.py tests/test_mail_unsubscribe.py tests/test_password_*.py tests/test_admin_totp*.py tests/test_admin_team.py tests/test_admin_audit.py tests/test_support_*.py tests/test_owner_from_code.py tests/test_work_*.py`
 - Тесты кабинета: `cd web && npx vitest run src/auth/ src/screens/Login src/screens/AccessInvite src/screens/Account src/screens/Sessions src/screens/Email src/screens/Support src/accessLink src/accessGithub src/connectGuide src/roles src/admin/Team. src/admin/TeamRights src/admin/Audit src/admin/Totp src/admin/totp src/admin/team src/admin/Admin src/admin/reauthText`
 
 ## [Клиенты и услуга](code-map/clients.md)
@@ -50,10 +50,10 @@
 
 Сбор Метрики, Вебмастера, Google и PageSpeed, история по дням, экраны «Аналитика» и «Здоровье сайта».
 
-- Сервер: `metrika_*` `metric_*` `webmaster_collect` `webmaster_probe` `webmaster_queries` `webmaster_sitemap` `google_metrics` `pagespeed_collect` `first_collect` `fresh_numbers` `collect_budget` `collect_run` `numbers_summary` `analytics_*` `lead_goals*` `traffic_sources*` `insights` `site_health*` `site_pages*` `site_baseline` `admin_baseline_routes` `wm_*` `admin_wm_details_routes`
+- Сервер: `metrika_*` `metric_*` `webmaster_collect` `webmaster_probe` `webmaster_queries` `query_mask` `webmaster_sitemap` `google_metrics` `pagespeed_collect` `first_collect` `fresh_numbers` `collect_budget` `collect_run` `numbers_summary` `analytics_*` `lead_goals*` `traffic_sources*` `insights` `site_health*` `site_pages*` `site_baseline` `admin_baseline_routes` `wm_*` `admin_wm_details_routes`
 - Кабинет: `screens/Analytics*` `screens/analytics*` `screens/analytics/` `screens/Home*` `screens/home*` `screens/home/` `screens/SiteHealth*` `screens/siteHealth*` `screens/SitePages*` `screens/sitePages*` `screens/siteSearch*` `screens/siteNext*` `screens/WhatChanged*` `screens/FreshNow*` `screens/LeadGoals*` `screens/results*` `screens/emptyScreens*` `fresh*` `home*` `overview*` `admin/Baseline*` `admin/Webmaster*`
 - Документы: `CABINET.md` `ANALYTICS-FILTERS.md` `HOME-RESULTS.md` `WHAT-CHANGED.md`
-- Тесты сервера: `cd app && pytest -q tests/test_metrika_*.py tests/test_metric_*.py tests/test_webmaster_collect.py tests/test_webmaster_queries.py tests/test_webmaster_sitemap_api.py tests/test_google_metrics.py tests/test_pagespeed_collect.py tests/test_first_collect.py tests/test_fresh_numbers.py tests/test_yandex_numbers_daily.py tests/test_collect_budget.py tests/test_collect_run.py tests/test_numbers_summary.py tests/test_analytics_scope.py tests/test_lead_*.py tests/test_traffic_sources.py tests/test_insights.py tests/test_site_health.py tests/test_gsc_closed.py tests/test_site_pages.py tests/test_site_baseline.py tests/test_auto_baseline.py tests/test_wm_*.py`
+- Тесты сервера: `cd app && pytest -q tests/test_metrika_*.py tests/test_metric_*.py tests/test_webmaster_collect.py tests/test_webmaster_queries.py tests/test_query_mask.py tests/test_webmaster_sitemap_api.py tests/test_google_metrics.py tests/test_pagespeed_collect.py tests/test_first_collect.py tests/test_fresh_numbers.py tests/test_yandex_numbers_daily.py tests/test_collect_budget.py tests/test_collect_run.py tests/test_numbers_summary.py tests/test_analytics_scope.py tests/test_lead_*.py tests/test_traffic_sources.py tests/test_insights.py tests/test_site_health.py tests/test_gsc_closed.py tests/test_site_pages.py tests/test_site_baseline.py tests/test_auto_baseline.py tests/test_wm_*.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/Analytics src/screens/analytics src/screens/analytics/ src/screens/Home src/screens/home src/screens/home/ src/screens/SiteHealth src/screens/siteHealth src/screens/SitePages src/screens/sitePages src/screens/siteSearch src/screens/siteNext src/screens/WhatChanged src/screens/FreshNow src/screens/LeadGoals src/screens/results src/screens/emptyScreens src/fresh src/home src/overview src/admin/Baseline src/admin/Webmaster`
 
 ## [Сайт клиента](code-map/site.md)
@@ -130,10 +130,10 @@
 
 Недельный и месячный отчет, результаты статей и Echo AI, сводки клиентам в Telegram, оповещения команде.
 
-- Сервер: `notify/` `notify_routes` `alerts` `alert_channel` `tg_target` `api_errors` `client_mail` `weekly_*` `monthly_report*` `echo_results*` `site_report` `team_metrics` `search_updates`
+- Сервер: `notify/` `notify_routes` `alerts` `alert_channel` `job_health` `tg_target` `api_errors` `client_mail` `weekly_*` `monthly_report*` `echo_results*` `site_report` `team_metrics` `search_updates`
 - Кабинет: `screens/MonthlyReport*` `screens/monthlyReport*` `screens/Notify*` `screens/notify*` `screens/SiteReport*` `admin/NotifyBot*` `admin/notifyBot*` `admin/TeamAlert*` `admin/TopicForm*`
 - Документы: `CABINET.md` `WEEKLY-REPORT.md` `MONTHLY-REPORT.md` `TELEGRAM-NOTIFY.md`
-- Тесты сервера: `cd app && pytest -q tests/test_alert_channel.py tests/test_notify_*.py tests/test_weekly_*.py tests/test_monthly_report.py tests/test_echo_results.py tests/test_site_report.py tests/test_team_metrics.py tests/test_team_alert_chat.py tests/test_client_mail.py`
+- Тесты сервера: `cd app && pytest -q tests/test_alert_channel.py tests/test_job_health.py tests/test_notify_*.py tests/test_weekly_*.py tests/test_monthly_report.py tests/test_echo_results.py tests/test_site_report.py tests/test_team_metrics.py tests/test_team_alert_chat.py tests/test_client_mail.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/MonthlyReport src/screens/monthlyReport src/screens/Notify src/screens/notify src/screens/SiteReport src/admin/NotifyBot src/admin/notifyBot src/admin/TeamAlert src/admin/TopicForm`
 
 ## [Финансы](code-map/finance.md)

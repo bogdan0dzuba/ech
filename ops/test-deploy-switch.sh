@@ -57,6 +57,13 @@ mkdir "$T/releases/$(printf 'e%.0s' {1..40})"
 rm -f "$T/current" "$T/previous"
 "$T/ds" switch "$C" 2>/dev/null; "$T/ds" rollback 2>/dev/null
 [[ ! -e "$T/current" ]] || fail "current должен сняться"
+# Issue 630: previous совпадает с current (switch оборвался между записью previous и сменой current): отказ, рабочий релиз на месте
+"$T/ds" rollback 2>/dev/null && fail "rollback без current и previous прошел" || true
+"$T/ds" switch "$C" 2>/dev/null; echo "$C" > "$T/previous"
+if out=$("$T/ds" rollback 2>&1); then fail "rollback при previous = current прошел"; fi
+[[ $(cur) == "$C" && $(cat "$T/previous") == "$C" && "$out" == *"ничего не изменено"* ]] || fail "rollback при previous = current: $out"
+"$T/ds" switch "$A" 2>/dev/null; "$T/ds" rollback 2>/dev/null; [[ $(cur) == "$C" ]] || fail "после следующего switch rollback снова работает"
+rm -f "$T/current" "$T/previous"
 
 # --- Issue 372: сбой перезапуска echo-api при переключении ---
 touch "$T/unit"

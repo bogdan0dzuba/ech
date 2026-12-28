@@ -119,6 +119,10 @@ jobs:
         run: |
           shellcheck -S warning ops/test-caddy-site-live.sh
           CADDY="$RUNNER_TEMP/caddy" ops/test-caddy-site-live.sh
+      - name: Зависшая команда под sudo снимается целиком (Issue 462)
+        run: |
+          shellcheck -S warning ops/test-sysupdate-timeout.sh
+          ops/test-sysupdate-timeout.sh
       - name: Проверить чистую Ubuntu 26.04 с systemd
         shell: bash
         run: |
@@ -253,12 +257,14 @@ jobs:
           ops/test-echo-ctl-blog.sh
           ops/test-echo-ctl-content-input.sh
           ops/test-echo-ctl-set-public.sh
-          ops/test-echo-ctl-sync-env.sh
+          sudo ops/test-echo-ctl-sync-env.sh
           ops/test-echo-ctl-token-health.sh
           ops/test-echo-ctl-publisher-enable.sh
           ops/test-echo-ctl-numbers.sh
           ops/test-echo-ctl-metrika-probe.sh
           ops/test-echo-ctl-publisher-status.sh
+          shellcheck -S warning ops/test-echo-ctl-weekly-rebuild.sh
+          ops/test-echo-ctl-weekly-rebuild.sh
           sudo ops/test-echo-ctl-site-live.sh
   ops-sysupdate:
     name: 'Системные обновления, часть ${{ matrix.part }}'

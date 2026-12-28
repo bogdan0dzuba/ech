@@ -101,6 +101,7 @@ manual_rollback() {
   read_status || { err "нет связи с сервером"; return 1; }
   local want=$PRV
   [[ -n "$want" ]] || { err "предыдущего релиза нет, откатывать некуда"; return 1; }
+  [[ "$want" != "$CUR" ]] || { err "previous совпадает с текущим релизом $CUR, откатывать некуда"; return 1; }
   local before=$CUR rc=0
   remote "sudo -n $SWITCH rollback" || rc=$?
   read_status || { err "после отката нет связи с сервером: состояние неизвестно"; return 1; }

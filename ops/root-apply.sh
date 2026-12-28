@@ -285,13 +285,22 @@ if (( ds_changed )); then
 fi
 put "$src/deploy-switch" "$ds" 0755
 if (( ds_changed )); then flock -u 8; exec 8>&-; fi
+as_deploy() {  # as_deploy СЕКУНД КОМАНДА...: sudo от echo-deploy, как в Actions, с пределом времени на всю цепочку (Issue 462)
+  # Одного timeout мало: runuser по TERM завершает sudo, а команда под sudo остается сиротой, держит вывод $(...) и блокировку
+  # deploy-switch. Поэтому цепочка идет своим сеансом, и после предела времени убивается весь сеанс.
+  local limit=$1 pid rc=0; shift
+  setsid timeout --kill-after=10 "$limit" runuser -u echo-deploy -- sudo -n "$@" </dev/null 2>/dev/null &
+  pid=$!
+  wait "$pid" || rc=$?
+  if (( rc == 124 || rc == 137 )); then pkill -KILL -s "$pid" || true; fi
+  return "$rc"
+}
 ds_ok() {  # status отвечает двумя строками, неизвестная команда отвергнута; от echo-deploy через sudo, как в Actions
   local out
   # timeout: сам status ждет блокировку выката до 60 секунд, зависший скрипт не должен повесить ручной запуск root-apply.sh (приемка PR 404, Ж4).
-  # --kill-after обязателен: под echo-sysupdate SIGTERM игнорируется (trap '' наследуется процессами), одного TERM зависший status не убивает
-  out=$(timeout --kill-after=5 90 runuser -u echo-deploy -- sudo -n "$ds" status 2>/dev/null) || return 1
+  out=$(as_deploy 90 "$ds" status) || return 1
   grep -q '^current=' <<< "$out" && grep -q '^previous=' <<< "$out" || return 1
-  if timeout --kill-after=5 90 runuser -u echo-deploy -- sudo -n "$ds" nonsense >/dev/null 2>&1; then return 2; fi
+  if as_deploy 90 "$ds" nonsense >/dev/null; then return 2; fi
   return 0
 }
 restore_ds() {  # возвращает прежний deploy-switch только если этот запуск его менял (копия своя, каталог уникален); rename безопасен и без блокировки

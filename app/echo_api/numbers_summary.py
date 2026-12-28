@@ -916,8 +916,13 @@ def render(views: list[dict], moment: datetime) -> list[str]:
     return lines
 
 
+def in_order(db: Session) -> list[Client]:
+    """Клиенты в порядке номеров `client N`: по номеру недельный отчет выбирает клиента для пересборки (Issue #747)."""
+    return list(db.scalars(select(Client).order_by(Client.created_at, Client.id)))
+
+
 def collect(db: Session) -> list[dict]:
-    clients = db.scalars(select(Client).order_by(Client.created_at, Client.id)).all()
+    clients = in_order(db)
     views = []
     for number, client in enumerate(clients, 1):
         try:

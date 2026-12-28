@@ -5036,7 +5036,7 @@ export interface Api {
   listAuditLeads(q?: AuditLeadQuery): Promise<AuditLeadPage>;
   /** POST /api/admin/audit-leads/{id}/contact: контакт целиком; каждый показ пишется в журнал действий. */
   revealAuditLead(id: string, expectedLeadAt: string): Promise<LeadContact>;
-  /** Полный PDF по телефонной заявке. Не отправляет файл и не меняет статус. */
+  /** Полный PDF по заявке в работе. Не отправляет файл и не меняет статус. */
   getAuditLeadPdf(id: string, expectedLeadAt: string): Promise<Blob>;
   /** POST /api/admin/audit-leads/{id}/status: new -> in_work -> done, назад нельзя. */
   setAuditLeadStatus(id: string, status: "in_work" | "done", expectedLeadAt: string): Promise<AuditLead>;

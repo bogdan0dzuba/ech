@@ -313,7 +313,7 @@
       if (hiddenPages) parts.push(hiddenPages + ' ' + plural(hiddenPages, 'страница', 'страницы', 'страниц'));
       cardL.appendChild(el('b', '', parts.length ? 'Еще ' + parts.join(' и ') + ', что исправить на сайте' : 'Полный отчет по сайту'));
       if (acceptsLead(state, d)) {
-        cardL.appendChild(el('span', '', 'Оставьте номер телефона, чтобы получить полный отчет в PDF.'));
+        cardL.appendChild(el('span', '', 'Оставьте телефон или имя в Telegram, чтобы получить полный отчет в PDF.'));
         var get = el('button', 'btn btn-accent', 'Получить полный отчет');
         get.type = 'button';
         get.setAttribute('data-act', 'get-full');
@@ -585,7 +585,7 @@
     note.appendChild(link);
   })();
 
-  // Телефон отправляется только после явного согласия (документ /soglasie/).
+  // Контакт отправляется только после явного согласия (документ /soglasie/).
   function normPhone(value) {
     var digits = value.replace(/[\s().-]/g, '');
     if (/^8\d{10}$/.test(digits)) digits = '+7' + digits.slice(1);
@@ -593,6 +593,13 @@
     else if (digits.charAt(0) !== '+') digits = '+' + digits;
     if (digits.indexOf('+7') === 0 && digits.length !== 12) return '';
     return /^\+[1-9]\d{9,14}$/.test(digits) ? digits : '';
+  }
+  // Буква, @ или _: это имя в Telegram, иначе номер. Десять цифр подряд в имени: это номер с опечаткой. Правила те же, что на сервере (audit_service.normalize_contact).
+  function readContact(raw) {
+    var value = raw.trim();
+    if (!/[a-zа-я@_]/i.test(value)) return { kind: 'phone', value: normPhone(value) };
+    var name = value.replace(/^(https?:\/\/)?(t\.me|telegram\.me)\//i, '').replace(/^@+/, '').replace(/\/+$/, '');
+    return { kind: 'telegram', value: /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(name) && !/\d{10}/.test(name) ? '@' + name : '' };
   }
   function openLead(state) {
     if (!dlg || typeof dlg.showModal !== 'function' || dlg.open) return;
@@ -626,20 +633,20 @@
       if (send.disabled) return;
       var st = dlg._state;
       if (!st || st !== active || !acceptsLead(st, st.data)) { dlg.close(); return; }
-      var value = normPhone(contact.value);
-      if (!value) { lsay('Введите полный номер телефона, например +7 999 123-45-67.', 'err'); contact.focus(); return; }
+      var lead = readContact(contact.value);
+      if (!lead.value) { lsay('Введите полный номер, например +7 999 123-45-67, или имя в Telegram, например @imya.', 'err'); contact.focus(); return; }
       if (!agree.checked) { lsay('Отметьте согласие на обработку персональных данных.', 'err'); agree.focus(); return; }
       send.disabled = true;
       st.submitting = true;
       invalidateRefresh(st);
       lsay('Отправляем...', '');
-      call(st.api, 'POST', auditPath(st) + '/lead', { contact: { kind: 'phone', value: value }, consent: { version: st.form.getAttribute('data-consent') } }).then(function (res) {
+      call(st.api, 'POST', auditPath(st) + '/lead', { contact: lead, consent: { version: st.form.getAttribute('data-consent') } }).then(function (res) {
         st.submitting = false;
         if (st !== active) return;
         if (res.status === 404) { reportMissing(st); return; }
         if (res.status === 200 && res.body.key === st.key && fullReport(res.body)) {
           applyReport(st, res.body);
-          st.say('Заявка принята. Скачайте полный PDF. Если нужен другой способ отправки, менеджер уточнит его по телефону из заявки.', 'ok');
+          st.say('Заявка принята. Скачайте полный PDF. Если нужен другой способ отправки, менеджер уточнит его, когда свяжется с вами.', 'ok');
           var out = st.form.querySelector('.audit-out');
           var pdf = out.querySelector('[data-act=pdf]');
           if (pdf) pdf.focus();
@@ -657,7 +664,7 @@
           st.say('Заявка уже принята. Уточняем, какая часть отчета доступна.', 'info');
           return refreshReport(st);
         }
-        if (dlg._state === st && dlg.open) lsay(code === 'bad_contact' ? 'Проверьте номер телефона.' :
+        if (dlg._state === st && dlg.open) lsay(code === 'bad_contact' ? 'Проверьте номер или имя в Telegram.' :
           res.status === 429 ? 'Слишком много попыток. Попробуйте позже.' : 'Не получилось отправить. Попробуйте позже.', 'err');
       }).catch(function () {
         if (dlg._state === st && dlg.open) lsay('Нет связи с сервером. Попробуйте позже.', 'err');

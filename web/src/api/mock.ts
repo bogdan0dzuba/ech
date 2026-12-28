@@ -4650,7 +4650,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         summaries: Object.fromEntries(items.flatMap((l) => (saleEvents[l.id] ? [[l.id, saleEvents[l.id][0]]] : []))),
         notes: Object.fromEntries(items.flatMap((l) => (demoNotes[l.id]?.length ? [[l.id, { count: demoNotes[l.id].length, last: demoNotes[l.id][0].text }]] : []))),
         page: { items: items.map(publicLead), next_before: null, counts: { new: count("new"), in_work: count("in_work"), done: count("done"), total: items.length },
-          retention_days: 365, revoke_working_days: 10 } });
+          retention_days: 365, revoke_working_days: 10 },
+        site: { days: 28, checked: 9, shown: 8, leads: 3, without: [
+          { domain: "primer-okna.ru", at: `${DEMO_TODAY}T09:20:00+03:00`, shown: true },
+          { domain: "primer-mebel.ru", at: `${DEMO_TODAY}T08:05:00+03:00`, shown: false }] } });
     },
     async getSale(id) { return demoSaleView(id); },
     async recordSale(id, input) {

@@ -53,7 +53,7 @@ export const SITE = {
   // Бесплатный аудит по адресу сайта (форма на главной). AUDIT_API заменяет адрес сервера проверки, пустая ничего не меняет.
   // AUDIT_API=off: форма открывает письмо с адресом сайта, и аудит делаем мы; тексты вокруг формы это и говорят.
   auditApi: normApi(env.AUDIT_API),
-  // Согласие на обработку номера телефона для полного отчета: отдельный документ /soglasie/
+  // Согласие на обработку телефона или имени в Telegram для полного отчета: отдельный документ /soglasie/
   // (152-ФЗ с 01.09.2025). auditConsent = HTML текста согласия, auditConsentVersion = его версия (дата),
   // та же, что lead.consent_version на сервере. Пока пусто: окно контакта не показывается, контакты не собираем.
   // auditPrivacy = абзац политики о форме (HTML).
@@ -78,5 +78,9 @@ export function requireForAudit() {
   }
   if (SITE.auditConsentVersion && !/^\d{4}-\d{2}-\d{2}$/.test(SITE.auditConsentVersion)) {
     throw new Error('SITE.auditConsentVersion: нужна дата ГГГГ-ММ-ДД');
+  }
+  // Форма спрашивает телефон или имя в Telegram, а сервер берет имя только с этой версии (audit_leads.TELEGRAM_SINCE).
+  if (SITE.auditConsentVersion && SITE.auditConsentVersion < '2026-12-28') {
+    throw new Error('SITE.auditConsentVersion: текст согласия должен называть имя в Telegram, версия от 2026-12-28 или новее');
   }
 }

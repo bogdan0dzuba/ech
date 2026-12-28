@@ -663,10 +663,10 @@ def _check_lead_consent(db: Session, settings: Settings, version, *, lock: bool 
 
 
 def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, version, settings: Settings) -> None:
-    """Записать заявку: телефон (зашифрован), версию согласия и время. Повтор действующей заявки с тем же телефоном
-    безвреден. Номер действующей заявки можно заменить до ее обработки менеджером."""
+    """Записать заявку: телефон или имя в Telegram (зашифрованы), версию согласия и время. Повтор действующей заявки с
+    тем же контактом безвреден. Контакт действующей заявки можно заменить до ее обработки менеджером."""
     _check_lead_consent(db, settings, version)
-    if kind != "phone":
+    if kind != "phone" and not audit_leads.telegram_allowed(version):
         raise AuditError("bad_contact")
     contact = normalize_contact(kind, value)
     if contact.startswith("+7") and len(contact) != 12:

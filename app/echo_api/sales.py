@@ -20,6 +20,7 @@ from sqlalchemy import (
     Index,
     LargeBinary,
     String,
+    cast,
     func,
     select,
 )
@@ -29,12 +30,14 @@ from echo_api import access, audit_leads, audit_service, crypto, domain_moves, h
 from echo_api.audit_leads import LeadError
 from echo_api.audit_service import AuditError
 from echo_api.database import Base
-from echo_api.models import AdminAccess, AppUser, AuditReport, Client, DeletionRequest, Site, now
+from echo_api.domain_names import display_domain
+from echo_api.models import AdminAccess, AppUser, AuditReport, Client, DeletionRequest, PlatformAuditLog, Site, now
 
 MSK = ZoneInfo("Europe/Moscow")
 RESULTS = ("no_answer", "callback", "interested", "report_sent", "declined")
 REASONS = ("budget", "timing", "no_need", "other_supplier", "not_given")
 SOURCES = ("call", "telegram", "referral", "event", "other")  # откуда пришла заявка, которую внес сотрудник
+SITE_DAYS, SITE_LIST = 28, 20  # воронка с сайта: проверки без заявки живут 30 дней
 NOTE_MAX = 2000
 STEP_MAX = 200
 KINDS = ("start", "finish", "plan", "contact", "link", "unlink")
@@ -191,6 +194,27 @@ def _summary(event: SalesEvent) -> dict:
             "next_on": event.next_on.isoformat() if event.next_on else None}
 
 
+def site_funnel(db: Session) -> dict:
+    """Путь с открытой формы сайта за SITE_DAYS дней, по сайтам, а не по проверкам: один человек проверяет сайт не раз.
+    without: кто контакт не оставил и отчет в кабинет не забрал, новые сверху."""
+    lead = func.bool_or(AuditReport.contact_kind.is_not(None))
+    shown = func.bool_or((AuditReport.status == "done") & (AuditReport.site_status != "unavailable"))
+    claimed, at = func.bool_or(AuditReport.client_id.is_not(None)), func.max(AuditReport.created_at)
+    since = now() - timedelta(days=SITE_DAYS)
+    # внесенную вручную узнаем и по журналу: удаление клиента стирает с отчета все поля заявки
+    added = select(PlatformAuditLog.object_id).where(PlatformAuditLog.action == "audit_lead.add",
+                                                     PlatformAuditLog.created_at > since)
+    found = db.execute(select(AuditReport.host, shown, lead, claimed, at).where(
+        AuditReport.staff_at.is_(None), func.coalesce(AuditReport.consent_version, "") != audit_leads.MANUAL,
+        AuditReport.created_at > since, AuditReport.status.in_(("done", "failed")),
+        cast(AuditReport.id, String).not_in(added),
+    ).group_by(AuditReport.host).order_by(at.desc())).all()
+    quiet = [{"domain": display_domain(host), "at": when.isoformat(), "shown": bool(ok)}
+             for host, ok, left, taken, when in found if not left and not taken]
+    return {"days": SITE_DAYS, "checked": len(found), "shown": sum(bool(ok) for _, ok, *_ in found),
+            "leads": sum(left for _, _, left, *_ in found), "without": quiet[:SITE_LIST]}
+
+
 def index(db: Session, actor: AppUser, status, before, owner, due, result, *, kind=None, q=None) -> dict:
     if not enabled():
         return {"enabled": False}
@@ -232,7 +256,7 @@ def index(db: Session, actor: AppUser, status, before, owner, due, result, *, ki
     return {"enabled": True, "staff": staff, "names": _names(db, *staff, *(e.owner_id for e in latest)),
             "notes": {str(rid): {"count": len(found), "last": _plain(found[0].body_enc, found[0].id, "note")}
                       for rid, found in notes.items()}, "me": str(actor.id), "today": today.isoformat(),
-            "summaries": {str(e.report_id): _summary(e) for e in latest},
+            "summaries": {str(e.report_id): _summary(e) for e in latest}, "site": site_funnel(db),
             "page": {**page, "counts": audit_leads.counts(db, scope=scope),
                      "retention_days": audit_leads.RETENTION_DAYS,
                      "revoke_working_days": audit_leads.REVOKE_WORKING_DAYS}}

@@ -241,19 +241,19 @@ describe("утвержденная статья без площадки (Issue #
     );
   }
 
-  it("карточка: «Не выйдет, пока нет доступа к сайту», бейдж «Ждет доступа к сайту», кнопка на шаг «Доступ», даты «Выйдет» нет", async () => {
+  it("карточка: «Не выйдет, пока не подключен блог», бейдж «Ждет подключения блога», кнопка на шаг «Доступ», даты «Выйдет» нет", async () => {
     open("/articles/a6", <ArticleView />, "/articles/:id");
     await screen.findByRole("heading", { name: /Как проверить вентиляцию склада/ });
-    expect(await screen.findByText(/Статья готова, но не выйдет, пока нет доступа к сайту/)).toBeTruthy();
-    expect(screen.getAllByText("Ждет доступа к сайту").length).toBeGreaterThan(0);
-    expect(screen.getByText("Не выйдет, пока нет доступа к сайту")).toBeTruthy();
+    expect(await screen.findByText(/Статья готова, но не выйдет, пока блог не подключен/)).toBeTruthy();
+    expect(screen.getAllByText("Ждет подключения блога").length).toBeGreaterThan(0);
+    expect(screen.getByText("Не выйдет, пока не подключен блог")).toBeTruthy();
     expect(screen.queryByText(/Выйдет:/)).toBeNull();
     expect(screen.getByRole("link", { name: "Подключить блог" }).getAttribute("href")).toBe("/connect?step=access");
   });
 
   it("не владелец видит причину, но кнопки подключения нет: подключить может владелец", async () => {
     open("/articles/a6", <ArticleView />, "/articles/:id", "member");
-    await screen.findByText(/Статья готова, но не выйдет, пока нет доступа к сайту/);
+    await screen.findByText(/Статья готова, но не выйдет, пока блог не подключен/);
     expect(screen.queryByRole("link", { name: "Подключить блог" })).toBeNull();
     expect(screen.getByText("Подключить доступ может владелец проекта.")).toBeTruthy();
   });
@@ -270,8 +270,8 @@ describe("утвержденная статья без площадки (Issue #
     open("/articles", <Articles />, "/articles");
     await userEvent.click(await screen.findByRole("button", { name: /^Подготовка \d/ }));
     const blocked = (await screen.findByText(/Как проверить вентиляцию склада/)).closest("a")!;
-    expect(blocked.textContent).toContain("Не выйдет, пока нет доступа к сайту");
-    expect(blocked.textContent).toContain("Ждет доступа к сайту");
+    expect(blocked.textContent).toContain("Не выйдет, пока не подключен блог");
+    expect(blocked.textContent).toContain("Ждет подключения блога");
     const planned = screen.getByText(/Когда менять фильтры/).closest("a")!;
     expect(planned.textContent).toContain("Выйдет:");
     expect(planned.textContent).toContain("В расписании");
@@ -332,7 +332,7 @@ describe("статья в канале «репозиторий сайта» (р
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
     expect((await screen.findByText(/мы еще настраиваем/)).closest("[data-server-pending]")).not.toBeNull();
     expect(screen.queryByText(/Подключить блог/)).toBeNull();
-    expect(screen.queryByText(/Не выйдет, пока нет доступа/)).toBeNull();
+    expect(screen.queryByText(/Не выйдет, пока не подключен блог/)).toBeNull();
     expect(screen.getAllByText(/Ждет настройки Echo AI/).length).toBeGreaterThan(0);
   });
   it("Тильда подключена: ручной блок не грузится ни у утвержденной, ни у failed, ни у published (publish_target пуст)", async () => {

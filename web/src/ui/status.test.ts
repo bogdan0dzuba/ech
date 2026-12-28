@@ -26,7 +26,7 @@ describe("articleDateCaption (A-UI-01)", () => {
   });
   it("ждем числа сайта: вместо прошедшей даты срок ожидания, нет площадки важнее", () => {
     expect(articleDateCaption("scheduled", D, fmt, null, true)).toBe("Выйдет, когда соберем числа сайта");
-    expect(articleDateCaption("scheduled", D, fmt, { ready: false, kind: "blog", reason: "no_access" }, true)).toBe("Не выйдет, пока нет доступа к сайту");
+    expect(articleDateCaption("scheduled", D, fmt, { ready: false, kind: "blog", reason: "no_access" }, true)).toBe("Не выйдет, пока не подключен блог");
   });
   it("без даты подписи нет", () => {
     expect(articleDateCaption("scheduled", null, fmt)).toBeNull();
@@ -37,7 +37,7 @@ describe("автоматическое принятие", () => {
   const item = (publish_target: PublishTarget | null, auto_accept = true) => ({ id: "a", slug: "a", title: "Статья", status: "in_review", publish_at: null, updated_at: D, publish_target, auto_accept }) as ArticleSummary;
   it("решение не нужно, но отсутствие доступа к сайту видно", () => {
     expect(workBadge(item({ ready: true, kind: "wordpress", reason: null })).label).toBe("Решение не нужно");
-    expect(workBadge(item({ ready: false, kind: "wordpress", reason: "no_access" })).label).toBe("Ждет доступа к сайту");
+    expect(workBadge(item({ ready: false, kind: "wordpress", reason: "no_access" })).label).toBe("Ждет подключения блога");
     expect(workBadge(item(null, false)).label).toBe("Ждет вашего решения");
   });
 });
@@ -45,10 +45,10 @@ describe("автоматическое принятие", () => {
 describe("статья, которой некуда выйти (Issue #574)", () => {
   const none = { ready: false, kind: "wordpress" as const, reason: "no_access" as const };
   const ok = { ready: true, kind: "wordpress" as const, reason: null };
-  it("без площадки вместо даты «Не выйдет», бейдж «Ждет доступа к сайту»", () => {
+  it("без площадки вместо даты «Не выйдет», бейдж «Ждет подключения блога»", () => {
     for (const s of ["approved", "scheduled"] as ArticleStatus[]) {
-      expect(articleDateCaption(s, D, fmt, none)).toBe("Не выйдет, пока нет доступа к сайту");
-      expect(articleBadge(s, none).label).toBe("Ждет доступа к сайту");
+      expect(articleDateCaption(s, D, fmt, none)).toBe("Не выйдет, пока не подключен блог");
+      expect(articleBadge(s, none).label).toBe("Ждет подключения блога");
       expect(publishBlocked(s, none)).toBe(true);
     }
   });
@@ -129,7 +129,7 @@ describe("канал «репозиторий сайта»: статусы и п
   });
   it("нет доступа к репозиторию: блок клиента с текстом про репозиторий и без слова «WordPress»", () => {
     expect(publishBlocked("approved", noAccess)).toBe(true);
-    expect(articleBadge("approved", noAccess).label).toBe("Ждет доступа к сайту");
+    expect(articleBadge("approved", noAccess).label).toBe("Ждет подключения блога");
     expect(publishBlockText(noAccess)).toMatch(/репозитор/);
     expect(publishBlockText(noAccess)).not.toMatch(/WordPress/);
     expect(publishBlockText({ ...noAccess, reason: "needs_attention" })).toMatch(/перестал работать/);
@@ -142,7 +142,7 @@ describe("ответ «где выходят статьи» и площадка 
     const blog = { ready: false, kind: "blog", reason: "place_conflict" } as const;
     const repo = { ready: false, kind: "repo", reason: "place_conflict" } as const;
     expect(publishBlocked("scheduled", blog)).toBe(true);
-    expect(articleBadge("scheduled", repo).label).toBe("Ждет доступа к сайту");
+    expect(articleBadge("scheduled", repo).label).toBe("Ждет подключения блога");
     expect(publishBlockText(blog)).toMatch(/в разделе сайта, а блог на поддомене еще включен/);
     expect(publishBlockText(repo)).toMatch(/на поддомене, а доступ к репозиторию сайта еще подключен/);
     expect(publishBlockLink(repo)).toBe("/connect?step=access");

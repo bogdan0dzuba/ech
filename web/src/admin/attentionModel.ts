@@ -61,6 +61,12 @@ export const REASON_TEXT: Record<string, string> = {
   merged_not_live_7d: "изменение слито, но страница не открылась за 7 дней",
   restore_awaiting: "после восстановления из копии: запрос на изменение ждет слияния",
   restore_found: "после восстановления из копии: статья найдена на площадке",
+  awaiting_no_access: "нет доступа к репозиторию сайта, проверить слияние пока нечем",
+  merged_held: "изменение слито, статья придержана",
+  merged_waiting_live: "изменение слито, ждем, пока страница откроется",
+  target_changed_since_attempt: "после прошлой попытки сменилось место публикации: где статья, надо проверить самим",
+  not_found_again_after_auto_retry: "статьи нет на площадке и после автоматического повтора",
+  reconcile_bad_outcome: "сверка с площадкой вернула непонятный ответ",
 };
 
 /** Приставки причин публикатора «что_не_вышло: подробности». */
@@ -71,19 +77,21 @@ const REASON_PREFIX: Record<string, string> = {
   restore_reconcile: "сверка после восстановления из копии",
   restore_window: "после восстановления из копии",
   follow_failing: "проверить запрос на изменение сайта не удается",
+  ambiguous: "на площадке нашлось несколько похожих записей",
 };
 /** Имена классов ошибок площадки (publishing/base.py): человеку они ничего не говорят. */
-const ERROR_CLASS = /\b(?:PublishError|NotSent|Rejected|Unknown|UnknownNeedsHuman|AccessProblem|ReconcileError|ReconcileTooEarly)(?::\s*|$)/g;
+const ERROR_CLASS = /\b(?:PublishError|NotSent|NotSentFree|Rejected|Unknown|UnknownNeedsHuman|AccessProblem|ReconcileError|ReconcileTooEarly)(?::\s*|$)/g;
 
 /** Незнакомый код и голое имя ошибки строкой не показываем: они остаются в подсказке. */
 export function reasonText(reason: string): string {
   const text = reason.replace(ERROR_CLASS, "").trim();
   const known = REASON_TEXT[text];
   if (known) return known;
-  const [, head, rest] = /^([a-z]+(?:_[a-z]+)+):\s*(.*)$/.exec(text) ?? [];
+  const [, head, rest] = /^([a-z]+(?:_[a-z]+)*):\s*(.*)$/.exec(text) ?? [];
   const prefix = head ? REASON_PREFIX[head] : undefined;
   if (prefix) return rest ? `${prefix}: ${reasonText(rest)}` : prefix;
-  if (!text || /^(?:[a-z0-9_]+|[A-Z][A-Za-z]*(?:Error|Exception))$/.test(text)) return "причина не расшифрована";
+  // коды со строчными буквами и имена ошибок вида ReadTimeout, KeyError
+  if (!text || /^(?:[a-z0-9_]+|(?:[A-Z][a-z0-9]*){2,}|[A-Z][A-Za-z]*(?:Error|Exception))$/.test(text)) return "причина не расшифрована";
   return text.replace(/^telegram: /, "Telegram: ");
 }
 

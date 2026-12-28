@@ -131,7 +131,7 @@ describe("шаг «Блог»: экран «Подключение блога»"
       await screen.findByText(/Сейчас статьи выходят в блоге blog\.ventprom\.example/);
       await screen.findByRole("heading", { name: /WordPress/ });
       expect(visibleText()).toMatch(/WordPress/);
-      expect(visibleText()).toContain("Доступ к сайту не подключен");
+      expect(visibleText()).toContain("WordPress не подключен");
       expect(visibleText()).not.toContain("Автопубликация доступна");
       expect(screen.getAllByRole("heading", { name: /WordPress/ })).toHaveLength(1);
       expect(document.querySelector("[data-blog-more]")!.textContent).toContain("Статьи выходят: в блоге на поддомене");

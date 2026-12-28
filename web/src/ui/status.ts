@@ -58,7 +58,7 @@ export function articleBadge(status: ArticleStatus, target: PublishTarget | null
   if (formatPending(status, target)) return { label: "Ждет настройки формата", tone: "accent" };
   if (serverPending(status, target)) return { label: "Ждет настройки Echo AI", tone: "accent" };
   if (manualSection(status, target)) return { label: "Поставьте на сайт", tone: "accent" };
-  return publishBlocked(status, target) ? { label: "Ждет доступа к сайту", tone: "warn" } : ARTICLE_STATUS[status];
+  return publishBlocked(status, target) ? { label: "Ждет подключения блога", tone: "warn" } : ARTICLE_STATUS[status];
 }
 
 /** Сайт на адресе платформы (client.tilda.ws, name.github.io): своего домена нет, блог на поддомене подключить нельзя (№1206). */
@@ -81,11 +81,11 @@ export function publishBlockText(target: PublishTarget, siteUrl?: string | null)
       : "Статья готова, но не выйдет, пока нет доступа к репозиторию сайта. Подключите его на экране «Подключение блога», и статья встанет в очередь публикации.";
   }
   if (target.reason === "place_unknown") return "Статья готова, но не выйдет, пока блог не подключен. Откройте «Подключение блога» и нажмите главную кнопку подключения.";
-  if (target.reason === "needs_attention") return "Статья готова, но не выйдет, пока не заработает доступ к сайту: проверка доступа WordPress не прошла или он выдан для другого адреса. Обновите доступ, и статья встанет в очередь публикации.";
+  if (target.reason === "needs_attention") return "Статья готова, но не выйдет, пока не заработает подключение блога: проверка доступа WordPress не прошла или он выдан для другого адреса. Обновите доступ на экране «Подключение блога», и статья встанет в очередь публикации.";
   if (target.reason === "engine_unknown") return "Статья готова, но не выйдет: у сайта не определен движок, а доступ WordPress подключен. Укажите на шаге «Сайт», что сайт на WordPress. Доступ отключать не нужно.";
   if (target.reason === "engine_changed") return "Статья готова, но не выйдет: движок сайта изменился, а доступ WordPress остался прежним. Проверьте движок на шаге «Сайт»; если сайт теперь не на WordPress, отключите прежний доступ и подключите блог на экране «Подключение блога».";
   if (target.kind === "blog") return "Статья готова, но не выйдет, пока не подключен блог на поддомене: на ваш сайт мы публиковать не можем. Подключите блог, и статья встанет в очередь публикации.";
-  return "Статья готова, но не выйдет, пока нет доступа к сайту. Выдайте доступ WordPress, и статья встанет в очередь публикации.";
+  return "Статья готова, но не выйдет, пока блог не подключен. Выдайте доступ WordPress на экране «Подключение блога», и статья встанет в очередь публикации.";
 }
 
 /** Перед первой статьей система ждет числа сайта для исходного среза, до 26 часов (решение 1313). Срок не обещаем точно. */
@@ -103,7 +103,7 @@ export const publishBlockLink = (target: PublishTarget): string => (target.reaso
 export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string, target?: PublishTarget | null, waitsNumbers = false): string | null {
   if (serverPending(status, target)) return "Выйдет после того, как команда Echo AI настроит подключение к блогу на Тильде";
   if (formatPending(status, target)) return "Выйдет после подтверждения формата статьи";
-  if (publishBlocked(status, target)) return "Не выйдет, пока нет доступа к сайту";
+  if (publishBlocked(status, target)) return "Не выйдет, пока не подключен блог";
   if (waitsNumbers) return "Выйдет, когда соберем числа сайта";
   if (!publishAt || status === "rejected") return null;
   if (status === "published") return `Опубликована: ${fmt(publishAt)}`;

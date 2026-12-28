@@ -457,6 +457,9 @@ function AutoPanel({ method, onChange, onWordPress, wpSaid }: { wpSaid: { curren
  * включенной у нас учетной записи (tilda_ready): без нее главный способ Тильды = блог на поддомене (bestMethod, решение 911).
  */
 function TildaPanel() {
+  const me = useMe();
+  // на адресе платформы (*.tilda.ws) своего поддомена нет: такой совет был бы тупиком
+  const ownDomain = Boolean(me.site && platformOf(me.site.url) === null);
   return (
     <div className="ai-task" data-tilda-panel="ready">
       <b>Подключить блог Тильды</b>
@@ -465,7 +468,10 @@ function TildaPanel() {
         <li>Пригласите соавтора Echo AI в свой проект Тильды с доступом только к разделу «Потоки»: адрес для приглашения пришлет команда Echo AI.</li>
         <li>Когда мы подключим поток блога, статус здесь сменится сам.</li>
       </ol>
-      <p className="small muted" style={{ margin: 0 }}>Тильда может взять за это отдельную плату. Не хотите платить: выберите в «Других способах и настройках» блог на поддомене, его ведем мы и статьи выходят сами.</p>
+      <p className="small muted" style={{ margin: 0 }}>
+        Тильда может взять за это отдельную плату.
+        {ownDomain && " Не хотите платить: выберите в «Других способах и настройках» блог на поддомене, его ведем мы и статьи выходят сами."}
+      </p>
     </div>
   );
 }

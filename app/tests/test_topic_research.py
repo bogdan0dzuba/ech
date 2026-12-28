@@ -37,6 +37,9 @@ def test_common_query_is_not_a_foreign_title():
     foreign = [query + " и не ошибиться"]
     title = query + ": список вопросов"
     assert tr.copied(title, foreign) is True and tr.copied(title, foreign, query) is False
+    # сверх запроса у чужого заголовка одно слово: это не его формулировка, а сам запрос
+    query = "ремонт котла Москва цены"
+    assert tr.copied(query + ": мастер", [query + " мастер"], query) is False
     common = "Сколько стоит построить дом из газобетона"
     assert tr.copied(common, [common]) is False
     assert tr.copied(TITLE, [TITLE], "ремонт котла") is True  # сверх запроса взят весь чужой заголовок

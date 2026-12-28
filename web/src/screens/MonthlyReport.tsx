@@ -107,7 +107,7 @@ function Materials({ r }: { r: MonthlyReport }) {
         {pkg ? ` По пакету с ${fmtDate(pkg.started_on)} вышло ${pkg.published} из ${pkg.articles}, срок до ${fmtDate(pkg.ends_on)}.` : ""}
         {unknown ? ` Еще у ${plural(unknown, "материала", "материалов", "материалов")} дата выхода неизвестна, в список месяца они не попали.` : ""}
       </p>
-      {r.materials.research && <p className="small muted" data-role="research">{researchText(r.materials.research)}</p>}
+      {r.materials.research && <p className="small muted" data-role="research" style={{ overflowWrap: "anywhere" }}>{researchText(r.materials.research)}</p>}
     </Section>
   );
 }

@@ -140,6 +140,12 @@ class ForAuthors(Base):
         self.assertEqual(cr.check_topics(self.dir, [topic], TODAY, asked=lambda q: q == TITLE)[0], [])
         self.assertEqual(len(cr.check_topics(self.dir, [{**topic, "query": "Котлы", "asset": TITLE}], TODAY, asked=lambda q: True)[0]), 1)
 
+    def test_answer_may_repeat_its_own_query(self):
+        key = "Почему мастера называют разные цены на ремонт котла"
+        self.put(BODY)
+        topic = {"query": key, "asset": TITLE, "reason": MARK}
+        self.assertEqual(cr.check_topics(self.dir, [topic], TODAY, asked=lambda q: True)[0], [])
+
     def test_nothing_found_or_old_file_asks_for_nothing(self):
         self.put({**BODY, "materials": [], "angles": []})
         self.assertEqual(self.topics({}), ([], 0))

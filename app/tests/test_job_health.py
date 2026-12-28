@@ -244,6 +244,27 @@ def test_one_old_error_is_silent(db, team):
     assert "Письма клиентам" in team[0] and "кому напомнить" not in team[0]  # одна ошибка в соседней работе не сбой
 
 
+def test_failure_told_before_is_not_told_again_with_a_new_one(db, team):
+    report(fail_until("stall", 3))
+    at = fail_until("stall", 0, START + 4 * HOUR)
+    fail_until("queue", 4)
+    assert report(at) == 2 and len(team) == 2
+    assert "кому напомнить" in team[1] and "застрявших" not in team[1]
+
+
+def test_failure_that_went_quiet_is_not_told(db, team):
+    """Работа падала вечером, ночью не запускается, а сообщить не успели: утром скажет новая ошибка."""
+    at = fail_until("client_mail", 3)
+    assert report(at + 2 * HOUR) == 0 and team == []
+    assert report(at + HOUR) == 1
+
+
+def test_empty_pass_ends_an_old_project_failure(db):
+    job_health.failed("blog", "all:OSError", datetime.now(UTC) - 27 * HOUR)
+    job_health.sweep("blog", lambda: 0)
+    assert row(db, "blog").errors == 0
+
+
 def test_two_errors_apart_are_not_a_failure(db, team):
     """Вечерняя ошибка и первая же утренняя: сбой это или нет, скажет третья."""
     job_health.failed("client_mail", "KeyError", START)

@@ -16,10 +16,10 @@
 - в журнал и оповещения идут только коды, счетчики и slug клиента, значений нет.
 
 Когда собирается неделя W (конец end = воскресенье): не раньше среды (end + 3 дня, окно сборщиков «сегодня минус 3
-дня»); в среду-пятницу, когда у каждого подключенного источника с числами по дням есть день end; в пятницу (end + 5)
-собирается и неполная неделя (у источника «неполно»); позже пятницы собранная неделя помечена late. Недели без отчета за
-последние BACKFILL_WEEKS недель собираются при следующем запуске, более старые получают заглушку «пропущено» (одно
-оповещение команде на запуск). Нижняя граница недель: SINCE и первая полная неделя после первого сбора проекта (самое
+дня»); в среду-пятницу, когда ни один подключенный источник с числами по дням не отстал (sources_complete); в пятницу
+(end + 5) с COLLECTED_BY часов, после последнего сбора, собирается и неполная неделя (у источника «неполно»); позже пятницы собранная неделя помечена late. Недели
+без отчета за последние BACKFILL_WEEKS недель собираются при следующем запуске, более старые получают заглушку
+«пропущено» (одно оповещение команде на запуск). Нижняя граница недель: SINCE и первая полная неделя после первого сбора проекта (самое
 раннее fetched_at строк site_metric_history по Москве), а не по дням чисел: догрузка дает дни за месяцы до подключения.
 
 Точки вызова одной идемпотентной `run`: первым шагом `python -m echo_api.notify run` (до проверки бота и вне замка
@@ -27,13 +27,14 @@
 живет (Issue #722). Ручной запуск: `python -m echo_api.weekly_report run | rebuild`.
 """
 import argparse
+import json
 import logging
 import sys
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -63,11 +64,13 @@ from echo_api.models import (
     ArticleSearchDay,
     Client,
     ClientBlog,
+    Connection,
     PlatformAuditLog,
     Publication,
     Site,
     SiteMetricHistory,
     SiteTrafficDay,
+    SiteTrafficState,
     WeeklyReportPart,
     WeeklySignal,
     YandexQaDay,
@@ -82,6 +85,7 @@ RULES_VERSION = 1
 SINCE = date(2026, 12, 14)
 READY_AFTER = 3  # дней после воскресенья: окно сборщиков «сегодня минус 3 дня», в среду в него входит воскресенье
 WAIT_UNTIL = 5  # дней после воскресенья (пятница): неполную неделю собираем с пометкой «неполно»
+COLLECTED_BY = 8  # час по Москве, к которому утренний сбор чисел закончен (таймер 06:30, срок службы 30 минут)
 BACKFILL_WEEKS = 4  # недели без отчета старше этого числа получают заглушку «пропущено»
 HISTORY_WEEKS = sh.HISTORY_DAYS // 7  # дальше срока хранения заглушки не создаем
 # порог процентов: прошлая неделя не меньше этих значений, иначе «было N, стало M» (docs/WEEKLY-REPORT.md, 4.2)
@@ -89,6 +93,7 @@ MIN_BASE = {"clicks": 20, "impressions": 100, "visits": 20, "visits_no_robots": 
 MIN_POSITION_IMPRESSIONS = 50
 PRIMARY = ("search", "goals")  # источники Яндекса с числами по дням
 GOOGLE_SOURCES = md.GOOGLE_DAY  # google_search, google_genai, google_traffic
+RARE = "google_genai"  # показы в ответах ИИ Google: у малых сайтов редки, тихие последние дни здесь норма
 CLIENT_BUILDS = 8  # собранных недель за запуск на клиента
 RUN_BUILDS = 40  # собранных недель за запуск всего
 RUN_DEADLINE = 50  # секунд на запуск из notify run (таймер раз в 5 минут)
@@ -201,30 +206,56 @@ def _open_sources(db: Session, client_id, site, conn, gconn) -> dict:
     return out
 
 
-def sources_complete(db: Session, client_id, end: date) -> tuple[bool, list]:
-    """Есть ли у каждого подключенного источника с числами по дням точка за воскресенье end (день, проверенный как
-    «чисел нет», тоже точка). Возвращает (все есть, список источников без нее)."""
+def days_late(db: Session, client_id, key: str, subject: str, first: date, end: date, today: date) -> tuple[bool, dict]:
+    """(отстал ли источник, его точки дней first..end). Отстал тот, у кого нет дня или день пуст, но сборщик его еще
+    перечитает (metric_days.reread_days): один такой день убирает сумму всего периода. Правило недели и месяца
+    (echo_api.monthly_report)."""
+    # глубина та же, что у сборщика: перечитать ли пустой день, решают и дни вокруг периода
+    until = today - timedelta(days=md.DAY_SOURCES[key])
+    have = md.day_rows(db, client_id, key, subject, until - timedelta(days=md.DEPTH_DAYS - 1), until)
+    tail, gaps = md.reread_days(have, until)
+    rows = {d: r for d, r in have.items() if first <= d <= end}
+    if key == RARE:  # последнего дня ждем, чтобы не обогнать идущий сбор
+        return end not in rows or not gaps.isdisjoint(rows), rows
+    return len(rows) < (end - first).days + 1 or not (tail | gaps).isdisjoint(rows), rows
+
+
+def sources_complete(db: Session, client_id, end: date, today: date) -> tuple[bool, list]:
+    """Дочитана ли неделя, которая кончается воскресеньем end, у каждого подключенного источника с числами по дням.
+    Источник, который дал за неделю хоть одно число, ждем, пока он не отстает (days_late): иначе один еще не
+    пришедший день навсегда убрал бы из отчета его число за неделю. Источник без чисел за всю неделю ждем только до
+    точки за воскресенье (день «проверено, чисел нет» тоже точка). Возвращает (все есть, список отставших)."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     conn, gconn = _connections(db, client_id)
     missing = []
     for key, subject in _open_sources(db, client_id, site, conn, gconn).items():
-        have = db.scalar(select(func.count()).select_from(SiteMetricHistory).where(
-            SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == key,
-            SiteMetricHistory.subject == subject, SiteMetricHistory.grain == md.GRAIN, SiteMetricHistory.day == end))
-        if not have:
+        late, rows = days_late(db, client_id, key, subject, end - timedelta(days=6), end, today)
+        if late if any(r.data for r in rows.values()) else end not in rows:
             missing.append(key)
     if "goals" in _open_sources(db, client_id, site, conn, gconn):
         # источники визитов пишет отдельный шаг сборщика Метрики (traffic_sources.refresh), он может не удаться при
-        # целых днях goals; если сбор источников у проекта работал (есть строки), без воскресенья неделя ждет до пятницы
+        # целых днях goals; если сбор источников у проекта работал (есть строки) или его первый сбор не удался, без
+        # воскресенья неделя ждет до пятницы
         subject = sh.subject_of("goals", site)
         mine = (SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == subject)
         if db.scalar(select(func.count()).select_from(SiteTrafficDay).where(*mine, SiteTrafficDay.bucket == "total",
-                                                                            SiteTrafficDay.day == end)) == 0 and \
-                db.scalar(select(func.count()).select_from(SiteTrafficDay).where(*mine)):
-            missing.append("traffic")
+                                                                            SiteTrafficDay.day == end)) == 0:
+            state = db.get(SiteTrafficState, client_id)
+            failed = state is not None and state.status == "error" and state.subject == subject
+            if failed or db.scalar(select(func.count()).select_from(SiteTrafficDay).where(*mine)):
+                missing.append("traffic")
     if not article_review.collected(db, client_id, end):
         missing.append("articles")
     return not missing, missing
+
+
+def _overdue(end: date, today: date) -> bool:
+    """Срок недели, которая кончается днем end, вышел: отставшие источники больше не ждем. В саму пятницу только с
+    COLLECTED_BY часов: утренний сбор чисел этого дня еще мог не закончиться, а он для недели последний."""
+    moment = _moment().astimezone(sh.MSK)
+    if moment.date() == today and moment.hour < COLLECTED_BY:
+        today -= timedelta(days=1)
+    return (today - end).days >= WAIT_UNTIL
 
 
 def plan_client(db: Session, client_id, today: date) -> dict:
@@ -246,10 +277,10 @@ def plan_client(db: Session, client_id, today: date) -> dict:
             else:
                 end = week + timedelta(days=6)
                 age = (today - end).days
-                complete, _ = sources_complete(db, client_id, end) if age >= READY_AFTER else (False, [])
+                complete, _ = sources_complete(db, client_id, end, today) if age >= READY_AFTER else (False, [])
                 if age < READY_AFTER:
                     out["actions"].append({"week": week, "action": "wait", "reason": "no_data_yet", "late": False})
-                elif complete or age >= WAIT_UNTIL:
+                elif complete or _overdue(end, today):
                     out["actions"].append({"week": week, "action": "build", "reason": "ok" if complete else "partial",
                                            "late": age > WAIT_UNTIL})
                 else:
@@ -401,6 +432,13 @@ def part_summary(ctx: Ctx, keys) -> dict:
     return {"status": _part_status(items), "body": body}
 
 
+def _is_first(ctx: Ctx) -> bool:
+    """Это первый отчет проекта: с прошлым отчетом его числа не сравнить, говорить о пересчете нечего."""
+    return ctx.db.scalar(select(func.count()).select_from(WeeklyReportPart).where(
+        WeeklyReportPart.client_id == ctx.client_id, WeeklyReportPart.part == "header",
+        WeeklyReportPart.status != "skipped", WeeklyReportPart.week_start < ctx.week)) == 0
+
+
 def part_header(ctx: Ctx, google: bool) -> dict:
     """Шапка и свежесть: статус каждого источника, последний день с числами и дни недели без чисел. Яндекс и общие
     источники в header, Google в header_google (правило частей Google)."""
@@ -419,11 +457,12 @@ def part_header(ctx: Ctx, google: bool) -> dict:
                                ctx.end, ctx.site)
             entry |= {"last_day": _iso(last), "days_missing": agg["days_missing"], "days_empty": agg["days_empty"]}
         sources.append(entry)
-    body = {"week": {"from": ctx.week.isoformat(), "to": ctx.end.isoformat()}, "built_on": ctx.today.isoformat(),
-            "sources": sources}
+    body: dict = {"week": {"from": ctx.week.isoformat(), "to": ctx.end.isoformat()},
+                  "built_on": ctx.today.isoformat(), "sources": sources}
     if not google:
         body["site"] = ctx.site.url if ctx.site is not None else None
         body["late"] = ctx.late
+        body["first"] = _is_first(ctx)
     return {"status": "ok" if sources else "no_data", "body": body}
 
 
@@ -684,7 +723,8 @@ def part_notes(ctx: Ctx, google: bool) -> dict:
         return {"status": "ok" if codes else "no_data",
                 "body": {"incomplete_sources": sorted(set(ctx.g_incomplete)),
                          "notes": [{"code": c, "text": NOTES[c]} for c in codes]}}
-    codes.append("recalculated")
+    if not _is_first(ctx):
+        codes.append("recalculated")
     if ctx.health.get("goals", {}).get("status") not in (None, "not_connected", "no_data"):
         codes.append("metrika")
     if ctx.incomplete:
@@ -751,14 +791,18 @@ def build_parts(ctx: Ctx) -> dict:
     for name, make in builders.items():
         savepoint = ctx.db.begin_nested()
         try:
-            parts[name] = make()
+            made = make()
+            json.dumps(made["body"], allow_nan=False)  # не число (NaN) база не примет: пропала бы вся неделя, а не часть
             savepoint.commit()
+            parts[name] = made
         except Exception as e:  # noqa: BLE001 - одна часть не должна отменять отчет; значения в журнал не пишем
             savepoint.rollback()
+            if sh.timed_out(e):
+                raise
             log.error("недельный отчет: часть %s не собрана (%s)", name, type(e).__name__)
             (ctx.g_errors if name.endswith("_google") else ctx.errors).append(name)
             parts[name] = {"status": "no_data", "body": {"reason": "internal"}}
-    # сигналы читают числа недели из ctx; сбой модуля не отменяет части (echo_api.weekly_signals.build не бросает)
+    # сигналы читают числа недели из ctx; сбой модуля не отменяет части (кроме тайм-аута базы: тогда вся сборка повторится)
     parts.update(wsig.build(ctx))
     # header и header_google собираются последними: их код зависит от неполных источников и сбоев частей
     parts["header"]["body"]["code"] = _code_of(ctx)
@@ -795,8 +839,32 @@ def _cleanup(db: Session, client_id, today: date) -> None:
 
 
 def _locked(db: Session, client_id) -> bool:
-    """Одна сборка клиента за раз: транзакционная блокировка, снимается с концом транзакции. Занята: пропускаем."""
-    return bool(db.scalar(select(func.pg_try_advisory_xact_lock(LOCK_NS, _lock_key(client_id)))))
+    """Одна сборка клиента за раз: транзакционная блокировка, снимается с концом транзакции. Занята: пропускаем.
+
+    Снимок REPEATABLE READ берется в начале запроса блокировки. Если в этот миг закончилось отключение Google или
+    Яндекса (та же блокировка), блокировка уже наша, а снимок видит еще не стертые числа. Стирание Google всегда
+    меняет строку сайта, стирание Яндекса строку подключения: взять измененную после снимка строку база не дает
+    (40001; FOR KEY SHARE такое изменение пропускает, нужен FOR SHARE). Строку сейчас меняет другой (55P03): тоже
+    пропускаем, не ждем. Точка сохранения откатывается всегда: нужна проверка, а не удержание строк (иначе новая
+    встреча блокировок)."""
+    # зависшая сборка не должна держать отключение Google и Яндекса без предела: база прервет ее сама, и вся неделя
+    # соберется заново следующим запуском (site_health.timed_out)
+    db.execute(text("SET LOCAL statement_timeout = '20s'"))
+    db.execute(text("SET LOCAL idle_in_transaction_session_timeout = '60s'"))
+    if not db.scalar(select(func.pg_try_advisory_xact_lock(LOCK_NS, _lock_key(client_id)))):
+        return False
+    savepoint = db.begin_nested()
+    try:
+        for model in (Site, Connection):
+            db.execute(select(model.id).where(model.client_id == client_id)
+                       .with_for_update(read=True, nowait=True)).all()
+    except DBAPIError as e:
+        if getattr(e.orig, "sqlstate", None) in ("40001", "55P03"):
+            return False
+        raise
+    finally:
+        savepoint.rollback()
+    return True
 
 
 def _enqueue_report(db: Session, client_id, week: date, parts: dict, built_at: datetime, info: Counter,
@@ -809,8 +877,8 @@ def _enqueue_report(db: Session, client_id, week: date, parts: dict, built_at: d
         savepoint.commit()
     except DBAPIError as e:
         savepoint.rollback()
-        if getattr(e.orig, "sqlstate", None) in ("40001", "23505"):
-            raise  # параллельное изменение чата или сборки: вся неделя соберется заново следующим запуском
+        if getattr(e.orig, "sqlstate", None) in ("40001", "23505") or sh.timed_out(e):
+            raise  # параллельное изменение чата или сборки, чат занят дольше тайм-аута: вся неделя соберется заново следующим запуском
         log.error("отчет: текст для Telegram не поставлен в очередь (%s)", type(e).__name__)
         info["queue_error"] += 1
     except Exception as e:  # noqa: BLE001 - значения в журнал не пишем
@@ -828,13 +896,14 @@ def build_week(factory, client_id, week: date, late: bool, today: date | None = 
     только для недели, собранной в свой срок (не `late`) и не пересборкой, той же транзакцией, что части отчета."""
     info = info if info is not None else Counter()
     today = today or _today()
-    if service_hold.held_in(factory, client_id, service_hold.FULL):
-        return "held"
     with factory() as db:
         db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         if not _locked(db, client_id):
             db.rollback()
             return "busy"
+        if service_hold.is_held(db, client_id, service_hold.FULL):  # в том же снимке, что и числа
+            db.rollback()
+            return "held"
         if not replace and db.scalar(select(func.count()).select_from(WeeklyReportPart).where(
                 WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == week,
                 WeeklyReportPart.part == "header")):
@@ -1014,10 +1083,10 @@ def status_of(db: Session, client_id, today: date | None = None) -> dict:
     if header is None:
         if lo > week:
             return out | {"report": "waiting", "reason": "no_data_yet"}
-        age = (today - (week + timedelta(days=6))).days
-        if age < READY_AFTER:
+        end = week + timedelta(days=6)
+        if (today - end).days < READY_AFTER:
             return out | {"report": "waiting", "reason": "no_data_yet"}
-        if age < WAIT_UNTIL:
+        if not _overdue(end, today):
             return out | {"report": "waiting", "reason": "sources_incomplete"}
         return out | {"report": "error", "reason": "not_built"}
     out["built"] = _iso(header.built_at)
@@ -1038,7 +1107,7 @@ def expected(db: Session, client_id, today: date | None = None) -> dict | None:
     week = max(lo, last_complete_week(today))
     end = week + timedelta(days=6)
     age = (today - end).days
-    if age >= WAIT_UNTIL:
+    if _overdue(end, today):
         return None
     return {"week_start": week.isoformat(), "week_end": end.isoformat(), "first": week == lo,
             "ready_on": (end + timedelta(days=READY_AFTER if age <= READY_AFTER else WAIT_UNTIL)).isoformat()}

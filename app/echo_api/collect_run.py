@@ -27,6 +27,16 @@ def run_lock(factory, key: int):
                 lock.commit()
 
 
+def day_turn(ids: list, day: int) -> list:
+    """Очередь дня для сборщика, который не хранит время своей попытки. day: порядковый номер дня.
+
+    Начало каждый день сдвигается на золотую долю длины списка: если срока хватает только на часть клиентов, за
+    соседние дни эта часть ложится на разные места списка, и до каждого доходит за считаные дни. Сдвиг на одного
+    оставлял бы хвост без сбора на недели."""
+    start = int(day * 0.6180339887498949 % 1 * len(ids))
+    return ids[start:] + ids[:start]
+
+
 def each_client(ids: list, stop_at: float, counts: Counter, collect, log, failed: str, no_key: str | None = None,
                 yandex=None) -> None:
     """collect(client_id) по очереди; свои итоги collect складывает в counts сам.

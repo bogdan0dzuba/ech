@@ -1,5 +1,5 @@
 // Сборка статического сайта: node build.mjs → site/dist. Зависимости: marked.
-import { mkdirSync, rmSync, writeFileSync, cpSync, existsSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync, cpSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SITE, requireForAudit } from './config.mjs';
@@ -9,6 +9,7 @@ import { loadTextPages } from './lib/text-pages.mjs';
 import { loadPosts, blogIndexPage, postPage, readAlso } from './lib/blog.mjs';
 import { connectGuidePages } from './lib/connect-guide.mjs';
 import { loadUpdates, updatesPages } from './lib/updates.mjs';
+import { METRIKA, policy, scriptHashes } from './lib/csp.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.env.SITE_OUT || join(root, 'dist'));
@@ -76,5 +77,11 @@ ${postLines}
 ## Служебное
 - [Карта сайта](${abs('/sitemap.xml')})
 `);
+
+// Политика содержимого всех страниц каталога, вместе с готовыми из static/ (демо кабинета): заголовок отдает Caddy
+const hashes = readdirSync(out, { recursive: true }).filter((f) => f.endsWith('.html'))
+  .flatMap((f) => scriptHashes(readFileSync(join(out, f), 'utf8'), f));
+const counter = SITE.metrikaId ? METRIKA : { script: [], connect: [], frame: [] };
+writeFileSync(join(out, 'csp.txt'), policy({ ...counter, hashes, img: ['https:'], connect: [SITE.auditApi, ...counter.connect].filter(Boolean) }));
 
 console.log(`Собрано страниц: ${pages.length} (статей: ${posts.length}, событий справочника на сайте: ${updates ? updates.records.length : 0} из ${updates ? updates.total : 0}), индексация ${SITE.indexable ? 'открыта' : 'закрыта (noindex)'}, каталог ${out}`);

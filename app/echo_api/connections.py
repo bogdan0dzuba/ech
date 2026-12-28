@@ -7,7 +7,7 @@ import hashlib
 import time
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import crypto, page_watch_gate, shown_version
@@ -19,6 +19,7 @@ from echo_api.models import (
     ArticleResult,
     ArticleWindow,
     Connection,
+    Membership,
     MonthlyReportPart,
     Site,
     SiteMetric,
@@ -88,8 +89,9 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
         db.rollback()
         raise Superseded()
     if conn is None:
-        conn = Connection(client_id=client_id, provider=provider, created_by=user_id)
+        conn = Connection(client_id=client_id, provider=provider)
         db.add(conn)
+    conn.created_by = user_id  # кто дал токены сейчас (у ссылки: кто ее отправил), а не кто подключил первым
     replaced = provider == PROVIDER and conn.provider_uid is not None and conn.provider_uid != provider_uid
     if replaced:
         conn.refresh_token_enc = None  # другой Яндекс-аккаунт: прежний refresh-токен чужой
@@ -362,6 +364,47 @@ def erase_google_data(db: Session, client_id) -> None:
     from echo_api import google_site  # google_site -> connections: импорт на месте, без цикла
 
     google_site.forget(db, client_id)  # незаконченное добавление сайта шло с этим доступом (Issue #357)
+
+
+def google_shared(db: Session, client_id, user_id=None, *, any_site: bool = False) -> bool:
+    """Может ли разрешение аккаунта Google быть нужно другому проекту. Отзыв любого токена снимает у аккаунта все
+    разрешение нашему приложению, и другие сайты этого аккаунта отключились бы. Вызывать до стирания (revoke).
+
+    Чей аккаунт, мы не знаем (личность в Google не запрашиваем), поэтому судим по признакам. Лишнее совпадение не
+    страшно: у нас доступ стирается в любом случае, а разрешение человек может убрать сам.
+    1. Google другого проекта подключал тот же человек (или отправил ссылку: он мог открыть ее сам), или владелец
+       проектов один. user_id: кто подключает сейчас.
+    2. Сайт тот же или его поддомен (дубль проекта под другим входом). Адрес сайта человек пишет сам, и по ответу он
+       узнал бы, что чужой сайт у нас есть. Поэтому считаем, только если Google уже отдавал этому проекту данные всего
+       сайта, а не его раздела (на общем хосте разделы у разных людей): тогда права на сайт есть. any_site=True: без
+       этого условия и с родительским доменом, когда ответ видим только мы (удаление проекта)."""
+    owners = select(Membership.user_id).where(Membership.client_id == client_id, Membership.role == "owner")
+    people = {user_id, *db.scalars(owners), *db.scalars(select(Connection.created_by).where(
+        Connection.client_id == client_id, Connection.provider == GOOGLE, Connection.status != "revoked"))} - {None}
+    others = (Connection.client_id != client_id, Connection.provider == GOOGLE, Connection.status != "revoked")
+    owned = select(Membership.client_id).where(Membership.user_id.in_(people), Membership.role == "owner")
+    if db.scalar(select(Connection.id).where(*others, or_(
+            Connection.created_by.in_(people), Connection.client_id.in_(owned))).limit(1)) is not None:
+        return True
+    from echo_api.google_api import gsc_part
+    from echo_api.site_health import norm_subject  # site_health -> connections: импорт на месте, без цикла
+    from echo_api.yandex_api import host_of
+
+    site = db.execute(select(Site.url, Site.gsc_site_url).where(Site.client_id == client_id)).first()
+    mine = host_of(site.url) if site is not None else ""
+    if not mine:
+        return False
+    # числа этого сайта (их период) или отметка «Google ответил, строк нет»; сбой сбора прежний период не стирает
+    if not any_site:
+        chosen = site.gsc_site_url
+        if not chosen or gsc_part(chosen) or db.scalar(select(SiteMetric.source).where(
+                SiteMetric.client_id == client_id, SiteMetric.source == "google_search",
+                SiteMetric.subject == norm_subject(chosen),
+                or_(SiteMetric.period_from.is_not(None), SiteMetric.error == "no_rows"))) is None:
+            return False
+    urls = db.scalars(select(Site.url).join(Connection, Connection.client_id == Site.client_id).where(*others))
+    hosts = [host_of(url) for url in urls]
+    return any(h == mine or h.endswith("." + mine) or (any_site and h and mine.endswith("." + h)) for h in hosts)
 
 
 def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = True,

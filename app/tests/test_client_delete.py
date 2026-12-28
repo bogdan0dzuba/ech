@@ -12,6 +12,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from helpers import ORIGIN, sign_in, stable_text
@@ -20,7 +21,7 @@ from sqlalchemy.orm import Session
 from test_tg_channel import blocked
 
 from echo_api import client_delete as cd
-from echo_api import client_slug, crypto, service_hold
+from echo_api import client_slug, connections, crypto, service_hold
 from echo_api import deletion_routes as dr
 from echo_api.database import Base
 from echo_api.deletion_revoke import Gateways
@@ -894,31 +895,90 @@ def test_access_connected_after_revoke_blocks_apply_until_revoked_again(db, worl
     assert out["residual"] == {} and act["revoke"]["google"] == "revoked"
 
 
-@pytest.mark.parametrize("other, state", [
-    ("person", "shared"), ("site", "shared"), ("stranger", "revoked"), ("person_revoked", "revoked"),
-    ("person_yandex", "revoked")])
-def test_google_grant_needed_by_another_client_stays(db, world, other, state):
-    """Отзыв у Google снимает разрешение всего аккаунта: дубль проекта не должен отключить Google рабочему."""
-    for cid, by in ((world["a"], world["owner"]), (world["b"], world["owner"] if "person" in other else None)):
-        db.add(Connection(client_id=cid, provider="google", provider_uid="", created_by=by,
-                          status="revoked" if cid == world["b"] and other == "person_revoked" else "active",
-                          refresh_token_enc=crypto.encrypt("g-%s" % cid, cid, "google", "refresh")))
-    if other == "site":
-        mine = db.scalars(select(Site.url).where(Site.client_id == world["a"])).one()
-        db.execute(update(Site).where(Site.client_id == world["b"])
-                   .values(url=mine.replace("://", "://www.") + "/blog"))
-    if other == "person_yandex":  # тот же человек подключал там только Яндекс: разрешение Google никому не нужно
-        db.execute(delete(Connection).where(Connection.client_id == world["b"]))
-        db.add(Connection(client_id=world["b"], provider="yandex", provider_uid="y", created_by=world["owner"],
-                          status="active", refresh_token_enc=b"x"))
+def _save(db, cid, uid, name, **kw):
+    """Google подключают так же, как в кабинете: настоящей записью токенов."""
+    tokens = SimpleNamespace(access_token="a-" + name, refresh_token="r-" + name, expires_at=AT.timestamp() + 9e8,
+                             scope=None)
+    connections.save_tokens(db, cid, uid, "", tokens, provider="google", **kw)
+
+
+def _sites(db, world, a, b):
+    for cid, url in ((world["a"], a), (world["b"], b)):
+        if url is None:
+            db.execute(delete(Site).where(Site.client_id == cid))
+        else:
+            db.execute(update(Site).where(Site.client_id == cid).values(url=url))
     db.commit()
+
+
+GRANTS = {  # что сделали до отзыва (w: проекты, d: Дарина, p: прежний сотрудник) и итог Google у удаляемого
+    "один человек": (lambda db, w, d, p: (_save(db, w["a"], d, "A"), _save(db, w["b"], d, "B")), "shared"),
+    "сосед: отключил один, подключил другой": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], p, "B0"), connections.revoke(db, w["b"], provider="google"),
+        _save(db, w["b"], d, "B")), "shared"),
+    "сосед: другой подключил поверх": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], p, "B0"), _save(db, w["b"], d, "B")), "shared"),
+    "удаляемый: другой подключил поверх": (lambda db, w, d, p: (
+        _save(db, w["a"], p, "A0"), _save(db, w["a"], d, "A"), _save(db, w["b"], d, "B")), "shared"),
+    "старые строки, владелец один": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], p, "B"), db.execute(update(Membership).where(
+            Membership.client_id == w["b"], Membership.role == "owner").values(user_id=w["owner"])),
+        db.commit()), "shared"),
+    "участник общий, владельцы разные": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], p, "B")), "revoked"),
+    "у соседа нет сайта, человек один": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], d, "B"), _sites(db, w, "https://ivan.ru", None)), "shared"),
+    "тот же сайт": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], p, "B"),
+        _sites(db, w, "https://ivan.ru", "http://www.ivan.ru")), "shared"),
+    "у соседа поддомен": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], p, "B"),
+        _sites(db, w, "https://ivan.ru", "https://blog.ivan.ru")), "shared"),
+    "удаляемый на поддомене": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], p, "B"),
+        _sites(db, w, "https://m.ivan.ru", "https://ivan.ru")), "shared"),
+    "похожее имя сайта": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], p, "B"),
+        _sites(db, w, "https://ivan.ru", "https://notivan.ru")), "revoked"),
+    "сайтов нет у обоих": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], p, "B"), _sites(db, w, None, None)), "revoked"),
+    "у удаляемого нет сайта": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], p, "B"), _sites(db, w, None, "https://ivan.ru")), "revoked"),
+    "авторы неизвестны": (lambda db, w, d, p: (_save(db, w["a"], None, "A"), _save(db, w["b"], None, "B")), "revoked"),
+    "сосед уже отключил": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), _save(db, w["b"], d, "B"), connections.revoke(db, w["b"], provider="google")),
+        "revoked"),
+    "у соседа только Яндекс": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A"), db.execute(update(Connection).where(
+            Connection.client_id == w["b"], Connection.provider == "yandex").values(created_by=d)),
+        db.commit()), "revoked"),
+    "удаляемый по ссылке": (lambda db, w, d, p: (
+        _save(db, w["a"], d, "A", delegated_domain="ivan.ru"), _save(db, w["b"], d, "B")), "erased_client_must_revoke"),
+    "у удаляемого Google не было": (lambda db, w, d, p: (
+        _save(db, w["b"], d, "B"), _sites(db, w, "https://ivan.ru", "https://ivan.ru")), "none"),
+}
+
+
+@pytest.mark.parametrize("name", GRANTS)
+def test_google_grant_needed_by_another_client_stays(db, world, name):
+    """Отзыв у Google снимает разрешение всего аккаунта: дубль проекта не должен отключить Google рабочему."""
+    daria, former = (AppUser(email="%s@example.com" % n, display_name=n) for n in ("d", "p"))
+    db.add_all([daria, former])
+    if db.scalar(select(Connection.id).where(Connection.client_id == world["b"])) is None:
+        db.add(Connection(client_id=world["b"], provider="yandex", provider_uid="y", status="active"))
+    db.commit()
+    make, state = GRANTS[name]
+    make(db, world, daria.id, former.id)
+    kept = db.scalar(select(Connection.refresh_token_enc).where(Connection.client_id == world["b"],
+                                                                Connection.provider == "google"))
     google = FakeGoogle()
-    got = cd.revoke(db, world["ref"], gw=Gateways(google=google, telegram=FakeTelegram()), at=AT - timedelta(hours=1))
-    assert got["google"] == state and google.revoked == (["g-%s" % world["a"]] if state == "revoked" else [])
-    rows = {r.client_id: r for r in db.scalars(select(Connection).where(Connection.provider == "google")
-                                              .execution_options(populate_existing=True))}
-    assert rows[world["a"]].status == "revoked" and rows[world["a"]].refresh_token_enc is None  # у нас стерто всегда
-    assert other == "person_yandex" or rows[world["b"]].refresh_token_enc is not None  # сосед не задет
+    gates = Gateways(google=google, telegram=FakeTelegram())
+    assert cd.revoke(db, world["ref"], gw=gates, at=AT - timedelta(hours=1))["google"] == state
+    assert google.revoked == (["r-A"] if state == "revoked" else [])
+    db.expire_all()
+    mine, near = (connections.get(db, world[k], provider="google") for k in "ab")
+    assert mine is None or (mine.status, mine.refresh_token_enc) == ("revoked", None)  # у нас стерто всегда
+    assert near is None or near.refresh_token_enc == kept  # сосед не задет
 
 
 def test_vk_key_is_erased_and_recorded(db, world):

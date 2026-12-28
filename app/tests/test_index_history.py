@@ -4,12 +4,13 @@ from datetime import date, datetime, time, timedelta
 
 import pytest
 from sqlalchemy import delete, select
-from test_webmaster_collect import HOST, FakeWm, collect, setup_client
+from test_webmaster_collect import HOST, SITE, FakeWm, collect, journal, make_published, setup_client
 
 from echo_api import insights
 from echo_api import metric_history as mh
 from echo_api import site_health as sh
 from echo_api import webmaster_collect as wc
+from echo_api.database import session_factory
 from echo_api.models import Client, Site, SiteMetricHistory, now
 from echo_api.yandex_api import ApiError
 
@@ -122,6 +123,40 @@ def test_frozen_tail_of_zeros_is_not_an_empty_search(web, db, gw, now_pages, day
     api.hist_points = [(stamp(ago(n)), v) for n, v in ((5, 40), (4, 0), (3, 40), (2, 0), (1, 0))]
     collect(gw, api)
     assert set(stored(db, cid)) - {ago(0)} == {ago(n) for n in days}
+
+
+@pytest.mark.parametrize("now_pages, written", [(40, False), (None, False), (0, True)])
+def test_history_of_zeros_only_is_frozen_too(web, db, gw, now_pages, written):
+    """Во всем окне одни нули, строка есть и за первый его день: при сводке со страницами не пишется ничего."""
+    cid, _ = setup_client(web, db, gw)
+    api = FakeWm()
+    api.summary["searchable_pages"] = now_pages
+    days = range(1, wc.HISTORY_DAYS + 1)
+    api.hist_points = [(stamp(now().date() - timedelta(days=n)), 0) for n in days]
+    counts = collect(gw, api)
+    assert (set(stored(db, cid)) != {ago(0)}) is written and bool(counts["index_history_days"]) is written
+    assert counts["index_history_differs"] == 0
+
+
+def test_past_days_and_late_articles_are_both_kept(web, db, gw):
+    """Один сбор пишет и прошлые дни, и сигнал о статьях, которых нет в поиске: одно действие другого не теряет."""
+    cid, _ = setup_client(web, db, gw)
+    make_published(db, db.get(Client, cid), "Старая не в поиске", now() - timedelta(days=30), SITE + "/b/")
+    api = FakeWm()
+    api.listing = {"urls": [SITE + "/zzz"], "total": 1, "complete": True}
+    api.hist_points = [(stamp(ago(5)), 40)]
+    counts = collect(gw, api)
+    assert counts["index_history_days"] == 1 and len(journal(db, cid, "webmaster.not_in_search")) == 1
+
+
+def test_older_answer_does_not_replace_a_newer_one(web, db, gw):
+    """Два сбора пересеклись: ответ, полученный раньше, не затирает более поздний. Сайт в любой записи один."""
+    cid, _ = setup_client(web, db, gw)
+    for at, site, pages, done in ((now(), HOST.upper() + "/", 12, 1), (now() - timedelta(hours=1), HOST, 7, 0)):
+        assert sh.remember_past(session_factory(), cid, "indexing", site, {ago(3): {"pages_in_search": pages}},
+                                at) == done
+    (row,) = stored(db, cid).values()
+    assert row.data == {"pages_in_search": 12} and row.subject == sh.norm_subject(HOST)
 
 
 def test_history_of_several_indicators_is_not_pages(web, db, gw):

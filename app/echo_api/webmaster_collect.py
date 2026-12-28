@@ -426,11 +426,12 @@ class ClientRun:
         """Число страниц в поиске за прошлые дни из той же истории (Issue #940): лишнего вызова нет, пишется в историю
         по дням после того, как легли нынешние числа (site_health.remember_past). Сегодняшний день не берется: его
         точка это сам сбор. По статьям прошлых дней Яндекс не знает: этих чисел в точке нет. Нули в конце истории, когда
-        сводка страницы видит, это застывшая история (Issue #607), а не пустой поиск: они не пишутся."""
+        сводка страницы видит, это застывшая история (Issue #607), а не пустой поиск: они не пишутся. История из одних
+        нулей при такой сводке не дает ни одного дня."""
         days = pages_by_day(points, begin, min(end, self.clock().astimezone(sh.MSK).date() - timedelta(days=1)))
         if pages != 0:
-            real = max((day for day, n in days.items() if n), default=begin)
-            days = {day: n for day, n in days.items() if day <= real}
+            real = max((day for day, n in days.items() if n), default=None)
+            days = {day: n for day, n in days.items() if real is not None and day <= real}
         if not days:
             return
         last = days[max(days)]

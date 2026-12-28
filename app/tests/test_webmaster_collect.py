@@ -12,8 +12,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, TOKEN, sign_in
-from notify_support import make_published
-from sqlalchemy import select, text
+from notify_support import make_published, restore_hold
+from sqlalchemy import select, text, update
 
 from echo_api import connections as conn_svc
 from echo_api import site_probe
@@ -23,7 +23,7 @@ from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, Connection, Site, SiteMetric, WmSync, now
+from echo_api.models import AuditLog, Client, Connection, DeletionRequest, Site, SiteMetric, WmSync, now
 from echo_api.yandex_api import ApiError
 
 H = {"Origin": ORIGIN}
@@ -505,7 +505,7 @@ def test_concurrent_runs_of_one_client_write_once(web, db, gw):
     assert result["first"]["diagnostics_ok"] == 1
 
 
-def test_rate_limit_stops_client_and_waits(web, db, gw, sitemap_consent):
+def test_rate_limit_stops_client_and_waits(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api = FakeWm()
     api.fail["summary"] = ApiError("rate_limited", 600)
@@ -668,12 +668,77 @@ def test_answer_without_the_flag_is_no_data(web, db, gw):
     counts = collect(gw, api)
     assert counts["rights_unknown"] == 1 and api.names() == ["host_verified"]
     assert site_row(db, cid).wm_state is None
+    assert metric(db, cid, "indexing").error == "bad_response"  # попытка записана: завтра клиент не первый
+
+
+@pytest.mark.parametrize("answer", [False, None, "unavailable", "forbidden", "rate_limited", "token_rejected", "token"])
+def test_client_without_rights_is_not_first_every_day(web, db, gw, monkeypatch, answer):
+    """Issue #633 (A8-05): чем бы ни кончилась проверка прав, попытка записана, и клиент встает в конец очереди."""
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    api = FakeWm()
+    if isinstance(answer, str):
+        api.fail["host_verified"] = ApiError(answer)
+    else:
+        api.verified = answer
+    if answer == "token":  # сервис токенов Яндекса не ответил
+        def refused(*args, **kwargs):
+            raise conn_svc.TemporaryError("сеть")
+
+        monkeypatch.setattr(wc.conns, "access", refused)
+    collect(gw, api)
+    row = metric(db, cid, "indexing")
+    assert row.status == "error" and row.data is None and site_row(db, cid).wm_state is None
+    assert now() - row.attempted_at < timedelta(minutes=5)
+
+
+def rights_run(gw, monkeypatch, answer):
+    """Один сбор с таким ответом на проверку прав. False: «не подтвержден», token: сервис токенов молчит."""
+    api = FakeWm()
+    if isinstance(answer, str):
+        api.fail["host_verified"] = ApiError(answer)
+    else:
+        api.verified = answer
+    with monkeypatch.context() as m:
+        if answer == "token":
+            def refused(*args, **kwargs):
+                raise conn_svc.TemporaryError("сеть")
+
+            m.setattr(wc.conns, "access", refused)
+        m.setattr(wc.ClientRun, "waiting", lambda self: False)  # пауза после прошлого 429 уже прошла
+        collect(gw, api)
+
+
+@pytest.mark.parametrize("today", [None, "rate_limited", "token_rejected", "bad_response", "unavailable", "token"])
+@pytest.mark.parametrize("yesterday,shown", [(False, "needs_confirm"), ("forbidden", "needs_confirm"),
+                                             ("host_not_found", "host_missing"), ("unavailable", "unavailable")])
+def test_passing_failure_keeps_the_known_rights_refusal(web, db, gw, monkeypatch, yesterday, shown, today):
+    """Приемка PR 1782: разовый сбой записывает попытку, а просьба подтвердить права в кабинете остается."""
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    rights_run(gw, monkeypatch, yesterday)
+    assert web.get("/api/me").json()["site"]["webmaster_rights"] == shown
+    before = metric(db, cid, "indexing").attempted_at
+    rights_run(gw, monkeypatch, today)
+    assert web.get("/api/me").json()["site"]["webmaster_rights"] == shown
+    assert metric(db, cid, "indexing").attempted_at > before
+
+
+def test_direct_answer_replaces_the_old_refusal_and_a_later_check_cancels_it(web, db, gw, monkeypatch):
+    cid, _ = setup_client(web, db, gw, wm_state=None)
+    for answer, shown in (("host_not_found", "host_missing"), (False, "needs_confirm"),
+                          ("host_not_found", "host_missing")):
+        rights_run(gw, monkeypatch, answer)
+        assert web.get("/api/me").json()["site"]["webmaster_rights"] == shown
+    # кнопка проверки нажата после отказа: разовый сбой следующего сбора прежний отказ не возвращает
+    db.execute(update(Site).where(Site.client_id == cid).values(wm_checked_at=now()))
+    db.commit()
+    rights_run(gw, monkeypatch, "rate_limited")
+    assert metric(db, cid, "indexing").error == "rate_limited"
 
 
 def test_rights_read_failure_skips_client_without_failing_the_run(web, db, gw):
     cid, _ = setup_client(web, db, gw, wm_state=None)
-    for code, saved in (("unavailable", "yandex_unavailable"), ("host_not_found", "not_found"),
-                        ("forbidden", "forbidden"), ("bad_response", "bad_response")):
+    for code, saved in (("bad_response", "bad_response"), ("unavailable", "yandex_unavailable"),
+                        ("host_not_found", "not_found"), ("forbidden", "forbidden")):
         api = FakeWm()
         api.fail["host_verified"] = ApiError(code)
         counts = collect(gw, api)
@@ -930,15 +995,22 @@ def test_statistics_callback_keeps_previous_access_on_refusal(web, db, gw, outco
         assert saved.access_token_enc == before and "webmaster:verify" not in saved.scopes.split()
 
 
-@pytest.fixture
-def sitemap_consent(monkeypatch):
-    # Только прежние сценарии записи моделируют отдельное согласие, которого в продукте пока нет.
-    monkeypatch.setattr(wc, "sitemap_write_consent", lambda client_id: True)
+def by_link(db, cid, agreed):
+    """Доступ дал клиент по ссылке: agreed это кнопка «Подключить и добавить...», иначе «Только чтение»."""
+    db.execute(text("UPDATE connection SET delegated_domain = :d, write_consent_at = :a WHERE client_id = :c"),
+               {"d": "example.ru", "a": now() if agreed else None, "c": cid})
+    db.commit()
 
 
-@pytest.mark.parametrize("scope", [None, VERIFY])
-def test_sitemap_without_write_permission_is_read_but_not_submitted(web, db, gw, scope):
-    cid, _ = setup_client(web, db, gw, scope=scope)  # даже оба права не дают согласия на запись
+@pytest.mark.parametrize("scope, read_only", [
+    ("login:info metrika:read webmaster:hostinfo", False),  # Яндекс не выдал право на запись
+    ("login:info metrika:read webmaster:verify", False),
+    (VERIFY, True),  # клиент по ссылке нажал «Только чтение, ничего не добавлять»
+])
+def test_sitemap_without_write_permission_is_read_but_not_submitted(web, db, gw, scope, read_only):
+    cid, _ = setup_client(web, db, gw, scope=scope)
+    if read_only:
+        by_link(db, cid, agreed=False)
     api = FakeWm()
     counts = collect(gw, api)
     assert "submit" not in api.names() and counts["sitemap_permission_missing"] == 1
@@ -951,7 +1023,87 @@ def test_sitemap_without_write_permission_is_read_but_not_submitted(web, db, gw,
     assert {i["key"]: i["value"] for i in sm_src["items"]}["sitemap_urls"] == 3
 
 
-def test_sitemap_submitted_once_then_only_on_change(web, db, gw, sitemap_consent):
+def test_sitemap_is_sent_when_the_client_agreed_by_link(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    by_link(db, cid, agreed=True)
+    api = FakeWm()
+    assert collect(gw, api)["sitemap_submit_ok"] == 1 and "submit" in api.names()
+    assert state(db, cid).submit_status == "ok" and len(journal(db, cid, "webmaster.sitemap_submit")) == 1
+
+
+def test_sitemap_waiting_for_permission_goes_out_when_it_appears(web, db, gw):
+    """Прежние клиенты: карта прочитана и помечена permission_missing, отправка уходит следующим сбором."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    by_link(db, cid, agreed=False)
+    api, t0 = FakeWm(), now() - timedelta(days=2)
+    collect(gw, api, clock=lambda: t0)
+    assert state(db, cid).submit_status == "permission_missing"
+    by_link(db, cid, agreed=True)
+    assert collect(gw, api, clock=lambda: t0 + timedelta(days=1))["sitemap_submit_ok"] == 1
+
+
+@pytest.mark.parametrize("reason", ["suspended", "deletion_request"])
+def test_stopped_client_gets_numbers_but_no_sitemap(web, db, gw, reason):
+    """Легкая остановка: сбор чисел идет, а в аккаунт клиента не пишем ничего."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    if reason == "suspended":
+        db.execute(text("UPDATE client SET status = 'suspended' WHERE id = :c"), {"c": cid})
+    else:
+        db.add(DeletionRequest(client_id=cid, client_ref=str(cid), status="new"))
+    db.commit()
+    api = FakeWm()
+    counts = collect(gw, api)
+    assert metric(db, cid, "indexing").status == "ok" and counts["sitemap_hold"] == 1
+    assert "submit" not in api.names() and state(db, cid).attempted_at is None
+
+
+def test_no_sitemap_after_restore(web, db, gw):
+    """Issue #1635: база из копии, доступ могли отозвать после нее. Числа собираем, в аккаунт клиента не пишем."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    restore_hold(db)
+    api, t0 = FakeWm(), now() - timedelta(days=2)
+    counts = collect(gw, api, clock=lambda: t0)
+    assert metric(db, cid, "indexing").status == "ok" and counts["sitemap_restore_hold"] == 1
+    assert "submit" not in api.names() and state(db, cid).attempted_at is None
+    restore_hold(db, None)
+    assert collect(gw, api, clock=lambda: t0 + timedelta(days=1))["sitemap_submit_ok"] == 1
+
+
+@pytest.mark.parametrize("change", ["revoked", "reconnected"])
+def test_connection_changed_while_collecting_sends_nothing(web, db, gw, change):
+    """Доступ «Только чтение» отключили или заменили, пока читалась карта: разрешение к нашему токену не относится."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    by_link(db, cid, agreed=False)
+
+    class Changing(FakeSite):
+        def __call__(self, url, limit):
+            if not self.calls:
+                with session_factory()() as other:
+                    if change == "revoked":
+                        conn_svc.revoke(other, cid)
+                    else:
+                        conn = conn_svc.get(other, cid)
+                        conn_svc.save_tokens(other, cid, conn.created_by, "other-uid",
+                                             y.Tokens("NEW", "R", 9999999999, VERIFY))
+                    other.commit()
+            return super().__call__(url, limit)
+
+    api = FakeWm()
+    counts = collect(gw, api, fetch=Changing())
+    assert counts["sitemap_connection_changed"] == 1 and "submit" not in api.names()
+    assert state(db, cid).attempted_at is None
+
+
+def test_health_does_not_blame_read_only_access_once_sending_is_allowed(web, db, gw):
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    by_link(db, cid, agreed=False)
+    collect(gw, FakeWm())
+    by_link(db, cid, agreed=True)  # до ближайшего сбора в базе еще прежняя отметка permission_missing
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert src["reason"] == "sitemap_not_sent_yet"
+
+
+def test_sitemap_submitted_once_then_only_on_change(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api = FakeWm()
     site = FakeSite()
@@ -981,7 +1133,7 @@ def test_sitemap_submitted_once_then_only_on_change(web, db, gw, sitemap_consent
     assert again["sitemap_unchanged"] == 1 and len([c for c in api.calls if c[0] == "submit"]) == 2
 
 
-def test_sitemap_order_and_lastmod_do_not_count_as_change(web, db, gw, sitemap_consent):
+def test_sitemap_order_and_lastmod_do_not_count_as_change(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api, site = FakeWm(), FakeSite()
     t0 = now() - timedelta(days=3)
@@ -992,7 +1144,7 @@ def test_sitemap_order_and_lastmod_do_not_count_as_change(web, db, gw, sitemap_c
     assert counts["sitemap_unchanged"] == 1 and len([c for c in api.calls if c[0] == "submit"]) == 1
 
 
-def test_failed_submit_is_retried_but_not_more_than_once_a_day(web, db, gw, sitemap_consent):
+def test_failed_submit_is_retried_but_not_more_than_once_a_day(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api, site = FakeWm(), FakeSite()
     api.fail["submit"] = [ApiError("forbidden"), ApiError("unavailable")]
@@ -1001,11 +1153,13 @@ def test_failed_submit_is_retried_but_not_more_than_once_a_day(web, db, gw, site
     assert c1["sitemap_submit_forbidden"] == 1
     assert state(db, cid).submit_status == "forbidden" and state(db, cid).submit_hash is None
     src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
-    assert src["status"] == "error" and src["reason"] == "forbidden"
+    assert src["status"] == "error" and src["reason"] == "sitemap_send_failed"
     c2 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=2), force=True)
     assert c2["sitemap_daily_limit"] == 1 and api.names().count("submit") == 1  # в тот же день не повторяем
     c3 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=25), force=True)
     assert c3["sitemap_submit_yandex_unavailable"] == 1 and api.names().count("submit") == 2
+    src = {s["key"]: s for s in web.get("/api/site/health").json()["sources"]}["sitemap"]
+    assert src["reason"] == "yandex_unavailable"
     assert journal(db, cid, "webmaster.sitemap_submit")[-1].detail["reason"] == "retry"
     c4 = collect(gw, api, fetch=site, clock=lambda: t0 + timedelta(hours=50), force=True)
     assert c4["sitemap_submit_ok"] == 1 and state(db, cid).submit_status == "ok"
@@ -1013,7 +1167,7 @@ def test_failed_submit_is_retried_but_not_more_than_once_a_day(web, db, gw, site
     assert c5["sitemap_unchanged"] == 1 and api.names().count("submit") == 3
 
 
-def test_submit_429_waits_and_does_not_retry_same_run(web, db, gw, sitemap_consent):
+def test_submit_429_waits_and_does_not_retry_same_run(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api = FakeWm()
     api.fail["submit"] = ApiError("rate_limited", 900)
@@ -1029,7 +1183,7 @@ def test_submit_429_waits_and_does_not_retry_same_run(web, db, gw, sitemap_conse
     assert after["sitemap_submit_ok"] == 1
 
 
-def test_crash_after_claim_is_treated_as_unknown_and_retried_after_a_day(web, db, gw, sitemap_consent):
+def test_crash_after_claim_is_treated_as_unknown_and_retried_after_a_day(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api = FakeWm()
     t0 = now() - timedelta(days=4)
@@ -1056,7 +1210,7 @@ def test_claim_is_enforced_by_database(web, db, gw):
         assert sm.claim(s, cid, t0 + sm.SUBMIT_INTERVAL) is True
 
 
-def test_other_sitemap_address_is_a_new_sitemap(web, db, gw, sitemap_consent):
+def test_other_sitemap_address_is_a_new_sitemap(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api, site = FakeWm(), FakeSite()
     t0 = now() - timedelta(days=3)
@@ -1073,7 +1227,7 @@ def test_other_sitemap_address_is_a_new_sitemap(web, db, gw, sitemap_consent):
     assert [c[3] for c in api.calls if c[0] == "submit"] == [SM_URL, SITE + "/map.xml"]
 
 
-def test_flapping_sitemap_address_does_not_write_more_than_once_a_day(web, db, gw, sitemap_consent):
+def test_flapping_sitemap_address_does_not_write_more_than_once_a_day(web, db, gw):
     setup_client(web, db, gw, scope=VERIFY)
     api = FakeWm()
     robots = SITE + "/robots.txt"
@@ -1140,7 +1294,7 @@ def test_token_cache_is_dropped_after_each_client(web, db, gw):
     assert Spy.dropped == 1
 
 
-def test_host_change_resets_sitemap_state(web, db, gw, sitemap_consent):
+def test_host_change_resets_sitemap_state(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api, site = FakeWm(), FakeSite()
     collect(gw, api, fetch=site, clock=lambda: now() - timedelta(days=3))
@@ -1153,7 +1307,7 @@ def test_host_change_resets_sitemap_state(web, db, gw, sitemap_consent):
     assert [c[2] for c in api.calls if c[0] == "submit"] == [HOST, "https:www.example.ru:443"]
 
 
-def test_switching_webmaster_site_does_not_reset_the_daily_write_limit(web, db, gw, sitemap_consent):
+def test_switching_webmaster_site_does_not_reset_the_daily_write_limit(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api = FakeWm()
     other = "https:www.example.ru:443"
@@ -1178,7 +1332,7 @@ def test_single_sitemap_over_url_limit_is_unreadable_not_cut(monkeypatch):
         sm.read(SITE, FakeSite({SM_URL: resp(SM_URL, body=urlset("/a", "/a", "/b", "/b"))}))
 
 
-def test_sitemap_read_failures_are_visible_and_not_submitted(web, db, gw, sitemap_consent):
+def test_sitemap_read_failures_are_visible_and_not_submitted(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     cases = [
         ({}, "not_found", "action_required", "sitemap_not_found"),
@@ -1254,7 +1408,7 @@ def test_real_fetcher_is_pinned_to_the_client_host(monkeypatch):
 # ---- «Здоровье сайта» после сбора ------------------------------------------------------------------------------
 
 
-def test_health_shows_collected_data_and_new_sources(web, db, gw, sitemap_consent):
+def test_health_shows_collected_data_and_new_sources(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     make_published(db, db.get(Client, cid), "Старая", now() - timedelta(days=30), SITE + "/a")
     api = FakeWm()
@@ -1289,7 +1443,7 @@ def test_other_client_does_not_see_numbers(web, db, gw):
 # ---- секреты ---------------------------------------------------------------------------------------------------
 
 
-def test_tokens_never_reach_logs_counts_or_tables(web, db, gw, caplog, sitemap_consent):
+def test_tokens_never_reach_logs_counts_or_tables(web, db, gw, caplog):
     cid, token = setup_client(web, db, gw, scope=VERIFY, token="TOKEN-SECRET-9X")
     api = FakeWm()
     api.fail["diagnostics"] = RuntimeError("TOKEN-SECRET-9X in message")
@@ -1351,7 +1505,7 @@ def test_sitemap_candidates_empty_forbidden_and_too_long(web, db, gw):
     assert e.value.code == "unreadable"
 
 
-def test_revoked_permission_does_not_resend_an_accepted_map(web, db, gw, sitemap_consent):
+def test_revoked_permission_does_not_resend_an_accepted_map(web, db, gw):
     cid, _ = setup_client(web, db, gw, scope=VERIFY)
     api, site = FakeWm(), FakeSite()
     t0 = now() - timedelta(days=6)

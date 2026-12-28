@@ -165,6 +165,12 @@ def test_bank_refusal_reaches_the_table(db, monkeypatch):
     monkeypatch.setattr(bank_sync, "run", lambda factory: sender.Counter())
     sender.main()
     assert row(db, "bank_ledger").errors == 1
+    monkeypatch.setattr(bank_sync, "run", lambda factory: sender.Counter({"refused": 2}))
+    sender.main()
+    assert (row(db, "bank_ledger").errors, row(db, "bank_ledger").error) == (2, "all:refused")
+    monkeypatch.setattr(bank_sync, "run", lambda factory: sender.Counter({"refused": 1, "read": 1}))
+    sender.main()
+    assert row(db, "bank_ledger").errors == 0  # второй счет прочитан
 
 
 def test_dead_bot_token_is_not_a_success(db, monkeypatch):
@@ -368,9 +374,11 @@ def test_all_sweeps_silent_means_the_api_is_down(db, team):
     """Об остановке API говорит сторож сервера. Здесь то же сообщение пришло бы в первые секунды после запуска."""
     for job in ("site_setup", "blog", "page_edit"):
         job_health.ok(job, START)
-    assert report(START + 5 * HOUR) == 0 and team == []
-    job_health.ok("blog", START + 5 * HOUR)
-    assert report(START + 5 * HOUR) == 2 and len(team) == 1
+    job_health.ok("page_improve", START)  # у этого обхода срок вдвое длиннее
+    for hours in (3, 5, 6, 9):
+        assert report(START + hours * HOUR) == 0 and team == []
+    job_health.ok("blog", START + 9 * HOUR)
+    assert report(START + 9 * HOUR) == 3 and len(team) == 1
 
 
 def test_switch_off_removes_the_row_and_start_begins_the_count(db, team):

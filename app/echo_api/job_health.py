@@ -60,6 +60,7 @@ JOBS = {
     "digest": Job("Сводки и отчеты клиентам в Telegram", timedelta(hours=1)),
     "stall": Job("Поиск застрявших клиентов"),
     "queue": Job("Сводка команде, кому напомнить"),
+    "format_requests": Job("Сообщения о формате статей"),
     "client_mail": Job("Письма клиентам"),
     "bank_income": Job("Приходы на счет в Telegram"),
     "site_bot": Job("Аудиты сайтов сотрудникам в Telegram"),
@@ -250,8 +251,8 @@ def report(factory, notify=None, now: Optional[datetime] = None, ready=None) -> 
         rows = [row for row in db.scalars(select(JobHealth).order_by(JobHealth.job)) if row.job in JOBS]
         db.expunge_all()
     states = [(row, _state(row, moment)) for row in rows]
-    alive = [state != "silent" for row, state in states if JOBS[row.job].sweep]
-    api_down = len(alive) > 1 and not any(alive)
+    seen = [moment - row.last_run_at for row in rows if JOBS[row.job].sweep]
+    api_down = len(seen) > 1 and min(seen) >= min(job.limit for job in JOBS.values() if job.sweep)
     found = [(row, state) for row, state in states if state and not (state == "silent" and api_down)]
     bad = sum(state != "failing" for _, state in found)
     fresh = [(row, state) for row, state in found if row.alerted_at is None]

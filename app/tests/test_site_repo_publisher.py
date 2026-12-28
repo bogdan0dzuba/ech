@@ -193,7 +193,7 @@ def test_markdown_swapped_to_javascript_link_with_same_html_never_reaches_repo(d
     assert gh.writes() == [] and not gh.prs
 
 
-def test_heavy_markdown_is_rejected_without_parsing(db, monkeypatch):
+def test_heavy_markdown_never_reaches_repo_and_is_not_parsed(db, monkeypatch):
     """Issue 1706: тяжелое тело публикатор не разбирает ни для сверки с HTML, ни при сборке файла."""
     from echo_api.publishing import publisher
 
@@ -214,7 +214,32 @@ def test_heavy_markdown_is_rejected_without_parsing(db, monkeypatch):
     monkeypatch.setattr(mdrender, "render_markdown", lambda *a, **k: pytest.fail("начался разбор"))
     Env(db, gh).run()
     p = row(db, r.article_id)
-    assert p.status == "failed" and "too_big" in p.last_reason
+    assert p.status == "failed" and "markdown_hash_mismatch" in p.last_reason
+    assert gh.writes() == [] and not gh.prs
+
+
+def test_markdown_swapped_with_heavy_blank_tail_never_reaches_repo(db):
+    """Приемка «сломай» PR 1780: подмененный текст с тысячами пустых строк в конце тяжел только до их снятия, а в файл
+    пишется уже без них. Не сверенный текст в репозиторий не уходит."""
+    gh = FakeGitHub()
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
+    repo_access.set_format(db, cid, {**FORMAT, "generator": "custom", "body": "markdown", "dir": "blog"}, None)
+    md = "Первый абзац статьи про кухни и размеры, длиннее сорока знаков."
+    r = c.import_article(db, cid, c.ImportedArticle(
+        slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html=mdrender.render_markdown(md), body_md=md,
+        content_sha256=sha("kak-vybrat-tail"), merge_sha=MERGE), now=T0)
+    db.commit()
+    approve(db, cid, r.article_id)
+    db.execute(text("UPDATE article SET body_md = :m WHERE id = :a"),
+               {"m": "НЕСОГЛАСОВАННЫЙ ТЕКСТ" + "\n" * 3001, "a": r.article_id})
+    db.commit()
+    Env(db, gh).run()
+    p = row(db, r.article_id)
+    assert p.status == "failed" and "markdown_hash_mismatch" in p.last_reason
     assert gh.writes() == [] and not gh.prs
 
 

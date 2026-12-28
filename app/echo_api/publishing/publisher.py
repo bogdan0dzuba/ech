@@ -1332,8 +1332,10 @@ class Publisher:
         md = art.body_md or ""
         if not md:
             return "", False
-        if too_heavy(md):  # разбор занял бы публикатор (Issue 1706); канал с телом markdown откажет сам: too_big
-            return md, False
+        # Разбор занял бы публикатор (Issue 1706): не сверяем и адаптеру не отдаем. Отдать как сверенный нельзя: repo_format
+        # снимает пустые строки по краям, и тяжелый только из-за них подмененный текст ушел бы в репозиторий клиента.
+        if too_heavy(md):
+            return "", True
         dims = {i.name: (i.width, i.height) for i in images}
         stems = sorted(set(_MEDIA_STEM.findall(md)))[:5] if dims else []
         for stem in stems or [None]:

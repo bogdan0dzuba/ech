@@ -1,6 +1,7 @@
 """Исполнение одобренной заявки на удаление данных клиента (Issue #627, PR 2 плана; docs/DATA-DELETION.md, разделы
 5.1-5.4; решение 139).
 
+    python -m echo_api.client_delete list                  # одобренные заявки: id клиента, номер заявки, окно
     python -m echo_api.client_delete revoke CLIENT_REF --request НОМЕР  # одобрение было при выключенном флаге
     python -m echo_api.client_delete dry-run CLIENT_REF
     python -m echo_api.client_delete apply CLIENT_REF --request НОМЕР --backup-at ISO [--overdue]
@@ -670,6 +671,15 @@ def verify(db: Session, client_ref: str) -> dict:
     return out
 
 
+def waiting(db: Session) -> dict:
+    """Одобренные заявки, которые еще не исполнены: с этого оператор начинает, id клиента и номер ему взять негде.
+    Без имен и адресов: какой это проект, видно в админке по id."""
+    rows = db.scalars(select(DeletionRequest).where(DeletionRequest.status == "approved")
+                      .order_by(DeletionRequest.created_at, DeletionRequest.id)).all()
+    return {"requests": [{"client_ref": r.client_ref, "request_id": str(r.id), "from": _iso(window(r)[0]),
+                          "to": _iso(window(r)[1]), "revoked": not needs_retry(r)} for r in rows]}
+
+
 # ------------------------------------------------------------------ командная строка
 
 
@@ -681,6 +691,9 @@ def _print(kind: str, data: dict) -> None:
 def brief(kind: str, data: dict) -> str:
     """Строка для публичного журнала Actions (echo-ctl client-delete): номер заявки, даты и коды, без чисел строк по
     таблицам. Полный ответ остается в журнале сервера."""
+    if kind == "list":  # первые десять, самые старые: всего видно в approved
+        return " ".join(["итог: list approved=%d" % len(data["requests"])] + ["r=%s:%s:%s:%s" % (
+            r["client_ref"], r["request_id"], r["from"][:10], r["to"][:10]) for r in data["requests"][:10]])
     if kind == "revoke":
         out: dict = {k: v if isinstance(v, str) else ",".join("%s:%s" % kv for kv in v.items())
                      for k, v in data.items()}
@@ -699,6 +712,7 @@ def brief(kind: str, data: dict) -> str:
 
 # ошибка базы не говорит, успела ли фиксация: apply и revoke не обещают, что изменений нет
 AFTER_DB_ERROR = {
+    "list": "в базе ничего не изменено",
     "dry-run": "в базе ничего не изменено",
     "verify": "в базе ничего не изменено",
     "revoke": "часть доступов могла быть отозвана: повторите revoke",
@@ -709,6 +723,7 @@ AFTER_DB_ERROR = {
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m echo_api.client_delete")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list")
     for name in ("revoke", "dry-run", "apply", "verify"):
         p = sub.add_parser(name)
         p.add_argument("client_ref")
@@ -727,7 +742,9 @@ def main(argv=None) -> int:
             db.rollback()
             if args.request != found:
                 raise DeleteError("wrong_request", "номер заявки не тот, что у этого клиента")
-        if args.cmd == "revoke":
+        if args.cmd == "list":
+            _print("list", waiting(db))
+        elif args.cmd == "revoke":
             _print("revoke", revoke(db, args.client_ref))
         elif args.cmd == "dry-run":
             _print("dry-run", dry_run(db, args.client_ref))

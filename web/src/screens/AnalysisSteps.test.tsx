@@ -14,6 +14,7 @@ const stage = (over: Partial<AnalysisStage>): AnalysisStage => ({ key: "site", s
 const SERVER_REASONS = [
   "no_site", "service_held", "site_pending", "plan_queued", "plan_running", "plan_failed", "plan_interrupted", "crawl_partial", "index_reading", "index_none",
   "brief_empty", "brief_partial", "brief_review", "brief_pii", "deletion_pending", "company_draft_pending",
+  "company_draft_ready", "company_draft_gaps", "company_draft_unread",
   "wm_queries_off", "wm_not_connected", "wm_waiting", "wm_empty", "wm_error", "wm_not_loaded", "wm_not_indexed", "wordstat_manual",
   "sources_none", "sources_partial", "sources_no_numbers", "sources_waiting", "competitors_none", "competitors_candidates", "ai_probe_off",
   "topic_set_missing", "strategy_not_built", "strategy_stale",
@@ -45,6 +46,10 @@ describe("тексты этапов анализа", () => {
   it("ссылка только у шага клиента", () => {
     expect(stageLink(stage({ state: "action", reason: "no_site" }))?.to).toBe("/connect?step=site");
     expect(stageLink(stage({ key: "company", state: "action", reason: "brief_empty" }))?.to).toBe("/settings");
+    for (const reason of ["company_draft_ready", "company_draft_gaps"]) {
+      expect(stageLink(stage({ key: "company", state: "action", reason }))).toEqual({ to: "/brief", label: "Проверить" });
+    }
+    expect(stageLink(stage({ key: "company", state: "action", reason: "company_draft_unread" }))?.to).toBe("/settings");
     expect(stageLink(stage({ key: "directions", state: "action", reason: "strategy_not_built" }))?.to).toBe("/strategy");
     expect(stageLink(stage({ key: "directions", state: "waiting", reason: "topic_set_missing" }))).toBeNull();
   });

@@ -54,7 +54,10 @@ export const REASON_TEXT: Record<string, string> = {
   brief_review: "Анкета заполнена, команда Echo AI ее проверяет.",
   brief_pii: "Команда Echo AI проверяет анкету: в ней нашлись личные данные, их не передают авторам статей.",
   deletion_pending: "Работа остановлена: по проекту подана заявка на удаление данных.",
-  company_draft_pending: "Готовим черновик информации о компании по сайту.",
+  company_draft_pending: "Собираем сведения о компании с сайта, обычно это несколько минут.",
+  company_draft_ready: "Собрали сведения о компании с сайта: проверьте их и подтвердите.",
+  company_draft_gaps: "Собрали сведения о компании с сайта, но нашли не все: дополните их и подтвердите.",
+  company_draft_unread: "Сайт не открылся, поэтому сведения о компании с него не собраны: заполните их сами.",
   wm_queries_off: "Сбор запросов из Яндекс Вебмастера сейчас выключен.",
   wm_not_connected: "Подключите Яндекс Вебмастер и выберите сайт: по нему видно, что люди ищут.",
   wm_waiting: "Запросы из Яндекс Вебмастера придут с ближайшим сбором данных.",
@@ -109,6 +112,7 @@ export function stageText(s: AnalysisStage): string {
 export function stageLink(s: AnalysisStage): { to: string; label: string } | null {
   if (s.state !== "action") return null;
   if (s.reason === "no_site") return { to: "/connect?step=site", label: "Указать сайт" };
+  if (s.key === "company" && ["company_draft_ready", "company_draft_gaps"].includes(s.reason ?? "")) return { to: "/brief", label: "Проверить" };
   if (s.key === "company" || s.key === "competitors") return { to: "/settings", label: "Анкета" };
   if (s.key === "sources" || s.reason === "wm_not_connected") return { to: "/connect", label: "Подключения" };
   if (s.reason === "strategy_not_built") return { to: "/strategy", label: "Стратегия" };

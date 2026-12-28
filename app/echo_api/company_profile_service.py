@@ -24,18 +24,19 @@ import uuid
 from datetime import timedelta
 from urllib.parse import urlsplit
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
 from echo_api import company_draft as cd
-from echo_api import config, service_hold
+from echo_api import config, service_hold, work_access
 from echo_api.database import session_factory
 from echo_api.db_locks import client_first, person_first
 from echo_api.models import (
     AuditLog,
     Brief,
+    Client,
     CompanyProfileChange,
     CompanyProfileConfirm,
     CompanyProfileDraft,
@@ -137,7 +138,72 @@ def needs_run(db: Session, client_id, site: Site | None) -> bool:
         return (run.finished_at or run.started_at) < now() - RETRY_UNAVAILABLE
     if status == "skipped" and run.reason == "no_extractor":
         return extractor_ready()  # клиент, включенный до выката П1, получает изучение сайта после выката
-    return False
+    return _rules_grew(db, client_id, run)
+
+
+def _rules_grew(db: Session, client_id, run: CompanyProfileRun) -> bool:
+    """Прежние правила не нашли на сайте обязательное, а с тех пор вышли новые: один повтор на версию правил. Готовый
+    или уже подтвержденный человеком черновик ради новой версии не пересобираем (решение 1184, п. 1)."""
+    if run.status not in FINISHED_OK or run.extractor_version >= _extractor_version():
+        return False
+    draft = db.get(CompanyProfileDraft, client_id)
+    if draft is None or draft.host != run.host or draft.confirmed_at is not None:
+        return False
+    return bool(cd.required_missing(draft.data, draft.answers))
+
+
+# ---------------------------------------------------------------- черновик глазами команды и кабинета
+
+DRAFT_STATES = ("ready", "gaps", "pending", "unread", "none")
+
+
+def draft_state(db: Session, client_id) -> dict | None:
+    """Что с черновиком у клиента, чья анкета не заполнена: {"state", "missing"}. None: «О компании» выключено или сайта
+    нет. ready: обязательное собрано, осталось подтвердить; gaps: собрано не все, `missing` называет поля; pending:
+    сайт изучается или вот-вот начнет; unread: сайт не открылся, черновику взяться неоткуда; none: сайт прочитан, а
+    обязательных сведений в нем нет, или изучение не удалось. Только чтение."""
+    site = site_of(db, client_id)
+    return draft_states(db, [site]).get(client_id) if site is not None else None
+
+
+def draft_states(db: Session, sites: list[Site]) -> dict:
+    """То же для списка сайтов одним проходом: число запросов не растет с числом проектов (`sites_overview`)."""
+    hosts = {s.client_id: host_key(s.url) for s in sites if config.enabled_for(s.client_id)}
+    if not hosts:
+        return {}
+    drafts = {d.client_id: d for d in db.scalars(select(CompanyProfileDraft)
+                                                 .where(CompanyProfileDraft.client_id.in_(list(hosts))))}
+    runs = {r.client_id: r for r in db.scalars(
+        select(CompanyProfileRun).where(tuple_(CompanyProfileRun.client_id, CompanyProfileRun.host)
+                                        .in_(list(hosts.items())))
+        .distinct(CompanyProfileRun.client_id)
+        .order_by(CompanyProfileRun.client_id, CompanyProfileRun.started_at.desc(), CompanyProfileRun.id.desc()))}
+    starting = _start_themselves(db, [cid for cid in hosts if cid not in runs])
+    return {cid: _draft_view(drafts.get(cid), host, _effective_status(runs.get(cid)), cid in starting)
+            for cid, host in hosts.items()}
+
+
+def _draft_view(draft: CompanyProfileDraft | None, host: str, status: str, starting: bool) -> dict:
+    missing = list(cd.REQUIRED)
+    if draft is not None and draft.host == host:
+        missing = cd.required_missing(draft.data, draft.answers)
+        if not missing:
+            return {"state": "ready", "missing": []}
+    if status in RUNNING or starting:
+        return {"state": "pending", "missing": missing}
+    if len(missing) < len(cd.REQUIRED):
+        return {"state": "gaps", "missing": missing}
+    return {"state": "unread" if status == "unavailable" else "none", "missing": missing}
+
+
+def _start_themselves(db: Session, ids: list) -> set:
+    """Чей сайт сервер начнет изучать сам: иначе «собираем» обещало бы то, чего не будет. Те же условия, что у досылки:
+    она включена, проект не остановлен, проверка сайта ему разрешена."""
+    if not ids or not config.get_settings().site_auto_plan:
+        return set()
+    held = set(db.scalars(select(Client.id).where(Client.id.in_(ids), service_hold.hold_clause())))
+    return {cid for cid in ids if cid not in held
+            and (not work_access.enforcing() or work_access.allows(db, cid, "diagnostics"))}
 
 
 def extractor_ready() -> bool:
@@ -160,7 +226,8 @@ def begin_run(db: Session, client_id, site: Site, trigger: str, requested_by=Non
             return None
         if trigger != "refresh":
             last = _latest_run(db, client_id, host)  # то же условие, что needs_run: после неудачи свежий done не мешает
-            if last is not None and last.status in FINISHED_OK and last.started_at > now() - timedelta(days=REUSE_DAYS):
+            if (last is not None and last.status in FINISHED_OK
+                    and last.started_at > now() - timedelta(days=REUSE_DAYS) and not _rules_grew(db, client_id, last)):
                 return None
         run = CompanyProfileRun(client_id=client_id, site_id=site.id, host=host, trigger=trigger,
                                 requested_by=requested_by, status="queued", started_at=now())

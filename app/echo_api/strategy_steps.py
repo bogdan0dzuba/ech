@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
+from echo_api import company_profile_service as profile_svc
 from echo_api import generation_input as gen
 from echo_api import site_plan_service as plan_svc
 from echo_api import strategy_next
@@ -58,11 +59,36 @@ def _tariff(view: dict) -> dict:
                  "month_override", code="none")
 
 
+_REQUIRED_TEXT = {"company": "чем занимается компания", "services": "услуги", "regions": "регионы"}
+
+
+def _draft(db: Session, cid) -> dict | None:
+    """Анкета пуста, но сведения уже собраны с сайта (или собираются): человеку остается проверить, а не писать."""
+    draft = profile_svc.draft_state(db, cid)
+    if draft is None or draft["state"] == "none":
+        return None
+    if draft["state"] == "ready":
+        return _step("brief", False, "client", "Сведения о компании собраны с сайта: проверьте их и нажмите "
+                     "«Подтвердить изменения» в «О компании».", code="draft_ready")
+    if draft["state"] == "gaps":
+        return _step("brief", False, "client", "Сведения о компании собраны с сайта, но на нем не нашлось: %s. "
+                     "Дополните и подтвердите в «О компании»." % ", ".join(_REQUIRED_TEXT[f] for f in draft["missing"]),
+                     code="draft_gaps")
+    if draft["state"] == "pending":
+        return _step("brief", False, "system", "Собираем сведения о компании с сайта, обычно это несколько минут.",
+                     code="draft_pending")
+    return _step("brief", False, "client", "Сайт не открылся, поэтому сведения о компании с него не собраны. "
+                 "Заполните их в «О компании» или проверьте, что сайт открывается.", code="draft_unread")
+
+
 def _brief(db: Session, cid) -> dict:
     state = brief_mod.public_state(db, cid)
     if state["deletion_pending"]:
         return _step("brief", False, "admin", "По клиенту есть заявка на удаление данных: работа остановлена.",
                      code="deletion")
+    draft = _draft(db, cid) if state["missing"] else None
+    if draft is not None:
+        return draft
     if len(state["missing"]) == len(brief_mod.REQUIRED):
         return _step("brief", False, "client", "Клиент еще не заполнил анкету о компании.", code="none")
     if state["missing"]:

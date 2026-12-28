@@ -190,3 +190,31 @@ def activity(name: str, today: date, window: int, zone, until: float | None = No
         quiet = said == "ok" and whole_ and not any(d > since for d in everyone)
     return {"status": "ok", "name": name, "d30": fresh, "whole": whole, "quiet": quiet,
             "last": days[-1].isoformat() if days else None, "members": members if type(members) is int else None}
+
+
+def post_numbers(number: int, ids: list[int], transport=None):
+    """Отклик на записи нашего сообщества: {номер записи: {"views", "reactions", "comments", "reposts"}, "not_found"},
+    а если стену не прочитать, код: no_key, closed, no_data. Берутся последние PAGE записей от имени сообщества."""
+    try:
+        key = _saved_key()
+    except crypto.CryptoError:
+        key = None
+    if key is None:
+        return "no_key"
+    ask = {"owner_id": "-%d" % number, "count": str(PAGE), "filter": "owner"}
+    wall, code = _call(key, "wall.get", ask, transport)
+    if code is not None:
+        return "no_key" if code in BAD_KEY else "closed" if code in CLOSED else "no_data"
+    items = wall.get("items") if isinstance(wall, dict) else None
+    if not isinstance(items, list):
+        return "no_data"
+    seen = {x.get("id"): x for x in items if isinstance(x, dict)}
+
+    def count(post: dict, field: str) -> int | None:
+        value = post.get(field)
+        value = value.get("count") if isinstance(value, dict) else None
+        return value if type(value) is int and value >= 0 else None
+
+    return {n: {name: count(seen[n], field) for name, field in
+                (("views", "views"), ("reactions", "likes"), ("comments", "comments"), ("reposts", "reposts"))}
+            if n in seen else "not_found" for n in ids}

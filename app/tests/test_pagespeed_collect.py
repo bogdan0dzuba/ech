@@ -550,7 +550,7 @@ def test_slow_speed_does_not_hold_the_numbers(monkeypatch):
 
     monkeypatch.setattr(token_health, "_collect_speed", speed)
     for name in ("_collect_google_numbers", "_collect_yandex", "_collect_days", "_collect_contribution",
-                 "_collect_fresh", "_collect_reading"):
+                 "_collect_fresh", "_collect_reading", "_collect_posts"):
         monkeypatch.setattr(token_health, name, lambda *args, name=name: order.append(name) or False)
     monkeypatch.setattr(token_health, "_collect_pages", lambda *args: others.set())
     assert token_health._collect_numbers(None, 0.0, Counter()) is True

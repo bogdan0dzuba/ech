@@ -18,7 +18,7 @@ function errorText(e: unknown): string {
   return notifyBotErrorText(e);
 }
 
-/** Сервисный ключ ВКонтакте: по нему отчет для продаж видит, сколько записей у компании. Обратно сервер ключ не отдает. */
+/** Сервисный ключ ВКонтакте: по нему отчет для продаж видит, сколько записей у компании, а кабинет отклик на посты клиентов. Обратно сервер ключ не отдает. */
 export default function VkKey({ canEdit }: { canEdit: boolean }) {
   const api = useApi();
   const alive = useAlive();
@@ -69,7 +69,7 @@ export default function VkKey({ canEdit }: { canEdit: boolean }) {
         <Badge tone={state.configured ? "ok" : undefined}>{state.configured ? "Подключен" : "Не подключен"}</Badge>
       </div>
       <p className="small muted" style={{ margin: 0 }}>
-        Нужен аудиту для продаж: с ним в отчете видно, сколько записей вышло в сообществе клиента за месяц. Только чтение. В готовых отчетах нажмите «Проверить заново».
+        Нужен аудиту для продаж: с ним в отчете видно, сколько записей вышло в сообществе клиента за месяц. Только чтение. В готовых отчетах нажмите «Проверить заново». Еще с ним кабинет собирает просмотры и отклик на посты клиентов.
       </p>
       {state.configured && <p className="small" style={{ margin: 0 }}><span className="mono">{state.key_hint}</span>, сохранен {fmtDateTime(state.updated_at)}</p>}
       {canEdit && reauth && <TotpReauth text={REAUTH_TEXT} onDone={() => { setReauth(false); setError(null); }} />}

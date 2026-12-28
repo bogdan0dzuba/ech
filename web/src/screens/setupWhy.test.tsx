@@ -32,7 +32,7 @@ function show(screen_: "health" | "analytics", me: Me, setup: SiteSetup | null |
     getSiteSetup: vi.fn(() => (setup instanceof Error ? Promise.reject(setup) : Promise.resolve(setup))),
     getSiteHealth: vi.fn().mockResolvedValue({ generated_at: "2026-12-16T10:00:00Z", site: URL, sources }),
     getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(demo, s, p, o)), getFreshNumbers: vi.fn(async () => demoFresh(demo)),
-    getMetricHistory: vi.fn(never), getInsights: vi.fn(never), getTrafficSources: vi.fn(never), getArticlesContribution: vi.fn(never), getChartMarkers: vi.fn(never), listPublished: vi.fn(never), getPageWatch: vi.fn(never), getPageEdit: vi.fn(never), getPageMerge: vi.fn(never), getSitePages: vi.fn(never), listPublishedResults: vi.fn(never), ...over,
+    getMetricHistory: vi.fn(never), getInsights: vi.fn(never), getTrafficSources: vi.fn(never), getArticlesContribution: vi.fn(never), getChartMarkers: vi.fn(never), listPublished: vi.fn(never), getPostResults: vi.fn(never), getPageWatch: vi.fn(never), getPageEdit: vi.fn(never), getPageMerge: vi.fn(never), getSitePages: vi.fn(never), listPublishedResults: vi.fn(never), ...over,
   };
   const Ready = () => (useSession().state.status === "ready" ? screen_ === "health" ? <SiteHealthScreen /> : <Analytics /> : null);
   render(<MemoryRouter initialEntries={[path]}><ApiProvider api={api as unknown as Api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);

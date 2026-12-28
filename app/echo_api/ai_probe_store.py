@@ -156,15 +156,16 @@ def last_error(db: Session, run: AiProbeRun) -> str:
                      .order_by(AiProbeAnswer.asked_at.desc()).limit(1)) or "error"
 
 
-def silent_systems(db: Session, mode: str, since: datetime) -> set:
-    """Пары (система, вид), у которых после `since` закрыт замер с вопросами, но без единого ответа."""
-    def answer(*where):
-        return select(AiProbeAnswer.run_id).where(AiProbeAnswer.run_id == AiProbeRun.id, *where).exists()
-
-    rows = db.execute(select(AiProbeRun.system, AiProbeRun.kind).where(
-        AiProbeRun.mode == mode, AiProbeRun.status == "failed", AiProbeRun.finished_at > since,
-        answer(AiProbeAnswer.status == "no_answer"), ~answer(AiProbeAnswer.status.in_(("ok", "partial")))).distinct())
-    return {(system, kind) for system, kind in rows}
+def silent_systems(db: Session, mode: str, since: datetime, late: int) -> set:
+    """Пары (система, вид), у которых после `since` закрыт замер, где нейросеть молчала: ни одного ответа или `late`
+    последних вопросов подряд без ответа."""
+    out = set()
+    for run in db.scalars(select(AiProbeRun).where(AiProbeRun.mode == mode, AiProbeRun.finished_at > since)):
+        last = db.scalars(select(AiProbeAnswer.status).where(AiProbeAnswer.run_id == run.id)
+                          .order_by(AiProbeAnswer.asked_at.desc()).limit(late)).all()
+        if last and set(last) == {"no_answer"} and (len(last) == late or not has_answers(db, run)):
+            out.add((run.system, run.kind))
+    return out
 
 
 def fail_planned_run(db: Session, run: AiProbeRun) -> None:

@@ -2,14 +2,17 @@ import { ApiRequestError } from "./api/types";
 import { GOOGLE_MERGE_HINT } from "./google";
 import { CONNECT_SUPERSEDED, CONNECTION_CHANGED } from "./expectedSite";
 
-// Коды ошибок входа (?auth_error=<код>): denied, oauth_failed, signup_closed, disabled (docs/CABINET.md, раздел 4). Незнакомый код показываем как есть, без догадок.
+// Коды ошибок входа (?auth_error=<код>): denied, oauth_failed, signup_closed, disabled, offer_required (docs/CABINET.md, раздел 4). Незнакомый код показываем как есть, без догадок.
+export const OFFER_REQUIRED = "Вы входите впервые. Поставьте отметку, что принимаете оферту, и войдите снова.";
+
 const AUTH_ERRORS: Record<string, string> = {
   bad_name: "Проверьте имя в профиле Яндекса. Удалите невидимые символы и попробуйте войти снова.",
   denied: "Вы не дали доступ в Яндексе. Без него войти нельзя: нажмите кнопку еще раз и подтвердите доступ.",
   oauth_failed: "Вход через Яндекс сейчас не сработал. Попробуйте еще раз чуть позже.",
   disabled: "Этот аккаунт отключен. Напишите нам, если это ошибка.",
   access_denied: "Вы не дали доступ в Яндексе. Без него войти нельзя: нажмите кнопку еще раз и подтвердите доступ.",
-  consent_required: "Нужно согласие на обработку персональных данных и оферту.",
+  consent_required: "Нужно согласие на обработку персональных данных.",
+  offer_required: OFFER_REQUIRED,
   signup_closed: "Регистрация сейчас закрыта. Если вам обещали доступ, напишите нам.",
   state_invalid: "Вход не завершился: ссылка устарела. Нажмите кнопку еще раз.",
   state_expired: "Вход не завершился: ссылка устарела. Нажмите кнопку еще раз.",
@@ -418,7 +421,7 @@ function plural(n: number, one: string, few: string, many: string): string {
 
 /**
  * Ошибки входа и привязки по почте (docs: контракт /auth/email/* и /api/account/*). Коды сервера: bad_email, bad_code (с attempts_left),
- * code_expired, rate_limited (с retry_after), email_login_disabled, signup_closed, disabled, use_yandex, reauth_required, same_email,
+ * code_expired, offer_required, rate_limited (с retry_after), email_login_disabled, signup_closed, disabled, use_yandex, reauth_required, same_email,
  * merge_needs_support, already_linked.
  */
 export function emailErrorText(e: unknown, opts: { googleHint?: boolean } = {}): string {
@@ -428,6 +431,8 @@ export function emailErrorText(e: unknown, opts: { googleHint?: boolean } = {}):
         return "Проверьте адрес почты: он должен быть вида name@example.ru.";
       case "consent_required":
         return "Нужно согласие на обработку персональных данных.";
+      case "offer_required":
+        return OFFER_REQUIRED;
       case "bad_code": {
         const n = e.data.attempts_left;
         if (n === undefined) return "Код не подошел. Проверьте цифры в письме.";

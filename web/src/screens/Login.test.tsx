@@ -50,7 +50,7 @@ async function setup(path = "/login", over: Record<string, unknown> = {}) {
 
 async function toCodeStep(user: ReturnType<typeof userEvent.setup> = userEvent.setup()) {
   await screen.findByRole("button", { name: "Получить код" });
-  await user.click(screen.getByRole("checkbox"));
+  await user.click(screen.getByRole("checkbox", { name: /Согласен/ }));
   await user.type(screen.getByLabelText("Почта"), "ivan@example.ru");
   await user.click(screen.getByRole("button", { name: "Получить код" }));
   await screen.findByLabelText("Код из письма");
@@ -89,6 +89,34 @@ describe("экран входа", () => {
     await user.type(screen.getByLabelText("Код из письма"), "123456");
     await user.click(screen.getByRole("button", { name: "Войти" }));
     await slowCheck(user, wait);
+  });
+
+  it("новый клиент без отметки об оферте: код остается, после отметки вход идет", async () => {
+    const verifyEmailLogin = vi.fn().mockRejectedValueOnce(new ApiRequestError("offer_required", 400)).mockResolvedValue({ created: false, password_offer: false });
+    await setup("/login", { verifyEmailLogin });
+    const user = userEvent.setup();
+    await toCodeStep(user);
+    const offer = screen.getByRole("checkbox", { name: /принимаю условия оферты/ });
+    expect(screen.getByRole("link", { name: "оферты" }).getAttribute("href")).toBe("https://echo-ai.tech/oferta/");
+    await user.type(screen.getByLabelText("Код из письма"), "123456");
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+    expect(await screen.findByText(/Вы входите впервые/)).toBeTruthy();
+    expect(offer.getAttribute("aria-invalid")).toBe("true");
+    expect((screen.getByLabelText("Код из письма") as HTMLInputElement).value).toBe("123456");
+    await user.click(offer);
+    expect(offer.getAttribute("aria-invalid")).toBe("false");
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+    expect(verifyEmailLogin.mock.calls).toEqual([["123456", false], ["123456", true]]);
+  });
+
+  it("возврат с Яндекса без отметки: сказано, что делать, отметка уходит при новом входе", async () => {
+    await setup("/login?auth_error=offer_required");
+    expect(screen.getByText(/Вы входите впервые/)).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox", { name: /Согласен/ }));
+    await user.click(screen.getByRole("checkbox", { name: /принимаю условия оферты/ }));
+    await user.click(screen.getByRole("button", { name: /Войти через Яндекс ID/ }));
+    expect(api.startLogin).toHaveBeenCalledWith(true);
   });
 
   it("то же после шага «Задать пароль» нового аккаунта", async () => {
@@ -136,7 +164,7 @@ describe("экран входа", () => {
 
   it("с согласием просит адрес у сервера и переходит в Яндекс", async () => {
     await setup();
-    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Согласен/ }));
     await userEvent.click(screen.getByRole("button", { name: "Войти через Яндекс ID" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://oauth.yandex.ru/authorize?x=1"));
   });
@@ -190,7 +218,7 @@ describe("экран входа", () => {
   it("плохой адрес отсекается до запроса", async () => {
     await setup();
     await screen.findByRole("button", { name: "Получить код" });
-    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Согласен/ }));
     await userEvent.type(screen.getByLabelText("Почта"), "не-почта");
     await userEvent.click(screen.getByRole("button", { name: "Получить код" }));
     expect(api.startEmailLogin).not.toHaveBeenCalled();
@@ -263,7 +291,7 @@ describe("экран входа", () => {
   it("rate_limited при запросе кода: текст с временем и отсчетом", async () => {
     await setup("/login", { startEmailLogin: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429, { retry_after: 45 })) });
     await screen.findByRole("button", { name: "Получить код" });
-    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Согласен/ }));
     await userEvent.type(screen.getByLabelText("Почта"), "ivan@example.ru");
     await userEvent.click(screen.getByRole("button", { name: "Получить код" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("через 45 секунд"));
@@ -289,7 +317,7 @@ describe("экран входа", () => {
     await userEvent.type(screen.getByLabelText("Код из письма"), "123456");
     await userEvent.click(screen.getByRole("button", { name: "Войти" }));
     expect(await screen.findByText("главная")).toBeTruthy();
-    expect(api.verifyEmailLogin).toHaveBeenCalledWith("123456");
+    expect(api.verifyEmailLogin).toHaveBeenCalledWith("123456", false);
     expect(api.me.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });

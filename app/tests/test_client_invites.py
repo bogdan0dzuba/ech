@@ -97,7 +97,7 @@ def email_login(box, email):
         code = box.code(email)
     except AssertionError:
         return c, None
-    r = c.post("/auth/email/verify", json={"code": code}, headers=H)
+    r = c.post("/auth/email/verify", json={"code": code, "offer": True}, headers=H)
     return c, r
 
 
@@ -558,7 +558,7 @@ def test_void_between_code_and_login_prevents_signup_and_resend(boss, box, db, m
     code = box.code(email)
     response = boss.post(f"/api/admin/finance/payments/{payment}/void", headers=H, json={"reason": "Ошибка"})
     assert response.status_code == 200, response.text
-    login = customer.post("/auth/email/verify", json={"code": code}, headers=H)
+    login = customer.post("/auth/email/verify", json={"code": code, "offer": True}, headers=H)
     assert (login.status_code, login.json()) == (403, {"error": "signup_closed"})
     assert not db.scalar(select(AppUser.id).where(AppUser.email == email))
     db.execute(text("UPDATE access_grant SET mail_sent_at = now() - interval '20 minutes'"))

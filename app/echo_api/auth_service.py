@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access, alerts, client_seat, mfa
 from echo_api import yandex_oauth as y
-from echo_api.config import CONSENT_KINDS, Settings
+from echo_api.config import OFFER_CONSENT_VERSION, Settings
 from echo_api.database import Base, session_factory
 from echo_api.db_locks import person_first
 from echo_api.finance.finance_db import client_has_finance_records
@@ -132,8 +132,10 @@ def _new_slug(db: Session) -> str:
             return slug
 
 
-def _record_consents(db: Session, user: AppUser, version: str):
-    for kind in CONSENT_KINDS:
+def _record_consents(db: Session, user: AppUser, version: str, offer: bool = False):
+    """Согласие на обработку данных при каждом входе; принятие оферты, только если человек поставил свою отметку."""
+    rows = [("pd", version)] + ([("offer", OFFER_CONSENT_VERSION)] if offer else [])
+    for kind, version in rows:
         exists = db.scalar(
             select(Consent.id).where(
                 Consent.user_id == user.id, Consent.kind == kind, Consent.version == version
@@ -156,6 +158,22 @@ def _first_project(db: Session, user: AppUser, target: Client | None, name: str)
         db.add(Membership(user_id=user.id, client_id=client.id, role="owner"))
 
 
+def _need_offer(db: Session, user: AppUser | None, created: bool, offer: bool):
+    """Новый клиент без отметки об оферте аккаунт не получает. Кто уже входил, заново ее не принимает, сотруднику она не
+    нужна (роль к этому времени уже выдана). Вызывать до фиксации входа."""
+    if created and user is not None and user.platform_role == "client" and not offer:
+        db.rollback()
+        raise AuthError("offer_required")
+
+
+def email_needs_offer(db: Session, settings: Settings, email: str) -> bool:
+    """Первый вход этим адресом откроет аккаунт клиента: спросить оферту, пока верный код еще не погашен."""
+    if db.scalar(select(AppUser.id).where(AppUser.email == email)) is not None:
+        return False
+    keys = {access.identity_lenient(email)} - {None}
+    return access.registration_target(db, settings, keys)[0] and not access.active_invites(db, keys)
+
+
 def _finish_login(db, user, created, target):
     """Исключение для сотрудника действительно, только если роль фактически выдана до фиксации входа."""
     from echo_api.work_access import enforcing
@@ -171,7 +189,7 @@ def _finish_login(db, user, created, target):
     return invited
 
 
-def sign_in(db: Session, info, settings: Settings) -> AppUser:
+def sign_in(db: Session, info, settings: Settings, offer: bool = False) -> AppUser:
     """Найти или создать человека по yandex_uid. info: YandexUser. Согласие уже получено на шаге /start."""
     if len(info.login or "") > 128:  # колонка yandex_login; у Яндекса логины до 30 символов, длиннее = сбой ответа
         raise AuthError("oauth_failed")
@@ -196,7 +214,8 @@ def sign_in(db: Session, info, settings: Settings) -> AppUser:
         if _is_owner(settings, info.login):
             _ensure_super_admin(db, user, settings.owner_login_source)
         invited = _finish_login(db, user, created, target if created else None)
-        _record_consents(db, user, settings.consent_version)
+        _need_offer(db, user, created, offer)
+        _record_consents(db, user, settings.consent_version, offer)
         try:
             db.commit()
             if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
@@ -213,7 +232,7 @@ def _name_from_email(email: str) -> str:
     return email.split("@", 1)[0][:200] or "Клиент"
 
 
-def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
+def sign_in_email(db: Session, email: str, settings: Settings, offer: bool = False) -> AppUser:
     """Вход по подтвержденному кодом адресу (решение 50). Человек ищется только по почте: совпадение с Яндекс-аккаунтом
     не угадывается (адрес из Яндекс ID, если он есть, только для связи, решение 949), объединить аккаунты можно
     привязкой в настройках.
@@ -240,7 +259,8 @@ def sign_in_email(db: Session, email: str, settings: Settings) -> AppUser:
             created = False
         user.last_login_at = now()
         invited = _finish_login(db, user, created, target if created else None)
-        _record_consents(db, user, settings.consent_version)
+        _need_offer(db, user, created, offer)
+        _record_consents(db, user, settings.consent_version, offer)
         try:
             db.commit()
             if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)

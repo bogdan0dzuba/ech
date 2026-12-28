@@ -328,7 +328,7 @@ def test_place_lost_before_login_leaves_no_account(olga, box, listed, db):  # no
     assert c.post("/auth/email/start", json={"email": MAIL, "consent": True}, headers=H).status_code == 200
     db.get(Client, olga.cid).internal = True
     db.commit()
-    r = c.post("/auth/email/verify", json={"code": box.code(MAIL)}, headers=H)
+    r = c.post("/auth/email/verify", json={"code": box.code(MAIL), "offer": True}, headers=H)
     assert r.status_code >= 400
     assert person(db) is None and seats(db) == set()
 

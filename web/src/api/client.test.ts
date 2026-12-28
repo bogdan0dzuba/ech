@@ -157,11 +157,11 @@ describe("боевой клиент API", () => {
 
   it("вход: POST с согласием, переходим только на https-адрес Яндекса", async () => {
     const f = vi.fn().mockResolvedValue(json({ url: "https://oauth.yandex.ru/authorize?x=1" }));
-    expect(await createHttpApi("https://api.test", f as unknown as typeof fetch).startLogin()).toBe("https://oauth.yandex.ru/authorize?x=1");
+    expect(await createHttpApi("https://api.test", f as unknown as typeof fetch).startLogin(true)).toBe("https://oauth.yandex.ru/authorize?x=1");
     const [url, init] = f.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://api.test/auth/yandex/start");
     expect(init.method).toBe("POST");
-    expect(JSON.parse(init.body as string)).toEqual({ consent: true });
+    expect(JSON.parse(init.body as string)).toEqual({ consent: true, offer: true });
   });
 
   it("подключение Google: без флага тела нет, с флагом тело {ga4: true} (сервер просит оба права при любом теле, решение владельца 19.12.2026)", async () => {
@@ -180,7 +180,7 @@ describe("боевой клиент API", () => {
 
   it.each(["https://evil.example/yandex.ru", "http://oauth.yandex.ru/a", "javascript:alert(1)", "https://notyandex.ru/a"])("чужой адрес входа %s не открываем", async (u) => {
     const f = vi.fn().mockResolvedValue(json({ url: u }));
-    await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startLogin()).rejects.toMatchObject({ code: "bad_login_url" });
+    await expect(createHttpApi("https://api.test", f as unknown as typeof fetch).startLogin(true)).rejects.toMatchObject({ code: "bad_login_url" });
   });
 
   it("401 на любом запросе кроме проверки входа сообщает «сессия закончилась»", async () => {
@@ -265,9 +265,9 @@ describe("вход по почте: запросы", () => {
     expect(init.credentials).toBe("include");
     expect(JSON.parse(init.body)).toEqual({ email: "a@b.ru", password: "пароль из слов 1", consent: true });
     const v = createHttpApi("https://api.test", mk(json({ ok: true, created: true, password_offer: true })) as unknown as typeof fetch);
-    expect(await v.verifyEmailLogin("123456")).toEqual({ created: true, password_offer: true });
+    expect(await v.verifyEmailLogin("123456", true)).toEqual({ created: true, password_offer: true });
     const old = createHttpApi("https://api.test", mk(json({ ok: true })) as unknown as typeof fetch);
-    expect(await old.verifyEmailLogin("123456")).toEqual({ created: false, password_offer: false });
+    expect(await old.verifyEmailLogin("123456", false)).toEqual({ created: false, password_offer: false });
   });
   it("способы входа и сеансы: разбор ответа, пароль только при текущем, без лишних полей", async () => {
     const lm = createHttpApi("https://api.test", mk(json({
@@ -301,7 +301,7 @@ describe("вход по почте: запросы", () => {
   });
   it("bad_code несет attempts_left, rate_limited несет retry_after", async () => {
     const a = createHttpApi("https://api.test", mk(json({ error: "bad_code", attempts_left: 2 }, 400)) as unknown as typeof fetch);
-    await expect(a.verifyEmailLogin("111111")).rejects.toMatchObject({ code: "bad_code", status: 400, data: { attempts_left: 2 } });
+    await expect(a.verifyEmailLogin("111111", false)).rejects.toMatchObject({ code: "bad_code", status: 400, data: { attempts_left: 2 } });
     const b = createHttpApi("https://api.test", mk(json({ error: "rate_limited", retry_after: 30 }, 429)) as unknown as typeof fetch);
     await expect(b.startEmailLogin("a@b.ru")).rejects.toMatchObject({ code: "rate_limited", data: { retry_after: 30 } });
   });

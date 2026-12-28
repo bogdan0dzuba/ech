@@ -176,7 +176,7 @@ describe("экран входа и несколько аккаунтов", () =>
     await screen.findByRole("heading", { name: "Добавить аккаунт" });
     expect(screen.queryByRole("heading", { name: "Продолжить как" })).toBeNull();
     await screen.findByRole("button", { name: "Получить код" });
-    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByRole("checkbox", { name: /Согласен/ }));
     await user.type(screen.getByLabelText("Почта"), "second@mail.ru");
     await user.click(screen.getByRole("button", { name: "Получить код" }));
     await user.type(await screen.findByLabelText("Код из письма"), "123456");

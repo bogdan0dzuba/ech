@@ -4155,8 +4155,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
 
   return {
     forScreen: (view) => createHttpApi(origin, fetchFn, view),
-    startLogin: async () => {
-      const r = await must<{ url?: unknown }>("POST", "/auth/yandex/start", { consent: true });
+    startLogin: async (offer: boolean) => {
+      const r = await must<{ url?: unknown }>("POST", "/auth/yandex/start", { consent: true, offer });
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },
@@ -4171,8 +4171,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       }
     },
     startEmailLogin: async (email: string) => normalizeCodeSent(await must<unknown>("POST", "/auth/email/start", { email, consent: true })),
-    verifyEmailLogin: async (code: string): Promise<EmailLoginResult> => {
-      const r = await must<{ created?: unknown; password_offer?: unknown } | null>("POST", "/auth/email/verify", { code });
+    verifyEmailLogin: async (code: string, offer: boolean): Promise<EmailLoginResult> => {
+      const r = await must<{ created?: unknown; password_offer?: unknown } | null>("POST", "/auth/email/verify", { code, offer });
       return { created: r?.created === true, password_offer: r?.password_offer === true };
     },
     loginPassword: async (email: string, password: string) => {

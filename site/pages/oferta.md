@@ -3,7 +3,7 @@ title: "Публичная оферта на услуги Echo AI: услови�
 description: "Условия услуг Echo AI: статьи и площадки, срок подключения, оплата без автопродления, личный кабинет, недельные отчеты и права на материалы."
 heading: "Публичная оферта на услуги Echo AI"
 short: "Публичная оферта"
-updated: 2026-12-24
+updated: 2026-12-28
 updated_label: "Редакция от"
 footer: yes
 ---
@@ -15,7 +15,9 @@ footer: yes
 
 1.3. Стороны могут письменно согласовать индивидуальные условия. Если они расходятся с офертой, применяются индивидуальные условия.
 
-1.4. К договору применяется редакция оферты, опубликованная на день оплаты. Более поздние изменения на оплаченный срок не распространяются.
+1.4. При первом входе в личный кабинет Заказчик или его представитель отмечает, что принимает условия оферты. Платные услуги начинаются только после оплаты счета.
+
+1.5. К договору применяется редакция оферты, опубликованная на день оплаты. Более поздние изменения на оплаченный срок не распространяются.
 
 ## 2. Статьи и площадки
 
@@ -28,6 +30,12 @@ footer: yes
 2.4. Месяц услуг считается от даты их начала. Если за месяц вышло меньше статей, чем указано в счете, в том числе из-за отклонения или ожидания согласования, остаток переносится на следующий месяц. Остаток на конец срока услуг Исполнитель публикует после этого срока без доплаты.
 
 2.5. Площадки и число статей после оплаты меняются только по письменному согласию обеих сторон, в том числе в переписке.
+
+2.6. Каналы и сообщества в соцсетях принадлежат Заказчику. Он создает их сам, Исполнитель помогает инструкцией. Если по просьбе Заказчика канал или сообщество создал Исполнитель, он передает Заказчику права владельца до завершения подключения.
+
+2.7. Анонсы сообщают о новых статьях. Рекламу в соцсетях Исполнитель не размещает и не заказывает.
+
+2.8. В услуги не входят публикации в Threads и подключение Google Analytics. Threads принадлежит компании Meta, которая признана в России экстремистской организацией.
 
 ## 3. Подключение
 
@@ -97,6 +105,10 @@ footer: yes
 
 7.3. Заказчик отвечает за достоверность переданных сведений и за свое право их использовать. Сведения для статей обрабатывают сервисы нейросетей, поэтому Заказчик не включает в них персональные данные и коммерческую тайну.
 
+7.4. Заказчик отвечает за то, что сам публикует на своем сайте и в своих соцсетях.
+
+7.5. Если Исполнитель заплатил штраф или возместил ущерб из-за того, что Заказчик передал недостоверные сведения или не имел права их использовать, Заказчик возмещает эти суммы по подтверждающим документам. За собственные нарушения Исполнитель отвечает сам.
+
 ## 8. Прочие условия и реквизиты
 
 8.1. Письменными считаются сообщения по электронной почте, в личном кабинете и в мессенджере, в котором стороны ведут переписку.
@@ -116,9 +128,10 @@ This summary was added on 23 December 2026 for reference and does not change the
 - **Who we are.** Echo AI is a search promotion service for businesses. It is operated by individual entrepreneur Bogdan Dziuba (Дзюба Богдан Александрович), Russia, INN 780457701365, OGRNIP 325784700177463.
 - **Agreement.** The website, number of articles, term and price are stated in the invoice. Paying the invoice means accepting these terms. The service term starts on the day the first article is published on the customer's website, unless the invoice states another date. There is no automatic renewal.
 - **Service.** We plan topics, prepare articles with the help of AI, check them, publish them on the customer's website and show results in the dashboard. The customer can return or reject an article before it is published. Articles on medicine, law, finance and safety are published only after the customer approves them.
+- **Social media.** Channels and communities belong to the customer. We do not place or order advertising there. Publishing in Threads and connecting Google Analytics are not part of the service.
 - **Connected accounts.** The customer connects accounts such as Google Search Console and can revoke access at any time. We use the access only to provide the service. How we handle Google data is described in the [Privacy Policy](/politika-konfidencialnosti/#google-user-data).
 - **Employee access.** Echo AI employees may open the customer's dashboard to set it up and help.
-- **Customer's responsibility.** Information for articles is processed by AI services. The customer is responsible for the accuracy of the information provided and for the right to use it, and does not include personal data or trade secrets in the information for articles.
+- **Customer's responsibility.** Information for articles is processed by AI services. The customer is responsible for the accuracy of the information provided and for the right to use it, and does not include personal data or trade secrets in the information for articles. If we pay a fine or damages because that information was inaccurate or the customer had no right to use it, the customer reimburses the documented amount. We are responsible for our own violations.
 - **No guarantee of results.** Reports show actual data. We do not guarantee search positions, traffic, number of leads or mentions in AI answers.
 - **Cancellation.** The customer can cancel at any time. We refund the payment less the cost of published articles and other expenses actually incurred, within 10 business days after written notice.
 - **Acceptance.** We send an acceptance certificate within 5 business days after the service term ends. If the customer sends no written objections within 5 business days, the services are considered accepted.

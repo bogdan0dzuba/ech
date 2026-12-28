@@ -76,7 +76,7 @@ export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify,
       await onVerify(code);
     } catch (err) {
       setError(emailErrorText(err, { googleHint }));
-      setCode("");
+      if (!(err instanceof ApiRequestError && err.code === "offer_required")) setCode(""); // верный код еще действует
     } finally {
       setBusy(false);
     }

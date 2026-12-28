@@ -4,7 +4,9 @@ import os
 import re
 from dataclasses import dataclass
 
-CONSENT_KINDS = ("pd", "offer")
+# версия отметки об оферте в окне входа (web/src/screens/Login.tsx): меняется вместе с ее словами. Редакцию самой оферты
+# определяет время отметки (consent.accepted_at) и история site/pages/oferta.md
+OFFER_CONSENT_VERSION = "2026-12-28"
 
 # Решение 53 (уточняет 48): владелец записан в репозитории хэшем SHA-256 своего нормализованного Яндекс-логина
 # (сам логин в репозиторий не кладем: AGENTS.md, персональные данные). Хэш действует, только если на сервере не задана

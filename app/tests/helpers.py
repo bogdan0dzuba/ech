@@ -36,8 +36,8 @@ class FakeGateway:
         return self.info
 
 
-def begin(web):
-    r = web.post("/auth/yandex/start", json={"consent": True}, headers={"Origin": ORIGIN})
+def begin(web, offer=True):
+    r = web.post("/auth/yandex/start", json={"consent": True, "offer": offer}, headers={"Origin": ORIGIN})
     assert r.status_code == 200, r.text
     return r.json()["url"]
 
@@ -46,8 +46,8 @@ def state_of(location):
     return parse_qs(urlparse(location).query)["state"][0]
 
 
-def sign_in(web, code="code-1"):
-    state = state_of(begin(web))
+def sign_in(web, code="code-1", offer=True):
+    state = state_of(begin(web, offer))
     return web.get("/auth/yandex/callback", params={"code": code, "state": state})
 
 

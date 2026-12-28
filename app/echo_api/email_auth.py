@@ -239,13 +239,15 @@ def start(db: Session, purpose: str, email: str, ip: str | None, consent_version
     return Started(flow, code)
 
 
-def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trust: str | None = None) -> EmailChallenge:
+def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trust: str | None = None,
+           hold=None) -> EmailChallenge:
     """Проверить код. Возвращает погашенную строку (used_at задан и записан) или бросает CodeError либо RateLimited
     (потолок неверных попыток на адрес за сутки; браузер с cookie доверия этого адреса в него не упирается).
 
     Попытка списывается до сравнения одним условным UPDATE: параллельные запросы не получают лишних попыток.
     Гашение тоже условное: один код дает один вход, даже если два запроса с верным кодом пришли одновременно.
     Потолок неверных попыток считается под блокировкой адреса до списания попытки.
+    hold(адрес) истинно: код верный, но человеку надо сначала ответить (offer_required). Код не гасим, попытка списана.
     """
     if not flow:
         raise CodeError("code_expired")
@@ -288,6 +290,9 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
     if not ok:
         left = MAX_ATTEMPTS - attempts
         raise CodeError("bad_code" if left > 0 else "code_expired", left)
+    if hold is not None and hold(row.email):
+        db.rollback()
+        raise CodeError("offer_required")
     used = db.execute(
         update(EmailChallenge)
         .where(EmailChallenge.id == row.id, EmailChallenge.used_at.is_(None))

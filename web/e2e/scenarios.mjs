@@ -85,7 +85,7 @@ export const scenarios = {
     await shot("1-login");
     await page.getByRole("button", { name: "Войти через Яндекс ID" }).click();
     check(await page.getByText("Без согласия войти нельзя.").isVisible(), "без согласия вход не идет");
-    await page.getByRole("checkbox").check();
+    await page.getByRole("checkbox", { name: /Согласен/ }).check();
     await page.getByRole("button", { name: "Войти через Яндекс ID" }).click();
     await homeHeading(page).waitFor();
     await noOverflow("обзор");
@@ -203,7 +203,7 @@ export const scenarios = {
     await page.getByLabel("Почта").fill("ivan@example.ru");
     await page.getByRole("button", { name: "Получить код" }).click();
     check(await page.getByText("Без согласия войти нельзя.").isVisible(), "без согласия код не запрашивается");
-    await page.getByRole("checkbox").check();
+    await page.getByRole("checkbox", { name: /Согласен/ }).check();
     await page.getByRole("button", { name: "Получить код" }).click();
     await page.getByLabel("Код из письма").waitFor();
     await noOverflow("ввод кода");
@@ -212,6 +212,12 @@ export const scenarios = {
     await page.getByRole("button", { name: "Войти", exact: true }).click();
     await page.getByText(/Осталось 4 попытки/).waitFor();
     await page.getByLabel("Код из письма").fill("123456");
+    await page.getByRole("button", { name: "Войти", exact: true }).click();
+    // новый клиент принимает оферту, код при этом не пропадает
+    await page.getByText(/Вы входите впервые/).waitFor();
+    await noOverflow("вопрос об оферте");
+    await shot("1b-login-offer");
+    await page.getByRole("checkbox", { name: /принимаю условия оферты/ }).check();
     await page.getByRole("button", { name: "Войти", exact: true }).click();
     // новый аккаунт по почте: шаг с добровольным паролем (решение 900), его можно пропустить
     await page.getByRole("heading", { name: "Почта подтверждена" }).waitFor();

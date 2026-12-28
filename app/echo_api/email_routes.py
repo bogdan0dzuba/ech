@@ -110,6 +110,10 @@ class CodeBody(BaseModel):
     code: StrictStr
 
 
+class LoginCodeBody(CodeBody):
+    offer: StrictBool = False  # принятие оферты: нужно только новому клиенту (auth_service._need_offer)
+
+
 @router.post("/auth/email/start")
 def login_start(
     body: EmailStartBody,
@@ -143,16 +147,18 @@ def login_start(
 
 @router.post("/auth/email/verify")
 def login_verify(
-    body: CodeBody,
+    body: LoginCodeBody,
     request: Request,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
     if not email_enabled(settings):
         return _disabled()
+    # ответ «нужна оферта» выдает, что аккаунта нет, поэтому только после верного кода из письма
+    hold = None if body.offer else lambda email: svc.email_needs_offer(db, settings, email)
     try:
         row = ea.verify(db, "login", request.cookies.get(LOGIN_FLOW_COOKIE), body.code,
-                        trust=request.cookies.get(TRUST_COOKIE))
+                        trust=request.cookies.get(TRUST_COOKIE), hold=hold)
     except ea.CodeError as e:
         return _code_error(e)
     except ea.RateLimited as e:
@@ -161,9 +167,9 @@ def login_verify(
         return _code_error(ea.CodeError("code_expired"))  # тексты согласия сменились после запроса кода
     existed = db.scalar(select(AppUser.id).where(AppUser.email == row.email)) is not None
     try:
-        user = svc.sign_in_email(db, row.email, settings)
+        user = svc.sign_in_email(db, row.email, settings, body.offer)
     except svc.AuthError as e:
-        code = 403 if e.code in ("signup_closed", "disabled", "use_yandex") else 503
+        code = 403 if e.code in ("signup_closed", "disabled", "use_yandex", "offer_required") else 503
         return JSONResponse({"error": e.code}, status_code=code)
     raw = svc.create_session(db, user, settings, method="email", device=svc.device_label(request.headers.get(
         "user-agent")))

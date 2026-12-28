@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, upkeep-status, upkeep-check, upkeep-run, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, publisher-run, publisher-enable, publisher-disable, token-health-run, set-public, unset-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide, metrika-probe]
+        options: [status, upkeep-status, upkeep-check, upkeep-run, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, publisher-run, publisher-enable, publisher-disable, token-health-run, set-public, unset-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide, weekly-rebuild, metrika-probe]
       release:
         description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
         type: string
@@ -27,6 +27,19 @@ on:
         description: 'publication-decide: failed (не выйдет, повтора нет) или retry (повтор failed, если прошлая попытка точно не дошла до площадки; иначе отказ confirm_required)'
         type: choice
         options: [failed, retry]
+        required: false
+      week_client:
+        description: 'weekly-rebuild: номер клиента из «client N» свежего вывода numbers (Проверка сервера). Имя, адрес и slug не вводить: входы видны в публичном журнале'
+        type: string
+        required: false
+      week_start:
+        description: 'weekly-rebuild: понедельник уже собранной недели, ГГГГ-ММ-ДД'
+        type: string
+        required: false
+      week_reason:
+        description: 'weekly-rebuild: source_corrected (источник уточнил числа), late_data (данные пришли после сборки), bug_fixed (исправлена ошибка расчета)'
+        type: choice
+        options: [source_corrected, late_data, bug_fixed]
         required: false
       probe_site:
         description: 'metrika-probe: метка сайта из закрытого списка (проба контентной аналитики Метрики, только чтение, Issue 857). Список выбора, чтобы значение нельзя было ввести в публичный вход'
@@ -74,6 +87,9 @@ jobs:
       PUBLIC_VALUE: ${{ inputs.public_value }}
       PUBLICATION: ${{ inputs.publication }}
       DECISION: ${{ inputs.decision }}
+      WEEK_CLIENT: ${{ inputs.week_client }}
+      WEEK_START: ${{ inputs.week_start }}
+      WEEK_REASON: ${{ inputs.week_reason }}
       PROBE_SITE: ${{ inputs.probe_site }}
       COMPANY_CLIENTS: ${{ inputs.company_clients }}
       REPO_IDS: ${{ inputs.repo_ids }}
@@ -199,6 +215,14 @@ jobs:
               who="${GITHUB_ACTOR//\[bot\]/-bot}:$GITHUB_RUN_ID"
               [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || { echo "::error::неожиданный логин запуска"; exit 1; }
               ssh $SSH_OPTS echo "$ctl publication-decide $cid $pid $DECISION $who" ;;
+            # собрать заново неделю недельного отчета (Issue #747): числа считаются снова, клиенту повторно ничего не уходит; в журнал только код итога
+            weekly-rebuild)
+              [[ "$WEEK_CLIENT" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "::error::week_client: номер клиента из numbers"; exit 1; }
+              [[ "$WEEK_START" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error::week_start: понедельник недели, ГГГГ-ММ-ДД"; exit 1; }
+              case "$WEEK_REASON" in source_corrected|late_data|bug_fixed) ;; *) echo "::error::week_reason: значение из списка"; exit 1 ;; esac
+              who="${GITHUB_ACTOR//\[bot\]/-bot}:$GITHUB_RUN_ID"
+              [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || { echo "::error::неожиданный логин запуска"; exit 1; }
+              ssh $SSH_OPTS echo "$ctl weekly-rebuild $WEEK_CLIENT $WEEK_START $WEEK_REASON $who" ;;
           esac
       - name: Проверка после запуска
         if: ${{ inputs.action == 'start-api' }}

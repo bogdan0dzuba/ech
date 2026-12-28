@@ -125,7 +125,9 @@ case "${1:-}" in
     [[ $# -eq 1 ]] || die "лишние аргументы"
     cur=$(current_id)
     prev=$(cat "$ROOT/previous" 2>/dev/null || true)
-    if [[ -z "$prev" || "$prev" == "$cur" ]]; then
+    # Обрыв switch между записью previous и сменой current оставляет их равными: текущий релиз рабочий, снимать его нельзя (Issue 630)
+    [[ "$prev" != "$cur" ]] || die "rollback: previous совпадает с текущим релизом (${cur:-нет обоих}), откатываться некуда; ничего не изменено"
+    if [[ -z "$prev" ]]; then
       # Откатываться некуда (первый выкат): убираем битый релиз из выдачи.
       rm -f -- "$ROOT/current"
       rm -f -- "$ROOT/previous"

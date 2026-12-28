@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
 # Issue 336, 757, 1022: echo-ctl sync-env и gh-app-key. sync-env переносит из secrets.env в api.env только разрешенные имена (в том числе ключи
 # приложения Google; Google необязателен), прочие строки api.env (их пишет root) сохраняет. Ветка status с охраной GitHub (Issue 1022).
-# Ветки sync-env и status выполняются как есть; подменены только stat, install и log (root и боевой каталог не нужны).
+# Ветки sync-env и status выполняются как есть; подменены только stat, chown и log. Нужен root: диск заполняется
+# на своем tmpfs (Issue 1029).
 set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
 BLOCK=$(sed -n '/^  sync-env)$/,/^    log "sync-env/p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
 [[ -n "$BLOCK" ]] || fail "ветка sync-env не найдена в echo-ctl"
-grep -q 'install -T -m 0640 -o root -g echo "\$tmp" "\$ETC/api.env"' <<< "$BLOCK" || fail "ветка sync-env изменилась: проверьте подмену install"
+[[ $(id -u) -eq 0 ]] || fail "нужен root (tmpfs для проверки полного диска)"
+eval "$(sed -n '/^api_env_new() {/,/^}/p; /^api_env_put() {/,/^}/p' "$here/echo-ctl")"
+[[ "$(type -t api_env_new)$(type -t api_env_put)" == functionfunction ]] || fail "api_env_new и api_env_put не найдены в echo-ctl"
 # shellcheck disable=SC2034  # ETC и SECRETS_SRC читает выполняемая через eval ветка sync-env
 ETC=$T/etc; mkdir "$ETC"; SECRETS_SRC=$T/secrets.env
 log() { :; }
 die() { echo "die: $*" >&2; exit 1; }
 stat() { echo "echo-deploy:600"; }                                  # проверка владельца и прав (root не нужен)
-install() { command install -T -m 0640 "${@: -2:1}" "${@: -1}"; }   # без -o root -g echo
-sync() { ( set -- sync-env "$@"; eval "$BLOCK" ) 2>&1; }
+chown() { echo "$*" >> "$T/chown"; }                               # группы echo на стенде нет
+sync_env() { ( set -- sync-env "$@"; eval "$BLOCK" ) 2>&1; }
 eval "$(grep -E '^GH_KEY_NAME=' "$here/echo-ctl" | sed 's/   #.*$//')"
 [[ $GH_KEY_NAME == ECHO_GH_APP_PRIVATE_KEY_B64 && -n $GH_KEY_RE ]] || fail "GH_KEY_NAME и GH_KEY_RE не найдены в echo-ctl"
 
@@ -26,62 +29,61 @@ names() { cut -d= -f1 "$ETC/api.env" | sort | tr '\n' ' '; }
 
 # 1. с ключами Google: оба попадают в api.env, чужие имена нет
 printf '%s' "$BASE$GOOGLE$EXTRA" > "$SECRETS_SRC"; rm -f "$ETC/api.env"
-out=$(sync) || fail "sync-env с Google завершился ошибкой: $out"
+out=$(sync_env) || fail "sync-env с Google завершился ошибкой: $out"
 [[ "$(names)" == "GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OAUTH_STATE_KEY YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "набор имен: $(names)"
 grep -qx 'GOOGLE_CLIENT_SECRET=GOCSPX-a_b-c' "$ETC/api.env" || fail "значение Google не перенесено"
 
 # 1а. PageSpeed (Issue #38): PSI_API_KEY переносится (бесплатный ключ, нужен echo-token-health), Вордстат нет
 printf '%s' "$BASE"$'PSI_API_KEY=AIza-psi_key-1\nWORDSTAT_API_KEY=w\n' > "$SECRETS_SRC"; rm -f "$ETC/api.env"
-out=$(sync) || fail "sync-env с PSI_API_KEY завершился ошибкой: $out"
+out=$(sync_env) || fail "sync-env с PSI_API_KEY завершился ошибкой: $out"
 [[ "$(names)" == "OAUTH_STATE_KEY PSI_API_KEY YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "PageSpeed: набор имен $(names)"
 grep -qx 'PSI_API_KEY=AIza-psi_key-1' "$ETC/api.env" || fail "значение PSI_API_KEY не перенесено"
 [[ "$out" != *"AIza-psi_key-1"* ]] || fail "sync-env напечатал ключ PageSpeed"
 
 # 2. без ключей Google (подключение Google выключено, google_available=false): sync-env проходит, имен Google в api.env нет
 printf '%s' "$BASE$EXTRA" > "$SECRETS_SRC"; rm -f "$ETC/api.env"
-out=$(sync) || fail "sync-env без Google завершился ошибкой: $out"
+out=$(sync_env) || fail "sync-env без Google завершился ошибкой: $out"
 [[ "$(names)" == "OAUTH_STATE_KEY YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "без Google набор имен: $(names)"
 
 # 3. только одно из двух имен Google: переносится как есть (пара проверяется кодом приложения, не sync-env)
 printf '%s' "$BASE"$'GOOGLE_CLIENT_ID=only-id\n' > "$SECRETS_SRC"; rm -f "$ETC/api.env"
-sync >/dev/null || fail "одно имя Google отвергнуто"
+sync_env >/dev/null || fail "одно имя Google отвергнуто"
 [[ "$(names)" == "GOOGLE_CLIENT_ID OAUTH_STATE_KEY YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "одно имя Google: $(names)"
 
 # 4. недопустимые символы и повтор в значениях Google: отказ, api.env не изменен
 printf 'KEEP=1\n' > "$ETC/api.env"
 for bad in 'GOOGLE_CLIENT_SECRET=a b' 'GOOGLE_CLIENT_SECRET=a;id' 'GOOGLE_CLIENT_ID=$(id)' 'GOOGLE_CLIENT_ID=' "GOOGLE_CLIENT_ID=$(printf 'a%.0s' $(seq 1 301))"; do
   printf '%s' "$BASE" > "$SECRETS_SRC"; printf '%s\n' "$bad" >> "$SECRETS_SRC"
-  if sync >/dev/null; then fail "принято значение: ${bad:0:40}"; fi
+  if sync_env >/dev/null; then fail "принято значение: ${bad:0:40}"; fi
   [[ "$(cat "$ETC/api.env")" == "KEEP=1" ]] || fail "api.env изменен после отказа: ${bad:0:40}"
 done
 printf '%s' "$BASE$GOOGLE" > "$SECRETS_SRC"; printf 'GOOGLE_CLIENT_ID=dup\n' >> "$SECRETS_SRC"
-if sync >/dev/null; then fail "повтор GOOGLE_CLIENT_ID принят"; fi
+if sync_env >/dev/null; then fail "повтор GOOGLE_CLIENT_ID принят"; fi
 
 # 5. GitHub App (Issue #757, решение 819): секрет клиента OAuth переносится из secrets.env; закрытый ключ из secrets.env НЕ берется
 # (его читает ключ CI), а строка ключа, записанная в api.env командой gh-app-key, при sync-env сохраняется
 KEYB64=$(printf -- '-----BEGIN RSA PRIVATE KEY-----\n%s\n-----END RSA PRIVATE KEY-----\n' "$(head -c 1200 /dev/zero | base64 -w0)" | base64 -w0)
 GHS=$'ECHO_GH_APP_CLIENT_SECRET=0123456789abcdef0123456789abcdef01234567\n'
 printf '%s' "$BASE$GHS" > "$SECRETS_SRC"; printf 'ECHO_GH_APP_PRIVATE_KEY_B64=%s\n' "$KEYB64" >> "$SECRETS_SRC"; rm -f "$ETC/api.env"
-out=$(sync) || fail "sync-env с GitHub App завершился ошибкой: $out"
+out=$(sync_env) || fail "sync-env с GitHub App завершился ошибкой: $out"
 [[ "$(names)" == "ECHO_GH_APP_CLIENT_SECRET OAUTH_STATE_KEY YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "ключ GitHub App взят из secrets.env или секрет потерян: $(names)"
 printf 'OLD=1\nECHO_GH_APP_PRIVATE_KEY_B64=%s\n' "$KEYB64" > "$ETC/api.env"
 printf '%s' "$BASE$GHS" > "$SECRETS_SRC"
-out=$(sync) || fail "sync-env при ключе в api.env завершился ошибкой: $out"
+out=$(sync_env) || fail "sync-env при ключе в api.env завершился ошибкой: $out"
 [[ "$(names)" == "ECHO_GH_APP_CLIENT_SECRET ECHO_GH_APP_PRIVATE_KEY_B64 OAUTH_STATE_KEY OLD YANDEX_CLIENT_ID YANDEX_CLIENT_SECRET " ]] || fail "ключ GitHub App или прочая строка не сохранены при sync-env: $(names)"
 grep -qx "ECHO_GH_APP_PRIVATE_KEY_B64=$KEYB64" "$ETC/api.env" || fail "ключ GitHub App сохранен не целиком"
 for badline in "ECHO_GH_APP_PRIVATE_KEY_B64=${KEYB64:0:500}" "ECHO_GH_APP_PRIVATE_KEY_B64=$KEYB64"$'\nECHO_GH_APP_PRIVATE_KEY_B64='"$KEYB64"; do
   printf '%s\n' "$badline" > "$ETC/api.env"; before=$(cat "$ETC/api.env")
-  if sync >/dev/null; then fail "принята испорченная строка ключа в api.env: ${badline:0:40}"; fi
+  if sync_env >/dev/null; then fail "принята испорченная строка ключа в api.env: ${badline:0:40}"; fi
   [[ "$(cat "$ETC/api.env")" == "$before" ]] || fail "api.env изменен после отказа"
 done
 printf 'KEEP=1\n' > "$ETC/api.env"
 printf '%s' "$BASE" > "$SECRETS_SRC"; printf 'ECHO_GH_APP_CLIENT_SECRET=%s\n' "$KEYB64" >> "$SECRETS_SRC"
-if sync >/dev/null; then fail "принят секрет GitHub App длиннее 300"; fi
+if sync_env >/dev/null; then fail "принят секрет GitHub App длиннее 300"; fi
 
 # 5а. gh-app-key: ключ из stdin в api.env, прочие строки не трогаются, повтор заменяет; не base64 и не PEM отвергаются
 GBLOCK=$(sed -n '/^  gh-app-key)$/,/^    log "gh-app-key/p' "$here/echo-ctl" | sed '1d; $ s/ ;;$//')
 [[ -n "$GBLOCK" ]] || fail "ветка gh-app-key не найдена в echo-ctl"
-grep -q 'install -T -m 0640 -o root -g echo "\$tmp" "\$ETC/api.env"' <<< "$GBLOCK" || fail "ветка gh-app-key изменилась: проверьте подмену install"
 ghkey() { ( set -- gh-app-key; eval "$GBLOCK" ) 2>&1; }
 printf 'A=1\nECHO_GH_APP_PRIVATE_KEY_B64=old\nB=2\n' > "$ETC/api.env"
 out=$(printf '%s\n' "$KEYB64" | ghkey) || fail "gh-app-key отверг ключ: $out"
@@ -101,7 +103,7 @@ ETC=$ETC_SAVE
 
 # 6. нет обязательных имен Яндекса: Google их не заменяет
 printf '%s' "$GOOGLE" > "$SECRETS_SRC"
-if sync >/dev/null; then fail "принят secrets.env без Яндекса"; fi
+if sync_env >/dev/null; then fail "принят secrets.env без Яндекса"; fi
 
 # 7. Issue 1022: строки api.env вне списка (их пишет root) sync-env переносит как есть, после имен списка; имена списка только из
 # secrets.env (прежнее значение заменяется, удаленное из secrets.env пропадает); Вордстат и выдача Яндекса (решение 1049), комментарии и пустые строки убираются
@@ -110,7 +112,7 @@ logf=$T/log; log() { echo "log: $*" >> "$logf"; }
 printf '%s' "$BASE$GHS" > "$SECRETS_SRC"
 { printf '# комментарий root\n\nYANDEX_CLIENT_ID=old-yid\nPOSTBOX_KEY_ID=old-postbox\n%s' "$GUARD"
   printf 'ECHO_GH_APP_PRIVATE_KEY_B64=%s\nWORDSTAT_API_KEY=w-old\nYANDEX_SEARCH_API_KEY=ys-old\nOTHER_ROOT_X=val1\nECHO_EMPTY=\n  ;другой комментарий\n' "$KEYB64"; } > "$ETC/api.env"
-: > "$logf"; out=$(sync) || fail "sync-env с прежними строками root завершился ошибкой: $out"
+: > "$logf"; out=$(sync_env) || fail "sync-env с прежними строками root завершился ошибкой: $out"
 expect="$BASE${GHS}${GUARD}ECHO_GH_APP_PRIVATE_KEY_B64=$KEYB64"$'\nOTHER_ROOT_X=val1\nECHO_EMPTY='
 [[ "$(cat "$ETC/api.env")" == "$expect" ]] || fail "api.env после sync-env с прежними строками: $(cut -c1-60 "$ETC/api.env")"
 grep -q 'old-yid\|old-postbox\|w-old\|ys-old\|YANDEX_SEARCH' "$ETC/api.env" && fail "прежнее значение имени списка или платный ключ (Вордстат, выдача) перенесены"
@@ -120,11 +122,11 @@ for secret in 111 222 333 444 val1 OTHER_ROOT_X "${KEYB64:0:40}" yid ysecret 012
   grep -q -- "$secret" "$logf" && fail "sync-env напечатал в журнал значение или чужое имя: $secret"
 done
 # повторный запуск ничего не меняет
-before=$(cat "$ETC/api.env"); sync >/dev/null || fail "повторный sync-env завершился ошибкой"
+before=$(cat "$ETC/api.env"); sync_env >/dev/null || fail "повторный sync-env завершился ошибкой"
 [[ "$(cat "$ETC/api.env")" == "$before" ]] || fail "повторный sync-env изменил api.env"
 # повтор имени списка или Вордстата в прежнем api.env не мешает (их значения заменяются или убираются)
 printf 'YANDEX_CLIENT_ID=a\nYANDEX_CLIENT_ID=b\nWORDSTAT_X=1\nWORDSTAT_X=2\n%s' "$GUARD" > "$ETC/api.env"
-sync >/dev/null || fail "повтор имени списка в прежнем api.env отвергнут"
+sync_env >/dev/null || fail "повтор имени списка в прежнем api.env отвергнут"
 [[ "$(cat "$ETC/api.env")" == "$BASE$GHS${GUARD%$'\n'}" ]] || fail "api.env при повторе имени списка: $(cat "$ETC/api.env")"
 
 # 7а. отказ без изменения api.env: строка, которую systemd прочел бы иначе (продолжение, кавычки, пробелы), повтор переносимого имени
@@ -149,32 +151,74 @@ bads=(
 printf '%s' "$BASE$GHS" > "$SECRETS_SRC"
 for bad in "${bads[@]}"; do
   printf '%s\n' "$bad" > "$ETC/api.env"; before=$(cat "$ETC/api.env")
-  if sync >/dev/null; then fail "принята строка api.env: ${bad:0:60}"; fi
+  if sync_env >/dev/null; then fail "принята строка api.env: ${bad:0:60}"; fi
   [[ "$(cat "$ETC/api.env")" == "$before" ]] || fail "api.env изменен после отказа: ${bad:0:60}"
 done
 # NUL: bash выбросил бы его и перенес другой номер (33<NUL>3 -> 333)
 printf 'ECHO_GH_GUARDED_REPO_IDS=33\0003\n' > "$ETC/api.env"; cp "$ETC/api.env" "$T/before.bin"
-if sync >/dev/null; then fail "принят api.env с NUL"; fi
+if sync_env >/dev/null; then fail "принят api.env с NUL"; fi
 cmp -s "$ETC/api.env" "$T/before.bin" || fail "api.env изменен после отказа на NUL"
 # имена не ECHO_* не попадают в публичный журнал и в отказах
 for bad in $'MY_PRIVATE_X=a"b' $'MY_PRIVATE_X=1\nMY_PRIVATE_X=2'; do
   printf '%s\n' "$bad" > "$ETC/api.env"
-  if out=$(sync); then fail "принята строка: ${bad:0:30}"; fi
+  if out=$(sync_env); then fail "принята строка: ${bad:0:30}"; fi
   [[ "$out" != *MY_PRIVATE_X* ]] || fail "отказ напечатал чужое имя: $out"
 done
 printf 'ECHO_X=%s\n' "$(printf 'a%.0s' $(seq 1 4096))" > "$ETC/api.env"
-sync >/dev/null || fail "значение длиной 4096 отвергнуто"
+sync_env >/dev/null || fail "значение длиной 4096 отвергнуто"
 # пробелы внутри значения (systemd и gh_guard читают «111, 222») и последняя строка без перевода строки переносятся как есть
 printf 'ECHO_GH_GUARDED_ACCOUNTS=111, 222\nECHO_GH_GUARDED_REPO_IDS=333' > "$ETC/api.env"
-sync >/dev/null || fail "значение с пробелом после запятой или последняя строка без перевода строки отвергнуты"
+sync_env >/dev/null || fail "значение с пробелом после запятой или последняя строка без перевода строки отвергнуты"
 [[ "$(cat "$ETC/api.env")" == "$BASE$GHS"$'ECHO_GH_GUARDED_ACCOUNTS=111, 222\nECHO_GH_GUARDED_REPO_IDS=333' ]] || fail "пробелы или последняя строка: $(cat "$ETC/api.env")"
 # api.env ссылка или каталог: отказ, цель ссылки не читается и не меняется
 rm -f "$ETC/api.env"; printf 'ECHO_GH_GUARDED_REPO_IDS=999\n' > "$T/target"; ln -s "$T/target" "$ETC/api.env"
-if sync >/dev/null; then fail "sync-env принял ссылку api.env"; fi
+if sync_env >/dev/null; then fail "sync-env принял ссылку api.env"; fi
 [[ -L "$ETC/api.env" && "$(cat "$T/target")" == "ECHO_GH_GUARDED_REPO_IDS=999" ]] || fail "ссылка api.env или ее цель изменены"
 rm -f "$ETC/api.env"; mkdir "$ETC/api.env"
-if sync >/dev/null; then fail "sync-env принял каталог api.env"; fi
+if sync_env >/dev/null; then fail "sync-env принял каталог api.env"; fi
 rmdir "$ETC/api.env"
+
+# 7б. Issue 1029: api.env заменяется переименованием, сбой на любом шаге оставляет прежний файл целиком и не оставляет временных.
+# Диск заполнен по-настоящему: свой tmpfs; места нет совсем и есть одна страница (файл обрывается на середине).
+printf '%s' "$BASE" > "$SECRETS_SRC"
+FULL=$T/full; mkdir "$FULL"; mount -t tmpfs -o size=64k,mode=755 tmpfs "$FULL"; trap 'umount "$FULL" 2>/dev/null; rm -rf "$T"' EXIT
+ETC_SAVE=$ETC; ETC=$FULL
+OLD="${GUARD}ECHO_GH_APP_PRIVATE_KEY_B64=$KEYB64"$'\n'"ECHO_LONG=$(printf 'a%.0s' $(seq 1 4000))"
+key_env() { printf '%s\n' "$KEYB64" | ghkey; }
+only_api_env() { [[ "$(find "$ETC" -mindepth 1 ! -name filler -printf '%f\n')" == api.env ]]; }
+MID="${GUARD}ECHO_LONG=$(printf 'a%.0s' $(seq 1 3000))"   # прочие строки помещаются в страницу, ключ уже нет
+for case in "0 $OLD" "4096 $OLD" "0 YANDEX_CLIENT_ID=old" "4096 $MID"; do
+  free=${case%% *} old=${case#* }
+  for run in sync_env key_env; do
+    [[ "$run$old" != "sync_env$MID" ]] || continue   # у sync-env эти строки помещаются
+    rm -f "$ETC/filler"; printf '%s\n' "$old" > "$ETC/api.env"; before=$(command stat -c '%i %a' "$ETC/api.env")
+    cat /dev/zero > "$ETC/filler" 2>/dev/null || true
+    truncate -s "$(( $(command stat -c %s "$ETC/filler") - free ))" "$ETC/filler"
+    [[ "$(( $(command stat -f -c '%a * %S' "$ETC") ))" == "$free" ]] || fail "стенд: свободно не $free"
+    if out=$($run); then fail "$run при полном диске ($free) прошел"; fi
+    [[ "$out" == *"api.env не изменен"* ]] || fail "$run при полном диске ($free): $out"
+    [[ "$(cat "$ETC/api.env")" == "$old" && "$(command stat -c '%i %a' "$ETC/api.env")" == "$before" ]] || fail "$run при полном диске ($free): api.env изменен"
+    only_api_env || fail "$run при полном диске ($free): остался временный файл"
+  done
+done
+rm -f "$ETC/filler"
+for run in sync_env key_env; do
+  for step in chown chmod sync mv; do   # сбой каждого шага замены
+    printf '%s\n' "$OLD" > "$ETC/api.env"
+    if ( eval "$step() { return 1; }"; $run >/dev/null ); then fail "$run: сбой $step не замечен"; fi
+    [[ "$(cat "$ETC/api.env")" == "$OLD" ]] && only_api_env || fail "$run: сбой $step изменил api.env или оставил временный файл"
+  done
+  : > "$T/chown"; exec 5< "$ETC/api.env"; inode=$(command stat -c %i "$ETC/api.env")
+  $run >/dev/null || fail "$run после освобождения места завершился ошибкой"
+  [[ "$(cat <&5)" == "$OLD" && "$(command stat -c %i "$ETC/api.env")" != "$inode" ]] || fail "$run пишет поверх файла, а не переименованием"
+  exec 5<&-
+  [[ "$(command stat -c %a "$ETC/api.env")" == 640 ]] && grep -q '^root:echo -- ' "$T/chown" && only_api_env || fail "$run: права, владелец или временный файл"
+  grep -qx 'ECHO_GH_GUARDED_REPO_IDS=333' "$ETC/api.env" && grep -qx "ECHO_GH_APP_PRIVATE_KEY_B64=$KEYB64" "$ETC/api.env" || fail "$run потерял строки root"
+done
+printf '%s\n' "$OLD" > "$ETC/api.env"
+if ( grep() { return 2; }; key_env >/dev/null ); then fail "gh-app-key: сбой чтения прежних строк не замечен"; fi
+[[ "$(cat "$ETC/api.env")" == "$OLD" ]] && only_api_env || fail "gh-app-key: сбой чтения изменил api.env"
+ETC=$ETC_SAVE
 
 # 8. status (Issue 1022): число номеров ECHO_GH_GUARDED_* и ECHO_GH_PROTECTED_REPO_IDS в api.env, без самих номеров
 eval "$(sed -n '/^paid_access_mode() {/,/^}/p' "$here/echo-ctl")"

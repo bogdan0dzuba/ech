@@ -364,7 +364,7 @@ def test_assign_validation(db):
 def test_plan_validation(db):
     for title, apm, term, code in [("", 3, 3, "bad_title"), ("x" * 81, 3, 3, "bad_title"),
                                    ("a\x00b", 3, 3, "bad_title"), (5, 3, 3, "bad_title"),
-                                   ("T", 0, 3, "bad_articles"), ("T", 61, 3, "bad_articles"),
+                                   ("T", 0, 3, "bad_articles"), ("T", 32, 3, "bad_articles"),
                                    ("T", True, 3, "bad_articles"), ("T", 3.5, 3, "bad_articles"),
                                    ("T", 3, 0, "bad_term"), ("T", 3, 37, "bad_term")]:
         with pytest.raises(sp.PackageError) as exc:

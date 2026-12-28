@@ -45,6 +45,7 @@ from echo_api.site_health import MSK
 MAX_PRICE_MINOR = 100_000_000_000  # 1 млрд рублей в копейках: больше это ошибка ввода (CHECK в миграции 0092)
 KINDS = ("paid", "trial", "free")
 NOTE_MAX = 500
+MAX_PLAN_ARTICLES = 31  # на сайт выходит не больше статьи в день (publish_pace): больший тариф обещал бы невыполнимое
 MAX_OPENING = 2160  # 60 статей в месяц на 36 месяцев; перенос больше этого не записывается молча, а отклоняется
 START_PAST_DAYS = 400  # дата начала не раньше этого срока назад и не позже START_FUTURE_DAYS вперед (ошибка ввода)
 START_FUTURE_DAYS = 400
@@ -147,7 +148,7 @@ def price(value) -> int | None:
 
 def create_plan(db: Session, actor, title, articles_per_month, term_months, price_minor=None) -> ServicePlan:
     text = _title(title)
-    plan = ServicePlan(title=text, articles_per_month=_int(articles_per_month, 1, 60, "bad_articles"),
+    plan = ServicePlan(title=text, articles_per_month=_int(articles_per_month, 1, MAX_PLAN_ARTICLES, "bad_articles"),
                        term_months=_int(term_months, 1, 36, "bad_term"), price_minor=price(price_minor), active=True,
                        created_by=actor.id if actor else None)
     if db.scalar(select(ServicePlan.id).where(ServicePlan.title == text)) is not None:
@@ -177,7 +178,7 @@ def update_plan(db: Session, plan_id, **fields) -> ServicePlan:
             raise PackageError("title_taken", 409)
         plan.title = text
     if fields.get("articles_per_month") is not None:
-        plan.articles_per_month = _int(fields["articles_per_month"], 1, 60, "bad_articles")
+        plan.articles_per_month = _int(fields["articles_per_month"], 1, MAX_PLAN_ARTICLES, "bad_articles")
     if fields.get("term_months") is not None:
         plan.term_months = _int(fields["term_months"], 1, 36, "bad_term")
     if fields.get("active") is not None:

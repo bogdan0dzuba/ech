@@ -40,6 +40,7 @@ from uuid import UUID
 import author_editor as ae
 import author_topics as at
 import check_content_range as ccr
+import check_other_clients as oc
 import content_queue as cq
 import generate_articles as ga
 from author_claim import work_digest
@@ -692,7 +693,8 @@ class Cycle:
                 ga.render(topic, title, description, body, day, inp.brief_sha[:12]))
 
     def evaluate(self, inp: Input, topic: ga.Topic, title: str, description: str, body: str) -> tuple[str, list]:
-        """Файл статьи и замечания: правила репозитория и сверка величин и ссылок с брифом."""
+        """Файл статьи и замечания: правила репозитория, сходство со статьями других клиентов и сверка величин и ссылок
+        с брифом."""
         rel, text = self.place(inp, topic, title, description, body)
         # Правила видят копию каталога одного клиента: испорченный файл соседа чужую статью не останавливает.
         with tempfile.TemporaryDirectory() as tmp:
@@ -702,6 +704,14 @@ class Cycle:
             path.write_text(text, encoding="utf-8", newline="\n")
             found = ca.run(Path(tmp) / "content", {rel}, self.today(), self.rules, Path(tmp))
         findings = [{"level": f.level, "code": f.code, "message": f.message} for f in found]
+        # Автору называются только его строки: чей текст совпал, в замечание не попадает (#98). Строки словами, а не
+        # номерами: номера относятся к файлу с карточкой, а автор видит свой ответ.
+        rows = text.splitlines()
+        for code, lines in oc.like_others(self.repo, self.rules, "refs/remotes/origin/main", inp.client, text):
+            quoted = "; ".join(f"«{rows[n - 1].strip()[:80]}»" for n in lines[:4])
+            findings.append({"level": "error", "code": code, "message":
+                             "Похоже на чужую статью. Нужны другой пример, порядок и свои подзаголовки по брифу, а не "
+                             "замена слов. Совпавшие места: " + quoted})
         urls = [p[0] for p in at.pages_of(inp.pages)]
         return text, findings + [{k: f[k] for k in ("level", "code", "message")}
                                  for f in ae.facts_check(inp.brief, text, urls)]

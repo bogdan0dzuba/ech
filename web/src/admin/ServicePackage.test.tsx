@@ -367,9 +367,9 @@ describe("Справочник тарифов", () => {
     await userEvent.type(await screen.findByLabelText("Название"), "Рост");
     const per = screen.getByLabelText("Статей в месяц");
     await userEvent.clear(per);
-    await userEvent.type(per, "99");
+    await userEvent.type(per, "32");
     await userEvent.click(screen.getByRole("button", { name: "Добавить" }));
-    expect(await screen.findByText(/от 1 до 60/)).toBeTruthy();
+    expect(await screen.findByText(/от 1 до 31/)).toBeTruthy();
     expect(api.createTariff).not.toHaveBeenCalled();
     await userEvent.clear(per);
     await userEvent.type(per, "30");

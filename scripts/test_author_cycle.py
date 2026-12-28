@@ -70,6 +70,26 @@ BODY = """Перед заказом {0} проверьте размеры сте
 """
 
 
+BODY_B = """Мастер {0} приедет, когда {1} уже не мешают, а про {2} все решено.
+
+## Подготовка {0}
+
+Уберите от {0} все, чем закрыты {1}: так {2} видно сразу.
+
+| Угол для {0} | Что там {1} |
+|---|---|
+| Возле {2} | свободен для {0} |
+
+## Разговор про {0}
+
+Покажите для {0}, где {1} раздражают, и назовите вслух {2}.
+
+## Что дальше
+
+Изготовление {0} занимает 21 день, про {1} и {2} согласуют после визита.
+"""
+
+
 def good(query, extra=""):
     title, *words = TOPICS[query]
     return f"# {title}\nОписание: Как снять размеры {words[0]} и что проверить до заказа.\n\n" + BODY.format(*words) + extra
@@ -125,6 +145,9 @@ class Model:
         if callable(r):
             text = payload["messages"][1]["content"]
             r = r(next(q for q in TOPICS if f"Основной запрос: {q}\n" in text or f'"query": "{q}"' in text))
+            if "shop-b.example" in text:  # одинаковые статьи двух клиентов в main не проходят (Issue #1569)
+                for _, *words in TOPICS.values():
+                    r = r.replace(BODY.format(*words), BODY_B.format(*words))
         return {"model": payload["model"], "usage": {"prompt_tokens": 100, "completion_tokens": 200},
                 "choices": [{"finish_reason": finish, "message": {"content": r}}]}
 
@@ -714,6 +737,32 @@ class Delivery(Base):
         self.during_editor(lambda: self.neighbour("chuzhaya"))
         self.assertEqual(self.articles(), ["content/shop-a/2026-12/05-chuzhaya.md"])
         self.assertIn("rule_at_delivery:", self.reasons()["shop-a", "stopped"])
+
+    def other_client(self):
+        """Тот же текст вышел у соседнего клиента (Issue #1569: исполнитель пишет в main мимо content-ci.yml)."""
+        d = self.seed / "content" / "shop-b" / "2026-12"
+        d.mkdir(exist_ok=True)
+        title, _, body = GOOD("кухня на заказ").partition("\n\n")
+        (d / "05-sosed.md").write_text(f'---\ntitle: "Соседняя статья о кухне"\ndate: 2026-12-28\n---\n{body}',
+                                       encoding="utf-8")
+        self.commit("статья соседа")
+
+    def test_article_like_other_client_goes_back_to_author_and_not_to_main(self):
+        self.other_client()
+        self.run_once(*[GOOD] * (ac.MAX_REVISIONS + 1), clients=["shop-a"])
+        self.assertEqual(self.articles(), ["content/shop-b/2026-12/05-sosed.md"])
+        self.assertEqual(self.reasons()["shop-a", "stopped"], "rule:other-client-text")
+        self.assertEqual(self.model.roles(), ["author"] * (ac.MAX_REVISIONS + 1))  # редактора не звали
+        task = self.model.calls[1]["messages"][1]["content"]
+        self.assertIn("[other-client-text] Похоже на чужую статью", task)
+        self.assertIn("Перед заказом кухни проверьте размеры стен", task)
+        self.assertNotIn("shop-b", task)
+        self.assertNotIn("Соседняя статья", task)
+
+    def test_other_client_is_checked_again_before_main(self):
+        self.during_editor(self.other_client)
+        self.assertEqual(self.articles(), ["content/shop-b/2026-12/05-sosed.md"])
+        self.assertEqual(self.reasons()["shop-a", "stopped"], "rule_at_delivery:other-client-text")
 
     def test_same_topic_written_by_other(self):
         self.during_editor(lambda: self.neighbour("pervaya"))

@@ -4452,7 +4452,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     listTariffs: async () => normalizePlans(asObj(await must<unknown>("GET", "/api/admin/tariffs")).plans),
     createTariff: async (body: { title: string; articles_per_month: number; term_months: number; price_minor?: number | null }) =>
       normalizePlans(asObj(await must<unknown>("POST", "/api/admin/tariffs", body)).plans),
-    updateTariff: async (id: string, body: Record<string, unknown>) =>
+    updateTariff: async (id, body) =>
       normalizePlans(asObj(await must<unknown>("PATCH", `/api/admin/tariffs/${encodeURIComponent(id)}`, body)).plans),
     getServicePackage: async (clientId: string) =>
       must<import("./types").ServicePackageView>("GET", `/api/admin/clients/${encodeURIComponent(clientId)}/service-package`),
@@ -4749,9 +4749,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     recheckLead: async (id, expectedLeadAt) =>
       normalizeAuditLead(await must<unknown>("POST", "/api/admin/sales/" + encodeURIComponent(id) + "/recheck", { expected_lead_at: expectedLeadAt })),
     saveSaleNote: (id, expectedLeadAt, text, noteId) => {
-      const path = "/api/admin/sales/" + encodeURIComponent(id) + "/notes" + (noteId ? "/" + encodeURIComponent(noteId) : "");
-      if (text === null) return must("POST", path + "/delete", { expected_lead_at: expectedLeadAt });
-      return must(noteId ? "PUT" : "POST", path, { expected_lead_at: expectedLeadAt, text });
+      const notes = "/api/admin/sales/" + encodeURIComponent(id) + "/notes";
+      if (text !== null) return must(noteId ? "PUT" : "POST", noteId ? notes + "/" + encodeURIComponent(noteId) : notes, { expected_lead_at: expectedLeadAt, text });
+      if (!noteId) return Promise.reject(new ApiRequestError("note_not_found", 404)); // удалять нечего: такого адреса у сервера нет
+      return must("POST", notes + "/" + encodeURIComponent(noteId) + "/delete", { expected_lead_at: expectedLeadAt });
     },
     listAuditProposals: (id) => must("GET", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals"),
     createAuditProposal: (id, body, expectedLeadAt) => must("POST", "/api/admin/audit-leads/" + encodeURIComponent(id) + "/proposals",
@@ -4939,8 +4940,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setAdminDisabled: async (userId: string, disabled: boolean) =>
       normalizeAdminUser(await must<unknown>("POST", `/api/admin/admins/${encodeURIComponent(userId)}/${disabled ? "disable" : "enable"}`)),
     revokeAdmin: async (userId: string, keep: string[]) => {
-      const q = keep.map((id) => `keep=${encodeURIComponent(id)}`).join("&");
-      await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}${q && `?${q}`}`);
+      const q = new URLSearchParams();
+      for (const id of keep) q.append("keep", id);
+      await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}${q.size ? `?${q}` : ""}`);
     },
     cancelAdminInvite: async (inviteId: string) => {
       await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);

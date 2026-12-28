@@ -779,7 +779,10 @@ def test_sweep_points():
     assert s.is_due(t0, m(80), m(440))  # дальше раз в 6 часов
     assert s.is_due(t0, m(2520), m(2880))  # последняя точка на 48 часах
     assert not s.is_due(t0, m(2880), m(2890))
-    assert not s.is_due(t0, None, m(2941))  # после 48 часов с запасом только кнопка
+    # после 48 часов с запасом раз в сутки: запись часто добавляют позже
+    assert s.is_due(t0, None, m(2941)) and s.is_due(None, None, t0)
+    assert not s.is_due(t0, m(2880), m(2880 + 1439)) and s.is_due(t0, m(2880), m(2880 + 1440))
+    assert not s.is_due(None, t0, m(1439)) and s.is_due(None, t0, m(1440))
 
 
 def test_sweep_verifies_without_button(web, db, dns):
@@ -854,7 +857,10 @@ def test_sweep_restarts_after_host_change_and_retries_address_problems(web, db, 
     assert put(web).status_code == 200
     db.execute(text("UPDATE audit_log SET created_at = created_at - interval '3 days'"))
     db.commit()
-    assert s.due(db, now() + timedelta(minutes=6)) == []  # записи выданы давно
+    db.execute(text("UPDATE client_blog SET dns_checked_at = now()"))
+    db.commit()
+    assert s.due(db, now() + timedelta(minutes=6)) == []  # записи выданы давно, сегодня уже проверяли
+    assert len(s.due(db, now() + timedelta(hours=25))) == 1  # но раз в сутки проверяем и дальше
     assert put(web, "news").status_code == 200  # новое имя: отсчет заново
     later = now() + timedelta(minutes=6)
     assert len(s.due(db, later)) == 1

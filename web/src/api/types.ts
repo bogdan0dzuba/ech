@@ -1685,6 +1685,8 @@ export interface AdminClient {
   summary?: SiteSummary | null;
   /** Открытые остановки, самая давняя первой. */
   stalls?: AdminClientStall[];
+  /** Что пора отправить клиенту: без него этого не сделать. null: не прочиталось. */
+  asks?: { code: string; title: string }[] | null;
   /** Причина, дата проверки и что делать по каждому значку (решение 946); старый ответ без них: пустые подробности. */
   source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
@@ -1697,6 +1699,34 @@ export interface AdminClient {
   owner_state?: OwnerState;
   /** id других клиентов с тем же сайтом: возможный дубль, только подсказка (решение 949). Нет поля: дублей нет. */
   duplicates?: string[];
+}
+/** Одна просьба к клиенту готовыми словами (GET /api/admin/clients/{id}/asks). */
+export interface ClientAsk {
+  code: string;
+  title: string;
+  why: string;
+  steps: string[];
+  /** Готовый текст, который клиент только пересылает тому, кто это сделает. */
+  forward: string | null;
+  sent_at: string | null;
+  /** false: Telegram отправку не подтвердил. */
+  confirmed: boolean;
+  /** Отправляли недавно: заранее не отмечаем. */
+  recent: boolean;
+}
+export interface ClientAsksGroup { id: string; title: string | null; state: "active" | "paused" | "blocked" | "stopped" }
+export interface ClientAsks {
+  head: string;
+  intro: string;
+  outro: string;
+  /** Отпечаток показанного: сервер отправит и отдаст файлом только это. */
+  version: string;
+  items: ClientAsk[];
+  /** Почему просьб нет. held: сайт остановлен, no_data: Яндекс его еще не проверял. */
+  nothing: "ok" | "held" | "no_data" | null;
+  can_send: boolean;
+  bot: boolean;
+  groups: ClientAsksGroup[];
 }
 /**
  * absent: в кабинете нет людей; no_email: владелец есть, почту не указал; pending: адрес введен, код из письма не введен;
@@ -4508,7 +4538,7 @@ export interface Api {
   createAuditProposal(leadId: string, content: AuditProposalContent, expectedLeadAt: string): Promise<AuditProposal>;
   approveAuditProposal(leadId: string, proposalId: string): Promise<AuditProposal>;
   listLeadAttribution(): Promise<LeadAttribution>;
-  assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: string }): Promise<{ id: string }>;
+  assignLeadCredit(input: { expected_link: string; payment_id: string; report_id: string; expected_version: string | null; reason: "confirmed" | "correction" | "same_day" | "withdrawn" }): Promise<{ id: string }>;
   /** GET /api/publish-connection: единый статус подключения публикации (читают все участники клиента). */
   getPublishConnection(): Promise<PublishConnection>;
   /** POST /api/publish-connection/check (только владелец): живая проверка сохраненного доступа и свежий статус. */
@@ -5069,9 +5099,13 @@ export interface Api {
   handoffProject(id: string, input: ProjectHandoffRequest): Promise<{ id: string; owner_id: string }>;
   getDomainMove(id: string): Promise<{ available: boolean; pending: DomainMoveTarget | null; source_display_url?: string }>;
   prepareDomainMove(id: string, input: DomainMoveRequest): Promise<DomainMoveTarget>;
-  activateDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
+  activateDomainMove(id: string, input: Omit<DomainMoveAction, "cancel_reason">): Promise<DomainMoveTarget>;
   cancelDomainMove(id: string, input: DomainMoveAction): Promise<DomainMoveTarget>;
   getClientOverview(clientId: string): Promise<AdminClientCard>;
+  /** Что отправить клиенту: текст целиком и группы, куда может писать бот. */
+  getClientAsks(clientId: string): Promise<ClientAsks>;
+  clientAsksPdf(clientId: string, codes: string[], version: string): Promise<Blob>;
+  sendClientAsks(clientId: string, chatId: string, codes: string[], version: string): Promise<{ result: "sent" | "unknown" }>;
   /** Пригласить клиента в его готовый кабинет; у кого аккаунт уже есть, получает сайт сразу. */
   openClientLogin(clientId: string, email: string): Promise<ClientLogin>;
   closeClientLogin(clientId: string, userId: string): Promise<ClientLogin>;

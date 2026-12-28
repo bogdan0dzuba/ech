@@ -50,6 +50,11 @@
 - строка `brief` (Issue #625): было ли подтверждение облачного брифа и к какой версии оно относится. `approval=none`
   не подтверждали ни разу, `current` подтверждена нынешняя версия, `stale` подтверждали прежний текст; времена
   подтверждения, последней правки анкеты, выгрузки и согласования плана. Хешей и текста нет;
+- строка `company` (Issue #1206): черновик «О компании» по сайту. `draft` это `company_profile_service.draft_state`
+  (ready ждет подтверждения, gaps собран не весь, pending собирается, unread сайт не открылся, none собрать нечего),
+  `missing` обязательные поля, которых нет ни на сайте, ни в ответах, `run` исход последнего изучения и код причины,
+  `pages` и `facts` порядок чисел, `rules` версия правил, `opened` и `confirmed` открывал и подтверждал ли черновик
+  человек, `site` код, почему последняя проверка сайта закончилась «нет данных» (`-` прошла). Значений полей нет;
 - строка `baseline` (Issue #625): состояние исходного среза сайта (`site_baseline.list_states`). Нужен `sealed`: без
   него первая публикация на сайт не пойдет. `late` (первая публикация была раньше среза) выпуск не держит.
 - строка `google data` (Issue #1508): как подключен Google (`via=link` по ссылке клиента, `cabinet` из кабинета, `none`
@@ -79,6 +84,7 @@ from sqlalchemy.orm import Session
 from echo_api import (
     brief,
     client_analysis,
+    company_profile_service,
     job_health,
     page_watch,
     page_watch_gate,
@@ -96,6 +102,7 @@ from echo_api import service_package as spk
 from echo_api import site_baseline as sb
 from echo_api import site_health as sh
 from echo_api import site_pages as sp
+from echo_api import site_plan_service as plan_svc
 from echo_api import strategy as st
 from echo_api import traffic_sources as ts
 from echo_api import webmaster_sitemap as wms
@@ -108,6 +115,7 @@ from echo_api.models import (
     ArticleWindow,
     Brief,
     Client,
+    CompanyProfileDraft,
     Connection,
     GoogleSite,
     Membership,
@@ -123,6 +131,7 @@ from echo_api.models import (
     SiteMetric,
     SiteMetricHistory,
     SitePageWindow,
+    SitePlan,
     SiteTrafficDay,
     SiteTrafficState,
     Strategy,
@@ -412,21 +421,24 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     goals.update(_pages_flags(db, client.id, site, rows.get("goals")))
     out["days"] = _days(db, client.id)
     out["fresh"] = _fresh(db, client.id)
-    out["analysis"] = _analysis(db, client.id)
+    out["analysis"] = _analysis(db, client.id, client.internal)
     out["cycle"] = _cycle(db, client)
     out["auto"] = _auto(db, client)
     out["brief"] = _brief(db, client.id)
+    out["company"] = _company(db, client.id, site, client.internal)
     out["baseline"] = _baseline(db, client.id)
     out["google_data"] = _google_data(db, client.id, google)
     out["page_watch"] = _page_watch(db, client, site)
     return out
 
 
-def _analysis(db: Session, client_id) -> list[tuple[str, str, str]]:
-    """Этапы анализа бизнеса и сайта (решение 958): [(этап, состояние, причина)] только кодами, без чисел и адресов."""
+def _analysis(db: Session, client_id, internal: bool) -> list[tuple[str, str, str]]:
+    """Этапы анализа бизнеса и сайта (решение 958): [(этап, состояние, причина)] только кодами, без чисел и адресов.
+    Как и у `cycle`, у внешнего клиента без проверки оплаты: журнал публичный (Issue 1380)."""
     try:
         auto = os.getenv("ECHO_SITE_AUTO_PLAN", "on").strip().lower() != "off"
-        one = client_analysis.stages(db, [client_id], auto)[client_id]
+        with nullcontext() if internal else work_access.unchecked():
+            one = client_analysis.stages(db, [client_id], auto)[client_id]
     except Exception:  # noqa: BLE001 - строка анализа необязательна: остальная сводка клиента важнее
         db.rollback()
         return []
@@ -546,6 +558,53 @@ def _brief(db: Session, client_id) -> dict:
     return {"approval": approval, "approved": _moment(row.approved_at if row else None),
             "saved": _moment(row.updated_at if row else None), "exported": _moment(row.exported_at if row else None),
             "plan_approved": _moment(plan)}
+
+
+# чем кончилась последняя проверка сайта: начало причины из site_probe и audit_crawl -> код (текст в журнал не идет)
+SITE_FAIL = (
+    ("Сайт с таким адресом не найден", "dns"), ("Имя сайта не разрешилось", "timeout"), ("Время проверки", "timeout"),
+    ("Сайт не ответил вовремя", "timeout"), ("Ошибка сертификата", "tls"), ("Сайт недоступен", "connection"),
+    ("Слишком много редиректов", "redirects"), ("Редирект", "redirects"),
+    ("Адрес ведет на другой сайт", "foreign_host"),
+    ("Адрес сайта внутренний", "blocked_address"), ("главная сайта не открылась", "home_closed"),
+    ("главная ответила ошибкой", "home_error"), ("robots.txt сайта недоступен", "robots_error"),
+    ("robots.txt сайта закрывает", "robots_closed"), ("страницы не открылись", "pages_closed"),
+    ("сайт сейчас проверяется", "busy"), ("Проверка сайта несколько раз", "interrupted"),
+    ("Прошлая проверка сайта прервалась", "interrupted"), ("внутренняя ошибка", "internal"),
+    ("Внутренняя ошибка", "internal"),
+)
+
+
+def _site_fail(row: SitePlan | None, site: Site | None) -> str:
+    if row is None or site is None or row.site_url != site.url:
+        return "-"
+    result = plan_svc.own_result(row.result, site.url) or {}
+    if result.get("status") != "no_data":
+        return "-"
+    reason = str(result.get("reason") or "")
+    return next((code for start, code in SITE_FAIL if reason.startswith(start)), "other")
+
+
+def _company(db: Session, client_id, site: Site | None, internal: bool) -> dict:
+    """Черновик «О компании» по сайту: почему анкета пуста. Только коды, названия полей анкеты и порядок чисел."""
+    try:
+        # черновика еще нет: «собирается» или «не начнется» зависит от оплаты, а журнал публичный (Issue 1380)
+        with nullcontext() if internal else work_access.unchecked():
+            draft = company_profile_service.draft_state(db, client_id)
+        host = company_profile_service.host_key(site.url if site else None)
+        run = company_profile_service._latest_run(db, client_id, host) if host else None
+        row = db.get(CompanyProfileDraft, client_id)
+        row = row if row is not None and row.host == host else None
+        plan = db.get(SitePlan, client_id)
+    except Exception as exc:  # noqa: BLE001 - строка необязательна; текст ошибки наружу не идет, только имя класса
+        db.rollback()
+        return {"error": _code(type(exc).__name__.lower())}
+    return {"draft": _code(draft["state"] if draft else None, company_profile_service.DRAFT_STATES),
+            "missing": ",".join(draft["missing"]) or "-" if draft else "-",
+            "run": _code(company_profile_service._effective_status(run)), "reason": _code(run.reason if run else None),
+            "pages": _rows(run.pages_read if run else None), "facts": _rows(run.facts_count if run else None),
+            "rules": run.extractor_version if run else 0, "opened": "yes" if row and row.first_opened_at else "no",
+            "confirmed": "yes" if row and row.confirmed_at else "no", "site": _site_fail(plan, site)}
 
 
 def _baseline(db: Session, client_id) -> str:
@@ -900,6 +959,14 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         elif b is not None:
             lines.append("  brief: approval=%s approved=%s saved=%s exported=%s plan_approved=%s" % (
                 b["approval"], b["approved"], b["saved"], b["exported"], b["plan_approved"]))
+        co = v.get("company")
+        if co is not None and "error" in co:
+            lines.append("  company: failed (%s)" % co["error"])
+        elif co is not None:
+            lines.append(_fit("  company: draft=%s missing=%s run=%s/%s pages=%s facts=%s rules=%d opened=%s "
+                              "confirmed=%s site=%s" % (
+                                  co["draft"], co["missing"], co["run"], co["reason"], co["pages"], co["facts"],
+                                  co["rules"], co["opened"], co["confirmed"], co["site"])))
         if v.get("baseline"):
             lines.append("  baseline: state=%s" % v["baseline"])
         gd = v.get("google_data")

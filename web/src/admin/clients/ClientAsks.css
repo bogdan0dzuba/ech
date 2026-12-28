@@ -1,0 +1,17 @@
+.cl-asks-text {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 44rem;
+  padding: 1rem;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.cl-asks-text :is(p, ol, blockquote) { margin: 0; }
+.cl-ask { display: grid; gap: 0.375rem; }
+.cl-ask label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.5rem; cursor: pointer; }
+.cl-ask ol { display: grid; gap: 0.25rem; padding-left: 1.25rem; }
+.cl-ask blockquote { display: grid; gap: 0.125rem; padding: 0.5rem 0.75rem; border-radius: var(--r-sm); background: var(--hover); }
+.cl-ask-off > :not(label) { display: none; }
+.cl-ask-off label { color: var(--muted); }

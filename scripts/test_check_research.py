@@ -182,7 +182,7 @@ class ForAuthors(Base):
         self.put({**BODY, "date": now.isoformat(), "materials": [{**MATERIAL, "date": now.isoformat()}]}, f"research/{month}.json")
         import hashlib
         body = {"source": "model", "generator": "", "brief_sha": hashlib.sha256((self.dir / "brief-public.md").read_bytes()).hexdigest(),
-                "topics": [{"cluster": "Ремонт", "query": "Счет за ремонт котла", "intent": "покупка", "asset": "таблица строк счета",
+                "topics": [{"cluster": "Ремонт", "query": "Счет за ремонт котла", "intent": "покупка", "asset": "Общая тема: таблица строк счета",
                             "reason": MARK.replace("2027-01", month)}]}
 
         def run(b):

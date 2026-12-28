@@ -270,7 +270,7 @@ def test_staff_edits_the_page_after_one_consent_of_the_client(team, db):
     ivan = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
     mine = db.execute(select(AuditLog.action, AuditLog.actor_role).where(
         AuditLog.client_id == cid, AuditLog.actor_user_id == ivan).order_by(AuditLog.id)).all()
-    want = ["page_edit.proposed", "page_edit.approved", "page_edit.rollback"]
+    want = ["support.view", "page_edit.proposed", "page_edit.approved", "page_edit.rollback"]
     assert [tuple(x) for x in mine] == [(a, "admin") for a in want]
     plat = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.like("page_edit.%"))
                       .order_by(PlatformAuditLog.id)).all()

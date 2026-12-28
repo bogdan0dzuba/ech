@@ -145,7 +145,7 @@ def _finish(request, query, nonce, db, settings, gateway, api, prober, connected
         existing = connections.get(db, client.id, provider=PROVIDER)
         keep = existing is not None and existing.status != "revoked" and existing.access_token_enc is not None
         # и не отзываем, если этим аккаунтом Google может быть подключен другой проект: погас бы он
-        shared = keep or connections.google_shared(db, client.id, user.id)
+        shared = keep or connections.google_shared(db, client.id)
         tokens = gateway.exchange_code(query["code"], revoke_missing=not shared)
         if (g.add_enabled() and keep and existing is not None and existing.status == "active"
                 and g.GSC_SCOPE in g.granted_set(existing.scopes)

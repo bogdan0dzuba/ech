@@ -24,7 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, mfa
+from echo_api import access, alerts, deletion_alerts, mfa
 from echo_api.admin_routes import Admin, require_admin, require_section, require_super_fresh
 from echo_api.api_routes import Current, current
 from echo_api.client_delete import execution_enabled
@@ -295,6 +295,9 @@ def approve(request_id: str, body: DecisionIn, admin: Admin = Depends(require_su
     `python -m echo_api.client_delete revoke` до сухого прогона."""
     row = _decide(db, admin, request_id, "approved", clean_note(body.note, required=False))
     rid = row.id
+    # до отзыва доступов: он долгий и идет к внешним сервисам, а владелец должен узнать сразу (Issue #1737)
+    alerts.send_async(alerts.DELETION_APPROVED_TEXT % (deletion_alerts.number(row),
+                                                       alerts.DELETION_REVOKES_TEXT if execution_enabled() else ""))
     if execution_enabled():
         try:
             revoke_all(db, rid, gateways)

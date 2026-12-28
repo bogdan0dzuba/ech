@@ -193,6 +193,9 @@ rec manual-rollback; [[ $rc == 0 && $(cur) == "$A" ]] || { cat "$T/out"; fail "1
 # 15. нет предыдущего релиза: откатывать некуда
 reset; sw "$A"
 rec manual-rollback; [[ $rc == 1 && $(cur) == "$A" ]] || fail "15: rc=$rc"
+# 15б. previous совпадает с current (Issue 630): откат не вызывается, рабочий релиз на месте
+echo "$A" > "$T/previous"
+rec manual-rollback; [[ $rc == 1 && $(cur) == "$A" ]] && grep -q "previous совпадает с текущим релизом" "$T/out" && ! grep -q "откат: код" "$T/out" || fail "15б: rc=$rc $(cat "$T/out")"
 # 16. нет связи при определении включенного API: ошибка, а не «API нет»
 reset; sw "$A"; sw "$B"; echo "флаг-запуска=есть" > "$T/ctl"; touch "$T/ctl-down"
 rec manual-rollback; [[ $rc == 1 ]] || fail "16: rc=$rc, при обрыве связи API нельзя считать выключенным"

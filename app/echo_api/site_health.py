@@ -578,9 +578,23 @@ def _webmaster_source(site: Site | None, conn, rights: str | None = None) -> dic
 WM_SOURCES = ("indexing", "search", "diagnostics")
 # код сбоя сбора -> состояние прав в кабинете; порядок = что важнее показать, если у источников разные сбои
 RIGHTS_FAILURES = {"forbidden": "needs_confirm", "not_found": "host_missing", "yandex_unavailable": "unavailable"}
+RIGHTS_ANSWERS = frozenset({"forbidden", "not_found"})  # прямой ответ Яндекса о правах, остальные коды это сбой связи
 # состояние, которое клиент или Яндекс выставил при проверке (wm.view) -> состояние прав в кабинете
 RIGHTS_BY_STATE = {"verified": "ok", "not_started": "needs_confirm", "failed": "needs_confirm", "checking": "checking",
                    "yandex_error": "unavailable"}
+
+
+def rights_refusals(db: Session, site: Site) -> dict[str, str]:
+    """{источник: код отказа} последнего сбора по выбранному сайту Вебмастера. Отказ до нажатой позже проверки в
+    кабинете (wm_checked_at) уже не действует."""
+    if not site.webmaster_host_id:
+        return {}
+    checked = _aware(site.wm_checked_at) if site.wm_checked_at else None
+    rows = db.scalars(select(SiteMetric).where(
+        SiteMetric.client_id == site.client_id, SiteMetric.source.in_(WM_SOURCES), SiteMetric.status == "error",
+        SiteMetric.subject == norm_subject(site.webmaster_host_id)))
+    return {r.source: r.error for r in rows
+            if r.error in RIGHTS_FAILURES and (checked is None or _aware(r.attempted_at) > checked)}
 
 
 def webmaster_rights(db: Session, site: Site | None) -> str | None:
@@ -594,17 +608,10 @@ def webmaster_rights(db: Session, site: Site | None) -> str | None:
     view = wm.view(site)
     if view["host_mismatch"]:
         return None
-    subject = norm_subject(site.webmaster_host_id)
-    rows = db.scalars(select(SiteMetric).where(
-        SiteMetric.client_id == site.client_id, SiteMetric.source.in_(WM_SOURCES), SiteMetric.status == "error",
-        SiteMetric.subject == subject)).all()
-    checked = _aware(site.wm_checked_at) if site.wm_checked_at else None
     # «Яндекс не ответил» значит отказ проверки прав. У сайта с подтвержденными правами проверки в сборе нет
     # (rights() возвращает True до вызова Яндекса), поэтому там это сбой обычного чтения чисел: на права не влияет.
     verified = site.wm_state == "VERIFIED"
-    seen = {r.error for r in rows
-            if r.error in RIGHTS_FAILURES and (checked is None or _aware(r.attempted_at) > checked)
-            and not (verified and r.error == "yandex_unavailable")}
+    seen = {code for code in rights_refusals(db, site).values() if not (verified and code == "yandex_unavailable")}
     for code, state in RIGHTS_FAILURES.items():
         if code in seen:
             return state

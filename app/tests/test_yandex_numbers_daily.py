@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -98,6 +99,27 @@ def test_lanes_do_not_wait_for_each_other(monkeypatch):
 
     _watch(monkeypatch, step)
     assert token_health.main() == 0 and done == set(MODULES)
+
+
+def test_failed_lane_neither_cuts_the_others_nor_hides_new_search_problems(monkeypatch):
+    """Приемка PR 1782: полоса со сбоем кончается первой, остальные доделывают свое, новые причины поиска смотрим."""
+    _patch_entry(monkeypatch)
+    done, looked, crashed = set(), [], threading.Event()
+
+    def step(name, *_):
+        assert threading.current_thread().daemon  # остановленная служба не ждет чужого ответа
+        done.add(name)
+        if name == "contribution":
+            crashed.set()
+            raise RuntimeError(SECRET)
+        assert crashed.wait(10)
+        time.sleep(.05)
+
+    _watch(monkeypatch, step)
+    monkeypatch.setattr(token_health, "_collect_speed", lambda *a: True)
+    monkeypatch.setattr(token_health, "_search_problems", lambda *a: looked.append(set(done)) and False)
+    assert token_health.main() == 1
+    assert looked == [set(MODULES)]
 
 
 def test_late_token_check_leaves_each_collector_a_share_not_the_whole_remainder(monkeypatch):

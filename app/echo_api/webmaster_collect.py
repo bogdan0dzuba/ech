@@ -852,9 +852,18 @@ class ClientRun:
         """Прав на сайт нет или Яндекс не дал их проверить: числа не собираем, а отказ запоминаем кодом сбоя в строках
         трех источников (прежние числа и их дата остаются). Кабинет по этим строкам показывает «нужно подтвердить права»
         вместо «подключено» (site_health.webmaster_rights); новая проверка в кабинете или удачный сбор это снимают.
-        Заодно клиент уходит в конец очереди (отбор идет по давности попытки)."""
-        for source in ("indexing", "search", "diagnostics"):
-            self._error(source, code, started)
+        Разовый сбой (лимит, токен, непонятный ответ, Яндекс молчит) ничего нового о правах не говорит: записываем
+        попытку, чтобы клиент ушел в конец очереди (отбор идет по давности), а прежнюю причину отказа оставляем."""
+        with self.factory() as db:
+            site = db.scalar(select(Site).where(Site.client_id == self.client_id,
+                                                Site.webmaster_host_id == self.host_id))
+            before = sh.rights_refusals(db, site) if site is not None else {}
+        for source in sh.WM_SOURCES:
+            kept = before.get(source)
+            # «прав нет» и «сайта нет» сменяет только такой же прямой ответ, «Яндекс не ответил» любой ответ о правах
+            keep = kept is not None and code not in sh.RIGHTS_ANSWERS and (
+                kept in sh.RIGHTS_ANSWERS or code not in sh.RIGHTS_FAILURES)
+            self._error(source, kept if keep else code, started)
 
     def run(self) -> None:
         try:

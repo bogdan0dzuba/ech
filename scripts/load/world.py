@@ -259,8 +259,8 @@ class Net:
 
 
 def seed(db, count):
-    """count клиентов: сайт, счетчик, Вебмастер, Search Console, GA4, живые токены и ARTICLES вышедших статей. Возвращает
-    (пользователь, клиент, метка)."""
+    """count клиентов: сайт, счетчик, Вебмастер, Search Console, GA4, живые токены и ARTICLES вышедших статей.
+    Возвращает (пользователь, клиент, метка)."""
     from echo_api import connections as conns
     from echo_api import google_oauth as go
     from echo_api.models import (

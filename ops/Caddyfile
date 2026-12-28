@@ -60,6 +60,10 @@ www.echo-ai.tech {
 # релиза: по ним проверка здоровья выката и ворота автовыката узнают релиз. Состав страниц: /site-version.txt.
 echo-ai.tech {
 	import security
+	# Политика содержимого страниц (Issue #637, docs/PAGE-POLICY.md): csp.txt собирается вместе с этими же страницами, в нем
+	# отпечатки их встроенного кода. Нет файла: заголовок пустой, страницы работают как без политики. Report-Only: браузер
+	# только пишет о нарушениях в консоль и ничего не запрещает.
+	header Content-Security-Policy-Report-Only "{file./opt/echo/site-live/csp.txt}"
 	root * /opt/echo/site-live
 	@norelease not file {
 		root /opt/echo/current/site
@@ -94,6 +98,8 @@ echo-ai.tech {
 app.echo-ai.tech {
 	import security
 	header X-Robots-Tag "noindex, nofollow"
+	# Политика содержимого страниц кабинета, как у echo-ai.tech выше: файл из того же релиза, что и страницы
+	header Content-Security-Policy-Report-Only "{file./opt/echo/current/web/csp.txt}"
 	root * /opt/echo/current/web
 	@nocabinet not file /index.html
 	handle @nocabinet {

@@ -1,6 +1,8 @@
 // Сквозная проверка кабинета в браузере на демо-API: компьютер 1360×900 и iPhone 13.
 // Падает при ошибках в консоли, горизонтальной прокрутке, букве «ё» и сломанных переходах.
-// Запуск: npm run dev:mock &  затем  BASE=http://127.0.0.1:5174 node e2e/run.mjs [--shots]
+// В CI идет на готовой сборке с действующей политикой содержимого страниц (e2e/serve.mjs): запрещенная ею загрузка видна как
+// ошибка в консоли. Запуск: npm run build:mock && node e2e/serve.mjs &  (или npm run dev:mock &, тогда без политики), затем
+// BASE=http://127.0.0.1:5174 node e2e/run.mjs [--shots]
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 import { duration, partition } from "./shards.mjs";
@@ -64,8 +66,9 @@ export async function walk(label, contextOpts, scenarios) {
       const page = await ctx.newPage();
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
-      page.on("console", (m) => {
-        if (m.type() === "error" && !/fonts\.(googleapis|gstatic)|ERR_(TUNNEL|NAME|CONNECTION|PROXY)/.test(m.text())) errors.push(m.text());
+      // ext.example: чужой скрипт, который подставляет сам сценарий bootStale
+      ctx.on("console", (m) => { // и всплывающие окна (печать предложения)
+        if (m.type() === "error" && !/fonts\.(googleapis|gstatic)|ERR_(TUNNEL|NAME|CONNECTION|PROXY)|https:\/\/ext\.example\//.test(m.text())) errors.push(m.text());
       });
       const t = (s) => `${label}/${name}: ${s}`;
       const h = { page, check: (c, m) => check(c, t(m)), noOverflow: (l) => noOverflow(page, t(l)), noYo: (l) => noYo(page, t(l)), shot: (n, full) => shot(page, `${label}-${name}-${n}`, full), go: (path) => page.goto(`${BASE}${path}`),

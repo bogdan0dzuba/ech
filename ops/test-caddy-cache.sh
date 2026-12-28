@@ -7,6 +7,7 @@
 # заголовка не получают; ответы кабинета те же (200, содержимое файла).
 # Файлы прежних версий (Issue 1206, раунд 14, п. 28): файл /assets/ из хранимого релиза отдается как есть; файла нет ни в
 # одном релизе: 404 без кэша, а не index.html с кодом 200; недокачанные каталоги, другие файлы релиза и выход из assets закрыты.
+# Политика содержимого страниц (Issue #637): заголовок равен csp.txt релиза на каждом ответе; файла нет: страница работает.
 # Запуск: CADDY=/путь/к/caddy ops/test-caddy-cache.sh (без CADDY берется caddy из PATH). Права root не нужны.
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -23,7 +24,9 @@ import http.client, json, os, socket, subprocess, sys, time
 work = sys.argv[1]
 web = os.path.join(work, "web")
 os.makedirs(os.path.join(web, "assets"))
-files = {"index.html": "<!doctype html><title>cabinet</title>", "version.txt": "a" * 40 + "\n",
+POLICY = "default-src 'self'; script-src 'self' 'sha256-aaa='"
+HEADER = "Content-Security-Policy-Report-Only"
+files = {"csp.txt": POLICY, "index.html": "<!doctype html><title>cabinet</title>", "version.txt": "a" * 40 + "\n",
          "assets/index-abc123.js": "console.log(1)"}
 for name, body in files.items():
     with open(os.path.join(web, name), "w") as f:
@@ -69,6 +72,7 @@ json.dump({"admin": {"disabled": True}, "apps": {"http": {"servers": {"t": serve
 caddy = subprocess.Popen([os.environ["CADDY"], "run", "--config", work + "/run.json"],
                          stdout=subprocess.DEVNULL, stderr=open(work + "/caddy.log", "w"))
 bad = 0
+policies = {}
 try:
     for _ in range(100):
         try:
@@ -85,6 +89,8 @@ try:
         r = c.getresponse()
         body = r.read().decode()
         c.close()
+        # второго заголовка политики быть не должно: действующая рядом с отчетом включилась бы молча
+        policies[path] = r.getheader(HEADER) if r.getheader("Content-Security-Policy") is None else "лишняя действующая политика"
         return r.status, r.getheader("Cache-Control"), body, r.getheader("Content-Type") or ""
 
     def case(name, path, want_cc, want_body, want_status=200, want_type=""):
@@ -112,6 +118,13 @@ try:
         ok = "lock" not in body and "<title>old" not in body
         print(("ok  " if ok else "ПРОВАЛ ") + "выход из assets: %s -> %s" % (path, status))
         bad += 0 if ok else 1
+    wrong = sorted(path for path, value in policies.items() if value != POLICY)
+    print("ПРОВАЛ политика страниц не из csp.txt: %s" % wrong if wrong else "ok  политика страниц: %d ответов" % len(policies))
+    bad += 1 if wrong or not policies else 0
+    os.unlink(os.path.join(web, "csp.txt"))
+    case("нет файла политики", "/", "no-cache", files["index.html"])
+    print("%s без файла заголовок пустой: %r" % ("ПРОВАЛ" if policies["/"] else "ok ", policies["/"]))
+    bad += 1 if policies["/"] else 0
 finally:
     caddy.terminate()
     caddy.wait(10)

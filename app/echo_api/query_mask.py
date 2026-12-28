@@ -18,7 +18,7 @@
 
 Пределы: чужое название, которое словарь знает как обычное слово и которое в анкете стоит строчными («ромашка»), и
 фамилия вида «Белых» от обычных слов не отличаются; «мебель садовая» пройдет, если садовая мебель есть в услугах, как и
-улица-существительное не из списка _STREETS («двери на поляны», если поляны есть в услугах).
+улица-существительное не из списков _STREETS и _STREET_PEOPLE («двери на поляны», если поляны есть в услугах).
 Модуль ничего не отправляет и не читает базу: анкету и имена передает queries_export.masked.
 """
 import re
@@ -88,25 +88,38 @@ _ORDINARY = """
 спортивный торговый ипотечный земельный семейный трудовой жилищный уголовный гражданский арбитражный нотариальный
 кадровый складской компьютерный мобильный облачный печатный наружный внутренний входной межкомнатный кровельный
 фасадный сварочный малярный штукатурный электромонтажный сантехнический отделочный ландшафтный натуральный
-автоматический стоматологии стоматологию бассейнов котлов полов магазина
+автоматический стоматологии стоматологию бассейнов котлов полов магазина язык
 """
+# Берем только из услуг: у остальных клиентов это может быть фамилия («адвокат Турецкий»).
 _LANGUAGES = """
 английский немецкий французский испанский итальянский китайский японский корейский турецкий арабский португальский
 польский чешский греческий русский
 """
+_LEARN = "репетитор преподаватель переводчик ребенок взрослый"  # после них язык не фамилия: «репетитор английского»
 # Люди: родня и должности. По такой фразе узнают человека, даже если слово есть в анкете.
 _PEOPLE = """
 муж жена супруг супруга сын дочь дочка мать мама отец папа брат сестра бабушка дедушка внук внучка теща свекровь невеста
 жених вдова сосед соседка коллега одноклассник знакомый друг подруга фамилия имя отчество директор учитель учительница
 начальник депутат судья прокурор мэр глава полковник священник блогер певец певица актер актриса
 """
-# Чем еще называют улицы, кроме людей («строителей»): в родительном падеже такое слово похоже на адрес.
+# Чем называют улицы: в родительном падеже или после предлога такое слово похоже на адрес.
 _STREETS = """
 победа мир труд свобода революция октябрь май дружба космос юность молодежь комсомол коммуна культура наука просвещение
 авиация конституция независимость единство согласие весна радость счастье заря восход рассвет прогресс индустрия спорт
 здоровье искусство восстание оборона баррикада подвиг память знание сирень интернационал кооперация авангард звезда
 созвездие мужество надежда братство равенство солидарность республика съезд партия совет химия металлургия связь отдых
 армия гвардия флот космонавтика электрификация пятилетка целина урожай
+"""
+# То же о людях, но только во множественном числе («на строителей»): «услуги мастера» это не улица.
+_STREET_PEOPLE = """
+строитель металлург шахтер горняк химик энергетик нефтяник газовик авиатор летчик машиностроитель станкостроитель
+судостроитель кораблестроитель автозаводец космонавт геолог геофизик связист ветеран герой партизан пионер декабрист
+энтузиаст металлист текстильщик моряк матрос танкист артиллерист разведчик пограничник десантник гвардеец боец ополченец
+стрелок токарь литейщик кузнец мастер водник речник портовик железнодорожник паровозник вагонник автомобилист дорожник
+транспортник юннат студент ткач изобретатель испытатель конструктор стахановец ударник садовод рыбак охотник
+монтажник механизатор хлебороб колхозник тракторист лесоруб бумажник печатник полиграфист электрик медик физкультурник
+спортсмен инженер писатель художник композитор поэт ученый красноармеец красногвардеец комсомолец коммунар
+коммунист революционер интернационалист буровик старатель переселенец первопроходец дружинник пожарник кооператор маляр
 """
 _PLACES = frozenset("улица ул проспект просп пр переулок пер метро станция микрорайон мкр район область обл край "
                     "республика респ бульвар шоссе площадь набережная проезд тц трц бц жк город г поселок село деревня "
@@ -120,7 +133,8 @@ _CASES = {"на": ("acc", "loc"), "в": ("acc", "loc"), "во": ("acc", "loc"), 
           "под": ("acc", "abl"), "за": ("acc", "abl"), "с": ("gen", "abl"), "со": ("gen", "abl"), "у": ("gen",),
           "от": ("gen",), "до": ("gen",), "из": ("gen",), "для": ("gen",), "без": ("gen",), "о": ("loc",),
           "при": ("loc",)}
-_NEAR = frozenset(("на", "к", "по", "под", "за"))  # «рядом с улицей» не в родительном падеже: «на победе», «к победе»
+# предлоги места: слово-улица после них похоже на адрес в любом падеже («на победе», «рядом с победой»)
+_NEAR = frozenset("на к по под за с со у от до из в во перед над между через после".split())
 _PROPER = frozenset(("Name", "Surn", "Patr", "Geox", "Orgn", "Trad"))
 _POSSESSIVE = re.compile(r"[а-я]+(?:ов|ев|ин|ын)(?:а|о|ы)?")  # краткое «соснова», «дубова» от прилагательного: фамилия
 _FROM_PLACE = re.compile(r"[а-я]+(?:ск|цк)(?:ий|ой)")  # «зеленодольский», «волжский»
@@ -130,9 +144,10 @@ _QUOTED = re.compile(r"[«\"“„‘'`]([^«»\"“”„‘’'`\n]{1,100})[»
 _ITEM = re.compile(r"[^\w\n«\"“„]*(?:\d{1,2}[.)])?[^\w\n«\"“„]*")  # от начала строки до слова только маркер списка
 # слово короче четырех букв с точкой и эти пять это сокращения, фразу они не кончают
 _SENTENCE = re.compile(r"(?:(?!проф|просп|респ|корп|акад)\b[а-яё]{4,}[)»\"”]?[.!?]|;)\s*$", re.IGNORECASE)
-# после слова номер дома: «победы, 5», «победы д. 5 офис 2», но не «охрана труда, 40 часов»
-_HOUSE = re.compile(r",?[ \t]*(?:д(?:ом)?\b\.?[ \t]*)?\d{1,3}[а-я]?[ \t]*"
-                    r"(?:$|[^\w \t]|к|корп|стр|оф|кв|пом|эт)", re.IGNORECASE)
+# после слова номер дома: «победы, 5», «победы, дом №5», «победы 5 вход со двора», но не «охрана труда, 40 часов»
+_HOUSE = re.compile(r"[ \t,(]*(?:(?:д|дом|стр|строение|корп|корпус|вл|владение)\b\.?[ \t]*)?(?:№[ \t]*)?\d{1,3}"
+                    r"(?!\d|(?:-\d+)?[ \t]*(?:час|ч\b|мин|день|дн|недел|мес|год|лет|урок|занят|чел|руб|р\b|₽|%|шт))",
+                    re.IGNORECASE)
 _ALONE = re.compile(r"[ \t]*(?:$|[,;:.!?\n(])")  # после слова пункт списка кончился
 
 
@@ -176,12 +191,12 @@ def _keys(word: str) -> frozenset:
 @lru_cache(maxsize=1)
 def _lists() -> tuple[frozenset, frozenset, frozenset]:
     """Обычные слова как написаны, их начальные формы и начальные формы слов о людях."""
-    exact, people = frozenset(_words(_ORDINARY + _LANGUAGES)), _words(_PEOPLE)
+    exact, people = frozenset(_words(_ORDINARY)), _words(_PEOPLE)
     return (exact, frozenset(x for w in exact for x in look(w).lemmas),
             frozenset(x for w in people for x in look(w).lemmas))
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=8)
 def _lemmas(text: str) -> frozenset:
     return frozenset(x for w in _words(text) for x in look(w).lemmas)
 
@@ -238,14 +253,16 @@ def _forms(word: str, *kinds: str) -> frozenset:
                      for t in (p.tag for p in _morph().parse(word)) if t.POS in kinds and "Apro" not in t)
 
 
+def _has(word: str, text: str) -> bool:
+    """Слово в любой форме есть в списке."""
+    return bool(look(word).lemmas & _lemmas(text))
+
+
 def _like_street(word: str, before: str = "") -> bool:
-    """Так пишут улицу: «победы», «строителей», «на победе». before: предлог перед словом. Людей («логопеда») считаем
-    улицей во множественном числе и после «на»; «детей» и «врачей» из обычных слов не считаем никогда."""
-    forms = _forms(word, "NOUN")
-    if look(word).lemmas & _lemmas(_STREETS):
-        return before in _NEAR or any(case == "gen" for case, *_ in forms)
-    return look(word).animate and not ordinary(word) and (
-        before == "на" or any(number == "plur" and (case == "gen" or before in _NEAR) for case, number, _ in forms))
+    """Так пишут улицу: «победы», «строителей», «на победе». before: предлог перед словом."""
+    many = _has(word, _STREET_PEOPLE)
+    forms = {(case, number) for case, number, _ in _forms(word, "NOUN") if case == "gen" or before in _NEAR}
+    return (many or _has(word, _STREETS)) and any(number == "plur" or not many for _, number in forms)
 
 
 class Mask:
@@ -289,6 +306,8 @@ class Mask:
         found = [(m.group(0), m.start(), m.end()) for m in _WORD.finditer(text)]
         low = [query_norm.norm_text(w) for w, _, _ in found]
         gaps = [text[a[2]:b[1]] for a, b in zip([("", 0, 0), *found], found, strict=False)]  # что перед словом
+        tongues = {w for w in low if _has(w, _LANGUAGES)}
+        school = len(tongues) > 1 or any(_has(w, "язык") for w in low)  # «Адвокат, Турецкий» это фамилия, а не язык
         run: list[str] = []  # слова с заглавной подряд: «Дом Кухни»
         street = 0  # сколько следующих слов еще могут быть адресом
         for i, (word, at, end) in enumerate(found):
@@ -301,11 +320,12 @@ class Mask:
             # одно слово с заглавной может быть и услугой, и маркой: верим только названию действия
             titled = word[1:] == word[1:].lower() and (
                 (start and _ALONE.match(text, end) is None) or _ACTION.fullmatch(low[i]) is not None
-                or bool(seen.lemmas & _lemmas(_LANGUAGES)))
+                or (school and low[i] in tongues))
             near = [found[k][0] for k, between in ((i - 1, gap), (i + 1, "".join(gaps[i + 1:i + 2])))
                     if 0 <= k < len(found) and "\n" not in between]
             person = any(look(query_norm.norm_text(w)).person or (len(w) == 1 and w.isupper()) for w in near)
-            role = i > 0 and not re.search(r"[,;\n]", gap) and look(low[i - 1]).animate
+            role = i > 0 and not re.search(r"[,;\n]", gap) and look(low[i - 1]).animate \
+                and not (_has(low[i], _LANGUAGES) and _has(low[i - 1], _LEARN))
             if sentence or re.search(r"[,;\n]", gap):
                 street = 0
             if _keys(low[i]) & _PLACES:
@@ -315,14 +335,15 @@ class Mask:
             house = _like_street(low[i]) and _HOUSE.match(text, end) is not None  # «цветы победы, 5»
             if house or (place and (seen.adjective or not lower)):  # «ул. Строительная», но не «площадь кухни»
                 self.streets |= _keys(low[i])
-            known = ordinary(low[i]) or (seen.known and not seen.from_place)
+            known = ordinary(low[i]) or (seen.known and not seen.from_place) or _has(low[i], _LANGUAGES)
             if field in ALL_WORDS_FIELDS or person or role or place or not known \
                     or (not lower and (field == "company" or not (start or gap.rstrip()[-1:] in (",", ":")))):
                 self._deny(low[i])
             elif field in SERVICE_FIELDS and (lower or titled):
                 self.lemmas |= seen.lemmas
-                if gap == " " and i and low[i - 1] not in query_norm.STOP_WORDS:  # «на победы» в анкете это свой адрес
-                    self.pairs |= {(a, b) for a in look(low[i - 1]).lemmas for b in seen.lemmas}
+                before = low[i - 1] if i else ""  # «на победы» в анкете это свой адрес, а «по химии» предмет
+                if gap == " " and (before == "по" or before not in query_norm.STOP_WORDS):
+                    self.pairs |= {(a, b) for a in look(before).lemmas for b in seen.lemmas}
 
     def _branded(self, word: str) -> bool:
         sound = skeleton(query_norm.stems([word])[0])
@@ -337,10 +358,11 @@ class Mask:
         return word in self.lemmas or (look(word).known and bool(look(word).lemmas & self.lemmas))
 
     def _glued(self, first: str, second: str) -> bool:
-        """В слитном названии эти слова стоят подряд, в любой форме."""
-        ends = tuple(_spoken(first))
-        starts = tuple(link + x for x in _spoken(second) for link in _links())
-        return any(left.endswith(ends) and right.startswith(starts) for left, right in self.cuts)
+        """В слитном названии эти слова стоят подряд или одно в начале, другое в конце (`domvkusnoieda`)."""
+        ends, starts = tuple(_spoken(first)), tuple(_spoken(second))
+        linked = tuple(link + x for x in starts for link in _links())
+        return any(left.endswith(ends) and right.startswith(linked) for left, right in self.cuts) \
+            or any(name.startswith(ends) and name.endswith(starts) for name in self.names)
 
     def _named(self, words: list[str]) -> bool:
         """Название: все его слова или любые два, кроме служебных, в любой форме и порядке, хоть и короткие («Дом чая»).
@@ -358,7 +380,7 @@ class Mask:
     def _language(self, word: str) -> bool:
         """«Курсы английского»: язык из услуг сам существительное. Улица была бы женского рода («на английской»)."""
         forms = _forms(word, "ADJF")
-        return bool(look(word).lemmas & _lemmas(_LANGUAGES)) and self._service(word) \
+        return _has(word, _LANGUAGES) and self._service(word) \
             and any(number == "sing" for _, number, _ in forms) and all(gender != "femn" for *_, gender in forms)
 
     def _nouns(self, word: str) -> frozenset:
@@ -371,6 +393,9 @@ class Mask:
         adjectives = [_forms(w, "ADJF", "PRTF") if look(w).adjective and not self._language(w) else frozenset()
                       for w in words]
         for i, (word, forms) in enumerate(zip(words, adjectives, strict=True)):
+            if self._language(word) and i and words[i - 1] in _NEAR - {"на", "по", "с"} \
+                    and not _forms(word, "ADJF") & _forms(words[min(i + 1, len(words) - 1)], "NOUN"):
+                return True  # «клуб за английским», но «на английском» и «в английском языке»
             if not forms:
                 continue
             case = _CASES.get(words[i - 1]) if i else None
@@ -417,7 +442,8 @@ class Mask:
         if len(people) > 1:
             return False
         if people:  # «стоматолог зубов», «врач белая», «мастер кедр»: после профессии может стоять фамилия
-            following = words[people[0] + 1:people[0] + 2]
+            following = [w for w in words[people[0] + 1:people[0] + 2]
+                         if not (self._language(w) and _has(words[people[0]], _LEARN))]
             if any(not ordinary(w) for w in following) \
                     or any(not look(w).known and re.search("[а-я]{3}", w) for w in words):
                 return False

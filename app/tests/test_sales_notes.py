@@ -388,6 +388,11 @@ def test_site_funnel_counts_sites_not_checks(boss, db):
     check("mine.ru", client_id=client.id)
     check("staff.ru", staff_at=now())
     check("old.ru", 29)
+    check("queue.ru", 0, status="running", site_status="ok")
+    assert add(boss, site="gone.ru").status_code == 201
+    db.execute(update(AuditReport).where(AuditReport.host == "gone.ru").values(  # как при удалении клиента
+        contact_kind=None, contact_enc=None, consent_version=None, lead_at=None, lead_status=None))
+    db.commit()
     site = boss.get(URL).json()["site"]
     assert [site[k] for k in ("days", "checked", "shown", "leads")] == [28, 5, 4, 1]
     assert [(s["domain"], s["shown"]) for s in site["without"]] == [

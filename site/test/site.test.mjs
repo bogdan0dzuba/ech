@@ -311,7 +311,7 @@ test('с текстом согласия: страница /soglasie/ с title 5
   const keep = [SITE.auditConsent, SITE.auditConsentVersion, SITE.auditPrivacy];
   try {
     assert.equal(consentPage(), null);
-    Object.assign(SITE, { auditConsent: '<p>Текст согласия.</p>', auditConsentVersion: '2026-12-10', auditPrivacy: 'абзац' });
+    Object.assign(SITE, { auditConsent: '<p>Текст согласия.</p>', auditConsentVersion: '2026-12-28', auditPrivacy: 'абзац' });
     requireForAudit();
     const p = consentPage();
     assert.equal(p.path, '/soglasie/');
@@ -327,7 +327,9 @@ test('с текстом согласия: страница /soglasie/ с title 5
     assert.match(dialog, /Менеджер позвонит или напишет в Telegram/);
     assert.match(dialog, /<label for="lead-contact">Телефон или имя в Telegram<\/label>/);
     assert.doesNotMatch(dialog, /\sname=/);
-    assert.match(h, /data-consent="2026-12-10"/);
+    assert.match(h, /data-consent="2026-12-28"/);
+    SITE.auditConsentVersion = '2026-12-27';
+    assert.throws(() => requireForAudit(), /имя в Telegram/);
     SITE.auditPrivacy = '';
     assert.throws(() => requireForAudit(), /заполнено не полностью/);
   } finally {

@@ -20,6 +20,7 @@ from sqlalchemy import (
     Index,
     LargeBinary,
     String,
+    cast,
     func,
     select,
 )
@@ -30,7 +31,7 @@ from echo_api.audit_leads import LeadError
 from echo_api.audit_service import AuditError
 from echo_api.database import Base
 from echo_api.domain_names import display_domain
-from echo_api.models import AdminAccess, AppUser, AuditReport, Client, DeletionRequest, Site, now
+from echo_api.models import AdminAccess, AppUser, AuditReport, Client, DeletionRequest, PlatformAuditLog, Site, now
 
 MSK = ZoneInfo("Europe/Moscow")
 RESULTS = ("no_answer", "callback", "interested", "report_sent", "declined")
@@ -199,9 +200,14 @@ def site_funnel(db: Session) -> dict:
     lead = func.bool_or(AuditReport.contact_kind.is_not(None))
     shown = func.bool_or((AuditReport.status == "done") & (AuditReport.site_status != "unavailable"))
     claimed, at = func.bool_or(AuditReport.client_id.is_not(None)), func.max(AuditReport.created_at)
+    since = now() - timedelta(days=SITE_DAYS)
+    # внесенную вручную узнаем и по журналу: удаление клиента стирает с отчета все поля заявки
+    added = select(PlatformAuditLog.object_id).where(PlatformAuditLog.action == "audit_lead.add",
+                                                     PlatformAuditLog.created_at > since)
     found = db.execute(select(AuditReport.host, shown, lead, claimed, at).where(
         AuditReport.staff_at.is_(None), func.coalesce(AuditReport.consent_version, "") != audit_leads.MANUAL,
-        AuditReport.created_at > now() - timedelta(days=SITE_DAYS),
+        AuditReport.created_at > since, AuditReport.status.in_(("done", "failed")),
+        cast(AuditReport.id, String).not_in(added),
     ).group_by(AuditReport.host).order_by(at.desc())).all()
     quiet = [{"domain": display_domain(host), "at": when.isoformat(), "shown": bool(ok)}
              for host, ok, left, taken, when in found if not left and not taken]

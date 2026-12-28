@@ -79,4 +79,8 @@ export function requireForAudit() {
   if (SITE.auditConsentVersion && !/^\d{4}-\d{2}-\d{2}$/.test(SITE.auditConsentVersion)) {
     throw new Error('SITE.auditConsentVersion: нужна дата ГГГГ-ММ-ДД');
   }
+  // Форма спрашивает телефон или имя в Telegram, а сервер берет имя только с этой версии (audit_leads.TELEGRAM_SINCE).
+  if (SITE.auditConsentVersion && SITE.auditConsentVersion < '2026-12-28') {
+    throw new Error('SITE.auditConsentVersion: текст согласия должен называть имя в Telegram, версия от 2026-12-28 или новее');
+  }
 }

@@ -321,7 +321,7 @@ test('имя в Telegram уходит как Telegram, опечатка до с�
   const browser = visit();
   await openForm(browser);
   const sent = () => browser.requests.filter((r) => r.path.endsWith('/lead'));
-  for (const bad of ['@iva', '@иван_петров', 'ivan petrov', '@1ivan', '', '12345']) {
+  for (const bad of ['@iva', '@иван_петров', 'ivan petrov', '@1ivan', 'tel89990000000', '', '12345']) {
     browser.submit(bad);
     await flush();
     assert.equal(sent().length, 0, bad);

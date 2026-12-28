@@ -594,12 +594,12 @@
     if (digits.indexOf('+7') === 0 && digits.length !== 12) return '';
     return /^\+[1-9]\d{9,14}$/.test(digits) ? digits : '';
   }
-  // Буква, @ или _: это имя в Telegram, иначе номер. Правила те же, что на сервере (audit_service.normalize_contact).
+  // Буква, @ или _: это имя в Telegram, иначе номер. Десять цифр подряд в имени: это номер с опечаткой. Правила те же, что на сервере (audit_service.normalize_contact).
   function readContact(raw) {
     var value = raw.trim();
     if (!/[a-zа-я@_]/i.test(value)) return { kind: 'phone', value: normPhone(value) };
     var name = value.replace(/^(https?:\/\/)?(t\.me|telegram\.me)\//i, '').replace(/^@+/, '').replace(/\/+$/, '');
-    return { kind: 'telegram', value: /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(name) ? '@' + name : '' };
+    return { kind: 'telegram', value: /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(name) && !/\d{10}/.test(name) ? '@' + name : '' };
   }
   function openLead(state) {
     if (!dlg || typeof dlg.showModal !== 'function' || dlg.open) return;

@@ -861,9 +861,11 @@ class ClientRun:
         for source in sh.WM_SOURCES:
             kept = before.get(source)
             # «прав нет» и «сайта нет» сменяет только такой же прямой ответ, «Яндекс не ответил» любой ответ о правах
-            keep = kept is not None and code not in sh.RIGHTS_ANSWERS and (
-                kept in sh.RIGHTS_ANSWERS or code not in sh.RIGHTS_FAILURES)
-            self._error(source, kept if keep else code, started)
+            if kept is not None and code not in sh.RIGHTS_ANSWERS and (
+                    kept in sh.RIGHTS_ANSWERS or code not in sh.RIGHTS_FAILURES):
+                self._error(source, kept, started)
+            else:
+                self._error(source, code, started)
 
     def run(self) -> None:
         try:

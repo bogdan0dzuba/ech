@@ -301,6 +301,7 @@ def test_http_call_server_errors_and_limits(local_server):
         _http_call("GET", local_server + "/boom", {})
     # статус 5xx в подробности (решение 805, (6)): только для пробы методов Вебмастера, без тела ответа
     assert e.value.code == "unavailable" and re.fullmatch(r"http_5[0-9]{2}", e.value.detail)
+    assert e.value.status == 500  # по нему сборщик называет ответ в итоге отправки Sitemap
     with pytest.raises(ApiError) as e:
         _http_call("GET", local_server + "/limit", {})
     assert e.value.code == "rate_limited"

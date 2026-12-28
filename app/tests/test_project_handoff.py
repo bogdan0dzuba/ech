@@ -750,6 +750,6 @@ def test_owner_request_after_pause_meets_handoff_without_deadlock(boss, world, d
         give = pool.submit(lambda: boss.post(path(client), headers=H, json=body))
         until_waits(db, give)
         go.set()
-        # передача ничего не ждет и проходит первой; запрос прежнего владельца получает обычный отказ, а не 500
+        # передача ничего не ждет и проходит первой; запрос прежнего владельца не падает (409: сообщества у клиента нет)
         assert give.result(20).status_code == 200
         assert second.result(20).status_code < 500, second.result().text

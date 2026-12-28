@@ -14,6 +14,7 @@ import urllib.request
 from datetime import UTC, date, datetime, timedelta
 
 ARTICLES = 20
+CLIENTS_MAX = 500
 SECTIONS = ("/", "/kontakty/", "/uslugi/remont/", "/ceny/remont/")  # четыре шаблона адресов вместе с /blog/
 COUNTER = 10_000_000
 PROPERTY = 500_000_000
@@ -170,7 +171,7 @@ class Net:
         if path == "/v4/user":
             return {"user_id": 1}
         if path.rstrip("/").endswith("/hosts"):
-            return {"hosts": [{"host_id": f"https:{host(i)}:443", "verified": True} for i in range(100)]}
+            return {"hosts": [{"host_id": f"https:{host(i)}:443", "verified": True} for i in range(CLIENTS_MAX)]}
         site = path.split("/hosts/")[1].split(":")[1]
         i, tail = int(site.split(".")[0][-3:]), path.split(":443/", 1)[1].rstrip("/")
         urls = [article_url(i, k) for k in range(ARTICLES)]
@@ -269,7 +270,7 @@ def seed(db, count):
         Brief,
         Client,
         Membership,
-            Publication,
+        Publication,
         Site,
         SiteIndex,
         now,

@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import site_probe
 from echo_api.audit_crawl import iter_locs
-from echo_api.models import WmSync, now
+from echo_api.models import Connection, WmSync, now
 from echo_api.site_probe import ProbeError
 
 # одна попытка отправки на клиента не чаще раза в 22 часа (решение 124): суточный запуск идет с разбросом
@@ -35,6 +35,17 @@ MAX_URLS = 50_000  # адресов за чтение (предел карты �
 MAX_SITEMAP_CANDIDATES = 3  # адресов карт из robots.txt
 MAX_SITEMAP_URL = 500  # длина адреса карты: столбец wm_sync.sitemap_url и предел тела запроса Яндексу
 READ_FAILS = ("not_found", "empty", "unreadable", "site_unreachable", "timeout")
+
+
+PERMIT = frozenset({"webmaster:hostinfo", "webmaster:verify"})  # права на отправку Sitemap (реестр, раздел 11)
+
+
+def may_send(conn: Connection) -> bool:
+    """Можно ли отправить карту сайта в Вебмастер этого подключения. Право `webmaster:verify` дал Яндексу владелец
+    аккаунта, отдельно ни о чем не спрашиваем. Нельзя, если доступ дан по ссылке с кнопкой «Только чтение, ничего не
+    добавлять» (`write_consent_at` пусто): это прямой отказ клиента."""
+    agreed = conn.delegated_domain is None or conn.write_consent_at is not None
+    return agreed and PERMIT <= set(conn.scopes.split())
 
 
 class SitemapError(Exception):

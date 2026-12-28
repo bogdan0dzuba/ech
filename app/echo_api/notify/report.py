@@ -48,6 +48,7 @@ MSK = ZoneInfo("Europe/Moscow")
 WINDOW_FROM, WINDOW_TO = 10, 20  # часы по Москве: ночью и вечером не пишем
 EXPIRES_AFTER = timedelta(hours=48)  # не отправлено за это время: отменяется (expired)
 UNAVAILABLE = "нет данных"
+FIRST = "Это первый недельный отчет"  # пересчитывать и сравнивать с прошлым отчетом нечего
 # причина «нет данных» простыми словами; код причины части отчета -> слова
 WHY = {
     "days_missing": "не хватает данных за дни недели",
@@ -214,7 +215,8 @@ def render(parts: dict, week: date, data_as_of: Optional[date] = None) -> Option
         lines += _article_lines(art, ((parts.get("article_review") or {}).get("body")) or {})
     if (parts.get("summary_google") or {}).get("status") in ("ok", "partial"):
         lines.append("Google: в кабинете")
-    lines.append("Числа прошлой недели пересчитаны и могут отличаться от прошлого отчета%s." % (
+    lines.append("%s%s." % (
+        FIRST if head.get("first") else "Числа прошлой недели пересчитаны и могут отличаться от прошлого отчета",
         ", данные на %s" % data_as_of.strftime("%d.%m.%Y") if data_as_of else ""))
     lines.append(FOOTER)
     text = "\n".join(lines)
@@ -316,7 +318,8 @@ def table_of(parts: dict, week: date, data_as_of: Optional[date] = None, sample:
         counts = ((parts.get("article_review") or {}).get("body") or {}).get("counts") or {}
         facts += [["Разбор: %s" % words, _num(counts[key])] for key, words in REVIEW_WORDS if counts.get(key)]
     notes = ["Числа по всему сайту, не только по нашим статьям. Визиты и заявки: Метрика.",
-             "Числа прошлой недели пересчитаны%s." % (
+             "%s%s." % (
+                 FIRST if _head(parts).get("first") else "Числа прошлой недели пересчитаны",
                  ", данные на %s" % data_as_of.strftime("%d.%m.%Y") if data_as_of else "")]
     if _google(parts):
         notes.append("Google: в кабинете.")

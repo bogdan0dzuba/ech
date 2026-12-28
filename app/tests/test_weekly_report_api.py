@@ -1,6 +1,7 @@
 """Недельный отчет: Google, API, режим «поддержка», сбои сборки, команды и стык с рассылкой (Issue #719, решение 744)."""
 import json
 import pathlib
+import sys
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
@@ -8,7 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in, stable_text
 from sqlalchemy import func, select, text
-from test_metrika_collect import FAR
+from sqlalchemy.exc import DBAPIError
+from test_metrika_collect import FAR, make_client
 from test_support_mode import go as support_go
 from test_support_mode import setup_two
 from test_weekly_report import (  # noqa: F401  (фикстуры и помощники)
@@ -34,6 +36,7 @@ from echo_api import google_oauth as go
 from echo_api import numbers_summary, search_updates
 from echo_api import site_health as sh
 from echo_api import weekly_report as wr
+from echo_api import weekly_signals as wsig
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.main import app
@@ -525,10 +528,12 @@ def test_rebuild_by_client_number_matches_numbers_summary(db, full, capsys):
     mine = db.get(Client, full)
     early = Client(slug="zz-early", name="Ранний", created_at=mine.created_at - timedelta(days=2))
     late = Client(slug="aa-late", name="Поздний", created_at=mine.created_at + timedelta(days=2))
-    db.add_all([early, late])
+    last = Client(slug="ab-last", name="Последний", created_at=mine.created_at + timedelta(days=3))
+    db.add_all([early, late, last])
     db.commit()
     order = [c.id for c in numbers_summary.in_order(db)]
     number = order.index(full) + 1
+    assert number != len(order) - number + 1  # не середина списка: иначе счет с конца дал бы того же клиента
     assert order.index(early.id) < number - 1 < order.index(late.id)
     assert [v["n"] for v in numbers_summary.collect(db)] == list(range(1, len(order) + 1))
     build(full, W0)
@@ -650,6 +655,141 @@ def test_build_during_google_disconnect_is_busy_and_retried(db, both):
         other.rollback()
         other.close()
     assert build(both) == "built"
+
+
+@pytest.mark.parametrize("provider", [conns.GOOGLE, conns.PROVIDER])
+def test_disconnect_that_ended_between_snapshot_and_lock_makes_the_build_busy(db, both, monkeypatch, provider):
+    """Снимок берется в начале запроса блокировки: отключение, которое закончилось в этот миг, блокировку уже отпустило,
+    а его стирания снимок не видит. Без проверки строк сборка вставила бы стертые числа."""
+    real = wr._locked
+
+    def locked(s, client_id):
+        s.scalar(select(func.count()).select_from(Client))  # снимок взят
+        with session_factory()() as other:
+            assert conns.revoke(other, both, provider=provider) is True
+        return real(s, client_id)
+
+    monkeypatch.setattr(wr, "_locked", locked)
+    assert build(both) == "busy"
+    monkeypatch.setattr(wr, "_locked", real)
+    assert db.scalar(select(func.count()).select_from(WeeklyReportPart)) == 0
+    assert build(both) == "built"
+
+
+@pytest.mark.parametrize("table", ["site", "connection"])
+def test_build_does_not_wait_for_a_locked_row(db, both, table):
+    """Держатель строки может сам ждать блокировку сборки (отключение): сборка уступает, взаимного ожидания нет."""
+    with session_factory()() as other:
+        other.execute(text("SELECT 1 FROM %s WHERE client_id = :c FOR UPDATE" % table), {"c": both})
+        assert build(both) == "busy"
+    assert build(both) == "built"
+
+
+def test_locked_row_of_another_client_does_not_stop_the_build(db, both):
+    other = make_client(db, 2)
+    with session_factory()() as s:
+        s.execute(text("SELECT 1 FROM site WHERE client_id = :c FOR UPDATE"), {"c": other})
+        assert build(both) == "built"
+
+
+@pytest.mark.parametrize("where", ["part", "rule", "signals", "health", "google"])
+def test_slow_query_cancels_the_whole_build(db, both, monkeypatch, where):
+    """Готовый отчет сам не пересобирается: прерванный по времени запрос не должен навсегда стать «нет данных»."""
+    def slow(s):
+        s.execute(text("SET LOCAL statement_timeout = '50ms'"))
+        s.execute(text("SELECT pg_sleep(5)"))
+
+    with monkeypatch.context() as m:
+        if where == "part":
+            m.setattr(wr, "part_ai", lambda ctx: slow(ctx.db))
+        elif where == "rule":
+            first = wsig.RULE_FUNCTIONS[0]
+
+            def broken(ctx, out):
+                slow(ctx.db)
+
+            m.setattr(wsig, "RULE_FUNCTIONS", (broken,))
+            m.setitem(wsig.RULES_OF_FUNCTION, broken, wsig.RULES_OF_FUNCTION[first])
+        elif where == "signals":
+            m.setattr(wsig, "compute", lambda ctx: slow(ctx.db))
+        elif where == "health":
+            m.setattr(sh, "_probe_source", lambda site, s, client_id: slow(s))
+        else:
+            real = conns.get
+
+            def get(s, client_id, provider=conns.PROVIDER):
+                health = sys._getframe(1).f_globals["__name__"] == sh.__name__  # только чтение «Здоровья сайта»
+                return slow(s) if provider == conns.GOOGLE and health else real(s, client_id, provider=provider)
+
+            m.setattr(sh.conns, "get", get)
+        with pytest.raises(DBAPIError):
+            build(both)
+    assert parts_of(db, both) == {}
+    assert build(both) == "built"
+
+
+def test_build_holds_no_rows_and_cannot_hang(db, both, monkeypatch):
+    seen = []
+    real = wr.part_ai
+
+    def probe(ctx):
+        with session_factory()() as s:
+            s.execute(text("SELECT 1 FROM site WHERE client_id = :c FOR UPDATE NOWAIT"), {"c": both})
+        seen.append([ctx.db.scalar(text("SHOW " + n)) for n in
+                     ("statement_timeout", "idle_in_transaction_session_timeout")])
+        return real(ctx)
+
+    monkeypatch.setattr(wr, "part_ai", probe)
+    assert build(both) == "built" and seen == [["20s", "1min"]]
+    with session_factory()() as s:
+        assert s.scalar(text("SHOW statement_timeout")) != "20s"  # только на время сборки
+
+
+def test_not_a_number_loses_one_part_not_the_week(db, both, monkeypatch):
+    monkeypatch.setattr(wr, "part_ai", lambda ctx: {"status": "ok", "body": {"share": float("nan")}})
+    assert build(both) == "built"
+    rows = parts_of(db, both)
+    assert rows["ai"].body == {"reason": "internal"} and rows["header"].body["failed_parts"] == ["ai"]
+
+
+def test_broken_sql_of_one_health_source_keeps_lock_and_report(db, both, monkeypatch):
+    held, real = [], sh._stored_source
+
+    def stored(s, client_id, key, *rest):
+        if key == "speed":
+            s.execute(text("SELECT нет_такой_функции()"))
+        return real(s, client_id, key, *rest)
+
+    def probe(ctx):
+        with session_factory()() as s:
+            held.append(not s.scalar(select(func.pg_try_advisory_xact_lock(wr.LOCK_NS, wr._lock_key(both)))))
+        return {"status": "no_data", "body": {}}
+
+    monkeypatch.setattr(sh, "_stored_source", stored)
+    monkeypatch.setattr(wr, "part_ai", probe)
+    assert build(both) == "built" and held == [True]
+    header = parts_of(db, both)["header"].body
+    assert next(s for s in header["sources"] if s["key"] == "speed")["reason"] == "internal"
+
+
+def test_start_part_of_the_report_reads_up_to_sunday(db, both, monkeypatch):
+    from echo_api import metric_days as md
+
+    asked, real = [], md.periods
+    monkeypatch.setattr(md, "periods", lambda *a, **k: asked.append(k["upto"]) or real(*a, **k))
+    assert build(both) == "built"
+    assert set(asked) == {date(2026, 12, 27)}
+
+
+def test_quiet_tail_of_google_ai_answers_does_not_hold_the_week(db, both):
+    seed(db, both, "google_genai", date(2026, 12, 7), date(2026, 12, 27),
+         lambda i: {"impressions": 3, "clicks": 0} if i < 16 else None, subject=GSC)
+    got = {a["week"]: a for a in plan_of(db, both, TODAY)["actions"]}[W0]
+    assert (got["action"], got["reason"]) == ("wait", "sources_incomplete")  # GA4 подключен, а дней нет
+    db.execute(text("UPDATE site SET ga4_property_id = NULL"))
+    db.commit()
+    got = {a["week"]: a for a in plan_of(db, both, TODAY)["actions"]}[W0]
+    assert (got["action"], got["reason"]) == ("build", "ok")
 
 
 def test_traffic_sources_without_sunday_make_the_week_wait_until_friday(db, full):

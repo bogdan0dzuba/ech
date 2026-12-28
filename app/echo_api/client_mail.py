@@ -18,6 +18,7 @@
 Пункт резервируется до отправки. Неизвестный исход: письмо не повторяется. Отказ получателя или письма: повтор не раньше
 чем через `MIN_GAP`. Postbox недоступен или отклонил ключ либо отправителя: резерв снимается, проход останавливается,
 повтор следующим проходом. Клиент с остановленным обслуживанием (любая ступень `service_hold`) не получает писем.
+База восстановлена из копии: до решения человека письма стоят (`restore_guard`, Issue #1635).
 В письме ссылка отписки в один шаг, она выключает обе отметки этого проекта (`mail_unsubscribe`).
 Адреса и тексты в журнал не пишутся.
 """
@@ -53,6 +54,7 @@ from echo_api.models import (
     WeeklyReportPart,
 )
 from echo_api.notify import digest, link
+from echo_api.publishing import restore_guard
 
 log = logging.getLogger("echo.client_mail")
 
@@ -176,7 +178,8 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str,
         since = member.mail_reports_at if reports and member.mail_reports is True else None
         if not actions and since is None:
             return None
-        if service_hold.is_held(db, client_id, service_hold.LIGHT, moment):
+        if (service_hold.is_held(db, client_id, service_hold.LIGHT, moment)
+                or restore_guard.outbound_block(db) is not None):
             return None
         found = items(db, client_id, covered_by_telegram(db, client_id), moment) if actions else []
         if since is not None:
@@ -217,6 +220,9 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str,
 
 def run(factory, send=None, now: datetime | None = None, app_origin: str | None = None) -> Counter:
     """Проход писем. Второй одновременный проход выходит сразу (advisory lock)."""
+    with factory() as db:
+        if restore_guard.outbound_block(db) is not None:
+            return Counter({"restore_hold": 1})
     moment = now or datetime.now(UTC)
     if moment.astimezone(MSK).hour not in HOURS:
         return Counter()

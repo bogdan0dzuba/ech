@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, TOKEN, sign_in
-from notify_support import make_published
+from notify_support import make_published, restore_hold
 from sqlalchemy import select, text, update
 
 from echo_api import connections as conn_svc
@@ -1066,6 +1066,18 @@ def test_stopped_client_gets_numbers_but_no_sitemap(web, db, gw, reason):
     counts = collect(gw, api)
     assert metric(db, cid, "indexing").status == "ok" and counts["sitemap_hold"] == 1
     assert "submit" not in api.names() and state(db, cid).attempted_at is None
+
+
+def test_no_sitemap_after_restore(web, db, gw):
+    """Issue #1635: база из копии, доступ могли отозвать после нее. Числа собираем, в аккаунт клиента не пишем."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    restore_hold(db)
+    api, t0 = FakeWm(), now() - timedelta(days=2)
+    counts = collect(gw, api, clock=lambda: t0)
+    assert metric(db, cid, "indexing").status == "ok" and counts["sitemap_restore_hold"] == 1
+    assert "submit" not in api.names() and state(db, cid).attempted_at is None
+    restore_hold(db, None)
+    assert collect(gw, api, clock=lambda: t0 + timedelta(days=1))["sitemap_submit_ok"] == 1
 
 
 @pytest.mark.parametrize("change", ["revoked", "reconnected"])

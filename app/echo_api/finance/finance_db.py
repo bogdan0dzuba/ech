@@ -3,7 +3,7 @@
 для слияния аккаунтов (auth_service), только факт «есть запись про клиента», без сумм и содержимого; правила и два
 шага исполнения удаления данных клиента (deletion_rules, client_delete, Issue #627): число строк и удаление правил
 сопоставления плательщика, без сумм и содержимого. Право на работу получает только признак покрытия."""
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from echo_api.database import Base
@@ -53,6 +53,16 @@ DELETION_RULES_FINANCE = {
     "finance.fin_balance_check": ("not_client_data", "К", "сверки остатков"),
     "finance.fin_category": ("not_client_data", "К", "статьи учета"),
 }
+# что остается в finance после удаления клиента: таблица -> (колонки, что это, почему); deletion_rules.REMAINS
+_TAX = "налоговый учет, 5 лет (НК РФ, ст. 23, п. 1, пп. 8)"
+REMAINS_FINANCE = {
+    "finance.client_payment": (("client_id", "product_label"),
+                               "оплаты: сумма, даты, период, название услуги; примечания стерты", _TAX),
+    "finance.fin_transaction": (
+        ("bank_ref", "client_id", "counterparty_inn", "counterparty_name", "dedup_key", "party_key", "purpose"),
+        "операции из выписки банка с плательщиком, ИНН и назначением платежа; заметки сотрудника стерты", _TAX),
+    "finance.fin_import": (("filename", "stored_path"), "загруженные выписки банка целиком", _TAX),
+}
 _KEPT = ("finance.client_payment", "finance.fin_transaction")
 _DELETED = tuple(k for k, rule in DELETION_RULES_FINANCE.items() if rule[0] == "delete")
 
@@ -80,6 +90,15 @@ def delete_client_links(db: Session, client_id) -> dict:
     """Числа удаленных связей. Выписки, платежи, общие расходы и справочник меток не затрагиваются."""
     return {name: db.execute(delete(Base.metadata.tables[name]).where(_where(name, client_id))
                              .execution_options(synchronize_session=False)).rowcount for name in _DELETED}
+
+
+def erase_client_text(db: Session, client_id) -> dict:
+    """Стереть слова сотрудников о клиенте в хранимых деньгах: для учета нужны сумма, даты и основание (Issue #627)."""
+    payment, operation = (Base.metadata.tables[name] for name in _KEPT)
+    void = case((payment.c.voided_at.is_not(None), "стерто при удалении данных клиента"))
+    conn = db.connection()
+    return {table.fullname: conn.execute(update(table).where(table.c.client_id == client_id).values(values)).rowcount
+            for table, values in ((payment, {"note": "", "void_reason": void}), (operation, {"note": ""}))}
 
 
 def covers_service(db: Session, pkg, through, on, *, lock=False) -> bool:

@@ -17,7 +17,7 @@ test_deletion_rules_cover_every_table падает на новой таблиц�
 """
 from dataclasses import dataclass
 
-from echo_api.finance.finance_db import DELETION_RULES_FINANCE
+from echo_api.finance.finance_db import DELETION_RULES_FINANCE, REMAINS_FINANCE
 
 DELETE = "delete"
 PERSON = "person"
@@ -101,8 +101,8 @@ DELETION_RULES: dict[str, Rule] = {
     "page_improve": Rule(DELETE, "Б", "улучшение страниц без человека: тексты, числа до и после, итог"),
     "page_merge_batch": Rule(DELETE, "Б", "пачки объединения страниц: файлы, запрос в репозиторий сайта, итог"),
     "page_merge_item": Rule(DELETE, "Б", "объединение страниц: какая страница убрана, куда ведет, текст раздела"),
-    # контрольные вопросы к нейросетям (Issue #658): панель, замеры, ответы, расходы клиента. Расходы замеров клиента
-    # уходят вместе с замерами (составной ключ на замер, каскад); итог расходов месяца по платформе их больше не видит
+    # контрольные вопросы к нейросетям (Issue #658): панель, замеры, ответы, расходы клиента. Перед удалением суммы
+    # расходов переходят в ai_probe_spend_past без клиента: общий лимит месяца не освобождается
     "ai_panel": Rule(DELETE, "Б", "панель вопросов к нейросетям"),
     "ai_panel_question": Rule(DELETE, "Б", "вопросы к нейросетям"),
     "ai_brand_alias": Rule(DELETE, "Б", "названия бренда для разбора ответов"),
@@ -110,7 +110,7 @@ DELETION_RULES: dict[str, Rule] = {
     "ai_probe_answer": Rule(DELETE, "Б", "ответы нейросетей"),
     "ai_probe_spend": Rule(DELETE, "Б", "расходы на замеры клиента"),
     # пакет услуги (Issue #601, миграция 0054): копия условий тарифа и остаток статей; деньги и метка продукта
-    # остаются в оплатах (группа И), договорные документы и их срок решает юрист (вопрос В2)
+    # остаются в оплатах (группа И), других договорных копий не храним (В2)
     "access_invite_provider": Rule(DELETE, "Г", "состояние доступа к аналитике"),
     "access_invite": Rule(DELETE, "Г", "ссылка подключения аналитики"),
     "service_activation": Rule(DELETE, "Б", "разрешение автопубликации"),
@@ -182,6 +182,7 @@ DELETION_RULES: dict[str, Rule] = {
     "oauth_nonce": Rule(NOT_CLIENT_DATA, "К", "одноразовые значения входа"),
     "notify_tg_update": Rule(NOT_CLIENT_DATA, "К", "номера принятых обновлений Telegram"),
     "service_plan": Rule(NOT_CLIENT_DATA, "К", "справочник тарифов"),
+    "ai_probe_spend_past": Rule(NOT_CLIENT_DATA, "К", "расходы замеров удаленных клиентов по дням, без клиента"),
     "ai_bot_collector": Rule(NOT_CLIENT_DATA, "К", "состояние службы echo-ai-bots: одна строка на платформу"),
 }
 
@@ -228,3 +229,29 @@ PERSON_ORDER: tuple[str, ...] = ("consent", "user_session", "user_totp", "email_
 
 def rule(table: str) -> Rule:
     return DELETION_RULES[table]
+
+
+@dataclass(frozen=True)
+class Kept:
+    columns: tuple  # колонки, где после исполнения еще есть сведения о клиенте или его id
+    what: str
+    why: str
+
+
+# Что остается о клиенте после исполнения и почему (docs/DATA-DELETION.md, раздел 5.5). Перечень полный: прогон на копии
+# базы (tests/test_client_delete_full.py) ищет след клиента во всех таблицах и сверяет его с этим словарем в обе стороны
+REMAINS: dict[str, Kept] = {
+    "client": Kept(("id",), "заглушка клиента: номер, дата удаления, название «Клиент удален ДАТА»",
+                   "на нее ссылаются оплаты; имени, адреса сайта и контактов в ней нет"),
+    "deletion_request": Kept(("client_id", "client_ref"), "заявка на удаление: даты, решение, итоги отзыва доступов",
+                             "подтверждение, что просьба выполнена (приказ Роскомнадзора № 179), 3 года"),
+    "platform_audit_log": Kept(
+        ("detail", "object_id"),
+        "журнал платформы: вид действия, дата, номер заглушки; у ввода оплат отметки без сведений о человеке; "
+        "SHA-256 прежних адресов кабинета",
+        "след действий команды и запрет выдать папку статей другому клиенту"),
+    "brief_export": Kept(
+        ("client_id", "client_ref"), "журнал передачи анкеты авторам: даты, названия полей, SHA-256 файла",
+        "подтверждение, какие копии были переданы и должны быть удалены"),
+    **{name: Kept(*kept) for name, kept in REMAINS_FINANCE.items()},
+}

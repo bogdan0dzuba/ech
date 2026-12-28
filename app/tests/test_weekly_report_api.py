@@ -525,10 +525,12 @@ def test_rebuild_by_client_number_matches_numbers_summary(db, full, capsys):
     mine = db.get(Client, full)
     early = Client(slug="zz-early", name="Ранний", created_at=mine.created_at - timedelta(days=2))
     late = Client(slug="aa-late", name="Поздний", created_at=mine.created_at + timedelta(days=2))
-    db.add_all([early, late])
+    last = Client(slug="ab-last", name="Последний", created_at=mine.created_at + timedelta(days=3))
+    db.add_all([early, late, last])
     db.commit()
     order = [c.id for c in numbers_summary.in_order(db)]
     number = order.index(full) + 1
+    assert number != len(order) - number + 1  # не середина списка: иначе счет с конца дал бы того же клиента
     assert order.index(early.id) < number - 1 < order.index(late.id)
     assert [v["n"] for v in numbers_summary.collect(db)] == list(range(1, len(order) + 1))
     build(full, W0)

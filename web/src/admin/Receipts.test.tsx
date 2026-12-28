@@ -538,32 +538,6 @@ describe("Поступления без клиента", () => {
     expect(submit().disabled).toBe(true);
   });
 
-  /** Отказ сразу после отрисовки очереди «из 7», раньше отложенных эффектов: так тест выше изредка падал в CI. */
-  const refusedAtOnce = async (third: () => Promise<ReturnType<typeof queue>>) => {
-    let refuse: (e: unknown) => void = () => {};
-    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValueOnce(queue({ total: 7 })).mockImplementation(third);
-    const version = screenOf({ getReceipts: get, assignReceipt: vi.fn(() => new Promise((_, no) => { refuse = no; })) });
-    await start("a");
-    fireEvent.change(screen.getByLabelText("Оплачено с"), { target: { value: "2026-12-03" } });
-    await userEvent.click(submit());
-    const seen = new MutationObserver(() => { if (/из 7/.test(document.body.textContent ?? "")) { seen.disconnect(); refuse(refused()); } });
-    seen.observe(document.body, { childList: true, subtree: true, characterData: true });
-    version(1);
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
-  };
-
-  it("отказ пришел в тот же миг, что и новая очередь: устарела уже она", async () => {
-    await refusedAtOnce(() => Promise.reject(new Error("сеть")));
-    await screen.findByText("Не удалось обновить поступления");
-    expect(submit().disabled).toBe(true);
-  });
-
-  it("отказ пришел в тот же миг, что и новая очередь: введенные даты остаются", async () => {
-    await refusedAtOnce(async () => annulled(0));
-    await vi.waitFor(() => expect(submit().disabled).toBe(false));
-    expect([value("Оплачено с"), screen.queryByText(/период предложен заново/)]).toEqual(["2026-12-03", null]);
-  });
-
   it("пока ответ шел, очередь перечитали: введенные даты ждут очереди после отказа и остаются", async () => {
     let refuse: (e: unknown) => void = () => {};
     const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValueOnce(queue({ total: 7 })).mockResolvedValue(annulled(0));

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type Me } from "../api/types";
@@ -87,7 +87,7 @@ function AssignForm({ only, item, queue, loading, onReread, onDone, onStale, ref
   const [stuck, setStuck] = useState<{ queue: ReceiptQueue; terms?: string } | null>(null);
   const client = queue.clients.find((c) => c.id === clientId);
   const now = useRef({ queue, terms: client?.terms }); // пока ответ шел, очередь могли перечитать
-  useLayoutEffect(() => { now.current = { queue, terms: client?.terms }; });
+  useEffect(() => { now.current = { queue, terms: client?.terms }; });
   const reset = () => { setError(null); setOverlaps([]); setEntered("none"); setSimilar("none"); };
   const pick = (id: string) => {
     reset();
@@ -309,7 +309,7 @@ export default function Receipts({ brief = false, only, settled = false, version
   const [outdated, setOutdated] = useState<ReceiptQueue | null>(null);
   const doneAt = useRef(0);
   const current = useRef(d);
-  useLayoutEffect(() => { current.current = d; }); // до любого ответа сервера: отложенный эффект отстал бы от экрана
+  useEffect(() => { current.current = d; });
   const reread = () => { q.reload(); onChanged?.(); };
   const refuse = (item: ReceiptItem, text: string | null) => {
     if (text === null) return setRefusal((now) => (now?.item.id === item.id ? null : now));

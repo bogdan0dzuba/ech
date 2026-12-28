@@ -102,7 +102,7 @@
 
 - Сервер: `publishing/` `publishers/` `publishing_routes` `publish_*` `publisher_guard_routes` `admin_publication_routes` `manual_routes` `telegram_publisher`
 - Кабинет: `screens/Publishing*` `screens/ManualPublishing*` `screens/Published*` `admin/Attention*` `admin/attention*`
-- Документы: `CABINET.md` `PUBLISHING.md` `TILDA-PUBLISHER.md` `SITE-REPO.md` `TELEGRAM.md` `WP-STAND.md`
+- Документы: `CABINET.md` `PUBLISHING.md` `TILDA-PUBLISHER.md` `SITE-REPO.md` `TELEGRAM.md` `SOCIAL-POSTS.md` `WP-STAND.md`
 - Тесты сервера: `cd app && pytest -q tests/test_publisher*.py tests/test_publishing_*.py tests/test_publication_attention.py tests/test_publish_connection.py tests/test_manual_publication.py tests/test_announce.py tests/test_crosspost.py tests/test_live_page_*.py tests/test_tilda_*.py tests/test_telegram_publisher.py tests/test_import_removed_*.py tests/test_topic_sets_delivery.py tests/test_site_repo_*.py tests/test_service_publication.py tests/test_vk_channel.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/Publishing src/screens/ManualPublishing src/screens/Published src/admin/Attention src/admin/attention`
 

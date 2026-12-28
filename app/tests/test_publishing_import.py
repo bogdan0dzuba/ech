@@ -3,6 +3,7 @@
 Тесты на настоящем PostgreSQL; файлы синтетические (клиент kuhni, ничего реального). Поддельная площадка из test_publisher.
 """
 import hashlib
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -263,16 +264,17 @@ def test_draft_after_publication_started_is_refused_and_untouched(db, cid, tmp_p
     assert art(db).status == "approved"
 
 
-def test_variants_must_match_channels(db, cid, tmp_path):
+def test_channels_line_requires_its_posts_and_allows_more(db, cid, tmp_path):
     p = write(tmp_path, channels="site, tg")
     (r,) = run_import(tmp_path)
     assert r.status == "error" and "channels" in r.reason and art(db) is None  # нет файла варианта
     write_variant(p)
+    write_variant(p, channel="site")
+    assert run_import(tmp_path)[0].status == "error"  # такого канала поста нет
+    (p.parent / "channels" / (p.stem + ".site.md")).unlink()
     write_variant(p, channel="vk")
-    assert run_import(tmp_path)[0].status == "error"  # лишний файл
-    (p.parent / "channels" / (p.stem + ".vk.md")).unlink()
     assert run_import(tmp_path)[0].status == "created"
-    assert db.scalar(select(ArticleVariant.channel)) == "tg"
+    assert set(db.scalars(select(ArticleVariant.channel))) == {"tg", "vk"}
 
 
 def test_variant_needs_one_mark_and_matching_header(db, cid, tmp_path):
@@ -463,19 +465,41 @@ def test_live_brief_other_version_in_main_stops_auto_merge(db, cid, tmp_path):
     assert art(db).withdrawn_at is None
 
 
-def test_live_brief_other_variant_in_main_loses_approval(db, cid, tmp_path):
-    old, p = _approved_then_new_brief(db, cid, tmp_path, channels="site, tg")
-    original = db.scalar(select(ArticleVariant.content_sha256))
+def _posts(db):
+    db.expire_all()
+    return {v.channel: v for v in db.scalars(select(ArticleVariant))}
+
+
+def test_post_is_added_to_accepted_article_under_a_newer_brief(db, cid, tmp_path):
+    """Пост дописан рядом с принятой статьей (docs/SOCIAL-POSTS.md): ее карточка, согласование и дата прежние."""
+    _, p = _approved_then_new_brief(db, cid, tmp_path)
     approved = art(db).approved_sha256
-    write_variant(p, body="Другой анонс: {{article_url}}")
-    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale")]
-    var = db.scalar(select(ArticleVariant).execution_options(populate_existing=True))
-    assert var.content_sha256 == original and var.approved_sha256 is None
+    write_variant(p, body="Пост с советами: {{article_url}}", format="chek")
+    assert [(r.status, r.reason) for r in run_import(tmp_path, dry_run=True)] == [("unchanged", "")]
+    assert not _posts(db)
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("unchanged", "")]
+    v = _posts(db)["tg"]
+    assert (v.body, v.format, v.origin) == ("Пост с советами: {{article_url}}", "chek", "import")
     assert art(db).approved_sha256 == approved and art(db).withdrawn_at is None
-    log = db.scalar(select(AuditLog).where(AuditLog.action == "variant_approval_reset"))
-    assert log.detail == {"channel": "tg", "reason": "brief_stale"}
-    run_import(tmp_path)  # повтор: снимать больше нечего, вторая запись не нужна
-    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "variant_approval_reset")) == 1
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("skipped", "brief_stale_unchanged")]
+
+
+def test_changed_post_under_a_newer_brief_replaces_only_its_channel(db, cid, tmp_path):
+    old = _save_live_brief(db, cid, "Старый профиль")
+    p = write(tmp_path, brief_sha=old, channels="site, tg, vk")
+    write_variant(p, format="chek")
+    write_variant(p, channel="vk")
+    assert run_import(tmp_path)[0].status == "created"
+    approve(db, cid, art(db).id)
+    for channel, v in _posts(db).items():
+        assert c.approve_variant(db, cid, art(db).id, channel, v.content_sha256, user_id=None, role="client", now=NOW)
+    db.commit()
+    _save_live_brief(db, cid, "Новый профиль")
+    write_variant(p, body="Другой пост: {{article_url}}", format="vopros")
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("unchanged", "")]
+    got = _posts(db)
+    assert (got["tg"].body, got["tg"].format, got["tg"].approved_sha256) == ("Другой пост: {{article_url}}", "vopros", None)
+    assert got["vk"].approved_sha256 is not None and art(db).approved_sha256 is not None
 
 
 def test_live_brief_change_ignores_announcement_built_by_server(db, cid, tmp_path):
@@ -490,34 +514,26 @@ def test_live_brief_change_ignores_announcement_built_by_server(db, cid, tmp_pat
     assert db.scalar(select(ArticleVariant.approved_sha256)) == "a" * 64
 
 
-def test_live_brief_changed_variant_does_not_touch_the_other_channel(db, cid, tmp_path):
-    """Приемка PR 1256, Н2: другой в main только анонс tg, согласование анонса vk остается."""
-    old = _save_live_brief(db, cid, "Старый профиль")
-    p = write(tmp_path, brief_sha=old, channels="site, tg, vk")
-    write_variant(p)
-    write_variant(p, channel="vk")
+def test_published_post_is_not_replaced_under_a_newer_brief(db, cid, tmp_path):
+    _, p = _approved_then_new_brief(db, cid, tmp_path, channels="site, tg")
+    before = _posts(db)["tg"].body
+    db.scalar(select(Publication).where(Publication.channel == "tg")).status = "published"
+    db.commit()
+    write_variant(p, body="Другой анонс: {{article_url}}")
+    run_import(tmp_path)
+    v = _posts(db)["tg"]
+    assert v.body == before and v.approved_sha256 is not None
+
+
+def test_unknown_post_format_is_not_stored_and_codes_match_the_checker(db, cid, tmp_path):
+    from echo_api.publishing.importer import POST_FORMATS
+
+    write_variant(write(tmp_path), format="reklama")
     assert run_import(tmp_path)[0].status == "created"
-    approve(db, cid, art(db).id)
-    for channel, sha in db.execute(select(ArticleVariant.channel, ArticleVariant.content_sha256)).all():
-        assert c.approve_variant(db, cid, art(db).id, channel, sha, user_id=None, role="client", now=NOW)
-    db.commit()
-    _save_live_brief(db, cid, "Новый профиль")
-    write_variant(p, body="Другой анонс: {{article_url}}")
-    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale")]
-    db.expire_all()
-    got = dict(db.execute(select(ArticleVariant.channel, ArticleVariant.approved_sha256)).all())
-    assert got["tg"] is None and got["vk"] is not None
-
-
-def test_live_brief_started_variant_is_named_and_kept(db, cid, tmp_path):
-    old, p = _approved_then_new_brief(db, cid, tmp_path, channels="site, tg")
-    pub = db.scalar(select(Publication).where(Publication.channel == "tg"))
-    pub.status = "published"
-    db.commit()
-    write_variant(p, body="Другой анонс: {{article_url}}")
-    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("refused", "brief_stale tg")]
-    db.expire_all()
-    assert db.scalar(select(ArticleVariant.approved_sha256)) is not None
+    assert _posts(db)["tg"].format is None
+    checker = (Path(__file__).parents[2] / "scripts" / "check_articles.py").read_text(encoding="utf-8")
+    block = checker.split("POST_FORMATS = {", 1)[1].split("\n}", 1)[0]
+    assert tuple(re.findall(r'(?m)^    "([a-z]+)": ', block)) == POST_FORMATS
 
 
 def test_live_brief_withdrawal_frees_month_in_dry_run_and_real(db, cid, tmp_path):

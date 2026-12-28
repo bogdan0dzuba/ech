@@ -2,6 +2,7 @@
 
 Главное: без действующего разрешения владельца в канал не уходит ничего; вышедшая статья дает ровно один анонс.
 """
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -450,18 +451,6 @@ def test_ready_announcement_from_repository_is_used_instead(db):
     assert w.tg_row(aid).status == "published" and db.scalar(select(ArticleVariant.origin)) == "import"
 
 
-def test_announcement_reset_by_brief_waits_for_new_import(db):
-    w = World(db)
-    w.allow()
-    aid = article(db, w.cid, variants=[variant("tg")])
-    v = db.scalar(select(ArticleVariant))
-    c.approve_variant(db, w.cid, aid, "tg", v.content_sha256, user_id=None, role="client", now=T0)
-    c.reset_stale_variants(db, w.cid, aid, {}, now=T0 + timedelta(minutes=1))
-    db.commit()
-    w.run(times=3)
-    assert w.tg_platform.calls == 0
-
-
 def _reimport(db, w, variants=()):
     item = c.ImportedArticle(slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html="<p>kak-vybrat</p>",
                              content_sha256=sha("kak-vybrat" + BODY + "Как выбрать кухню: таблица размеров"),
@@ -477,8 +466,6 @@ def test_repeated_import_keeps_auto_announcement_before_and_after_sending(db):
     aid = article(db, w.cid)
     w.run(times=2)
     assert _reimport(db, w).status == "unchanged" and w.tg_row(aid).status == "pending"
-    assert c.reset_stale_variants(db, w.cid, aid, {}, now=w.clock()) == ()  # собранного анонса в репозитории и нет
-    db.commit()
     w.page = True
     w.run(times=2, hours=1)
     assert w.tg_row(aid).status == "published"
@@ -494,7 +481,9 @@ def test_imported_announcement_replaces_waiting_auto(db):
     w.allow()
     aid = article(db, w.cid)
     w.run(times=2)
-    assert _reimport(db, w, [variant("tg", "Готовый анонс {{article_url}}")]).status == "unchanged"
+    ready = replace(variant("tg", "Готовый анонс {{article_url}}"), format="chek")
+    assert _reimport(db, w, [ready]).status == "unchanged"
+    assert db.execute(select(ArticleVariant.origin, ArticleVariant.format)).one() == ("import", "chek")
     w.page = True
     w.run(times=3, hours=1)
     assert w.tg_platform.calls == 1 and w.tg.items[0].body.startswith("Готовый анонс")

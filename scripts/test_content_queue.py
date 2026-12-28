@@ -1167,6 +1167,86 @@ class Improve(Base):
         self.assertEqual([(i["slug"], i["action"]) for i in self.run_queue()["tasks"]], [("a", "articles"), ("b", "improve")])
 
 
+class Posts(Base):
+    """Посты для соцсетей к принятым статьям (docs/SOCIAL-POSTS.md)."""
+
+    def writing(self, days=2):
+        self.client(brief=BRIEF + "channels: site, tg\n")
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.put("content/kuhni/2023-11/01-kuhnya.md",
+                 f"---\ntitle: Кухня\ndate: {self.days_ago(-days)}\nstatus: published\n---\nТекст\n")
+        self.commit()
+        self.t += (cq.IMPROVE_EVERY_H + 1) * 3600
+
+    def action(self, prs=(), **kw):
+        item = self.one(self.run_queue(prs, **kw))
+        return item["action"], item["reason"]
+
+    def reject(self, tail):
+        self.work_branch(f"rejected/gen/kuhni/{tail}", {"content/kuhni/2023-11/channels/01-kuhnya.tg.md": "x"}, age_h=0)
+
+    def test_article_without_a_post_goes_before_new_articles(self):
+        self.writing()
+        self.assertEqual(self.action(), ("posts", None))
+        self.put("content/kuhni/2023-11/channels/01-kuhnya.tg.md", "---\narticle: 01-kuhnya\nchannel: tg\nformat: chek\n---\nП\n")
+        self.commit()
+        self.assertEqual(self.action(), ("articles", None))
+
+    def test_batch_without_one_network_does_not_hold_articles(self):
+        """Пост ВКонтакте пропущен как бесполезный: следующая попытка через сутки, а не каждый запуск."""
+        self.client(brief=BRIEF + "channels: site, tg, vk\n")
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.put("content/kuhni/2023-11/01-kuhnya.md", f"---\ntitle: К\ndate: {self.days_ago(-3)}\nstatus: published\n---\nТ\n")
+        self.t += 10 * 86400
+        self.put("content/kuhni/2023-11/channels/01-kuhnya.tg.md", "---\narticle: 01-kuhnya\nchannel: tg\nformat: chek\n---\nП\n")
+        self.commit()
+        self.t -= 10 * 86400  # now = этот коммит
+        self.assertEqual(self.action(), ("articles", None))
+        self.t += (cq.IMPROVE_EVERY_H + 1) * 3600
+        self.assertEqual(self.action(), ("posts", None))
+
+    def test_far_article_waits(self):
+        self.writing(days=8)
+        self.assertEqual(self.action(), ("articles", None))
+
+    def test_pull_request_is_reviewed_like_articles_but_never_gets_stuck(self):
+        self.writing()
+        name, files = "gen/kuhni/posts-2023-11-16", {"content/kuhni/2023-11/channels/01-kuhnya.tg.md": "x"}
+        self.work_branch(name, files)
+        self.assertEqual(self.action(), (None, "in_progress"))
+        self.assertEqual(self.action([name]), ("review", None))
+        self.work_branch(name, files, age_h=cq.STUCK_H + 1)
+        self.assertEqual(self.action([name]), ("cleanup", None))
+        self.assertEqual(self.run_queue([name])["stuck"], [])
+
+    def test_failures_do_not_count_against_articles(self):
+        self.writing()
+        for n in range(cq.MAX_REJECTS):
+            self.assertEqual(self.action(), ("posts", None))
+            self.reject(f"posts-2023-11-16-x{n}")
+            self.assertEqual(self.action(), ("articles", None))  # повтор не раньше чем через сутки
+            self.t += (cq.IMPROVE_EVERY_H + 1) * 3600
+            self.put("content/kuhni/2023-11/01-kuhnya.md",
+                     f"---\ntitle: Кухня\ndate: {self.days_ago(-2)}\nstatus: published\n---\nТекст\n")
+            self.commit()
+        self.assertEqual(self.action(), ("articles", None))
+        self.assertEqual(self.run_queue()["stuck"], [])
+
+    def test_partly_merged_posts_are_not_a_failure(self):
+        self.writing(days=3)
+        for n in range(cq.MAX_REJECTS):
+            self.reject(f"partial-1-posts-2023-11-16-x{n}")
+        self.t += (cq.IMPROVE_EVERY_H + 1) * 3600
+        self.assertEqual(self.action(), ("posts", None))
+
+    def test_article_author_does_not_see_posts(self):
+        self.writing()
+        item = cq.client_item(self.repo, self.repo / "content" / "kuhni", {}, self.now, improve=False)
+        self.assertEqual(item["action"], "articles")
+
+
 class Contract(unittest.TestCase):
     def test_mark_prefix_matches_server(self):
         src = (APP / "echo_api" / "content_input.py").read_text(encoding="utf-8")

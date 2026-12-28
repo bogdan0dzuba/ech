@@ -144,7 +144,7 @@ def test_project_without_a_site_promises_nothing(web, gw, db):
     assert shown(web, aid) == []
 
 
-@pytest.mark.parametrize("case", ["withdrawn", "rejected", "site_moved", "manual_shown", "stale_brief", "old",
+@pytest.mark.parametrize("case", ["withdrawn", "rejected", "site_moved", "manual_shown", "old",
                                   "before", "channel_stopped", "foreign_page", "file_removed"])
 def test_announcement_that_will_not_go_is_not_promised(sample, db, case):
     web, client, aid = sample
@@ -159,10 +159,6 @@ def test_announcement_that_will_not_go_is_not_promised(sample, db, case):
         assert shown(web, aid)[0]["state"] == "planned"
         content.audit(db, client.id, "manual_text_shown", role="client", now=now(),
                       object_id=db.scalar(select(Publication.id).where(Publication.channel == "tg")))
-    elif case == "stale_brief":
-        row(db, client, aid)
-        content.audit(db, client.id, "variant_approval_reset", role="system", now=now(),
-                      object_id=db.scalar(select(ArticleVariant.id)))
     elif case == "channel_stopped":
         db.execute(update(Client).where(Client.id == client.id).values(channel_daily_limit=0))
     elif case == "foreign_page":

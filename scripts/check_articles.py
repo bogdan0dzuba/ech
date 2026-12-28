@@ -55,6 +55,14 @@ HIDDEN_LINK = re.compile(r"\[([^\[\]\n*]{0,200}[0-9A-Za-zА-Яа-я][^\[\]\n*]{0
 CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
 CHANNEL_MIN = 200
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
+# форматы постов (docs/SOCIAL-POSTS.md): по ним сервер сравнивает отклик, коды те же, что в importer.POST_FORMATS
+POST_FORMATS = {
+    "oshibka": "одна частая ошибка: как ее узнать и что сделать вместо",
+    "chek": "чек-лист: 4-6 проверок, которые читатель сделает сам",
+    "vopros": "вопрос клиента и прямой ответ с объяснением почему",
+    "vybor": "что кому подходит: признаки, по которым выбрать",
+    "primer": "готовый кусок целиком: образец, строка таблицы, порядок действий",
+}
 # то, что требует серверный импорт файла (app/echo_api/publishing/importer.py и base.py); тест сверяет значения с исходным текстом
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MAX_SLUG = 150
@@ -1493,6 +1501,10 @@ def check_sources(doc, src, cfg, today, c, out, err):
 
 # ---------- варианты (раздел 14.4) ----------
 
+# «В статье:», «В этой статье разберем: ...» и строка из одного такого заголовка; «Таблица в статье: <адрес>» проходит
+TOC_LINE = re.compile(r"(?im)(?:^|[.!?])\W*(?:(?:в (?:этой )?статье(?: \w+(?:ем|им|ете))?|из статьи вы узнаете)\s*(?::|\W*$)|содержание\W*$)")
+
+
 def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
@@ -1514,9 +1526,15 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     if art is None or meta.get("article") != m.group("stem"):
         err("variant-article", f"article «{meta.get('article')}» не указывает на статью этого клиента в {month_dir.name}")
         return
-    art_channels = [x.strip().lower() for x in art.meta.get("channels", "site").split(",") if x.strip()]
-    if code not in art_channels:
-        err("variant-orphan", f"канала «{code}» нет в channels статьи: удалить файл варианта")
+    # строка channels в карточке не нужна: файл рядом со статьей и есть решение, а правка карточки сняла бы согласование
+    # не блок: клиент убрал сеть из брифа, и готовый пост остановил бы доставку нового брифа. Лишнее не уйдет и так:
+    # сервер отправляет только в подключенный канал с разрешением
+    if code not in brief_channels(c.brief):
+        out.append(Finding("review", doc.rel, "variant-channel", f"канала «{code}» нет в строке «channels» брифа: новый пост туда не нужен"))
+    if meta.get("format", "") not in POST_FORMATS:
+        err("variant-format", f"format «{meta.get('format', '')}»: нужно одно из {', '.join(POST_FORMATS)}")
+    if TOC_LINE.search(body):
+        err("variant-toc", "оглавление «В статье» вместо пользы: дать сами советы (docs/SOCIAL-POSTS.md)")
 
     n_url = body.count("{{article_url}}")
     hidden = HIDDEN_LINK.search(body)

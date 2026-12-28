@@ -11,10 +11,10 @@ const show = (answer: () => Promise<Data>) => render(<ApiProvider api={{ getPost
 describe("Посты в соцсетях", () => {
   it("называет лучший и слабый формат и показывает числа каждого поста", async () => {
     const { container } = show(async () => demoPostResults(true));
-    await screen.findByRole("heading", { name: "Посты в соцсетях: что заходит" });
+    await screen.findByRole("heading", { name: "Посты в соцсетях: какой формат работает лучше" });
     const tg = within(container.querySelector<HTMLElement>('[data-channel="tg"]')!);
-    expect(tg.getByText(/Лучше других заходит «Чек-лист» \(переходов в среднем 14,5 на пост\): берем чаще/)).toBeTruthy();
-    expect(tg.getByText(/Слабее других «Вопрос и ответ»/)).toBeTruthy();
+    expect(tg.getByText(/Лучший отклик у формата «Чек-лист» \(переходов в среднем 14,5 на пост\): берем чаще/)).toBeTruthy();
+    expect(tg.getByText(/Самый слабый у формата «Вопрос и ответ»/)).toBeTruthy();
     const row = tg.getByText("Замер кухни: что проверить").closest("tr")!;
     expect(row.textContent).toContain("271");
     expect(row.textContent).toContain("9 реакций");

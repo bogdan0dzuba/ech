@@ -482,6 +482,14 @@ def test_view_shows_posts_and_averages(db, gw):
     assert tg["posts"][1]["visits"] in (20, 21) and tg["posts"][1]["visits_waiting"] is False
 
 
+def test_visits_are_early_until_metrika_settles(db, gw):
+    cid = make_client(db)
+    post(db, cid)
+    shown = [pr.view(db, cid, OUT + n * DAY)["channels"][0]["posts"][0] for n in (6, 7, 8, 9)]
+    assert [p["waiting"] for p in shown] == [True, False, False, False]
+    assert [p["visits_waiting"] for p in shown] == [True, True, True, False]
+
+
 def test_route_answers_for_the_current_project_only(web, db):
     assert web.get("/api/site/post-results").status_code == 401
     stranger = make_client(db)

@@ -21,7 +21,7 @@ function Verdict({ c, min }: { c: PostChannel; min: number }) {
   const more = names(c, "more");
   const less = names(c, "less");
   if (more || less) {
-    return <p>{more && <>Лучше других заходит {more}: берем чаще. </>}{less && <>Слабее других {less}: берем реже.</>}</p>;
+    return <p>{more && <>Лучший отклик у формата {more}: берем чаще. </>}{less && <>Самый слабый у формата {less}: берем реже.</>}</p>;
   }
   return <p className="small">{c.basis ? "Заметной разницы между форматами пока нет: чередуем все." : `Какой формат лучше, судить рано: нужно хотя бы ${plural(min, "пост", "поста", "постов")} одного формата, столько же остальных и заметное число переходов или просмотров. Пока чередуем все.`}</p>;
 }
@@ -69,9 +69,9 @@ export function PostResults() {
   const { channels, age_days, min_posts, next } = q.data;
   return (
     <section className="card stack" aria-labelledby="posts-h" data-role="post-results">
-      <h2 id="posts-h" className="an-h">Посты в соцсетях: что заходит</h2>
+      <h2 id="posts-h" className="an-h">Посты в соцсетях: какой формат работает лучше</h2>
       {channels.map((c) => <Channel key={c.channel} c={c} min={min_posts} />)}
-      <p className="small muted">Числа каждого поста снимаем один раз, через {plural(age_days, "день", "дня", "дней")} после выхода, иначе посты не сравнить. Форматы пересчитываем по понедельникам, следующий раз {fmtDate(next)}. Переходы из Дзена, если он повторяет канал Telegram, входят в число Telegram.</p>
+      <p className="small muted">Просмотры и отклик снимаем один раз, через {plural(age_days, "день", "дня", "дней")} после выхода, иначе посты не сравнить. Переходы за эти же дни появляются на пару дней позже: Метрика их досчитывает. Форматы пересчитываем по понедельникам, следующий раз {fmtDate(next)}. Переходы из Дзена, если он повторяет канал Telegram, входят в число Telegram.</p>
     </section>
   );
 }

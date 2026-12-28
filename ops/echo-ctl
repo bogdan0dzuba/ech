@@ -1375,12 +1375,13 @@ client_delete() {  # client_delete ШАГ КЛИЕНТ ЗАЯВКА КТО: уд
   # Журнал Actions публичный: наружу одна строка «итог:» или код отказа, полный ответ python в журнал сервера.
   local step=$1 cid=$2 req=$3 who=$4 cur api vid heads rc=0 out line l at rcpt uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
   local -a args vars=()
-  [[ "$cid" =~ ^$uuid$ ]] || die "client-delete: КЛИЕНТ: id клиента, UUID строчными"
+  [[ "$cid" =~ ^$uuid$ || "$step $cid" == "list -" ]] || die "client-delete: КЛИЕНТ: id клиента, UUID строчными (для list «-»)"
   [[ "$who" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,45}:[0-9]{1,20}$ ]] || die "client-delete: КТО: логин:номер_запуска"
   case "$step" in
+    list) [[ "$cid $req" == "- -" ]] || die "client-delete: list без КЛИЕНТА и ЗАЯВКИ: «- -»"; args=(list) ;;
     dry-run|verify) [[ "$req" == - ]] || die "client-delete: ЗАЯВКА нужна только для revoke и apply, иначе «-»"; args=("$step" "$cid") ;;
     revoke|apply|apply-overdue) [[ "$req" =~ ^$uuid$ ]] || die "client-delete: ЗАЯВКА: номер заявки из dry-run, UUID строчными" ;;
-    *) die "client-delete: ШАГ: revoke, dry-run, apply, apply-overdue или verify" ;;
+    *) die "client-delete: ШАГ: list, revoke, dry-run, apply, apply-overdue или verify" ;;
   esac
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1

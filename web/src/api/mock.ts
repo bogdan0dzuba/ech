@@ -1460,7 +1460,7 @@ function trafficAiDemo(scenario: MockScenario): TrafficAi {
       { key: "chatgpt", label: "ChatGPT", visits: 25, leads: 2, previous: { visits: 15, leads: 1 } },
       { key: "perplexity", label: "Perplexity", visits: 12, leads: 1, previous: { visits: 7, leads: 0 } },
     ],
-    notes: ["Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек, или есть метка нейросети в ссылке."],
+    notes: ["Нейросети: только переходы по ссылке из ответа, у которых видно, с какого сайта пришел человек, а если сайт не виден, в ссылке есть метка нейросети."],
   };
 }
 
@@ -3246,10 +3246,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!found) throw new ApiRequestError("report_not_found", 404);
       return found;
     },
-    async getSitePages(period) {
+    async getSitePages(period, range) {
       need();
       await delay(120);
-      return demoSitePages({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
+      return demoSitePages({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
     async getPageWatch() {
       need();

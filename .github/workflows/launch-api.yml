@@ -42,12 +42,12 @@ on:
         options: [не выбрана, source_corrected, late_data, bug_fixed]
         required: false
       delete_step:
-        description: 'client-delete: revoke (отзыв доступов, необратимо), dry-run (только счет), apply (удаление, необратимо), apply-overdue (то же после 25-го дня), verify. revoke и apply только по слову Кати для этой заявки'
+        description: 'client-delete: list (одобренные заявки, начать с него), revoke (отзыв доступов, необратимо), dry-run (только счет), apply (удаление, необратимо), apply-overdue (то же после 25-го дня), verify. revoke и apply только по слову Кати для этой заявки'
         type: choice
-        options: [не выбран, dry-run, revoke, apply, apply-overdue, verify]
+        options: [не выбран, list, dry-run, revoke, apply, apply-overdue, verify]
         required: false
       delete_client:
-        description: 'client-delete: id клиента (UUID строчными). Имя и адрес не вводить: входы видны в публичном журнале'
+        description: 'client-delete, кроме list: id клиента из строки «итог: list» (UUID строчными). Имя и адрес не вводить: входы видны в публичном журнале'
         type: string
         required: false
       delete_request:
@@ -242,9 +242,10 @@ jobs:
             # удаление данных клиента по одобренной заявке (Issue #627, docs/DATA-DELETION.md, 5.2): необратимо, только по слову Кати для этой заявки
             client-delete)
               uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-              [[ "$DELETE_CLIENT" =~ ^$uuid$ ]] || { echo "::error::delete_client: id клиента, UUID строчными"; exit 1; }
+              [[ "$DELETE_STEP" != list ]] || DELETE_CLIENT=-
+              [[ "$DELETE_STEP" == list || "$DELETE_CLIENT" =~ ^$uuid$ ]] || { echo "::error::delete_client: id клиента, UUID строчными"; exit 1; }
               case "$DELETE_STEP" in
-                dry-run|verify) DELETE_REQUEST=- ;;
+                list|dry-run|verify) DELETE_REQUEST=- ;;
                 revoke|apply|apply-overdue) [[ "$DELETE_REQUEST" =~ ^$uuid$ ]] || { echo "::error::delete_request: номер заявки из dry-run"; exit 1; } ;;
                 *) echo "::error::delete_step: шаг из списка"; exit 1 ;;
               esac

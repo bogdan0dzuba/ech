@@ -51,7 +51,7 @@ def every_day(days, rows_of_day):
 def table_calls(world):
     """Отчеты разреза по источнику; отчеты страниц сайта (решение 872) идут своим видом и сюда не входят."""
     return [c for c in world.calls if "dimensions" in c[2]
-            and not c[2]["dimensions"].startswith(("ym:s:startURL", "ym:pv:"))]
+            and not c[2]["dimensions"].startswith(("ym:s:startURL", "ym:pv:", "ym:s:lastTrafficSource,"))]
 
 
 def report(db, cid, days=28):
@@ -566,6 +566,12 @@ def test_label_on_another_site_does_not_borrow_a_visit_without_page(db, gw, worl
     cid, notes = silent(db, gw, world, rows=rows, utm=lambda r: "chatgpt.com" if r[2] else None)
     assert by_group(report(db, cid)) == {"links": (2, 1)}
     assert notes["rest_utm_found"] == 0 and notes["rest_utm_rejected"] == 0
+
+
+def test_label_counts_when_the_page_address_cannot_be_read(db, gw, world):
+    rows = [("referral", "не адрес", 3, {1: 1})]
+    cid, _ = silent(db, gw, world, rows=rows, utm=lambda r: "chatgpt.com")
+    assert by_group(report(db, cid)) == {"ai": (3, 1)}
 
 
 def test_ai_page_without_label_does_not_hide_a_labelled_visit_without_page(db, gw, world):

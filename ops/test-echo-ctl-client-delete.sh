@@ -46,6 +46,7 @@ for step in dry-run verify; do
 done
 grep -q "client-delete verify: клиент $CID, $W: итог: dry-run request=$REQ .*live_access=connection,telegram accounts=1 rows=812, код 0$" "$T/o" || fail "вывод: $(cat "$T/o")"
 ! grep -q '"site"' "$T/o" && grep -q '"site": 41' "$LOG" || fail "числа по таблицам: только в журнал сервера"
+try list - - "$W"; [[ $rc == 0 && "$(cat "$T/env")" == $'flag=\nrcpt=\nkey=' ]] || fail "list: $rc $(cat "$T/o")"; args list
 # 2. отзыв: флаг и ключ платформы только в окружении процесса
 try revoke "$CID" "$REQ" "$W"; [[ $rc == 0 ]] || fail "revoke: $rc $(cat "$T/o")"; args revoke "$CID" --request "$REQ"
 [[ "$(cat "$T/env")" == "flag=1"$'\n'"rcpt="$'\n'"key=$KEY,$PREV" ]] || fail "revoke: окружение"
@@ -67,7 +68,7 @@ sed -i.bak '/RECIPIENT/d' "$ETC/backup.env"; try apply "$CID" "$REQ" "$W"; [[ $r
 [[ ! -e "$T/args" ]] || fail "без ключа владельца python запущен"; mv "$ETC/backup.env.bak" "$ETC/backup.env"
 chmod -x "$BACKUP"; try apply "$CID" "$REQ" "$W"; [[ $rc != 0 && ! -e "$T/args" ]] && grep -q 'копирование не настроено' "$T/o" || fail "нет копирования"; chmod +x "$BACKUP"
 # 5. неверные аргументы до python и копии не доходят
-for bad in "drop $CID - $W" "apply $CID - $W" "apply $CID kuhni $W" "dry-run $CID $REQ $W" "dry-run kuhni - $W" "dry-run ${CID^^} - $W" "revoke $CID - $W" "revoke $CID; $REQ $W" "revoke $CID $REQ octocat" "verify $CID - -x:1"; do
+for bad in "list $CID - $W" "list - $REQ $W" "dry-run - - $W" "apply - $REQ $W" "drop $CID - $W" "apply $CID - $W" "apply $CID kuhni $W" "dry-run $CID $REQ $W" "dry-run kuhni - $W" "dry-run ${CID^^} - $W" "revoke $CID - $W" "revoke $CID; $REQ $W" "revoke $CID $REQ octocat" "verify $CID - -x:1"; do
   # shellcheck disable=SC2086  # слова намеренно разделяются
   try $bad; [[ $rc != 0 && ! -e "$T/args" && ! -e "$T/calls" ]] || fail "аргументы приняты: $bad"
 done
@@ -87,5 +88,5 @@ MODE=ok HEADS=0024; try apply "$CID" "$REQ" "$W"; [[ $rc != 0 && ! -e "$T/calls"
 grep -q 'client_delete "\$2" "\$3" "\$4" "\$5" || rc=\$?' "$here/echo-ctl" && grep -q 'exit "\$rc" ;;' <<< "$(grep -A1 'client_delete "\$2"' "$here/echo-ctl")" && grep -q '| client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО |' "$here/echo-ctl" || fail "нет ветки или команды в списке"
 grep -qx 'ECHO_CLIENT_DELETE_APPLY 0' "$here/echo-ctl" || fail "флаг исполнения можно включить надолго"
 wf=$here/../.github/workflows/launch-api.yml
-grep -q 'options: \[не выбран, dry-run, revoke, apply, apply-overdue, verify\]' "$wf" && grep -qF '"$ctl client-delete $DELETE_STEP $DELETE_CLIENT $DELETE_REQUEST $who"' "$wf" || fail "launch-api.yml не передает client-delete"
+grep -q 'options: \[не выбран, list, dry-run, revoke, apply, apply-overdue, verify\]' "$wf" && grep -qF '"$ctl client-delete $DELETE_STEP $DELETE_CLIENT $DELETE_REQUEST $who"' "$wf" || fail "launch-api.yml не передает client-delete"
 echo "OK: client-delete"

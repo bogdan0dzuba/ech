@@ -63,6 +63,7 @@ function get_comment($c) { return $c === 90 ? (object) array('comment_post_ID' =
 function is_multisite() { return false; }
 function wp_is_application_passwords_available() { return true; }
 function wp_is_application_passwords_available_for_user() { return true; }
+function current_time($as, $gmt = 0) { return $gmt ? 'now gmt' : 'now'; }
 function wp_date() { return 'now'; }
 function wp_generate_password() { return 'x'; }
 function admin_url($p) { return $p; }
@@ -100,6 +101,7 @@ if (isset($in['posts'])) {
     }
 } elseif (isset($in['save'])) {
     $GLOBALS['posts'] = $in['was'];
+    if (isset($in['link'])) { echo_ai_connect_link_text(2, $in['link']); } // текст с нашей ссылкой собрал плагин
     $out = array(echo_ai_connect_keep($in['save'], $in['sent'], $in['raw'] ?? array()),
         echo_ai_connect_no_trash($in['empty'] ?? false, $in['sent']));
 } elseif (isset($in['page'])) {
@@ -423,6 +425,36 @@ def test_untouched_fields_survive_the_cleaning_of_wordpress():
         assert got({"post_parent": 2, "post_content": slashed})["post_content"] == " A &amp; B"  # это не версия
         page = {**was, "post_type": "page"}
         assert got({"ID": 2, "post_content": slashed}, was=page)["post_content"] == " A &amp; B"
+
+
+def test_only_a_new_text_makes_the_post_updated():
+    """Заголовок статью не обновляет: новую дату показали бы посетителю и поиску."""
+    old, new = ({"post_modified": day, "post_modified_gmt": day + " gmt"} for day in ("2025", "2026"))
+    was = {**FOREIGN, "post_status": "publish", "post_content": "Текст", "post_date": "2025", **old}
+
+    def dates(raw, was=was, me=7, link=None, **data):
+        sent = {**SENT, "post_status": "publish", "post_content": raw["post_content"], "post_name": was["post_name"],
+                "post_date": "2025", **new, **data}
+        out = php(caps=OLD, save=sent, sent={"ID": 2}, was={"2": was}, me=me, raw=raw,
+                  link=link)["out"][0]
+        return {key: out[key] for key in new}
+
+    same, other = {"ID": 2, "post_content": "Текст"}, {"ID": 2, "post_content": "Другой"}
+    for author in ("1", "7"):  # чужая запись и своя
+        assert dates(same, {**was, "post_author": author}) == old
+        assert dates(other, {**was, "post_author": author}) == new
+    assert dates(other, link="Другой") == old and dates(other, link="Третий") == new  # в тексте только наша ссылка
+    assert dates(same, me=4) == new  # правит сам клиент
+    mine = {**was, "post_author": "7"}
+    assert dates(same, {**mine, "post_status": "draft"}) == new and dates(same, mine, post_status="draft") == new
+    assert dates(same, {**was, "post_type": "page"}) == new
+    assert dates(same, mine, post_name="novyj") == new and dates(same, mine, post_date="2026") == new
+    # версия для возврата датирована временем правки: WordPress взял бы дату записи, а она прежняя
+    version = {**SENT, "post_type": "revision", "post_date": "2025", "post_date_gmt": "2025"}
+    raw = {"post_parent": 2, "post_content": "Текст"}
+    copy = php(caps=OLD, save=version, sent={}, was={"2": was}, raw=raw)["out"][0]
+    assert [copy[k] for k in ("post_date", "post_modified")] == ["now"] * 2
+    assert [copy[k] for k in ("post_date_gmt", "post_modified_gmt")] == ["now gmt"] * 2
 
 
 def test_foreign_post_cannot_be_trashed_by_an_edit():

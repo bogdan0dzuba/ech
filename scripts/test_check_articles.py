@@ -184,6 +184,14 @@ class ArticleCard(Base):
         self.r.art(body=words(2, 80))
         self.assertIn("asset-missing", codes(self.r.run(), "review"))
 
+    def test_named_source_of_value_must_be_in_text(self):
+        meta = card(asset="Данные компании: «рост показов 46%, страниц 32»; что за этим стоит")
+        self.r.art(meta=meta)
+        found = self.r.run()
+        self.assertEqual((codes(found), "own-value" in codes(found, "review")), ([], True))
+        self.r.art(meta=meta, body=GOOD_BODY + "\nРост показов составил 46%, страниц стало 32.\n")
+        self.assertNotIn("own-value", codes(self.r.run(), "review"))
+
 
 class Prices(Base):
     def test_price_not_in_brief_blocks(self):

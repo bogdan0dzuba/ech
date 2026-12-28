@@ -760,6 +760,28 @@ describe("Аналитика", () => {
     expect(wc.textContent).toMatch(/Строка Яндекса/);
   });
 
+  it("страницы и статьи: последний день «7 дней» еще не собран, показаны семь дней по последний собранный", async () => {
+    const api = show({ path: "/analytics?tab=pages" });
+    await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
+    const end = weekEnd();
+    const before = (n: number) => new Date(Date.parse(`${end}T00:00:00Z`) - n * 86400_000).toISOString().slice(0, 10);
+    const known = { from: before(100), to: before(1) };
+    api.getSitePages.mockImplementation(async (p, r) => (r && r.to > known.to
+      ? { ...demoSitePages(st(), "28"), status: "no_data", reason: "incomplete_window", total: null, range: null, days: known }
+      : { ...demoSitePages(st(), "28"), period: p, range: r ?? null }));
+    fireEvent.click(screen.getByRole("button", { name: "7 дней" }));
+    await waitFor(() => expect(document.querySelector('[data-role="week-late"]')!.textContent).toBe(`Страницы за ${fmtDate(end)} еще не собраны: здесь показаны 7 дней по ${fmtDate(before(1))}.`));
+    expect(api.getSitePages).toHaveBeenLastCalledWith("custom", { from: before(7), to: before(1) });
+    // те же даты, выбранные вручную, не подменяются: сказано, какие дни есть
+    fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
+    const [from, to] = within(screen.getByRole("form", { name: "Свои даты" })).getAllByDisplayValue("") as HTMLInputElement[];
+    fireEvent.change(from, { target: { value: before(6) } });
+    fireEvent.change(to, { target: { value: end } });
+    fireEvent.submit(screen.getByRole("form", { name: "Свои даты" }));
+    expect(await screen.findByText(/собраны не за каждый день/)).toBeTruthy();
+    expect(document.querySelector('[data-role="week-late"]')).toBeNull();
+  });
+
   it("страницы и статьи: только период, переключателя системы нет; 7 дней и свои даты уходят на сервер (Issue #760)", async () => {
     const api = show({ path: "/analytics?tab=pages" });
     expect(screen.getByRole("group", { name: "Период" })).toBeTruthy();

@@ -230,7 +230,7 @@ export default function Analytics() {
           {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
               запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}
           {filters && tab === "sources" && (support ? <SupportClosed /> : <Sources period={shownPeriod} range={range} system={system} />)}
-          {filters && tab === "pages" && <Pages period={shownPeriod} range={range} support={support} />}
+          {filters && tab === "pages" && <Pages period={shownPeriod} range={range} week={selection.choice === "7"} support={support} />}
           {tab === "indexing" && <Indexing />}
           {tab === "months" && <MonthlyReportList />}
         </div>

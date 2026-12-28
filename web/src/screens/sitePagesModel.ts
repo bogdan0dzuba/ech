@@ -1,5 +1,5 @@
 /** Тексты и расчеты вкладки «Страницы и статьи» (решение 872): без JSX, чтобы проверять тестами отдельно. */
-import type { MetricChange, PageGroup, SitePages } from "../api/types";
+import type { DateRange, MetricChange, PageGroup, SitePages } from "../api/types";
 import { fmtDate } from "../ui/kit";
 import { blockedText, fmtValue, periodRange } from "./analyticsModel";
 import { updatesBetween, type SearchUpdate } from "./results";
@@ -15,6 +15,13 @@ const OWN_REASONS: Record<string, string> = {
   before_counter: "За эти даты у счетчика Метрики еще не было ни одного визита. Это не ноль, а отсутствие данных: выберите более поздние даты.",
   subject_changed: "Вы сменили счетчик Метрики: страницы прежнего счетчика не показываются. Новые появятся после ближайшего сбора.",
 };
+
+/** Семь дней по последний собранный, если за «7 дней» собраны не все; null: окно уже собрано или семи дней подряд нет. */
+export function collectedWeek(p: SitePages, asked: DateRange): DateRange | null {
+  if (p.reason !== "incomplete_window" || !p.days || p.days.to >= asked.to) return null;
+  const from = new Date(Date.parse(`${p.days.to}T00:00:00Z`) - 6 * 86400_000).toISOString().slice(0, 10);
+  return from >= p.days.from ? { from, to: p.days.to } : null;
+}
 
 /** Что показать вместо таблицы (статус не ok или чисел нет); null: таблица есть. stale и no_visits_in_window с числами. */
 export function pagesBlocked(p: SitePages): string | null {

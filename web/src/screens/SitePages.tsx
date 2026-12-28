@@ -9,7 +9,7 @@ import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync } fro
 import { fmtChange, fmtValue, periodRange } from "./analyticsModel";
 import { useStopWhy } from "./setupWhy";
 import { needsConnectLink } from "./siteHealthModel";
-import { pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePagesModel";
+import { collectedWeek, pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePagesModel";
 
 const FIRST_ROWS = 50;
 const PLATFORM = { google: "Google", yandex: "Яндекс" } as const;
@@ -38,16 +38,22 @@ function PageCell({ r }: { r: SitePageRow }) {
 }
 
 /** Вкладка «Страницы и статьи»: существующие страницы и статьи сайта и статьи Echo AI по данным Метрики (решение 872). */
-export function SitePagesPanel({ period, range }: { period: AnalyticsPeriod; range?: DateRange | null }) {
+export function SitePagesPanel({ period, range, week = false }: { period: AnalyticsPeriod; range?: DateRange | null; week?: boolean }) {
   const api = useApi();
   const r = period === "custom" && range ? range : undefined;
-  const q = useAsync(() => (r ? api.getSitePages(period, r) : api.getSitePages(period)), [api, period, r?.from, r?.to]);
+  const q = useAsync(async () => {
+    if (!r) return api.getSitePages(period);
+    const p = await api.getSitePages(period, r);
+    // «7 дней» считаются до конца утреннего сбора: пока последний день не собран, берем семь дней по последний собранный
+    const last = week ? collectedWeek(p, r) : null;
+    return last ? api.getSitePages(period, last) : p;
+  }, [api, period, r?.from, r?.to, week]);
   if (q.status === "loading") return <LoadingBlock rows={6} label="Загружаем страницы сайта" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить страницы сайта" hint={errorText(q.error)} onRetry={q.retry} />;
-  return <SitePagesBody p={q.data} />;
+  return <SitePagesBody p={q.data} asked={r} />;
 }
 
-export function SitePagesBody({ p }: { p: SitePages }) {
+export function SitePagesBody({ p, asked }: { p: SitePages; asked?: DateRange }) {
   const team = useTeam();
   const [group, setGroup] = useState<GroupFilter>("all");
   const [all, setAll] = useState(false);
@@ -78,6 +84,7 @@ export function SitePagesBody({ p }: { p: SitePages }) {
         Источник: {p.origin}, страница, с которой начался визит; визиты без роботов. Период: {p.range ? periodRange(p.range, fmtDate) : "нет данных"}
         {p.previous_range ? `; прошлый период: ${periodRange(p.previous_range, fmtDate)}` : ""}.
       </p>
+      {asked && p.range && p.range.to < asked.to && <p className="small" role="note" data-role="week-late">Страницы за {fmtDate(asked.to)} еще не собраны: здесь показаны 7 дней по {fmtDate(p.range.to)}.</p>}
       <div className="an-tiles" aria-label="Итоги по группам">
         {p.groups.map((g) => (
           <div key={g.key} className="an-tile" data-group={g.key}>

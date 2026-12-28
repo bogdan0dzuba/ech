@@ -21,7 +21,7 @@ const TOOLS = "team-tools";
  * результаты статей нет: /api/published/results вне ALLOWED_GET, сервер ответил бы 403, поэтому не запрашиваем.
  * Очередь работы и «Правка страниц» только у команды, свернуты внизу: клиенту нужен итог, а не наш список дел.
  */
-export function Pages({ period, range, support }: { period: AnalyticsPeriod; range?: DateRange | null; support: boolean }) {
+export function Pages({ period, range, week, support }: { period: AnalyticsPeriod; range?: DateRange | null; week?: boolean; support: boolean }) {
   const team = useTeam();
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
@@ -38,7 +38,7 @@ export function Pages({ period, range, support }: { period: AnalyticsPeriod; ran
       {/* числа Google по страницам режиму поддержки не показываются (решение 110): маршрут ответил бы 403 */}
       {!support && !me?.view_only && <PagesOutcome key={closed} />}
       {me?.view_only && <p className="small muted" role="note">Страницы в поиске и что изменил Echo AI видит только тот, кто ведет сайт: там числа Google.</p>}
-      <SitePagesPanel period={period} range={range} />
+      <SitePagesPanel period={period} range={range} week={week} />
       <section className="stack" aria-label="Статьи Echo AI после выхода">
         <h2 className="an-h">Статьи Echo AI: что стало после выхода</h2>
         {support ? <EmptyState title="В режиме поддержки не показываются">Эти данные видит только клиент.</EmptyState> : <PublishedList />}

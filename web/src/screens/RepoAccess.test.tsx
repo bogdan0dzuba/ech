@@ -127,7 +127,7 @@ describe("доступ к репозиторию сайта", () => {
     await fill();
     await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
     await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
-    expect((await screen.findAllByText(/Текст согласия обновился/)).length).toBeGreaterThan(0);
+    expect(await screen.findAllByText(/Текст согласия обновился/)).toHaveLength(1); // одна плашка, а не две похожие (#764, Н5)
     expect(await screen.findByRole("button", { name: "Обновить страницу" })).toBeTruthy();
     expect(screen.queryByLabelText(CONSENT_LABEL)).toBeNull();
     expect(screen.queryByLabelText("Токен")).toBeNull();

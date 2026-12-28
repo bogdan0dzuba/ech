@@ -13,6 +13,7 @@ from test_sales_audit import run as staff_check
 
 from echo_api import alerts, audit_alerts, audit_service, tg_format
 from echo_api.database import session_factory
+from echo_api.domain_names import ascii_domain
 from echo_api.main import app
 from echo_api.models import AuditHit, AuditReport
 
@@ -39,13 +40,12 @@ def test_check_without_contact_is_told_once_with_the_score(pub, db, told, leads_
     body = start(pub, "example.ru").json()
     assert len(told) == 1 and isinstance(told[0], tg_format.Alert)
     scores = body["summary"]["scores"]
-    for words in ("новая диагностика на сайте", "Контакт: пока не оставили",
+    for words in ("новая диагностика на сайте", "Сайт: example.ru", "Контакт: пока не оставили",
                   "Оценка SEO: %d из 100" % scores["seo"]["value"], "Готовность к нейросетям: %d из 100" % scores["geo"]["value"],
                   "ошибок: %(errors)d, предупреждений: %(warnings)d" % body["summary"]["counts"]):
         assert words in told[0], words
     assert "<td>пока не оставили</td>" in told[0].rich and told[0].button == ("Открыть «Продажи»", "/admin/leads")
-    for secret in (body["key"], "example"):  # адрес сайта это данные посетителя, политика за границу их не пускает
-        assert secret not in told[0] + told[0].rich
+    assert body["key"] not in told[0] + told[0].rich
 
 
 def test_closed_form_is_not_called_a_refusal(pub, told):  # noqa: F811
@@ -58,10 +58,10 @@ def test_lead_is_told_without_the_contact(pub, db, told, leads_on):  # noqa: F81
     key = start(pub, "xn--e1afmkfd.xn--p1ai").json()["key"]
     told.clear()
     assert lead(pub, key, kind, value).status_code == 200
-    assert len(told) == 1 and "новая заявка с сайта" in told[0] and words in told[0]
+    assert len(told) == 1 and "новая заявка с сайта" in told[0] and words in told[0] and "Сайт: пример.рф" in told[0]
     assert told[0].button == ("Открыть заявку", "/admin/leads?lead=%s" % rid(db, "xn--e1afmkfd.xn--p1ai"))
     everything = told[0] + told[0].rich + str(told[0].button)
-    for secret in ("999", "0001", key, "пример", "xn--"):
+    for secret in ("999", "0001", key):
         assert secret not in everything
     assert lead(pub, key, kind, value).status_code == 200  # повтор того же контакта
     assert len(told) == 1
@@ -120,6 +120,22 @@ def test_finished_check_does_not_touch_a_neighbour(pub, db, told):  # noqa: F811
     start(pub, "second.ru")
     assert db.scalar(select(AuditReport.status).where(AuditReport.host == "first.ru")) == "running"
     assert len(told) == 1
+
+
+@pytest.mark.parametrize("host,shown", [
+    ("ivan-petrov.ru", "iv***.ru"), ("ivanpetrov.ru", "iv***.ru"), ("petrova.com", "pe***.com"), ("ivanfomin.ru", "iv***.ru"),
+    ("dr-olga.ru", "dr***.ru"), ("a-kovalenko.ru", "a-***.ru"), ("79990000001.ru", "79***.ru"), ("8-999-000-01.ru", "8-***.ru"),
+    ("ivan-petrov.tilda.ws", "iv***.tilda.ws"), ("blog.sidorov.com.ru", "blog.si***.com.ru"),
+    ("иван-щукин.рф", "ив***.рф"), ("пример.рф", "пример.рф"), ("filtromir.ru", "filtromir.ru"), ("okna-24.ru", "okna-24.ru"),
+    ("999000.ru", "999000.ru"), ("magazin-dverey.ru", "magazin-dverey.ru"), ("romantika.ru", "romantika.ru"),
+    ("echo-ai.tech", "echo-ai.tech")])
+def test_personal_site_name_is_masked(host, shown):
+    assert audit_alerts.site_name(ascii_domain(host)) == shown
+
+
+def test_personal_site_name_never_reaches_the_chat(pub, told):  # noqa: F811
+    start(pub, "ivan-petrov.ru")
+    assert "Сайт: iv***.ru" in told[0] and "petrov" not in told[0] + told[0].rich + str(told[0].button)
 
 
 def test_deleted_report_is_silent(db, told, caplog):

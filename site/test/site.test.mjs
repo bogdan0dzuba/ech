@@ -290,6 +290,7 @@ test('главная: форма аудита по адресу сайта, FAQP
   assert.ok(!h.includes('id="lead"'));
   assert.ok(!existsSync(join(out, 'soglasie')));
   assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Номера телефонов форма пока не собирает/);
+  assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Адрес проверенного на главной сайта и его оценки приходят нашей команде в Telegram/);
   assert.match(readFileSync(join(root, '..', '.github', 'workflows', 'server-verify.yml'), 'utf8'), /data-api=/);
   // Поля формы без name: без скрипта ничего не уйдет
   assert.ok(!/<input[^>]*\sname=/.test(h));

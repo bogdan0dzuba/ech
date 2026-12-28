@@ -653,6 +653,30 @@ def test_save_is_refused_under_full_service_hold(web, db, remote):
     assert remote.gh.calls == [] and saved_nothing(db)
 
 
+def test_check_is_refused_under_full_service_hold_and_new_request_changes_nothing(web, db, remote):
+    """#764, Н1 и Н2: закрытый клиент или одобренная заявка: репозиторий не читаем; новая заявка доступ не держит."""
+    from echo_api.models import DeletionRequest
+    owner_with_site(web)
+    connect(web)
+    unlimit(db)
+    db.execute(text("UPDATE client SET status = 'closed'"))
+    db.commit()
+    calls = len(remote.gh.calls)
+    r = web.post(URL + "/check", headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "service_hold"}) and len(remote.gh.calls) == calls
+    db.execute(text("UPDATE client SET status = NULL"))
+    req = DeletionRequest(client_id=row(db).client_id, client_ref="к", status="new")
+    db.add(req)
+    db.commit()
+    assert web.post(URL + "/check", headers=H).status_code == 200
+    unlimit(db)
+    assert connect(web).status_code == 200
+    req.status = "approved"
+    db.commit()
+    unlimit(db)
+    assert connect(web).status_code == web.post(URL + "/check", headers=H).status_code == 409
+
+
 def test_second_disconnect_does_not_claim_a_failed_revoke(web, db, remote):
     owner_with_site(web)
     connect(web)

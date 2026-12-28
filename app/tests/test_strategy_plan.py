@@ -490,3 +490,72 @@ def test_swapped_duplicate_stays_out_after_key_change(web, db, gw, monkeypatch, 
         assert [t["query"] for t in svc.approved_plan(db, cid)["topics"]] == [sofa]
     assert st.topic_key(pair[0]) != st.topic_key(pair[1])
     assert [t["query"] for t in svc.approved_plan(db, cid)["topics"]] == [sofa]
+
+
+PAIR = ["двери для гардеробной", "купить двери для гардеробной"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_duplicate_in_the_set_never_reaches_the_author(web, db, gw, monkeypatch, reverse):
+    """Issue #1705: два запроса с одним ключом. Автору, на экран и в замену идет допущенная тема, а не ее дубль."""
+    pair = PAIR[::-1] if reverse else PAIR
+    sofa, spare = "диван угловой раскладной", "стеллаж для книг"
+    cid, _, v = make_plan(web, db, gw, monkeypatch, queries=[*pair, sofa, spare])
+    keys = keys_of(v)
+    key = keys[pair[0]]
+    assert key == keys[pair[1]]
+    cards = {c["query"]: c["decision"] for c in v["strategy"]["result"]["topics"]}
+    assert (cards[pair[0]], cards[pair[1]]) == ("new", "refuse")
+    assert web.post("/api/strategy/approve", json={"version": 1, "plan_sha": v["strategy"]["plan_sha"]},
+                    headers=H).status_code == 200
+
+    def handed():
+        return {(c["query"], c["decision"]) for c in svc.approved_plan(db, cid)["topics"]}
+
+    assert handed() == {(pair[0], "new"), (sofa, "new")}
+    assert {r["primary_query"] for r in gen.rows_of(db, cid, svc.approved_plan(db, cid)["topics"])[0]} == {pair[0], sofa}
+    items = web.get("/api/strategy").json()["strategy"]["plan"]["items"]
+    assert [i["stage"] for i in items if i["key"] == key] == ["queued"]
+    result = v["strategy"]["result"]  # согласуется тема, а не дубль: с ним и без него хеш плана один
+    alone = {**result, "topics": [c for c in result["topics"] if c["query"] != pair[1]]}
+    assert st.plan_sha(result) == st.plan_sha(alone) == v["strategy"]["plan_sha"]
+    art = make_article(db, db.get(Client, cid), slug=gen.translit(pair[0]))
+    db.commit()
+    items = web.get("/api/strategy").json()["strategy"]["plan"]["items"]
+    assert [i["article_id"] for i in items if i["key"] == key] == [str(art.id)]
+    db.delete(art)
+    db.commit()
+    svc.reject(db, cid, None, key, "не нужно")
+    db.commit()
+    assert handed() == {(sofa, "new")}
+    assert db.scalar(select(StrategyTopicVeto.query)) == pair[0]
+    svc.restore(db, cid, None, key)
+    db.commit()
+    r = web.post("/api/strategy/topics/swap", json={"key": key, "with_key": keys[spare]}, headers=H)
+    assert r.status_code == 200, r.text
+    assert handed() == {(sofa, "new")}
+    assert db.scalar(select(StrategyTopicPin.replaces_query)) == pair[0]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_team_decides_on_the_topic_not_on_its_duplicate(web, db, gw, monkeypatch, reverse):
+    """Первая тема пары ждет решения человека, дублю отказало правило: «новая» относится к теме и доходит до автора."""
+    pair = PAIR[::-1] if reverse else PAIR
+    decide = st._decide
+
+    def check(card, *args):
+        decide(card, *args)
+        if card["query"] in pair:
+            card["decision"] = "check"
+    monkeypatch.setattr(st, "_decide", check)
+    cid, _, v = make_plan(web, db, gw, monkeypatch, queries=[*pair, "диван угловой раскладной"])
+    key = keys_of(v)[pair[0]]
+    svc.review(db, cid, None, key, "new", "")
+    db.commit()
+    v = web.post("/api/strategy", headers=H).json()
+    assert web.post("/api/strategy/approve", json={"version": 2, "plan_sha": v["strategy"]["plan_sha"]},
+                    headers=H).status_code == 200
+    assert pair[0] in [c["query"] for c in svc.approved_plan(db, cid)["topics"]]
+    svc.unreview(db, cid, key)
+    db.commit()
+    assert key in svc.approved_plan(db, cid)["excluded"]

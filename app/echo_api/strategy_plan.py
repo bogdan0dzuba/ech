@@ -32,6 +32,7 @@ from echo_api import service_package as sp
 from echo_api.models import Article, Publication, now
 from echo_api.publishing import service_publication
 from echo_api.publishing.content import STARTED
+from echo_api.strategy import cards_by_key
 
 LEAD_DAYS = 7  # подготовка статьи и утверждение клиентом: generate_articles.select_topics, --start по умолчанию
 MAX_RESERVE = 30
@@ -159,7 +160,7 @@ def reserve(result: dict, vetoes: dict) -> list:
 def view(db: Session, client_id, result: dict, vetoes: dict, approved: bool, approved_at, generation: dict | None,
          stale: list, swap_approved: bool = False) -> dict:
     """Дополнение к версии для кабинета: график, этап по каждой теме плана, резерв, можно ли заменять тему."""
-    by_key = {t["key"]: t for t in result.get("topics") or [] if t.get("key")}
+    by_key = cards_by_key(result.get("topics") or [])
     month_plan = result.get("month_plan") or {}
     cards = [by_key[k] for k in month_plan.get("topics") or [] if k in by_key]
     sched, dates = schedule(db, client_id, month_plan, approved_at if approved else None, len(cards))

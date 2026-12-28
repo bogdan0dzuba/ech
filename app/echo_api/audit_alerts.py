@@ -1,19 +1,21 @@
 """Оповещения команде о диагностиках и заявках с сайта echo-ai.tech (воронка продаж).
 
 Проверка с открытой формы закончилась или посетитель оставил контакт: в чат оповещений команды (alerts) уходит таблица
-и кнопка в «Продажи». Ни контакта, ни адреса сайта в тексте нет, только «телефон» или «Telegram» и оценки: Telegram
-зарубежный сервис, а политика сайта обещает, что данные посетителей за границу не уходят. Сайт и контакт сотрудник
-открывает в карточке заявки.
+и кнопка в «Продажи». Самого контакта в тексте нет, только «телефон» или «Telegram»: Telegram зарубежный сервис, а
+политика сайта обещает, что контакты посетителей за границу не уходят. Адрес сайта политика называет, но похожий на
+имя человека или номер телефона частично скрыт (site_name). Полностью сотрудник видит их в карточке заявки.
 Проверки сотрудников и заявки, внесенные вручную, сюда не попадают.
 """
 import hashlib
 import logging
+import re
 
 from sqlalchemy.orm import Session
 
 from echo_api import alerts, audit_checks, audit_leads, tg_format
 from echo_api.config import get_settings
 from echo_api.database import session_factory
+from echo_api.domain_names import display_domain
 from echo_api.models import AuditReport
 
 LIMIT_SITE = ((86400, 1),)  # об одном сайте раз в сутки: человек проверяет его и до правок, и после
@@ -27,6 +29,41 @@ NOT_SEEN = {"unavailable": "сайт не открылся, оценки нет"
 OVER_TEXT = ("Echo AI: с сайта пришло необычно много %s за час. Об остальных за этот час отдельно не сообщаем, "
              "заявки смотрите в «Продажах».")
 log = logging.getLogger("echo_api.audit_alerts")
+
+# Имена латиницей; кириллический адрес сначала переводится в нее. Лишнее скрытие безвредно: сайт виден в «Продажах».
+_NAMES = frozenset("""
+    aleksandr alexander alexandr aleksandra alexandra aleksey aleksei alexey alexei alena alina alla anastasia anastasiya
+    anatoliy anatoly andrey andrei anna anton artem artur boris bogdan daria darya denis dina dmitriy dmitry dmitri ekaterina
+    elena elizaveta evgeniy evgeny evgenia evgeniya fedor galina georgiy georgy gleb grigoriy grigory igor ilya inna irina
+    ivan katerina kirill konstantin ksenia kseniya larisa lev lidia lidiya ludmila lyudmila lubov lyubov maksim maxim
+    margarita maria mariya marina mihail mikhail nadezhda natalia natalya nataliya nikita nikolay nikolai nina oksana oleg
+    olga pavel petr polina roman ruslan semen sergey sergei sofia sofya stanislav stepan svetlana tamara tatiana tatyana
+    timofey timur vadim valentin valentina valeriy valery valeria valeriya vasiliy vasily vera veronika victor viktor
+    victoria viktoria viktoriya vitaliy vitaly vladimir vladislav vyacheslav yakov yana yaroslav yulia yuliya yuri yuriy
+    zhanna zoya""".split())
+_SURNAME = re.compile(r"[a-z]{2,}(ov|ova|ev|eva|yov|yova|skiy|skij|sky|skaya|enko|chuk)")
+_SURNAME_AFTER_NAME = re.compile(r"[a-z]{2,}(in|ina|uk|yuk|ko|yan|ich|dze|shvili)")
+_LATIN = str.maketrans({
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l",
+    "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "h", "ц": "c", "ч": "ch",
+    "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya"})
+
+
+def _personal(label: str) -> bool:
+    if len(re.sub(r"\D", "", label)) >= 7:
+        return True  # номер телефона
+    for word in re.findall(r"[a-z]+", label.translate(_LATIN)):
+        if word in _NAMES or _SURNAME.fullmatch(word):
+            return True
+        if any(word.startswith(n) and _SURNAME_AFTER_NAME.fullmatch(word[len(n):]) for n in _NAMES):
+            return True  # ivanfomin
+    return False
+
+
+def site_name(host: str) -> str:
+    """Адрес сайта для чата: ivan-petrov.ru -> iv***.ru, 79990000000.ru -> 79***.ru, company.ru как есть."""
+    *labels, zone = display_domain(host).split(".")
+    return ".".join([*(x[:2] + "***" if _personal(x) else x for x in labels), zone])
 
 
 def _result_rows(row: AuditReport) -> list[list[str]]:
@@ -47,7 +84,8 @@ def message(row: AuditReport, asks: bool = True) -> tg_format.Alert:
     """asks: форма сейчас спрашивает контакт. Если сбор выключен, человек оставить его не мог."""
     kind = CONTACT[row.contact_kind] if row.contact_kind else None
     title = "Новая заявка с сайта" if kind else "Новая диагностика на сайте"
-    rows = [["Контакт", kind or ("пока не оставили" if asks else "форма пока не спрашивает")], *_result_rows(row)]
+    rows = [["Сайт", site_name(row.host)], ["Контакт", kind or ("пока не оставили" if asks else "форма пока не спрашивает")],
+            *_result_rows(row)]
     button = ("Открыть заявку", "/admin/leads?lead=%s" % row.id) if kind else ("Открыть «Продажи»", "/admin/leads")
     return tg_format.Alert(
         "Echo AI: %s. %s." % (title.lower(), "; ".join("%s: %s" % (a, b) for a, b in rows)),

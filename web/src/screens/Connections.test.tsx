@@ -6,6 +6,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Connection, type DiscoverResponse, type Me, type SiteInput } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { setupChanged } from "../siteSetup";
+import { ToastHost } from "../ui/kit";
 import Connect from "./Connect";
 import { reportGroupShown } from "./ReportGroup";
 
@@ -832,6 +833,22 @@ describe("«Подключения» глазами сотрудника (Issue 
       await userEvent.click(within(line).getByRole("switch"));
       await waitFor(() => expect(within(line).getByRole("switch").textContent).toBe("Включено"));
       expect(save.mock.calls[1][0]).toBe(true);
+    });
+
+    it("отказ сервера: выключатель остается как был, причину видно и при свернутой строке; в поддержке выключателя нет", async () => {
+      const vk = { status: "active", reason: null, group: "Кухни", group_url: null, checked_at: null, autopost: true, available: true, consent_version: "", problem: null };
+      const setVkAutopost = vi.fn().mockRejectedValue(new ApiRequestError("server_error", 500));
+      const over = { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getVkAccess: vi.fn().mockResolvedValue(vk), setVkAutopost };
+      render(<ToastHost />);
+      await show(mine, "/connect", over);
+      await userEvent.click(await within(card("vk")).findByRole("switch"));
+      const said = await screen.findAllByText("Не получилось. Повторите позже.");
+      expect(said.some((e) => !card("vk").contains(e))).toBe(true);
+      expect(within(card("vk")).getByRole("switch").getAttribute("aria-checked")).toBe("true");
+      cleanup();
+      await show({ ...mine, support: { expires_at: "2026-12-28T13:00:00Z" } }, "/connect", { ...over, getVkAccess: vi.fn().mockResolvedValue({ ...vk, autopost: false }) });
+      await waitFor(() => expect(card("vk").querySelector(":scope > .badge")!.textContent).toBe("На паузе"));
+      expect(within(card("vk")).queryByRole("switch")).toBeNull();
     });
 
     it("Дзен: адрес канала сохраняется, строка ведет на канал и не говорит «Подключено»", async () => {

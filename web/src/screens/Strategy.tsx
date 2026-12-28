@@ -9,7 +9,7 @@ import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead 
 import { safeHttps } from "./ManualPublishing";
 import PlanMonth from "./PlanMonth";
 import { promotionHold } from "./home/PromotionHome";
-import { briefEmpty, DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, staleText, strategyErrorText } from "./strategyModel";
+import { briefEmpty, DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, staleText, strategyErrorText, topicsByKey } from "./strategyModel";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 
@@ -135,7 +135,7 @@ function TopicTable({ topics, owner, act, label, compact = false, pages }: { top
         </thead>
         <tbody>
           {topics.map((t) => (
-            <TopicRow key={t.key || t.query} t={t} owner={owner} act={act} compact={compact} pages={pages} />
+            <TopicRow key={`${t.key} ${t.query}`} t={t} owner={owner} act={act} compact={compact} pages={pages} />
           ))}
         </tbody>
       </table>
@@ -150,7 +150,7 @@ function Body({ data, owner, team, act, busy, held }: {
   const s = data.strategy;
   if (!s) return null;
   const r = s.result;
-  const byKey = new Map(r.topics.map((t) => [t.key, t]));
+  const byKey = topicsByKey(r.topics);
   const planTopics = r.month_plan.topics.map((k) => byKey.get(k)).filter((t): t is StrategyTopic => !!t);
   const auto = data.auto_approve === true;
   const waits = !s.approved && data.stale.length === 0 && r.month_plan.status === "ok";

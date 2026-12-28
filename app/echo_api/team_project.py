@@ -168,7 +168,7 @@ def note_admin(db: Session, user: AppUser, route: str, raw_id) -> None:
     прав админки, поэтому новый маршрут получает его сам. Свой проект и внутренний проект компании не просмотр."""
     if not route.startswith(CLIENT_DATA):
         return
-    cid = projects.parse_id(raw_id)
+    cid = hidden_projects.number(raw_id)  # та же запись номера, что понимает маршрут: иначе скобки обходили бы след
     if cid is None:
         return
     client = db.scalar(select(Client).where(

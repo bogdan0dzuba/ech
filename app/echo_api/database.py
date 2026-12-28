@@ -1,5 +1,4 @@
 import os
-import re
 from functools import lru_cache
 
 from fastapi import Depends
@@ -31,7 +30,6 @@ POOL_OVERFLOW = 60
 # Классы ошибок PostgreSQL, в текст которых сервер кладет значения: 22 «неверные данные» и 23 «нарушено ограничение»
 # (DETAIL: «Failing row contains (...)», то есть строка таблицы целиком).
 _VALUE_ERRORS = ("22", "23")
-_QUOTED = re.compile(r'"[^"\n]*"')
 
 
 def _hide_values(context) -> None:
@@ -45,7 +43,8 @@ def _hide_values(context) -> None:
     full = str(original.args[0])
     short = full.split("\n", 1)[0]
     if state.startswith("22"):  # invalid input syntax for type uuid: "значение"
-        short = _QUOTED.sub('"..."', short)
+        head, quote, _ = short.partition('"')  # до конца строки: в самом значении бывают кавычки и перенос строки
+        short = head + '"..."' if quote else head
     original.args = (short, *original.args[1:])
     wrapped = context.sqlalchemy_exception
     if wrapped is not None:

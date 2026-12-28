@@ -4,7 +4,7 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import and_, delete, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -430,6 +430,16 @@ def _was_staff(db: Session, user_id) -> bool:
         select(AuditLog.id).where(AuditLog.actor_user_id == user_id, AuditLog.actor_role == "admin").exists()))))
 
 
+def client_rows(name: str, client_id):
+    """Есть ли у клиента строки таблицы из MERGE_RULES. Запись о просмотре сотрудником (support.view с team) не в счет:
+    ее оставляет открытая карточка, своих данных у клиента от этого не появилось. Вход поддержки в счет идет."""
+    table = Base.metadata.tables[name]
+    rows = select(table.c.client_id).where(table.c.client_id == client_id)
+    if name == "audit_log":
+        rows = rows.where(not_(and_(table.c.action == "support.view", table.c.detail["team"].as_boolean().is_(True))))
+    return rows.exists()
+
+
 def _droppable(db: Session, user: AppUser) -> bool:
     """Аккаунт можно удалить при слиянии: обычный клиент, не бывший сотрудник, не отключен, один клиент,
     где он единственный владелец, и у клиента нет ничего, что MERGE_RULES помечает как BLOCK (сайт, бриф, статьи,
@@ -459,8 +469,7 @@ def _droppable(db: Session, user: AppUser) -> bool:
     for name, rule in MERGE_RULES.items():
         if rule != BLOCK:
             continue
-        table = Base.metadata.tables[name]
-        if db.scalar(select(table.c.client_id).where(table.c.client_id == cid).limit(1)) is not None:
+        if db.scalar(select(client_rows(name, cid))):
             return False
     # доступ Google последним: у клиента с сайтом строку подключения держит сборщик чисел и ждет клиента, до нее не
     # доходим (Issue #1514). Каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие

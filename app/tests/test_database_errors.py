@@ -22,6 +22,8 @@ def shown(e):
     ("INSERT INTO client (id, name) VALUES (NULL, :v)", {"v": SECRET}, IntegrityError, "23502", "null value"),
     ("SELECT CAST(:v AS uuid)", {"v": SECRET}, DataError, "22P02", 'type uuid: "..."'),
     ("SELECT CAST(:v AS integer)", {"v": SECRET}, DataError, "22P02", 'type integer: "..."'),
+    ("SELECT CAST(:v AS uuid)", {"v": 'a"' + SECRET}, DataError, "22P02", 'type uuid: "..."'),
+    ("SELECT CAST(:v AS integer)", {"v": SECRET + "\nb"}, DataError, "22P02", 'type integer: "..."'),
 ])
 def test_values_do_not_reach_error_text(db, sql, params, error, state, left):
     db.add(Client(name="Первый", slug="pervyj"))

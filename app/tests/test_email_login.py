@@ -871,8 +871,9 @@ def test_service_wide_cap_of_wrong_codes_leaves_one_attempt_per_code(web, box, d
         ea.verify(db, "login", mine.flow, wrong(mine))  # пятая неверная на службу: предел еще не достигнут
     assert e.value.code == "bad_code"
     s = ea.start(db, "login", "boris@mail.ru", "10.9.0.2", consent_version=cv)
-    with pytest.raises(ea.CodeError):
-        ea.verify(db, "login", s.flow, wrong(s))  # шестая
+    with pytest.raises(ea.CodeError) as e:
+        ea.verify(db, "login", s.flow, wrong(s))  # шестая: второй попытки уже не будет, и экран ее не обещает
+    assert (e.value.code, e.value.attempts_left) == ("code_expired", 0)
     with pytest.raises(ea.CodeError) as e:
         ea.verify(db, "login", mine.flow, mine.code)  # вторая попытка кода не проверяется, даже верная
     assert e.value.code == "code_expired" and "Общий потолок" in caplog.text and "anna" not in caplog.text
@@ -884,6 +885,29 @@ def test_service_wide_cap_of_wrong_codes_leaves_one_attempt_per_code(web, box, d
     with pytest.raises(ea.CodeError):
         ea.verify(db, "login", s.flow, wrong(s))
     assert ea.verify(db, "login", s.flow, s.code).email == "anna@mail.ru"  # старые попытки вышли из окна
+
+
+def test_second_attempts_of_different_addresses_are_counted_one_by_one(web, box, db):
+    """Параллельные попытки по разным адресам не проходят общий предел разом: счет идет под общей блокировкой."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sqlalchemy import text
+    from test_service_default import waiting_for_lock
+
+    s = ea.start(db, "login", "anna@mail.ru", "10.9.0.1", consent_version=settings().consent_version)
+    with pytest.raises(ea.CodeError):
+        ea.verify(db, "login", s.flow, wrong(s))
+
+    def second():
+        with session_factory()() as own:
+            return ea.verify(own, "login", s.flow, s.code).email
+
+    with session_factory()() as holder, ThreadPoolExecutor(1) as pool:
+        holder.execute(text("SELECT pg_advisory_xact_lock(hashtext('email_challenge_service'))"))
+        got = pool.submit(second)
+        waited = waiting_for_lock(db)
+        holder.commit()
+        assert waited and got.result(20) == "anna@mail.ru"
 
 
 def test_service_wide_cap_ignores_unmailed_codes_and_trusted_browser(web, box, db, monkeypatch):
@@ -900,8 +924,9 @@ def test_service_wide_cap_ignores_unmailed_codes_and_trusted_browser(web, box, d
     db.commit()
     s = ea.start(db, "login", "anna@mail.ru", "10.9.0.2", consent_version=cv)
     trust = ea.trust_token("anna@mail.ru")
-    with pytest.raises(ea.CodeError):
+    with pytest.raises(ea.CodeError) as e:
         ea.verify(db, "login", s.flow, wrong(s), trust=trust)
+    assert e.value.code == "bad_code"
     assert ea.verify(db, "login", s.flow, s.code, trust=trust).email == "anna@mail.ru"  # свой браузер не упирается
 
 
@@ -982,6 +1007,13 @@ def _merge_with_other_client(web, box, db, prepare):
     age(db, 61)
     link_email(web, "ivan@mail.ru")
     return link_verify(web, box.code("ivan@mail.ru"))
+
+
+def test_card_opened_by_staff_does_not_block_merge(web, box, db):
+    """Запись о просмотре карточки не данные клиента: пустой аккаунт сливается и после нее."""
+    r = _merge_with_other_client(web, box, db, lambda cid: db.add(
+        AuditLog(client_id=cid, actor_role="admin", action="support.view", object_id=str(cid), detail={"team": True})))
+    assert r.status_code == 200 and count(db, AppUser) == 1
 
 
 @pytest.mark.parametrize("trace", ["support", "actor", "granted", "client_log", None])

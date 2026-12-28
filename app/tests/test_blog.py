@@ -1054,4 +1054,42 @@ def test_blog_without_pages_or_ownership_changes_freely(running, db):
     db.execute(text("UPDATE publication SET status = 'published', target = 'blog:journal.example.ru'"))
     db.commit()
     assert row(db).verified_at is None  # новое имя владение теряет: блог не стоит
+    db.execute(text("UPDATE client_blog SET verified_at = now(), enabled = false"))
+    db.commit()  # выключенный блог выключить нельзя, отказ был бы тупиком
     assert put(web, "blog").status_code == 200 and site(web, "drugoj.ru").status_code == 200
+
+
+@pytest.mark.parametrize("action", ["delete", "put", "check"])
+def test_blog_change_and_new_site_do_not_deadlock(web, db, dns, monkeypatch, action):
+    """Смена сайта держит клиента и ждет блог; запись блога не должна ждать клиента, уже держа блог."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from test_service_default import waiting_for_lock
+
+    ready(web)
+    assert put(web).status_code == 200
+    dns.txt = [txt_of(web)]
+    reset_limit(db)
+    if action == "put":  # выключенный блог включают снова: в журнал пишется blog_enabled
+        assert web.delete("/api/blog", headers=H).status_code == 200
+    reached, go = Event(), Event()
+    real = b._log
+
+    def paused(*args):
+        reached.set()
+        assert go.wait(20)
+        real(*args)
+
+    monkeypatch.setattr(b, "_log", paused)
+    call = {"delete": lambda: web.delete("/api/blog", headers=H), "put": lambda: put(web),
+            "check": lambda: web.post("/api/blog/check", headers=H)}[action]
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(call)
+        try:
+            assert reached.wait(20)
+            second = pool.submit(site, web, "drugoj.ru")
+            waiting_for_lock(db)
+        finally:
+            go.set()
+        assert (first.result(20).status_code, second.result(20).status_code) == (200, 200)

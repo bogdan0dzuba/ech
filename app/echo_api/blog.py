@@ -176,6 +176,14 @@ def guard_pages(db: Session, blog: ClientBlog | None, *, host: str | None = None
         raise BlogError("blog_has_pages")
 
 
+def _hold(db: Session, client_id, user_id) -> None:
+    """До строки блога: человек, клиент, сайт, как у PUT /api/site. Иначе журнал ждал бы клиента, уже держа блог,
+    навстречу смене сайта, которая держит клиента и ждет блог (взаимная блокировка, ответ 500)."""
+    from echo_api import repo_access  # не на уровне модуля: круг импортов
+
+    repo_access.hold_place(db, client_id, user_id)
+
+
 def _log(db: Session, client_id, user_id, action: str, host: str):
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client" if user_id else "system",
                     action=action, detail={"host": host}))
@@ -205,6 +213,7 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
         raise BlogError("bad_indexable")
     if verified_elsewhere(db, host, client.id):
         raise BlogError("host_taken")
+    _hold(db, client.id, user_id)
     blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
                      .execution_options(populate_existing=True))
     if expected is not None and expected != version(blog):
@@ -242,6 +251,7 @@ def disable(db: Session, client: Client, user_id, *, expected: str | None = None
     expected, verified: версия настроек и подтверждение, которые показывал экран; действующий блог уже другой:
     blog_changed, он не тронут.
     populate_existing: строка могла быть прочитана сессией раньше, а подтверждение зафиксировано другим запросом."""
+    _hold(db, client.id, user_id)
     blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
                      .execution_options(populate_existing=True))
     if blog is None or not blog.enabled:
@@ -296,6 +306,7 @@ def run_check(db: Session, blog: ClientBlog, resolver, user_id, started: datetim
     res = blog_dns.check_dns(host, server_ip(), token, resolver)
     # Пока шли запросы DNS (секунды), клиент мог сменить имя или выключить блог: тогда токен и имя уже другие, а
     # результат относится к прежним. Строка блокируется заново, результат пишется только для тех же имени и токена.
+    _hold(db, blog.client_id, user_id)
     blog = db.scalar(select(ClientBlog).where(ClientBlog.id == blog.id).with_for_update()
                      .execution_options(populate_existing=True))
     if blog is None or blog.host != host or blog.verify_token != token or not blog.enabled:

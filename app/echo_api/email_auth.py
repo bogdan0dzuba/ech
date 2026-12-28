@@ -244,6 +244,12 @@ def start(db: Session, purpose: str, email: str, ip: str | None, consent_version
     return Started(flow, code)
 
 
+def _service_spent(db: Session, current) -> bool:
+    """Общий предел неверных кодов за сутки выбран. Коды без письма (адрес без допуска) в счет не идут: войти по ним
+    нельзя, а чужими адресами предел выбрали бы за всех."""
+    return _fails_wait(db, EmailChallenge.mailed.is_(True), SERVICE_FAILS_PER_DAY, current) is not None
+
+
 def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trust: str | None = None,
            hold=None) -> EmailChallenge:
     """Проверить код. Возвращает погашенную строку (used_at задан и записан) или бросает CodeError либо RateLimited
@@ -273,10 +279,9 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
                 db.commit()
                 log.warning("Потолок неверных кодов на адрес за сутки: адрес %s", ip_hash(row.email).hex()[:8])
                 raise RateLimited(wait)
-            # после блокировки адреса, как в start: порядок блокировок один. Коды без письма (адрес без допуска) в счет
-            # не идут: войти по ним нельзя, а чужими адресами общий предел выбрали бы за всех
+            # после блокировки адреса, как в start: порядок блокировок один
             db.execute(text("SELECT pg_advisory_xact_lock(hashtext('email_challenge_service'))"))
-            if _fails_wait(db, EmailChallenge.mailed.is_(True), SERVICE_FAILS_PER_DAY, current) is not None:
+            if _service_spent(db, current):
                 db.commit()
                 log.error("Общий потолок неверных кодов службы за сутки (возможен подбор): у кода одна попытка")
                 raise CodeError("code_expired")
@@ -303,6 +308,9 @@ def verify(db: Session, purpose: str, flow: str | None, code, user_id=None, trus
     )
     if not ok:
         left = MAX_ATTEMPTS - attempts
+        # общий предел выбран: вторая попытка не проверяется, поэтому и не обещаем ее
+        if left > 0 and not trusted(row.email, trust) and _service_spent(db, current):
+            left = 0
         raise CodeError("bad_code" if left > 0 else "code_expired", left)
     if hold is not None and hold(row.email):
         db.execute(update(EmailChallenge).where(EmailChallenge.id == row.id)

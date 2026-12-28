@@ -1,9 +1,11 @@
 """След сотрудника в журнале клиента и закрытие прежних сеансов при выдаче роли (Issue #629)."""
+import re
 import uuid
 from datetime import timedelta
 
 import pytest
 from sqlalchemy import func, select, update
+from test_admin_ai_keys import staff_user
 from test_team_project import H, boss, close_sections, login, project, staff, user_id  # noqa: F401
 
 from echo_api import admin_routes, team_project
@@ -52,7 +54,7 @@ def test_every_admin_route_with_client_in_path_is_covered():
             continue
         assert path.startswith(team_project.CLIENT_DATA), path
         calls = list(guards(dependant))
-        assert any(c is admin_routes.require_super or getattr(c, "sections", None) for c in calls), (path, methods)
+        assert any(c is admin_routes.require_super or getattr(c, "traced", False) for c in calls), (path, methods)
 
 
 def test_reading_client_brief_in_admin_leaves_one_trace_a_day(other, db):
@@ -101,6 +103,34 @@ def test_no_trace_without_right_or_client(other, boss, db):  # noqa: F811
     for missing in (uuid.uuid4(), "не-ид"):  # ни ошибки сервера, ни записи
         assert boss.get(f"/api/admin/clients/{missing}/brief-public").status_code in (404, 422)
     assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "support.view")) == 0
+
+
+@pytest.mark.parametrize("sections", [("clients",), ("finance",), ("service_packages",), ()])
+def test_refused_request_leaves_no_trace(boss, db, gw, sections):  # noqa: F811
+    """Отказ в праве на любом маршруте, в том числе там, где проверок две, просмотром не считается."""
+    pid = project(login(gw, "4004", "petr"), "Клиент", "client.example")
+    admin = staff_user(gw, db, sections=sections)
+    refused = 0
+    for path, methods, _ in client_routes():
+        url = re.sub(r"\{\w+\}", str(uuid.uuid4()), path.replace("{client_id}", pid))
+        for method in methods - {"HEAD", "OPTIONS"}:
+            db.execute(AuditLog.__table__.delete().where(AuditLog.action == "support.view"))
+            db.commit()
+            r = admin.request(method, url, headers=H, json=None if method == "GET" else {})
+            if r.status_code == 403 and r.json()["error"] in ("section_closed", "super_admin_only"):
+                refused += 1
+                assert views(db, pid) == [], (method, path)
+    assert refused > 10
+
+
+@pytest.mark.parametrize("form", ["{}", "%7B{}%7D", "%7B" * 20 + "{}" + "%7D" * 20, "urn:uuid:{}"])
+def test_any_accepted_form_of_id_leaves_trace(other, db, form):
+    pid, admin = other
+    for path in ("brief-public", "overview"):
+        db.execute(AuditLog.__table__.delete().where(AuditLog.action == "support.view"))
+        db.commit()
+        r = admin.get(f"/api/admin/clients/{form.format(pid)}/{path}")
+        assert len(views(db, pid)) == 1 or r.status_code in (404, 422), (path, r.status_code)
 
 
 @pytest.mark.parametrize("case", ["own", "internal", "deleted"])

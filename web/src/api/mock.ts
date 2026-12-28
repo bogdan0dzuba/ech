@@ -3246,10 +3246,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!found) throw new ApiRequestError("report_not_found", 404);
       return found;
     },
-    async getSitePages(period) {
+    async getSitePages(period, range) {
       need();
       await delay(120);
-      return demoSitePages({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period);
+      return demoSitePages({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, period, range);
     },
     async getPageWatch() {
       need();

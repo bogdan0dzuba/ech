@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useSessionOptional, useSiteOff, useTeam } from "../auth/session";
 import { googleAvailable, googleVisible } from "../google";
-import type { AnalyticsPeriod, DateRange, MetricPeriod, TrafficLine } from "../api/types";
+import type { AnalyticsPeriod, DateRange, TrafficLine } from "../api/types";
 import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync } from "../ui/kit";
 import { LineChart } from "../ui/LineChart";
@@ -190,8 +190,6 @@ export default function Analytics() {
   const tab: Tab = isTab(raw) && tabs.some((t) => t.id === raw) ? raw : "overview";
   const [selection, setSelection] = useState<HomeRange>({ choice: "28", period: "28", range: null });
   const { period: shownPeriod, range } = selection;
-  // Страницы сайта доступны только за фиксированные периоды.
-  const [lastFixed, setLastFixed] = useState<MetricPeriod>("28");
   const [picked, setSystem] = useState<System>("all");
   const [scope, setScope] = useState<Scope>("site");
   // без Google «Все системы» это только Яндекс; Google в переключателе выключен с причиной
@@ -216,10 +214,7 @@ export default function Analytics() {
     <>
       <header className="an-head">
         <h1>Аналитика</h1>
-        {filters && <V10Period value={selection} onChange={(v) => {
-          setSelection(v);
-          if (v.period !== "custom") setLastFixed(v.period);
-        }} />}
+        {filters && <V10Period value={selection} onChange={setSelection} />}
       </header>
       <div className="stack an-page">
         <ScrollTabs items={tabs} value={tab} onChange={go} label="Разделы аналитики" idPrefix="an-tab" controls="an-panel" />
@@ -237,7 +232,7 @@ export default function Analytics() {
           {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
               запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}
           {filters && tab === "sources" && (support ? <SupportClosed /> : <Sources period={shownPeriod} range={range} system={system} />)}
-          {filters && tab === "pages" && <Pages period={shownPeriod === "custom" ? lastFixed : shownPeriod} custom={shownPeriod === "custom"} week={selection.choice === "7"} support={support} />}
+          {filters && tab === "pages" && <Pages period={shownPeriod} range={range} week={selection.choice === "7"} support={support} />}
           {tab === "indexing" && <Indexing />}
           {tab === "months" && <MonthlyReportList />}
         </div>

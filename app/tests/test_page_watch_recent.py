@@ -73,9 +73,10 @@ def test_site_errors_and_unknown_answers_do_not_stop(young, db, ggw, answer):  #
 def test_unknown_does_not_resume(young, db, ggw):  # noqa: F811
     """Поставленный запрет не открывают ни устаревшие данные, ни непонятные ответы, ни ошибки сайта."""
     check(db, young, ggw, 6)
-    db.execute(update(PageWatchPage).values(inspected_at=now() - recent.FRESH - timedelta(minutes=1)))
-    db.commit()
-    assert recent.look(db, young, now()) == (10, 0, 0)
+    for days, seen in ((6, (10, 6, 4)), (8, (10, 0, 0))):  # срок неделя, числом: вместе с долей страниц
+        db.execute(update(PageWatchPage).values(inspected_at=now() - timedelta(days=days)))
+        db.commit()
+        assert recent.look(db, young, now()) == seen
     assert check(db, young, ggw, 6, NOVEL).recent_state == "held"
     assert check(db, young, ggw, 6, NOINDEX).recent_state == "held"
     assert recent.look(db, young, now()) == (10, 0, 4) and gate.blocked(db, young, now())

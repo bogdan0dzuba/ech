@@ -130,6 +130,11 @@ describe("Страницы в поиске", () => {
     document.body.innerHTML = "";
     show({ ...w, enabled: false, gate });
     expect((await screen.findByText(/Новые статьи не выходят: Google не взял больше половины/)).textContent).toContain("сам выпуск не возобновится");
+    document.body.innerHTML = "";
+    show({ ...w, enabled: false, starts_itself: true, gate });
+    const soon = await screen.findByText(/Новые статьи не выходят: Google не взял больше половины/);
+    expect(soon.textContent).toContain("когда включится, решим заново");
+    expect(soon.textContent).not.toContain("не возобновится");
   });
 
   it("правило последних статей читается из ответа сервера, незнакомое не проходит", () => {

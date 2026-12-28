@@ -20,7 +20,7 @@ class Changed(HTTPException):
 
 
 def of(row) -> str | None:
-    """row: Connection, RepoAccess, WpCredential или строка канала (Telegram, ВКонтакте, Threads). None: подключения нет."""
+    """row: Connection, RepoAccess, WpCredential или канал (TgChannel и другие). None: подключения нет."""
     if row is None or row.status == "revoked":
         return None
     at = getattr(row, "attempt_at", None) or row.created_at

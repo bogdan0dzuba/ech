@@ -126,7 +126,8 @@ def state_of(reply):
 def back(web, state, **query):
     r = web.get("/auth/threads/callback", params={"code": "code-1#_", "state": state, **query}, follow_redirects=False)
     at = urlsplit(r.headers["location"])
-    assert r.status_code == 302 and (at.scheme + "://" + at.netloc, at.path, at.fragment) == (ORIGIN, "/connect", "threads")
+    assert r.status_code == 302 and at.scheme + "://" + at.netloc == ORIGIN
+    assert (at.path, at.fragment) == ("/connect", "threads")
     return parse_qs(at.query)["threads"][0]
 
 

@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import blog as blog_mod
-from echo_api import repo_access
+from echo_api import blog_sweep, repo_access
 from echo_api.api_routes import Current, _site, current, owner
 from echo_api.database import get_db
 from echo_api.publishing.live import place_conflict
@@ -38,7 +38,7 @@ def _fail(e: blog_mod.BlogError):
 
 @router.get("")
 def get_blog(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    return blog_mod.view(blog_mod.get(db, cur.client.id), _site(db, cur.client.id))
+    return blog_mod.card(db, blog_mod.get(db, cur.client.id), _site(db, cur.client.id))
 
 
 def _refuse_on_path(site) -> None:
@@ -70,7 +70,7 @@ def put_blog(body: BlogBody, cur: Current = Depends(owner), db: Session = Depend
     except IntegrityError:  # два запроса одного клиента сразу
         db.rollback()
         raise HTTPException(409, "conflict") from None
-    return blog_mod.view(blog, site)
+    return blog_mod.card(db, blog, site)
 
 
 @router.delete("")
@@ -84,16 +84,19 @@ def delete_blog(version: str | None = Query(default=None, max_length=32), verifi
     except blog_mod.BlogError as e:
         db.rollback()
         _fail(e)
-    return blog_mod.view(blog, _site(db, cur.client.id))
+    return blog_mod.card(db, blog, _site(db, cur.client.id))
 
 
 @router.post("/check")
 def check_blog(
+    pressed: bool = False,
     cur: Current = Depends(owner),
     db: Session = Depends(get_db),
     resolver=Depends(blog_mod.get_resolver),
 ):
-    """Проверить запись DNS и подтвердить владение. Не чаще раза в 10 секунд на клиента (429, Retry-After)."""
+    """Проверить запись DNS и подтвердить владение. Не чаще раза в 10 секунд на клиента (429, Retry-After).
+    pressed: проверить попросил человек кнопкой (не автопроверка экрана): пока домен не подтвержден, служба начинает
+    свои проверки заново, даже если первые 48 часов прошли."""
     blog = blog_mod.get(db, cur.client.id)
     if blog is None or not blog.enabled:
         raise HTTPException(409, "no_blog")
@@ -116,4 +119,6 @@ def check_blog(
             raise HTTPException(409, "host_taken") from None
     finally:
         _slots.release()
-    return blog_mod.view(blog, _site(db, cur.client.id))
+    if pressed and blog.verified_at is None:
+        blog_sweep.asked(db, cur.client.id, cur.user.id)
+    return blog_mod.card(db, blog, _site(db, cur.client.id))

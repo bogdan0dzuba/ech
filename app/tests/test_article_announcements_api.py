@@ -1,6 +1,7 @@
 """Анонс статьи в карточке: клиент видит текст до выхода и может его не публиковать (Issue #1131). Без сети."""
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -72,10 +73,21 @@ def test_preview_is_the_text_the_server_will_send(sample, db):
     assert db.scalar(select(Publication.id).where(Publication.channel == "tg")) is None  # просмотр ничего не создает
 
 
+def test_words_of_the_post_cover_are_shown_with_its_text(sample, db):
+    web, client, aid = sample
+    assert [a["cover"] for a in shown(web, aid)] == [None]  # анонс соберет сервер: своей картинки нет
+    post = replace(variant("tg"), cover="truck: Сайт переехал. | А страницы?")
+    content.import_article(db, client.id, packet(variants=[post]), now=T0)
+    db.execute(update(ArticleVariant).values(approved_sha256=ArticleVariant.content_sha256, approved_at=T0))
+    db.commit()
+    [a] = shown(web, aid)
+    assert (a["state"], a["cover"]) == ("planned", "Сайт переехал. А страницы?")
+
+
 def test_decline_before_anything_is_queued(sample, db):
     web, client, aid = sample
     card = decline(web, aid).json()
-    assert card["announcements"] == [{"channel": "tg", "state": "declined", "body": None, "url": None,
+    assert card["announcements"] == [{"channel": "tg", "state": "declined", "body": None, "cover": None, "url": None,
                                       "waits_channel": False, "can_repost": False}]
     assert decline(web, aid).status_code == 200  # повтор нажатия
     assert actions(db, client).count("channel_declined") == 1
@@ -130,7 +142,7 @@ def test_article_without_suitable_text_says_so(sample, db):
         slug="kitchen", title="Цены", html="<p>2</p>", content_sha256=sha("2"), merge_sha=MERGE,
         meta_description="", body_md="- 1000 руб."), now=T0)
     db.commit()
-    assert shown(web, aid) == [{"channel": "tg", "state": "no_text", "body": None, "url": None,
+    assert shown(web, aid) == [{"channel": "tg", "state": "no_text", "body": None, "cover": None, "url": None,
                                       "waits_channel": False, "can_repost": False}]
     assert decline(web, aid).status_code == 409
 

@@ -63,7 +63,7 @@ def test_post_is_exact_and_guid_stable():
         assert post.external_id == "42"
         assert calls[0] == calls[1]
         assert calls[0] == {"access_token": ["test-token"], "v": ["5.199"], "owner_id": ["-123"],
-                            "from_group": ["1"], "message": [outgoing().body],
+                            "from_group": ["1"], "message": [outgoing().body], "attachments": [link()],
                             "guid": [marker.token(SECRET, KEY)]}
         with pytest.raises(ReconcileError):
             vk.reconcile(outgoing(), attempt_started_at=None, now=None)
@@ -94,6 +94,79 @@ def test_response_classification(payload, status, error):
         assert "test-token" not in str(caught.value)
     finally:
         vk.close()
+
+
+@pytest.mark.parametrize("code", [100, 222, 15])
+def test_refused_article_card_does_not_lose_the_post(code):
+    """Картинка статьи под записью (og:image) не принята: записи нет, тот же текст уходит без нее один раз."""
+    calls = []
+
+    def handler(request):
+        calls.append(parse_qs(request.content.decode()))
+        if "attachments" in calls[-1]:
+            return httpx.Response(200, json={"error": {"error_code": code}})
+        return httpx.Response(200, json={"response": {"post_id": 42}})
+
+    vk = channel(handler)
+    try:
+        assert vk.publish(outgoing()).external_id == "42"
+    finally:
+        vk.close()
+    assert len(calls) == 2 and {**calls[1], "attachments": [link()]} == calls[0]
+    assert vk.ready() == ""
+
+
+@pytest.mark.parametrize("code", [1, 5, 6, 10, 27, 214])
+def test_other_answers_are_not_repeated_without_the_card(code):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, json={"error": {"error_code": code}})
+
+    vk = channel(handler)
+    try:
+        with pytest.raises((NotSent, Unknown)):
+            vk.publish(outgoing())
+    finally:
+        vk.close()
+    assert len(calls) == 1
+
+
+def test_error_with_a_post_in_the_same_answer_is_not_repeated():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, json={"error": {"error_code": 100}, "response": {"post_id": 42}})
+
+    vk = channel(handler)
+    try:
+        with pytest.raises(Unknown):
+            vk.publish(outgoing())
+    finally:
+        vk.close()
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(("spent", "limits"), [(30, [90.0, 60.0]), (89.5, [90.0])])
+def test_repeat_without_the_card_has_only_the_rest_of_the_deadline(monkeypatch, spent, limits):
+    clock, seen = [100.0], []
+    vk = channel(lambda _: None)
+    monkeypatch.setattr("echo_api.publishing.vk_channel.time.monotonic", lambda: clock[0])
+
+    def send(data, deadline):
+        seen.append(deadline)
+        clock[0] += spent
+        return httpx.Response(200, json={"error": {"error_code": 100}})
+
+    monkeypatch.setattr(vk, "_send", send)
+    try:
+        with pytest.raises(Rejected):
+            vk.publish(outgoing())
+    finally:
+        vk.close()
+    assert seen == limits
 
 
 def test_timeout_is_unknown_and_never_retried():

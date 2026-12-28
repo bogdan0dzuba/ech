@@ -14,14 +14,14 @@ import os
 import re
 import secrets
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from ipaddress import IPv4Address, ip_address
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import blog_dns, client_rows
-from echo_api.models import AuditLog, Client, ClientBlog, Site, now
+from echo_api.models import AuditLog, Client, ClientBlog, Publication, Site, now
 
 # адрес сервера Echo AI (docs/dns-beget.md); ECHO_BLOG_IP заменяет его только другим IPv4
 SERVER_IP = "159.194.252.11"
@@ -137,6 +137,11 @@ def clean_metrika(value) -> int | None:
 
 
 # ---------- настройки ----------
+
+
+# действия журнала, после которых у клиента новая запись домена
+RECORD_ISSUED = ("blog_created", "blog_host_changed", "blog_enabled")
+OVERDUE_AFTER = timedelta(hours=48)
 
 
 def get(db: Session, client_id) -> ClientBlog | None:
@@ -400,6 +405,54 @@ def view(blog: ClientBlog | None, site: Site | None) -> dict:
 # ---------- выгрузка для доставки (Actions через echo-ctl blog-export) ----------
 
 
+def verification_codes(db: Session, client_id, site: Site | None) -> dict:
+    """Коды подтверждения прав для главной страницы блога (Issue #499): те же, что у сайта клиента, только пока они
+    относятся к нынешним адресу и подключению. Значения публичные: на сайте клиента они стоят открыто.
+    Нет кода: пусто."""
+    from echo_api import connections, google_site, webmaster
+    from echo_api.yandex_api import UIN_RE
+
+    if site is None:
+        return {"yandex_verification": "", "google_verification": ""}
+    conn = connections.get(db, client_id)
+    # отключенный Яндекс прежний код не стирает: права по нему блог подтверждать не должен
+    uin = (site.wm_uin or "") if conn is not None and conn.status != "revoked" else ""
+    return {
+        "yandex_verification": uin if UIN_RE.fullmatch(uin) and webmaster.host_matches(site) else "",
+        "google_verification": google_site.current_tag(db, client_id, site.url),
+    }
+
+
+def overdue(db: Session, blog: ClientBlog | None) -> bool:
+    """Запись домена не появилась за 48 часов с тех пор, как клиент получил ее (создал блог, сменил имя или включил
+    заново). Нажатия «Проверить» этот отсчет не сдвигают. Не проверяли или DNS не ответил: нет данных, не «не
+    появилась»."""
+    if blog is None or not blog.enabled or blog.verified_at is not None or blog.dns_status is None:
+        return False
+    since = db.scalar(select(func.max(AuditLog.created_at)).where(
+        AuditLog.client_id == blog.client_id, AuditLog.action.in_(RECORD_ISSUED)))
+    return since is not None and now() - since >= OVERDUE_AFTER
+
+
+def opens(db: Session, blog: ClientBlog | None) -> bool:
+    """Страница статьи этого блога открывалась по https после нынешнего подтверждения домена (живая проверка
+    публикатора). False: такой проверки еще не было (нет данных)."""
+    from echo_api.publishing.publisher import blog_target, fit_target
+
+    if blog is None or not blog.enabled or blog.verified_at is None:
+        return False
+    return db.scalar(select(Publication.id).where(
+        Publication.client_id == blog.client_id, Publication.channel == "site", Publication.mode == "auto",
+        Publication.status == "published", Publication.target == fit_target(blog_target(blog.host)),
+        Publication.published_at >= blog.verified_at).limit(1)) is not None
+
+
+def card(db: Session, blog: ClientBlog | None, site: Site | None) -> dict:
+    """Ответ кабинету: настройки (`view`) и то, что читается из базы по клиенту."""
+    out = view(blog, site)
+    return {**out, "record_overdue": overdue(db, blog), "opens_https": out["state"] == "ready" and opens(db, blog)}
+
+
 def blog_title(client: Client) -> str:
     """Название блога: имя клиента в пределах правил генератора (до 80 знаков, без угловых скобок и управляющих)."""
     title = _CONTROL.sub("", client.name or "").strip()[:80].strip()
@@ -431,6 +484,7 @@ def export(db: Session, slug: str) -> tuple[dict, int]:
         "site_url": site.url,
         "description": blog.description,
         "metrika_id": "" if blog.metrika_id is None else str(blog.metrika_id),
+        **verification_codes(db, client.id, site),
         "indexable": blog.indexable,
         # файл ключа IndexNow кладется в корень только индексируемого блога и только с выданным ключом (Issue #39)
         "indexnow_key": (blog.indexnow_key or "") if blog.indexable else "",

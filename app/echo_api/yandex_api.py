@@ -982,8 +982,8 @@ class YandexApi:
     def webmaster_submit_sitemap(self, token, host_id, sitemap_url):
         """POST /v4/user/{user-id}/hosts/{host-id}/user-added-sitemaps/, тело {"url": ...} (не /sitemaps: реестр
         интеграций, раздел 11). Права по реестру: webmaster:hostinfo и webmaster:verify. 2xx = принято (в ответе
-        sitemap_id, если он есть и безопасен); успех запроса не значит индексацию. 409 SITEMAP_ALREADY_ADDED (код не
-        проверен) = уже добавлена; иной 409 это ApiError("conflict")."""
+        sitemap_id, если он есть и безопасен); успех запроса не значит индексацию. 409 SITEMAP_ALREADY_ADDED (код по
+        справочнику, живьем не проверен) = уже добавлена; иной 409 это ApiError("conflict")."""
         address = _sitemap_address(sitemap_url)
         status, data = self._write_call(
             "POST", self._wm_url(token, host_id, "user-added-sitemaps/"), token, {"url": address}

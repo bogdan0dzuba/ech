@@ -29,10 +29,11 @@ class Box:
     def __init__(self, fail=None):
         self.sent, self.fail = [], fail
 
-    def __call__(self, to, subject, text):
+    def __call__(self, to, subject, text, html=None, unsubscribe=None):
         if self.fail:
             raise self.fail
         self.sent.append((to, subject, text))
+        self.parts = (html, unsubscribe)
 
 
 def go(box, at=DAY):
@@ -234,7 +235,7 @@ def test_postbox_down_stops_pass_and_is_retried_next_time(db, error):
         make_article(db, client)
     calls = []
 
-    def down(*a):
+    def down(*a, **k):
         calls.append(a)
         raise error
 

@@ -5,8 +5,9 @@ import pytest
 from sqlalchemy import select, text, update
 from test_content_input import counts_of, full, item_of, manifest_of, run, sha  # noqa: F401  full это фикстура
 
+from echo_api import brief as brief_mod
 from echo_api import queries_export as qe
-from echo_api.models import Brief, Client, Connection, PlatformAuditLog, Site, SitePlan, WmQuery, now
+from echo_api.models import Brief, Client, Connection, DeletionRequest, PlatformAuditLog, Site, SitePlan, WmQuery, now
 from echo_api.webmaster_queries import generation, record_error
 
 OWN = "https:lida-ai.ru:443"
@@ -223,3 +224,125 @@ def test_temporary_gap_keeps_the_file(own, db, state):
 
 def test_public_log_has_only_counter(own, db):
     assert counts_of(run(db))["file_queries_yandex"] == 1
+
+
+# ---------- внешний клиент: маскированный список (#1773) ----------
+SHOP = "https:www.kedr-okna.ru:443"
+COMMON = ["вакуумный замер", "откосы цена", "тонировка стекла"]
+
+
+@pytest.fixture
+def outside(own, db):
+    """Внешний клиент с одобренной анкетой; в снимке общие фразы и фразы с его данными."""
+    db.expire_all()
+    row = db.get(Brief, own)
+    row.data = {**row.data, "services": "откосы, тонировка стекла, вакуумный замер, кедр"}
+    db.get(Client, own).name = "Кедр"
+    db.flush()
+    row.approved_sha = brief_mod.public_state(db, own, row)["full_sha"]
+    db.commit()
+    theirs = ["кедр откосы", "откосы иван петров", "откосы kedr", "откосы 89171234567", "откосы казань"]
+    put(db, own, host=SHOP, rows=[{"query": q, "shows": 5000, "clicks": 77, "position": 23.4} for q in COMMON + theirs])
+    return own
+
+
+def test_masked_list_has_only_common_phrases(outside, db):
+    assert qe.masked(db, outside) == COMMON
+
+
+def test_masked_list_is_not_sent_yet(outside, db):
+    out = run(db)
+    assert qe.NAME not in item_of(out)["files"] and "откос" not in str({
+        k: v for k, v in item_of(out)["files"].items() if k != "brief-public.md"})
+    assert journal(db) == []
+
+
+@pytest.mark.parametrize("how", ["revoked", "needs_action", "switch", "old_ctl", "site", "forbidden", "erased", "stale",
+                                 "not_approved", "changed", "found_personal", "deletion"])
+def test_masked_list_is_empty_without_permission(outside, db, monkeypatch, how):
+    assert qe.masked(db, outside)
+    brief, snap = db.get(Brief, outside), db.get(WmQuery, outside)
+    link = db.scalar(select(Connection).where(Connection.client_id == outside, Connection.provider == "yandex"))
+    if how in ("revoked", "needs_action"):
+        link.status = how
+        google = db.scalar(select(Connection).where(Connection.client_id == outside, Connection.provider == "google"))
+        if google is None:
+            db.add(Connection(client_id=outside, provider="google", provider_uid="g", status="active"))
+        db.execute(update(Connection).where(Connection.provider == "google").values(status="active"))
+    elif how in ("switch", "old_ctl"):
+        monkeypatch.setenv("ECHO_WM_QUERIES_EXPORT", "off")
+        if how == "old_ctl":
+            monkeypatch.delenv("ECHO_WM_QUERIES_EXPORT")
+    elif how == "forbidden":
+        snap.status, snap.error = "error", "forbidden"
+    elif how == "erased":
+        db.delete(snap)
+    elif how == "site":
+        db.scalar(select(Site).where(Site.client_id == outside)).webmaster_host_id = "https:drugoi.ru:443"
+    elif how == "stale":
+        snap.fetched_at = now() - timedelta(days=8)
+    elif how == "not_approved":
+        brief.approved_sha = None
+    elif how == "changed":
+        brief.data = {**brief.data, "topic": "окна"}
+    elif how == "found_personal":
+        brief.data = {**brief.data, "topic": "звоните 8 917 123-45-67"}
+        brief.approved_sha = brief_mod.public_state(db, outside, brief)["full_sha"]
+    elif how == "deletion":
+        db.add(DeletionRequest(client_id=outside, client_ref=str(outside), status="new"))
+    db.commit()
+    assert qe.masked(db, outside) == []
+
+
+@pytest.mark.parametrize("host", [
+    "https:откосы.рф:443", "https:shop.otkosy.ru:443", "https:xn--j1ahbmc1d.xn--p1ai:443"])
+def test_site_name_is_the_client_name_too(outside, db, host):
+    put(db, outside, host=host, rows=[{"query": q, "shows": 50, "clicks": 1, "position": 23.4}
+                                      for q in [*COMMON, "замер", "стекла"]])
+    assert "откосы цена" not in qe.masked(db, outside)
+
+
+@pytest.mark.parametrize("where", ["contact_name", "contact_email", "mail_domain", "url", "slug"])
+def test_everything_the_client_is_called_by_is_a_name(outside, db, where):
+    brief = db.get(Brief, outside)
+    if where == "url":
+        db.scalar(select(Site).where(Site.client_id == outside)).url = "https://otkosy.example"
+    elif where == "slug":
+        db.get(Client, outside).slug = "otkosy"
+    elif where == "contact_name":
+        brief.data = {**brief.data, where: "Откос"}
+    else:
+        mail = "otkosy@mail.ru" if where == "contact_email" else "info@otkosy.example"
+        brief.data = {**brief.data, "contact_email": mail}
+    db.flush()
+    brief.approved_sha = brief_mod.public_state(db, outside, brief)["full_sha"]
+    db.commit()
+    rows = [{"query": q, "shows": 50, "clicks": 1, "position": 23.4} for q in [*COMMON, "замер", "стекла"]]
+    put(db, outside, host=SHOP, rows=rows)
+    assert qe.masked(db, outside) == ["вакуумный замер", "замер", "стекла", "тонировка стекла"]
+
+
+def test_other_client_does_not_change_the_list(outside, db):
+    other = Client(name="Чужой", slug="chuzhoi")
+    db.add(other)
+    db.flush()
+    db.add(Site(client_id=other.id, url="https://otkosy.example", webmaster_host_id="https:otkosy.example:443"))
+    db.add(Connection(client_id=other.id, provider="yandex", provider_uid="y", status="revoked"))
+    db.flush()
+    put(db, outside, host=SHOP, rows=[{"query": q, "shows": 50, "clicks": 1, "position": 23.4} for q in COMMON])
+    assert qe.masked(db, outside) == COMMON and qe.masked(db, other.id) == []
+    assert qe._identity(db, other.id, {}) == ["Чужой", "chuzhoi", "", "", "otkosy", "otkosy"]
+
+
+def test_client_without_site_and_contacts(db):
+    bare = Client(name="Пустой", slug="pustoi")
+    db.add(bare)
+    db.flush()
+    assert qe._identity(db, bare.id, {}) == ["Пустой", "pustoi", "", ""]
+
+
+def test_common_mail_service_is_not_a_name(outside, db):
+    brief = db.get(Brief, outside)
+    brief.data = {**brief.data, "contact_email": "info@inbox.ru"}
+    db.commit()
+    assert not {"mail", "inbox"} & set(qe._identity(db, outside, brief.data))

@@ -30,9 +30,9 @@ def main(argv: list[str]) -> int:
         print("Использование: python -m echo_api.mail_check АДРЕС --yes")
         return 2
     load_secrets()
-    subject, text = mail_templates.render("test", get_settings().app_origin)
+    letter = mail_templates.render("test", get_settings().app_origin)
     try:
-        mail.send(argv[0], subject, text)
+        mail.send(argv[0], letter.subject, letter.text, html=letter.html)
     except mail.MailError as e:
         print("Не отправлено: %s" % e)
         return 1

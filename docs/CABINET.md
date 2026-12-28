@@ -2528,6 +2528,12 @@ GA4: текущий день;
   пустое тело 400 `invalid_request`, без почты входа при включении 409 `email_required`, `reports_on` при выключенном `ECHO_REPORT_MAIL` 409 `reports_off` (снять можно всегда).
   Только владелец проекта (участнику и режиму «поддержка» 403)
   PR: 626
+- **GET, POST /mail/unsubscribe?t=…** (api.echo-ai.tech)
+  Что делает: отписка по ссылке из письма, без входа и без Origin кабинета (docs/EMAIL.md, «Вид письма и отписка»).
+  GET показывает название проекта и кнопку, ничего не меняет.
+  POST выключает `on` и `reports_on` одного человека в одном проекте и пишет `notify.mail` с `via=letter`; повтор безвреден.
+  Ответ страница HTML: 200, испорченная или поддельная ссылка 404
+  PR: 1828
 - **GET, POST /api/admin/tariffs, PATCH /api/admin/tariffs/{id}**
   Что делает: справочник тарифов: GET раздел «finance», `service_packages` или `tariffs`, изменения «finance» или `tariffs` (все по умолчанию закрыты обычному админу, решение 52): `{plans}`;
   POST `{title, articles_per_month, term_months, price_minor?}` 201 (`price_minor`: цена в месяц в копейках, целое от 1, без поля цена не задана), 409 `title_taken`, 422 `bad_title`, `bad_articles`, `bad_term`, `bad_price`;

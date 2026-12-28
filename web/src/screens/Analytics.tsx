@@ -158,7 +158,7 @@ function Indexing() {
             <LineChart series={lines} ariaLabel="Страницы сайта и статьи в поиске Яндекса по дням" height={220} />
             {notes.chart && !off && <p className="small" data-role="indexing-chart-note">{notes.chart}</p>}
             {past && <p className="small" data-role="indexing-past-note">{past}</p>}
-            <p className="small muted">Точка ряда это состояние на этот день (не сумма за период). День без сбора оставлен пропуском. Источник: Яндекс Вебмастер.</p>
+            <p className="small muted">Точка ряда это состояние на этот день (не сумма за период). День без данных оставлен пропуском. Источник: Яндекс Вебмастер.</p>
           </>
         )}
       </section>

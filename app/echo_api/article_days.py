@@ -219,7 +219,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
             except crypto.KeyUnavailable:
                 raise
             except (y.OAuthError, conns.TemporaryError, crypto.CryptoError) as e:
-                counts["day_skipped_" + type(e).__name__] += 1
+                counts["day_skipped_" + type(e).__name__.lower()] += 1
                 break
             except Exception as e:  # noqa: BLE001 - один день не отменяет остальные; значения не пишем
                 log.error("вклад статей по дням: %s упал (%s)", source, type(e).__name__)

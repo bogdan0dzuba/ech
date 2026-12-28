@@ -27,13 +27,17 @@ EXCEPTIONS = {
     ("ai_probe_answer", "panel_id"): "панель держит ключ (run_id, client_id, panel_id) на запуск замера",
     ("ai_probe_spend", "panel_id"): "панель держит ключ (run_id, client_id, panel_id) на запуск замера",
     ("sales_event", "report_id"): "журнал заявки: клиент записан на момент события, связь заявки с клиентом меняется",
+    ("client_payment", "fin_transaction_id"): "у операции банка клиент бывает пуст и назначается позже",
+    ("site_cost", "fin_transaction_id"): "у операции банка клиент бывает пуст и назначается позже",
+    ("lead_credit", "report_id"): "у отчета аудита клиент бывает пуст",
+    ("lead_credit", "payment_id"): "остаток A6-05: клиента платежа сверяет только маршрут finance/credit_routes.py",
 }
 
 
 def test_every_link_between_client_tables_carries_client_id():
     loose = []
     for table in Base.metadata.tables.values():
-        if "client_id" not in table.c or table.schema == "finance":  # учет компании: свои правила, docs/FINANCE*.md
+        if "client_id" not in table.c:
             continue
         keys = list(table.foreign_key_constraints)
         for key in keys:
@@ -45,6 +49,17 @@ def test_every_link_between_client_tables_carries_client_id():
             if not scoped and (table.name, columns[0]) not in EXCEPTIONS:
                 loose.append((table.name, columns, parent.name))
     assert not loose, "ссылка без client_id: добавить составной ключ по образцу миграции 0166: %s" % loose
+
+
+def test_delete_rule_repeats_the_old_single_key():
+    """Действие в 0166 и в модели то же, что у прежнего ключа столбца: иначе удаление родителя повело бы себя иначе."""
+    for table, column, parent, action in m0166.LINKS:
+        rules = {}
+        for key in Base.metadata.tables[table].foreign_key_constraints:
+            names = {c.name for c in key.columns}
+            if column in names and names <= {column, "client_id"} and key.referred_table.name == parent:
+                rules[len(names)] = (key.ondelete or "NO ACTION").split(" (")[0]
+        assert rules == dict.fromkeys((1, 2), action.split(" (")[0]), (table, column)
 
 
 def _row(table, **given):

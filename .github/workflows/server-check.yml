@@ -48,6 +48,11 @@ jobs:
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
             -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" \
             'uname -sr; cat /etc/os-release; nproc; free -h; df -h /; command -v docker || true; date -u; timedatectl 2>&1 || true'
+          echo "== доступ сервера к площадкам: код ответа без ключа (400-404 связь есть, 000 связи нет), не больше 40 с"
+          ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+            -o ConnectTimeout=15 -l "$SSH_USER" "$SSH_HOST" \
+            'for u in https://api.telegram.org/ https://graph.threads.net/v1.0/me https://graph.threads.net/v1.0/me https://graph.threads.net/oauth/access_token; do curl -s -o /dev/null -m 10 -w "$u код %{http_code}, TLS %{time_appconnect} с, всего %{time_total} с, выход %{exitcode}\n" "$u" || true; done' || echo "проба площадок не завершилась"
           echo "== процессы tar и sshd, нагрузка, каталог релизов (только чтение)"
           ssh -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \

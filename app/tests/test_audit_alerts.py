@@ -39,12 +39,13 @@ def test_check_without_contact_is_told_once_with_the_score(pub, db, told, leads_
     body = start(pub, "example.ru").json()
     assert len(told) == 1 and isinstance(told[0], tg_format.Alert)
     scores = body["summary"]["scores"]
-    for words in ("новая диагностика на сайте", "Сайт: example.ru", "Контакт: пока не оставили",
+    for words in ("новая диагностика на сайте", "Контакт: пока не оставили",
                   "Оценка SEO: %d из 100" % scores["seo"]["value"], "Готовность к нейросетям: %d из 100" % scores["geo"]["value"],
                   "ошибок: %(errors)d, предупреждений: %(warnings)d" % body["summary"]["counts"]):
         assert words in told[0], words
-    assert "<td>example.ru</td>" in told[0].rich and told[0].button == ("Открыть «Продажи»", "/admin/leads")
-    assert body["key"] not in told[0] + told[0].rich
+    assert "<td>пока не оставили</td>" in told[0].rich and told[0].button == ("Открыть «Продажи»", "/admin/leads")
+    for secret in (body["key"], "example"):  # адрес сайта это данные посетителя, политика за границу их не пускает
+        assert secret not in told[0] + told[0].rich
 
 
 def test_closed_form_is_not_called_a_refusal(pub, told):  # noqa: F811
@@ -57,10 +58,10 @@ def test_lead_is_told_without_the_contact(pub, db, told, leads_on):  # noqa: F81
     key = start(pub, "xn--e1afmkfd.xn--p1ai").json()["key"]
     told.clear()
     assert lead(pub, key, kind, value).status_code == 200
-    assert len(told) == 1 and "новая заявка с сайта" in told[0] and words in told[0] and "Сайт: пример.рф" in told[0]
+    assert len(told) == 1 and "новая заявка с сайта" in told[0] and words in told[0]
     assert told[0].button == ("Открыть заявку", "/admin/leads?lead=%s" % rid(db, "xn--e1afmkfd.xn--p1ai"))
     everything = told[0] + told[0].rich + str(told[0].button)
-    for secret in ("999", "0001", key):
+    for secret in ("999", "0001", key, "пример", "xn--"):
         assert secret not in everything
     assert lead(pub, key, kind, value).status_code == 200  # повтор того же контакта
     assert len(told) == 1
@@ -118,7 +119,7 @@ def test_finished_check_does_not_touch_a_neighbour(pub, db, told):  # noqa: F811
     app.dependency_overrides[audit_service.get_runner] = runner
     start(pub, "second.ru")
     assert db.scalar(select(AuditReport.status).where(AuditReport.host == "first.ru")) == "running"
-    assert len(told) == 1 and "second.ru" in told[0]
+    assert len(told) == 1
 
 
 def test_deleted_report_is_silent(db, told, caplog):
@@ -147,7 +148,7 @@ def test_flood_is_named_once_and_leads_have_their_own_limit(pub, db, told, leads
     db.execute(update(AuditHit).values(at=AuditHit.at - timedelta(hours=2)))
     db.commit()
     start(other("203.0.113.11"), "later.ru")
-    assert "later.ru" in told[-1]  # час прошел: сообщаем снова
+    assert len(told) == 3 and "новая диагностика" in told[2]  # час прошел: сообщаем снова
 
 
 def test_failed_alert_does_not_touch_report_or_lead(pub, db, leads_on, monkeypatch):  # noqa: F811

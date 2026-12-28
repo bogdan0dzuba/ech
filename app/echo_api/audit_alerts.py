@@ -1,8 +1,9 @@
 """Оповещения команде о диагностиках и заявках с сайта echo-ai.tech (воронка продаж).
 
 Проверка с открытой формы закончилась или посетитель оставил контакт: в чат оповещений команды (alerts) уходит таблица
-и кнопка в «Продажи». Самого контакта в тексте нет, только «телефон» или «Telegram»: Telegram зарубежный сервис, а
-политика сайта обещает, что данные посетителей за границу не уходят. Контакт сотрудник открывает в карточке заявки.
+и кнопка в «Продажи». Ни контакта, ни адреса сайта в тексте нет, только «телефон» или «Telegram» и оценки: Telegram
+зарубежный сервис, а политика сайта обещает, что данные посетителей за границу не уходят. Сайт и контакт сотрудник
+открывает в карточке заявки.
 Проверки сотрудников и заявки, внесенные вручную, сюда не попадают.
 """
 import hashlib
@@ -13,7 +14,6 @@ from sqlalchemy.orm import Session
 from echo_api import alerts, audit_checks, audit_leads, tg_format
 from echo_api.config import get_settings
 from echo_api.database import session_factory
-from echo_api.domain_names import display_domain
 from echo_api.models import AuditReport
 
 LIMIT_SITE = ((86400, 1),)  # об одном сайте раз в сутки: человек проверяет его и до правок, и после
@@ -47,7 +47,7 @@ def message(row: AuditReport, asks: bool = True) -> tg_format.Alert:
     """asks: форма сейчас спрашивает контакт. Если сбор выключен, человек оставить его не мог."""
     kind = CONTACT[row.contact_kind] if row.contact_kind else None
     title = "Новая заявка с сайта" if kind else "Новая диагностика на сайте"
-    rows = [["Сайт", display_domain(row.host)], ["Контакт", kind or ("пока не оставили" if asks else "форма пока не спрашивает")], *_result_rows(row)]
+    rows = [["Контакт", kind or ("пока не оставили" if asks else "форма пока не спрашивает")], *_result_rows(row)]
     button = ("Открыть заявку", "/admin/leads?lead=%s" % row.id) if kind else ("Открыть «Продажи»", "/admin/leads")
     return tg_format.Alert(
         "Echo AI: %s. %s." % (title.lower(), "; ".join("%s: %s" % (a, b) for a, b in rows)),

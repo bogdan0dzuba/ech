@@ -144,12 +144,12 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
             result.remove(own)
         top.append({**own, "team_shared": True})
     # Внутренние проекты стоят рядом с общим сайтом, сайты клиентов после своих (решения 1442 и 1666)
-    for client, url, lead, role in team_project.led(db, user):
+    for client, url, lead, role, owner_name in team_project.led(db, user):
         if shared is not None and client.id == shared[0].id:
             continue
         item = opened(client, "team_viewer" if role == "viewer" else role, url)
         if client.internal:
-            top.append({**item, "team_shared": True})
+            top.append({**item, "team_shared": True, **({"owner_name": owner_name} if owner_name else {})})
         else:
             rest.append({**item, "lead": lead} if lead else item)
     items = [*top, *result, *rest]

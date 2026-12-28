@@ -386,6 +386,7 @@ export function normalizeProject(raw: unknown): Project | null {
     role: r.role === "team_viewer" ? "team_viewer" : r.role === "owner" ? "owner" : "member",
     ...(r.team_shared === true ? { team_shared: true } : {}),
     ...(r.role === "team_viewer" && str(r.lead) ? { lead: str(r.lead) } : {}),
+    ...(r.team_shared === true && str(r.owner_name) ? { owner_name: str(r.owner_name) } : {}),
     ...(r.test === true ? { test: true, ...(testTag(r.test_tag) ? { test_tag: testTag(r.test_tag)! } : {}) } : {}),
     ...(r.archived === true ? { archived: true } : {}),
     ...(r.hidden === true ? { hidden: true } : {}),

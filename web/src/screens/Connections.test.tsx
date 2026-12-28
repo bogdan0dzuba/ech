@@ -350,12 +350,16 @@ describe("экран «Подключения»", () => {
     expect(await within(card("metrika")).findByText("В процессе")).toBeTruthy();
   });
 
-  it("сотрудник в кабинете, который он не ведет, видит настоящие состояния подключений, без кнопок", async () => {
+  it.each([
+    ["внутренний проект", { role: "member", team_shared: true, internal: true, owner_name: "ai.elevetex" }, "ai.elevetex"],
+    ["клиент коллеги", { role: "team_viewer", lead: "Анна" }, "Анна"],
+  ] as const)("сотрудник в кабинете, который он не ведет (%s), видит настоящие состояния подключений и владельца, без кнопок", async (_, project, boss) => {
     const siteConnections = vi.fn().mockResolvedValue([{ key: "metrika", state: "on", name: "100", kind: null, url: null, autopost: null, checked_at: null, checked: null, note: null, optional: false }]);
-    await show({ ...baseMe, platform_role: "admin", membership_role: "member", view_only: true }, "/connect", { siteConnections });
+    await show({ ...baseMe, platform_role: "admin", membership_role: "member", view_only: true, projects: [{ id: baseMe.client.id, name: "Сайт", slug: "s", ...project, site_url: "https://shop.example", current: true }] }, "/connect", { siteConnections });
     expect(await screen.findByText("Яндекс Метрика")).toBeTruthy();
     expect(screen.getByText("Подключено")).toBeTruthy();
     expect(siteConnections).toHaveBeenCalledWith(baseMe.client.id);
+    expect(screen.getByText(/только из аккаунта владельца сайта/).textContent).toContain(boss);
     expect(screen.queryByRole("button", { name: /Подключить|Исправить|Открыть|Закрыть/ })).toBeNull();
   });
 

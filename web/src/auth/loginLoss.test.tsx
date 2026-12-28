@@ -78,6 +78,13 @@ describe("ошибка входа после Яндекса не теряетс�
     expect(where()).toBe(`/login?auth_error=${code}`);
   });
 
+  it("«Добавить аккаунт» новым человеком без отметки об оферте: прежний сеанс жив, причина видна на экране входа", async () => {
+    setup("/?auth_error=offer_required", { me: vi.fn().mockResolvedValue(me) });
+    expect(await screen.findByText(/Вы входите впервые/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Добавить аккаунт" })).toBeTruthy();
+    expect(where()).toBe("/login?add=1&auth_error=offer_required");
+  });
+
   it("незнакомый код показывается как есть, лишние параметры и длинное значение не переносятся", async () => {
     setup(`/?auth_error=${"x".repeat(200)}&redirect=https://evil.example&utm=1`, { me: vi.fn().mockResolvedValue(null) });
     await screen.findByText(/Не удалось войти \(код: x+\)/);

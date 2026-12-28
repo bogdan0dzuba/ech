@@ -11,16 +11,29 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, count, sign_in, state_of
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from echo_api import auth_service as svc
 from echo_api import email_auth as ea
 from echo_api import yandex_oauth as y
+from echo_api.config import OFFER_CONSENT_VERSION
 from echo_api.config import get_settings as settings
 from echo_api.database import session_factory
 from echo_api.email_routes import get_mailer
 from echo_api.main import app
-from echo_api.models import AppUser, Brief, Client, Connection, Consent, EmailChallenge, Membership, Site, UserSession
+from echo_api.models import (
+    AccessGrant,
+    AppUser,
+    Brief,
+    Client,
+    Connection,
+    Consent,
+    EmailChallenge,
+    Membership,
+    Site,
+    UserSession,
+    now,
+)
 
 H = {"Origin": ORIGIN}
 
@@ -58,8 +71,8 @@ def start(web, email="anna@mail.ru", consent=True):
     return web.post("/auth/email/start", json={"email": email, "consent": consent}, headers=H)
 
 
-def verify(web, code):
-    return web.post("/auth/email/verify", json={"code": code}, headers=H)
+def verify(web, code, offer=True):
+    return web.post("/auth/email/verify", json={"code": code, "offer": offer}, headers=H)
 
 
 def email_login(web, box, email="anna@mail.ru"):
@@ -218,6 +231,66 @@ def test_first_email_login_creates_account_client_and_consents(web, box, db):
     assert count(db, AppUser) == 1 and count(db, Client) == 1
 
 
+def test_new_client_needs_offer_and_keeps_the_code(web, box, db):
+    db.add(AppUser(email="other@mail.ru", display_name="Другой"))  # чужой аккаунт на ответ не влияет
+    db.commit()
+    start(web)
+    code = box.code()
+    assert verify(web, "000000" if code != "000000" else "111111", offer=False).json()["error"] == "bad_code"
+    r = verify(web, code, offer=False)  # верный код: говорим про оферту, аккаунта нет, код еще действует
+    assert (r.status_code, r.json()) == (400, {"error": "offer_required"}) and "echo_session" not in str(r.headers)
+    assert count(db, AppUser) == 1 and count(db, Client) == 0 and count(db, Consent) == 0
+    assert verify(web, code).json()["created"] is True
+    assert {(c.kind, c.version) for c in db.scalars(select(Consent))} == {
+        ("pd", settings().consent_version), ("offer", OFFER_CONSENT_VERSION)}
+
+
+def test_offer_question_does_not_spend_attempts(web, box, db):
+    start(web)
+    code = box.code()
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(ea.MAX_ATTEMPTS - 1):
+        assert verify(web, wrong).json()["error"] == "bad_code"
+    assert verify(web, code, offer=False).json() == {"error": "offer_required"}
+    assert db.scalar(select(EmailChallenge.attempts)) == ea.MAX_ATTEMPTS - 1
+    assert verify(web, code).status_code == 200
+
+
+def test_offer_question_survives_address_limit(web, box, db):
+    """Чужие неверные коды исчерпали потолок адреса: верный ввод проходит, ответ об оферте этого не отнимает."""
+    for i in range(4):
+        s = ea.start(db, "login", "anna@mail.ru", "10.9.0.%d" % i, consent_version=settings().consent_version)
+        for _ in range(ea.MAX_ATTEMPTS):
+            with pytest.raises(ea.CodeError):
+                ea.verify(db, "login", s.flow, "нет")
+        age(db, 61)
+    start(web)
+    code = box.code()
+    assert verify(web, code, offer=False).json() == {"error": "offer_required"}
+    assert verify(web, code).status_code == 200
+
+
+def test_existing_client_logs_in_without_offer(web, box, db):
+    email_login(web, box)
+    db.execute(delete(Consent).where(Consent.kind == "offer"))
+    db.commit()
+    web.cookies.clear()
+    age(db, 61)
+    start(web)
+    r = verify(web, box.code(), offer=False)
+    assert r.status_code == 200 and r.json()["created"] is False
+    assert [c.kind for c in db.scalars(select(Consent))] == ["pd"]  # чего человек не отмечал, того не пишем
+
+
+def test_invited_admin_logs_in_without_offer(web, box, db):
+    db.add(AccessGrant(kind="admin_invite", identity="email:anna@mail.ru", expires_at=now() + timedelta(days=1)))
+    db.commit()
+    start(web)
+    assert verify(web, box.code(), offer=False).status_code == 200
+    assert db.scalar(select(AppUser.platform_role)) == "admin"
+    assert [c.kind for c in db.scalars(select(Consent))] == ["pd"]
+
+
 def test_wrong_code_spends_attempts_then_code_is_dead(web, box, db):
     start(web)
     good = box.code()
@@ -303,7 +376,7 @@ def test_closed_signup_rejects_unknown_even_with_code(web, box, db, monkeypatch)
     start(web, "late@mail.ru")
     code = box.code()
     monkeypatch.setenv("ECHO_SIGNUP", "closed")
-    r = verify(web, code)
+    r = verify(web, code, offer=False)  # об оферте не спрашиваем: регистрации все равно нет
     assert r.status_code == 403 and r.json() == {"error": "signup_closed"}
     assert count(db, AppUser) == 0
 

@@ -24,6 +24,7 @@ router = APIRouter()
 SESSION_COOKIE = "echo_session"
 FLOW_COOKIE = "echo_oauth_flow"
 NONCE_COOKIE = "echo_oauth_nonce"
+OFFER_COOKIE = "echo_offer"  # отметка об оферте на время перехода в Яндекс
 OAUTH_PATH = "/auth/yandex"
 LINK_REF = "link|"  # привязка Яндекс ID к вошедшему аккаунту (решение 50): state несет id человека
 
@@ -44,6 +45,7 @@ def _back(settings: Settings, error: str | None = None) -> RedirectResponse:
 def _clear_flow(response: Response):
     response.delete_cookie(FLOW_COOKIE, path=OAUTH_PATH)
     response.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
+    response.delete_cookie(OFFER_COOKIE, path=OAUTH_PATH)
 
 
 def put_cookie(response: Response, name, value, settings: Settings, path="/", max_age=None):
@@ -54,10 +56,11 @@ def put_cookie(response: Response, name, value, settings: Settings, path="/", ma
 
 class StartBody(BaseModel):
     consent: StrictBool = False
+    offer: StrictBool = False  # принятие оферты: нужно только новому клиенту (auth_service._need_offer)
 
 
 @router.post("/auth/yandex/start")
-def start(body: StartBody, settings: Settings = Depends(get_settings)):
+def start(body: StartBody, request: Request, settings: Settings = Depends(get_settings)):
     """Кабинет вызывает после галочки согласия (fetch с credentials, Origin проверяется) и переходит по `url`."""
     if body.consent is not True:
         return JSONResponse({"error": "consent_required"}, status_code=400)
@@ -72,6 +75,10 @@ def start(body: StartBody, settings: Settings = Depends(get_settings)):
     response = JSONResponse({"url": url})
     put_cookie(response, FLOW_COOKIE, flow_id, settings, OAUTH_PATH, y.STATE_TTL)
     put_cookie(response, NONCE_COOKIE, nonce, settings, OAUTH_PATH, y.STATE_TTL)
+    if body.offer:
+        put_cookie(response, OFFER_COOKIE, "1", settings, OAUTH_PATH, y.STATE_TTL)
+    elif OFFER_COOKIE in request.cookies:  # отметку сняли и начали вход заново
+        response.delete_cookie(OFFER_COOKIE, path=OAUTH_PATH)
     return response
 
 
@@ -124,12 +131,13 @@ def callback(
         result = _finish_connect(request, query, nonce, db, settings, gateway, connected)
     else:
         result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway,
-                               svc.device_label(request.headers.get("user-agent")), request)
+                               svc.device_label(request.headers.get("user-agent")), request,
+                               request.cookies.get(OFFER_COOKIE) == "1")
     _clear_flow(result)
     return result
 
 
-def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None, request=None) -> Response:
+def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None, request=None, offer=False) -> Response:
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
     try:
@@ -141,7 +149,7 @@ def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None, req
             raise y.OAuthError("версия согласия изменилась")
         tokens = gateway.exchange_code(query["code"])
         info = gateway.user_info(tokens.access_token)
-        user = svc.sign_in(db, info, settings)
+        user = svc.sign_in(db, info, settings, offer)
     except svc.AuthError as e:
         return _back(settings, e.code)
     except y.OAuthError:

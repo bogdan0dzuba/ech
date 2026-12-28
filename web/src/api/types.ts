@@ -4505,13 +4505,14 @@ export interface Api {
   /** DELETE /api/connections/wordpress (только владелец). remote_revoked: пароль удален и на сайте. */
   disconnectWordPress(expected?: string | null): Promise<{ remote_revoked: boolean }>;
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
-  startLogin(): Promise<string>;
+  /** offer: отметка о принятии оферты; без нее новый клиент получит `offer_required`. */
+  startLogin(offer: boolean): Promise<string>;
   /** GET /auth/methods. Ошибка сети: только Яндекс (форма почты не показывается). */
   authMethods(): Promise<AuthMethods>;
   /** POST /auth/email/start с согласием: сервер отправляет код на почту и ставит cookie потока. Ответ одинаковый для нового и существующего адреса. */
   startEmailLogin(email: string): Promise<EmailCodeSent>;
   /** POST /auth/email/verify: код из письма, тот же браузер. После успеха сервер ставит cookie сессии. */
-  verifyEmailLogin(code: string): Promise<EmailLoginResult>;
+  verifyEmailLogin(code: string, offer: boolean): Promise<EmailLoginResult>;
   /** POST /auth/email/password с согласием: вход по почте и паролю. Ошибки: bad_credentials (одинаково для любого адреса),
    * rate_limited (retry_after), disabled, use_yandex, busy, password_login_disabled. */
   loginPassword(email: string, password: string): Promise<void>;

@@ -3,7 +3,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, TOKEN, begin, count, errors, sign_in, state_of
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from echo_api import yandex_oauth as y
 from echo_api.gateway import get_gateway
@@ -54,6 +54,23 @@ def test_first_login_creates_user_client_membership_consents(web, db, gw):
     assert body["platform_role"] == "client"
     assert set(body["user"]) == {"id", "display_name", "yandex_login", "email", "yandex_linked", "yandex_email"}
     assert [c["status"] for c in body["connections"]] == ["connected"]
+
+
+def test_new_client_needs_offer(web, db, gw):
+    r = sign_in(web, offer=False)
+    assert errors(r) == ["offer_required"] and "echo_session" not in str(r.headers)
+    assert [count(db, m) for m in (AppUser, Client, Membership, Consent)] == [0, 0, 0, 0]
+    begin(web)  # отметку поставили, потом сняли и начали вход заново: прежняя отметка не действует
+    assert errors(sign_in(web, offer=False)) == ["offer_required"]
+    assert errors(sign_in(web)) is None and count(db, AppUser) == 1
+
+
+def test_existing_client_logs_in_without_offer(web, db, gw):
+    sign_in(web)
+    db.execute(delete(Consent).where(Consent.kind == "offer"))
+    db.commit()
+    assert errors(sign_in(web, offer=False)) is None
+    assert [c.kind for c in db.scalars(select(Consent))] == ["pd"]
 
 
 def test_second_login_reuses_user_and_does_not_duplicate(web, db, gw):
@@ -377,5 +394,5 @@ def test_concurrent_first_login_is_retried(web, db, gw, monkeypatch):
 
     settings = auth_service.Settings("https://a", False, "open", frozenset(), "v1", 30)
     monkeypatch.setattr(db, "commit", flaky_commit)
-    user = auth_service.sign_in(db, gw.info, settings)
+    user = auth_service.sign_in(db, gw.info, settings, offer=True)
     assert user.yandex_uid == "1001" and count(db, AppUser) == 1

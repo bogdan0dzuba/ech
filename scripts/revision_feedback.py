@@ -8,11 +8,12 @@
 
     python3 -E -s revision_feedback.py collect --repo <рабочий клон ech-content> --client <slug> --out <каталог>
     python3 -E -s revision_feedback.py codes        коды для проверяющего
+    python3 -E -s revision_feedback.py marks --comment <файл>   что автор прочитает из комментария
 
 Свободный текст комментария автору не передается: только коды из GUIDANCE, пункты чек-листа и номера строк. Комментарий
 идет в счет, если его написал участник репозитория, в нем есть строка `session=` и полный SHA вершины попытки: замечание к
 другой версии текста не подходит. Запускать модели и менять ветки скрипт не умеет, сеть это `git fetch` и `gh api`.
-Код 0: готово (в том числе «отказов нет»), 2: GitHub не ответил.
+Код 0: готово (в том числе «отказов нет»), 2: сбой GitHub, git или чтения файла, 1: marks не нашел ни одной строки.
 """
 import argparse
 import hashlib
@@ -122,6 +123,15 @@ def parse_comment(body: str) -> dict:
     return out
 
 
+def marks_text(marks: dict) -> list:
+    out = []
+    for (month, n), (passed, codes, points, lines) in marks.items():
+        why = [*codes, *(f"пункт {p}" for p in points)] or ["причина не названа кодом"]
+        out.append(f"{month + '/' if month else ''}{n:02d}: " + ("пройдено" if passed else ", ".join(why)
+                   + (f"; строки {', '.join(map(str, lines))}" if lines else "")))
+    return out
+
+
 def verdict(comments: list, sha: str) -> dict:
     """Итог по статьям из последнего комментария проверяющего на вершине sha, где он есть; нет такого: пусто."""
     for c in reversed(comments):
@@ -154,7 +164,8 @@ class GitHub:
             if "429" not in error:
                 break
             time.sleep(wait)
-        raise ApiError(f"{cmd[0]} {cmd[-1][:80]}: {(error or 'сбой').splitlines()[-1][:160]}")
+        what = " ".join(cmd[3:] if cmd[0] == "git" else cmd[1:])[:120]
+        raise ApiError(f"{cmd[0]} {what}: {(error or 'сбой').splitlines()[-1][:160]}")
 
 
 def comments_of(gh, client: str, m: re.Match, sha: str) -> list:
@@ -244,6 +255,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("codes", help="коды причин отказа для проверяющего")
+    k = sub.add_parser("marks", help="показать, что автор прочитает из комментария проверяющего")
+    k.add_argument("--comment", type=Path, required=True)
     c = sub.add_parser("collect", help="собрать замечания прошлых попыток")
     c.add_argument("--repo", type=Path, required=True, help="рабочий клон ech-content")
     c.add_argument("--client", required=True)
@@ -252,10 +265,18 @@ def main(argv=None) -> int:
     if a.cmd == "codes":
         print("\n".join(f"{k}: {v}" for k, v in GUIDANCE.items()))
         return 0
+    if a.cmd == "marks":
+        try:
+            marks = parse_comment(a.comment.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"Комментарий не прочитан: {e}", file=sys.stderr)
+            return 2
+        print("\n".join(marks_text(marks)) or "Ни одной строки вида «NN: ...» нет.")
+        return 0 if marks else 1
     try:
         topics = collect(GitHub(a.repo), a.client, a.out)
     except (ApiError, subprocess.SubprocessError, OSError, UnicodeDecodeError) as e:
-        print(f"GitHub не ответил: {e}", file=sys.stderr)
+        print(f"Замечания не собраны, сбой GitHub или git: {e}", file=sys.stderr)
         return 2
     print(f"тем с прошлыми отказами: {len(topics)}")
     return 0

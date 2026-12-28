@@ -1,5 +1,7 @@
 """Замечания прошлых попыток: настоящий временный Git, ответы API подставные, сети и клиентских данных нет."""
+import contextlib
 import hashlib
+import io
 import os
 import re
 import subprocess
@@ -57,6 +59,20 @@ class Parse(unittest.TestCase):
         self.assertEqual(lines[2], [1])
         self.assertLessEqual(len(lines[3]), rf.MAX_LINES)
         self.one("07: строки " + "1" * 5000)  # длинное число не роняет разбор
+
+    def test_marks_shows_what_author_will_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, out = Path(d) / "c.md", io.StringIO()
+            f.write_text("session=x\n01: пройдено\n2026-12/02: calc_error, пункт 5; строки 3, 4\n03: неточно\n04 (2026-12): filler\n", encoding="utf-8")
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(rf.main(["marks", "--comment", str(f)]), 0)
+            self.assertEqual(out.getvalue().splitlines(), [
+                "01: пройдено", "2026-12/02: calc_error, пункт 5; строки 3, 4", "03: причина не названа кодом"])
+            f.write_text("session=x\n04 (2026-12): filler\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(rf.main(["marks", "--comment", str(f)]), 1)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(rf.main(["marks", "--comment", str(f) + ".net"]), 2)
 
     def test_every_code_has_point_or_is_mechanical(self):
         self.assertLessEqual(set(rf.CODE_POINT), set(rf.GUIDANCE))
@@ -206,6 +222,10 @@ class Collect(unittest.TestCase):
             self.text()
         with self.assertRaises(ValueError):
             rf.collect(self.gh, "../x", self.out)
+
+    def test_git_failure_names_the_command(self):
+        with self.assertRaisesRegex(rf.ApiError, "git merge-base origin/main 0000"):
+            self.gh.git("merge-base", "origin/main", "0" * 40)
 
 
 if __name__ == "__main__":

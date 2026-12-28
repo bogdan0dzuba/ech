@@ -100,6 +100,9 @@ def test_link_inside_text_stays_where_it_is():
 
 def test_limit_counts_text_without_card_and_emoji_as_bytes():
     assert text_size("я" * 10) == 10 and text_size("🚀") == 4
+    assert text_size("«Цена» № 5 – 100 ₽…") == 19  # обычные знаки идут по одному
+    for emoji in "⭐⏰⌚▶™‼ℹ⬅↗㊗©":
+        assert text_size(emoji) == len(emoji.encode()), emoji
     fits = "я" * (MAX_TEXT - len("\n\nЧитать")) + "\n\nЧитать: " + LINK
     publish(Meta(), outgoing(body=fits))
     for text in ("я" + fits, "🚀" + fits[2:]):
@@ -171,7 +174,7 @@ def test_refusal_of_the_post(steps):
 
 
 @pytest.mark.parametrize("step", [httpx.ReadTimeout("t"), (500, {}), (200, {}), (200, {"id": 9}), error(1),
-                                  error(2, 500),
+                                  error(2, 500), error(2),
                                   error(100, is_transient=True), (400, {}), (200, {"id": "1", "error": {}})])
 def test_unknown_outcome_only_at_publish_step(step):
     meta = Meta(publish=step)

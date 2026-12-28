@@ -1458,7 +1458,11 @@ _INVITE = re.compile(
     r"(?i)(?<![а-яёa-z])(?:оставьте|позвоните|напишите|свяжитесь|закажите|перезвоним|call\s+us|contact\s+us)")
 # сумму без знака рубля от срока не отличить, а цены разбирают свои правила
 _MONEY_TALK = re.compile(
-    r"(?i)стоит|стоимост|(?<![а-яё])цен[аыуе]?(?![а-яё])|тариф|(?<![а-яё])тыс(?![а-яё])|скидк|\bcost|\bprice")
+    r"(?i)стоит|стоимост|(?<![а-яё])цен[аыуе]?(?![а-яё])|тариф|(?<![а-яё])тыс(?:яч\w*)?(?![а-яё])|скидк|бюджет|потрат|"
+    r"доплат|\bcost|\bprice|\bbudget|"
+    # число от тысячи, за которым не названо, чего столько: «от 5000.», «1500 за выезд»; год не сумма
+    r"(?<![\d.,])(?!(?:19|20)\d\d(?!\d))(?:\d{1,3}(?:[ \u00a0]\d{3})+|\d{4,})(?![\d.,]*\d)"
+    r"\s*(?:[^\w\s]|$|(?:за|и|в|на|с|по|при)\b)")
 # ответ о самой компании: число или речь от своего лица
 _OWN_WORDS = re.compile(
     r"(?i)\d|(?<![а-яёa-z])(?:мы|нас|нам|нами|наш\w*|we|our|(?:дела|работа|выезжа|бер|принима|предоставля|да|привоз|"
@@ -1470,7 +1474,9 @@ _NOT_CASE = re.compile(  # заголовок страницы, а не прим
     r"(?i)^(?:что|как|почему|зачем|кто|где|когда|сколько|why|how|what)\b|отзыв|клиент|преимуществ|каталог|(?<![а-яё])наш|"
     r"(?<![а-яё])нас(?![а-яё])|review|testimonial")
 _NEIGHBOURS = re.compile(r"(?i)похожи|другие|related|similar")  # дальше на странице примера чужие примеры
-_FOOTER = re.compile(r"(?i)©|права\s+защищен|all\s+rights|\d{4}\s*[-–—]\s*\d{4}")
+_FOOTER = re.compile(
+    r"(?i)^(?:опубликован|обновлен|показать|загрузить|смотреть|читать)|\d\s+просмотр|"
+    r"©|права\s+защищен|all\s+rights|\d{4}\s*[-–—]\s*\d{4}")
 # чужая компания, человек или сайт: их согласия у нас нет, а отличить «Ивановых» от «Яндекса» правило не может
 _OTHER_NAME = re.compile(
     r"[«\"“„][A-ZА-ЯЁ]|(?<![А-Яа-яЁё])(?:ООО|ОАО|ЗАО|ПАО|АО|ИП)(?![А-Яа-яЁё])|\w\.(?i:ru|рф|com|net|org|su)\b")
@@ -1499,12 +1505,13 @@ def _names(text: str) -> bool:
     return False
 
 
-def _answer_ends(after: Line | None, lost: tuple) -> bool:
+def _answer_ends(reply: Line, after: Line | None, lost: tuple) -> bool:
     """Ответ кончился на этом абзаце: дальше заголовок, новый вопрос, подвал или конец страницы. Сомнение решается в
-    пользу продолжения. lost: строки, отброшенные отбором сразу за ответом."""
+    пользу продолжения. lost: строки, отброшенные отбором сразу за ответом. Если на страницах повторяется и сам
+    ответ, это общий раздел вопросов, а не подвал."""
     if lost:
         return lost[0] == "heading"
-    return (after is None or after.source == "heading" or after.boiler or after.text.endswith("?")
+    return (after is None or after.source == "heading" or after.boiler and not reply.boiler or after.text.endswith("?")
             or after.tag == "dt")
 
 
@@ -1520,7 +1527,7 @@ def _rule_answers(pages: list[Page], out: Facts):
             if not (ask.faq or page.kind == "faq"):
                 continue
             if (not left or not question.endswith("?") or len(sentences(question)) > 1 or reply.source != "block"
-                    or reply.lost or not _answer_ends(after, after.lost if after else page.lost)
+                    or reply.lost or not _answer_ends(reply, after, after.lost if after else page.lost)
                     or not 3 <= len(question.split()) <= 25 or _EMPTY_QUESTION.search(question)
                     or not 3 <= len(answer.split()) or len(answer) > MAX_QUOTE or "?" in answer):
                 continue

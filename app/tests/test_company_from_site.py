@@ -9,11 +9,19 @@ import pytest
 from helpers import sign_in
 from sqlalchemy import event, select, update
 from test_company_draft import FACTS
-from test_company_profile import MAIN, H, brief_data, confirm, get, owner, tools  # noqa: F401 - фикстуры
+from test_company_profile import MAIN, H, brief_data, confirm, get, owner, refresh, tools  # noqa: F401 - фикстуры
 from test_site_plan_api import FakeTools, expire, save_site
 from test_sites_overview import join, make
 
-from echo_api import audit_crawl, client_analysis, client_progress, company_extract, numbers_summary, site_probe
+from echo_api import (
+    audit_crawl,
+    client_analysis,
+    client_progress,
+    company_extract,
+    numbers_summary,
+    page_capture,
+    site_probe,
+)
 from echo_api import company_draft as cd
 from echo_api import company_profile_service as cps
 from echo_api import site_plan_service as svc
@@ -499,6 +507,40 @@ def test_confirmed_client_without_own_facts_is_read_again_once(owner, db, tools)
     db.commit()
     db.expire_all()
     assert not cps.needs_run(db, cid, site)
+
+
+def test_accepted_offers_beyond_the_limit_are_not_offered_for_removal(owner, db, tools):  # noqa: F811
+    """Правило берет восемь вопросов: принятый девятый стоит на странице по-прежнему."""
+    def answers(numbers, days=0):
+        ask = "<h2>Успеете ли вы за %d дней?</h2><p>Мы успеем за %d дней.</p>"
+        body = "<html><body><h1>Вопросы</h1>%s</body></html>" % "".join(ask % (n, n + days) for n in numbers)
+        pages = [page_capture.capture("https://shop.ru/faq/", 200, body)]
+        return [f for f in company_extract.extract(pages)["facts"] if f["rule"] == "faq_answer"]
+
+    def offers():
+        got = owner.get("/api/company-profile/changes", headers=H).json()["changes"]
+        return [c for c in got if c["field"] == "facts"]
+
+    row = db.scalar(select(CompanyProfileDraft))
+    row.data = {**row.data, "fields": {**row.data["fields"], "experience": [], "facts": []}}
+    older(db, confirmed_at=now())
+    db.merge(Brief(client_id=cid_uuid(db), data={"services": "Кухни"}))
+    db.commit()
+    other = [f for f in tools.facts if f["field"] not in ("experience", "facts")]
+    tools.paths, tools.facts = ["/", "/faq/"], other + answers(range(21, 29))
+    refresh(owner, db)
+    got = offers()
+    assert [c["action"] for c in got] == ["add"] * company_extract.MAX_PAIRS
+    done = owner.post("/api/company-profile/changes/decide", headers=H, json={
+        "version": get(owner)["version"], "ids": [c["id"] for c in got], "accept": True})
+    assert done.status_code == 200 and "21 дней" in brief_data(db)["facts"]
+    tools.facts = other + answers(range(20, 29))  # вопрос добавили сверху, прежние на месте
+    refresh(owner, db)
+    assert [(c["action"], "20 дней" in c["new_text"]) for c in offers()] == [("add", True)]
+    tools.facts = other + answers([21], days=9)  # список короче предела: ответ сменился, остальных на странице нет
+    refresh(owner, db)
+    left = sorted(c["action"] for c in offers() if "20 дней" not in (c["new_text"] or ""))
+    assert left == ["remove"] * 7 + ["replace"]
 
 
 # ---------------------------------------------------------------- сводка сервера

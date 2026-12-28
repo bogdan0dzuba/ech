@@ -616,6 +616,12 @@ def test_facts_are_asked_once_and_only_when_nobody_else_has_them(web, db, tg, ku
     run.status = "done"
     db.commit()
     assert codes(db, kuhni) == ["sitemap", "facts"]
+    old = db.scalar(select(Site.url).where(Site.client_id == kuhni))
+    db.execute(update(Site).where(Site.client_id == kuhni).values(url="https://novyy.example/"))
+    db.commit()
+    assert "facts" not in codes(db, kuhni)  # адрес сменили, новый сайт еще не читали
+    db.execute(update(Site).where(Site.client_id == kuhni).values(url=old))
+    db.commit()
     db.execute(update(CompanyProfileDraft).values(confirmed_at=None))
     db.commit()
     assert "facts" not in codes(db, kuhni)  # сайт прочитан, а человек еще не подтвердил

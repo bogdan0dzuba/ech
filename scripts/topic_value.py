@@ -73,7 +73,9 @@ def facts(brief: str) -> list:
     brief = brief.replace("\r\n", "\n")
     lines = [(x, False) for x in section(brief, *FACTS)] + [(re.sub(r"^\s*\d+[.)]", "", x), True) for x in section(brief, *NUMBERS_ONLY)]
     parts = [(s, number) for x, number in lines for s in re.split(r"(?<=[.!?])(?<!\bг\.)(?<!\bул\.)\s+(?=[«\"]?[A-ZА-Я])", x)]
-    return [norm(s) for s, number in parts if not LIMIT.match(s) and (not number or re.search(r"\b\d", s))]
+    # «Сколько длится монтаж? Обычно 2 дня»: сведение это ответ, а вопрос задают всем
+    parts = [(s.rsplit("?", 1)[-1], number) for s, number in parts]
+    return [norm(s) for s, number in parts if norm(s) and not LIMIT.match(s) and (not number or re.search(r"\b\d", s))]
 
 
 def problems(assets: list, brief: str) -> list:
@@ -82,7 +84,7 @@ def problems(assets: list, brief: str) -> list:
     bad, used, general = [], [], 0
     for i, asset in enumerate(assets):
         kind, quote, rest = split(asset)
-        key = norm(quote)
+        key = norm(quote.rsplit("?", 1)[-1])
         # целые слова: «1 500 руб» не подтверждается строкой «11 500 руб»
         lines = {n for n, x in enumerate(known) if f" {key} " in f" {x} "}
         if kind is None:

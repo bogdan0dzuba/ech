@@ -126,6 +126,14 @@ class TopicValue(unittest.TestCase):
         long, short = ("Данные компании: «%s»; что подготовить" % x for x in ("два дня в новостройках", "ставим кухни за два дня"))
         self.assertEqual([i for i, _ in self.why(*[long] * tv.QUOTE_TOPICS, short, brief=twice)], [tv.QUOTE_TOPICS])
 
+    def test_question_of_the_site_is_a_source_only_with_its_answer(self):
+        brief = "## Факты и ограничения\n\nСколько длится монтаж кухни? Обычно 2 дня.\nЕсть ли выезд? да, за 3 часа\n"
+        for quote, ok in (("Сколько длится монтаж кухни? Обычно 2 дня", True), ("обычно 2 дня", True),
+                          ("Есть ли выезд? да, за 3 часа", True), ("сколько длится монтаж кухни", False),
+                          ("Сколько длится монтаж кухни?", False), ("Есть ли выезд", False)):
+            with self.subTest(quote):
+                self.assertEqual(not self.why("Данные компании: «%s»; что успеть за это время" % quote, brief=brief), ok)
+
     def test_empty_brief_leaves_only_general(self):
         self.assertEqual([i for i, _ in self.why(DATA, CALC, CASE, GENERAL, brief="## Компания\n\nКухни\n")], [0, 1, 2])
 

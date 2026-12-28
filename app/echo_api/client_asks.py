@@ -191,13 +191,15 @@ def _recent(code: str, sent: tuple | None, at: datetime) -> bool:
     return sent is not None and sent[0] >= at - (UNSURE if not sent[1] else REMEMBER if code in ONCE else AGAIN)
 
 
-def _no_facts(db: Session, ids: list) -> set:
+def _no_facts(db: Session, sites: dict) -> set:
     """«О компании» подтвердили, а опыта и фактов в анкете нет: на сайте не нашлось, знает только клиент. Не подтвердили
     или есть непринятые находки: сначала дело сотрудника, клиента не трогаем. Сайт читали прежними правилами: сначала
     он, повтор запускается сам (company_profile_service._rules_grew)."""
-    empty = {cid for cid, data in db.execute(select(Brief.client_id, Brief.data).join(
+    empty = {cid for cid, data, host in db.execute(select(Brief.client_id, Brief.data, CompanyProfileDraft.host).join(
         CompanyProfileDraft, CompanyProfileDraft.client_id == Brief.client_id).where(
-        Brief.client_id.in_(ids), CompanyProfileDraft.confirmed_at.is_not(None))) if not brief.has_own_facts(data)}
+        Brief.client_id.in_(list(sites)), CompanyProfileDraft.confirmed_at.is_not(None)))
+        # адрес сменили: сначала читаем новый сайт
+        if not brief.has_own_facts(data) and host == host_of(sites[cid].url)}
     read = set(db.scalars(select(CompanyProfileRun.client_id).join(
         CompanyProfileDraft, (CompanyProfileDraft.client_id == CompanyProfileRun.client_id)
         & (CompanyProfileDraft.host == CompanyProfileRun.host)).where(
@@ -244,7 +246,7 @@ def found(db: Session, ids: list, at: datetime | None = None) -> dict:
             SiteProbe.result_at >= at - OPENED)):
         if (result or {}).get("status") == "ok" and host_of(host) == host_of(sites[cid].url):
             codes[cid] -= {c for c in DOWN if (cid, c) in first and seen > first[cid, c]}
-    for cid in _no_facts(db, list(sites)):
+    for cid in _no_facts(db, sites):
         codes[cid].add("facts")
     out: dict = {cid: [] for cid in ids}
     blogs = set(db.scalars(select(ClientBlog.client_id).where(

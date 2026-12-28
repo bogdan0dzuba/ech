@@ -4,7 +4,7 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, not_, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -17,12 +17,14 @@ from echo_api.finance.finance_db import client_has_finance_records
 from echo_api.models import (
     AccessGrant,
     AppUser,
+    AuditLog,
     Client,
     Connection,
     Consent,
     Membership,
     OAuthNonce,
     PlatformAuditLog,
+    SupportSession,
     UserSession,
     now,
 )
@@ -433,13 +435,35 @@ MERGE_RULES = {
 }
 
 
+def _was_staff(db: Session, user_id) -> bool:
+    """Бывший сотрудник: роль уже снята, но журналы ссылаются на него. Удаление аккаунта стерло бы его входы в режиме
+    поддержки (каскад) и имя в записях о чужих клиентах (Issue #638, A6-08)."""
+    return bool(db.scalar(select(or_(
+        select(SupportSession.id).where(SupportSession.admin_user_id == user_id).exists(),
+        select(PlatformAuditLog.id).where(PlatformAuditLog.actor_user_id == user_id,
+                                          PlatformAuditLog.actor_role.in_(("admin", "super_admin"))).exists(),
+        select(PlatformAuditLog.id).where(PlatformAuditLog.object_id == str(user_id),
+                                          PlatformAuditLog.action.in_(("admin.grant", "admin.invite_used"))).exists(),
+        select(AuditLog.id).where(AuditLog.actor_user_id == user_id, AuditLog.actor_role == "admin").exists()))))
+
+
+def client_rows(name: str, client_id):
+    """Есть ли у клиента строки таблицы из MERGE_RULES. Запись о просмотре сотрудником (support.view с team) не в счет:
+    ее оставляет открытая карточка, своих данных у клиента от этого не появилось. Вход поддержки в счет идет."""
+    table = Base.metadata.tables[name]
+    rows = select(table.c.client_id).where(table.c.client_id == client_id)
+    if name == "audit_log":
+        rows = rows.where(not_(and_(table.c.action == "support.view", table.c.detail["team"].as_boolean().is_(True))))
+    return rows.exists()
+
+
 def _droppable(db: Session, user: AppUser) -> bool:
-    """Аккаунт можно удалить при слиянии: обычный клиент, не отключен, один клиент, где он единственный владелец, и
-    у клиента нет ничего, что MERGE_RULES помечает как BLOCK (сайт, бриф, статьи, чат Telegram, отчет аудита, заявка
-    на удаление, журнал выгрузки облачного брифа, блог, журнал действий, входы поддержки), статуса и записей finance
-    (оплаты, метки операций, подсказки плательщика).
+    """Аккаунт можно удалить при слиянии: обычный клиент, не бывший сотрудник, не отключен, один клиент,
+    где он единственный владелец, и у клиента нет ничего, что MERGE_RULES помечает как BLOCK (сайт, бриф, статьи,
+    чат Telegram, отчет аудита, заявка на удаление, журнал выгрузки облачного брифа, блог, журнал действий,
+    входы поддержки), статуса и записей finance (оплаты, метки операций, подсказки плательщика).
     Подключение Яндекса и проба сайта удаляются вместе с клиентом: их восстанавливает одна кнопка «Подключить»."""
-    if user.platform_role != "client" or user.disabled_at is not None:
+    if user.platform_role != "client" or user.disabled_at is not None or _was_staff(db, user.id):
         return False
     clients = db.scalars(select(Membership.client_id).where(Membership.user_id == user.id)).all()
     if len(clients) > 1:
@@ -462,8 +486,7 @@ def _droppable(db: Session, user: AppUser) -> bool:
     for name, rule in MERGE_RULES.items():
         if rule != BLOCK:
             continue
-        table = Base.metadata.tables[name]
-        if db.scalar(select(table.c.client_id).where(table.c.client_id == cid).limit(1)) is not None:
+        if db.scalar(select(client_rows(name, cid))):
             return False
     # доступ Google последним: у клиента с сайтом строку подключения держит сборщик чисел и ждет клиента, до нее не
     # доходим (Issue #1514). Каскад стер бы токены, не отозвав их у Google (в аккаунте клиента осталось бы согласие

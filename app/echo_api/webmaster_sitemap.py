@@ -18,7 +18,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import or_, update
+from sqlalchemy import func, or_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -289,7 +289,9 @@ def finish(db: Session, client_id, status: str, digest: str | None = None, at: d
 
 
 def hold(db: Session, client_id, seconds: int, at: datetime) -> None:
-    """Яндекс ответил 429: до этого времени к нему по клиенту не обращаемся."""
+    """Яндекс ответил 429: до этого времени к нему по клиенту не обращаемся. Более поздний прежний срок остается:
+    кнопка кабинета идет к Яндексу и во время паузы, ее короткий срок не должен паузу сокращать."""
+    until = at + timedelta(seconds=max(1, seconds))
     db.execute(update(WmSync).where(WmSync.client_id == client_id)
-               .values(retry_after_at=at + timedelta(seconds=max(1, seconds)), updated_at=now()))
+               .values(retry_after_at=func.greatest(WmSync.retry_after_at, until), updated_at=now()))
     db.commit()

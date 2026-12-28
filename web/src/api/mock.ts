@@ -30,6 +30,7 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi } from "./mockOldPosts";
+import { demoAiProbeApi } from "./mockAiProbe";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoPostResults } from "./mockPostResults";
@@ -363,6 +364,7 @@ function setupView(site: Site | null, yandex: boolean, link = false): SiteSetup 
       counter_code: site.metrika_counter_id ? `<script>/* счетчик ${site.metrika_counter_id} */</script>` : null,
       verification_code: "a1b2c3d4e5f60718",
       verification_tag: '<meta name="yandex-verification" content="a1b2c3d4e5f60718" />',
+      google_tag: null,
     },
     checked_at: on ? "2026-12-08T12:00:00Z" : null,
     next_at: null,
@@ -5412,6 +5414,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       state.signup.allowlist = state.signup.allowlist.filter((x) => x.id !== id);
       save();
     },
+    ...demoAiProbeApi(needFresh, () => delay(200)),
     async getThreadsApp() {
       needAdmin();
       await delay(150);

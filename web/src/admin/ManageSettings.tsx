@@ -25,6 +25,7 @@ export default function ManageSettings() {
       )} />
       <LinkCard title="Система" items={only(
         hasSection(me, "ai_keys") && { to: "/admin/ai-keys", label: "Ключи и боты", note: "Нейросети, Telegram, ВКонтакте" },
+        boss && { to: "/admin/ai-probe", label: "Замер нейросетей", note: "Что спрашивать, сколько это стоит, включить и остановить" },
         hasSection(me, "audit") && { to: "/admin/audit", label: "Журнал действий", note: "Кто и что менял, входы" },
         boss && { to: "/admin/telegram-bot#bank", label: "Банк", note: "Какой счет смотреть и куда писать о поступлениях" },
         boss && { to: "/admin/team#registration", label: "Регистрация", note: "Кто может завести аккаунт сам, разрешенные логины" },

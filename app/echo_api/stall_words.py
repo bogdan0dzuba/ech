@@ -31,7 +31,7 @@ _BY_CODE = {
     ("strategy", "review_limit"): "Проверить тариф и объем статей",
     ("strategy", "review_review_left"): "Решить по темам «нужна проверка»",
     ("publish_channel", "publish_unknown"): "Проверить подключение публикации",
-    ("publish_channel", "publish_error"): "Обновить доступ к сайту для публикации",
+    ("publish_channel", "publish_error"): "Обновить доступ в «Подключении блога»",
     ("publish_channel", "publish_error.place_conflict"): "Уточнить, где выходят статьи",
     ("publish_channel", "publish_error.engine_unknown"): "Уточнить, на чем сделан сайт",
     ("publish_channel", "publish_error.engine_changed"): "Уточнить, на чем сделан сайт",
@@ -46,6 +46,7 @@ _BY_CODE = {
     ("published", "baseline_unsealed"): "Зафиксировать исходный срез сайта",
     ("published", "restore_hold"): "Сверить публикации после восстановления базы",
     ("published", "work_access"): "Вернуть допуск к работе",
+    ("published", "tariff_hold"): "Проверить тариф: он держит готовую статью",
     ("published", "auto_publish_blocked"): "Разобраться, почему выпуск не разрешен",
     ("published", "approved_no_publication"): "Проверить, почему статья не встала в очередь",
     ("published", "nothing_approved"): "Подготовить статью к согласованию",
@@ -65,7 +66,7 @@ _BY_WHO = {
     ("yandex", "client"): "Подключить Яндекс",
     ("strategy", "client"): "Собрать стратегию в кабинете",
     ("plan", "client"): "Согласовать план месяца",
-    ("publish_channel", "client"): "Дать доступ к сайту для публикации",
+    ("publish_channel", "client"): "Пройти «Подключение блога»",
 }
 _BY_STEP = {
     "service": "Решить, продолжаем ли работу",

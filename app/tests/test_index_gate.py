@@ -86,14 +86,96 @@ def gate(db, cid):
     return db.get(IndexGate, cid)
 
 
-# ---- выключено по умолчанию ----------------------------------------------------------------------------------------
+# ---- включена у всех с работающим Яндексом (Issue #1569, п. 2) ------------------------------------------------------
 
-def test_disabled_by_default_nothing_is_evaluated_or_sent(db, cid):
+def test_nightly_run_turns_the_gate_on_and_alerts(db, cid):
     many(db, cid, 20, 0)
     sent = Sent()
-    assert run(sent) == Counter()
-    assert sent.texts == [] and gate(db, cid) is None
-    assert ig.view(db, cid)["enabled"] is False and ig.view(db, cid)["state"] is None
+    assert run(sent) == Counter(closed=1, alert_sent=1)
+    assert len(sent.texts) == 1 and gate(db, cid).enabled is True and gate(db, cid).updated_by is None
+    assert run(sent) == Counter(closed=1) and len(sent.texts) == 1  # завтра то же состояние: молчим
+
+
+def test_gate_switched_off_by_a_person_stays_off(admin, db, cid):
+    many(db, cid, 20, 0)
+    assert admin.put(url(cid), json={"enabled": False}, headers=H).status_code == 200
+    sent = Sent()
+    assert run(sent) == Counter() and sent.texts == [] and gate(db, cid).enabled is False
+
+
+def test_gate_is_not_created_without_working_yandex(db, cid):
+    many(db, cid, 20, 0)
+    db.execute(text("UPDATE connection SET status = 'needs_action' WHERE client_id = :c AND provider = 'yandex'"),
+               {"c": cid})
+    db.commit()
+    assert run() == Counter() and gate(db, cid) is None
+
+
+@pytest.mark.parametrize("column", ["test", "archived_at"])
+def test_test_and_archived_projects_are_silent(db, cid, column):
+    """Включенная вручную калитка и поставленное оповещение тоже: чат команды не место для тестов."""
+    many(db, cid, 20, 0)
+    db.execute(text("UPDATE client SET %s = %s WHERE id = :c" % (column, "true" if column == "test" else "now()")),
+               {"c": cid})
+    db.commit()
+    sent = Sent()
+    assert run(sent) == Counter() and gate(db, cid) is None
+    enable(db, cid)
+    assert gate(db, cid).alert_pending is True
+    assert run(sent) == Counter() and sent.texts == []
+
+
+def test_hidden_project_is_silent(db, cid, monkeypatch):
+    many(db, cid, 20, 0)
+    monkeypatch.setattr(ig.hidden_projects, "ids", lambda _db: {cid})
+    sent = Sent()
+    assert run(sent) == Counter() and sent.texts == []
+
+
+def test_unissued_project_is_silent(db, cid, monkeypatch):
+    """Проект готовят и еще не выдали клиенту."""
+    many(db, cid, 20, 0)
+    monkeypatch.setattr(ig.domain_moves, "unissued_ids", lambda _db: {cid: "pending"})
+    sent = Sent()
+    assert run(sent) == Counter() and sent.texts == []
+
+
+def test_google_alone_does_not_turn_the_gate_on(db, cid):
+    many(db, cid, 20, 0)
+    db.execute(text("DELETE FROM connection WHERE client_id = :c AND provider = 'google'"), {"c": cid})
+    db.execute(text("UPDATE connection SET provider = 'google' WHERE client_id = :c AND provider = 'yandex'"),
+               {"c": cid})
+    db.commit()
+    assert run() == Counter() and gate(db, cid) is None
+
+
+def test_person_switches_off_during_the_run(db, cid, monkeypatch):
+    """Человек выключил калитку, пока проход собирал список: его выбор остается, сбоя нет."""
+    many(db, cid, 20, 0)
+
+    def meanwhile(_db):
+        with session_factory()() as other:
+            ig.configure(other, cid, enabled=False, min_share=None, min_pages=None, user_id=None)
+            other.commit()
+        return set()
+
+    monkeypatch.setattr(ig, "silent_ids", meanwhile)
+    sent = Sent()
+    assert run(sent) == Counter() and sent.texts == [] and gate(db, cid).enabled is False
+
+
+def test_alert_is_a_table_with_the_site_and_own_link(db, cid, monkeypatch):
+    monkeypatch.setattr(ig.search_problems, "search_link", lambda c: "https://app.test/admin/clients/%s/search" % c)
+    many(db, cid, 20, 5)
+    sent = Sent()
+    run(sent)
+    said = sent.texts[0]
+    link = "https://app.test/admin/clients/%s/search" % cid
+    assert said.startswith("Яндекс не берет новые статьи в поиск\n\nexample.ru\n")
+    assert "- В поиске: 5 из 20 последних статей старше 14 дней (25%)." in said and link in said
+    assert "<h4>example.ru</h4><table" in said.rich
+    assert '<a href="%s">Открыть example.ru в кабинете</a>' % link in said.rich
+    assert db.get(Client, cid).slug not in said and "st-1" not in said  # ни кода проекта, ни адресов статей
 
 
 # ---- расчет ------------------------------------------------------------------------------------------------------
@@ -106,10 +188,8 @@ def test_closes_below_share_alerts_team_and_does_not_pause(db, cid):
     sent = Sent()
     counts = run(sent)
     assert counts["closed"] == 1 and counts["alert_sent"] == 1
-    slug = db.get(Client, cid).slug
-    assert len(sent.texts) == 1 and slug in sent.texts[0] and "11 из 20" in sent.texts[0]
-    assert "порог 60%" in sent.texts[0] and "Выпуск клиента идет" in sent.texts[0]
-    assert "example.ru" not in sent.texts[0]  # адресов статей и сайта в Telegram нет
+    assert len(sent.texts) == 1 and "11 из 20" in sent.texts[0]
+    assert "Порог: 60%, тревога ниже" in sent.texts[0] and "Выпуск идет" in sent.texts[0]
     g = gate(db, cid)
     assert g.alert_pending is False and g.alert_sent_at is not None
     assert db.get(Client, cid).publishing_paused_at is None  # автоматической паузы нет (решение 35)
@@ -175,7 +255,7 @@ def test_closed_survives_lost_data_and_reopens_with_alert(db, cid):
     run(sent)
     g = gate(db, cid)
     assert (g.state, g.closed_since, g.alert_pending) == ("open", None, False)
-    assert len(sent.texts) == 1 and "открыта" in sent.texts[0] and "20 из 20" in sent.texts[0]
+    assert len(sent.texts) == 1 and "снова берет" in sent.texts[0] and "20 из 20" in sent.texts[0]
 
 
 def test_closed_then_open_before_delivery_sends_nothing(db, cid):
@@ -220,7 +300,7 @@ def test_paused_client_alert_says_so(db, cid):
     enable(db, cid)
     sent = Sent()
     run(sent)
-    assert "уже на паузе" in sent.texts[0]
+    assert "Выпуск уже на паузе" in sent.texts[0]
 
 
 def test_custom_thresholds(db, cid):
@@ -360,7 +440,7 @@ def test_token_health_step_alerts_team_and_reports_failures(db, cid, monkeypatch
     sent = []
     monkeypatch.setattr(alerts, "send", lambda m: sent.append(m) or True)
     assert token_health._index_gate(session_factory) is False
-    assert len(sent) == 1 and "закрыта" in sent[0]
+    assert len(sent) == 1 and "не берет" in sent[0]
     monkeypatch.setattr(ig, "run", lambda *a, **k: Counter(client_failed=1))
     assert token_health._index_gate(session_factory) is True  # сбой виден в коде возврата службы
     monkeypatch.setattr(ig, "run", lambda *a, **k: 1 / 0)
@@ -406,7 +486,7 @@ def test_retry_after_data_loss_reports_numbers_of_the_close(db, cid):
     g = gate(db, cid)
     assert g.state == "insufficient" and g.sample == 0
     assert len(sent.texts) == 1 and "5 из 20" in sent.texts[0] and "0 из 0" not in sent.texts[0]
-    assert g.alert_at.astimezone(UTC).strftime("расчет %d.%m %H:%M UTC") in sent.texts[0]  # время расчета закрытия
+    assert g.alert_at.astimezone(UTC).strftime("Расчет: %d.%m %H:%M UTC") in sent.texts[0]  # время расчета закрытия
 
 
 def test_no_flapping_alerts_at_the_threshold(db, cid):
@@ -428,4 +508,4 @@ def test_no_flapping_alerts_at_the_threshold(db, cid):
                     "article_result ORDER BY publication_id LIMIT 14) THEN 'in_search' ELSE 'not_in_search' END"))
     db.commit()
     run(sent, at=AT + timedelta(hours=6))
-    assert gate(db, cid).state == "open" and len(sent.texts) == 2 and "порог открытия 70%" in sent.texts[1]
+    assert gate(db, cid).state == "open" and len(sent.texts) == 2 and "70% и выше" in sent.texts[1]

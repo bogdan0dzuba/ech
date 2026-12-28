@@ -109,6 +109,18 @@ def test_check_cut_off_by_the_time_limit_is_silent(pub, db, prober, told, monkey
     assert db.scalar(select(AuditReport.status)) == "failed" and told == []
 
 
+def test_finished_check_does_not_touch_a_neighbour(pub, db, told):  # noqa: F811
+    runner = app.dependency_overrides[audit_service.get_runner]
+    app.dependency_overrides[audit_service.get_runner] = Deferred
+    start(pub, "first.ru")
+    db.execute(update(AuditReport).values(status="running"))
+    db.commit()
+    app.dependency_overrides[audit_service.get_runner] = runner
+    start(pub, "second.ru")
+    assert db.scalar(select(AuditReport.status).where(AuditReport.host == "first.ru")) == "running"
+    assert len(told) == 1 and "second.ru" in told[0]
+
+
 def test_deleted_report_is_silent(db, told, caplog):
     audit_alerts.tell(uuid.uuid4())
     assert told == [] and caplog.records == []

@@ -49,12 +49,15 @@ export const REASON_TEXT: Record<string, string> = {
   crawl_partial: "Проверена часть страниц: сайт ограничил обход или страниц больше предела одной проверки.",
   index_reading: "Дочитываем страницы из карты сайта.",
   index_none: "Список страниц собрать не удалось: на сайте нет доступных страниц или карты сайта.",
-  brief_empty: "Заполните анкету о компании в «Настройках»: из нее берутся факты для статей.",
+  brief_empty: "Заполните сведения «О компании»: из них берутся факты для статей.",
   brief_partial: "В анкете о компании не заполнены обязательные поля.",
   brief_review: "Анкета заполнена, команда Echo AI ее проверяет.",
   brief_pii: "Команда Echo AI проверяет анкету: в ней нашлись личные данные, их не передают авторам статей.",
   deletion_pending: "Работа остановлена: по проекту подана заявка на удаление данных.",
-  company_draft_pending: "Готовим черновик информации о компании по сайту.",
+  company_draft_pending: "Собираем сведения о компании с сайта, обычно это несколько минут.",
+  company_draft_ready: "Собрали сведения о компании с сайта: проверьте их и подтвердите.",
+  company_draft_gaps: "Собрали сведения о компании с сайта, но нашли не все: дополните их и подтвердите.",
+  company_draft_unread: "Сайт не открылся, поэтому сведения о компании с него не собраны: заполните их сами.",
   wm_queries_off: "Сбор запросов из Яндекс Вебмастера сейчас выключен.",
   wm_not_connected: "Подключите Яндекс Вебмастер и выберите сайт: по нему видно, что люди ищут.",
   wm_waiting: "Запросы из Яндекс Вебмастера придут с ближайшим сбором данных.",
@@ -109,7 +112,7 @@ export function stageText(s: AnalysisStage): string {
 export function stageLink(s: AnalysisStage): { to: string; label: string } | null {
   if (s.state !== "action") return null;
   if (s.reason === "no_site") return { to: "/connect?step=site", label: "Указать сайт" };
-  if (s.key === "company" || s.key === "competitors") return { to: "/settings", label: "Анкета" };
+  if (s.key === "company" || s.key === "competitors") return { to: "/brief", label: ["company_draft_ready", "company_draft_gaps"].includes(s.reason ?? "") ? "Проверить" : "Анкета" };
   if (s.key === "sources" || s.reason === "wm_not_connected") return { to: "/connect", label: "Подключения" };
   if (s.reason === "strategy_not_built") return { to: "/strategy", label: "Стратегия" };
   return null;

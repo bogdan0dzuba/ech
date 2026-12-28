@@ -167,15 +167,16 @@ export const CLOUDFLARE_HINT = "Домен в Cloudflare? Выключите п�
  * Что делать с этой строкой, простыми словами. Технические названия только в скобках «для специалиста».
  * proxyMaybe: провайдер не определен или это Cloudflare, тогда к «ведет не на наш сервер» и «мешает другая запись»
  * добавляется подсказка про прокси (у известного другого провайдера ее нет).
+ * overdue: запись не появилась за два дня, про «доходят до суток» уже не говорим.
  */
-export function rowHint(state: RowState, rec: GuideRecord, zone: string | null, problems: string[], proxyMaybe = false): string | null {
+export function rowHint(state: RowState, rec: GuideRecord, zone: string | null, problems: string[], proxyMaybe = false, overdue = false): string | null {
   const proxy = proxyMaybe && rec.key !== "txt" ? ` ${CLOUDFLARE_HINT}` : "";
   switch (state) {
     case "missing":
-      if (rec.key === "txt") return "Пока не видна или значение другое. Записи доходят до суток; значение вставляйте целиком.";
+      if (rec.key === "txt") return `Пока не видна или значение другое. ${overdue ? "Значение" : "Записи доходят до суток; значение"} вставляйте целиком.`;
       return zone && rec.short && rec.short !== "@"
-        ? `Пока не видна, записи доходят до суток. Проверьте имя: «${rec.short}», без повтора домена (не ${rec.full}.${zone}).`
-        : "Пока не видна, записи доходят до суток. Проверьте позже.";
+        ? `Пока не видна${overdue ? "" : ", записи доходят до суток"}. Проверьте имя: «${rec.short}», без повтора домена (не ${rec.full}.${zone}).`
+        : overdue ? "Пока не видна." : "Пока не видна, записи доходят до суток. Проверьте позже.";
     case "wrong":
       return (rec.key === "cname" ? "Ведет на другой адрес. Поставьте значение из поля «Значение»." : "Ведет не на наш сервер. Оставьте одно значение из поля «Значение».") + proxy;
     case "conflict":

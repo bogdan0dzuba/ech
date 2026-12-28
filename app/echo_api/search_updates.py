@@ -27,6 +27,9 @@ IMPORTANCE_ORDER = {"major": 0, "minor": 1}
 # темы справочника, которые могут менять показы и клики сайта; отчеты, документация и сбои кабинетов сюда не входят
 RANKING_CATEGORIES = frozenset(("core", "spam", "link_spam", "helpful_content", "reviews", "page_experience",
                                 "search_interface", "ai_search", "incident"))
+# событие видит только часть людей (участники теста, подписчики, включившие функцию сами): общие показы и клики сайта
+# оно не меняет, причиной падения статьи не считается (Issue #1730); коды из taxonomy.json
+LIMITED_STATUS, OPT_IN_SCOPE = "limited", "opt_in"
 
 
 def root() -> pathlib.Path | None:
@@ -93,7 +96,8 @@ def week_events(first: date, last: date, today: date, base: pathlib.Path | None 
 
 def ranking_updates(system: str, first: date, last: date, today: date, base: pathlib.Path | None = None):
     """Обновления выдачи одной системы, пересекающие дни first..last, для правил улучшения статей
-    (article_opportunities.Update); None, если справочника нет. Анонс без запуска не событие. Событие без end_date
+    (article_opportunities.Update); None, если справочника нет. Анонс без запуска не событие, событие с ограниченным
+    охватом (LIMITED_STATUS, OPT_IN_SCOPE) выдачу для всех не меняет и тоже не берется. Событие без end_date
     незакончено, только если его статус «Развертывается», иначе это событие одного дня."""
     from echo_api.article_opportunities import Update
 
@@ -104,7 +108,8 @@ def ranking_updates(system: str, first: date, last: date, today: date, base: pat
     for rec in _records(base):
         start, published = _day(rec.get("event_date")), _day(rec.get("published_at"))
         if (rec.get("platform") != system or rec.get("category") not in RANKING_CATEGORIES
-                or rec.get("editorial_status") != "published" or rec.get("status") == "announced"
+                or rec.get("editorial_status") != "published" or rec.get("status") in ("announced", LIMITED_STATUS)
+                or rec.get("scope") == OPT_IN_SCOPE
                 or start is None or published is None or published > today or not isinstance(rec.get("id"), str)):
             continue
         end = _day(rec.get("end_date"))

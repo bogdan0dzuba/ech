@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import updates from "../generated/search-updates.json";
 import type { PublishedResultItem, ResultWindow } from "../api/types";
 import { fmtDate } from "../ui/kit";
+// @ts-expect-error скрипт сборки на JavaScript, без описания типов
+import { forEveryone } from "../../scripts/gen-search-updates.mjs";
 import { googleHadImpressions, updatesDuring, windowText } from "./results";
 
 const w = (status: ResultWindow["status"], extra: Partial<ResultWindow> = {}): ResultWindow => ({
@@ -65,5 +67,15 @@ describe("предел списка обновлений", () => {
     expect(found.shown).toHaveLength(4);
     expect(found.shown.every((u) => u.importance === "major")).toBe(true);
     expect(found.more).toBe(3);
+  });
+});
+
+describe("список обновлений поиска для кабинета", () => {
+  it("не берет анонсы и события только для части людей", () => {
+    expect(forEveryone({ status: "announced", scope: "global" })).toBe(false);
+    expect(forEveryone({ status: "limited", scope: "Участники Лаборатории Поиска" })).toBe(false);
+    expect(forEveryone({ status: "published", scope: "opt_in" })).toBe(false);
+    expect(forEveryone({ status: "published", scope: "unspecified" })).toBe(true);
+    expect(forEveryone({ status: "completed", scope: "global" })).toBe(true);
   });
 });

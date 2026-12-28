@@ -479,15 +479,26 @@ def test_ranking_updates_take_launched_search_events_only(tmp_path):
     rec("running", status="rolling_out")
     rec("note", status="published")
     rec("announced", status="announced")
+    rec("lab", category="ai_search", status="limited", scope="Участники Лаборатории Поиска")
+    rec("own_filter", category="search_interface", status="published", scope="opt_in")
+    rec("interface", category="search_interface", status="published", scope="Поиск товаров")
     rec("reports", category="analytics")
     rec("draft", editorial_status="draft")
     rec("later", published_at="2027-01-10")
     rec("other", platform="yandex")
     got = {u.id: u.end_date for u in search_updates.ranking_updates("google", *AFTER, TODAY, base.parent)}
-    assert got == {"done": date(2026, 12, 12), "running": None, "note": date(2026, 12, 10)}
+    assert got == {"done": date(2026, 12, 12), "running": None, "note": date(2026, 12, 10),
+                   "interface": date(2026, 12, 10)}
     # событие одного дня раньше окна не попадает, незаконченное попадает
     got = search_updates.ranking_updates("google", date(2026, 12, 11), END, TODAY, base.parent)
     assert {u.id for u in got} == {"done", "running"}
+
+
+def test_limited_reach_codes_exist_in_the_directory_taxonomy():
+    """Код охвата или статус переименовали в справочнике, а здесь нет: правило молча перестало бы работать."""
+    taxonomy = json.loads((search_updates.SOURCE.parent / "taxonomy.json").read_text(encoding="utf-8"))
+    assert search_updates.LIMITED_STATUS in {s["id"] for s in taxonomy["statuses"]}
+    assert search_updates.OPT_IN_SCOPE in {s["id"] for s in taxonomy["scopes"]}
 
 
 # ---- обратная связь в выбор тем ---------------------------------------------------------------------------------

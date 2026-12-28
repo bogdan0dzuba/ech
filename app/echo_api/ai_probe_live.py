@@ -230,15 +230,16 @@ class _Chat(_Live):
                       cost_kop=self._cost(usage.get("cost"), tokens_in, tokens_out))
 
     def _cost(self, reported, tokens_in: int | None, tokens_out: int | None) -> int | None:
-        """Сумма из ответа (рубли), но не меньше расчета по токенам. Суммы нет: большее из расчета и оценки `quote`.
-        Нет и токенов: None, расход по оценке."""
-        if tokens_in is None or tokens_out is None:
-            return None
-        ours = tokens_in * self.in_kop + tokens_out * self.out_kop + self.search_kop
-        if isinstance(reported, bool) or not isinstance(reported, (int, float)) or not math.isfinite(reported) \
-                or reported < 0:
-            return math.ceil(ours) if ours > self.spec.quote_kop else None
-        return math.ceil(max(reported * 100, ours))
+        """Сумма из ответа (рубли), но не меньше расчета по токенам. Известно только одно из двух: берем его, если
+        оно больше оценки `quote`, иначе None, расход по оценке."""
+        known: list[float] = []
+        if tokens_in is not None and tokens_out is not None:
+            known.append(tokens_in * self.in_kop + tokens_out * self.out_kop + self.search_kop)
+        if isinstance(reported, (int, float)) and not isinstance(reported, bool) and math.isfinite(reported) \
+                and reported >= 0:
+            known.append(reported * 100)
+        best = max(known, default=0)
+        return math.ceil(best) if len(known) == 2 or best > self.spec.quote_kop else None
 
 
 def _links(data: dict, message: dict) -> list:

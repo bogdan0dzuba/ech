@@ -858,6 +858,7 @@ def test_runs_wait_for_the_model_list_only_for_the_limit_and_then_close_without_
     closed = due(notes, START + rn.MODEL_WAIT)
     assert closed["model_timeout"] == 2 and closed["model_unavailable"] == 0
     assert len(notes.items) == 2 and "закрыты без запросов" in notes.items[1] and "28.12.2026" in notes.items[1]
+    assert "Следующая попытка с 04.01.2027" in notes.items[1]  # неделя от назначенного дня, а не от закрытия
     db.expire_all()
     assert set(db.scalars(select(AiProbeRun.status))) == {"failed"}
     assert provider.calls == [] and db.scalar(select(AiProbeSpend.run_id)) is None

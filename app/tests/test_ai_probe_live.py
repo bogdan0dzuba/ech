@@ -176,7 +176,8 @@ def test_reported_cost_cannot_be_lower_than_our_count(cost, kop):
     """1500 токенов по 0,0108 коп. и поиск 54,4 коп.: не меньше 71 коп., даже если сервис назвал меньше."""
     data = {**CHAT, "usage": {**CHAT["usage"], "cost": cost}}
     assert asked(live.Perplexity, data)[0].cost_kop == kop
-    assert asked(live.Perplexity, {**data, "usage": {"cost": cost}})[0].cost_kop is None
+    # токенов нет: сумма из ответа считается, только если она больше оценки вопроса (396)
+    assert asked(live.Perplexity, {**data, "usage": {"cost": cost}})[0].cost_kop == (5000 if cost == 50 else None)
 
 
 def test_cost_without_the_sum_is_not_lower_than_our_count():

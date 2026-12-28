@@ -224,6 +224,17 @@ def site_alerts_silent(monkeypatch):
     monkeypatch.setattr(audit_alerts, "alerts", SimpleNamespace(send_async=lambda text: None))
 
 
+@pytest.fixture(autouse=True)
+def no_sweepers(monkeypatch):
+    """Обходы тесты зовут сами. Поток, поднятый запуском службы, жил бы до конца процесса и через минуту писал в базу
+    уже другого теста, поэтому запрет действует и там, где `env` не взят."""
+    from echo_api import blog_sweep
+
+    monkeypatch.setenv("ECHO_SITE_SETUP_SWEEP", "off")  # обход настройки сайтов (Issue #1207)
+    monkeypatch.setenv("ECHO_PAGE_EDIT_SWEEP", "off")  # обходы страниц (правка, улучшение, объединение)
+    monkeypatch.setattr(blog_sweep, "start_sweeper", lambda *a, **k: False)  # Issue #499
+
+
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setenv("OAUTH_STATE_KEY", "k" * 40)
@@ -233,12 +244,9 @@ def env(monkeypatch):
     monkeypatch.setenv("ECHO_SIGNUP", "open")  # по умолчанию в коде регистрация закрыта
     monkeypatch.setenv("TOKEN_ENC_KEY", "A" * 43)  # 32 нулевых байта в base64url: только для тестов
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")  # автозапуск диагностики (Issue #439) включают только его тесты
-    monkeypatch.setenv("ECHO_SITE_SETUP_SWEEP", "off")  # обход настройки сайтов (Issue #1207): тесты зовут его сами
-    monkeypatch.setenv("ECHO_PAGE_EDIT_SWEEP", "off")  # обходы страниц (правка, улучшение, объединение)
-    from echo_api import blog_sweep, repo_reach
+    from echo_api import repo_reach
 
     monkeypatch.setattr(repo_reach, "check_later", lambda client_id: None)  # Issue #1584: фон зовут только его тесты
-    monkeypatch.setattr(blog_sweep, "start_sweeper", lambda *a, **k: False)  # Issue #499: тесты зовут sweep_once сами
     monkeypatch.setenv("ECHO_FIRST_COLLECT", "off")  # первый сбор после подключения включают только его тесты
     monkeypatch.setenv("ECHO_WM_QUERIES", "0")  # запросы Вебмастера (в коде on, решение 958): только их тесты
     monkeypatch.setenv("ECHO_WM_DETAILS", "off")  # подробности Вебмастера (в коде on, Issue #973): только их тесты

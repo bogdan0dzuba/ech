@@ -55,6 +55,7 @@ from echo_api import (  # noqa: F401  (proposals и service_activation: моде
     proposals,
     sales,
     service_activation,
+    team_project,
 )
 from echo_api.database import Base
 from echo_api.deletion_revoke import Gateways, live_access, needs_retry, revoke_all
@@ -79,6 +80,7 @@ from echo_api.models import (
     DeletionRequest,
     Membership,
     PlatformAuditLog,
+    PlatformSetting,
     SupportSession,
 )
 from echo_api.publishing import restore_guard
@@ -339,6 +341,9 @@ def subjects(db: Session, client: Client, ppl: People) -> dict:
                         .order_by(Consent.accepted_at, Consent.id))]})
     contact = access.identity_lenient(client.contact_email)
     return {"client_ref": str(client.id), "people": out, "contact_sha256": _sha(contact) if contact else None,
+            # телефон не хешируем: его хеш подбирается перебором номеров, поэтому только то, что он был
+            "contact_fields": [what for what, value in (("имя", client.contact_name), ("почта", client.contact_email),
+                                                        ("телефон", client.contact_phone)) if value],
             "note": "SHA-256 ключа строчными буквами: «email:адрес», а для входа и ящика Яндекса «ya:логин», где логин "
                     "без части после «+» и с дефисами вместо точек"}
 
@@ -366,8 +371,9 @@ def act_text(act: dict) -> str:
         lines.append("- %s: %s; согласия: %s" % (
             person["user_id"], ", ".join(person["identity_sha256"]) or "адреса не было",
             ", ".join("%s %s от %s" % (c["kind"], c["version"], c["at"]) for c in person["consents"]) or "нет"))
-    if act["subject"]["contact_sha256"]:
-        lines.append("- контакт клиента: %s" % act["subject"]["contact_sha256"])
+    if act["subject"]["contact_fields"]:
+        lines.append("- контакт клиента (%s): %s" % (", ".join(act["subject"]["contact_fields"]),
+                                                     act["subject"]["contact_sha256"] or "почты не было"))
     lines += ["", "Уничтоженные и обезличенные данные (категории без значений, число записей):"]
     for item in act["categories"]:
         lines.append("- [%s] %s: %s, записей %d" % (item["group"], item["what"], item["action"], item["rows"]))
@@ -520,6 +526,9 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
              "object_id = CASE WHEN action = 'weekly_report.rebuild' THEN :cid ELSE object_id END WHERE "
              + _AUDIT_MATCH), {"cid": str(cid), "slugs": slugs}).rowcount
     done.update(finance_db.erase_client_text(db, cid))
+    # общий проект команды хранится номером в настройке без внешнего ключа (решение 1240)
+    db.execute(delete(PlatformSetting).where(PlatformSetting.key == team_project.SETTING,
+                                             PlatformSetting.value == str(cid)))
     done["deletion_request"] = db.execute(update(DeletionRequest).where(
         (DeletionRequest.client_id == cid) | (DeletionRequest.client_ref == client_ref)).values(note=None)).rowcount
     restore_guard.forget_client(db, slugs)
@@ -567,15 +576,14 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
            "revoked_at": _iso(req.revoked_at), "revoke": req.revoke_state,
            "journal": events + [{"source": "platform_audit_log", "action": "deletion.executed", "at": _iso(at),
                                  "role": "system"}]}
-    sealed = []
     try:
         sealed = seal_act(act, recipient, acts_dir)
-        db.commit()
     except Exception:
         db.rollback()
-        for tmp, _ in sealed:
-            tmp.unlink(missing_ok=True)
         raise
+    # Ошибка здесь не значит, что удаления не было: связь могла пропасть уже после фиксации в базе. Поэтому акт
+    # во временных файлах остается; было ли удаление, показывает verify
+    db.commit()
     files = []
     for tmp, final in sealed:
         os.replace(tmp, final)
@@ -632,6 +640,16 @@ def _print(kind: str, data: dict) -> None:
     print("%s: %s" % (kind, json.dumps(data, ensure_ascii=False, sort_keys=True)))
 
 
+# ошибка базы не говорит, успела ли фиксация: apply и revoke не обещают, что изменений нет
+AFTER_DB_ERROR = {
+    "dry-run": "в базе ничего не изменено",
+    "verify": "в базе ничего не изменено",
+    "revoke": "часть доступов могла быть отозвана: повторите revoke",
+    "apply": "исход неизвестен: проверьте командой verify; если удаление было, акт лежит в каталоге актов, "
+             "возможно под временным именем .tmp-*",
+}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m echo_api.client_delete")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -665,7 +683,8 @@ def main(argv=None) -> int:
         return 2
     except SQLAlchemyError as e:  # текст ошибки базы содержит параметры запроса, а в них почты людей
         code = getattr(getattr(e, "orig", None), "sqlstate", None)
-        print("client_delete: ошибка базы %s %s, изменения не сохранены" % (type(e).__name__, code), file=sys.stderr)
+        print("client_delete: ошибка базы %s %s, %s" % (type(e).__name__, code, AFTER_DB_ERROR[args.cmd]),
+              file=sys.stderr)
         return 3
     finally:
         db.close()

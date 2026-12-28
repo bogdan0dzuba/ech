@@ -19,6 +19,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from echo_api import client_delete as cd
+from echo_api import team_project
 from echo_api.database import Base, session_factory
 from echo_api.deletion_revoke import Gateways
 from echo_api.deletion_rules import (
@@ -82,6 +83,8 @@ def copy(env, tmp_path, monkeypatch):
                 {"actor_role": "admin", "action": "payment.create", "object_id": "1", "detail": {"client_id": cid}},
                 {"actor_role": "system", "action": "weekly_report.rebuild", "object_id": slug,
                  "detail": {"reason": "просил " + mark}}])
+        conn.execute(Base.metadata.tables["platform_setting"].insert(),
+                     {"key": team_project.SETTING, "value": str(fr.client_id(GONE))})
         req = Base.metadata.tables["deletion_request"]
         conn.execute(update(req).values(created_at=at - timedelta(days=10), decided_at=at - timedelta(days=8)))
         s.commit()

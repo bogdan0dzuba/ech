@@ -52,6 +52,7 @@ from echo_api.models import (
     Membership,
     NotifyChat,
     PlatformAuditLog,
+    PlatformSetting,
     Site,
     SupportSession,
     UserSession,
@@ -368,7 +369,7 @@ def test_act_is_only_ciphertext_and_has_no_personal_values(db, world):
 def test_act_names_people_by_hash_and_keeps_consent_facts(db, world):
     """Приказ № 179, п. 3 (Issue #627, В5 и В6): человека в акте находят по хешу названного им адреса."""
     contact = db.get(Client, world["a"])
-    contact.contact_email = "buh@example.com"
+    contact.contact_name, contact.contact_email, contact.contact_phone = "Анна", "buh@example.com", "+79990001122"
     db.commit()
     run_apply(db, world)
     [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".json.age")]
@@ -378,6 +379,8 @@ def test_act_names_people_by_hash_and_keeps_consent_facts(db, world):
     assert person["identity_sha256"] == [hashlib.sha256(b"email:ivan@example.com").hexdigest()]
     assert [(c["kind"], c["version"]) for c in person["consents"]] == [("pd", "1")]
     assert act["subject"]["contact_sha256"] == hashlib.sha256(b"email:buh@example.com").hexdigest()
+    assert act["subject"]["contact_fields"] == ["имя", "почта", "телефон"]
+    assert "Анна" not in json.dumps(act, ensure_ascii=False) and "9990001122" not in json.dumps(act)
     assert "ОГРНИП" in act["operator"] and act["system"] and all(k["why"] for k in act["kept"])
     assert {k["table"]: k["rows"] for k in act["kept"]}["finance.client_payment"] == 1
 
@@ -400,7 +403,7 @@ def test_paper_act_says_what_was_erased_and_what_is_kept(db, world):
     owner = hashlib.sha256(b"email:ivan@example.com").hexdigest()
     assert has(str(world["owner"]), owner, "согласия: pd 1 от 20")
     assert has(nameless_id, "адреса не было; согласия: нет")
-    assert has("- контакт клиента: " + hashlib.sha256(b"email:buh@example.com").hexdigest())
+    assert has("- контакт клиента (почта): " + hashlib.sha256(b"email:buh@example.com").hexdigest())
     assert has("сайты клиента: удалено, записей 1") and has("журнал выгрузок брифа", "обезличено, записей 2")
     assert has("оплаты клиента: запись сохранена, свободный текст стерт, записей 1")
     kept = lines[lines.index("Что сохраняется и почему:"):]
@@ -438,6 +441,91 @@ def test_database_error_is_printed_without_values(db, world, monkeypatch, capsys
     assert cd.main(["dry-run", world["ref"]]) == 3
     out = capsys.readouterr()
     assert "OperationalError" in out.err and "ivan" not in out.out + out.err
+
+
+def test_contact_without_email_is_named_in_the_act(db, world):
+    db.get(Client, world["a"]).contact_phone = "+79990001122"
+    db.commit()
+    run_apply(db, world)
+    [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".txt.age")]
+    shown = decrypt(world, path).decode("utf-8")
+    assert "контакт клиента (телефон): почты не было" in shown and "9990001122" not in shown
+
+
+def lost(*a, **kw):
+    from sqlalchemy.exc import OperationalError
+    raise OperationalError("SELECT 1", {"email": "ivan@example.com"}, Exception("server closed the connection"))
+
+
+def ready(db, world):
+    """Окно заявки открыто по настоящим часам: команда берет время сама."""
+    now = datetime.now(UTC)
+    req = db.get(DeletionRequest, world["req"])
+    req.created_at, req.decided_at = now - timedelta(days=10), now - timedelta(days=8)
+    db.commit()
+    cd.revoke(db, world["ref"], gw=gw())
+    cd.dry_run(db, world["ref"])
+    return ["apply", world["ref"], "--backup-at", now.isoformat()]
+
+
+def test_connection_lost_after_commit_is_not_reported_as_no_change(db, world, monkeypatch, capsys):
+    """Связь пропала уже после фиксации: данных нет, и команда не говорит, что изменения не сохранены."""
+    args = ready(db, world)
+    monkeypatch.setattr(cd, "residual", lost)
+    assert cd.main(args) == 3
+    err = capsys.readouterr().err
+    assert "исход неизвестен: проверьте командой verify" in err and "не сохранены" not in err and "ivan" not in err
+    db.expire_all()
+    assert db.get(Client, world["a"]).status == "deleted"
+    assert len([f for f in world["acts"].iterdir() if f.suffix == ".age"]) == 2
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_act_survives_connection_lost_on_commit(db, world, monkeypatch, capsys, saved):
+    """Ответ на фиксацию не пришел: база могла ее принять, поэтому единственный акт не стирается."""
+    from sqlalchemy.orm import Session
+
+    args, real = ready(db, world), Session.commit
+
+    def commit(self):
+        if saved:
+            real(self)
+        lost()
+
+    db.commit()
+    monkeypatch.setattr(Session, "commit", commit)
+    assert cd.main(args) == 3
+    assert "исход неизвестен" in capsys.readouterr().err
+    db.expire_all()
+    assert (db.get(Client, world["a"]).status == "deleted") is saved
+    files = sorted(world["acts"].iterdir())
+    assert len(files) == 2 and all(f.name.startswith(".tmp-") for f in files)
+    assert any(json.loads(decrypt(world, f))["client_ref"] == world["ref"] for f in files
+               if decrypt(world, f).startswith(b"{"))
+
+
+def test_connection_lost_in_the_middle_of_revoke(db, world, monkeypatch, capsys):
+    """Отзыв сохраняется по видам доступа: ошибка на последнем не отменяет прежние."""
+    from echo_api import deletion_revoke as dr
+    real = dr.revoke_all
+    monkeypatch.setattr(cd, "revoke_all", lambda d, r, g, at=None: real(d, r, gw(), at=at))
+    monkeypatch.setattr(dr, "_threads", lost)
+    db.commit()
+    assert cd.main(["revoke", world["ref"]]) == 3
+    err = capsys.readouterr().err
+    assert "часть доступов могла быть отозвана: повторите revoke" in err and "ivan" not in err
+    db.expire_all()
+    req = db.get(DeletionRequest, world["req"])
+    assert set(req.revoke_state) >= {"yandex", "telegram"} and req.revoked_at is None
+
+
+@pytest.mark.parametrize("whose", ["a", "b"])
+def test_team_project_setting_goes_only_with_its_client(db, world, whose):
+    """Общий проект команды хранится номером без внешнего ключа (решение 1240)."""
+    db.add(PlatformSetting(key="team_project_id", value=str(world[whose])))
+    db.commit()
+    run_apply(db, world)
+    assert n(db, PlatformSetting, key="team_project_id") == (1 if whose == "b" else 0)
 
 
 def test_kept_payments_lose_free_text(db, world):

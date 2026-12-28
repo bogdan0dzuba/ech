@@ -55,7 +55,9 @@ WORKFLOWS = [
     ("sysupdate.yml", "Системные обновления"),
 ]
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
-MARK = re.compile(r"^\s*Карта:\s*(B\d{1,2}\.\d{1,2}(?:\s*,\s*B\d{1,2}\.\d{1,2})*)\s*$", re.M)
+# Только пробелы внутри строки: `^\s*` с re.M квадратичен на длинном теле из переводов строк (Issue #349).
+# Отступ не больше 3 пробелов: строка с отступом 4 и больше это блок кода.
+MARK = re.compile(r"^ {0,3}Карта:[ \t]*(B\d{1,2}\.\d{1,2}(?:[ \t]*,[ \t]*B\d{1,2}\.\d{1,2})*)[ \t\r]*$", re.M)
 ITEM_ID = re.compile(r"^B\d{1,2}\.\d{1,2}$")
 OK_CHECKS = {"success", "skipped", "neutral"}
 
@@ -415,9 +417,10 @@ def compute(data: dict, snap: dict) -> dict:
 def clean(text: str, limit: int = 120) -> str:
     """Текст из GitHub в таблицу: без разметки, упоминаний и буквы, которую проект не пишет."""
     t = str(text).replace("ё", "е").replace("Ё", "Е")
-    t = re.sub(r"[`<>|\[\]\r\n*_]", " ", t).replace("@", "@​")
+    t = re.sub(r"[`<>|\[\]\r\n*\\]", " ", t).replace("@", "@​")
     t = re.sub(r"\s+", " ", t).strip()
-    return t if len(t) <= limit else t[: limit - 1] + "…"
+    t = t if len(t) <= limit else t[: limit - 1] + "…"
+    return t.replace("_", "\\_")  # имена вида GOOGLE_CLIENT_ID остаются читаемыми и без курсива
 
 
 def link_pr(n: int) -> str:
@@ -524,6 +527,9 @@ def render(data: dict, snap: dict, res: dict) -> str:
     if um is None:
         out.append("- нет данных")
     for u in um or []:
+        if "unknown_sha" in u:
+            out.append(f"- дата проверки {clean(u['unknown_sha'][:7])} неизвестна: PR после нее могли не попасть в список")
+            continue
         areas = ", ".join(clean(a, 40) for a in u.get("areas", []))
         out.append(f"- {link_pr(u['number'])}, влит {str(u.get('merged_at', ''))[:10]}: {areas}")
     if um == []:
@@ -740,10 +746,27 @@ def collect(data: dict, gh: GitHub, deployed_sha: str | None, health_url: str) -
     return snap
 
 
+# Части описания PR, которых читатель не видит или видит как код. Повторы ограничены, чтобы разбор
+# чужого длинного текста не становился квадратичным.
+_HIDDEN = (
+    re.compile(r"(?ms)^ {0,3}(?P<f>`{3,}|~{3,}).*?(?:^ {0,3}(?P=f)[`~]*[ \t\r]*$|\Z)"),  # забор из 3 и более знаков
+    re.compile(r"(?<!`)(?P<t>`{1,10})(?!`)(?:(?!\n[ \t\r]*\n)[^`]){0,2000}(?P=t)(?!`)"),  # встроенный код
+    re.compile(r"<!--.*?(?:-->|\Z)", re.S),
+    re.compile(r"<!\[CDATA\[.*?(?:\]\]>|\Z)", re.S),
+    re.compile(r"<\?.*?(?:\?>|\Z)", re.S),
+    re.compile(r"""<[A-Za-z/!](?:"[^"]{0,2000}"|'[^']{0,2000}'|[^<>"']){0,2000}>"""),  # тег с атрибутами
+    re.compile(r"""\]\([^()"'\n]{0,2000}(?:"[^"]{0,2000}"|'[^']{0,2000}')[ \t\r\n]{0,20}\)"""),  # title ссылки
+    re.compile(r"""(?m)^ {0,3}\[[^\]\n]{1,200}\]:[^"'\n]{0,2000}\n?[ \t]{0,20}(?:"[^"]{0,2000}"|'[^']{0,2000}')"""),  # сноска
+)
+
+
 def visible_text(body: str) -> str:
-    """Текст описания без HTML-комментариев и блоков кода: разметка «Карта:» должна быть видна читателю PR."""
-    body = re.sub(r"<!--.*?(-->|$)", "", body, flags=re.S)
-    return re.sub(r"(?ms)^\s*(```|~~~).*?(^\s*\1|\Z)", "", body)
+    """Видимый текст описания без комментариев, кода и атрибутов: «Карта:» должна быть видна читателю PR.
+
+    Сначала вырезается код, затем разметка: незакрытое `<!--` внутри кода не прячет видимый текст."""
+    for pattern in _HIDDEN:
+        body = pattern.sub("", body)
+    return body
 
 
 def _is_doc(path: str) -> bool:
@@ -757,16 +780,17 @@ def unmapped_merges(data: dict, gh: GitHub, prs: dict, marked: dict) -> list[dic
     координатор привязывает PR к пункту (и пункт теряет «проверено» до новой живой проверки)."""
     linked = {n for it in all_items(data) for n in it.get("prs", [])} | {n for v in marked.values() for n in v}
     shas = sorted({(it.get("manual") or {}).get("sha") for it in all_items(data)} - {None, ""})
-    dates = []
-    for sha in shas:
-        try:
-            dates.append(gh.get(f"commits/{sha}")["commit"]["committer"]["date"])
-        except (urllib.error.HTTPError, KeyError, TypeError):
-            continue
     if not shas:
         return []  # проверок в эксплуатации нет: сравнивать не с чем
-    if len(dates) < len(shas):
-        return None  # дата хотя бы одной проверки неизвестна: «нет данных», а не «нет»
+    dates, unknown = [], []
+    for sha in shas:
+        date = commit_date(gh, sha)
+        if date:
+            dates.append(date)
+        else:
+            unknown.append(sha)
+    if not dates:
+        return None  # ни одной даты: «нет данных», а не «нет»
     since = min(dates)
     out = []
     for n, p in prs.items():
@@ -782,7 +806,28 @@ def unmapped_merges(data: dict, gh: GitHub, prs: dict, marked: dict) -> list[dic
         if code:
             areas = sorted({c.split("/")[0] + ("/" if "/" in c else "") for c in code})
             out.append({"number": int(n), "merged_at": p["merged_at"], "areas": areas})
-    return sorted(out, key=lambda x: x["number"])
+    out.sort(key=lambda x: x["number"])
+    # неизвестная дата не скрывает найденное по остальным, но и не выдается за «нет»
+    return out + [{"unknown_sha": sha} for sha in unknown]
+
+
+def git_commit_time(sha: str) -> int | None:
+    try:
+        r = subprocess.run(["git", "show", "-s", "--format=%ct", f"{sha}^{{commit}}"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().isdigit() else None
+
+
+def commit_date(gh: GitHub, sha: str) -> str | None:
+    """Дата коммита в UTC в том же виде, что merged_at: сначала из локальной истории, затем из API."""
+    ts = git_commit_time(sha)
+    if ts is not None:
+        return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        return gh.get(f"commits/{sha}")["commit"]["committer"]["date"]
+    except (urllib.error.HTTPError, KeyError, TypeError):
+        return None
 
 
 SYSUPDATE_APPLY_STEP = "Применить или проверить на сервере"

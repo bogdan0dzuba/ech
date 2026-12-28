@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TODAY = date(2027, 1, 12)
 NAME = "research/2027-01.json"
 TITLE = "Сколько стоит ремонт котла зимой и почему мастера называют разные цены"
-MATERIAL = {"url": "https://dzen.ru/a/abc", "platform": "dzen", "date": "2026-12-20", "title": TITLE, "approach": "цена",
+MATERIAL = {"url": "https://dzen.ru/a/abc", "platform": "dzen", "date": "2026-12-20", "date_seen": "23 дня назад", "title": TITLE, "approach": "цена",
             "views": "нет данных", "views_seen": None, "gap": "нет разбора счета по строкам"}
 ANGLE = {"question": "Что входит в счет за ремонт котла", "approach": "цена", "gap": "никто не показывает счет по строкам", "from": [1]}
 BODY = {"schema": 1, "date": "2027-01-12", "generator": "Opus 5.6", "materials": [MATERIAL], "angles": [ANGLE]}
@@ -34,7 +34,7 @@ class Base(unittest.TestCase):
     def put(self, body, rel=NAME):
         p = self.dir / rel
         p.parent.mkdir(exist_ok=True)
-        p.write_text(body if isinstance(body, str) else json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        p.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
 
     def codes(self, body, rel=NAME, today=TODAY):
         self.put(body, rel)
@@ -53,10 +53,10 @@ class Check(Base):
         self.assertEqual(self.codes({**BODY, "materials": [], "angles": []}), [])
 
     def test_views_only_with_their_line(self):
-        for views, seen in ((12000, "12 тыс. просмотров"), (12345, "12 345 просмотров · 3 дня назад"), (1200, "1,2K views"),
+        for views, seen in ((12000, "12 тыс. просмотров"), (12345, "12 345 просмотров · 3 дня назад"), (1200, "1,2K views"), (1200, "Просмотры: 1,2 тыс."), (900, "👁 900"),
                             (800, "800 просмотров"), (1500000, "1,5 млн показов")):
             self.assertEqual(self.material(views=views, views_seen=seen), [], seen)
-        for views, seen in ((12000, None), (12000, "много просмотров"), (12000, "12 просмотров"), (True, "1 просмотр"),
+        for views, seen in ((12000, None), (12000, "много просмотров"), (12000, "12 просмотров"), (True, "1 просмотр"), (12, "12 декабря"), (12, "12 декабря, 500 просмотров"), (12000, "12 тыс. подписчиков"),
                             (-5, "5"), (-5, "-5"), ("12 тыс.", "12 тыс."), (None, None), (12000, 12000)):
             self.assertEqual(self.material(views=views, views_seen=seen), ["views_without_source"], (views, seen))
         self.assertEqual(self.material(views_seen="12 тыс."), ["bad_views"])
@@ -70,17 +70,22 @@ class Check(Base):
                            ({"date": "2026-07-15"}, "not_fresh"), ({"approach": "шок"}, "bad_approach"),
                            ({"title": " "}, "empty_text"), ({"title": "я" * 201}, "bad_text"), ({"title": "а\nб"}, "bad_text"),
                            ({"title": "Звоните +7 912 345-67-89"}, "pii"), ({"gap": "нет ответа, что 30% счета это выезд"}, "foreign_number"),
-                           ({"note": 1}, "bad_fields")):
+                           ({"note": 1}, "bad_fields"), ({"date": "2026-06"}, "not_fresh"),
+                           ({"date": "2027-02"}, "not_fresh"), ({"date": "2026-13"}, "not_fresh"), ({"date_seen": None}, "date_without_source"),
+                           ({"title": "плохой \ud800 знак"}, "bad_text")):
             self.assertEqual(self.material(**over), [code], over)
-        self.assertEqual(self.material(date="2026-07-16"), [])
+        for day in ("2026-07-16", "2026-07", "2027-01"):
+            self.assertEqual(self.material(date=day), [], day)
         self.assertEqual(self.material(url="https://t.me/remont/55", platform="telegram"), [])
         twice = {**MATERIAL, "url": MATERIAL["url"] + "/?utm=1"}
         self.assertEqual(self.codes({**BODY, "materials": [MATERIAL, twice]}), ["repeated"])
+        self.assertEqual(self.codes({**BODY, "materials": [MATERIAL, {**twice, "title": "Другой пост"}]}), [])
 
     def test_angle_is_our_words_without_foreign_facts(self):
         for over, code in (({"question": "Почему мастера называют разные цены и сколько стоит ремонт котла зимой"}, "foreign_title"),
                            ({"gap": TITLE}, "foreign_title"), ({"question": "Почему счет вырос на 30 процентов"}, "foreign_number"),
-                           ({"gap": "подробно у t.me/remont"}, "foreign_link"), ({"from": []}, "bad_source"),
+                           ({"gap": "подробно у t.me/remont"}, "foreign_link"), ({"gap": "смотри dzen.ru/a"}, "foreign_link"),
+                           ({"gap": "есть у @remont"}, "foreign_link"), ({"question": "Выезд мастера 2000 рублей"}, "foreign_number"), ({"from": []}, "bad_source"),
                            ({"from": [2]}, "bad_source"), ({"from": [0]}, "bad_source"), ({"from": 5}, "bad_source"), ({"from": [True]}, "bad_source"),
                            ({"approach": None}, "bad_approach"), ({"question": ""}, "empty_text"), ({"url": "x"}, "bad_fields")):
             self.assertEqual(self.angle(**over), [code], over)
@@ -122,9 +127,18 @@ class ForAuthors(Base):
         self.assertEqual(self.topics({}), ([], 1))
         self.assertEqual(self.topics({}, {"reason": MARK}), ([], 0))
         for wrong in (MARK.replace("2027-01", "2026-12"), MARK.replace("(1 материал", "(9 материалов"),
-                      MARK.replace("угол 1", "угол 2"), MARK.replace("угол 1", "угол 0"), "Разбор материалов: нет цен"):
+                      MARK.replace("угол 1", "угол 2"), MARK.replace("угол 1", "угол 0"), "Разбор 2027-01: нет цен"):
             self.assertEqual(self.topics({"reason": wrong})[0], [(1, "reason")], wrong)
+        for plain in ("Разборка старого гаража: спрос есть", "Разбор ошибок заказчиков"):
+            self.assertEqual(self.topics({"reason": plain}), ([], 1), plain)
         self.assertEqual(self.topics({"query": TITLE}, {"asset": TITLE, "reason": MARK}), ([(1, "query"), (2, "asset")], 0))
+
+    def test_popular_query_may_match_a_title(self):
+        self.put(BODY)
+        topic = {"query": TITLE, "asset": "", "reason": ""}
+        self.assertEqual(len(cr.check_topics(self.dir, [topic], TODAY)[0]), 1)
+        self.assertEqual(cr.check_topics(self.dir, [topic], TODAY, asked=lambda q: q == TITLE)[0], [])
+        self.assertEqual(len(cr.check_topics(self.dir, [{**topic, "query": "Котлы", "asset": TITLE}], TODAY, asked=lambda q: True)[0]), 1)
 
     def test_nothing_found_or_old_file_asks_for_nothing(self):
         self.put({**BODY, "materials": [], "angles": []})
@@ -183,13 +197,17 @@ class ForAuthors(Base):
         self.put({"materials": [{"title": 5}]}, "research/2026-11.json")
         client = ca.Client(name="firma", dir=self.dir)
 
-        def doc(rel, title, body):
-            return ca.Doc(self.dir / rel, rel, {"title": title}, body, "")
+        def doc(rel, title, body, **meta):
+            return ca.Doc(self.dir / (rel + ".md"), rel, {"title": title, **meta}, body, "")
         client.articles = [doc("a", "Счет за ремонт котла", "Текст\n\n## Что в счете\n"), doc("b", TITLE, "Текст"),
                            doc("c", "Свой", "Текст\n\n## " + TITLE), doc("old", TITLE, "Текст")]
         client.variants = [doc("p", "", "\n\n**" + TITLE + "**\n\nСовет"), doc("q", "", "**Проверьте счет**\n\n" + TITLE)]
+        key = "Почему мастера называют разные цены"
+        client.articles.append(doc("k", TITLE, "Текст", primary_query=key + " на ремонт котла"))  # заголовок из слов своего запроса
+        client.variants.append(doc("kp", "", TITLE, article="k"))
         out = []
-        ca.check_source_titles(client, {"a", "b", "c", "p", "q"}, out)
+        ca.check_source_titles(client, {"a", "b", "c", "p", "q", "k", "kp"}, out)
+        self.assertIn(TITLE[:80], out[0].message)
         self.assertEqual([(f.file, f.level, f.code) for f in out], [(x, "error", "source-title") for x in ("b", "c", "p")])
 
     def test_articles_check_looks_at_added_files_only(self):

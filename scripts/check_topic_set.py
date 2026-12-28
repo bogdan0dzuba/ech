@@ -207,7 +207,8 @@ def main(argv=None) -> int:
     errors, notes, clean = check(args.set.read_bytes(), brief, read_pages(args.input / "site-pages.tsv"), args.manual,
                                  read_articles(args.input), wk.client_rows(args.input)[1])
     if clean is not None:
-        more = cr.check_topics(args.input, clean["topics"])
+        keys = wk.client_rows(args.input)[1]
+        more = cr.check_topics(args.input, clean["topics"], asked=lambda q: wk.asked(q, keys) is not None)
         errors, notes = errors + more[0], notes + more[1]
     for e in errors:
         print(_line("ошибка", e))

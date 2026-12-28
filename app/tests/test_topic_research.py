@@ -32,12 +32,23 @@ def test_short_title_is_a_search_phrase():
     assert tr.copied(TITLE, []) is False
 
 
-def test_summary_takes_the_newest_set_of_the_month():
+def test_common_query_is_not_a_foreign_title():
+    query = "Как выбрать подрядчика для ремонта квартиры"
+    foreign = [query + " и не ошибиться"]
+    title = query + ": список вопросов"
+    assert tr.copied(title, foreign) is True and tr.copied(title, foreign, query) is False
+    common = "Сколько стоит построить дом из газобетона"
+    assert tr.copied(common, [common]) is False
+    assert tr.copied(TITLE, [TITLE], "ремонт котла") is True  # сверх запроса взят весь чужой заголовок
+
+
+def test_summary_takes_the_newest_set_and_does_not_repeat():
     def topic(query, month, count=12):
         return {"query": query, "reason": f"Разбор {month} ({count} материалов, угол 1): нет цен"}
     sets = [[{"query": "а", "reason": "спрос"}, {"query": "б"}],
             [topic("в", "2027-01", 11), topic("г", "2026-12"), topic("д", "2027-01", 11)],
             [topic("е", "2027-01", 9)]]
-    assert tr.summary(sets, "2027-01") == {"materials": 11, "topics": ["в", "д"]}
-    assert tr.summary(sets, "2026-12") == {"materials": 12, "topics": ["г"]}
-    assert tr.summary(sets, "2027-02") is None and tr.summary([], "2027-01") is None
+    old = [[{"query": "ж"}, topic("г", "2026-12", 5)]]
+    assert tr.summary(sets, old) == {"materials": 11, "topics": ["в", "д"]}
+    assert tr.summary(sets, []) == {"materials": 11, "topics": ["в", "г", "д"]}
+    assert tr.summary(sets[:1], []) is None and tr.summary([], old) is None and tr.summary(old, old) is None

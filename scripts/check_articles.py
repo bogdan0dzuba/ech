@@ -1861,9 +1861,11 @@ def check_source_titles(c: Client, added: set, out: list):
     for doc in docs if foreign else []:
         lines = [x for x in doc.body.splitlines() if x.strip()]
         heads = [doc.meta.get("title", ""), *lines[:1], *(x for x in lines[1:] if x.startswith("#"))]
-        if any(research_module().copied(x, foreign) for x in heads):
-            out.append(Finding("error", doc.rel, "source-title", "заголовок повторяет чужой материал из месячного разбора: "
-                               "взять вопрос, а сказать своими словами (docs/TOPIC-RESEARCH.md)"))
+        article = next((a for a in c.articles if a.path.stem == doc.meta.get("article")), doc)
+        query = article.meta.get("primary_query", "")
+        for line in [x for x in heads if research_module().copied(x, foreign, query)]:
+            out.append(Finding("error", doc.rel, "source-title", f"строка «{line[:80]}» повторяет заголовок чужого материала из "
+                               "месячного разбора: взять вопрос, а сказать своими словами (docs/TOPIC-RESEARCH.md)"))
 
 
 def check_duplicate_slugs(c: Client, targets_a: set, out: list):

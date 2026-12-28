@@ -1,7 +1,7 @@
 """Месячный разбор свежих чужих материалов: отметка темы и проверка на чужой заголовок (Issue #1772).
 
-Сам разбор пишет помощник очереди в `ech-content` (`content/<slug>/research/<ГГГГ-ММ>.json`, docs/TOPIC-RESEARCH.md), на
-сервер файл не доставляется. Тема, взятая из разбора, начинает поле `reason` отметкой `MARK`; по отметкам в наборе тем
+Сам разбор пишет помощник очереди в `ech-content` (`content/<slug>/research/<ГГГГ-ММ>.json`, docs/TOPIC-RESEARCH.md),
+на сервер файл не доставляется. Тема, взятая из разбора, начинает поле `reason` отметкой `MARK`; по отметкам в наборе тем
 месячный отчет говорит клиенту, сколько материалов посмотрели и какие темы добавили.
 
 Модуль загружается и по пути файла (scripts/check_articles.py), поэтому из echo_api ничего не берет. Зависимость:
@@ -13,6 +13,9 @@ import snowballstemmer  # type: ignore[import-untyped]
 
 MARK = re.compile(r"Разбор (20\d\d-(?:0[1-9]|1[0-2])) \((\d{1,2}) материал(?:а|ов)?, угол (\d)\): ")
 MIN_WORDS = 5  # короче это обычный поисковый запрос («как выбрать окна»): совпадение ничего не значит
+MIN_REST = 3  # столько чужих слов сверх нашего запроса: сам запрос в заголовке стоит по правилам и чужим не бывает
+SKIP = frozenset("как для что это эта этот или при чем где когда зачем почему сколько стоит его они если про без"
+                 .split())
 SAME_TITLE, SAME_TEXT = 0.8, 0.6  # доля слов чужого заголовка в нашей строке и нашей строки в нем
 
 _stem = snowballstemmer.stemmer("russian").stemWords
@@ -26,24 +29,32 @@ def mark(reason) -> tuple[str, int, int] | None:
 
 
 def _words(text: str) -> frozenset:
-    return frozenset(_stem(_WORD.findall(text.lower().replace("ё", "е"))))
+    return frozenset(_stem([w for w in _WORD.findall(text.lower().replace("ё", "е")) if w not in SKIP]))
 
 
-def copied(text: str, titles) -> bool:
-    """Строка повторяет один из чужих заголовков: те же слова в любой форме и порядке."""
-    ours = _words(text)
+def copied(text: str, titles, query: str = "") -> bool:
+    """Строка повторяет один из чужих заголовков: те же слова в любой форме и порядке. query: запрос, под который
+    написана строка, его слова не в счет."""
+    asked = _words(query)
+    ours = _words(text) - asked
     for title in titles:
-        theirs = _words(title)
+        full = _words(title)
+        theirs = full - asked
         common = len(ours & theirs)
-        if len(theirs) >= MIN_WORDS and common >= SAME_TITLE * len(theirs) and common >= SAME_TEXT * len(ours):
+        if len(full) < MIN_WORDS or len(theirs) < MIN_REST:
+            continue
+        if common >= SAME_TITLE * len(theirs) and common >= SAME_TEXT * len(ours):
             return True
     return False
 
 
-def summary(sets, month: str) -> dict | None:
-    """Строка отчета за месяц «ГГГГ-ММ» по наборам тем, свежие первыми: {"materials": N, "topics": [запросы]}."""
+def summary(sets, before) -> dict | None:
+    """Строка месячного отчета: {"materials": N, "topics": [запросы]}. sets: темы наборов, загруженных в этом месяце,
+    before: загруженных раньше; и те, и другие свежие первыми. Разбор, о котором уже говорил прошлый отчет (набор
+    собрали заново после смены брифа), второй раз не называется."""
+    said = {m[0] for topics in before for t in topics if (m := mark(t.get("reason")))}
     for topics in sets:
-        found = [(m[1], t["query"]) for t in topics if (m := mark(t.get("reason"))) and m[0] == month]
+        found = [(m, t["query"]) for t in topics if (m := mark(t.get("reason"))) and m[0] not in said]
         if found:
-            return {"materials": found[0][0], "topics": [q for _, q in found]}
+            return {"materials": found[0][0][1], "topics": [q for _, q in found]}
     return None

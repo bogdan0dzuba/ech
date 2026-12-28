@@ -52,6 +52,7 @@ SILENT_UNTIL = wr.WAIT_UNTIL  # столько ждем источник, кот
 WAIT_UNTIL = 10
 RARE = "google_genai"  # показы в ответах ИИ Google: у малых сайтов редки, дольше SILENT_UNTIL отчет не держат
 BACKFILL_MONTHS = 3
+RESEARCH_BACK = timedelta(days=93)  # столько до месяца ищем наборы с тем же разбором: авторам он отдается 62 дня
 RUN_BUILDS = 40
 RUN_DEADLINE = 20  # секунд на запуск из notify run (таймер раз в 5 минут)
 RATE_METRICS = frozenset(wr.MIN_BASE)  # показатели, которые складываются по дням: у них процент по среднему за день
@@ -214,13 +215,15 @@ def _package(ctx: wr.Ctx) -> ServicePackage | None:
 
 
 def _research(ctx: wr.Ctx) -> dict | None:
-    """Чужие свежие материалы, которые посмотрели в этом месяце, и темы из них (docs/TOPIC-RESEARCH.md): по отметкам
-    последнего набора тем с разбором этого месяца. Набор мог прийти уже после конца месяца."""
-    start = datetime.combine(ctx.week, datetime.min.time(), tzinfo=sh.MSK)
-    sets = ctx.db.scalars(select(StrategyTopicSet.topics).where(
-        StrategyTopicSet.client_id == ctx.client_id, StrategyTopicSet.imported_at >= start)
-        .order_by(StrategyTopicSet.imported_at.desc()))
-    return topic_research.summary(sets, ctx.week.strftime("%Y-%m"))
+    """Чужие свежие материалы, которые посмотрели перед набором тем этого месяца, и темы из них
+    (docs/TOPIC-RESEARCH.md)."""
+    start, stop = (datetime.combine(d, datetime.min.time(), tzinfo=sh.MSK)
+                   for d in (ctx.week, ctx.end + timedelta(days=1)))
+    rows = ctx.db.execute(select(StrategyTopicSet.imported_at, StrategyTopicSet.topics).where(
+        StrategyTopicSet.client_id == ctx.client_id, StrategyTopicSet.imported_at < stop,
+        StrategyTopicSet.imported_at >= start - RESEARCH_BACK).order_by(StrategyTopicSet.imported_at.desc())).all()
+    return topic_research.summary([r.topics for r in rows if r.imported_at >= start],
+                                  [r.topics for r in rows if r.imported_at < start])
 
 
 def part_materials(ctx: wr.Ctx) -> dict:

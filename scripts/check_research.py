@@ -5,8 +5,8 @@
     python3 -E -s <ech>/scripts/check_research.py show  --dir <content/slug>
 
 check: код 0, если файл можно слить. Проверяется то, что видно без сети: схема, площадка по адресу, дата не старше
-FRESH_DAYS дней, число просмотров только вместе со строкой выдачи, где оно стоит, углы своими словами: без чисел, адресов
-и чужого заголовка. Верно ли прочитана выдача, скрипт не знает. Замечания: «место: код», текстов в выводе нет.
+FRESH_DAYS дней и строка, где она видна, число просмотров только вместе со строкой выдачи, где оно стоит, углы своими
+словами: без чисел, адресов и чужого заголовка. Верно ли прочитана выдача, скрипт не знает. Замечания: «место: код», текстов в выводе нет.
 show: углы последнего разбора для автора тем и постов. Чужих заголовков и адресов в выводе нет: автору они не нужны.
 Сеть, база и модели не вызываются. Зависимость: snowballstemmer (scripts/requirements-articles.txt).
 """
@@ -14,6 +14,7 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -34,10 +35,14 @@ MIN_MATERIALS, MIN_ANGLES = 10, 5  # меньше допустимо: нашло
 MAX_TEXT = 200
 MAX_BYTES = 64 * 1024
 FILE_KEYS = {"schema", "date", "generator", "materials", "angles"}
-MATERIAL_KEYS = {"url", "platform", "date", "title", "approach", "views", "views_seen", "gap"}
+MATERIAL_KEYS = {"url", "platform", "date", "date_seen", "title", "approach", "views", "views_seen", "gap"}
 ANGLE_KEYS = {"question", "approach", "gap", "from"}
-_YEAR = re.compile(r"\b20\d\d\b")
-_NUMBER = re.compile(r"(\d+(?:[ \u00a0\u202f]\d{3})+|\d+(?:[.,]\d+)?)\s*(тыс|к\b|k\b|млн|m\b)?", re.I)
+MARKED = re.compile(r"Разбор\s*20\d\d")  # автор хотел поставить отметку: дальше она обязана быть верной
+_YEAR = re.compile(r"\b20\d\d(?= год)")
+_LINK = re.compile(r"@|://|\b[\w-]+\.(?:[a-z]{2,}|рф)\b", re.I)
+_NUMBER = r"(\d+(?:[ \u00a0\u202f]\d{3})+|\d+(?:[.,]\d+)?)\s*(тыс|к\b|k\b|млн|m\b)?\.?"
+_VIEWS = r"(?:просмотр|прочтени|показ|view|👁)"
+_SEEN = re.compile(rf"{_NUMBER}\s*{_VIEWS}|{_VIEWS}\w*\W{{0,3}}{_NUMBER}", re.I)
 
 
 def _load(path: Path) -> dict:
@@ -89,6 +94,15 @@ def _day(raw) -> date | None:
         return None
 
 
+def _fresh(raw, day: date) -> bool:
+    """Дата материала, до дня или до месяца («2026-12»: выдача часто пишет «28 дней назад»), не старше FRESH_DAYS."""
+    if isinstance(raw, str) and re.fullmatch(r"20\d\d-\d\d", raw):
+        first = _day(raw + "-01")
+        return first is not None and first <= day and first + timedelta(days=30) >= day - timedelta(days=FRESH_DAYS)
+    seen = _day(raw)
+    return seen is not None and day - timedelta(days=FRESH_DAYS) <= seen <= day
+
+
 def _platform(url) -> str | None:
     try:
         parts = urlsplit(url)
@@ -98,8 +112,9 @@ def _platform(url) -> str | None:
 
 
 def _seen(views: int, line: str) -> bool:
-    """Число просмотров стоит в строке выдачи: «12 тыс. просмотров», «12 345», «1,2K»."""
-    for raw, unit in _NUMBER.findall(line):
+    """Число просмотров стоит в строке выдачи: «12 тыс. просмотров», «12 345 просмотров», «Просмотры: 1,2K»."""
+    for a, a_unit, b, b_unit in _SEEN.findall(line):
+        raw, unit = (a, a_unit) if a else (b, b_unit)
         scale = {"т": 1000, "к": 1000, "k": 1000, "м": 10**6, "m": 10**6}.get(unit[:1].lower(), 1)
         if round(float(re.sub(r"\s", "", raw).replace(",", ".")) * scale) == views:
             return True
@@ -110,7 +125,7 @@ def _text(value) -> str | None:
     """Код ошибки текста или None."""
     if not isinstance(value, str) or not value.strip():
         return "empty_text"
-    if len(value) > MAX_TEXT or any(ord(ch) < 32 for ch in value):
+    if len(value) > MAX_TEXT or any(unicodedata.category(ch) in ("Cc", "Cs") for ch in value):
         return "bad_text"
     return "pii" if pii.kinds(value, names=False) else None
 
@@ -121,7 +136,7 @@ def _own(value, foreign: list) -> str | None:
         return code
     if re.search(r"\d", _YEAR.sub("", value)):
         return "foreign_number"
-    if re.search(r"https?:|www\.|\bt\.me\b", value, re.I):
+    if _LINK.search(value):
         return "foreign_link"
     return "foreign_title" if tr.copied(value, foreign) else None
 
@@ -131,9 +146,10 @@ def _material(m: dict, day: date, foreign: list) -> str | None:
         return "bad_fields"
     if _platform(m["url"]) is None or _platform(m["url"]) != m["platform"]:
         return "bad_platform"
-    seen = _day(m["date"])
-    if seen is None or not day - timedelta(days=FRESH_DAYS) <= seen <= day:
+    if not _fresh(m["date"], day):
         return "not_fresh"
+    if _text(m["date_seen"]):
+        return "date_without_source"
     if m["approach"] not in APPROACHES:
         return "bad_approach"
     if m["views"] == NO_VIEWS:
@@ -173,13 +189,15 @@ def check(cdir: Path, rel: str, today: date | None = None) -> list:
         return [(rel, "bad_count")]  # «не нашли» это оба списка пустые
     foreign = [x["title"] for x in materials if isinstance(x.get("title"), str)]
     bad = [(f"материал {i}", code) for i, x in enumerate(materials, 1) if (code := _material(x, day, foreign))]
-    urls = [str(x.get("url")).split("?")[0].rstrip("/") for x in materials]
-    bad += [(f"материал {i}", "repeated") for i, u in enumerate(urls, 1) if u in urls[:i - 1]]
+    # у Telegram в выдаче страница канала, а не поста: один адрес с разными заголовками это разные материалы
+    keys = [(str(x.get("url")).split("?")[0].rstrip("/"), x.get("title")) for x in materials]
+    bad += [(f"материал {i}", "repeated") for i, k in enumerate(keys, 1) if k in keys[:i - 1]]
     return bad + [(f"угол {i}", code) for i, a in enumerate(angles, 1) if (code := _angle(a, len(materials), foreign))]
 
 
-def check_topics(cdir: Path, topics: list, today: date | None = None) -> tuple[list, list]:
-    """(ошибки, замечания) набора тем против разбора: [(номер темы или None, поле или None, текст)]."""
+def check_topics(cdir: Path, topics: list, today: date | None = None, asked=lambda query: False) -> tuple[list, list]:
+    """(ошибки, замечания) набора тем против разбора: [(номер темы или None, поле или None, текст)]. asked(запрос): так
+    ищут люди (запрос есть в снимке Вордстата), совпадение с чужим заголовком тогда ничего не значит."""
     errors, notes = [], []
     foreign = titles(cdir)
     fresh = latest(cdir, today or datetime.now(UTC).date())
@@ -187,9 +205,11 @@ def check_topics(cdir: Path, topics: list, today: date | None = None) -> tuple[l
     marked = 0
     for i, t in enumerate(topics, 1):
         for name in ("query", "asset"):
-            if tr.copied(t[name], foreign):
+            if name == "query" and asked(t["query"]):
+                continue
+            if tr.copied(t[name], foreign, t["query"] if name == "asset" else ""):
                 errors.append((i, name, "повторяет заголовок чужого материала из разбора: сказать своими словами"))
-        if t["reason"].startswith("Разбор"):
+        if MARKED.match(t["reason"]):
             got = tr.mark(t["reason"])
             if got is None or got[:2] != (month, len(body["materials"])) or not 1 <= got[2] <= len(body["angles"]):
                 errors.append((i, "reason", "отметка разбора не та: нужно «Разбор ГГГГ-ММ (N материалов, угол K): ...» "

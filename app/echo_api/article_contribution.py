@@ -364,6 +364,10 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
     tokens = {}
     for source, subject in todo.items():
         service = google if source == "google_search" else yandex
+        # исходы еще и по источникам: в общем «ok» не видно, читался ли Google (Issue #875). «ok» значит «запрос прошел
+        # и снимок записан», а не «у статей есть числа»: значения Google в журнал не идут (решение 110). Строку итога
+        # печатает echo-ctl token-health-run, ее белый список пропускает строчные латинские буквы и подчеркивания
+        mine = ("google" if source == "google_search" else "metrika") + "_"
         if service is None:
             counts["skipped"] += 1
             continue
@@ -382,6 +386,8 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 continue
             if not due(rows.get((source, period)), subject, win, first, last, current_set, now(), source):
                 counts["fresh"] += 1
+                row = rows[(source, period)]  # перечитывать не пора: снимок на месте или недавний сбой
+                counts[mine + ("last_failed" if row.status == "error" else "fresh")] += 1
                 continue
             if budget.expired():
                 counts["client_timeout"] += 1
@@ -396,6 +402,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
             except (ga.ApiError, ya.ApiError, ReportError) as e:
                 code = _code(e)
                 counts["error" if code == "error" else "failed_" + code] += 1
+                counts[mine + "failed_" + code] += 1
                 _failure(factory, client_id, source, period, subject, code, started)
                 if code in ("rate_limited", "quota_exceeded", "token_rejected", "forbidden", "scope_missing"):
                     break  # общий для клиента отказ: остальные периоды этого источника не читаем
@@ -403,11 +410,13 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
             except crypto.KeyUnavailable:
                 raise
             except (y.OAuthError, conns.TemporaryError, crypto.CryptoError) as e:
-                counts["skipped_" + type(e).__name__] += 1
+                counts["skipped_" + type(e).__name__.lower()] += 1
+                counts[mine + "skipped_" + type(e).__name__.lower()] += 1
                 break
             except Exception as e:  # noqa: BLE001 - один период не отменяет остальные; значения не пишем
                 log.error("вклад статей: %s/%s упал (%s)", source, period, type(e).__name__)
                 counts["error"] += 1
+                counts[mine + "failed_error"] += 1
                 _failure(factory, client_id, source, period, subject, "error", started)
                 continue
             with factory() as db:
@@ -417,6 +426,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
                 save(db, client_id, source, period, subject, win, first, last, got, started)
                 db.commit()
                 counts["ok"] += 1
+                counts[mine + "ok"] += 1
     return counts
 
 

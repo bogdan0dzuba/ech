@@ -6,7 +6,7 @@
 
 | Доступ | Что делаем | Итог (код в deletion_request.revoke_state) |
 |---|---|---|
-| Google | отзыв токена у Google, стирание у нас | revoked, not_confirmed (стерто у нас, Google не подтвердил), none |
+| Google | отзыв токена у Google, стирание у нас | revoked, not_confirmed (у нас стерто), shared, none |
 | Google по ссылке | стирание у нас, разрешение в аккаунте Google убирает клиент | erased_client_must_revoke, none |
 | Яндекс | стирание у нас; метода отзыва у Яндекса в коде нет (#137) | erased_client_must_revoke, none |
 | WordPress | удаление пароля приложения на сайте по uuid, стирание у нас | revoked, not_confirmed, none |
@@ -16,7 +16,8 @@
 | Сообщество ВКонтакте | стирание у нас; ключ в сообществе удаляет клиент | erased_client_must_revoke, none |
 | Telegram | бот выходит из групп и каналов, чаты и сводки отменяются | {left, failed, private, shared}, none |
 
-shared: бот остался в канале или группе, потому что они нужны и другому клиенту.
+shared: у нас стерто, а у сервиса доступ оставлен, потому что он нужен и другому клиенту: бот в канале или группе,
+разрешение аккаунта Google (connections.google_shared).
 
 Итог хранится без значений: ни токенов, ни адресов сайтов, ни id чатов; пишется по виду сразу после его шага.
 Повторный вызов (команда revoke до сухого прогона) не затирает прежний итог словом none: стертый токен второй раз
@@ -99,12 +100,15 @@ def _google(db: Session, client_id, gw: Gateways) -> str:
                 raise  # без ключа не стираем: иначе отозвать доступ у Google потом будет нечем
             except crypto.CryptoError:
                 secret = None
+    shared = connections.google_shared(db, client_id, any_site=True)
     db.rollback()
     erased = connections.revoke(db, client_id, provider=connections.GOOGLE)  # commit внутри
     if not erased:
         return NONE
     if by_link:
         return "erased_client_must_revoke"
+    if shared:
+        return "shared"
     try:
         return "revoked" if secret and gw.google().revoke(secret) else "not_confirmed"
     except Exception:  # noqa: BLE001 - у нас уже стерто; клиент проверит доступы в аккаунте Google

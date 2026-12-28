@@ -17,7 +17,7 @@ from tests.fixtures.company_profile import corpus
 FIELDS = {"company", "services", "price_note", "audience", "regions", "experience", "facts", "sources", "topic",
           "competitors", "tone", "banned_words", "goal"}
 KINDS = {"service", "price", "region", "experience", "achievement", "license", "guarantee", "condition", "source_page",
-         "description", "topic", "tone", "audience"}
+         "description", "topic", "tone", "audience", "answer", "case"}
 SENSITIVE = {"price_note", "experience", "facts"}
 SOURCES = {"text", "title", "meta", "ld"}
 CASES = [(name, variant) for name in corpus.TYPES for variant in corpus.variants(name)]
@@ -126,6 +126,7 @@ def test_sensitive_values_come_from_quotes(case):
             if not ok and len(quotes) == 2 and want.startswith(quotes[0] + ": "):
                 tail = want[len(quotes[0]) + 2:]
                 ok = quotes[1] == tail or quotes[1].endswith(" " + tail)
+            ok = ok or fact["kind"] == "answer" and want == " ".join(quotes)  # вопрос и ответ подряд
             assert ok, "%s: «%s» не собирается из цитат %s без своих слов" % (case, fact["value"], quotes)
 
 

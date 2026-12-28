@@ -98,6 +98,10 @@ def copy(env, tmp_path, monkeypatch):
     admin = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
     with admin.connect() as c:
         c.execute(text('DROP DATABASE IF EXISTS "%s" WITH (FORCE)' % name))
+        # база своя у каждого рабочего процесса pytest: чужое соединение здесь это незакрытый сеанс прежнего теста,
+        # а с ним копию снять нельзя
+        c.execute(text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :d"),
+                  {"d": url.database})
         c.execute(text('CREATE DATABASE "%s" TEMPLATE "%s"' % (name, url.database)))
     key = tmp_path / "owner.key"
     subprocess.run(["age-keygen", "-o", str(key)], check=True, capture_output=True)

@@ -192,9 +192,9 @@ describe("карточка Google в настройках", () => {
     const api = await show(<GoogleCard />, withConn(), { revokeGoogle: vi.fn().mockResolvedValue({ google_revoked: false, google_shared: true }) });
     api.me.mockResolvedValue({ ...base, connections: [conn({ status: "revoked", scopes: [] })] });
     await userEvent.click(screen.getByRole("button", { name: "Отключить Google" }));
-    expect(screen.getByText(/разрешение в аккаунте Google оставим, чтобы тот сайт не отключился/)).toBeTruthy();
+    expect(screen.getByText(/может быть нужно другому сайту, оставим его, чтобы тот сайт не отключился/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
-    await screen.findByText(/без него другой ваш сайт мог бы отключиться/);
+    await screen.findByText(/без него другой сайт мог бы отключиться/);
     expect(screen.queryByText(/Google не подтвердил|уберите его вручную/)).toBeNull();
   });
 

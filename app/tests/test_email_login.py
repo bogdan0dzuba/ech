@@ -1016,7 +1016,7 @@ def test_card_opened_by_staff_does_not_block_merge(web, box, db):
     assert r.status_code == 200 and count(db, AppUser) == 1
 
 
-@pytest.mark.parametrize("trace", ["support", "actor", "granted", "client_log", None])
+@pytest.mark.parametrize("trace", ["support", "actor", "super_actor", "granted", "client_log", None])
 def test_former_staff_account_is_not_dropped_on_merge(web, box, db, trace):
     """Роль сняли, но журналы чужих клиентов ссылаются на человека (Issue #638, A6-08): удаление стерло бы след."""
     def prepare(cid):
@@ -1027,8 +1027,9 @@ def test_former_staff_account_is_not_dropped_on_merge(web, box, db, trace):
         if trace == "support":
             db.add(SupportSession(admin_user_id=uid, client_id=foreign.id, token_hash=b"0" * 32, reason="проверка",
                                   expires_at=svc.now()))
-        elif trace == "actor":
-            db.add(PlatformAuditLog(actor_user_id=uid, actor_role="admin", action="client.archive"))
+        elif trace in ("actor", "super_actor"):
+            role = "admin" if trace == "actor" else "super_admin"
+            db.add(PlatformAuditLog(actor_user_id=uid, actor_role=role, action="client.archive"))
         elif trace == "granted":
             db.add(PlatformAuditLog(actor_role="system", action="admin.invite_used", object_id=str(uid)))
         elif trace == "client_log":

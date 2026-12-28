@@ -71,3 +71,26 @@ it("первая загрузка не удалась, ответ принесл
   expect((await screen.findByLabelText<HTMLInputElement>("Адрес канала в Дзене")).value).toBe("https://dzen.ru/kuhni");
   expect(screen.queryByText(/Не получилось/)).toBeNull();
 });
+
+it("Telegram подключили, пока шло сохранение: отказ не теряет новое имя канала, успех сохраняет адрес", async () => {
+  let settle: { ok: (v: unknown) => void; no: (e: unknown) => void } | undefined;
+  const save = () => new Promise((ok, no) => { settle = { ok, no }; });
+  const getDzenAccess = vi.fn().mockResolvedValueOnce({ url: null, telegram: null }).mockResolvedValueOnce({ url: null, telegram: "kuhni" }).mockResolvedValue({ url: null, telegram: "novyj" });
+  const { rerender } = render(tree("none:", getDzenAccess));
+  const field = await screen.findByLabelText<HTMLInputElement>("Адрес канала в Дзене");
+  api!.saveDzenAccess = vi.fn(save) as unknown as Api["saveDzenAccess"];
+  await userEvent.type(field, "dzen.ru/kuhni");
+  await userEvent.click(screen.getByRole("button", { name: "Сохранить адрес" }));
+  expect(field.disabled).toBe(true);
+  rerender(tree("active:kuhni", getDzenAccess));
+  await screen.findByRole("link", { name: "@kuhni" });
+  await act(async () => { settle!.no(new Error("сбой")); });
+  expect(screen.getByRole("link", { name: "@kuhni" })).toBeTruthy();
+  expect(field.value).toBe("dzen.ru/kuhni");
+  await userEvent.click(screen.getByRole("button", { name: "Сохранить адрес" }));
+  rerender(tree("active:novyj", getDzenAccess));
+  await screen.findByRole("link", { name: "@novyj" });
+  await act(async () => { settle!.ok({ url: "https://dzen.ru/kuhni", telegram: "kuhni" }); });
+  expect(field.value).toBe("https://dzen.ru/kuhni");
+  expect(screen.getByRole("link", { name: "@novyj" })).toBeTruthy();
+});

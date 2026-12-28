@@ -2631,7 +2631,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
   const mat = partBody(parts, "materials");
   const tr = partBody(parts, "traffic");
   const notes = partBody(parts, "notes");
-  const pkg = mat.package;
+  const pkg = mat.package, research = mat.research;
   const google = parts.summary_google;
   const leads = tr.leads;
   return {
@@ -2648,6 +2648,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
       site_total: intOr0(mat.site_total),
       date_unknown: intOr0(mat.date_unknown),
       package: isRec(pkg) ? { started_on: str(pkg.started_on), ends_on: str(pkg.ends_on), articles: intOr0(pkg.articles), published: intOr0(pkg.published) } : null,
+      research: isRec(research) ? { materials: intOr0(research.materials), topics: (Array.isArray(research.topics) ? research.topics : []).map((t) => str(t)).filter(Boolean) } : null,
     },
     yandex: monthSources(partBody(parts, "summary_yandex")),
     google: monthSources(partBody(parts, "summary_google")),

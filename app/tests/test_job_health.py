@@ -604,6 +604,7 @@ def test_start_follows_the_switch(db, monkeypatch, module, jobs, switch):
 
     monkeypatch.setattr(threading, "Thread", Thread)
     monkeypatch.setattr(module, "_sweeper", None)
+    monkeypatch.delenv("ECHO_PAGE_EDIT_SWEEP", raising=False)  # conftest выключает обход, а он общий с улучшением
     monkeypatch.setenv(switch, "on")
     assert module.start_sweeper() and all(row(db, job) is not None for job in jobs)
     monkeypatch.setenv(switch, "off")

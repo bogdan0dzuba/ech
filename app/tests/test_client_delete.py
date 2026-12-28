@@ -4,6 +4,7 @@
 заглушка, люди, обезличивание журналов, акт только шифротекстом, отзыв доступов при одобрении. Реальных данных нет:
 все строки создает тест в одноразовой базе.
 """
+import hashlib
 import json
 import subprocess
 import time
@@ -362,6 +363,96 @@ def test_act_is_only_ciphertext_and_has_no_personal_values(db, world):
     for shown in (json.dumps(act, ensure_ascii=False), plain):
         for secret in ("ivan", "Иван", "maria", "example.com", "petrov", "old-slug", "причина", "заметкаадмина"):
             assert secret not in shown, secret
+
+
+def test_act_names_people_by_hash_and_keeps_consent_facts(db, world):
+    """Приказ № 179, п. 3 (Issue #627, В5 и В6): человека в акте находят по хешу названного им адреса."""
+    contact = db.get(Client, world["a"])
+    contact.contact_email = "buh@example.com"
+    db.commit()
+    run_apply(db, world)
+    [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".json.age")]
+    act = json.loads(decrypt(world, path))
+    [person] = act["subject"]["people"]  # участник с другим клиентом не уничтожен и в акте не назван
+    assert person["user_id"] == str(world["owner"])
+    assert person["identity_sha256"] == [hashlib.sha256(b"email:ivan@example.com").hexdigest()]
+    assert [(c["kind"], c["version"]) for c in person["consents"]] == [("pd", "1")]
+    assert act["subject"]["contact_sha256"] == hashlib.sha256(b"email:buh@example.com").hexdigest()
+    assert "ОГРНИП" in act["operator"] and act["system"] and all(k["why"] for k in act["kept"])
+    assert {k["table"]: k["rows"] for k in act["kept"]}["finance.client_payment"] == 1
+
+
+def test_paper_act_says_what_was_erased_and_what_is_kept(db, world):
+    db.get(Client, world["a"]).contact_email = "buh@example.com"
+    nameless = AppUser(yandex_uid="5", yandex_login="_", display_name="Без адреса")  # ключ не построить
+    db.add(nameless)
+    db.flush()
+    nameless_id = str(nameless.id)
+    db.add(Membership(user_id=nameless.id, client_id=world["a"], role="member"))
+    db.commit()
+    run_apply(db, world)
+    [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".txt.age")]
+    lines = decrypt(world, path).decode().splitlines()
+
+    def has(*parts):
+        return any(all(p in line for p in parts) for line in lines)
+
+    owner = hashlib.sha256(b"email:ivan@example.com").hexdigest()
+    assert has(str(world["owner"]), owner, "согласия: pd 1 от 20")
+    assert has(nameless_id, "адреса не было; согласия: нет")
+    assert has("- контакт клиента: " + hashlib.sha256(b"email:buh@example.com").hexdigest())
+    assert has("сайты клиента: удалено, записей 1") and has("журнал выгрузок брифа", "обезличено, записей 2")
+    assert has("оплаты клиента: запись сохранена, свободный текст стерт, записей 1")
+    kept = lines[lines.index("Что сохраняется и почему:"):]
+    assert any("оплаты: сумма" in x and "5 лет" in x for x in kept)
+    assert not any("операции из выписки" in x for x in kept)  # операций клиента не было
+
+
+def test_paper_act_without_contact_does_not_invent_it(db, world):
+    run_apply(db, world)
+    [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".txt.age")]
+    assert "контакт клиента" not in decrypt(world, path).decode()
+
+
+def test_person_is_found_by_the_hash_of_any_login_name(db, world):
+    """Логин с «_» и почта Яндекса дают тот же ключ, что вход (access.keys_for), иначе человека в акте не найти."""
+    owner = db.get(AppUser, world["owner"])
+    owner.yandex_uid = "77"
+    owner.yandex_login, owner.yandex_email = "Ivan_Petrov", "ivan.p+shop@ya.ru"
+    db.commit()
+    run_apply(db, world)
+    [path] = [f for f in world["acts"].iterdir() if f.name.endswith(".json.age")]
+    [person] = json.loads(decrypt(world, path))["subject"]["people"]
+    assert person["identity_sha256"] == sorted(hashlib.sha256(k).hexdigest() for k in (
+        b"email:ivan@example.com", b"ya:ivan_petrov", b"ya:ivan-p"))
+
+
+def test_database_error_is_printed_without_values(db, world, monkeypatch, capsys):
+    """Текст ошибки базы содержит параметры запроса: в вывод (журнал Actions) идет только ее вид."""
+    from sqlalchemy.exc import OperationalError
+
+    def broken(*a, **kw):
+        raise OperationalError("SELECT 1", {"email": "ivan@example.com"}, Exception("ivan@example.com"))
+
+    monkeypatch.setattr(cd, "dry_run", broken)
+    assert cd.main(["dry-run", world["ref"]]) == 3
+    out = capsys.readouterr()
+    assert "OperationalError" in out.err and "ivan" not in out.out + out.err
+
+
+def test_kept_payments_lose_free_text(db, world):
+    """Для налогового учета остаются сумма и даты; что сотрудник написал о клиенте словами, стирается (В2)."""
+    void = dict(amount_minor=100, paid_on=date(2026, 12, 2), period_from=date(2026, 12, 1),
+                period_to=date(2026, 12, 31), voided_at=AT, void_reason="Иван ошибся", note="звонил Иван")
+    db.add_all([ClientPayment(client_id=world[k], **void) for k in ("a", "b")])
+    db.commit()
+    run_apply(db, world)
+    db.expire_all()
+    rows = {k: db.execute(select(ClientPayment.note, ClientPayment.void_reason, ClientPayment.amount_minor)
+                          .where(ClientPayment.client_id == world[k]).order_by(ClientPayment.amount_minor)).all()
+            for k in ("a", "b")}
+    assert rows["a"] == [("", "стерто при удалении данных клиента", 100), ("", None, 150000)]
+    assert rows["b"] == [("звонил Иван", "Иван ошибся", 100), ("оплата", None, 150000)]
 
 
 def test_apply_twice_is_refused(db, world):

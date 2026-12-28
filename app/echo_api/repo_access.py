@@ -815,19 +815,27 @@ class Loaded:
 
 def state(db: Session, client_id) -> str:
     """none (нет доступа), active, needs_action, no_format (доступ есть, формат не подтвержден или не к этому сайту)."""
-    row = get(db, client_id)
+    return state_of(get(db, client_id), site_of(db, client_id))
+
+
+def state_of(row: RepoAccess | None, site: Site | None) -> str:
+    """`state` по уже прочитанным строкам."""
     if row is None or row.status == "revoked":
         return "none"
     if row.status != "active":
         return "needs_action"
-    site = site_of(db, client_id)
+    return "active" if format_fits(row, site) else "no_format"
+
+
+def format_fits(row: RepoAccess, site: Site | None) -> bool:
+    """Формат подтвержден и подходит к нынешнему адресу сайта."""
+    if site is None or not row.format_confirmed_at:
+        return False
     try:
-        if site is None or not row.format_confirmed_at:
-            return "no_format"
         RepoFormat.parse(row.format, site.url)
     except FormatError:
-        return "no_format"
-    return "active"
+        return False
+    return True
 
 
 def target(db: Session, client_id) -> str | None:

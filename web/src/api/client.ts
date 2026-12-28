@@ -183,6 +183,7 @@ import {
   type ClientStage,
   type AdminClientList,
   type AdminAttention,
+  type AdminAttentionFormat,
   type AdminAttentionArticle,
   type AdminBlogFile,
   type BlogFileKind,
@@ -2021,6 +2022,20 @@ function normalizeBlogFile(raw: unknown): AdminBlogFile | null {
   };
 }
 
+function normalizeAttentionFormat(raw: unknown): AdminAttentionFormat | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  if (!str(r.client_id) || !Array.isArray(r.reasons)) return null;
+  return {
+    client_id: str(r.client_id),
+    client_name: str(r.client_name),
+    site_url: strOrNull(r.site_url),
+    reasons: r.reasons.filter((x): x is string => typeof x === "string"),
+    has_format: r.has_format === true,
+    since: str(r.since),
+  };
+}
+
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
   return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true, reports_on: r.reports_on === true };
@@ -2040,15 +2055,17 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const publications = nonNullRows(r.publications, normalizeAttentionPublication);
   const articles = nonNullRows(r.articles, normalizeAttentionArticle);
   const files = nonNullRows(r.files, normalizeBlogFile);
-  const dropped = [[r.publications, publications], [r.articles, articles], [r.files, files]]
+  const formats = nonNullRows(r.formats, normalizeAttentionFormat);
+  const dropped = [[r.publications, publications], [r.articles, articles], [r.files, files], [r.formats, formats]]
     .some(([from, to]) => from !== undefined && (!Array.isArray(from) || from.length !== (to as unknown[]).length));
   return {
-    ...(dropped || !completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files"])
+    ...(dropped || !completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files", "formats"])
       || !Array.isArray(r.exhausted) || exhausted.length !== r.exhausted.length ? { counts_incomplete: true as const } : {}),
     publications,
     articles,
     exhausted,
     files,
+    formats,
     counts: {
       unknown: countOr0(c.unknown),
       unknown_needs_human: countOr0(c.unknown_needs_human),
@@ -2057,6 +2074,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
       revision_requested: countOr0(c.revision_requested),
       rejected: countOr0(c.rejected),
       blog_files: countOr0(c.blog_files),
+      formats: countOr0(c.formats),
     },
     limit: countOr0(r.limit),
   };
@@ -3596,7 +3614,8 @@ function normalizeRepoFormat(raw: unknown): AdminRepoFormat | null {
 export function normalizeAdminRepoAccess(raw: unknown): AdminRepoAccess {
   const r = asObj(raw);
   const status = r.status === "active" || r.status === "no_format" || r.status === "needs_action" ? r.status : "none";
-  return { status, reason: strOrNull(r.reason), repo: strOrNull(r.repo), checked_at: strOrNull(r.checked_at), format: normalizeRepoFormat(r.format) };
+  return { status, reason: strOrNull(r.reason), repo: strOrNull(r.repo), checked_at: strOrNull(r.checked_at), format: normalizeRepoFormat(r.format),
+    proposal: r.proposal && typeof r.proposal === "object" ? { ...normalizeRepoFormatSuggestion(r.proposal), proposed_at: strOrNull(asObj(r.proposal).proposed_at), stale: asObj(r.proposal).stale === true } : null };
 }
 
 export function normalizeRepoFormatSuggestion(raw: unknown): AdminRepoFormatSuggestion {

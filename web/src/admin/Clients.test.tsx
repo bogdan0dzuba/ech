@@ -53,7 +53,7 @@ const card = (row: ReturnType<typeof item>, over = {}) => ({
 });
 // блок «Заявки на удаление данных» (Issue #195) живет в той же странице: пустой список, чтобы не мешать остальным проверкам
 const noDeletions = {
-  listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], limit: 200 }),
+  listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], formats: [], limit: 200 }),
   getReceiptsWaiting: vi.fn().mockResolvedValue({ total: 0, read_failed: false }),
   listClientInvites: vi.fn().mockResolvedValue({ items: [] }),
   listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [] }),
@@ -1226,6 +1226,19 @@ describe("Клиенты: действия в карточке", () => {
     expect(selectProject).toHaveBeenCalledTimes(1);
   });
 
+  it("ссылка о формате статей открывает его сразу, без поиска по карточке (Issue #1020)", async () => {
+    const getClientRepoAccess = vi.fn().mockResolvedValue({ status: "none", reason: null, repo: null, checked_at: null, format: null, proposal: null });
+    const at = (path: string) => mount({ getClientOverview: vi.fn().mockResolvedValue(card(row())), getClientRepoAccess }, path);
+    const { unmount } = at("/admin/clients/7");
+    expect(await screen.findByRole("region", { name: "Что мешает" })).toBeTruthy();
+    expect(getClientRepoAccess).not.toHaveBeenCalled();
+    unmount();
+    at("/admin/clients/7/format");
+    const panel = await screen.findByTestId("repo-format");
+    expect(panel.closest("details")!.open).toBe(true);
+    expect(getClientRepoAccess.mock.calls).toEqual([["7"]]);
+  });
+
   it("следующий шаг тот же, что в строке: «Назначить» открывает тариф в этой карточке, ссылки карточки на саму себя нет", async () => {
     const plans = [{ id: "p1", title: "Старт", articles_per_month: 10, term_months: 3, price_minor: 1_000_000, active: true }];
     const none = { package: null, ends_on: null, months: [], totals: null, after_term: null, pipeline: null, reasons: [], previous: [], plans, client: { internal: false, status: null, status_changed_at: null } };
@@ -1810,7 +1823,7 @@ describe("Клиенты: отборы одного списка", () => {
   });
 
   it("«Ждет решения» сверху: поступления, публикации с числом; сбой назван, а не спрятан", async () => {
-    const listAttention = vi.fn().mockResolvedValue({ publications: [], articles: [{ id: "x" }], files: [], limit: 1 });
+    const listAttention = vi.fn().mockResolvedValue({ publications: [], articles: [{ id: "x" }], files: [], formats: [], limit: 1 });
     const receipts = vi.fn().mockResolvedValue({ total: 2, read_failed: false });
     const { unmount } = open("/admin/clients", { getReceiptsWaiting: receipts, me: vi.fn().mockResolvedValue({ ...helper, admin_sections: ["clients", "receipts"] }),
       listDeletionRequests: vi.fn().mockRejectedValue(new ApiRequestError("server_error", 500)), listAttention: vi.fn().mockRejectedValue(new ApiRequestError("server_error", 500)) });
@@ -1819,10 +1832,18 @@ describe("Клиенты: отборы одного списка", () => {
     expect(await screen.findByRole("link", { name: "Заявки на удаление · не загрузилось" })).toBeTruthy();
     unmount();
     receipts.mockClear();
-    listAttention.mockResolvedValue({ publications: [], articles: [], files: [], limit: 200, counts_incomplete: true });
+    listAttention.mockResolvedValue({ publications: [], articles: [], files: [], formats: [], limit: 200, counts_incomplete: true });
     open("/admin/clients", { listAttention, getReceiptsWaiting: receipts });
     expect(await screen.findByRole("link", { name: "Публикации и правки · прочитано не все" })).toBeTruthy();
     expect(receipts).not.toHaveBeenCalled(); // раздел «Поступления» не открыт
+    expect(screen.queryByRole("link", { name: /^Формат статей/ })).toBeNull();
+  });
+
+  it("«Ждет решения» сверху: формат статей своей ссылкой, в публикации не считается (Issue #1020)", async () => {
+    const formats = [{ client_id: "1", client_name: "К", site_url: null, reasons: [], has_format: true, since: "2026-12-28T09:00:00Z" }];
+    open("/admin/clients", { listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], formats, limit: 200 }) });
+    expect((await screen.findByRole("link", { name: "Формат статей · 1" })).getAttribute("href")).toBe("/admin/clients#decisions");
+    expect(screen.queryByRole("link", { name: /^Публикации и правки/ })).toBeNull();
   });
 
   it.each([[0, "выписка не прочиталась"], [3, "3, выписка не прочиталась"]])("выписка не прочиталась, приходов %s: сверху так и сказано", async (total, note) => {

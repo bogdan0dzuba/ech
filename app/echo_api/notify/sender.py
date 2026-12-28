@@ -534,6 +534,13 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 - только тип, без текста
         print("застой клиентов: ошибка %s" % type(e).__name__, file=sys.stderr)
         counts["stall_error"] += 1
+    try:  # формат статей клиента ждет команду (Issue #1020): одно сообщение на предложение
+        from echo_api import format_requests
+
+        counts.update({"format_" + k: v for k, v in format_requests.run(factory or session_factory()).items()})
+    except Exception as e:  # noqa: BLE001 - только тип, без текста
+        print("формат статей: ошибка %s" % type(e).__name__, file=sys.stderr)
+        counts["format_error"] += 1
     # письма клиентам без Telegram (Issue #626): после сводок, свой сбой им не мешает и код выхода не меняет
     try:
         from echo_api import client_mail

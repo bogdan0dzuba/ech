@@ -65,8 +65,9 @@ class Conn:
             raise self.fail_read
         return self
 
-    def read(self, limit):
-        return self.body[:limit]
+    def read1(self, limit):
+        part, self.body = self.body[:limit], self.body[limit:]
+        return part
 
     def getheader(self, name):
         return self.headers.get(name)
@@ -106,7 +107,21 @@ def test_post_tells_what_was_sent_and_what_may_be_repeated():
         assert type(got.value) is ProviderError and got.value.code == code
 
 
-@pytest.mark.parametrize("header, seconds", [("5", 5), ("600", 30), ("-1", 0), ("завтра", 0), (None, 0)])
+def test_answer_that_never_ends_is_cut_by_the_total_time():
+    now = [0.0]
+
+    class Drip(Conn):
+        def read1(self, limit):
+            now[0] += 50  # каждый кусок быстрее срока ожидания, весь ответ нет
+            return b" "
+
+    with pytest.raises(SentNoAnswer):
+        live.post_json("h.example", "/p", {}, {}, connection=Drip, clock=lambda: now[0])
+    assert now[0] == 150
+
+
+@pytest.mark.parametrize("header, seconds", [("5", 5), ("600", 30), ("-1", 0), ("завтра", 0), (None, 0), ("nan", 0),
+                                             ("inf", 30)])
 def test_retry_after_is_followed_but_not_for_long(header, seconds):
     slept: list = []
     with pytest.raises(Retryable):
@@ -492,9 +507,29 @@ def test_refused_key_is_not_tried_for_the_next_client(db, launched):
     assert counts["access_refused"] == 1 and counts["skipped"] == 1 and len(alice.calls) == 1
 
 
-def test_failures_after_an_answer_do_not_stop_the_run(db, launched):
-    reg, alice = paid(script=[http("http_500"), http("http_500"), None] + [http("http_500")] * 4)
+def test_rare_failures_after_an_answer_do_not_stop_the_run(db, launched):
+    bad = [http("http_500")]
+    reg, alice = paid(script=bad * 2 + [None] + bad * 4 + [None] + bad * 4)
     assert go(Notes(), reg)["done"] == 2 and len(alice.calls) == 20
+
+
+def test_system_silent_in_the_middle_is_reported_and_costs_no_more(db, launched):
+    reg, alice = paid(script=[None] * 14 + [http("http_402")] * 20)
+    notes = Notes()
+    assert go(notes, reg)["system_silent"] == 1 and len(alice.calls) == 19  # 14 ответов и пять отказов
+    db.expire_all()
+    run = db.scalar(select(AiProbeRun).where(AiProbeRun.system == "alice"))
+    assert run.status == "done" and rn.st.summary(db, run)["conclusion"] is True  # 14 из 15 вопросов хватает
+    assert "http_402" in next(n for n in notes.items if "не отвечает" in n)
+
+
+def test_week_after_a_server_failure_the_money_is_enough_for_a_full_run(db, launched):
+    """Платный отказ до первого ответа не повторяем: три вопроса по 5,08 руб., остатка хватает на все 20."""
+    notes = Notes()
+    down, alice = paid(script=[Retryable()] * 60)
+    assert go(notes, down)["system_silent"] == 1 and len(alice.calls) == 3
+    later = datetime.now(UTC) + timedelta(days=7)
+    assert go(notes, paid()[0], DAY + timedelta(days=7), moment=later)["done"] == 1
 
 
 def test_replaced_key_is_not_blamed_for_the_old_one(db, launched):
@@ -560,13 +595,23 @@ def test_fake_run_does_not_move_the_paid_schedule(db, launched):
 
 
 def test_run_returned_to_plan_keeps_paid_attempts(db, launched):
-    """Сначала оплаченная попытка без ответа, потом отказ ключа: расход остается, замер закрыт."""
+    """Оплаченная попытка без ответа, потом отказ ключа: расход остается, в назначенные замер не вернуть."""
+    st = rn.st
+    run = st.create_run(db, launched[1], system="alice", kind="search", route="x", planned_for=DAY, mode="live")
+    st.start_run(db, run)
+    st.settle(db, st.reserve(db, run, "g01", 1, 508), "sent_no_answer")
+    st.settle(db, st.reserve(db, run, "g01", 2, 508), "not_sent")
+    assert st.return_to_plan(db, run) is False
+    db.commit()
+    assert list(db.scalars(select(AiProbeSpend.outcome).where(AiProbeSpend.run_id == run.id))) == ["sent_no_answer"]
+
+
+def test_key_refused_after_a_paid_failure_closes_the_run(db, launched):
     reg, alice = paid(script=[Retryable(), AccessRefused()])
-    assert go(Notes(), reg)["access_refused"] == 1
+    assert go(Notes(), reg)["access_refused"] == 1 and len(alice.calls) == 2
     db.expire_all()
     run = db.scalar(select(AiProbeRun).where(AiProbeRun.system == "alice"))
     assert run.status == "failed" and run.cost_kop == 508
-    assert list(db.scalars(select(AiProbeSpend.outcome).where(AiProbeSpend.run_id == run.id))) == ["sent_no_answer"]
 
 
 def test_list_shows_only_finished_paid_runs(web, db, gw, monkeypatch):

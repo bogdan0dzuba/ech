@@ -658,28 +658,46 @@ def test_markdown_limit_before_parse(monkeypatch):
 # Issue 1706: тело, разбор которого занял бы публикатор на секунды, отклоняется до разбора
 @pytest.mark.parametrize("body", [
     "[a](/b) " * 112_500,  # 0,9 МБ ссылок: разбирались 8-11 с
-    "[" * 5001, "![" * 2501, "*a* " * 2501, "# a\n" * 1001, "a\n" * 3001, "слово " * 12_000,
-], ids=["links", "brackets", "images", "emphasis", "headings", "lines", "bytes"])
+    "[" * 5001, "![" * 2501, "*a* " * 2501, "[" * 20 + "@" * 130_000, "# a\n" * 501, "a\n" * 3001, "a\r" * 3001,
+    "слово " * 12_000, ("a.co " * 8 + "\n") * 2999,
+], ids=["links", "brackets", "images", "emphasis", "at-signs", "headings", "lines", "cr-lines", "bytes", "domains"])
 def test_heavy_markdown_rejected_before_parse(monkeypatch, body):
-    from echo_api.publishing import repo_format
+    from echo_api.publishing import repo_format, repo_reach
 
-    for name in ("_has_raw_html", "_unsafe_link", "_template_syntax"):
+    for name in ("_has_raw_html", "_unsafe_link", "_template_syntax", "_links_size"):
         monkeypatch.setattr(repo_format, name, lambda *a, **k: pytest.fail("начался разбор"))
     monkeypatch.setattr(repo_format.mdrender, "render_markdown", lambda *a, **k: pytest.fail("начался разбор"))
     with pytest.raises(FormatError, match="too_big"):
         repo_format.markdown_body(body)
     assert fmt(**CUSTOM).body_html(body) == ""  # крупный файл сайта при сверке тоже не разбирается
+    assert repo_reach._html(body) == ""  # и при проверке доставки статей
+
+
+@pytest.mark.parametrize("use", ["[a] ", "![a] "], ids=["link", "image"])
+def test_reference_expansion_rejected_before_render(monkeypatch, use):
+    """Один длинный адрес в определении раскрывается в каждое упоминание: 125 КБ давали 0,5 ГБ и 12 с."""
+    from echo_api.publishing import repo_format
+
+    body = "[a]: /" + "x" * 100_000 + "\n\n" + use * 1000
+    monkeypatch.setattr(repo_format.mdrender, "render_markdown", lambda *a, **k: pytest.fail("начался разбор"))
+    with pytest.raises(FormatError, match="too_big"):
+        repo_format.markdown_body(body)
+    assert fmt(**CUSTOM).body_html(body) == ""
 
 
 def test_markdown_at_limits_passes_unchanged():
     from echo_api.publishing import repo_format as rf
 
-    links = "[a](/b) " * (rf.MAX_MD_MARKS // 2)
-    headings = "# a\n" * (rf.MAX_MD_HASHES - 1) + "# a"
+    marks = "a*" * rf.MAX_MD_MARKS + "a"
+    headings = "# a\n" * (rf.MAX_MD_HEADINGS - 1) + "# a"
     lines = "a\n" * (rf.MAX_MD_LINES - 1) + "a"
+    dots = "a. " + "a.a " * rf.MAX_MD_DOTS + "a"
     size = "a" * rf.MAX_MD_BYTES
-    for body in (links.strip(), headings, lines, size):
+    address = "/" + "x" * (rf.MAX_MD_BYTES // 2 - 1)  # два раскрытия ровно у предела
+    refs = "[a]: " + address + "\n\n[a] [a]"
+    for body in (marks, headings, lines, dots, size, refs, "#" * 1040 + "\n\nтекст"):
         assert rf.markdown_body(body) == body
-    for body in (headings + "\n#", lines + "\na", size + "a", "я" * (rf.MAX_MD_BYTES // 2 + 1)):
+    for body in (marks + "*", headings + "\n#", lines + "\na", dots + " a.a", size + "a",
+                 "я" * (rf.MAX_MD_BYTES // 2 + 1), refs + " [a]"):
         with pytest.raises(FormatError, match="too_big"):
             rf.markdown_body(body)

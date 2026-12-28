@@ -34,14 +34,17 @@ MAX_DIR_PARTS = 6
 MAX_STATIC = 10
 MAX_STATIC_STR = 200
 MAX_FILE_BYTES = 1024 * 1024  # больше: статья не уходит (Rejected), такой файл в блоге не нужен
-# Пределы тела markdown, проверяются ДО разбора (Issue 1706): разбор коротких ссылок и скобок в 0,9 МБ шел 6-35 с, а
-# одинаковые заголовки растят id квадратично. Запас к обычной статье (до 20 КБ, 150 строк, 500 знаков разметки,
-# 20 заголовков) не меньше семикратного. У этих пределов разбор укладывается примерно в секунду.
-MAX_MD_BYTES = 128 * 1024
+# Пределы тела markdown (Issue 1706): разбор коротких ссылок и скобок в 0,9 МБ шел 6-35 с и занимал публикатор. Все,
+# кроме раскрытия ссылок по определениям, считается по знакам до разбора. У этих пределов разбор занимает до полутора
+# секунд; запас к обычной статье (до 20 КБ, 150 строк, 600 знаков разметки, 20 заголовков) не меньше семикратного.
+MAX_MD_BYTES = 128 * 1024  # он же предел суммы адресов и подписей всех ссылок: `[a]: ...` раскрывается в каждое `[a]`
 MAX_MD_LINES = 3000
-MAX_MD_MARKS = 5000  # знаки, из которых разборщик строит разметку: MD_MARKS
-MAX_MD_HASHES = 1000
-MD_MARKS = "[<*_`~!|&#{"
+MAX_MD_MARKS = 5000  # все знаки, на которых разборщик markdown останавливается (и таблицы)
+MD_MARKS = "[]<>*_`~!|&#{}$%+-:=@\\^"
+MAX_MD_HEADINGS = 500  # id одинаковых заголовков растут квадратично
+MAX_MD_DOTS = 3000  # «слово.слово»: каждое может оказаться адресом, поиск таких ссылок растет квадратично
+_HEADING_MARK = re.compile(r"#(?=[ \t]|$)", re.M)
+_DOT_JOIN = re.compile(r"\w\.(?=\w)")
 SLUG_PROBE = "echo-probe-slug"
 
 
@@ -172,7 +175,7 @@ class RepoFormat:
         разборщиком, что статьи; не разобралось: пусто (проверка идет по адресу и заголовку)."""
         if self.body != "markdown":
             return body
-        if _too_heavy(body):
+        if too_heavy(body):
             return ""
         try:
             return mdrender.render_markdown(body)
@@ -249,17 +252,30 @@ def _normalized(markdown: str) -> str:
     return (markdown or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
 
 
-def _too_heavy(text: str) -> bool:
-    """Тело, разбор которого надолго занял бы публикатор. Только счет знаков, без разбора и регулярных выражений."""
-    return (len(text.encode("utf-8", "replace")) > MAX_MD_BYTES
-            or text.count("\n") >= MAX_MD_LINES or text.count("#") > MAX_MD_HASHES
-            or sum(text.count(mark) for mark in MD_MARKS) > MAX_MD_MARKS)
+def too_heavy(text: str) -> bool:
+    """Тело, разбор которого надолго занял бы публикатор. Сначала только счет знаков; разбор (один, без HTML) нужен лишь
+    телу с определениями ссылок: сколько раз они раскроются, по знакам не видно."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if (len(text.encode("utf-8", "replace")) > MAX_MD_BYTES or text.count("\n") >= MAX_MD_LINES
+            or sum(text.count(mark) for mark in MD_MARKS) > MAX_MD_MARKS
+            or len(_HEADING_MARK.findall(text)) > MAX_MD_HEADINGS or len(_DOT_JOIN.findall(text)) > MAX_MD_DOTS):
+        return True
+    return "]:" in text and _links_size(_LINKS_MD.parse(text)) > MAX_MD_BYTES
+
+
+def _links_size(tokens) -> int:
+    total = 0
+    for t in tokens or ():
+        if t.type in ("link_open", "image"):
+            total += sum(len(t.attrGet(name) or "") for name in ("href", "src", "title"))
+        total += _links_size(t.children)
+    return total
 
 
 def _validate_markdown(text: str) -> None:
     if not text.strip():
         raise FormatError("no_markdown")
-    if _too_heavy(text):
+    if too_heavy(text):
         raise FormatError("too_big")
     if _bad_chars(text):
         raise FormatError("bad_text")

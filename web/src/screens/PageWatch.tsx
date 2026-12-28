@@ -177,12 +177,13 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
   const save = (enabled: boolean | undefined, hold_new: boolean) => run(() => api.savePageWatch({ enabled, hold_new }));
   const failure = problem && <p className="small" role="alert">{problem}</p>;
 
+  const recent = w.gate.by.includes("recent");
   if (!w.enabled) {
     return (
       <>
         <Problems items={w.problems} />
         <p className="small">Раз в сутки спрашиваем у Google про каждый адрес карты сайта, есть ли он в поиске, и собираем список страниц, которые стоит переделать, слить или исправить.</p>
-        {w.gate.hold_new && <p className="small" data-role="hold">Новые статьи не выходят: проверка страниц выключена, доля в индексе неизвестна. {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(undefined, false)}>Снять запрет</button>}</p>}
+        {w.gate.hold_new && <p className="small" data-role="hold">Новые статьи не выходят: {recent ? `${RECENT_RULE}. Проверка страниц выключена, поэтому сам выпуск не возобновится.` : "проверка страниц выключена, доля в индексе неизвестна."} {owner && <button type="button" className="btn sm" disabled={busy} onClick={() => save(undefined, false)}>Снять запрет</button>}</p>}
         {w.not_ready ? (
           <p className="small">{NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>
         ) : w.starts_itself ? (
@@ -202,7 +203,6 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
   }
 
   const share = sharePct(w);
-  const recent = w.gate.by.includes("recent");
   const start = w.history[0];
   const canDecide = me !== null && !me.support;
   const decide = canDecide ? (r: PageWatchRow, kind: PageTaskKind, status: PageTaskStatus) => run(() => api.decidePage({ url: r.url, kind, status })) : null;

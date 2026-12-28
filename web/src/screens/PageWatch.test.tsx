@@ -127,6 +127,9 @@ describe("Страницы в поиске", () => {
     expect(both.textContent).toContain("Нужно 60%");
     expect(both.textContent).not.toContain("сейчас не взято");
     expect(both.textContent).not.toContain("чиним");
+    document.body.innerHTML = "";
+    show({ ...w, enabled: false, gate });
+    expect((await screen.findByText(/Новые статьи не выходят: Google не взял больше половины/)).textContent).toContain("сам выпуск не возобновится");
   });
 
   it("правило последних статей читается из ответа сервера, незнакомое не проходит", () => {

@@ -183,15 +183,13 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
                 break
             kept: list[str] = []
             for s in sentences(paragraph):
-                if not _fits_feed(s, brand):
-                    if kept and _TURN.match(s):  # отброшена оговорка: без нее предложение перед ней говорит другое
-                        taken -= utf16(kept.pop()) + 1
-                    break
-                if _repeats(s, said):
+                if _repeats(s, said) and _fits_feed(s, brand):
                     if kept:
                         break
                     continue
-                if taken >= BODY_TARGET or size(" ".join([*kept, s])) + 2 > limit:
+                if not _fits_feed(s, brand) or taken >= BODY_TARGET or size(" ".join([*kept, s])) + 2 > limit:
+                    if kept and _TURN.match(s):  # отброшена оговорка: без нее предложение перед ней говорит другое
+                        taken -= utf16(kept.pop()) + 1
                     break
                 kept.append(s)
                 taken += utf16(s) + 1

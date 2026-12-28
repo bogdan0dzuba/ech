@@ -279,6 +279,13 @@ def test_advice_is_dropped_together_with_its_caveat():
     assert "Высоту меряйте" in text and "Плинтус" not in text and "советуем" not in text
 
 
+def test_advice_is_dropped_when_its_caveat_does_not_fit_by_length():
+    filler = "".join(" Стену номер %s меряйте у пола и у потолка, числа запишите в план рядом." % w
+                     for w in ("один", "два", "три", "четыре"))
+    text = make(body=INTRO + filler + " Плинтус можно оставить на месте. Но снимите его, если стена неровная. Конец.")
+    assert "номер четыре" in text and "Плинтус" not in text and "Но снимите" not in text
+
+
 def test_brand_is_the_whole_name_from_the_address():
     brand = promo.brand_of("https://blog.echo-ai.tech")
     assert all(brand.search(s) for s in ("Echo AI", "echo-ai", "«EchoAI»")) and not brand.search("echo aim")

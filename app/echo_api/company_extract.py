@@ -33,7 +33,7 @@ from math import log, sqrt
 from echo_api import company_extract_data as data
 from echo_api import page_capture, pii, query_norm, site_pages
 
-EXTRACTOR_VERSION = 8
+EXTRACTOR_VERSION = 9
 
 MAX_FACTS = 300
 MAX_SERVICES = 30
@@ -714,13 +714,20 @@ def _service_section(text: str) -> bool:
                                          and data.SERVICE_SECTION.match(_low(text).strip(" .:!")))
 
 
+def _not_service(text: str) -> bool:
+    low = _low(text).strip(" .:!")
+    words = set(re.findall(r"[а-яa-z]+", low))
+    return low not in data.OFFICE_EXCEPT and bool(
+        data.OFFICE_START.match(low) or (words & data.OFFICE_WORDS and words <= data.OFFICE_WORDS | data.OFFICE_FILLER))
+
+
 def _service_cards(page: Page):
     """Карточки услуг: подзаголовки раздела услуг до следующего заголовка того же или старшего уровня. Так устроена
     главная у большинства сайтов на конструкторах и темах WordPress: списка <li> и страницы «Услуги» у них нет."""
     level = None  # захват хранит h1-h3 (page_capture), поэтому карточки это h3 под разделом h2
     for ln in page.headings():
         if level is not None and ln.level > level:
-            if data.NOT_SERVICE_PAGE.search(_low(ln.text)):
+            if _not_service(ln.text):
                 level = None  # «Этапы работы», «Отзывы»: дальше уже не услуги, хотя уровень заголовка тот же
             elif _is_service_heading(ln.text) and not data.CARD_CALL.search(_low(ln.text)):
                 yield ln
@@ -735,7 +742,7 @@ def _menu_pages(pages: list[Page]):
     for page in pages:
         h1 = page.h1()
         if (page.home or page.kinds or page.kind or page.product or page.depth != 1 or page.path not in linked or not h1
-                or not _is_service_heading(h1) or data.NOT_SERVICE_PAGE.search(_low(h1))
+                or not _is_service_heading(h1) or _not_service(h1)
                 or [_low(n) for n in regions_in(h1)] == [_low(h1)]):  # страница города это не услуга
             continue
         yield h1, page

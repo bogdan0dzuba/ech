@@ -610,11 +610,18 @@ def test_facts_are_asked_once_and_only_when_nobody_else_has_them(web, db, tg, ku
     run.status = "done"
     db.commit()
     assert codes(db, kuhni) == ["sitemap", "facts"]
+    db.execute(update(CompanyProfileDraft).values(confirmed_at=None))
+    db.commit()
+    assert "facts" not in codes(db, kuhni)  # сайт прочитан, а человек еще не подтвердил
+    db.execute(update(CompanyProfileDraft).values(confirmed_at=now()))
     found = CompanyProfileChange(client_id=kuhni, field="facts", action="add", status="pending")
     db.add(found)
     db.commit()
     assert "facts" not in codes(db, kuhni)  # нашли на сайте, ждет сотрудника
-    found.field = "services"
+    found.status = "rejected"
+    db.commit()
+    assert "facts" in codes(db, kuhni)  # находка не подошла: осталось спросить клиента
+    found.field, found.status = "services", "pending"
     db.commit()
     assert "facts" in codes(db, kuhni)
     for field in ("experience", "facts"):

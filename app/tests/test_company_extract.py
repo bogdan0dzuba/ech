@@ -584,6 +584,7 @@ def test_section_of_questions_on_a_service_page_is_read_too():
     ("Кто делает замер кухни?", "Замеры у нас делает Петрова."),
     ("Где вас можно найти?", "Мы сидим на улице Ленина 5, офис 12."),
     ("Какие сайты вы делали?", "Мы делали romashka.ru за 9 дней."),
+    ("Кто приедет на замер кухни?", "Замер у нас делает ПЕТРОВА за 1 день."),
     ("Делаете ли вы перепланировку?", "Мы делаем кухни. " + "Перепланировку не делаем. " * 12),  # конец ответа важен
 ])
 def test_questions_that_say_nothing_of_the_company_are_skipped(ask, reply):
@@ -614,10 +615,27 @@ def test_places_and_short_names_are_not_foreign_names():
     assert len(_found([page], "faq_answer")) == 1
 
 
+def test_answer_in_english_is_read():
+    page = _page("/faq/", "<h1>Questions</h1><h2>How long does it take?</h2><p>We deliver in 3 days.</p>")
+    assert [f["value"] for f in _found([page], "faq_answer")] == ["How long does it take? We deliver in 3 days."]
+
+
+def test_question_outside_a_section_of_questions_is_not_read():
+    page = _page("/uslugi/", "<h1>Монтаж</h1><h2>Сколько длится монтаж кухни?</h2><p>Обычно 2 дня.</p>")
+    assert _found([page], "faq_answer") == []
+
+
 def test_answer_already_known_is_not_repeated_and_the_list_is_short():
     known = _page("/o-nas/", "<h1>О нас</h1><p>Гарантия на монтаж 3 года.</p>")
     page = _page("/faq/", "<h1>Вопросы</h1><h2>Какая гарантия на монтаж?</h2><p>Гарантия на монтаж 3 года.</p>")
     assert _found([known, page], "faq_answer") == []
+    # те же слова в описании компании опытом не стали: ответ нужен
+    same = "<p>Мы делаем кухни на заказ с 3 видами фасадов.</p>"
+    home = _page("/", "<h1>Кухни</h1>" + same)
+    ask = _page("/faq/", "<h1>Вопросы</h1><h2>Какие у вас фасады?</h2>" + same)
+    res = ce.extract([home, ask])["facts"]
+    assert any("3 видами" in " ".join(f["quotes"]) for f in res if not f["sensitive"])
+    assert [f["rule"] for f in res if f["field"] == "facts"] == ["faq_answer"]
     many = "".join("<h2>Сколько ждать номер %d?</h2><p>Мы сделаем за %d дней.</p>" % (n, n) for n in range(20, 40))
     assert len(_found([_page("/faq/", "<h1>Вопросы</h1>" + many)], "faq_answer")) == ce.MAX_PAIRS
     for path in ("/blog/voprosy/", "/otzyvy/", "/catalog/kuhni/belye/uglovaya/"):  # не страницы компании о себе
@@ -632,6 +650,9 @@ def test_example_of_work_becomes_experience_with_its_name():
     fact, = _found([page], "case")
     assert (fact["field"], fact["value"]) == ("experience", "Угловая кухня 12 м²: Собрали за 3 дня.")
     assert fact["quotes"] == ["Угловая кухня 12 м²", "Собрали за 3 дня."] and fact["status"] == "found"
+    two = _page("/portfolio/", "<h1>Наши работы</h1><h2>Угловая кухня</h2><p>Белая.</p><h2>Прямая кухня</h2>"
+                               "<h3>Результат</h3><p>Собрали за 3 дня.</p>")
+    assert [f["value"] for f in _found([two], "case")] == ["Прямая кухня: Собрали за 3 дня."]  # не имя соседа
     many = "".join("<h2>Кухня номер %d</h2><p>Собрали ее за %d дней.</p>" % (n, n) for n in range(20, 40))
     assert len(_found([_page("/portfolio/", "<h1>Наши работы</h1>" + many)], "case")) == ce.MAX_PAIRS
 
@@ -661,6 +682,7 @@ def test_page_of_one_example_is_named_by_its_heading():
     ("McDonald's на вокзале", "Собрали кухню за 3 дня."),
     ("Кухня для ROMASHKA.RU", "Собрали кухню за 3 дня."),
     ("Угловая кухня 12 м²", "Хозяин, Сергей, ждал 3 дня."),
+    ("Угловая кухня 12 м²", "Хозяйка, Анна, ждала 3 дня."),
     ("Угловая кухня 12 м²", "2015-2026 Все права защищены, кухни."),
     ("Угловая кухня 12 м²", "В каталоге более 200 типовых проектов."),
 ])

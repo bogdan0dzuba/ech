@@ -24,7 +24,7 @@ from uuid import UUID
 from sqlalchemy import and_, delete, func, null, or_, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import audit_activity, audit_checks, audit_crawl, audit_leads, crypto, site_probe
+from echo_api import audit_activity, audit_alerts, audit_checks, audit_crawl, audit_leads, crypto, site_probe
 from echo_api.config import Settings
 from echo_api.database import session_factory
 from echo_api.db_locks import person_first
@@ -391,6 +391,7 @@ def _run_job(report_id, url: str, explicit_scheme: bool, prober: Prober) -> None
             db.execute(update(AuditReport).where(AuditReport.id == report_id, AuditReport.status == "running")
                        .values(**values))
             db.commit()
+        audit_alerts.tell(report_id)
     except Exception:  # noqa: BLE001 - поток не должен падать молча с необработанным исключением
         return
 
@@ -421,7 +422,11 @@ def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> Audi
     items = [("visitor", "create", visitor, LIMIT_CREATE)]
     if network:
         items.append(("network", "create48", network, LIMIT_CREATE_NET))
-    return accept(db, url, host, explicit, fresh_copy(db, host), items, prober, runner)
+    fresh = fresh_copy(db, host)
+    row = accept(db, url, host, explicit, fresh, items, prober, runner)
+    if fresh is not None:  # готовый результат: проверки, после которой сообщают команде, не будет
+        audit_alerts.tell(row.id)
+    return row
 
 
 def fresh_copy(db: Session, host: str) -> AuditReport | None:
@@ -689,6 +694,7 @@ def submit_lead(db: Session, row: AuditReport, ip: str | None, kind, value, vers
     locked.contact_enc = crypto.encrypt(contact, locked.id, "audit", "contact")
     locked.lead_at, locked.lead_status = func.now(), "new"
     db.commit()
+    audit_alerts.tell(locked.id)
     db.refresh(row)
 
 

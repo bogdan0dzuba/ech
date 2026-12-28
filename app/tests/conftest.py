@@ -213,6 +213,17 @@ def alert_channel_file(monkeypatch, tmp_path):
     monkeypatch.setenv("ECHO_ALERT_CHANNEL", str(tmp_path / "alert-channel.env"))
 
 
+@pytest.fixture(autouse=True)
+def site_alerts_silent(monkeypatch):
+    """Проверка сайта с открытой формы сообщает команде из отдельного потока: он читал бы базу уже во время следующего
+    теста. Сами сообщения проверяет test_audit_alerts.py, он возвращает настоящий модуль."""
+    from types import SimpleNamespace
+
+    from echo_api import audit_alerts
+
+    monkeypatch.setattr(audit_alerts, "alerts", SimpleNamespace(send_async=lambda text: None))
+
+
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setenv("OAUTH_STATE_KEY", "k" * 40)

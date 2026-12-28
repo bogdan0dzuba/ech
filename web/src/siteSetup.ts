@@ -327,7 +327,7 @@ export function pluginValues(s: SiteSetup): { rows: [string, string][]; keep: bo
 /** Весь код одним куском: вставляется один раз. null: вставлять пока нечего. */
 export function snippet(s: SiteSetup): string | null {
   const parts = [askTag(s) ? s.values.verification_tag : null, counterMissing(s) ? s.values.counter_code : null].filter((x): x is string => Boolean(x));
-  return parts.length ? parts.join("\n") : null;
+  return parts.length ? [s.values.google_tag, ...parts].filter(Boolean).join("\n") : null;
 }
 
 /** Задание разработчику или ИИ с готовыми значениями. null: вставлять пока нечего. */
@@ -350,10 +350,11 @@ export function developerTask(s: SiteSetup): string | null {
     "- не удаляй и не меняй другие счетчики, метатеги и настройки сайта;",
     ...(metrika ? [`- если счетчик Яндекс Метрики № ${s.values.counter_id} уже стоит на сайте, второй раз его не ставь;`] : []),
     ...(tag && s.needs.some((n) => n.empty_tag) ? ["- не оставляй на странице строку yandex-verification без кода: замени ее новой, двух таких строк быть не должно;"] : []),
-    "- не проси у владельца пароли от Яндекса и Echo AI: для этой работы они не нужны.",
+    `- не проси у владельца пароли от Яндекса${s.values.google_tag ? ", Google" : ""} и Echo AI: для этой работы они не нужны.`,
     "",
     "Как проверить:",
     ...(metrika ? [`- открой главную страницу и посмотри ее исходный код: в нем есть номер ${s.values.counter_id};`] : []),
+    ...(s.values.google_tag ? [`- в исходном коде главной страницы есть строка ${s.values.google_tag};`] : []),
     ...(tag ? [`- в исходном коде главной страницы есть строка ${s.values.verification_tag}.`] : []),
     "Сервис Echo AI увидит установку сам.",
   ].join("\n");
@@ -453,6 +454,7 @@ export function badge(s: SiteSetup): { label: string; tone?: Tone } {
 const ERRORS: Record<string, string> = {
   consent_outdated: "Список действий изменился. Обновите страницу, прочитайте его и нажмите кнопку еще раз.",
   service_hold: "Обслуживание сайта остановлено, поэтому настройка недоступна. Напишите нам.",
+  restore_hold: "Мы восстанавливаем базу и пока ничего не пишем на сайты. Повторите позже.",
   not_active: "Настройка сейчас не запущена.",
   owner_only: "Настройку запускает только владелец проекта. Обновите страницу.",
   wrong_state: "Это изменение уже отменено или еще выполняется. Обновите страницу.",

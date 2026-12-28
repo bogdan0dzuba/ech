@@ -89,7 +89,11 @@ export function googleReturnText(me: Me, where: ReturnPlace): { ok: boolean; tex
   const n = googleReturnNotice(me);
   if (where === "home" || !n.ok) return n;
   if (where === "list") return { ok: true, text: n.text.replace(/ в мастере подключения\.$/, " ниже.") };
-  return n.text.startsWith("Google подключен частично") ? { ok: true, text: n.text.replace(/ Сайт и ресурс можно выбрать в мастере подключения\.$/, "") } : { ok: true, text: "Google подключен." };
+  if (n.text.startsWith("Google подключен частично")) return { ok: true, text: n.text.replace(/ Сайт и ресурс можно выбрать в мастере подключения\.$/, "") };
+  // «Google подключен» рядом со строкой «Search Console не подключен» читается как противоречие: называем, что осталось (Issue #892).
+  const left = /Теперь выберите (.+) в мастере подключения\.$/.exec(n.text)?.[1];
+  if (left) return { ok: true, text: `Доступ к Google выдан. Осталось выбрать ${left} ниже.` };
+  return { ok: true, text: n.text.includes("мы его добавим") ? "Доступ к Google выдан." : "Google подключен." };
 }
 
 /** Возврат с GitHub: ?connected=github (репозиторий подключен) или ?connected=github&choose=1 (репозиториев несколько, выбирает клиент). */

@@ -40,6 +40,7 @@ from sqlalchemy.orm import Session
 from echo_api import crypto
 from echo_api.bank_api import TOKEN_RE, Account, BankApi, BankError, Income
 from echo_api.models import AppUser, BankFeed, BankIncomeSeen, PlatformAuditLog, now
+from echo_api.publishing import restore_guard
 from echo_api.telegram_publisher import OK, REJECTED, Reply, TelegramApi
 from echo_api.tg_target import SUPERGROUP_MAX_ID, Target
 from echo_api.tg_target import make as make_target
@@ -496,6 +497,8 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
     row = db.get(BankFeed, NAME)
     if row is None or row.tg_chat_id is None or row.since_at is None:
         return counts
+    if restore_guard.outbound_block(db) is not None:  # база из копии: о чем уже сообщили, мы не помним
+        return Counter(restore_hold=1)
     if db.scalar(_boss().where(AppUser.id == row.linked_by)) is None:  # чат подключал тот, кто больше не суперадмин
         unlink(db, row.tg_chat_id)
         db.commit()

@@ -49,7 +49,7 @@ for d in /opt/echo /opt/echo/bin; do
 done
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ $(stat -c '%u' "$src") == 0 && $(stat -c '%a' "$src") =~ ^[0-7][0-5][0-5]$ ]] || fail "каталог $src должен принадлежать root и быть закрыт для записи другим (используйте короткую команду из «Передать ops на сервер»)"
-units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer echo-audit-retention.service echo-audit-retention.timer echo-publisher.service echo-publisher.timer echo-ai-bots.service echo-ai-bots.socket echo-watch.service echo-watch.timer echo-upkeep.service echo-upkeep.timer)
+units=(echo-notify.service echo-notify.timer echo-token-health.service echo-token-health.timer echo-audit-retention.service echo-audit-retention.timer echo-ai-probe.service echo-ai-probe.timer echo-publisher.service echo-publisher.timer echo-ai-bots.service echo-ai-bots.socket echo-watch.service echo-watch.timer echo-upkeep.service echo-upkeep.timer)
 # unit-файлы, которые в архиве лежат рядом со скриптом (их первым ставил launch-setup.sh)
 root_units=(echo-api.service echo-backup.service)
 for f in deploy-switch echo-ctl echo-backup echo-watch echo-upkeep echo-api.service echo-backup.service Caddyfile echo-sysupdate sysupdate_verify.py sysupdate-policy; do [[ -f "$src/$f" && ! -L "$src/$f" ]] || fail "рядом нет $f (нужен весь каталог ops)"; done
@@ -124,6 +124,10 @@ if (( fs )) && [[ -f /etc/systemd/system/echo-upkeep.timer ]] && ! systemctl is-
 audit_keep_off=0
 if (( fs )) && [[ -f /etc/systemd/system/echo-audit-retention.timer ]] && ! systemctl is-enabled --quiet echo-audit-retention.timer 2>/dev/null; then audit_keep_off=1; fi
 
+# То же для контрольных вопросов нейросетям (Issue #662). Включенный таймер денег не тратит: без режима live и согласия суперадмина служба сразу выходит.
+probe_keep_off=0
+if (( fs )) && [[ -f /etc/systemd/system/echo-ai-probe.timer ]] && ! systemctl is-enabled --quiet echo-ai-probe.timer 2>/dev/null; then probe_keep_off=1; fi
+
 # Счет роботов нейросетей на блогах (Issue #611): сокет echo-ai-bots.socket держит адрес журнала Caddy всегда, поэтому
 # служба и сокет включаются каждым запуском; владелец выключает счет файлом /etc/echo/ai-bots.off (служба ждет, не читая
 # сокет). Выключить сам сокет нельзя, пока Caddyfile шлет журнал роботов: Caddy писал бы записи в journald (приемка PR 684).
@@ -175,13 +179,14 @@ if (( dry )); then
 План (изменения не выполняются):
 - Копия прежних файлов в /var/backups/echo-root-apply/<время>.
 - /opt/echo/bin/deploy-switch (переключение релизов, Issue #392): замена атомарная (rename), перед ней ожидание окончания идущего выката (блокировка /run/echo/deploy-switch.lock), после нее проверка от echo-deploy (status отвечает, неизвестная команда отвергается), при отказе возвращается прежний файл.
-- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; таймер копий ставит launch-setup.sh), unit-файлы echo-notify, echo-token-health и echo-audit-retention в /etc/systemd/system (только если отличаются).
+- /opt/echo/bin/echo-ctl и /opt/echo/bin/echo-backup (root-скрипт копий; таймер копий ставит launch-setup.sh), unit-файлы echo-notify, echo-token-health, echo-audit-retention и echo-ai-probe в /etc/systemd/system (только если отличаются).
 - /etc/caddy/Caddyfile из архива после проверки caddy validate; reload; при ошибке прежний Caddyfile возвращается.
 - /opt/echo/bin/echo-watch и unit-файлы echo-watch (сторож служб и оповещения о сбоях, Issue #628): таймер echo-watch.timer включается.
 - /opt/echo/bin/echo-upkeep и unit-файлы echo-upkeep (еженедельное обновление системы, docs/SERVER-UPKEEP.md): echo-upkeep.timer включается, само обновление сейчас не запускается.
 - unit-файлы echo-api и echo-backup в /etc/systemd/system (Issue #314): echo-api НЕ перезапускается, настройки запуска и песочницы действуют со следующего выката.
 - systemctl daemon-reload, включение echo-notify.timer (сводки в Telegram; без токена бота ничего не отправляют).
 - Включение echo-audit-retention.timer (раз в сутки очистка заявок аудита старше 365 дней; пока нет заявок, ничего не удаляет).
+- Включение echo-ai-probe.timer (раз в час днем контрольные вопросы нейросетям; пока ECHO_AI_PROBE_MODE не live и замер не включен в админке, служба сразу выходит, платных запросов нет).
 - Включение и запуск echo-ai-bots.socket (держит адрес журнала роботов 127.0.0.1:9124) до замены Caddyfile; не поднялся: Caddyfile не меняется.
 - Включение и перезапуск echo-ai-bots.service (счет роботов нейросетей на блогах клиентов по журналу Caddy, Issue #611; в базу только агрегаты); выключение владельцем: файл /etc/echo/ai-bots.off.
 - echo-token-health.{service,timer} кладутся; вручную таймер включается параметром --enable-token-health (решение 57), а автоматика (--from-sysupdate) включает его один раз, пока нет отметки /var/lib/echo-sysupdate/token-health-enabled (Issue #511, решение 123).
@@ -204,6 +209,7 @@ PLAN
   if (( upkeep_keep_off )); then log "echo-upkeep.timer выключен владельцем: автоматика его не включает"; fi
   if (( notify_keep_off )); then log "echo-notify.timer выключен владельцем: автоматика его не включает"; fi
   if (( audit_keep_off )); then log "echo-audit-retention.timer выключен владельцем: автоматика его не включает"; fi
+  if (( probe_keep_off )); then log "echo-ai-probe.timer выключен владельцем: автоматика его не включает"; fi
   if [[ -e /etc/echo/ai-bots.off ]]; then log "счет роботов выключен владельцем (/etc/echo/ai-bots.off): служба ждет, сокет держит адрес"; fi
   if (( th_auto )); then log "будет включен однократно: echo-token-health.timer (отметки включения нет или запуск с ней откачен)"; elif [[ -n "$th_note" ]]; then log "$th_note"; fi
   cmp -s "$src/echo-sysupdate" /opt/echo/bin/echo-sysupdate 2>/dev/null && log "без изменений: echo-sysupdate" || log "изменится: echo-sysupdate"
@@ -358,10 +364,10 @@ fi
 aibots_want=$(sed -n 's/^[[:space:]]*output net udp\/\([0-9.:]*\).*/\1/p' "$src/Caddyfile" | head -n1)
 aibots_file_addr() { sed -n 's/^ListenDatagram=//p' "$1" 2>/dev/null | head -n1; }
 aibots_new=$(aibots_file_addr "$src/systemd/echo-ai-bots.socket")
-[[ -z $aibots_want || $aibots_want == "$aibots_new" ]] || fail "в архиве журнал роботов в Caddyfile идет на $aibots_want, а echo-ai-bots.socket держит ${aibots_new:-ничего}; ничего не изменено"
+[[ -z $aibots_want || $aibots_want == "$aibots_new" ]] || fail "в архиве журнал роботов в Caddyfile идет на $aibots_want, а echo-ai-bots.socket держит ${aibots_new:-ничего}; unit-файлы и Caddyfile не изменены"
 if [[ -f /etc/systemd/system/echo-ai-bots.socket ]]; then
   aibots_old=$(aibots_file_addr /etc/systemd/system/echo-ai-bots.socket)
-  [[ $aibots_old == "$aibots_new" ]] || fail "адрес echo-ai-bots.socket меняется ($aibots_old -> $aibots_new): автоматика адрес не меняет (systemd после daemon-reload перестает его держать); ручной порядок: docs/AI-BOTS.md, раздел 7. Ничего не изменено"
+  [[ $aibots_old == "$aibots_new" ]] || fail "адрес echo-ai-bots.socket меняется ($aibots_old -> $aibots_new): автоматика адрес не меняет (systemd после daemon-reload перестает его держать); ручной порядок: docs/AI-BOTS.md, раздел 7. Unit-файлы и Caddyfile не изменены"
 fi
 # Пробный bind: адрес занят (сокет держит его), иначе он свободен и Caddy писал бы журнал в journald
 aibots_held() { /usr/bin/python3 -I -c 'import errno, socket, sys
@@ -472,6 +478,12 @@ else
   systemctl enable --now echo-audit-retention.timer || fail "не удалось включить echo-audit-retention.timer"
   check_timer echo-audit-retention.timer
   auditmsg="таймер echo-audit-retention включен"
+fi
+if (( probe_keep_off )); then
+  log "echo-ai-probe.timer выключен владельцем: не включаю (автоматический режим)"
+else
+  systemctl enable --now echo-ai-probe.timer || fail "не удалось включить echo-ai-probe.timer"
+  check_timer echo-ai-probe.timer
 fi
 # Счет роботов нейросетей (Issue #611): постоянная служба; перезапуск применяет текущий unit-файл. Служба не нужна для
 # работы сайтов: ее сбой не останавливает запуск, только пишется в итог (адрес держит сокет, визиты не считаются).

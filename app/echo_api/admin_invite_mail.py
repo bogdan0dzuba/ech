@@ -71,8 +71,8 @@ def complete(db: Session, invite_id, email: str, sender, app_origin: str) -> str
         status = "inactive"
         if active is not None:
             try:
-                subject, body = mail_templates.render("admin_invite", app_origin)
-                sender(email, subject, body)
+                letter = mail_templates.render("admin_invite", app_origin)
+                sender(email, letter.subject, letter.text, html=letter.html)
             except mail.MailDisabled:
                 status = "disabled"  # ключей нет, сеть не использовалась
             except mail.MailRejected:

@@ -140,7 +140,7 @@ describe("экран «Уведомления»", () => {
   it("согласие называет все, что уходит в чат, в том числе числа недельного отчета", async () => {
     await show({}, owner, overview([chat({ consent_at: null, kinds: [] })]));
     const text = (await screen.findByText(/вы разрешаете Echo AI присылать/)).textContent!;
-    for (const part of ["названия и адреса статей", "статусы", "показы, клики, визиты и заявки", "все участники чата", "/stop"]) expect(text).toContain(part);
+    for (const part of ["названия и адреса статей", "статусы", "показы, клики, визиты и заявки", "Разовую просьбу", "все участники чата", "/stop"]) expect(text).toContain(part);
   });
 
   it.each([

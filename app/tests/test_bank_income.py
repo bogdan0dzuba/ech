@@ -25,6 +25,7 @@ from notify_support import (
     member_update,
     post_update,
     private_msg,
+    restore_hold,
     web_user,
 )
 from sqlalchemy import select, text, update
@@ -1686,3 +1687,15 @@ def test_refusal_does_not_drop_a_link_made_during_the_run(db, tg, bank, feed):
     tg.gate = once(again)
     go(db, tg, bank)
     assert bank_income.chat_id(db) == SUPER
+
+
+def test_income_waits_after_restore(db, tg, bank, feed):
+    """Issue #1635: о приходе могли сообщить после копии базы. До решения человека в банк не ходим и ничего не шлем."""
+    go(db, tg, bank)
+    bank.ops[RS] = [op("new")]
+    restore_hold(db)
+    bank.calls.clear()
+    assert go(db, tg, bank) == {"restore_hold": 1} and texts(tg) == [] and bank.calls == []
+    restore_hold(db, None)
+    go(db, tg, bank)
+    assert len(texts(tg)) == 1

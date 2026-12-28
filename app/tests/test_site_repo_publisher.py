@@ -50,8 +50,9 @@ class Address:
         return self.result
 
 
-def setup_client(db, gh=None, *, limit=2, confirm=True, fmt=FORMAT):
-    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=limit)
+def setup_client(db, gh=None, *, limit=2, confirm=True, fmt=FORMAT, internal=False):
+    """internal: внутренний проект, только ему доступны две статьи в сутки (решение 1792)."""
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=limit, internal=internal)
     db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
     db.commit()
     gh = gh or FakeGitHub()
@@ -112,7 +113,7 @@ def test_pr_then_merge_then_live_is_published_with_our_version(db):
 def test_markdown_format_writes_article_markdown_and_follows_it(db):
     """Решение 895, часть 2: свой сборщик (generator custom) получает текст статьи как в файле контента, не HTML."""
     gh = FakeGitHub()
-    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2, internal=True)
     db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
     db.commit()
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
@@ -193,6 +194,56 @@ def test_markdown_swapped_to_javascript_link_with_same_html_never_reaches_repo(d
     assert gh.writes() == [] and not gh.prs
 
 
+def test_heavy_markdown_never_reaches_repo_and_is_not_parsed(db, monkeypatch):
+    """Issue 1706: тяжелое тело публикатор не разбирает ни для сверки с HTML, ни при сборке файла."""
+    from echo_api.publishing import publisher
+
+    gh = FakeGitHub()
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
+    repo_access.set_format(db, cid, {**FORMAT, "generator": "custom", "body": "markdown", "dir": "blog"}, None)
+    md = "слово " * 30_000
+    r = c.import_article(db, cid, c.ImportedArticle(
+        slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html=mdrender.render_markdown(md), body_md=md,
+        content_sha256=sha("kak-vybrat-heavy"), merge_sha=MERGE), now=T0)
+    db.commit()
+    approve(db, cid, r.article_id)
+    monkeypatch.setattr(publisher, "render_markdown", lambda *a, **k: pytest.fail("начался разбор"))
+    monkeypatch.setattr(mdrender, "render_markdown", lambda *a, **k: pytest.fail("начался разбор"))
+    Env(db, gh).run()
+    p = row(db, r.article_id)
+    assert p.status == "failed" and "markdown_hash_mismatch" in p.last_reason
+    assert gh.writes() == [] and not gh.prs
+
+
+def test_markdown_swapped_with_heavy_blank_tail_never_reaches_repo(db):
+    """Приемка «сломай» PR 1780: подмененный текст с тысячами пустых строк в конце тяжел только до их снятия, а в файл
+    пишется уже без них. Не сверенный текст в репозиторий не уходит."""
+    gh = FakeGitHub()
+    cid = make_client(db, slug="acme", site=SITE, site_daily_limit=2)
+    db.execute(text("UPDATE site SET engine = 'static' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
+                        limit=False, consent_version=repo_access.CONSENT_VERSION)
+    repo_access.set_format(db, cid, {**FORMAT, "generator": "custom", "body": "markdown", "dir": "blog"}, None)
+    md = "Первый абзац статьи про кухни и размеры, длиннее сорока знаков."
+    r = c.import_article(db, cid, c.ImportedArticle(
+        slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html=mdrender.render_markdown(md), body_md=md,
+        content_sha256=sha("kak-vybrat-tail"), merge_sha=MERGE), now=T0)
+    db.commit()
+    approve(db, cid, r.article_id)
+    db.execute(text("UPDATE article SET body_md = :m WHERE id = :a"),
+               {"m": "НЕСОГЛАСОВАННЫЙ ТЕКСТ" + "\n" * 3001, "a": r.article_id})
+    db.commit()
+    Env(db, gh).run()
+    p = row(db, r.article_id)
+    assert p.status == "failed" and "markdown_hash_mismatch" in p.last_reason
+    assert gh.writes() == [] and not gh.prs
+
+
 def test_owner_edited_title_is_checked_against_merged_file(db):
     """Issue #589, п. 1: правка заголовка в PR не дает ложного «не вышло»; вышла не согласованная версия."""
     cid, gh = setup_client(db)
@@ -267,7 +318,7 @@ def test_merged_but_not_live_alerts_then_fails(db):
 
 
 def test_open_pr_limit_holds_fourth_article(db):
-    cid, gh = setup_client(db)
+    cid, gh = setup_client(db, internal=True)
     ids = [new_article(db, cid, slug="statya-%d" % i, body="t%d" % i) for i in range(4)]
     env = Env(db, gh)
     for _ in range(6):  # предел 2 в сутки: за трое суток ушли бы все 4, держит предел открытых PR
@@ -654,7 +705,7 @@ def test_restored_database_finds_pr_and_follows_during_hold(db):
 
 def test_awaiting_counts_toward_daily_limit(db):
     """M15: открытый PR занимает место в пределе статей за сутки."""
-    cid, gh = setup_client(db)
+    cid, gh = setup_client(db, internal=True)
     for i in range(3):
         new_article(db, cid, slug="s-%d" % i, body="b%d" % i)
     env = Env(db, gh)
@@ -741,7 +792,7 @@ def test_open_pr_limit_does_not_hold_channel_variants(db):
     from test_publisher import FakeChannel, Platform, consent, variant
 
     from echo_api.models import Article
-    cid, gh = setup_client(db)
+    cid, gh = setup_client(db, internal=True)
     first = new_article(db, cid, slug="pervaya", body="p", variants=(variant(),))
     env = Env(db, gh, page_ok=lambda url: True)
     env.run()

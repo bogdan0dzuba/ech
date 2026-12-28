@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { ManualRow, ManualState, ManualText } from "../api/types";
 import { useMe } from "../auth/session";
+import { publishKind } from "../connections";
 import { manualErrorText, manualReasonText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, fmtDate, toast } from "./../ui/kit";
@@ -19,7 +20,7 @@ export function safeHttps(url: string | null): string | null {
   }
 }
 
-function Row({ articleId, row, paused, owner, reload }: { articleId: string; row: ManualRow; paused: boolean; owner: boolean; reload: () => void }) {
+function Row({ articleId, row, paused, owner, self, reload }: { articleId: string; row: ManualRow; paused: boolean; owner: boolean; self: boolean; reload: () => void }) {
   const api = useApi();
   const name = CHANNEL[row.channel] ?? row.channel;
   const site = row.channel === "site";
@@ -90,19 +91,19 @@ function Row({ articleId, row, paused, owner, reload }: { articleId: string; row
     <li className="stack" style={{ gap: 8 }}>
       <div className="row" style={{ gap: 8 }}>
         <b>{name}</b>
-        <Badge tone={row.mode === "manual" ? "accent" : undefined}>{row.mode === "manual" ? "Публикуете вы" : "Автоматически"}</Badge>
+        <Badge tone={row.mode === "manual" || (self && site) ? "accent" : undefined}>{row.mode === "manual" ? "Публикуете вы" : self && site ? "Ставите вы" : "Автоматически"}</Badge>
       </div>
       {error && <Banner kind="crit">{error}</Banner>}
       {row.mode === "auto" && !site && <p className="small muted">Анонс выйдет сам после статьи на сайте.</p>}
       {row.mode === "auto" && site && (
         <>
-          <p className="small muted">Статья выйдет на сайт автоматически, когда публикация для вашего сайта подключена. Если подключения нет, опубликуйте ее вручную: мы дадим готовый текст.</p>
+          <p className="small muted">{self ? "Эту статью ставите на сайт вы: мы дадим готовый текст, затем укажите адрес страницы." : "Статья выйдет на сайт автоматически, когда публикация для вашего сайта подключена. Если подключения нет, опубликуйте ее вручную: мы дадим готовый текст."}</p>
           {owner && !confirm && (
             <div><button className="btn" disabled={busy || !row.can_take || paused} onClick={() => setConfirm(true)}>Опубликовать вручную</button></div>
           )}
           {owner && confirm && (
             <div className="stack" style={{ gap: 8 }}>
-              <p className="small">После этого автоматически статья не выйдет: ее публикуете вы сами. Вернуть ее автоматике можно, пока вы не скопировали текст.</p>
+              <p className="small">{self ? "Отметим, что статью публикуете вы, и дадим готовый текст." : "После этого автоматически статья не выйдет: ее публикуете вы сами. Вернуть ее автоматике можно, пока вы не скопировали текст."}</p>
               <div className="row">
                 <button className="btn primary" disabled={busy} onClick={() => void run(() => api.takeManual(articleId, row.channel), "Статья ждет ручной публикации").then(() => setConfirm(false))}>Да, публикую сам</button>
                 <button className="btn ghost" disabled={busy} onClick={() => setConfirm(false)}>Отмена</button>
@@ -157,7 +158,10 @@ function Row({ articleId, row, paused, owner, reload }: { articleId: string; row
 /** Ручная публикация статьи и ее состояние по сайту и ручным каналам (Issue #317). Условия проверяет сервер, кнопки лишь удобство. */
 export function ManualPublishing({ articleId, onPublished }: { articleId: string; onPublished?: () => void }) {
   const api = useApi();
-  const owner = isOwner(useMe());
+  const me = useMe();
+  const owner = isOwner(me);
+  // Раздел своего сайта: туда мы не публикуем сами (решения 768, 809), поэтому «автоматически» не пишем (Issue #811).
+  const self = Boolean(me.site && me.site.blog_place === "path" && !me.site.tilda_connected && publishKind(me.site.engine, me.site.blog_place, me.site.repo_kept) === "blog");
   const [state, setState] = useState<ManualState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
@@ -192,7 +196,7 @@ export function ManualPublishing({ articleId, onPublished }: { articleId: string
       <h2 id="man-h">Публикация статьи</h2>
       {state.paused && <Banner kind="warn">Публикации клиента на паузе. Пока пауза не снята, текст не выдается и публикация не отмечается.</Banner>}
       <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: 16 }}>
-        {state.rows.map((r) => <Row key={r.channel} articleId={articleId} row={r} paused={state.paused} owner={owner} reload={reload} />)}
+        {state.rows.map((r) => <Row key={r.channel} articleId={articleId} row={r} paused={state.paused} owner={owner} self={self} reload={reload} />)}
       </ul>
       <p className="hint">Мы показываем только факт выхода и ссылку. Позиции в поиске и рост трафика не обещаем.</p>
     </section>

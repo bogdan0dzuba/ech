@@ -99,6 +99,7 @@ def _run(db: Session, transport) -> Counter:
             try:
                 if not _account(db, api, sealed, only, account, own, moment, counts):
                     return counts  # токен или выбор счетов сменили посреди прохода
+                counts["read"] += 1
             except BankError as e:
                 db.rollback()
                 if e.code not in bank_income.ACCOUNT_ERRORS:

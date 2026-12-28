@@ -171,7 +171,7 @@ def test_old_article_is_not_announced(db):
 
 
 def test_switch_off_removes_waiting_and_on_again_does_not_revive(db):
-    w = World(db, page=False)
+    w = World(db, internal=True, page=False)
     user = w.allow()
     aid = article(db, w.cid)
     w.run(times=2)
@@ -268,7 +268,7 @@ def test_site_change_switches_announcements_off_until_owner_allows_again(db):
 
 def test_waiting_announcement_expires_with_article_age(db):
     """Канал чинили неделю: собранный анонс снят, согласованный системой готовый анонс тоже не уходит."""
-    w = World(db, page=False, site_daily_limit=2)
+    w = World(db, internal=True, page=False, site_daily_limit=2)
     w.allow()
     auto, ready = article(db, w.cid), article(db, w.cid, slug="gotovaya", variants=[variant("tg")])
     w.run(times=3)
@@ -375,7 +375,7 @@ def test_same_channel_again_keeps_date_new_channel_starts_over(db):
 
 
 def test_declined_channel_and_removed_file_give_no_announcement(db):
-    w = World(db, site_daily_limit=2)
+    w = World(db, internal=True, site_daily_limit=2)
     w.allow()
     declined = article(db, w.cid, variants=[variant("tg")])
     c.decline_channel(db, w.cid, declined, "tg", user_id=None, role="client", now=T0)
@@ -499,7 +499,7 @@ def test_article_without_usable_text_is_skipped_once(db):
 
 
 def test_failure_of_one_article_does_not_stop_others(db, monkeypatch):
-    w = World(db, site_daily_limit=2, channel_daily_limit=2)
+    w = World(db, internal=True, site_daily_limit=2, channel_daily_limit=2)
     w.allow()
     first, second = article(db, w.cid), article(db, w.cid, slug="vtoraya")
     real = crosspost.compose
@@ -517,7 +517,7 @@ def test_failure_of_one_article_does_not_stop_others(db, monkeypatch):
 
 def test_channel_keeps_pace_with_site(db):
     """Анонс есть у каждой статьи: канал не реже сайта и не чаще. Предел канала 0 его останавливает."""
-    w = World(db, site_daily_limit=2)
+    w = World(db, internal=True, site_daily_limit=2)
     w.allow()
     for slug in ("pervaya", "vtoraya", "tretya"):
         article(db, w.cid, slug=slug)

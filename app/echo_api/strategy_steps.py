@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
+from echo_api import company_profile_service as profile_svc
 from echo_api import generation_input as gen
 from echo_api import site_plan_service as plan_svc
 from echo_api import strategy_next
@@ -58,11 +59,36 @@ def _tariff(view: dict) -> dict:
                  "month_override", code="none")
 
 
+_REQUIRED_TEXT = {"company": "чем занимается компания", "services": "услуги", "regions": "регионы"}
+
+
+def _draft(db: Session, cid) -> dict | None:
+    """Анкета пуста, но сведения уже собраны с сайта (или собираются): человеку остается проверить, а не писать."""
+    draft = profile_svc.draft_state(db, cid)
+    if draft is None or draft["state"] == "none":
+        return None
+    if draft["state"] == "ready":
+        return _step("brief", False, "client", "Сведения о компании собраны с сайта: проверьте их и нажмите "
+                     "«Подтвердить изменения» в «О компании».", code="draft_ready")
+    if draft["state"] == "gaps":
+        return _step("brief", False, "client", "Сведения о компании собраны с сайта, но на нем не нашлось: %s. "
+                     "Дополните и подтвердите в «О компании»." % ", ".join(_REQUIRED_TEXT[f] for f in draft["missing"]),
+                     code="draft_gaps")
+    if draft["state"] == "pending":
+        return _step("brief", False, "system", "Собираем сведения о компании с сайта, обычно это несколько минут.",
+                     code="draft_pending")
+    return _step("brief", False, "client", "Сайт не открылся, поэтому сведения о компании с него не собраны. "
+                 "Заполните их в «О компании» или проверьте, что сайт открывается.", code="draft_unread")
+
+
 def _brief(db: Session, cid) -> dict:
     state = brief_mod.public_state(db, cid)
     if state["deletion_pending"]:
         return _step("brief", False, "admin", "По клиенту есть заявка на удаление данных: работа остановлена.",
                      code="deletion")
+    draft = _draft(db, cid) if state["missing"] else None
+    if draft is not None:
+        return draft
     if len(state["missing"]) == len(brief_mod.REQUIRED):
         return _step("brief", False, "client", "Клиент еще не заполнил анкету о компании.", code="none")
     if state["missing"]:
@@ -177,6 +203,10 @@ def _no_draft(db: Session, cid) -> dict | None:
 
 POSTPONED = ("Готовых статей хватает больше чем на %d дней. Новый план понадобится, когда запас сократится: система "
              "соберет и согласует его сама, если в наборе будут новые темы." % strategy_next.AHEAD_DAYS)
+
+
+NEXT_SET = (" Статьи по действующему плану еще пишутся. Свободных тем в наборе больше нет: для следующего плана "
+            "понадобится новый набор.")
 
 
 def _review(db: Session, cid, view: dict, auto: bool, planned: bool, postponed: bool) -> dict:
@@ -295,7 +325,10 @@ def build(db: Session, cid, view: dict) -> dict:
     if auto and steps[review]["done"] and (steps[-1]["done"] or plan["status"] != "ok"):
         # план написан (или последняя версия пустая), а новый собрать не из чего; шаги действующего плана важнее
         gap = _no_draft(db, cid)
-        if gap is not None and not (gap["code"] == "limit" and plan["status"] == "ok"):
+        code = gap["code"] if gap is not None and plan["status"] == "ok" else ""
+        if code == "no_new_topics" and strategy_next.writing(db, cid):
+            steps[review]["text"] += NEXT_SET  # по действующему плану еще пишут: новый набор пока никого не держит
+        elif gap is not None and code != "limit":
             steps[review] = gap  # отработанный объем при действующем плане это обычный конец пакета, а не простой
     current = next((s["key"] for s in steps if not s["done"]), None)
     for s in steps:

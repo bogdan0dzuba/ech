@@ -16,7 +16,7 @@ import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, r
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { needsDecision } from "../ui/status";
 import { decides, isOwner, isSeat, isTeam, readOnly } from "../roles";
-import { launchMode, launchProgress, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
+import { launchMode, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
 import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics, { midSentence, siteGaveUp } from "./FirstDiagnostics";
@@ -80,6 +80,12 @@ const READY_LABEL: Record<Readiness["state"], { label: string; tone?: "ok" | "wa
   waiting_helper: { label: "Ждем помощника", tone: "accent" },
   manual: { label: "Ставите сами" },
 };
+
+/** Имя из почты (часть адреса до @) это не имя человека: здороваемся без него (Issue #579). */
+export function greeting(u: { display_name: string; email?: string | null }) {
+  const name = u.display_name.trim();
+  return !name || name.toLowerCase() === u.email?.split("@")[0].toLowerCase() ? "Здравствуйте" : `Здравствуйте, ${name.split(" ")[0]}`;
+}
 
 /** К чему относится шаг в «Нужно от вас»; шаги по желанию так и называются. */
 function needBadge(track: string | undefined, required: boolean | undefined): string {
@@ -235,7 +241,6 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const need = firstSite && suggested && suggested !== "loading" && (suggested.stepId === "site" || suggested.code === "add_site") ? null : suggested;
   const sum = connectionsSummary(me, views);
   const mode = seat ? "line" : launchMode(steps, pending);
-  const progress = launchProgress(steps);
   // Сайт отключен: работа стоит, просить нечего. О паузе и «Включить сайт» говорит плашка на всех экранах (№1206, замечание 41)
   const off = useSiteOff();
   const head = off ? "" : seat ? "Подключения и настройку ведет ваш менеджер Echo AI." : headline(steps, articles, pending);
@@ -294,7 +299,8 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
   }
   // Сервер сначала просит доступы: готовая статья, которая из-за площадки не выйдет, остается отдельной строкой.
-  const stuck = !seat && need !== "loading" && fromNext !== undefined && !["publish_action_required", "publish_error"].includes(need?.code ?? "") ? needFromYou([], articles, false, canDecide, me.site?.url) : null;
+  // То же, когда клиенту первым делом названы пропавшие числа (Issue #903): стоящая статья не теряется.
+  const stuck = !seat && me.site && need !== "loading" && (fromNext !== undefined ? !["publish_action_required", "publish_error"].includes(need?.code ?? "") : need?.kind === "step" && (need.stepId === "metrika" || need.stepId === "webmaster")) ? needFromYou([], articles, false, canDecide, me.site?.url) : null;
   if (stuck && stuck !== "loading" && stuck.kind === "blocked") extra.push({ key: "blocked", title: stuck.title, note: stuck.note, link: stuck.link, linkText: stuck.linkText });
   // Статьи на согласовании не прячутся в раскрытии: если первым действием стоит другое, они идут отдельной строкой.
   const inReview = articles.status === "ready" ? articles.data.filter(needsDecision).length : 0;
@@ -330,12 +336,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const launchCard = mode === "card" ? (
     <>
       <section className="sec stack" aria-labelledby="steps-h" data-launch="card" data-pending={String(pending)}>
-        <div className="panel-title" style={{ marginBottom: 0 }}>
-          <h2 id="steps-h">Запуск</h2>
-          <span className="small muted" data-testid="launch-progress">
-            выполнено {progress.done} из {progress.total}
-          </span>
-        </div>
+        <h2 id="steps-h">Запуск</h2>
         {summaryLine}
         {me.site && <ReadinessRows steps={steps} pending={pending} />}
         <ol className="list" style={{ listStyle: "none", margin: 0, padding: 0 }}>
@@ -400,7 +401,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         </p></div>
         <V10Period value={metricRange} onChange={changeMetricRange} />
       </header> : <PageHead
-        title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
+        title={greeting(me.user)}
         sub={
           (off || mode === "line") && host ? (
             <>

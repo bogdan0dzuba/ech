@@ -387,8 +387,8 @@ def test_table_has_a_row_limit_and_own_site_has_no_finding_row():
 
 
 def test_project_without_a_readable_address_is_named_by_its_mark():
-    assert [sp._site_name(url, "metka") for url in (None, "", "https://[", "https://localhost/")] == ["metka"] * 4
-    assert sp._site_name("https://www.Example.ru/x", "metka") == "example.ru"
+    assert [sp.site_name(url, "metka") for url in (None, "", "https://[", "https://localhost/")] == ["metka"] * 4
+    assert sp.site_name("https://www.Example.ru/x", "metka") == "example.ru"
 
 
 def test_every_short_advice_has_a_known_reason():

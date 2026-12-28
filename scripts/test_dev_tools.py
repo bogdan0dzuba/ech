@@ -189,11 +189,21 @@ class PlanTests(unittest.TestCase):
         self.assertFalse({"if", "continue-on-error"} & (set(steps[0]) | {k for k in jobs["backend-check"] if k == "continue-on-error"}))
         self.assertIn("backend-check", jobs["backend"]["needs"])
 
+    def test_cabinet_contract_is_in_required_job(self):
+        jobs = yaml.safe_load((dc.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+        steps = [s for s in jobs["backend-check"]["steps"] if "cabinet_contract.py" in s.get("run", "")]
+        self.assertEqual([s["run"].splitlines()[1:] for s in steps],
+                         [["(cd scripts && python -m unittest test_cabinet_contract)", "python scripts/cabinet_contract.py"]])
+        self.assertFalse({"if", "continue-on-error"} & set(steps[0]))
+        for changed in ("app/echo_api/main.py", "web/src/api/client.ts"):
+            self.assertIn(dc.CONTRACT, [j[0] for j in dc.plan([changed], {})])
+
     def test_packages_for_site_delivery(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
                 mock.patch.object(dc, "ROOT", Path(tmp)), mock.patch.object(dc.subprocess, "run") as run:
+            dc.node_modules([(dc.CONTRACT, ".", [], 1)])
             dc.node_modules([("scripts: site-live/test-site-live.sh", "scripts", [], 1), ("документы", ".", [], 1)])
-        self.assertEqual([c.kwargs["cwd"].name for c in run.call_args_list], ["site"])
+        self.assertEqual([c.kwargs["cwd"].name for c in run.call_args_list], ["web", "site"])
 
     def test_note_names_files_without_tests(self):
         out = io.StringIO()

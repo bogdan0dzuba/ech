@@ -71,10 +71,10 @@ export default function MonthlyReportPage() {
 }
 
 const SHOWN_TOPICS = 5;
-/** Что посмотрели перед выбором тем (docs/TOPIC-RESEARCH.md). */
+/** Что нашли в поиске перед выбором тем: площадки не называем, в отметках их нет (docs/TOPIC-RESEARCH.md). */
 function researchText({ materials, topics }: { materials: number; topics: string[] }): string {
   const rest = topics.length - SHOWN_TOPICS;
-  return `Перед выбором тем посмотрели ${plural(materials, "свежий материал", "свежих материала", "свежих материалов")} о ваших услугах в Дзене, Telegram и на VC.ru. ` +
+  return `Перед выбором тем нашли в поиске ${plural(materials, "свежий материал", "свежих материала", "свежих материалов")} о ваших услугах. ` +
     `В список тем добавили: ${topics.slice(0, SHOWN_TOPICS).map((t) => `«${t}»`).join(", ")}${rest > 0 ? ` и еще ${rest}` : ""}.`;
 }
 

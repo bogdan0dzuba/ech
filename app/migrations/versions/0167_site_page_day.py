@@ -4,8 +4,8 @@
 после повторного выката. Номер назначен координатором; родитель = голова main на момент слияния (docs/COORDINATION.md,
 раздел 6).
 
-Revision ID: 0159
-Revises: 0154
+Revision ID: 0167
+Revises: 0162
 Create Date: 2026-12-28
 """
 from typing import Sequence, Union
@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0159'
-down_revision: Union[str, Sequence[str], None] = '0154'
+revision: str = '0167'
+down_revision: Union[str, Sequence[str], None] = '0162'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

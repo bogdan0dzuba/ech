@@ -454,7 +454,7 @@ export function Income() {
   const q = useAsync(() => api.getIncome(year), [api, year]);
   const last = useRef<IncomeReport | null>(null);
   if (q.status === "ready") last.current = q.data;
-  const head = <PageHead title="Приходы по клиентам" />;
+  const head = <PageHead title="Приходы по клиентам" sub="Без переводов между своими счетами." />;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить приходы" retry={q.retry} /></div>;
   // После привязки отчет перечитывается, а прежний остается на экране: иначе список привязки пропадает под рукой.
   const r = q.status === "ready" ? q.data : year === undefined || last.current?.year === year ? last.current : null;

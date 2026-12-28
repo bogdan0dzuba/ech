@@ -96,7 +96,7 @@ export function ContactsEditor({ c, onChanged }: { c: AdminClientCard; onChanged
         }}
       >
         <b>Контакт для связи</b>
-        <p className="xs muted">Только для связи, вход в кабинет не меняет.</p>
+        <p className="xs muted">Только для связи, вход в кабинет не меняет. Пустое поле стирает значение.</p>
         <label className="stack cl-tight">
           <span className="small">Имя контактного лица</span>
           <input value={name} maxLength={200} autoComplete="off" onChange={(e) => setName(e.target.value)} />

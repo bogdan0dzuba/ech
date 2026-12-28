@@ -18,7 +18,7 @@ export const INVITE_HINT =
   "Клиент сам заведет кабинет и добавит сайт. Ему придет письмо со ссылкой, код для входа придет отдельно.";
 export const SITE_HINT = "Только для вас: в кабинете клиент введет адрес сам.";
 export const PLAN_HINT = "Это еще не оплата. Дни начнут идти не раньше регистрации клиента.";
-export const NOTE_HINT = "Клиент его не увидит.";
+export const NOTE_HINT = "Видят админы с разделом «Клиенты», клиент нет.";
 export const CONTACT_HINT = "Появится в карточке клиента. В письмо не уходит.";
 
 export const START_LABEL: Record<InviteStartMode, string> = {

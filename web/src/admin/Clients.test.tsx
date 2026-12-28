@@ -1408,6 +1408,26 @@ describe("Клиенты: отборы одного списка", () => {
     expect(await line("a.ru")).toBeTruthy();
   });
 
+  it("«Пригласить без сайта» под списком, а при возврате из оплаты над ним", async () => {
+    for (const [path, before] of [["/admin/clients", false], ["/admin/clients?invite=c9", true]] as const) {
+      open(path);
+      const invite = await screen.findByText("Пригласить без сайта");
+      const filters = screen.getByRole("group", { name: "Каких клиентов показать" });
+      expect(Boolean(invite.compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(before);
+      cleanup();
+    }
+  });
+
+  it("каждый обратный порядок из старой ссылки уходит на сервер", async () => {
+    for (const sort of ["domain:desc", "waiting:desc", "visits:asc", "plan:asc", "lead:desc", "stage:desc"]) {
+      const listClients = vi.fn().mockResolvedValue(list([item("1")]));
+      open(`/admin/clients?sort=${sort}`, { listClients });
+      const [name, dir] = sort.split(":");
+      await waitFor(() => expect(listClients).toHaveBeenLastCalledWith(expect.objectContaining({ sort: name, dir })));
+      cleanup();
+    }
+  });
+
   it("в сортировке нет обратных пар: обратный порядок дает столбец, старая ссылка работает", async () => {
     const listClients = vi.fn().mockResolvedValue(list([item("1")]));
     const { unmount } = open("/admin/clients", { listClients });

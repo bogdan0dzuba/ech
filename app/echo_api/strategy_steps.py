@@ -27,7 +27,7 @@ MSK = ZoneInfo("Europe/Moscow")
 STEPS = ("tariff", "brief", "site", "topics", "review", "plan", "ymyl")
 TITLES = {
     "tariff": "Тариф и объем",
-    "brief": "Облачный бриф",
+    "brief": "Сведения о компании",
     "site": "Анализ сайта",
     "topics": "Набор тем",
     "review": "Темы «нужна проверка»",

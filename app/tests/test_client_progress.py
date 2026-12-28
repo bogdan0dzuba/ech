@@ -13,7 +13,7 @@ from test_content_input import item_of, manifest_of, run
 from test_strategy_api import client_of, sign_boss
 from test_strategy_generation_input import H, ready
 
-from echo_api import client_overview, client_progress, numbers_summary, strategy_next, work_access
+from echo_api import client_overview, client_progress, numbers_summary, strategy_next, strategy_steps, work_access
 from echo_api.models import AppUser, Client, Membership, Publication, ServicePackage
 
 KEYS = ["service", "site", "yandex", "data", "site_study", "company", "package", "strategy", "plan", "handoff",
@@ -480,6 +480,14 @@ def test_complete_brief_waits_for_project_owner_until_version_approved(web, db, 
     first = steps(card(boss, cid)["progress"])["company"]
     assert (first["code"], first["who"]) == ("not_approved", "client")
     assert "О компании" in first["text"]
+    # проект ведет сотрудник: тот же шаг его словами, внутреннего названия брифа нет ни там, ни там
+    with monkeypatch.context() as patch:
+        patch.setattr(client_progress, "_staff_runs", lambda *a: True)
+        ours = steps(card(boss, cid)["progress"])["company"]
+    assert (ours["code"], ours["who"]) == ("not_approved", "team")
+    assert ours["text"] != first["text"] and "не подтверждены" in ours["text"]
+    for text in (first["text"], ours["text"], strategy_steps.TITLES["brief"]):
+        assert "бриф" not in text.lower()
     public = web.get("/api/brief/public").json()
     response = web.post("/api/brief/public/approve", json={"sha": public["full_sha"]}, headers=H)
     assert response.status_code == 200

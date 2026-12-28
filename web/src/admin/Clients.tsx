@@ -36,6 +36,8 @@ function ClientsHome() {
   const [attention, setAttention] = useState<AdminAttention | null>();
   const [adding, setAdding] = useState(params.get("add") === "1");
   const [from] = useState({ sale: params.get("sale") || undefined, receipt: params.get("receipt") || undefined });
+  // Из оплаты возвращаются прямо к приглашению: тогда оно над списком, иначе открытая форма осталась бы далеко внизу
+  const [invited] = useState(params.has("invite"));
   const boss = me.platform_role === "super_admin";
   // Свои сайты нужны только общему сайту команды: список клиентов их не ждет
   const [own, setOwn] = useState<ProjectList | null>(null);
@@ -65,8 +67,9 @@ function ClientsHome() {
       <Waiting attention={attention} deletions={deletions} />
       <section className="card stack my-sites cl-one" id="all-clients" aria-label="Список клиентов">
         {boss && ownError && <Banner kind="warn">{ownError} <button type="button" className="btn sm" onClick={loadOwn}>Повторить</button></Banner>}
+        {invited && <ClientInvites />}
         <ClientsList rows={rows} version={version} />
-        <ClientInvites />
+        {!invited && <ClientInvites />}
         {boss && own && <TeamSettings projects={own.projects} onChanged={() => { loadOwn(); setVersion((n) => n + 1); }} />}
       </section>
       <Attention onLoaded={setAttention} />

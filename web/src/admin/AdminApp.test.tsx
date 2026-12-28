@@ -35,7 +35,7 @@ async function open(path: string, role: Me["platform_role"], sections: string[],
     listClients: vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, matched: 0, counts: { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: 0, no_email: 0, views: { all: 0, mine: 0, stalls: 0 } }, items: [] }),
     listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
     listPaymentClients: vi.fn().mockResolvedValue({ total: 0, active: 0, status_unset: 0, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 0, today: "2026-12-11", items: [] }),
-    getFinanceViewProfit: vi.fn(() => new Promise(() => {})),
+    getFinanceViewProfit: vi.fn(() => new Promise<never>(() => {})),
     getReceiptsWaiting: vi.fn().mockResolvedValue({ total: 0, read_failed: false }),
     getReceipts: vi.fn().mockResolvedValue({ account: "ECHO AI", today: "2026-12-11", total: 0, read_at: null, read_failed: false, items: [], clients: [] }),
     listLeadAttribution: vi.fn().mockResolvedValue({ enabled: true, total: 0, linked: 0, credited: 0, items: [] }),
@@ -92,9 +92,10 @@ describe("закрытые разделы админки", () => {
   });
 
   it("редкие экраны открываются с «Еще», «Первые оплаты» только с заявками и клиентами", async () => {
-    await open("/admin/finance/more", "admin", ["finance"]);
+    const api = await open("/admin/finance/more", "admin", ["finance"]);
     expect((await screen.findByRole("link", { name: "Сверка оплат" })).getAttribute("href")).toBe("/admin/finance/reconciliation");
     expect(screen.queryByRole("link", { name: "Первые оплаты" })).toBeNull();
+    expect(api.listLeadAttribution).not.toHaveBeenCalled(); // без нужных разделов и не спрашиваем
     fireEvent.click(screen.getByRole("link", { name: "Счета и остатки" }));
     await screen.findByText("Счетов нет"); // без счетов: пусто, не ноль
     expect(screen.getByRole("link", { name: "Еще" }).getAttribute("aria-current")).toBe("page");
@@ -107,6 +108,11 @@ describe("закрытые разделы админки", () => {
     await waitFor(() => expect(off.listLeadAttribution).toHaveBeenCalled());
     await screen.findByRole("link", { name: "Счета и остатки" });
     await act(async () => {}); // ответ пришел, а строки все равно нет
+    expect(screen.queryByRole("link", { name: "Первые оплаты" })).toBeNull();
+    cleanup();
+    // ответа еще нет: строка не мигает
+    await open("/admin/finance/more", "admin", ["finance", "leads", "clients"], {}, { listLeadAttribution: vi.fn(() => new Promise<never>(() => {})) });
+    await screen.findByRole("link", { name: "Счета и остатки" });
     expect(screen.queryByRole("link", { name: "Первые оплаты" })).toBeNull();
     cleanup();
     // не узнали, включена ли привязка: строка остается

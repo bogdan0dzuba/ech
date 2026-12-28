@@ -329,6 +329,9 @@ def test_threads_length_counts_emoji_in_bytes():
     text = make(title="Как выбрать место", body=body, desc="", channel="threads").replace("**", "")
     size = announce.text_size(text.replace("{{article_url}}", ""))
     assert "🚀" in text and announce.MIN_LEN <= size <= 500
+    title = "Кухня " + "🚀" * 130  # 266 по UTF-16, 526 по счету Threads: такой заголовок в пост не берем
+    text = make(title=title, channel="threads")
+    assert "🚀" not in text and announce.text_size(text) <= 520
 
 
 @pytest.mark.parametrize("title,desc,body", [

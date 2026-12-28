@@ -380,6 +380,14 @@ def test_daily_check_separates_dead_token_from_outage(web, db, meta, answers, la
     assert logged.count("threads.needs_action") == (status == "needs_action")
 
 
+def test_token_of_another_profile_is_not_accepted_by_daily_check(web, db, meta):
+    enter(web, db)
+    connect(web)
+    meta.uid, meta.name = "17841400000000009", "someone"
+    assert daily(db, meta) == {"needs_action": 1}
+    assert (row(db).status, row(db).username) == ("needs_action", "echo.ai")
+
+
 def test_refresh_does_not_revive_disconnected_or_overwrite_new_access(web, db, meta):
     enter(web, db)
     connect(web)
@@ -490,7 +498,7 @@ def test_switched_off_profile_gets_nothing(web, db, meta, ready):
     assert drafts(meta) == [] and pub(db, aid, "threads") is None
 
 
-@pytest.mark.parametrize("path", ["off", "delete", "pause", "stop"])
+@pytest.mark.parametrize("path", ["off", "delete", "other", "pause", "stop"])
 def test_switched_off_while_draft_is_processed(web, db, meta, ready, path):
     """Заготовку ждем до минуты: выключенный за это время профиль пост не получает."""
     cid, article, run = ready
@@ -501,6 +509,9 @@ def test_switched_off_while_draft_is_processed(web, db, meta, ready, path):
             assert web.put(URL + "/autopost", json={"enabled": False}, headers=H).status_code == 200
         elif path == "delete":
             assert web.delete(URL, headers=H).status_code == 200
+        elif path == "other":  # подключили другой профиль: заготовка сделана для прежнего
+            meta.uid, meta.name = "17841400000000002", "echo.new"
+            assert connect(web) == OK
         else:
             db.execute(update(Client).values(**({"publishing_paused_at": now()} if path == "pause" else
                                                 {"status": "closed"})))
@@ -510,7 +521,10 @@ def test_switched_off_while_draft_is_processed(web, db, meta, ready, path):
     run()
     assert len(drafts(meta)) == 1 and "publish" not in meta.names()
     left = pub(db, aid, "threads")
-    assert left is None or left.status == "pending"
+    if path == "other":  # общее правило каналов: начатая отправка в прежний адрес сама в новый не уходит
+        assert left.status == "failed" and left.last_reason.startswith("target_changed"), left.last_reason
+    else:
+        assert left is None or left.status == "pending"
 
 
 @pytest.mark.parametrize("code,reason", [(190, "token_invalid"), (10, "no_publish_right")])

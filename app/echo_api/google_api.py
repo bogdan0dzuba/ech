@@ -38,6 +38,7 @@ import urllib.parse
 import urllib.request
 
 from echo_api import google_oauth as go
+from echo_api import page_address
 from echo_api.yandex_api import host_of
 
 GSC_SITES = "https://www.googleapis.com/webmasters/v3/sites"
@@ -209,34 +210,28 @@ def gsc_order(site_url, client_url):
             site_url != "https://" + site_host(client_url) + "/", not site_url.startswith("https:"), site_url)
 
 
-_PAGE_URL = re.compile(r"https?://[^\s<>\"'#]{1,400}", re.IGNORECASE)
 _INSPECT_URL = re.compile(r"https?://[^\s<>\"#]{1,2000}", re.IGNORECASE)  # адрес уходит в теле запроса, а не в фильтре
-_PCT = re.compile(r"%[0-9a-fA-F]{2}")
 
 
 def page_pattern(page_url):
-    """Регулярное выражение (RE2) для фильтра страницы Search Console: адрес целиком, косая черта на конце пути
-    необязательна (если нет запроса). Адрес приводится к виду, в каком его хранит Google: схема и имя сайта строчными,
-    кириллическое имя в punycode, путь и запрос с %-кодами (шестнадцатеричные цифры заглавными). Запрос (?p=123)
-    сохраняется как есть. None: адрес не подходит (не http(s), пробелы, якорь #, слишком длинный, имя не кодируется)."""
-    if not isinstance(page_url, str) or _PAGE_URL.fullmatch(page_url.strip()) is None:
-        return None
-    try:
-        parts = urllib.parse.urlsplit(page_url.strip())
-        host = (parts.hostname or "").encode("idna").decode()
-        port = parts.port
-    except (ValueError, UnicodeError):
-        return None
-    if not host or parts.username is not None or parts.password is not None:
-        return None
-    safe = ":/%@!$&'()*+,;=-._~"
-    path = urllib.parse.quote(parts.path or "/", safe=safe)
-    query = urllib.parse.quote(parts.query, safe=safe + "?") if parts.query else ""
-    path, query = _PCT.sub(lambda m: m.group(0).upper(), path), _PCT.sub(lambda m: m.group(0).upper(), query)
-    base = "%s://%s%s%s" % (parts.scheme.lower(), host.lower(), ":%d" % port if port else "", path)
-    if query:
-        return "^" + re.escape(base + "?" + query) + "$"
-    return "^" + re.escape(base.rstrip("/") if len(path) > 1 else base) + ("/?$" if len(path) > 1 else "$")
+    """Регулярное выражение (RE2) для фильтра одной страницы Search Console: ее адрес во всех формах, в каких его отдает
+    Google (www, метки рекламы, косая черта, якорь: page_address.google_regex). None: адрес не подходит."""
+    return page_address.google_regex(page_url)
+
+
+def page_chunks(patterns: list) -> list:
+    """[(метка, шаблон)] частями под один запрос gsc_pages: не больше PAGES_PER_CALL шаблонов и PAGES_REGEX_MAX знаков
+    (адрес кириллицей в %-кодах длинный, 25 таких в предел не помещаются)."""
+    out: list[list] = []
+    size = 0
+    for item in patterns:
+        need = len(item[1]) + 1
+        if not out or len(out[-1]) >= PAGES_PER_CALL or size + need > PAGES_REGEX_MAX:
+            out.append([])
+            size = 0
+        out[-1].append(item)
+        size += need
+    return out
 
 
 def gsc_position(raw, shows: int) -> float | None:
@@ -574,9 +569,10 @@ class GoogleApi:
 
     def gsc_pages(self, token, site_url, patterns, start, end):
         """Показы и клики страниц за start..end: разрез dimensions=["page"] с фильтром по регулярному выражению из
-        шаблонов page_pattern (вклад статей, Issue #604). Только адреса страниц, поисковых фраз нет. Возвращает
-        [(адрес, показы, клики)]; страницы без показов Google не присылает. Шаблонов не больше PAGES_PER_CALL,
-        выражение не длиннее PAGES_REGEX_MAX; ответ длиннее PAGES_MAX_ROWS это непонятный ответ (unavailable)."""
+        шаблонов page_address.google_regex (вклад статей, Issue #604). Только адреса страниц, поисковых фраз нет.
+        Возвращает [(адрес, показы, клики)]; страницы без показов Google не присылает. Шаблонов не больше
+        PAGES_PER_CALL, выражение не длиннее PAGES_REGEX_MAX (page_chunks); ответ в PAGES_MAX_ROWS строк мог быть
+        обрезан и не принимается (too_many_rows)."""
         if not valid_site_url(site_url):
             raise ApiError("bad_id")
         if (not isinstance(patterns, list | tuple) or not 1 <= len(patterns) <= PAGES_PER_CALL
@@ -591,8 +587,10 @@ class GoogleApi:
                     {"dimension": "page", "operator": "includingRegex", "expression": expression}]}]}
         data = self.request("POST", url, self._auth(token), body)
         rows = data.get("rows") or []
-        if not isinstance(rows, list) or len(rows) > PAGES_MAX_ROWS:
+        if not isinstance(rows, list):
             raise ApiError("unavailable")
+        if len(rows) >= PAGES_MAX_ROWS:
+            raise ApiError("too_many_rows")
         out = []
         try:
             for r in rows:

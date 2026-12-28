@@ -16,7 +16,8 @@
 - **Содержимое клиента «Echo AI»: `content/echo-ai/` (публичный бриф, справочник обновлений, статьи echo-ai.tech)**
   Где: `bogdan0dzuba/ech`
   Кто видит: все: бриф согласован как публичный
-- Содержимое внешних клиентов: `content/<клиент>/brief-public.md`, `prices*`, `plan.tsv`, `site-pages.tsv`, `queries-yandex.tsv` (запросы Вебмастера, раздел 6а), `topics/<ГГГГ-ММ-ДД>.json` (набор тем треда, docs/CONTENT-GENERATION.md, раздел 2б), `improve-tasks.json` и `improve/<ГГГГ-ММ-ДД>.json` (вышедшие страницы, которым нужен новый заголовок, и ответы, docs/PAGE-IMPROVE.md, раздел 3), `wordstat/` (фразы и снимки частот, раздел 6б), `<ГГГГ-ММ>/NN-slug.md`, `<ГГГГ-ММ>/channels/*.md`
+- Содержимое внешних клиентов: `content/<клиент>/brief-public.md`, `prices*`, `plan.tsv`, `site-pages.tsv`, `queries-yandex.tsv` (запросы Вебмастера, раздел 6а), `topics/<ГГГГ-ММ-ДД>.json` (набор тем треда, docs/CONTENT-GENERATION.md, раздел 2б), `improve-tasks.json` и `improve/<ГГГГ-ММ-ДД>.json` (вышедшие страницы, которым нужен новый заголовок, и ответы, docs/PAGE-IMPROVE.md, раздел 3), `wordstat/` (фразы и снимки частот, раздел 6б), `research/<ГГГГ-ММ>.json` (месячный разбор свежих чужих материалов, docs/TOPIC-RESEARCH.md;
+  на сервер не доставляется), `<ГГГГ-ММ>/NN-slug.md`, `<ГГГГ-ММ>/channels/*.md`
   Где: `bogdan0dzuba/ech-content` (закрытый), раскладка та же
   Кто видит: владелец и участники закрытого репозитория
 - **Полный бриф, ПДн, доступы**

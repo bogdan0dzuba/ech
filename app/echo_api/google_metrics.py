@@ -271,8 +271,9 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
             return Counter(busy=1)
         with factory() as db:
             # давно не собиравшиеся первыми: по времени последней попытки сбора Google (site_metric.attempted_at),
-            # клиенты без записей первыми; прогон, упершийся в срок, начнет следующий с остальных
-            last = (select(SiteMetric.client_id, func.min(SiteMetric.attempted_at).label("last"))
+            # клиенты без записей первыми; прогон, упершийся в срок, начнет следующий с остальных. Самая поздняя из
+            # попыток: строка источника, который клиент убрал, больше не растет и держала бы его первым всегда
+            last = (select(SiteMetric.client_id, func.max(SiteMetric.attempted_at).label("last"))
                     .where(SiteMetric.source.in_(sh.GOOGLE_KEYS)).group_by(SiteMetric.client_id).subquery())
             ids = list(db.scalars(
                 select(Connection.client_id).outerjoin(last, last.c.client_id == Connection.client_id)

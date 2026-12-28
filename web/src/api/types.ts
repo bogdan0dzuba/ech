@@ -1946,7 +1946,7 @@ export interface DeletionState {
   backup_retention_days: number;
 }
 /** Процессы, которые останавливает service_hold (Issue #627, docs/DATA-DELETION.md, раздел 4.1). Закрытый список кодов. */
-export type HoldProcess = "publisher" | "site_edit" | "indexnow" | "generation" | "import" | "metrika" | "webmaster" | "google" | "article_results" | "token_health" | "notify";
+export type HoldProcess = "publisher" | "site_edit" | "indexnow" | "generation" | "import" | "metrika" | "webmaster" | "google" | "article_results" | "token_health" | "notify" | "reports";
 /** Что у клиента стоит и что еще работает по заявке. reason null и level null: клиент обслуживается. */
 export interface DeletionHold {
   reason: string | null;
@@ -2951,6 +2951,8 @@ export interface MonthlyReport {
     /** Материалы, у которых дата выхода неизвестна: в списке месяца их нет. */
     date_unknown: number;
     package: { started_on: string; ends_on: string; articles: number; published: number } | null;
+    /** Чужие свежие материалы, прочитанные перед набором тем, и темы из них; нет разбора = null. */
+    research: { materials: number; topics: string[] } | null;
   };
   yandex: MonthSource[];
   google: MonthSource[];

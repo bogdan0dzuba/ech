@@ -15,6 +15,7 @@ from echo_api.models import (
     Client,
     SiteMetricHistory,
     SiteTrafficDay,
+    SiteTrafficState,
     WeeklyReportPart,
 )
 
@@ -255,6 +256,74 @@ def test_weeks_wait_until_wednesday_then_for_sources_until_friday(db, full):
     assert friday["action"] == "build" and friday["reason"] == "partial" and friday["late"] is False
     saturday = {a["week"]: a for a in plan(db, full, date(2027, 1, 2))["actions"]}[W0]
     assert saturday["late"] is True
+
+
+def action(db, cid, today=date(2026, 12, 30)):
+    got = {a["week"]: a for a in plan(db, cid, today)["actions"]}[W0]
+    return got["action"], got["reason"]
+
+
+@pytest.mark.parametrize("source", ["search", "goals"])
+@pytest.mark.parametrize("late", ["empty_sunday", "no_tuesday"])
+def test_day_that_the_source_still_owes_holds_the_week_until_friday(db, cid, source, late):
+    """В среду сервис ответил, но воскресенье еще не отдал (или день пропустил сбор): готовый отчет не пересобирается,
+    и число источника за всю неделю пропало бы навсегда. Ждем следующего сбора, крайний срок пятница."""
+    owed = date(2026, 12, 27) if late == "empty_sunday" else date(2026, 12, 22)
+    for key, value in (("search", SEARCH), ("goals", goals(50))):
+        seed(db, cid, key, date(2026, 12, 7), date(2026, 12, 27),
+             lambda i, k=key, v=value: None if k == source and date(2026, 12, 7) + timedelta(days=i) == owed else v,
+             skip={owed} if key == source and late == "no_tuesday" else ())
+    assert action(db, cid) == ("wait", "sources_incomplete")
+    assert action(db, cid, date(2027, 1, 1)) == ("build", "partial")
+    db.execute(text("DELETE FROM site_metric_history WHERE source = :s AND day = :d"), {"s": source, "d": owed})
+    seed(db, cid, source, owed, owed, lambda i: SEARCH if source == "search" else goals(50))
+    assert action(db, cid, date(2026, 12, 31)) == ("build", "ok")
+
+
+@pytest.mark.parametrize("hour, want", [(0, "wait"), (7, "wait"), (8, "build")])
+def test_incomplete_week_is_built_on_friday_after_the_last_collection(db, cid, monkeypatch, hour, want):
+    seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 26), lambda i: SEARCH)
+    friday = date(2027, 1, 1)
+    monkeypatch.setattr(wr, "_moment", lambda: datetime(2027, 1, 1, hour, 5, tzinfo=sh.MSK))
+    assert action(db, cid, friday)[0] == want
+    waits, promised = wr.status_of(db, cid, friday), wr.expected(db, cid, friday)  # экран говорит то же, что план
+    if want == "wait":
+        assert (waits["report"], waits["reason"]) == ("waiting", "sources_incomplete")
+        assert promised["ready_on"] == "2027-01-01"
+    else:
+        assert waits["report"] == "error" and promised is None
+    monkeypatch.setattr(wr, "_moment", lambda: datetime(2027, 1, 2, 0, 5, tzinfo=sh.MSK))
+    assert action(db, cid, friday)[0] == "build"  # час считается только у сегодняшней пятницы
+    assert action(db, cid, friday + timedelta(days=1)) == ("build", "partial")  # опоздавшую неделю больше не держим
+
+
+def test_source_without_a_number_for_the_whole_week_does_not_hold_it(db, cid):
+    seed(db, cid, "search", date(2026, 12, 7), date(2026, 12, 27), lambda i: SEARCH)
+    seed(db, cid, "goals", date(2026, 12, 7), date(2026, 12, 27), lambda i: goals(5) if i < 3 else None)
+    assert action(db, cid) == ("build", "ok")
+
+
+def test_failed_first_collection_of_visit_sources_holds_the_week(db, full):
+    def state(subject, status):
+        db.execute(text("DELETE FROM site_traffic_state"))
+        db.add(SiteTrafficState(client_id=full, subject=subject, status=status, attempted_at=NOW,
+                                error="yandex_unavailable" if status == "error" else None))
+        db.commit()
+
+    state(str(COUNTER), "error")
+    assert action(db, full) == ("wait", "sources_incomplete")
+    state("999", "error")  # сбой был у прежнего счетчика
+    assert action(db, full) == ("build", "ok")
+    state(str(COUNTER), "ok")
+    assert action(db, full) == ("build", "ok")
+
+
+def test_visit_sources_of_disconnected_metrika_do_not_hold_the_week(db, full):
+    put_traffic(db, full, date(2026, 12, 7), date(2026, 12, 20))
+    assert action(db, full) == ("wait", "sources_incomplete")
+    db.execute(text("UPDATE site SET metrika_counter_id = NULL WHERE client_id = :c"), {"c": full})
+    db.commit()
+    assert action(db, full) == ("build", "ok")
 
 
 def test_missed_weeks_are_built_late_and_older_ones_become_stubs_with_one_alert(db, full, monkeypatch):

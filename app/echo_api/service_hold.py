@@ -17,7 +17,8 @@
 
 Две ступени (матрица раздела 4.1):
   light  `deletion_request`, `suspended`: стоят публикатор, правки сайта, IndexNow, генерация, импорт статей; сборщики
-         чисел, проверка токенов и сводки работают (заявку можно отозвать, сбор наружу ничего не выпускает);
+         чисел, проверка токенов и сводки работают (заявку можно отозвать, сбор наружу ничего
+         не выпускает; отправка карты сайта в Вебмастер стоит);
   full   остальные причины (и `site_off`): дополнительно стоят сборщики Метрики, Вебмастера, Google и результатов
          статей, проверка и обновление токенов, сводки и отправка Telegram, замеры нейросетей.
 Выгрузка блога (`blog.export_all`) уже вышедший блог не снимает: в карту попадают только вышедшие через публикатор
@@ -59,7 +60,7 @@ STATUSES = {LIGHT: ("suspended", "closed", "deleted"), FULL: ("closed", "deleted
 PROCESSES = (
     ("publisher", LIGHT), ("site_edit", LIGHT), ("indexnow", LIGHT), ("generation", LIGHT), ("import", LIGHT),
     ("metrika", FULL), ("webmaster", FULL), ("google", FULL), ("article_results", FULL), ("token_health", FULL),
-    ("notify", FULL),
+    ("notify", FULL), ("reports", FULL),
 )
 
 

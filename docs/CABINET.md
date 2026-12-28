@@ -338,7 +338,7 @@ Google и GA4 не обязательны (решения 802, 1044): без п�
 диапазон уходит в каждый запрос как `period=custom&from&to`, решение 879;
 пока даты не выбраны, показан прежний период и это сказано строкой;
 проверка своя, без встроенной проверки браузера, чтобы тексты ошибок были наши;
-страницы сайта за 7 дней и свои даты складываются из дней, решение __PR__), система (все, Яндекс, Google;
+страницы сайта за 7 дней и свои даты складываются из дней, решение 1817), система (все, Яндекс, Google;
 Google выключен с причиной без подключения и в режиме поддержки;
 при сервере без Google переключателя нет) и страницы (весь сайт, материалы Echo AI, остальные страницы;
 только на «Обзоре», в режиме поддержки только весь сайт).
@@ -891,7 +891,7 @@ GA4 дополнительный: доступ к нему просится вм
   Читает `GET /api/site/pages?period=28|90|start` (кто видит, решает `site_health.gate` источника `goals`;
   поддержке открыт, это числа Метрики).
   При слиянии аккаунтов BLOCK, при удалении данных клиента удаляется
-- **site_page_day (Issue #760, решение __PR__, миграция 0167)**
+- **site_page_day (Issue #760, решение 1817, миграция 0167)**
   Те же страницы сайта по дням: из них складывается окно «7 дней» и своих дат.
   Ключ client_id (CASCADE), subject (счетчик Метрики), day;
   site_id (составной ключ на site);
@@ -2153,7 +2153,7 @@ GA4: текущий день;
   Тела, ответы и отказы как у `/api/site/page-merge`.
 - **GET /api/site/pages?period=28|90|start|custom[&from=&to=]**
   Что делает: страницы сайта по данным Метрики для вкладки «Страницы и статьи» раздела «Аналитика» (Issue #613, B14.13, B14.17, решение 872).
-  Только чтение снимка `site_page_window`, у `custom` сумма дней `site_page_day` (решение __PR__), Яндекс не вызывается;
+  Только чтение снимка `site_page_window`, у `custom` сумма дней `site_page_day` (решение 1817), Яндекс не вызывается;
   кто видит, решает `site_health.gate` источника `goals` (участники клиента и поддержка: маршрут в `support.ALLOWED_GET`, данных Google в ответе нет).
   Ответ: `status`, `reason` (`not_collected_yet`, `no_visits_yet`, `no_visits_in_window`, `subject_changed`, `start_unknown`, `too_early`, причины закрытого источника), `period`, `origin`, `range`, `previous_range`, `previous_reason` (`no_previous_for_start`, `no_previous_window`, `before_first_visit`, `no_visits_in_previous`), `fetched_at`, `leads` (ok, not_chosen, no_data) и `leads_text`, `total` с `previous`, `groups[]` (`echo`, `blog`, `pages`: визиты, из поиска, заявки, число страниц), `rows[]` (`key`, `path`, `url` https или null у адреса со скрытым сегментом `*`, `title` из индекса сайта, `group`, `visits`, `search`, `leads` (null у статьи Echo AI без строки в неполном снимке), `previous` или null (у статьи Echo AI, вышедшей после прошлого периода), `published_on` у статей Echo AI), `rest`, `other`, `no_page`, `cut`, `blog_url`, `blog_by` (`site`, `path_names`), `notes`.
   У `custom` еще `days` (`from`, `to`: дни, собранные подряд) и причина `incomplete_window`: в окне есть несобранный день, чисел нет.

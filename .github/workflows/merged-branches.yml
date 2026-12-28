@@ -1,7 +1,7 @@
-name: Уборка влитых веток
+name: Уборка старых веток
 
-# Раз в сутки удаляет ветки PR, слитых в main больше двух суток назад (правила: scripts/merged_branches.py,
-# docs/COORDINATION.md, раздел 2а). Поручение владельца 28.12.2026. Облачным сессиям GitHub удалять ветки не дает (403).
+# Раз в сутки удаляет ветки слитых PR и брошенные ветки (с копией), список брошенного пишет в задачу REPORT_ISSUE.
+# Правила: scripts/merged_branches.py, docs/COORDINATION.md, раздел 2а. Поручение владельца 28.12.2026. Облачным сессиям GitHub удалять ветки не дает (403).
 # Секретов и сервера не трогает; main защищен от удаления правилом репозитория и в отбор не попадает.
 on:
   schedule:
@@ -16,21 +16,24 @@ concurrency:
 
 jobs:
   clean:
-    name: Удаление влитых веток
+    name: Удаление старых веток
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
+      issues: write  # только текст задачи REPORT_ISSUE
       pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
+          fetch-depth: 0  # даты и копии всех веток
       - name: Удалить ветки
         env:
           GH_TOKEN: ${{ github.token }}
+          REPORT_ISSUE: 1745
         run: |
           git config credential.helper '!gh auth git-credential'
           python3 -I scripts/merged_branches.py --delete

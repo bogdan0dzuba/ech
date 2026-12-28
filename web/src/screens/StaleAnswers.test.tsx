@@ -60,6 +60,7 @@ async function show(ui: React.ReactNode, me: Me, path = "/connect", over: Record
   const api = {
     me: vi.fn(async () => server),
     siteReport: vi.fn().mockResolvedValue({ week_start: null, week_end: null, lines: [], waiting: "no_sources", bot: true, chats: [] }),
+    getDzenAccess: vi.fn().mockResolvedValue({ url: null, telegram: null }),
     getVkAccess: vi.fn().mockResolvedValue({ ...none, group: null, group_url: null, available: true }),
     getTelegramAccess: vi.fn().mockResolvedValue({ ...none, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, pending: null }),
     getAccessLink: vi.fn(async () => ({ active: false, domain: "", yandex: "missing", google: "missing", expires_at: null })),

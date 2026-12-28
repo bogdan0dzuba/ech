@@ -137,6 +137,7 @@ import {
   type TelegramAccess,
   type TelegramConfirm,
   type TelegramPending,
+  type DzenAccess,
   type VkAccess,
   type VkConnect,
   type WordPressAccess,
@@ -2114,6 +2115,12 @@ export function normalizeTeamAlertCode(raw: unknown): TeamAlertCode {
   const expires = strOrNull(r.expires_at);
   if (!ok(r.link) || !ok(r.group_link) || !expires) throw new ApiRequestError("bad_response", 502);
   return { link: r.link as string, group_link: r.group_link as string, expires_at: expires };
+}
+
+/** Канал в Дзене: адрес уходит в href, поэтому только https://dzen.ru/. */
+export function normalizeDzen(raw: unknown): DzenAccess {
+  const r = asObj(raw);
+  return { url: typeof r.url === "string" && r.url.startsWith("https://dzen.ru/") ? r.url : null, telegram: strOrNull(r.telegram) };
 }
 
 export function normalizeVkKey(raw: unknown): VkKeyState {
@@ -4499,6 +4506,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return { disconnected: r.disconnected === true };
     },
     getVkAccess: async () => normalizeVk(await must<unknown>("GET", "/api/connections/vk")),
+    getDzenAccess: async () => normalizeDzen(await must<unknown>("GET", "/api/connections/dzen")),
+    saveDzenAccess: async (url: string) => normalizeDzen(await must<unknown>("PUT", "/api/connections/dzen", { url })),
+    removeDzenAccess: async () => normalizeDzen(await must<unknown>("DELETE", "/api/connections/dzen")),
     connectVk: async (input: VkConnect) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk", input)),
     checkVkAccess: async () => normalizeVk(await must<unknown>("POST", "/api/connections/vk/check")),
     setVkAutopost: async (enabled: boolean) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk/autopost", { enabled })),

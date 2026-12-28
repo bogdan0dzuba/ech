@@ -27,6 +27,7 @@ import { isStaff, useNextStep } from "./nextStep";
 import { NowStep } from "./NowStep";
 import { ReportGroup, reportGroupShown } from "./ReportGroup";
 import { TelegramAccess } from "./TelegramAccess";
+import { DzenAccess } from "./DzenAccess";
 import { VkAccess } from "./VkAccess";
 import "./connections-screen.css";
 
@@ -183,6 +184,7 @@ export function Connections() {
   const staff = isStaff(me);
   const [tg, setTg] = useState<ChannelState>(CHANNEL_LOADING);
   const [vk, setVk] = useState<ChannelState>(CHANNEL_LOADING);
+  const [dzen, setDzen] = useState<ChannelState>(CHANNEL_LOADING);
   const [group, setGroup] = useState<ChannelState>(CHANNEL_LOADING);
   // Ссылку создали или отозвали, настройку запустили: дело на сейчас могло смениться.
   const [asks, setAsks] = useState(0);
@@ -272,6 +274,9 @@ export function Connections() {
       )}
       <ChannelRow id="vk" title="Сообщество ВКонтакте" state={vk} unfold={!staff}>
         <VkAccess key={vkKey} onState={setVk} />
+      </ChannelRow>
+      <ChannelRow id="dzen" title="Дзен" note="Берет посты из Telegram-канала, по желанию" state={dzen} unfold={!staff}>
+        <DzenAccess key={`dzen:${telegramKey}:${tg.status}:${tg.name ?? ""}`} onState={setDzen} />
       </ChannelRow>
     </>
   );
@@ -367,9 +372,12 @@ const CHANNEL_BADGE: Record<ChannelState["status"], { label: string; tone?: Tone
 const GROUP_OFF: (typeof CHANNEL_BADGE)["none"] = { label: "Отчеты выключены", state: "not_connected" };
 const CHANNEL_MUTED: (typeof CHANNEL_BADGE)["active"] = { label: "Анонсы выключены", tone: "warn", state: "action_required" };
 
+/** Перенос в Дзен идет без нас, поэтому «Подключено» здесь не говорим. */
+const DZEN_NAMED: (typeof CHANNEL_BADGE)["active"] = { label: "Адрес указан", state: "connected" };
+
 /** Канал для анонсов строкой того же списка: карточка раскрывается здесь же и по ссылке `/connect#telegram`. Свернутая остается на странице и знает состояние.
  * Клиенту строка с вопросом или причиной сбоя (alert) открывается сама. */
-function ChannelRow({ id, title, note = "Анонсы статей, по желанию", state, unfold, children }: { id: "telegram" | "vk" | "report-group"; title: string; note?: string; state: ChannelState; unfold: boolean; children: React.ReactNode }) {
+function ChannelRow({ id, title, note = "Анонсы статей, по желанию", state, unfold, children }: { id: "telegram" | "vk" | "dzen" | "report-group"; title: string; note?: string; state: ChannelState; unfold: boolean; children: React.ReactNode }) {
   const { hash, key } = useLocation();
   const [open, setOpen] = useState(hash === `#${id}`);
   useEffect(() => {
@@ -380,7 +388,7 @@ function ChannelRow({ id, title, note = "Анонсы статей, по жел�
     if (alert) setOpen(true);
   }, [alert]);
   const off = id === "report-group" && state.status === "none" && state.name !== null;
-  const badge = state.asks ? CHANNEL_BADGE.needs_action : state.muted ? CHANNEL_MUTED : off ? GROUP_OFF : CHANNEL_BADGE[state.status];
+  const badge = state.asks ? CHANNEL_BADGE.needs_action : state.muted ? CHANNEL_MUTED : id === "dzen" && state.status === "active" ? DZEN_NAMED : off ? GROUP_OFF : CHANNEL_BADGE[state.status];
   const warn = badge.tone === "warn";
   return (
     <li className={`cx-row${open ? " is-open" : ""}`} data-service={id} data-state={badge.state} hidden={state.hidden}>

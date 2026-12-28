@@ -47,6 +47,7 @@ async function show(initial: Me, path = "/connect", over: Record<string, unknown
   const api = {
     getPublishConnection: vi.fn().mockResolvedValue({ state: "action_required", kind: "blog", reason: "place_unknown", fix: "place_unknown", handoff: null, handoff_at: null, blog_place: null, blog_url: null }),
     me: vi.fn(async () => current),
+    getDzenAccess: vi.fn().mockResolvedValue({ url: null, telegram: null }),
     getVkAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: "", problem: null }),
     getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getAccessLink: vi.fn(async () => ({ active: false, domain: current.site ? new URL(current.site.url).hostname : "", yandex: "missing", google: "missing", expires_at: null })),
@@ -803,6 +804,25 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(link("vk")).toBeNull();
     });
 
+    it("Дзен: адрес канала сохраняется, строка ведет на канал и не говорит «Подключено»", async () => {
+      const url = "https://dzen.ru/kuhni";
+      const saveDzenAccess = vi.fn().mockRejectedValueOnce(new ApiRequestError("bad_url", 422)).mockResolvedValue({ url, telegram: "kuhni" });
+      const removeDzenAccess = vi.fn().mockResolvedValue({ url: null, telegram: "kuhni" });
+      await show(mine, "/connect#dzen", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getDzenAccess: vi.fn().mockResolvedValue({ url: null, telegram: null }), saveDzenAccess, removeDzenAccess });
+      const line = card("dzen");
+      expect(await within(line).findByText(/Сначала подключите открытый Telegram-канал/)).toBeTruthy();
+      expect(line.querySelector(".badge")!.textContent).toBe("Не подключено");
+      await userEvent.type(within(line).getByLabelText("Адрес канала в Дзене"), "dzen.ru/a/1");
+      await userEvent.click(within(line).getByRole("button", { name: "Сохранить адрес" }));
+      expect(await within(line).findByText(/Ссылка на статью не подойдет/)).toBeTruthy();
+      await userEvent.click(within(line).getByRole("button", { name: "Сохранить адрес" }));
+      await waitFor(() => expect(line.querySelector(".cx-note a")?.getAttribute("href")).toBe(url));
+      expect(line.querySelector(".badge")!.textContent).toBe("Адрес указан");
+      expect(within(line).queryByText(/Сначала подключите открытый/)).toBeNull();
+      await userEvent.click(within(line).getByRole("button", { name: "Убрать адрес" }));
+      await waitFor(() => expect(line.querySelector(".badge")!.textContent).toBe("Не подключено"));
+    });
+
     it("ВКонтакте: выключенные анонсы и потерянный доступ видны в строке", async () => {
       const vk = (over: object) => vi.fn().mockResolvedValue({ status: "active", reason: null, group: "Кухни", group_url: null, checked_at: null, autopost: true, available: true, consent_version: "", problem: null, ...over });
       const client = { ...mine, platform_role: "client" as const };
@@ -844,7 +864,7 @@ describe("«Подключения» глазами сотрудника (Issue 
     it("группа для отчета стоит рядом с каналом: подключается здесь же, числа недели не повторяются", async () => {
       const siteReport = groups(), connectReportGroup = vi.fn(async () => ({ id: "k1", link: "https://t.me/echo_ai_bot?startgroup=k", expires_at: "2026-12-24T13:00:00Z" }));
       await show(mine, "/connect#report-group", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport, connectReportGroup, reportGroupState: vi.fn(async () => ({ state: "waiting", chat: null })) });
-      expect([...document.querySelectorAll("[data-service]")].map((e) => e.getAttribute("data-service")).slice(-3)).toEqual(["telegram", "report-group", "vk"]);
+      expect([...document.querySelectorAll("[data-service]")].map((e) => e.getAttribute("data-service")).slice(-4)).toEqual(["telegram", "report-group", "vk", "dzen"]);
       const line = card("report-group");
       await waitFor(() => expect(within(line).getByText("Не подключено")).toBeTruthy());
       expect(within(line).getByText("Отчеты клиенту за неделю и месяц, по желанию")).toBeTruthy();
@@ -898,7 +918,7 @@ describe("«Подключения» глазами сотрудника (Issue 
 
     it("клиент-владелец подключает группу строкой рядом с каналом, ссылка на канал раскрывает строку", async () => {
       await show({ ...mine, platform_role: "client" }, "/connect#report-group", { ...days, siteReport: groups(chat({})) });
-      expect([...card("telegram").parentElement!.children].map((e) => e.getAttribute("data-service"))).toEqual(["telegram", "report-group", "vk"]);
+      expect([...card("telegram").parentElement!.children].map((e) => e.getAttribute("data-service"))).toEqual(["telegram", "report-group", "vk", "dzen"]);
       expect(card("telegram").querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(true);
       const box = card("report-group").querySelector<HTMLElement>("#b-report-group:not([hidden])")!;
       expect(await within(box).findByText("Группа «Кухни»")).toBeTruthy();

@@ -1553,6 +1553,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   });
   let demoAutoAccept = false;
   const demoMarks: Record<string, Pick<AdminClient, "test" | "test_tag" | "archived" | "hidden">> = {};
+  const dzenUrls = new Map<string, string>();
+  const dzenView = () => ({ url: dzenUrls.get(telegramKey()) ?? null, telegram: telegramStates.get(telegramKey())?.channel ?? null });
   const vkStates = new Map<string, import("./types").VkAccess>();
   const vkEmpty = (): import("./types").VkAccess => ({
     status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null,
@@ -3818,6 +3820,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getVkAccess() {
       need();
       return { ...(vkStates.get(telegramKey()) ?? vkEmpty()) };
+    },
+    async getDzenAccess() {
+      need();
+      return dzenView();
+    },
+    async saveDzenAccess(url) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const path = /^(?:https?:\/\/)?(?:www\.|m\.)?dzen\.ru(\/id\/[0-9a-f]{24}|\/[\w.-]{3,64})\/?(?:[?#].*)?$/.exec(url.trim())?.[1];
+      if (!path) throw new ApiRequestError("bad_url", 422);
+      dzenUrls.set(telegramKey(), `https://dzen.ru${path}`);
+      return dzenView();
+    },
+    async removeDzenAccess() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      dzenUrls.delete(telegramKey());
+      return dzenView();
     },
     async connectVk(input) {
       need();

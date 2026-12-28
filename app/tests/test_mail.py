@@ -250,6 +250,14 @@ def test_values_cannot_bring_markup_into_the_letter():
 
 
 @pytest.mark.parametrize("name", sorted(mail_templates.TEMPLATES))
+def test_no_letter_lets_markup_through(name):
+    """Название компании и сайт стоят и в скрытой строке предпросмотра, она экранируется отдельно от текста."""
+    evil = "<u>зло</u>"
+    html = letter(name, **{k: [evil] if isinstance(v, list) else evil for k, v in VALUES.items()}).html
+    assert "<u>" not in html
+
+
+@pytest.mark.parametrize("name", sorted(mail_templates.TEMPLATES))
 def test_only_chosen_letters_can_be_refused(name):
     """Код входа, безопасность и приглашения не рассылка: ссылки отписки в них нет, а письмо по выбору без нее не
     собирается."""
@@ -274,6 +282,7 @@ def test_unsubscribe_headers_reach_the_wire_unencoded():
     BytesGenerator(out).flatten(msg, linesep="\r\n")  # так письмо пишет smtplib.send_message
     head = out.getvalue().split(b"\r\n\r\n")[0].decode("ascii").split("\r\n")
     assert "List-Unsubscribe: <%s>" % url in head and "List-Unsubscribe-Post: List-Unsubscribe=One-Click" in head
+    assert msg.get_content_type() == "multipart/alternative"  # иначе почта покажет обе версии подряд
     assert [p.get_content_type() for p in msg.iter_parts()] == ["text/plain", "text/html"]
     assert all(len(line) <= 998 for line in out.getvalue().split(b"\r\n"))
 

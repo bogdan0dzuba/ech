@@ -16,7 +16,8 @@
   источник diagnostics из того же ответа без лишнего вызова. Счетчики details_* без значений и адресов;
 - sitemap: карту сайта читает с сайта клиента и отправляет в Вебмастер, только если она изменилась или прошлая
   отправка не удалась, не чаще раза в сутки (webmaster_sitemap), только с правом webmaster:verify и если клиент,
-  давший доступ по ссылке, не выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту не отправляет;
+  давший доступ по ссылке, не выбрал «Только чтение» (webmaster_sitemap.may_send); остановленному клиенту и
+  при запрете после восстановления базы (`restore_guard`) не отправляет;
 - probe (решение 805, раздел (6)): после отказа 403 в прогоне клиента проба методов чтения Вебмастера
   (webmaster_probe): статус и код Яндекса по каждому методу в строку итога (p_*), без текстов, адресов и токена;
 - article_search (Issue #608, решение 154, только при ECHO_YANDEX_ARTICLE_SEARCH=on): мониторинг запросов по адресам
@@ -64,6 +65,7 @@ from echo_api import wm_details as wd
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
 from echo_api.models import AuditLog, Client, Connection, Publication, Site, SiteMetric, WmSync, YandexQaDay
+from echo_api.publishing import restore_guard
 from echo_api.yandex_api import ApiError, host_of
 
 log = logging.getLogger("echo_api.webmaster_collect")
@@ -110,6 +112,38 @@ def url_key(url: str) -> tuple[str, str]:
     return host_of(url), path + ("?" + parts.query if parts.query else "")
 
 
+def pages_by_day(points: list, first: date, last: date) -> dict[date, int]:
+    """{день по Москве: страниц в поиске} из строк истории «в поиске» (Issue #940) за first..last. Число это остаток, а
+    не поток: из нескольких обновлений за день берется последнее по времени, строки не складываются. День, где
+    последнее значение не определить (одно время с разными числами, время не разобрать) или число не целое, не
+    берется: «нет данных», а не догадка. Дни, которых Яндекс не прислал, не заполняются. Строки разных показателей
+    вперемешку: который из них «страниц в поиске», не знаем, дней нет."""
+    if len({name for _, _, name in points}) > 1:
+        return {}
+    seen: dict[date, list] = {}
+    for raw, value, _name in points:
+        try:
+            at = datetime.fromisoformat(raw)
+            day = (at if at.tzinfo is None else at.astimezone(sh.MSK)).date()
+        except (ValueError, OverflowError):  # дату проверил yandex_api; время не разобрать или край календаря
+            at, day = None, date.fromisoformat(raw[:10])
+        if first <= day <= last:
+            seen.setdefault(day, []).append((at, value))
+    out = {}
+    for day, got in seen.items():
+        if len({v for _, v in got}) > 1:
+            if any(at is None or (at.tzinfo is None) != (got[0][0].tzinfo is None) for at, _ in got):
+                continue
+            top = max(at for at, _ in got)
+            got = [(at, v) for at, v in got if at == top]
+            if len({v for _, v in got}) > 1:
+                continue
+        value = got[0][1]
+        if value == int(value):
+            out[day] = int(value)
+    return out
+
+
 def _utc_midnight(day: date) -> datetime:
     return datetime(day.year, day.month, day.day, tzinfo=UTC)
 
@@ -126,7 +160,7 @@ class ClientRun:
         self._token = None
         self._issued = None  # поколение токенов Яндекса, с которым взят _token (webmaster_queries.generation)
         self._stop = None
-        self._after = None  # действие после удачной записи источника (журнал клиента)
+        self._after = []  # действия после удачной записи источника (история по дням, журнал клиента)
         self._forbidden = False  # в этом прогоне Яндекс ответил отказом 403: после чтений идет проба методов
 
     # ---- токен и блокировка ----
@@ -263,7 +297,7 @@ class ClientRun:
             if recent and not self.force:
                 self.counts["recent"] += 1
                 return
-            self._after = None
+            self._after = []
             try:
                 result = produce(started)
             except ApiError as e:
@@ -284,11 +318,11 @@ class ClientRun:
                 self.counts[source + "_empty"] += 1  # Яндекс ответил без чисел: строку не трогаем, нуля не пишем
                 return
             data, period = result
-            after, self._after = self._after, None
+            after, self._after = self._after, []
             if self._write(source, data, started, period):
                 self.counts[source + "_ok"] += 1
-                if after is not None:
-                    after()  # сигнал в журнал только после того, как числа легли
+                for action in after:
+                    action()  # сигнал в журнал только после того, как числа легли
             else:
                 self.counts[source + "_older"] += 1
 
@@ -352,10 +386,11 @@ class ClientRun:
         data = {"articles_published": len(mine), "articles_in_search": in_search,
                 "articles_not_in_search_14d": late, "pages_in_search": pages}
         if late and (prev_late is None or late > prev_late):
-            self._after = lambda: self._journal("webmaster.not_in_search", {"articles": late, "days": sh.LATE_DAYS})
-        return data, (None, self._real_to(token, started, carry))
+            self._after.append(lambda: self._journal("webmaster.not_in_search",
+                                                     {"articles": late, "days": sh.LATE_DAYS}))
+        return data, (None, self._real_to(token, started, carry, pages))
 
-    def _real_to(self, token: str, started: datetime, carry: datetime | None) -> datetime | None:
+    def _real_to(self, token: str, started: datetime, carry: datetime | None, pages: int | None) -> datetime | None:
         """Дата последнего реального наблюдения Вебмастера (полночь UTC) по двум историям, «в поиске» и «индексации»:
         последний день с ненулевым значением, из двух дат берется поздняя (одна живая история доказывает, что Яндекс
         отдает данные). Пишется в period_to источника indexing: по ней свежесть считает site_health, а не по дате
@@ -371,13 +406,15 @@ class ClientRun:
                 self.counts["history_skipped_timeout"] += 1
                 break
             try:
-                days = self.api.webmaster_history(token, self.host_id, kind, begin, end)
+                points = self.api.webmaster_history(token, self.host_id, kind, begin, end)
             except ApiError as e:
                 if e.code in ("rate_limited", "token_rejected"):
                     raise
                 self.counts["history_%s_%s" % (kind, CODE_MAP.get(e.code, "error"))] += 1
                 continue
-            real = [d for d, v in days.items() if v > 0 and begin.isoformat() <= d <= end.isoformat()]
+            if kind == "in_search":
+                self._past_pages(points, begin, end, pages)
+            real = [d[:10] for d, v, _ in points if v > 0 and begin.isoformat() <= d[:10] <= end.isoformat()]
             if not real:
                 self.counts["history_%s_no_real_days" % kind] += 1
                 continue
@@ -386,6 +423,29 @@ class ClientRun:
         if carry is not None and (found is None or carry > found):
             return carry  # давнее известное наблюдение не стирается пустым ответом
         return found
+
+    def _past_pages(self, points: list, begin: date, end: date, pages: int | None) -> None:
+        """Число страниц в поиске за прошлые дни из той же истории (Issue #940): лишнего вызова нет, пишется в историю
+        по дням после того, как легли нынешние числа (site_health.remember_past). Сегодняшний день не берется: его
+        точка это сам сбор. По статьям прошлых дней Яндекс не знает: этих чисел в точке нет. Нули в конце истории, когда
+        сводка страницы видит, это застывшая история (Issue #607), а не пустой поиск: они не пишутся. История из одних
+        нулей при такой сводке не дает ни одного дня."""
+        days = pages_by_day(points, begin, min(end, self.clock().astimezone(sh.MSK).date() - timedelta(days=1)))
+        if pages != 0:
+            real = max((day for day, n in days.items() if n), default=None)
+            days = {day: n for day, n in days.items() if real is not None and day <= real}
+        if not days:
+            return
+        last = days[max(days)]
+        if pages is not None and abs(pages - last) * 10 > max(pages, last):
+            self.counts["index_history_differs"] += 1  # история и сводка расходятся больше чем на десятую часть
+
+        def write():
+            past = {day: {"pages_in_search": n} for day, n in days.items()}
+            self.counts["index_history_days"] += sh.remember_past(self.factory, self.client_id, "indexing",
+                                                                  self.subject, past, self.clock())
+
+        self._after.append(write)
 
     def _article_index(self, present: set, host: str, started: datetime) -> None:
         """Состояние каждой вышедшей статьи в поиске Яндекса для экрана «Вышедшие» (Issue #453). Только при полной
@@ -444,8 +504,8 @@ class ClientRun:
         # ответ (показатель пропал целиком, md.search_history_whole) дней не пишет, их догрузит задание дня
         if md.search_history_whole(got):
             per_day = md.days_from_search_history(got, begin, end)
-            self._after = lambda: md.remember_days_safely(self.factory, self.client_id, "search", self.subject,
-                                                          per_day, "observed", self.clock())
+            self._after.append(lambda: md.remember_days_safely(self.factory, self.client_id, "search", self.subject,
+                                                               per_day, "observed", self.clock()))
         # период только по дням, которые Яндекс прислал: последние дни бывают неполными или не пришедшими, а
         # отсутствующий день нулем не считаем (подпись «28 дней» над суммой за меньшее число дней была бы ложной)
         first, last = min(days), max(days)
@@ -747,6 +807,9 @@ class ClientRun:
                     return
                 if service_hold.is_held(db, self.client_id):  # чтение разрешено и на легкой ступени, запись нет
                     self.counts["sitemap_hold"] += 1
+                    return
+                if restore_guard.outbound_block(db) is not None:  # база из копии: доступ могли отозвать после нее
+                    self.counts["sitemap_restore_hold"] += 1
                     return
                 self.token()
                 conn = conns.get(db, self.client_id)

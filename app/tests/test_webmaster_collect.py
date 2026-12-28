@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, TOKEN, sign_in
-from notify_support import make_published
+from notify_support import make_published, restore_hold
 from sqlalchemy import select, text, update
 
 from echo_api import connections as conn_svc
@@ -52,6 +52,7 @@ class FakeWm:
         # истории «в поиске» и «индексации» (Issue #607): сколько дней назад последнее ненулевое значение (после него
         # нули до конца окна); None: Яндекс прислал пустую историю
         self.hist_ago = {"in_search": 1, "indexing": 1}
+        self.hist_points = None  # строки истории «в поиске» как есть (Issue #940)
         # проба методов (решение 805, (6)): метка метода -> (статус, тело) или ApiError; по умолчанию (200, {})
         self.probe_answer = {}
         self.probe_calls = []  # (метод HTTP, адрес) каждого вызова пробы
@@ -112,11 +113,13 @@ class FakeWm:
     def webmaster_history(self, token, host_id, kind, date_from, date_to):
         self._hit("history_" + kind, token, host_id, (date_from, date_to))
         ago = self.hist_ago[kind]
+        if self.hist_points is not None and kind == "in_search":
+            return [p if len(p) == 3 else (*p, "") for p in self.hist_points]
         if ago is None:
-            return {}
+            return []
         last = date_to - timedelta(days=ago)
-        return {(date_from + timedelta(days=i)).isoformat(): (5 if date_from + timedelta(days=i) <= last else 0)
-                for i in range((date_to - date_from).days + 1)}
+        return [((date_from + timedelta(days=i)).isoformat(), 5 if date_from + timedelta(days=i) <= last else 0, "")
+                for i in range((date_to - date_from).days + 1)]
 
     def webmaster_diagnostics(self, token, host_id):
         self._hit("diagnostics", token, host_id)
@@ -1068,6 +1071,18 @@ def test_stopped_client_gets_numbers_but_no_sitemap(web, db, gw, reason):
     assert "submit" not in api.names() and state(db, cid).attempted_at is None
 
 
+def test_no_sitemap_after_restore(web, db, gw):
+    """Issue #1635: база из копии, доступ могли отозвать после нее. Числа собираем, в аккаунт клиента не пишем."""
+    cid, _ = setup_client(web, db, gw, scope=VERIFY)
+    restore_hold(db)
+    api, t0 = FakeWm(), now() - timedelta(days=2)
+    counts = collect(gw, api, clock=lambda: t0)
+    assert metric(db, cid, "indexing").status == "ok" and counts["sitemap_restore_hold"] == 1
+    assert "submit" not in api.names() and state(db, cid).attempted_at is None
+    restore_hold(db, None)
+    assert collect(gw, api, clock=lambda: t0 + timedelta(days=1))["sitemap_submit_ok"] == 1
+
+
 @pytest.mark.parametrize("change", ["revoked", "reconnected"])
 def test_connection_changed_while_collecting_sends_nothing(web, db, gw, change):
     """Доступ «Только чтение» отключили или заменили, пока читалась карта: разрешение к нашему токену не относится."""
@@ -1668,7 +1683,7 @@ def test_future_history_days_are_ignored(web, db, gw):
         def webmaster_history(self, token, host_id, kind, date_from, date_to):
             self._hit("history_" + kind, token, host_id)
             future = (date_to + timedelta(days=3)).isoformat()  # «завтра» по Москве и дальше: за окном
-            return {future: 7, date_to.isoformat(): 0, (date_to - timedelta(days=2)).isoformat(): 4}
+            return [(future, 7, ""), (date_to.isoformat(), 0, ""), ((date_to - timedelta(days=2)).isoformat(), 4, "")]
 
     counts = collect(gw, Api())
     assert counts["indexing_ok"] == 1 and counts["error"] == 0  # день из будущего не превращается в сбой источника
@@ -1750,7 +1765,7 @@ def test_history_days_before_the_window_are_ignored_and_all_zero_history_has_no_
     class Api(FakeWm):
         def webmaster_history(self, token, host_id, kind, date_from, date_to):
             self._hit("history_" + kind, token, host_id)
-            return {(date_from - timedelta(days=5)).isoformat(): 9, date_to.isoformat(): 0}
+            return [((date_from - timedelta(days=5)).isoformat(), 9, ""), (date_to.isoformat(), 0, "")]
 
     counts = collect(gw, Api())
     assert counts["history_in_search_no_real_days"] == 1 and counts["history_indexing_no_real_days"] == 1

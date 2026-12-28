@@ -22,7 +22,7 @@
 | Визиты без роботов, заявки | `metric_days.periods("goals")`, заявки только по отмеченным целям (решение 138) | да |
 | Показы, переходы, позиция Google | `metric_days.periods("google_search")`; у поддержки нет (решение 110) | да |
 | Сеансы GA4 | `metric_days.periods("google_traffic")`, только если ресурс выбран (решение 802) | да |
-| Страниц сайта в поиске Яндекса | точки `site_metric_history` источника `indexing` у краев периода | да |
+| Страниц сайта в поиске Яндекса | точки сбора (observed) `site_metric_history` источника `indexing` у краев периода | да |
 | Статьи Echo AI не в поиске дольше 14 дней, статус источников | `site_health.build` | да |
 | Цели-заявки выбраны или нет | `lead_goals.chosen` | да |
 | Наши статьи, вышедшие в даты периода | `publication` (`channel = site`, `published`, не снятые) | да |

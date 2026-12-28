@@ -1,4 +1,4 @@
-"""Прогон отправки сводок: инварианты 1-6 и 9 docs/TELEGRAM-NOTIFY.md (решение 51). Поддельный Telegram, без сети."""
+"""Прогон отправки сводок: инварианты 1-6, 9 и 11 docs/TELEGRAM-NOTIFY.md (решение 51). Поддельный Telegram."""
 import logging
 import threading
 from datetime import timedelta
@@ -15,13 +15,14 @@ from notify_support import (
     make_published,
     messages,
     reload,
+    restore_hold,
 )
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from echo_api import telegram_publisher as tp
 from echo_api.database import session_factory
-from echo_api.models import AuditLog, NotifyMessage
+from echo_api.models import AuditLog, NotifyMessage, NotifyReportMessage
 from echo_api.notify import __main__ as notify_cli
 from echo_api.notify import sender
 from echo_api.notify.sender import Runner
@@ -480,3 +481,65 @@ def test_migrate_reply_is_applied_only_from_group_to_supergroup_id(db, bot, tg, 
     got = reload(db, chat)
     assert got.tg_chat_id != new_id and messages(db)[0].status == "failed"
     assert messages(db)[0].error == "migrate_refused"
+
+
+# ---- 11. база восстановлена из копии (Issue #1635) -------------------------------------------------------
+
+def report_row(db, chat):
+    row = NotifyReportMessage(client_id=chat.client_id, chat_id=chat.id, week_start=NOW.date() - timedelta(days=10),
+                              text="Отчет", text_sha256="0" * 64, status="pending", expires_at=NOW + timedelta(days=1),
+                              created_at=NOW)
+    db.add(row)
+    db.commit()
+    return row
+
+
+@pytest.mark.parametrize("reason", ["db_identity_changed", "guard_missing", "manual"])
+def test_inv11_after_restore_nothing_goes_and_the_queue_is_dropped(world, db, tg, reason):
+    """Сводка могла уйти после копии: из очереди она снимается, слот занят, после снятия запрета не вернется."""
+    old, weekly = pending_row(db, world.chat), report_row(db, world.chat)
+    done = pending_row(db, world.chat, 1, status="sent")
+    restore_hold(db, reason)
+    counts, _ = run(tg)
+    assert tg.sent() == [] and (counts["restore_hold"], counts["restore_cancelled"]) == (1, 3)
+    assert {(m.slot_at, m.status, m.error) for m in messages(db) if m.id != done.id} == {
+        (old.slot_at, "cancelled", "restore_hold"), (SLOT_10, "cancelled", "restore_hold")}
+    assert reload(db, done).status == "sent"
+    assert (reload(db, weekly).status, weekly.error) == ("cancelled", "restore_hold")
+    restore_hold(db, None)
+    counts, _ = run(tg)
+    assert tg.sent() == [] and counts["slot_created"] == 0
+    run(tg, NOW + timedelta(days=1))
+    [message] = tg.sent()
+    assert TITLE in message["text"]  # окно не сдвинулось: событие приходит со следующей сводкой
+
+
+def test_inv11_restored_copy_is_seen_before_the_publisher(world, db, tg):
+    """Публикатор после восстановления еще не запускался, запрета в строке нет: база узнается по опознанию."""
+    pending_row(db, world.chat)
+    restore_hold(db, None)
+    db.execute(text("UPDATE publisher_guard SET db_identity = 'copy-of-another-db:1'"))
+    db.commit()
+    counts, _ = run(tg)
+    assert tg.sent() == [] and counts["restore_cancelled"] == 2
+
+
+def test_inv11_after_downtime_the_queue_waits(world, db, tg):
+    old = pending_row(db, world.chat)
+    restore_hold(db, "run_gap")
+    counts, _ = run(tg)
+    assert tg.sent() == [] and counts["restore_hold"] == 1 and counts["restore_cancelled"] == 0
+    assert [(m.id, m.status) for m in messages(db)] == [(old.id, "pending")]
+    restore_hold(db, None)
+    run(tg)
+    assert len(tg.sent()) == 1 and reload(db, old).status == "sent"
+
+
+def test_inv11_hold_in_the_middle_of_a_run_stops_the_next_send(world, db, tg):
+    second = make_chat(db, world.client, 1002)
+    pending_row(db, world.chat)
+    pending_row(db, second)
+    tg.gate = lambda: restore_hold(db, "manual")
+    counts, _ = run(tg)
+    assert len(tg.sent()) == 1 and counts["sent"] == 1 and counts["restore_hold"] >= 1
+    assert sorted(m.status for m in messages(db)) == ["pending", "pending", "pending", "sent"]

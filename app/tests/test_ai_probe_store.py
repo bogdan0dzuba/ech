@@ -1,11 +1,15 @@
 """Замеры нейросетей в базе (Issue #658, #659): запись замера и ответа, срок хранения текста, расходы по попыткам,
 показатели и сравнение только внутри версии панели, ограничения базы. Сеть и модели не вызываются: ответы поддельные."""
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 from test_ai_panel import BRIEF, make_client
+from test_tg_channel import blocked
 
 from echo_api import ai_panel_service as svc
 from echo_api import ai_probe_store as st
@@ -357,6 +361,7 @@ def test_client_tables_list_covers_every_table_of_the_feature(db):
     names = {r[0] for r in db.execute(text(
         "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'ai\\_%' "
         "AND table_name NOT LIKE 'ai\\_bot\\_%'"))}  # ai_bot_*: роботы нейросетей (Issue #611), не замеры
+    names -= {"ai_probe_spend_past"}  # суммы удаленных клиентов, без клиента (Issue #627)
     assert names == set(st.CLIENT_TABLES)
 
 
@@ -372,6 +377,60 @@ def test_deleting_the_client_removes_runs_answers_spend_and_texts(db):
     for table in st.CLIENT_TABLES:
         assert db.scalar(text("SELECT count(*) FROM %s" % table)) == 0, table
     assert db.scalar(select(AiProbeRun.id)) is None
+
+
+def test_spend_of_deleted_clients_stays_in_the_common_limit(db):
+    """Issue #662, #627: удаление клиента не освобождает общий лимит, суммы двух клиентов за день складываются."""
+    spent = {}
+    for slug, kop in (("shop", 40), ("salon", 25), ("kafe", 7)):
+        cid, panel = approved_panel(db, slug, "https://%s.ru" % slug)
+        key = general_keys(db, panel)[0]
+        for mode, amount in (("live", kop), ("fake", 1000)):  # один замер системы на дату
+            run = run_of(db, cid, mode=mode, planned=DAY + timedelta(days=mode == "fake"))
+            st.settle(db, st.reserve(db, run, key, 1, 5000, day=DAY), "answered", actual_kop=amount)
+        st.settle(db, st.reserve(db, run_of(db, cid, system="perplexity"), key, 1, 5, day=DAY), "not_sent")
+        spent[slug] = cid
+    db.commit()
+
+    def common(**kw):
+        return st.spent_kop(db, **kw), st.spent_kop(db, system="alice", since=DAY, until=DAY, **kw)
+
+    for slug in ("shop", "salon"):
+        st.keep_spend(db, spent[slug])
+        db.execute(text("DELETE FROM client WHERE id = :c"), {"c": spent[slug]})
+        db.commit()
+        assert common() == (72, 72) and common(mode="fake") == (3000, 3000), slug
+    assert dict(db.execute(text("SELECT mode, kop FROM ai_probe_spend_past")).all()) == {"live": 65, "fake": 2000}
+    assert st.spent_kop(db, system="perplexity") == 0 and st.spent_kop(db, since=DAY + timedelta(days=1)) == 0
+    assert st.spent_kop(db, until=DAY - timedelta(days=1)) == 0
+    assert st.spent_kop(db, client_id=spent["kafe"]) == 7  # лимит клиента и замера чужих сумм не видит
+    last = db.scalar(select(AiProbeRun.id).where(AiProbeRun.system == "alice", AiProbeRun.mode == "live"))
+    assert st.spent_kop(db, run_id=last) == 7
+
+
+def test_answer_that_arrives_during_deletion_is_counted_by_its_real_cost(db):
+    """Замер списывает оплату в ту же минуту: удаление ждет его строку и переносит факт, а не резерв."""
+    cid, panel = approved_panel(db)
+    run = run_of(db, cid)
+    row = st.reserve(db, run, general_keys(db, panel)[0], 1, 50, day=DAY)
+    db.commit()
+    st.settle(db, row, "answered", actual_kop=40)  # строка расхода занята, но еще не сохранена
+    bind = db.get_bind()
+
+    def erase():
+        with Session(bind=bind) as s:
+            st.keep_spend(s, cid)
+            s.commit()
+
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(erase)
+        for _ in range(100):
+            if job.done() or blocked(bind):
+                break
+            time.sleep(0.05)
+        db.commit()
+        job.result(timeout=10)
+    assert db.scalar(text("SELECT kop FROM ai_probe_spend_past")) == 40
 
 
 # --- недоверенный ответ и закрытый замер (приемка PR 668) -----------------------------------------------------------

@@ -609,7 +609,7 @@ def part_indexing(ctx: Ctx) -> dict:
         row = ctx.db.scalar(select(SiteMetricHistory).where(
             SiteMetricHistory.client_id == ctx.client_id, SiteMetricHistory.source == "indexing",
             SiteMetricHistory.subject == subject, SiteMetricHistory.grain == "snapshot",
-            SiteMetricHistory.day >= end - timedelta(days=3), SiteMetricHistory.day <= end)
+            SiteMetricHistory.day >= end - timedelta(days=3), SiteMetricHistory.day <= end, sh.COLLECTED)
             .order_by(SiteMetricHistory.day.desc()).limit(1))
         if row is None or not isinstance(row.data, dict):
             return {"day": None, "values": None}

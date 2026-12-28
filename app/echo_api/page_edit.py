@@ -56,6 +56,7 @@ from echo_api import (
     client_seat,
     crypto,
     github_app,
+    job_health,
     page_trials,
     query_norm,
     repo_access,
@@ -1648,8 +1649,9 @@ def sweep_once(deps=None) -> int:
     with deps.factory()() as db:
         ids = due(db)
         db.rollback()
-    for edit_id in ids:
-        advance(edit_id, deps)
+    results = [advance(edit_id, deps) for edit_id in ids]
+    if results and set(results) == {"error"}:
+        raise job_health.AllFailed()
     return len(ids)
 
 
@@ -1657,7 +1659,7 @@ def _sweep_loop(interval: int, first: int) -> None:
     time.sleep(first)
     while True:
         try:
-            sweep_once()
+            job_health.sweep("page_edit", sweep_once)
         except Exception:  # noqa: BLE001 - база недоступна: следующий обход
             log.warning("правка страниц: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
         time.sleep(interval)
@@ -1674,7 +1676,9 @@ def sweep_enabled() -> bool:
 def start_sweeper(interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
     """Поток обхода в процессе API (служба одна). Выключатель ECHO_PAGE_EDIT_SWEEP=off."""
     global _sweeper
-    if not sweep_enabled():
+    on = sweep_enabled()
+    job_health.watch("page_edit", on)
+    if not on:
         return False
     with _sweeper_lock:
         if _sweeper is not None and _sweeper.is_alive():

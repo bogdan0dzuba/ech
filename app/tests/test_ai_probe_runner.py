@@ -385,27 +385,27 @@ def test_limit_reached_mid_run_keeps_answers_and_spend_and_excludes_the_run_from
 
 def test_not_sent_is_free_and_a_retry_is_a_new_paid_attempt(db, ready):
     boss, cid = ready
-    provider = FakeProvider(price_kop=100, script=[NotSent(), Retryable("перегрузка"), None])
+    provider = FakeProvider(price_kop=100, script=[None, NotSent(), Retryable("перегрузка"), None])
     run = new_run(db, cid)
     assert rn.execute_run(db, run, provider, notify=Notes()) == "done"
-    rows = [r for r in spent_rows(db, run) if r.question_key == "g01"]
+    rows = [r for r in spent_rows(db, run) if r.question_key == "g02"]
     assert [(r.attempt, r.outcome) for r in rows] == [(1, "not_sent"), (2, "sent_no_answer"), (3, "answered")]
     assert st.spent_kop(db, run_id=run.id, mode="fake") == 0 + 100 + 100 + 19 * 100  # not_sent ничего не стоит
-    answer = db.get(AiProbeAnswer, (run.id, "g01"))
+    answer = db.get(AiProbeAnswer, (run.id, "g02"))
     assert answer.status == "ok" and answer.attempts == 3
 
 
 def test_retryable_errors_count_as_sent_and_after_two_retries_there_is_no_answer(db, ready, caplog):
     boss, cid = ready
     boom = [Retryable("sk-secret-key https://api.example/?key=abc")] * 3
-    provider = FakeProvider(price_kop=100, script=boom)
+    provider = FakeProvider(price_kop=100, script=[None] + boom)
     run = new_run(db, cid)
     with caplog.at_level(logging.DEBUG):
         assert rn.execute_run(db, run, provider, notify=Notes()) == "done"
-    rows = [r for r in spent_rows(db, run) if r.question_key == "g01"]
+    rows = [r for r in spent_rows(db, run) if r.question_key == "g02"]
     assert [r.outcome for r in rows] == ["sent_no_answer"] * 3  # отказ поставщика оплачен по оценке
-    assert provider.calls[:4] == ["g01", "g01", "g01", "g02"]  # не больше двух повторов
-    answer = db.get(AiProbeAnswer, (run.id, "g01"))
+    assert provider.calls[:5] == ["g01", "g02", "g02", "g02", "g03"]  # не больше двух повторов
+    answer = db.get(AiProbeAnswer, (run.id, "g02"))
     assert answer.status == "no_answer" and answer.attempts == 3 and answer.error == "retryable"
     assert st.spent_kop(db, run_id=run.id, mode="fake") == 300 + 19 * 100  # три попытки оплачены по оценке
     summary = st.summary(db, run)
@@ -508,7 +508,7 @@ def test_the_service_counts_a_planned_run_that_waits_for_the_model_list(db, two)
 
 def test_small_sample_has_no_conclusion(db, ready):
     boss, cid = ready
-    script = [None] + [Retryable()] * 12 + [None] * 100  # 4 general-вопроса подряд без ответа (по три отказа)
+    script = [None] + [ProviderError("x")] * 4 + [None] * 100  # 4 general-вопроса подряд без ответа
     provider = FakeProvider(price_kop=100, script=script)
     run = new_run(db, cid)
     rn.execute_run(db, run, provider, notify=Notes())
@@ -517,14 +517,15 @@ def test_small_sample_has_no_conclusion(db, ready):
     assert summary["note"] == "small_sample" and summary["mention_share"] is None
 
 
-def test_retry_stops_when_the_limit_ends_before_the_second_attempt(db, ready):
+def test_retry_takes_only_the_money_left_over_from_other_questions(db, ready):
     boss, cid = ready
     set_limits(db, boss, total=2100, client=2100, day=2100, system=2100)
-    provider = FakeProvider(price_kop=100, script=[Retryable(), Retryable()])
+    provider = FakeProvider(price_kop=100, script=[None, Retryable(), Retryable()])
     run = new_run(db, cid)
-    assert rn.execute_run(db, run, provider, notify=Notes()) == "limit"
-    # одна неудачная попытка (100) и остаток 2000 хватает на 20 вопросов, но не на повтор плюс все остальные
-    assert st.spent_kop(db, run_id=run.id, mode="fake") <= 2100
+    assert rn.execute_run(db, run, provider, notify=Notes()) == "done"
+    # лишних денег на один повтор: второй отказ закрывает вопрос, а не весь замер
+    assert provider.calls[:4] == ["g01", "g02", "g02", "g03"]
+    assert st.spent_kop(db, run_id=run.id, mode="fake") == 2100
 
 
 def test_killed_service_leaves_the_reserve_spent_by_estimate(db, ready):

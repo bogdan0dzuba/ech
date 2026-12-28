@@ -831,6 +831,14 @@ class Topics(Base):
         self.run_once(clients=["shop-a"])  # ждет согласования плана клиентом
         self.assertEqual((self.model.calls, self.reasons()["shop-a", "skipped"]), ([], "waiting_plan"))
 
+    def test_topic_with_client_facts_reaches_the_set(self):
+        own = "Данные компании: «срок изготовления 21 день»; что успеть до установки"
+        body = json.loads(topics("как хранить посуду", "чем мыть фасады"))
+        body["topics"][0]["asset"] = own
+        self.run_once(json.dumps(body, ensure_ascii=False), clients=["shop-a"], topics_total=10)
+        got = json.loads(sh(self.origin, "show", "main:" + self.files()[0]))["topics"]
+        self.assertEqual([t["asset"] for t in got if t["query"] == "как хранить посуду"], [own])
+
     def test_bad_portion_repeats_only_itself(self):
         self.run_once(topics("как хранить посуду"), "мусор", topics("какой выбрать цоколь"), clients=["shop-a"], topics_total=30)
         self.assertEqual((len(self.model.calls), len(self.files())), (3, 1))

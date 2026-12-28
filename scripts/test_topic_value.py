@@ -121,6 +121,10 @@ class TopicValue(unittest.TestCase):
         # разные куски одного предложения это одно сведение
         parts = ("перенесли кухню в", "комнату без вытяжки", "без вытяжки поставили", "бриз с фильтром")
         self.assertEqual([i for i, _ in self.why(*("Данные компании: «%s»; что проверить на месте" % x for x in parts))], [3])
+        # слова стоят в двух предложениях: тема занимает оба, иначе короткий кусок открыл бы еще три темы
+        twice = "## Опыт компании\n\nСтавим кухни за два дня. Ставим кухни за два дня в новостройках.\n"
+        long, short = ("Данные компании: «%s»; что подготовить" % x for x in ("два дня в новостройках", "ставим кухни за два дня"))
+        self.assertEqual([i for i, _ in self.why(*[long] * tv.QUOTE_TOPICS, short, brief=twice)], [tv.QUOTE_TOPICS])
 
     def test_empty_brief_leaves_only_general(self):
         self.assertEqual([i for i, _ in self.why(DATA, CALC, CASE, GENERAL, brief="## Компания\n\nКухни\n")], [0, 1, 2])

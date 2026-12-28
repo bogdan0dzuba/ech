@@ -92,7 +92,7 @@ def _day(raw) -> date | None:
 def _platform(url) -> str | None:
     try:
         parts = urlsplit(url)
-        return HOSTS.get((parts.hostname or "").removeprefix("www.")) if parts.scheme == "https" and parts.path.strip("/") else None
+        return HOSTS.get(parts.hostname.removeprefix("www.")) if parts.scheme == "https" and parts.path.strip("/") else None
     except (AttributeError, TypeError, ValueError):
         return None
 
@@ -139,7 +139,7 @@ def _material(m: dict, day: date, foreign: list) -> str | None:
     if m["views"] == NO_VIEWS:
         if m["views_seen"] is not None:
             return "bad_views"
-    elif type(m["views"]) is not int or m["views"] < 0 or _text(m["views_seen"]) or not _seen(m["views"], m["views_seen"]):
+    elif type(m["views"]) is not int or _text(m["views_seen"]) or not _seen(m["views"], m["views_seen"]):
         return "views_without_source"
     return _text(m["title"]) or _own(m["gap"], foreign)
 

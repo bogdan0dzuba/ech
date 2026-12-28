@@ -57,14 +57,15 @@ class Check(Base):
                             (800, "800 просмотров"), (1500000, "1,5 млн показов")):
             self.assertEqual(self.material(views=views, views_seen=seen), [], seen)
         for views, seen in ((12000, None), (12000, "много просмотров"), (12000, "12 просмотров"), (True, "1 просмотр"),
-                            (-5, "5"), ("12 тыс.", "12 тыс."), (None, None), (12000, 12000)):
+                            (-5, "5"), (-5, "-5"), ("12 тыс.", "12 тыс."), (None, None), (12000, 12000)):
             self.assertEqual(self.material(views=views, views_seen=seen), ["views_without_source"], (views, seen))
         self.assertEqual(self.material(views_seen="12 тыс."), ["bad_views"])
 
     def test_material_refusals(self):
         for over, code in (({"url": "https://dzen.ru.evil.com/a"}, "bad_platform"), ({"url": "http://dzen.ru/a"}, "bad_platform"),
                            ({"url": "https://dzen.ru/"}, "bad_platform"), ({"url": "https://vc.ru/ai/1"}, "bad_platform"),
-                           ({"url": 5}, "bad_platform"), ({"url": "https://[dzen.ru/a"}, "bad_platform"),
+                           ({"url": 5}, "bad_platform"), ({"url": "https:///a"}, "bad_platform"),
+                           ({"url": "https://evil.com/a", "platform": None}, "bad_platform"), ({"title": 5}, "empty_text"), ({"url": "https://[dzen.ru/a"}, "bad_platform"),
                            ({"date": None}, "not_fresh"), ({"date": "2027-01-13"}, "not_fresh"),
                            ({"date": "2026-07-15"}, "not_fresh"), ({"approach": "шок"}, "bad_approach"),
                            ({"title": " "}, "empty_text"), ({"title": "я" * 201}, "bad_text"), ({"title": "а\nб"}, "bad_text"),
@@ -80,14 +81,19 @@ class Check(Base):
         for over, code in (({"question": "Почему мастера называют разные цены и сколько стоит ремонт котла зимой"}, "foreign_title"),
                            ({"gap": TITLE}, "foreign_title"), ({"question": "Почему счет вырос на 30 процентов"}, "foreign_number"),
                            ({"gap": "подробно у t.me/remont"}, "foreign_link"), ({"from": []}, "bad_source"),
-                           ({"from": [2]}, "bad_source"), ({"from": [0]}, "bad_source"), ({"from": [True]}, "bad_source"),
+                           ({"from": [2]}, "bad_source"), ({"from": [0]}, "bad_source"), ({"from": 5}, "bad_source"), ({"from": [True]}, "bad_source"),
                            ({"approach": None}, "bad_approach"), ({"question": ""}, "empty_text"), ({"url": "x"}, "bad_fields")):
             self.assertEqual(self.angle(**over), [code], over)
         self.assertEqual(self.angle(question="Что изменится в счете за ремонт котла в 2027 году"), [])
 
     def test_wrong_file(self):
-        for body in ("{", "[]", "[" * 100000, {**BODY, "schema": 2}, {**BODY, "extra": 1}, {**BODY, "angles": [5]}, " " * cr.MAX_BYTES + "{}"):
+        for body in ("{", "[]", "5", {**BODY, "generator": 5}, {**BODY, "materials": 5}, {**BODY, "angles": {}}, "[" * 100000, {**BODY, "schema": 2}, {**BODY, "extra": 1}, {**BODY, "angles": [5]},
+                     json.dumps(BODY, ensure_ascii=False) + " " * cr.MAX_BYTES):
             self.assertEqual(self.codes(body), ["bad_json"], str(body)[:40])
+        self.assertEqual([c for _, c in cr.check(self.dir, "research/2027-02.json", TODAY)], ["bad_json"])
+        self.put(BODY, "real.json")
+        (self.dir / "research/2027-03.json").symlink_to(self.dir / "real.json")
+        self.assertEqual([c for _, c in cr.check(self.dir, "research/2027-03.json", TODAY)], ["bad_json"])
         self.assertEqual(self.codes(BODY, "research/2027-13.json"), ["bad_name"])
         self.assertEqual(self.codes(BODY, "research/2027-02.json"), ["bad_date"])
         self.assertEqual(self.codes({**BODY, "date": None}), ["bad_date"])
@@ -99,6 +105,7 @@ class Check(Base):
         many = [{**MATERIAL, "url": f"https://dzen.ru/a/{n}"} for n in range(16)]
         self.assertEqual(self.codes({**BODY, "materials": many}), ["bad_count"])
         self.assertEqual(self.codes({**BODY, "materials": many[:15]}), [])
+        self.assertEqual(self.codes({**BODY, "angles": [ANGLE] * 8}), [])
 
 
 class ForAuthors(Base):
@@ -126,6 +133,17 @@ class ForAuthors(Base):
         self.put(BODY)
         self.assertEqual(self.topics({}, today=TODAY + timedelta(days=62))[1], 1)
         self.assertEqual(self.topics({}, today=TODAY + timedelta(days=63))[1], 0)
+
+    def test_foreign_files_in_the_folder_are_not_reports(self):
+        self.put(BODY)
+        self.put({**BODY, "materials": [{**MATERIAL, "title": 5}]}, "research/2026-12.json")
+        self.put({**BODY, "materials": [{**MATERIAL, "title": "Чужая заметка"}]}, "research/zametka.json")
+        self.assertEqual(cr.latest(self.dir, TODAY)[0], "2027-01")
+        self.assertEqual(cr.titles(self.dir), [TITLE])
+        other = self.dir.parent / "drugaya"
+        other.mkdir()
+        (other / "research").symlink_to(self.dir / "research")
+        self.assertEqual(cr.titles(other), [])
 
     def test_show_hides_foreign_titles_and_links(self):
         self.assertEqual(cr.show(self.dir, TODAY), {"month": None, "materials": 0, "angles": []})
@@ -157,20 +175,35 @@ class ForAuthors(Base):
         bad["topics"][0]["query"] = TITLE
         self.assertEqual(run(bad)[0], 1)
         self.assertIn("заголовок чужого", run(bad)[1])
+        self.assertEqual(run({**body, "topics": []})[0], 1)
 
     def test_new_text_does_not_take_a_foreign_title(self):
         self.put(BODY)
         self.put("{", "research/2026-12.json")  # испорченный файл не мешает
+        self.put({"materials": [{"title": 5}]}, "research/2026-11.json")
         client = ca.Client(name="firma", dir=self.dir)
 
         def doc(rel, title, body):
             return ca.Doc(self.dir / rel, rel, {"title": title}, body, "")
         client.articles = [doc("a", "Счет за ремонт котла", "Текст\n\n## Что в счете\n"), doc("b", TITLE, "Текст"),
                            doc("c", "Свой", "Текст\n\n## " + TITLE), doc("old", TITLE, "Текст")]
-        client.variants = [doc("p", "", "**" + TITLE + "**\n\nСовет"), doc("q", "", "**Проверьте счет**\n\n" + TITLE)]
+        client.variants = [doc("p", "", "\n\n**" + TITLE + "**\n\nСовет"), doc("q", "", "**Проверьте счет**\n\n" + TITLE)]
         out = []
         ca.check_source_titles(client, {"a", "b", "c", "p", "q"}, out)
         self.assertEqual([(f.file, f.level, f.code) for f in out], [(x, "error", "source-title") for x in ("b", "c", "p")])
+
+    def test_articles_check_looks_at_added_files_only(self):
+        self.put(BODY)
+        month = self.dir / "2027-01"
+        month.mkdir()
+        (month / "01-schet.md").write_text(f"---\ntitle: {TITLE}\n---\nТекст\n", encoding="utf-8")
+        repo = self.dir.parents[1]
+        rel = "content/firma/2027-01/01-schet.md"
+
+        def codes(added):
+            found = ca.run(repo / "content", changed={rel}, cfg=ca.load_config(ROOT / "content/quality.toml"), repo=repo, added=added)
+            return [f.file for f in found if f.code == "source-title"]
+        self.assertEqual((codes({rel}), codes(set()), codes(None)), ([rel], [], []))
 
 
 class Command(Base):
@@ -184,6 +217,10 @@ class Command(Base):
         good = {**BODY, "date": now.isoformat(), "materials": [{**MATERIAL, "date": now.isoformat()}]}
         self.put(good, name)
         self.assertEqual(self.run_main("check", "--file", name), (0, "материалов: 1, углов: 1 (меньше обычного)\nзамечаний: 0\n"))
+        for found, angles, few in ((10, 5, ""), (9, 5, " (меньше обычного)"), (10, 4, " (меньше обычного)")):
+            materials = [{**good["materials"][0], "url": f"https://dzen.ru/a/{n}"} for n in range(found)]
+            self.put({**good, "materials": materials, "angles": [ANGLE] * angles}, name)
+            self.assertIn(f"материалов: {found}, углов: {angles}{few}\n", self.run_main("check", "--file", name)[1])
         self.put({**good, "angles": [{**ANGLE, "question": TITLE}]}, name)
         self.assertEqual(self.run_main("check", "--file", name), (1, "угол 1: foreign_title\nзамечаний: 1\n"))
         self.assertEqual(json.loads(self.run_main("show")[1])["materials"], 1)

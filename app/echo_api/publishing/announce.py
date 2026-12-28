@@ -79,10 +79,11 @@ def _plain(text: str) -> str:
 
 def clean(sentence: str, brand: re.Pattern | None = None, *, title: bool = False) -> bool:
     """Предложение годится для анонса: без адресов, остатков разметки, сумм, цен с числом, рекламы, имени компании и телефонов.
-    В заголовке статьи сомнительное слово («Лучшие способы замера») это тема: его согласовал человек, без него пост безымянный."""
+    В заголовке статьи сомнительное слово («Лучшие способы замера») это тема: его согласовал человек, без него пост безымянный.
+    Рассказ о себе («Почему наши кухни лучшие») не тема и в заголовке."""
     return bool(sentence) and not (
         _RESIDUE.search(sentence) or _MONEY.search(sentence) or _BUY.search(sentence) or _PHONE.search(sentence)
-        or promo.AD.search(sentence) or (not title and promo.MAYBE.search(sentence)) or (brand is not None and brand.search(sentence))
+        or promo.AD.search(sentence) or (promo.SELF if title else promo.MAYBE).search(sentence) or (brand is not None and brand.search(sentence))
         or _BIG.search(sentence) or (_PRICE.search(sentence) and _NUMBER.search(_YEAR.sub("", sentence)))
         or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF or ch in "\u2028\u2029\u200e\u200f"
                or 0x202A <= ord(ch) <= 0x202E or 0x2066 <= ord(ch) <= 0x2069 for ch in sentence))

@@ -332,6 +332,21 @@ def test_doubtful_word_in_the_title_is_the_topic():
     assert "Наш сервис" not in make(title="Наш сервис замера кухни")
 
 
+@pytest.mark.parametrize("title", [
+    "Почему наши кухни лучшие в городе", "Приезжайте к нам на замер", "Как мы делаем кухню"])
+def test_title_about_the_company_is_not_the_topic(title):
+    assert title not in make(title=title)
+
+
+@pytest.mark.parametrize("sentence,ok", [
+    ("Подключите обе панели до начала работ.", True), ("Подключайте второй счетчик сразу.", True),
+    ("Подключите сервис до начала работ.", False), ("Заполните форму до начала работ.", False),
+    ("Ждем вас каждый день до вечера.", False), ("Переходите на сайт за примером.", False),
+    ("Подпишитесь, чтобы не пропустить.", False)])
+def test_connect_is_advice_unless_it_sells_a_service(sentence, ok):
+    assert announce.clean(sentence) is ok
+
+
 def test_brand_is_the_whole_name_from_the_address():
     brand = promo.brand_of("https://blog.echo-ai.tech")
     assert all(brand.search(s) for s in ("Echo AI", "echo-ai", "«EchoAI»")) and not brand.search("echo aim")

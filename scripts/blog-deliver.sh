@@ -49,9 +49,10 @@ slug_re = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 label = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
 host_re = re.compile(label + r"(\." + label + r"){2,}")
 ip_re = re.compile(r"(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}")
-keys = ("client_id", "name", "host", "site_url", "description", "metrika_id", "indexable", "indexnow_key", "approved")
+keys = ("client_id", "name", "host", "site_url", "description", "metrika_id", "indexable", "indexnow_key", "approved",
+        "yandex_verification", "google_verification")
 key_re = re.compile(r"[A-Za-z0-9-]{8,128}")
-slugs, hosts, rows = set(), set(), []
+slugs, hosts, rows, closed = set(), set(), [], 0
 counts = {"ready": 0, "disabled": 0, "not_ready": 0}
 for n, it in enumerate(data["items"], 1):
     if not isinstance(it, dict):
@@ -74,13 +75,14 @@ for n, it in enumerate(data["items"], 1):
         sys.exit(1)
     json.dump({k: it[k] for k in keys if k in it}, open("%s/cfg-%d.json" % (work, n), "w", encoding="utf-8"), ensure_ascii=False)
     rows.append((n, slug, host, ip, len(it["approved"])))
+    closed += it.get("indexable") is False
 with open(work + "/ready.tsv", "w", encoding="utf-8") as f:
     for r in rows:
         f.write("%d\t%s\t%s\t%s\t%d\n" % r)
-print(len(data["items"]), counts["ready"], counts["disabled"], counts["not_ready"])
+print(len(data["items"]), counts["ready"], counts["disabled"], counts["not_ready"], closed)
 PY
-read -r N_TOTAL N_READY N_DISABLED N_NOT_READY < "$WORK/parse.out"
-echo "Выгрузка принята: блогов $N_TOTAL, готовых $N_READY, выключенных $N_DISABLED, не готовых к доставке $N_NOT_READY"
+read -r N_TOTAL N_READY N_DISABLED N_NOT_READY N_CLOSED < "$WORK/parse.out"
+echo "Выгрузка принята: блогов $N_TOTAL, готовых $N_READY, выключенных $N_DISABLED, не готовых к доставке $N_NOT_READY, из готовых закрыты от поиска $N_CLOSED"
 
 # shellcheck disable=SC2086  # SSH_OPTS намеренно разбивается на слова
 remote() { ssh ${SSH_OPTS:-} echo "$@"; }

@@ -770,6 +770,8 @@ export interface Announcement {
   channel: string;
   state: "planned" | "declined" | "no_text" | "publishing" | "published" | "failed" | "unknown";
   body: string | null;
+  /** Слова на картинке поста. null: своей картинки у поста нет. Нет поля: прежний сервер. */
+  cover?: string | null;
   url: string | null;
   /** Анонс ждет, пока владелец починит подключение канала. */
   waits_channel: boolean;
@@ -1317,6 +1319,8 @@ export interface ClientInvite {
   registered_at: string | null;
   client_id: string | null;
   client_name: string | null;
+  /** Где клиент сейчас: этап подключения или ready. null: клиента нет или ответ незнакомый. */
+  stage: ClientStage | "ready" | null;
   mail_status: ClientInviteMailStatus | null;
   mail_sent_at: string | null;
   mail_count: number;
@@ -1604,6 +1608,10 @@ export interface BlogView {
   ownership: { verified: boolean; verified_at: string | null; method: "txt" | "cname" | null };
   dns: { status: "ok" | "problem" | null; problems: string[]; checked_at: string | null };
   issues: string[];
+  /** Запись домена не появилась за 48 часов с выдачи. false и тогда, когда проверки еще не было. */
+  record_overdue?: boolean;
+  /** Страница статьи блога уже открывалась по https (живая проверка). false: проверки не было. */
+  opens_https?: boolean;
 }
 export interface BlogInput {
   /** BlogView.version с экрана. Нет: сервер не сверяет. */
@@ -2949,6 +2957,8 @@ export interface MonthlyReport {
     /** Материалы, у которых дата выхода неизвестна: в списке месяца их нет. */
     date_unknown: number;
     package: { started_on: string; ends_on: string; articles: number; published: number } | null;
+    /** Чужие свежие материалы, прочитанные перед набором тем, и темы из них; нет разбора = null. */
+    research: { materials: number; topics: string[] } | null;
   };
   yandex: MonthSource[];
   google: MonthSource[];
@@ -5016,7 +5026,8 @@ export interface Api {
   /** PUT /api/blog (владелец): имя поддомена и настройки. Смена имени сбрасывает подтверждение. */
   saveBlog(input: BlogInput): Promise<BlogView>;
   /** POST /api/blog/check (владелец): прочитать DNS и подтвердить владение доменом (не чаще раза в 10 секунд). */
-  checkBlog(): Promise<BlogView>;
+  /** pressed: проверить попросил человек кнопкой; служба тогда и сама начинает проверять заново. */
+  checkBlog(pressed?: boolean): Promise<BlogView>;
   /** DELETE /api/blog (владелец): выключить блог и освободить имя. seen: блог, о котором спросили человека; действует уже другой: 409 blog_changed. */
   disableBlog(seen: BlogView): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */

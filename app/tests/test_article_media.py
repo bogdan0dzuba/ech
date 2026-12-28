@@ -672,3 +672,41 @@ def test_delivery_archive_carries_media_and_importer_reads_them_identically(tmp_
     got = {(m.name, m.role): (m.sha256, m.alt) for m in moved.media}
     assert got == {(m.name, m.role): (m.sha256, m.alt) for m in direct.media} and len(got) == 2
     assert {m.name: m.data for m in moved.media} == {"schema.webp": schema, "hero.png": hero}
+
+
+# ---------- остаток замечаний приемки PR 812 (Issue #822) ----------
+
+XMP = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+       '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:%s="55,45.0N"/></rdf:RDF></x:xmpmeta>')
+
+
+def app_segment(payload: bytes) -> bytes:
+    """JPEG с сегментом APP5: Pillow не кладет его в img.info, виден только в applist."""
+    base = image_bytes("JPEG")
+    return base[:2] + b"\xff\xe5" + (len(payload) + 2).to_bytes(2, "big") + payload + base[2:]
+
+
+@pytest.mark.parametrize("data", [
+    image_bytes("JPEG", xmp=(XMP % "GPSDestLatitude").encode()),
+    image_bytes("JPEG", xmp=(XMP % "GPSDestLongitude").encode()),
+    image_bytes("JPEG", xmp=(XMP % "GPSLatitude").encode("utf-32")),
+    image_bytes("JPEG", xmp=(XMP % "GPSLatitude").encode("utf-32-be")),
+    image_bytes("JPEG") + (XMP % "GPSLatitude").encode(),                    # после EOI
+    image_bytes("JPEG") + b"\x00" + (XMP % "GPSLatitude").encode("utf-16-le"),
+    app_segment((XMP % "GPSLatitude").encode("utf-16-be")),
+    app_segment(b"\x00" + (XMP % "GPSLatitude").encode("utf-16-le")),          # нечетный сдвиг
+], ids=["dest-lat", "dest-lon", "utf32", "utf32be", "tail", "tail-utf16", "app-utf16be", "app-odd"])
+def test_xmp_gps_leftovers_are_refused(data):
+    with pytest.raises(media.MediaError) as e:
+        media.inspect("a.jpg", data)
+    assert e.value.code == "media_gps"
+
+
+def test_jpeg_tail_and_app_segment_without_gps_are_accepted():
+    for data in (image_bytes("JPEG") + b"\x00" * 64, app_segment((XMP % "Make").encode("utf-32"))):
+        assert media.inspect("a.jpg", data).size == len(data)
+
+
+@pytest.mark.parametrize("alt", ["sch\u200bema", "schema\u00ad.webp", "schema\u3164"])
+def test_alt_equal_to_file_name_with_invisible_character_is_refused(alt):
+    assert "повторять имя" in media.check_alt(alt, "schema.webp")

@@ -950,16 +950,16 @@ def test_joined_client_reviews_and_the_employee_waits(web, db, monkeypatch):
     db.commit()
     assert step() == ("run", "managed", "team")  # чужие дела клиенту не поручаем
 
-    monkeypatch.setattr(so, "_holds", lambda _db, clients: dict.fromkeys(clients, "site_off"))
-    assert (step(), waits()["next"]) == (("stopped", "site_off", "team"), {"code": "site_off", "who": "me"})
-    monkeypatch.undo()
-    monkeypatch.setattr(so.stage_mod, "next_action", lambda *_: NONE)
+    with monkeypatch.context() as held:
+        held.setattr(so, "_holds", lambda _db, clients: dict.fromkeys(clients, "site_off"))
+        assert (step(), waits()["next"]) == (("stopped", "site_off", "team"), {"code": "site_off", "who": "me"})
 
     db.get(AppUser, user).disabled_at = now()  # отключенный не согласует: дело снова у сотрудника
     db.query(so.client_progress.Article).filter_by(client_id=cid).update({"status": "in_review"})
     db.commit()
     monkeypatch.setattr(so.strategy_service, "awaits_approval", lambda *_: False)
-    assert (waits()["group"], waits()["next"]["who"]) == ("act", "me")
+    row = waits()
+    assert (row["group"], row["next"]) == ("act", {"code": "review_articles", "who": "me", "count": 1})
 
 
 def test_no_access_when_paid_work_is_enforced(web, db, monkeypatch):

@@ -18,9 +18,10 @@ import time
 from cabinet import ROOT, clear_libpq_environment, guard_network, validate_url
 
 KEY = base64.urlsafe_b64encode(b"load-test-key-not-a-secret-32byt").decode().rstrip("=")
-STEPS = {"_collect_google_numbers": "google", "_collect_speed": "pagespeed", "_collect_days": "days",
-         "_collect_contribution": "contribution", "_collect_fresh": "fresh", "_collect_reading": "reading",
-         "_collect_pages": "page_watch", "_search_problems": "search_problems", "run": "tokens", "_repo_health": "repo"}
+STEPS = {"_collect_google_site_numbers": "google", "_collect_article_results": "article_results",
+         "_collect_speed": "pagespeed", "_collect_days": "days", "_collect_contribution": "contribution",
+         "_collect_fresh": "fresh", "_collect_reading": "reading", "_collect_pages": "page_watch",
+         "_collect_posts": "posts", "_search_problems": "search_problems", "run": "tokens", "_repo_health": "repo"}
 
 
 def environment(raw):
@@ -65,9 +66,11 @@ def night(latency):
     results = {}
     for title, counts in re.findall(r"^итог ?([^:]*): (.*)$", out.getvalue(), re.M):
         results[title or "подключения"] = counts
+    late = {title: int(n) for title, counts in results.items()
+            for n in re.findall(r"\b(?:not_collected|not_checked)=(\d+)", counts)}
     return {"exit": code, "minutes": round((time.monotonic() - started) / 60, 1),
-            "own_work_seconds": round(clock.real() - real, 1), "step_seconds": spent, "results": results,
-            "calls": dict(net.calls), "alerts": len(alerts), "unknown_urls": dict(net.unknown)}
+            "not_reached": late, "own_work_seconds": round(clock.real() - real, 1), "step_seconds": spent,
+            "results": results, "calls": dict(net.calls), "alerts": len(alerts), "unknown_urls": dict(net.unknown)}
 
 
 def run():
@@ -81,17 +84,18 @@ def run():
     args = parser.parse_args()
     raw = os.environ.get("DATABASE_URL", "")
     validate_url(raw)
+    sys.path.insert(0, str(ROOT / "app"))
+    import world
+
     if args.child:
         latency = dict.fromkeys(("oauth", "metrika", "webmaster", "google", "inspect", "site"), args.api)
         print(json.dumps(night({**latency, "pagespeed": args.pagespeed}), ensure_ascii=False))
         return
-    if not 1 <= args.clients <= 100 or args.nights < 1:
-        parser.error("Клиентов от 1 до 100, ночей не меньше одной")
+    if not 1 <= args.clients <= world.CLIENTS_MAX or args.nights < 1:
+        parser.error("Клиентов от 1 до %d, ночей не меньше одной" % world.CLIENTS_MAX)
     if args.nights > 1 and not shutil.which("faketime"):
         parser.error("Для нескольких ночей нужен libfaketime (команда faketime)")
     os.environ.update(environment(raw))
-    sys.path.insert(0, str(ROOT / "app"))
-    import world
     from cabinet import empty_database
 
     with empty_database(raw) as db:

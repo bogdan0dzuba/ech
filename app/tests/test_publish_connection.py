@@ -420,7 +420,7 @@ def test_check_wordpress_with_fake_checker(web, db):
     connect_wp(db)
 
     class Fake:
-        def check(self, creds):
+        def check(self, client_id, creds):
             return wpc.CheckResult("credentials")
 
     app.dependency_overrides[wpc.get_checker] = lambda: Fake()
@@ -440,7 +440,7 @@ def test_check_wordpress_temporary_failure_is_not_a_success(web, db):
     connect_wp(db)
 
     class Fake:
-        def check(self, creds):
+        def check(self, client_id, creds):
             return wpc.CheckResult("network")
 
     app.dependency_overrides[wpc.get_checker] = lambda: Fake()

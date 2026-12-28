@@ -64,6 +64,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
@@ -73,6 +74,7 @@ from sqlalchemy import func, select
 from echo_api import service_hold, service_package, work_access
 from echo_api.models import Article, BriefExport, Client
 
+from . import covers
 from . import media as article_media
 from .base import CHANNEL_RE, MAX_SLUG, SLUG_RE
 from .content import (
@@ -196,8 +198,13 @@ def parse_variant(path: Path, client_root: Path, article_stem: str, channel: str
     if body.count(ARTICLE_URL_MARK) != 1:
         raise ImportFileError("вариант %s: нужна ровно одна метка {{article_url}}" % channel)
     kind = meta.get("format", "").strip()
+    try:
+        cover = covers.read(meta)
+    except covers.CoverError as e:  # предмета еще нет в этом релизе: пост дороже картинки, следующий релиз ее допишет
+        print("импорт: %s: пост без обложки: %s" % (path.name, e), file=sys.stderr)
+        cover = None
     return ImportedVariant(channel=channel, body=body, content_sha256=hashlib.sha256(raw).hexdigest(),
-                           format=kind if kind in POST_FORMATS else None)
+                           format=kind if kind in POST_FORMATS else None, cover=cover)
 
 
 def parse_article(path: Path, client_root: Path) -> ParsedArticle:

@@ -18,6 +18,8 @@ import { clientLabel, readableSite } from "../domain";
 
 export const RECEIPTS_PATH = "/admin/finance/receipts";
 const MAX_MONTHS = 36;
+/** На телефоне после отметки на место кнопки встает следующий платеж: второе касание того же пальца его не открывает. */
+const DOUBLE_TAP_MS = 600;
 /** Сколько поступлений стоит над списком оплат, остальные на своем экране. */
 const BRIEF = 3;
 /** «Поступления» открыты: видно, чей платеж, и можно отметить оплату. */
@@ -54,12 +56,12 @@ function changedText(e: unknown): string | null {
 const hintText = (item: ReceiptItem, c: ReceiptClient) =>
   item.suggestion?.by === "site" ? `Адрес ${site(c.site_url)} указан в назначении платежа.` : `Этот плательщик уже платил за «${c.name}».`;
 
-/** loading: свежей очереди еще нет, период в форме мог устареть.
+/** loading: свежей очереди еще нет, период в форме мог устареть. onReread: и не будет, пока не повторят: чтение не удалось.
  * only: окно тарифа одного клиента, выбирать его не нужно.
  * refused: отказ, после которого форма осталась. Он живет снаружи: ответ мог прийти, когда открыли другой платеж. */
-interface FormProps { only?: string; item: ReceiptItem; queue: ReceiptQueue; loading: boolean; onDone: (r: ReceiptAssigned) => void; onStale: (text: string) => void; refused: string | null; onRefused: (text: string | null) => void; onCancel: () => void }
+interface FormProps { only?: string; item: ReceiptItem; queue: ReceiptQueue; loading: boolean; onReread: (() => void) | null; onDone: (r: ReceiptAssigned) => void; onStale: (text: string) => void; refused: string | null; onRefused: (text: string | null) => void; onCancel: () => void }
 
-function AssignForm({ only, item, queue, loading, onDone, onStale, refused, onRefused, onCancel }: FormProps) {
+function AssignForm({ only, item, queue, loading, onReread, onDone, onStale, refused, onRefused, onCancel }: FormProps) {
   const api = useApi(), session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
   const addsClients = !!me && hasSection(me, "clients");
@@ -72,7 +74,7 @@ function AssignForm({ only, item, queue, loading, onDone, onStale, refused, onRe
     return Number.isInteger(n) && n >= 1 && n <= MAX_MONTHS ? n : 1;
   };
   const period = (from: string, n = 1) => ({ from, to: plusMonthsMinusDay(from, n) ?? from });
-  const [clientId, setClientId] = useState(start?.id ?? "");
+  const [clientId, setClientId] = useState(only ?? start?.id ?? "");
   const [dates, setDates] = useState(period(start?.next_from ?? queue.today, covers(start)));
   const [months, setMonths] = useState(String(covers(start)));
   const [busy, setBusy] = useState(false);
@@ -202,7 +204,7 @@ function AssignForm({ only, item, queue, loading, onDone, onStale, refused, onRe
       {same.map((o, i) => (
         <Banner key={i} kind="warn">
           Такую же сумму уже внесли вручную за {span(o)}. {/* без номера записи сервер завел бы новую оплату взамен аннулированной */}
-          {o.payment_id && <button type="button" className="btn sm" disabled={busy || loading} onClick={() => void submit({ period_from: o.period_from, period_to: o.period_to, payment_id: o.payment_id })}>Это та же оплата, связать</button>}
+          {o.payment_id && <button type="button" className="btn sm" disabled={busy || loading || !client} onClick={() => void submit({ period_from: o.period_from, period_to: o.period_to, payment_id: o.payment_id })}>Это та же оплата, связать</button>}
         </Banner>
       ))}
       {blocked && others.length > 0 && (
@@ -220,6 +222,7 @@ function AssignForm({ only, item, queue, loading, onDone, onStale, refused, onRe
         </Banner>
       )}
       <ActionError error={error} onReauthDone={() => setError(null)} />
+      {onReread && <p className="small crit">Отправить пока нельзя: список платежей не обновился. <button type="button" className="btn sm" onClick={onReread}>Обновить список</button></p>}
       <span className="row">
         <button type="submit" className="btn primary" disabled={busy || loading || !client || bad || similar === "found" || entered === "found" || blocked}>{busy ? "Сохраняем…" : only ? "Отметить оплату" : "Привязать и отметить оплату"}</button>
         <button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>Отмена</button>
@@ -304,6 +307,7 @@ export default function Receipts({ brief = false, only, settled = false, version
   const [refusal, setRefusal] = useState<{ item: ReceiptItem; text: string } | null>(null);
   /** Отказ показал, что эта очередь устарела: по ней не отправлять, даже если перечитать не вышло. */
   const [outdated, setOutdated] = useState<ReceiptQueue | null>(null);
+  const doneAt = useRef(0);
   const current = useRef(d);
   useEffect(() => { current.current = d; });
   const reread = () => { q.reload(); onChanged?.(); };
@@ -358,8 +362,13 @@ export default function Receipts({ brief = false, only, settled = false, version
       {items.map((x) => (
         <li key={x.id} className="fin-link">
           <span className="fin-more-text"><b>{x.payer || "Плательщик не указан"}, {fmtMoney(x.amount_minor, x.currency)}</b><span className="small muted">{fmtDay(x.day)}{x.purpose && `, ${x.purpose}`}</span>{only && x.suggestion && <span className="small">{whose(x)}</span>}</span>
-          {open !== x.id && <button type="button" className={`btn sm${only && own.includes(x) ? " primary" : ""}`} aria-label={`${only ? "Отметить оплату" : "Указать клиента"}: ${x.payer || "без имени"}, ${fmtDay(x.day)}`} onClick={() => { setNotice(null); setRefusal(null); setOpen(x.id); }}>{only ? "Отметить оплату" : "Указать клиента"}</button>}
-          {open === x.id && <AssignForm only={only} item={x} queue={d} loading={q.status === "loading" || d === outdated} onCancel={() => { setRefusal(null); setOpen(null); }} onStale={(text) => refresh(text, x.id)} refused={refusal?.item.id === x.id ? refusal.text : null} onRefused={(text) => refuse(x, text)} onDone={(r) => { refresh(`Оплата отмечена: ${r.client_name}, ${span(r)}.`, x.id); onPaid?.(); }} />}
+          {open !== x.id && <button type="button" className={`btn sm${only && own.includes(x) ? " primary" : ""}`} aria-label={`${only ? "Отметить оплату" : "Указать клиента"}: ${x.payer || "без имени"}, ${fmtDay(x.day)}`} onClick={() => {
+            if (Date.now() - doneAt.current < DOUBLE_TAP_MS) return;
+            setNotice(null);
+            setRefusal(null);
+            setOpen(x.id);
+          }}>{only ? "Отметить оплату" : "Указать клиента"}</button>}
+          {open === x.id && <AssignForm only={only} item={x} queue={d} loading={q.status === "loading" || d === outdated} onReread={q.status === "error" && d === outdated ? q.retry : null} onCancel={() => { setRefusal(null); setOpen(null); }} onStale={(text) => refresh(text, x.id)} refused={refusal?.item.id === x.id ? refusal.text : null} onRefused={(text) => refuse(x, text)} onDone={(r) => { doneAt.current = Date.now(); refresh(`Оплата отмечена: ${r.client_name}, ${span(r)}.`, x.id); onPaid?.(); }} />}
         </li>
       ))}
     </ul>

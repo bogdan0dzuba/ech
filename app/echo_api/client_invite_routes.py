@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_invite_mail, client_seat
+from echo_api import access, client_invite_mail, client_seat, client_stage, publish_connection
 from echo_api import client_invites as ci
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
@@ -95,7 +95,7 @@ def _projects(db: Session, grants) -> dict:
     return {gid: (cid, names[cid]) for gid, cid in used.items() if cid in names}
 
 
-def _view(grant, plans: dict, clients: dict, names: dict, money: bool = False) -> dict:
+def _view(grant, plans: dict, clients: dict, names: dict, stages: dict, money: bool = False) -> dict:
     status = ci.status_of(grant)
     owned = clients.get(grant.used_by) if grant.used_by else None
     after = client_invite_mail.resend_after(grant)
@@ -123,6 +123,8 @@ def _view(grant, plans: dict, clients: dict, names: dict, money: bool = False) -
         # зарегистрирован, но аккаунта уже нет (удален или объединен): клиента не показываем
         "client_id": str(owned[0]) if owned else None,
         "client_name": owned[1] if owned else None,
+        # где клиент сейчас: этап подключения или ready, правило одно со списком клиентов (Issue #915)
+        "stage": stages[owned[0]]["status"] if owned else None,
         "mail_status": grant.mail_status,
         "mail_sent_at": _iso(grant.mail_sent_at),
         "mail_count": grant.mail_count or 0,
@@ -144,7 +146,10 @@ def _views(db: Session, grants, money: bool = False) -> list[dict]:
         if users else {}
     clients = ci.owner_clients(db, {g.used_by for g in grants if g.used_by})
     entered = _projects(db, grants)
-    return [_view(g, plans, {g.used_by: entered[g.id]} if g.id in entered else clients, names, money) for g in grants]
+    came = {g.id: {g.used_by: entered[g.id]} if g.id in entered else clients for g in grants}
+    shown = {came[g.id][g.used_by][0] for g in grants if g.used_by in came[g.id]}
+    stages = client_stage.stages(db, shown, publish_connection.states)
+    return [_view(g, plans, came[g.id], names, stages, money) for g in grants]
 
 
 @router.get("/client-invites")

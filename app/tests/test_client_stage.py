@@ -405,7 +405,7 @@ def test_publish_states_do_not_ask_per_client(db):
             seen.append(a[2])
     event.listen(db.bind, "before_cursor_execute", note)
     try:
-        assert asked(2) == asked(len(ids)) == 5
+        assert asked(2) == asked(len(ids)) == 5, seen  # при повторе видно сам лишний запрос
     finally:
         event.remove(db.bind, "before_cursor_execute", note)
 

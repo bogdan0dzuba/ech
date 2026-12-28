@@ -28,7 +28,7 @@ export function googlePolicy(email) {
 <li>Список сайтов Search Console с вашими правами на них, список аккаунтов и ресурсов Google Analytics 4 с названиями, адреса и номера их потоков данных. По ним находим ваш сайт. Сами списки не сохраняем.</li>
 <li>По выбранному сайту: показы, клики, долю кликов и среднюю позицию в поиске Google, показы и клики в ответах нейросетей Google. По сайту в целом, по дням и по страницам статей, вышедших через Echo AI.</li>
 <li>По выбранному ресурсу Google Analytics 4: число сеансов и пользователей, в целом и по дням.</li>
-<li>Если в проекте включена проверка страниц: состояние каждого адреса карты сайта в индексе Google, дату последнего обхода, адрес, который Google считает главным, показы, клики и позицию страниц. По умолчанию она выключена.</li>
+<li>По страницам сайта: состояние каждого адреса карты сайта в индексе Google, дату последнего обхода, адрес, который Google считает главным, показы, клики и позицию. Это проверка страниц, раз в сутки. Она включена у всех, кто подключил Google и у кого выбран сайт. Выключить ее можно в кабинете («Аналитика», «Страницы и статьи») или письмом нам.</li>
 </ul>
 <p>Поисковые фразы и сведения об отдельных посетителях из Google мы не читаем.</p>
 <h3>Что мы храним</h3>
@@ -39,13 +39,13 @@ export function googlePolicy(email) {
 <li>При добавлении сайта: адрес, код подтверждения, ход работы и запись в журнале о том, что сайт подтвержден и добавлен.</li>
 </ul>
 <h3>Зачем</h3>
-<p>Чтобы показать результат вашего сайта в Google: в кабинете и отчетах в нем, с источником и датой, и подсказать, какие страницы исправить и на какие поставить ссылки. Если в проекте включен запрет новых статей при малой доле страниц в Google, по этим данным мы приостанавливаем выпуск. Если Echo AI сам меняет заголовки и описания слабых страниц (это включается при подключении сайта или отдельно, выключить можно в любой момент), по этим данным мы выбираем такие страницы, сравниваем показы и клики до и после правки и возвращаем прежнее, если стало хуже. Другого применения у данных Google нет.</p>
+<p>Чтобы показать результат вашего сайта в Google: в кабинете и отчетах в нем, с источником и датой, и подсказать, каких страниц нет в поиске и почему, какие исправить и на какие поставить ссылки. Если Google взял мало страниц сайта, по этим данным мы приостанавливаем выпуск новых статей. Возобновить его можно в кабинете в любой день. Если Echo AI сам меняет заголовки и описания слабых страниц (это включается при подключении сайта или отдельно, выключить можно в любой момент), по этим данным мы выбираем такие страницы, сравниваем показы и клики до и после правки и возвращаем прежнее, если стало хуже. Другого применения у данных Google нет.</p>
 <h3>Кто видит данные</h3>
 <ul class="check">
 <li>Участники вашего проекта в кабинете.</li>
 <li>Если вы дали доступ по ссылке от нашего сотрудника, числа Google по вашему сайту видит сотрудник Echo AI, который его ведет. Об этом сказано у кнопки, и, нажимая ее, вы на это соглашаетесь. Если вы подключились раньше и этих слов не видели, вы можете возразить письмом или отключить Google. Если сайт начнет вести другой сотрудник, их будет видеть он.</li>
 <li>Если правка страниц сайта включена, наш сотрудник видит, какие страницы отобраны для ссылок, есть ли названная им страница в Google, участвует ли она в проверке ссылок, и какие страницы Echo AI изменил сам.</li>
-<li>Остальные сотрудники видят только состояние подключения, выданные права, выбранные сайт и ресурс, число подсказок по данным Google без самих данных и то, что выпуск статей остановлен из-за малой доли страниц в Google.</li>
+<li>Остальные сотрудники видят только состояние подключения, выданные права, выбранные сайт и ресурс, число подсказок по данным Google без самих данных, то, что на страницах сайта нашлась новая проблема, без ее описания, и то, что выпуск статей остановлен из-за малой доли страниц в Google.</li>
 </ul>
 <p>В других случаях люди данные Google не читают, кроме трех: вы согласились показать конкретные данные; это нужно для безопасности, например чтобы расследовать сбой или злоупотребление; этого требует закон.</p>
 <h3>Чего мы не делаем</h3>
@@ -83,7 +83,7 @@ export function googlePolicy(email) {
 <li>The list of your Search Console sites with your permission level, and the list of your Google Analytics 4 accounts and properties with their names and the addresses and IDs of their data streams. We use them to find your website. We do not store the lists.</li>
 <li>For the selected site: impressions, clicks, click-through rate and average position in Google Search, and impressions and clicks in Google's AI answers. For the whole site, by day, and for the pages of articles published through Echo AI.</li>
 <li>For the selected Google Analytics 4 property: the number of sessions and users, in total and by day.</li>
-<li>If the page check is turned on in the project: the Google index status of each address in the sitemap, the date of the last crawl, the address Google treats as canonical, and the impressions, clicks and position of pages. It is off by default.</li>
+<li>For the pages of the website: the Google index status of each address in the sitemap, the date of the last crawl, the address Google treats as canonical, and the impressions, clicks and position. This is the page check, once a day. It is on for everyone who connected Google and has a site selected. You can turn it off in the dashboard («Аналитика», «Страницы и статьи») or by writing to us.</li>
 </ul>
 <p>We do not read search queries or data about individual visitors from Google.</p>
 <h3>What we store</h3>
@@ -94,13 +94,13 @@ export function googlePolicy(email) {
 <li>When we add a website: its address, the verification tag, the progress, and a log record that the website was verified and added.</li>
 </ul>
 <h3>Why</h3>
-<p>To show how your website performs in Google, in the dashboard and the reports in it, with the source and date, and to suggest which pages to fix and which pages need links. If the project has the option to pause new articles while few pages are in Google turned on, we use this data to pause publishing. If Echo AI changes titles and descriptions of weak pages on its own (this is turned on when your website is connected or separately, and you can turn it off at any time), we use this data to select such pages, compare impressions and clicks before and after the edit, and restore the previous text if the results got worse. We use Google user data for nothing else.</p>
+<p>To show how your website performs in Google, in the dashboard and the reports in it, with the source and date, and to suggest which pages are missing from search and why, which pages to fix and which pages need links. If Google has taken few pages of the website, we use this data to pause publishing of new articles. You can resume it in the dashboard at any time. If Echo AI changes titles and descriptions of weak pages on its own (this is turned on when your website is connected or separately, and you can turn it off at any time), we use this data to select such pages, compare impressions and clicks before and after the edit, and restore the previous text if the results got worse. We use Google user data for nothing else.</p>
 <h3>Who can see the data</h3>
 <ul class="check">
 <li>Members of your project in the dashboard.</li>
 <li>If you gave access through a link from our employee, the Echo AI employee who manages your website sees its Google numbers. The text next to the button says so, and by pressing it you agree. If you connected earlier and did not see this text, you can object by email or disconnect Google. If another employee takes over your website, they will see them.</li>
 <li>If editing of your website pages is turned on, our employee sees which pages were selected for links, whether a page they name is in Google, whether it takes part in a link check, and which pages Echo AI changed on its own.</li>
-<li>Other employees see only the connection state, the granted scopes, the selected site and property, the number of suggestions based on Google data without the data itself, and the fact that publishing is paused because few pages are in Google.</li>
+<li>Other employees see only the connection state, the granted scopes, the selected site and property, the number of suggestions based on Google data without the data itself, the fact that a new problem was found on the website pages, without its description, and the fact that publishing is paused because few pages are in Google.</li>
 </ul>
 <p>Otherwise people do not read Google user data, with three exceptions: you agreed to show specific data; it is necessary for security, for example to investigate a failure or abuse; or the law requires it.</p>
 <h3>What we do not do</h3>

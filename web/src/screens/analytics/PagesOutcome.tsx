@@ -7,7 +7,7 @@ import { errorText } from "../../errors";
 import { decides, isOwner, isTeam } from "../../roles";
 import { ErrorState, fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
 import { PageEditOffer } from "../PageEditConsent";
-import { NOT_READY } from "../PageWatch";
+import { NOT_READY, Problems } from "../PageWatch";
 import { fmtValue } from "../analyticsModel";
 import { ImprovedPages } from "./ImprovedPages";
 
@@ -114,7 +114,9 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
   const may = me !== null && decides(me) && !isTeam(me);
   const allowed = (ownerClient && w.enabled) || (may && permission?.enabled === true);
   const asked = !off && may && permission !== null && permission.available && !permission.auto;
-  if (!w.enabled && !paused && !works.length && !active && !allowed && !asked && !(may && edits === null)) return null;
+  // у команды те же причины в «Инструментах команды»
+  const problems = off || (me !== null && isTeam(me)) ? [] : w.problems;
+  if (!w.enabled && !problems.length && !paused && !works.length && !active && !allowed && !asked && !(may && edits === null)) return null;
 
   if (off && !google && yandex === null && !works.length && !allowed && edits !== null) return null;
 
@@ -144,6 +146,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
           Проверка страниц стоит{google && ", числа прежние"}. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link>
         </p>
       )}
+      <Problems items={problems} />
       {paused && !off && (
         <p className="small" data-role="paused">
           {pauseText(w)} Оплаченные статьи не сгорают.{" "}

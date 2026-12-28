@@ -20,7 +20,7 @@ from cabinet import ROOT, clear_libpq_environment, guard_network, validate_url
 KEY = base64.urlsafe_b64encode(b"load-test-key-not-a-secret-32byt").decode().rstrip("=")
 STEPS = {"_collect_google_numbers": "google", "_collect_speed": "pagespeed", "_collect_days": "days",
          "_collect_contribution": "contribution", "_collect_fresh": "fresh", "_collect_reading": "reading",
-         "_collect_pages": "page_watch", "run": "tokens", "_repo_health": "repo"}
+         "_collect_pages": "page_watch", "_search_problems": "search_problems", "run": "tokens", "_repo_health": "repo"}
 
 
 def environment(raw):
@@ -75,7 +75,6 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clients", type=int, default=50)
     parser.add_argument("--nights", type=int, default=1)
-    parser.add_argument("--watch", type=int, default=0, help="у скольких клиентов включена проверка страниц в Google")
     parser.add_argument("--api", type=float, default=.3, help="секунд на вызов Яндекса, Google и сайта клиента")
     parser.add_argument("--pagespeed", type=float, default=20, help="секунд на замер PageSpeed")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
@@ -96,7 +95,7 @@ def run():
     from cabinet import empty_database
 
     with empty_database(raw) as db:
-        world.seed(db, args.clients, args.watch)
+        world.seed(db, args.clients)
     for n in range(args.nights):
         shift = ["faketime", "-f", f"+{n}d"] if n else []
         command = [*shift, sys.executable, __file__, "--child", "--api", str(args.api), "--pagespeed",

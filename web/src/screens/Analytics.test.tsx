@@ -24,7 +24,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
     getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
     getArticlesContribution: vi.fn(async (p, r) => demoContribution(state, p, r)),
     getSitePages: vi.fn(async (p) => demoSitePages(state, p)),
-    getPageWatch: vi.fn(async () => demoPageWatch(true, undefined)),
+    getPageWatch: vi.fn(async () => ({ ...demoPageWatch(true, undefined), problems: [] })),
     getPageEdit: vi.fn(async () => demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [] })),
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
     listPublished: vi.fn(async () => ({ items: [] })),

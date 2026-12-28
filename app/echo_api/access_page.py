@@ -96,7 +96,7 @@ a { color: #2358b8 }
  // согласие на просмотр сотрудником: его требует Google, политика (site/lib/google-policy.mjs) ссылается на эти слова
  const googleSeen = 'Числа Google увидит сотрудник Echo AI, который ведет ваш сайт: подключая, вы соглашаетесь.';
  // Analytics называем, только если Google о нем спросит (ECHO_GOOGLE_SCOPES)
- const googleWhat = () => 'Search Console показывает, как сайт виден в поиске Google' +
+ const googleWhat = () => 'Search Console показывает, как сайт виден в поиске Google и каких страниц там нет' +
    (ga4 ? ', Analytics считает посещения. ' : '. ');
  const services = {
    yandex: {name:'Яндекс', host:'oauth.yandex.ru', about:'Метрика считает, сколько людей зашло на ' +

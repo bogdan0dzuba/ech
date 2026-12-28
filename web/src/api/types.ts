@@ -3316,9 +3316,23 @@ export interface PageTaskDone {
   base_to: string | null;
   visits: number | null;
 }
+/** Причина, по которой страницы сайта не попадают в поиск. pages null: сервис числа страниц не дает. */
+export interface SearchProblem {
+  engine: "google" | "yandex";
+  code: string;
+  title: string;
+  text: string;
+  pages: number | null;
+  /** Когда нашли и когда видели последний раз. */
+  since: string | null;
+  seen: string | null;
+}
 /** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1344). В режиме поддержки 403. */
 export interface PageWatch {
   enabled: boolean;
+  /** Выключена не человеком: ближайший суточный проход включит ее сам, когда Google готов. */
+  starts_itself: boolean;
+  problems: SearchProblem[];
   /** Почему проверку не включить: not_connected, action_required, no_permission, no_site. */
   not_ready: string | null;
   run: { at: string | null; status: "ok" | "partial" | "error" | null; error: string | null };

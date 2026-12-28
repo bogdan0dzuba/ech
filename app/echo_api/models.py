@@ -3736,14 +3736,14 @@ class ArticleDayPage(Base):
 class PageWatch(Base):
     """Проверка страниц сайта в поиске (решение 1344, B5.19, миграция 0112): строка на клиента.
 
-    enabled: владелец проекта разрешил читать и хранить состояние и показы Google по каждой странице карты сайта (по
-    умолчанию выключено; числа Google по чужим страницам без этого согласия не хранятся). hold_new: владелец проекта
-    запретил выпускать новые статьи, пока в индексе Google меньше min_share процентов адресов карты; публикатор читает
-    hold_new, gate_state и gate_at (page_watch_gate). Отключение Google выключает enabled и стирает числа, но
-    hold_new и auto_state остаются: молча открывать выпуск нельзя. auto_state: запрет, который проверка поставила
-    сама (held), или владелец его снял (released); правила в page_watch_gate.decide_auto. released_at: когда запрет в
-    последний раз перестал держать выпуск: от этой даты публикатор считает сроки 7 и 14 суток у PR, которые он
-    сливает сам. subject: сайт Search Console последнего прохода.
+    enabled: читаем и храним состояние и показы Google по каждой странице карты сайта. Включается само у всех, кто
+    подключил Google и выбрал сайт (page_watch.turn_on), пока человек не выключил (off_by_hand). hold_new: владелец
+    проекта запретил выпускать новые статьи, пока в индексе Google меньше min_share процентов адресов карты; публикатор
+    читает hold_new, gate_state и gate_at (page_watch_gate). Отключение Google выключает enabled и стирает числа, но
+    hold_new и auto_state остаются: молча открывать выпуск нельзя. auto_state: запрет, который проверка поставила сама
+    (held), или владелец его снял (released); правила в page_watch_gate.decide_auto. released_at: когда запрет в
+    последний раз перестал держать выпуск: от этой даты публикатор считает сроки 7 и 14 суток у PR, которые он сливает
+    сам. subject: сайт Search Console последнего прохода.
     run_*: последний проход (ok, partial, error с кодом). total, checked, indexed: адресов в карте, проверено за
     последние дни, из них в индексе. numbers_*: период показов и кликов."""
 
@@ -3777,6 +3777,30 @@ class PageWatch(Base):
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL", name="fk_page_watch_updated_by"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class SearchProblem(Base):
+    """Причина, по которой страницы сайта не попадают в поиск (echo_api.search_problems, миграция 0154): строка на
+    причину. engine: google (состояния адресов из page_watch_page, стирается при отключении Google) или yandex (снимок
+    Вебмастера). code: состояние page_watch.BUCKETS, код проблемы Вебмастера или removed:<причина исключения>. subject:
+    сайт Search Console или Вебмастера, к которому относится. pages: страниц сейчас (NULL: сервис числа не дает).
+    resolved_at: данные доказали, что причины больше нет. alerted_*: когда и о скольких страницах сказали команде."""
+
+    __tablename__ = "search_problem"
+    __table_args__ = (
+        CheckConstraint("engine IN ('google', 'yandex')", name="ck_search_problem_engine"),
+        CheckConstraint("pages IS NULL OR pages > 0", name="ck_search_problem_pages"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    engine: Mapped[str] = mapped_column(String(8), primary_key=True)
+    code: Mapped[str] = mapped_column(String(80), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(300))
+    pages: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    first_seen: Mapped[datetime] = _ts()
+    last_seen: Mapped[datetime] = _ts()
+    resolved_at: Mapped[datetime | None] = _ts(nullable=True)
+    alerted_at: Mapped[datetime | None] = _ts(nullable=True)
+    alerted_pages: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class PageWatchPage(Base):

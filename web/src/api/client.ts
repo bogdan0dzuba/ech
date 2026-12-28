@@ -336,6 +336,7 @@ import {
   type PageLinkOptions,
   type PageLinkPlace,
   type PageWatch,
+  type SearchProblem,
 } from "./types";
 import type { StaffName } from "../admin/clientAddTypes";
 import { emitLeftUnsaved, emitProjectChanged, emitProjectLost, emitUnauthorized } from "./events";
@@ -2743,6 +2744,11 @@ export function normalizePageWatch(raw: unknown): PageWatch {
   const runStatus = (["ok", "partial", "error"] as const).find((x) => x === run.status) ?? null;
   return {
     enabled: r.enabled,
+    starts_itself: r.starts_itself === true,
+    problems: recs(r.problems).filter((p) => (p.engine === "google" || p.engine === "yandex") && str(p.title)).map((p) => ({
+      engine: p.engine as SearchProblem["engine"], code: str(p.code), title: str(p.title), text: str(p.text), pages: finiteOrNull(p.pages),
+      since: strOrNull(p.since), seen: strOrNull(p.seen),
+    })),
     not_ready: strOrNull(r.not_ready),
     run: { at: strOrNull(run.at), status: runStatus, error: strOrNull(run.error) },
     total: finiteOrNull(r.total),

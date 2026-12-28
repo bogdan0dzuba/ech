@@ -1,12 +1,14 @@
 """Проверка страниц сайта в поиске (решение 1344, B5.19): `python -m echo_api.page_watch`.
 
-Что делает раз в сутки для проекта, владелец которого включил проверку (page_watch.enabled):
+Включена у всех, кто подключил Google и выбрал сайт Search Console: проход сам включает ее (turn_on), пока человек не
+выключил. Что делает раз в сутки для проекта с включенной проверкой (page_watch.enabled):
 1. читает карту сайта (webmaster_sitemap.read: только сайт клиента, индекс карт до 10 вложенных);
 2. спрашивает у Google состояние каждого адреса карты (URL Inspection, GoogleApi.gsc_inspect, только чтение): сначала
    ни разу не проверенные, дальше давно не проверенные; не больше DAILY_LIMIT адресов за проход (квота Google 2000 в
    сутки на сайт), пачками по BATCH в WORKERS потоков, пока есть время клиента;
 3. читает показы, клики и позицию всех страниц за 28 дней и за прежние 28 (GoogleApi.gsc_all_pages);
-4. считает долю адресов карты в индексе и пишет итог дня и итог запрета новых статей (page_watch_gate).
+4. считает долю адресов карты в индексе и пишет итог дня, итог запрета новых статей (page_watch_gate) и причины, по
+   которым страниц нет в поиске (search_problems).
 Состояние в поиске Яндекса пишет сборщик Вебмастера (record_yandex) по полной выборке адресов.
 
 Очередь страниц считается при чтении (queue) из этих данных, строка попадает в один вид работы:
@@ -40,7 +42,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
 from echo_api import google_api as ga
-from echo_api import google_metrics, learning_cycle, page_trials, service_hold, site_pages
+from echo_api import google_metrics, learning_cycle, page_trials, search_problems, service_hold, site_pages
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster_sitemap as sm
@@ -93,6 +95,8 @@ TITLE_LEVEL = 0.8  # уровень интервала Уилсона
 SIMILAR = 0.6  # доля общих слов заголовков с весом редкости, с которой страницы похожи
 ROWS_MAX = 300  # строк одного вида в ответе, общее число видно отдельно
 YANDEX_WEAK = "LOW_QUALITY"
+SETTINGS = "page_watch.settings"  # запись журнала о настройке человеком
+AUTO_ON = "page_watch.auto_on"  # проверку включил суточный проход
 
 
 class WatchError(ValueError):
@@ -452,6 +456,7 @@ def collect_one(factory, client_id, gateway, api, fetch=None, today: date | None
         if row.subject == subject:  # карта этого сайта читалась хотя бы раз: доля считается по известному списку
             _evaluate(db, row, now())
             page_trials.step(db, row, now())
+            search_problems.google_step(db, client_id, subject, now(), FRESH)
         row.run_at, row.run_error = now(), code
         row.run_status = "ok" if code is None else "partial" if counts["inspected"] else "error"
 
@@ -464,8 +469,57 @@ def collect_one(factory, client_id, gateway, api, fetch=None, today: date | None
     return counts
 
 
+def turn_on(factory) -> Counter:
+    """Включить проверку всем, у кого Google подключен и сайт Search Console выбран, кроме тех, где ее выключил
+    человек. Блокировки в том же порядке, что у _write: клиент, подключение, page_watch."""
+    counts: Counter = Counter()
+    with factory() as db:
+        on = select(PageWatch.client_id).where(PageWatch.enabled)
+        ids = list(db.scalars(select(Site.client_id).where(Site.gsc_site_url.is_not(None), Site.client_id.not_in(on))
+                              .order_by(Site.client_id)))
+    for client_id in ids:
+        try:
+            if not service_hold.held_in(factory, client_id, service_hold.LIGHT) and _turn_on(factory, client_id):
+                counts["turned_on"] += 1
+        except Exception as e:  # noqa: BLE001 - один клиент не должен остановить остальных
+            log.error("Проверка страниц: не включена у клиента (%s)", type(e).__name__)
+            counts["client_failed"] += 1
+    return counts
+
+
+def off_by_hand(db: Session, client_id) -> bool:
+    """Проверку выключил человек: последнее слово в журнале это «выключить» (off). Снятие запрета статей при уже
+    выключенной проверке (например, отключили Google) пишет ту же запись с enabled false, но без off. У записей
+    прежнего релиза поля off нет: выключением считаем ту, раньше которой проверка была включена."""
+    older = False
+    for action, said in db.execute(select(AuditLog.action, AuditLog.detail).where(
+            AuditLog.client_id == client_id, AuditLog.action.in_((SETTINGS, AUTO_ON))).order_by(AuditLog.id.desc())):
+        if action == AUTO_ON or said.get("enabled"):
+            return older
+        if said.get("off"):
+            return True
+        older = older or "off" not in said
+    return False
+
+
+def _turn_on(factory, client_id) -> bool:
+    with factory() as db:
+        _key_share(db, client_id)
+        site = db.scalar(select(Site).where(Site.client_id == client_id))
+        if sh.gsc_closed(site, conns.get(db, client_id, lock=True, provider=conns.GOOGLE)) is not None:
+            return False
+        db.execute(insert(PageWatch).values(client_id=client_id, updated_at=now()).on_conflict_do_nothing())
+        row = db.get(PageWatch, client_id, populate_existing=True, with_for_update=True)
+        if row is None or row.enabled or off_by_hand(db, client_id):
+            return False
+        row.enabled, row.updated_by, row.updated_at = True, None, now()
+        _journal(db, client_id, None, "system", AUTO_ON, {})
+        db.commit()
+        return True
+
+
 def run(factory, gateway, api, fetch=None, deadline: float | None = None, hard_stop: float | None = None) -> Counter:
-    """Проход по всем проектам с включенной проверкой, давно не проверявшиеся первыми."""
+    """Включить проверку новым подключениям и пройти по всем проектам, давно не проверявшиеся первыми."""
     counts = Counter()
     if not go.configured():
         counts["not_configured"] = 1
@@ -474,6 +528,7 @@ def run(factory, gateway, api, fetch=None, deadline: float | None = None, hard_s
     with run_lock(factory, LOCK_KEY) as got:
         if not got:
             return Counter(busy=1)
+        counts.update(turn_on(factory))
         with factory() as db:
             ids = list(db.scalars(select(PageWatch.client_id).where(PageWatch.enabled.is_(True))
                                   .order_by(PageWatch.run_at.asc().nulls_first(), PageWatch.client_id)))
@@ -699,6 +754,10 @@ def view(db: Session, client_id) -> dict:
         "numbers": {"from": _iso(row.numbers_from), "to": _iso(row.numbers_to)},
         "visits": {"search": visits["search"], "previous": visits["previous"], "from": _iso(visits["from"]),
                    "to": _iso(visits["to"])},
+        # выключена не человеком: ближайший суточный проход включит ее сам, если Google готов
+        "starts_itself": (not row.enabled and not off_by_hand(db, client_id)
+                          and not service_hold.is_held(db, client_id, service_hold.LIGHT)),
+        "problems": search_problems.view(db, client_id, site),
         "groups": groups, "decided": decided, "trial": trial,
         "cycle": learning_cycle.view(db, row, trial, now()) if row.enabled else None,
         "history": [{"day": d.day.isoformat(), "total": d.total, "checked": d.checked, "indexed": d.indexed,
@@ -726,6 +785,7 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
     # Запрет проверки (held) снимает только отдельное действие «снять запрет»: включение и выключение проверки
     # присылают hold_new заодно, а открытая с вечера страница о ночном запрете не знает.
     auto = row.auto_state == "held" and enabled != row.enabled
+    shown = row.hold_new or row.auto_state == "held"  # что о запрете видел кабинет
     own = hold_new
     if row.auto_state == "held" and hold_new and not (enabled and not row.enabled):
         own = row.hold_new  # кабинет вернул запрет проверки как включенный: запретом владельца он не становится
@@ -737,8 +797,11 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
     if row.enabled and not enabled:
         forget(db, client_id)
         db.refresh(row)
+    # при выключенной проверке «выключить» и «снять запрет» приходят одним запросом: снятие запрета не отказ от проверки
+    off = not enabled and (row.enabled or not (shown and not hold_new))
     row.enabled, row.hold_new, row.updated_by, row.updated_at = enabled, own, user_id, now()
-    _journal(db, client_id, user_id, "client", "page_watch.settings", {"enabled": enabled, "hold_new": own})
+    _journal(db, client_id, user_id, "client", SETTINGS,
+             {"enabled": enabled, "hold_new": own, "off": off})
     db.commit()
 
 

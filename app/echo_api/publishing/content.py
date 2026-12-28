@@ -87,6 +87,7 @@ class ImportedVariant:
     body: str            # текст варианта с одной меткой {{article_url}}
     content_sha256: str  # sha256 файла варианта
     format: str | None = None  # формат поста из карточки варианта (docs/SOCIAL-POSTS.md)
+    cover: str | None = None  # обложка поста «предмет: слова» (covers.py)
 
 
 @dataclass(frozen=True)
@@ -383,7 +384,7 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
             if channel in wanted and not started:
                 new = wanted[channel]
                 var.origin, var.body, var.body_sha256 = "import", new.body, sha256_text(new.body)
-                var.format = new.format
+                var.format, var.cover = new.format, new.cover
                 var.content_sha256, var.updated_at = new.content_sha256, now
                 var.approved_sha256, var.approved_at, var.approved_by = None, None, None
                 audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
@@ -407,18 +408,21 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
                 refused.append(channel)
                 continue
             var.body, var.body_sha256, var.content_sha256 = new.body, sha256_text(new.body), new.content_sha256
-            var.format = new.format
+            var.format, var.cover = new.format, new.cover
             var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
             audit(db, client_id, "variant_content_changed", role="system", object_id=var.id, now=now, channel=channel)
         elif article_changed and var.approved_sha256 is not None and not started:
             # факты варианта взяты из статьи: новый текст статьи снимает согласование вариантов (14.6)
             var.approved_sha256, var.approved_at, var.approved_by, var.updated_at = None, None, None, now
+        if not started and (var.format, var.cover) != (new.format, new.cover):
+            # файл прежний, а прежний релиз сервера этих полей или предмета не знал: согласовали этот же файл
+            var.format, var.cover, var.updated_at = new.format, new.cover, now
     for channel, new in wanted.items():
         if channel in current:
             continue
         var = ArticleVariant(id=uuid.uuid4(), client_id=client_id, article_id=art.id, channel=channel, body=new.body,
-                             body_sha256=sha256_text(new.body), content_sha256=new.content_sha256, format=new.format, created_at=now,
-                             updated_at=now)
+                             body_sha256=sha256_text(new.body), content_sha256=new.content_sha256, format=new.format, cover=new.cover,
+                             created_at=now, updated_at=now)
         db.add(var)
         db.flush()
         db.add(Publication(client_id=client_id, article_id=art.id, variant_id=var.id, channel=channel,

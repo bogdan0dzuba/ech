@@ -4,7 +4,7 @@ import { useApi } from "../../api/context";
 import { emitProjectChanged } from "../../api/events";
 import { ApiRequestError, type PackageKind } from "../../api/types";
 import { useMe } from "../../auth/session";
-import { canEditTariffs, hasSection } from "../../roles";
+import { canEditTariffs, canSetPlan, hasSection } from "../../roles";
 import { watchMoves } from "../../screens/lastMove";
 import { Banner, ErrorState, LoadingBlock, plural, toast } from "../../ui/kit";
 import { useAlive } from "../../ui/useAlive";
@@ -12,6 +12,7 @@ import { isReauth } from "../aiKeysModel";
 import { addedText, addErrorText, clientBody, expectedMinor, firstDraft, keepOpen, MAX_MONTHS, SALE_ERROR, saleOf, type ClientDraft } from "../clientAddModel";
 import type { ClientForm } from "../clientAddTypes";
 import { fmtDay, fmtMoney } from "../paymentsModel";
+import { seesReceipts } from "../Receipts";
 import { rub } from "../ServicePackage";
 import { ActionError } from "../Totp";
 import { REAUTH_TEXT } from "../totpModel";
@@ -143,7 +144,7 @@ export default function AddClient({ sale, receipt, onClose }: { sale?: string; r
           </div>
         </div>
         {exists !== null && (
-          <div role="status"><Banner kind="warn">Клиент с этим сайтом уже есть, второй раз добавлять не нужно. Тариф и оплату отметьте в его карточке. {exists && <Link className="btn sm" to={`/admin/clients/${encodeURIComponent(exists)}`}>Открыть карточку</Link>}</Banner></div>
+          <div role="status"><Banner kind="warn">Клиент с этим сайтом уже есть, второй раз добавлять не нужно. {canSetPlan(me) && (seesReceipts(me) ? "Тариф и оплату отметьте в его карточке. " : "Тариф назначьте в его карточке. ")}{exists && <Link className="btn sm" to={`/admin/clients/${encodeURIComponent(exists)}`}>Открыть карточку</Link>}</Banner></div>
         )}
         <label className="row cl-add-check"><input type="checkbox" checked={draft.invite} disabled={busy} onChange={(e) => set({ invite: e.target.checked })} /> Пригласить клиента в кабинет письмом</label>
         {draft.invite && form.signup_closed && <Banner kind="warn">Регистрация закрыта: новый адрес пригласит только суперадмин. Человеку, у которого уже есть аккаунт в Echo AI, вход откроется сразу.</Banner>}

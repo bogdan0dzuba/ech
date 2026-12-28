@@ -5,7 +5,7 @@ import secrets
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from echo_api import access, alerts, client_seat, mfa
@@ -189,14 +189,53 @@ def _finish_login(db, user, created, target):
     return invited
 
 
+def _met(e) -> bool:
+    """Два первых входа встретились: совпал адрес, аккаунт Яндекса или slug (23505) либо база сняла взаимную
+    блокировку (40P01). Другое нарушение это наша ошибка, ее видно в журнале как есть."""
+    return getattr(e.orig, "sqlstate", None) in ("23505", "40P01")
+
+
+def _twice(db: Session, enter) -> AppUser:
+    """Вход с одной попыткой заново. Второй вход того же человека в ту же секунду ждет первый, а потом видит уже
+    использованное приглашение (`signup_closed`) или занятый адрес: повтор находит готовый аккаунт (Issue #916)."""
+    try:
+        return enter()
+    except AuthError as e:
+        if e.code != "signup_closed":
+            raise
+    except (IntegrityError, OperationalError) as e:
+        if not _met(e):
+            raise
+    db.rollback()
+    try:
+        return enter()
+    except (IntegrityError, OperationalError) as e:
+        db.rollback()
+        if not _met(e):
+            raise
+        raise AuthError("oauth_failed") from None
+
+
+def _enter(db: Session, user: AppUser, created: bool, target, settings: Settings, offer: bool) -> AppUser:
+    """Приглашения, оферта и согласия вошедшего, затем commit."""
+    invited = _finish_login(db, user, created, target)
+    _need_offer(db, user, created, offer)
+    _record_consents(db, user, settings.consent_version, offer)
+    db.commit()
+    if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
+        alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
+    return user
+
+
 def sign_in(db: Session, info, settings: Settings, offer: bool = False) -> AppUser:
     """Найти или создать человека по yandex_uid. info: YandexUser. Согласие уже получено на шаге /start."""
     if len(info.login or "") > 128:  # колонка yandex_login; у Яндекса логины до 30 символов, длиннее = сбой ответа
         raise AuthError("oauth_failed")
-    for attempt in (1, 2):
+
+    def enter() -> AppUser:
         user = db.scalar(select(AppUser).where(AppUser.yandex_uid == info.uid))
-        created = user is None
-        if created:
+        created, target = user is None, None
+        if user is None:
             allowed, target = access.registration_target(
                 db, settings, {access.identity_lenient(info.login)} - {None}, yandex=True)
             if not allowed:
@@ -213,19 +252,9 @@ def sign_in(db: Session, info, settings: Settings, offer: bool = False) -> AppUs
             user.yandex_email, user.yandex_email_at = info.email, now()
         if _is_owner(settings, info.login):
             _ensure_super_admin(db, user, settings.owner_login_source)
-        invited = _finish_login(db, user, created, target if created else None)
-        _need_offer(db, user, created, offer)
-        _record_consents(db, user, settings.consent_version, offer)
-        try:
-            db.commit()
-            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
-                alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
-            return user
-        except IntegrityError:  # два первых входа одновременно или совпал slug: одна повторная попытка с нуля
-            db.rollback()
-            if attempt == 2:
-                raise AuthError("oauth_failed") from None
-    raise AuthError("oauth_failed")
+        return _enter(db, user, created, target, settings, offer)
+
+    return _twice(db, enter)
 
 
 def _name_from_email(email: str) -> str:
@@ -241,8 +270,9 @@ def sign_in_email(db: Session, email: str, settings: Settings, offer: bool = Fal
     В аккаунт super_admin по почте не входят (use_yandex), даже если почта привязана: сессия открывает
     всю «Команду», а код из письма слабее входа в Яндекс ID.
     """
-    for attempt in (1, 2):
+    def enter() -> AppUser:
         user = db.scalar(select(AppUser).where(AppUser.email == email))
+        created, target = user is None, None
         if user is None:
             allowed, target = access.registration_target(db, settings, {access.identity_lenient(email)} - {None})
             if not allowed:
@@ -250,27 +280,14 @@ def sign_in_email(db: Session, email: str, settings: Settings, offer: bool = Fal
             name = _name_from_email(email)
             user = AppUser(email=email, email_verified_at=now(), display_name=name)
             _first_project(db, user, target, name)
-            created = True
         elif user.disabled_at is not None:
             raise AuthError("disabled")
         elif user.platform_role == "super_admin":
             raise AuthError("use_yandex")
-        else:
-            created = False
         user.last_login_at = now()
-        invited = _finish_login(db, user, created, target if created else None)
-        _need_offer(db, user, created, offer)
-        _record_consents(db, user, settings.consent_version, offer)
-        try:
-            db.commit()
-            if invited:  # роль admin выдана по приглашению: владельцу в Telegram, после фиксации (решение 112)
-                alerts.send_async(alerts.ADMIN_INVITE_USED_TEXT)
-            return user
-        except IntegrityError:  # два первых входа одним адресом одновременно: вторая попытка найдет аккаунт
-            db.rollback()
-            if attempt == 2:
-                raise AuthError("oauth_failed") from None
-    raise AuthError("oauth_failed")
+        return _enter(db, user, created, target, settings, offer)
+
+    return _twice(db, enter)
 
 
 class LinkError(RuntimeError):

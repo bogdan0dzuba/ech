@@ -481,6 +481,117 @@ describe("Поступления без клиента", () => {
     expect(linked).toHaveBeenCalledWith(1000);
   });
 
+  const refused = () => new ApiRequestError("payment_changed", 409);
+  /** Экран, которому можно сказать «сменили тариф»: очередь перечитывается без спроса. */
+  const screenOf = (api: Record<string, unknown>) => {
+    const view = (version: number) => <ApiProvider api={api as unknown as Api}><MemoryRouter><Receipts version={version} /></MemoryRouter></ApiProvider>;
+    const { rerender } = render(view(0));
+    return (version: number) => rerender(view(version));
+  };
+
+  it("двойное касание «Отметить» не открывает следующий платеж и не стирает итог", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValue(queue({ items: [item("b")] }));
+    await open(me(["receipts"]), { getReceipts: get });
+    await start("a");
+    await userEvent.click(submit());
+    await screen.findByText(/^Оплата отмечена/);
+    await start("b");
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(screen.getByText(/^Оплата отмечена/)).toBeTruthy();
+    await new Promise((ok) => setTimeout(ok, 650));
+    await start("b");
+    expect(screen.getByRole("form", { name: "Чей это платеж: Плательщик b" })).toBeTruthy();
+  });
+
+  it("список после отказа не обновился: у кнопки сказано почему, обновить можно на месте", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockRejectedValueOnce(new Error("сеть")).mockResolvedValue(queue());
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: vi.fn().mockRejectedValue(refused()) });
+    await start("a");
+    expect(screen.queryByText(/Отправить пока нельзя/)).toBeNull();
+    await userEvent.click(submit());
+    expect(await screen.findByText(/Отправить пока нельзя: список платежей не обновился/)).toBeTruthy();
+    expect(submit().disabled).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Обновить список" }));
+    await vi.waitFor(() => expect(submit().disabled).toBe(false));
+    expect(screen.queryByText(/Отправить пока нельзя/)).toBeNull();
+  });
+
+  it("список не обновился без отказа: он прежний, отправлять можно", async () => {
+    const version = screenOf({ getReceipts: vi.fn().mockResolvedValueOnce(queue()).mockRejectedValue(new Error("сеть")) });
+    await start("a");
+    version(1);
+    await screen.findByText("Не удалось обновить поступления");
+    expect(submit().disabled).toBe(false);
+    expect(screen.queryByText(/Отправить пока нельзя/)).toBeNull();
+  });
+
+  it("отказ пришел после перечитывания: устарела та очередь, что на экране, а не та, с которой отправляли", async () => {
+    let refuse: (e: unknown) => void = () => {};
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValueOnce(queue({ total: 7 })).mockRejectedValue(new Error("сеть"));
+    const version = screenOf({ getReceipts: get, assignReceipt: vi.fn(() => new Promise((_, no) => { refuse = no; })) });
+    await start("a");
+    await userEvent.click(submit());
+    version(1);
+    await screen.findByText(/из 7/);
+    await act(async () => refuse(refused()));
+    await screen.findByText("Не удалось обновить поступления");
+    expect(submit().disabled).toBe(true);
+  });
+
+  it("пока ответ шел, очередь перечитали: введенные даты ждут очереди после отказа и остаются", async () => {
+    let refuse: (e: unknown) => void = () => {};
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValueOnce(queue({ total: 7 })).mockResolvedValue(annulled(0));
+    const version = screenOf({ getReceipts: get, assignReceipt: vi.fn(() => new Promise((_, no) => { refuse = no; })) });
+    await start("a");
+    fireEvent.change(screen.getByLabelText("Оплачено с"), { target: { value: "2026-12-03" } });
+    await userEvent.click(submit());
+    version(1);
+    await screen.findByText(/из 7/);
+    await act(async () => refuse(refused()));
+    await vi.waitFor(() => expect(submit().disabled).toBe(false));
+    expect(get).toHaveBeenCalledTimes(3);
+    expect([value("Оплачено с"), screen.queryByText(/период предложен заново/)]).toEqual(["2026-12-03", null]);
+  });
+
+  it("клиента сменили после ввода дат: введенное больше не его, после отказа период новый", async () => {
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockResolvedValue(annulled(0));
+    await open(me(["receipts"]), { getReceipts: get, assignReceipt: vi.fn().mockRejectedValue(refused()) });
+    await start("a");
+    fireEvent.change(screen.getByLabelText("Оплачено с"), { target: { value: "2026-12-03" } });
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c2");
+    await userEvent.selectOptions(screen.getByLabelText("Клиент"), "c1");
+    await userEvent.click(submit());
+    expect(await screen.findByText(/период предложен заново/)).toBeTruthy();
+    expect(value("Оплачено с")).toBe("2026-11-01");
+  });
+
+  it("«связать» не нажать, пока список читается и когда клиента в нем уже нет", async () => {
+    let ready: (v: ReceiptQueue) => void = () => {};
+    const get = vi.fn().mockResolvedValueOnce(queue()).mockImplementationOnce(() => new Promise((ok) => { ready = ok; }));
+    const version = screenOf({ getReceipts: get, assignReceipt: vi.fn().mockRejectedValue(sameMoney()) });
+    await start("a");
+    await userEvent.click(submit());
+    const link = async () => (await screen.findByRole("button", { name: "Это та же оплата, связать" })) as HTMLButtonElement;
+    expect((await link()).disabled).toBe(false);
+    version(1);
+    expect((await link()).disabled).toBe(true);
+    await act(async () => ready(queue({ clients: [queue().clients[1]] })));
+    await screen.findByText("Этого клиента больше нельзя выбрать. Укажите другого.");
+    expect((await link()).disabled).toBe(true);
+  });
+
+  it("платеж, по которому отказали, открыли заново: прежний отказ не висит", async () => {
+    let refuse: (e: unknown) => void = () => {};
+    await open(me(["receipts"]), { assignReceipt: vi.fn(() => new Promise<typeof done>((_, no) => { refuse = no; })) });
+    await start("a");
+    await userEvent.click(submit());
+    await start("b");
+    await act(async () => refuse(refused()));
+    await screen.findByText(/Плательщик a, .*Платеж не привязан/);
+    await start("a");
+    expect(screen.queryByText(/Платеж не привязан/)).toBeNull();
+  });
+
   it("тариф назначили при открытой форме: пока список читается, не отправить, потом период новый", async () => {
     const clients = queue().clients;
     let ready: (v: ReceiptQueue) => void = () => {};

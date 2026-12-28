@@ -40,7 +40,7 @@ export function parseClientConfig(cfg) {
   const name = typeof cfg.name === 'string' ? cfg.name.trim() : '';
   if (!name || name.length > 80 || /[\u0000-\u001f<>]/.test(name)) throw new Error('name: от 1 до 80 знаков, без управляющих знаков и угловых скобок');
   const host = validateHost(cfg.host);
-  const out = { clientId, name, host, siteUrl: '', description: '', metrikaId: '', indexable: true, accent: '#2146e0', approved: null, indexnowKey: '' };
+  const out = { clientId, name, host, siteUrl: '', description: '', metrikaId: '', indexable: true, accent: '#2146e0', approved: null, indexnowKey: '', yandexVerification: '', googleVerification: '' };
   if (!cfg.site_url) throw new Error('site_url: нужен адрес сайта клиента, например https://example.ru');
   out.siteUrl = originOf(cfg.site_url, 'site_url');
   // Поддомен блога должен принадлежать домену сайта клиента: чужой домен, корень и домены вида example.msk.ru не проходят.
@@ -54,6 +54,13 @@ export function parseClientConfig(cfg) {
     const id = String(cfg.metrika_id);
     if (!/^\d{4,12}$/.test(id)) throw new Error('metrika_id: номер счетчика, только цифры');
     out.metrikaId = id;
+  }
+  // Коды подтверждения прав в Вебмастере и Search Console (Issue #499): публичные значения метатегов главной страницы.
+  for (const [from, to, shape] of [['yandex_verification', 'yandexVerification', /^[A-Za-z0-9_-]{6,128}$/],
+    ['google_verification', 'googleVerification', /^[A-Za-z0-9_=-]{16,100}$/]]) {
+    if (cfg[from] == null || cfg[from] === '') continue;
+    if (typeof cfg[from] !== 'string' || !shape.test(cfg[from])) throw new Error(`${from}: код подтверждения не того вида`);
+    out[to] = cfg[from];
   }
   if (cfg.indexable != null) {
     if (typeof cfg.indexable !== 'boolean') throw new Error('indexable: true или false');
@@ -153,6 +160,12 @@ function metrika(cfg) {
   return `<script>(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");ym(${cfg.metrikaId},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true,webvisor:false});</script>`;
 }
 
+// Поисковики ищут метатег только на главной.
+function verification(cfg) {
+  return [['yandex-verification', cfg.yandexVerification], ['google-site-verification', cfg.googleVerification]]
+    .filter(([, code]) => code).map(([name, code]) => `\n<meta name="${name}" content="${esc(code)}">`).join('');
+}
+
 function layout(cfg, page) {
   const canonical = url(cfg, page.path);
   const noindex = page.noindex || !cfg.indexable;
@@ -171,7 +184,7 @@ function layout(cfg, page) {
 <title>${esc(page.title)}</title>
 <meta name="description" content="${esc(page.description)}">
 <link rel="canonical" href="${esc(canonical)}">
-<meta name="robots" content="${noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}">
+<meta name="robots" content="${noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}">${page.path === '/' ? verification(cfg) : ''}
 <meta property="og:type" content="${page.ogType || 'website'}">
 <meta property="og:site_name" content="${esc(cfg.name)}">
 <meta property="og:locale" content="ru_RU">

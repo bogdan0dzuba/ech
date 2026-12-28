@@ -182,7 +182,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
           <ClientPlan c={c} payments={payments} canAssign={canSetPlan(me)} open={plan} setOpen={openPlan} onChanged={after(onPlan)} />
           <ClientTools c={c.row} f={f} rows={one} owner={false} />
           <div className="cl-panels" ref={panels}><ClientPanels c={c.row} f={f} rows={rows} box={box} onChanged={after(onChanged)} onInvite={() => {}} /></div>
-          <ClientActions row={c.row} canRename={c.can_rename_slug} canSupport={!f.opens} canManageService={canSetPlan(me)} onChanged={onChanged}>
+          <ClientActions row={c.row} canRename={c.can_rename_slug} canSupport={!f.opens} canManageService={canSetPlan(me)} onChanged={onChanged} start={/\/format\/?$/.test(pathname) ? "repo" : null}>
             <Part title="Ход работы">
               <Steps p={c.progress} />
               <p className="small muted"><StageBadge stage={c.stage} ready={c.ready} /> {STAGE[c.stage].hint}.</p>

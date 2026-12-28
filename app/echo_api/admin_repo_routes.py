@@ -4,6 +4,7 @@
 (`custom`, тело markdown; docs/SITE-REPO.md, раздел 3).
 Без подтвержденного формата публикатор адаптер не создает (строки ждут). Предложение формата (этап 4а, Issue #754)
 читает репозиторий ключом клиента и сохраняет только само предложение (`repo_access.format_proposal`, решение 895 (4));
+сохраненное предложение отдает `GET .../repo-access` (`proposal`), в том числе составленное из кабинета клиента (#1020);
 формат сохраняет админ тем же `PUT` (источник `admin`) или владелец клиента подтверждает предложение
 высокой уверенности.
 Токен и маска в ответах админки не показываются: только состояние, репозиторий и формат.
@@ -36,6 +37,11 @@ def _view(db: Session, cid) -> dict:
     body = repo_access.view(row, repo_access.state(db, cid), repo_access.consent_version(db, cid))
     body.pop("token_mask", None)
     body.pop("expires_at", None)
+    # предложение целиком, в том же виде, что ответ suggest: сотрудник берет его в форму (Issue #1020)
+    prop = row.format_proposal if row is not None and row.status != "revoked" else None
+    if isinstance(prop, dict) and body.get("proposal"):
+        body["proposal"] = {**{k: prop.get(k) for k in ("repo", "format", "warnings", "evidence")},
+                            "proposed_at": body["proposal"]["proposed_at"], "stale": body["proposal"]["stale"]}
     return body
 
 

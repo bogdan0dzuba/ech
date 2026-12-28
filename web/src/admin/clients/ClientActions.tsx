@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApi } from "../../api/context";
 import type { AdminClient } from "../../api/types";
 import { Badge, Banner } from "../../ui/kit";
@@ -19,7 +19,7 @@ let techOpen: string | null = null;
  * «Техническое» карточки (children: состояние источников и аккаунта): исходный срез, автопубликация, сведения о компании, стратегия, формат статьи,
  * папка. Каждое действие проверяет сервер на своем маршруте. canSupport: кабинет сайта сотруднику не открыт (нет адреса), остается вход на просмотр с причиной.
  */
-export default function ClientActions({ row, canRename, canSupport, canManageService, onChanged, children }: { row: AdminClient; canRename: boolean; canSupport: boolean; canManageService: boolean; onChanged: () => void; children: ReactNode }) {
+export default function ClientActions({ row, canRename, canSupport, canManageService, onChanged, start = null, children }: { row: AdminClient; /** раздел, с которым открыть карточку по ссылке */ start?: "repo" | null; canRename: boolean; canSupport: boolean; canManageService: boolean; onChanged: () => void; children: ReactNode }) {
   const api = useApi();
   const c = row;
   const [asking, setAsking] = useState(false);
@@ -27,7 +27,9 @@ export default function ClientActions({ row, canRename, canSupport, canManageSer
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reauth, setReauth] = useState(false);
-  const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(null);
+  const [panel, setPanel] = useState<"brief" | "strategy" | "baseline" | "repo" | "pages" | "activation" | null>(() => { if (start) techOpen = c.id; return start; });
+  const format = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (start) format.current?.scrollIntoView?.({ block: "start" }); }, [start]);
   const toggle = (what: NonNullable<typeof panel>) => setPanel((now) => (now === what ? null : what));
   const [baselineNow, setBaselineNow] = useState<AdminClient["baseline"] | null>(null);
   const baseline = baselineNow ?? c.baseline;
@@ -86,7 +88,7 @@ export default function ClientActions({ row, canRename, canSupport, canManageSer
           <button className="btn sm" aria-expanded={panel === "repo"} onClick={() => toggle("repo")}>Формат статьи</button>
         </div>
       )}
-      {panel === "repo" && <RepoFormatPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}
+      <div ref={format}>{panel === "repo" && <RepoFormatPanel key={c.id} clientId={c.id} name={c.name} onClose={() => setPanel(null)} />}</div>
 
       <div className="cl-action">
         <div>

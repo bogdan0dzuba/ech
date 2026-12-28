@@ -79,9 +79,13 @@ def test_second_click_is_harmless(db, out):
 def test_link_touches_only_its_person_and_project(db, out):
     client, user = world(db)
     other, other_user = world(db, name="Второй", owner="petr", email="petr@example.ru")
-    out.post(path_of(mail_unsubscribe.link(user.id, client.id)))
+    db.add_all([Membership(user_id=user.id, client_id=other.id, role="owner", mail_notify=True),  # второй проект
+                Membership(user_id=other_user.id, client_id=client.id, role="owner", mail_notify=True)])  # совладелец
+    db.commit()
+    assert out.post(path_of(mail_unsubscribe.link(user.id, client.id))).status_code == 200
     assert member_of(db, client, user).mail_notify is False
-    assert member_of(db, other, other_user).mail_notify is True
+    for project, person in ((client, other_user), (other, user), (other, other_user)):
+        assert member_of(db, project, person).mail_notify is True
 
 
 @pytest.mark.parametrize("bad", ["", "x", "A" * 64, "ж" * 64, "\x00" * 64, "=" * 64])

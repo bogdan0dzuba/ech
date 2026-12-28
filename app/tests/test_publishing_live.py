@@ -10,7 +10,7 @@ from test_publishing_wordpress import EDITOR_CAPS, FakeWordPress, resolve_public
 from echo_api import crypto
 from echo_api import wp_credentials as wpc
 from echo_api.database import session_factory
-from echo_api.models import Publication, Site, WpCredential
+from echo_api.models import Client, Publication, Site, WpCredential
 from echo_api.publishing import publisher as pubmod
 from echo_api.publishing.channels import WordPressChannel
 from echo_api.publishing.live import LiveSource
@@ -411,6 +411,8 @@ def test_failing_reconcile_goes_to_human_after_limit_and_stops_polling(db):
 def test_lock_lost_in_the_middle_of_reconcile_stops_further_requests(db, monkeypatch):
     """Приемка PR 312, С2': у клиента две строки unknown, блокировка пропала после первого запроса сверки."""
     cid = client_with_wp(db)
+    db.get(Client, cid).internal = True  # две отправки в сутки бывают только у внутреннего проекта
+    db.commit()
     a1 = new_article(db, cid, slug="pervaya-statya")
     a2 = new_article(db, cid, slug="vtoraya-statya")
     fake, clock = wp_fake(), FakeClock()

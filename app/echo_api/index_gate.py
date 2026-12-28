@@ -22,9 +22,11 @@ Telegram (как оповещения публикатора, решение 95)
   (echo_api.article_results). Состояние в индексе Google по адресу даст URL Inspection (#355), тогда Google войдет
   отдельной строкой; Яндекс и Google не складываются (AGENTS.md, «Отчеты клиентам»).
 
-Включается по клиенту админом (раздел «Клиенты»): по умолчанию выключено (нет строки или enabled false). Пороги по
-умолчанию из кейса Лиды: 60% от 20 страниц; это внутренняя мера, не требование поисковиков.
-В тексте оповещения только slug клиента и числа (Telegram зарубежный сервис, 152-ФЗ; echo_api.alerts).
+Включена у всех, у кого работает подключение Яндекса: строку заводит суточный проход (Issue #1569, п. 2). Выключенную
+человеком (строка с enabled false) он не включает. Пороги по умолчанию из кейса Лиды: 60% от 20 страниц; это
+внутренняя мера, не требование поисковиков.
+Оповещение: таблица, адрес сайта и ссылка в кабинет этого клиента, без имен и адресов статей (Telegram зарубежный
+сервис, 152-ФЗ; echo_api.alerts). Тестовые, скрытые и убранные в архив проекты не считаются.
 Запускается из token_health после сборщиков чисел (тот же суточный таймер) и отдельно: `python -m echo_api.index_gate`.
 Клиент под остановкой обслуживания (service_hold, #627, любая ступень) не считается и оповещений не получает: выпуск у
 него и так стоит; итог и неотправленное оповещение остаются до снятия остановки.
@@ -36,12 +38,14 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Callable
 
 from sqlalchemy import select, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import article_results as ar
+from echo_api import client_overview, domain_moves, hidden_projects, search_problems, tg_format
 from echo_api import connections as conns
 from echo_api import service_hold as sh
-from echo_api.models import ArticleResult, Client, IndexGate, now
+from echo_api.models import ArticleResult, Client, Connection, IndexGate, Site, now
 
 log = logging.getLogger("echo_api.index_gate")
 
@@ -56,11 +60,8 @@ REOPEN_MARGIN = 10  # процентных пунктов сверх порог�
 # готовая причина паузы для клиента; перенос по правилу владельца B14.3 (остаток на конец срока выходит после срока)
 PAUSE_REASON = ("Выпуск приостановлен: поисковик не успевает индексировать новые статьи. Статьи, которые не вышли "
                 "из-за паузы, не пропадают: они переносятся на следующий месяц.")
-CLOSED_TEXT = ("Echo AI, калитка индексации клиента %s закрыта: в поиске Яндекса %d из %d последних статей старше %d "
-               "дней (%d%%, порог %d%%, расчет %s UTC). Выпуск не остановлен: решите, ставить ли паузу (Админка, "
-               "Клиенты, пауза публикаций). %s")
-REOPENED_TEXT = ("Echo AI, калитка индексации клиента %s открыта: в поиске Яндекса %d из %d последних статей старше %d "
-                 "дней (%d%%, порог открытия %d%%, расчет %s UTC). %s")
+CLOSED_HEAD = "Яндекс не берет новые статьи в поиск"
+REOPENED_HEAD = "Яндекс снова берет новые статьи в поиск"
 
 
 def thresholds(gate: IndexGate | None) -> tuple[int, int]:
@@ -140,37 +141,55 @@ def _raise(gate: IndexGate, kind: str) -> None:
     gate.alert_sample, gate.alert_in_search, gate.alert_at = gate.sample, gate.in_search, gate.evaluated_at
 
 
-def alert_text(gate: IndexGate, slug: str, paused: bool) -> str:
-    """Текст по числам расчета перехода (alert_*), не по последнему расчету."""
+def alert_text(gate: IndexGate, site: str, paused: bool) -> tg_format.Alert:
+    """Таблица и ссылка на клиента. Числа расчета перехода (alert_*), не последнего расчета."""
     share, _pages = thresholds(gate)
     sample, found = gate.alert_sample or 0, gate.alert_in_search or 0
     pct = found * 100 // sample if sample else 0
-    when = _aware(gate.alert_at).astimezone(UTC).strftime("%d.%m %H:%M") if gate.alert_at else "?"
+    when = _aware(gate.alert_at).astimezone(UTC).strftime("%d.%m %H:%M UTC") if gate.alert_at else "?"
     if gate.alert_kind == "closed":
-        tail = "Выпуск клиента уже на паузе." if paused else "Выпуск клиента идет."
-        return CLOSED_TEXT % (slug, found, sample, MIN_AGE_DAYS, pct, share, when, tail)
-    tail = ("Выпуск клиента на паузе: снимите ее, если причина была в индексации." if paused
-            else "Выпуск клиента идет.")
-    return REOPENED_TEXT % (slug, found, sample, MIN_AGE_DAYS, pct, min(100, share + REOPEN_MARGIN), when, tail)
+        head, bar = CLOSED_HEAD, "%d%%, тревога ниже" % share
+        todo = ("Выпуск уже на паузе. Найти причину в разделе «Поиск»" if paused else
+                "Выпуск идет. Найти причину в разделе «Поиск» и решить, ставить ли паузу")
+    else:
+        head, bar = REOPENED_HEAD, "%d%% и выше" % min(100, share + REOPEN_MARGIN)
+        todo = "Снять паузу, если она была из-за поиска" if paused else "Ничего, выпуск идет"
+    rows = [("В поиске", "%d из %d последних статей старше %d дней (%d%%)" % (found, sample, MIN_AGE_DAYS, pct)),
+            ("Порог", bar), ("Расчет", when), ("Что делать", todo)]
+    esc, link = tg_format.esc, search_problems.search_link(gate.client_id)
+    plain = [head, "", site, *("- %s: %s." % row for row in rows)]
+    rich = "<h3>%s</h3><h4>%s</h4>%s" % (esc(head), esc(site), tg_format.table(["Что", "Сейчас"], rows))
+    if link is not None:
+        plain.append("Открыть: " + link)
+        rich += '<p><a href="%s">Открыть %s в кабинете</a></p>' % (esc(link), esc(site))
+    return tg_format.Alert("\n".join(plain), rich)
 
 
-def send_alerts(factory, send: Callable[[str], bool], counts: Counter) -> None:
+def silent_ids(db: Session) -> set:
+    """Проекты, о которых в общий чат команды не пишем: тестовые, архивные, скрытые, еще не выданные клиенту."""
+    return client_overview.not_client_ids(db) | hidden_projects.ids(db) | set(domain_moves.unissued_ids(db))
+
+
+def send_alerts(factory, send: Callable[[str], bool], counts: Counter, silent: set) -> None:
     """Отправить поставленные оповещения. Флаг снимается только после того, как Telegram принял сообщение, и только если
     за время отправки не поставлено новое (условный UPDATE по виду и числу попыток)."""
     with factory() as db:
         todo = db.execute(
-            select(IndexGate.client_id, Client.slug, Client.publishing_paused_at.is_not(None))
-            .join(Client, Client.id == IndexGate.client_id)
+            select(IndexGate.client_id, Client.slug, Site.url, Client.publishing_paused_at.is_not(None))
+            .join(Client, Client.id == IndexGate.client_id).outerjoin(Site, Site.client_id == Client.id)
             .where(IndexGate.alert_pending.is_(True), IndexGate.enabled.is_(True),
                    sh.not_held(IndexGate.client_id, sh.LIGHT))  # остановленному клиенту оповещение ждет снятия
             .order_by(IndexGate.evaluated_at.nulls_first(), IndexGate.client_id)).all()
         db.rollback()
-    for client_id, slug, paused in todo:
+    for client_id, slug, url, paused in todo:
+        if client_id in silent:
+            continue
         with factory() as db:
             gate = db.get(IndexGate, client_id)
             if gate is None or not gate.alert_pending or not gate.enabled:
                 continue
-            kind, tries, message = gate.alert_kind, gate.alert_tries, alert_text(gate, slug, paused)
+            kind, tries, message = gate.alert_kind, gate.alert_tries, alert_text(
+                gate, search_problems.site_name(url, slug), paused)
             db.rollback()  # между запросом к Telegram строка не держится
             ok = False
             try:
@@ -189,7 +208,8 @@ def send_alerts(factory, send: Callable[[str], bool], counts: Counter) -> None:
 
 
 def run(factory, send: Callable[[str], bool] | None = None, at: datetime | None = None) -> Counter:
-    """Один расчет по всем клиентам с включенной калиткой, затем отправка оповещений. Счетчики без данных клиентов."""
+    """Один расчет по всем клиентам с работающим Яндексом, кому калитку не выключили, затем отправка оповещений.
+    Счетчики без данных клиентов."""
     if send is None:
         from echo_api import alerts
         send = alerts.send
@@ -202,8 +222,11 @@ def run(factory, send: Callable[[str], bool] | None = None, at: datetime | None 
         lock.commit()
         try:
             with factory() as db:
-                ids = list(db.scalars(select(IndexGate.client_id).where(IndexGate.enabled.is_(True))
-                                      .order_by(IndexGate.client_id)))
+                known = dict(db.execute(select(IndexGate.client_id, IndexGate.enabled)).all())
+                fresh = {cid for cid in db.scalars(select(Connection.client_id).where(
+                    Connection.provider == "yandex", Connection.status == "active")) if cid not in known}
+                silent = silent_ids(db)
+                ids = sorted(({cid for cid, enabled in known.items() if enabled} | fresh) - silent)
                 db.rollback()
             for client_id in ids:
                 try:
@@ -212,6 +235,9 @@ def run(factory, send: Callable[[str], bool] | None = None, at: datetime | None 
                             counts["held"] += 1
                             db.rollback()
                             continue
+                        if client_id in fresh:  # выключил человек в ту же минуту: его строка остается
+                            db.execute(insert(IndexGate).values(client_id=client_id, enabled=True)
+                                       .on_conflict_do_nothing())
                         gate = evaluate(db, client_id, at=at)
                         if gate is not None:
                             counts[gate.state] += 1
@@ -219,7 +245,7 @@ def run(factory, send: Callable[[str], bool] | None = None, at: datetime | None 
                 except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
                     log.error("Калитка индексации: расчет клиента упал (%s)", type(e).__name__)
                     counts["client_failed"] += 1
-            send_alerts(factory, send, counts)
+            send_alerts(factory, send, counts, silent)
         finally:
             lock.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK_KEY})
             lock.commit()

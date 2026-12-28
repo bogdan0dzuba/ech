@@ -8,7 +8,7 @@ from shard_timing import ShardTimings
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
-from echo_api import site_check
+from echo_api import site_check, token_health
 from echo_api.gateway import get_gateway
 from echo_api.main import app
 from echo_api.models import Base
@@ -16,6 +16,10 @@ from echo_api.publishing.restore_guard import IDENTITY_SQL
 
 GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_pending, release_note, updated_at) "
              "SELECT 1, %s, '', false, '', now()" % IDENTITY_SQL)
+
+# token_health.main загружает все модули сразу. Если первая загрузка случится в тесте, где session_factory подменена,
+# модуль с `from .database import session_factory` запомнит подмену, и упадет чужой тест того же воркера.
+token_health._preload()
 
 
 @pytest.fixture

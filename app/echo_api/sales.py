@@ -198,12 +198,13 @@ def site_funnel(db: Session) -> dict:
     without: кто контакт не оставил и отчет в кабинет не забрал, новые сверху."""
     lead = func.bool_or(AuditReport.contact_kind.is_not(None))
     shown = func.bool_or((AuditReport.status == "done") & (AuditReport.site_status != "unavailable"))
-    at = func.max(AuditReport.created_at)
-    found = db.execute(select(AuditReport.host, shown, lead, func.bool_or(AuditReport.client_id.is_not(None)), at).where(
+    claimed, at = func.bool_or(AuditReport.client_id.is_not(None)), func.max(AuditReport.created_at)
+    found = db.execute(select(AuditReport.host, shown, lead, claimed, at).where(
         AuditReport.staff_at.is_(None), func.coalesce(AuditReport.consent_version, "") != audit_leads.MANUAL,
-        AuditReport.created_at > now() - timedelta(days=SITE_DAYS)).group_by(AuditReport.host).order_by(at.desc())).all()
+        AuditReport.created_at > now() - timedelta(days=SITE_DAYS),
+    ).group_by(AuditReport.host).order_by(at.desc())).all()
     quiet = [{"domain": display_domain(host), "at": when.isoformat(), "shown": bool(ok)}
-             for host, ok, left, claimed, when in found if not left and not claimed]
+             for host, ok, left, taken, when in found if not left and not taken]
     return {"days": SITE_DAYS, "checked": len(found), "shown": sum(bool(ok) for _, ok, *_ in found),
             "leads": sum(left for _, _, left, *_ in found), "without": quiet[:SITE_LIST]}
 

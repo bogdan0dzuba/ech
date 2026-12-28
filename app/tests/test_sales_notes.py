@@ -363,6 +363,11 @@ def test_telegram_lead_with_the_new_consent_is_worked_like_a_phone_one(boss, db)
     assert note(boss, db, rid).status_code == 200
 
 
+@pytest.mark.parametrize("version", [None, "", "off", audit_leads.MANUAL, "2026-12-27"])
+def test_no_consent_word_opens_telegram(version):
+    assert audit_leads.telegram_allowed(version) is False
+
+
 def test_site_funnel_counts_sites_not_checks(boss, db):
     def check(host, days=1, **kw):
         fields = {"status": "done", "site_status": "ok", **kw}
@@ -384,8 +389,9 @@ def test_site_funnel_counts_sites_not_checks(boss, db):
     check("staff.ru", staff_at=now())
     check("old.ru", 29)
     site = boss.get(URL).json()["site"]
-    assert {k: site[k] for k in ("days", "checked", "shown", "leads")} == {"days": 28, "checked": 5, "shown": 4, "leads": 1}
-    assert [(s["domain"], s["shown"]) for s in site["without"]] == [("quiet.ru", True), ("пример.рф", True), ("closed.ru", False)]
+    assert [site[k] for k in ("days", "checked", "shown", "leads")] == [28, 5, 4, 1]
+    assert [(s["domain"], s["shown"]) for s in site["without"]] == [
+        ("quiet.ru", True), ("пример.рф", True), ("closed.ru", False)]
     for i in range(sales.SITE_LIST):
         check(f"more{i}.ru")
     assert len(boss.get(URL).json()["site"]["without"]) == sales.SITE_LIST

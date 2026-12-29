@@ -16,6 +16,8 @@ export function demoWebmasterRaw(clientId: string) {
       { code: "NO_REGIONS", severity: "RECOMMENDATION", state: "UNDEFINED", title: "У сайта не задан регион", text: "Задайте регион в Вебмастере, если бизнес работает в конкретном городе." },
     ],
     bad_codes: 0,
+    checked: 2,
+    unknown_state: 0,
   });
   if (clientId === "c2") {
     return { host_id: "demo", kinds: { diagnostics: { ...diagnostics, status: "error", error: "forbidden", attempted_at: "2026-12-20T03:10:00+00:00", stale_reason: "old" }, events: { ...none, status: "error", error: "forbidden", attempted_at: AT }, links_samples: none, links_history: none } };
@@ -34,8 +36,8 @@ export function demoWebmasterRaw(clientId: string) {
       }),
       links_samples: ok({
         rows: [
-          { source_url: "https://catalog.example/companies/echo-ai", destination_url: "https://echo-ai.tech/", discovery_date: "2026-12-14" },
-          { source_url: "https://media.example/obzor-servisov-prodvizheniya-dlya-malogo-biznesa", destination_url: "https://echo-ai.tech/blog/", discovery_date: "2026-12-11" },
+          { source_url: "https://catalog.example/companies/echo-ai", destination_url: "https://echo-ai.tech/", discovery_date: "2026-12-14T00:00:00" },
+          { source_url: "https://media.example/obzor-servisov-prodvizheniya-dlya-malogo-biznesa", destination_url: "https://echo-ai.tech/blog/", discovery_date: "2026-12-11T00:00:00" },
         ],
         domains: { total_domains: 2, top: [{ domain: "catalog.example", links: 1 }, { domain: "media.example", links: 1 }] },
       }),

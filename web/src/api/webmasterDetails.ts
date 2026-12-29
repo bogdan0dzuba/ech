@@ -29,10 +29,11 @@ export interface WmKind<T> {
 
 export interface WebmasterDetails {
   host_id: string | null;
-  problems: WmKind<{ items: WmProblem[]; unreadable: number }>;
-  pages: WmKind<{ rows: WmPage[] }>;
-  links: WmKind<{ rows: WmLink[]; total_domains: number; top: { domain: string; links: number }[] }>;
-  history: WmKind<{ points: { date: string; value: number }[] }>;
+  /** checked: сколько проблем Яндекс проверил; unreadable: сколько записей мы не приняли (не разобрали или чужой сайт). */
+  problems: WmKind<{ items: WmProblem[]; checked: number; unreadable: number }>;
+  pages: WmKind<{ rows: WmPage[]; unreadable: number }>;
+  links: WmKind<{ rows: WmLink[]; unreadable: number; total_domains: number; top: { domain: string; links: number }[] }>;
+  history: WmKind<{ points: { date: string; value: number }[]; unreadable: number }>;
 }
 
 const rec = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -40,6 +41,8 @@ const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.ma
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const textOrNull = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+// Повторы адреса (duplicates) сюда не входят: сама страница при этом показана.
+const skipped = (items: Record<string, unknown>): number => count(rec(items.skipped).foreign) + count(rec(items.skipped).bad);
 
 function kind<T>(raw: unknown, data: (items: Record<string, unknown>) => T): WmKind<T> {
   const r = rec(raw);
@@ -63,9 +66,11 @@ export function normalizeWebmasterDetails(raw: unknown): WebmasterDetails {
     host_id: textOrNull(r.host_id),
     problems: kind(kinds.diagnostics, (i) => ({
       items: list(i.problems).map((p) => ({ code: text(p.code), severity: textOrNull(p.severity), state: text(p.state), title: text(p.title), text: text(p.text) })),
-      unreadable: count(i.bad_codes),
+      checked: count(i.checked),
+      unreadable: count(i.bad_codes) + count(i.unknown_state),
     })),
     pages: kind(kinds.events, (i) => ({
+      unreadable: skipped(i),
       rows: list(i.rows).filter((p) => textOrNull(p.url)).map((p) => {
         const why = p.reason ? rec(p.reason) : null;
         return {
@@ -82,12 +87,14 @@ export function normalizeWebmasterDetails(raw: unknown): WebmasterDetails {
     links: kind(kinds.links_samples, (i) => {
       const domains = rec(i.domains);
       return {
+        unreadable: skipped(i),
         rows: list(i.rows).filter((l) => textOrNull(l.destination_url)).map((l) => ({ source_url: textOrNull(l.source_url), destination_url: text(l.destination_url), discovery_date: textOrNull(l.discovery_date) })),
         total_domains: count(domains.total_domains),
         top: list(domains.top).map((d) => ({ domain: text(d.domain), links: count(d.links) })),
       };
     }),
     history: kind(kinds.links_history, (i) => ({
+      unreadable: skipped(i),
       points: list(i.points).filter((p) => textOrNull(p.date) && typeof p.value === "number").map((p) => ({ date: text(p.date), value: count(p.value) })),
     })),
   };

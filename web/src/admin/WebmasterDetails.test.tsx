@@ -28,11 +28,12 @@ describe("Подробности Вебмастера в карточке кли
     const { getClientWebmasterDetails } = show(demoWebmasterRaw("c1"));
     expect(await screen.findByText("Страницы отвечают ошибками сервера 5xx")).toBeTruthy();
     expect(getClientWebmasterDetails).toHaveBeenCalledWith("c1");
-    // непроверенная проблема показана, но в число найденных не входит
+    // непроверенная проблема названа без описания и в число найденных не входит
     expect(screen.getByRole("heading", { name: "Проблемы сайта: 2" })).toBeTruthy();
-    expect(screen.getByText("Яндекс еще не проверил")).toBeTruthy();
+    expect(screen.getByText(/Яндекс еще не проверил, есть ли это на сайте: У сайта не задан регион/)).toBeTruthy();
+    expect(page()).not.toContain("Задайте регион в Вебмастере");
     // вернувшаяся в поиск страница не числится исключенной
-    expect(screen.getByText("Страницы вне поиска: 3")).toBeTruthy();
+    expect(screen.getByText("Страницы вне поиска, в примерах Яндекса: 3")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "https://echo-ai.tech/blog/" })).toBeNull();
     expect(screen.getByText("Может быть так задумано")).toBeTruthy();
     expect(screen.getByText("Внешние ссылки на сайт: 5")).toBeTruthy();
@@ -48,7 +49,7 @@ describe("Подробности Вебмастера в карточке кли
 
   it("вид еще не получали: «нет данных», а не ноль", async () => {
     show(with_("events", { status: "no_data", items: null, fetched_at: null }));
-    expect(await screen.findByText("Страницы вне поиска: нет данных")).toBeTruthy();
+    expect(await screen.findByText("Страницы вне поиска, в примерах Яндекса: нет данных")).toBeTruthy();
     expect(page()).not.toContain("Среди примеров нет исключенных страниц");
     expect(page()).toContain("Нет данных: еще не получали.");
     expect(page()).not.toContain("Яндекс не ответил");
@@ -67,7 +68,7 @@ describe("Подробности Вебмастера в карточке кли
   it("сбой без прежних данных называет причину и не говорит, что проблем нет", async () => {
     show(with_("diagnostics", { status: "error", error: "forbidden", items: null }));
     expect(await screen.findByRole("heading", { name: "Проблемы сайта: нет данных" })).toBeTruthy();
-    expect(page()).toContain("Яндекс не дал право читать эти данные.");
+    expect(page()).toContain("Яндекс не дал читать эти данные");
     expect(page()).not.toContain("Яндекс не нашел проблем");
   });
 
@@ -80,9 +81,50 @@ describe("Подробности Вебмастера в карточке кли
 
   it("неразобранная запись не дает сказать «проблем нет»; чужой и старый снимок помечены", async () => {
     show(with_("diagnostics", { items: { problems: [], bad_codes: 1 }, stale_reason: "other_host" }));
-    expect(await screen.findByText(/Не разобрали записей Яндекса: 1/)).toBeTruthy();
+    expect(await screen.findByText(/Не приняли записей Яндекса: 1/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Проблемы сайта: проверено не все" })).toBeTruthy();
     expect(page()).toContain("не к нынешнему сайту");
     expect(page()).not.toContain("Яндекс не нашел проблем");
+  });
+
+  it.each([
+    ["все проблемы непроверенные", { problems: [{ code: "THREATS", severity: "FATAL", state: "UNDEFINED", title: "Угрозы", text: "Яндекс нашел угрозы." }], checked: 0 }],
+    ["часть не проверена, найденного нет", { problems: [{ code: "THREATS", severity: "FATAL", state: "UNDEFINED", title: "Угрозы", text: "Яндекс нашел угрозы." }], checked: 3 }],
+    ["незнакомое состояние", { problems: [], checked: 3, unknown_state: 1 }],
+    ["ничего не проверено", { problems: [], checked: 0 }],
+  ])("%s: не ноль и не «проблем нет»", async (_, items) => {
+    show(with_("diagnostics", { items }));
+    expect(await screen.findByRole("heading", { name: "Проблемы сайта: проверено не все" })).toBeTruthy();
+    expect(page()).not.toContain("Яндекс не нашел");
+  });
+
+  it("проверено все и проблем нет: ноль и так сказано", async () => {
+    show(with_("diagnostics", { items: { problems: [], checked: 4 } }));
+    expect(await screen.findByRole("heading", { name: "Проблемы сайта: 0" })).toBeTruthy();
+    expect(page()).toContain("Яндекс не нашел проблем.");
+  });
+
+  it("все записи отброшены: ни страниц «0», ни «ссылок не прислал»", async () => {
+    const raw = demoWebmasterRaw("c1");
+    const drop = (kind: keyof Raw["kinds"], items: object) => ({ ...raw.kinds[kind], items });
+    show({ ...raw, kinds: { ...raw.kinds, events: drop("events", { rows: [], skipped: { foreign: 2, bad: 1, duplicates: 5 } }), links_samples: drop("links_samples", { rows: [], skipped: { foreign: 4 } }), links_history: drop("links_history", { points: [], skipped: { bad: 6 } }) } });
+    expect(await screen.findByText("Страницы вне поиска, в примерах Яндекса: проверено не все")).toBeTruthy();
+    for (const n of [3, 4, 6]) expect(page()).toContain(`Не приняли записей Яндекса: ${n} `);
+    expect(page()).not.toMatch(/нет исключенных|не прислал/);
+  });
+
+  it("причины, даты, домены и подозрительный адрес", async () => {
+    const raw = demoWebmasterRaw("c1");
+    show({ ...raw, kinds: {
+      ...raw.kinds,
+      events: { ...raw.kinds.events, status: "error", error: "wm_not_indexed", items: { rows: [{ url: "https://evil.example\\@echo-ai.tech/a", event: "REMOVED_FROM_SEARCH", event_date: "2026-12-15T00:00:00+14:00" }] } },
+      links_samples: { ...raw.kinds.links_samples, items: { rows: [{ source_url: "https://a.example", destination_url: "https://echo-ai.tech/", discovery_date: "2026-12-14T23:00:00" }], domains: { total_domains: 1, top: [{ domain: "xn--80atjc.xn--p1ai", links: 1 }] } } },
+    } });
+    expect(await screen.findByText(/сайта нет в поиске/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /evil/ })).toBeNull();
+    expect(page()).toContain(", 15.12.2026");
+    expect(page()).toContain("найдена 14.12.2026");
+    expect(page()).not.toContain("xn--");
   });
 
   it("пустой ряд ссылок это нет данных, настоящий ноль это 0", async () => {

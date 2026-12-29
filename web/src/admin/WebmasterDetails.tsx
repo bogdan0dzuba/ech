@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useApi } from "../api/context";
-import type { WebmasterDetails, WmKind, WmPage } from "../api/webmasterDetails";
+import type { WebmasterDetails, WmKind, WmPage, WmProblem } from "../api/webmasterDetails";
+import { decodeHost } from "../domain";
 import { Badge, Banner, ErrorState, fmtDate, useAsync } from "../ui/kit";
 
 const SHOWN = 10;
@@ -16,10 +17,11 @@ const SEVERITY: Record<string, { label: string; tone?: "crit" | "warn" }> = {
 
 function failure(code: string | null): string {
   if (code === "token_rejected") return "Яндекс не принял доступ: подключение Яндекса у клиента нужно обновить.";
-  if (code === "forbidden") return "Яндекс не дал право читать эти данные.";
+  if (code === "forbidden") return "Яндекс не дал читать эти данные: проверьте, подтверждены ли права на сайт в Вебмастере.";
   if (code === "rate_limited" || code === "quota_exceeded") return "Яндекс ограничил число запросов.";
   if (code === "not_found") return "Яндекс не нашел сайт в Вебмастере.";
-  if (code === "wm_not_loaded" || code === "wm_not_indexed") return "Яндекс еще не загрузил данные сайта.";
+  if (code === "wm_not_loaded") return "Яндекс еще не загрузил данные сайта.";
+  if (code === "wm_not_indexed") return "Яндекс отвечает, что сайта нет в поиске: проверьте, не закрыт ли он от поиска.";
   return "Яндекс не ответил или ответил непонятно.";
 }
 
@@ -49,14 +51,27 @@ function Rows<T>({ rows, keyOf, children }: { rows: T[]; keyOf: (row: T, i: numb
   );
 }
 
-const Out = ({ url }: { url: string }) => <a href={url} target="_blank" rel="noopener noreferrer">{url}</a>;
+// Обратную косую черту браузер читает как «/» и может открыть другой сайт: такой адрес только текстом.
+const Out = ({ url }: { url: string }) => (url.includes("\\") ? <>{url}</> : <a href={url} target="_blank" rel="noopener noreferrer">{url}</a>);
+
+/** Дата без времени и пояса: иначе у браузера восточнее Москвы она съезжает на день. */
+const day = (value: string | null) => fmtDate(value?.slice(0, 10));
+
+const Skipped = ({ n }: { n: number }) => (n > 0 ? <p className="small">Не приняли записей Яндекса: {n} (не разобрали или это не тот сайт). Проверьте их в Вебмастере.</p> : null);
 
 /** Исключенные: последнее известное событие адреса «удален из поиска». */
 const excluded = (rows: WmPage[]) => rows.filter((r) => r.event === "REMOVED_FROM_SEARCH");
 
-function counted<T>(kind: WmKind<T>, n: (data: T) => number): string {
-  return kind.data ? `: ${n(kind.data)}` : ": нет данных";
+/** Число в заголовке. Ноль пишется, только когда проверено все: иначе null превращается в «проверено не все». */
+function counted<T>(kind: WmKind<T>, n: (data: T) => number | null): string {
+  if (!kind.data) return ": нет данных";
+  return `: ${n(kind.data) ?? "проверено не все"}`;
 }
+
+const present = (items: WmProblem[]) => items.filter((p) => p.state === "PRESENT");
+const unchecked = (items: WmProblem[]) => items.filter((p) => p.state !== "PRESENT");
+/** Все ли проверено: пустой список проблем значит «проблем нет», только если да. */
+const complete = (x: { items: WmProblem[]; checked: number; unreadable: number }) => x.checked > 0 && x.unreadable === 0 && unchecked(x.items).length === 0;
 
 function Body({ d }: { d: WebmasterDetails }) {
   const parts = [d.problems, d.pages, d.links, d.history];
@@ -67,38 +82,43 @@ function Body({ d }: { d: WebmasterDetails }) {
   return (
     <>
       <div className="stack">
-        <h4>Проблемы сайта{counted(d.problems, (x) => x.items.filter((p) => p.state === "PRESENT").length)}</h4>
+        <h4>Проблемы сайта{counted(d.problems, (x) => present(x.items).length || (complete(x) ? 0 : null))}</h4>
         <Part kind={d.problems}>
-          {({ items, unreadable }) => (
+          {(x) => (
             <>
-              {items.length === 0 && unreadable === 0 && <p className="small">Яндекс не нашел проблем.</p>}
-              {unreadable > 0 && <p className="small">Не разобрали записей Яндекса: {unreadable}. Проверьте их в Вебмастере.</p>}
-              <Rows rows={items} keyOf={(p) => p.code}>
+              {complete(x) && x.items.length === 0 && <p className="small">Яндекс не нашел проблем.</p>}
+              {x.checked === 0 && x.items.length === 0 && x.unreadable === 0 && <p className="small">Яндекс еще ничего не проверил.</p>}
+              <Skipped n={x.unreadable} />
+              <Rows rows={present(x.items)} keyOf={(p) => p.code}>
                 {(p) => (
                   <div>
                     <p className="row">
                       <b>{p.title}</b>
                       <Badge tone={SEVERITY[p.severity ?? ""]?.tone}>{SEVERITY[p.severity ?? ""]?.label ?? "Важность не названа"}</Badge>
-                      {p.state !== "PRESENT" && <Badge plain>Яндекс еще не проверил</Badge>}
                     </p>
                     <p className="small muted">{p.text}</p>
                   </div>
                 )}
               </Rows>
+              {unchecked(x.items).length > 0 && (
+                // без описаний: они звучат как установленный факт, а Яндекс этого еще не знает
+                <p className="small muted" style={WRAP}>Яндекс еще не проверил, есть ли это на сайте: {unchecked(x.items).map((p) => p.title).join("; ")}.</p>
+              )}
             </>
           )}
         </Part>
       </div>
       <details>
-        <summary>Страницы вне поиска{counted(d.pages, (x) => excluded(x.rows).length)}</summary>
+        <summary>Страницы вне поиска, в примерах Яндекса{counted(d.pages, (x) => excluded(x.rows).length || (x.unreadable ? null : 0))}</summary>
         <div className="stack">
         <Part kind={d.pages}>
-          {({ rows }) => {
+          {({ rows, unreadable }) => {
             const out = excluded(rows);
             return (
               <>
                 <p className="small muted">Это примеры от Яндекса, не полный список: если страницы тут нет, это не значит, что она в поиске.</p>
-                {out.length === 0 ? <p className="small">Среди примеров нет исключенных страниц.</p> : (
+                <Skipped n={unreadable} />
+                {out.length === 0 ? (!unreadable && <p className="small">Среди примеров нет исключенных страниц.</p>) : (
                   <Rows rows={out} keyOf={(p) => p.url}>
                     {(p) => (
                       <div>
@@ -106,7 +126,7 @@ function Body({ d }: { d: WebmasterDetails }) {
                         <p className="small">
                           {p.reason?.title ?? "Причину Яндекс не назвал"}
                           {p.bad_http_status ? ` (ответ ${p.bad_http_status})` : ""}
-                          <span className="muted">, {fmtDate(p.event_date)}</span>
+                          <span className="muted">, {day(p.event_date)}</span>
                           {p.reason?.may_be_intentional && <> <Badge plain>Может быть так задумано</Badge></>}
                         </p>
                         {p.reason && <p className="small muted">{p.reason.text}</p>}
@@ -126,19 +146,25 @@ function Body({ d }: { d: WebmasterDetails }) {
         <div className="stack">
         <h4>Сколько ссылок</h4>
         <Part kind={d.history}>
-          {() => <p className="small">{last ? `По Яндексу на ${fmtDate(last.date)}: ${last.value}.` : "Нет данных: Яндекс не прислал числа по дням."}</p>}
+          {({ unreadable }) => (
+            <>
+              <Skipped n={unreadable} />
+              {last ? <p className="small">По Яндексу на {day(last.date)}: {last.value}.</p> : !unreadable && <p className="small">Нет данных: Яндекс не прислал числа по дням.</p>}
+            </>
+          )}
         </Part>
         <h4>Откуда ссылаются</h4>
         <Part kind={d.links}>
-          {({ rows, top, total_domains }) => (rows.length === 0 ? <p className="small">Яндекс не прислал примеров ссылок.</p> : (
+          {({ rows, top, total_domains, unreadable }) => (rows.length === 0 ? (unreadable ? <Skipped n={unreadable} /> : <p className="small">Яндекс не прислал примеров ссылок.</p>) : (
             <>
-              <p className="small" style={WRAP}>Домены в примерах ({total_domains}), наш подсчет: {top.map((t) => `${t.domain} (${t.links})`).join(", ") || "нет данных"}.</p>
+              <Skipped n={unreadable} />
+              <p className="small" style={WRAP}>Домены в примерах ({total_domains}), наш подсчет: {top.map((t) => `${decodeHost(t.domain)} (${t.links})`).join(", ") || "нет данных"}.</p>
               <Rows rows={rows} keyOf={(l, i) => `${l.source_url}-${l.destination_url}-${i}`}>
                 {(l) => (
                   <div className="small">
                     {/* чужой адрес только текстом: его не открываем случайным нажатием */}
                     <p>{l.source_url ?? "Адрес источника не сохранен"}</p>
-                    <p className="muted">на {l.destination_url}, найдена {fmtDate(l.discovery_date)}</p>
+                    <p className="muted">на {l.destination_url}, найдена {day(l.discovery_date)}</p>
                   </div>
                 )}
               </Rows>

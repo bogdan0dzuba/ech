@@ -1139,6 +1139,15 @@ def evaluate_pr(api: Api, number: int, default_branch: str, reporter: Reporter) 
         raise
 
 
+def may_have_migration(api: Api, number: int) -> bool:
+    """Есть ли у PR миграция. Файлы не прочитаны: считаем, что есть, пересчет безопаснее пропуска."""
+    try:
+        files = api.pages("/repos/%s/pulls/%d/files" % (api.repo, number))
+    except ApiError:
+        return True
+    return any((p or "").startswith("app/migrations/") for f in files for p in (f.get("filename"), f.get("previous_filename")))
+
+
 def target_prs(api: Api, event_name: str, event: dict, default_branch: str, manual: str) -> list[int]:
     if event_name == "issue_comment":
         issue = event.get("issue") or {}
@@ -1157,11 +1166,12 @@ def target_prs(api: Api, event_name: str, event: dict, default_branch: str, manu
         return [p["number"] for p in api.pages("/repos/%s/pulls" % api.repo, {"state": "open", "base": default_branch})]
     if event_name == "push":
         # В main влита миграция (фильтр путей в review-gate.yml): у открытых PR с миграцией «Приемка» должна снова ждать
-        # (stale_migrations), иначе автослияние сольет вторую голову alembic (#801, С1). Пересчитываются все открытые PR
-        # в main: расчет PR без миграции дает тот же результат.
+        # (stale_migrations), иначе автослияние сольет вторую голову alembic (#801, С1). PR без миграции не трогаем: итог
+        # тот же, а pending на время расчета снимал автослияние у PR, который GitHub в эту секунду сливал (PR 1989).
         if event.get("ref") != "refs/heads/" + default_branch:
             return []
-        return [p["number"] for p in api.pages("/repos/%s/pulls" % api.repo, {"state": "open", "base": default_branch})]
+        opened = api.pages("/repos/%s/pulls" % api.repo, {"state": "open", "base": default_branch})
+        return [p["number"] for p in opened if may_have_migration(api, p["number"])]
     return []
 
 

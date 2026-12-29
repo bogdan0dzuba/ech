@@ -1851,7 +1851,11 @@ class RunTest(unittest.TestCase):
             {"number": 8, "state": "open", "head": {"sha": OLD}, "base": {"ref": "main"}},   # другой head
             {"number": 9, "state": "closed", "head": {"sha": HEAD}, "base": {"ref": "main"}},
             {"number": 10, "state": "open", "head": {"sha": HEAD}, "base": {"ref": "dev"}},
-        ], "/repos/o/r/pulls": [{"number": 3}, {"number": 4}]})
+        ], "/repos/o/r/pulls": [{"number": 3}, {"number": 4}, {"number": 5}, {"number": 6}],
+            "/repos/o/r/pulls/3/files": [{"filename": "app/migrations/versions/0190_x.py"}],
+            "/repos/o/r/pulls/4/files": [{"filename": "docs/A.md"}],
+            "/repos/o/r/pulls/5/files": [{"filename": "docs/a.py", "previous_filename": "app/migrations/versions/0189_x.py"}],
+            "/repos/o/r/pulls/6/files": g.ApiError("502")})
         t = g.target_prs
         self.assertEqual(t(api, "issue_comment", {"issue": {"number": 5, "pull_request": {}}}, "main", ""), [5])
         self.assertEqual(t(api, "issue_comment", {"issue": {"number": 5}}, "main", ""), [])
@@ -1860,8 +1864,9 @@ class RunTest(unittest.TestCase):
         self.assertEqual(t(api, "workflow_run", {"workflow_run": {"head_sha": HEAD, "event": "push"}}, "main", ""), [])
         self.assertEqual(t(api, "workflow_run", {"workflow_run": {"head_sha": "x; rm -rf", "event": "pull_request"}}, "main", ""), [])
         self.assertEqual(t(api, "workflow_dispatch", {}, "main", "12"), [12])
-        self.assertEqual(t(api, "workflow_dispatch", {}, "main", ""), [3, 4])
-        self.assertEqual(t(api, "push", {"ref": "refs/heads/main"}, "main", ""), [3, 4])
+        self.assertEqual(t(api, "workflow_dispatch", {}, "main", ""), [3, 4, 5, 6])
+        # миграция в main: PR без миграции (4) не пересчитывается, непрочитанный (6) пересчитывается
+        self.assertEqual(t(api, "push", {"ref": "refs/heads/main"}, "main", ""), [3, 5, 6])
         self.assertEqual(t(api, "push", {"ref": "refs/heads/dev"}, "main", ""), [])
         self.assertEqual(t(api, "push", {}, "main", ""), [])
 

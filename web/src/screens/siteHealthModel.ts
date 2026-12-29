@@ -22,6 +22,40 @@ export const hiddenNumbers = (s: Pick<HealthSource, "reason">): boolean => s.rea
 /** Подпись состояния источника. */
 export const statusLabel = (s: Pick<HealthSource, "status" | "reason">): string => (hiddenNumbers(s) ? "Скрыто" : HEALTH_STATUS[s.status].label);
 
+// За подключение отвечает менеджер. Сохраняем причину без задания клиенту.
+const managedReasons = new Map([
+  ["verification_needed", "Права на сайт в Вебмастере не подтверждены."],
+  ["google_not_connected", "Google не подключен. Подключение по желанию."],
+  ["google_scope_not_granted", "Нет доступа к данным этого сервиса Google."],
+  ["verification_failed", "Яндекс не смог подтвердить права на сайт."],
+  ["scopes_missing", "При подключении выданы не все права."],
+  ["refresh_rejected", "Доступ к Яндексу отозван или истек."],
+  ["no_refresh_token", "Доступ к Яндексу перестал работать."],
+  ["token_expiring", "Доступ к Яндексу скоро истечет, и продлить его не удалось."],
+  ["api_rejected", "Метрика или Вебмастер не принимают доступ."],
+  ["google_scopes_missing", "При подключении Google выданы не все права."],
+  ["google_refresh_rejected", "Доступ к Google отозван или истек."],
+  ["google_no_refresh_token", "Доступ к Google перестал работать."],
+  ["google_api_rejected", "Search Console или Google Analytics не принимают доступ."],
+  ["google_unknown", "Подключение Google требует действия."],
+  ["yandex_revoked", "Доступ к Яндексу отозван."],
+  ["ga4_not_selected", "Google Analytics 4 не подключен. Он необязателен."],
+]);
+
+const managedGoogleReasons = new Map([
+  ["scope_missing", "Google не дал доступ к этому сервису при последнем сборе."],
+  ["forbidden", "Google не дал доступ к выбранному сайту или ресурсу."],
+  ["token_rejected", "Google отклонил доступ при последнем сборе."],
+]);
+
+export function managedReasonText(s: HealthSource): string | null {
+  if (!s.reason || s.status === "ok") return null;
+  if (isGoogleSource(s.key)) return managedGoogleReasons.get(s.reason) ?? managedReasons.get(s.reason) ?? null;
+  if (s.reason === "token_rejected") return "Яндекс не принял доступ при сборе.";
+  if (s.reason === "not_found") return "Выбранного сайта или счетчика нет в аккаунте Яндекса.";
+  return managedReasons.get(s.reason) ?? null;
+}
+
 /**
  * Тексты общих кодов сбоя сбора (ERROR_CODES сервера) для источников Google. Коды общие для всех источников, поэтому
  * текст берется по источнику (reasonText): сбой Яндекса не называет Google, сбой Google не называет Яндекс.

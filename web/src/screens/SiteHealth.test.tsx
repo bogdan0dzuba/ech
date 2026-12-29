@@ -6,7 +6,7 @@ import { normalizeSiteHealth } from "../api/client";
 import { ApiRequestError, type Api, type HealthSource, type SiteHealth } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import SiteHealthScreen from "./SiteHealth";
-import { HEALTH_STATUS, itemValue, needsConnectLink, reasonText, setupReason } from "./siteHealthModel";
+import { HEALTH_STATUS, itemValue, managedReasonText, needsConnectLink, reasonText, setupReason } from "./siteHealthModel";
 
 const src = (over: Partial<HealthSource> = {}): HealthSource => ({
   key: "search",
@@ -39,6 +39,41 @@ function show(data: SiteHealth | Error) {
 }
 
 describe("Здоровье сайта", () => {
+  it.each([
+    ["verification_needed", "Права на сайт в Вебмастере не подтверждены."],
+    ["google_not_connected", "Google не подключен. Подключение по желанию."],
+    ["google_scope_not_granted", "Нет доступа к данным этого сервиса Google."],
+    ["google_refresh_rejected", "Доступ к Google отозван или истек."],
+    ["group", "Google не подключен"],
+  ])("клиент на сопровождении видит причину и помощь менеджера без задания подключить сервис: %s", async (reason, text) => {
+    const off = gsc({ status: "no_data", reason: "google_not_connected", items: [], observed_at: null, period: null });
+    const sources = reason === "group" ? [off, { ...off, key: "google_traffic", title: "Визиты" }]
+      : [reason === "verification_needed" ? src({ key: "webmaster", reason, status: "action_required", items: [] }) : gsc({ ...off, reason, status: reason === "google_refresh_rejected" ? "action_required" : "no_data" })];
+    const me = { user: { id: "u" }, client: { id: "c" }, platform_role: "client", membership_role: "member", decides: true, connections: [], site: { url: "https://example.ru", engine: "other" } };
+    const api = { me: vi.fn().mockResolvedValue(me), getSiteHealth: vi.fn().mockResolvedValue(health(sources)) };
+    const Ready = () => (useSession().state.status === "ready" ? <SiteHealthScreen /> : null);
+    const open = () => render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);
+    open();
+    expect(await screen.findByText(/ваш менеджер Echo AI/)).toBeTruthy();
+    expect(document.body.textContent).toContain(text);
+    expect(document.body.textContent).not.toMatch(/«Подключения|Подтвердите их|вы не выдали|Подключите Google/);
+    expect(document.querySelector('a[href^="/connect"]')).toBeNull();
+
+    cleanup();
+    api.me.mockResolvedValue({ ...me, membership_role: "owner" });
+    open();
+    expect((await screen.findByText(reason === "group" ? "Подключить" : "Открыть «Подключения»")).getAttribute("href")).toBe("/connect");
+    expect(screen.queryByText(/ваш менеджер Echo AI/)).toBeNull();
+  });
+
+  it("отказ в доступе у клиента на сопровождении не путает Google и Яндекс", () => {
+    const failure = { status: "error" as const, reason: "token_rejected" };
+    expect(managedReasonText(gsc(failure))).toBe("Google отклонил доступ при последнем сборе.");
+    expect(managedReasonText(src(failure))).toBe("Яндекс не принял доступ при сборе.");
+    expect(managedReasonText(gsc({ ...failure, reason: "support_hidden" }))).toBeNull();
+    expect(managedReasonText(src({ ...failure, status: "ok" }))).toBeNull();
+  });
+
   it("у источника есть происхождение, дата и период; ноль показывается нулем, а нет данных словами", async () => {
     show(health([src()]));
     const card = await screen.findByRole("article", { name: "Показы и клики в Яндексе" });

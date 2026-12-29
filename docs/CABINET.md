@@ -2985,7 +2985,7 @@ GA4: текущий день;
   Что делает: Читает ленту полных статей на сайте клиента и говорит, готова ли она к заявке в Дзене (решение __PR__, `dzen_feed.py`).
   Адрес: `/dzen.xml` на домене готового блога на поддомене (`managed: true`, ленту кладем мы), иначе на домене сайта.
   Ответ `{feed, managed, state, items, recent, bad, ready, need}`: `items` статей в ленте, `recent` новых за 30 дней, `bad` статей без картинки, без текста или со ссылкой на другой домен, `need` условия Дзена.
-  `state`: `ok`, `not_found`, `broken` (не лента), `no_data` (сайт не ответил), `no_site`, `cyrillic` (кириллический домен Дзен не берет).
+  `state`: `ok`, `not_found`, `broken` (не лента), `no_data` (прочитать не вышло), `blog_wait` (блог на поддомене еще не подключен, на сайт не ходим), `no_site`, `cyrillic` (кириллический домен Дзен не берет).
   Число подписчиков канала сервер не знает, в `ready` оно не входит. Ничего не сохраняет; `busy` (503, `Retry-After: 10`)
   PR: __PR__
 - **GET, DELETE /api/connections/threads, POST /api/connections/threads/start, POST /api/connections/threads/check, PUT /api/connections/threads/autopost, GET /auth/threads/callback**

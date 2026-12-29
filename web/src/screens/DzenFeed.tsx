@@ -29,6 +29,7 @@ export function DzenFeed({ onReady }: { onReady: (ready: boolean) => void }) {
   tell.current = onReady;
   const load = useCallback(async () => {
     setState("loading");
+    tell.current(false); // прежняя готовность к новой проверке не относится
     try {
       const r = await api.getDzenFeed();
       if (!alive.current) return;
@@ -42,7 +43,7 @@ export function DzenFeed({ onReady }: { onReady: (ready: boolean) => void }) {
   useEffect(() => {
     alive.current = true;
     void load();
-    return () => { alive.current = false; };
+    return () => { alive.current = false; tell.current(false); };
   }, [load]);
 
   const again = <div className="row"><button className="btn" type="button" disabled={state === "loading"} onClick={() => void load()}>Проверить еще раз</button></div>;
@@ -54,7 +55,7 @@ export function DzenFeed({ onReady }: { onReady: (ready: boolean) => void }) {
       {state === "done" && feed && <>
         <p className="small muted">Дзен может сам забирать статьи целиком: с картинкой и ссылкой на сайт. Для этого на сайте нужна лента, а Дзен должен ее принять.</p>
         <Found feed={feed} />
-        {feed.state !== "no_site" && feed.state !== "cyrillic" && !feed.ready && again}
+        {feed.state !== "no_site" && feed.state !== "blog_wait" && feed.state !== "cyrillic" && !feed.ready && again}
       </>}
     </div>
   );
@@ -64,7 +65,8 @@ function Found({ feed }: { feed: Feed }) {
   const { need } = feed;
   if (feed.state === "no_site" || !feed.feed) return <Banner kind="info">Сначала укажите сайт: Дзен берет ленту только с него.</Banner>;
   if (feed.state === "cyrillic") return <Banner kind="info">Дзен не берет ленту с сайта на кириллическом адресе. Остается перенос из Telegram.</Banner>;
-  if (feed.state === "no_data") return <Banner kind="warn">Сайт не ответил, поэтому готова ли лента, неизвестно. Заявку пока не подавайте.</Banner>;
+  if (feed.state === "blog_wait") return <Banner kind="info">Лента появится в вашем блоге сама. Сначала закончите подключение блога.</Banner>;
+  if (feed.state === "no_data") return <Banner kind="warn">Прочитать ленту на сайте не вышло, поэтому готова ли лента, неизвестно. Заявку пока не подавайте.</Banner>;
   if (feed.state !== "ok") {
     const text = feed.state === "broken" ? "Лента на сайте есть, но прочитать ее не удалось." : "Ленты на сайте пока нет.";
     return feed.managed
@@ -84,7 +86,7 @@ function Found({ feed }: { feed: Feed }) {
       <Banner kind="info">Лента готова. Перед заявкой проверьте, что у канала есть {need.subscribers} подписчиков: после отказа новую заявку Дзен примет только через 6 месяцев.</Banner>
       <ol className="tg-steps">
         <li>В Студии Дзена откройте «Свой сайт», добавьте {new URL(feed.feed).hostname} и выберите подтверждение метатегом.</li>
-        <li>{feed.managed ? "Пришлите строку метатега нам: поставим ее в блог." : "Отправьте строку метатега тому, кто ведет сайт: ее ставят на главную страницу."}</li>
+        <li>{feed.managed ? "Пришлите строку метатега нам и дождитесь ответа: поля для нее в кабинете пока нет." : "Отправьте строку метатега тому, кто ведет сайт: ее ставят на главную страницу."}</li>
         <li>Подтвердите сайт, нажмите «Настроить трансляцию материалов сайта в Дзен» и вставьте адрес ленты.</li>
         <li>Когда Дзен примет ленту, отключите перенос из Telegram: у бота Дзена команда <code>/changemode</code>, ручной режим. Иначе выйдут и статья, и пост о ней. Потом уберите здесь адрес канала: развернутые посты для Дзена больше не нужны.</li>
       </ol>

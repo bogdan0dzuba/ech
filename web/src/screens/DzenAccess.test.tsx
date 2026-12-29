@@ -117,6 +117,7 @@ it.each<[string, Partial<DzenFeed>, RegExp]>([
   ["сайт не ответил", { state: "no_data", ready: false }, /неизвестно/],
   ["ленты в блоге еще нет", { state: "not_found", ready: false }, /кладет ее в блог сам/],
   ["кириллический адрес", { state: "cyrillic", ready: false }, /кириллическом адресе/],
+  ["блог не подключен", { state: "blog_wait", ready: false }, /закончите подключение блога/],
   ["сайта нет", { state: "no_site", feed: null, ready: false }, /Сначала укажите сайт/],
 ])("%s: заявку не предлагаем, перенос из Telegram открыт", async (_, over, text) => {
   const { container } = render(withFeed(over));
@@ -137,6 +138,15 @@ it("канал не назван: сайт не проверяем", async () =>
   render(view);
   await screen.findByLabelText("Адрес канала в Дзене");
   expect(api!.getDzenFeed).not.toHaveBeenCalled();
+});
+
+it("адрес канала убрали: перенос из Telegram снова открыт", async () => {
+  const { container } = render(withFeed({}));
+  api!.removeDzenAccess = vi.fn().mockResolvedValue({ url: null, telegram: "kuhni" });
+  await screen.findByText(APPLY);
+  await userEvent.click(screen.getByRole("button", { name: "Убрать адрес" }));
+  await waitFor(() => expect(container.querySelector("[data-dzen-telegram]")!.hasAttribute("open")).toBe(true));
+  expect(screen.queryByText(APPLY)).toBeNull();
 });
 
 it("проверка не удалась: можно повторить", async () => {

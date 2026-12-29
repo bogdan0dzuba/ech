@@ -476,6 +476,12 @@ test('Дзен: у закрытого от поиска блога и без р�
   }
 });
 
+test('Дзен: заголовок со знаком, которого нет в шрифте обложки: статья в ленте с картинкой без заголовка', async () => {
+  const { site } = await runDzen(cfgA, [md({ ...articles[0], title: 'Кухня 10 м²' })]);
+  assert.match(read(site, 'dzen.xml'), new RegExp(`<enclosure url="https://blog\\.kuhni-test\\.ru/${articles[0].slug}/scene\\.png"`));
+  assert.ok(existsSync(join(site, articles[0].slug, 'scene.png')) && !existsSync(join(site, articles[0].slug, 'cover.png')));
+});
+
 test('Дзен: повторная сборка ничего не меняет, в том числе картинки', async () => {
   const items = articles.map(md);
   const { site, out } = await runDzen(cfgA, items);

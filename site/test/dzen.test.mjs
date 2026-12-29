@@ -27,7 +27,7 @@ test('лента: адрес, постоянный guid, дата по Моск�
 });
 
 test('лента: статья без картинки ждет, предел числа статей, конец CDATA и управляющие знаки в тексте', () => {
-  assert.ok(!dzenFeed([post({ image: undefined })]).includes('<item>'));
+  assert.ok(!dzenFeed([post({ image: undefined, scene: undefined })]).includes('<item>'));
   assert.equal(dzenFeed(Array.from({ length: DZEN_ITEMS + 5 }, (_, i) => post({ slug: `s-${i}` }))).split('<item>').length - 1, DZEN_ITEMS);
   const xml = dzenFeed([post({ body: 'a ]]> b \u0007c' })]);
   assert.ok(!xml.includes('\u0007'));
@@ -135,6 +135,27 @@ test('лента клиента: призыв к клиенту уходит, р
     'Напишите [в реестр](https://kuhni-test.ru.example.com/).']) {
     assert.notEqual(dzenHtml(text, CLIENT).trim(), '', text);
   }
+});
+
+test('лента: заголовок не нарисовать на обложке, статья идет с картинкой без заголовка', () => {
+  const xml = dzenFeed([post({ title: 'Кухня 10 м²', image: undefined })]);
+  assert.match(xml, /<enclosure url="https:\/\/echo-ai\.tech\/blog\/primer\/scene\.png" type="image\/png"\/>/);
+});
+
+test('лента клиента: знаки имени и описания не ломают разметку, картинки и ссылки на его домене в списках и таблицах', () => {
+  const me = clientDzen({ name: 'Дом & <Сад>', host: 'blog.sad-test.ru', siteUrl: 'https://sad-test.ru', description: 'О <b> & саде' });
+  const xml = dzenFeed([post({ body: '- [пункт](/a/)\n\n| а | б |\n|---|---|\n| в | [г](/b/) |\n\n![подпись](/c.png)' })], me);
+  assert.match(xml, /<title>Блог Дом &amp; &lt;Сад&gt;<\/title>/);
+  assert.match(xml, /<description>О &lt;b&gt; &amp; саде<\/description>/);
+  for (const path of ['a/', 'b/', 'c.png']) assert.ok(xml.includes(`"https://blog.sad-test.ru/${path}"`), path);
+  assert.match(xml, /блог Дом &amp; &lt;Сад&gt;<\/a>/);
+});
+
+test('лента клиента: призыв узнается по имени со знаком &, с «ё», уточнением через запятую и в падеже, похожие слова не мешают', () => {
+  const kept = (name, text) => dzenHtml(text, clientDzen({ name, host: 'blog.t-test.ru', siteUrl: 'https://t-test.ru', description: '' })).trim() !== '';
+  for (const [name, text] of [['H&M', 'Закажите замер у H&M.'], ['Тёплый Дом', 'Закажите замер в Тёплом Доме.'], ['Тёплый Дом', 'Закажите замер в Теплом доме.'],
+    ['Кухни Ромашка, студия', 'Закажите замер в Кухнях Ромашке.'], ['Северная верфь', 'Обратитесь в «Северную верфь».']]) assert.ok(!kept(name, text), text);
+  for (const [name, text] of [['Мария', 'Закажите до 5 марта.'], ['Линия', 'Закажите линзы.'], ['Окна', 'Начните с [замера](https://t-test.ru/blog).']]) assert.ok(kept(name, text), text);
 });
 
 test('лента клиента: имя из одной-двух букв, со знаками и на латинице, домен на кириллице', () => {

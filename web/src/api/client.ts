@@ -2233,7 +2233,7 @@ export function normalizeDzen(raw: unknown): DzenAccess {
   return { url: typeof r.url === "string" && r.url.startsWith("https://dzen.ru/") ? r.url : null, telegram: strOrNull(r.telegram) };
 }
 
-const FEED_STATES: DzenFeed["state"][] = ["ok", "not_found", "broken", "no_data", "no_site", "cyrillic"];
+const FEED_STATES: DzenFeed["state"][] = ["ok", "blog_wait", "not_found", "broken", "no_data", "no_site", "cyrillic"];
 /** Лента для Дзена. Незнакомое состояние это «нет данных»: на нем заявку не предлагаем. Адрес уходит в href. */
 export function normalizeDzenFeed(raw: unknown): DzenFeed {
   const r = asObj(raw), need = asObj(r.need);

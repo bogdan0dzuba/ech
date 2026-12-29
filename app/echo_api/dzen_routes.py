@@ -73,9 +73,11 @@ def get_reader():
 @router.get("/feed")
 def get_feed(cur: Current = Depends(current), db: Session = Depends(get_db), reader=Depends(get_reader)):
     """Лента полных статей: где лежит и выполнены ли условия Дзена. Читает сайт клиента, поэтому отдельно от адреса."""
-    url, managed = dzen_feed.place(db, cur.client.id)
+    url, managed, wait = dzen_feed.place(db, cur.client.id)
     out = {"feed": url, "managed": managed, "need": {"items": dzen_feed.NEED_ITEMS, "recent": dzen_feed.NEED_RECENT,
                                                      "subscribers": dzen_feed.NEED_SUBSCRIBERS}}
+    if wait:
+        return reply({**out, "state": dzen_feed.BLOG_WAIT, **dzen_feed.NOTHING, "ready": False})
     if not _slots.acquire(blocking=False):
         return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "10"})
     try:

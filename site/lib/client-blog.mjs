@@ -320,7 +320,7 @@ export function renderClientBlog(cfg, all, { today, cssBase, covers = new Map() 
   files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
   // Файл ключа IndexNow только у индексируемого блога: закрытому от индексации блогу поисковики не нужны.
   if (cfg.indexnowKey && cfg.indexable) files.set(`${cfg.indexnowKey}.txt`, cfg.indexnowKey);
-  const inFeed = feedPosts(cfg, all).filter((p) => p.image);
+  const inFeed = feedPosts(cfg, all).filter((p) => p.image || p.scene);
   const dzen = inFeed.length ? dzenFile(inFeed, dzenFeed, clientDzen(cfg)) : '';
   if (dzen) {
     for (const [path, png] of covers) files.set(path, png);

@@ -4244,8 +4244,8 @@ export interface DzenFeed {
   feed: string | null;
   /** Ленту кладет Echo AI (блог на поддомене). Нет: ее ставит тот, кто ведет сайт. */
   managed: boolean;
-  /** no_data: сайт не ответил. cyrillic: Дзен не берет ленту с кириллического домена. */
-  state: "ok" | "not_found" | "broken" | "no_data" | "no_site" | "cyrillic";
+  /** no_data: прочитать не вышло. cyrillic: Дзен не берет ленту с кириллического домена. blog_wait: блог еще не подключен. */
+  state: "ok" | "blog_wait" | "not_found" | "broken" | "no_data" | "no_site" | "cyrillic";
   items: number;
   recent: number;
   bad: number;

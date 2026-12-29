@@ -1,6 +1,6 @@
-"""Лента полных статей для Дзена на сайте клиента (Issue #1928, docs/research/dzen-rss.md): где она и готова ли к заявке.
+"""Лента полных статей для Дзена на сайте клиента (Issue #1928, docs/research/dzen-rss.md): где и готова ли.
 
-Дзен берет ленту только с домена подтвержденного сайта: у блога на поддомене ее кладет наш генератор (site/lib/dzen.mjs),
+Дзен берет ленту только с домена подтвержденного сайта: у блога на поддомене ее кладет генератор (site/lib/dzen.mjs),
 у остальных сайтов она лежит по адресу /dzen.xml сайта, если ее туда поставили. Читаем саму ленту, а не свои счетчики:
 к заявке важно то, что увидит Дзен. После отказа новая заявка возможна через полгода, поэтому «нет данных» готовностью
 не считаем. Число подписчиков канала отсюда не видно. В Дзен не обращаемся, в базу ничего не пишем.
@@ -13,24 +13,28 @@ from xml.etree import ElementTree
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import publish_connection, site_probe
+from echo_api import blog, publish_connection, site_probe
 from echo_api.models import Site, now
 
 FILE = "/dzen.xml"
 NEED_ITEMS, NEED_RECENT, NEED_SUBSCRIBERS = 10, 3, 10  # условия Дзена: docs/research/dzen-rss.md
 MONTH = timedelta(days=30)
 LIMIT = 8 * 1024 * 1024
-OK, NOT_FOUND, BROKEN, NO_DATA, NO_SITE, CYRILLIC = "ok", "not_found", "broken", "no_data", "no_site", "cyrillic"
+OK, NOT_FOUND, BROKEN, NO_DATA, NO_SITE = "ok", "not_found", "broken", "no_data", "no_site"
+CYRILLIC, BLOG_WAIT = "cyrillic", "blog_wait"
+NOTHING = {"items": 0, "recent": 0, "bad": 0}
 
 
-def place(db: Session, client_id) -> tuple[str | None, bool]:
-    """(адрес ленты, кладем ли ее мы сами). Блог на поддомене важнее сайта: статьи выходят на нем."""
-    status = publish_connection.status(db, client_id)
-    if status["kind"] == "blog" and status["state"] == "connected" and status["blog_host"]:
-        return "https://%s%s" % (status["blog_host"], FILE), True
+def place(db: Session, client_id) -> tuple[str | None, bool, bool]:
+    """(адрес ленты, кладем ли ее мы сами, ждет ли она подключения блога). Блог на поддомене важнее сайта: статьи
+    выходят на нем. Пока он не подключен, на его адрес не ходим и настраивать ленту на основном сайте не просим."""
+    status, row = publish_connection.status(db, client_id), blog.get(db, client_id)
+    if status["kind"] == "blog" and row is not None and row.enabled:
+        return "https://%s%s" % (row.host, FILE), True, status["state"] != "connected"
     site = db.scalar(select(Site.url).where(Site.client_id == client_id))
     parts = urlsplit(site or "")
-    return ("https://%s%s" % (parts.hostname, FILE) if parts.scheme == "https" and parts.hostname else None), False
+    own = "https://%s%s" % (parts.hostname, FILE) if parts.scheme == "https" and parts.hostname else None
+    return own, False, False
 
 
 def _bare(url: str | None) -> str:
@@ -49,8 +53,8 @@ def _recent(raw: str | None, at: datetime) -> bool:
 
 
 def read(text: str, host: str, at: datetime) -> dict:
-    """Что в ленте. bad: статьи со ссылкой на другой домен, без текста или без картинки: из-за них Дзен может отказать."""
-    empty = {"state": BROKEN, "items": 0, "recent": 0, "bad": 0}
+    """Что в ленте. bad: статьи со ссылкой на другой домен, без текста или картинки: за них Дзен может отказать."""
+    empty = {"state": BROKEN, **NOTHING}
     if "<!DOCTYPE" in text or "<!ENTITY" in text:  # в ленте им делать нечего, а раскрытие сущностей займет память
         return empty
     try:
@@ -59,31 +63,32 @@ def read(text: str, host: str, at: datetime) -> dict:
         return empty
     if root.tag != "rss":
         return empty
-    items = list({(i.findtext("link") or "").strip(): i for i in root.findall("./channel/item")}.values())  # без повторов
+    # одна статья дважды это одна статья
+    items = list({(i.findtext("link") or "").strip(): i for i in root.findall("./channel/item")}.values())
     bad = sum(1 for i in items if _bare(i.findtext("link")) != host.removeprefix("www.") or i.find("enclosure") is None
               or not (i.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or "").strip())
-    return {"state": OK, "items": len(items), "bad": bad, "recent": sum(1 for i in items if _recent(i.findtext("pubDate"), at))}
+    recent = sum(1 for i in items if _recent(i.findtext("pubDate"), at))
+    return {"state": OK, "items": len(items), "recent": recent, "bad": bad}
 
 
 def check(url: str | None, fetcher=None) -> dict:
     """Прочитать ленту по сети. fetcher нужен тестам."""
-    none = {"items": 0, "recent": 0, "bad": 0}
     host = urlsplit(url or "").hostname or ""
     if not host:
-        return {"state": NO_SITE, **none}
+        return {"state": NO_SITE, **NOTHING}
     if not host.isascii() or "xn--" in host:  # условие Дзена: ленту с кириллического домена он не берет
-        return {"state": CYRILLIC, **none}
+        return {"state": CYRILLIC, **NOTHING}
     try:
         r = (fetcher or site_probe.Fetcher(allowed_hosts=site_probe.site_hosts(host))).get(url, LIMIT)
     except site_probe.ProbeError:
-        return {"state": NO_DATA, **none}
+        return {"state": NO_DATA, **NOTHING}
     if r.status in (404, 410):
-        return {"state": NOT_FOUND, **none}
+        return {"state": NOT_FOUND, **NOTHING}
     if r.status != 200 or r.truncated:
-        return {"state": NO_DATA, **none}
+        return {"state": NO_DATA, **NOTHING}
     found = read(r.text, host, now())
     # сайт без ленты часто отвечает на любой адрес своей страницей: это «ленты нет», а не испорченная лента
-    return {"state": NOT_FOUND, **none} if found["state"] == BROKEN and "<html" in r.text[:5000].lower() else found
+    return {"state": NOT_FOUND, **NOTHING} if found["state"] == BROKEN and "<html" in r.text[:5000].lower() else found
 
 
 def ready(found: dict) -> bool:

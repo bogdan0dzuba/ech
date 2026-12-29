@@ -26,7 +26,7 @@ const ECHO = {
 };
 const CALL = /(?<![а-я])(?:закажите|заказывайте|запишитесь|зарегистрируйтесь|оставьте|отправьте|получите|обратитесь|обращайтесь|напишите|пишите|позвоните|звоните|свяжитесь|попробуйте|подключите|подключитесь|начните|воспользуйтесь|приходите|сообщите|уточните)(?![а-я])|скидк|промокод|распродаж/i;
 const TO_US = /(?<![а-я«])(?:напишите|пишите|позвоните|звоните|обратитесь|обращайтесь|приходите)\s+(?:к\s+)?нам(?![а-я])|(?<![а-я«])свяжитесь\s+с\s+нами|(?<![а-я«])(?:по)?звоните(?:\s+по\s+(?:номеру|телефону))?[\s:,]*\+?[78][\s(-]*\d{3}/i;
-const isPitch = (h, me) => Boolean(me.form?.test(h)) || TO_US.test(h) || (CALL.test(h) && (Boolean(me.ours?.test(plain(h))) || me.door.test(h)));
+const isPitch = (h, me) => Boolean(me.form?.test(h)) || TO_US.test(h) || (CALL.test(h) && (Boolean(me.ours?.test(plain(h).replace(/ё/g, 'е'))) || me.door.test(h)));
 const balanced = (h) => ['a', 'b', 'i', 's'].every((t) => h.split(`<${t}>`).length + h.split(`<${t} `).length - 1 === h.split(`</${t}>`).length);
 export function withoutPitch(h, me = ECHO) {
   const said = h.split(/(?<=[.!?])\s+(?=(?:<[^>]+>)?[«А-ЯA-Z])/);
@@ -131,7 +131,7 @@ const pubDate = (iso) => `${new Date(`${iso}T00:00:00Z`).toUTCString().slice(0, 
 
 function item(p, me) {
   const url = me.page(p.slug);
-  const cover = me.abs(p.image.path.split('?')[0]); // с заголовком, для карточки в ленте; в тексте та же картинка без него
+  const cover = me.abs(p.image ? p.image.path.split('?')[0] : p.scene); // с заголовком, для карточки в ленте; в тексте та же картинка без него
   const body = `<figure><img src="${p.scene ? me.abs(p.scene) : cover}"></figure>\n${dzenHtml(p.body, me)}<p>Источник: <a href="${url}?${esc(UTM)}">блог ${esc(me.name)}</a></p>`;
   return `<item>
 <title>${esc(clean(p.title))}</title>
@@ -146,9 +146,9 @@ function item(p, me) {
 </item>`;
 }
 
-// Статья без своей картинки ждет следующей сборки: вышедшую в Дзене без обложки потом пришлось бы править руками.
+// Статья совсем без картинки ждет следующей сборки: вышедшую в Дзене без обложки потом пришлось бы править руками.
 export function dzenFeed(posts, me = ECHO) {
-  const items = posts.filter((p) => p.image);
+  const items = posts.filter((p) => p.image || p.scene);
   if (items.length < posts.length) console.log(`::warning::в ленте Дзена нет статей без картинки: ${posts.length - items.length}`);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
@@ -177,9 +177,10 @@ const quote = (s) => s.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&');
 
 // Имя клиента в тексте: без формы собственности и кавычек, у слов любое окончание («в Кухнях Ромашке»)
 function nameRule(name) {
-  const words = name.replace(/[«»"'“”„]/g, ' ').split(/[\s-]+/).filter((w) => w && !/^(?:ооо|оао|зао|пао|ао|ип|нко|ано|компания)$/i.test(w));
+  const words = esc(name.split(',')[0].replace(/ё/g, 'е')).replace(/&quot;/g, ' ').replace(/[«»"'“”„]/g, ' ').split(/[\s-]+/).filter((w) => w && !/^(?:ооо|оао|зао|пао|ао|ип|нко|ано|компания)$/i.test(w));
   if (words.join('').length < 3) return null; // слишком коротко, чтобы узнать в тексте
-  const stems = words.map((w) => (/^[а-я]{5,}$/i.test(w) ? `${w.replace(/[аеиоуыьэюяй]+$/i, '')}[а-я]{0,3}` : quote(w)));
+  const some = words.length > 1 ? /^[а-я]{3,}$/i : /^[а-я]{5,}$/i; // одно короткое слово с окончаниями совпало бы с чем угодно
+  const stems = words.map((w) => (some.test(w) ? `${w.replace(/(?:[ая]я|[иыо]й|[иыое]е|[аеиоуыьэюяй])$/i, '')}[а-я]{0,3}` : quote(w)));
   return new RegExp(`(?<![а-яa-z0-9])${stems.join('[\\s«»"\u00a0-]+')}(?![а-яa-z0-9])`, 'i');
 }
 
@@ -192,6 +193,6 @@ export function clientDzen(cfg) {
     name: cfg.name, title: `Блог ${cfg.name}`, home: `https://${cfg.host}/`, description: cfg.description || `Статьи компании ${cfg.name}`,
     abs: (path) => `https://${cfg.host}${path}`, page: (slug) => `https://${cfg.host}/${slug}/`,
     ours: nameRule(cfg.name),
-    door: new RegExp(`href="https?:\\/\\/(?!${quote(cfg.host)}[/"?#])(?:[^/"@]+\\.)?(?:${hosts})(?![\\wа-я.-])(?!\\/(?:blog|stati|articles|news)\\/)`, 'i'),
+    door: new RegExp(`href="https?:\\/\\/(?!${quote(cfg.host)}[/"?#])(?:[^/"@]+\\.)?(?:${hosts})(?![\\wа-я.-])(?!\\/(?:blog|stati|articles|news)[/"?#])`, 'i'),
   };
 }

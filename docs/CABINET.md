@@ -788,7 +788,8 @@ GA4 дополнительный: доступ к нему просится вм
   `none` в old_version: то же после смены доступа;
   версии нет, а old_at есть: человек выключил (решение [1639](decisions/1639.md)).
   `site_edit`: одна правка заголовка, краткого описания или (только у старой записи) внутренней ссылки в тексте либо всего текста записи WordPress, опубликованной нами или старой (у старой publication_id пуст): client_id и site_id (составной ключ на `site(id, client_id)`), publication_id, post_id, post_url, field (title, excerpt, link, text), link (только у ссылки: url, title, style, at, words, before, after и хеши текста записи до и после;
-  сам текст не храним), body (только у нового текста: прежний и новый текст записи целиком, куски для плагина, что убрано и что встало в конец; читается отдельно, в списках его нет), before_value и after_value (было и станет), before_modified (метка записи в предпросмотре), before_sha (что видел согласующий), before_state (хеш всей прочитанной записи: правка в ту же секунду видна), snapshot (состояние записи до правки: статус, slug, адрес, хеш тела, рубрики, второе поле), basis (пункт плана или manual), status (proposed, applying, verified, failed, unknown, stale, rolling_back, rolled_back, rejected, expired), phase, error (короткий код), кто предложил и согласовал, времена.
+  сам текст не храним), body (только у нового текста: прежний и новый текст записи целиком, куски для плагина, что убрано и что встало в конец;
+  читается отдельно, в списках его нет), before_value и after_value (было и станет), before_modified (метка записи в предпросмотре), before_sha (что видел согласующий), before_state (хеш всей прочитанной записи: правка в ту же секунду видна), snapshot (состояние записи до правки: статус, slug, адрес, хеш тела, рубрики, второе поле), basis (пункт плана или manual), status (proposed, applying, verified, failed, unknown, stale, rolling_back, rolled_back, rejected, expired), phase, error (короткий код), кто предложил и согласовал, времена.
   auto: заголовок изменил Echo AI сам, по разрешению владельца (docs/PAGE-IMPROVE.md, раздел 2а).
   Частичные уникальные индексы: одно действие на сайт (applying, rolling_back) и одно открытое предложение на запись и поле (у старых записей по post_id, `ux_site_edit_open_old`).
   `site_edit_event`: журнал без паролей, адресов и ответов сайта (действие, исход, код, номера).
@@ -2363,7 +2364,8 @@ GA4: текущий день;
   Поддержке (решение 110) `auto` всегда `false`, а в `journal` нет строк о предложении, согласии, начале возврата и смене разрешения.
   В `edits` последние 200 правок.
   Правки старых записей в `edits` помечены `old: true`; клиент видит только те, по которым уже шла запись на сайт, и может вернуть прежнее.
-  Прежний и новый текст статьи: отдельный GET `/api/site/edit/{id}/text`, `no-store`, ответ `{before, after, dropped, moved}` (решение 1892): строки `{kind (h, p, li, quote, insert, more), text, n}` без разметки сайта, что убрано и что встало в конец; правка другого вида, чужая или еще не дошедшая до сайта: 404.
+  Прежний и новый текст статьи: отдельный GET `/api/site/edit/{id}/text`, `no-store`, ответ `{before, after, dropped, moved}` (решение 1892): строки `{kind (h, p, li, quote, insert, more), text, n}` без разметки сайта, что убрано и что встало в конец;
+  правка другого вида, чужая или еще не дошедшая до сайта: 404.
   POST reject: из `proposed`.
   Ошибки в виде `{"error": код}`.
 - **PUT /api/site/edit/old-posts**
@@ -2381,10 +2383,12 @@ GA4: текущий день;
   Место в тексте выбирает сервер; место, которое сотрудник отклонил, второй раз не предлагает.
   В `edits` у ссылки поле `link {url, title, words, before, after, line}` (`line`: ссылка встанет отдельным абзацем «Читайте также» после абзаца `before`, иначе ею станут слова между `before` и `after`), у остальных правок `link: null`.
   Отказы ссылки: 422 `bad_target`, `same_page`, остальные 409: `target_foreign`, `target_query`, `target_home`, `target_not_found` (не опубликованная запись и не страница), `target_protected` (под паролем), `ambiguous_target`, `already_linked`, `plugin_old` (плагин старше 1.3.0 или подключен не его кнопкой), `builder` (страницу собрал конструктор), `text_unclear`, `text_not_used` (на странице другой текст), `unclear_body`, `too_big`, `no_place`, `no_more_places`.
-  `field: "text"`: value это новый текст статьи в Markdown, до 100 000 знаков (решение 1892). Прежний показывает POST `/api/admin/clients/{id}/site-edit/text` `{url}`: `{url, title, words, blocks, draft (прежний текст в Markdown: без правок дает те же слова), inserts [{n, what, must}], min, max}`, сайт только читаем.
+  `field: "text"`: value это новый текст статьи в Markdown, до 100 000 знаков (решение 1892).
+  Прежний показывает POST `/api/admin/clients/{id}/site-edit/text` `{url}`: `{url, title, words, blocks, draft (прежний текст в Markdown: без правок дает те же слова), inserts [{n, what, must}], min, max}`, сайт только читаем.
   Строка `{{вставка N}}` ставит видео, форму или картинку прежнего текста на место; обязательная без места встает в конец.
   Оба текста до согласия: GET `/api/admin/clients/{id}/site-edit/{edit}/text`, договор как у владельца.
-  Отказы текста: 422 `draft_short`, `draft_long`, `draft_images`, `draft_link`, `insert_place`, `insert_unknown`; 409 `text_permission` (владелец не принял новый текст разрешения), `text_off` (отметку в плагине не сохраняли после обновления), `text_plugin_old` (плагин старше 1.6.0), `text_in_blocks`, `no_text`, `builder`, `text_not_used`, `text_unclear`, `unclear_body`, `too_big`.
+  Отказы текста: 422 `draft_short`, `draft_long`, `draft_images`, `draft_link`, `insert_place`, `insert_unknown`;
+  409 `text_permission` (владелец не принял новый текст разрешения), `text_off` (отметку в плагине не сохраняли после обновления), `text_plugin_old` (плагин старше 1.6.0), `text_in_blocks`, `no_text`, `builder`, `text_not_used`, `text_unclear`, `unclear_body`, `too_big`.
   409 `trial_control`: старая запись или цель ссылки в контрольной группе идущей проверки ссылок (docs/PAGE-TRIALS.md), действует и для заголовка с описанием.
   Отказы по адресу: 422 `bad_url`, остальные 409: `foreign_site`, `query_address` (параметры, кроме меток рекламы), `our_post` (выпустил Echo AI, согласует владелец), `not_a_post`, `post_not_found`, `ambiguous`, `other_project` (запись другого клиента Echo AI), `no_right` (нет отметки в плагине), `protected`, `not_published`, `plugin_needed` (плагина нет: WordPress вырезал бы из текста видео и скрипты), `has_markup` (в прежнем значении поля есть `<`: вернуть его WordPress не даст).
   Пределы и остальные отказы как у `/api/site/edit`; удачный ответ всегда 200, запись идет в потоке, экран опрашивает GET.
@@ -2545,10 +2549,14 @@ GA4: текущий день;
   `cover`: слова на картинке поста (решение 1801), `null`, если своей картинки нет.
   `waits_channel`: анонс ждет, пока владелец починит подключение канала.
   `can_repost`: вышедший пост Telegram можно удалить и опубликовать заново (решение 1596).
-  `call`: призыв клиента в конце поста, `{text, fits, common, last}`, `null` у поста без текста. `body` приходит уже с призывом. `text` призыв этого поста, `common` призыв для всех постов сети, `last` прошлый (подставить в новый), `fits: false` пост с ним превысил бы предел площадки и выйдет без него.
+  `call`: призыв клиента в конце поста, `{text, fits, common, last}`, `null` у поста без текста.
+  `body` приходит уже с призывом.
+  `text` призыв этого поста, `common` призыв для всех постов сети, `last` прошлый (подставить в новый), `fits: false` пост с ним превысил бы предел площадки и выйдет без него.
   `to_dzen`: Дзен повторит этот пост Telegram, отдельного текста для Дзена нет.
-  PUT .../call `{text, every}` пишет призыв, пока пост не отправляется: `every: false` этому посту (пустой `text`: без призыва, даже если есть общий), `every: true` всем постам сети, кроме тех, где есть свой (пустой `text`: больше не ставить, можно и когда этот пост уже вышел). Пишет только владелец;
-  400: `call_empty`, `call_long` (200 знаков), `call_symbols`, `call_contact` (телефон, почта), `call_mention` (`@имя` вне Telegram), `call_links` (больше одной ссылки), `call_link` (чужой адрес), `call_sale` (скидка, цена, «купите»), `call_pitch` (реклама услуг в Telegram и Threads), `call_no_room` (в этот пост не помещается); 409 `not_decidable`.
+  PUT .../call `{text, every}` пишет призыв, пока пост не отправляется: `every: false` этому посту (пустой `text`: без призыва, даже если есть общий), `every: true` всем постам сети, кроме тех, где есть свой (пустой `text`: больше не ставить, можно и когда этот пост уже вышел).
+  Пишет только владелец;
+  400: `call_empty`, `call_long` (200 знаков), `call_symbols`, `call_contact` (телефон, почта), `call_mention` (`@имя` вне Telegram), `call_links` (больше одной ссылки), `call_link` (чужой адрес), `call_sale` (скидка, цена, «купите»), `call_pitch` (реклама услуг в Telegram и Threads), `call_no_room` (в этот пост не помещается);
+  409 `not_decidable`.
   /repost удаляет старый пост и ставит анонс в очередь, пишет только владелец;
   ошибки 409: `not_repostable`, `night` (вне 10:00-21:00 по Москве), `not_deletable` (Telegram отказал);
   503 `network`: пост и строка остаются прежними;
